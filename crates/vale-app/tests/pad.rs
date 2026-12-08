@@ -659,7 +659,7 @@ fn raster_stop(name: &str) -> bool {
         raster::LINE,
         raster::LINE_WEIGHT,
         raster::LINE_SOURCE,
-        raster::DARKER,
+        raster::FROM_FILL,
         raster::CUSTOM,
         raster::DARKEN,
         raster::REMOVE_STOP,
@@ -7126,6 +7126,28 @@ fn the_properties_of_the_world_apply_at_once_and_a_touch_does_not_reach_the_canv
     assert!(h.state().world_form.is_none());
 }
 
+/// Opens the picker of the fill on the card of a band.
+fn open_fill(h: &mut Pad) {
+    use vale_app::ui::pad::raster::{COLOR, FILL_COLOR};
+    if control(h, &format!("{COLOR} shade")).is_none() {
+        scroll_card_to(h, FILL_COLOR);
+        tap(h, FILL_COLOR);
+    }
+}
+
+/// Scrolls the card of a band up from its top row until the control `name`
+/// shows. Above a sheet, the card is short and scrolls.
+fn scroll_card_to(h: &mut Pad, name: &str) {
+    for _ in 0..8 {
+        if control(h, name).is_some() {
+            return;
+        }
+        let card = h.state().pad.style.card.unwrap();
+        let from = card.left_top() + vec2(30.0, 30.0);
+        drag(h, from, from - vec2(0.0, 80.0), None);
+    }
+}
+
 /// Opens the panel of the height layer, and returns its ID.
 fn open_height(h: &mut Pad) -> RasterId {
     open_panel(h, "Layers");
@@ -7180,6 +7202,7 @@ fn the_panel_of_a_raster_layer_fits_the_ipad_layout() {
         // Above a sheet, the card has less room and scrolls.
         let shade = format!("{COLOR} shade");
         if h.state().pad.rects.unwrap().sheet.is_none() {
+            open_fill(&mut h);
             for name in [&shade, REMOVE_STOP] {
                 assert!(control(&h, name).is_some(), "{what}: no {name}");
             }
@@ -7195,8 +7218,10 @@ fn the_panel_of_a_raster_layer_fits_the_ipad_layout() {
         tap_handle(&mut h, sea);
         assert_eq!(h.state().globe.preview.selected, Some((height, sea)));
         check_controls(&h, &format!("{what} with the stop at sea level"));
+        scroll_card_to(&mut h, LINE);
         assert!(control(&h, LINE).is_some(), "{what}: no {LINE}");
         if h.state().pad.rects.unwrap().sheet.is_none() {
+            open_fill(&mut h);
             assert!(control(&h, &shade).is_some(), "{what}: no {shade}");
         }
         for name in [STOP_VALUE, REMOVE_STOP] {
@@ -7913,6 +7938,7 @@ fn the_lowest_band_card_has_no_value_or_line() {
         assert!(control(&h, name).is_none(), "{name}");
     }
     // The picker sets the color of the band.
+    open_fill(&mut h);
     let before = h.state().globe.map.bands.colors().to_vec();
     let square = control(&h, &format!("{COLOR} shade")).unwrap();
     finger_tap(&mut h, square.center() + vec2(40.0, 30.0));
@@ -8046,6 +8072,7 @@ fn a_tap_on_a_handle_opens_the_card_of_its_stop_and_a_tap_elsewhere_closes_it() 
     let y = band_rect(&h, 1).center().y;
     assert!(stop.top() < y && y < stop.bottom(), "{stop:?}");
     // A tap in the square of the picker changes the color of the stop.
+    open_fill(&mut h);
     let bands = |h: &Pad| h.state().globe.map.bands.clone();
     let before = bands(&h);
     let square = control(&h, &shade).unwrap();
@@ -8172,6 +8199,7 @@ fn the_card_of_several_bands_sets_each_band() {
     let colors = |h: &Pad| h.state().globe.map.bands.colors().to_vec();
 
     // The picker sets the fill of each selected band and of no other band.
+    open_fill(&mut h);
     type_keys(&mut h, &format!("{COLOR} hex"), "00FF00");
     let after = colors(&h);
     assert_eq!(after[index], [0, 255, 0]);
@@ -8216,7 +8244,7 @@ fn the_card_of_several_bands_sets_each_band() {
 
 #[test]
 fn the_card_of_a_stop_sets_its_line() {
-    use vale_app::ui::pad::raster::{COLOR, LINE, LINE_COLOR, LINE_WEIGHT};
+    use vale_app::ui::pad::raster::{COLOR, FILL_COLOR, LINE, LINE_COLOR, LINE_WEIGHT};
     let mut h = painted_pad(BOARDS[1]);
     let height = open_height(&mut h);
     open_stops(&mut h);
@@ -8231,6 +8259,32 @@ fn the_card_of_a_stop_sets_its_line() {
     let colors_before = colors(&h);
     assert!(!before.line.on);
     assert!(!switch_is_on(&h, LINE));
+    let shade = format!("{COLOR} shade");
+    let pickers = |h: &Pad| h.query_all_by_label(&shade).count();
+
+    // The card opens with no picker. A tap on the fill row opens its
+    // picker, and a second tap closes it.
+    assert!(control(&h, FILL_COLOR).is_some());
+    assert_eq!(pickers(&h), 0);
+    tap(&mut h, FILL_COLOR);
+    assert_eq!(pickers(&h), 1);
+    tap(&mut h, FILL_COLOR);
+    assert_eq!(pickers(&h), 0);
+    tap(&mut h, FILL_COLOR);
+    assert_eq!(pickers(&h), 1);
+
+    // With the line off, the card has no weight and no color of the line.
+    {
+        use vale_app::ui::pad::raster::{CUSTOM, FROM_FILL};
+        for name in [
+            &format!("Increase {LINE_WEIGHT}"),
+            FROM_FILL,
+            CUSTOM,
+            LINE_COLOR,
+        ] {
+            assert!(control(&h, name).is_none(), "{name}");
+        }
+    }
 
     let switch = control(&h, LINE).unwrap();
     finger_tap(&mut h, switch.center());
@@ -8258,11 +8312,14 @@ fn the_card_of_a_stop_sets_its_line() {
     assert_eq!(stop(&h).line.weight, 2.5);
     type_value(&mut h, LINE_WEIGHT, "0.25");
 
-    // With the line chosen, the picker sets the color of the line and not
-    // the colors of the stop.
-    let choice = control(&h, LINE_COLOR).unwrap();
-    finger_tap(&mut h, choice.center());
-    let square = control(&h, &format!("{COLOR} shade")).unwrap();
+    // The row of the custom color opens its picker in the place of the
+    // picker of the fill. The picker sets the color of the line and not the
+    // colors of the stop.
+    let row = control(&h, LINE_COLOR).unwrap();
+    finger_tap(&mut h, row.center());
+    assert_eq!(pickers(&h), 1);
+    let square = control(&h, &shade).unwrap();
+    assert!(square.top() > control(&h, LINE_COLOR).unwrap().bottom());
     finger_tap(&mut h, square.center() + vec2(40.0, 30.0));
     let after = stop(&h);
     assert_ne!(after.line.color, before.line.color);
@@ -8278,8 +8335,8 @@ fn the_card_of_a_stop_sets_its_line() {
 
     // A darker line takes the sea color of the stop at sea level, and it has
     // no color to pick.
-    use vale_app::ui::pad::raster::{CUSTOM, DARKEN, DARKER};
-    let darker = control(&h, DARKER).unwrap();
+    use vale_app::ui::pad::raster::{CUSTOM, DARKEN, FROM_FILL};
+    let darker = control(&h, FROM_FILL).unwrap();
     finger_tap(&mut h, darker.center());
     assert!(stop(&h).line.darker);
     assert!(control(&h, LINE_COLOR).is_none());
@@ -8334,7 +8391,7 @@ fn no_keyboard(h: &Pad) -> bool {
 
 #[test]
 fn the_hex_keypad_sets_the_color_of_a_stop_and_the_card_stays_in_place() {
-    use vale_app::ui::pad::raster::{COLOR, DARKER, LINE};
+    use vale_app::ui::pad::raster::{COLOR, FROM_FILL, LINE};
     use vale_app::ui::pad::widgets::DELETE;
     let mut h = painted_pad(BOARDS[1]);
     open_height(&mut h);
@@ -8344,7 +8401,8 @@ fn the_hex_keypad_sets_the_color_of_a_stop_and_the_card_stays_in_place() {
     tap_handle(&mut h, sea);
     // A darker line makes the card taller.
     tap(&mut h, LINE);
-    tap(&mut h, DARKER);
+    tap(&mut h, FROM_FILL);
+    open_fill(&mut h);
     let card = |h: &Pad| h.state().pad.style.card.unwrap();
     let before = card(&h);
     let hex = format!("{COLOR} hex");
@@ -8378,6 +8436,36 @@ fn the_hex_keypad_sets_the_color_of_a_stop_and_the_card_stays_in_place() {
 }
 
 #[test]
+fn with_no_picker_open_the_keypad_of_a_field_opens_below_the_field() {
+    use vale_app::ui::pad::raster::{COLOR, LINE, LINE_WEIGHT, STOP_VALUE};
+    let mut h = painted_pad(BOARDS[1]);
+    open_height(&mut h);
+    open_stops(&mut h);
+    let sea = h.state().globe.map.bands.sea().unwrap();
+    let index = sea + 2;
+    show_stop(&mut h, index);
+    tap_handle(&mut h, index);
+    let shade = format!("{COLOR} shade");
+    assert!(control(&h, &shade).is_none());
+
+    tap(&mut h, STOP_VALUE);
+    let key = control(&h, &format!("{STOP_VALUE} 7")).expect("no keypad");
+    assert!(key.top() > control(&h, STOP_VALUE).unwrap().bottom());
+    check_controls(&h, "the keypad of the value below its field");
+    for c in ["7", "5", "0"] {
+        tap(&mut h, &format!("{STOP_VALUE} {c}"));
+    }
+    tap(&mut h, &format!("{STOP_VALUE} Done"));
+    assert_eq!(h.state().globe.map.bands.stops()[index].value, 750.0);
+    assert!(control(&h, &format!("{STOP_VALUE} 7")).is_none());
+
+    tap(&mut h, LINE);
+    type_value(&mut h, LINE_WEIGHT, "2");
+    assert_eq!(h.state().globe.map.bands.stops()[index].line.weight, 2.0);
+    assert!(control(&h, &shade).is_none());
+}
+
+#[test]
 fn a_band_color_and_the_shade_color_stay_opaque() {
     use vale_app::ui::pad::raster::COLOR;
     let mut h = painted_pad(BOARDS[1]);
@@ -8386,6 +8474,7 @@ fn a_band_color_and_the_shade_color_stay_opaque() {
     let sea = h.state().globe.map.bands.sea().unwrap();
     show_stop(&mut h, sea);
     tap_handle(&mut h, sea);
+    open_fill(&mut h);
     assert!(control(&h, &format!("{COLOR} hue")).is_some());
     assert!(control(&h, &format!("{COLOR} opacity")).is_none());
     // A code with an alpha does not change an opaque color.
@@ -8409,6 +8498,7 @@ fn a_long_press_on_a_field_opens_copy_and_paste_with_no_keyboard() {
     let sea = h.state().globe.map.bands.sea().unwrap();
     show_stop(&mut h, sea);
     tap_handle(&mut h, sea);
+    open_fill(&mut h);
     let hex = format!("{COLOR} hex");
     let code = vale_app::ui::pad::widgets::hex_text(vale_app::ui::pad::widgets::opaque(
         h.state().globe.map.bands.colors()[sea],
@@ -24775,4 +24865,31 @@ fn a_held_mountains_area_has_its_buttons_on_the_canvas() {
     }
     assert!(h.state().globe.holding().is_none());
     assert!(h.state().globe.can_undo());
+}
+
+/// Pictures of the card of a band: one band with the line off, with the
+/// line colored from the fill, with a custom line color and its picker, and two bands.
+#[test]
+fn manual_band_card_pictures() {
+    use vale_app::ui::pad::raster::{CUSTOM, FROM_FILL, LINE, LINE_COLOR};
+    for size in [BOARDS[0], BOARDS[1]] {
+        let tag = format!("{}x{}", size.0, size.1);
+        let mut h = painted_pad(size);
+        open_height(&mut h);
+        open_stops(&mut h);
+        let sea = h.state().globe.map.bands.sea().unwrap();
+        let index = sea + 2;
+        show_stop(&mut h, index);
+        tap_handle(&mut h, index);
+        screenshot::save(&mut h, &format!("band-card-off-{tag}"));
+        tap(&mut h, LINE);
+        tap(&mut h, FROM_FILL);
+        screenshot::save(&mut h, &format!("band-card-from-fill-{tag}"));
+        tap(&mut h, CUSTOM);
+        screenshot::save(&mut h, &format!("band-card-custom-{tag}"));
+        tap(&mut h, LINE_COLOR);
+        screenshot::save(&mut h, &format!("band-card-line-{tag}"));
+        swipe_band(&mut h, index + 1);
+        screenshot::save(&mut h, &format!("band-card-two-{tag}"));
+    }
 }

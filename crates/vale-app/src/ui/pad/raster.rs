@@ -26,11 +26,11 @@ pub const SHOW_AS: &str = "Show as";
 /// The name of the field of the value of the lower edge of the selected
 /// band.
 pub const STOP_VALUE: &str = "Stop value";
-/// The names of the colors that the color picker edits: the band, and the
-/// line at its lower edge.
+/// The color rows of the card of a band: the fill of the band, and the
+/// custom color of the line at its lower edge.
 pub const FILL_COLOR: &str = "Fill";
-pub const LINE_COLOR: &str = "Line";
-/// The name of the color picker of the selected band.
+pub const LINE_COLOR: &str = "Line color";
+/// The name of the open color picker of the card of a band.
 pub const COLOR: &str = "Color";
 /// The name of the field of the band name in the card of a band.
 pub const BAND_NAME: &str = "Band name";
@@ -38,8 +38,8 @@ pub const BAND_NAME: &str = "Band name";
 /// edge of the selected band, and the amount of the darker color.
 pub const LINE: &str = "Stop line";
 pub const LINE_WEIGHT: &str = "Line weight";
-pub const LINE_SOURCE: &str = "Line color";
-pub const DARKER: &str = "Darker";
+pub const LINE_SOURCE: &str = "Color";
+pub const FROM_FILL: &str = "From fill";
 pub const CUSTOM: &str = "Custom";
 pub const DARKEN: &str = "Line darken";
 /// The step of the weight slider, in points.
@@ -148,8 +148,9 @@ pub struct StyleState {
     /// After a swipe, the layer and the bits of the selected bands other
     /// than the band of the card.
     pub more: Option<(RasterId, u32)>,
-    /// The color of the selected band that the color picker edits.
-    side: Option<(RasterId, usize, Paint)>,
+    /// The color of the selected band whose picker is open. `None` in the
+    /// last field: no picker is open.
+    side: Option<(RasterId, usize, Option<Paint>)>,
     /// The layer, the selected band, the left of its row, and the histogram
     /// and the list of the bands in this frame.
     anchor: Option<(RasterId, usize, Pos2, Rect)>,
@@ -1059,7 +1060,7 @@ pub fn band_card(
     let fixed = state.globe.bands_mut(id).is_some_and(|b| b.fixed(index));
     let rows = match (several, lowest, fixed) {
         (true, ..) => 8.0,
-        (false, true, _) => 1.0,
+        (false, true, _) => 2.0,
         (false, false, true) => 7.0,
         (false, false, false) => 8.0,
     };
@@ -1119,8 +1120,8 @@ pub fn band_card(
             if field.changed() {
                 bands.set_name(index, &name);
             }
+            let mut open = open_paint(style, id, index);
             let mut line = bands.stops()[index].line;
-            let mut changed = false;
             if !lowest {
                 if fixed {
                     let span = bands.max() - bands.min();
@@ -1128,52 +1129,23 @@ pub fn band_card(
                     widgets::value_row(ui, "Value", &world::value_text(value, span, &unit));
                 } else {
                     value_field(ui, controls, bands, index, &unit);
-                }
-                changed |= line_controls(ui, controls, &mut line);
-            }
-            // A darker line has no color of its own to pick.
-            let paints: &[Paint] = if lowest || line.darker {
-                &[Paint::Fill]
-            } else {
-                &[Paint::Fill, Paint::Line]
-            };
-            let paint = match style.side {
-                Some((of, at, paint)) if of == id && at == index && paints.contains(&paint) => {
-                    paint
-                }
-                _ => Paint::Fill,
-            };
-            let paint = if paints.len() > 1 {
-                let active = paints.iter().position(|p| *p == paint);
-                let names = [FILL_COLOR, LINE_COLOR];
-                match widgets::choice_row(ui, controls, COLOR, &names, active) {
-                    Some(i) => paints[i],
-                    None => paint,
-                }
-            } else {
-                paint
-            };
-            style.side = Some((id, index, paint));
-            ui.add_space(4.0);
-            let mut picked = match paint {
-                Paint::Fill => bands.colors()[index],
-                Paint::Line => line.color,
-            };
-            if widgets::color_picker(ui, controls, COLOR, &mut picked) {
-                match paint {
-                    Paint::Fill => {
-                        bands.set_color(index, picked);
-                    }
-                    Paint::Line => {
-                        line.color = picked;
-                        changed = true;
-                    }
+                    card_keypad(ui, controls, open, STOP_VALUE);
                 }
             }
-            if changed {
-                bands.set_line(index, line);
+            divider(ui);
+            let fill = bands.colors()[index];
+            if let Some(fill) = color_group(ui, controls, &mut open, Paint::Fill, fill, false) {
+                bands.set_color(index, fill);
             }
+            if !lowest {
+                divider(ui);
+                if line_group(ui, controls, &mut open, &mut line) {
+                    bands.set_line(index, line);
+                }
+            }
+            style.side = Some((id, index, open));
             if !fixed {
+                divider(ui);
                 let (row, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
                 let resp = widgets::tap_area(ui, controls, row, REMOVE_STOP, true);
@@ -1199,11 +1171,11 @@ pub fn band_card(
 }
 
 /// The contents of the card of the selected bands `all`, as bits, with the
-/// card at the band `index`: the number of bands, a color picker for the
-/// fill or the line, the line controls, and the button that removes the
-/// stops. A change of one setting sets it on each band, and the other
-/// settings of each band keep their values. The lowest band has no line.
-/// Returns true if the button removed stops.
+/// card at the band `index`: the number of bands, the Fill group, the Line
+/// group, and the button that removes the stops. A change of one setting
+/// sets it on each band, and the other settings of each band keep their
+/// values. The lowest band has no line. Returns true if the button removed
+/// stops.
 fn several_bands(
     ui: &mut egui::Ui,
     controls: &mut Controls,
@@ -1217,6 +1189,14 @@ fn several_bands(
         .filter(|i| all & 1 << i != 0)
         .collect();
     heading(ui, &format!("{} bands", list.len()));
+    let mut open = open_paint(style, id, index);
+    let fill = bands.colors()[index];
+    let mixed = list.iter().any(|&i| bands.colors()[i] != fill);
+    if let Some(fill) = color_group(ui, controls, &mut open, Paint::Fill, fill, mixed) {
+        for &i in &list {
+            bands.set_color(i, fill);
+        }
+    }
     // The bands with a stop that can have a line, and the line that the
     // controls show.
     let lined: Vec<usize> = list.iter().copied().filter(|&i| i > 0).collect();
@@ -1225,62 +1205,24 @@ fn several_bands(
         .copied()
         .find(|&i| i == index)
         .or(lined.first().copied());
-    let before = shown.map(|i| bands.stops()[i].line);
-    let mut line = before;
-    if let Some(line) = &mut line
-        && line_controls(ui, controls, line)
-        && let Some(before) = before
-    {
-        for &i in &lined {
-            let mut to = bands.stops()[i].line;
-            merge_line(&mut to, before, *line);
-            bands.set_line(i, to);
-        }
-    }
-    let paints: &[Paint] = match line {
-        Some(line) if !line.darker => &[Paint::Fill, Paint::Line],
-        _ => &[Paint::Fill],
-    };
-    let paint = match style.side {
-        Some((of, at, paint)) if of == id && at == index && paints.contains(&paint) => paint,
-        _ => Paint::Fill,
-    };
-    let paint = if paints.len() > 1 {
-        let active = paints.iter().position(|p| *p == paint);
-        match widgets::choice_row(ui, controls, COLOR, &[FILL_COLOR, LINE_COLOR], active) {
-            Some(i) => paints[i],
-            None => paint,
-        }
-    } else {
-        paint
-    };
-    style.side = Some((id, index, paint));
-    ui.add_space(4.0);
-    let mut picked = match (paint, line) {
-        (Paint::Line, Some(line)) => line.color,
-        _ => bands.colors()[index],
-    };
-    if widgets::color_picker(ui, controls, COLOR, &mut picked) {
-        match paint {
-            Paint::Fill => {
-                for &i in &list {
-                    bands.set_color(i, picked);
-                }
-            }
-            Paint::Line => {
-                for &i in &lined {
-                    let mut to = bands.stops()[i].line;
-                    to.color = picked;
-                    to.darker = false;
-                    bands.set_line(i, to);
-                }
+    if let Some(shown) = shown {
+        divider(ui);
+        let before = bands.stops()[shown].line;
+        let mut line = before;
+        if line_group(ui, controls, &mut open, &mut line) {
+            for &i in &lined {
+                let mut to = bands.stops()[i].line;
+                merge_line(&mut to, before, line);
+                bands.set_line(i, to);
             }
         }
     }
+    style.side = Some((id, index, open));
     let removable: Vec<usize> = lined.into_iter().filter(|&i| !bands.fixed(i)).collect();
     if removable.is_empty() {
         return false;
     }
+    divider(ui);
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
     let resp = widgets::tap_area(ui, controls, row, REMOVE_STOPS, true);
     if resp.is_pointer_button_down_on() {
@@ -1308,7 +1250,7 @@ fn several_bands(
 }
 
 /// Sets on `to` each setting of a line that changed from `before` to
-/// `after`.
+/// `after`. A new color also sets the source of the color.
 fn merge_line(to: &mut StopLine, before: StopLine, after: StopLine) {
     if after.on != before.on {
         to.on = after.on;
@@ -1324,32 +1266,109 @@ fn merge_line(to: &mut StopLine, before: StopLine, after: StopLine) {
     }
     if after.color != before.color {
         to.color = after.color;
+        to.darker = after.darker;
     }
 }
 
-/// The switch, the weight, and the color source of a line. Returns true if
-/// the line changed.
-fn line_controls(ui: &mut egui::Ui, controls: &mut Controls, line: &mut StopLine) -> bool {
+/// The picker of the card of the band `index` that is open. A new card
+/// opens with no picker.
+fn open_paint(style: &StyleState, id: RasterId, index: usize) -> Option<Paint> {
+    match style.side {
+        Some((of, at, paint)) if of == id && at == index => paint,
+        _ => None,
+    }
+}
+
+/// The keypad of the field `name` of the card of a band. The field of a
+/// stepper or a slider has the name of its control and " value". An open picker
+/// shows the keypad in its place. With no picker open, the keypad is below
+/// the field.
+fn card_keypad(ui: &mut egui::Ui, controls: &mut Controls, open: Option<Paint>, name: &str) {
+    if open.is_none() {
+        widgets::keypad_below(ui, controls, name);
+    }
+}
+
+/// A line between two groups of the card of a band.
+fn divider(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 13.0), Sense::hover());
+    ui.painter()
+        .hline(rect.x_range(), rect.center().y, (1.0, theme::divider()));
+}
+
+/// The color row of `paint`, with its picker below it while it is open. A
+/// tap on the row opens its picker and closes the other picker, or closes
+/// its own picker. `mixed`: the selected bands have different colors.
+/// Returns the color if the user changed it.
+fn color_group(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    open: &mut Option<Paint>,
+    paint: Paint,
+    color: vale_terrain::Rgb,
+    mixed: bool,
+) -> Option<vale_terrain::Rgb> {
+    let name = match paint {
+        Paint::Fill => FILL_COLOR,
+        Paint::Line => LINE_COLOR,
+    };
+    let shown = *open == Some(paint);
+    let row = if mixed {
+        widgets::mixed_color_row(ui, controls, name, shown)
+    } else {
+        widgets::color_row(ui, controls, name, widgets::opaque(color), shown)
+    };
+    if row.clicked() {
+        *open = (!shown).then_some(paint);
+        widgets::close_keypad(ui.ctx());
+    }
+    if *open != Some(paint) {
+        return None;
+    }
+    ui.add_space(4.0);
+    let mut picked = color;
+    widgets::color_picker(ui, controls, COLOR, &mut picked).then_some(picked)
+}
+
+/// The Line group: the switch, and with the line on, the weight and the
+/// color. The color is the fill made darker, or a custom color with its
+/// own row and picker. Returns true if the line changed.
+fn line_group(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    open: &mut Option<Paint>,
+    line: &mut StopLine,
+) -> bool {
     let mut changed = widgets::switch_row(ui, controls, LINE, "Line", &mut line.on);
-    let range = StopLine::WEIGHTS;
-    let range = f64::from(*range.start())..=f64::from(*range.end());
-    let weight = Number::new(LINE_WEIGHT, f64::from(line.weight), range)
-        .label("Weight")
-        .step(f64::from(WEIGHT_STEP))
-        .unit("pt")
-        .keypad_elsewhere()
-        .stepper(ui, controls);
-    if let Some(weight) = weight {
-        line.weight = weight as f32;
-        changed = true;
+    if line.on {
+        let range = StopLine::WEIGHTS;
+        let range = f64::from(*range.start())..=f64::from(*range.end());
+        let weight = Number::new(LINE_WEIGHT, f64::from(line.weight), range)
+            .label("Weight")
+            .step(f64::from(WEIGHT_STEP))
+            .unit("pt")
+            .keypad_elsewhere()
+            .stepper(ui, controls);
+        if let Some(weight) = weight {
+            line.weight = weight as f32;
+            changed = true;
+        }
+        card_keypad(ui, controls, *open, &format!("{LINE_WEIGHT} value"));
+        let active = Some(usize::from(!line.darker));
+        let names = [FROM_FILL, CUSTOM];
+        if let Some(choice) = widgets::choice_row(ui, controls, LINE_SOURCE, &names, active) {
+            line.darker = choice == 0;
+            changed = true;
+        }
     }
-    let active = Some(usize::from(!line.darker));
-    if let Some(choice) = widgets::choice_row(ui, controls, LINE_SOURCE, &[DARKER, CUSTOM], active)
-    {
-        line.darker = choice == 0;
-        changed = true;
-    }
-    if line.darker {
+    if !line.on || line.darker {
+        if *open == Some(Paint::Line) {
+            *open = None;
+            widgets::close_keypad(ui.ctx());
+        }
+        if !line.on {
+            return changed;
+        }
         let darken = Number::new(DARKEN, f64::from(line.darken), 0.0..=1.0)
             .label("Darken")
             .percent()
@@ -1360,6 +1379,10 @@ fn line_controls(ui: &mut egui::Ui, controls: &mut Controls, line: &mut StopLine
             line.darken = darken as f32;
             changed = true;
         }
+        card_keypad(ui, controls, *open, &format!("{DARKEN} value"));
+    } else if let Some(color) = color_group(ui, controls, open, Paint::Line, line.color, false) {
+        line.color = color;
+        changed = true;
     }
     changed
 }
