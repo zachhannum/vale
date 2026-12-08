@@ -48,6 +48,8 @@ pub struct MonthInput<'a> {
     pub soil_rain: Option<&'a [f64]>,
     /// The water that the root zone of each cell holds, in mm.
     pub capacity: &'a [f64],
+    /// The heat that goes into the ground of land, in W/m².
+    pub ground_heat: &'a [f64],
 }
 
 /// The water of one month.
@@ -362,8 +364,9 @@ pub fn month(
         ws[i] = s.column_kg * q_column * s.air_mass[i];
         let speed = surface_speed(tune, input.east[i], input.north[i], k[i]);
         if s.land[i] {
-            let mut net =
-                tune.surface_share * input.absorbed[i] - tune.net_longwave * SIGMA * t.powi(4);
+            let mut net = tune.surface_share * input.absorbed[i]
+                - tune.net_longwave * SIGMA * t.powi(4)
+                - input.ground_heat[i];
             // Over snow, the energy first melts the snow: `L_f M`, with the
             // melt `M` of the degree-day law.
             if store.snow[i] > 0.0 {
@@ -384,17 +387,23 @@ pub fn month(
                 // FAO-56, equations 4 and 47). The stomata close in the cold
                 // and in the heat: the conductance falls by `1 − 0.0016 (298 −
                 // T)²` (Jarvis 1976; Noilhan and Planton 1989). Snow has no
-                // surface resistance.
+                // surface resistance, for the days of the month that the
+                // degree-day law leaves snow on the ground.
                 let u2 = 0.748 * speed * ten_m;
                 let ra = 208.0 / u2.max(0.5);
-                let rs = if store.snow[i] > 0.0 {
+                let open = 1.0 - 0.0016 * (298.0 - t).powi(2);
+                let rs = tune.surface_resistance / open.max(1e-3);
+                let rate = tune.melt_mm_per_k_day * (t - 273.15).max(0.0) * input.days;
+                let snow_days = if store.snow[i] <= 0.0 {
                     0.0
+                } else if rate > 0.0 {
+                    (store.snow[i] / rate).min(1.0)
                 } else {
-                    let open = 1.0 - 0.0016 * (298.0 - t).powi(2);
-                    tune.surface_resistance / open.max(1e-3)
+                    1.0
                 };
-                s.params.priestley_taylor * delta / (delta + gamma * (1.0 + rs / ra)) * net.max(0.0)
-                    / LATENT
+                let share = snow_days * delta / (delta + gamma)
+                    + (1.0 - snow_days) * delta / (delta + gamma * (1.0 + rs / ra));
+                s.params.priestley_taylor * share * net.max(0.0) / LATENT
             } else {
                 s.params.priestley_taylor * delta / (delta + gamma) * net.max(0.0) / LATENT
             };

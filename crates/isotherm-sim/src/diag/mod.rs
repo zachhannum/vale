@@ -146,6 +146,9 @@ pub struct Tune {
     /// The bulk surface resistance of land to evaporation, in s/m, at the
     /// best temperature. Zero takes Priestley and Taylor (1972).
     pub surface_resistance: f64,
+    /// The heat that goes into the ground of land per kelvin of the rise of
+    /// the temperature over two months, in MJ/(m² day K).
+    pub ground_heat: f64,
     /// The smallest eddy diffusivity, in m²/s, and the mixing length of
     /// the eddies, in m.
     pub eddy_min: f64,
@@ -231,6 +234,7 @@ impl Default for Tune {
             cold_high_boost: 0.7,
             barrier_reach: 1.0,
             surface_resistance: 70.0,
+            ground_heat: 0.07,
             friction_land: 5e-5,
             friction_sea: 2.325e-5,
             surface_wind: 0.8,
@@ -340,6 +344,7 @@ settings!(
     inflow_top_m,
     barrier_reach,
     surface_resistance,
+    ground_heat,
     eddy_min,
     eddy_length_m,
     rain_hours,
@@ -1887,6 +1892,21 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         });
         let mut result: Vec<water::MonthWater> = Vec::new();
         let mut stores: Vec<water::Store> = Vec::new();
+        // The heat that goes into the ground of land over a month,
+        // `G = 0.07 (T_{m+1} − T_{m−1})` MJ/(m² day) (Allen et al. 1998,
+        // FAO-56, equation 43).
+        let ground_heat: [Vec<f64>; 12] = std::array::from_fn(|m| {
+            (0..cells)
+                .map(|i| {
+                    if s.land[i] && tune.ground_heat > 0.0 {
+                        tune.ground_heat * 1e6 / 86_400.0
+                            * (air[(m + 1) % 12][i] - air[(m + 11) % 12][i])
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        });
         for pass in 0..passes {
             result.clear();
             stores.clear();
@@ -1910,6 +1930,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     days,
                     soil_rain: obs_soil.as_ref().map(|o| o[m].as_slice()),
                     capacity: &capacity,
+                    ground_heat: &ground_heat[m],
                 };
                 let start = column.as_ref().map(|c| c[m].as_slice());
                 let w = water::month(&p, tune, &input, &k[m], &mut store, start, &mut factors[m]);
