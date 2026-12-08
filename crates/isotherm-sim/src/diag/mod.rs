@@ -826,20 +826,14 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             let z = wind::zonal(&p, &months[m].pressure);
             (0..cells).map(|i| months[m].pressure[i] - z[i]).collect()
         });
-        let growth: [Vec<f64>; 12] = std::array::from_fn(|m| {
-            water::growth_rates(
-                &p,
-                tune,
-                &wind::zonal_smooth(&p, &air_sl[m], tune.eddy_length_m),
-            )
+        // The eddies grow on the gradient of the free troposphere, which
+        // is smooth within the Rossby radius (Charney 1963).
+        let free: [Vec<f64>; 12] = std::array::from_fn(|m| {
+            wind::zonal_smooth(&p, &air_sl[m], wind::rossby_radius(&p, tune))
         });
-        let k: [Vec<f64>; 12] = std::array::from_fn(|m| {
-            water::diffusivity(
-                &p,
-                tune,
-                &wind::zonal_smooth(&p, &air_sl[m], tune.eddy_length_m),
-            )
-        });
+        let growth: [Vec<f64>; 12] =
+            std::array::from_fn(|m| water::growth_rates(&p, tune, &free[m]));
+        let k: [Vec<f64>; 12] = std::array::from_fn(|m| water::diffusivity(&p, tune, &free[m]));
         if std::env::var("DIAG_DEBUG").is_ok() {
             for m in [0, 6] {
                 let line: Vec<String> = (-6..=6)

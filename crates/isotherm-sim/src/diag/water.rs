@@ -8,7 +8,7 @@
 
 use super::{Planet, Tune};
 use crate::grid::{add, dot, scale};
-use crate::model::saturation;
+use crate::model::{erfc, saturation};
 use crate::sparse_lu::SparseLu;
 
 pub const LATENT: f64 = 2.5e6;
@@ -136,6 +136,48 @@ pub fn growth_rates(p: &Planet, tune: &Tune, zonal_t: &[f64]) -> Vec<f64> {
         .collect()
 }
 
+/// The rain of a cell, relative to the rain at saturation, with the mean
+/// column relative humidity `r` and a Gaussian spread `sigma` of it, and
+/// the slope in `r`. Below saturation, the rain grows as `exp(a (x − 1))`
+/// (Bretherton et al. 2004). Above saturation, the excess rains out on the
+/// same time, `1 + a (x − 1)`. The mean over the spread has a closed form.
+pub fn storm_rain(a: f64, sigma: f64, r: f64) -> (f64, f64) {
+    if sigma < 1e-6 {
+        return if r < 1.0 {
+            let e = (a * (r - 1.0)).exp();
+            (e, a * e)
+        } else {
+            (1.0 + a * (r - 1.0), a)
+        };
+    }
+    let z = (1.0 - r) / sigma;
+    let density = (-0.5 * z * z).exp() / std::f64::consts::TAU.sqrt();
+    let above = 0.5 * erfc(z / std::f64::consts::SQRT_2);
+    let below = 0.5 * erfc((a * sigma - z) / std::f64::consts::SQRT_2);
+    let wet = (a * (r - 1.0) + a * a * sigma * sigma / 2.0).exp() * below;
+    let g = wet + above + a * (sigma * density - (1.0 - r) * above);
+    (g, a * (wet + above))
+}
+
+/// The mean column relative humidity at the relative rain `g` of
+/// `storm_rain`.
+fn humidity_of_rain(a: f64, sigma: f64, g: f64) -> f64 {
+    let mut r = if g < 1.0 {
+        1.0 + g.ln() / a - a * sigma * sigma / 2.0
+    } else {
+        1.0 + (g - 1.0) / a
+    };
+    for _ in 0..30 {
+        let (v, d) = storm_rain(a, sigma, r);
+        let step = (v.ln() - g.ln()) * v / d;
+        r -= step.clamp(-0.5, 0.5);
+        if step.abs() < 1e-7 {
+            break;
+        }
+    }
+    r
+}
+
 /// Solves the water of one month, and updates the store of the land.
 pub fn month(
     p: &Planet,
@@ -188,18 +230,18 @@ pub fn month(
     let tau = tune.rain_hours * 3600.0;
     let a = tune.rain_steepness;
     let top: Vec<f64> = (0..cells)
-        .map(|i| {
-            // The storms spread the column humidity, which raises the mean
-            // of the exponential rain by `exp(a² σ² / 2)`.
-            let spread = (tune.storm_spread * input.growth[i] * DAY).min(tune.storm_spread_max);
-            let storms = (a * a * spread * spread / 2.0).exp();
-            ws[i] / tau * storms * (-tune.subsidence_per_hpa * input.high[i].max(0.0)).exp()
-        })
+        .map(|i| ws[i] / tau * (-tune.subsidence_per_hpa * input.high[i].max(0.0)).exp())
+        .collect();
+    // The storms spread the column humidity of each cell.
+    let spread: Vec<f64> = (0..cells)
+        .map(|i| (tune.storm_spread * input.growth[i] * DAY).min(tune.storm_spread_max))
         .collect();
     // The column water at the rain `pr`, and its derivative.
     let column = |i: usize, pr: f64| -> (f64, f64) {
-        let pr = pr.max(1e-12);
-        (ws[i] * (1.0 + (pr / top[i]).ln() / a), ws[i] / (a * pr))
+        let g = pr.max(1e-12) / top[i];
+        let r = humidity_of_rain(a, spread[i], g);
+        let (_, slope) = storm_rain(a, spread[i], r);
+        (ws[i] * r, ws[i] / (top[i] * slope))
     };
     // The unknown is the rain. Start from the local balance.
     let mut pr: Vec<f64> = match start {
@@ -290,6 +332,66 @@ pub fn month(
         }
     }
     let rain = pr.clone();
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(b) = std::env::var("DIAG_BOX") {
+        // "call,lat0,lat1,lon0,lon1": the budget of each band of 3° in the box.
+        let v: Vec<f64> = b.split(',').map(|x| x.parse().unwrap()).collect();
+        if call == v[0] as usize {
+            let mut lat = v[1];
+            while lat < v[2] {
+                let mut sum = [0.0f64; 9];
+                for i in 0..cells {
+                    let (la, lo) = p.grid.lat_lon(i);
+                    let (la, lo) = (la.to_degrees(), lo.to_degrees());
+                    if !s.land[i] || la < lat || la >= lat + 3.0 || lo < v[3] || lo > v[4] {
+                        continue;
+                    }
+                    let (mut adv, mut dif) = (0.0, 0.0);
+                    let area = p.grid.area(i);
+                    let r = s.radius_m;
+                    for e in p.grid.edges(i) {
+                        let j = e.neighbor as usize;
+                        let (mi, mj) = (s.air_mass[i], s.air_mass[j]);
+                        let ke = 0.5 * (k[i] + k[j]) * e.length / (e.distance * area * r * r)
+                            * mi.min(mj);
+                        dif += ke * (w[j] / mj - w[i] / mi);
+                    }
+                    for &(j, x) in &op.rows[i] {
+                        adv += x * w[j as usize];
+                    }
+                    adv -= dif;
+                    let row = [
+                        pr[i] * DAY,
+                        evap[i] * DAY,
+                        adv * DAY,
+                        dif * DAY,
+                        w[i] / ws[i],
+                        ws[i],
+                        input.growth[i] * DAY,
+                        input.high[i],
+                        1.0,
+                    ];
+                    for (a, b) in sum.iter_mut().zip(row) {
+                        *a += b;
+                    }
+                }
+                let n = sum[8].max(1.0);
+                eprintln!(
+                    "box {lat:.0}: P {:.2} E {:.2} adv {:.2} dif {:.2} r {:.2} ws {:.1} growth {:.2} high {:.1} n {n}",
+                    sum[0] / n,
+                    sum[1] / n,
+                    sum[2] / n,
+                    sum[3] / n,
+                    sum[4] / n,
+                    sum[5] / n,
+                    sum[6] / n,
+                    sum[7] / n
+                );
+                lat += 3.0;
+            }
+        }
+    }
     if std::env::var("DIAG_SPIKES").is_ok() {
         // Rain against the mean of the neighbours, with the terms of the budget.
         let mut list: Vec<(f64, usize)> = (0..cells)
