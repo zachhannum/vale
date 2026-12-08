@@ -89,6 +89,19 @@ pub struct Tune {
     pub friction_sea: f64,
     /// The ratio of the surface wind to the wind of the friction layer.
     pub surface_wind: f64,
+    /// The depth of the friction layer, in m (Stull 1988, section 1.1),
+    /// and the blending height of the 10 m wind over land, in m (ECMWF IFS
+    /// Cy41r2, part IV, equation 3.91).
+    pub layer_m: f64,
+    pub blend_m: f64,
+    /// The roughness lengths, in m. The land of a cell mixes forests
+    /// (2 m) and crops and grass (0.2 to 0.5 m) (IFS Cy41r2, part IV, table
+    /// 8.3), and the rough parts set its drag (section 3.10). The open
+    /// terrain of the 10 m wind has 0.03 m (equation 3.91). The sea has
+    /// `α_Ch u*² / g` with `α_Ch = 0.018` (equation 3.26) and `u* = 0.3 m/s`.
+    pub roughness_land_m: f64,
+    pub roughness_open_m: f64,
+    pub roughness_sea_m: f64,
     /// The time scales of the air masses, in days.
     pub air_sea_days: f64,
     pub air_sunlit_days: f64,
@@ -188,6 +201,11 @@ impl Default for Tune {
             friction_land: 5e-5,
             friction_sea: 2e-5,
             surface_wind: 0.8,
+            layer_m: 1000.0,
+            blend_m: 40.0,
+            roughness_land_m: 1.0,
+            roughness_open_m: 0.03,
+            roughness_sea_m: 1.65e-4,
             air_sea_days: 1.0,
             air_sunlit_days: 0.5,
             air_dark_days: 4.0,
@@ -264,6 +282,11 @@ settings!(
     friction_land,
     friction_sea,
     surface_wind,
+    layer_m,
+    blend_m,
+    roughness_land_m,
+    roughness_open_m,
+    roughness_sea_m,
     air_sea_days,
     air_sunlit_days,
     air_dark_days,
@@ -937,6 +960,32 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let sea: Vec<f64> = s.land.iter().map(|&l| if l { 0.0 } else { 1.0 }).collect();
     let sea_share = smoother.smooth(&p, &sea, tune.sea_share_m);
     let friction = wind::friction(&p, tune, &mut smoother);
+    let drag = if std::env::var("DIAG_NOTOFD").is_ok() {
+        vec![0.0; cells]
+    } else {
+        wind::form_drag(&p, tune)
+    };
+    // The 10 m wind of a land cell for the wind of the sea law.
+    let land_ratio = if std::env::var("DIAG_NOLR").is_ok() {
+        1.0
+    } else {
+        wind::land_ratio(tune)
+    };
+    let ten_m = |i: usize| if s.land[i] { land_ratio } else { 1.0 };
+    if std::env::var("DIAG_TOFD").is_ok() {
+        let mut v: Vec<f64> = (0..cells).filter(|&i| s.land[i]).map(|i| drag[i]).collect();
+        v.sort_by(f64::total_cmp);
+        let q = |x: f64| v[((v.len() - 1) as f64 * x) as usize];
+        eprintln!(
+            "tofd texel {:.0} m ratio {:.3} C q10 {:.4} q50 {:.4} q90 {:.4} q99 {:.4}",
+            s.texel_m,
+            land_ratio,
+            q(0.1),
+            q(0.5),
+            q(0.9),
+            q(0.99)
+        );
+    }
     lap("setup", &mut times);
     let mut cloud: [Vec<f64>; 12] = std::array::from_fn(|_| vec![s.params.mean_cloud; cells]);
     let mut heat = sea::overturning(&p, tune, &vec![0.0; cells]);
@@ -1143,6 +1192,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     &mut smoother,
                     &sea_share,
                     &friction,
+                    &drag,
                     &t_sl[m],
                     &t_year,
                     &dryness[m],
@@ -1158,12 +1208,13 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 }
                 let mean = s.atmosphere.surface_pressure_pa / 100.0;
                 let anomaly: Vec<f64> = month.pressure.iter().map(|v| v - mean).collect();
-                let (e, n, ce, cn) = wind::winds(&p, tune, &anomaly, &friction);
+                let r = wind::drag_friction(&p, tune, &anomaly, &friction, &drag);
+                let (e, n, ce, cn) = wind::winds(&p, tune, &anomaly, &r);
                 (month.east, month.north, month.cross_east, month.cross_north) = (e, n, ce, cn);
             }
             for i in 0..cells {
-                month.east[i] = pick(&obs_east, m, i, month.east[i], 0.0);
-                month.north[i] = pick(&obs_north, m, i, month.north[i], 0.0);
+                month.east[i] = pick(&obs_east, m, i, month.east[i] * ten_m(i), 0.0) / ten_m(i);
+                month.north[i] = pick(&obs_north, m, i, month.north[i] * ten_m(i), 0.0) / ten_m(i);
             }
         }
         lap("wind", &mut times);
@@ -1714,8 +1765,8 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         }
     });
     field(Output::Pressure, &|m, i| months[m].pressure[i]);
-    field(Output::WindEast, &|m, i| months[m].east[i]);
-    field(Output::WindNorth, &|m, i| months[m].north[i]);
+    field(Output::WindEast, &|m, i| months[m].east[i] * ten_m(i));
+    field(Output::WindNorth, &|m, i| months[m].north[i] * ten_m(i));
     field(Output::CurrentEast, &|m, i| {
         dot(currents.current[m][i], p.east[i])
     });

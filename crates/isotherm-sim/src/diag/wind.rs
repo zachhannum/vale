@@ -274,6 +274,7 @@ pub fn month(
     smoother: &mut Smoother,
     sea_share: &[f64],
     friction: &[f64],
+    drag: &[f64],
     t: &[f64],
     t_year: &[f64],
     dryness: &[f64],
@@ -521,6 +522,7 @@ pub fn month(
     for i in 0..cells {
         pressure[i] += thermal[i];
     }
+    let friction = &drag_friction(p, tune, &pressure, friction, drag);
     let (east, north, cross_east, cross_north) = winds(p, tune, &pressure, friction);
     // The inflow of a dry heat low rises and returns within the mixed layer,
     // which is well mixed in its humidity, so it converges no water (Rácz
@@ -707,4 +709,105 @@ pub fn winds(
         cross_north[i] = tune.surface_wind * (-r * py) / det;
     }
     (east, north, cross_east, cross_north)
+}
+
+/// The share of the wind at the height `top` that the neutral log profile
+/// over the roughness length `z0` has at the height `z` (Stull 1988,
+/// section 9.7).
+fn log_share(z: f64, top: f64, z0: f64) -> f64 {
+    ((z / z0).ln() / (top / z0).ln()).clamp(0.0, 1.0)
+}
+
+/// The ratio of the 10 m wind of a land cell to the 10 m wind of the sea
+/// for the same wind of the friction layer. The layer wind falls on the
+/// log profile of the land roughness to the blending height, and the 10 m
+/// wind is the open-terrain wind below it, as ERA5 defines it (ECMWF IFS
+/// Cy41r2, part IV, section 3.10). The sea follows the same profile from
+/// the top of the layer.
+pub fn land_ratio(tune: &Tune) -> f64 {
+    let land = log_share(tune.blend_m, tune.layer_m, tune.roughness_land_m)
+        * log_share(10.0, tune.blend_m, tune.roughness_open_m);
+    land / log_share(10.0, tune.layer_m, tune.roughness_sea_m)
+}
+
+/// The turbulent orographic form drag of each land cell, as the
+/// dimensionless coefficient `C` of the drag `C |U| U / h` on the friction
+/// layer of depth `h` and wind `U` (Beljaars, Brown, and Wood 2004; ECMWF
+/// IFS Cy41r2, part IV, equations 3.57 to 3.59). The drag of each height is
+/// `α β C_md C_corr 2.109 exp(−(z/1500)^1.5) a₂ z^−1.2 |U(z)| U(z)`, with
+/// the wind of the log profile. The spectrum of the heights below the grid
+/// is `a₁ k^n₁` between 2 and 10 km, and its structure function at the lag
+/// `L` of adjacent texels is `D(L) = 2 a₁ L^(−n₁−1) J`, with
+/// `J = ∫ x^n₁ (1 − cos x) dx = −Γ(n₁ + 1) cos(π (−n₁ − 1) / 2)`.
+pub fn form_drag(p: &Planet, tune: &Tune) -> Vec<f64> {
+    // The constants of IFS Cy41r2, equation 3.58. α = 35 is tuned in that
+    // model (12 from large-eddy simulations).
+    const ALPHA: f64 = 35.0;
+    const C_MD: f64 = 0.005;
+    const C_CORR: f64 = 0.6;
+    const N1: f64 = -1.9;
+    const N2: f64 = -2.8;
+    const K1: f64 = 0.003;
+    // −Γ(−0.9) cos(0.45 π), with Γ(−0.9) = Γ(0.1) / (−0.9).
+    const J: f64 = 9.513_507_7 / 0.9 * 0.156_434_5;
+    let s = &p.setup;
+    // ∫ exp(−(z/1500)^1.5) z^−1.2 (U(z)/U)² dz from z₀, on a log scale.
+    let z0 = tune.roughness_land_m;
+    let steps = 400;
+    let (lo, hi) = (z0.ln(), 2e4f64.ln());
+    let integral: f64 = (0..steps)
+        .map(|k| {
+            let z = (lo + (k as f64 + 0.5) * (hi - lo) / steps as f64).exp();
+            let u = log_share(z, tune.layer_m, z0);
+            (-(z / 1500.0).powf(1.5)).exp() * z.powf(-1.2) * u * u * z * (hi - lo) / steps as f64
+        })
+        .sum();
+    let lag = s.texel_m;
+    (0..p.len())
+        .map(|i| {
+            if !s.land[i] {
+                return 0.0;
+            }
+            let a1 = s.texel_diff2_m2[i] / (2.0 * lag.powf(-N1 - 1.0) * J);
+            let a2 = a1 * K1.powf(N1 - N2);
+            ALPHA * C_MD * C_CORR * 2.109 * a2 * integral
+        })
+        .collect()
+}
+
+/// The friction of each cell, in 1/s, with the form drag `drag` of the
+/// wind of the pressure anomaly `p_hpa`. The layer speed `U` solves
+/// `U = |∇p| / (ρ √(r² + f²))` with `r = r₀ + C U / h`, by bisection.
+pub fn drag_friction(
+    p: &Planet,
+    tune: &Tune,
+    p_hpa: &[f64],
+    friction: &[f64],
+    drag: &[f64],
+) -> Vec<f64> {
+    let s = &p.setup;
+    let pa: Vec<f64> = p_hpa.iter().map(|v| v * 100.0).collect();
+    let mut grad = vec![[0.0; 3]; p.len()];
+    crate::ops::gradient(&p.grid, &pa, &mut grad);
+    (0..p.len())
+        .map(|i| {
+            let r0 = friction[i];
+            if drag[i] <= 0.0 {
+                return r0;
+            }
+            let force = dot(grad[i], grad[i]).sqrt() / s.radius_m / s.air_density;
+            let f = 2.0 * s.omega * p.lat[i].sin();
+            let c = drag[i] / tune.layer_m;
+            let (mut lo, mut hi) = (0.0, force / r0.hypot(f));
+            for _ in 0..40 {
+                let u = 0.5 * (lo + hi);
+                if force / (r0 + c * u).hypot(f) > u {
+                    lo = u;
+                } else {
+                    hi = u;
+                }
+            }
+            r0 + c * 0.5 * (lo + hi)
+        })
+        .collect()
 }
