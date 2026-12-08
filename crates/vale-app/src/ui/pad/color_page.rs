@@ -1,10 +1,13 @@
-//! The picker page of a color. A tap on a color row shows the page in place
-//! of the contents of the panel or the card of the row. The rows of the old
-//! contents still run, out of sight, so the code of the row applies each
-//! color that the page picks.
+//! The picker page of a color. A tap on a color row of the dock opens the
+//! page in a card at the left of the dock, beside the row. On a compact
+//! screen, in a card, or with no room beside the dock, the page shows in
+//! place of the contents of the panel or the card of the row. The rows of
+//! the old contents still run, out of sight, so the code of the row applies
+//! each color that the page picks.
 
 use eframe::egui;
 
+use super::popover;
 use super::widgets::{self, Controls};
 use super::{Head, HeadParts, Panel, panel_name};
 use crate::ui::AppState;
@@ -12,6 +15,10 @@ use crate::ui::AppState;
 /// The key of the picker page in the dock, under which the dock keeps the
 /// height and the scroll of the page.
 pub const COLOR_PAGE_KEY: &str = "pad-color-page";
+/// The key of the card of the page beside the dock.
+const CARD_KEY: &str = "pad-color-card";
+/// The width of the card of the page beside the dock.
+pub const CARD_WIDTH: f32 = 320.0;
 
 /// What shows a picker page in place of its contents.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,6 +38,8 @@ pub struct ColorPage {
     pub name: String,
     /// The color has an alpha.
     pub alpha: bool,
+    /// The page is in a card beside the dock.
+    pub beside: bool,
     /// The color when the page opened.
     pub old: [u8; 4],
     /// The color now.
@@ -50,6 +59,11 @@ pub struct ColorPages {
     /// open a page.
     pub host: Option<Host>,
     pub open: Option<ColorPage>,
+    /// The room of a card at the left of the dock in this frame, or `None`
+    /// if a page in the dock takes the place of its panel.
+    pub room: Option<egui::Rect>,
+    /// The recent colors, for the card beside the dock.
+    pub recent: Vec<[u8; 4]>,
     /// The colors of the pages that closed with a new color, for the recent
     /// colors.
     picked: Vec<[u8; 4]>,
@@ -75,6 +89,7 @@ impl ColorPages {
             key,
             name: name.to_owned(),
             alpha,
+            beside: self.room.is_some() && matches!(host, Host::Panel(_)),
             old: color,
             color,
             pending: None,
@@ -119,10 +134,12 @@ impl ColorPages {
     }
 }
 
-/// The head of a panel: the picker page while the panel shows one, with the
-/// head of the old page inside it, and else `inner`.
+/// The head of a panel: the picker page while the panel shows one in place
+/// of its contents, with the head of the old page inside it, and else
+/// `inner`.
 pub fn head(state: &AppState, inner: Head) -> Head {
-    let Some(page) = state.pad.color_page.of(Host::Panel(inner.panel)) else {
+    let page = state.pad.color_page.of(Host::Panel(inner.panel));
+    let Some(page) = page.filter(|page| !page.beside) else {
         return inner;
     };
     let back = match inner.title.is_empty() {
@@ -188,6 +205,61 @@ pub fn page_with(
     }
 }
 
+/// The end of a color row with the id `key`, whose response is `row`: a
+/// tap on the row opens its page, or closes the page beside the dock, and
+/// the row draws the card of its page beside the dock. Returns the color
+/// that the page picked, which the row applies.
+pub fn field(
+    ui: &egui::Ui,
+    controls: &mut Controls,
+    pages: &mut ColorPages,
+    (key, name): (egui::Id, &str),
+    (color, alpha): ([u8; 4], bool),
+    row: &egui::Response,
+) -> Option<[u8; 4]> {
+    if row.clicked() {
+        if pages.is_open(key) {
+            pages.close();
+        } else if pages.open(key, name, color, alpha) {
+            widgets::close_keypad(ui.ctx());
+        }
+    }
+    card(ui.ctx(), controls, pages, key, row.rect);
+    pages.row(key, color)
+}
+
+/// Draws the card of the page of the row `key` beside the dock, if the page
+/// is open there. `row` is the rect of the row. A press outside the card
+/// and the row closes the page.
+fn card(
+    ctx: &egui::Context,
+    controls: &mut Controls,
+    pages: &mut ColorPages,
+    key: egui::Id,
+    row: egui::Rect,
+) {
+    let Some(room) = pages.room else {
+        return;
+    };
+    if !pages
+        .open
+        .as_ref()
+        .is_some_and(|p| p.beside && p.key == key)
+    {
+        return;
+    }
+    let recent = std::mem::take(&mut pages.recent);
+    let shown = popover::show_beside(ctx, CARD_KEY, row, room, CARD_WIDTH, |ui| {
+        ui.add_space(popover::PAD);
+        page_with(ui, controls, pages, &recent);
+        ui.add_space(popover::PAD);
+    });
+    pages.recent = recent;
+    if shown.closed {
+        pages.close();
+    }
+}
+
 /// Runs `f` in a child of `ui` that does not show and does not take input,
 /// with controls that the frame does not keep.
 pub fn hidden(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui, &mut Controls)) {
@@ -206,17 +278,19 @@ pub fn close(state: &mut AppState) {
 }
 
 /// Ends the frame of the picker page: closes a page whose row did not run
-/// in this frame, closes the keypad of a page that closed, scrolls a new
-/// page of a panel to its top, and adds the colors of the closed pages to
-/// the recent colors.
+/// in this frame, or whose card has no room beside the dock now, closes
+/// the keypad of a page that closed, scrolls a new page in a panel to its
+/// top, and adds the colors of the closed pages to the recent colors.
 pub fn frame(ctx: &egui::Context, state: &mut AppState) {
     let pages = &mut state.pad.color_page;
     pages.host = None;
+    let room = pages.room.take();
     match pages.open.as_mut() {
-        Some(page) if !page.seen => pages.close(),
+        Some(page) if !page.seen || (page.beside && room.is_none()) => pages.close(),
         Some(page) => {
             page.seen = false;
-            if std::mem::take(&mut page.fresh) && matches!(page.host, Host::Panel(_)) {
+            let in_panel = matches!(page.host, Host::Panel(_)) && !page.beside;
+            if std::mem::take(&mut page.fresh) && in_panel {
                 state.pad.dock_ui.scroll_top = Some(COLOR_PAGE_KEY);
             }
         }

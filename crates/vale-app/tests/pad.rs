@@ -9044,11 +9044,12 @@ fn a_new_ramp_is_built_color_by_color() {
     type_text(&mut h, RAMP_NAME, "Zones");
     tap(&mut h, QUALITATIVE);
 
-    // A tap on a swatch selects its row and opens the picker page.
+    // A tap on a swatch selects its row and opens the picker beside the
+    // dock.
     tap(&mut h, &color_name(1));
     assert_eq!(h.state().ramp_draft.as_ref().unwrap().selected, Some(1));
-    assert!(control(&h, &color_name(1)).is_none());
-    assert!(control(&h, "Back to New ramp").is_some());
+    assert!(control(&h, &color_name(1)).is_some());
+    assert!(h.state().pad.color_page.open.as_ref().unwrap().beside);
     type_keys(&mut h, &format!("{} hex", color_name(1)), "336699");
     assert_eq!(
         h.state().ramp_draft.as_ref().unwrap().colors[1],
@@ -10125,9 +10126,16 @@ fn the_hillshade_sliders_set_the_light_height_and_the_relief() {
     }
 }
 
-/// Closes the picker page of a color with its back button.
+/// Closes the picker of a color: the card beside the dock with a second
+/// tap on its row, which does not move, and a page with its back button.
 fn close_picker(h: &mut Pad) {
-    assert!(h.state().pad.color_page.open.is_some(), "no picker page");
+    let page = h.state().pad.color_page.open.as_ref().expect("no picker");
+    if page.beside {
+        let row = page.name.clone();
+        tap(h, &row);
+        assert!(h.state().pad.color_page.open.is_none(), "{row}");
+        return;
+    }
     // A card is above its panel, so the back button of a card is the last.
     let back = (h.state().pad.controls.iter())
         .rfind(|c| c.name.starts_with("Back to "))
@@ -10140,8 +10148,8 @@ fn close_picker(h: &mut Pad) {
 fn a_color_row_opens_the_picker_page_in_its_panel_and_back_keeps_the_scroll() {
     use raster::{HILLSHADE_COLOR, HILLSHADE_RELIEF};
     let (hue, shade) = ("Shade color hue", "Shade color shade");
-    // A wide pad has a dock, and a phone has a sheet.
-    for size in [BOARDS[0], BOARDS[3]] {
+    // A compact screen has a sheet.
+    for size in [BOARDS[2], BOARDS[3]] {
         let what = format!("{size:?}");
         let (mut h, height) = hillshade_page(size);
         scroll_to(&mut h, HILLSHADE_COLOR);
@@ -10168,6 +10176,64 @@ fn a_color_row_opens_the_picker_page_in_its_panel_and_back_keeps_the_scroll() {
             h.state().recent_colors.list().first(),
             Some(&[r, g, b, 255])
         );
+    }
+}
+
+#[test]
+fn a_color_row_opens_the_picker_beside_the_dock() {
+    use raster::{HILLSHADE_COLOR, HILLSHADE_RELIEF};
+    use vale_app::ui::pad::popover;
+    let (hue, shade) = ("Shade color hue", "Shade color shade");
+    for size in [BOARDS[0], BOARDS[1]] {
+        let what = format!("{size:?}");
+        let (mut h, height) = hillshade_page(size);
+        scroll_to(&mut h, HILLSHADE_COLOR);
+        let dock = panel(&h, Panel::Layers).unwrap();
+        let row = control(&h, HILLSHADE_COLOR).unwrap();
+        let relief = control(&h, HILLSHADE_RELIEF).unwrap();
+        tap(&mut h, HILLSHADE_COLOR);
+        assert!(h.state().pad.color_page.open.is_some(), "{what}");
+        let card = popover::rect(&h.ctx).expect("a card");
+        assert!(card.right() <= dock.left(), "{what}: {card:?} {dock:?}");
+        // The card is centered on the row, or as near to it as the screen
+        // allows.
+        let mid = (card.center().y - row.center().y).abs() < 1.0;
+        let bottom = card.bottom() > size.1 - BANDS.1 - 16.0;
+        assert!(mid || bottom, "{what}: {card:?} {row:?}");
+        assert!(
+            card.top() < row.top() && row.bottom() < card.bottom(),
+            "{what}"
+        );
+        assert!(control(&h, hue).is_some_and(|r| card.contains_rect(r)));
+        // The panel does not change, and no back button shows.
+        assert_eq!(control(&h, HILLSHADE_COLOR), Some(row), "{what}");
+        assert_eq!(control(&h, HILLSHADE_RELIEF), Some(relief), "{what}");
+        assert!(control(&h, "Back to Hillshade").is_none(), "{what}");
+        check_controls(&h, &format!("{what}: the picker card"));
+
+        let square = control(&h, shade).unwrap();
+        finger_tap(&mut h, square.right_top() + vec2(-4.0, 4.0));
+        let color = hillshade_of(&h, height).color;
+        assert_ne!(color, [0, 0, 0], "{what}");
+        assert!(control(&h, hue).is_some(), "{what}");
+
+        // A tap on the canvas, outside the card and the row, closes it.
+        let left = h.state().pad.rects.unwrap().column_right;
+        assert!(card.left() > left + 20.0, "{what}: {card:?}");
+        finger_tap(&mut h, pos2((left + card.left()) / 2.0, card.center().y));
+        assert!(h.state().pad.color_page.open.is_none(), "{what}");
+        assert!(control(&h, hue).is_none(), "{what}");
+        assert_eq!(control(&h, HILLSHADE_COLOR), Some(row), "{what}");
+        assert_eq!(hillshade_of(&h, height).color, color, "{what}");
+        let [r, g, b] = color;
+        let recent = h.state().recent_colors.list().first().copied();
+        assert_eq!(recent, Some([r, g, b, 255]), "{what}");
+
+        // A second tap on the row closes it too.
+        tap(&mut h, HILLSHADE_COLOR);
+        assert!(control(&h, hue).is_some(), "{what}");
+        tap(&mut h, HILLSHADE_COLOR);
+        assert!(control(&h, hue).is_none(), "{what}");
     }
 }
 
@@ -10302,7 +10368,7 @@ fn scroll_to(h: &mut Pad, name: &str) {
     for _ in 0..16 {
         let card = scroll_part(h, panel(h, Panel::Layers).unwrap());
         let inside = |rect: Rect| card.shrink2(vec2(0.0, 40.0)).contains_rect(rect);
-        if control(h, name).is_some_and(inside) {
+        if control(h, name).is_some_and(|r| inside(r) || in_popover(h, r)) {
             return;
         }
         // A short sheet shows little of the panel, so each drag is short.
@@ -10310,6 +10376,13 @@ fn scroll_to(h: &mut Pad, name: &str) {
         let from = pos2(card.left() + 6.0, card.bottom() - 30.0);
         drag(h, from, from - vec2(0.0, step), None);
     }
+}
+
+/// True if `rect` is inside the open popover, for example the picker of a
+/// color beside the dock, which does not scroll with the panel.
+fn in_popover(h: &Pad, rect: Rect) -> bool {
+    use vale_app::ui::pad::popover;
+    popover::rect(&h.ctx).is_some_and(|card| card.contains_rect(rect))
 }
 
 /// The part of a panel that scrolls. On a phone, the rows of the tools are
@@ -13156,11 +13229,17 @@ fn no_color_row_opens_a_picker_between_its_rows() {
         let mut h = pad(size);
         open_rule(&mut h, "Land", "Default");
         scroll_to_control(&mut h, STROKE_COLOR);
+        let rows = [STROKE_COLOR, STROKE_WIDTH, FILL_COLOR].map(|name| control(&h, name));
         tap(&mut h, STROKE_COLOR);
-        // The page takes the place of all the rows of the rule.
         assert!(control(&h, &hue).is_some(), "{what}");
-        for name in [STROKE_COLOR, STROKE_WIDTH, FILL_COLOR] {
-            assert!(control(&h, name).is_none(), "{what}: {name}");
+        let compact = h.state().pad.rects.unwrap().class == WidthClass::Compact;
+        for (name, rect) in [STROKE_COLOR, STROKE_WIDTH, FILL_COLOR].iter().zip(rows) {
+            match compact {
+                // The page takes the place of all the rows of the rule.
+                true => assert!(control(&h, name).is_none(), "{what}: {name}"),
+                // The card beside the dock does not move a row.
+                false => assert_eq!(control(&h, name), rect, "{what}: {name}"),
+            }
         }
         close_picker(&mut h);
         assert!(control(&h, &hue).is_none(), "{what}");
@@ -25037,5 +25116,19 @@ fn manual_band_card_pictures() {
         screenshot::save(&mut h, &format!("band-card-line-{tag}"));
         swipe_band(&mut h, index + 1);
         screenshot::save(&mut h, &format!("band-card-two-{tag}"));
+    }
+}
+
+/// Pictures of the picker of the shade color of the hillshade: beside the
+/// dock on an iPad, and as a page of the sheet on a phone.
+#[test]
+fn manual_color_picker_pictures() {
+    use raster::HILLSHADE_COLOR;
+    for size in [BOARDS[0], BOARDS[1], BOARDS[3]] {
+        let tag = format!("{}x{}", size.0, size.1);
+        let (mut h, _) = hillshade_page(size);
+        scroll_to(&mut h, HILLSHADE_COLOR);
+        tap(&mut h, HILLSHADE_COLOR);
+        screenshot::save(&mut h, &format!("color-picker-{tag}"));
     }
 }

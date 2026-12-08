@@ -613,7 +613,7 @@ fn scroll_to(h: &mut Pad, name: &str) {
     for _ in 0..16 {
         let card = h.state().atlas.panel_rect.unwrap();
         let inside = |rect: Rect| visible(card).contains_rect(rect);
-        if control(h, name).is_some_and(inside) {
+        if control(h, name).is_some_and(|r| inside(r) || in_popover(h, r)) {
             return;
         }
         // A short sheet scrolls by less than its height, so no row skips
@@ -622,6 +622,13 @@ fn scroll_to(h: &mut Pad, name: &str) {
         let from = pos2(card.left() + 6.0, card.bottom() - 60.0);
         drag(h, from, from - vec2(0.0, d), Input::Finger);
     }
+}
+
+/// True if `rect` is inside the open popover, for example the picker of a
+/// color beside the dock, which does not scroll with the panel.
+fn in_popover(h: &Pad, rect: Rect) -> bool {
+    use vale_app::ui::pad::popover;
+    popover::rect(&h.ctx).is_some_and(|card| card.contains_rect(rect))
 }
 
 /// The part of a panel that shows its rows: below its header, and above
@@ -636,7 +643,7 @@ fn nudge_up_to(h: &mut Pad, name: &str) {
     for _ in 0..12 {
         let card = h.state().atlas.panel_rect.unwrap();
         let inside = |rect: Rect| visible(card).contains_rect(rect);
-        if control(h, name).is_some_and(inside) {
+        if control(h, name).is_some_and(|r| inside(r) || in_popover(h, r)) {
             return;
         }
         let from = pos2(card.left() + 6.0, card.bottom() - 120.0);
@@ -651,7 +658,7 @@ fn scroll_up_to(h: &mut Pad, name: &str) {
     for _ in 0..8 {
         let card = h.state().atlas.panel_rect.unwrap();
         let inside = |rect: Rect| card.shrink2(vec2(0.0, 40.0)).contains_rect(rect);
-        if control(h, name).is_some_and(inside) {
+        if control(h, name).is_some_and(|r| inside(r) || in_popover(h, r)) {
             return;
         }
         // Below the header, the back row, and the rows that do not scroll,
@@ -2808,28 +2815,41 @@ fn two_frames_of_one_map_have_their_own_graticule() {
 
 #[test]
 fn no_color_row_opens_a_picker_between_its_rows() {
-    let mut h = inset_pad(BOARDS[0]);
-    scroll_to(&mut h, GRATICULE_COLOR);
-    tap(&mut h, GRATICULE_COLOR);
-    assert!(control(&h, &format!("{GRATICULE_COLOR} hue")).is_some());
-    for name in [GRATICULE_COLOR, &field(GRATICULE_WIDTH), EDGE_LABELS] {
-        assert!(control(&h, name).is_none(), "{name}");
-    }
-    close_picker(&mut h);
-    assert!(control(&h, GRATICULE_COLOR).is_some());
+    use vale_app::ui::pad::geometry::WidthClass;
+    // A compact screen shows the page in place of the rows. A wider
+    // screen shows the card beside the dock, and no row moves.
+    let check = |h: &mut Pad, color: &str, names: [&str; 3]| {
+        let rows = names.map(|name| control(h, name));
+        tap(h, color);
+        assert!(control(h, &format!("{color} hue")).is_some(), "{color}");
+        let compact = h.state().pad.rects.unwrap().class == WidthClass::Compact;
+        for (name, rect) in names.iter().zip(rows) {
+            match compact {
+                true => assert!(control(h, name).is_none(), "{name}"),
+                false => assert_eq!(control(h, name), rect, "{name}"),
+            }
+        }
+        close_picker(h);
+        assert!(control(h, color).is_some(), "{color}");
+    };
+    for size in [BOARDS[0], BOARDS[3]] {
+        let mut h = inset_pad(size);
+        scroll_to(&mut h, GRATICULE_COLOR);
+        let width = field(GRATICULE_WIDTH);
+        check(
+            &mut h,
+            GRATICULE_COLOR,
+            [GRATICULE_COLOR, &width, EDGE_LABELS],
+        );
 
-    // A color of the leader line of a label class.
-    let (mut h, _) = land_pad(BOARDS[0]);
-    open_leader_page(&mut h);
-    scroll_tap(&mut h, MATCH_TEXT);
-    scroll_to(&mut h, COLOR);
-    tap(&mut h, COLOR);
-    assert!(control(&h, &format!("{COLOR} hue")).is_some());
-    for name in [COLOR, MATCH_TEXT, &value_of(LINE_WIDTH)] {
-        assert!(control(&h, name).is_none(), "{name}");
+        // A color of the leader line of a label class.
+        let (mut h, _) = land_pad(size);
+        open_leader_page(&mut h);
+        scroll_tap(&mut h, MATCH_TEXT);
+        scroll_to(&mut h, COLOR);
+        let width = value_of(LINE_WIDTH);
+        check(&mut h, COLOR, [COLOR, MATCH_TEXT, &width]);
     }
-    close_picker(&mut h);
-    assert!(control(&h, COLOR).is_some());
 }
 
 #[test]
@@ -7261,9 +7281,16 @@ fn pick_color(h: &mut Pad, name: &str) {
     close_picker(h);
 }
 
-/// Closes the picker page of a color with its back button.
+/// Closes the picker of a color: the card beside the dock with a second
+/// tap on its row, which does not move, and a page with its back button.
 fn close_picker(h: &mut Pad) {
-    assert!(h.state().pad.color_page.open.is_some(), "no picker page");
+    let page = h.state().pad.color_page.open.as_ref().expect("no picker");
+    if page.beside {
+        let row = page.name.clone();
+        tap(h, &row);
+        assert!(h.state().pad.color_page.open.is_none(), "{row}");
+        return;
+    }
     let back = (h.state().pad.controls.iter())
         .find(|c| c.name.starts_with("Back to "))
         .map(|c| c.name.clone())

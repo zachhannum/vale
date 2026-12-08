@@ -7,7 +7,7 @@ use super::geometry::TOUCH;
 use super::icons::Icon;
 use super::theme;
 use super::widgets::{self, Controls, PANEL_ROW};
-use super::{Page, raster};
+use super::{Page, color_page, raster};
 use crate::ramps::DraftFrom;
 use crate::ui::AppState;
 
@@ -146,14 +146,14 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         let key = egui::Id::new(("ramp color", i));
         let pages = &mut state.pad.color_page;
         let color = widgets::opaque(draft.colors[i]);
-        if let Some([r, g, b, _]) = pages.row(key, color) {
-            draft.colors[i] = [r, g, b];
-        }
-        if widgets::tap_area(ui, controls, area, &color_name(i), true).clicked() {
+        let name = color_name(i);
+        let tap = widgets::tap_area(ui, controls, area, &name, true);
+        if tap.clicked() {
             draft.selected = Some(i);
-            if pages.open(key, &color_name(i), color, false) {
-                widgets::close_keypad(ui.ctx());
-            }
+        }
+        let picked = color_page::field(ui, controls, pages, (key, &name), (color, false), &tap);
+        if let Some([r, g, b, _]) = picked {
+            draft.colors[i] = [r, g, b];
         }
         let swatch = Rect::from_center_size(pos2(left + 28.0, area.center().y), vec2(40.0, 28.0));
         let [r, g, b] = draft.colors[i];

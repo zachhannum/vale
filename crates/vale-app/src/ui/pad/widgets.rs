@@ -495,8 +495,8 @@ pub fn mixed_color_row(
     row
 }
 
-/// A color row that opens the picker page of the color in place of the
-/// contents of its panel or card. `key` tells the row apart from the other
+/// A color row that opens the picker page of the color, as
+/// [`super::color_page`] tells. `key` tells the row apart from the other
 /// rows of the same name. Without `alpha`, the page keeps the color opaque.
 /// Returns the color that the page picked.
 pub fn color_field(
@@ -509,12 +509,8 @@ pub fn color_field(
     alpha: bool,
 ) -> Option<[u8; 4]> {
     let key = egui::Id::new(key);
-    let picked = pages.row(key, color);
-    let row = color_row(ui, controls, name, color, false);
-    if row.clicked() && pages.open(key, name, color, alpha) {
-        close_keypad(ui.ctx());
-    }
-    picked
+    let row = color_row(ui, controls, name, color, pages.is_open(key));
+    super::color_page::field(ui, controls, pages, (key, name), (color, alpha), &row)
 }
 
 /// The color field of [`color_field`] for a color that is different in the
@@ -530,12 +526,8 @@ pub fn mixed_color_field(
     alpha: bool,
 ) -> Option<[u8; 4]> {
     let key = egui::Id::new(key);
-    let picked = pages.row(key, color);
-    let row = mixed_color_row(ui, controls, name, false);
-    if row.clicked() && pages.open(key, name, color, alpha) {
-        close_keypad(ui.ctx());
-    }
-    picked
+    let row = mixed_color_row(ui, controls, name, pages.is_open(key));
+    super::color_page::field(ui, controls, pages, (key, name), (color, alpha), &row)
 }
 
 /// An opaque color with the red, green, and blue of `rgb`.

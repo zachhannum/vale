@@ -178,6 +178,9 @@ pub fn show(
     footer: Footer<'_>,
 ) {
     if rects.class != WidthClass::Compact {
+        let room = popover::beside_room(ctx, rects.dock, color_page::CARD_WIDTH);
+        state.pad.color_page.room = room;
+        state.pad.color_page.recent = color_page::recent(state);
         let grip = !state.pad.panels_menu;
         shell::show(ctx, state, controls, &area(rects), grip);
         return;

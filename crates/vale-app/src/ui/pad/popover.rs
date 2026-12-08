@@ -1,5 +1,6 @@
-//! A popover: a card under a control, which grows out of the control. A
-//! press outside the popover and its control closes it.
+//! A popover: a card under a control, or beside the dock at the side of a
+//! row, which grows out of the control. A press outside the popover and its
+//! control closes it.
 
 use eframe::egui::{self, Color32, Rect, Sense, pos2, vec2};
 
@@ -88,6 +89,34 @@ pub fn place(anchor: Rect, size: egui::Vec2, room: Rect) -> (Rect, bool) {
     (Rect::from_min_size(pos2(x, y), vec2(width, height)), below)
 }
 
+/// The card of a popover of `size` beside `anchor`, at the right of
+/// `room`, and the place that it grows from. The card is vertically
+/// centered on the anchor, inside the room. A card that is wider or higher
+/// than the room gets its width or its height.
+pub fn place_beside(anchor: Rect, size: egui::Vec2, room: Rect) -> (Rect, egui::Pos2) {
+    let width = size.x.min(room.width());
+    let height = size.y.min(room.height());
+    let top = (anchor.center().y - height / 2.0).min(room.bottom() - height);
+    let rect = Rect::from_min_size(
+        pos2(room.right() - width, top.max(room.top())),
+        vec2(width, height),
+    );
+    let y = anchor.center().y.min(rect.bottom() - ORIGIN_EDGE);
+    let tip = pos2(
+        rect.right(),
+        y.max(rect.top() + ORIGIN_EDGE).min(rect.bottom()),
+    );
+    (rect, tip)
+}
+
+/// The room of a popover of `width` at the left of `dock`, or `None` if
+/// the screen has no room for it there.
+pub fn beside_room(ctx: &egui::Context, dock: Rect, width: f32) -> Option<Rect> {
+    let mut room = room(ctx, dock);
+    room.max.x = room.max.x.min(dock.left() - GAP);
+    (room.width() >= width && room.height() >= SIDE_MIN).then_some(room)
+}
+
 /// The least height of a popover beside its control: two rows. With less
 /// room on both sides, the popover covers its control.
 const SIDE_MIN: f32 = 2.0 * 48.0;
@@ -145,14 +174,7 @@ pub fn show(
     add_contents: impl FnOnce(&mut egui::Ui),
 ) -> Shown {
     let id = egui::Id::new(key);
-    let height: f32 = ctx.data(|d| d.get_temp(id.with("height"))).unwrap_or(240.0);
-    let (rect, below) = place(anchor, vec2(width, height), room(ctx, anchor));
-    let pressed = ctx.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed()));
-    let closed = pressed.is_some_and(|p| !rect.contains(p) && !anchor.contains(p));
-    token_field::keep_focus(ctx, rect);
-    let pass = ctx.cumulative_pass_nr();
-    ctx.data_mut(|d| d.insert_temp(rect_id(), (pass, rect)));
-
+    let (rect, below) = place(anchor, vec2(width, height(ctx, id)), room(ctx, anchor));
     // The card grows from the edge next to its control.
     let tip = pos2(
         anchor
@@ -161,6 +183,50 @@ pub fn show(
             .clamp(rect.left() + ORIGIN_EDGE, rect.right() - ORIGIN_EDGE),
         if below { rect.top() } else { rect.bottom() },
     );
+    card(ctx, id, anchor, rect, tip, add_contents)
+}
+
+/// The popover of [`show`] at the left of `room`, beside the row `anchor`,
+/// as [`place_beside`] places it. `room` is from [`beside_room`].
+pub fn show_beside(
+    ctx: &egui::Context,
+    key: &str,
+    anchor: Rect,
+    room: Rect,
+    width: f32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) -> Shown {
+    let id = egui::Id::new(key);
+    let (rect, tip) = place_beside(anchor, vec2(width, height(ctx, id)), room);
+    card(ctx, id, anchor, rect, tip, add_contents)
+}
+
+/// The height of the contents of the popover `id` in the last frame.
+fn height(ctx: &egui::Context, id: egui::Id) -> f32 {
+    ctx.data(|d| d.get_temp(id.with("height"))).unwrap_or(240.0)
+}
+
+/// Draws the popover `id` of the control `anchor` at `rect`, growing from
+/// `tip`.
+fn card(
+    ctx: &egui::Context,
+    id: egui::Id,
+    anchor: Rect,
+    rect: Rect,
+    tip: egui::Pos2,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) -> Shown {
+    let height = height(ctx, id);
+    let pressed = ctx.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed()));
+    // The edit menu of a field in the popover is a part of the popover.
+    let menu = widgets::edit_menu_rect(ctx);
+    let closed = pressed.is_some_and(|p| {
+        !rect.contains(p) && !anchor.contains(p) && !menu.is_some_and(|m| m.contains(p))
+    });
+    token_field::keep_focus(ctx, rect);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(rect_id(), (pass, rect)));
+
     let grow = widgets::grow(ctx, egui::LayerId::new(egui::Order::Tooltip, id), tip);
     // The popover has a layer of its own, and the safe area does not cut
     // it.
@@ -245,5 +311,26 @@ mod tests {
         let narrow = Rect::from_min_max(pos2(8.0, 32.0), pos2(300.0, 492.0));
         let (rect, _) = place(chip, size, narrow);
         assert_eq!(rect.x_range(), narrow.x_range());
+    }
+
+    #[test]
+    fn popover_beside_is_centered_on_its_row() {
+        let room = Rect::from_min_max(pos2(8.0, 32.0), pos2(845.0, 820.0));
+        let size = vec2(320.0, 500.0);
+        let row = Rect::from_min_size(pos2(870.0, 400.0), vec2(300.0, 44.0));
+        let (rect, tip) = place_beside(row, size, room);
+        assert_eq!(rect.right(), room.right());
+        assert_eq!(rect.size(), size);
+        assert_eq!(rect.center().y, row.center().y);
+        assert_eq!(tip, pos2(rect.right(), row.center().y));
+        // Near the top, the card stays in the room, and the tip stays at
+        // the row.
+        let row = row.translate(vec2(0.0, -300.0));
+        let (rect, tip) = place_beside(row, size, room);
+        assert_eq!(rect.top(), room.top());
+        assert_eq!(tip.y, row.center().y);
+        // A card higher than the room gets its height.
+        let (rect, _) = place_beside(row, vec2(320.0, 2000.0), room);
+        assert_eq!(rect.y_range(), room.y_range());
     }
 }
