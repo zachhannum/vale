@@ -464,7 +464,8 @@ pub fn diffuse_reflectance(x: f64) -> f64 {
 /// above it many times: `r + t t* a / (1 − r* a)` (the adding method, Liou
 /// 2002, section 3.5). A cloud over snow adds less than over the sea.
 pub fn planetary_albedo(cloud: f64, r: f64, diffuse: f64, air: f64, surface: f64) -> f64 {
-    let column = |up: f64, down: f64| up + (1.0 - up) * (1.0 - down) * surface / (1.0 - down * surface);
+    let column =
+        |up: f64, down: f64| up + (1.0 - up) * (1.0 - down) * surface / (1.0 - down * surface);
     let layer = |c: f64| 1.0 - (1.0 - c) * (1.0 - air);
     cloud * column(layer(r), layer(diffuse)) + (1.0 - cloud) * column(air, air)
 }
@@ -1095,7 +1096,11 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         let lasting: Vec<f64> = (0..cells)
             .map(|i| {
                 let year = (0..12).map(|m| temp.sea_level_k[m][i]).sum::<f64>() / 12.0;
-                if s.land[i] { 0.0 } else { stratified[i] * perennial_ice(year) }
+                if s.land[i] {
+                    0.0
+                } else {
+                    stratified[i] * perennial_ice(year)
+                }
             })
             .collect();
         let t_sl: [Vec<f64>; 12] = std::array::from_fn(|m| {

@@ -57,7 +57,13 @@ pub fn current_anomaly(p: &Planet, tune: &Tune, u: &[Vector], t: &[f64]) -> Vec<
     // The gyres: the current less the zonal mean of its meridional part,
     // which is the Ekman drift of the subtropical cells.
     let north: Vec<f64> = (0..cells)
-        .map(|i| if s.land[i] { f64::NAN } else { dot(u[i], p.north[i]) })
+        .map(|i| {
+            if s.land[i] {
+                f64::NAN
+            } else {
+                dot(u[i], p.north[i])
+            }
+        })
         .collect();
     let drift = zonal_sea(p, &north);
     let u: Vec<Vector> = (0..cells)
