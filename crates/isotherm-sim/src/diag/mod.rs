@@ -1660,6 +1660,9 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     });
     field(Output::Snowfall, &|m, i| water[m].snowfall[i]);
     field(Output::Humidity, &|m, i| {
+        if std::env::var("DIAG_W").is_ok() {
+            return water[m].column[i];
+        }
         if std::env::var("DIAG_RH").is_ok() {
             return water[m].column[i] / water[m].saturation[i];
         }
