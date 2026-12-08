@@ -646,7 +646,10 @@ impl IsothermApp {
             let text = egui::RichText::new(NEEDS_RUN)
                 .font(theme::body())
                 .color(theme::MUTE);
-            ui.add(egui::Label::new(text).wrap());
+            let inset = theme::ROW_INSET as i8;
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(inset, 0))
+                .show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
             ui.add_space(8.0);
         }
         heading(ui, super::QUALITY);
