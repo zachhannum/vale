@@ -62,7 +62,7 @@ The phase table in `docs/DESIGN.md` gives the order of the work after that. When
 
 Isotherm is in its phase 0, the specification and the skeleton. The phase table in `docs/isotherm/DESIGN.md` gives the order of the work. The GitHub issues of Isotherm have the label `isotherm`. When a phase is done, update this section.
 
-The app `isotherm-app` opens the world of the last run, at its last view. On the first start, it opens the start screen, which lists the world files with a picture of each globe. On the start screen, "New world…" makes a world from a heightmap image, a Vale project, or the sample world. The Worlds button of a world opens the start screen. On iOS, the worlds are in a local folder and in iCloud Drive. A world opens in one workspace: the section rail and its cards at the left, the globe and the month bar at the center, and the dock with the panels Legend, Layers, Point, and Run at the right. The run capsule at the top starts, pauses, and restarts the run. This command opens the window:
+The app `isotherm-app` opens the world of the last run, at its last view. On the first start, it opens the start screen, which lists the world files with a picture of each globe. On the start screen, "New world…" makes a world from a heightmap image, a Vale project, or the sample world. The Worlds button of a world opens the start screen. On iOS, the worlds are in a local folder and in iCloud Drive. A world opens in one workspace: the section rail and its cards at the left, the globe and the month bar at the center, and the dock with the panels Legend, Layers, Point, and Run at the right. A world shows its diagnostic climate first. The diagnostic climate has no time steps and takes seconds on the CPU. A tidally locked planet and a slow rotator have only the run. The run capsule at the top starts, pauses, and restarts the run. This command opens the window:
 
 ```sh
 cargo run --release -p isotherm-app
@@ -92,7 +92,13 @@ A run uses the energy balance of tier 1, and the statistical-dynamical air, wate
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 10
 ```
 
-This command runs the Earth preset at grid 32, as the CI job does. It prints the checks against observations and the Köppen score. `scripts/isotherm-data/` has the scripts that make the terrain of the preset and the reference values. The section "Testing a change of the model" of `docs/isotherm/DESIGN.md` gives the runs before a PR that changes the model:
+This command computes the diagnostic climate of the Earth preset at grid 32, as the CI job does. It prints the checks against observations and the Köppen score. `scripts/isotherm-data/` has the scripts that make the terrain of the preset and the reference values. The section "Testing a change of the model" of `docs/isotherm/DESIGN.md` gives the runs before a PR that changes the model:
+
+```sh
+cargo run --release -p isotherm-app -- --preset earth --grid 32 --score-observations --score-koppen
+```
+
+This command runs the Earth preset for 30 years and scores the run, as the CI job also does:
 
 ```sh
 cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-observations --score-koppen

@@ -105,6 +105,8 @@ The table lists the parts that Isotherm uses, and the parts that it copies as a 
 
 The model runs on a cube-sphere grid. A cube sphere is a cube whose six faces are pressed onto the sphere. It has no pole singularity, and its cells are close to equal in area. The grid has the layout of the cube map of `vale-terrain`, so a cell of the model is a texel of a cube map of the same size.
 
+The app has two climates. The diagnostic climate gives the twelve monthly means with no time steps, in seconds on the CPU. Each of its stages uses the results of the stages before it: the temperature, the air masses, the pressure and the wind, the currents, and the water. The section "Diagnostic climate" of `docs/isotherm/SCIENCE.md` gives its equations and sources. The SD run steps the model through the years until the climate is stable. The tiers below describe the SD run.
+
 ### Grid, time step, and memory
 
 The simulation runs on a grid of 32 cells on each face. A finishing step brings the monthly results to a finer grid. The quality setting gives the number of cells on each face of that finishing grid: 32 (Coarse), 64 (Medium), 128 (Fine), or 256 (Finest). The finishing grid is never finer than the terrain. At Coarse, the finishing grid is the simulation grid, and the step does nothing. A new world starts at Fine, or at the finest quality below it that fits in memory. The world file saves the quality, and the world opens at it if it fits in memory. A change of the quality keeps the result of the run, and the finishing step gives its values again. A world file can hold the saved result of a run at 64, 128, or 256. The world opens and shows that result, and a new run uses the SD model at 32. The methods of the model are the current choices. They change with evidence.
@@ -277,19 +279,20 @@ The checks compare the cells, not the zonal means, because a zonal mean hides th
 
 ### Testing a change of the model
 
-CI runs the fast tier, the UI tier, and the Earth checks at the simulation grid. The SD run is deterministic on the CPU, so a check has no margin: it fails if it gets worse than its last value, or if it misses a first target that its last value met.
+CI runs the fast tier, the UI tier, and the Earth checks of the diagnostic climate and of the SD run at the simulation grid. The SD run is deterministic on the CPU, so a check has no margin: it fails if it gets worse than its last value, or if it misses a first target that its last value met.
 
 Test a change of the model with these runs:
 
-- After each change, run the Earth preset as the CI job does:
+- After each change, run the Earth preset as the CI job does. The first command scores the diagnostic climate, and the second command scores the SD run:
 
   ```sh
+  cargo run --release -p isotherm-app -- --preset earth --grid 32 --score-observations --score-koppen
   cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-observations --score-koppen
   ```
 
 - After a change of the air model, run the other worlds of the gallery.
 
-- Before a PR, make one cold run with `ISOTHERM_UPDATE_LAST=1`. It writes all the values of the run to `crates/isotherm-sim/data/observations/last-<grid>.txt`. Do not mix the values of two runs in one file. The PR lists each check that got worse.
+- Before a PR, make one cold run with `ISOTHERM_UPDATE_LAST=1`. It writes all the values of the run to `crates/isotherm-sim/data/observations/last-<grid>.txt`. The score of the diagnostic climate with `ISOTHERM_UPDATE_LAST=1` writes its values to `last-diag-<grid>.txt`. Do not mix the values of two runs in one file. The PR lists each check that got worse.
 
 A run of the checks with `--warm-start` starts from the last state of the same world, in `target/isotherm/warm`.
 
@@ -407,16 +410,24 @@ Each preset has the perihelion of the Earth, 282.9°. The Earth values of the ti
 
 ### Run
 
+A world shows its diagnostic climate first. The app computes it when the world opens and after each change of a setting, on a worker thread. During a drag of a slider, nothing starts. The computation starts 0.5 s after the last change. Until the first result is ready, the globe shows the terrain. After a change, the last result stays, dim, with stripes on the ramp of the legend. The app keeps the results of the last two settings, so an undo shows the result before at once. The world file does not keep the diagnostic climate.
+
+The diagnostic climate applies to a planet whose solar day is at most 10 Earth days and at most a third of a month, and that turns fast enough for the rotation factor of the heat transport. A tidally locked planet, a planet in a 3:2 resonance, and a slow rotator have only the SD run.
+
+The SD run is the option for a more exact climate. "Run climate" in the capsule starts it from its fixed initial state. The diagnostic climate shows until the first year of the run ends. While the run is current, the capsule shows the run. When a change makes the run out of date, the capsule and the globe show the diagnostic climate again.
+
 The run capsule is the only run control. A tap on its text opens the Run panel. A run has no known end, so the capsule shows no progress toward the end of the run. It shows the progress through the current model year: a ring fills from the top, clockwise, with the model days of the year that are done. During a run, the ring is a pill around the estimated time left in the year, for example "3 min". The estimate comes from the time of the last model days, as a mean with a weight that halves over about 21 days. The first model day holds a part of the spin-up, so it is not in the mean. Until the run has an estimate, the ring is around a spinner. The text names the current month of the model year. The text has the width of the longest month, so the capsule keeps its size through the year.
 
 | State | Capsule |
 | --- | --- |
-| No run | "Run climate" |
+| Computing | A spinner and "Computing climate…". The diagnostic climate of the settings is not ready. |
+| Diagnostic | "Diagnostic climate" and "Run climate". The globe shows the diagnostic climate. |
+| No run | "Run climate". The diagnostic climate does not apply. |
 | Preparing | A spinner, "Preparing…", Pause, and Restart. This is the time from the start of a run to the first model day: the build of the model and the spin-up. |
 | Running | The time left in the ring, "Year 14 · June", Pause, and Restart |
 | Paused | Play in the ring, "Paused · year 14 · June", and Restart |
 | Stable | A check mark and "Stable · year 32" |
-| Out of date | An amber dot and "Run" |
+| Out of date | An amber dot and "Run". The diagnostic climate does not apply. |
 | Runaway | A warning sign and "Runaway · year 9". The run stops. This is a result, not an error. |
 | Failed | A warning sign, "Run failed", and "Restart". A tap on the warning sign opens a card with the reason. |
 
@@ -428,7 +439,7 @@ These rules apply to the run:
 - A run starts from a fixed initial state, so the result does not depend on the order of the edits.
 - The month bar selects one of 13 maps of the result: the mean of each month, and the annual mean. It is a control of the view, not of the run. It always works, also during a run. During a run, the globe shows the chosen month of the last finished model year and updates at the end of each model year, and the legend reads "Temperature · July · year 14". A stable result shows the mean of each month over the last years of the run.
 
-Restart discards the run and starts again from year 0. The Run panel holds the quality, the time per year and the time left in the year, the global mean with a chart of each year, and the energy balance (absorbed sunlight and outgoing heat). The time per year is the mean time of the finished model years of the run, from the first one that the app timed in full. The time left in the year is the estimate of the capsule, and shows only while the run goes on. A quality that does not fit in memory is off.
+Restart discards the run and starts again from year 0. While the globe shows the diagnostic climate, the global mean of the Run panel is the mean of the diagnostic climate, and the times and the energy balance show "—". The Run panel holds the quality, the time per year and the time left in the year, the global mean with a chart of each year, and the energy balance (absorbed sunlight and outgoing heat). The time per year is the mean time of the finished model years of the run, from the first one that the app timed in full. The time left in the year is the estimate of the capsule, and shows only while the run goes on. A quality that does not fit in memory is off.
 
 ### Climate panels
 
@@ -460,7 +471,7 @@ On iOS, the app saves the state of the model to the world file once each time it
 
 ### Compact and desktop layouts
 
-Below 600 points, the app has the compact layout of Vale, from `vale-shell`. The globe fills the screen. The top row holds a card with the world menu button and the view button, the run capsule, and a card with undo and the Panels button. The first row of the world menu is "Worlds". The capsule has short texts, for example "Stable". During a run, the text has two lines: the year, and the short name of the month below it. The ring is around Pause or Play, and the capsule has no time left.
+Below 600 points, the app has the compact layout of Vale, from `vale-shell`. The globe fills the screen. The top row holds a card with the world menu button and the view button, the run capsule, and a card with undo and the Panels button. The first row of the world menu is "Worlds". The capsule has short texts, for example "Stable", "Computing…", and "Diagnostic". During a run, the text has two lines: the year, and the short name of the month below it. The ring is around Pause or Play, and the capsule has no time left.
 
 The sheet shows one panel. The open panels are the tabs of its header, and its Close button closes the panel that shows. The Panels menu opens a panel in the sheet. The legend is a panel, as on the iPad. A tap on the text of the capsule opens the Run panel. A drag on the header moves the sheet to one of three places: the full height, the half height, or the title row.
 
@@ -475,6 +486,7 @@ Headless commands run the same crates as the app, as in Vale:
 ```sh
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 30 --export-geojson koppen zones.geojson
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 30
+cargo run --release -p isotherm-app -- --preset earth --grid 32 --score-observations --score-koppen
 cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-observations
 cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-koppen
 cargo run --release -p isotherm-app -- --layout pad --screenshot target/app/pad.png --size 1194x834

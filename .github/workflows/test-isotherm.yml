@@ -93,8 +93,9 @@ jobs:
     name: Check the Earth preset against observations
     # The statistical-dynamical air model runs at the grid of 32.
     # The job fails if a check or the Köppen score gets worse than its last
-    # value in crates/isotherm-sim/data/observations/last-32.txt, or if a
-    # check misses a first target that it met before.
+    # value in crates/isotherm-sim/data/observations/last-32.txt, or in
+    # last-diag-32.txt for the diagnostic climate, or if a check misses a
+    # first target that it met before.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -112,7 +113,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Score the diagnostic climate of the Earth preset
+        run: cargo run --release -p isotherm-app -- --preset earth --grid 32 --score-observations --score-koppen
+
       - name: Run the Earth preset and its checks
+        if: ${{ !cancelled() }}
         run: cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-observations --score-koppen
 
       # The values of each cell, the checks, the report, and the run as a
