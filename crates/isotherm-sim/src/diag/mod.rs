@@ -134,6 +134,11 @@ pub struct Tune {
     pub moisture_wind: f64,
     /// The humidity scale height, in m. Zero takes the one of the planet.
     pub humidity_depth_m: f64,
+    /// The eddy viscosity of the Ekman layer, in m²/s, and the top of the
+    /// layer that the wind across the isobars fills, in m. Zero viscosity
+    /// takes the friction layer.
+    pub ekman_viscosity: f64,
+    pub inflow_top_m: f64,
     /// The smallest eddy diffusivity, in m²/s, and the mixing length of
     /// the eddies, in m.
     pub eddy_min: f64,
@@ -237,6 +242,8 @@ impl Default for Tune {
             polar_sea_deg: 70.0,
             moisture_wind: 1.0,
             humidity_depth_m: 0.0,
+            ekman_viscosity: 5.0,
+            inflow_top_m: 2000.0,
             eddy_min: 2e5,
             eddy_length_m: 5e5,
             rain_hours: 4.0,
@@ -320,6 +327,8 @@ settings!(
     polar_sea_deg,
     moisture_wind,
     humidity_depth_m,
+    ekman_viscosity,
+    inflow_top_m,
     eddy_min,
     eddy_length_m,
     rain_hours,

@@ -88,7 +88,14 @@ struct Transport {
     rows: Vec<Vec<(u32, f64)>>,
 }
 
-fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64], lcl: &[f64]) -> Transport {
+fn transport(
+    p: &Planet,
+    tune: &Tune,
+    input: &MonthInput,
+    k: &[f64],
+    lcl: &[f64],
+    carry: &[f64],
+) -> Transport {
     let s = &p.setup;
     let r = s.radius_m;
     let cells = p.len();
@@ -99,7 +106,7 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64], lcl: &[f64]
     }
     let wind: Vec<_> = (0..cells)
         .map(|i| {
-            let c = cross_carry(p, tune);
+            let c = carry[i];
             let keep = c - 1.0;
             let e = input.east[i] + keep * input.cross_east[i] - c * input.shallow_east[i];
             let n = input.north[i] + keep * input.cross_north[i] - c * input.shallow_north[i];
@@ -173,6 +180,26 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64], lcl: &[f64]
 /// height `H`.
 fn cross_carry(p: &Planet, tune: &Tune) -> f64 {
     1.0 - (-tune.layer_m / humidity_depth(p, tune)).exp()
+}
+
+/// The share of the column water that the wind across the isobars carries
+/// in each cell. That wind fills the Ekman layer of depth `π √(2K/|f|)`
+/// (Holton and Hakim 2013, section 8.4.2), which deepens toward the
+/// equator. The layer ends at the trade inversion, whose base rises to
+/// about 2000 m at the equatorial side of the trades (AMS Glossary, "trade
+/// inversion").
+fn carry_shares(p: &Planet, tune: &Tune) -> Vec<f64> {
+    if tune.ekman_viscosity <= 0.0 {
+        return vec![cross_carry(p, tune); p.len()];
+    }
+    let h = humidity_depth(p, tune);
+    (0..p.len())
+        .map(|i| {
+            let f = (2.0 * p.setup.omega * p.lat[i].sin()).abs().max(1e-12);
+            let depth = std::f64::consts::PI * (2.0 * tune.ekman_viscosity / f).sqrt();
+            1.0 - (-depth.min(tune.inflow_top_m) / h).exp()
+        })
+        .collect()
 }
 
 /// The humidity scale height, in m: the setting, or else the one of the
@@ -497,7 +524,8 @@ pub fn month(
             })
             .collect()
     };
-    let op = transport(p, tune, input, k, &lcl);
+    let carry = carry_shares(p, tune);
+    let op = transport(p, tune, input, k, &lcl, &carry);
     let points: Vec<[f64; 3]> = (0..cells).map(|i| p.grid.center(i)).collect();
     let mut last = f64::INFINITY;
     let mut slope = vec![0.0; cells];
@@ -617,7 +645,7 @@ pub fn month(
                     }
                 }
                 let a = p.grid.area(i);
-                let cm = cross_carry(p, tune);
+                let cm = carry[i];
                 let keep = cm - 1.0;
                 let n = input.north[i] + keep * input.cross_north[i] - cm * input.shallow_north[i];
                 let dqdy = dot(gq[i], p.north[i]) / s.radius_m;
@@ -849,7 +877,7 @@ pub fn month(
     }
     let north_flux: Vec<f64> = (0..cells)
         .map(|i| {
-            let c = cross_carry(p, tune);
+            let c = carry[i];
             let n = input.north[i] + (c - 1.0) * input.cross_north[i] - c * input.shallow_north[i];
             n * tune.moisture_wind / tune.surface_wind * column(i, rain[i]).0
         })
