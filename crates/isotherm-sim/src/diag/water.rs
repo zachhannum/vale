@@ -88,6 +88,9 @@ struct Transport {
     rows: Vec<Vec<(u32, f64)>>,
 }
 
+/// The latent heat of fusion of ice, in J/kg.
+const FUSION: f64 = 3.34e5;
+
 fn transport(
     p: &Planet,
     tune: &Tune,
@@ -358,8 +361,16 @@ pub fn month(
         ws[i] = s.column_kg * q_column * s.air_mass[i];
         let speed = surface_speed(tune, input.east[i], input.north[i], k[i]);
         if s.land[i] {
-            let net =
+            let mut net =
                 tune.surface_share * input.absorbed[i] - tune.net_longwave * SIGMA * t.powi(4);
+            // Over snow, the energy first melts the snow: `L_f M`, with the
+            // melt `M` of the degree-day law.
+            if store.snow[i] > 0.0 {
+                let melt = (tune.melt_mm_per_k_day * (t - 273.15).max(0.0))
+                    .min(store.snow[i] / input.days)
+                    / DAY;
+                net -= FUSION * melt;
+            }
             let delta = dqs * ps / 0.622;
             let potential =
                 s.params.priestley_taylor * delta / (delta + gamma) * net.max(0.0) / LATENT;
