@@ -8735,10 +8735,10 @@ fn the_desktop_panel_sets_the_line_of_the_selected_stop() {
     h.get_by_label(vale_app::ui::pad::raster::LINE).click();
     h.run_steps(2);
     assert!(h.state().globe.map.bands.stops()[sea].line.on);
-    h.get_by_label(vale_app::ui::pad::raster::DARKER)
+    h.get_by_label(vale_app::ui::pad::raster::FROM_FILL)
         .scroll_to_me();
     h.run();
-    h.get_by_label(vale_app::ui::pad::raster::DARKER).click();
+    h.get_by_label(vale_app::ui::pad::raster::FROM_FILL).click();
     h.run_steps(2);
     assert!(h.state().globe.map.bands.stops()[sea].line.darker);
 }

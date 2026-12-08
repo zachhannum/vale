@@ -896,7 +896,9 @@ fn selected_stop(ui: &mut egui::Ui, bands: &mut Bands, selected: &mut Option<usi
         }
     });
     ui.horizontal(|ui| {
-        let mut changed = ui.checkbox(&mut line.darker, pad::raster::DARKER).changed();
+        let mut changed = ui
+            .checkbox(&mut line.darker, pad::raster::FROM_FILL)
+            .changed();
         if line.darker {
             let darken = number::slider(pad::raster::DARKEN, &mut line.darken, 0.0..=1.0)
                 .percent()
