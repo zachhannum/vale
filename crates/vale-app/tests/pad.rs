@@ -10287,10 +10287,11 @@ impl egui_kittest::TestRenderer for Gradient {
 
 /// The hillshade page of `hillshade_page`, with the color picker of the
 /// hillshade open, in a harness that renders a gradient.
-fn eyedropper_page() -> (Pad, RasterId) {
-    let (width, height) = BOARDS[0];
+/// A world with a painted height layer, whose screenshots are a gradient,
+/// so that the eyedropper needs no GPU.
+fn gradient_pad(size: (f32, f32)) -> Pad {
     let mut h = Harness::builder()
-        .with_size(vec2(width, height))
+        .with_size(vec2(size.0, size.1))
         .with_pixels_per_point(1.0)
         .renderer(Gradient)
         .build_ui_state(|ui, state: &mut AppState| draw(ui, state), state());
@@ -10302,10 +10303,21 @@ fn eyedropper_page() -> (Pad, RasterId) {
         .map
         .set(0, 0, 0, Elevation::default().level(100.0));
     h.run_steps(2);
+    h
+}
+
+/// The Hillshade page of the height layer of `gradient_pad`.
+fn gradient_hillshade_page(size: (f32, f32)) -> (Pad, RasterId) {
+    let mut h = gradient_pad(size);
     let id = open_height(&mut h);
     scroll_to(&mut h, raster::HILLSHADE);
     tap(&mut h, raster::HILLSHADE);
     tap(&mut h, raster::HILLSHADE_ON);
+    (h, id)
+}
+
+fn eyedropper_page() -> (Pad, RasterId) {
+    let (mut h, id) = gradient_hillshade_page(BOARDS[0]);
     scroll_to(&mut h, raster::HILLSHADE_COLOR);
     tap(&mut h, raster::HILLSHADE_COLOR);
     scroll_to(&mut h, "Shade color hue");
@@ -10421,7 +10433,7 @@ fn the_panel_goes_away_while_the_eyedropper_is_on() {
 
     // A compact screen: the sheet with the page in place of the panel.
     // Cancel brings it back.
-    let (mut h, id) = hillshade_page(BOARDS[3]);
+    let (mut h, id) = gradient_hillshade_page(BOARDS[3]);
     scroll_to(&mut h, HILLSHADE_COLOR);
     tap(&mut h, HILLSHADE_COLOR);
     let color = hillshade_of(&h, id).color;
@@ -10439,7 +10451,7 @@ fn the_panel_goes_away_while_the_eyedropper_is_on() {
 
     // The card of a band with the picker page of its fill.
     use raster::FILL_COLOR;
-    let mut h = painted_pad(BOARDS[0]);
+    let mut h = gradient_pad(BOARDS[0]);
     open_height(&mut h);
     open_stops(&mut h);
     let sea = h.state().globe.map.bands.sea().unwrap();
