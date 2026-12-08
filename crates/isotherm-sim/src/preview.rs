@@ -276,6 +276,8 @@ pub struct PreviewModel {
     /// 1 where the equilibrium evaporation bounds the evaporation of the
     /// open sea in the step, else 0.
     capped: Vec<f64>,
+    /// The temperature of the air at the start of the step, in K.
+    t_start: Vec<f64>,
     /// The water that the transport and the evaporation of the step
     /// before brought to each column, `C + E`, in kg/(m² s).
     supply: Vec<f64>,
@@ -460,6 +462,7 @@ impl PreviewModel {
             surface_light: zeros(),
             ground_most: zeros(),
             capped: zeros(),
+            t_start: zeros(),
             supply: zeros(),
             conv: zeros(),
             conv_tmp: zeros(),
@@ -928,6 +931,7 @@ impl PreviewModel {
         let dt = self.setup.dt;
         let t0 = self.ledger.step as f64 * dt;
         insolation(&self.setup.sky, &self.grid, t0, dt, &mut self.sun);
+        self.t_start.copy_from_slice(&self.state.temperature);
         self.start_water();
         self.clock.lap(&mut self.timing, "Rain", EACH_STEP);
         let s = &self.setup;
@@ -1503,7 +1507,11 @@ impl PreviewModel {
                 continue;
             }
             let dqs = saturation(st.temperature[i], s.atmosphere.surface_pressure_pa).1;
-            let available = self.surface_light[i] + self.h[i];
+            // The energy A = Rn − G of Priestley and Taylor (1972): a
+            // mixed layer that cools in the step gives its heat to A.
+            let capacity = s.air_capacity + p.ocean_capacity;
+            let given = capacity * (self.t_start[i] - st.temperature[i]) / s.dt;
+            let available = self.surface_light[i] + self.h[i] + given.max(0.0);
             let most = water::equilibrium_evaporation(p, dqs, available);
             let excess = self.evap[i] - most;
             if excess > 0.0 {
@@ -1529,8 +1537,8 @@ impl PreviewModel {
         // K = σ L² (Green 1970; Stone 1972; Held and Larichev 1996), with the
         // Eady growth rate σ ~ f (u1 − u2) and L = min(L_R, 1.6 L_R45)
         // ~ 1 / max(|f|, f45 / 1.6), as in the zonal model, by 5° band, over
-        // its largest value in the hemisphere, to the power of the eddy
-        // exponent (Lu et al. 2022).
+        // its largest value in the hemisphere, to the power of the vapor
+        // exponent.
         let n = self.grid.len();
         let qd_shape = {
             let mut zt = [[0.0f64; 2]; 36];
@@ -1546,7 +1554,7 @@ impl PreviewModel {
                 zt[k][0] += a * x;
                 zt[k][1] += a;
             }
-            vapor_shape(&zt, s.params.eddy_exponent)
+            vapor_shape(&zt, s.params.vapor_exponent)
         };
         let mut rates = vec![[0.0f64; 4]; n];
         let mut worst: f64 = 0.0;

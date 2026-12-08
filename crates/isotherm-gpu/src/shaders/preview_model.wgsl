@@ -221,6 +221,8 @@ struct Work {
     // The infrared of the anvils of the cell above that of the cloud at
     // `cloud_top_m`, in W/m² times the area.
     cre: f32,
+    // The temperature at the start of the step, in K.
+    t_start: f32,
 }
 
 struct Row {
@@ -938,7 +940,7 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
         var clear_olr = (olr(ts, 0.0, rh).x - toa) * area;
         light = sun * area;
         let sat = saturation(t);
-        var w = Work(sun, C.cp * (t - 273.15) + C.lv * C.rh * sat.x, 0.0, 0.0, 0.0, 0.0, 0.0, sun * op.z, 0.0, 0.0, 0u, 0.0);
+        var w = Work(sun, C.cp * (t - 273.15) + C.lv * C.rh * sat.x, 0.0, 0.0, 0.0, 0.0, 0.0, sun * op.z, 0.0, 0.0, 0u, 0.0, t);
         w.cre = anvil;
         let dh = C.cp + C.lv * C.rh * sat.y;
         let surface = select(C.ocean_capacity, 0.0, land || ice > 0.0);
@@ -1814,8 +1816,13 @@ fn bound_sea(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let t = state[i].t;
-    let gain = (C.air_capacity + C.ocean_capacity) * (t - ocean[i].before) / C.dt;
-    let most = equilibrium(t, work[i].light + gain);
+    // The energy A = Rn − G of Priestley and Taylor (1972): the heat that
+    // the transport brings, and the heat that a mixed layer that cools in
+    // the step gives.
+    let capacity = C.air_capacity + C.ocean_capacity;
+    let gain = capacity * (t - ocean[i].before) / C.dt;
+    let given = max(capacity * (work[i].t_start - t) / C.dt, 0.0);
+    let most = equilibrium(t, work[i].light + gain + given);
     let excess = work[i].evap - most;
     if excess > 0.0 {
         let column = C.column * terrain[i].slope.w;
