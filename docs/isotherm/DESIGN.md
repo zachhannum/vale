@@ -412,7 +412,7 @@ Each preset has the perihelion of the Earth, 282.9°. The Earth values of the ti
 
 The diagnostic climate is the climate of a world. The app computes it when the world opens and after each change of a setting, on a worker thread. During a drag of a slider, nothing starts. The computation starts 0.5 s after the last change. Until the first result is ready, the globe shows the terrain. After a change, the last result stays, dim, with stripes on the ramp of the legend. The app keeps the results of the last two settings, so an undo shows the result before at once. The world file does not keep the diagnostic climate.
 
-The diagnostic climate applies to a planet whose solar day is at most 10 Earth days and at most a third of a month, and that turns fast enough for the rotation factor of the heat transport. A tidally locked planet, a planet in a 3:2 resonance, and a slow rotator have the SD run in its place. Their Model panel starts with "A planet that turns this slowly needs a run." The UI does not name the two models.
+The diagnostic climate applies to a planet whose solar day is at most 10 Earth days and at most a third of a month, and that turns fast enough for the rotation factor of the heat transport. A tidally locked planet, a planet in a 3:2 resonance, and a slow rotator have the SD run in its place. The UI does not name the two models.
 
 While the diagnostic climate computes, the capsule shows a spinner and "Computing climate…". When the result is ready, the capsule does not show, and the app offers no run. A run in the world file waits, and it shows again when a change of a setting makes the diagnostic climate not apply. A change that makes it apply pauses a run.
 

@@ -66,7 +66,6 @@ pub const ENERGY_BALANCE: &str = "Energy balance";
 pub const TIME_MODEL: &str = "Time model";
 /// The reason for the run on a planet that the diagnostic climate does not
 /// apply to.
-pub const NEEDS_RUN: &str = "A planet that turns this slowly needs a run.";
 pub const ABSORBED: &str = "Absorbed sunlight";
 pub const OUTGOING: &str = "Outgoing heat";
 /// The heading of the switches of the overlays in the Layers panel.
@@ -642,16 +641,6 @@ impl IsothermApp {
     /// off.
     pub fn model_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
         let diagnostic = self.diagnostic_applies();
-        if !crate::diagnostic::applies(&self.doc.world) {
-            let text = egui::RichText::new(NEEDS_RUN)
-                .font(theme::body())
-                .color(theme::MUTE);
-            let inset = theme::ROW_INSET as i8;
-            egui::Frame::NONE
-                .inner_margin(egui::Margin::symmetric(inset, 0))
-                .show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
-            ui.add_space(8.0);
-        }
         heading(ui, super::QUALITY);
         let items: Vec<(&str, bool)> = QUALITY_NAMES
             .iter()

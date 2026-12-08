@@ -5,8 +5,8 @@
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{
-    CAPSULE_TEXT, DIM, GLOBAL_MEAN, IsothermApp, Layout, NEEDS_RUN, Panel, RUN, RUN_CLIMATE,
-    TIME_MODEL, TIME_PER_YEAR,
+    CAPSULE_TEXT, DIM, GLOBAL_MEAN, IsothermApp, Layout, Panel, RUN, RUN_CLIMATE, TIME_MODEL,
+    TIME_PER_YEAR,
 };
 use isotherm_app::document::Document;
 use isotherm_app::headless::harness_with;
@@ -88,9 +88,7 @@ fn the_run_panel_of_the_climate_has_no_run() {
         let texts = painted(&h);
         assert!(texts.iter().any(|t| t == GLOBAL_MEAN), "{size:?}");
         assert!(!texts.iter().any(|t| t == TIME_PER_YEAR), "{size:?}");
-        for label in [TIME_MODEL, NEEDS_RUN] {
-            assert!(h.query_by_label(label).is_none(), "{label} at {size:?}");
-        }
+        assert!(h.query_by_label(TIME_MODEL).is_none(), "{size:?}");
         assert!(!h.state().has_run());
     }
 }
@@ -151,13 +149,12 @@ fn a_locked_world_and_a_slow_rotator_keep_only_the_run() {
 }
 
 #[test]
-fn a_locked_world_tells_why_it_needs_a_run_and_runs_from_the_capsule() {
+fn a_locked_world_shows_the_model_panel_and_runs_from_the_capsule() {
     for (size, layout) in LAYOUTS {
         let mut app = app_with(layout, |planet| planet.lock());
         app.open_panel(Panel::Model);
         let mut h = harness_with(size, app);
         h.run_steps(2);
-        assert!(h.query_by_label(NEEDS_RUN).is_some(), "{size:?}");
         assert!(h.query_by_label(TIME_MODEL).is_some(), "{size:?}");
         h.get_by_label(RUN_CLIMATE).click();
         h.run_steps(1);
