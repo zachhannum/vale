@@ -579,11 +579,19 @@ impl Balance {
                     let land = s.land[i] && s.land[e.neighbor as usize];
                     let mut f = if land { tune.land_diffusion } else { 1.0 };
                     // Within the Hadley cells the mean circulation carries
-                    // heat as well as the eddies and keeps the temperature
-                    // nearly flat (Lindzen and Farrell 1977).
-                    if p.lat[i].abs() < tropic && p.lat[e.neighbor as usize].abs() < tropic {
-                        f *= 1.0 + tune.hadley_mixing;
-                    }
+                    // heat as well as the eddies, `hadley_mixing` times as
+                    // much at 15° (Trenberth and Stepaniak 2003). Its
+                    // transport falls to zero at the edge of the cell, where
+                    // the eddies carry all of it (Held and Hou 1980).
+                    let lat = 0.5 * (p.lat[i] + p.lat[e.neighbor as usize]);
+                    let shape = |x: f64| {
+                        if x.abs() < tropic {
+                            (std::f64::consts::FRAC_PI_2 * x / tropic).cos().powi(2)
+                        } else {
+                            0.0
+                        }
+                    };
+                    f *= 1.0 + tune.hadley_mixing * shape(lat) / shape(15f64.to_radians());
                     d * f * e.length / e.distance
                 })
             })
