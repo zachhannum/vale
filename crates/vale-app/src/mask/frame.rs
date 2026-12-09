@@ -1,16 +1,24 @@
 //! The raster masks of the layers in the map frames.
 
-use vale_store::{FrameRecord, LayerId};
+use vale_store::{FrameBreakArea, FrameRecord, Layer, LayerId};
 use vale_style::Mask;
 
 use crate::atlas::FrameTarget;
 use crate::document::Document;
 use crate::globe::RasterMask;
 use crate::mask::PageMask;
+use crate::pipeline::FRAME_BREAK_KEY;
 
 /// The raster mask of each layer that the map of `frame` draws with a
-/// raster mask in its style in that map.
+/// raster mask in its style in that map, and the mask of the land of its
+/// frame break as `FRAME_BREAK_KEY`.
 pub fn frame_raster_masks(doc: &Document, frame: &FrameRecord) -> Vec<(LayerId, RasterMask)> {
+    let mut masks = layer_masks(doc, frame);
+    masks.extend(land_mask(doc, frame).map(|mask| (FRAME_BREAK_KEY, mask)));
+    masks
+}
+
+fn layer_masks(doc: &Document, frame: &FrameRecord) -> Vec<(LayerId, RasterMask)> {
     (doc.frame.entries.iter())
         .filter(|entry| doc.shown(frame.map, entry.layer))
         .filter_map(|entry| {
@@ -35,6 +43,35 @@ pub fn frame_raster_masks(doc: &Document, frame: &FrameRecord) -> Vec<(LayerId, 
             Some((entry.layer, mask))
         })
         .collect()
+}
+
+/// The mask of the land of a frame break of the land: the part at or above 0
+/// of its height layer.
+fn land_mask(doc: &Document, frame: &FrameRecord) -> Option<RasterMask> {
+    let b = &frame.frame_break;
+    if !b.on || b.area != FrameBreakArea::Land {
+        return None;
+    }
+    let raster = land_layer(doc, frame)?.raster()?;
+    Some(RasterMask {
+        raster,
+        min: Some(0.0),
+        max: None,
+        offset: 0.0,
+        smoothing: doc.project.raster(raster)?.smoothing,
+    })
+}
+
+/// The height layer of the land of a frame break: the top height layer that
+/// the map of `frame` shows, or else the first height layer.
+pub fn land_layer<'a>(doc: &'a Document, frame: &FrameRecord) -> Option<&'a Layer> {
+    let height = |l: &&Layer| {
+        let raster = l.raster().and_then(|r| doc.project.raster(r));
+        raster.is_some_and(crate::ui::is_height)
+    };
+    let layers = doc.project.layers();
+    let mut shown = layers.iter().rev().filter(|l| doc.shown(frame.map, l.id));
+    shown.find(height).or_else(|| layers.iter().find(height))
 }
 
 /// The page mask of the cover of a raster mask, from

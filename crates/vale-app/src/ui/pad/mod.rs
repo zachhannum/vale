@@ -48,6 +48,7 @@ pub mod fields;
 pub mod filter;
 pub mod flyout;
 pub mod fonts;
+pub mod frame_break;
 pub mod furniture;
 pub mod geometry;
 pub mod grid_labels;

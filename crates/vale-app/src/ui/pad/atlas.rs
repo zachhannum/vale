@@ -1125,6 +1125,8 @@ pub(super) fn head(state: &mut AppState, panel: Panel) -> Option<Head> {
                 super::grid_labels::head(state, id)
             } else if state.atlas.open_edge().is_some() {
                 super::edge_labels::head(state, id)
+            } else if let Some((_, page)) = state.atlas.open_frame_break() {
+                super::frame_break::head(state, id, page)
             } else {
                 Some(tab_head(panel, "pad-atlas-frame", id, frame_tab))
             }
@@ -1267,6 +1269,7 @@ fn frame_tab(
     if polygon && widgets::button_row(ui, controls, ADD_HOLE, true).clicked() {
         atlas::add_hole(state, id);
     }
+    super::frame_break::row(ui, state, controls, &frame);
     if widgets::text_row(ui, controls, EDIT_ON_GLOBE, 0.0, false, true).clicked() {
         state.show_map_on_globe(frame.map);
     }

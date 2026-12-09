@@ -19,12 +19,12 @@ pub const NUDGE_MM: f64 = 5.0;
 #[derive(Clone)]
 pub enum Clip {
     Frame {
-        frame: FrameRecord,
-        map: MapRecord,
+        frame: Box<FrameRecord>,
+        map: Box<MapRecord>,
         /// The collections of the map, from the bottom to the top.
         stack: Vec<CollectionId>,
     },
-    Item(FurnitureRecord),
+    Item(Box<FurnitureRecord>),
 }
 
 impl AtlasState {
@@ -100,8 +100,8 @@ pub fn copy(ctx: &egui::Context, state: &mut AppState) -> bool {
             };
             let text = map.name.clone();
             let clip = Clip::Frame {
-                frame: frame.clone(),
-                map: map.clone(),
+                frame: Box::new(frame.clone()),
+                map: Box::new(map.clone()),
                 stack: state.doc.project.map_stack(map.id),
             };
             (clip, text)
@@ -117,7 +117,7 @@ pub fn copy(ctx: &egui::Context, state: &mut AppState) -> bool {
                 Furniture::NorthArrow(_) => "North arrow".to_string(),
                 Furniture::ColorKey(_) => "Color key".to_string(),
             };
-            (Clip::Item(item.clone()), text)
+            (Clip::Item(Box::new(item.clone())), text)
         }
         AtlasSelection::None | AtlasSelection::Page => return false,
     };
@@ -163,7 +163,7 @@ pub fn paste(state: &mut AppState) -> bool {
                 .filter(|c| project.collection(*c).is_some())
                 .collect();
             project.set_map_stack(frame.map, stack);
-            let Some(id) = project.atlas.add_frame(page.id, frame) else {
+            let Some(id) = project.atlas.add_frame(page.id, *frame) else {
                 return false;
             };
             AtlasSelection::Frame(id)

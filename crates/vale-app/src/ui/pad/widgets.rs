@@ -580,21 +580,33 @@ pub fn paint_open(ui: &egui::Ui, row: Rect) {
 /// A row that opens a page: the name at the left, and `value` and an arrow
 /// at the right.
 pub fn open_row(ui: &mut egui::Ui, controls: &mut Controls, name: &str, value: &str) -> Response {
-    let resp = text_row(ui, controls, name, 0.0, false, true);
+    open_row_enabled(ui, controls, name, value, true)
+}
+
+/// An `open_row` that is gray and takes no tap while `enabled` is false.
+pub fn open_row_enabled(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    name: &str,
+    value: &str,
+    enabled: bool,
+) -> Response {
+    let resp = text_row(ui, controls, name, 0.0, false, enabled);
     let row = resp.rect;
     if !value.is_empty() {
         // The value ends with "…" where it would reach the name.
         let right = row.right() - ICON - 8.0;
         let left = row.left() + text_width(ui, name, theme::body()) + 16.0;
+        let color = fade(theme::MUTE, enabled);
         let mut job =
-            egui::text::LayoutJob::simple_singleline(value.to_owned(), theme::body(), theme::MUTE);
+            egui::text::LayoutJob::simple_singleline(value.to_owned(), theme::body(), color);
         job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(0.0));
         let galley = ui.painter().layout_job(job);
         let at = pos2(
             right - galley.size().x,
             row.center().y - galley.size().y / 2.0,
         );
-        ui.painter().galley(at, galley, theme::MUTE);
+        ui.painter().galley(at, galley, color);
     }
     paint_open(ui, row);
     resp
@@ -1679,6 +1691,18 @@ pub fn choice_row(
     choices: &[&str],
     active: Option<usize>,
 ) -> Option<usize> {
+    choice_row_named(ui, controls, label, choices, choices, active)
+}
+
+/// A `choice_row` whose choices have the control names `names`.
+pub fn choice_row_named(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    label: &str,
+    choices: &[&str],
+    names: &[&str],
+    active: Option<usize>,
+) -> Option<usize> {
     let beside = (ui.available_width() - FORM_LABEL) / choices.len().max(1) as f32;
     let field = if beside >= TOUCH {
         form_row(ui, label)
@@ -1691,7 +1715,7 @@ pub fn choice_row(
             ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
         Rect::from_center_size(row.center(), vec2(row.width(), TOUCH))
     };
-    segmented_at(ui, controls, field, choices, active, |_| true)
+    segmented_named_at(ui, controls, field, choices, names, active, |_| true)
 }
 
 /// A segmented control that fills the width of the form, with no label.
@@ -1717,6 +1741,19 @@ pub fn segmented_at(
     active: Option<usize>,
     enabled: impl Fn(usize) -> bool,
 ) -> Option<usize> {
+    segmented_named_at(ui, controls, field, choices, choices, active, enabled)
+}
+
+/// A `segmented_at` whose choices have the control names `names`.
+fn segmented_named_at(
+    ui: &egui::Ui,
+    controls: &mut Controls,
+    field: Rect,
+    choices: &[&str],
+    names: &[&str],
+    active: Option<usize>,
+    enabled: impl Fn(usize) -> bool,
+) -> Option<usize> {
     let track = field.shrink(HIGHLIGHT_INSET);
     let width = field.width() / choices.len() as f32;
     let segments: Vec<Segment> = choices
@@ -1727,7 +1764,7 @@ pub fn segmented_at(
             let rect = Rect::from_min_size(min, vec2(width, TOUCH));
             Segment {
                 label: choice,
-                name: choice,
+                name: names[index],
                 touch: rect,
                 thumb: rect.intersect(track).shrink(2.0),
                 enabled: enabled(index),

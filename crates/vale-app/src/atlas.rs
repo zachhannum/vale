@@ -6,8 +6,8 @@
 use kurbo::{Point, Rect, Vec2};
 use vale_sphere::{Projection, auto_interval};
 use vale_store::{
-    Border, CoordFormat, FrameId, FrameRecord, FrameShape, Graticule, MapRecord, Neatline,
-    PageRecord,
+    Border, CoordFormat, FrameBreak, FrameId, FrameRecord, FrameShape, Graticule, MapRecord,
+    Neatline, PageRecord,
 };
 
 use crate::view::{View, ViewTransform};
@@ -695,6 +695,7 @@ pub fn new_frame(page: &PageRecord, map: &MapRecord, projection: &Projection) ->
         neatline: Neatline::default(),
         world_outline: Neatline::world_outline(),
         border: Border::default(),
+        frame_break: FrameBreak::default(),
     }
 }
 
@@ -762,6 +763,7 @@ mod tests {
             neatline: Neatline::default(),
             world_outline: Neatline::world_outline(),
             border: Border::default(),
+            frame_break: FrameBreak::default(),
         }
     }
 

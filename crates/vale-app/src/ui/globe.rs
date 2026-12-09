@@ -1973,22 +1973,36 @@ fn map_card(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
     let Some(map) = state.map_on_globe() else {
         return;
     };
+    use super::frame_break_pick::{self, CANCEL, DONE};
     let name = (state.doc.project.atlas.map(map)).map_or_else(String::new, |m| m.name.clone());
-    let mut close = false;
+    // While the globe chooses the features of a frame break, the card has
+    // their count and the Cancel and Done buttons.
+    let pick = frame_break_pick::count_text(state);
+    let (mut close, mut done) = (false, false);
     egui::Area::new(egui::Id::new("map-card"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::CENTER_TOP)
         .fixed_pos(rect.center_top() + egui::vec2(0.0, 8.0))
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(&name);
-                    close = ui.button(CLOSE_MAP).clicked();
+                ui.horizontal(|ui| match &pick {
+                    Some(count) => {
+                        ui.label(count);
+                        close = ui.button(CANCEL).clicked();
+                        done = ui.button(DONE).clicked();
+                    }
+                    None => {
+                        ui.label(&name);
+                        close = ui.button(CLOSE_MAP).clicked();
+                    }
                 });
             });
         });
-    if close {
-        state.close_map_on_globe();
+    match (pick.is_some(), done, close) {
+        (true, true, _) => frame_break_pick::done(state),
+        (true, _, true) => frame_break_pick::cancel(state),
+        (false, _, true) => state.close_map_on_globe(),
+        _ => {}
     }
 }
 

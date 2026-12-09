@@ -132,6 +132,61 @@ fn the_desktop_edge_label_controls_edit_one_set() {
 }
 
 #[test]
+fn the_desktop_frame_break_button_chooses_the_features_on_the_globe() {
+    use vale_app::globe::Tool;
+    use vale_app::ui::atlas::{set_frame_break, set_frame_break_area, set_frame_break_features};
+    use vale_app::ui::frame_break_pick::{CANCEL, DONE};
+    use vale_app::ui::pad::frame_break::{FRAME_BREAK, SELECT_FEATURES};
+    let mut h = harness();
+    h.run_steps(3);
+    let frame = h.state().doc.project.atlas.pages[0].frames[0].id;
+    let s = h.state_mut();
+    let land = (s.doc.project.layers().iter())
+        .find(|l| l.name == "Land")
+        .unwrap()
+        .id;
+    let first = s.doc.project.layer(land).unwrap().features[0].uuid();
+    set_frame_break(s, frame, true);
+    set_frame_break_area(s, frame, vale_store::FrameBreakArea::Features);
+    set_frame_break_features(s, frame, [first].into());
+    s.globe.tool = Tool::Pan;
+    s.atlas.selection = AtlasSelection::Frame(frame);
+    h.run_steps(3);
+    h.get_by_label(FRAME_BREAK).click();
+    h.run_steps(2);
+    h.get_by_label(SELECT_FEATURES).scroll_to_me();
+    h.run();
+    h.get_by_label(SELECT_FEATURES).click();
+    h.run_steps(3);
+    let s = h.state();
+    assert_eq!(s.workspace, Workspace::Globe);
+    assert_eq!(s.globe.tool, Tool::Select);
+    assert_eq!(s.selectable_layers(), vec![land]);
+    assert_eq!(s.feature_selection.len(), 1);
+    h.get_by_label("Land: 1 feature");
+    assert!(h.query_by_label(CANCEL).is_some() && h.query_by_label(DONE).is_some());
+    // Escape is Cancel.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let s = h.state();
+    assert!(s.frame_break_pick.is_none());
+    assert_eq!(s.workspace, Workspace::Atlas);
+    assert_eq!(s.globe.tool, Tool::Pan);
+    assert_eq!(s.atlas.open_frame_break().map(|(f, _)| f), Some(frame));
+
+    // Return is Done.
+    h.state_mut().atlas.selection = AtlasSelection::Frame(frame);
+    vale_app::ui::frame_break_pick::start(h.state_mut(), frame);
+    h.run_steps(2);
+    h.state_mut().feature_selection.clear();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().workspace, Workspace::Atlas);
+    let f = h.state().doc.project.atlas.frame(frame).unwrap();
+    assert!(f.frame_break.features.is_empty());
+}
+
+#[test]
 fn the_desktop_frame_panel_sets_the_neatline_the_border_and_the_grid() {
     let mut h = harness();
     h.run_steps(3);
@@ -149,6 +204,8 @@ fn the_desktop_frame_panel_sets_the_neatline_the_border_and_the_grid() {
     h.get_by_label("Border stroke").click();
     h.run_steps(2);
     assert!(h.get_all_by_label("Stroke width").next().is_some());
+    h.get_by_label("Reference grid").scroll_to_me();
+    h.run();
     h.get_by_label("Reference grid").click();
     h.run_steps(2);
     assert!(h.get_all_by_label("Grid labels").next().is_some());

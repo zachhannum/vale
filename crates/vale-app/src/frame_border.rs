@@ -8,7 +8,8 @@ use vale_sphere::{Projection, graticule_in};
 use vale_store::{BorderStyle, FrameRecord, GridColumns};
 
 use crate::atlas::{FrameTarget, PT_PER_MM, frame_transform, interval_at_scale};
-use crate::edge_labels::{inside, target_rings};
+use crate::edge_labels::{inside, overlaps, target_rings};
+use crate::frame_break::{self, Region};
 use crate::furniture::{Painted, TextInk, rgba};
 use crate::pipeline::{frame_area, graticule_window};
 
@@ -61,11 +62,13 @@ pub fn column_name(i: u32) -> String {
 
 /// The band, its stroke, and the grid labels of a frame, in target points.
 /// The stroke of a graduated band also goes across the band at each change
-/// of color.
+/// of color. The frame break of `region` covers the band too, with the gap
+/// of the frame break.
 pub fn items(
     projection: &Projection,
     frame: &FrameRecord,
     target: FrameTarget,
+    region: Option<&Region>,
     fonts: &mut Fonts,
 ) -> Vec<Item> {
     let b = &frame.border;
@@ -76,9 +79,18 @@ pub fn items(
     // The shape covers the band where it crosses it, with a gap.
     let shape = target_rings(frame, target);
     let rings = grown(&shape, b.gap_mm * target.pts_per_mm);
-    let reach = rings.iter().flatten().fold(outer, |r, p| r.union_pt(*p));
+    let cover = match region {
+        Some(r) => {
+            let land: Vec<Vec<Point>> = (r.cover.iter())
+                .map(|r| r.iter().map(|p| target.to_target(*p)).collect())
+                .collect();
+            frame_break::union_of(&rings, &land)
+        }
+        None => rings.clone(),
+    };
+    let reach = cover.iter().flatten().fold(outer, |r, p| r.union_pt(*p));
     let mut clip = reach.inflate(1.0, 1.0).to_path(0.1);
-    clip.extend(shape_path(&rings));
+    clip.extend(shape_path(&cover));
     let mut out = vec![Item::PushClip {
         path: clip,
         rule: FillRule::EvenOdd,
@@ -134,7 +146,7 @@ pub fn items(
             &lines,
             (inner, outer, area),
             unit,
-            (&shape, &rings),
+            (&shape, &cover),
             fonts,
         );
         out.extend(labels.into_items());
@@ -366,13 +378,14 @@ impl<'a> Lines<'a> {
 /// The columns go from the west, and the rows go from the north, both from
 /// the first cell of the shape. Only the part of an interval beside the box
 /// of the shape has a label. A part too short for its label has no label,
-/// and neither has a label that the grown shape covers.
+/// and neither has a label that overlaps `cover`: the grown shape and the
+/// grown frame break.
 fn grid_labels(
     frame: &FrameRecord,
     lines: &Lines,
     (inner, outer, area): (Rect, Rect, Rect),
     unit: f64,
-    (shape, grown): (&[Vec<Point>], &[Vec<Point>]),
+    (shape, cover): (&[Vec<Point>], &[Vec<Point>]),
     fonts: &mut Fonts,
 ) -> Painted {
     let b = &frame.border;
@@ -433,9 +446,9 @@ fn grid_labels(
             return;
         }
         let half = Vec2::new(m.advance / 2.0, m.ascent / 2.0);
-        let corners = [-1.0, 1.0]
-            .map(|sx| [-1.0, 1.0].map(|sy| piece.at + Vec2::new(sx * half.x, sy * half.y)));
-        if inside(piece.at, grown) || corners.iter().flatten().any(|c| inside(*c, grown)) {
+        let quad = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(sx, sy)| piece.at + Vec2::new(sx * half.x, sy * half.y));
+        if overlaps(&quad, cover) {
             return;
         }
         let baseline = piece.at.y + (m.ascent - m.descent.abs()) / 2.0;

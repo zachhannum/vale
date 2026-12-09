@@ -21,8 +21,8 @@ use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, params, params_from_iter};
 
 use crate::atlas::{
-    self, Atlas, Border, CoordFormat, EdgeLabels, FrameId, FrameRecord, FrameShape, Furniture,
-    FurnitureId, FurnitureRecord, Graticule, LayoutGrid, MapId, MapRecord, MapStyleId,
+    self, Atlas, Border, CoordFormat, EdgeLabels, FrameBreak, FrameId, FrameRecord, FrameShape,
+    Furniture, FurnitureId, FurnitureRecord, Graticule, LayoutGrid, MapId, MapRecord, MapStyleId,
     MapStyleRecord, Neatline, PageId, PageRecord, PageUnits, ProjectionPreset,
 };
 use crate::image_tile::image_levels;
@@ -36,7 +36,7 @@ use crate::{
 };
 
 /// The version of the `vale_` tables that this code writes.
-pub const FORMAT_VERSION: u32 = 45;
+pub const FORMAT_VERSION: u32 = 47;
 
 /// One step for each format version. Step `n` changes a file of version `n`
 /// to version `n + 1`. A new version adds a step and never changes an old one.
@@ -86,6 +86,8 @@ const MIGRATIONS: &[fn(&Transaction) -> rusqlite::Result<()>] = &[
     v43,
     v44,
     v45,
+    v46,
+    v47,
 ];
 
 /// `GPKG` in ASCII.
@@ -1060,6 +1062,29 @@ fn v45(tx: &Transaction) -> rusqlite::Result<()> {
          ALTER TABLE vale_raster ADD COLUMN blend_depth REAL NOT NULL DEFAULT 200;
          UPDATE vale_raster SET sea_feature_size = feature_size;",
     )
+}
+
+/// The frame break of a frame. The frames of an older file get no frame break.
+fn v46(tx: &Transaction) -> rusqlite::Result<()> {
+    let sql = "SELECT count(*) FROM pragma_table_info('vale_frame') WHERE name = 'frame_break'";
+    if tx.query_row(sql, [], |r| r.get::<_, i64>(0))? > 0 {
+        return Ok(());
+    }
+    tx.execute_batch("ALTER TABLE vale_frame ADD COLUMN frame_break TEXT NOT NULL DEFAULT '{}'")
+}
+
+/// Renames the column `breakout` to `frame_break`. A test build wrote version
+/// 46 with the column `breakout`.
+fn v47(tx: &Transaction) -> rusqlite::Result<()> {
+    let sql = "SELECT count(*) FROM pragma_table_info('vale_frame') WHERE name = 'breakout'";
+    if tx.query_row(sql, [], |r| r.get::<_, i64>(0))? == 0 {
+        return v46(tx);
+    }
+    let sql = "SELECT count(*) FROM pragma_table_info('vale_frame') WHERE name = 'frame_break'";
+    if tx.query_row(sql, [], |r| r.get::<_, i64>(0))? > 0 {
+        return tx.execute_batch("ALTER TABLE vale_frame DROP COLUMN breakout");
+    }
+    tx.execute_batch("ALTER TABLE vale_frame RENAME COLUMN breakout TO frame_break")
 }
 
 /// Adds the seed of the world.
@@ -2357,9 +2382,9 @@ fn write_atlas(tx: &Transaction, project: &Project) -> Result<(), StoreError> {
            center_lat, scale, rotation, graticule, graticule_interval, graticule_color,
            graticule_width, border, border_color, border_width, graticule_format,
            meridian_labels, parallel_labels, frame_border, world_outline, world_outline_color,
-           world_outline_width)
+           world_outline_width, frame_break)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-           ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+           ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
     )?;
     let mut furniture = tx.prepare(
         "INSERT INTO vale_furniture (id, page_id, position, kind, x0, y0, x1, y1, frame_id,
@@ -2404,6 +2429,7 @@ fn write_atlas(tx: &Transaction, project: &Project) -> Result<(), StoreError> {
                 f.world_outline.on,
                 hex_rgba(f.world_outline.color),
                 f.world_outline.width,
+                f.frame_break.to_json(),
             ])?;
         }
         for (position, f) in p.furniture.iter().enumerate() {
@@ -3455,6 +3481,7 @@ fn load(conn: &Connection) -> Result<Project, StoreError> {
     // A row of a removed layer stays in the file until the next write.
     project.prune_snap_targets();
     project.prune_collections();
+    project.prune_frame_breaks();
     Ok(project)
 }
 
@@ -3623,7 +3650,7 @@ fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
            graticule, graticule_interval, graticule_color, graticule_width,
            border, border_color, border_width, graticule_format, meridian_labels,
            parallel_labels, frame_border, world_outline, world_outline_color,
-           world_outline_width
+           world_outline_width, frame_break
          FROM vale_frame ORDER BY page_id, position",
     )?;
     let mut rows = rows.query([])?;
@@ -3674,6 +3701,7 @@ fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
             width: outline_width,
         };
         let border: String = r.get(19)?;
+        let frame_break: String = r.get(23)?;
         let frame = FrameRecord {
             id: FrameId(id),
             map,
@@ -3685,6 +3713,7 @@ fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
             neatline,
             world_outline,
             border: Border::from_json(&border).ok_or_else(bad)?,
+            frame_break: FrameBreak::from_json(&frame_break).ok_or_else(bad)?,
         };
         if atlas.map(map).is_none() {
             return Err(bad());
@@ -4375,6 +4404,7 @@ mod tests {
             neatline: Neatline::default(),
             world_outline: Neatline::world_outline(),
             border: Border::default(),
+            frame_break: FrameBreak::default(),
         };
         atlas.add_frame(first, frame.clone()).unwrap();
         let ring = vec![
@@ -4442,6 +4472,16 @@ mod tests {
                 },
                 grid_columns: atlas::GridColumns::Numbers,
             },
+            frame_break: FrameBreak {
+                on: true,
+                distance_mm: 12.5,
+                area: atlas::FrameBreakArea::Features,
+                layer: Some(towns),
+                features: [Uuid::from_u128(7), Uuid::from_u128(8)].into(),
+                whole_features: true,
+                graticule: false,
+                gap_mm: 1.5,
+            },
             ..frame
         };
         atlas.add_frame(second, polygon.clone()).unwrap();
@@ -4469,6 +4509,7 @@ mod tests {
             neatline: Neatline::default(),
             world_outline: Neatline::world_outline(),
             border: Border::default(),
+            frame_break: FrameBreak::default(),
         };
         let frame = atlas.add_frame(page, frame).unwrap();
         let title = TextItem {
@@ -4780,6 +4821,7 @@ mod tests {
                 width: 2.5,
             },
             border: Border::default(),
+            frame_break: FrameBreak::default(),
         };
         project.atlas.add_frame(page, frame).unwrap()
     }
@@ -4823,6 +4865,119 @@ mod tests {
         assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
         let frame = loaded.atlas.frame(id).unwrap();
         assert_eq!(frame.world_outline, Neatline::world_outline());
+    }
+
+    /// Puts a frame with a frame break on the chosen features of a new polygon
+    /// layer on the first page.
+    fn frame_break_edit(project: &mut Project) -> (FrameId, LayerId) {
+        let layer = project.add_layer("Isles".into(), GeometryKind::Polygon, None, vec![]);
+        let page = project.atlas.pages[0].id;
+        let frame = FrameRecord {
+            id: FrameId(0),
+            map: MapId(0),
+            shape: FrameShape::Rectangle([10.0, 10.0, 200.0, 150.0]),
+            center: [0.0, 0.0],
+            scale: 50_000_000.0,
+            rotation: 0.0,
+            graticule: Graticule::default(),
+            neatline: Neatline::default(),
+            world_outline: Neatline::world_outline(),
+            border: Border::default(),
+            frame_break: FrameBreak {
+                on: true,
+                distance_mm: 20.0,
+                area: atlas::FrameBreakArea::Features,
+                layer: Some(layer),
+                features: [Uuid::from_u128(3)].into(),
+                whole_features: true,
+                graticule: false,
+                gap_mm: 0.75,
+            },
+        };
+        (project.atlas.add_frame(page, frame).unwrap(), layer)
+    }
+
+    #[test]
+    fn a_frame_break_survives_save_and_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new(World::default());
+        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
+        let (id, _) = frame_break_edit(&mut project);
+        file.save(&project).unwrap();
+        drop(file);
+
+        let (_, loaded) = ProjectFile::open(&path(&dir)).unwrap();
+        assert_eq!(
+            loaded.atlas.frame(id).unwrap().frame_break,
+            project.atlas.frame(id).unwrap().frame_break
+        );
+    }
+
+    #[test]
+    fn a_frame_break_on_a_missing_layer_loads_with_no_layer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new(World::default());
+        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
+        let (id, _) = frame_break_edit(&mut project);
+        file.save(&project).unwrap();
+        drop(file);
+        let conn = Connection::open(path(&dir)).unwrap();
+        let mut frame_break = project.atlas.frame(id).unwrap().frame_break.clone();
+        frame_break.layer = Some(LayerId(999));
+        conn.execute(
+            "UPDATE vale_frame SET frame_break = ?1",
+            [frame_break.to_json()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let (_, loaded) = ProjectFile::open(&path(&dir)).unwrap();
+        let frame_break = &loaded.atlas.frame(id).unwrap().frame_break;
+        assert_eq!(frame_break.layer, None);
+        assert!(frame_break.features.is_empty());
+        assert!(frame_break.on);
+    }
+
+    #[test]
+    fn a_frame_of_version_45_has_no_frame_break() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new(World::default());
+        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
+        let (id, _) = frame_break_edit(&mut project);
+        file.save(&project).unwrap();
+        drop(file);
+        let conn = Connection::open(path(&dir)).unwrap();
+        conn.execute_batch("ALTER TABLE vale_frame DROP COLUMN frame_break")
+            .unwrap();
+        drop(conn);
+        set_format_version(&dir, 45);
+
+        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
+        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
+        let frame = loaded.atlas.frame(id).unwrap();
+        assert_eq!(frame.frame_break, FrameBreak::default());
+    }
+
+    #[test]
+    fn a_file_of_version_46_with_the_column_breakout_keeps_its_frame_break() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new(World::default());
+        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
+        let (id, _) = frame_break_edit(&mut project);
+        file.save(&project).unwrap();
+        drop(file);
+        let conn = Connection::open(path(&dir)).unwrap();
+        conn.execute_batch("ALTER TABLE vale_frame RENAME COLUMN frame_break TO breakout")
+            .unwrap();
+        drop(conn);
+        set_format_version(&dir, 46);
+
+        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
+        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
+        assert_eq!(
+            loaded.atlas.frame(id).unwrap().frame_break,
+            project.atlas.frame(id).unwrap().frame_break
+        );
     }
 
     #[test]

@@ -14,7 +14,8 @@ use vale_sphere::{
     ClipRect, LonLat, Projection, ProjectionSpec, auto_interval, graticule, graticule_in, wrap180,
 };
 use vale_store::{
-    FrameId, FrameRecord, Geometry, GeometryKind, Layer, LayerId, MapId, PageRecord, Value,
+    FrameBreak, FrameBreakArea, FrameId, FrameRecord, FrameShape, Geometry, GeometryKind, Layer,
+    LayerId, MapId, PageRecord, Uuid, Value,
 };
 use vale_style::expr::{Context, RasterValues};
 use vale_style::{
@@ -23,6 +24,7 @@ use vale_style::{
 
 use crate::atlas::{self, FrameTarget, PT_PER_MM};
 use crate::document::{Document, LayerEntry};
+use crate::frame_break::{self, Region};
 use crate::globe::shapes::ShapeCache;
 use crate::globe::vtiles::{LEVELS, VectorTiles};
 use crate::lod::{self, LodCache};
@@ -283,6 +285,66 @@ pub struct Pipeline {
     /// The levels of the raster layers inside the frames of the color keys
     /// that show the bands of their frame.
     frame_levels: crate::color_key::FrameLevels,
+    /// The frame break region of each frame, with the settings it comes from.
+    frame_breaks: HashMap<FrameId, (FrameBreakKey, Option<Arc<Region>>)>,
+    /// The polygons of the frame break layers in projected meters.
+    frame_break_layers: HashMap<LayerId, FrameBreakLayer>,
+}
+
+/// The layer of the page mask of the land of a frame break, in
+/// `Pipeline::set_page_mask`. It is not the ID of a layer.
+pub const FRAME_BREAK_KEY: LayerId = LayerId(u32::MAX);
+
+/// What the frame break region of a frame depends on, besides its source.
+#[derive(Clone, PartialEq)]
+struct FrameBreakKey {
+    frame_break: FrameBreak,
+    shape: FrameShape,
+    center: LonLat,
+    scale: f64,
+    rotation: f64,
+    spec: ProjectionSpec,
+    radius_m: f64,
+    coast_mm: f64,
+    /// The mask of the layer of the area in the map.
+    mask: Option<Mask>,
+}
+
+/// The mask that cuts the layer of the area of the frame break of `frame`
+/// in its map: a raster or polygon mask of its style, when each fill of the
+/// style applies it, or each stroke for a style with no fill. `None` if the
+/// map does not show the layer, so the area is its whole polygons.
+fn area_mask(doc: &Document, frame: &FrameRecord) -> Option<Mask> {
+    let b = &frame.frame_break;
+    if b.area == FrameBreakArea::Land {
+        return None;
+    }
+    let layer = b.layer.filter(|l| doc.shown(frame.map, *l))?;
+    let entry = doc.map_entry(Some(frame.map), layer)?;
+    let style = &entry.style.style;
+    let mask = style.mask.filter(|m| !matches!(m, Mask::Markers { .. }))?;
+    let paints = |fill: bool| {
+        (style.rules.iter())
+            .flat_map(|r| &r.symbolizers)
+            .filter(move |s| match s {
+                vale_style::Symbolizer::Fill { .. } => fill,
+                vale_style::Symbolizer::Stroke(_) => !fill,
+                _ => false,
+            })
+    };
+    let fills = paints(true).count() > 0;
+    paints(fills).all(|s| s.cut_by_mask()).then_some(mask)
+}
+
+/// Polygons, each an outer ring and its holes.
+type Parts = Vec<Vec<Vec<Point>>>;
+
+/// The polygons of a layer in projected meters, each with the UUID of its
+/// feature.
+struct FrameBreakLayer {
+    spec: ProjectionSpec,
+    radius_m: f64,
+    polygons: Vec<(Uuid, Vec<Vec<Point>>)>,
 }
 
 /// The raster-masked layers of a frame, with their page masks. `None`: the
@@ -1477,6 +1539,7 @@ fn draw_map<'a>(
     rasters: &'a RasterCache,
     symbol_scale: SymbolScale,
     masks: Option<(&FrameMasks, FrameTarget)>,
+    shape: Option<(&BezPath, bool)>,
 ) -> DrawnMap<'a> {
     let style = &doc.frame.style;
 
@@ -1489,12 +1552,28 @@ fn draw_map<'a>(
         });
     }
     let outline_path = polylines_path([&map_pts(vt, &cache.outline)], true);
+    // The shape of a frame with a frame break clips the water.
+    let push_shape = |list: &mut DisplayList| {
+        if let Some((path, _)) = shape {
+            list.push(Item::PushClip {
+                path: path.clone(),
+                rule: FillRule::EvenOdd,
+            });
+        }
+    };
+    let pop_shape = |list: &mut DisplayList| {
+        if shape.is_some() {
+            list.push(Item::PopClip);
+        }
+    };
     if water {
+        push_shape(list);
         list.push(Item::Fill {
             path: outline_path.clone(),
             color: style.water,
             rule: FillRule::NonZero,
         });
+        pop_shape(list);
     }
 
     // 3: layers.
@@ -1592,12 +1671,19 @@ fn draw_map<'a>(
             }
         }
         if !path.elements().is_empty() {
+            let clipped = shape.is_some_and(|(_, clip)| clip);
+            if clipped {
+                push_shape(list);
+            }
             list.push(Item::Stroke {
                 path,
                 color: stroke.color,
                 width: stroke.width,
                 round: false,
             });
+            if clipped {
+                pop_shape(list);
+            }
         }
     }
 
@@ -1674,6 +1760,10 @@ impl Pipeline {
         self.lod.forget(id);
         self.rasters.forget(id);
         self.vtiles.forget(id);
+        self.frame_break_layers.remove(&id);
+        self.frame_breaks.retain(|_, (key, _)| {
+            key.frame_break.layer != Some(id) && key.mask.is_none_or(|m| m.layer() != id)
+        });
     }
 
     /// A pipeline with no kept geometry, that keeps the levels of detail
@@ -1791,6 +1881,14 @@ impl Pipeline {
     /// Sets the raster mask of layer `layer` in frame `frame`, from the
     /// view of the frame. `None` removes it.
     pub fn set_page_mask(&mut self, frame: FrameId, layer: LayerId, mask: Option<PageMask>) {
+        let area = |key: &FrameBreakKey| {
+            layer == FRAME_BREAK_KEY
+                || (key.frame_break.layer == Some(layer)
+                    && matches!(key.mask, Some(Mask::Raster { .. })))
+        };
+        if self.frame_breaks.get(&frame).is_some_and(|(k, _)| area(k)) {
+            self.frame_breaks.remove(&frame);
+        }
         match mask {
             Some(mask) => {
                 self.page_masks.insert((frame, layer), Arc::new(mask));
@@ -1809,6 +1907,188 @@ impl Pipeline {
     /// Removes the raster masks of each layer in each frame.
     pub fn clear_page_masks(&mut self) {
         self.page_masks.clear();
+        self.frame_breaks.clear();
+    }
+
+    /// The frame break region of `frame`. `None` if the frame break is off, it
+    /// has no source, or no part of its area is outside the shape.
+    pub fn frame_break(&mut self, doc: &Document, frame: &FrameRecord) -> Option<Arc<Region>> {
+        let b = &frame.frame_break;
+        if !b.on {
+            return None;
+        }
+        let coast_mm = self.coast_mm(doc, frame);
+        let key = FrameBreakKey {
+            frame_break: b.clone(),
+            shape: frame.shape.clone(),
+            center: frame.center,
+            scale: frame.scale,
+            rotation: frame.rotation,
+            spec: doc.projection(frame.map),
+            radius_m: doc.project.world.radius_km * 1000.0,
+            coast_mm,
+            mask: area_mask(doc, frame),
+        };
+        if let Some((k, region)) = self.frame_breaks.get(&frame.id)
+            && *k == key
+        {
+            return region.clone();
+        }
+        let region = (self.frame_break_parts(doc, frame))
+            .filter(|(parts, _)| !parts.is_empty())
+            .map(|(parts, keep)| {
+                let shape = target_rings(&frame.shape.rings(), FrameTarget::MM);
+                let spacing = frame_break::Spacing {
+                    gap_mm: b.gap_mm,
+                    coast_mm,
+                };
+                let (distance, whole) = (b.distance_mm, b.whole_features);
+                frame_break::region_in(&shape, distance, &parts, whole, spacing, keep.as_deref())
+            })
+            .filter(|r| !r.outside.is_empty())
+            .map(Arc::new);
+        self.frame_breaks.insert(frame.id, (key, region.clone()));
+        region
+    }
+
+    /// Half the width of the stroke on the edge of the area of the frame
+    /// break of `frame`, in millimeters. For the land, it is the line of the
+    /// stop at 0 of the height layer. For a layer, it is the widest stroke of
+    /// its style in the map. 0 if the map does not show the layer.
+    pub fn coast_mm(&self, doc: &Document, frame: &FrameRecord) -> f64 {
+        let b = &frame.frame_break;
+        let layer = match b.area {
+            FrameBreakArea::Land => crate::mask::frame::land_layer(doc, frame).map(|l| l.id),
+            FrameBreakArea::Layer | FrameBreakArea::Features => b.layer,
+        };
+        let Some(layer) = layer.filter(|l| doc.shown(frame.map, *l)) else {
+            return 0.0;
+        };
+        let style = doc.map_style(frame.map, layer);
+        let weight_pt = match b.area {
+            FrameBreakArea::Land => {
+                let Some(mut record) = (doc.project.layer(layer))
+                    .and_then(|l| l.raster())
+                    .and_then(|r| doc.project.raster(r))
+                    .cloned()
+                else {
+                    return 0.0;
+                };
+                if let Some(s) = style.as_ref().and_then(|s| s.raster_symbolizer()) {
+                    crate::raster_style::apply_symbolizer(&mut record, s, true);
+                }
+                let bands = crate::session::bands_of(&record);
+                let coast = (bands.stops().iter().enumerate())
+                    .find(|(_, s)| s.value == 0.0)
+                    .filter(|(i, s)| record.lines && s.line.on && bands.line_color(*i).is_some());
+                coast.map_or(0.0, |(_, s)| f64::from(s.line.weight))
+            }
+            FrameBreakArea::Layer | FrameBreakArea::Features => {
+                let Some(style) = style else {
+                    return 0.0;
+                };
+                let widest = (style.style.rules.iter())
+                    .flat_map(|r| &r.symbolizers)
+                    .filter_map(|s| match s {
+                        vale_style::Symbolizer::Stroke(s) => Some(s.width.fallback),
+                        _ => None,
+                    })
+                    .fold(0.0, f64::max);
+                widest * style.size_factor(frame.scale)
+            }
+        };
+        weight_pt / PT_PER_MM / 2.0
+    }
+
+    /// The layer of the page mask that the frame break region of `frame`
+    /// comes from: `FRAME_BREAK_KEY` for the land, or the layer of the area
+    /// if a raster mask cuts it. `None`: the region needs no page mask.
+    pub fn frame_break_mask(doc: &Document, frame: &FrameRecord) -> Option<LayerId> {
+        let b = &frame.frame_break;
+        match b.area {
+            _ if !b.on => None,
+            FrameBreakArea::Land => Some(FRAME_BREAK_KEY),
+            FrameBreakArea::Layer | FrameBreakArea::Features => {
+                matches!(area_mask(doc, frame), Some(Mask::Raster { .. }))
+                    .then_some(b.layer)
+                    .flatten()
+            }
+        }
+    }
+
+    /// The polygons of the area of the frame break of `frame`, in page
+    /// millimeters, with the mask that keeps a part of them. `None` while
+    /// the page mask of the area is not ready.
+    fn frame_break_parts(
+        &mut self,
+        doc: &Document,
+        frame: &FrameRecord,
+    ) -> Option<(Parts, Option<Arc<PageMask>>)> {
+        let b = &frame.frame_break;
+        if b.area == FrameBreakArea::Land {
+            let mask = self.page_masks.get(&(frame.id, FRAME_BREAK_KEY))?;
+            return Some((frame_break::parts(mask.rings()), None));
+        }
+        let id = b.layer?;
+        let spec = doc.projection(frame.map);
+        let radius_m = doc.project.world.radius_km * 1000.0;
+        let projection = Projection::new(spec, radius_m).ok()?;
+        let vt = atlas::frame_transform(&projection, frame, FrameTarget::MM);
+        let keep = match area_mask(doc, frame) {
+            Some(Mask::Raster { .. }) => Some(self.page_masks.get(&(frame.id, id))?.clone()),
+            Some(Mask::Polygons { layer }) => {
+                self.project_area_layer(doc, layer, &projection)?;
+                let polygons: Parts = (self.frame_break_layers[&layer].polygons)
+                    .iter()
+                    .map(|(_, rings)| rings.iter().map(|r| map_pts(&vt, r)).collect())
+                    .collect();
+                Some(Arc::new(PageMask::new(frame_break::union_all(&polygons))))
+            }
+            _ => None,
+        };
+        self.project_area_layer(doc, id, &projection)?;
+        let polygons = &self.frame_break_layers[&id].polygons;
+        let chosen = |uuid: &Uuid| b.area == FrameBreakArea::Layer || b.features.contains(uuid);
+        let parts = (polygons.iter())
+            .filter(|(uuid, _)| chosen(uuid))
+            .map(|(_, rings)| rings.iter().map(|r| map_pts(&vt, r)).collect())
+            .collect();
+        Some((parts, keep))
+    }
+
+    /// Keeps the polygons of layer `id` in the projected meters of
+    /// `projection`, for a frame break.
+    fn project_area_layer(
+        &mut self,
+        doc: &Document,
+        id: LayerId,
+        projection: &Projection,
+    ) -> Option<()> {
+        let layer = doc.layer(id)?;
+        let (spec, radius_m) = (projection.spec(), projection.radius_m());
+        let kept = self
+            .frame_break_layers
+            .get(&id)
+            .is_some_and(|l| l.spec == spec && l.radius_m == radius_m);
+        if !kept {
+            let polygons = (layer.features.iter())
+                .flat_map(|f| {
+                    let polys = match &f.geometry {
+                        Geometry::Polygons(polys) => polys.as_slice(),
+                        _ => &[],
+                    };
+                    (polys.iter()).map(|poly| (f.uuid(), projection.project_polygon(poly)))
+                })
+                .filter(|(_, rings)| !rings.is_empty())
+                .collect();
+            let l = FrameBreakLayer {
+                spec,
+                radius_m,
+                polygons,
+            };
+            self.frame_break_layers.insert(id, l);
+        }
+        Some(())
     }
 
     /// The layers of `ids` with a raster mask in the style of the map of
@@ -2095,6 +2375,7 @@ impl Pipeline {
             &self.rasters,
             symbol_scale,
             None,
+            None,
         );
 
         // 7 to 9: scale bar, labels.
@@ -2196,7 +2477,7 @@ impl Pipeline {
         let classes: Vec<_> = (ids.iter())
             .map(|id| doc.label_classes(Some(frame.map), *id))
             .collect();
-        Ok(cache.page_parallels(&vt, frame_area(frame, target), &classes))
+        Ok(cache.page_parallels(&vt, draw_area(frame, target), &classes))
     }
 
     /// The part of a map frame in `part`, a box in target points. The list
@@ -2288,16 +2569,27 @@ impl Pipeline {
             &self.rasters,
             symbol_scale,
             Some((&masks, target)),
+            None,
         );
         Ok(list)
     }
 
-    /// A list that fills the shape of a map frame. A mask for the raster
-    /// layers of the frame comes from it. The list is `size` points big.
-    pub fn frame_mask(frame: &FrameRecord, target: FrameTarget, size: (f64, f64)) -> DisplayList {
+    /// A list that fills the shape of a map frame, or its frame break region
+    /// from `Pipeline::frame_break`. A mask for the raster layers of the frame
+    /// comes from it. The list is `size` points big.
+    pub fn frame_mask(
+        frame: &FrameRecord,
+        region: Option<&Region>,
+        target: FrameTarget,
+        size: (f64, f64),
+    ) -> DisplayList {
+        let path = match region {
+            Some(r) => polylines_path(&mm_rings(&r.region, target), true),
+            None => shape_path(&frame.shape.rings(), target),
+        };
         let mut list = DisplayList::new(size.0, size.1);
         list.push(Item::PushClip {
-            path: shape_path(&frame.shape.rings(), target),
+            path,
             rule: FillRule::EvenOdd,
         });
         list.push(Item::Fill {
@@ -2344,10 +2636,12 @@ impl Pipeline {
             false => crate::raster_style::frame_cuts(doc, frame.map),
         };
         let masks = self.frame_masks(doc, frame, &ids);
+        let region = self.frame_break(doc, frame);
         let pixel = self.frame_pixel(doc, frame, target, detail)?;
         let cache = self.ensure(doc, frame.map, Some(frame.map), &ids, pixel)?;
         let vt = atlas::frame_transform(&cache.projection, frame, target);
-        let area = frame_area(frame, target).intersect(part);
+        let full = draw_area(frame, target);
+        let area = full.intersect(part);
         let step = atlas::graticule_interval(&cache.projection, frame);
         cache.ensure_graticule(step, &vt, area, frame.center[0]);
         let cache = &self.caches[0];
@@ -2357,9 +2651,15 @@ impl Pipeline {
             .and_then(|s| cache.graticule_lines(s))
             .map(|lines| (lines, stroke));
 
+        let shape = shape_path(&frame.shape.rings(), target);
+        // The map draws in the frame break region, the shape with a frame break.
+        let clip_rings = match &region {
+            Some(r) => mm_rings(&r.region, target),
+            None => target_rings(&frame.shape.rings(), target),
+        };
         let mut list = DisplayList::new(part.x1, part.y1);
         list.push(Item::PushClip {
-            path: shape_path(&frame.shape.rings(), target),
+            path: polylines_path(&clip_rings, true),
             rule: FillRule::EvenOdd,
         });
         // The frame scale is the nominal scale, in each target.
@@ -2383,9 +2683,12 @@ impl Pipeline {
             &self.rasters,
             symbol_scale,
             Some((&masks, target)),
+            region
+                .as_ref()
+                .map(|_| (&shape, !frame.frame_break.graticule)),
         );
         let edge = if step.is_some() {
-            edge_labels::edge_labels(&cache.projection, frame, target, fonts)
+            edge_labels::edge_labels(&cache.projection, frame, target, region.as_deref(), fonts)
         } else {
             Vec::new()
         };
@@ -2393,7 +2696,6 @@ impl Pipeline {
         if doc.frame.labels {
             // The labels come from the whole frame, so that each part of the
             // frame shows the same labels.
-            let full = frame_area(frame, target);
             let mut whole = (area != full).then(|| {
                 draw_map(
                     &mut DisplayList::new(full.x1, full.y1),
@@ -2411,6 +2713,7 @@ impl Pipeline {
                     &self.rasters,
                     symbol_scale,
                     Some((&masks, target)),
+                    None,
                 )
             });
             let labeled = whole.as_mut().unwrap_or(&mut drawn);
@@ -2431,10 +2734,7 @@ impl Pipeline {
                 &obstacles,
                 &labeled.symbols,
                 cache.page_parallels(&vt, full, &classes),
-                &[
-                    vec![map_pts(&vt, &cache.outline)],
-                    target_rings(&frame.shape.rings(), target),
-                ],
+                &[vec![map_pts(&vt, &cache.outline)], clip_rings],
             );
             if !label_masks.is_empty() {
                 // The outer edge of the clips holds all that the frame draws.
@@ -2450,21 +2750,39 @@ impl Pipeline {
         list.push(Item::PopClip);
         let decor = list.items.len();
         list.push(Item::PushClip {
-            path: shape_path(&frame.shape.rings(), target),
+            path: shape.clone(),
             rule: FillRule::EvenOdd,
         });
         list.items.extend(edge_labels::items(&edge, false));
         list.push(Item::PopClip);
         if frame.neatline.on {
+            // The land of the frame break draws over the neatline.
+            let cover = region.as_ref().map(|r| {
+                let reach = (full.union(Rect::new(0.0, 0.0, list.width, list.height)))
+                    .inflate(frame.neatline.width + 1.0, frame.neatline.width + 1.0);
+                let mut path = reach.to_path(0.1);
+                path.extend(polylines_path(&mm_rings(&r.cover, target), true));
+                path
+            });
+            if let Some(path) = &cover {
+                list.push(Item::PushClip {
+                    path: path.clone(),
+                    rule: FillRule::EvenOdd,
+                });
+            }
             let [r, g, b, a] = frame.neatline.color;
             list.push(Item::Stroke {
-                path: shape_path(&frame.shape.rings(), target),
+                path: shape.clone(),
                 color: vale_render::Color::rgba(r, g, b, a),
                 width: frame.neatline.width,
                 round: false,
             });
+            if cover.is_some() {
+                list.push(Item::PopClip);
+            }
         }
-        let border = frame_border::items(&cache.projection, frame, target, fonts);
+        let border =
+            frame_border::items(&cache.projection, frame, target, region.as_deref(), fonts);
         list.items.extend(border);
         list.items.extend(edge_labels::items(&edge, true));
 
@@ -2628,6 +2946,26 @@ pub(crate) fn swatch(
         draw_batch(&mut list, &pl, &batch, &mut sd);
     }
     list.items
+}
+
+/// The box that the map of a frame draws in, in target points: the box of
+/// the shape, grown by the frame break distance when the frame break is on.
+pub(crate) fn draw_area(frame: &FrameRecord, target: FrameTarget) -> Rect {
+    let area = frame_area(frame, target);
+    match frame.frame_break.on {
+        true => {
+            let d = frame.frame_break.distance_mm * target.pts_per_mm;
+            area.inflate(d, d)
+        }
+        false => area,
+    }
+}
+
+/// Rings in page millimeters as rings in target points.
+fn mm_rings(rings: &[Vec<Point>], target: FrameTarget) -> Vec<Vec<Point>> {
+    (rings.iter())
+        .map(|r| r.iter().map(|p| target.to_target(*p)).collect())
+        .collect()
 }
 
 /// The box of the shape of a frame, in target points.

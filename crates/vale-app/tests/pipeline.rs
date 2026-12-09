@@ -1931,7 +1931,7 @@ fn assert_edge_labels(doc: &Document, pipeline: &mut Pipeline, id: FrameId, what
     let mut f = fonts().unwrap();
     let projection = pipeline.projection(doc, frame.map).unwrap();
     let interval = graticule_interval(projection, &frame).unwrap();
-    let labels = edge_labels(projection, &frame, target, &mut f);
+    let labels = edge_labels(projection, &frame, target, None, &mut f);
     let vt = frame_transform(projection, &frame, target);
     let rings: Vec<Vec<Point>> = (frame.shape.rings().iter())
         .map(|r| {
@@ -2134,7 +2134,7 @@ fn labels_of(doc: &Document, pipeline: &mut Pipeline, id: FrameId) -> Vec<EdgeLa
         pts_per_mm: PT_PER_MM,
     };
     let projection = pipeline.projection(doc, frame.map).unwrap();
-    edge_labels(projection, &frame, target, &mut fonts().unwrap())
+    edge_labels(projection, &frame, target, None, &mut fonts().unwrap())
 }
 
 #[test]
@@ -5173,4 +5173,556 @@ fn a_reference_scale_keeps_the_widths_on_the_ground() {
     let widths = round_widths(&compose_frame(&doc, &mut pipeline, frame));
     assert!(!widths.is_empty());
     assert!(widths.iter().all(|w| (w - 6.0).abs() < 1e-6), "{widths:?}");
+}
+
+const RED: [u8; 3] = [220, 20, 20];
+
+/// A frame from 40 to 200 mm across and 40 to 160 mm down, with a polygon
+/// layer that fills red. Each feature is a box in page millimeters:
+/// `[x0, y0, x1, y1]`. The frame break is on with the layer as its area, at a
+/// distance of 10 mm.
+fn frame_break_doc(boxes: &[[f64; 4]]) -> (Document, Pipeline, FrameId, vale_store::LayerId) {
+    let rings: Vec<Vec<(f64, f64)>> = (boxes.iter())
+        .map(|&[x0, y0, x1, y1]| vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+        .collect();
+    frame_break_doc_rings(&rings)
+}
+
+/// As `frame_break_doc`, with each feature a ring of page millimeters.
+fn frame_break_doc_rings(
+    rings: &[Vec<(f64, f64)>],
+) -> (Document, Pipeline, FrameId, vale_store::LayerId) {
+    let mut doc = Document::empty();
+    doc.frame.labels = false;
+    doc.frame.graticule = false;
+    let mut pipeline = Pipeline::new();
+    let id = first_frame(&mut doc, &mut pipeline);
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.shape = FrameShape::Rectangle([40.0, 40.0, 200.0, 160.0]);
+    frame.scale /= 2.0;
+    frame.graticule.on = false;
+    let layer = add_page_layer(&mut doc, &mut pipeline, id, rings);
+    doc.entry_mut(layer).unwrap().style.style = Style {
+        mask: None,
+        rules: vec![Rule::new(
+            "Default",
+            vec![Symbolizer::Fill {
+                color: Property::constant(Color::rgb(RED[0], RED[1], RED[2])),
+                apply_mask: true,
+            }],
+        )],
+    };
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.frame_break.on = true;
+    frame.frame_break.distance_mm = 10.0;
+    frame.frame_break.area = vale_store::FrameBreakArea::Layer;
+    frame.frame_break.layer = Some(layer);
+    (doc, pipeline, id, layer)
+}
+
+/// Adds a polygon layer with a feature for each ring of page millimeters in
+/// frame `id`.
+fn add_page_layer(
+    doc: &mut Document,
+    pipeline: &mut Pipeline,
+    id: FrameId,
+    rings: &[Vec<(f64, f64)>],
+) -> vale_store::LayerId {
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    let projection = pipeline.projection(doc, doc.first_map()).unwrap();
+    let target = FrameTarget {
+        origin: Point::ZERO,
+        pts_per_mm: PT_PER_MM,
+    };
+    let vt = frame_transform(projection, &frame, target);
+    let lonlat = |x: f64, y: f64| {
+        let m = vt.from_page(Point::new(x * PT_PER_MM, y * PT_PER_MM));
+        projection.inverse(m).unwrap()
+    };
+    let features: Vec<String> = (rings.iter())
+        .map(|r| {
+            // The edges in steps of 0.5 mm, so that they stay straight on
+            // the page.
+            let mut corners = r.clone();
+            corners.push(r[0]);
+            let mut ring = Vec::new();
+            for w in corners.windows(2) {
+                let ((ax, ay), (bx, by)) = (w[0], w[1]);
+                let n = ((bx - ax).abs().max((by - ay).abs()) / 0.5).ceil() as usize;
+                for i in 0..n {
+                    let t = i as f64 / n as f64;
+                    let [lon, lat] = lonlat(ax + (bx - ax) * t, ay + (by - ay) * t);
+                    ring.push(format!("[{lon},{lat}]"));
+                }
+            }
+            ring.push(ring[0].clone());
+            format!(
+                r#"{{"type":"Feature","properties":{{}},"geometry":{{"type":"Polygon","coordinates":[[{}]]}}}}"#,
+                ring.join(",")
+            )
+        })
+        .collect();
+    let text = format!(
+        r#"{{"type":"FeatureCollection","features":[{}]}}"#,
+        features.join(",")
+    );
+    let imported = vale_import::geojson::read_str("Areas", &text).unwrap();
+    doc.add_imported(imported, None)[0]
+}
+
+/// The color of each page millimeter of the page of a list.
+fn page_pixels(list: &vale_render::DisplayList) -> impl Fn(f64, f64) -> [u8; 3] + use<> {
+    let pixmap = render_pixmap(list, 1.0).unwrap();
+    move |x_mm, y_mm| {
+        let w = usize::from(pixmap.width());
+        let (x, y) = ((x_mm * PT_PER_MM) as usize, (y_mm * PT_PER_MM) as usize);
+        let i = (y * w + x) * 4;
+        let d = pixmap.data_as_u8_slice();
+        [d[i], d[i + 1], d[i + 2]]
+    }
+}
+
+/// A box that crosses the right edge of the frame, one that is
+/// fully within the distance, and one that is not.
+const CROSS: [f64; 4] = [150.0, 90.0, 260.0, 110.0];
+const CROSS_2: [f64; 4] = [150.0, 120.0, 260.0, 130.0];
+const ISLAND: [f64; 4] = [204.0, 60.0, 208.0, 70.0];
+const FAR: [f64; 4] = [205.0, 140.0, 230.0, 150.0];
+
+#[test]
+fn a_frame_break_draws_the_layers_outside_the_shape_up_to_its_distance() {
+    let (doc, mut pipeline, _, _) = frame_break_doc(&[CROSS, ISLAND, FAR]);
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    let paper = [PAPER.r, PAPER.g, PAPER.b];
+    assert_eq!(at(170.0, 100.0), RED, "inside the shape");
+    assert_eq!(at(205.0, 100.0), RED, "inside the distance");
+    assert_eq!(at(215.0, 100.0), paper, "past the distance");
+    assert_eq!(at(206.0, 65.0), paper, "an island");
+    assert_eq!(
+        at(207.0, 145.0),
+        paper,
+        "a part that does not meet the shape"
+    );
+}
+
+#[test]
+fn the_water_draws_only_inside_the_shape() {
+    let (mut doc, mut pipeline, id, layer) = frame_break_doc(&[CROSS]);
+    // The hidden layer still gives the area.
+    assert!(doc.set_shown(doc.first_map(), layer, false));
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    assert!(pipeline.frame_break(&doc, &frame).is_some());
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    let water = doc.frame.style.water;
+    let water = [water.r, water.g, water.b];
+    assert_eq!(at(190.0, 100.0), water);
+    assert_eq!(at(205.0, 100.0), [PAPER.r, PAPER.g, PAPER.b]);
+}
+
+#[test]
+fn a_frame_break_of_chosen_features_draws_only_them_outside_the_shape() {
+    let (mut doc, mut pipeline, id, layer) = frame_break_doc(&[CROSS, CROSS_2]);
+    let chosen = doc.layer(layer).unwrap().features[0].uuid();
+    let b = &mut doc.project.atlas.frame_mut(id).unwrap().frame_break;
+    b.area = vale_store::FrameBreakArea::Features;
+    b.features.insert(chosen);
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    assert_eq!(at(205.0, 100.0), RED, "the chosen feature");
+    assert_eq!(at(205.0, 125.0), [PAPER.r, PAPER.g, PAPER.b], "the other");
+    assert_eq!(at(190.0, 125.0), RED, "the other inside the shape");
+}
+
+#[test]
+fn a_frame_break_of_the_land_comes_from_its_page_mask() {
+    use vale_app::frame_break::contains;
+    use vale_app::mask::PageMask;
+    use vale_app::pipeline::FRAME_BREAK_KEY;
+    let (mut doc, mut pipeline, id, _) = frame_break_doc(&[CROSS, CROSS_2]);
+    doc.project.atlas.frame_mut(id).unwrap().frame_break.area = vale_store::FrameBreakArea::Land;
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    assert!(pipeline.frame_break(&doc, &frame).is_none(), "no mask yet");
+    let [x0, y0, x1, y1] = CROSS_2;
+    let ring = vec![
+        Point::new(x0, y0),
+        Point::new(x1, y0),
+        Point::new(x1, y1),
+        Point::new(x0, y1),
+    ];
+    pipeline.set_page_mask(id, FRAME_BREAK_KEY, Some(PageMask::new(vec![ring])));
+    let region = pipeline.frame_break(&doc, &frame).unwrap();
+    assert!(contains(&region.outside, Point::new(205.0, 125.0)));
+    assert!(!contains(&region.outside, Point::new(205.0, 100.0)));
+    assert!(!contains(&region.outside, Point::new(215.0, 125.0)));
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    assert_eq!(at(205.0, 125.0), RED);
+    assert_eq!(at(205.0, 100.0), [PAPER.r, PAPER.g, PAPER.b]);
+}
+
+#[test]
+fn the_stroke_on_the_edge_of_the_area_draws_whole_outside_the_shape() {
+    let (mut doc, mut pipeline, id, layer) = frame_break_doc(&[CROSS]);
+    let blue = Color::rgb(0, 0, 200);
+    let rules = &mut doc.entry_mut(layer).unwrap().style.style.rules;
+    (rules[0].symbolizers).push(Symbolizer::Stroke(StrokeSymbolizer::constant(
+        Stroke::solid(blue, 2.0),
+    )));
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    let half = 1.0 / PT_PER_MM;
+    assert!((pipeline.coast_mm(&doc, &frame) - half).abs() < 1e-9);
+    // The outer half of the stroke on the top edge of the box.
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    let [r, g, b] = at(205.0, 89.8);
+    assert!(b > 150 && r < 80 && g < 80, "{:?}", [r, g, b]);
+    assert_eq!(at(205.0, 89.0), [PAPER.r, PAPER.g, PAPER.b]);
+    assert!(doc.set_shown(doc.first_map(), layer, false));
+    assert_eq!(pipeline.coast_mm(&doc, &frame), 0.0);
+}
+
+#[test]
+fn a_masked_layer_keeps_its_page_mask_in_the_frame_break() {
+    use vale_app::mask::PageMask;
+    let (mut doc, mut pipeline, id, layer) = frame_break_doc(&[CROSS]);
+    doc.entry_mut(layer).unwrap().style.style.mask = Some(Mask::Raster {
+        layer,
+        min: Some(0.0),
+        max: None,
+        offset: 0.0,
+    });
+    // The mask leaves out a band from 95 to 105 mm down.
+    let rect = |y0: f64, y1: f64| {
+        vec![
+            Point::new(0.0, y0),
+            Point::new(300.0, y0),
+            Point::new(300.0, y1),
+            Point::new(0.0, y1),
+        ]
+    };
+    let mask = PageMask::new(vec![rect(0.0, 95.0), rect(105.0, 300.0)]);
+    pipeline.set_page_mask(id, layer, Some(mask));
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    let paper = [PAPER.r, PAPER.g, PAPER.b];
+    assert_eq!(at(205.0, 92.0), RED, "in the mask, outside the shape");
+    assert_eq!(at(170.0, 92.0), RED, "in the mask, inside the shape");
+    assert_eq!(
+        at(205.0, 100.0),
+        paper,
+        "out of the mask, outside the shape"
+    );
+    assert_ne!(at(170.0, 100.0), RED, "out of the mask, inside the shape");
+}
+
+/// A box of page millimeters as a ring.
+fn page_box([x0, y0, x1, y1]: [f64; 4]) -> Vec<Point> {
+    vec![
+        Point::new(x0, y0),
+        Point::new(x1, y0),
+        Point::new(x1, y1),
+        Point::new(x0, y1),
+    ]
+}
+
+#[test]
+fn a_frame_break_of_a_layer_follows_its_raster_mask() {
+    use vale_app::frame_break::contains;
+    use vale_app::mask::PageMask;
+    let (mut doc, mut pipeline, id, layer) = frame_break_doc(&[CROSS]);
+    doc.entry_mut(layer).unwrap().style.style.mask = Some(Mask::Raster {
+        layer,
+        min: Some(0.0),
+        max: None,
+        offset: 0.0,
+    });
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    assert_eq!(Pipeline::frame_break_mask(&doc, &frame), Some(layer));
+    assert!(pipeline.frame_break(&doc, &frame).is_none(), "no mask yet");
+    // The mask leaves out a box outside the frame.
+    let mask = PageMask::new(vec![
+        page_box([0.0, 0.0, 300.0, 300.0]),
+        page_box([203.0, 95.0, 220.0, 105.0]),
+    ]);
+    pipeline.set_page_mask(id, layer, Some(mask));
+    let region = pipeline.frame_break(&doc, &frame).unwrap();
+    assert!(contains(&region.outside, Point::new(205.0, 92.0)));
+    assert!(contains(&region.outside, Point::new(201.0, 100.0)));
+    assert!(!contains(&region.outside, Point::new(205.0, 100.0)));
+    // A hidden layer gives its whole polygons.
+    assert!(doc.set_shown(doc.first_map(), layer, false));
+    assert_eq!(Pipeline::frame_break_mask(&doc, &frame), None);
+    let region = pipeline.frame_break(&doc, &frame).unwrap();
+    assert!(contains(&region.outside, Point::new(205.0, 100.0)));
+}
+
+#[test]
+fn a_frame_break_of_a_layer_follows_its_polygon_mask() {
+    use vale_app::frame_break::contains;
+    let (mut doc, mut pipeline, id, layer) = frame_break_doc(&[CROSS]);
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    // The mask covers the frame and the top half of the box outside it.
+    let rings = [
+        rect(30.0, 30.0, 200.0, 170.0),
+        rect(190.0, 85.0, 240.0, 100.0),
+    ];
+    let of = add_page_layer(&mut doc, &mut pipeline, id, &rings);
+    assert!(doc.set_shown(doc.first_map(), of, false));
+    doc.entry_mut(layer).unwrap().style.style.mask = Some(Mask::Polygons { layer: of });
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    assert_eq!(Pipeline::frame_break_mask(&doc, &frame), None);
+    let region = pipeline.frame_break(&doc, &frame).unwrap();
+    assert!(contains(&region.outside, Point::new(205.0, 95.0)));
+    assert!(!contains(&region.outside, Point::new(205.0, 105.0)));
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    assert_eq!(at(205.0, 95.0), RED);
+    assert_eq!(at(205.0, 105.0), [PAPER.r, PAPER.g, PAPER.b]);
+}
+
+#[test]
+fn whole_features_draw_a_feature_within_the_distance_whole() {
+    let (mut doc, mut pipeline, id, _) =
+        frame_break_doc(&[ISLAND, FAR, [150.0, 90.0, 205.0, 110.0]]);
+    doc.project
+        .atlas
+        .frame_mut(id)
+        .unwrap()
+        .frame_break
+        .whole_features = true;
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    let paper = [PAPER.r, PAPER.g, PAPER.b];
+    assert_eq!(at(206.0, 65.0), RED, "the island");
+    assert_eq!(at(204.0, 100.0), RED, "a feature across the edge");
+    assert_eq!(at(207.0, 145.0), paper, "a feature past the distance");
+}
+
+#[test]
+fn the_graticule_draws_in_the_frame_break_only_with_its_switch() {
+    let (mut doc, mut pipeline, id, _) = frame_break_doc(&[CROSS]);
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.graticule.on = true;
+    frame.graticule.interval = Some(1.0);
+    frame.graticule.color = [0, 0, 255, 255];
+    frame.graticule.width = 2.0;
+    let blue = |doc: &Document, pipeline: &mut Pipeline, (x0, x1): (f64, f64)| {
+        let at = page_pixels(&page_list(doc, pipeline));
+        let mut x = x0;
+        while x < x1 {
+            for y in [92.0, 96.0, 100.0, 104.0, 108.0] {
+                let [r, _, b] = at(x, y);
+                if b > 150 && r < 120 {
+                    return true;
+                }
+            }
+            x += 0.25;
+        }
+        false
+    };
+    assert!(blue(&doc, &mut pipeline, (201.0, 209.0)));
+    assert!(blue(&doc, &mut pipeline, (180.0, 199.0)));
+    doc.project
+        .atlas
+        .frame_mut(id)
+        .unwrap()
+        .frame_break
+        .graticule = false;
+    assert!(!blue(&doc, &mut pipeline, (201.0, 209.0)));
+    assert!(blue(&doc, &mut pipeline, (180.0, 199.0)));
+}
+
+#[test]
+fn a_reference_grid_label_that_the_frame_break_crosses_is_gone() {
+    let (mut doc, mut pipeline, id, _) = frame_break_doc(&[CROSS]);
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.border.on = true;
+    frame.border.grid = true;
+    frame.graticule.interval = Some(10.0);
+    // The labels of the right side of the band, in page millimeters.
+    let right = |doc: &Document, pipeline: &mut Pipeline| -> Vec<(String, Point)> {
+        (runs(&page_list(doc, pipeline).items).into_iter())
+            .map(|(t, p)| (t, Point::new(p.x / PT_PER_MM, p.y / PT_PER_MM)))
+            .filter(|(_, p)| p.x > 205.0)
+            .collect()
+    };
+    let with = right(&doc, &mut pipeline);
+    doc.project.atlas.frame_mut(id).unwrap().frame_break.on = false;
+    let without = right(&doc, &mut pipeline);
+    let crossed = |p: &Point| (88.0..112.0).contains(&p.y);
+    assert!(without.iter().any(|(_, p)| crossed(p)), "{without:?}");
+    assert!(without.iter().any(|(_, p)| !crossed(p)), "{without:?}");
+    let kept: Vec<_> = without
+        .iter()
+        .filter(|(_, p)| !crossed(p))
+        .cloned()
+        .collect();
+    assert_eq!(with, kept);
+}
+
+/// A frame break of a band that crosses the bottom edge of the frame at 45°,
+/// at 150 and 170 mm across, with a 4 pt green neatline and a 1.5 pt blue
+/// stroke on the edge of the band.
+fn oblique_doc(gap_mm: f64) -> (Document, Pipeline, FrameId) {
+    let band = vec![
+        (130.0, 140.0),
+        (150.0, 140.0),
+        (190.0, 180.0),
+        (170.0, 180.0),
+    ];
+    let (mut doc, pipeline, id, layer) = frame_break_doc_rings(&[band]);
+    let rules = &mut doc.entry_mut(layer).unwrap().style.style.rules;
+    (rules[0].symbolizers).push(Symbolizer::Stroke(StrokeSymbolizer::constant(
+        Stroke::solid(Color::rgb(0, 0, 200), 1.5),
+    )));
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.neatline.on = true;
+    frame.neatline.color = [0, 160, 0, 255];
+    frame.neatline.width = 4.0;
+    frame.frame_break.gap_mm = gap_mm;
+    (doc, pipeline, id)
+}
+
+/// The colors of a part of a page, at `px_per_mm`. `rect` is in page
+/// millimeters.
+fn page_part(
+    list: &vale_render::DisplayList,
+    rect: kurbo::Rect,
+    px_per_mm: f64,
+) -> vale_render::Rgba {
+    let prepared = vale_render::PreparedList::new(list).unwrap();
+    let k = px_per_mm / PT_PER_MM;
+    let transform = kurbo::Affine::scale(k)
+        * kurbo::Affine::translate((-rect.x0 * PT_PER_MM, -rect.y0 * PT_PER_MM));
+    let (w, h) = (rect.width() * px_per_mm, rect.height() * px_per_mm);
+    vale_render::render_region(&prepared, transform, w as u32, h as u32)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn manual_the_neatline_ends_at_an_oblique_frame_break() {
+    std::fs::create_dir_all("../../target/app").unwrap();
+    let tag = std::env::var("VALE_PICTURE_TAG").unwrap_or_else(|_| "after".into());
+    for (border, name) in [(false, ""), (true, "-border")] {
+        for gap in [0.0, 1.0] {
+            let (mut doc, mut pipeline, id) = oblique_doc(gap);
+            let frame = doc.project.atlas.frame_mut(id).unwrap();
+            frame.border.on = border;
+            frame.border.color = [140, 70, 0, 255];
+            frame.border.distances_mm = [3.0; 4];
+            frame.border.stroke = true;
+            let list = page_list(&doc, &mut pipeline);
+            let part = page_part(&list, kurbo::Rect::new(138.0, 152.0, 178.0, 170.0), 40.0);
+            let (w, h) = (part.width as u32, part.height as u32);
+            let image = image::RgbaImage::from_raw(w, h, part.data).unwrap();
+            let path = format!("../../target/app/frame-break-gap-{tag}-{gap}{name}.png");
+            image.save(path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn the_land_of_the_frame_break_draws_over_the_neatline_with_the_gap() {
+    use vale_app::frame_break::contains;
+    let green = |c: [u8; 4]| c[1] > 120 && c[0] < 80 && c[2] < 80;
+    let blue = |c: [u8; 4]| c[2] > 150 && c[0] < 80 && c[1] < 80;
+    let rect = kurbo::Rect::new(140.0, 156.0, 160.0, 164.0);
+    let px = 40.0;
+    let color = |part: &vale_render::Rgba, x: f64, y: f64| {
+        let (i, j) = (((x - rect.x0) * px) as usize, ((y - rect.y0) * px) as usize);
+        let k = (j * part.width + i) * 4;
+        [
+            part.data[k],
+            part.data[k + 1],
+            part.data[k + 2],
+            part.data[k + 3],
+        ]
+    };
+    // The left edge of the band with its stroke crosses each row of the
+    // neatline at y - 10.374 mm.
+    let coast = |y: f64| y - 10.0 - 0.75 / PT_PER_MM * std::f64::consts::SQRT_2;
+    let (doc, mut pipeline, id) = oblique_doc(0.0);
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    let region = pipeline.frame_break(&doc, &frame).unwrap();
+    let part = page_part(&page_list(&doc, &mut pipeline), rect, px);
+    for y in [159.5, 160.5] {
+        let c = color(&part, coast(y) - 0.1, y);
+        assert!(green(c), "beside the land at {y}: {c:?}");
+        let c = color(&part, coast(y) + 0.1, y);
+        assert!(blue(c), "the stroke of the land at {y}: {c:?}");
+        let c = color(&part, coast(y) + 1.5, y);
+        assert_eq!(c, [RED[0], RED[1], RED[2], 255], "the land at {y}");
+    }
+    // No neatline on the area outside the frame.
+    let d = 1.5 / px;
+    for j in 0..part.height {
+        for i in 0..part.width {
+            let p = Point::new(
+                rect.x0 + (i as f64 + 0.5) / px,
+                rect.y0 + (j as f64 + 0.5) / px,
+            );
+            let inside = [(0.0, 0.0), (d, 0.0), (-d, 0.0), (0.0, d), (0.0, -d)]
+                .iter()
+                .all(|&(dx, dy)| contains(&region.outside, p + kurbo::Vec2::new(dx, dy)));
+            if p.y > 160.0 + d && inside {
+                assert!(!green(color(&part, p.x, p.y)), "{p:?}");
+            }
+        }
+    }
+    // With a gap of 1 mm, the land has a band of paper 1 mm wide, which is
+    // 1.41 mm along a row.
+    let (doc, mut pipeline, _) = oblique_doc(1.0);
+    let part = page_part(&page_list(&doc, &mut pipeline), rect, px);
+    let end = coast(160.5) - std::f64::consts::SQRT_2;
+    assert!(green(color(&part, end - 0.1, 160.5)));
+    let paper = [PAPER.r, PAPER.g, PAPER.b, 255];
+    assert_eq!(color(&part, end + 0.1, 160.5), paper);
+    assert_eq!(color(&part, coast(160.5) - 0.1, 160.5), paper);
+    let c = color(&part, coast(159.5) - 0.1, 159.5);
+    assert!(!green(c), "in the gap inside the frame: {c:?}");
+}
+
+#[test]
+fn the_gaps_of_the_neatline_and_the_border_grow_with_the_gap_of_the_frame_break() {
+    let (mut doc, mut pipeline, id, _) = frame_break_doc(&[CROSS]);
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.neatline.on = true;
+    frame.neatline.color = [0, 160, 0, 255];
+    frame.neatline.width = 2.0;
+    // The right side of the band is from 208 to 210 mm across.
+    frame.border.on = true;
+    frame.border.color = [0, 0, 200, 255];
+    let green = |c: [u8; 3]| c[1] > 120 && c[0] < 80;
+    let blue = |c: [u8; 3]| c[2] > 150 && c[0] < 80 && c[1] < 80;
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    assert!(green(at(200.0, 88.0)), "{:?}", at(200.0, 88.0));
+    assert!(blue(at(209.0, 88.0)), "{:?}", at(209.0, 88.0));
+    doc.project.atlas.frame_mut(id).unwrap().frame_break.gap_mm = 3.0;
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    assert!(!green(at(200.0, 88.0)), "{:?}", at(200.0, 88.0));
+    assert!(!blue(at(209.0, 88.0)), "{:?}", at(209.0, 88.0));
+    assert!(blue(at(209.0, 80.0)), "{:?}", at(209.0, 80.0));
+}
+
+#[test]
+fn an_edge_label_skips_the_gap_of_the_neatline() {
+    use vale_app::edge_labels::Side;
+    let (mut doc, mut pipeline, id, _) = frame_break_doc(&[CROSS]);
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.graticule.on = true;
+    frame.graticule.interval = Some(10.0);
+    frame.graticule.parallels.on = true;
+    frame.graticule.parallels.edges.right = true;
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    let target = FrameTarget {
+        origin: Point::ZERO,
+        pts_per_mm: PT_PER_MM,
+    };
+    let region = pipeline.frame_break(&doc, &frame);
+    assert!(region.is_some());
+    // The equator meets the right edge in the middle of the crossing box.
+    let equator = |region: Option<&vale_app::frame_break::Region>, pipeline: &mut Pipeline| {
+        let projection = pipeline.projection(&doc, frame.map).unwrap();
+        let labels = edge_labels(projection, &frame, target, region, &mut fonts().unwrap());
+        (labels.iter())
+            .filter(|l| l.side == Side::Right && (l.at.y / PT_PER_MM - 100.0).abs() < 2.0)
+            .count()
+    };
+    assert_eq!(equator(None, &mut pipeline), 1);
+    assert_eq!(equator(region.as_deref(), &mut pipeline), 0);
 }

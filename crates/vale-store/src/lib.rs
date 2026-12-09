@@ -16,11 +16,11 @@ mod undo;
 
 pub use atlas::{
     Atlas, Border, BorderStyle, ColorKeyItem, CoordFormat, DEFAULT_DPI, DPI_RANGE, EdgeLabels,
-    EdgeOrientation, Edges, FrameId, FrameRecord, FrameShape, Furniture, FurnitureId,
-    FurnitureRecord, FurnitureText, Graticule, GridColumns, KeyLayout, LayoutGrid, LegendEntry,
-    LegendItem, MapId, MapRecord, MapStyleId, MapStyleRecord, Neatline, NorthArrowItem, PageId,
-    PageRecord, PageUnits, ProjectionPreset, SecondUnit, TextAlign, TextCase, TextItem,
-    text_literal, title_case,
+    EdgeOrientation, Edges, FrameBreak, FrameBreakArea, FrameId, FrameRecord, FrameShape,
+    Furniture, FurnitureId, FurnitureRecord, FurnitureText, Graticule, GridColumns, KeyLayout,
+    LayoutGrid, LegendEntry, LegendItem, MapId, MapRecord, MapStyleId, MapStyleRecord, Neatline,
+    NorthArrowItem, PageId, PageRecord, PageUnits, ProjectionPreset, SecondUnit, TextAlign,
+    TextCase, TextItem, text_literal, title_case,
 };
 pub use collection::{Collection, CollectionId, WORLD_COLLECTION};
 pub use fill::{FillKind, FillPattern};
@@ -1599,6 +1599,7 @@ impl Project {
         }
         self.prune_snap_targets();
         self.drop_removed_members();
+        self.prune_frame_breaks();
         Some(layer)
     }
 
@@ -1640,6 +1641,19 @@ impl Project {
             .or_insert_with(|| defaults.into_iter().collect());
         targets.insert(target, types);
         true
+    }
+
+    /// Clears the layer and the features of each frame break whose layer is
+    /// missing.
+    pub(crate) fn prune_frame_breaks(&mut self) {
+        let ids: BTreeSet<LayerId> = self.layers.iter().map(|l| l.id).collect();
+        let frames = self.atlas.pages.iter_mut().flat_map(|p| &mut p.frames);
+        for frame_break in frames.map(|f| &mut f.frame_break) {
+            if frame_break.layer.is_some_and(|l| !ids.contains(&l)) {
+                frame_break.layer = None;
+                frame_break.features.clear();
+            }
+        }
     }
 
     /// Removes the targets of each missing layer and each image layer, and
@@ -2001,6 +2015,48 @@ mod tests {
         assert!(p.remove_layer(a).is_none());
         let b = p.add_layer("b".into(), GeometryKind::Line, None, vec![]);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_removed_layer_leaves_the_frame_breaks() {
+        use crate::atlas::{
+            Border, FrameBreak, FrameBreakArea, FrameId, FrameRecord, FrameShape, Graticule, MapId,
+            Neatline,
+        };
+        let mut p = Project::new(World::default());
+        let a = p.add_layer("a".into(), GeometryKind::Polygon, None, vec![]);
+        let b = p.add_layer("b".into(), GeometryKind::Polygon, None, vec![]);
+        let page = p.atlas.pages[0].id;
+        let frame = |layer| FrameRecord {
+            id: FrameId(0),
+            map: MapId(0),
+            shape: FrameShape::Rectangle([10.0, 10.0, 100.0, 80.0]),
+            center: [0.0, 0.0],
+            scale: 1e7,
+            rotation: 0.0,
+            graticule: Graticule::default(),
+            neatline: Neatline::default(),
+            world_outline: Neatline::world_outline(),
+            border: Border::default(),
+            frame_break: FrameBreak {
+                on: true,
+                area: FrameBreakArea::Features,
+                layer: Some(layer),
+                features: [Uuid::from_u128(1)].into(),
+                ..FrameBreak::default()
+            },
+        };
+        let on_a = p.atlas.add_frame(page, frame(a)).unwrap();
+        let on_b = p.atlas.add_frame(page, frame(b)).unwrap();
+        assert!(p.remove_layer(a).is_some());
+        let frame_break = &p.atlas.frame(on_a).unwrap().frame_break;
+        assert_eq!(frame_break.layer, None);
+        assert!(frame_break.features.is_empty());
+        assert!(frame_break.on);
+        assert_eq!(
+            p.atlas.frame(on_b).unwrap().frame_break,
+            frame(b).frame_break
+        );
     }
 
     #[test]

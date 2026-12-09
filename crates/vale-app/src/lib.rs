@@ -17,6 +17,7 @@ pub mod files;
 pub mod font_picker;
 pub mod fonts;
 pub mod frame_border;
+pub mod frame_break;
 pub mod furniture;
 pub mod globe;
 pub mod headless;

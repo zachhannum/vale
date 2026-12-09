@@ -15,6 +15,7 @@ use super::pad::raster::{BLEND, SHOW_AS};
 use super::atlas::{self, AtlasSelection, EdgeSet, FrameTab};
 use super::expr_field;
 use super::expr_help;
+use super::frame_break_pick;
 use super::pad::atlas::{
     ADD_HOLE, ADD_PAGE, AUTO_INTERVAL, AZIMUTH, BORDER, BORDER_COLOR, BORDER_DISTANCE,
     BORDER_STROKE, BORDER_STYLE, BORDER_STYLES, BORDER_WIDTH, CENTER_LATITUDE, CENTER_LONGITUDE,
@@ -148,6 +149,7 @@ fn frame_tab(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
     if polygon && ui.button(ADD_HOLE).clicked() {
         atlas::add_hole(state, id);
     }
+    frame_break_rows(ui, state, frame);
     if ui.button(EDIT_ON_GLOBE).clicked() {
         state.show_map_on_globe(frame.map);
     }
@@ -219,6 +221,117 @@ fn frame_tab(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
         border_rows(ui, state, frame);
     }
     grid_rows(ui, state, frame);
+}
+
+/// The frame break of a frame in a section that opens, with the names of
+/// the iPad rows.
+fn frame_break_rows(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
+    use super::pad::frame_break as names;
+    egui::CollapsingHeader::new(names::FRAME_BREAK)
+        .id_salt("atlas-frame-break")
+        .show(ui, |ui| frame_break_body(ui, state, frame));
+}
+
+fn frame_break_body(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
+    use super::pad::frame_break as names;
+    use vale_store::{FrameBreak, FrameBreakArea};
+    let (id, b) = (frame.id, &frame.frame_break);
+    let mut on = b.on;
+    if ui.checkbox(&mut on, names::FRAME_BREAK).changed() {
+        atlas::set_frame_break(state, id, on);
+    }
+    if !b.on {
+        return;
+    }
+    egui::Grid::new("atlas-frame-break-steps")
+        .num_columns(2)
+        .show(ui, |ui| {
+            let mut v = b.distance_mm;
+            let stepper = number::stepper(names::DISTANCE, &mut v)
+                .range(FrameBreak::DISTANCES)
+                .step(0.5)
+                .suffix(" mm");
+            if stepper.row(ui).changed() {
+                atlas::set_frame_break_distance(state, id, v);
+            }
+            ui.end_row();
+            let mut v = b.gap_mm;
+            let stepper = number::stepper(names::GAP, &mut v)
+                .range(FrameBreak::GAPS)
+                .step(FrameBreak::GAP_STEP)
+                .suffix(" mm");
+            if stepper.row(ui).changed() {
+                atlas::set_frame_break_gap(state, id, v);
+            }
+            ui.end_row();
+        });
+    let land = b.area == FrameBreakArea::Land;
+    ui.horizontal(|ui| {
+        ui.label(names::AREA);
+        if ui.selectable_label(land, names::AREAS[0]).clicked() && !land {
+            atlas::set_frame_break_area(state, id, FrameBreakArea::Land);
+        }
+        if ui.selectable_label(!land, names::AREAS[1]).clicked() && land {
+            atlas::set_frame_break_area(state, id, FrameBreakArea::Layer);
+        }
+    });
+    if land && !atlas::has_height_layer(state) {
+        ui.label(egui::RichText::new(names::NO_HEIGHT_LAYER).weak());
+    }
+    if !land {
+        let layers = atlas::polygon_layers(state);
+        let name = |l: vale_store::LayerId| {
+            (state.doc.project.layer(l)).map_or_else(String::new, |l| l.name.clone())
+        };
+        let shown = b.layer.map_or_else(|| names::NONE.to_owned(), name);
+        let mut chosen = None;
+        ui.horizontal(|ui| {
+            ui.label(names::LAYER);
+            egui::ComboBox::from_id_salt("atlas-frame-break-layer")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    if layers.is_empty() {
+                        ui.label(names::NO_POLYGON_LAYERS);
+                    }
+                    for l in &layers {
+                        if ui.selectable_label(b.layer == Some(*l), name(*l)).clicked() {
+                            chosen = Some(*l);
+                        }
+                    }
+                });
+        });
+        if let Some(l) = chosen {
+            atlas::set_frame_break_layer(state, id, l);
+        }
+        let all = b.area == FrameBreakArea::Layer;
+        ui.horizontal(|ui| {
+            ui.label(names::FEATURES);
+            let [all_name, chosen_name] = names::FEATURE_CHOICES;
+            if ui.selectable_label(all, all_name).clicked() && !all {
+                atlas::set_frame_break_area(state, id, FrameBreakArea::Layer);
+            }
+            if ui.selectable_label(!all, chosen_name).clicked() && all {
+                atlas::set_frame_break_area(state, id, FrameBreakArea::Features);
+            }
+        });
+    }
+    if b.area == FrameBreakArea::Features {
+        let enabled = frame_break_pick::pick_layer(state, id).is_some();
+        if ui
+            .add_enabled(enabled, egui::Button::new(names::SELECT_FEATURES))
+            .clicked()
+        {
+            frame_break_pick::start(state, id);
+        }
+    }
+    let mut whole = b.whole_features;
+    if ui.checkbox(&mut whole, names::WHOLE_FEATURES).changed() {
+        atlas::set_frame_break_whole_features(state, id, whole);
+    }
+    let mut graticule = b.graticule;
+    if ui.checkbox(&mut graticule, names::GRATICULE).changed() {
+        atlas::set_frame_break_graticule(state, id, graticule);
+    }
 }
 
 /// The interval, the color, the width, and the edge labels of the graticule

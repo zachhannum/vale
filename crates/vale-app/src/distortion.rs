@@ -197,7 +197,7 @@ fn whole(ring: &[Point], center: Point, space: f64) -> bool {
 mod tests {
     use super::*;
     use vale_sphere::{ProjectionKind, ProjectionSpec};
-    use vale_store::{Border, FrameId, FrameShape, Graticule, MapId, Neatline};
+    use vale_store::{Border, FrameBreak, FrameId, FrameShape, Graticule, MapId, Neatline};
 
     fn frame(center: LonLat, scale: f64) -> FrameRecord {
         FrameRecord {
@@ -211,6 +211,7 @@ mod tests {
             neatline: Neatline::default(),
             world_outline: Neatline::world_outline(),
             border: Border::default(),
+            frame_break: FrameBreak::default(),
         }
     }
 
