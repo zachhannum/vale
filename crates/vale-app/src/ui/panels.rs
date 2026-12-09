@@ -1872,17 +1872,17 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .decimals(0)
             .suffix(" m")
             .show(ui);
-        number::stepper("Plate speed", &mut brush.hotspot_speed_mm)
-            .range(HOTSPOT_SPEED)
-            .step(1.0)
-            .decimals(0)
-            .suffix(" mm/yr")
-            .show(ui);
-        ui.label(hotspot_age_text(brush));
+        ui.checkbox(&mut brush.hotspot_even_age, "Even age");
+        if !brush.hotspot_even_age {
+            number::stepper("Plate speed", &mut brush.hotspot_speed_mm)
+                .range(HOTSPOT_SPEED)
+                .step(1.0)
+                .decimals(0)
+                .suffix(" mm/yr")
+                .show(ui);
+            ui.label(hotspot_age_text(brush));
+        }
         ui.checkbox(&mut brush.hotspot_reefs, "Reefs");
-        number::slider("Age", &mut brush.hotspot_age_myr, FLOOR_AGE_MYR)
-            .suffix(" Myr")
-            .show(ui);
         seed(ui, state);
     } else if globe.brush.mode == Mode::IslandChain {
         let brush = &mut globe.brush;

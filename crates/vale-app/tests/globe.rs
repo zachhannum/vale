@@ -6016,13 +6016,14 @@ fn the_brush_panel_has_the_hotspot_track_mode_and_its_settings() {
             brush.hotspot_speed_mm,
             brush.hotspot_reefs
         ),
-        (9000.0, 90.0, false)
+        (4000.0, 90.0, false)
     );
     for name in [
         "Draw the track toward the hotspot.",
         "Radius",
         "Flow",
         "Height",
+        "Even age",
         "Plate speed",
         "11 Myr for each 1,000 km",
         "Reefs",
@@ -6041,6 +6042,7 @@ fn the_brush_panel_has_the_hotspot_track_mode_and_its_settings() {
         "Discard",
         "Wind",
         "Rain shadow",
+        "Age",
     ] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
