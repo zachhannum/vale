@@ -138,6 +138,13 @@ pub enum Mode {
     /// The mode of the scarp brush. A stamp of this mode changes nothing.
     /// `Heightmap::scarp` makes the change.
     Scarp,
+    /// Adds fractal noise near sea level, so the coast gets bays, capes, and
+    /// small islands. The noise is that of the noise mode. Its weight is 1 at
+    /// sea level and 0 at the larger of `Stamp::strength` and `Stamp::lower`
+    /// above or below it, so high land and the deep sea floor stay. In one
+    /// stroke, a texel moves toward its level at the start of the stroke plus
+    /// the weighted noise, so a held stroke does not add up.
+    Coastline,
 }
 
 /// The elevation limits of a stamp, in 16-bit steps. A stamp changes only
@@ -1337,7 +1344,8 @@ impl Heightmap {
         // 1/16 is exact there. No slope is more than 65535.
         let talus = ((stamp.talus * 16.0).round() / 16.0).clamp(0.0, 65536.0);
         let step = FRAC_PI_2 / self.n as f64;
-        let (strength, scale) = if matches!(stamp.mode, Mode::Warp | Mode::Noise) {
+        let (strength, scale) = if matches!(stamp.mode, Mode::Warp | Mode::Noise | Mode::Coastline)
+        {
             // The noise changes too fast for the texels below 2 texel steps.
             // The shader gets the same 32-bit feature size.
             let scale = f64::from(stamp.scale.max(2.0 * step) as f32);
@@ -1504,11 +1512,12 @@ impl Heightmap {
         for ty in rect.y0 / t..=(rect.y1 - 1) / t {
             for tx in rect.x0 / t..=(rect.x1 - 1) / t {
                 let index = (face * self.per_side + ty) * self.per_side + tx;
-                // The paint mode reads the tile from the start of the stroke.
+                // The paint mode and the coastline mode read the tile from
+                // the start of the stroke.
                 // A tile that the stroke did not change is the same as at its
                 // start.
                 let start = match (&self.stroke, stamp.mode) {
-                    (Some(saved), Mode::Paint) => saved
+                    (Some(saved), Mode::Paint | Mode::Coastline) => saved
                         .tiles
                         .get(&index)
                         .map(|tile| (tile.clone(), saved.base)),
@@ -1583,6 +1592,14 @@ impl Heightmap {
                                     stamp.lower
                                 };
                                 old + amount * size * value * gain
+                            }
+                            Mode::Coastline => {
+                                let start = start.0.as_ref().map_or(start.1, |tile| tile[offset]);
+                                let start = f64::from(start);
+                                let p = face_dir(face, fu, fv);
+                                let target =
+                                    coast_level(start, sea, fractal(p, stamp, octaves), stamp);
+                                old + (target - old) * amount.min(1.0)
                             }
                             Mode::Carve => {
                                 let rate = amount * stamp.strength;
@@ -2125,6 +2142,20 @@ pub(crate) fn terrace_level(old: f64, sea: f64, step: u16) -> f64 {
     } else {
         level
     }
+}
+
+/// The target level of a coastline stamp for a texel at `start` at the start
+/// of the stroke, with the fractal noise `value` from -1 to 1.
+pub(crate) fn coast_level(start: f64, sea: f64, value: f64, stamp: &Stamp) -> f64 {
+    let band = stamp.strength.max(stamp.lower).max(1.0);
+    let t = ((start - sea) / band).clamp(-1.0, 1.0);
+    let weight = (1.0 - t * t) * (1.0 - t * t);
+    let size = if value > 0.0 {
+        stamp.strength
+    } else {
+        stamp.lower
+    };
+    start + size * value * weight
 }
 
 /// The number of octaves of the noise mode on a face with `n` texels along
@@ -4037,9 +4068,15 @@ mod tests {
             Mode::Warp,
             Mode::Push,
             Mode::Noise,
+            Mode::Coastline,
         ];
         for mode in modes {
-            let mut map = Heightmap::with_tile_size(64, 16, 20_000);
+            // The coastline mode changes only ground near sea level.
+            let base = match mode {
+                Mode::Coastline => Elevation::default().sea_level(),
+                _ => 20_000,
+            };
+            let mut map = Heightmap::with_tile_size(64, 16, base);
             // A hill gives the smooth mode a slope.
             assert!(stroke(&mut map, raise(center, 0.1)));
             let before = texels(&map);
@@ -5201,6 +5238,103 @@ mod tests {
                 assert!(changed > 1000, "{place}: {changed}");
             }
         }
+    }
+
+    /// A coastline stamp with a band of 300 meters, on a face with `n` texels
+    /// along one side.
+    fn coast_stamp(n: usize, center: V3) -> Stamp {
+        let band = 300.0 / Elevation::default().meters_per_level();
+        Stamp {
+            mode: Mode::Coastline,
+            strength: band,
+            lower: band,
+            seed: 7,
+            ..raise(center, 0.2)
+        }
+        .with_scale_for(n)
+    }
+
+    impl Stamp {
+        /// The stamp with features of 16 texel steps on a face with `n`
+        /// texels along one side.
+        fn with_scale_for(self, n: usize) -> Stamp {
+            Stamp {
+                scale: 16.0 * FRAC_PI_2 / n as f64,
+                ..self
+            }
+        }
+    }
+
+    #[test]
+    fn a_coastline_stamp_moves_each_texel_to_its_target() {
+        let n = 256;
+        for (place, center) in warp_places() {
+            let mut map = ground_at(n, 20.0);
+            let old = f64::from(map.get(0, 0, 0));
+            let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+            let stamp = coast_stamp(n, center);
+            let plan = map.stamp_plan(&stamp);
+            let octaves = noise_octaves(plan.stamp.scale, n);
+            map.stamp(&stamp);
+            let (mut land, mut water) = (0, 0);
+            for (face, x, y) in plan_texels(&plan) {
+                let falloff = Falloff::new(face, &plan.stamp, n);
+                let amount = falloff.texel(x, y, &map.flat).unwrap_or(0.0);
+                let p = map.texel_dir(face, x, y);
+                let target = coast_level(old, sea, fractal(p, &plan.stamp, octaves), &plan.stamp);
+                let expected = (old + (target - old) * amount.min(1.0)).round();
+                let level = f64::from(map.get(face, x as i64, y as i64));
+                assert_eq!(level, expected, "{place}: {face} {x} {y}");
+                if amount >= 1.0 {
+                    land += usize::from(level >= sea);
+                    water += usize::from(level < sea);
+                }
+            }
+            // The coast gets new land and new sea.
+            assert!(land > 100 && water > 100, "{place}: {land} {water}");
+        }
+    }
+
+    #[test]
+    fn a_coastline_stamp_leaves_high_land_and_the_deep_floor() {
+        let n = 128;
+        let center = lonlat_to_dir(10.0, 10.0);
+        for meters in [301.0, 2000.0, -301.0, -4000.0] {
+            let mut map = ground_at(n, meters);
+            let before = all_levels(&map);
+            assert!(!stroke(&mut map, coast_stamp(n, center)), "{meters}");
+            assert!(all_levels(&map) == before, "{meters}");
+        }
+    }
+
+    #[test]
+    fn a_held_coastline_stroke_does_not_add_up() {
+        let n = 128;
+        let stamp = Stamp {
+            flow: 0.3,
+            ..coast_stamp(n, lonlat_to_dir(10.0, 10.0))
+        };
+        let mut map = ground_at(n, 20.0);
+        let start = f64::from(map.get(0, 0, 0));
+        let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+        let plan = map.stamp_plan(&stamp);
+        let octaves = noise_octaves(plan.stamp.scale, n);
+        map.begin_stroke();
+        for _ in 0..100 {
+            map.stamp(&stamp);
+        }
+        assert!(map.end_stroke());
+        // Each texel is between its start and its target.
+        let mut reached = 0;
+        for (face, x, y) in plan_texels(&plan) {
+            let p = map.texel_dir(face, x, y);
+            let target = coast_level(start, sea, fractal(p, &plan.stamp, octaves), &plan.stamp);
+            let level = f64::from(map.get(face, x as i64, y as i64));
+            let (low, high) = (start.min(target), start.max(target));
+            assert!((low - 1.0..=high + 1.0).contains(&level), "{face} {x} {y}");
+            reached += usize::from((level - target).abs() <= 1.0 && level != start);
+        }
+        assert!(reached > 100, "{reached}");
     }
 
     /// The number of texels that a stamp raises and the number that it

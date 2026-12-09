@@ -5,8 +5,8 @@ use std::sync::{Arc, OnceLock, mpsc};
 use vale_terrain::math::{V3, add, angle, arc_motion, cross, dot, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
     AbyssalHills, AbyssalStroke, CHANNEL_WIDTHS_KM, ChannelMap, ChannelShape, ChannelWindow,
-    CoarseHeights, ErodeBrush, Erosion, FACES, FIELD_WGSL, FLOODPLAINS_KM, FlowMap, GROUP_STAMPS,
-    GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan,
+    CoarseHeights, Elevation, ErodeBrush, Erosion, FACES, FIELD_WGSL, FLOODPLAINS_KM, FlowMap,
+    GROUP_STAMPS, GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan,
     LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin, MarginStroke, Mode, OuterFlow, Plateau,
     PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine, RangePlan, RangeSpec, Readback, Ridge,
     RidgeLine, RidgePlan, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke,
@@ -2528,6 +2528,76 @@ fn gpu_push_leaves_flat_ground_flat() {
     let result = run(&mut cpu, &stamps);
     assert_eq!(result.difference, 0);
     assert!(levels(&cpu).iter().all(|&l| l == 30000));
+}
+
+/// Ground that rises and falls by 3000 levels around sea level.
+fn coastline_ground(n: usize) -> Heightmap {
+    let sea = f64::from(Elevation::default().sea_level());
+    ground(n, |d| {
+        let hill = 3000.0 * (9.0 * d[0] + 1.0).sin() * (7.0 * d[1]).cos();
+        (sea + hill + 1000.0 * (11.0 * d[2] + d[0]).sin()).round() as u16
+    })
+}
+
+/// A coastline stamp with a band of 2000 levels.
+fn coastline(center: V3, radius: f64, hardness: f64) -> Stamp {
+    Stamp {
+        strength: 2000.0,
+        lower: 1500.0,
+        scale: radius,
+        seed: 11,
+        ..stamp(center, radius, hardness, Mode::Coastline)
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_coastline_matches_cpu_for_one_stamp() {
+    for (place, lon, lat) in WARP_PLACES {
+        for (n, radius) in [(1024, 0.01), (256, 0.06), (256, 0.3)] {
+            for (hardness, grain) in [(0.0, 0.0), (0.5, 0.0), (0.95, 4.0)] {
+                let mut cpu = coastline_ground(n);
+                let before = levels(&cpu);
+                let center = lonlat_to_dir(lon, lat);
+                let stamp = Stamp {
+                    grain,
+                    motion: arc_motion(center, lonlat_to_dir(lon + 0.3, lat + 0.2)),
+                    ..coastline(center, radius, hardness)
+                };
+                let difference = run(&mut cpu, &[stamp]).difference;
+                assert!(levels(&cpu) != before, "{place}, radius {radius}");
+                assert!(
+                    difference <= TOLERANCE,
+                    "coastline at the {place}, radius {radius}, grain {grain}: \
+                     the difference is {difference}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_coastline_matches_cpu_for_a_stroke() {
+    for (lat, radius) in [(4.0f64, 0.07f64), (35.0, 0.12)] {
+        let step = (0.12 * radius).to_degrees() / f64::to_radians(lat).cos();
+        let count = (24.0 / step).ceil() as u32;
+        let center = |i: u32| lonlat_to_dir(33.0 + step * f64::from(i), lat);
+        let stamps: Vec<_> = (0..count)
+            .map(|i| Stamp {
+                flow: 0.4,
+                ..coastline(center(i), radius, 0.5)
+            })
+            .collect();
+        let mut cpu = coastline_ground(256);
+        let before = levels(&cpu);
+        let difference = run(&mut cpu, &stamps).difference;
+        assert!(changes(&before, &levels(&cpu)) > 300, "latitude {lat}");
+        assert!(
+            difference <= NOISE_STROKE_TOLERANCE,
+            "coastline stroke at latitude {lat}: the difference is {difference}"
+        );
+    }
 }
 
 /// The largest difference for a stroke of noise stamps. In the part of the

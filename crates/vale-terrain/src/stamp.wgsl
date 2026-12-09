@@ -116,6 +116,7 @@ const TERRACE = 14u;
 const SHAPE = 15u;
 // The start set of the tiles holds the levels from the start of the stroke.
 const PAINT = 16u;
+const COASTLINE = 24u;
 const SEAMOUNTS = 17u;
 const ABYSSAL = 18u;
 const MARGIN = 19u;
@@ -5462,6 +5463,19 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
                 let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
                 let cap = start + (stamp.level - start) * stamp.strength;
                 change = (cap - old) * min(amount, 1.0);
+            }
+            case COASTLINE {
+                // The target is that of `coast_level`, from the level at the
+                // start of the stroke.
+                let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
+                let p = normalize(texel_dir(group.face, at));
+                let value = fractal(p, stamp);
+                let band = max(max(stamp.strength, stamp.lower), 1.0);
+                let t = clamp((start - f32(group.sea)) / band, -1.0, 1.0);
+                let weight = (1.0 - t * t) * (1.0 - t * t);
+                let size = select(stamp.lower, stamp.strength, value > 0.0);
+                let goal = start + size * value * weight;
+                change = (goal - old) * min(amount, 1.0);
             }
             default {
                 change = (stamp.level - old) * min(amount, 1.0);

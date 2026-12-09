@@ -1182,7 +1182,7 @@ impl GpuHeightmap {
                 self.ensure(queue, state, face, rect);
             }
         }
-        if mode == Mode::Paint {
+        if matches!(mode, Mode::Paint | Mode::Coastline) {
             for &(face, rect) in &touched {
                 self.keep_start(queue, enc, state, face, rect);
             }
@@ -1220,6 +1220,7 @@ impl GpuHeightmap {
                     Mode::Terrace => 14,
                     Mode::Shape => 15,
                     Mode::Paint => 16,
+                    Mode::Coastline => 24,
                 },
                 reach: first.reach as i32,
                 size: self.face_size as i32,
