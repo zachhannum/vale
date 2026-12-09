@@ -1722,6 +1722,131 @@ fn a_land_frame_break_draws_the_land_outside_the_frame_on_the_screen_and_in_the_
     assert!(land > 100 && sea > 100 && far > 100, "{land} {sea} {far}");
 }
 
+/// True if a pixel shows the fill of the masked layer.
+fn mask_fill(p: &image::Rgba<u8>) -> bool {
+    let [r, g, b, _] = p.0;
+    r > 150 && g < 70 && b < 70
+}
+
+/// Cuts the frame of the masked atlas to a box around its middle, with a
+/// frame break of `area`, and checks that the masked layer keeps its mask
+/// in the frame break on the screen and in the PNG, and that nothing draws
+/// outside the region. A frame break of a layer has a hidden polygon
+/// around the frame as its area.
+fn check_masked_frame_break(area: vale_store::FrameBreakArea, name: &str) {
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _, layer) = masked_atlas();
+    // The label moves with the shape.
+    let map = open_frame(&h).map;
+    assert!(h.state_mut().doc.set_label_classes(map, layer, &[]));
+    h.state_mut().touch();
+    settled_mask(&mut h, layer);
+    h.state_mut().atlas.selection = vale_app::ui::atlas::AtlasSelection::None;
+    h.remove_cursor();
+    h.run_steps(4);
+    let uncut_screen = h.render().unwrap();
+    let uncut_png = export_png(&mut h, &dir.path().join("uncut.png"));
+    let frame = open_frame(&h);
+    let full = vale_app::atlas::shape_bbox(&frame.shape);
+    // A box around the middle that cuts the two polygons of the masked layer.
+    let at = |fx: f64, fy: f64| (full.x0 + fx * full.width(), full.y0 + fy * full.height());
+    let (x0, y0) = at(0.45, 0.375);
+    let (x1, y1) = at(0.55, 0.625);
+    let inner = kurbo::Rect::new(x0, y0, x1, y1);
+    let text =
+        r#"{"type":"Polygon","coordinates":[[[-80,-60],[80,-60],[80,70],[-80,70],[-80,-60]]]}"#;
+    let doc = &mut h.state_mut().doc;
+    let polygon = doc.add_imported(vale_import::geojson::read_str("area", text).unwrap(), None)[0];
+    assert!(doc.set_shown(frame.map, polygon, false));
+    let record = doc.project.atlas.frame_mut(frame.id).unwrap();
+    record.shape = vale_store::FrameShape::Rectangle([inner.x0, inner.y0, inner.x1, inner.y1]);
+    record.frame_break.on = true;
+    record.frame_break.distance_mm = FRAME_BREAK_MM;
+    record.frame_break.area = area;
+    record.frame_break.layer = Some(polygon);
+    h.state_mut().touch();
+    if area == vale_store::FrameBreakArea::Land {
+        settled_mask(&mut h, vale_app::pipeline::FRAME_BREAK_KEY);
+    }
+    settled_mask(&mut h, layer);
+    let frame = open_frame(&h);
+    let state = h.state_mut();
+    let region =
+        (state.pipeline.frame_break(&state.doc, &frame)).expect("the frame has a frame break");
+    h.remove_cursor();
+    h.run_steps(4);
+    let cut_screen = h.render().unwrap();
+    let cut_png = export_png(&mut h, &dir.path().join("cut.png"));
+    masked::save_images(&format!("{name}-screen"), &uncut_screen, &cut_screen);
+    masked::save_images(&format!("{name}-png"), &uncut_png, &cut_png);
+    let place = h.state().atlas.place.unwrap();
+    let ppp = h.ctx.pixels_per_point();
+    let on_screen = |p: Point| {
+        let at = place.to_screen(p) * ppp;
+        (at.x as u32, at.y as u32)
+    };
+    let in_png = |p: Point| {
+        let e = EXPORT_PIXELS_PER_MM;
+        ((p.x * e) as u32, (p.y * e) as u32)
+    };
+    let (mut on, mut off, mut far) = (0, 0, 0);
+    let paper = |p: &image::Rgba<u8>| p.0[..3].iter().all(|c| *c > 240);
+    let steps = |a: f64, b: f64| (0..((b - a) / 0.5) as u32).map(move |i| a + 0.5 * f64::from(i));
+    for y in steps(full.y0 + 0.5, full.y1 - 0.5) {
+        for x in steps(full.x0 + 0.5, full.x1 - 0.5) {
+            let p = Point::new(x, y);
+            // Away from the edge of the region.
+            let around = [(0.0, 0.0), (-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)];
+            let around = around.map(|(dx, dy)| Point::new(x + dx, y + dy));
+            let (s, e) = (on_screen(p), in_png(p));
+            let in_region = |q: &Point| vale_app::frame_break::contains(&region.region, *q);
+            if !around.iter().any(in_region) {
+                let (screen, png) = (cut_screen.get_pixel(s.0, s.1), cut_png.get_pixel(e.0, e.1));
+                assert!(paper(screen) && paper(png), "outside at {p:?}");
+                far += 1;
+                continue;
+            }
+            let outside = |q: &Point| vale_app::frame_break::contains(&region.outside, *q);
+            if !around.iter().all(outside) {
+                continue;
+            }
+            let near = |image: &image::RgbaImage, (x, y): (u32, u32), r: u32| {
+                let kind = mask_fill(image.get_pixel(x, y));
+                (x - r..=x + r)
+                    .all(|x| (y - r..=y + r).all(|y| mask_fill(image.get_pixel(x, y)) == kind))
+            };
+            if !near(&uncut_screen, s, 3) || !near(&uncut_png, e, 8) {
+                continue;
+            }
+            let uncut = mask_fill(uncut_screen.get_pixel(s.0, s.1));
+            let screen = mask_fill(cut_screen.get_pixel(s.0, s.1));
+            let png = mask_fill(cut_png.get_pixel(e.0, e.1));
+            assert_eq!((screen, png), (uncut, uncut), "at {p:?}");
+            match uncut {
+                true => on += 1,
+                false => off += 1,
+            }
+        }
+    }
+    assert!(on > 50 && off > 50 && far > 100, "{on} {off} {far}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_masked_layer_keeps_its_mask_in_a_frame_break_of_a_layer() {
+    check_masked_frame_break(
+        vale_store::FrameBreakArea::Layer,
+        "frame-break-masked-layer",
+    );
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_masked_layer_keeps_its_mask_in_a_frame_break_of_the_land() {
+    check_masked_frame_break(vale_store::FrameBreakArea::Land, "frame-break-masked-land");
+}
+
 #[test]
 #[ignore = "gpu"]
 fn the_pdf_image_of_a_land_frame_break_covers_its_region() {

@@ -5357,6 +5357,39 @@ fn the_stroke_on_the_edge_of_the_area_draws_whole_outside_the_shape() {
 }
 
 #[test]
+fn a_masked_layer_keeps_its_page_mask_in_the_frame_break() {
+    use vale_app::mask::PageMask;
+    let (mut doc, mut pipeline, id, layer) = frame_break_doc(&[CROSS]);
+    doc.entry_mut(layer).unwrap().style.style.mask = Some(Mask::Raster {
+        layer,
+        min: Some(0.0),
+        max: None,
+        offset: 0.0,
+    });
+    // The mask leaves out a band from 95 to 105 mm down.
+    let rect = |y0: f64, y1: f64| {
+        vec![
+            Point::new(0.0, y0),
+            Point::new(300.0, y0),
+            Point::new(300.0, y1),
+            Point::new(0.0, y1),
+        ]
+    };
+    let mask = PageMask::new(vec![rect(0.0, 95.0), rect(105.0, 300.0)]);
+    pipeline.set_page_mask(id, layer, Some(mask));
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    let paper = [PAPER.r, PAPER.g, PAPER.b];
+    assert_eq!(at(205.0, 92.0), RED, "in the mask, outside the shape");
+    assert_eq!(at(170.0, 92.0), RED, "in the mask, inside the shape");
+    assert_eq!(
+        at(205.0, 100.0),
+        paper,
+        "out of the mask, outside the shape"
+    );
+    assert_ne!(at(170.0, 100.0), RED, "out of the mask, inside the shape");
+}
+
+#[test]
 fn whole_features_draw_a_feature_within_the_distance_whole() {
     let (mut doc, mut pipeline, id, _) =
         frame_break_doc(&[ISLAND, FAR, [150.0, 90.0, 205.0, 110.0]]);

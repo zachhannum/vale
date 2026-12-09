@@ -99,8 +99,9 @@ struct PendingCapture {
     /// The captures of the strip that egui dropped before the GPU drew
     /// them, as in a UI frame that egui ran and did not paint.
     lost: u32,
-    /// The runs draw as far as the frame break reaches, and the frame break
-    /// region cuts them once the land of the frame break arrives.
+    /// The frame has a frame break. A capture does not take the mask of its
+    /// draw, so the frame break region cuts the runs after the capture,
+    /// once the land of a frame break of the land arrives.
     cut: bool,
 }
 
@@ -386,8 +387,8 @@ impl PdfExport {
             Projection::new(spec, 1.0).map_err(|error| anyhow::anyhow!("projection: {error}"))?;
         // The land of a frame break comes with the capture.
         let b = &frame.frame_break;
-        let cut = b.on && b.area == FrameBreakArea::Land;
-        let region = match cut {
+        let cut = b.on;
+        let region = match b.on && b.area == FrameBreakArea::Land {
             true => {
                 let shape: Vec<Vec<Point>> = (frame.shape.rings().iter())
                     .map(|r| r.iter().map(|&[x, y]| Point::new(x, y)).collect())
