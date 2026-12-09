@@ -1597,3 +1597,159 @@ fn a_frame_with_a_detail_map_smooths_the_sea_floor_by_the_sea_floor_size() {
         "{fine_level:?} {unequal:?} {equal:?}"
     );
 }
+
+/// The breakout distance of `land_breakout`, in millimeters.
+const BREAKOUT_MM: f64 = 10.0;
+
+/// The masked atlas with its polygon layer hidden, and the frame cut to its
+/// middle, 15 mm in from each side, with a breakout of the land. Returns
+/// the app, the screen and the PNG export of the uncut frame with no
+/// breakout, and the box of the uncut frame in page millimeters.
+fn land_breakout(dir: &std::path::Path) -> (App, image::RgbaImage, image::RgbaImage, kurbo::Rect) {
+    let (mut h, _, layer) = masked_atlas();
+    settled_mask(&mut h, layer);
+    hide_in_frame(&mut h, layer);
+    // The handles of a selected frame are not part of the map.
+    h.state_mut().atlas.selection = vale_app::ui::atlas::AtlasSelection::None;
+    h.remove_cursor();
+    h.run_steps(4);
+    let screen = h.render().unwrap();
+    let png = export_png(&mut h, &dir.join("uncut.png"));
+    let frame = open_frame(&h);
+    let full = vale_app::atlas::shape_bbox(&frame.shape);
+    let inner = full.inset(-15.0);
+    let record = h.state_mut().doc.project.atlas.frame_mut(frame.id).unwrap();
+    record.shape = vale_store::FrameShape::Rectangle([inner.x0, inner.y0, inner.x1, inner.y1]);
+    record.breakout.on = true;
+    record.breakout.distance_mm = BREAKOUT_MM;
+    record.breakout.area = vale_store::BreakoutArea::Land;
+    h.state_mut().touch();
+    settled_mask(&mut h, vale_app::pipeline::BREAKOUT_KEY);
+    (h, screen, png, full)
+}
+
+/// What a pixel of `land_breakout` shows: `Some(true)` for land, `Some(false)`
+/// for the paper, and `None` for anything else.
+fn land_or_paper(p: &image::Rgba<u8>) -> Option<bool> {
+    let [r, g, b, _] = p.0;
+    if r.min(g).min(b) > 240 {
+        return Some(false);
+    }
+    (masked::ground(p) == masked::Ground::Land).then_some(true)
+}
+
+/// Whether each pixel at most `r` pixels from `(x, y)` shows the same
+/// ground as it.
+fn away_from_coast(image: &image::RgbaImage, (x, y): (u32, u32), r: u32) -> bool {
+    let kind = masked::ground(image.get_pixel(x, y));
+    let near = (x - r..=x + r).flat_map(|x| (y - r..=y + r).map(move |y| (x, y)));
+    matches!(kind, masked::Ground::Land | masked::Ground::Sea)
+        && near
+            .into_iter()
+            .all(|(x, y)| masked::ground(image.get_pixel(x, y)) == kind)
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_land_breakout_draws_the_land_outside_the_frame_on_the_screen_and_in_the_png() {
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, uncut_screen, uncut_png, full) = land_breakout(dir.path());
+    let frame = open_frame(&h);
+    let state = h.state_mut();
+    let region = (state.pipeline.breakout(&state.doc, &frame)).expect("the frame breaks out");
+    h.remove_cursor();
+    h.run_steps(4);
+    let cut_screen = h.render().unwrap();
+    let cut_png = export_png(&mut h, &dir.path().join("cut.png"));
+    masked::save_images("breakout-screen", &uncut_screen, &cut_screen);
+    masked::save_images("breakout-png", &uncut_png, &cut_png);
+    let inner = vale_app::atlas::shape_bbox(&frame.shape);
+    let place = h.state().atlas.place.unwrap();
+    let ppp = h.ctx.pixels_per_point();
+    let on_screen = |p: Point| {
+        let at = place.to_screen(p) * ppp;
+        (at.x as u32, at.y as u32)
+    };
+    let in_png = |p: Point| {
+        let e = EXPORT_PIXELS_PER_MM;
+        ((p.x * e) as u32, (p.y * e) as u32)
+    };
+    let (mut land, mut sea, mut far) = (0, 0, 0);
+    let steps = |a: f64, b: f64| (0..((b - a) / 0.5) as u32).map(move |i| a + 0.5 * f64::from(i));
+    for y in steps(full.y0 + 0.5, full.y1 - 0.5) {
+        for x in steps(full.x0 + 0.5, full.x1 - 0.5) {
+            let p = Point::new(x, y);
+            let dx = (inner.x0 - x).max(x - inner.x1).max(0.0);
+            let dy = (inner.y0 - y).max(y - inner.y1).max(0.0);
+            let d = dx.hypot(dy);
+            let (s, e) = (on_screen(p), in_png(p));
+            let screen = land_or_paper(cut_screen.get_pixel(s.0, s.1));
+            let png = land_or_paper(cut_png.get_pixel(e.0, e.1));
+            if d > BREAKOUT_MM + 1.0 {
+                assert_eq!(
+                    (screen, png),
+                    (Some(false), Some(false)),
+                    "past the distance at {p:?}"
+                );
+                far += 1;
+                continue;
+            }
+            if !(1.0..BREAKOUT_MM - 1.0).contains(&d)
+                || !away_from_coast(&uncut_screen, s, 3)
+                || !away_from_coast(&uncut_png, e, 8)
+            {
+                continue;
+            }
+            let uncut = masked::ground(uncut_screen.get_pixel(s.0, s.1));
+            if vale_app::breakout::contains(&region.outside, p) {
+                assert_eq!(
+                    uncut,
+                    masked::Ground::Land,
+                    "the region is on land at {p:?}"
+                );
+                assert_eq!((screen, png), (Some(true), Some(true)), "land at {p:?}");
+                land += 1;
+            } else if uncut == masked::Ground::Sea {
+                assert_eq!((screen, png), (Some(false), Some(false)), "sea at {p:?}");
+                sea += 1;
+            }
+        }
+    }
+    assert!(land > 100 && sea > 100 && far > 100, "{land} {sea} {far}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_pdf_image_of_a_land_breakout_covers_its_region() {
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, ..) = land_breakout(dir.path());
+    let frame = open_frame(&h);
+    let state = h.state_mut();
+    let region = (state.pipeline.breakout(&state.doc, &frame)).expect("the frame breaks out");
+    let inner = vale_app::atlas::shape_bbox(&frame.shape);
+    // The land breaks out at the bottom of the frame.
+    assert!(region.bbox.y1 > inner.y1 + 1.0, "{:?}", region.bbox);
+    let pdf = export_pdf(&mut h, &dir.path().join("breakout.pdf"));
+    let (width, height) = (widest_image(&pdf), tallest_image(&pdf));
+    let (width, height) = (f64::from(width), f64::from(height));
+    let e = EXPORT_PIXELS_PER_MM;
+    assert!(width >= region.bbox.width() * e, "{width}");
+    assert!(height >= region.bbox.height() * e, "{height}");
+    let reach = 2.0 * BREAKOUT_MM;
+    assert!(width <= (inner.width() + reach) * e + 2.0, "{width}");
+    assert!(height <= (inner.height() + reach) * e + 2.0, "{height}");
+}
+
+fn tallest_image(pdf: &[u8]) -> u32 {
+    let raw = String::from_utf8_lossy(pdf);
+    (raw.match_indices("/Height"))
+        .filter_map(|(at, key)| {
+            let rest = raw[at + key.len()..].trim_start();
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        })
+        .max()
+        .unwrap_or(0)
+}

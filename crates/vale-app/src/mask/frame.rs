@@ -1,16 +1,24 @@
 //! The raster masks of the layers in the map frames.
 
-use vale_store::{FrameRecord, LayerId};
+use vale_store::{BreakoutArea, FrameRecord, Layer, LayerId};
 use vale_style::Mask;
 
 use crate::atlas::FrameTarget;
 use crate::document::Document;
 use crate::globe::RasterMask;
 use crate::mask::PageMask;
+use crate::pipeline::BREAKOUT_KEY;
 
 /// The raster mask of each layer that the map of `frame` draws with a
-/// raster mask in its style in that map.
+/// raster mask in its style in that map, and the mask of the land of its
+/// breakout as `BREAKOUT_KEY`.
 pub fn frame_raster_masks(doc: &Document, frame: &FrameRecord) -> Vec<(LayerId, RasterMask)> {
+    let mut masks = layer_masks(doc, frame);
+    masks.extend(land_mask(doc, frame).map(|mask| (BREAKOUT_KEY, mask)));
+    masks
+}
+
+fn layer_masks(doc: &Document, frame: &FrameRecord) -> Vec<(LayerId, RasterMask)> {
     (doc.frame.entries.iter())
         .filter(|entry| doc.shown(frame.map, entry.layer))
         .filter_map(|entry| {
@@ -35,6 +43,31 @@ pub fn frame_raster_masks(doc: &Document, frame: &FrameRecord) -> Vec<(LayerId, 
             Some((entry.layer, mask))
         })
         .collect()
+}
+
+/// The mask of the land of a breakout of the land: the part at or above 0
+/// of the top height layer that the map shows, or else of the first height
+/// layer.
+fn land_mask(doc: &Document, frame: &FrameRecord) -> Option<RasterMask> {
+    let b = &frame.breakout;
+    if !b.on || b.area != BreakoutArea::Land {
+        return None;
+    }
+    let height = |l: &&Layer| {
+        let raster = l.raster().and_then(|r| doc.project.raster(r));
+        raster.is_some_and(crate::ui::is_height)
+    };
+    let layers = doc.project.layers();
+    let mut shown = layers.iter().rev().filter(|l| doc.shown(frame.map, l.id));
+    let layer = shown.find(height).or_else(|| layers.iter().find(height))?;
+    let raster = layer.raster()?;
+    Some(RasterMask {
+        raster,
+        min: Some(0.0),
+        max: None,
+        offset: 0.0,
+        smoothing: doc.project.raster(raster)?.smoothing,
+    })
 }
 
 /// The page mask of the cover of a raster mask, from
