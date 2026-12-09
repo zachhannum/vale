@@ -155,7 +155,7 @@ const FLOATS: [Field<f64>; 67] = [
     ("abyssal_bend", |b| &mut b.abyssal_bend),
     ("margin_shelf_m", |b| &mut b.margin_shelf_m),
     ("hotspot_speed_mm", |b| &mut b.hotspot_speed_mm),
-    ("hotspot_height_m", |b| &mut b.hotspot_height_m),
+    ("hotspot_summit_m", |b| &mut b.hotspot_height_m),
     ("islands_height_m", |b| &mut b.islands_height_m),
     ("islands_land", |b| &mut b.islands_land),
     ("island_height_m", |b| &mut b.island_height_m),
@@ -1092,8 +1092,8 @@ mod tests {
     }
 
     #[test]
-    fn a_file_with_the_old_hotspot_age_loads() {
-        let text = "brush_mode hotspot_track\nhotspot_age_myr 30\nhotspot_reefs true\n";
+    fn a_file_with_the_old_hotspot_settings_loads_with_the_default_height() {
+        let text = "brush_mode hotspot_track\nhotspot_age_myr 30\nhotspot_height_m 9000\nhotspot_reefs true\n";
         let mut next = Globe::new();
         let (brush, line) = (&mut next.brush, &mut next.line);
         let mut tool = Tool::Pan;
@@ -1102,6 +1102,7 @@ mod tests {
         assert_eq!(next.brush.mode, Mode::Hotspot);
         assert!(next.brush.hotspot_reefs);
         assert!(!next.brush.hotspot_even_age);
+        assert_eq!(next.brush.hotspot_height_m, vale_terrain::HOTSPOT_HEIGHT_M);
     }
 
     #[test]
