@@ -9,6 +9,7 @@ use std::ops::RangeInclusive;
 use crate::gpkg::{Reader, hex_rgba, parse_rgba};
 pub use crate::scale_bar::ScaleBarItem;
 use crate::{LayerId, LonLat, Rgb, Rgba, Units};
+use uuid::Uuid;
 
 /// The ID of a map.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -174,6 +175,7 @@ pub struct FrameRecord {
     /// The line along the edge of the projection.
     pub world_outline: Neatline,
     pub border: Border,
+    pub breakout: Breakout,
 }
 
 /// The line along the edge of the shape of a map frame.
@@ -315,6 +317,115 @@ impl GridColumns {
 
     pub fn from_id(id: &str) -> Option<GridColumns> {
         GridColumns::ALL.into_iter().find(|c| c.id() == id)
+    }
+}
+
+/// Where a map frame breaks out of its shape: the parts of the map near the
+/// frame that draw outside the shape.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Breakout {
+    pub on: bool,
+    /// How far outside the shape the breakout reaches, in millimeters.
+    pub distance_mm: f64,
+    pub area: BreakoutArea,
+    /// The polygon layer of [`BreakoutArea::Layer`] and
+    /// [`BreakoutArea::Features`].
+    pub layer: Option<LayerId>,
+    /// The chosen features of the layer, for [`BreakoutArea::Features`].
+    pub features: BTreeSet<Uuid>,
+    /// Each feature in the breakout draws whole, past the distance.
+    pub whole_features: bool,
+    /// The graticule draws in the breakout.
+    pub graticule: bool,
+}
+
+/// What a map frame breaks out with.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BreakoutArea {
+    /// The land of the world.
+    #[default]
+    Land,
+    /// The polygons of a layer.
+    Layer,
+    /// Chosen polygons of a layer.
+    Features,
+}
+
+impl BreakoutArea {
+    pub const ALL: [BreakoutArea; 3] = [
+        BreakoutArea::Land,
+        BreakoutArea::Layer,
+        BreakoutArea::Features,
+    ];
+
+    /// The name in a project file.
+    pub fn id(self) -> &'static str {
+        match self {
+            BreakoutArea::Land => "land",
+            BreakoutArea::Layer => "layer",
+            BreakoutArea::Features => "features",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<BreakoutArea> {
+        BreakoutArea::ALL.into_iter().find(|a| a.id() == id)
+    }
+}
+
+impl Breakout {
+    /// The distances in millimeters that the app offers.
+    pub const DISTANCES: RangeInclusive<f64> = 0.5..=50.0;
+
+    /// The breakout as JSON text, for a project file.
+    pub fn to_json(&self) -> String {
+        let features: Vec<String> = self.features.iter().map(|u| u.to_string()).collect();
+        serde_json::json!({
+            "on": self.on,
+            "distance": self.distance_mm,
+            "area": self.area.id(),
+            "layer": self.layer.map(|l| l.0),
+            "features": features,
+            "whole_features": self.whole_features,
+            "graticule": self.graticule,
+        })
+        .to_string()
+    }
+
+    /// Reads [`Breakout::to_json`]. A missing key gets its default. `None`
+    /// if a value is bad.
+    pub fn from_json(text: &str) -> Option<Breakout> {
+        let map = json_object(text)?;
+        let mut b = Breakout::default();
+        read_flag(&map, "on", &mut b.on)?;
+        read_number(&map, "distance", &mut b.distance_mm)?;
+        if let Some(v) = map.get("area") {
+            b.area = BreakoutArea::from_id(v.as_str()?)?;
+        }
+        if let Some(v) = map.get("layer").filter(|v| !v.is_null()) {
+            b.layer = Some(LayerId(u32::try_from(v.as_u64()?).ok()?));
+        }
+        if let Some(v) = map.get("features") {
+            for v in v.as_array()? {
+                b.features.insert(Uuid::parse_str(v.as_str()?).ok()?);
+            }
+        }
+        read_flag(&map, "whole_features", &mut b.whole_features)?;
+        read_flag(&map, "graticule", &mut b.graticule)?;
+        (b.distance_mm > 0.0).then_some(b)
+    }
+}
+
+impl Default for Breakout {
+    fn default() -> Self {
+        Breakout {
+            on: false,
+            distance_mm: 10.0,
+            area: BreakoutArea::Land,
+            layer: None,
+            features: BTreeSet::new(),
+            whole_features: false,
+            graticule: true,
+        }
     }
 }
 
@@ -1968,6 +2079,42 @@ mod tests {
             neatline: Neatline::default(),
             world_outline: Neatline::world_outline(),
             border: Border::default(),
+            breakout: Breakout::default(),
+        }
+    }
+
+    #[test]
+    fn a_breakout_is_off_by_default() {
+        let b = Breakout::default();
+        assert!(!b.on);
+        assert_eq!(b.distance_mm, 10.0);
+        assert_eq!(b.area, BreakoutArea::Land);
+        assert_eq!(b.layer, None);
+        assert!(b.features.is_empty());
+        assert!(!b.whole_features);
+        assert!(b.graticule);
+        assert_eq!(Breakout::from_json("{}"), Some(b));
+    }
+
+    #[test]
+    fn a_breakout_reads_its_json() {
+        let b = Breakout {
+            on: true,
+            distance_mm: 4.5,
+            area: BreakoutArea::Features,
+            layer: Some(LayerId(7)),
+            features: [Uuid::from_u128(1), Uuid::from_u128(2)].into(),
+            whole_features: true,
+            graticule: false,
+        };
+        assert_eq!(Breakout::from_json(&b.to_json()), Some(b));
+        for bad in [
+            r#"{"area": "sea"}"#,
+            r#"{"distance": 0}"#,
+            r#"{"layer": -1}"#,
+            r#"{"features": ["x"]}"#,
+        ] {
+            assert_eq!(Breakout::from_json(bad), None, "{bad}");
         }
     }
 

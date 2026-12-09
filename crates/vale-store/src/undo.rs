@@ -19,10 +19,10 @@ use flate2::write::DeflateEncoder;
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::atlas::{
-    Atlas, Border, CoordFormat, DEFAULT_DPI, EdgeLabels, FrameId, FrameRecord, FrameShape,
-    Furniture, FurnitureId, FurnitureRecord, Graticule, LayoutGrid, MapId, MapRecord, MapStyleId,
-    MapStyleRecord, Neatline, PageId, PageRecord, PageUnits, ProjectionPreset, encode_rings,
-    read_rings,
+    Atlas, Border, Breakout, CoordFormat, DEFAULT_DPI, EdgeLabels, FrameId, FrameRecord,
+    FrameShape, Furniture, FurnitureId, FurnitureRecord, Graticule, LayoutGrid, MapId, MapRecord,
+    MapStyleId, MapStyleRecord, Neatline, PageId, PageRecord, PageUnits, ProjectionPreset,
+    encode_rings, read_rings,
 };
 use crate::gpkg::{
     Reader, StoreError, TileKey, V13Stop, corrupt, decode_geometry, encode_geometry,
@@ -820,7 +820,7 @@ fn world(r: &mut Reader) -> Option<World> {
 /// frames with no border. An image that ends after the borders has the
 /// default layout grid. An image that ends after the layout grid has no map
 /// styles. An image that ends after the resolutions has the default world
-/// outlines.
+/// outlines. An image that ends after the world outlines has no breakouts.
 fn put_atlas(out: &mut Vec<u8>, atlas: &Atlas) {
     put_u32(out, atlas.maps.len());
     for map in &atlas.maps {
@@ -942,6 +942,17 @@ fn put_atlas(out: &mut Vec<u8>, atlas: &Atlas) {
     put_map_styles(out, atlas);
     put_resolutions(out, atlas);
     put_world_outlines(out, atlas);
+    put_breakouts(out, atlas);
+}
+
+/// The breakout of each frame.
+fn put_breakouts(out: &mut Vec<u8>, atlas: &Atlas) {
+    let frames: Vec<_> = atlas.pages.iter().flat_map(|p| &p.frames).collect();
+    put_u32(out, frames.len());
+    for frame in frames {
+        put_u32(out, frame.id.0 as usize);
+        put_bytes(out, frame.breakout.to_json().as_bytes());
+    }
 }
 
 /// The world outline of each frame.
@@ -1107,6 +1118,7 @@ fn atlas(r: &mut Reader) -> Option<AtlasImage> {
                 },
                 world_outline: Neatline::world_outline(),
                 border: Border::default(),
+                breakout: Breakout::default(),
             });
         }
         pages.push(PageRecord {
@@ -1246,6 +1258,14 @@ fn atlas(r: &mut Reader) -> Option<AtlasImage> {
             };
             let mut frames = pages.iter_mut().flat_map(|p| &mut p.frames);
             frames.find(|f| f.id == id)?.world_outline = outline;
+        }
+    }
+    if !r.0.is_empty() {
+        for _ in 0..count(r)? {
+            let id = FrameId(r.u32()?);
+            let breakout = Breakout::from_json(&string(r)?)?;
+            let mut frames = pages.iter_mut().flat_map(|p| &mut p.frames);
+            frames.find(|f| f.id == id)?.breakout = breakout;
         }
     }
     let image = (maps, pages, presets, grid, styles, next_style);
@@ -1784,6 +1804,15 @@ mod tests {
                 grid: true,
                 ..Border::default()
             },
+            breakout: Breakout {
+                on: !graticule.on,
+                distance_mm: 6.5,
+                area: crate::atlas::BreakoutArea::Features,
+                layer: Some(LayerId(3)),
+                features: [crate::Uuid::from_u128(9)].into(),
+                whole_features: true,
+                graticule: false,
+            },
             graticule,
         };
         let manual = Graticule {
@@ -1866,6 +1895,7 @@ mod tests {
         put_map_styles(&mut styles, atlas);
         put_resolutions(&mut styles, atlas);
         put_world_outlines(&mut styles, atlas);
+        put_breakouts(&mut styles, atlas);
         out.truncate(out.len() - styles.len());
         out
     }
@@ -1983,6 +2013,7 @@ mod tests {
         let mut resolutions = Vec::new();
         put_resolutions(&mut resolutions, &before);
         put_world_outlines(&mut resolutions, &before);
+        put_breakouts(&mut resolutions, &before);
         out.truncate(out.len() - resolutions.len());
         assert_eq!(atlas(&mut Reader(&out)).unwrap().1[0].dpi, DEFAULT_DPI);
     }
@@ -2002,6 +2033,7 @@ mod tests {
             neatline: Neatline::default(),
             world_outline: Neatline::world_outline(),
             border: Border::default(),
+            breakout: Breakout::default(),
         };
         let id = before.add_frame(page, frame).unwrap();
         let mut out = without_map_styles(&before);
@@ -2034,6 +2066,7 @@ mod tests {
                 width: 2.5,
             },
             border: Border::default(),
+            breakout: Breakout::default(),
         };
         let id = before.add_frame(page, frame).unwrap();
         let mut out = Vec::new();
@@ -2042,10 +2075,46 @@ mod tests {
         // An image of an older build ends after the resolutions.
         let mut outlines = Vec::new();
         put_world_outlines(&mut outlines, &before);
+        put_breakouts(&mut outlines, &before);
         out.truncate(out.len() - outlines.len());
         let image = atlas(&mut Reader(&out)).unwrap();
         let frame = image.1[0].frames.iter().find(|f| f.id == id).unwrap();
         assert_eq!(frame.world_outline, Neatline::world_outline());
+    }
+
+    #[test]
+    fn an_atlas_image_without_breakouts_reads_the_default() {
+        let mut before = Atlas::new(Units::Metric);
+        let page = before.pages[0].id;
+        let frame = FrameRecord {
+            id: FrameId(0),
+            map: MapId(0),
+            shape: FrameShape::Rectangle([10.0, 10.0, 100.0, 80.0]),
+            center: [0.0, 0.0],
+            scale: 1e7,
+            rotation: 0.0,
+            graticule: Graticule::default(),
+            neatline: Neatline::default(),
+            world_outline: Neatline::world_outline(),
+            border: Border::default(),
+            breakout: Breakout {
+                on: true,
+                layer: Some(LayerId(2)),
+                features: [crate::Uuid::from_u128(5)].into(),
+                ..Breakout::default()
+            },
+        };
+        let id = before.add_frame(page, frame).unwrap();
+        let mut out = Vec::new();
+        put_atlas(&mut out, &before);
+        assert_eq!(atlas(&mut Reader(&out)).unwrap().1, before.pages);
+        // An image of an older build ends after the world outlines.
+        let mut breakouts = Vec::new();
+        put_breakouts(&mut breakouts, &before);
+        out.truncate(out.len() - breakouts.len());
+        let image = atlas(&mut Reader(&out)).unwrap();
+        let frame = image.1[0].frames.iter().find(|f| f.id == id).unwrap();
+        assert_eq!(frame.breakout, Breakout::default());
     }
 
     #[test]
@@ -2069,6 +2138,7 @@ mod tests {
             },
             world_outline: Neatline::world_outline(),
             border: Border::default(),
+            breakout: Breakout::default(),
         };
         let id = before.add_frame(page, frame).unwrap();
         let mut out = Vec::new();

@@ -15,12 +15,12 @@ mod tile;
 mod undo;
 
 pub use atlas::{
-    Atlas, Border, BorderStyle, ColorKeyItem, CoordFormat, DEFAULT_DPI, DPI_RANGE, EdgeLabels,
-    EdgeOrientation, Edges, FrameId, FrameRecord, FrameShape, Furniture, FurnitureId,
-    FurnitureRecord, FurnitureText, Graticule, GridColumns, KeyLayout, LayoutGrid, LegendEntry,
-    LegendItem, MapId, MapRecord, MapStyleId, MapStyleRecord, Neatline, NorthArrowItem, PageId,
-    PageRecord, PageUnits, ProjectionPreset, SecondUnit, TextAlign, TextCase, TextItem,
-    text_literal, title_case,
+    Atlas, Border, BorderStyle, Breakout, BreakoutArea, ColorKeyItem, CoordFormat, DEFAULT_DPI,
+    DPI_RANGE, EdgeLabels, EdgeOrientation, Edges, FrameId, FrameRecord, FrameShape, Furniture,
+    FurnitureId, FurnitureRecord, FurnitureText, Graticule, GridColumns, KeyLayout, LayoutGrid,
+    LegendEntry, LegendItem, MapId, MapRecord, MapStyleId, MapStyleRecord, Neatline,
+    NorthArrowItem, PageId, PageRecord, PageUnits, ProjectionPreset, SecondUnit, TextAlign,
+    TextCase, TextItem, text_literal, title_case,
 };
 pub use collection::{Collection, CollectionId, WORLD_COLLECTION};
 pub use fill::{FillKind, FillPattern};
@@ -1599,6 +1599,7 @@ impl Project {
         }
         self.prune_snap_targets();
         self.drop_removed_members();
+        self.prune_breakouts();
         Some(layer)
     }
 
@@ -1640,6 +1641,19 @@ impl Project {
             .or_insert_with(|| defaults.into_iter().collect());
         targets.insert(target, types);
         true
+    }
+
+    /// Clears the layer and the features of each breakout whose layer is
+    /// missing.
+    pub(crate) fn prune_breakouts(&mut self) {
+        let ids: BTreeSet<LayerId> = self.layers.iter().map(|l| l.id).collect();
+        let frames = self.atlas.pages.iter_mut().flat_map(|p| &mut p.frames);
+        for breakout in frames.map(|f| &mut f.breakout) {
+            if breakout.layer.is_some_and(|l| !ids.contains(&l)) {
+                breakout.layer = None;
+                breakout.features.clear();
+            }
+        }
     }
 
     /// Removes the targets of each missing layer and each image layer, and
@@ -2001,6 +2015,45 @@ mod tests {
         assert!(p.remove_layer(a).is_none());
         let b = p.add_layer("b".into(), GeometryKind::Line, None, vec![]);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_removed_layer_leaves_the_breakouts() {
+        use crate::atlas::{
+            Border, Breakout, BreakoutArea, FrameId, FrameRecord, FrameShape, Graticule, MapId,
+            Neatline,
+        };
+        let mut p = Project::new(World::default());
+        let a = p.add_layer("a".into(), GeometryKind::Polygon, None, vec![]);
+        let b = p.add_layer("b".into(), GeometryKind::Polygon, None, vec![]);
+        let page = p.atlas.pages[0].id;
+        let frame = |layer| FrameRecord {
+            id: FrameId(0),
+            map: MapId(0),
+            shape: FrameShape::Rectangle([10.0, 10.0, 100.0, 80.0]),
+            center: [0.0, 0.0],
+            scale: 1e7,
+            rotation: 0.0,
+            graticule: Graticule::default(),
+            neatline: Neatline::default(),
+            world_outline: Neatline::world_outline(),
+            border: Border::default(),
+            breakout: Breakout {
+                on: true,
+                area: BreakoutArea::Features,
+                layer: Some(layer),
+                features: [Uuid::from_u128(1)].into(),
+                ..Breakout::default()
+            },
+        };
+        let on_a = p.atlas.add_frame(page, frame(a)).unwrap();
+        let on_b = p.atlas.add_frame(page, frame(b)).unwrap();
+        assert!(p.remove_layer(a).is_some());
+        let breakout = &p.atlas.frame(on_a).unwrap().breakout;
+        assert_eq!(breakout.layer, None);
+        assert!(breakout.features.is_empty());
+        assert!(breakout.on);
+        assert_eq!(p.atlas.frame(on_b).unwrap().breakout, frame(b).breakout);
     }
 
     #[test]

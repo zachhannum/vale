@@ -162,7 +162,7 @@ A project is one GeoPackage file. Features live in standard GeoPackage tables, a
 | Map | Name, projection preset and center, map style, the layers that are off or on in the map, layer styles, label classes |
 | Map style | Name, the layers that are off, layer styles, label classes |
 | Page | Name, page size in millimeters, units of the page size, paper color, page template, furniture |
-| Map frame | Page, map, shape on the page, center, scale, rotation, fill, neatline, world outline, border, reference grid, graticule |
+| Map frame | Page, map, shape on the page, center, scale, rotation, fill, neatline, world outline, border, reference grid, graticule, breakout |
 | Furniture | Page, kind (text, legend, scale bar, north arrow, or color key), rectangle on the page, link to a map frame of the page, and the properties of the kind as JSON. A legend keeps a changed name or a hidden flag for each entry, keyed by layer and rule. A color key keeps a changed name or a hidden flag for each band, keyed by the name of the band, or by the value of its lower edge for a band with no name. |
 | Override | One manual change, keyed by map frame, feature ID, and label class |
 | Layout grid | Switch, spacing in millimeters, color. One grid for all pages of the atlas. |
