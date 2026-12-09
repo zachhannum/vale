@@ -82,6 +82,7 @@ fn has_strength(mode: Mode) -> bool {
             | Mode::Paint
             | Mode::Push
             | Mode::Noise
+            | Mode::Coastline
             | Mode::Terrace
             | Mode::Shape
             | Mode::OceanRidge
@@ -122,7 +123,9 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
         Mode::Flatten => out.push(Rate),
         Mode::AbyssalHills => out.extend([Rate, Hills, Scale, Length, Bend]),
         Mode::Paint => out.extend([Opacity, Value]),
-        Mode::Noise => out.extend([Raise, Lower, Scale, Grain]),
+        // The raise and the lower of the Coastline mode are its land and
+        // its sea.
+        Mode::Noise | Mode::Coastline => out.extend([Raise, Lower, Scale, Grain]),
         Mode::Terrace => out.push(Step),
         Mode::Shape => out.push(Shape),
         mode if has_strength(mode) => out.push(Strength),
@@ -168,7 +171,7 @@ pub fn default_pins(mode: Mode) -> [Slider; 2] {
         Mode::Smooth | Mode::Push | Mode::Deposit | Mode::Weather | Mode::Margin => Flow,
         Mode::Flatten => Rate,
         Mode::Paint => Value,
-        Mode::Warp | Mode::Noise => Scale,
+        Mode::Warp | Mode::Noise | Mode::Coastline => Scale,
         Mode::Terrace => Step,
         Mode::Shape => Shape,
         Mode::OceanRidge => Magma,
@@ -300,6 +303,7 @@ mod tests {
             (Mode::Scarp, [Size, Strength]),
             (Mode::Mountains, [Size, Strength]),
             (Mode::Island, [Size, Strength]),
+            (Mode::Coastline, [Size, Scale]),
         ] {
             assert_eq!(pins.strip(mode, true), pair, "{mode:?}");
         }
@@ -344,6 +348,15 @@ mod tests {
         pins.toggle(Mode::Raise, Hardness);
         pins.toggle(Mode::Raise, Flow);
         assert!(pins.strip(Mode::Raise, true).is_empty());
+    }
+
+    #[test]
+    fn the_coastline_mode_has_the_sliders_of_its_noise_and_no_strength() {
+        use Slider::*;
+        assert_eq!(
+            sliders(Mode::Coastline, true),
+            [Size, Hardness, Flow, Raise, Lower, Scale, Grain]
+        );
     }
 
     #[test]

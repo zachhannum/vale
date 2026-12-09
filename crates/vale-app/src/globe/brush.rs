@@ -9,12 +9,12 @@ use vale_terrain::{
     ELEV_LIMIT, Elevation, FLOODPLAIN_KM, FLOODPLAINS_KM, FarSide, GROUP_STAMPS, HOTSPOT_HEIGHT_M,
     HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
     ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND,
-    ISLANDS_RADIUS_KM, ISLANDS_RIDGE, IslandArea, Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS,
-    MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode,
-    MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain,
-    RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
-    SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, Scarp, Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG,
-    Trench, TrenchMargin, TrenchSide, talus_levels,
+    ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LINE_SPACING, Limits,
+    MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, MOUNTAINS_HEIGHT_M,
+    MOUNTAINS_HEIGHT_RANGE, Margin, Mode, MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M,
+    PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE,
+    SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, Scarp, Seamounts, Stamp,
+    StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -135,6 +135,16 @@ pub const CHANNEL_HELP: &str = "Width of a river that drains 1,000,000 km².";
 /// stamp. With it, an uplift stroke gives a range of about the height of a
 /// raise stroke at each erosion setting.
 pub const UPLIFT_GAIN: f64 = 1.0;
+/// The limits of the largest rise and drop of the coastline mode, in
+/// meters.
+pub const COAST_M: std::ops::RangeInclusive<f64> = 10.0..=2000.0;
+/// The limits of the width of the inlets of the coastline mode, in
+/// kilometers.
+pub const INLET_WIDTH_KM: std::ops::RangeInclusive<f64> = 0.5..=50.0;
+/// The limits of the depth of the inlets of the coastline mode, in meters.
+pub const INLET_DEPTH_M: std::ops::RangeInclusive<f64> = 10.0..=2000.0;
+/// The limits of the reach of the inlets of the coastline mode, in meters.
+pub const INLET_REACH_M: std::ops::RangeInclusive<f64> = 0.0..=5000.0;
 /// The limits of the erosion setting of the uplift mode.
 pub const EROSION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The limits of the branching setting of the erode mode and the uplift mode.
@@ -222,6 +232,23 @@ pub struct BrushSettings {
     /// The grain of the noise mode, as `NOISE_GRAIN`. Zero: the noise has no
     /// direction.
     pub noise_grain: f64,
+    /// The largest rise and the largest drop of the coastline mode, in
+    /// meters.
+    pub coast_land_m: f64,
+    pub coast_sea_m: f64,
+    /// The size of the largest features of the coastline mode, in
+    /// kilometers.
+    pub coast_scale_km: f64,
+    /// The grain of the coastline mode, as `noise_grain`.
+    pub coast_grain: f64,
+    /// The inlets of the coastline mode along the rivers. The width of
+    /// the inlet of a river that drains `vale_terrain::INLET_REFERENCE_KM2`
+    /// is in kilometers, and the depth and the reach are in meters.
+    /// `set_inlet_kind` gives a kind its defaults.
+    pub inlet_kind: InletKind,
+    pub inlet_width_km: f64,
+    pub inlet_depth_m: f64,
+    pub inlet_reach_m: f64,
     /// The elevation of the crest of the ocean ridge mode, in meters.
     pub ridge_crest_m: f64,
     /// The mean length of a segment of the crest, in kilometers.
@@ -400,6 +427,14 @@ impl Default for BrushSettings {
             noise_inverted: false,
             noise_relief: 0.5,
             noise_grain: 0.0,
+            coast_land_m: 300.0,
+            coast_sea_m: 300.0,
+            coast_scale_km: 80.0,
+            coast_grain: 0.0,
+            inlet_kind: InletKind::None,
+            inlet_width_km: vale_terrain::RIA_WIDTH_KM,
+            inlet_depth_m: vale_terrain::RIA_DEPTH_M,
+            inlet_reach_m: vale_terrain::RIA_REACH_M,
             ridge_crest_m: -1500.0,
             ridge_segment_km: 400.0,
             ridge_offset_km: 100.0,
@@ -506,6 +541,7 @@ pub fn needs_height(mode: Mode) -> bool {
             | Scarp
             | Mountains
             | Island
+            | Coastline
     )
 }
 
@@ -588,6 +624,15 @@ impl BrushSettings {
         clamp(&mut self.noise_raise_m, noise.clone());
         clamp(&mut self.noise_lower_m, noise);
         clamp(&mut self.ridge_crest_m, crest);
+        let (coast, depth, reach) = (
+            self.coast_limits(),
+            self.in_span(INLET_DEPTH_M),
+            self.in_span(INLET_REACH_M),
+        );
+        clamp(&mut self.coast_land_m, coast.clone());
+        clamp(&mut self.coast_sea_m, coast);
+        clamp(&mut self.inlet_depth_m, depth);
+        clamp(&mut self.inlet_reach_m, reach);
         let (seamount, shelf, hotspot, islands, plateau, mountains) = (
             self.seamount_height_limits(),
             self.margin_shelf_limits(),
@@ -621,6 +666,62 @@ impl BrushSettings {
     /// The limits of the rise and the drop of the noise mode, in meters.
     pub fn noise_limits(&self) -> std::ops::RangeInclusive<f64> {
         0.0..=self.span_m()
+    }
+
+    /// The limits of the rise and the drop of the coastline mode, in meters.
+    pub fn coast_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(COAST_M)
+    }
+
+    /// The limits of the depth of the inlets, in meters.
+    pub fn inlet_depth_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(INLET_DEPTH_M)
+    }
+
+    /// The limits of the reach of the inlets, in meters.
+    pub fn inlet_reach_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(INLET_REACH_M)
+    }
+
+    /// Sets the kind of the inlets of the coastline mode. A new kind gets
+    /// its default width, depth, and reach. With no inlets, they stay.
+    pub fn set_inlet_kind(&mut self, kind: InletKind) {
+        if kind == self.inlet_kind {
+            return;
+        }
+        self.inlet_kind = kind;
+        let (width, depth, reach) = match kind {
+            InletKind::None => return,
+            InletKind::Ria => (
+                vale_terrain::RIA_WIDTH_KM,
+                vale_terrain::RIA_DEPTH_M,
+                vale_terrain::RIA_REACH_M,
+            ),
+            InletKind::Fjord => (
+                vale_terrain::FJORD_WIDTH_KM,
+                vale_terrain::FJORD_DEPTH_M,
+                vale_terrain::FJORD_REACH_M,
+            ),
+        };
+        self.inlet_width_km = width;
+        self.inlet_depth_m = depth;
+        self.inlet_reach_m = reach;
+    }
+
+    /// The inlets of the coastline mode in their limits. `world_km` is the
+    /// radius of the world.
+    pub fn inlet(&self, world_km: f64) -> Inlet {
+        if self.inlet_kind == InletKind::None {
+            return Inlet::default();
+        }
+        Inlet::new(
+            self.inlet_kind,
+            clamped(self.inlet_width_km, INLET_WIDTH_KM),
+            clamped(self.inlet_depth_m, self.inlet_depth_limits()),
+            clamped(self.inlet_reach_m, self.inlet_reach_limits()),
+            world_km,
+            self.elevation,
+        )
     }
 
     /// The limits of the crest of the ocean ridge mode, in meters.
@@ -1152,6 +1253,8 @@ impl Tip<'_> {
             self.brush.noise_raise_m.clamp(*noise.start(), *noise.end()),
             self.brush.noise_lower_m.clamp(*noise.start(), *noise.end()),
         );
+        let coast = self.brush.coast_limits();
+        let coastline = self.brush.mode == Mode::Coastline;
         Stamp {
             center,
             radius: self.radius,
@@ -1207,21 +1310,32 @@ impl Tip<'_> {
                         * (1.0 + UPLIFT_GAIN * self.brush.erosion.clamp(0.0, 1.0))
                 }
                 Mode::Noise => STAMP_SPACING / span * raise,
+                // A coastline stroke moves toward the noise, so the rise is
+                // that of the whole stroke.
+                Mode::Coastline => clamped(self.brush.coast_land_m, coast.clone()) / span,
                 Mode::Paint => self.brush.opacity.clamp(0.0, 1.0),
                 _ => STAMP_SPACING / span * strength,
             },
-            lower: lower * STAMP_SPACING / span,
+            lower: match self.brush.mode {
+                Mode::Coastline => clamped(self.brush.coast_sea_m, coast) / span,
+                _ => lower * STAMP_SPACING / span,
+            },
             // `set_world` sets the slope, the warp strength, the scale, the
             // seed, and the channel, which follow the world.
             talus: 0.0,
             scale: 0.0,
             seed: 0,
             motion,
-            ridged: self.brush.noise_ridged,
-            invert: self.brush.noise_inverted,
-            relief: self.brush.noise_relief,
+            ridged: self.brush.noise_ridged && !coastline,
+            invert: self.brush.noise_inverted && !coastline,
+            relief: if coastline {
+                0.0
+            } else {
+                self.brush.noise_relief
+            },
             grain: match self.brush.mode {
                 Mode::Noise => self.brush.noise_grain,
+                Mode::Coastline => clamped(self.brush.coast_grain, NOISE_GRAIN),
                 _ => 0.0,
             },
             channel: ChannelShape::default(),
@@ -1232,8 +1346,8 @@ impl Tip<'_> {
 }
 
 /// Sets the parts of a stamp that follow the world: the slope limit, the
-/// size of the noise as an angle, the channel shape, and in the warp mode
-/// the offset as an angle.
+/// size of the noise as an angle, the channel shape, the inlets, and in the
+/// warp mode the offset as an angle.
 /// `world_km` is the radius of the world.
 pub fn set_world(
     stamp: &mut Stamp,
@@ -1251,6 +1365,10 @@ pub fn set_world(
     stamp.scale = brush.scale_km / world_km;
     stamp.seed = seed;
     stamp.channel = brush.channel_shape(world_km);
+    if stamp.mode == Mode::Coastline {
+        stamp.scale = clamped(brush.coast_scale_km, SCALE_KM) / world_km;
+        stamp.inlet = brush.inlet(world_km);
+    }
     if stamp.mode == Mode::Warp {
         stamp.strength = brush.warp_km * STAMP_SPACING / world_km;
     }
@@ -2349,6 +2467,65 @@ mod tests {
         assert_eq!(stamp.flow, raised.flow);
         assert!((stamp.strength - raised.strength / 2.0).abs() < 1e-9);
         assert!((stamp.lower - stamp.strength / 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_coastline_stamp_has_the_settings_of_the_coastline_mode() {
+        let mut brush = BrushSettings {
+            mode: Mode::Coastline,
+            coast_land_m: 400.0,
+            coast_sea_m: 100.0,
+            coast_scale_km: 50.0,
+            noise_ridged: true,
+            noise_relief: 1.0,
+            ..BrushSettings::default()
+        };
+        let first = |brush: &BrushSettings| {
+            let mut stamp = first_stamp(brush, FIXED_FLOW);
+            set_world(&mut stamp, brush, 1024, 1000.0, 9);
+            stamp
+        };
+        let stamp = first(&brush);
+        let level = brush.elevation.meters_per_level();
+        assert_eq!(stamp.mode, Mode::Coastline);
+        // The rise and the drop are those of the whole stroke.
+        assert!((stamp.strength - 400.0 / level).abs() < 1e-9);
+        assert!((stamp.lower - 100.0 / level).abs() < 1e-9);
+        assert!((stamp.scale - 0.05).abs() < 1e-12);
+        assert_eq!(stamp.seed, 9);
+        assert!(!stamp.ridged && stamp.relief == 0.0);
+        assert_eq!(stamp.inlet, Inlet::default());
+        brush.set_inlet_kind(InletKind::Fjord);
+        let stamp = first(&brush);
+        let fjord = Inlet::defaults(InletKind::Fjord, 1000.0, brush.elevation);
+        assert_eq!(stamp.inlet, fjord);
+    }
+
+    #[test]
+    fn a_new_kind_of_inlet_gets_its_defaults() {
+        let mut brush = BrushSettings::default();
+        assert_eq!(brush.inlet_kind, InletKind::None);
+        brush.set_inlet_kind(InletKind::Fjord);
+        let fjord = (
+            vale_terrain::FJORD_WIDTH_KM,
+            vale_terrain::FJORD_DEPTH_M,
+            vale_terrain::FJORD_REACH_M,
+        );
+        let settings = |b: &BrushSettings| (b.inlet_width_km, b.inlet_depth_m, b.inlet_reach_m);
+        assert_eq!(settings(&brush), fjord);
+        brush.inlet_width_km = 5.0;
+        // The same kind keeps the settings, and no inlets keeps them too.
+        brush.set_inlet_kind(InletKind::Fjord);
+        assert_eq!(brush.inlet_width_km, 5.0);
+        brush.set_inlet_kind(InletKind::None);
+        assert_eq!(brush.inlet_width_km, 5.0);
+        brush.set_inlet_kind(InletKind::Ria);
+        let ria = (
+            vale_terrain::RIA_WIDTH_KM,
+            vale_terrain::RIA_DEPTH_M,
+            vale_terrain::RIA_REACH_M,
+        );
+        assert_eq!(settings(&brush), ria);
     }
 
     #[test]

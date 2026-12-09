@@ -50,6 +50,9 @@ pub enum Icon {
     Mountains,
     /// One island with a peak above the sea.
     Island,
+    /// A ragged coast seen from above, with a long inlet into the land and
+    /// two small islands off the coast.
+    Coastline,
     More,
     Move,
     /// An open hand, for the Pan tool.
@@ -247,6 +250,10 @@ impl Icon {
             Icon::Island => {
                 "M2 19.5c1.7-1 3.3 1 5 0s3.3-1 5 0 3.3 1 5 0 3.3-1 5 0\
                  M3.5 16c2.5-.5 4-3 5.5-6l3-5 2.5 4 1.5-1c1.5 2.5 3 6.5 4.5 8"
+            }
+            Icon::Coastline => {
+                "M13 2l-2 3 2 2.5-1 2.5-7 1.5 7 1.5 1 2.5-2 2.5 2 2.5-2 2.5\
+                 M17.5 5.5l2 1-1 2-2-1zM17.5 16l2.5.5-.5 2-2.5-.5z"
             }
             Icon::More => "",
             Icon::Move => {
@@ -726,6 +733,7 @@ mod tests {
             Icon::Scarp,
             Icon::Mountains,
             Icon::Island,
+            Icon::Coastline,
             Icon::More,
             Icon::Move,
             Icon::Hand,

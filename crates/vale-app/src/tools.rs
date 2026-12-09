@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use vale_terrain::{FarSide, Mode, TrenchMargin, TrenchSide};
+use vale_terrain::{FarSide, InletKind, Mode, TrenchMargin, TrenchSide};
 
 use crate::globe::Tool;
 use crate::globe::brush::{AreaPaint, BrushSettings, FLOW, SAVED_STRENGTH_M, SIZE_POINTS};
@@ -20,7 +20,7 @@ use crate::strip::{self, Pins};
 const TOOLS_FILE: &str = "tools.txt";
 
 /// The brush modes, with their names in the file.
-const MODES: [(Mode, &str); 29] = [
+const MODES: [(Mode, &str); 30] = [
     (Mode::Raise, "raise"),
     (Mode::Lower, "lower"),
     (Mode::Smooth, "smooth"),
@@ -50,6 +50,15 @@ const MODES: [(Mode, &str); 29] = [
     (Mode::Scarp, "scarp"),
     (Mode::Mountains, "mountains"),
     (Mode::Island, "island"),
+    (Mode::Coastline, "coastline"),
+];
+
+/// The kinds of the inlets of the coastline mode, with their names in the
+/// file.
+const INLET_KINDS: [(InletKind, &str); 3] = [
+    (InletKind::None, "none"),
+    (InletKind::Ria, "ria"),
+    (InletKind::Fjord, "fjord"),
 ];
 
 /// The sides of the trench mode, with their names in the file.
@@ -100,7 +109,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 60] = [
+const FLOATS: [Field<f64>; 67] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -110,6 +119,13 @@ const FLOATS: [Field<f64>; 60] = [
     ("scale_km", |b| &mut b.scale_km),
     ("noise_relief", |b| &mut b.noise_relief),
     ("noise_grain", |b| &mut b.noise_grain),
+    ("coast_land_m", |b| &mut b.coast_land_m),
+    ("coast_sea_m", |b| &mut b.coast_sea_m),
+    ("coast_scale_km", |b| &mut b.coast_scale_km),
+    ("coast_grain", |b| &mut b.coast_grain),
+    ("inlet_width_km", |b| &mut b.inlet_width_km),
+    ("inlet_depth_m", |b| &mut b.inlet_depth_m),
+    ("inlet_reach_m", |b| &mut b.inlet_reach_m),
     ("ridge_crest_m", |b| &mut b.ridge_crest_m),
     ("ridge_segment_km", |b| &mut b.ridge_segment_km),
     ("ridge_offset_km", |b| &mut b.ridge_offset_km),
@@ -362,7 +378,8 @@ impl Tools {
     /// Switches the tool, for a double tap or a squeeze of the pen. The
     /// switch goes to the last tool. With `PenSwitch::Eraser`, it goes to
     /// the opposite mode where one exists: Raise and Lower switch with each
-    /// other, and the Noise mode swaps its rise and its drop. A tool that
+    /// other, and the Noise mode and the Coastline mode swap their rise and
+    /// their drop. A tool that
     /// `available` refuses does not change. Returns true if a setting
     /// changed.
     pub fn switch(
@@ -379,6 +396,10 @@ impl Tools {
             (PenSwitch::Eraser, Choice::Brush(Mode::Lower)) => Some(Choice::Brush(Mode::Raise)),
             (PenSwitch::Eraser, Choice::Brush(Mode::Noise)) => {
                 std::mem::swap(&mut brush.noise_raise_m, &mut brush.noise_lower_m);
+                return true;
+            }
+            (PenSwitch::Eraser, Choice::Brush(Mode::Coastline)) => {
+                std::mem::swap(&mut brush.coast_land_m, &mut brush.coast_sea_m);
                 return true;
             }
             (PenSwitch::Eraser, Choice::Brush(Mode::Mountains | Mode::Basin | Mode::Island)) => {
@@ -462,6 +483,9 @@ impl Tools {
             lines.push(format!("trench_far_side {far_side}"));
         }
         lines.push(format!("scarp_steps {}", brush.scarp_steps));
+        if let Some(kind) = name(&INLET_KINDS, brush.inlet_kind) {
+            lines.push(format!("inlet_kind {kind}"));
+        }
         let smoothing = tools.smoothing.map(|s| s.unwrap_or(line.smoothing));
         lines.push(format!(
             "smoothing {} {} {}",
@@ -562,6 +586,11 @@ impl Tools {
         }
         if let Some(steps) = value("scarp_steps").and_then(|v| v.parse::<u32>().ok()) {
             brush.scarp_steps = steps;
+        }
+        // The file keeps the width, the depth, and the reach of the kind.
+        let kind = value("inlet_kind").and_then(|n| INLET_KINDS.iter().find(|k| k.1 == n));
+        if let Some(&(kind, _)) = kind {
+            brush.inlet_kind = kind;
         }
         if let Some(settings) = self.mode(brush.mode) {
             settings.apply(brush);
@@ -797,6 +826,14 @@ mod tests {
         assert_eq!(globe.brush.noise_raise_m, 200.0);
         assert_eq!(globe.brush.noise_lower_m, 1000.0);
 
+        globe.choose(Choice::Brush(Mode::Coastline));
+        globe.brush.coast_land_m = 400.0;
+        globe.brush.coast_sea_m = 100.0;
+        globe.switch(PenSwitch::Eraser);
+        assert_eq!(globe.choice(), Choice::Brush(Mode::Coastline));
+        assert_eq!(globe.brush.coast_land_m, 100.0);
+        assert_eq!(globe.brush.coast_sea_m, 400.0);
+
         // The Mountains mode, the Basin mode, and the Island mode go between
         // Add and Subtract, and River goes to Subtract.
         for mode in [Mode::Mountains, Mode::Basin, Mode::Island] {
@@ -991,6 +1028,32 @@ mod tests {
         next.choose(Choice::Tool(Tool::PolygonBrush));
         assert_eq!(next.line.smoothing, 0.6);
         assert_eq!(next.line.polygon_mode, PolygonMode::Add);
+    }
+
+    #[test]
+    fn the_coastline_mode_and_its_settings_stay_after_a_write_and_a_read() {
+        let mut globe = Globe::new();
+        globe.choose(Choice::Brush(Mode::Coastline));
+        globe.brush.size_points = 60.0;
+        globe.brush.coast_land_m = 450.0;
+        globe.brush.coast_sea_m = 120.0;
+        globe.brush.coast_scale_km = 140.0;
+        globe.brush.coast_grain = 2.5;
+        globe.brush.set_inlet_kind(InletKind::Fjord);
+        globe.brush.inlet_width_km = 7.0;
+        globe.brush.inlet_depth_m = 650.0;
+        globe.brush.inlet_reach_m = 1800.0;
+        let brush = globe.brush;
+        let text = globe
+            .tools
+            .text(&globe.brush, &globe.line, &SnapSettings::default());
+
+        let mut next = Globe::new();
+        let mut tool = Tool::Pan;
+        let (line, mut snap) = (&mut next.line, SnapSettings::default());
+        next.tools
+            .load(&text, &mut tool, &mut next.brush, line, &mut snap);
+        assert_eq!(next.brush, brush);
     }
 
     #[test]

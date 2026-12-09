@@ -25102,6 +25102,79 @@ fn the_terrain_cell_has_the_island_mode_and_its_settings() {
     screenshot::save(&mut h, "pad-island");
 }
 
+#[test]
+fn the_terrain_cell_has_the_coastline_mode_and_its_settings() {
+    use vale_app::ui::pad::icons::Icon;
+    use vale_app::ui::pad::{INLET_DEPTH, INLET_KIND_NAMES, INLET_REACH, INLET_WIDTH};
+    let coastline = (panels::COASTLINE, Icon::Coastline, Mode::Coastline);
+    assert!(ModeGroup::Terrain.modes().contains(&coastline));
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    choose_mode(&mut h, "Coastline");
+    let s = h.state();
+    assert_eq!(
+        (s.globe.tool, s.globe.brush.mode),
+        (Tool::Brush, Mode::Coastline)
+    );
+    assert_eq!(s.pad.brush_faces[1], Some(("Coastline", Icon::Coastline)));
+    let rows = [
+        "Brush size",
+        "Brush hardness",
+        "Brush flow",
+        "Brush raise",
+        "Brush lower",
+        "Brush scale",
+        "Brush grain",
+        "Brush seed",
+    ];
+    for row in rows.into_iter().chain(INLET_KIND_NAMES) {
+        assert!(row_of(&h, row).is_some(), "{row}");
+    }
+    // The inlet settings show while the inlets are on.
+    let inlet_rows = [INLET_WIDTH, INLET_DEPTH, INLET_REACH];
+    for row in inlet_rows
+        .into_iter()
+        .chain(["Brush strength", "Brush ridged"])
+    {
+        assert!(row_of(&h, row).is_none(), "{row}");
+    }
+    let label = |slider| vale_app::ui::pad::slider_label(Mode::Coastline, slider);
+    use vale_app::strip::Slider;
+    assert_eq!(
+        (label(Slider::Raise), label(Slider::Lower)),
+        ("Land", "Sea")
+    );
+    // The land goes from 10 to 2,000 m, and the noise of the Noise mode
+    // does not change.
+    slide_to_end(&mut h, "Brush raise", true);
+    assert!((h.state().globe.brush.coast_land_m - 2000.0).abs() < 1e-6);
+    let defaults = BrushSettings::default();
+    assert_eq!(h.state().globe.brush.noise_raise_m, defaults.noise_raise_m);
+    // Fjords give the inlets the defaults of fjords.
+    tap(&mut h, INLET_KIND_NAMES[2]);
+    let brush = h.state().globe.brush;
+    assert_eq!(brush.inlet_kind, vale_terrain::InletKind::Fjord);
+    assert_eq!(brush.inlet_depth_m, vale_terrain::FJORD_DEPTH_M);
+    for row in inlet_rows {
+        assert!(row_of(&h, row).is_some(), "{row}");
+    }
+    check_controls(&h, "the Coastline mode with fjords");
+    screenshot::save(&mut h, "pad-coastline-fjords");
+    tap(&mut h, INLET_KIND_NAMES[0]);
+    assert_eq!(
+        h.state().globe.brush.inlet_kind,
+        vale_terrain::InletKind::None
+    );
+    for row in inlet_rows {
+        assert!(row_of(&h, row).is_none(), "{row}");
+    }
+    // The strip has the size and the scale.
+    assert!(control(&h, STRIP_SIZE).is_some());
+    assert!(control(&h, "Strip scale").is_some());
+    check_controls(&h, "the Coastline mode");
+    screenshot::save(&mut h, "pad-coastline");
+}
+
 /// Scrolls the brush panel until each row of the Island mode shows in it.
 /// A scroll changes no value.
 fn island_rows_fit(h: &mut Pad, what: &str) {
