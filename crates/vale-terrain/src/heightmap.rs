@@ -2339,15 +2339,10 @@ pub(crate) fn inlet_curves(
     // in the bin.
     let center = lines.bin_center(bin);
     let reference = inlet_reference(stamp);
-    let room = if stamp.inlet.kind == InletKind::Fjord {
-        0.75
-    } else {
-        1.0
-    };
     near.retain(|&k| {
         let curve = &lines.curves()[k as usize];
         let widest = curve.areas.into_iter().fold(0.0, f64::max);
-        let reach = inlet_width(&stamp.inlet, widest, reference, texel) / room;
+        let reach = inlet_width(&stamp.inlet, widest, reference, texel) * inlet_reach(stamp);
         curve.nearest(center).0 <= reach + lines.bin_angle()
     });
     near
@@ -2373,7 +2368,9 @@ pub(crate) fn coast_target(
     let inlet = &stamp.inlet;
     let fjord = inlet.kind == InletKind::Fjord;
     let reference = inlet_reference(stamp);
-    let (mut floor, mut most) = (start, 0.0f64);
+    let (mut floor, mut most, mut halo) = (start, 0.0f64, 0.0f64);
+    // The noise of the walls, only where a fjord reaches.
+    let mut wall = None;
     for curve in near.iter().map(|&k| &lines.curves()[k as usize]) {
         let (d, [level, area, _]) = curve.nearest(p);
         let size = channel_size(area);
@@ -2381,7 +2378,17 @@ pub(crate) fn coast_target(
         // 1 at the mouth and 0 where the river is `reach` above the sea.
         let k = 1.0 - smoothstep(level - sea, 0.0, (inlet.reach * size).max(1.0));
         let (bottom, weight) = if fjord {
-            let d = d * (1.0 + 0.25 * value);
+            if k <= 0.0 {
+                continue;
+            }
+            // The fjord narrows to its head.
+            let width = width * (FJORD_HEAD + (1.0 - FJORD_HEAD) * k.sqrt());
+            halo = halo.max(k * (1.0 - smoothstep(d, 0.0, FJORD_HALO * width)));
+            if d >= (1.0 + FJORD_WALL) * width {
+                continue;
+            }
+            let wall = *wall.get_or_insert_with(|| fjord_wall(p, stamp));
+            let d = d + FJORD_WALL * width * wall;
             let across = 1.0 - smoothstep(d, 0.6 * width, width);
             let bottom = level - (level - sea + inlet.depth * size) * k;
             (bottom, across * (2.0 * k).min(1.0))
@@ -2393,7 +2400,9 @@ pub(crate) fn coast_target(
         floor = floor.min(start - (start - bottom).max(0.0) * weight);
         most = most.max(weight);
     }
-    floor + coast_change(floor, sea, value, stamp) * (1.0 - most)
+    // The coast noise is larger near the mouth of a fjord.
+    let islands = 1.0 + (FJORD_ISLANDS - 1.0) * halo;
+    floor + coast_change(floor, sea, value, stamp) * islands * (1.0 - most)
 }
 
 /// The drained area where the inlets of a stamp have their width, in
@@ -2413,19 +2422,61 @@ fn inlet_width(inlet: &Inlet, area: f64, reference: f64, texel: f64) -> f64 {
 
 /// The number of bins around the bin of a texel that hold each curve whose
 /// inlet reaches the texel. `largest` is the largest drained area of the
-/// lines, and `bin` is the angle of one bin. The noise moves the sides of a
-/// fjord out by a third at most.
+/// lines, and `bin` is the angle of one bin.
 pub(crate) fn inlet_ring(stamp: &Stamp, largest: f64, bin: f64, texel: f64) -> usize {
     if bin <= 0.0 {
         return 0;
     }
     let widest = inlet_width(&stamp.inlet, largest, inlet_reference(stamp), texel);
-    let reach = if stamp.inlet.kind == InletKind::Fjord {
-        widest / 0.75
+    (widest * inlet_reach(stamp) / (bin * SMALLEST_STEP)).ceil() as usize + 1
+}
+
+/// The distance from a curve where its inlet has an effect, as a multiple
+/// of the width. A fjord has a halo of islands around it.
+fn inlet_reach(stamp: &Stamp) -> f64 {
+    if stamp.inlet.kind == InletKind::Fjord {
+        FJORD_HALO
     } else {
-        widest
+        1.0
+    }
+}
+
+/// The width of a fjord at its head, as a part of its width at the mouth.
+pub const FJORD_HEAD: f64 = 0.15;
+
+/// The largest move of the walls of a fjord by their noise, as a part of
+/// the width.
+pub const FJORD_WALL: f64 = 0.45;
+
+/// The number of octaves of the noise of the walls of a fjord.
+pub const FJORD_WALL_OCTAVES: u32 = 4;
+
+/// The size of the largest features of the noise of the walls of a fjord,
+/// as a multiple of `Inlet::width`.
+pub const FJORD_WALL_SCALE: f64 = 2.0;
+
+/// The salt of the seed of the noise of the walls of a fjord.
+const FJORD_WALL_SALT: u32 = 0x5f3a_c71d;
+
+/// The distance of the edge of the halo of islands around a fjord, as a
+/// multiple of its width.
+pub const FJORD_HALO: f64 = 3.0;
+
+/// The largest factor of the size of the coast noise in the halo of a
+/// fjord at its mouth.
+pub const FJORD_ISLANDS: f64 = 3.0;
+
+/// The noise of the walls of the fjords of a stamp at `p`, from -1 to 1.
+pub(crate) fn fjord_wall(p: V3, stamp: &Stamp) -> f64 {
+    let wall = Stamp {
+        scale: FJORD_WALL_SCALE * stamp.inlet.width,
+        seed: stamp.seed ^ FJORD_WALL_SALT,
+        ridged: false,
+        invert: false,
+        grain: 0.0,
+        ..*stamp
     };
-    (reach / (bin * SMALLEST_STEP)).ceil() as usize + 1
+    fractal_with(p, &wall, FJORD_WALL_OCTAVES, COAST_GAIN)
 }
 
 /// The channel lines and the bin of texel `x`, `y` of a face with
@@ -5796,12 +5847,18 @@ mod tests {
     }
 
     #[test]
-    fn a_coastline_stamp_reads_the_window_where_it_covers_the_texel() {
+    fn inlets_read_the_window_where_it_covers_the_texel() {
+        for kind in [InletKind::Ria, InletKind::Fjord] {
+            inlets_read_the_window(kind);
+        }
+    }
+
+    fn inlets_read_the_window(kind: InletKind) {
         let mut with = valley_with_window(48);
         let mut without = valley_with_window(48);
         without.set_window(None);
         let before = face_levels(&with);
-        let stamp = inlet_stamp(InletKind::Fjord, 0.0, 0.3);
+        let stamp = inlet_stamp(kind, 0.0, 0.3);
         let targets = coast_targets(&with, &stamp, &before);
         with.stamp(&stamp);
         without.stamp(&stamp);

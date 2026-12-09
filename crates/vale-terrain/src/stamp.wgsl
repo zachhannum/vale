@@ -133,6 +133,15 @@ const COAST_GAIN = 0.65;
 const INLET_REFERENCE = 0.1;
 const INLET_LEAST_WIDTH = 0.3;
 const FJORD = 2u;
+// The same numbers as `FJORD_HEAD`, `FJORD_WALL`, `FJORD_WALL_OCTAVES`,
+// `FJORD_WALL_SCALE`, `FJORD_WALL_SALT`, `FJORD_HALO`, and `FJORD_ISLANDS`.
+const FJORD_HEAD = 0.15;
+const FJORD_WALL = 0.45;
+const FJORD_WALL_OCTAVES = 4u;
+const FJORD_WALL_SCALE = 2.0;
+const FJORD_WALL_SALT = 0x5f3ac71du;
+const FJORD_HALO = 3.0;
+const FJORD_ISLANDS = 3.0;
 const SEAMOUNTS = 17u;
 const ABYSSAL = 18u;
 const MARGIN = 19u;
@@ -734,7 +743,7 @@ fn lowered(source: u32, bin: u32, p: vec3<f32>, old: f32, rate: f32, depth: f32)
 // The floor and the weight of the inlets of the curves of one bin at a
 // texel, from the level at the start of the stroke and the coast noise. The
 // steps are those of `coast_target`.
-fn inlet_cut(source: u32, bin: u32, p: vec3<f32>, start: f32, value: f32, stamp: Stamp) -> vec2<f32> {
+fn inlet_cut(source: u32, bin: u32, p: vec3<f32>, start: f32, stamp: Stamp) -> vec3<f32> {
     let count = index_of(source, 0u);
     let sea = f32(group.sea);
     let fjord = stamp.inlet == FJORD;
@@ -753,6 +762,10 @@ fn inlet_cut(source: u32, bin: u32, p: vec3<f32>, start: f32, value: f32, stamp:
     let high = min(center + ring, vec2<i32>(side - 1));
     var floor = start;
     var most = 0.0;
+    var halo = 0.0;
+    // The noise of the walls, only where a fjord reaches, as in `fjord_wall`.
+    var wall = 0.0;
+    var has_wall = false;
     for (var y = low.y; y <= high.y; y++) {
         for (var x = low.x; x <= high.x; x++) {
             let b = u32(base + y * side + x);
@@ -762,12 +775,30 @@ fn inlet_cut(source: u32, bin: u32, p: vec3<f32>, start: f32, value: f32, stamp:
                 let q = nearest(curve_of(source, index_of(source, 1u + count + i)), p);
                 let size = channel_size(q.z);
                 let grow = max(sqrt(sqrt(max(q.z, 0.0) / reference)), INLET_LEAST_WIDTH);
-                let width = max(stamp.inlet_width * grow, group.texel);
+                var width = max(stamp.inlet_width * grow, group.texel);
                 let k = 1.0 - smooth_between(0.0, max(stamp.inlet_reach * size, 1.0), q.y - sea);
                 var bottom: f32;
                 var weight: f32;
                 if fjord {
-                    let d = q.x * (1.0 + 0.25 * value);
+                    if k <= 0.0 {
+                        continue;
+                    }
+                    width *= FJORD_HEAD + (1.0 - FJORD_HEAD) * sqrt(k);
+                    halo = max(halo, k * (1.0 - smooth_between(0.0, FJORD_HALO * width, q.x)));
+                    if q.x >= (1.0 + FJORD_WALL) * width {
+                        continue;
+                    }
+                    if !has_wall {
+                        var noise = stamp;
+                        noise.scale = FJORD_WALL_SCALE * stamp.inlet_width;
+                        noise.seed = stamp.seed ^ FJORD_WALL_SALT;
+                        noise.octaves = FJORD_WALL_OCTAVES;
+                        noise.ridged = 0u;
+                        noise.grain = 0.0;
+                        wall = fractal_with(p, noise, COAST_GAIN);
+                        has_wall = true;
+                    }
+                    let d = q.x + FJORD_WALL * width * wall;
                     let across = 1.0 - smooth_between(0.6 * width, width, d);
                     bottom = q.y - (q.y - sea + stamp.inlet_depth * size) * k;
                     weight = across * min(2.0 * k, 1.0);
@@ -782,7 +813,7 @@ fn inlet_cut(source: u32, bin: u32, p: vec3<f32>, start: f32, value: f32, stamp:
             }
         }
     }
-    return vec2<f32>(floor, most);
+    return vec3<f32>(floor, most, halo);
 }
 
 // The set and the bin of the channel lines at a texel. The window comes
@@ -5546,16 +5577,17 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
                 let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
                 let value = fractal_with(p, stamp, COAST_GAIN);
                 // The floor and the fade of the inlets, as in `coast_target`.
-                var cut = vec2<f32>(start, 0.0);
+                var cut = vec3<f32>(start, 0.0, 0.0);
                 if stamp.inlet != 0u && lines.z > 0u {
-                    cut = inlet_cut(lines.x, lines.y, p, start, value, stamp);
+                    cut = inlet_cut(lines.x, lines.y, p, start, stamp);
                 }
                 let floor = cut.x;
                 let band = COAST_BAND * max(max(stamp.strength, stamp.lower), 1.0);
                 let t = clamp((floor - f32(group.sea)) / band, -1.0, 1.0);
                 let weight = (1.0 - t * t) * (1.0 - t * t);
                 let size = select(stamp.lower, stamp.strength, value > 0.0);
-                let goal = floor + size * value * weight * (1.0 - cut.y);
+                let islands = 1.0 + (FJORD_ISLANDS - 1.0) * cut.z;
+                let goal = floor + size * value * weight * islands * (1.0 - cut.y);
                 change = (goal - old) * min(amount, 1.0);
             }
             default {
