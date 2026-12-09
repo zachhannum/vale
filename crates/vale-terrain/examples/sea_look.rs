@@ -95,7 +95,9 @@
 //! depth of the floor in meters. With the variable `SEA_LOOK_UNEVEN` set,
 //! the floor is uneven: broad relief of about 1,500 m up and down over a few
 //! hundred kilometers around that depth, a ridge across the stroke 500 km
-//! west of the middle, and a step 1,200 m up 400 km east of the middle.
+//! west of the middle, and a step 1,200 m up 400 km east of the middle. With
+//! the variable `SEA_LOOK_EVEN` set, the volcanoes of the hotspot modes have
+//! one age.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1603,7 +1605,7 @@ impl Strokes {
             height_m: HOTSPOT_HEIGHT_M,
             speed_mm: HOTSPOT_SPEED_MM,
             reefs,
-            age_myr: 90.0,
+            even_age: std::env::var_os("SEA_LOOK_EVEN").is_some(),
             world_km: KM,
             seed: self.seed,
             limits: Limits::default(),

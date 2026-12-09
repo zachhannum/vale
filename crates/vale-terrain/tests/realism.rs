@@ -6,7 +6,7 @@ use std::path::Path;
 use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
     ALEUTIAN_TRENCH, ATLANTIC_RIDGE, AbyssalHills, AbyssalStroke, EPR_RIDGE, Elevation, Erosion,
-    FarSide, HAWAII, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot,
+    FarSide, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot,
     HotspotLine, IslandErosion, JAPAN_SEA_MARGIN, LINE_SPACING, Limits, MANIHIKI, MANIHIKI_SCARP,
     MARIANA_ARC, MARIANA_REMNANT, Margin, MarginStroke, Mode, PACIFIC_FLANK, PLATEAU_AGE_MYR,
     PLATEAU_HEIGHT_M, PROFILE_STEP_KM, Patch, Plateau, PlateauStroke, Rain, Realism, Reference,
@@ -628,24 +628,6 @@ fn manual_margin_next_to_its_reference() {
     save_side_by_side("us-east-margin", &earth_margin(), &reference, &gebco);
 }
 
-/// The length of the hotspot test stroke, in kilometers.
-const HOTSPOT_KM: f64 = 1200.0;
-
-/// A hotspot track at the default settings on a floor at 5,400 m, on a
-/// world of the size of the Earth, at the scale of the Hawaiian Islands. The
-/// stroke runs 1,200 km from the west-northwest to its end at the place of
-/// Kilauea in the reference patch: 210 km east and 150 km south of the
-/// middle. The erosion is at 50%.
-fn earth_hotspot() -> Painted {
-    let mut painted = Painted::earth(5400.0);
-    let km = |d: f64| d / EARTH_KM;
-    let end = offset(painted.center, std::f64::consts::FRAC_PI_2, km(210.0));
-    let end = offset(end, std::f64::consts::PI, km(150.0));
-    let start = offset(end, -60f64.to_radians(), km(HOTSPOT_KM));
-    paint_hotspot(&mut painted, RIDGE_SEED, start, end, HOTSPOT_KM, 8);
-    painted
-}
-
 /// Paints abyssal hills in `2 * reach + 1` strokes 150 km apart around the
 /// middle, and then a hotspot track at the default settings from `start` to
 /// `end`, `length_km` long, with the erosion at 50%.
@@ -675,7 +657,7 @@ fn paint_hotspot(painted: &mut Painted, seed: u32, start: V3, end: V3, length_km
         height_m: HOTSPOT_HEIGHT_M,
         speed_mm: HOTSPOT_SPEED_MM,
         reefs: false,
-        age_myr: 90.0,
+        even_age: false,
         world_km: EARTH_KM,
         seed,
         limits: Limits::default(),
@@ -710,18 +692,6 @@ fn paint_hotspot(painted: &mut Painted, seed: u32, start: V3, end: V3, length_km
     }
     painted.map.erode(&step);
     painted.map.end_stroke();
-}
-
-/// The test stroke of a hotspot track beside its reference patch, from
-/// `scripts/gebco-reference.sh hawaii`.
-#[test]
-#[ignore = "manual"]
-fn manual_hotspot_next_to_its_reference() {
-    let reference = Reference::parse(HAWAII).unwrap();
-    let gebco = gebco_patch("hawaii");
-    let painted = earth_hotspot();
-    compare(&painted, &reference, reference.direction());
-    save_side_by_side("hawaii", &painted, &reference, &gebco);
 }
 
 /// The length of the long hotspot test stroke, in kilometers.
