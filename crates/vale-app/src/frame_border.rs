@@ -8,6 +8,7 @@ use vale_sphere::{Projection, graticule_in};
 use vale_store::{BorderStyle, FrameRecord, GridColumns};
 
 use crate::atlas::{FrameTarget, PT_PER_MM, frame_transform, interval_at_scale};
+use crate::breakout::{self, Region};
 use crate::edge_labels::{inside, target_rings};
 use crate::furniture::{Painted, TextInk, rgba};
 use crate::pipeline::{frame_area, graticule_window};
@@ -61,11 +62,13 @@ pub fn column_name(i: u32) -> String {
 
 /// The band, its stroke, and the grid labels of a frame, in target points.
 /// The stroke of a graduated band also goes across the band at each change
-/// of color.
+/// of color. The breakout of `region` covers the band too, with the same
+/// gap.
 pub fn items(
     projection: &Projection,
     frame: &FrameRecord,
     target: FrameTarget,
+    region: Option<&Region>,
     fonts: &mut Fonts,
 ) -> Vec<Item> {
     let b = &frame.border;
@@ -76,9 +79,19 @@ pub fn items(
     // The shape covers the band where it crosses it, with a gap.
     let shape = target_rings(frame, target);
     let rings = grown(&shape, b.gap_mm * target.pts_per_mm);
-    let reach = rings.iter().flatten().fold(outer, |r, p| r.union_pt(*p));
+    let cover = match region {
+        Some(r) => {
+            let outside = breakout::grow(&r.outside, b.gap_mm);
+            let outside: Vec<Vec<Point>> = (outside.iter())
+                .map(|r| r.iter().map(|p| target.to_target(*p)).collect())
+                .collect();
+            breakout::union_of(&rings, &outside)
+        }
+        None => rings.clone(),
+    };
+    let reach = cover.iter().flatten().fold(outer, |r, p| r.union_pt(*p));
     let mut clip = reach.inflate(1.0, 1.0).to_path(0.1);
-    clip.extend(shape_path(&rings));
+    clip.extend(shape_path(&cover));
     let mut out = vec![Item::PushClip {
         path: clip,
         rule: FillRule::EvenOdd,

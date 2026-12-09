@@ -94,6 +94,17 @@ pub fn region(
     }
 }
 
+/// Even-odd `rings` grown by `d`, with round joins.
+pub fn grow(rings: &[Vec<Point>], d: f64) -> Vec<Vec<Point>> {
+    to_points(&flat(&outline(&union(&to_rings(rings)), d)))
+}
+
+/// The union of two sets of even-odd rings.
+pub fn union_of(a: &[Vec<Point>], b: &[Vec<Point>]) -> Vec<Vec<Point>> {
+    let union = to_rings(a).overlay(&to_rings(b), OverlayRule::Union, FillRule::EvenOdd);
+    to_points(&flat(&union))
+}
+
 /// The polygons of even-odd `rings`: each outer ring with its holes.
 pub fn parts(rings: &[Vec<Point>]) -> Vec<Vec<Vec<Point>>> {
     union(&to_rings(rings)).iter().map(to_points).collect()

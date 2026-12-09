@@ -7,6 +7,7 @@ use vale_sphere::{Projection, graticule_in};
 use vale_store::{CoordFormat, EdgeLabels, EdgeOrientation, FrameRecord};
 
 use crate::atlas::{FrameTarget, PT_PER_MM, coord_text, frame_transform, graticule_interval};
+use crate::breakout::Region;
 use crate::furniture;
 use crate::pipeline::{frame_area, graticule_window};
 
@@ -59,10 +60,13 @@ struct Crossing {
 /// shape. A label reads from left to right. A label that overlaps another
 /// label, or is not on its side of the edge, is not in the list. The labels
 /// come from the whole shape, so each part of a frame has the same ones.
+/// With a breakout region, a line that meets the edge in the gap of the
+/// neatline has no label, and an outside label stays off the breakout.
 pub fn edge_labels(
     projection: &Projection,
     frame: &FrameRecord,
     target: FrameTarget,
+    region: Option<&Region>,
     fonts: &mut Fonts,
 ) -> Vec<EdgeLabel> {
     let g = &frame.graticule;
@@ -77,6 +81,13 @@ pub fn edge_labels(
     let window = graticule_window(projection, &vt, area, frame.center[0], interval);
     let unit = target.pts_per_mm / PT_PER_MM;
     let rings = target_rings(frame, target);
+    let to_target = |rings: &[Vec<Point>]| -> Vec<Vec<Point>> {
+        (rings.iter())
+            .map(|r| r.iter().map(|p| target.to_target(*p)).collect())
+            .collect()
+    };
+    let gap = region.map_or_else(Vec::new, |r| to_target(&r.gap));
+    let breakout = region.map_or_else(Vec::new, |r| to_target(&r.outside));
 
     let mut candidates = Vec::new();
     for line in graticule_in(interval, window) {
@@ -100,7 +111,7 @@ pub fn edge_labels(
                     Side::Left => edges.left,
                     Side::Right => edges.right,
                 };
-                if shown {
+                if shown && !inside(crossing.at, &gap) {
                     candidates.push((set, text.clone(), crossing));
                 }
             }
@@ -155,7 +166,9 @@ pub fn edge_labels(
         // A line that meets the edge at a slant needs more room, so the
         // label moves away from the edge until its box is on its side.
         let fits = |quad: &[Point; 4]| {
-            quad.iter().all(|q| inside(*q, &rings) != set.outside) && !crosses_rings(quad, &rings)
+            quad.iter().all(|q| inside(*q, &rings) != set.outside)
+                && !crosses_rings(quad, &rings)
+                && !(set.outside && overlaps(quad, &breakout))
         };
         let Some((origin, u, quad)) = (0..=SLIDES)
             .map(|k| box_at((set.offset + k as f64 * set.size / 4.0) * unit))
@@ -355,6 +368,15 @@ pub(crate) fn inside(p: Point, rings: &[Vec<Point>]) -> bool {
         }
     }
     odd
+}
+
+/// True if the box `quad` overlaps the area of `rings`.
+fn overlaps(quad: &[Point; 4], rings: &[Vec<Point>]) -> bool {
+    let quad_ring = [quad.to_vec()];
+    let ring_in = rings
+        .iter()
+        .any(|r| r.first().is_some_and(|p| inside(*p, &quad_ring)));
+    quad.iter().any(|q| inside(*q, rings)) || crosses_rings(quad, rings) || ring_in
 }
 
 /// Whether an edge of `rings` crosses an edge of `quad`, as at a notch.

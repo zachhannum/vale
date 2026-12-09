@@ -2555,7 +2555,7 @@ impl Pipeline {
             region.as_ref().map(|_| (&shape, !frame.breakout.graticule)),
         );
         let edge = if step.is_some() {
-            edge_labels::edge_labels(&cache.projection, frame, target, fonts)
+            edge_labels::edge_labels(&cache.projection, frame, target, region.as_deref(), fonts)
         } else {
             Vec::new()
         };
@@ -2617,21 +2617,39 @@ impl Pipeline {
         list.push(Item::PopClip);
         let decor = list.items.len();
         list.push(Item::PushClip {
-            path: shape_path(&frame.shape.rings(), target),
+            path: shape.clone(),
             rule: FillRule::EvenOdd,
         });
         list.items.extend(edge_labels::items(&edge, false));
         list.push(Item::PopClip);
         if frame.neatline.on {
+            // The neatline has a gap where the breakout crosses it.
+            let gap = region.as_ref().map(|r| {
+                let reach = (full.union(Rect::new(0.0, 0.0, list.width, list.height)))
+                    .inflate(frame.neatline.width + 1.0, frame.neatline.width + 1.0);
+                let mut path = reach.to_path(0.1);
+                path.extend(polylines_path(&mm_rings(&r.gap, target), true));
+                path
+            });
+            if let Some(path) = &gap {
+                list.push(Item::PushClip {
+                    path: path.clone(),
+                    rule: FillRule::EvenOdd,
+                });
+            }
             let [r, g, b, a] = frame.neatline.color;
             list.push(Item::Stroke {
-                path: shape_path(&frame.shape.rings(), target),
+                path: shape.clone(),
                 color: vale_render::Color::rgba(r, g, b, a),
                 width: frame.neatline.width,
                 round: false,
             });
+            if gap.is_some() {
+                list.push(Item::PopClip);
+            }
         }
-        let border = frame_border::items(&cache.projection, frame, target, fonts);
+        let border =
+            frame_border::items(&cache.projection, frame, target, region.as_deref(), fonts);
         list.items.extend(border);
         list.items.extend(edge_labels::items(&edge, true));
 

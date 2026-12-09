@@ -1931,7 +1931,7 @@ fn assert_edge_labels(doc: &Document, pipeline: &mut Pipeline, id: FrameId, what
     let mut f = fonts().unwrap();
     let projection = pipeline.projection(doc, frame.map).unwrap();
     let interval = graticule_interval(projection, &frame).unwrap();
-    let labels = edge_labels(projection, &frame, target, &mut f);
+    let labels = edge_labels(projection, &frame, target, None, &mut f);
     let vt = frame_transform(projection, &frame, target);
     let rings: Vec<Vec<Point>> = (frame.shape.rings().iter())
         .map(|r| {
@@ -2134,7 +2134,7 @@ fn labels_of(doc: &Document, pipeline: &mut Pipeline, id: FrameId) -> Vec<EdgeLa
         pts_per_mm: PT_PER_MM,
     };
     let projection = pipeline.projection(doc, frame.map).unwrap();
-    edge_labels(projection, &frame, target, &mut fonts().unwrap())
+    edge_labels(projection, &frame, target, None, &mut fonts().unwrap())
 }
 
 #[test]
@@ -5393,4 +5393,46 @@ fn the_reference_grid_labels_do_not_change_with_a_breakout() {
     doc.project.atlas.frame_mut(id).unwrap().breakout.on = false;
     let without = runs(&page_list(&doc, &mut pipeline).items);
     assert_eq!(with, without);
+}
+
+#[test]
+fn the_neatline_has_a_gap_where_the_breakout_crosses_it() {
+    let (mut doc, mut pipeline, id, _) = breakout_doc(&[CROSS]);
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.neatline.on = true;
+    frame.neatline.color = [0, 160, 0, 255];
+    frame.neatline.width = 2.0;
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    let green = |c: [u8; 3]| c[1] > 120 && c[0] < 80;
+    assert!(green(at(200.0, 60.0)), "{:?}", at(200.0, 60.0));
+    assert!(!green(at(200.0, 100.0)), "{:?}", at(200.0, 100.0));
+    assert!(!green(at(200.0, 89.5)), "{:?}", at(200.0, 89.5));
+}
+
+#[test]
+fn an_edge_label_skips_the_gap_of_the_neatline() {
+    use vale_app::edge_labels::Side;
+    let (mut doc, mut pipeline, id, _) = breakout_doc(&[CROSS]);
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.graticule.on = true;
+    frame.graticule.interval = Some(10.0);
+    frame.graticule.parallels.on = true;
+    frame.graticule.parallels.edges.right = true;
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    let target = FrameTarget {
+        origin: Point::ZERO,
+        pts_per_mm: PT_PER_MM,
+    };
+    let region = pipeline.breakout(&doc, &frame);
+    assert!(region.is_some());
+    // The equator meets the right edge in the middle of the crossing box.
+    let equator = |region: Option<&vale_app::breakout::Region>, pipeline: &mut Pipeline| {
+        let projection = pipeline.projection(&doc, frame.map).unwrap();
+        let labels = edge_labels(projection, &frame, target, region, &mut fonts().unwrap());
+        (labels.iter())
+            .filter(|l| l.side == Side::Right && (l.at.y / PT_PER_MM - 100.0).abs() < 2.0)
+            .count()
+    };
+    assert_eq!(equator(None, &mut pipeline), 1);
+    assert_eq!(equator(region.as_deref(), &mut pipeline), 0);
 }
