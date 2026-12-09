@@ -21,7 +21,7 @@ use crate::erode::{ErodeGrid, ErodeStep};
 use crate::flow::{ChannelMap, ChannelWindow, CoarseHeights, WINDOW_CELLS, Window};
 use crate::heightmap::{
     Inlet, InletKind, Limits, Mode, NOISE_RELIEF_M, Stamp, StampPlan, TILE_SIZE, TexelRect,
-    grain_axis, inlet_curves, inlet_ring, noise_octaves,
+    grain_axis, inlet_curves, inlet_ring, mode_octaves,
 };
 use crate::hotspot::HotspotPlan;
 use crate::line::{LINE_SEGMENTS, LinePlan, REACH};
@@ -178,7 +178,7 @@ impl FaceStamp {
             relief: stamp.relief.clamp(0.0, 1.0) as f32,
             relief_span: f32::from(plan.elevation.level(SEA_LEVEL + NOISE_RELIEF_M))
                 - f32::from(plan.elevation.level(SEA_LEVEL)),
-            octaves: noise_octaves(stamp.scale, size as usize),
+            octaves: mode_octaves(stamp.mode, stamp.scale, size as usize),
             lower: stamp.lower as f32,
             grain_axis: grain_axis(stamp).map_or([0.0; 3], |a| a.map(|c| c as f32)),
             grain: if grain_axis(stamp).is_some() {

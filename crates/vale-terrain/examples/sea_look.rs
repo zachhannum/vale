@@ -86,7 +86,8 @@
 //! the largest change in meters and the largest feature in kilometers. The
 //! variables `SEA_LOOK_INLET_WIDTH`, `SEA_LOOK_INLET_DEPTH`, and
 //! `SEA_LOOK_INLET_REACH` set the width of the inlets in kilometers, and
-//! their depth and reach in meters.
+//! their depth and reach in meters. The variable `SEA_LOOK_DETAIL` sets the
+//! weight of each octave of the noise as a part of the octave before it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -591,6 +592,7 @@ fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
         |name: &str, default: f64| std::env::var(name).map_or(default, |v| v.parse().unwrap());
     let band_m = var("SEA_LOOK_BAND", 300.0);
     let feature_km = var("SEA_LOOK_FEATURE", 80.0);
+    let detail = var("SEA_LOOK_DETAIL", 0.0);
     let band = band_m / elev().meters_per_level();
     let (width, depth, reach) = match kind {
         InletKind::Fjord => (FJORD_WIDTH_KM, FJORD_DEPTH_M, FJORD_REACH_M),
@@ -628,7 +630,7 @@ fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
             motion: [0.0; 3],
             ridged: false,
             invert: false,
-            relief: 0.0,
+            relief: detail,
             grain: 0.0,
             channel: ChannelShape::default(),
             inlet,

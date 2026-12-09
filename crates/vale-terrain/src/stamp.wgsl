@@ -5640,7 +5640,9 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
                 // The target is that of `coast_level`, from the level at the
                 // start of the stroke.
                 let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
-                let value = fractal_with(p, stamp, COAST_GAIN);
+                // The relief of a coastline stamp is the weight of each
+                // octave.
+                let value = fractal_with(p, stamp, stamp.relief);
                 // The floor and the fade of the inlets, as in `coast_target`.
                 var cut = vec3<f32>(start, 0.0, 0.0);
                 if stamp.inlet != 0u && lines.z > 0u {

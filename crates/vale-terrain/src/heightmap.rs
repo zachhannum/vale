@@ -247,7 +247,9 @@ pub struct Stamp {
     pub invert: bool,
     /// How much the noise of the noise mode grows with the height of the
     /// ground above sea level, from 0 to 1. At 1, the noise is zero at sea
-    /// level and full at `NOISE_RELIEF_M` above it.
+    /// level and full at `NOISE_RELIEF_M` above it. In the coastline mode,
+    /// the weight of each octave as a part of the octave before it, within
+    /// `COAST_DETAIL`, or 0 for `COAST_GAIN`.
     pub relief: f64,
     /// The grain of the noise mode. The features of the noise are `1 + grain`
     /// times longer along the great circle of `motion` than across it. With
@@ -1497,12 +1499,18 @@ impl Heightmap {
             reach: round(stamp.inlet.reach),
             ..stamp.inlet
         };
+        // The relief of a coastline stamp is the weight of each octave.
+        let relief = match stamp.mode {
+            Mode::Coastline => round(coast_gain(stamp)),
+            _ => stamp.relief,
+        };
         StampPlan {
             stamp: Stamp {
                 radius,
                 talus,
                 strength,
                 scale,
+                relief,
                 inlet,
                 ..*stamp
             },
@@ -1594,7 +1602,7 @@ impl Heightmap {
             let (lines, bin) = lines(x, y, p, false)?;
             Some(lines.lowered(bin, p, old, rate, &cut))
         };
-        let octaves = noise_octaves(stamp.scale, self.n);
+        let octaves = mode_octaves(stamp.mode, stamp.scale, self.n);
         let relief_span = f64::from(elevation.level(SEA_LEVEL + NOISE_RELIEF_M)) - sea;
         // The ridge height at a texel. The window comes first. With no
         // channel map, no river is near, so the ridge has its full height.
@@ -1733,7 +1741,7 @@ impl Heightmap {
                                 let start = start.0.as_ref().map_or(start.1, |tile| tile[offset]);
                                 let start = f64::from(start);
                                 let p = face_dir(face, fu, fv);
-                                let value = fractal_with(p, stamp, octaves, COAST_GAIN);
+                                let value = fractal_with(p, stamp, octaves, stamp.relief);
                                 let lines = match stamp.inlet.kind {
                                     InletKind::None => None,
                                     // The fjords follow the straightened rivers.
@@ -2312,6 +2320,24 @@ pub const COAST_EDGE: f64 = 1.0;
 /// noise of the noise mode.
 pub const COAST_GAIN: f64 = 0.65;
 
+/// The least and the largest weight of each octave of the coastline mode, as
+/// a part of the weight of the octave before it. `Stamp::relief` sets it.
+pub const COAST_DETAIL: [f64; 2] = [0.5, 0.85];
+
+/// The most octaves of the coastline mode. Its smallest octave has features
+/// of 2 texel steps at any scale.
+pub const COAST_OCTAVES: u32 = 16;
+
+/// The weight of each octave of a coastline stamp, as a part of the weight
+/// of the octave before it. A relief of 0 gives `COAST_GAIN`.
+pub(crate) fn coast_gain(stamp: &Stamp) -> f64 {
+    if stamp.relief > 0.0 {
+        stamp.relief.clamp(COAST_DETAIL[0], COAST_DETAIL[1])
+    } else {
+        COAST_GAIN
+    }
+}
+
 /// The target level of a coastline stamp for a texel at `start` at the start
 /// of the stroke, with the fractal noise `value` from -1 to 1.
 pub(crate) fn coast_level(start: f64, sea: f64, value: f64, stamp: &Stamp) -> f64 {
@@ -2547,9 +2573,22 @@ fn lines_at<'a>(
 /// The number of octaves of the noise mode on a face with `n` texels along
 /// one side. The smallest octave has features of 2 texel steps or more.
 pub(crate) fn noise_octaves(scale: f64, n: usize) -> u32 {
+    octaves_to(scale, n, NOISE_OCTAVES)
+}
+
+/// The number of octaves of a stamp of `mode`, as `noise_octaves` gives
+/// them. The coastline mode has up to `COAST_OCTAVES`.
+pub(crate) fn mode_octaves(mode: Mode, scale: f64, n: usize) -> u32 {
+    match mode {
+        Mode::Coastline => octaves_to(scale, n, COAST_OCTAVES),
+        _ => noise_octaves(scale, n),
+    }
+}
+
+fn octaves_to(scale: f64, n: usize, most: u32) -> u32 {
     let step = FRAC_PI_2 / n as f64;
     let count = (scale / (2.0 * step)).log2().floor() as i64 + 1;
-    count.clamp(1, i64::from(NOISE_OCTAVES)) as u32
+    count.clamp(1, i64::from(most)) as u32
 }
 
 /// The fractal noise of a noise stamp at a unit direction, from -1 to 1. It
@@ -5677,7 +5716,7 @@ mod tests {
                 let target = coast_level(
                     old,
                     sea,
-                    fractal_with(p, &plan.stamp, octaves, COAST_GAIN),
+                    fractal_with(p, &plan.stamp, octaves, plan.stamp.relief),
                     &plan.stamp,
                 );
                 let expected = (old + (target - old) * amount.min(1.0)).round();
@@ -5749,7 +5788,7 @@ mod tests {
             let target = coast_level(
                 start,
                 sea,
-                fractal_with(p, &plan.stamp, octaves, COAST_GAIN),
+                fractal_with(p, &plan.stamp, octaves, plan.stamp.relief),
                 &plan.stamp,
             );
             let level = f64::from(map.get(face, x as i64, y as i64));
@@ -5795,7 +5834,7 @@ mod tests {
         for (face, x, y) in plan_texels(&plan) {
             assert_eq!(face, 0, "the stamp is on face 0");
             let p = map.texel_dir(face, x, y);
-            let value = fractal_with(p, &plan.stamp, octaves, COAST_GAIN);
+            let value = fractal_with(p, &plan.stamp, octaves, plan.stamp.relief);
             let texel = FRAC_PI_2 / n as f64;
             let fjord = stamp.inlet.kind == InletKind::Fjord;
             let lines = lines_at(channels, window, (face, x, y, n), p, fjord);
