@@ -110,10 +110,10 @@ use vale_terrain::{
     HotspotLine, ISLANDS_HEIGHT_M, ISLANDS_LAND, ISLANDS_RADIUS_KM, IslandErosion, IslandLine,
     Islands, LINE_SPACING, Limits, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, MarginStroke,
     PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, RangeMode, Ridge,
-    RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench,
-    TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_island_chain, erode_islands,
-    erode_margin, erode_trench, hotspot_windows, island_chain_windows, margin_window,
-    trench_window,
+    RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, SWELL_REACH, Scarp, ScarpStroke, SeamountStroke,
+    Seamounts, Trench, TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights,
+    erode_island_chain, erode_islands, erode_margin, erode_trench, hotspot_windows,
+    island_chain_windows, margin_window, trench_window,
 };
 use vale_terrain::{
     CoarseHeights, FJORD_DEPTH_M, FJORD_REACH_M, FJORD_WIDTH_KM, FlowMap, Inlet, InletKind,
@@ -1611,7 +1611,8 @@ impl Strokes {
             limits: Limits::default(),
         };
         let mut line = HotspotLine::new(spec, FACE);
-        for p in path(places, LINE_SPACING * radius) {
+        // The points are as far apart as for a brush as wide as the swell.
+        for p in path(places, LINE_SPACING * SWELL_REACH * radius) {
             line.push(p, FLOW);
         }
         // The heightmap holds the ground from before the stroke.
