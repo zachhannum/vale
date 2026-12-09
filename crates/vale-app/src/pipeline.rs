@@ -306,6 +306,7 @@ struct FrameBreakKey {
     spec: ProjectionSpec,
     radius_m: f64,
     neatline_mm: f64,
+    coast_mm: f64,
 }
 
 /// The polygons of a layer in projected meters, each with the UUID of its
@@ -1884,6 +1885,7 @@ impl Pipeline {
             true => frame.neatline.width / PT_PER_MM,
             false => 0.0,
         };
+        let coast_mm = self.coast_mm(doc, frame);
         let key = FrameBreakKey {
             frame_break: b.clone(),
             shape: frame.shape.clone(),
@@ -1893,6 +1895,7 @@ impl Pipeline {
             spec: doc.projection(frame.map),
             radius_m: doc.project.world.radius_km * 1000.0,
             neatline_mm,
+            coast_mm,
         };
         if let Some((k, region)) = self.frame_breaks.get(&frame.id)
             && *k == key
@@ -1906,6 +1909,7 @@ impl Pipeline {
                 let spacing = frame_break::Spacing {
                     neatline_mm,
                     gap_mm: b.gap_mm,
+                    coast_mm,
                 };
                 frame_break::region(&shape, b.distance_mm, &parts, b.whole_features, spacing)
             })
@@ -1913,6 +1917,55 @@ impl Pipeline {
             .map(Arc::new);
         self.frame_breaks.insert(frame.id, (key, region.clone()));
         region
+    }
+
+    /// Half the width of the stroke on the edge of the area of the frame
+    /// break of `frame`, in millimeters. For the land, it is the line of the
+    /// stop at 0 of the height layer. For a layer, it is the widest stroke of
+    /// its style in the map. 0 if the map does not show the layer.
+    pub fn coast_mm(&self, doc: &Document, frame: &FrameRecord) -> f64 {
+        let b = &frame.frame_break;
+        let layer = match b.area {
+            FrameBreakArea::Land => crate::mask::frame::land_layer(doc, frame).map(|l| l.id),
+            FrameBreakArea::Layer | FrameBreakArea::Features => b.layer,
+        };
+        let Some(layer) = layer.filter(|l| doc.shown(frame.map, *l)) else {
+            return 0.0;
+        };
+        let style = doc.map_style(frame.map, layer);
+        let weight_pt = match b.area {
+            FrameBreakArea::Land => {
+                let Some(mut record) = (doc.project.layer(layer))
+                    .and_then(|l| l.raster())
+                    .and_then(|r| doc.project.raster(r))
+                    .cloned()
+                else {
+                    return 0.0;
+                };
+                if let Some(s) = style.as_ref().and_then(|s| s.raster_symbolizer()) {
+                    crate::raster_style::apply_symbolizer(&mut record, s, true);
+                }
+                let bands = crate::session::bands_of(&record);
+                let coast = (bands.stops().iter().enumerate())
+                    .find(|(_, s)| s.value == 0.0)
+                    .filter(|(i, s)| record.lines && s.line.on && bands.line_color(*i).is_some());
+                coast.map_or(0.0, |(_, s)| f64::from(s.line.weight))
+            }
+            FrameBreakArea::Layer | FrameBreakArea::Features => {
+                let Some(style) = style else {
+                    return 0.0;
+                };
+                let widest = (style.style.rules.iter())
+                    .flat_map(|r| &r.symbolizers)
+                    .filter_map(|s| match s {
+                        vale_style::Symbolizer::Stroke(s) => Some(s.width.fallback),
+                        _ => None,
+                    })
+                    .fold(0.0, f64::max);
+                widest * style.size_factor(frame.scale)
+            }
+        };
+        weight_pt / PT_PER_MM / 2.0
     }
 
     /// The polygons of the area of the frame break of `frame`, in page

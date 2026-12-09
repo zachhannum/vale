@@ -46,21 +46,13 @@ fn layer_masks(doc: &Document, frame: &FrameRecord) -> Vec<(LayerId, RasterMask)
 }
 
 /// The mask of the land of a frame break of the land: the part at or above 0
-/// of the top height layer that the map shows, or else of the first height
-/// layer.
+/// of its height layer.
 fn land_mask(doc: &Document, frame: &FrameRecord) -> Option<RasterMask> {
     let b = &frame.frame_break;
     if !b.on || b.area != FrameBreakArea::Land {
         return None;
     }
-    let height = |l: &&Layer| {
-        let raster = l.raster().and_then(|r| doc.project.raster(r));
-        raster.is_some_and(crate::ui::is_height)
-    };
-    let layers = doc.project.layers();
-    let mut shown = layers.iter().rev().filter(|l| doc.shown(frame.map, l.id));
-    let layer = shown.find(height).or_else(|| layers.iter().find(height))?;
-    let raster = layer.raster()?;
+    let raster = land_layer(doc, frame)?.raster()?;
     Some(RasterMask {
         raster,
         min: Some(0.0),
@@ -68,6 +60,18 @@ fn land_mask(doc: &Document, frame: &FrameRecord) -> Option<RasterMask> {
         offset: 0.0,
         smoothing: doc.project.raster(raster)?.smoothing,
     })
+}
+
+/// The height layer of the land of a frame break: the top height layer that
+/// the map of `frame` shows, or else the first height layer.
+pub fn land_layer<'a>(doc: &'a Document, frame: &FrameRecord) -> Option<&'a Layer> {
+    let height = |l: &&Layer| {
+        let raster = l.raster().and_then(|r| doc.project.raster(r));
+        raster.is_some_and(crate::ui::is_height)
+    };
+    let layers = doc.project.layers();
+    let mut shown = layers.iter().rev().filter(|l| doc.shown(frame.map, l.id));
+    shown.find(height).or_else(|| layers.iter().find(height))
 }
 
 /// The page mask of the cover of a raster mask, from

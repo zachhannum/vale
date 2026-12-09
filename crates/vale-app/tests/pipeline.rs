@@ -5337,6 +5337,26 @@ fn a_frame_break_of_the_land_comes_from_its_page_mask() {
 }
 
 #[test]
+fn the_stroke_on_the_edge_of_the_area_draws_whole_outside_the_shape() {
+    let (mut doc, mut pipeline, id, layer) = frame_break_doc(&[CROSS]);
+    let blue = Color::rgb(0, 0, 200);
+    let rules = &mut doc.entry_mut(layer).unwrap().style.style.rules;
+    (rules[0].symbolizers).push(Symbolizer::Stroke(StrokeSymbolizer::constant(
+        Stroke::solid(blue, 2.0),
+    )));
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    let half = 1.0 / PT_PER_MM;
+    assert!((pipeline.coast_mm(&doc, &frame) - half).abs() < 1e-9);
+    // The outer half of the stroke on the top edge of the box.
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    let [r, g, b] = at(205.0, 89.8);
+    assert!(b > 150 && r < 80 && g < 80, "{:?}", [r, g, b]);
+    assert_eq!(at(205.0, 89.0), [PAPER.r, PAPER.g, PAPER.b]);
+    assert!(doc.set_shown(doc.first_map(), layer, false));
+    assert_eq!(pipeline.coast_mm(&doc, &frame), 0.0);
+}
+
+#[test]
 fn whole_features_draw_a_feature_within_the_distance_whole() {
     let (mut doc, mut pipeline, id, _) =
         frame_break_doc(&[ISLAND, FAR, [150.0, 90.0, 205.0, 110.0]]);

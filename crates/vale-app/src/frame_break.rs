@@ -16,6 +16,9 @@ pub struct Spacing {
     pub neatline_mm: f64,
     /// The space between the area and the ends of the neatline.
     pub gap_mm: f64,
+    /// Half the width of the stroke on the edge of the area. Each kept part
+    /// grows by it, so that the stroke draws whole.
+    pub coast_mm: f64,
 }
 
 /// The longest segment of a round join, in millimeters.
@@ -46,6 +49,7 @@ type Shapes = Vec<Vec<Vec<[f64; 2]>>>;
 /// a polygon: an outer ring and its holes. A part that meets the shape is
 /// cut at `distance` from the shape. With `whole_features`, a part that is
 /// fully within `distance` draws whole, even if it does not meet the shape.
+/// Each kept part grows by the coast of `spacing` before the cut.
 pub fn region(
     shape: &[Vec<Point>],
     distance: f64,
@@ -68,14 +72,23 @@ pub fn region(
         }
         let touches = meets(b, shape_box)
             && area(&p.overlay(&shape_flat, OverlayRule::Intersect, FillRule::EvenOdd)) > EMPTY_MM2;
-        if touches {
-            let cut = p.overlay(&reach_flat, OverlayRule::Intersect, FillRule::EvenOdd);
-            kept.extend(flat(&cut));
-        } else if whole_features
+        let whole = !touches
+            && whole_features
             && area(&p.overlay(&reach_flat, OverlayRule::Difference, FillRule::EvenOdd))
-                <= EMPTY_MM2
-        {
-            kept.extend(flat(&union(&p)));
+                <= EMPTY_MM2;
+        if !touches && !whole {
+            continue;
+        }
+        let p = match spacing.coast_mm > 0.0 {
+            true => flat(&outline(&union(&p), spacing.coast_mm)),
+            false => flat(&union(&p)),
+        };
+        match touches {
+            true => {
+                let cut = p.overlay(&reach_flat, OverlayRule::Intersect, FillRule::EvenOdd);
+                kept.extend(flat(&cut));
+            }
+            false => kept.extend(p),
         }
     }
     // The kept parts overlap each other and the shape, so union them.
@@ -219,6 +232,7 @@ mod tests {
     const SPACING: Spacing = Spacing {
         neatline_mm: 0.5,
         gap_mm: 0.5,
+        coast_mm: 0.0,
     };
 
     fn reach(r: &Region) -> f64 {
@@ -298,6 +312,25 @@ mod tests {
         let r = region(&shape(), 10.0, &[part], false, wide);
         assert!(contains(&r.gap, Point::new(100.0, 38.0)));
         assert!(!contains(&r.gap, Point::new(100.0, 37.5)));
+    }
+
+    #[test]
+    fn each_kept_part_grows_by_the_coast() {
+        let part = vec![rect(50.0, 40.0, 200.0, 60.0)];
+        let island = vec![rect(103.0, 70.0, 108.0, 80.0)];
+        let parts = [part, island];
+        let r = region(&shape(), 10.0, &parts, true, SPACING);
+        assert!(!contains(&r.region, Point::new(105.0, 60.3)));
+        assert!(!contains(&r.region, Point::new(105.0, 80.3)));
+        let coast = Spacing {
+            coast_mm: 0.5,
+            ..SPACING
+        };
+        let r = region(&shape(), 10.0, &parts, true, coast);
+        assert!(contains(&r.region, Point::new(105.0, 60.3)));
+        assert!(contains(&r.region, Point::new(105.0, 80.3)));
+        // The cut stays at the distance.
+        assert!((reach(&r) - 110.0).abs() < 0.01, "{}", reach(&r));
     }
 
     #[test]
