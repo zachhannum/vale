@@ -15009,8 +15009,16 @@ fn each_change_of_the_frame_break_is_one_undo_step() {
     h.state_mut().save_waiting().unwrap();
     tap_row(&mut h, AREAS[1]);
     h.state_mut().save_waiting().unwrap();
+    let id = frame(&h, 0).id;
+    vale_app::ui::atlas::set_frame_break_gap(h.state_mut(), id, 2.0);
+    h.state_mut().save_waiting().unwrap();
     let b = frame(&h, 0).frame_break;
     assert!(b.on && b.distance_mm == 20.0 && b.area == FrameBreakArea::Layer);
+    assert_eq!(b.gap_mm, 2.0);
+
+    tap(&mut h, "Undo");
+    assert_eq!(frame(&h, 0).frame_break.gap_mm, 0.5);
+    assert_eq!(frame(&h, 0).frame_break.area, FrameBreakArea::Layer);
 
     tap(&mut h, "Undo");
     let b = frame(&h, 0).frame_break;
@@ -15025,8 +15033,8 @@ fn each_change_of_the_frame_break_is_one_undo_step() {
 #[test]
 fn the_frame_break_survives_a_close_and_an_open() {
     use vale_app::ui::atlas::{
-        set_frame_break, set_frame_break_area, set_frame_break_distance, set_frame_break_graticule,
-        set_frame_break_whole_features, toggle_frame_break_feature,
+        set_frame_break, set_frame_break_area, set_frame_break_distance, set_frame_break_gap,
+        set_frame_break_graticule, set_frame_break_whole_features, toggle_frame_break_feature,
     };
     use vale_store::FrameBreakArea;
     let dir = tempfile::tempdir().unwrap();
@@ -15047,6 +15055,7 @@ fn the_frame_break_survives_a_close_and_an_open() {
     toggle_frame_break_feature(st, id, feature);
     set_frame_break_whole_features(st, id, true);
     set_frame_break_graticule(st, id, false);
+    set_frame_break_gap(st, id, 1.3);
     h.run_steps(2);
     let mut project = h.state().doc.project.clone();
     session.flush(&mut project, &mut []).unwrap();
@@ -15058,6 +15067,7 @@ fn the_frame_break_survives_a_close_and_an_open() {
     let b = &doc.project.atlas.frame(id).unwrap().frame_break;
     assert!(b.on && b.whole_features && !b.graticule);
     assert_eq!(b.distance_mm, 7.5);
+    assert_eq!(b.gap_mm, 1.25);
     assert_eq!((b.area, b.layer), (FrameBreakArea::Features, Some(land)));
     assert_eq!(b.features, [feature].into());
 }

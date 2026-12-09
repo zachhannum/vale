@@ -1903,7 +1903,11 @@ impl Pipeline {
             .filter(|parts| !parts.is_empty())
             .map(|parts| {
                 let shape = target_rings(&frame.shape.rings(), FrameTarget::MM);
-                frame_break::region(&shape, b.distance_mm, &parts, b.whole_features, neatline_mm)
+                let spacing = frame_break::Spacing {
+                    neatline_mm,
+                    gap_mm: b.gap_mm,
+                };
+                frame_break::region(&shape, b.distance_mm, &parts, b.whole_features, spacing)
             })
             .filter(|r| !r.outside.is_empty())
             .map(Arc::new);

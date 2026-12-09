@@ -4465,6 +4465,7 @@ mod tests {
                 features: [Uuid::from_u128(7), Uuid::from_u128(8)].into(),
                 whole_features: true,
                 graticule: false,
+                gap_mm: 1.5,
             },
             ..frame
         };
@@ -4875,6 +4876,7 @@ mod tests {
                 features: [Uuid::from_u128(3)].into(),
                 whole_features: true,
                 graticule: false,
+                gap_mm: 0.75,
             },
         };
         (project.atlas.add_frame(page, frame).unwrap(), layer)

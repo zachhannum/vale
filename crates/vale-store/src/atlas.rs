@@ -337,6 +337,9 @@ pub struct FrameBreak {
     pub whole_features: bool,
     /// The graticule draws in the frame break.
     pub graticule: bool,
+    /// The space between the frame break and the ends of the neatline and
+    /// the border, in millimeters.
+    pub gap_mm: f64,
 }
 
 /// What a map frame breaks out with.
@@ -375,6 +378,10 @@ impl FrameBreakArea {
 impl FrameBreak {
     /// The distances in millimeters that the app offers.
     pub const DISTANCES: RangeInclusive<f64> = 0.5..=50.0;
+    /// The gaps in millimeters that the app offers.
+    pub const GAPS: RangeInclusive<f64> = 0.0..=5.0;
+    /// The step of the gap in the app, in millimeters.
+    pub const GAP_STEP: f64 = 0.25;
 
     /// The frame break as JSON text, for a project file.
     pub fn to_json(&self) -> String {
@@ -387,6 +394,7 @@ impl FrameBreak {
             "features": features,
             "whole_features": self.whole_features,
             "graticule": self.graticule,
+            "gap": self.gap_mm,
         })
         .to_string()
     }
@@ -411,7 +419,8 @@ impl FrameBreak {
         }
         read_flag(&map, "whole_features", &mut b.whole_features)?;
         read_flag(&map, "graticule", &mut b.graticule)?;
-        (b.distance_mm > 0.0).then_some(b)
+        read_number(&map, "gap", &mut b.gap_mm)?;
+        (b.distance_mm > 0.0 && b.gap_mm >= 0.0).then_some(b)
     }
 }
 
@@ -425,6 +434,7 @@ impl Default for FrameBreak {
             features: BTreeSet::new(),
             whole_features: false,
             graticule: true,
+            gap_mm: 0.5,
         }
     }
 }
@@ -2093,6 +2103,7 @@ mod tests {
         assert!(b.features.is_empty());
         assert!(!b.whole_features);
         assert!(b.graticule);
+        assert_eq!(b.gap_mm, 0.5);
         assert_eq!(FrameBreak::from_json("{}"), Some(b));
     }
 
@@ -2106,6 +2117,7 @@ mod tests {
             features: [Uuid::from_u128(1), Uuid::from_u128(2)].into(),
             whole_features: true,
             graticule: false,
+            gap_mm: 1.25,
         };
         assert_eq!(FrameBreak::from_json(&b.to_json()), Some(b));
         for bad in [
@@ -2113,6 +2125,7 @@ mod tests {
             r#"{"distance": 0}"#,
             r#"{"layer": -1}"#,
             r#"{"features": ["x"]}"#,
+            r#"{"gap": -0.25}"#,
         ] {
             assert_eq!(FrameBreak::from_json(bad), None, "{bad}");
         }

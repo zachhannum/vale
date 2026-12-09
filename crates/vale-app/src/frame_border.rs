@@ -62,8 +62,8 @@ pub fn column_name(i: u32) -> String {
 
 /// The band, its stroke, and the grid labels of a frame, in target points.
 /// The stroke of a graduated band also goes across the band at each change
-/// of color. The frame break of `region` covers the band too, with the same
-/// gap.
+/// of color. The frame break of `region` covers the band too, with the gap
+/// of the frame break.
 pub fn items(
     projection: &Projection,
     frame: &FrameRecord,
@@ -81,7 +81,7 @@ pub fn items(
     let rings = grown(&shape, b.gap_mm * target.pts_per_mm);
     let cover = match region {
         Some(r) => {
-            let outside = frame_break::grow(&r.outside, b.gap_mm);
+            let outside = frame_break::grow(&r.outside, frame.frame_break.gap_mm);
             let outside: Vec<Vec<Point>> = (outside.iter())
                 .map(|r| r.iter().map(|p| target.to_target(*p)).collect())
                 .collect();

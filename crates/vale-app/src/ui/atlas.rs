@@ -4655,6 +4655,15 @@ pub fn set_frame_break_distance(state: &mut AppState, id: FrameId, distance: f64
     }
 }
 
+/// Sets the gap around the frame break of a frame, in millimeters, rounded
+/// to its step.
+pub fn set_frame_break_gap(state: &mut AppState, id: FrameId, gap: f64) {
+    if gap.is_finite() {
+        let gap = stepped(gap, FrameBreak::GAPS, FrameBreak::GAP_STEP);
+        edit_frame_break(state, id, |b| b.gap_mm = gap);
+    }
+}
+
 /// Sets the area of the frame break of a frame. An area of a layer with no
 /// layer takes the first polygon layer. The chosen features stay.
 pub fn set_frame_break_area(state: &mut AppState, id: FrameId, area: FrameBreakArea) {

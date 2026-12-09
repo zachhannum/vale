@@ -1812,6 +1812,7 @@ mod tests {
                 features: [crate::Uuid::from_u128(9)].into(),
                 whole_features: true,
                 graticule: false,
+                gap_mm: 2.25,
             },
             graticule,
         };

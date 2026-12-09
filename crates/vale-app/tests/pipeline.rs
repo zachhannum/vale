@@ -5416,6 +5416,28 @@ fn the_neatline_has_a_gap_where_the_frame_break_crosses_it() {
 }
 
 #[test]
+fn the_gaps_of_the_neatline_and_the_border_grow_with_the_gap_of_the_frame_break() {
+    let (mut doc, mut pipeline, id, _) = frame_break_doc(&[CROSS]);
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.neatline.on = true;
+    frame.neatline.color = [0, 160, 0, 255];
+    frame.neatline.width = 2.0;
+    // The right side of the band is from 208 to 210 mm across.
+    frame.border.on = true;
+    frame.border.color = [0, 0, 200, 255];
+    let green = |c: [u8; 3]| c[1] > 120 && c[0] < 80;
+    let blue = |c: [u8; 3]| c[2] > 150 && c[0] < 80 && c[1] < 80;
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    assert!(green(at(200.0, 88.0)), "{:?}", at(200.0, 88.0));
+    assert!(blue(at(209.0, 88.0)), "{:?}", at(209.0, 88.0));
+    doc.project.atlas.frame_mut(id).unwrap().frame_break.gap_mm = 3.0;
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    assert!(!green(at(200.0, 88.0)), "{:?}", at(200.0, 88.0));
+    assert!(!blue(at(209.0, 88.0)), "{:?}", at(209.0, 88.0));
+    assert!(blue(at(209.0, 80.0)), "{:?}", at(209.0, 80.0));
+}
+
+#[test]
 fn an_edge_label_skips_the_gap_of_the_neatline() {
     use vale_app::edge_labels::Side;
     let (mut doc, mut pipeline, id, _) = frame_break_doc(&[CROSS]);

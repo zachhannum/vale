@@ -9,10 +9,14 @@ use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
 use kurbo::{Point, Rect};
 
-use crate::atlas::PT_PER_MM;
-
-/// The space between the neatline ends and the frame break, in points.
-pub const GAP_PT: f64 = 1.5;
+/// The spaces around the area of a frame break, in millimeters.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spacing {
+    /// The width of the neatline, or 0 if it is off.
+    pub neatline_mm: f64,
+    /// The space between the area and the ends of the neatline.
+    pub gap_mm: f64,
+}
 
 /// The longest segment of a round join, in millimeters.
 const ARC_STEP_MM: f64 = 0.1;
@@ -47,7 +51,7 @@ pub fn region(
     distance: f64,
     parts: &[Vec<Vec<Point>>],
     whole_features: bool,
-    neatline_mm: f64,
+    spacing: Spacing,
 ) -> Region {
     let shape = union(&to_rings(shape));
     let shape_flat = flat(&shape);
@@ -79,7 +83,10 @@ pub fn region(
     let region = flat(&kept.overlay(&empty, OverlayRule::Union, FillRule::NonZero));
     let outside = region.overlay(&shape_flat, OverlayRule::Difference, FillRule::EvenOdd);
     let gap = match area(&outside) > EMPTY_MM2 {
-        true => flat(&outline(&outside, neatline_mm / 2.0 + GAP_PT / PT_PER_MM)),
+        true => flat(&outline(
+            &outside,
+            spacing.neatline_mm / 2.0 + spacing.gap_mm,
+        )),
         false => Vec::new(),
     };
     let outside = match gap.is_empty() {
@@ -209,6 +216,11 @@ mod tests {
         vec![rect(0.0, 0.0, 100.0, 100.0)]
     }
 
+    const SPACING: Spacing = Spacing {
+        neatline_mm: 0.5,
+        gap_mm: 0.5,
+    };
+
     fn reach(r: &Region) -> f64 {
         r.bbox.x1
     }
@@ -216,7 +228,7 @@ mod tests {
     #[test]
     fn a_part_across_the_edge_is_cut_at_the_distance() {
         let part = vec![rect(50.0, 40.0, 200.0, 60.0)];
-        let r = region(&shape(), 10.0, &[part], false, 0.5);
+        let r = region(&shape(), 10.0, &[part], false, SPACING);
         assert!((reach(&r) - 110.0).abs() < 0.01, "{}", reach(&r));
         assert!(contains(&r.region, Point::new(105.0, 50.0)));
         assert!(!contains(&r.region, Point::new(105.0, 30.0)));
@@ -230,10 +242,16 @@ mod tests {
     #[test]
     fn an_island_within_the_distance_draws_only_with_whole_features() {
         let island = vec![rect(103.0, 40.0, 108.0, 60.0)];
-        let r = region(&shape(), 10.0, std::slice::from_ref(&island), false, 0.5);
+        let r = region(
+            &shape(),
+            10.0,
+            std::slice::from_ref(&island),
+            false,
+            SPACING,
+        );
         assert!(r.outside.is_empty());
         assert!(!contains(&r.region, Point::new(105.0, 50.0)));
-        let r = region(&shape(), 10.0, &[island], true, 0.5);
+        let r = region(&shape(), 10.0, &[island], true, SPACING);
         assert!(contains(&r.region, Point::new(105.0, 50.0)));
         assert!(contains(&r.outside, Point::new(105.0, 50.0)));
     }
@@ -241,16 +259,16 @@ mod tests {
     #[test]
     fn a_whole_feature_that_meets_the_shape_draws_whole_within_the_distance() {
         let part = vec![rect(50.0, 40.0, 105.0, 60.0)];
-        let r = region(&shape(), 10.0, &[part], true, 0.5);
+        let r = region(&shape(), 10.0, &[part], true, SPACING);
         assert!((reach(&r) - 105.0).abs() < 0.01, "{}", reach(&r));
     }
 
     #[test]
     fn a_part_away_from_the_shape_and_past_the_distance_is_dropped() {
         let part = vec![rect(105.0, 40.0, 130.0, 60.0)];
-        let r = region(&shape(), 10.0, std::slice::from_ref(&part), false, 0.5);
+        let r = region(&shape(), 10.0, std::slice::from_ref(&part), false, SPACING);
         assert!(r.outside.is_empty());
-        let r = region(&shape(), 10.0, &[part], true, 0.5);
+        let r = region(&shape(), 10.0, &[part], true, SPACING);
         assert!(r.outside.is_empty());
         assert!(!contains(&r.region, Point::new(107.0, 50.0)));
     }
@@ -258,7 +276,7 @@ mod tests {
     #[test]
     fn the_region_holds_the_shape() {
         let part = vec![rect(-50.0, -50.0, 20.0, 20.0)];
-        let r = region(&shape(), 5.0, &[part], false, 0.5);
+        let r = region(&shape(), 5.0, &[part], false, SPACING);
         for p in [(1.0, 1.0), (50.0, 50.0), (99.0, 99.0), (99.0, 1.0)] {
             assert!(contains(&r.region, Point::new(p.0, p.1)), "{p:?}");
         }
@@ -267,12 +285,28 @@ mod tests {
     }
 
     #[test]
+    fn the_gap_grows_with_its_setting() {
+        let part = vec![rect(50.0, 40.0, 200.0, 60.0)];
+        // Half the neatline and the gap: 0.25 + 0.5 mm, then 0.25 + 2 mm.
+        let r = region(&shape(), 10.0, std::slice::from_ref(&part), false, SPACING);
+        assert!(contains(&r.gap, Point::new(100.0, 39.5)));
+        assert!(!contains(&r.gap, Point::new(100.0, 38.0)));
+        let wide = Spacing {
+            gap_mm: 2.0,
+            ..SPACING
+        };
+        let r = region(&shape(), 10.0, &[part], false, wide);
+        assert!(contains(&r.gap, Point::new(100.0, 38.0)));
+        assert!(!contains(&r.gap, Point::new(100.0, 37.5)));
+    }
+
+    #[test]
     fn a_hole_of_a_part_stays_a_hole() {
         let part = vec![
             rect(90.0, 20.0, 120.0, 80.0),
             rect(102.0, 40.0, 106.0, 60.0),
         ];
-        let r = region(&shape(), 10.0, &[part], false, 0.5);
+        let r = region(&shape(), 10.0, &[part], false, SPACING);
         assert!(contains(&r.region, Point::new(101.0, 50.0)));
         assert!(!contains(&r.region, Point::new(104.0, 50.0)));
     }
