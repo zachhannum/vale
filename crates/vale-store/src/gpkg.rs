@@ -36,7 +36,7 @@ use crate::{
 };
 
 /// The version of the `vale_` tables that this code writes.
-pub const FORMAT_VERSION: u32 = 46;
+pub const FORMAT_VERSION: u32 = 47;
 
 /// One step for each format version. Step `n` changes a file of version `n`
 /// to version `n + 1`. A new version adds a step and never changes an old one.
@@ -87,6 +87,7 @@ const MIGRATIONS: &[fn(&Transaction) -> rusqlite::Result<()>] = &[
     v44,
     v45,
     v46,
+    v47,
 ];
 
 /// `GPKG` in ASCII.
@@ -1070,6 +1071,20 @@ fn v46(tx: &Transaction) -> rusqlite::Result<()> {
         return Ok(());
     }
     tx.execute_batch("ALTER TABLE vale_frame ADD COLUMN frame_break TEXT NOT NULL DEFAULT '{}'")
+}
+
+/// Renames the column `breakout` to `frame_break`. A test build wrote version
+/// 46 with the column `breakout`.
+fn v47(tx: &Transaction) -> rusqlite::Result<()> {
+    let sql = "SELECT count(*) FROM pragma_table_info('vale_frame') WHERE name = 'breakout'";
+    if tx.query_row(sql, [], |r| r.get::<_, i64>(0))? == 0 {
+        return v46(tx);
+    }
+    let sql = "SELECT count(*) FROM pragma_table_info('vale_frame') WHERE name = 'frame_break'";
+    if tx.query_row(sql, [], |r| r.get::<_, i64>(0))? > 0 {
+        return tx.execute_batch("ALTER TABLE vale_frame DROP COLUMN breakout");
+    }
+    tx.execute_batch("ALTER TABLE vale_frame RENAME COLUMN breakout TO frame_break")
 }
 
 /// Adds the seed of the world.
@@ -4941,6 +4956,28 @@ mod tests {
         assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
         let frame = loaded.atlas.frame(id).unwrap();
         assert_eq!(frame.frame_break, FrameBreak::default());
+    }
+
+    #[test]
+    fn a_file_of_version_46_with_the_column_breakout_keeps_its_frame_break() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new(World::default());
+        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
+        let (id, _) = frame_break_edit(&mut project);
+        file.save(&project).unwrap();
+        drop(file);
+        let conn = Connection::open(path(&dir)).unwrap();
+        conn.execute_batch("ALTER TABLE vale_frame RENAME COLUMN frame_break TO breakout")
+            .unwrap();
+        drop(conn);
+        set_format_version(&dir, 46);
+
+        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
+        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
+        assert_eq!(
+            loaded.atlas.frame(id).unwrap().frame_break,
+            project.atlas.frame(id).unwrap().frame_break
+        );
     }
 
     #[test]
