@@ -600,63 +600,6 @@ pub fn open_row(ui: &mut egui::Ui, controls: &mut Controls, name: &str, value: &
     resp
 }
 
-/// The move of a press, in points, at which a widget in a list takes the
-/// drag or leaves it to the list. It is less than the move at which egui
-/// starts a drag, so with small moves the list has not started to scroll.
-const DECIDE: f32 = 4.0;
-
-/// Lets a widget in a scrolling list take a drag in some directions only.
-/// The widget senses clicks, so egui gives a drag on it to the list, which
-/// scrolls with its own motion and momentum, as a drag between the widgets
-/// does. When a press that egui gave to the widget moves `DECIDE` points,
-/// `takes` tells, from the move, if the drag belongs to the widget. If it
-/// does, the widget takes the drag from the list, and `resp.dragged()` and
-/// `resp.drag_stopped()` work as for a widget that senses drags, from the
-/// next frame on. Each press decides one time. Returns true in the frame
-/// that the widget takes the drag.
-pub fn take_drag(ui: &egui::Ui, resp: &Response, takes: impl FnOnce(egui::Vec2) -> bool) -> bool {
-    if !resp.enabled() || resp.dragged() {
-        return false;
-    }
-    let (down, start, origin, pos) = ui.input(|i| {
-        let p = &i.pointer;
-        (
-            p.primary_down(),
-            p.press_start_time(),
-            p.press_origin(),
-            p.latest_pos(),
-        )
-    });
-    let (Some(start), Some(origin), Some(pos)) = (start, origin, pos) else {
-        return false;
-    };
-    // egui forgets the widget of a press when the press moves far, so the
-    // widget notes the press in its first frame, before it moves.
-    let (pressed, decided) = (resp.id.with("pressed"), resp.id.with("decided"));
-    if resp.is_pointer_button_down_on() && pos.distance(origin) < DECIDE {
-        ui.data_mut(|d| d.insert_temp(pressed, start));
-    }
-    let moved = pos - origin;
-    let ours = ui.data(|d| d.get_temp::<f64>(pressed)) == Some(start);
-    if !down || !ours || moved.length() < DECIDE {
-        return false;
-    }
-    if ui.data(|d| d.get_temp::<f64>(decided)) == Some(start) {
-        return false;
-    }
-    ui.data_mut(|d| d.insert_temp(decided, start));
-    let take = takes(moved);
-    if take {
-        ui.ctx().set_dragged_id(resp.id);
-    }
-    take
-}
-
-/// True if the move of a press is more to the side than up or down.
-pub fn sideways(moved: egui::Vec2) -> bool {
-    moved.x.abs() > moved.y.abs()
-}
-
 pub use super::list::SWIPE_SELECT;
 
 /// The size of the square of a compass dial.
