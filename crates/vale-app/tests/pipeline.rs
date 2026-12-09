@@ -5388,17 +5388,31 @@ fn the_graticule_draws_in_the_frame_break_only_with_its_switch() {
 }
 
 #[test]
-fn the_reference_grid_labels_do_not_change_with_a_frame_break() {
+fn a_reference_grid_label_that_the_frame_break_crosses_is_gone() {
     let (mut doc, mut pipeline, id, _) = frame_break_doc(&[CROSS]);
     let frame = doc.project.atlas.frame_mut(id).unwrap();
     frame.border.on = true;
     frame.border.grid = true;
     frame.graticule.interval = Some(10.0);
-    let with = runs(&page_list(&doc, &mut pipeline).items);
-    assert!(!with.is_empty());
+    // The labels of the right side of the band, in page millimeters.
+    let right = |doc: &Document, pipeline: &mut Pipeline| -> Vec<(String, Point)> {
+        (runs(&page_list(doc, pipeline).items).into_iter())
+            .map(|(t, p)| (t, Point::new(p.x / PT_PER_MM, p.y / PT_PER_MM)))
+            .filter(|(_, p)| p.x > 205.0)
+            .collect()
+    };
+    let with = right(&doc, &mut pipeline);
     doc.project.atlas.frame_mut(id).unwrap().frame_break.on = false;
-    let without = runs(&page_list(&doc, &mut pipeline).items);
-    assert_eq!(with, without);
+    let without = right(&doc, &mut pipeline);
+    let crossed = |p: &Point| (88.0..112.0).contains(&p.y);
+    assert!(without.iter().any(|(_, p)| crossed(p)), "{without:?}");
+    assert!(without.iter().any(|(_, p)| !crossed(p)), "{without:?}");
+    let kept: Vec<_> = without
+        .iter()
+        .filter(|(_, p)| !crossed(p))
+        .cloned()
+        .collect();
+    assert_eq!(with, kept);
 }
 
 #[test]

@@ -371,7 +371,7 @@ pub(crate) fn inside(p: Point, rings: &[Vec<Point>]) -> bool {
 }
 
 /// True if the box `quad` overlaps the area of `rings`.
-fn overlaps(quad: &[Point; 4], rings: &[Vec<Point>]) -> bool {
+pub(crate) fn overlaps(quad: &[Point; 4], rings: &[Vec<Point>]) -> bool {
     let quad_ring = [quad.to_vec()];
     let ring_in = rings
         .iter()

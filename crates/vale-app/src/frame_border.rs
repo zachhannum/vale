@@ -8,7 +8,7 @@ use vale_sphere::{Projection, graticule_in};
 use vale_store::{BorderStyle, FrameRecord, GridColumns};
 
 use crate::atlas::{FrameTarget, PT_PER_MM, frame_transform, interval_at_scale};
-use crate::edge_labels::{inside, target_rings};
+use crate::edge_labels::{inside, overlaps, target_rings};
 use crate::frame_break::{self, Region};
 use crate::furniture::{Painted, TextInk, rgba};
 use crate::pipeline::{frame_area, graticule_window};
@@ -147,7 +147,7 @@ pub fn items(
             &lines,
             (inner, outer, area),
             unit,
-            (&shape, &rings),
+            (&shape, &cover),
             fonts,
         );
         out.extend(labels.into_items());
@@ -379,13 +379,14 @@ impl<'a> Lines<'a> {
 /// The columns go from the west, and the rows go from the north, both from
 /// the first cell of the shape. Only the part of an interval beside the box
 /// of the shape has a label. A part too short for its label has no label,
-/// and neither has a label that the grown shape covers.
+/// and neither has a label that overlaps `cover`: the grown shape and the
+/// grown frame break.
 fn grid_labels(
     frame: &FrameRecord,
     lines: &Lines,
     (inner, outer, area): (Rect, Rect, Rect),
     unit: f64,
-    (shape, grown): (&[Vec<Point>], &[Vec<Point>]),
+    (shape, cover): (&[Vec<Point>], &[Vec<Point>]),
     fonts: &mut Fonts,
 ) -> Painted {
     let b = &frame.border;
@@ -446,9 +447,9 @@ fn grid_labels(
             return;
         }
         let half = Vec2::new(m.advance / 2.0, m.ascent / 2.0);
-        let corners = [-1.0, 1.0]
-            .map(|sx| [-1.0, 1.0].map(|sy| piece.at + Vec2::new(sx * half.x, sy * half.y)));
-        if inside(piece.at, grown) || corners.iter().flatten().any(|c| inside(*c, grown)) {
+        let quad = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(sx, sy)| piece.at + Vec2::new(sx * half.x, sy * half.y));
+        if overlaps(&quad, cover) {
             return;
         }
         let baseline = piece.at.y + (m.ascent - m.descent.abs()) / 2.0;
