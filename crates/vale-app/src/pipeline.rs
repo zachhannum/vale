@@ -305,7 +305,6 @@ struct FrameBreakKey {
     rotation: f64,
     spec: ProjectionSpec,
     radius_m: f64,
-    neatline_mm: f64,
     coast_mm: f64,
 }
 
@@ -1881,10 +1880,6 @@ impl Pipeline {
         if !b.on {
             return None;
         }
-        let neatline_mm = match frame.neatline.on {
-            true => frame.neatline.width / PT_PER_MM,
-            false => 0.0,
-        };
         let coast_mm = self.coast_mm(doc, frame);
         let key = FrameBreakKey {
             frame_break: b.clone(),
@@ -1894,7 +1889,6 @@ impl Pipeline {
             rotation: frame.rotation,
             spec: doc.projection(frame.map),
             radius_m: doc.project.world.radius_km * 1000.0,
-            neatline_mm,
             coast_mm,
         };
         if let Some((k, region)) = self.frame_breaks.get(&frame.id)
@@ -1907,7 +1901,6 @@ impl Pipeline {
             .map(|parts| {
                 let shape = target_rings(&frame.shape.rings(), FrameTarget::MM);
                 let spacing = frame_break::Spacing {
-                    neatline_mm,
                     gap_mm: b.gap_mm,
                     coast_mm,
                 };
@@ -2682,40 +2675,28 @@ impl Pipeline {
         list.items.extend(edge_labels::items(&edge, false));
         list.push(Item::PopClip);
         if frame.neatline.on {
-            // The neatline is cut where the frame break crosses it.
-            let trim = region.as_ref().map(|r| {
+            // The land of the frame break draws over the neatline.
+            let cover = region.as_ref().map(|r| {
                 let reach = (full.union(Rect::new(0.0, 0.0, list.width, list.height)))
                     .inflate(frame.neatline.width + 1.0, frame.neatline.width + 1.0);
                 let mut path = reach.to_path(0.1);
-                path.extend(polylines_path(&mm_rings(&r.trim, target), true));
+                path.extend(polylines_path(&mm_rings(&r.cover, target), true));
                 path
             });
-            let path = match &region {
-                Some(r) => {
-                    let mut path = BezPath::new();
-                    for line in &r.neatline {
-                        let points: Vec<Point> =
-                            line.points.iter().map(|p| target.to_target(*p)).collect();
-                        add_polyline(&mut path, &points, line.closed);
-                    }
-                    path
-                }
-                None => shape.clone(),
-            };
-            if let Some(trim) = &trim {
+            if let Some(path) = &cover {
                 list.push(Item::PushClip {
-                    path: trim.clone(),
+                    path: path.clone(),
                     rule: FillRule::EvenOdd,
                 });
             }
             let [r, g, b, a] = frame.neatline.color;
             list.push(Item::Stroke {
-                path,
+                path: shape.clone(),
                 color: vale_render::Color::rgba(r, g, b, a),
                 width: frame.neatline.width,
                 round: false,
             });
-            if trim.is_some() {
+            if cover.is_some() {
                 list.push(Item::PopClip);
             }
         }

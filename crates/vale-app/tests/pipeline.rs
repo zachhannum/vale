@@ -5523,19 +5523,29 @@ fn page_part(
 fn manual_the_neatline_ends_at_an_oblique_frame_break() {
     std::fs::create_dir_all("../../target/app").unwrap();
     let tag = std::env::var("VALE_PICTURE_TAG").unwrap_or_else(|_| "after".into());
-    for gap in [0.0, 1.0] {
-        let (doc, mut pipeline, _) = oblique_doc(gap);
-        let list = page_list(&doc, &mut pipeline);
-        let part = page_part(&list, kurbo::Rect::new(138.0, 152.0, 174.0, 168.0), 40.0);
-        let image = image::RgbaImage::from_raw(part.width as u32, part.height as u32, part.data);
-        let path = format!("../../target/app/frame-break-gap-{tag}-{gap}.png");
-        image.unwrap().save(path).unwrap();
+    for (border, name) in [(false, ""), (true, "-border")] {
+        for gap in [0.0, 1.0] {
+            let (mut doc, mut pipeline, id) = oblique_doc(gap);
+            let frame = doc.project.atlas.frame_mut(id).unwrap();
+            frame.border.on = border;
+            frame.border.color = [140, 70, 0, 255];
+            frame.border.distances_mm = [3.0; 4];
+            frame.border.stroke = true;
+            let list = page_list(&doc, &mut pipeline);
+            let part = page_part(&list, kurbo::Rect::new(138.0, 152.0, 178.0, 170.0), 40.0);
+            let (w, h) = (part.width as u32, part.height as u32);
+            let image = image::RgbaImage::from_raw(w, h, part.data).unwrap();
+            let path = format!("../../target/app/frame-break-gap-{tag}-{gap}{name}.png");
+            image.save(path).unwrap();
+        }
     }
 }
 
 #[test]
-fn the_neatline_ends_on_the_edge_of_the_frame_break_and_the_gap() {
+fn the_land_of_the_frame_break_draws_over_the_neatline_with_the_gap() {
+    use vale_app::frame_break::contains;
     let green = |c: [u8; 4]| c[1] > 120 && c[0] < 80 && c[2] < 80;
+    let blue = |c: [u8; 4]| c[2] > 150 && c[0] < 80 && c[1] < 80;
     let rect = kurbo::Rect::new(140.0, 156.0, 160.0, 164.0);
     let px = 40.0;
     let color = |part: &vale_render::Rgba, x: f64, y: f64| {
@@ -5551,16 +5561,17 @@ fn the_neatline_ends_on_the_edge_of_the_frame_break_and_the_gap() {
     // The left edge of the band with its stroke crosses each row of the
     // neatline at y - 10.374 mm.
     let coast = |y: f64| y - 10.0 - 0.75 / PT_PER_MM * std::f64::consts::SQRT_2;
-    use vale_app::frame_break::contains;
     let (doc, mut pipeline, id) = oblique_doc(0.0);
     let frame = doc.project.atlas.frame(id).unwrap().clone();
     let region = pipeline.frame_break(&doc, &frame).unwrap();
     let part = page_part(&page_list(&doc, &mut pipeline), rect, px);
     for y in [159.5, 160.5] {
         let c = color(&part, coast(y) - 0.1, y);
-        assert!(green(c), "beside the crossing at {y}: {c:?}");
+        assert!(green(c), "beside the land at {y}: {c:?}");
         let c = color(&part, coast(y) + 0.1, y);
-        assert!(!green(c), "on the area at {y}: {c:?}");
+        assert!(blue(c), "the stroke of the land at {y}: {c:?}");
+        let c = color(&part, coast(y) + 1.5, y);
+        assert_eq!(c, [RED[0], RED[1], RED[2], 255], "the land at {y}");
     }
     // No neatline on the area outside the frame.
     let d = 1.5 / px;
@@ -5578,19 +5589,17 @@ fn the_neatline_ends_on_the_edge_of_the_frame_break_and_the_gap() {
             }
         }
     }
-    // With a gap of 1 mm, the neatline stops 1 mm from the area, which is
+    // With a gap of 1 mm, the land has a band of paper 1 mm wide, which is
     // 1.41 mm along a row.
     let (doc, mut pipeline, _) = oblique_doc(1.0);
     let part = page_part(&page_list(&doc, &mut pipeline), rect, px);
-    for y in [159.5, 160.5] {
-        let end = coast(y) - std::f64::consts::SQRT_2;
-        let c = color(&part, end - 0.1, y);
-        assert!(green(c), "before the gap at {y}: {c:?}");
-        let c = color(&part, end + 0.1, y);
-        assert!(!green(c), "in the gap at {y}: {c:?}");
-        let c = color(&part, coast(y) - 0.1, y);
-        assert!(!green(c), "beside the crossing at {y}: {c:?}");
-    }
+    let end = coast(160.5) - std::f64::consts::SQRT_2;
+    assert!(green(color(&part, end - 0.1, 160.5)));
+    let paper = [PAPER.r, PAPER.g, PAPER.b, 255];
+    assert_eq!(color(&part, end + 0.1, 160.5), paper);
+    assert_eq!(color(&part, coast(160.5) - 0.1, 160.5), paper);
+    let c = color(&part, coast(159.5) - 0.1, 159.5);
+    assert!(!green(c), "in the gap inside the frame: {c:?}");
 }
 
 #[test]

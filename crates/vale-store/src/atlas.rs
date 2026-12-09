@@ -337,8 +337,8 @@ pub struct FrameBreak {
     pub whole_features: bool,
     /// The graticule draws in the frame break.
     pub graticule: bool,
-    /// The space between the frame break and the ends of the neatline and
-    /// the border, in millimeters.
+    /// The width of the band of paper around the frame break, across the
+    /// neatline and the border, in millimeters.
     pub gap_mm: f64,
 }
 

@@ -86,7 +86,7 @@ pub fn edge_labels(
             .map(|r| r.iter().map(|p| target.to_target(*p)).collect())
             .collect()
     };
-    let gap = region.map_or_else(Vec::new, |r| to_target(&r.gap));
+    let cover = region.map_or_else(Vec::new, |r| to_target(&r.cover));
     let frame_break = region.map_or_else(Vec::new, |r| to_target(&r.outside));
 
     let mut candidates = Vec::new();
@@ -111,7 +111,7 @@ pub fn edge_labels(
                     Side::Left => edges.left,
                     Side::Right => edges.right,
                 };
-                if shown && !inside(crossing.at, &gap) {
+                if shown && !inside(crossing.at, &cover) {
                     candidates.push((set, text.clone(), crossing));
                 }
             }

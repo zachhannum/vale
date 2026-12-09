@@ -81,11 +81,10 @@ pub fn items(
     let rings = grown(&shape, b.gap_mm * target.pts_per_mm);
     let cover = match region {
         Some(r) => {
-            let outside = frame_break::grow(&r.outside, frame.frame_break.gap_mm);
-            let outside: Vec<Vec<Point>> = (outside.iter())
+            let land: Vec<Vec<Point>> = (r.cover.iter())
                 .map(|r| r.iter().map(|p| target.to_target(*p)).collect())
                 .collect();
-            frame_break::union_of(&rings, &outside)
+            frame_break::union_of(&rings, &land)
         }
         None => rings.clone(),
     };
