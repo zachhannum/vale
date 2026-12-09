@@ -1187,7 +1187,7 @@ impl Tip<'_> {
                 Mode::Mountains | Mode::Island => (input / FIXED_FLOW).min(1.0),
                 // These modes move toward a target, so each stamp does less.
                 Mode::Flatten => flow * self.brush.flatten_rate,
-                Mode::Smooth | Mode::Terrace | Mode::Deposit => flow * 0.3,
+                Mode::Smooth | Mode::Terrace | Mode::Deposit | Mode::Coastline => flow * 0.3,
                 // The curve of the shape mode moves with the ground, so the
                 // stamps of one stroke apply it about once.
                 Mode::Shape => flow * STAMP_SPACING,
@@ -1225,6 +1225,7 @@ impl Tip<'_> {
                 _ => 0.0,
             },
             channel: ChannelShape::default(),
+            inlet: vale_terrain::Inlet::default(),
             limits: self.brush.limits(),
         }
     }
@@ -1430,6 +1431,7 @@ fn stamp_cost(plan: &StampPlan) -> usize {
         | Mode::Trench
         | Mode::Scarp
         | Mode::Noise
+        | Mode::Coastline
         | Mode::Mountains
         | Mode::Island => 1,
     }
@@ -2429,6 +2431,7 @@ mod tests {
             grain: 0.0,
             channel: vale_terrain::ChannelShape::default(),
             invert: false,
+            inlet: vale_terrain::Inlet::default(),
             limits: Limits::default(),
         })
     }

@@ -11,7 +11,7 @@
 
 use std::f64::consts::FRAC_PI_2;
 
-use crate::cube::{FACES, warp};
+use crate::cube::{FACES, face_dir, unwarp, warp};
 use crate::flow::{RIVER_MIN_AREA, RIVER_OCTAVES, Window};
 use crate::math::{V3, add, dot, length, scale};
 
@@ -83,7 +83,7 @@ impl Default for ChannelShape {
     }
 }
 
-fn smoothstep(x: f64, from: f64, to: f64) -> f64 {
+pub(crate) fn smoothstep(x: f64, from: f64, to: f64) -> f64 {
     let k = ((x - from) / (to - from)).clamp(0.0, 1.0);
     k * k * (3.0 - 2.0 * k)
 }
@@ -273,6 +273,8 @@ pub struct ChannelLines {
     starts: Vec<u32>,
     items: Vec<u32>,
     bins: Bins,
+    /// The largest drained area of a curve, in steradians.
+    largest: f64,
 }
 
 /// The curves and the bins in flat arrays for the GPU.
@@ -299,7 +301,7 @@ fn reach(curve: &ChannelCurve, world_km: f64) -> f64 {
 
 /// A bin along one axis covers at least this part of the angle that the
 /// same bin covers at the center of a face.
-const SMALLEST_STEP: f64 = 0.62;
+pub(crate) const SMALLEST_STEP: f64 = 0.62;
 
 impl ChannelLines {
     /// No curves.
@@ -309,6 +311,7 @@ impl ChannelLines {
             starts: vec![0],
             items: Vec::new(),
             bins: Bins::Faces { side: 0 },
+            largest: 0.0,
         }
     }
 
@@ -391,7 +394,9 @@ impl ChannelLines {
         for b in 0..count {
             starts[b + 1] += starts[b];
         }
+        let largest = curves.iter().flat_map(|c| c.areas).fold(0.0, f64::max);
         ChannelLines {
+            largest,
             curves,
             starts,
             items: pairs.into_iter().map(|(_, k)| k).collect(),
@@ -431,6 +436,19 @@ impl ChannelLines {
         let side = window.cells.div_ceil(WINDOW_BIN_CELLS);
         let bin = |c: f64| c as usize / WINDOW_BIN_CELLS;
         Some(bin(v) * side + bin(u))
+    }
+
+    /// The index of each curve near the bins out to `ring` bins from `bin`,
+    /// once, in rising order.
+    pub fn ring_curves(&self, bin: usize, ring: usize) -> Vec<u32> {
+        let mut list: Vec<u32> = self
+            .ring(bin, ring)
+            .flat_map(|b| &self.items[self.starts[b] as usize..self.starts[b + 1] as usize])
+            .copied()
+            .collect();
+        list.sort_unstable();
+        list.dedup();
+        list
     }
 
     /// The curves near a bin.
@@ -503,6 +521,58 @@ impl ChannelLines {
         index.extend(&self.starts);
         index.extend(&self.items);
         ChannelBuffers { curves, index }
+    }
+
+    /// The angle of one cell of the bins, in radians. A bin of a window is
+    /// `WINDOW_BIN_CELLS` cells wide. Lines with no curves have 0.
+    pub fn cell(&self) -> f64 {
+        match self.bins {
+            Bins::Faces { side: 0 } => 0.0,
+            Bins::Faces { side } => FRAC_PI_2 / side as f64,
+            Bins::Window { window } => FRAC_PI_2 * window.cell as f64 / window.face_size as f64,
+        }
+    }
+
+    /// The angle of one bin at the center of a face, in radians.
+    pub fn bin_angle(&self) -> f64 {
+        match self.bins {
+            Bins::Faces { .. } => self.cell(),
+            Bins::Window { .. } => WINDOW_BIN_CELLS as f64 * self.cell(),
+        }
+    }
+
+    /// The direction of the center of a bin.
+    pub fn bin_center(&self, bin: usize) -> V3 {
+        let side = self.bin_side();
+        match self.bins {
+            Bins::Faces { .. } => {
+                let (face, rest) = (bin / (side * side), bin % (side * side));
+                let at = |c: usize| unwarp((c as f64 + 0.5) / side as f64 * 2.0 - 1.0);
+                face_dir(face, at(rest % side), at(rest / side))
+            }
+            Bins::Window { window } => {
+                let at = |c: usize| (c as f64 + 0.5) * WINDOW_BIN_CELLS as f64;
+                window.dir(at(bin % side), at(bin / side))
+            }
+        }
+    }
+
+    /// The largest drained area of a curve, in steradians.
+    pub fn largest_area(&self) -> f64 {
+        self.largest
+    }
+
+    /// The bins out to `ring` bins from `bin` along each axis, on the face
+    /// of the bin or in the window.
+    pub fn ring(&self, bin: usize, ring: usize) -> impl Iterator<Item = usize> + use<> {
+        let side = self.bin_side();
+        let (base, rest) = match self.bins {
+            Bins::Faces { .. } => (bin - bin % (side * side), bin % (side * side)),
+            Bins::Window { .. } => (0, bin),
+        };
+        let (x, y) = (rest % side, rest / side);
+        let span = move |c: usize| c.saturating_sub(ring)..(c + ring + 1).min(side);
+        span(y).flat_map(move |y| span(x).map(move |x| base + y * side + x))
     }
 
     /// The number of bins along one side of a face or of the window. Lines

@@ -19,7 +19,8 @@ use crate::cube::{Elevation, FACES};
 use crate::erode::{ErodeGrid, ErodeStep};
 use crate::flow::{ChannelMap, ChannelWindow, CoarseHeights, WINDOW_CELLS, Window};
 use crate::heightmap::{
-    Limits, Mode, NOISE_RELIEF_M, StampPlan, TILE_SIZE, TexelRect, grain_axis, noise_octaves,
+    InletKind, Limits, Mode, NOISE_RELIEF_M, StampPlan, TILE_SIZE, TexelRect, grain_axis,
+    inlet_ring, noise_octaves,
 };
 use crate::hotspot::HotspotPlan;
 use crate::line::{LINE_SEGMENTS, LinePlan, REACH};
@@ -126,11 +127,28 @@ struct FaceStamp {
     /// for a stamp without grain.
     grain_axis: [f32; 3],
     grain: f32,
+    /// The inlets of the coastline mode: 0 for none, 1 for rias, and 2 for
+    /// fjords, then the width, the depth, and the reach.
+    inlet: u32,
+    inlet_width: f32,
+    inlet_depth: f32,
+    inlet_reach: f32,
+    /// The `inlet_ring` of the channel lines and of the window lines.
+    inlet_rings: [u32; 2],
+    pad: [u32; 2],
 }
 
 impl FaceStamp {
-    fn new(size: u32, face: usize, rect: TexelRect, plan: &StampPlan) -> FaceStamp {
+    fn new(
+        size: u32,
+        face: usize,
+        rect: TexelRect,
+        plan: &StampPlan,
+        scales: [(f64, f64); 2],
+    ) -> FaceStamp {
         let stamp = &plan.stamp;
+        let texel = FRAC_PI_2 / f64::from(size);
+        let rings = scales.map(|(largest, bin)| inlet_ring(stamp, largest, bin, texel) as u32);
         let axis = face / 2;
         let sign = if face.is_multiple_of(2) { 1.0 } else { -1.0 };
         let depth = stamp.center[axis] * sign;
@@ -167,6 +185,16 @@ impl FaceStamp {
             } else {
                 0.0
             },
+            inlet: match stamp.inlet.kind {
+                InletKind::None => 0,
+                InletKind::Ria => 1,
+                InletKind::Fjord => 2,
+            },
+            inlet_width: stamp.inlet.width as f32,
+            inlet_depth: stamp.inlet.depth as f32,
+            inlet_reach: stamp.inlet.reach as f32,
+            inlet_rings: rings,
+            pad: [0; 2],
         }
     }
 }
@@ -252,6 +280,8 @@ struct Bind {
     lines: [[wgpu::Buffer; 2]; 3],
     /// The `bin_side` of each of those lines.
     sides: [u32; 3],
+    /// The largest drained area and the bin angle of each of those lines.
+    scales: [(f64, f64); 3],
 }
 
 /// The resources of the stamp bind group that do not change.
@@ -843,6 +873,7 @@ impl GpuHeightmap {
             group: bind_parts.group(device, &lines),
             lines,
             sides: [0; 3],
+            scales: [(0.0, 0.0); 3],
         };
 
         GpuHeightmap {
@@ -903,10 +934,12 @@ impl GpuHeightmap {
         let bind = &mut *self.bind();
         let Some(lines) = lines else {
             bind.sides[slot] = 0;
+            bind.scales[slot] = (0.0, 0.0);
             return;
         };
         let data = lines.to_gpu();
         bind.sides[slot] = lines.bin_side() as u32;
+        bind.scales[slot] = (lines.largest_area(), lines.bin_angle());
         let [curves, index] = &bind.lines[slot];
         let fits = curves.size() >= (data.curves.len() * 4) as u64
             && index.size() >= (data.index.len() * 4) as u64;
@@ -1169,7 +1202,10 @@ impl GpuHeightmap {
         // The faces go in rising order, as in `Heightmap::stamp`. A smooth
         // pass reads the new levels of the faces before it.
         let window = *self.window.lock().expect("no thread stops with the lock");
-        let sides = self.bind().sides;
+        let (sides, scales) = {
+            let bind = self.bind();
+            (bind.sides, [bind.scales[0], bind.scales[1]])
+        };
         let touched = cover.rects.iter().enumerate();
         let touched = touched.filter_map(|(face, rect)| Some((face, (*rect)?)));
         let touched: Vec<_> = touched.collect();
@@ -1243,7 +1279,7 @@ impl GpuHeightmap {
             for plan in group {
                 if let Some(rect) = plan.rects[face] {
                     uniforms.stamps[uniforms.count as usize] =
-                        FaceStamp::new(self.face_size, face, rect, plan);
+                        FaceStamp::new(self.face_size, face, rect, plan, scales);
                     uniforms.count += 1;
                 }
             }

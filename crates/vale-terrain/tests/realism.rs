@@ -818,6 +818,7 @@ fn noise_stamp(
         relief: 0.0,
         grain: if down.is_some() { 1.5 } else { 0.0 },
         channel: vale_terrain::ChannelShape::default(),
+        inlet: vale_terrain::Inlet::default(),
         limits: Limits::default(),
     });
     map.end_stroke();

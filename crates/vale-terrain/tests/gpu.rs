@@ -7,12 +7,12 @@ use vale_terrain::{
     AbyssalHills, AbyssalStroke, CHANNEL_WIDTHS_KM, ChannelMap, ChannelShape, ChannelWindow,
     CoarseHeights, Elevation, ErodeBrush, Erosion, FACES, FIELD_WGSL, FLOODPLAINS_KM, FlowMap,
     GROUP_STAMPS, GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan,
-    LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin, MarginStroke, Mode, OuterFlow, Plateau,
-    PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine, RangePlan, RangeSpec, Readback, Ridge,
-    RidgeLine, RidgePlan, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke,
-    Seamounts, Stamp, StampPlan, TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine,
-    TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights, channel_map,
-    pyramid_layout, tiles_layout, window_channels,
+    Inlet, InletKind, LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin, MarginStroke, Mode,
+    OuterFlow, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine, RangePlan, RangeSpec,
+    Readback, Ridge, RidgeLine, RidgePlan, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke,
+    SeamountStroke, Seamounts, Stamp, StampPlan, TILE_SIZE, TILES_WGSL, TexelRect, Trench,
+    TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights,
+    channel_map, pyramid_layout, tiles_layout, window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -279,6 +279,7 @@ fn stamp(center: V3, radius: f64, hardness: f64, mode: Mode) -> Stamp {
         grain: 0.0,
         channel: vale_terrain::ChannelShape::default(),
         invert: false,
+        inlet: vale_terrain::Inlet::default(),
         limits: Limits::default(),
     }
 }
@@ -2598,6 +2599,122 @@ fn gpu_coastline_matches_cpu_for_a_stroke() {
             "coastline stroke at latitude {lat}: the difference is {difference}"
         );
     }
+}
+
+/// A coastline stamp with inlets that reach far up the rivers of
+/// `river_land`.
+fn inlet_coastline(center: V3, radius: f64, hardness: f64, kind: InletKind) -> Stamp {
+    Stamp {
+        inlet: Inlet {
+            kind,
+            width: 0.01,
+            depth: 1000.0,
+            reach: 60000.0,
+        },
+        ..coastline(center, radius, hardness)
+    }
+}
+
+/// The levels after a stamp on `map`, with no inlets.
+fn without_inlets(map: &Heightmap, stamp: &Stamp) -> Vec<u16> {
+    let mut map = map.snapshot();
+    map.stamp(&Stamp {
+        inlet: Inlet::default(),
+        ..*stamp
+    });
+    levels(&map)
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_coastline_inlets_match_cpu_for_one_stamp() {
+    let places = [
+        ("coast", lonlat_to_dir(-150.0, -20.0)),
+        ("face center", lonlat_to_dir(1.3, 0.7)),
+        ("face edge", lonlat_to_dir(45.0, 0.0)),
+        ("cube corner", lonlat_to_dir(45.0, 35.264)),
+    ];
+    let mut worst = 0;
+    for kind in [InletKind::Ria, InletKind::Fjord] {
+        for (place, center) in places {
+            for (radius, hardness) in [(0.06, 0.0), (0.3, 0.95)] {
+                let mut cpu = river_land(256);
+                let stamp = inlet_coastline(center, radius, hardness, kind);
+                let plain = without_inlets(&cpu, &stamp);
+                let difference = run(&mut cpu, &[stamp]).difference;
+                let name = format!("{kind:?} at the {place}, radius {radius}");
+                assert!(changes(&plain, &levels(&cpu)) > 0, "{name}: no inlet");
+                assert!(
+                    difference <= TOLERANCE,
+                    "{name}: the difference is {difference}"
+                );
+                worst = worst.max(difference);
+            }
+        }
+    }
+    eprintln!("one coastline stamp with inlets, largest difference: {worst}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_coastline_inlets_match_cpu_for_a_stroke() {
+    let lines = [
+        ("coast", (-160.0, -25.0), (-140.0, -15.0)),
+        ("face edge", (31.0, 2.0), (59.0, 5.0)),
+    ];
+    let mut worst = 0;
+    for kind in [InletKind::Ria, InletKind::Fjord] {
+        for (place, from, to) in lines {
+            let stamps: Vec<Stamp> = stroke(from, to, 240, 0.05, Mode::Coastline)
+                .iter()
+                .map(|s| Stamp {
+                    flow: 0.4,
+                    ..inlet_coastline(s.center, s.radius, 0.5, kind)
+                })
+                .collect();
+            let mut cpu = river_land(256);
+            let before = levels(&cpu);
+            let difference = run(&mut cpu, &stamps).difference;
+            let name = format!("{kind:?} stroke at the {place}");
+            assert!(changes(&before, &levels(&cpu)) > 200, "{name}");
+            assert!(
+                difference <= ADD_STROKE_TOLERANCE,
+                "{name}: the difference is {difference}"
+            );
+            worst = worst.max(difference);
+        }
+    }
+    eprintln!("coastline stroke with inlets, largest difference: {worst}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_coastline_inlets_in_a_window_match_cpu() {
+    let mut worst = 0;
+    for kind in [InletKind::Ria, InletKind::Fjord] {
+        for (lon, face) in [(30.0, 0), (53.0, 2)] {
+            for (radius, hardness) in [(0.05, 0.0), (0.08, 0.95)] {
+                let mut cpu = window_land();
+                let mut without = window_land();
+                without.set_window(None);
+                let stamp = inlet_coastline(lonlat_to_dir(lon, 3.0), radius, hardness, kind);
+                let plan = cpu.stamp_plan(&stamp);
+                let touched: Vec<usize> = (0..FACES).filter(|&f| plan.rects[f].is_some()).collect();
+                assert_eq!(touched, [face], "the stamp is on one face");
+                let difference = run(&mut cpu, &[stamp]).difference;
+                // The window gives the result, not the channel map.
+                without.stamp(&stamp);
+                let name = format!("{kind:?} at longitude {lon}, radius {radius}");
+                assert!(changes(&levels(&cpu), &levels(&without)) > 50, "{name}");
+                assert!(
+                    difference <= TOLERANCE,
+                    "{name}: the difference is {difference}"
+                );
+                worst = worst.max(difference);
+            }
+        }
+    }
+    eprintln!("coastline with inlets in a window, largest difference: {worst}");
 }
 
 /// The largest difference for a stroke of noise stamps. In the part of the

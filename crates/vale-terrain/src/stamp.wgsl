@@ -42,6 +42,14 @@ struct Stamp {
     // for a stamp without grain.
     grain_axis: vec3<f32>,
     grain: f32,
+    // The inlets of the coastline mode: 0 for none, 1 for rias, and 2 for
+    // fjords, then the width, the depth, and the reach.
+    inlet: u32,
+    inlet_width: f32,
+    inlet_depth: f32,
+    inlet_reach: f32,
+    // The `inlet_ring` of the channel lines and of the window lines.
+    inlet_rings: vec2<u32>,
 }
 
 // The same number as `GROUP_STAMPS` in `gpu.rs`.
@@ -121,6 +129,10 @@ const COASTLINE = 24u;
 const COAST_BAND = 2.5;
 // The same number as `COAST_GAIN` in `heightmap.rs`.
 const COAST_GAIN = 0.65;
+// `INLET_REFERENCE_KM2` over `REFERENCE_AREA_KM2`, and `INLET_LEAST_WIDTH`.
+const INLET_REFERENCE = 0.1;
+const INLET_LEAST_WIDTH = 0.3;
+const FJORD = 2u;
 const SEAMOUNTS = 17u;
 const ABYSSAL = 18u;
 const MARGIN = 19u;
@@ -717,6 +729,60 @@ fn lowered(source: u32, bin: u32, p: vec3<f32>, old: f32, rate: f32, depth: f32)
         low = min(low, toward(old, plain.x, plain.y));
     }
     return low;
+}
+
+// The floor and the weight of the inlets of the curves of one bin at a
+// texel, from the level at the start of the stroke and the coast noise. The
+// steps are those of `coast_target`.
+fn inlet_cut(source: u32, bin: u32, p: vec3<f32>, start: f32, value: f32, stamp: Stamp) -> vec2<f32> {
+    let count = index_of(source, 0u);
+    let sea = f32(group.sea);
+    let fjord = stamp.inlet == FJORD;
+    let reference = group.channel.y * INLET_REFERENCE;
+    // The bins of the ring around the bin, as in `ChannelLines::ring`.
+    var side = i32(group.lines_side);
+    var ring = i32(stamp.inlet_rings.x);
+    if source == WINDOW_LINES {
+        side = i32(group.window_bins);
+        ring = i32(stamp.inlet_rings.y);
+    }
+    let rest = i32(bin) % (side * side);
+    let base = i32(bin) - rest;
+    let center = vec2<i32>(rest % side, rest / side);
+    let low = max(center - ring, vec2<i32>(0));
+    let high = min(center + ring, vec2<i32>(side - 1));
+    var floor = start;
+    var most = 0.0;
+    for (var y = low.y; y <= high.y; y++) {
+        for (var x = low.x; x <= high.x; x++) {
+            let b = u32(base + y * side + x);
+            let first = index_of(source, 1u + b);
+            let last = index_of(source, 2u + b);
+            for (var i = first; i < last; i++) {
+                let q = nearest(curve_of(source, index_of(source, 1u + count + i)), p);
+                let size = channel_size(q.z);
+                let grow = max(sqrt(sqrt(max(q.z, 0.0) / reference)), INLET_LEAST_WIDTH);
+                let width = max(stamp.inlet_width * grow, group.texel);
+                let k = 1.0 - smooth_between(0.0, max(stamp.inlet_reach * size, 1.0), q.y - sea);
+                var bottom: f32;
+                var weight: f32;
+                if fjord {
+                    let d = q.x * (1.0 + 0.25 * value);
+                    let across = 1.0 - smooth_between(0.6 * width, width, d);
+                    bottom = q.y - (q.y - sea + stamp.inlet_depth * size) * k;
+                    weight = across * min(2.0 * k, 1.0);
+                } else {
+                    let t = min(q.x / width, 1.0);
+                    let across = (1.0 - t * t) * (1.0 - t * t);
+                    bottom = sea - stamp.inlet_depth * size;
+                    weight = across * k;
+                }
+                floor = min(floor, start - max(start - bottom, 0.0) * weight);
+                most = max(most, weight);
+            }
+        }
+    }
+    return vec2<f32>(floor, most);
 }
 
 // The set and the bin of the channel lines at a texel. The window comes
@@ -5334,7 +5400,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     var river = vec2<f32>(0.0);
     var lines = vec3<u32>(0u);
     var p = vec3<f32>(0.0);
-    if group.mode == CARVE {
+    if group.mode == CARVE || group.mode == COASTLINE {
         lines = lines_at(at);
         p = normalize(texel_dir(group.face, at));
     }
@@ -5478,13 +5544,18 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
                 // The target is that of `coast_level`, from the level at the
                 // start of the stroke.
                 let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
-                let p = normalize(texel_dir(group.face, at));
                 let value = fractal_with(p, stamp, COAST_GAIN);
+                // The floor and the fade of the inlets, as in `coast_target`.
+                var cut = vec2<f32>(start, 0.0);
+                if stamp.inlet != 0u && lines.z > 0u {
+                    cut = inlet_cut(lines.x, lines.y, p, start, value, stamp);
+                }
+                let floor = cut.x;
                 let band = COAST_BAND * max(max(stamp.strength, stamp.lower), 1.0);
-                let t = clamp((start - f32(group.sea)) / band, -1.0, 1.0);
+                let t = clamp((floor - f32(group.sea)) / band, -1.0, 1.0);
                 let weight = (1.0 - t * t) * (1.0 - t * t);
                 let size = select(stamp.lower, stamp.strength, value > 0.0);
-                let goal = start + size * value * weight;
+                let goal = floor + size * value * weight * (1.0 - cut.y);
                 change = (goal - old) * min(amount, 1.0);
             }
             default {

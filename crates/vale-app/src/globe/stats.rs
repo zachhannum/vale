@@ -98,6 +98,7 @@ fn mode_name(mode: Mode) -> &'static str {
         Mode::Plateau => "plateau",
         Mode::Trench => "trench",
         Mode::Scarp => "scarp",
+        Mode::Coastline => "coastline",
     }
 }
 
