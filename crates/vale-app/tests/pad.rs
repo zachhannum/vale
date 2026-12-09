@@ -24435,6 +24435,7 @@ fn manual_the_glass_thumb_of_a_dragged_segmented_control() {
     let to = control(&h, MODES[1]).unwrap().center();
     touch(&mut h, egui::TouchPhase::Start, from, None);
     h.step();
+    screenshot::save(&mut h, "segments-held");
     for i in 1..=3 {
         touch(
             &mut h,

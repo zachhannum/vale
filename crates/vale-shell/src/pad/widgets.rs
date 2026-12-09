@@ -410,15 +410,16 @@ pub fn paint_glass_track(ui: &egui::Ui, rect: Rect) {
     ui.painter().rect_filled(rect, radius, fill);
 }
 
-/// How much the thumb of a segmented control grows during a drag, as a
+/// How much the thumb of a segmented control grows while it is held, as a
 /// part of its height: along the track, and across it.
-const THUMB_GROW: egui::Vec2 = vec2(0.25, 0.3);
+const THUMB_GROW: egui::Vec2 = vec2(0.25, 0.6);
 
 /// A segmented control: the track at `track`, if any, the choices, and a
 /// thumb under the active choice. A tap on a choice slides the thumb to it.
-/// A drag to the side that starts on the thumb moves the thumb, which grows
-/// into a pill of clear glass. At the end of the drag, the choice below the
-/// thumb becomes the choice. Returns the choice that the user made.
+/// While a finger holds the thumb, it grows into a pill of clear glass. A
+/// drag to the side that starts on the thumb moves the thumb, and at the end
+/// of the drag, the choice below the thumb becomes the choice. Returns the
+/// choice that the user made.
 pub fn segment_control(
     ui: &egui::Ui,
     controls: &mut Controls,
@@ -474,6 +475,7 @@ pub fn segment_control(
             .unwrap_or_else(|| items.iter().fold(Rect::NOTHING, |r, s| r.union(s.thumb)))
             .x_range();
         let dragged = resp.dragged();
+        let held = dragged || resp.is_pointer_button_down_on();
         let thumb = match resp.interact_pointer_pos().filter(|_| dragged) {
             Some(p) => {
                 let x = ends.clamp(p.x);
@@ -498,7 +500,7 @@ pub fn segment_control(
         };
         let t = ui
             .ctx()
-            .animate_bool_with_time(id.with("glass"), dragged, GLASS_TIME);
+            .animate_bool_with_time(id.with("glass"), held, GLASS_TIME);
         let rect = thumb.expand2(THUMB_GROW * thumb.height() * t / 2.0);
         match backdrop(ui.ctx()).filter(|_| t > 0.0) {
             Some(format) => glass_knob(ui, id, format, rect, theme::raise(), t),
