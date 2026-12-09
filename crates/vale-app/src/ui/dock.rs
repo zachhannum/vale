@@ -148,6 +148,7 @@ fn frame_tab(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
     if polygon && ui.button(ADD_HOLE).clicked() {
         atlas::add_hole(state, id);
     }
+    frame_break_rows(ui, state, frame);
     if ui.button(EDIT_ON_GLOBE).clicked() {
         state.show_map_on_globe(frame.map);
     }
@@ -219,11 +220,18 @@ fn frame_tab(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
         border_rows(ui, state, frame);
     }
     grid_rows(ui, state, frame);
-    frame_break_rows(ui, state, frame);
 }
 
-/// The frame break of a frame, with the names of the iPad rows.
+/// The frame break of a frame in a section that opens, with the names of
+/// the iPad rows.
 fn frame_break_rows(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
+    use super::pad::frame_break as names;
+    egui::CollapsingHeader::new(names::FRAME_BREAK)
+        .id_salt("atlas-frame-break")
+        .show(ui, |ui| frame_break_body(ui, state, frame));
+}
+
+fn frame_break_body(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
     use super::pad::frame_break as names;
     use vale_store::{FrameBreak, FrameBreakArea};
     let (id, b) = (frame.id, &frame.frame_break);
@@ -234,31 +242,42 @@ fn frame_break_rows(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord
     if !b.on {
         return;
     }
-    let mut v = b.distance_mm;
-    let stepper = number::stepper(names::FRAME_BREAK_DISTANCE, &mut v)
-        .range(FrameBreak::DISTANCES)
-        .step(0.5)
-        .suffix(" mm");
-    if stepper.row(ui).changed() {
-        atlas::set_frame_break_distance(state, id, v);
-    }
-    let areas = [
-        (FrameBreakArea::Land, names::AREAS[0]),
-        (FrameBreakArea::Layer, names::AREAS[1]),
-        (FrameBreakArea::Features, names::CHOSEN_FEATURES),
-    ];
-    ui.horizontal(|ui| {
-        ui.label(names::FRAME_BREAK_AREA);
-        for (area, label) in areas {
-            if ui.selectable_label(b.area == area, label).clicked() && b.area != area {
-                atlas::set_frame_break_area(state, id, area);
+    egui::Grid::new("atlas-frame-break-steps")
+        .num_columns(2)
+        .show(ui, |ui| {
+            let mut v = b.distance_mm;
+            let stepper = number::stepper(names::DISTANCE, &mut v)
+                .range(FrameBreak::DISTANCES)
+                .step(0.5)
+                .suffix(" mm");
+            if stepper.row(ui).changed() {
+                atlas::set_frame_break_distance(state, id, v);
             }
+            ui.end_row();
+            let mut v = b.gap_mm;
+            let stepper = number::stepper(names::GAP, &mut v)
+                .range(FrameBreak::GAPS)
+                .step(FrameBreak::GAP_STEP)
+                .suffix(" mm");
+            if stepper.row(ui).changed() {
+                atlas::set_frame_break_gap(state, id, v);
+            }
+            ui.end_row();
+        });
+    let land = b.area == FrameBreakArea::Land;
+    ui.horizontal(|ui| {
+        ui.label(names::AREA);
+        if ui.selectable_label(land, names::AREAS[0]).clicked() && !land {
+            atlas::set_frame_break_area(state, id, FrameBreakArea::Land);
+        }
+        if ui.selectable_label(!land, names::AREAS[1]).clicked() && land {
+            atlas::set_frame_break_area(state, id, FrameBreakArea::Layer);
         }
     });
-    if b.area == FrameBreakArea::Land && !atlas::has_height_layer(state) {
+    if land && !atlas::has_height_layer(state) {
         ui.label(egui::RichText::new(names::NO_HEIGHT_LAYER).weak());
     }
-    if b.area != FrameBreakArea::Land {
+    if !land {
         let layers = atlas::polygon_layers(state);
         let name = |l: vale_store::LayerId| {
             (state.doc.project.layer(l)).map_or_else(String::new, |l| l.name.clone())
@@ -266,7 +285,7 @@ fn frame_break_rows(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord
         let shown = b.layer.map_or_else(|| names::NONE.to_owned(), name);
         let mut chosen = None;
         ui.horizontal(|ui| {
-            ui.label(names::FRAME_BREAK_LAYER);
+            ui.label(names::LAYER);
             egui::ComboBox::from_id_salt("atlas-frame-break-layer")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
@@ -283,11 +302,22 @@ fn frame_break_rows(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord
         if let Some(l) = chosen {
             atlas::set_frame_break_layer(state, id, l);
         }
+        let all = b.area == FrameBreakArea::Layer;
+        ui.horizontal(|ui| {
+            ui.label(names::FEATURES);
+            let [all_name, chosen_name] = names::FEATURE_CHOICES;
+            if ui.selectable_label(all, all_name).clicked() && !all {
+                atlas::set_frame_break_area(state, id, FrameBreakArea::Layer);
+            }
+            if ui.selectable_label(!all, chosen_name).clicked() && all {
+                atlas::set_frame_break_area(state, id, FrameBreakArea::Features);
+            }
+        });
     }
     if b.area == FrameBreakArea::Features
         && let Some(layer) = b.layer
     {
-        egui::CollapsingHeader::new(names::CHOSEN_FEATURES)
+        egui::CollapsingHeader::new(names::SELECT_FEATURES)
             .id_salt("atlas-frame-break-features")
             .show(ui, |ui| {
                 let features = state.feature_names(layer);
@@ -307,10 +337,7 @@ fn frame_break_rows(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord
         atlas::set_frame_break_whole_features(state, id, whole);
     }
     let mut graticule = b.graticule;
-    if ui
-        .checkbox(&mut graticule, names::GRATICULE_IN_FRAME_BREAK)
-        .changed()
-    {
+    if ui.checkbox(&mut graticule, names::GRATICULE).changed() {
         atlas::set_frame_break_graticule(state, id, graticule);
     }
 }

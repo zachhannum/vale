@@ -291,6 +291,8 @@ pub enum GridPage {
 /// A page of the frame break of a frame, under the Frame tab.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FrameBreakPage {
+    /// The settings of the frame break.
+    Main,
     /// The polygon layers, to choose the layer of the area.
     Layer,
     /// The features of the layer, to choose the features of the area.

@@ -1269,6 +1269,7 @@ fn frame_tab(
     if polygon && widgets::button_row(ui, controls, ADD_HOLE, true).clicked() {
         atlas::add_hole(state, id);
     }
+    super::frame_break::row(ui, state, controls, &frame);
     if widgets::text_row(ui, controls, EDIT_ON_GLOBE, 0.0, false, true).clicked() {
         state.show_map_on_globe(frame.map);
     }
@@ -1365,7 +1366,6 @@ fn frame_tab(
             state.atlas.grid_page = None;
         }
     }
-    super::frame_break::rows(ui, state, controls, &frame);
 }
 
 /// The Map style row of a map, which opens the Map style page, and the

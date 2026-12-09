@@ -14894,32 +14894,70 @@ fn the_screen_and_the_export_draw_the_same_frame_break() {
     assert_eq!(red(215.0, 100.0), (false, false), "past the distance");
 }
 
+/// Opens the Frame break page of the selected frame from its row on the
+/// Frame tab.
+fn open_frame_break(h: &mut Pad) {
+    use vale_app::ui::pad::frame_break::FRAME_BREAK;
+    tap_row(h, FRAME_BREAK);
+    let page = h.state().atlas.open_frame_break().map(|(_, p)| p);
+    assert_eq!(page, Some(atlas::FrameBreakPage::Main));
+}
+
+#[test]
+fn the_frame_break_row_is_between_the_shape_and_edit_on_globe() {
+    use vale_app::ui::pad::atlas::EDIT_ON_GLOBE;
+    use vale_app::ui::pad::frame_break::{DISTANCE, FRAME_BREAK};
+    for size in BOARDS {
+        let what = format!("{size:?}");
+        let mut h = inset_pad(size);
+        scroll_to(&mut h, EDIT_ON_GLOBE);
+        let top = |h: &Pad, name: &str| {
+            control(h, name)
+                .unwrap_or_else(|| panic!("{what}: no `{name}`"))
+                .top()
+        };
+        let shape = top(&h, "Rectangle");
+        let row = top(&h, FRAME_BREAK);
+        assert!(shape < row && row < top(&h, EDIT_ON_GLOBE), "{what}");
+        assert!(control(&h, &field(DISTANCE)).is_none(), "{what}");
+        if size == BOARDS[0] {
+            screenshot::save(&mut h, "pad-atlas-frame-break-row");
+        }
+        open_frame_break(&mut h);
+        tap(&mut h, &format!("Back to {PROPERTIES}"));
+        assert!(h.state().atlas.frame_break.is_none(), "{what}");
+        assert!(control(&h, EDIT_ON_GLOBE).is_some(), "{what}");
+    }
+}
+
 #[test]
 fn the_frame_break_controls_work_with_a_finger() {
     use vale_app::ui::pad::frame_break::{
-        AREAS, CHOSEN_FEATURES, FEATURE_CHOICES, FRAME_BREAK, FRAME_BREAK_DISTANCE,
-        FRAME_BREAK_LAYER, GRATICULE_IN_FRAME_BREAK, NO_HEIGHT_LAYER, WHOLE_FEATURES,
+        AREA_NAMES, DISTANCE, FEATURE_CHOICES, FRAME_BREAK, GAP, GRATICULE, LAYER, NO_HEIGHT_LAYER,
+        SELECT_FEATURES, WHOLE_FEATURES,
     };
     use vale_store::FrameBreakArea;
     for size in BOARDS {
         let what = format!("{size:?}");
         let mut h = inset_pad(size);
         let land = layer_id(&h, "Land");
-        scroll_to(&mut h, FRAME_BREAK);
+        open_frame_break(&mut h);
         assert_eq!(frame(&h, 1).frame_break, vale_store::FrameBreak::default());
-        assert!(control(&h, FRAME_BREAK_DISTANCE).is_none(), "{what}");
+        assert!(control(&h, &field(DISTANCE)).is_none(), "{what}");
         tap(&mut h, FRAME_BREAK);
         assert!(frame(&h, 1).frame_break.on, "{what}");
 
-        // The distance is in page units, rounded to 0.5 mm, within the
-        // distances of a frame break.
-        type_keys(&mut h, FRAME_BREAK_DISTANCE, "12.3");
-        assert_eq!(frame(&h, 1).frame_break.distance_mm, 12.5, "{what}");
-        type_keys(&mut h, FRAME_BREAK_DISTANCE, "80");
-        assert_eq!(frame(&h, 1).frame_break.distance_mm, 50.0, "{what}");
+        // The steppers move by their steps.
+        step(&mut h, DISTANCE, true);
+        assert_eq!(frame(&h, 1).frame_break.distance_mm, 10.5, "{what}");
+        step(&mut h, DISTANCE, false);
+        step(&mut h, DISTANCE, false);
+        assert_eq!(frame(&h, 1).frame_break.distance_mm, 9.5, "{what}");
+        step(&mut h, GAP, true);
+        assert_eq!(frame(&h, 1).frame_break.gap_mm, 0.75, "{what}");
 
         // A frame break of the land warns while the project has no height layer.
-        scroll_to(&mut h, AREAS[0]);
+        scroll_to(&mut h, AREA_NAMES[0]);
         assert!(h.query_by_label(NO_HEIGHT_LAYER).is_some(), "{what}");
         h.state_mut().add_height();
         h.run_steps(2);
@@ -14927,52 +14965,45 @@ fn the_frame_break_controls_work_with_a_finger() {
         check_controls(&h, "frame break of the land");
 
         // The area of a layer takes the first polygon layer.
-        assert!(control(&h, FRAME_BREAK_LAYER).is_none(), "{what}");
-        tap_row(&mut h, AREAS[1]);
+        assert!(control(&h, LAYER).is_none(), "{what}");
+        tap_row(&mut h, AREA_NAMES[1]);
         let b = frame(&h, 1).frame_break;
         assert_eq!(
             (b.area, b.layer),
             (FrameBreakArea::Layer, Some(land)),
             "{what}"
         );
-        tap_row(&mut h, FRAME_BREAK_LAYER);
-        assert_eq!(
-            h.state().atlas.frame_break.map(|b| b.0),
-            Some(frame(&h, 1).id)
-        );
+        // The layer page goes back to the Frame break page.
+        tap_row(&mut h, LAYER);
+        let page = h.state().atlas.open_frame_break().map(|(_, p)| p);
+        assert_eq!(page, Some(atlas::FrameBreakPage::Layer), "{what}");
         check_controls(&h, "frame break layer");
         tap(&mut h, "Land");
-        assert!(h.state().atlas.frame_break.is_none(), "{what}");
+        let page = h.state().atlas.open_frame_break().map(|(_, p)| p);
+        assert_eq!(page, Some(atlas::FrameBreakPage::Main), "{what}");
+        tap_row(&mut h, LAYER);
+        tap(&mut h, &format!("Back to {FRAME_BREAK}"));
+        let page = h.state().atlas.open_frame_break().map(|(_, p)| p);
+        assert_eq!(page, Some(atlas::FrameBreakPage::Main), "{what}");
 
-        // A chosen feature on the page.
-        assert!(control(&h, CHOSEN_FEATURES).is_none(), "{what}");
+        assert!(control(&h, SELECT_FEATURES).is_none(), "{what}");
         tap_row(&mut h, FEATURE_CHOICES[1]);
         assert_eq!(frame(&h, 1).frame_break.area, FrameBreakArea::Features);
-        tap_row(&mut h, CHOSEN_FEATURES);
-        let (uuid, name) = h.state().feature_names(land)[1].clone();
-        tap_row(&mut h, &name);
-        assert_eq!(frame(&h, 1).frame_break.features, [uuid].into(), "{what}");
-        check_controls(&h, "chosen features");
-        if size == BOARDS[0] {
-            screenshot::save(&mut h, "pad-atlas-frame-break-features");
-        }
-        tap(&mut h, &format!("Back to {PROPERTIES}"));
-
-        // All features keeps the chosen features for a later change back.
+        scroll_to(&mut h, SELECT_FEATURES);
+        assert!(control(&h, SELECT_FEATURES).is_some(), "{what}");
         tap_row(&mut h, FEATURE_CHOICES[0]);
-        let b = frame(&h, 1).frame_break;
-        assert_eq!(b.area, FrameBreakArea::Layer, "{what}");
-        assert_eq!(b.features, [uuid].into(), "{what}");
+        assert_eq!(frame(&h, 1).frame_break.area, FrameBreakArea::Layer);
 
         tap_row(&mut h, WHOLE_FEATURES);
         assert!(frame(&h, 1).frame_break.whole_features, "{what}");
-        tap_row(&mut h, GRATICULE_IN_FRAME_BREAK);
+        tap_row(&mut h, GRATICULE);
         assert!(!frame(&h, 1).frame_break.graticule, "{what}");
         check_controls(&h, "frame break");
         if size == BOARDS[0] {
+            scroll_up_to(&mut h, FRAME_BREAK);
             screenshot::save(&mut h, "pad-atlas-frame-break");
         }
-        tap_row(&mut h, AREAS[0]);
+        tap_row(&mut h, AREA_NAMES[0]);
         assert_eq!(
             frame(&h, 1).frame_break.area,
             FrameBreakArea::Land,
@@ -14980,21 +15011,35 @@ fn the_frame_break_controls_work_with_a_finger() {
         );
         tap_row(&mut h, FRAME_BREAK);
         assert!(!frame(&h, 1).frame_break.on, "{what}");
-        assert!(control(&h, FRAME_BREAK_DISTANCE).is_none(), "{what}");
+        assert!(control(&h, &field(DISTANCE)).is_none(), "{what}");
     }
 }
 
 #[test]
-fn the_value_of_the_chosen_features_row_counts_the_features() {
-    use vale_app::ui::pad::frame_break::count_text;
+fn the_value_of_the_frame_break_row_names_the_area() {
+    use vale_app::ui::pad::frame_break::{count_text, summary};
+    use vale_store::FrameBreakArea;
     assert_eq!(count_text(0), "None");
     assert_eq!(count_text(1), "1 feature");
     assert_eq!(count_text(3), "3 features");
+    let h = pad();
+    let s = h.state();
+    let land = layer_id(&h, "Land");
+    let mut b = vale_store::FrameBreak::default();
+    assert_eq!(summary(s, &b), "Off");
+    b.on = true;
+    assert_eq!(summary(s, &b), "Land");
+    (b.area, b.layer) = (FrameBreakArea::Layer, Some(land));
+    assert_eq!(summary(s, &b), "Land");
+    b.area = FrameBreakArea::Features;
+    let layer = s.doc.project.layer(land).unwrap();
+    b.features = layer.features.iter().take(3).map(|f| f.uuid()).collect();
+    assert_eq!(summary(s, &b), "3 features");
 }
 
 #[test]
 fn each_change_of_the_frame_break_is_one_undo_step() {
-    use vale_app::ui::pad::frame_break::{AREAS, FRAME_BREAK, FRAME_BREAK_DISTANCE};
+    use vale_app::ui::pad::frame_break::{AREA_NAMES, DISTANCE, FRAME_BREAK, GAP};
     use vale_store::FrameBreakArea;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("project.gpkg");
@@ -15003,26 +15048,25 @@ fn each_change_of_the_frame_break_is_one_undo_step() {
     let mut h = pad_with(s, BOARDS[0]);
     add_frame(&mut h);
     h.state_mut().save_waiting().unwrap();
+    open_frame_break(&mut h);
     tap_row(&mut h, FRAME_BREAK);
     h.state_mut().save_waiting().unwrap();
-    type_keys(&mut h, FRAME_BREAK_DISTANCE, "20");
+    step(&mut h, DISTANCE, true);
     h.state_mut().save_waiting().unwrap();
-    tap_row(&mut h, AREAS[1]);
+    step(&mut h, GAP, false);
     h.state_mut().save_waiting().unwrap();
-    let id = frame(&h, 0).id;
-    vale_app::ui::atlas::set_frame_break_gap(h.state_mut(), id, 2.0);
+    tap_row(&mut h, AREA_NAMES[1]);
     h.state_mut().save_waiting().unwrap();
     let b = frame(&h, 0).frame_break;
-    assert!(b.on && b.distance_mm == 20.0 && b.area == FrameBreakArea::Layer);
-    assert_eq!(b.gap_mm, 2.0);
+    assert!(b.on && b.distance_mm == 10.5 && b.area == FrameBreakArea::Layer);
+    assert_eq!(b.gap_mm, 0.25);
 
     tap(&mut h, "Undo");
-    assert_eq!(frame(&h, 0).frame_break.gap_mm, 0.5);
-    assert_eq!(frame(&h, 0).frame_break.area, FrameBreakArea::Layer);
-
+    assert_eq!(frame(&h, 0).frame_break.area, FrameBreakArea::Land);
+    assert_eq!(frame(&h, 0).frame_break.gap_mm, 0.25);
     tap(&mut h, "Undo");
     let b = frame(&h, 0).frame_break;
-    assert!(b.on && b.distance_mm == 20.0 && b.area == FrameBreakArea::Land);
+    assert!(b.on && b.distance_mm == 10.5 && b.gap_mm == 0.5);
     tap(&mut h, "Undo");
     let b = frame(&h, 0).frame_break;
     assert!(b.on && b.distance_mm == 10.0);

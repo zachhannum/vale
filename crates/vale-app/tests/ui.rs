@@ -149,6 +149,8 @@ fn the_desktop_frame_panel_sets_the_neatline_the_border_and_the_grid() {
     h.get_by_label("Border stroke").click();
     h.run_steps(2);
     assert!(h.get_all_by_label("Stroke width").next().is_some());
+    h.get_by_label("Reference grid").scroll_to_me();
+    h.run();
     h.get_by_label("Reference grid").click();
     h.run_steps(2);
     assert!(h.get_all_by_label("Grid labels").next().is_some());

@@ -1679,6 +1679,18 @@ pub fn choice_row(
     choices: &[&str],
     active: Option<usize>,
 ) -> Option<usize> {
+    choice_row_named(ui, controls, label, choices, choices, active)
+}
+
+/// A `choice_row` whose choices have the control names `names`.
+pub fn choice_row_named(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    label: &str,
+    choices: &[&str],
+    names: &[&str],
+    active: Option<usize>,
+) -> Option<usize> {
     let beside = (ui.available_width() - FORM_LABEL) / choices.len().max(1) as f32;
     let field = if beside >= TOUCH {
         form_row(ui, label)
@@ -1691,7 +1703,7 @@ pub fn choice_row(
             ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
         Rect::from_center_size(row.center(), vec2(row.width(), TOUCH))
     };
-    segmented_at(ui, controls, field, choices, active, |_| true)
+    segmented_named_at(ui, controls, field, choices, names, active, |_| true)
 }
 
 /// A segmented control that fills the width of the form, with no label.
@@ -1717,6 +1729,19 @@ pub fn segmented_at(
     active: Option<usize>,
     enabled: impl Fn(usize) -> bool,
 ) -> Option<usize> {
+    segmented_named_at(ui, controls, field, choices, choices, active, enabled)
+}
+
+/// A `segmented_at` whose choices have the control names `names`.
+fn segmented_named_at(
+    ui: &egui::Ui,
+    controls: &mut Controls,
+    field: Rect,
+    choices: &[&str],
+    names: &[&str],
+    active: Option<usize>,
+    enabled: impl Fn(usize) -> bool,
+) -> Option<usize> {
     let track = field.shrink(HIGHLIGHT_INSET);
     let width = field.width() / choices.len() as f32;
     let segments: Vec<Segment> = choices
@@ -1727,7 +1752,7 @@ pub fn segmented_at(
             let rect = Rect::from_min_size(min, vec2(width, TOUCH));
             Segment {
                 label: choice,
-                name: choice,
+                name: names[index],
                 touch: rect,
                 thumb: rect.intersect(track).shrink(2.0),
                 enabled: enabled(index),
