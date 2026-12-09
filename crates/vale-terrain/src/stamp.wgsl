@@ -117,6 +117,10 @@ const SHAPE = 15u;
 // The start set of the tiles holds the levels from the start of the stroke.
 const PAINT = 16u;
 const COASTLINE = 24u;
+// The same number as `COAST_BAND` in `heightmap.rs`.
+const COAST_BAND = 2.5;
+// The same number as `COAST_GAIN` in `heightmap.rs`.
+const COAST_GAIN = 0.65;
 const SEAMOUNTS = 17u;
 const ABYSSAL = 18u;
 const MARGIN = 19u;
@@ -1045,6 +1049,12 @@ fn push_level(stamp: Stamp, at: vec2<i32>, old: f32) -> f32 {
 // The fractal noise of a noise stamp at a unit direction. The steps are
 // those of `fractal` in `heightmap.rs`.
 fn fractal(at: vec3<f32>, stamp: Stamp) -> f32 {
+    return fractal_with(at, stamp, 0.5);
+}
+
+// The fractal noise of `fractal`, where the weight of each octave is `gain`
+// times the weight of the one before it, as `fractal_with` in `heightmap.rs`.
+fn fractal_with(at: vec3<f32>, stamp: Stamp, gain: f32) -> f32 {
     var p = at;
     if stamp.grain > 0.0 {
         let g = 1.0 + stamp.grain;
@@ -1063,7 +1073,7 @@ fn fractal(at: vec3<f32>, stamp: Stamp) -> f32 {
         sum += weight * v;
         total += weight;
         size *= 0.5;
-        weight *= 0.5;
+        weight *= gain;
     }
     if stamp.ridged == 2u {
         return -sum / total;
@@ -5469,8 +5479,8 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
                 // start of the stroke.
                 let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
                 let p = normalize(texel_dir(group.face, at));
-                let value = fractal(p, stamp);
-                let band = max(max(stamp.strength, stamp.lower), 1.0);
+                let value = fractal_with(p, stamp, COAST_GAIN);
+                let band = COAST_BAND * max(max(stamp.strength, stamp.lower), 1.0);
                 let t = clamp((start - f32(group.sea)) / band, -1.0, 1.0);
                 let weight = (1.0 - t * t) * (1.0 - t * t);
                 let size = select(stamp.lower, stamp.strength, value > 0.0);

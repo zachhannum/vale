@@ -72,6 +72,12 @@
 //! 100 km wide, with no erosion. The ridge is at `SEA_LOOK_GROUND`, 1,300 m
 //! if it is not set, and the Height is `SEA_LOOK_HEIGHT`, 1,051 m if it is
 //! not set.
+//!
+//! The mode `coastline` is one stroke of the Coastline mode along a wavy
+//! coast with slopes of 3 m per km, next to the coast of Maine. The mode
+//! `coastbase` is that coast before the stroke. The variables
+//! `SEA_LOOK_BAND` and `SEA_LOOK_FEATURE` set the largest change in meters
+//! and the largest feature in kilometers.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -92,6 +98,7 @@ use vale_terrain::{ISLAND_FOLLOW, Island, IslandArea, erode_island, island_windo
 use vale_terrain::{
     MOUNTAINS_HEIGHT_M, MountainArea, Mountains, erode_mountains, mountains_window,
 };
+use vale_terrain::{Mode, Stamp};
 
 /// The radius of the world, in kilometers.
 const KM: f64 = 6371.0;
@@ -123,7 +130,9 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 48] = [
+const MODES: [(&str, Region); 50] = [
+    ("coastbase", Region("maine", -68.6, 44.0)),
+    ("coastline", Region("maine", -68.6, 44.0)),
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -492,6 +501,78 @@ fn coast_map() -> Heightmap {
             }
         }
     }
+    map
+}
+
+/// The signed distance north of the wavy coast of `slope_coast_map`, in
+/// kilometers.
+fn coast_north(east: f64, north: f64) -> f64 {
+    north + 40.0 - 50.0 * (east / 170.0).sin()
+}
+
+/// Ground that rises 3 m per km from a wavy coast and falls 3 m per km
+/// from it, between -600 m and 900 m.
+fn slope_coast_map() -> Heightmap {
+    let mut map = flat(900.0);
+    let (f0, x0, y0) = map.texel_of(at(-1100.0, -1100.0));
+    let (_, x1, y1) = map.texel_of(at(1100.0, 1100.0));
+    let c = lonlat_to_dir(0.0, 0.0);
+    let e = normalize(cross([0.0, 0.0, 1.0], c));
+    let nn = cross(c, e);
+    for y in y0.min(y1)..y0.max(y1) {
+        for x in x0.min(x1)..x0.max(x1) {
+            let p = map.texel_dir(f0, x, y);
+            let (east, north) = (
+                vale_terrain::math::dot(p, e) * KM,
+                vale_terrain::math::dot(p, nn) * KM,
+            );
+            let m = (3.0 * coast_north(east, north)).clamp(-600.0, 900.0);
+            map.set(f0, x, y, elev().level(m));
+        }
+    }
+    map
+}
+
+/// One stroke of the Coastline mode along the coast of `slope_coast_map`.
+/// The variables `SEA_LOOK_BAND` and `SEA_LOOK_FEATURE` set the largest
+/// change in meters, 300 if not set, and the largest feature in kilometers, 80 if not
+/// set.
+fn coastline(seed: u32) -> Heightmap {
+    let mut map = slope_coast_map();
+    let band_m: f64 = std::env::var("SEA_LOOK_BAND").map_or(300.0, |v| v.parse().unwrap());
+    let feature_km: f64 = std::env::var("SEA_LOOK_FEATURE").map_or(80.0, |v| v.parse().unwrap());
+    let band = band_m / elev().meters_per_level();
+    let radius = BRUSH_KM / KM;
+    let line: Vec<(f64, f64)> = (-12..=12)
+        .map(|i| {
+            let east = 100.0 * f64::from(i);
+            (east, -40.0 + 50.0 * (east / 170.0).sin())
+        })
+        .collect();
+    map.begin_stroke();
+    for center in path(&line, STAMP_SPACING * radius) {
+        map.stamp(&Stamp {
+            center,
+            radius,
+            hardness: HARDNESS,
+            flow: FLOW,
+            mode: Mode::Coastline,
+            level: 0,
+            strength: band,
+            lower: band,
+            talus: 0.0,
+            scale: feature_km / KM,
+            seed,
+            motion: [0.0; 3],
+            ridged: false,
+            invert: false,
+            relief: 0.0,
+            grain: 0.0,
+            channel: ChannelShape::default(),
+            limits: Limits::default(),
+        });
+    }
+    map.end_stroke();
     map
 }
 
@@ -874,6 +955,8 @@ fn fetch(path: &PathBuf, lon: f64, lat: f64, stride: usize) -> bool {
 fn paint(mode: &str, seed: u32) -> Heightmap {
     let s = Strokes { seed };
     match mode {
+        "coastbase" => slope_coast_map(),
+        "coastline" => coastline(seed),
         "abyssal" => s.abyssal(),
         "seamounts" => s.seamounts(),
         "ridge" => s.ridge(),

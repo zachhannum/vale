@@ -140,8 +140,9 @@ pub enum Mode {
     Scarp,
     /// Adds fractal noise near sea level, so the coast gets bays, capes, and
     /// small islands. The noise is that of the noise mode. Its weight is 1 at
-    /// sea level and 0 at the larger of `Stamp::strength` and `Stamp::lower`
-    /// above or below it, so high land and the deep sea floor stay. In one
+    /// sea level and 0 at `COAST_BAND` times the larger of `Stamp::strength`
+    /// and `Stamp::lower` above or below it, so high land and the deep sea
+    /// floor stay. In one
     /// stroke, a texel moves toward its level at the start of the stroke plus
     /// the weighted noise, so a held stroke does not add up.
     Coastline,
@@ -1597,8 +1598,8 @@ impl Heightmap {
                                 let start = start.0.as_ref().map_or(start.1, |tile| tile[offset]);
                                 let start = f64::from(start);
                                 let p = face_dir(face, fu, fv);
-                                let target =
-                                    coast_level(start, sea, fractal(p, stamp, octaves), stamp);
+                                let value = fractal_with(p, stamp, octaves, COAST_GAIN);
+                                let target = coast_level(start, sea, value, stamp);
                                 old + (target - old) * amount.min(1.0)
                             }
                             Mode::Carve => {
@@ -2144,10 +2145,20 @@ pub(crate) fn terrace_level(old: f64, sea: f64, step: u16) -> f64 {
     }
 }
 
+/// The band of the coastline mode, as a multiple of its largest change. The
+/// slope of the weight is then gentle enough that the target rises with the
+/// start level, so the band edge gets no ridge.
+pub const COAST_BAND: f64 = 2.5;
+
+/// The weight of each octave of the noise of the coastline mode, as a part
+/// of the weight of the octave before it. A coast is rougher than the
+/// noise of the noise mode.
+pub const COAST_GAIN: f64 = 0.65;
+
 /// The target level of a coastline stamp for a texel at `start` at the start
 /// of the stroke, with the fractal noise `value` from -1 to 1.
 pub(crate) fn coast_level(start: f64, sea: f64, value: f64, stamp: &Stamp) -> f64 {
-    let band = stamp.strength.max(stamp.lower).max(1.0);
+    let band = COAST_BAND * stamp.strength.max(stamp.lower).max(1.0);
     let t = ((start - sea) / band).clamp(-1.0, 1.0);
     let weight = (1.0 - t * t) * (1.0 - t * t);
     let size = if value > 0.0 {
@@ -2172,6 +2183,12 @@ pub(crate) fn noise_octaves(scale: f64, n: usize) -> u32 {
 /// octave is folded at zero, so its value is high where the noise is near
 /// zero. The inverted ridged noise is the ridged noise times -1.
 pub(crate) fn fractal(p: V3, stamp: &Stamp, octaves: u32) -> f64 {
+    fractal_with(p, stamp, octaves, 0.5)
+}
+
+/// The fractal noise of `fractal`, where the weight of each octave is `gain`
+/// times the weight of the one before it.
+pub(crate) fn fractal_with(p: V3, stamp: &Stamp, octaves: u32, gain: f64) -> f64 {
     let p = match grain_axis(stamp) {
         Some(axis) => {
             // The part of `p` in the plane of the great circle shrinks, and
@@ -2193,7 +2210,7 @@ pub(crate) fn fractal(p: V3, stamp: &Stamp, octaves: u32) -> f64 {
         sum += weight * v;
         total += weight;
         size *= 0.5;
-        weight *= 0.5;
+        weight *= gain;
     }
     if stamp.ridged && stamp.invert {
         -sum / total
@@ -5281,7 +5298,12 @@ mod tests {
                 let falloff = Falloff::new(face, &plan.stamp, n);
                 let amount = falloff.texel(x, y, &map.flat).unwrap_or(0.0);
                 let p = map.texel_dir(face, x, y);
-                let target = coast_level(old, sea, fractal(p, &plan.stamp, octaves), &plan.stamp);
+                let target = coast_level(
+                    old,
+                    sea,
+                    fractal_with(p, &plan.stamp, octaves, COAST_GAIN),
+                    &plan.stamp,
+                );
                 let expected = (old + (target - old) * amount.min(1.0)).round();
                 let level = f64::from(map.get(face, x as i64, y as i64));
                 assert_eq!(level, expected, "{place}: {face} {x} {y}");
@@ -5299,7 +5321,7 @@ mod tests {
     fn a_coastline_stamp_leaves_high_land_and_the_deep_floor() {
         let n = 128;
         let center = lonlat_to_dir(10.0, 10.0);
-        for meters in [301.0, 2000.0, -301.0, -4000.0] {
+        for meters in [751.0, 2000.0, -751.0, -4000.0] {
             let mut map = ground_at(n, meters);
             let before = all_levels(&map);
             assert!(!stroke(&mut map, coast_stamp(n, center)), "{meters}");
@@ -5328,7 +5350,12 @@ mod tests {
         let mut reached = 0;
         for (face, x, y) in plan_texels(&plan) {
             let p = map.texel_dir(face, x, y);
-            let target = coast_level(start, sea, fractal(p, &plan.stamp, octaves), &plan.stamp);
+            let target = coast_level(
+                start,
+                sea,
+                fractal_with(p, &plan.stamp, octaves, COAST_GAIN),
+                &plan.stamp,
+            );
             let level = f64::from(map.get(face, x as i64, y as i64));
             let (low, high) = (start.min(target), start.max(target));
             assert!((low - 1.0..=high + 1.0).contains(&level), "{face} {x} {y}");
