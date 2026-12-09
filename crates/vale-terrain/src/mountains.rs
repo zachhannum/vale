@@ -142,18 +142,20 @@ const LEAST_RELIEF: f64 = 0.2;
 /// The highest relief over the low ground of the region, as a part of the
 /// distance from the low ground to the top of the elevation range.
 const MOST_RELIEF: f64 = 0.98;
+/// The reach of the mean of the outlet ground, in `SIZE_KM`.
+const REST: f64 = 0.15;
 
-/// The relief of the mountains over the low ground `low_m` of the region,
-/// so that the peaks are near the height setting `height_m` above sea
-/// level and below the top `top_m` of the elevation range.
-fn relief_of(height_m: f64, top_m: f64, low_m: f64) -> f64 {
-    (height_m - low_m)
+/// The relief of the mountains over the outlet ground `rest_m`, so that
+/// the peaks are near the height setting `height_m` above sea level and
+/// below the top `top_m` of the elevation range.
+fn relief_of(height_m: f64, top_m: f64, rest_m: f64) -> f64 {
+    (height_m - rest_m)
         .max(LEAST_RELIEF * height_m)
-        .min(most_relief(top_m, low_m))
+        .min(most_relief(top_m, rest_m))
 }
 
-fn most_relief(top_m: f64, low_m: f64) -> f64 {
-    (MOST_RELIEF * (top_m - low_m)).max(0.0)
+fn most_relief(top_m: f64, rest_m: f64) -> f64 {
+    (MOST_RELIEF * (top_m - rest_m)).max(0.0)
 }
 
 /// The broad ground from before the stroke: the mean ground in a circle
@@ -492,6 +494,8 @@ pub struct Mountains {
     /// The pull of the flood toward the low basins at each lattice point,
     /// from 0 to 1. It is 1 at the outlet of a basin.
     basin_pull: Vec<f64>,
+    /// The outlet ground at each lattice point, in meters.
+    rest: Vec<f64>,
     /// The beds in buckets of `BUCKET` cells.
     buckets: Vec<Vec<Bed>>,
     bucket_origin: (f64, f64),
@@ -971,9 +975,7 @@ impl Mountains {
                 if sink[k] {
                     let level =
                         PLATEAU_LEVEL * (1.0 + 0.1 * smooth2(x, y, 2.0 * s, seed ^ SALT_SINK));
-                    let low_m = ground.low_at(x, y);
-                    let relief = relief_of(area.height_m, map.elevation().max, low_m);
-                    base[k] = low_m + level * relief;
+                    base[k] = ground.low_at(x, y) + level * area.height_m;
                     inner[k] = true;
                 } else {
                     // A river that reaches the sea ends at sea level.
@@ -990,6 +992,20 @@ impl Mountains {
                 low[k] = low[down[k]];
             }
         }
+        // The outlet ground: the ground where the rivers leave the area,
+        // or the low ground of the region for an inner basin, as a mean
+        // over `REST`, so that it has no steps between the rivers.
+        let rest: Vec<f64> = (0..n)
+            .map(|k| {
+                if inner[k] {
+                    ground.low_at(pos[k].0, pos[k].1)
+                } else {
+                    base[k]
+                }
+            })
+            .collect();
+        let rest_reach = ((REST * s / cell).round() as usize).max(1);
+        let rest = box_blur(&box_blur(&rest, nx, ny, rest_reach), nx, ny, rest_reach);
         let mut z = vec![0.0; n];
         for &k in &order {
             let d = down[k];
@@ -1130,6 +1146,7 @@ impl Mountains {
                     ^ w
                     ^ u64::from(outlet[k])
                     ^ u64::from((drain[k] as f32).to_bits()).rotate_left(29)
+                    ^ u64::from((rest[k] as f32).to_bits()).rotate_left(53)
             })
             .collect();
         let mut mountains = Mountains {
@@ -1147,6 +1164,7 @@ impl Mountains {
             peak: Vec::new(),
             peak_size: (0, 0),
             basin_pull,
+            rest,
             buckets,
             bucket_origin: origin,
             bucket,
@@ -1326,14 +1344,14 @@ impl Mountains {
             return old_m;
         }
         // The mountains rise over the ground where their rivers leave the
-        // area. Their relief over the low ground of the region takes the
-        // peaks near the height setting above sea level, and it has a soft
-        // cap there, or at the relief of the ground from before, if that is
-        // higher. The cap is below the top of the elevation range.
+        // area. Their relief over the outlet ground takes the peaks near
+        // the height setting above sea level, and it has a soft cap there,
+        // or at the relief of the ground from before, if that is higher.
+        // The cap is below the top of the elevation range.
         let (raw, base) = self.raw_with(x, y, self.scale, self.hill);
-        let low = self.ground.low_at(x, y);
+        let rest = self.lattice_at(&self.rest, x, y);
         let setting = self.area.height_m;
-        let top = relief_of(setting, self.elevation.max, low);
+        let top = relief_of(setting, self.elevation.max, rest);
         // A narrow area has short rivers and too little relief of its own,
         // so its relief rises to the relief of its massifs.
         let width = self.width_part(x, y);
@@ -1342,17 +1360,24 @@ impl Mountains {
         let target = setting
             * (MASSIF_LOW + (MASSIF_TOP - MASSIF_LOW) * (0.5 + 0.5 * massif).clamp(0.0, 1.0));
         let gain = (target / self.peak_at(x, y).max(1.0)).max(1.0);
-        let h = (raw - base) * gain * self.foothills(x, y, width) * top / setting;
-        let detail = DETAIL * top * fractal_with(p, DETAIL_SIZE * s, self.seed ^ SALT_DETAIL, 4, 2);
-        let m = base + h + detail * smoothstep(0.0, 0.3 * top, h);
+        let h = (raw - base) * gain * self.foothills(x, y, width);
+        let detail =
+            DETAIL * setting * fractal_with(p, DETAIL_SIZE * s, self.seed ^ SALT_DETAIL, 4, 2);
+        let m = base + h + detail * smoothstep(0.0, 0.3 * setting, h);
+        // The relief scales over the outlet ground. At the foot, the
+        // ground keeps its height, so the rivers leave the area at the
+        // ground from before.
+        let reach = FOOTHILLS * s * width.max(0.05);
+        let scaled = smoothstep(0.0, reach, self.foot_at(x, y));
+        let m = m - (1.0 - top / setting) * (m - rest) * scaled;
         let cap =
-            (CAP * top.max(self.ground.at(x, y) - low)).min(most_relief(self.elevation.max, low));
+            (CAP * top.max(self.ground.at(x, y) - rest)).min(most_relief(self.elevation.max, rest));
         // The cap leaves the ground below the knee as it is, and it bends
         // the ground above it toward the cap, so only the summits come
         // together.
         let knee = KNEE * cap;
-        let m = if m > low + knee {
-            low + knee + (cap - knee) * ((m - low - knee) / (cap - knee)).tanh()
+        let m = if m > rest + knee {
+            rest + knee + (cap - knee) * ((m - rest - knee) / (cap - knee)).tanh()
         } else {
             m
         };
