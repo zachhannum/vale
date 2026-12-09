@@ -13,11 +13,11 @@ use std::collections::BinaryHeap;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4};
 use std::sync::LazyLock;
 
-use crate::channel::{ChannelCurve, ChannelLines, plain_factor};
+use crate::channel::{ChannelCurve, ChannelLines, FJORD_STRAIGHT, plain_factor};
 use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::heightmap::{Heightmap, TexelRect};
 use crate::lake::{LAKE_MIN_AREA, bordered, lake_at, lake_levels};
-use crate::math::{V3, add, angle, normalize, scale};
+use crate::math::{V3, add, angle, length, normalize, scale};
 
 /// The largest number of flow cells along one side of a face.
 pub const FLOW_SIZE: usize = 512;
@@ -845,6 +845,9 @@ impl FlowMap {
             world_km,
             self.elevation,
         );
+        let straight = rivers.straightened(FJORD_STRAIGHT, |sum, _| normalize(sum));
+        let straight = straight.with_points(&curves, normalize);
+        map.straight_lines = ChannelLines::faces_narrow(straight, self.m);
         map.lines = ChannelLines::faces(curves, self.m, world_km);
         map
     }
@@ -934,6 +937,71 @@ impl Rivers {
                 self.pos[k] = fit(add(scale(old[k], 2.0), ends));
             }
         }
+    }
+
+    /// The rivers with each river node at a mean of the nodes of its river
+    /// within `reach` downstream and up the main stem. The weight of a node
+    /// falls from 1 to 0 at the reach, along the river. The reach is the
+    /// same on both sides of a node, so the first and the last node of a
+    /// river stay. `fit` makes a place from the sum of the weighted places
+    /// and the sum of the weights. A tributary ends at the new place of the
+    /// node that it joins.
+    fn straightened(&self, reach: f64, fit: impl Fn(V3, f64) -> V3) -> Rivers {
+        let count = self.cells.len();
+        // The places along the river from node `k`, with their distances
+        // along the river, out to `reach`, and the length of the river past
+        // `k` if it is shorter than the reach.
+        let walk = |k: usize, next: &dyn Fn(usize) -> Option<usize>| {
+            let (mut at, mut along, mut nodes) = (k, 0.0, Vec::new());
+            while let Some(to) = next(at) {
+                along += length(add(self.pos[to], scale(self.pos[at], -1.0)));
+                nodes.push((along, self.pos[to]));
+                if along >= reach {
+                    return (nodes, reach);
+                }
+                at = to;
+            }
+            (nodes, along)
+        };
+        let down = |k: usize| (k < count).then(|| self.down[k] as usize);
+        let up = |k: usize| match self.donor[k] {
+            NONE => None,
+            donor => Some(donor as usize),
+        };
+        let mut pos = self.pos.clone();
+        for (k, place) in pos.iter_mut().enumerate().take(count) {
+            let (below, low) = walk(k, &down);
+            let (above, high) = walk(k, &up);
+            let r = low.min(high);
+            if r <= 0.0 {
+                continue;
+            }
+            let (mut sum, mut total) = (self.pos[k], 1.0);
+            for &(along, p) in below.iter().chain(&above) {
+                if along < r {
+                    let w = 1.0 - along / r;
+                    sum = add(sum, scale(p, w));
+                    total += w;
+                }
+            }
+            *place = fit(sum, total);
+        }
+        Rivers {
+            cells: self.cells.clone(),
+            pos,
+            down: self.down.clone(),
+            donor: self.donor.clone(),
+        }
+    }
+
+    /// The curves with the points of the curves of these rivers. `dir` gives
+    /// the direction of a place of a node. The other values stay.
+    fn with_points(&self, curves: &[ChannelCurve], dir: impl Fn(V3) -> V3) -> Vec<ChannelCurve> {
+        let each = curves.iter().enumerate().map(|(k, curve)| ChannelCurve {
+            points: self.curve(k).map(&dir),
+            ..*curve
+        });
+        each.collect()
     }
 
     /// The start, the middle, and the end of the curve of a river node. The
@@ -1205,6 +1273,8 @@ pub struct ChannelMap {
     /// each face.
     lakes: Vec<u16>,
     lines: ChannelLines,
+    /// The lines along straightened rivers, for the fjords.
+    straight_lines: ChannelLines,
 }
 
 impl ChannelMap {
@@ -1218,12 +1288,27 @@ impl ChannelMap {
             fill: vec![0; FACES * cells * cells],
             lakes: vec![0; FACES * (cells + 2) * (cells + 2)],
             lines: ChannelLines::empty(),
+            straight_lines: ChannelLines::empty(),
         }
     }
 
     /// The lines of the channels that the Carve mode cuts.
     pub fn lines(&self) -> &ChannelLines {
         &self.lines
+    }
+
+    /// The lines along the rivers straightened over `FJORD_STRAIGHT_KM`,
+    /// which the fjords follow. They have the bins of `lines`, as in
+    /// `ChannelLines::faces_narrow`.
+    pub fn straight_lines(&self) -> &ChannelLines {
+        &self.straight_lines
+    }
+
+    /// The map with no straightened lines.
+    #[cfg(test)]
+    pub(crate) fn without_straight_lines(mut self) -> ChannelMap {
+        self.straight_lines = ChannelLines::empty();
+        self
     }
 
     /// The size for a heightmap with `face_size` texels along one side of a
@@ -1832,6 +1917,10 @@ impl WindowFlow {
         }
         let window = self.window;
         let dir = |p: V3| window.dir(p[0], p[1]);
+        // The reach in cells. A cell has about this angle on its face.
+        let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
+        let straight =
+            rivers.straightened(FJORD_STRAIGHT / cell, |sum, total| scale(sum, 1.0 / total));
         let curves = rivers.curves(
             &self.receiver,
             &self.area,
@@ -1840,10 +1929,12 @@ impl WindowFlow {
             world_km,
             self.elevation,
         );
+        let straight = straight.with_points(&curves, dir);
         ChannelWindow {
             window,
             data,
             fill: self.fill.clone(),
+            straight_lines: ChannelLines::window_narrow(straight, window),
             lines: ChannelLines::window(curves, window, world_km),
         }
     }
@@ -1858,6 +1949,8 @@ pub struct ChannelWindow {
     data: Vec<u8>,
     fill: Vec<u16>,
     lines: ChannelLines,
+    /// The lines along straightened rivers, for the fjords.
+    straight_lines: ChannelLines,
 }
 
 impl ChannelWindow {
@@ -1868,6 +1961,13 @@ impl ChannelWindow {
     /// The lines of the channels that the Carve mode cuts.
     pub fn lines(&self) -> &ChannelLines {
         &self.lines
+    }
+
+    /// The lines along the rivers straightened over `FJORD_STRAIGHT_KM`,
+    /// which the fjords follow. They have the bins of `lines`, as in
+    /// `ChannelLines::faces_narrow`.
+    pub fn straight_lines(&self) -> &ChannelLines {
+        &self.straight_lines
     }
 
     /// The number of texels along one side.
@@ -3111,5 +3211,82 @@ pub(crate) mod tests {
             start.elapsed()
         );
         assert!(channels.has_rivers());
+    }
+
+    /// One river along the nodes at `places`, which ends in the ocean at
+    /// its last place.
+    fn one_river(places: &[V3]) -> Rivers {
+        let n = places.len() - 1;
+        Rivers {
+            cells: (0..n as u32).collect(),
+            pos: places.to_vec(),
+            down: (1..=n as u32).collect(),
+            donor: (0..n)
+                .map(|k| if k == 0 { NONE } else { k as u32 - 1 })
+                .collect(),
+        }
+    }
+
+    fn straightened(rivers: &Rivers) -> Rivers {
+        rivers.straightened(FJORD_STRAIGHT, |sum, _| normalize(sum))
+    }
+
+    /// The sum of the turns of a line at its inner points, in radians.
+    fn turning(places: &[V3]) -> f64 {
+        let step = |a: V3, b: V3| add(b, scale(a, -1.0));
+        let turns = places
+            .windows(3)
+            .map(|w| angle(step(w[0], w[1]), step(w[1], w[2])));
+        turns.sum()
+    }
+
+    #[test]
+    fn straightening_leaves_a_straight_river() {
+        let places: Vec<V3> = (0..40)
+            .map(|i| lonlat_to_dir(0.05 * f64::from(i), 0.0))
+            .collect();
+        let straight = straightened(&one_river(&places));
+        for (a, b) in straight.pos.iter().zip(&places) {
+            assert!(angle(*a, *b) < 1e-12, "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn straightening_a_zigzag_keeps_it_near_its_axis_with_less_turning() {
+        let amplitude = 0.02;
+        let places: Vec<V3> = (0..60)
+            .map(|i| {
+                let lat = if i % 2 == 0 { amplitude } else { -amplitude };
+                lonlat_to_dir(0.05 * f64::from(i), lat)
+            })
+            .collect();
+        let rivers = one_river(&places);
+        let straight = straightened(&rivers);
+        assert!(straight.pos != rivers.pos);
+        for p in &straight.pos {
+            assert!(dir_to_lonlat(*p).1.abs() <= amplitude + 1e-9, "{p:?}");
+        }
+        assert!(turning(&straight.pos) < turning(&places));
+        // The ends stay.
+        assert_eq!(straight.pos[0], places[0]);
+        assert_eq!(straight.pos[59], places[59]);
+    }
+
+    #[test]
+    fn the_straightened_lines_are_the_same_for_the_same_ground() {
+        let lines = || {
+            let flow = FlowMap::new(&CoarseHeights::from_fn(64, equator_valley));
+            let map = flow.channels(WORLD_KM);
+            let window = Window::centered(lonlat_to_dir(20.0, 0.4), 8192, 2, 128);
+            let heights = WindowHeights::from_fn(window, equator_valley);
+            let channels = window_channels(&heights, &flow, WORLD_KM);
+            (
+                map.straight_lines().curves().to_vec(),
+                channels.straight_lines().curves().to_vec(),
+            )
+        };
+        let (map, window) = lines();
+        assert!(!map.is_empty() && !window.is_empty());
+        assert!((map, window) == lines());
     }
 }

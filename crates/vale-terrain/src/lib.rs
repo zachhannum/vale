@@ -56,8 +56,8 @@ pub use bands::{
 pub use basin::{BASIN_DENSITY_KM, BasinCut, BasinLine, BasinSpec, basin, basin_until};
 pub use channel::{
     CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, CURVE_FLOATS, ChannelBuffers, ChannelCurve, ChannelCut,
-    ChannelLines, ChannelPlace, ChannelShape, FLOODPLAIN_KM, FLOODPLAINS_KM, PLAIN_AREAS_KM2,
-    PLAIN_SLOPES, REFERENCE_AREA_KM2, WINDOW_BIN_CELLS, channel_size,
+    ChannelLines, ChannelPlace, ChannelShape, FJORD_STRAIGHT_KM, FLOODPLAIN_KM, FLOODPLAINS_KM,
+    PLAIN_AREAS_KM2, PLAIN_SLOPES, REFERENCE_AREA_KM2, WINDOW_BIN_CELLS, channel_size,
 };
 pub use cube::{
     DEFAULT_ELEV_MAX, DEFAULT_ELEV_MIN, ELEV_LIMIT, ELEV_MAX_LOWEST, ELEV_MIN_HIGHEST, Elevation,

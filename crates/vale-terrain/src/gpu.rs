@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::abyssal::AbyssalPlan;
 use crate::bands::SEA_LEVEL;
-use crate::channel::{ChannelBuffers, ChannelLines, ChannelShape};
+use crate::channel::{CURVE_FLOATS, ChannelBuffers, ChannelLines, ChannelShape};
 use crate::cube::{Elevation, FACES};
 use crate::erode::{ErodeGrid, ErodeStep};
 use crate::flow::{ChannelMap, ChannelWindow, CoarseHeights, WINDOW_CELLS, Window};
@@ -244,6 +244,10 @@ struct Uniforms {
     /// the lowest level of land and the highest level of the sea after the
     /// stroke in the other two, and the other passes get 0.
     elevation: [f32; 4],
+    /// The first curve and the first index number of the straightened
+    /// lines in the buffers of the channel lines, then the same in the
+    /// buffers of the window lines.
+    straight: [u32; 4],
     stamps: [FaceStamp; GROUP_STAMPS],
 }
 
@@ -282,6 +286,9 @@ struct Bind {
     sides: [u32; 3],
     /// The largest drained area and the bin angle of each of those lines.
     scales: [(f64, f64); 3],
+    /// The first curve and the first index number of the straightened
+    /// lines after each of those lines.
+    straight: [[u32; 2]; 3],
 }
 
 /// The resources of the stamp bind group that do not change.
@@ -874,6 +881,7 @@ impl GpuHeightmap {
             lines,
             sides: [0; 3],
             scales: [(0.0, 0.0); 3],
+            straight: [[0; 2]; 3],
         };
 
         GpuHeightmap {
@@ -928,16 +936,32 @@ impl GpuHeightmap {
 
     /// Writes channel lines to the buffers of slot `slot`: 0 for the channel
     /// map, 1 for the window, and 2 for an erode step. With `None`, the slot
-    /// has no lines. The write runs at the next submit. Larger lines get new
+    /// has no lines. The straightened lines go after the lines, in the same
+    /// buffers. The write runs at the next submit. Larger lines get new
     /// buffers and a new bind group.
-    fn write_lines(&self, queue: &wgpu::Queue, slot: usize, lines: Option<&ChannelLines>) {
+    fn write_lines(
+        &self,
+        queue: &wgpu::Queue,
+        slot: usize,
+        lines: Option<&ChannelLines>,
+        straight: Option<&ChannelLines>,
+    ) {
         let bind = &mut *self.bind();
         let Some(lines) = lines else {
             bind.sides[slot] = 0;
             bind.scales[slot] = (0.0, 0.0);
             return;
         };
-        let data = lines.to_gpu();
+        let mut data = lines.to_gpu();
+        bind.straight[slot] = [
+            (data.curves.len() / CURVE_FLOATS) as u32,
+            data.index.len() as u32,
+        ];
+        if let Some(straight) = straight {
+            let more = straight.to_gpu();
+            data.curves.extend(more.curves);
+            data.index.extend(more.index);
+        }
         bind.sides[slot] = lines.bin_side() as u32;
         bind.scales[slot] = (lines.largest_area(), lines.bin_angle());
         let [curves, index] = &bind.lines[slot];
@@ -1004,7 +1028,7 @@ impl GpuHeightmap {
             },
             size,
         );
-        self.write_lines(queue, 0, Some(map.lines()));
+        self.write_lines(queue, 0, Some(map.lines()), Some(map.straight_lines()));
         let size = self.fills.size();
         queue.write_texture(
             texels(&self.fills, 0, 0, 0),
@@ -1046,7 +1070,12 @@ impl GpuHeightmap {
                 },
                 size,
             );
-            self.write_lines(queue, 1, Some(channels.lines()));
+            self.write_lines(
+                queue,
+                1,
+                Some(channels.lines()),
+                Some(channels.straight_lines()),
+            );
             let size = self.window_fills.size();
             queue.write_texture(
                 texels(&self.window_fills, 0, 0, 0),
@@ -1202,9 +1231,14 @@ impl GpuHeightmap {
         // The faces go in rising order, as in `Heightmap::stamp`. A smooth
         // pass reads the new levels of the faces before it.
         let window = *self.window.lock().expect("no thread stops with the lock");
-        let (sides, scales) = {
+        let (sides, scales, straight) = {
             let bind = self.bind();
-            (bind.sides, [bind.scales[0], bind.scales[1]])
+            let [a, b, _] = bind.straight;
+            (
+                bind.sides,
+                [bind.scales[0], bind.scales[1]],
+                [a[0], a[1], b[0], b[1]],
+            )
         };
         let touched = cover.rects.iter().enumerate();
         let touched = touched.filter_map(|(face, rect)| Some((face, (*rect)?)));
@@ -1273,6 +1307,7 @@ impl GpuHeightmap {
                 window_bins: if window.is_some() { sides[1] } else { 0 },
                 texel: (FRAC_PI_2 / f64::from(self.face_size)) as f32,
                 channel: channel_values(first.stamp.channel),
+                straight,
                 ..bytemuck::Zeroable::zeroed()
             };
             // A stamp with no rectangle on this face is not in the list.
@@ -1555,7 +1590,7 @@ impl GpuHeightmap {
             });
             Some(cells)
         });
-        self.write_lines(queue, 2, step.lines());
+        self.write_lines(queue, 2, step.lines(), None);
         let erode_side = self.bind().sides[2];
         let touched = rects.iter().enumerate();
         let touched = touched.filter_map(|(face, rect)| Some((face, (*rect)?)));

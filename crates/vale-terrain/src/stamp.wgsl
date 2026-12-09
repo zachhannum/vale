@@ -97,6 +97,9 @@ struct Group {
     // the lowest level of land and the highest level of the sea after the
     // stroke in the other two, and the other passes get 0.
     elevation: vec4<f32>,
+    // The first curve and the first index number of the straightened lines
+    // in the buffers of the channel lines, then in those of the window lines.
+    straight: vec4<u32>,
     stamps: array<Stamp, GROUP_STAMPS>,
 }
 
@@ -622,6 +625,9 @@ const WINDOW_BIN_CELLS = 4.0;
 const LINES = 0u;
 const WINDOW_LINES = 1u;
 const ERODE_LINES = 2u;
+// The straightened lines after the channel lines and the window lines.
+const STRAIGHT_LINES = 3u;
+const STRAIGHT_WINDOW_LINES = 4u;
 
 fn index_of(source: u32, i: u32) -> u32 {
     switch source {
@@ -630,6 +636,12 @@ fn index_of(source: u32, i: u32) -> u32 {
         }
         case WINDOW_LINES {
             return window_index[i];
+        }
+        case STRAIGHT_LINES {
+            return curve_index[group.straight.y + i];
+        }
+        case STRAIGHT_WINDOW_LINES {
+            return window_index[group.straight.w + i];
         }
         default {
             return erode_index[i];
@@ -644,6 +656,12 @@ fn curve_of(source: u32, k: u32) -> Curve {
         }
         case WINDOW_LINES {
             return window_curves[k];
+        }
+        case STRAIGHT_LINES {
+            return curves[group.straight.x + k];
+        }
+        case STRAIGHT_WINDOW_LINES {
+            return window_curves[group.straight.z + k];
         }
         default {
             return erode_curves[k];
@@ -743,7 +761,12 @@ fn lowered(source: u32, bin: u32, p: vec3<f32>, old: f32, rate: f32, depth: f32)
 // The floor and the weight of the inlets of the curves of one bin at a
 // texel, from the level at the start of the stroke and the coast noise. The
 // steps are those of `coast_target`.
-fn inlet_cut(source: u32, bin: u32, p: vec3<f32>, start: f32, stamp: Stamp) -> vec3<f32> {
+fn inlet_cut(lines: u32, bin: u32, p: vec3<f32>, start: f32, stamp: Stamp) -> vec3<f32> {
+    // The fjords follow the straightened lines.
+    var source = lines;
+    if stamp.inlet == FJORD {
+        source = select(STRAIGHT_LINES, STRAIGHT_WINDOW_LINES, lines == WINDOW_LINES);
+    }
     let count = index_of(source, 0u);
     let sea = f32(group.sea);
     let fjord = stamp.inlet == FJORD;
@@ -751,7 +774,7 @@ fn inlet_cut(source: u32, bin: u32, p: vec3<f32>, start: f32, stamp: Stamp) -> v
     // The bins of the ring around the bin, as in `ChannelLines::ring`.
     var side = i32(group.lines_side);
     var ring = i32(stamp.inlet_rings.x);
-    if source == WINDOW_LINES {
+    if lines == WINDOW_LINES {
         side = i32(group.window_bins);
         ring = i32(stamp.inlet_rings.y);
     }

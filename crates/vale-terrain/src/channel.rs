@@ -19,6 +19,11 @@ use crate::math::{V3, add, dot, length, scale};
 /// setting, in square kilometers.
 pub const REFERENCE_AREA_KM2: f64 = 1.0e6;
 
+/// The fjords follow the rivers straightened over this distance along each
+/// river, in kilometers on a world the size of the Earth. The distance
+/// scales with the world.
+pub const FJORD_STRAIGHT_KM: f64 = 25.0;
+
 /// The default channel width, in kilometers.
 pub const CHANNEL_WIDTH_KM: f64 = 0.6;
 
@@ -42,6 +47,9 @@ pub const PLAIN_SLOPES: (f64, f64) = (2.0e-4, 1.0e-3);
 
 /// The radius of the world of `ChannelShape::default`, in kilometers.
 const DEFAULT_WORLD_KM: f64 = 6371.0;
+
+/// `FJORD_STRAIGHT_KM` as an angle, in radians.
+pub(crate) const FJORD_STRAIGHT: f64 = FJORD_STRAIGHT_KM / DEFAULT_WORLD_KM;
 
 /// The number of 32-bit numbers of one curve in `ChannelBuffers::curves`.
 pub const CURVE_FLOATS: usize = 24;
@@ -318,6 +326,23 @@ impl ChannelLines {
     /// The curves in bins of one flow cell on each face. A face has `side`
     /// flow cells along one side. `world_km` is the radius of the world.
     pub fn faces(curves: Vec<ChannelCurve>, side: usize, world_km: f64) -> ChannelLines {
+        ChannelLines::faces_with(curves, side, |curve| reach(curve, world_km))
+    }
+
+    /// The curves in the bins of `faces`, where a bin holds the curves that
+    /// pass through it or near it, with no reach of a channel. The inlets
+    /// search the bins around a texel.
+    pub fn faces_narrow(curves: Vec<ChannelCurve>, side: usize) -> ChannelLines {
+        ChannelLines::faces_with(curves, side, |_| 0.0)
+    }
+
+    /// The curves in the bins of `faces`. `reach` gives the reach of the cut
+    /// of a curve past its line, in radians.
+    fn faces_with(
+        curves: Vec<ChannelCurve>,
+        side: usize,
+        reach: impl Fn(&ChannelCurve) -> f64,
+    ) -> ChannelLines {
         if curves.is_empty() {
             return ChannelLines::empty();
         }
@@ -326,7 +351,7 @@ impl ChannelLines {
         for (k, curve) in curves.iter().enumerate() {
             // The texel ramps are 2.5 texels at most, and a texel is not
             // larger than a cell. One more cell holds the texel centers.
-            let cells = reach(curve, world_km) / (cell * SMALLEST_STEP) + 3.5;
+            let cells = reach(curve) / (cell * SMALLEST_STEP) + 3.5;
             for face in 0..FACES {
                 let axis = face / 2;
                 let sign = if face.is_multiple_of(2) { 1.0 } else { -1.0 };
@@ -356,11 +381,26 @@ impl ChannelLines {
     /// The curves in bins of `WINDOW_BIN_CELLS` by `WINDOW_BIN_CELLS` cells
     /// of a window.
     pub fn window(curves: Vec<ChannelCurve>, window: Window, world_km: f64) -> ChannelLines {
+        ChannelLines::window_with(curves, window, |curve| reach(curve, world_km))
+    }
+
+    /// The curves in the bins of `window`, with no reach of a channel, as in
+    /// `faces_narrow`.
+    pub fn window_narrow(curves: Vec<ChannelCurve>, window: Window) -> ChannelLines {
+        ChannelLines::window_with(curves, window, |_| 0.0)
+    }
+
+    /// The curves in the bins of `window`. `reach` is as in `faces_with`.
+    fn window_with(
+        curves: Vec<ChannelCurve>,
+        window: Window,
+        reach: impl Fn(&ChannelCurve) -> f64,
+    ) -> ChannelLines {
         let side = window.cells.div_ceil(WINDOW_BIN_CELLS);
         let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
         let mut pairs = Vec::new();
         for (k, curve) in curves.iter().enumerate() {
-            let cells = reach(curve, world_km) / (cell * SMALLEST_STEP) + 3.5;
+            let cells = reach(curve) / (cell * SMALLEST_STEP) + 3.5;
             let [Some(a), Some(b), Some(c)] = curve.points.map(|p| window.place(p)) else {
                 continue;
             };

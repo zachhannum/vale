@@ -1579,17 +1579,18 @@ impl Heightmap {
         };
         // The level of a texel after the cut of the channels. The window
         // comes first. With no channel map, no river is near.
-        let lines = |x: usize, y: usize, p: V3| {
+        let lines = |x: usize, y: usize, p: V3, straight: bool| {
             lines_at(
                 channels.as_deref(),
                 window.as_deref(),
                 (face, x, y, face_size),
                 p,
+                straight,
             )
         };
         let carve = |x: usize, y: usize, fu: f64, fv: f64, old: f64, rate: f64| {
             let p = face_dir(face, fu, fv);
-            let (lines, bin) = lines(x, y, p)?;
+            let (lines, bin) = lines(x, y, p, false)?;
             Some(lines.lowered(bin, p, old, rate, &cut))
         };
         let octaves = noise_octaves(stamp.scale, self.n);
@@ -1734,7 +1735,8 @@ impl Heightmap {
                                 let value = fractal_with(p, stamp, octaves, COAST_GAIN);
                                 let lines = match stamp.inlet.kind {
                                     InletKind::None => None,
-                                    _ => lines(x, y, p),
+                                    // The fjords follow the straightened rivers.
+                                    kind => lines(x, y, p, kind == InletKind::Fjord),
                                 };
                                 // The texels of a bin share its list of curves.
                                 let lines = lines.map(|(lines, bin)| {
@@ -2481,12 +2483,14 @@ pub(crate) fn fjord_wall(p: V3, stamp: &Stamp) -> f64 {
 
 /// The channel lines and the bin of texel `x`, `y` of a face with
 /// `face_size` texels along one side, at direction `p`. The window comes
-/// first where it covers the texel.
+/// first where it covers the texel. With `straight`, the lines are the
+/// straightened lines.
 fn lines_at<'a>(
     channels: Option<&'a ChannelMap>,
     window: Option<&'a ChannelWindow>,
     (face, x, y, face_size): (usize, usize, usize, usize),
     p: V3,
+    straight: bool,
 ) -> Option<(&'a ChannelLines, usize)> {
     let in_window = window.and_then(|channels| {
         let window = channels.window();
@@ -2498,11 +2502,20 @@ fn lines_at<'a>(
         if !window.covers(u, v) {
             return None;
         }
-        let lines = channels.lines();
+        let lines = if straight {
+            channels.straight_lines()
+        } else {
+            channels.lines()
+        };
         Some((lines, lines.window_bin(0.5 * (u + 0.5), 0.5 * (v + 0.5))?))
     });
     in_window.or_else(|| {
-        let lines = channels?.lines();
+        let channels = channels?;
+        let lines = if straight {
+            channels.straight_lines()
+        } else {
+            channels.lines()
+        };
         Some((lines, lines.texel_bin(face, x, y, face_size)?))
     })
 }
@@ -5740,7 +5753,8 @@ mod tests {
             let p = map.texel_dir(face, x, y);
             let value = fractal_with(p, &plan.stamp, octaves, COAST_GAIN);
             let texel = FRAC_PI_2 / n as f64;
-            let lines = lines_at(channels, window, (face, x, y, n), p);
+            let fjord = stamp.inlet.kind == InletKind::Fjord;
+            let lines = lines_at(channels, window, (face, x, y, n), p, fjord);
             let near = lines.map(|(l, bin)| (l, inlet_curves(&plan.stamp, l, bin, texel)));
             let lines = near.as_ref().map(|(l, near)| (*l, &near[..]));
             let start = f64::from(start[y * n + x]);
@@ -5844,6 +5858,31 @@ mod tests {
         }
         assert!(face_levels(&changed) == face_levels(&kept));
         assert!(face_levels(&changed) != face_levels(&plain));
+    }
+
+    #[test]
+    fn fjords_follow_the_straightened_lines_and_rias_do_not() {
+        let land = valley_land(256);
+        let lines = || channel_map(&CoarseHeights::new(&land), 6371.0);
+        let full = Arc::new(lines());
+        let bare = Arc::new(lines().without_straight_lines());
+        for kind in [InletKind::Ria, InletKind::Fjord] {
+            let stamp = inlet_stamp(kind, -25.0, 0.2);
+            let after = |channels: Option<Arc<ChannelMap>>| {
+                let mut map = valley_land(256);
+                map.set_channels(channels);
+                map.stamp(&stamp);
+                face_levels(&map)
+            };
+            let (with, without) = (after(Some(full.clone())), after(Some(bare.clone())));
+            match kind {
+                InletKind::Fjord => {
+                    assert!(with != without);
+                    assert!(without == after(None));
+                }
+                _ => assert!(with == without),
+            }
+        }
     }
 
     #[test]
