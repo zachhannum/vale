@@ -1012,7 +1012,10 @@ fn upload_channels_reaches_the_shader() {
     let difference = carved.iter().zip(&cpu_levels).map(|(a, b)| a.abs_diff(*b));
     assert!(difference.max().unwrap() <= TOLERANCE);
 
-    map.upload_channels(&gpu.queue, &ChannelMap::empty(ChannelMap::size_for(n)));
+    map.upload_channels(
+        &gpu.queue,
+        &Arc::new(ChannelMap::empty(ChannelMap::size_for(n))),
+    );
     assert!(carve() == carved);
 }
 
