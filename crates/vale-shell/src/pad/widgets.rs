@@ -7,7 +7,7 @@ use eframe::egui_wgpu::wgpu;
 use super::icons::{self, Icon};
 use super::metrics::{PAD, TOUCH};
 use super::{motion, theme};
-use crate::backdrop::{card_shape, marker, paint_rect};
+use crate::backdrop::{card_shape, clear_shape, marker, paint_rect};
 
 /// A control that a finger can hit, as the last frame drew it.
 #[derive(Clone, Debug, PartialEq)]
@@ -173,6 +173,17 @@ pub fn slide_thumb(ui: &egui::Ui, id: egui::Id, span: egui::Rangef, rect: Rect) 
     Rect::from_x_y_ranges(x(left)..=x(right), rect.y_range())
 }
 
+/// Puts the thumb of `slide_thumb` at `rect`, as when it follows a finger.
+/// After that, it slides from `rect`.
+pub fn follow_thumb(ui: &egui::Ui, id: egui::Id, span: egui::Rangef, rect: Rect) -> Rect {
+    let ctx = ui.ctx();
+    let width = span.span().max(1.0);
+    let at = |x: f32| (x - span.min) / width;
+    motion::set(ctx, id.with("left"), at(rect.left()));
+    motion::set(ctx, id.with("right"), at(rect.right()));
+    rect
+}
+
 /// The padding at the left and the right of the rows of a popover.
 pub const POPOVER_PAD: f32 = 16.0;
 
@@ -183,6 +194,63 @@ pub fn popover_divider(ui: &egui::Ui) {
     let line = [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)];
     ui.painter()
         .line_segment(line, egui::Stroke::new(1.0, theme::divider()));
+}
+
+/// The move of a press, in points, at which a widget in a list takes the
+/// drag or leaves it to the list. It is less than the move at which egui
+/// starts a drag, so with small moves the list has not started to scroll.
+const DECIDE: f32 = 4.0;
+
+/// Lets a widget in a scrolling list take a drag in some directions only.
+/// The widget senses clicks, so egui gives a drag on it to the list, which
+/// scrolls with its own motion and momentum, as a drag between the widgets
+/// does. When a press that egui gave to the widget moves `DECIDE` points,
+/// `takes` tells, from the move, if the drag belongs to the widget. If it
+/// does, the widget takes the drag from the list, and `resp.dragged()` and
+/// `resp.drag_stopped()` work as for a widget that senses drags, from the
+/// next frame on. Each press decides one time. Returns true in the frame
+/// that the widget takes the drag.
+pub fn take_drag(ui: &egui::Ui, resp: &Response, takes: impl FnOnce(egui::Vec2) -> bool) -> bool {
+    if !resp.enabled() || resp.dragged() {
+        return false;
+    }
+    let (down, start, origin, pos) = ui.input(|i| {
+        let p = &i.pointer;
+        (
+            p.primary_down(),
+            p.press_start_time(),
+            p.press_origin(),
+            p.latest_pos(),
+        )
+    });
+    let (Some(start), Some(origin), Some(pos)) = (start, origin, pos) else {
+        return false;
+    };
+    // egui forgets the widget of a press when the press moves far, so the
+    // widget notes the press in its first frame, before it moves.
+    let (pressed, decided) = (resp.id.with("pressed"), resp.id.with("decided"));
+    if resp.is_pointer_button_down_on() && pos.distance(origin) < DECIDE {
+        ui.data_mut(|d| d.insert_temp(pressed, start));
+    }
+    let moved = pos - origin;
+    let ours = ui.data(|d| d.get_temp::<f64>(pressed)) == Some(start);
+    if !down || !ours || moved.length() < DECIDE {
+        return false;
+    }
+    if ui.data(|d| d.get_temp::<f64>(decided)) == Some(start) {
+        return false;
+    }
+    ui.data_mut(|d| d.insert_temp(decided, start));
+    let take = takes(moved);
+    if take {
+        ui.ctx().set_dragged_id(resp.id);
+    }
+    take
+}
+
+/// True if the move of a press is more to the side than up or down.
+pub fn sideways(moved: egui::Vec2) -> bool {
+    moved.x.abs() > moved.y.abs()
 }
 
 /// A rectangle that takes a tap and a drag.
@@ -252,29 +320,214 @@ pub fn segments(
             rect
         })
         .collect();
-    if let Some(&rect) = rects.get(active) {
-        let id = ui.id().with(("segments", items));
-        let thumb =
-            slide_thumb(ui, id, egui::Rangef::new(card.left(), left), rect).shrink(HIGHLIGHT_INSET);
-        ui.painter()
-            .rect_filled(thumb, theme::capsule(thumb), theme::raise());
-    }
-    let mut chosen = None;
-    for (index, (&(label, enabled), &rect)) in items.iter().zip(&rects).enumerate() {
-        let on = index == active;
-        let resp = hit(ui, controls, rect, label, Sense::click(), enabled, Some(on));
-        fill(ui, rect, &resp, false);
-        let color = fade(if on { theme::TEXT } else { theme::MUTE }, enabled);
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
+    let segments: Vec<Segment> = items
+        .iter()
+        .zip(&rects)
+        .map(|(&(label, enabled), &rect)| Segment {
             label,
-            theme::body(),
+            name: label,
+            touch: rect,
+            thumb: rect.shrink(HIGHLIGHT_INSET),
+            enabled,
+        })
+        .collect();
+    let id = ui.id().with(("segments", items));
+    segment_control(
+        ui,
+        controls,
+        id,
+        None,
+        &segments,
+        theme::body(),
+        Some(active),
+    )
+}
+
+/// The time of the change of a knob or a thumb to glass and back, in
+/// seconds.
+pub const GLASS_TIME: f32 = 0.16;
+
+/// A held knob or thumb at `rect` as clear Liquid Glass, over the panel of
+/// `ui`, with the fill `rest` of the control at rest faded in by `1 - t` on
+/// top.
+pub fn glass_knob(
+    ui: &egui::Ui,
+    id: egui::Id,
+    format: wgpu::TextureFormat,
+    rect: Rect,
+    rest: Color32,
+    t: f32,
+) {
+    let ctx = ui.ctx();
+    let to_screen = ctx
+        .layer_transform_to_global(ui.layer_id())
+        .unwrap_or_default();
+    let rect = to_screen * rect;
+    let layer = egui::LayerId::new(egui::Order::Tooltip, id.with("glass knob"));
+    let painter = ctx.layer_painter(layer);
+    let radius = CornerRadius::same(theme::capsule(rect).round() as u8);
+    painter.add(marker(egui::Order::Tooltip, rect));
+    painter.add(theme::shadow().as_shape(rect, radius));
+    painter.add(clear_shape(format, rect, radius, ctx.pixels_per_point()));
+    if t < 1.0 {
+        painter.rect_filled(rect, radius, rest.gamma_multiply(1.0 - t));
+    }
+}
+
+/// One choice of a segmented control.
+pub struct Segment<'a> {
+    pub label: &'a str,
+    /// The control name.
+    pub name: &'a str,
+    /// The touch area.
+    pub touch: Rect,
+    /// The place of the thumb when the choice is active.
+    pub thumb: Rect,
+    pub enabled: bool,
+}
+
+/// The track of a control at `rect`, on the layer of `ui`: a capsule of
+/// glass with a light fill, or the fill of a track if the cards are not
+/// glass.
+pub fn paint_glass_track(ui: &egui::Ui, rect: Rect) {
+    let radius = theme::capsule(rect);
+    let glass = backdrop(ui.ctx());
+    if let Some(format) = glass {
+        let transform = ui
+            .ctx()
+            .layer_transform_to_global(ui.layer_id())
+            .unwrap_or_default();
+        let corners = CornerRadius::same(radius.round() as u8);
+        let pixels = ui.ctx().pixels_per_point();
+        let mut callback = card_shape(format, transform * rect, corners, pixels, None);
+        callback.rect = rect;
+        ui.painter().add(callback);
+    }
+    let fill = match glass {
+        Some(_) => theme::glass_track(),
+        None => theme::track(),
+    };
+    ui.painter().rect_filled(rect, radius, fill);
+}
+
+/// How much the thumb of a segmented control grows while it is held, as a
+/// part of its height: along the track, and across it.
+const THUMB_GROW: egui::Vec2 = vec2(0.25, 0.6);
+
+/// A segmented control: the track at `track`, if any, the choices, and a
+/// thumb under the active choice. A tap on a choice slides the thumb to it.
+/// While a finger holds the thumb, it grows into a pill of clear glass. A
+/// drag to the side that starts on the thumb moves the thumb, and at the end
+/// of the drag, the choice below the thumb becomes the choice. Returns the
+/// choice that the user made.
+pub fn segment_control(
+    ui: &egui::Ui,
+    controls: &mut Controls,
+    id: egui::Id,
+    track: Option<Rect>,
+    items: &[Segment],
+    font: egui::FontId,
+    active: Option<usize>,
+) -> Option<usize> {
+    if let Some(track) = track {
+        paint_glass_track(ui, track);
+    }
+    let active = active.filter(|&i| i < items.len());
+    let resps: Vec<Response> = items
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let on = active == Some(i);
+            hit(
+                ui,
+                controls,
+                s.touch,
+                s.name,
+                Sense::click(),
+                s.enabled,
+                Some(on),
+            )
+        })
+        .collect();
+
+    let mut chosen = None;
+    let mut target = active;
+    if let Some(a) = active {
+        let resp = &resps[a];
+        take_drag(ui, resp, sideways);
+        let first = items[0].thumb.center().x;
+        let last = items[items.len() - 1].thumb.center().x;
+        let ends = egui::Rangef::new(first.min(last), first.max(last));
+        // The choice nearest to the place `x` of the finger.
+        let near = |x: f32| {
+            (0..items.len())
+                .filter(|&i| items[i].enabled || i == a)
+                .min_by(|&i, &j| {
+                    let d = |k: usize| (items[k].thumb.center().x - x).abs();
+                    d(i).total_cmp(&d(j))
+                })
+                .unwrap_or(a)
+        };
+        // The place of the finger along the track in the last frame of the
+        // drag. The frame where the drag ends can have no place.
+        let drag_id = id.with("drag");
+        let span = track
+            .unwrap_or_else(|| items.iter().fold(Rect::NOTHING, |r, s| r.union(s.thumb)))
+            .x_range();
+        let dragged = resp.dragged();
+        let held = dragged || resp.is_pointer_button_down_on();
+        let thumb = match resp.interact_pointer_pos().filter(|_| dragged) {
+            Some(p) => {
+                let x = ends.clamp(p.x);
+                ui.data_mut(|d| d.insert_temp(drag_id, x));
+                let n = near(x);
+                target = Some(n);
+                let size = items[n].thumb.size();
+                let rect = Rect::from_center_size(pos2(x, items[n].thumb.center().y), size);
+                follow_thumb(ui, id, span, rect)
+            }
+            None => {
+                if resp.drag_stopped() {
+                    let x = ui.data_mut(|d| d.remove_temp::<f32>(drag_id));
+                    if let Some(n) = x.map(near).filter(|&n| n != a) {
+                        chosen = Some(n);
+                        target = Some(n);
+                    }
+                }
+                let goal = target.map_or(items[a].thumb, |n| items[n].thumb);
+                slide_thumb(ui, id, span, goal)
+            }
+        };
+        let t = ui
+            .ctx()
+            .animate_bool_with_time(id.with("glass"), held, GLASS_TIME);
+        let rect = thumb.expand2(THUMB_GROW * thumb.height() * t / 2.0);
+        match backdrop(ui.ctx()).filter(|_| t > 0.0) {
+            Some(format) => glass_knob(ui, id, format, rect, theme::raise(), t),
+            None => {
+                ui.painter()
+                    .rect_filled(rect, theme::capsule(rect), theme::raise());
+            }
+        }
+    }
+
+    for (i, (s, resp)) in items.iter().zip(&resps).enumerate() {
+        if resp.clicked() && active != Some(i) {
+            chosen = Some(i);
+        }
+        // The label below the thumb is bright, also during a drag.
+        let on = target == Some(i);
+        let mut color = fade(if on { theme::TEXT } else { theme::MUTE }, s.enabled);
+        if !on && resp.is_pointer_button_down_on() {
+            color = color.gamma_multiply(0.5);
+        }
+        ui.painter().text(
+            s.thumb.center(),
+            Align2::CENTER_CENTER,
+            s.label,
+            font.clone(),
             color,
         );
-        if resp.clicked() && !on {
-            chosen = Some(index);
-        }
     }
     chosen
 }
@@ -338,8 +591,6 @@ pub fn small_segments_named(
     (labels, names): (&[&str], &[&str]),
     active: usize,
 ) -> Option<usize> {
-    let painter = ui.painter();
-    painter.rect_filled(rect, theme::capsule(rect), theme::track());
     let inner = rect.shrink(SMALL_TRACK_PAD);
     let total: f32 = labels
         .iter()
@@ -356,36 +607,31 @@ pub fn small_segments_named(
             item
         })
         .collect();
-    if let Some(&item) = items.get(active) {
-        let id = ui.id().with(("small-segments", names));
-        let thumb = slide_thumb(ui, id, rect.x_range(), item);
-        ui.painter()
-            .rect_filled(thumb, theme::capsule(thumb), theme::raise());
-    }
-    let mut chosen = None;
-    for (i, (label, &item)) in labels.iter().zip(&items).enumerate() {
-        let w = item.width();
-        let touch = Rect::from_center_size(item.center(), vec2(w, item.height().max(TOUCH)));
-        let on = i == active;
-        let name = names.get(i).unwrap_or(label);
-        let resp = hit(ui, controls, touch, name, Sense::click(), true, Some(on));
-        if !on && resp.is_pointer_button_down_on() {
-            ui.painter()
-                .rect_filled(item, theme::capsule(item), theme::raise());
-        }
-        let color = if on { theme::TEXT } else { theme::MUTE };
-        ui.painter().text(
-            item.center(),
-            Align2::CENTER_CENTER,
-            *label,
-            small_segment_font(),
-            color,
-        );
-        if resp.clicked() && !on {
-            chosen = Some(i);
-        }
-    }
-    chosen
+    let segments: Vec<Segment> = labels
+        .iter()
+        .zip(&items)
+        .enumerate()
+        .map(|(i, (label, &item))| Segment {
+            label,
+            name: names.get(i).unwrap_or(label),
+            touch: Rect::from_center_size(
+                item.center(),
+                vec2(item.width(), item.height().max(TOUCH)),
+            ),
+            thumb: item,
+            enabled: true,
+        })
+        .collect();
+    let id = ui.id().with(("small-segments", names));
+    segment_control(
+        ui,
+        controls,
+        id,
+        Some(rect),
+        &segments,
+        small_segment_font(),
+        Some(active),
+    )
 }
 
 /// The width of a menu button with this text.

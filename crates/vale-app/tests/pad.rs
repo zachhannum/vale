@@ -14608,23 +14608,38 @@ fn open_label_text(h: &mut Pad) -> vale_store::LayerId {
 fn tap_bar(h: &mut Pad, name: &str) {
     use vale_app::ui::new_feature::keyboard_top;
     use vale_app::ui::pad::label_text::BAR;
+    use vale_app::ui::pad::value::{FIELDS, FUNCTIONS_TAB, OPERATORS_TAB, bar_name};
     for i in 0..32 {
         if control(h, name).is_some_and(|r| r.width() >= 40.0) {
             break;
         }
         let screen = h.state().pad.rects.unwrap().screen;
         let y = keyboard_top(screen) - BAR / 2.0;
-        // Forward first, and then back.
+        // Forward first, and then back. A drag that starts on the thumb of
+        // the tabs moves the thumb, so the drags start beside it.
         let by = vec2(screen.width() * 0.5, 0.0);
+        let tabs = [FIELDS, FUNCTIONS_TAB, OPERATORS_TAB].map(bar_name);
+        let thumb = tabs
+            .iter()
+            .find(|t| toggled(h, t) == Some(true))
+            .and_then(|t| control(h, t));
         let (from, to) = match i < 16 {
-            true => (
-                pos2(screen.right() - 30.0, y),
-                pos2(screen.right() - 30.0, y) - by,
-            ),
-            false => (
-                pos2(screen.left() + 30.0, y),
-                pos2(screen.left() + 30.0, y) + by,
-            ),
+            true => {
+                let from = pos2(screen.right() - 30.0, y);
+                (from, from - by)
+            }
+            false => {
+                let left = screen.left() + 30.0;
+                let x = thumb.map_or(left, |r| {
+                    if r.x_range().contains(left) {
+                        r.right() + 10.0
+                    } else {
+                        left
+                    }
+                });
+                let from = pos2(x, y);
+                (from, from + by)
+            }
         };
         drag(h, from, to, None);
     }
@@ -24371,6 +24386,72 @@ fn the_style_section_sets_the_reference_scale() {
         );
         assert_eq!(reference(&h), Some(current.round()), "{what}");
     }
+}
+
+/// Opens the range page of the height layer, with the segmented control
+/// of its modes.
+fn open_range(h: &mut Pad) {
+    use vale_app::ui::pad::height_range::RANGE;
+    open_height(h);
+    scroll_to(h, RANGE);
+    tap(h, RANGE);
+    h.run_steps(3);
+}
+
+#[test]
+fn a_drag_of_the_thumb_of_a_segmented_control_chooses_the_segment_below_it() {
+    use vale_app::ui::pad::height_range::MODES;
+    let mut h = painted_pad(BOARDS[0]);
+    open_range(&mut h);
+    assert_eq!(toggled(&h, MODES[0]), Some(true));
+    let from = control(&h, MODES[0]).unwrap().center();
+    let to = control(&h, MODES[1]).unwrap().center();
+    touch(&mut h, egui::TouchPhase::Start, from, None);
+    h.step();
+    for i in 1..=6 {
+        touch(
+            &mut h,
+            egui::TouchPhase::Move,
+            from.lerp(to, i as f32 / 6.0),
+            None,
+        );
+        h.step();
+    }
+    // The choice changes only at the end of the drag.
+    assert_eq!(toggled(&h, MODES[0]), Some(true));
+    touch(&mut h, egui::TouchPhase::End, to, None);
+    h.run_steps(3);
+    assert_eq!(toggled(&h, MODES[1]), Some(true));
+}
+
+#[test]
+#[ignore = "gpu"]
+fn manual_the_glass_thumb_of_a_dragged_segmented_control() {
+    use vale_app::ui::pad::height_range::MODES;
+    let mut h = gpu_pad(BOARDS[0]);
+    open_range(&mut h);
+    screenshot::save(&mut h, "segments-rest");
+    let from = control(&h, MODES[0]).unwrap().center();
+    let to = control(&h, MODES[1]).unwrap().center();
+    touch(&mut h, egui::TouchPhase::Start, from, None);
+    h.step();
+    screenshot::save(&mut h, "segments-held");
+    for i in 1..=3 {
+        touch(
+            &mut h,
+            egui::TouchPhase::Move,
+            from.lerp(to, i as f32 / 6.0),
+            None,
+        );
+        h.step();
+    }
+    h.run_steps(2);
+    screenshot::save(&mut h, "segments-drag");
+    touch(&mut h, egui::TouchPhase::Move, to, None);
+    h.step();
+    touch(&mut h, egui::TouchPhase::End, to, None);
+    h.run_steps(30);
+    screenshot::save(&mut h, "segments-chosen");
 }
 
 #[test]

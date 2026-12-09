@@ -8,8 +8,7 @@ use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, pos2, vec2};
 
 use super::metrics::TOUCH;
 use super::theme;
-use super::widgets::{Controls, PANEL_ROW, backdrop, fade, hit, push};
-use crate::backdrop::{clear_shape, marker};
+use super::widgets::{Controls, GLASS_TIME, PANEL_ROW, backdrop, fade, glass_knob, hit, push};
 
 /// The height of the back of a stepper.
 const HEIGHT: f32 = 36.0;
@@ -23,8 +22,6 @@ const HELD_ACROSS: f32 = 1.5;
 const HELD_ALONG: f32 = 1.4;
 /// How much thicker the track looks through the held knob.
 const LENS: f32 = 1.35;
-/// The time of the change of the knob to glass and back, in seconds.
-const GLASS_TIME: f32 = 0.16;
 
 /// The space from each end of `track` to the center of the knob at that
 /// end: half the thickness of the track.
@@ -479,31 +476,6 @@ fn clip_polygon(points: &[Pos2], rect: Rect) -> Vec<Pos2> {
     out
 }
 
-/// The held knob at `rect` as a card of Liquid Glass, over the panel of
-/// `ui`, with the solid knob at rest faded in by `1 - t` on top.
-fn paint_glass_knob(
-    ui: &egui::Ui,
-    id: egui::Id,
-    format: eframe::egui_wgpu::wgpu::TextureFormat,
-    rect: Rect,
-    t: f32,
-) {
-    let ctx = ui.ctx();
-    let to_screen = ctx
-        .layer_transform_to_global(ui.layer_id())
-        .unwrap_or_default();
-    let rect = to_screen * rect;
-    let layer = egui::LayerId::new(egui::Order::Tooltip, id.with("glass knob"));
-    let painter = ctx.layer_painter(layer);
-    let radius = egui::CornerRadius::same(theme::capsule(rect).round() as u8);
-    painter.add(marker(egui::Order::Tooltip, rect));
-    painter.add(theme::shadow().as_shape(rect, radius));
-    painter.add(clear_shape(format, rect, radius, ctx.pixels_per_point()));
-    if t < 1.0 {
-        painter.rect_filled(rect, radius, theme::TEXT.gamma_multiply(1.0 - t));
-    }
-}
-
 /// The track, its filled part, the marks of the values at `marks`, and the
 /// knob at `at`. `at` and `marks` are places along the track: x, or y for a
 /// `vertical` track, which fills from the bottom. A track that is not
@@ -621,7 +593,14 @@ fn knob_at(ui: &egui::Ui, id: egui::Id, track: Rect, at: f32, vertical: bool, t:
     };
     let glass = if t > 0.0 { backdrop(ui.ctx()) } else { None };
     if let Some(format) = glass {
-        paint_glass_knob(ui, id, format, Rect::from_center_size(knob, size), t);
+        glass_knob(
+            ui,
+            id,
+            format,
+            Rect::from_center_size(knob, size),
+            theme::TEXT,
+            t,
+        );
         return;
     }
     let shape = capsule_points(knob, along, across, vertical);

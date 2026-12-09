@@ -835,6 +835,7 @@ The chrome moves on springs, as iPadOS moves its controls. A spring moves a valu
 - A form grows and fades in as a menu does, from the middle of its card, and it closes as a menu does. On a compact screen, the sheet of a form slides up from the bottom edge and slides down when it closes. The dark fill below a form fades in and out.
 - A button, a chip, a pill, or a tile shrinks to 96 percent of its size under a finger. A wide control shrinks by the same distance as a control of 160 points.
 - The thumb of a segmented control or a switch slides to the new choice.
+- While a finger holds the thumb of a segmented control, the thumb grows into a pill of clear glass. A drag to the side that starts on the thumb moves it, and at the end of the drag the choice below it becomes the choice. Clear glass, as on the knob of a held slider, keeps the colors of the canvas and has no blur. Its rim is 0.4 times the radius of its corners, so its middle is flat and the labels below it stay easy to read. The track of a segmented control is glass too, with a light fill.
 - A row that you swipe snaps open or shut at the speed of the finger. During a reorder of the layers, the other rows move aside on springs.
 - The globe, the flat view, the pen strokes, and the map frames do not move on springs.
 

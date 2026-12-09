@@ -1,8 +1,9 @@
 //! The glass of the cards of the iPad layout.
 //!
 //! A card puts a marker in the paint jobs. At the marker, egui ends its
-//! render pass, and the hook copies the frame drawn so far and gives the
-//! copy a light blur. Then each card draws the copy through its glass.
+//! render pass, and the hook copies the frame drawn so far and gives a
+//! second copy a light blur. Then each card draws the blurred copy through
+//! its glass, and clear glass draws the sharp copy.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,11 +44,13 @@ struct Instance {
 /// The textures of one screen size.
 struct Targets {
     size: [u32; 2],
-    /// The copy of the frame, and the target of the first blur pass.
+    /// The sharp copy of the frame.
+    sharp: wgpu::TextureView,
+    /// The blurred copy, and the target of the first blur pass.
     copy: [wgpu::TextureView; 2],
-    /// The two blur passes. The first reads `copy[0]`.
+    /// The two blur passes. The first reads `sharp`.
     passes: [wgpu::BindGroup; 2],
-    /// Reads the blurred copy.
+    /// Reads the blurred copy and the sharp copy.
     from_blur: wgpu::BindGroup,
 }
 
@@ -62,7 +65,7 @@ struct Pipelines {
 struct State {
     pixels_per_point: f32,
     targets: Option<Targets>,
-    /// True when the copy holds a blur of this frame.
+    /// True when the copies hold this frame.
     captured: bool,
 }
 
@@ -205,6 +208,14 @@ impl Backdrop {
                     2,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 ),
+                entry(
+                    3,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
             ],
         });
         let globals = [0; 3].map(|_| {
@@ -258,11 +269,14 @@ impl Shared {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The bind group of the values `globals`, the texture `view` that a
+    /// pass reads, and the sharp copy `sharp`.
     fn bind(
         &self,
         device: &wgpu::Device,
         globals: usize,
         view: &wgpu::TextureView,
+        sharp: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("backdrop"),
@@ -279,6 +293,10 @@ impl Shared {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(sharp),
                 },
             ],
         })
@@ -303,14 +321,16 @@ impl Shared {
             });
             texture.create_view(&wgpu::TextureViewDescriptor::default())
         };
+        let sharp = view(size);
         let copy = [view(size), view(size)];
         Targets {
             size,
             passes: [
-                self.bind(device, 1, &copy[0]),
-                self.bind(device, 2, &copy[1]),
+                self.bind(device, 1, &sharp, &sharp),
+                self.bind(device, 2, &copy[1], &sharp),
             ],
-            from_blur: self.bind(device, 0, &copy[0]),
+            from_blur: self.bind(device, 0, &copy[0], &sharp),
+            sharp,
             copy,
         }
     }
@@ -368,9 +388,9 @@ impl egui_wgpu::BackdropHook for Hook {
         let pixels_per_point = state.pixels_per_point;
         shared.resize(device, queue, &mut state, size, pixels_per_point);
         let targets = state.targets.as_ref().expect("set above");
-        let from_frame = shared.bind(device, 0, frame);
+        let from_frame = shared.bind(device, 0, frame, frame);
         let steps = [
-            (&pipelines.copy, &from_frame, &targets.copy[0]),
+            (&pipelines.copy, &from_frame, &targets.sharp),
             (&pipelines.blur, &targets.passes[0], &targets.copy[1]),
             (&pipelines.blur, &targets.passes[1], &targets.copy[0]),
         ];
@@ -403,6 +423,11 @@ pub struct CardCallback {
     /// The index of the card in the buffer of this frame.
     index: AtomicU32,
 }
+
+/// The radius of the curve of the rim of clear glass, as a part of the
+/// radius of its corners. The middle of clear glass is flat, so the content
+/// below it stays easy to read.
+const CLEAR_RIM: f32 = 0.4;
 
 /// The distance in points over which a card and its capsule join.
 /// It is `JOIN` in `backdrop.wgsl`.
@@ -441,6 +466,7 @@ fn glass_shape(
 ) -> egui::PaintCallback {
     let center = rect.center() * pixels_per_point;
     let half = rect.size() * 0.5 * pixels_per_point;
+    let rim = if clear { CLEAR_RIM } else { 1.0 };
     let radii = [radius.nw, radius.ne, radius.sw, radius.se];
     let callback = CardCallback {
         format,
@@ -449,7 +475,7 @@ fn glass_shape(
             radii: radii.map(|r| f32::from(r) * pixels_per_point),
             glass: [
                 pixels_per_point,
-                f32::from(radii.into_iter().max().unwrap_or(0)) * pixels_per_point,
+                f32::from(radii.into_iter().max().unwrap_or(0)) * pixels_per_point * rim,
                 f32::from(u8::from(clear)),
                 0.0,
             ],
