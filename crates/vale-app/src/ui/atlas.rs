@@ -56,7 +56,7 @@ fn paper(page: &PageRecord) -> Color32 {
     let [r, g, b] = page.paper;
     Color32::from_rgb(r, g, b)
 }
-const ACCENT: Color32 = Color32::from_rgb(69, 196, 168);
+const ACCENT: Color32 = super::pad::theme::ACCENT;
 /// The color of the snap guides.
 const GUIDE: Color32 = Color32::from_rgb(240, 70, 160);
 /// The smallest and the largest side of a page, in millimeters.
@@ -3654,11 +3654,11 @@ fn selection(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) 
         return;
     }
     let painter = ui.painter();
-    let stroke = egui::Stroke::new(2.0, ACCENT);
+    let stroke = egui::Stroke::new(2.0, super::pad::theme::OUTLINE);
     if let Some(Drag::Box(start) | Drag::Draw(start)) = state.atlas.drag {
         let rect = Rect::from_two_pos(start, state.atlas.drag_last);
-        let fill = ACCENT.gamma_multiply(0.15);
-        painter.rect(rect, 0.0, fill, stroke, egui::StrokeKind::Inside);
+        let (line, fill) = super::pad::theme::marquee();
+        painter.rect(rect, 0.0, fill, line, egui::StrokeKind::Inside);
     }
     match state.atlas.selection {
         AtlasSelection::None => {}
@@ -3694,7 +3694,7 @@ fn selection(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) 
                 ui.painter_at(area).add(veil(frame, place, area));
             }
             let stroke = if entered {
-                egui::Stroke::new(3.0, ACCENT)
+                egui::Stroke::new(3.0, super::pad::theme::OUTLINE)
             } else {
                 stroke
             };
@@ -3727,7 +3727,12 @@ fn selection(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) 
             for (handle, center) in shown {
                 let on = matches!(handle, Handle::Vertex(v) if state.atlas.vertices.contains(&v));
                 if on {
-                    painter.circle(center, HANDLE_RADIUS + 2.0, Color32::WHITE, stroke);
+                    painter.circle(
+                        center,
+                        HANDLE_RADIUS + 2.0,
+                        Color32::WHITE,
+                        egui::Stroke::new(2.0, ACCENT),
+                    );
                 } else {
                     painter.circle(center, HANDLE_RADIUS, ACCENT, dark);
                 }

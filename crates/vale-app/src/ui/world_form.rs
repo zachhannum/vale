@@ -407,7 +407,7 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
         if new {
             ui.add_space(BUTTON_GAP);
             let enabled = form.world().is_some() && !busy;
-            if widgets::button_row(ui, controls, CREATE, enabled).clicked() {
+            if widgets::accent_row(ui, controls, CREATE, enabled).clicked() {
                 did = Did::Create;
             }
         }

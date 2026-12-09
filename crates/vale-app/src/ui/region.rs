@@ -120,8 +120,7 @@ pub fn paint(painter: &egui::Painter, state: &AppState) {
     else {
         return;
     };
-    let ring = egui::Stroke::new(2.0, theme::ACCENT);
-    let fill = theme::ACCENT.gamma_multiply(0.15);
+    let (ring, fill) = theme::marquee();
     painter.rect(
         drag_rect(start, end),
         0.0,

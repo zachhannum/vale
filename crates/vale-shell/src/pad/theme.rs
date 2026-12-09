@@ -14,7 +14,24 @@ pub const MUTE: Color32 = Color32::from_rgb(216, 220, 226);
 /// The color of a text that warns. Over the glass of a white canvas, it has
 /// a contrast of 4.5 to 1.
 pub const WARN: Color32 = Color32::from_rgb(250, 216, 152);
+/// The accent color: the system blue of iOS in dark mode, on iOS.
+#[cfg(target_os = "ios")]
+pub const ACCENT: Color32 = Color32::from_rgb(10, 132, 255);
+#[cfg(not(target_os = "ios"))]
 pub const ACCENT: Color32 = Color32::from_rgb(69, 196, 168);
+/// The outline of a selection on the canvas. The gray shows on a dark canvas
+/// and on a light canvas.
+pub const OUTLINE: Color32 = Color32::from_rgb(160, 166, 174);
+/// A light accent color, for the lens of a slider knob.
+#[cfg(target_os = "ios")]
+pub const ACCENT_LIT: Color32 = Color32::from_rgb(100, 180, 255);
+#[cfg(not(target_os = "ios"))]
+pub const ACCENT_LIT: Color32 = Color32::from_rgb(110, 226, 200);
+/// The color of a text or an icon on the accent color.
+#[cfg(target_os = "ios")]
+pub const ON_ACCENT: Color32 = Color32::WHITE;
+#[cfg(not(target_os = "ios"))]
+pub const ON_ACCENT: Color32 = CANVAS;
 /// The corner radius of a card, a menu, a popover, a sheet, and the dock. A
 /// card with a short side under two times this radius is a capsule.
 pub const CARD_RADIUS: f32 = 28.0;
@@ -81,6 +98,19 @@ pub fn menu() -> Color32 {
 /// The fill of a selected control.
 pub fn raise() -> Color32 {
     Color32::from_white_alpha(33)
+}
+
+/// The fill of a picked row and of a control that is on.
+pub fn pick() -> Color32 {
+    Color32::from_white_alpha(56)
+}
+
+/// The outline and the fill of a box that a drag draws on the canvas.
+pub fn marquee() -> (egui::Stroke, Color32) {
+    (
+        egui::Stroke::new(1.5, OUTLINE),
+        OUTLINE.gamma_multiply(0.18),
+    )
 }
 
 pub fn track() -> Color32 {

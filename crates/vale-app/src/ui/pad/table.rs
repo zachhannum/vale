@@ -176,7 +176,7 @@ pub fn page(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
                 let size = vec2(total, ROW_HEIGHT);
                 let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                 if selection.contains(&uuid) {
-                    let tint = theme::ACCENT.gamma_multiply(0.22);
+                    let tint = theme::pick();
                     let back = row.shrink2(vec2(0.0, HIGHLIGHT_INSET));
                     ui.painter()
                         .rect_filled(back, theme::row_radius(back), tint);

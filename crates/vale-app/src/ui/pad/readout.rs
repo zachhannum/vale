@@ -256,13 +256,13 @@ pub(super) fn view_button(
     let inner = rect.shrink(widgets::HIGHLIGHT_INSET);
     let radius = widgets::control_radius(inner);
     if open {
-        let fill = theme::ACCENT.gamma_multiply(0.3);
+        let fill = theme::pick();
         painter.rect_filled(inner, radius, fill);
     }
     if resp.is_pointer_button_down_on() {
         painter.rect_filled(inner, radius, theme::raise());
     }
-    let color = if open { theme::ACCENT } else { theme::MUTE };
+    let color = if open { theme::TEXT } else { theme::MUTE };
     let icon = if flat { Icon::Map } else { Icon::World };
     icons::paint(painter, rect, icon, widgets::ICON, color);
     if resp.clicked() {

@@ -2281,7 +2281,7 @@ fn projection_tab(
         .presets()
         .iter()
         .any(|p| p.name == state.atlas.preset_name);
-    if widgets::button_row(ui, controls, DELETE_PROJECTION, saved).clicked() {
+    if widgets::button_row_in(ui, controls, DELETE_PROJECTION, saved, theme::WARN).clicked() {
         atlas::delete_preset(state);
     }
 }

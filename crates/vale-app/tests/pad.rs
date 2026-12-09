@@ -16076,12 +16076,12 @@ fn the_selection_shows_in_each_tool() {
     select_layer(&mut h, picks.polygon.layer);
     h.state_mut().feature_selection = vec![picks.polygon];
     h.run_steps(2);
-    // The wide line in the accent color on the outline.
+    // The wide gray line on the outline.
     let highlight = |h: &Pad| {
         painted_shapes(h).iter().any(|s| {
             matches!(s, egui::Shape::Path(p)
                 if p.stroke.width == 3.0
-                    && p.stroke.color == egui::epaint::ColorMode::Solid(theme::ACCENT))
+                    && p.stroke.color == egui::epaint::ColorMode::Solid(theme::OUTLINE))
         })
     };
     assert!(highlight(&h), "the Select tool");

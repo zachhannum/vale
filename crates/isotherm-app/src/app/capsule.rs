@@ -493,14 +493,14 @@ fn accent(
     let left = rect.center().x - (text_width + icon_width) / 2.0;
     if let Some(icon) = icon {
         let at = Rect::from_min_size(pos2(left, rect.center().y - ICON / 2.0), vec2(ICON, ICON));
-        icons::paint(ui.painter(), at, icon, ICON, theme::CANVAS);
+        icons::paint(ui.painter(), at, icon, ICON, theme::ON_ACCENT);
     }
     ui.painter().text(
         pos2(left + icon_width, rect.center().y),
         Align2::LEFT_CENTER,
         name,
         theme::body(),
-        theme::CANVAS,
+        theme::ON_ACCENT,
     );
     resp
 }

@@ -2569,11 +2569,11 @@ pub(super) fn paint_canvas(
         if globe.filling() && reshape.is_none() && line.len() > 2 {
             line.push(line[0]);
         }
-        // The outline that the stroke reshapes shows in the accent color.
+        // The outline that the stroke reshapes shows in gray.
         let layer = layer.and_then(|id| state.doc.layer(id));
         let feature = layer.and_then(|l| l.features.iter().find(|f| Some(f.uuid()) == reshape));
         if let Some(feature) = feature {
-            let outline = egui::Stroke::new(3.0, theme::ACCENT);
+            let outline = egui::Stroke::new(3.0, theme::OUTLINE);
             for run in crate::globe::select::shape(globe, &feature.geometry).lines {
                 painter.line(run, outline);
             }

@@ -210,7 +210,7 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         None => false,
     };
     ui.add_space(12.0);
-    let save = widgets::button_row(ui, controls, SAVE_RAMP, can_save).clicked();
+    let save = widgets::accent_row(ui, controls, SAVE_RAMP, can_save).clicked();
     state.ramp_draft = Some(draft);
     if save && state.save_ramp_draft().is_ok() {
         state.pad.page = Some(Page::Ramps);

@@ -170,7 +170,7 @@ fn paint_tile<P>(ui: &egui::Ui, controls: &mut Controls, rect: Rect, tile: &Tile
     );
     let start = widgets::press_start(ui);
     let fill = if tile.open {
-        theme::ACCENT.gamma_multiply(0.3)
+        theme::pick()
     } else {
         theme::track()
     };
@@ -181,11 +181,7 @@ fn paint_tile<P>(ui: &egui::Ui, controls: &mut Controls, rect: Rect, tile: &Tile
     };
     let painter = ui.painter();
     painter.rect_filled(rect, theme::ROW_RADIUS, fill);
-    let color = if tile.open {
-        theme::ACCENT
-    } else {
-        theme::MUTE
-    };
+    let color = if tile.open { theme::TEXT } else { theme::MUTE };
     let icon = Rect::from_center_size(pos2(rect.center().x, rect.top() + 26.0), vec2(ICON, ICON));
     icons::paint(painter, icon, tile.icon, ICON, color);
     let color = if tile.open { theme::TEXT } else { theme::MUTE };

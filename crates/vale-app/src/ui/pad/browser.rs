@@ -464,7 +464,7 @@ fn dialog(
                 }
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.add_space(14.0);
-                let save = widgets::button_row(ui, controls, SAVE_NAME, valid);
+                let save = widgets::accent_row(ui, controls, SAVE_NAME, valid);
                 if valid && (save.clicked() || enter) {
                     action = Some(Action::RenameProject(path.clone(), name.clone()));
                 }

@@ -500,11 +500,6 @@ fn paint_page(
         (true, false) | (false, true) => color.gamma_multiply(theme::OFF),
         (false, false) => color.gamma_multiply(theme::OFF * theme::OFF),
     };
-    if on {
-        let ring = rect.expand(RING - 1.5);
-        let stroke = egui::Stroke::new(3.0, widgets::fade(theme::ACCENT, enabled));
-        painter.rect_stroke(ring, 6.0, stroke, egui::StrokeKind::Middle);
-    }
     let paper = page.map_or([255; 3], |p| p.paper);
     let paper = egui::Color32::from_rgb(paper[0], paper[1], paper[2]);
     painter.rect_filled(rect, 3.0, dim(paper));
@@ -516,7 +511,7 @@ fn paint_page(
     let badge = Rect::from_center_size(rect.right_bottom() - vec2(15.0, 15.0), vec2(20.0, 20.0));
     if on {
         painter.circle_filled(badge.center(), 10.0, widgets::fade(theme::ACCENT, enabled));
-        icons::paint(painter, badge, Icon::Tick, 14.0, theme::CANVAS);
+        icons::paint(painter, badge, Icon::Tick, 14.0, theme::ON_ACCENT);
     } else {
         let fill = egui::Color32::from_white_alpha(217);
         painter.circle_filled(badge.center(), 10.0, dim(fill));
