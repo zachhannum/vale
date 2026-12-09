@@ -1,0 +1,263 @@
+//! The breakout region of a map frame: the frame shape and the parts of an
+//! area near the shape that draw outside it. All geometry is in page
+//! millimeters.
+
+use i_overlay::core::fill_rule::FillRule;
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::float::single::SingleFloatOverlay;
+use i_overlay::mesh::float::outline::offset::OutlineOffset;
+use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
+use kurbo::{Point, Rect};
+
+use crate::atlas::PT_PER_MM;
+
+/// The space between the neatline ends and the breakout, in points.
+pub const GAP_PT: f64 = 1.5;
+
+/// The longest segment of a round join, in millimeters.
+const ARC_STEP_MM: f64 = 0.1;
+
+/// A part with less area than this, in square millimeters, is empty.
+const EMPTY_MM2: f64 = 1e-6;
+
+/// The breakout region of a frame. Each set of rings is even-odd and has
+/// no crossings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Region {
+    /// The shape and the kept parts of the area.
+    pub region: Vec<Vec<Point>>,
+    /// The part of the region outside the shape.
+    pub outside: Vec<Vec<Point>>,
+    /// Where the neatline and the edge labels do not draw: `outside`, grown
+    /// by half the neatline width and the gap.
+    pub gap: Vec<Vec<Point>>,
+    /// The box of `region`.
+    pub bbox: Rect,
+}
+
+type Rings = Vec<Vec<[f64; 2]>>;
+type Shapes = Vec<Vec<Vec<[f64; 2]>>>;
+
+/// The breakout region of a shape. `shape` is even-odd rings. Each part is
+/// a polygon: an outer ring and its holes. A part that meets the shape is
+/// cut at `distance` from the shape. With `whole_features`, a part that is
+/// fully within `distance` draws whole, even if it does not meet the shape.
+pub fn region(
+    shape: &[Vec<Point>],
+    distance: f64,
+    parts: &[Vec<Vec<Point>>],
+    whole_features: bool,
+    neatline_mm: f64,
+) -> Region {
+    let shape = union(&to_rings(shape));
+    let shape_flat = flat(&shape);
+    let reach = outline(&shape, distance);
+    let reach_flat = flat(&reach);
+    let reach_box = bbox(&reach_flat);
+    let shape_box = bbox(&shape_flat);
+    let mut kept: Rings = shape_flat.clone();
+    for part in parts {
+        let p = to_rings(part);
+        let b = bbox(&p);
+        if !meets(b, reach_box) {
+            continue;
+        }
+        let touches = meets(b, shape_box)
+            && area(&p.overlay(&shape_flat, OverlayRule::Intersect, FillRule::EvenOdd)) > EMPTY_MM2;
+        if touches {
+            let cut = p.overlay(&reach_flat, OverlayRule::Intersect, FillRule::EvenOdd);
+            kept.extend(flat(&cut));
+        } else if whole_features
+            && area(&p.overlay(&reach_flat, OverlayRule::Difference, FillRule::EvenOdd))
+                <= EMPTY_MM2
+        {
+            kept.extend(flat(&union(&p)));
+        }
+    }
+    // The kept parts overlap each other and the shape, so union them.
+    let empty: Rings = Vec::new();
+    let region = flat(&kept.overlay(&empty, OverlayRule::Union, FillRule::NonZero));
+    let outside = region.overlay(&shape_flat, OverlayRule::Difference, FillRule::EvenOdd);
+    let gap = match area(&outside) > EMPTY_MM2 {
+        true => flat(&outline(&outside, neatline_mm / 2.0 + GAP_PT / PT_PER_MM)),
+        false => Vec::new(),
+    };
+    let outside = match gap.is_empty() {
+        true => Vec::new(),
+        false => flat(&outside),
+    };
+    Region {
+        bbox: bbox(&region),
+        region: to_points(&region),
+        outside: to_points(&outside),
+        gap: to_points(&gap),
+    }
+}
+
+fn to_rings(rings: &[Vec<Point>]) -> Rings {
+    (rings.iter())
+        .map(|r| r.iter().map(|p| [p.x, p.y]).collect())
+        .collect()
+}
+
+fn to_points(rings: &Rings) -> Vec<Vec<Point>> {
+    (rings.iter())
+        .map(|r| r.iter().map(|&[x, y]| Point::new(x, y)).collect())
+        .collect()
+}
+
+fn flat(shapes: &Shapes) -> Rings {
+    shapes.iter().flatten().cloned().collect()
+}
+
+/// Even-odd rings as shapes with no crossings, for an outline.
+fn union(rings: &Rings) -> Shapes {
+    let empty: Rings = Vec::new();
+    rings.overlay(&empty, OverlayRule::Union, FillRule::EvenOdd)
+}
+
+/// `shapes` grown by `d`, with round joins.
+fn outline(shapes: &Shapes, d: f64) -> Shapes {
+    if d <= 0.0 {
+        return shapes.clone();
+    }
+    let step = (ARC_STEP_MM / d).clamp(0.02, 0.5);
+    shapes.outline(&OutlineStyle::new(d).line_join(LineJoin::Round(step)))
+}
+
+/// The area of shapes: each outer ring less its holes.
+fn area(shapes: &Shapes) -> f64 {
+    let ring = |r: &Vec<[f64; 2]>| {
+        let n = r.len();
+        (0..n)
+            .map(|i| {
+                let ([x0, y0], [x1, y1]) = (r[i], r[(i + 1) % n]);
+                x0 * y1 - x1 * y0
+            })
+            .sum::<f64>()
+            .abs()
+            / 2.0
+    };
+    (shapes.iter())
+        .map(|s| {
+            let mut rings = s.iter();
+            let outer = rings.next().map_or(0.0, ring);
+            outer - rings.map(ring).sum::<f64>()
+        })
+        .sum()
+}
+
+fn bbox(rings: &Rings) -> Rect {
+    let mut b: Option<Rect> = None;
+    for &[x, y] in rings.iter().flatten() {
+        let p = Point::new(x, y);
+        b = Some(b.map_or(Rect::from_points(p, p), |b| b.union_pt(p)));
+    }
+    b.unwrap_or(Rect::ZERO)
+}
+
+fn meets(a: Rect, b: Rect) -> bool {
+    a.x0 <= b.x1 && a.x1 >= b.x0 && a.y0 <= b.y1 && a.y1 >= b.y0
+}
+
+/// True if `p` is inside the even-odd `rings`.
+pub fn contains(rings: &[Vec<Point>], p: Point) -> bool {
+    let mut inside = false;
+    for ring in rings {
+        let n = ring.len();
+        for i in 0..n {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Point> {
+        vec![
+            Point::new(x0, y0),
+            Point::new(x1, y0),
+            Point::new(x1, y1),
+            Point::new(x0, y1),
+        ]
+    }
+
+    /// A 100 × 100 mm frame.
+    fn shape() -> Vec<Vec<Point>> {
+        vec![rect(0.0, 0.0, 100.0, 100.0)]
+    }
+
+    fn reach(r: &Region) -> f64 {
+        r.bbox.x1
+    }
+
+    #[test]
+    fn a_part_across_the_edge_is_cut_at_the_distance() {
+        let part = vec![rect(50.0, 40.0, 200.0, 60.0)];
+        let r = region(&shape(), 10.0, &[part], false, 0.5);
+        assert!((reach(&r) - 110.0).abs() < 0.01, "{}", reach(&r));
+        assert!(contains(&r.region, Point::new(105.0, 50.0)));
+        assert!(!contains(&r.region, Point::new(105.0, 30.0)));
+        assert!(contains(&r.outside, Point::new(105.0, 50.0)));
+        assert!(!contains(&r.outside, Point::new(50.0, 50.0)));
+        // The gap covers the neatline where the part crosses it.
+        assert!(contains(&r.gap, Point::new(100.0, 50.0)));
+        assert!(!contains(&r.gap, Point::new(100.0, 20.0)));
+    }
+
+    #[test]
+    fn an_island_within_the_distance_draws_only_with_whole_features() {
+        let island = vec![rect(103.0, 40.0, 108.0, 60.0)];
+        let r = region(&shape(), 10.0, std::slice::from_ref(&island), false, 0.5);
+        assert!(r.outside.is_empty());
+        assert!(!contains(&r.region, Point::new(105.0, 50.0)));
+        let r = region(&shape(), 10.0, &[island], true, 0.5);
+        assert!(contains(&r.region, Point::new(105.0, 50.0)));
+        assert!(contains(&r.outside, Point::new(105.0, 50.0)));
+    }
+
+    #[test]
+    fn a_whole_feature_that_meets_the_shape_draws_whole_within_the_distance() {
+        let part = vec![rect(50.0, 40.0, 105.0, 60.0)];
+        let r = region(&shape(), 10.0, &[part], true, 0.5);
+        assert!((reach(&r) - 105.0).abs() < 0.01, "{}", reach(&r));
+    }
+
+    #[test]
+    fn a_part_away_from_the_shape_and_past_the_distance_is_dropped() {
+        let part = vec![rect(105.0, 40.0, 130.0, 60.0)];
+        let r = region(&shape(), 10.0, std::slice::from_ref(&part), false, 0.5);
+        assert!(r.outside.is_empty());
+        let r = region(&shape(), 10.0, &[part], true, 0.5);
+        assert!(r.outside.is_empty());
+        assert!(!contains(&r.region, Point::new(107.0, 50.0)));
+    }
+
+    #[test]
+    fn the_region_holds_the_shape() {
+        let part = vec![rect(-50.0, -50.0, 20.0, 20.0)];
+        let r = region(&shape(), 5.0, &[part], false, 0.5);
+        for p in [(1.0, 1.0), (50.0, 50.0), (99.0, 99.0), (99.0, 1.0)] {
+            assert!(contains(&r.region, Point::new(p.0, p.1)), "{p:?}");
+        }
+        assert!(contains(&r.region, Point::new(-3.0, -3.0)));
+        assert!(!contains(&r.region, Point::new(-6.0, 10.0)));
+    }
+
+    #[test]
+    fn a_hole_of_a_part_stays_a_hole() {
+        let part = vec![
+            rect(90.0, 20.0, 120.0, 80.0),
+            rect(102.0, 40.0, 106.0, 60.0),
+        ];
+        let r = region(&shape(), 10.0, &[part], false, 0.5);
+        assert!(contains(&r.region, Point::new(101.0, 50.0)));
+        assert!(!contains(&r.region, Point::new(104.0, 50.0)));
+    }
+}
