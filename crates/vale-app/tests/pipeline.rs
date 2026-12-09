@@ -5182,6 +5182,16 @@ const RED: [u8; 3] = [220, 20, 20];
 /// `[x0, y0, x1, y1]`. The frame break is on with the layer as its area, at a
 /// distance of 10 mm.
 fn frame_break_doc(boxes: &[[f64; 4]]) -> (Document, Pipeline, FrameId, vale_store::LayerId) {
+    let rings: Vec<Vec<(f64, f64)>> = (boxes.iter())
+        .map(|&[x0, y0, x1, y1]| vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+        .collect();
+    frame_break_doc_rings(&rings)
+}
+
+/// As `frame_break_doc`, with each feature a ring of page millimeters.
+fn frame_break_doc_rings(
+    rings: &[Vec<(f64, f64)>],
+) -> (Document, Pipeline, FrameId, vale_store::LayerId) {
     let mut doc = Document::empty();
     doc.frame.labels = false;
     doc.frame.graticule = false;
@@ -5202,11 +5212,12 @@ fn frame_break_doc(boxes: &[[f64; 4]]) -> (Document, Pipeline, FrameId, vale_sto
         let m = vt.from_page(Point::new(x * PT_PER_MM, y * PT_PER_MM));
         projection.inverse(m).unwrap()
     };
-    let features: Vec<String> = (boxes.iter())
-        .map(|&[x0, y0, x1, y1]| {
+    let features: Vec<String> = (rings.iter())
+        .map(|r| {
             // The edges in steps of 0.5 mm, so that they stay straight on
             // the page.
-            let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
+            let mut corners = r.clone();
+            corners.push(r[0]);
             let mut ring = Vec::new();
             for w in corners.windows(2) {
                 let ((ax, ay), (bx, by)) = (w[0], w[1]);
@@ -5468,18 +5479,118 @@ fn a_reference_grid_label_that_the_frame_break_crosses_is_gone() {
     assert_eq!(with, kept);
 }
 
-#[test]
-fn the_neatline_has_a_gap_where_the_frame_break_crosses_it() {
-    let (mut doc, mut pipeline, id, _) = frame_break_doc(&[CROSS]);
+/// A frame break of a band that crosses the bottom edge of the frame at 45°,
+/// at 150 and 170 mm across, with a 4 pt green neatline and a 1.5 pt blue
+/// stroke on the edge of the band.
+fn oblique_doc(gap_mm: f64) -> (Document, Pipeline, FrameId) {
+    let band = vec![
+        (130.0, 140.0),
+        (150.0, 140.0),
+        (190.0, 180.0),
+        (170.0, 180.0),
+    ];
+    let (mut doc, pipeline, id, layer) = frame_break_doc_rings(&[band]);
+    let rules = &mut doc.entry_mut(layer).unwrap().style.style.rules;
+    (rules[0].symbolizers).push(Symbolizer::Stroke(StrokeSymbolizer::constant(
+        Stroke::solid(Color::rgb(0, 0, 200), 1.5),
+    )));
     let frame = doc.project.atlas.frame_mut(id).unwrap();
     frame.neatline.on = true;
     frame.neatline.color = [0, 160, 0, 255];
-    frame.neatline.width = 2.0;
-    let at = page_pixels(&page_list(&doc, &mut pipeline));
-    let green = |c: [u8; 3]| c[1] > 120 && c[0] < 80;
-    assert!(green(at(200.0, 60.0)), "{:?}", at(200.0, 60.0));
-    assert!(!green(at(200.0, 100.0)), "{:?}", at(200.0, 100.0));
-    assert!(!green(at(200.0, 89.5)), "{:?}", at(200.0, 89.5));
+    frame.neatline.width = 4.0;
+    frame.frame_break.gap_mm = gap_mm;
+    (doc, pipeline, id)
+}
+
+/// The colors of a part of a page, at `px_per_mm`. `rect` is in page
+/// millimeters.
+fn page_part(
+    list: &vale_render::DisplayList,
+    rect: kurbo::Rect,
+    px_per_mm: f64,
+) -> vale_render::Rgba {
+    let prepared = vale_render::PreparedList::new(list).unwrap();
+    let k = px_per_mm / PT_PER_MM;
+    let transform = kurbo::Affine::scale(k)
+        * kurbo::Affine::translate((-rect.x0 * PT_PER_MM, -rect.y0 * PT_PER_MM));
+    let (w, h) = (rect.width() * px_per_mm, rect.height() * px_per_mm);
+    vale_render::render_region(&prepared, transform, w as u32, h as u32)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn manual_the_neatline_ends_at_an_oblique_frame_break() {
+    std::fs::create_dir_all("../../target/app").unwrap();
+    let tag = std::env::var("VALE_PICTURE_TAG").unwrap_or_else(|_| "after".into());
+    for gap in [0.0, 1.0] {
+        let (doc, mut pipeline, _) = oblique_doc(gap);
+        let list = page_list(&doc, &mut pipeline);
+        let part = page_part(&list, kurbo::Rect::new(138.0, 152.0, 174.0, 168.0), 40.0);
+        let image = image::RgbaImage::from_raw(part.width as u32, part.height as u32, part.data);
+        let path = format!("../../target/app/frame-break-gap-{tag}-{gap}.png");
+        image.unwrap().save(path).unwrap();
+    }
+}
+
+#[test]
+fn the_neatline_ends_on_the_edge_of_the_frame_break_and_the_gap() {
+    let green = |c: [u8; 4]| c[1] > 120 && c[0] < 80 && c[2] < 80;
+    let rect = kurbo::Rect::new(140.0, 156.0, 160.0, 164.0);
+    let px = 40.0;
+    let color = |part: &vale_render::Rgba, x: f64, y: f64| {
+        let (i, j) = (((x - rect.x0) * px) as usize, ((y - rect.y0) * px) as usize);
+        let k = (j * part.width + i) * 4;
+        [
+            part.data[k],
+            part.data[k + 1],
+            part.data[k + 2],
+            part.data[k + 3],
+        ]
+    };
+    // The left edge of the band with its stroke crosses each row of the
+    // neatline at y - 10.374 mm.
+    let coast = |y: f64| y - 10.0 - 0.75 / PT_PER_MM * std::f64::consts::SQRT_2;
+    use vale_app::frame_break::contains;
+    let (doc, mut pipeline, id) = oblique_doc(0.0);
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    let region = pipeline.frame_break(&doc, &frame).unwrap();
+    let part = page_part(&page_list(&doc, &mut pipeline), rect, px);
+    for y in [159.5, 160.5] {
+        let c = color(&part, coast(y) - 0.1, y);
+        assert!(green(c), "beside the crossing at {y}: {c:?}");
+        let c = color(&part, coast(y) + 0.1, y);
+        assert!(!green(c), "on the area at {y}: {c:?}");
+    }
+    // No neatline on the area outside the frame.
+    let d = 1.5 / px;
+    for j in 0..part.height {
+        for i in 0..part.width {
+            let p = Point::new(
+                rect.x0 + (i as f64 + 0.5) / px,
+                rect.y0 + (j as f64 + 0.5) / px,
+            );
+            let inside = [(0.0, 0.0), (d, 0.0), (-d, 0.0), (0.0, d), (0.0, -d)]
+                .iter()
+                .all(|&(dx, dy)| contains(&region.outside, p + kurbo::Vec2::new(dx, dy)));
+            if p.y > 160.0 + d && inside {
+                assert!(!green(color(&part, p.x, p.y)), "{p:?}");
+            }
+        }
+    }
+    // With a gap of 1 mm, the neatline stops 1 mm from the area, which is
+    // 1.41 mm along a row.
+    let (doc, mut pipeline, _) = oblique_doc(1.0);
+    let part = page_part(&page_list(&doc, &mut pipeline), rect, px);
+    for y in [159.5, 160.5] {
+        let end = coast(y) - std::f64::consts::SQRT_2;
+        let c = color(&part, end - 0.1, y);
+        assert!(green(c), "before the gap at {y}: {c:?}");
+        let c = color(&part, end + 0.1, y);
+        assert!(!green(c), "in the gap at {y}: {c:?}");
+        let c = color(&part, coast(y) - 0.1, y);
+        assert!(!green(c), "beside the crossing at {y}: {c:?}");
+    }
 }
 
 #[test]

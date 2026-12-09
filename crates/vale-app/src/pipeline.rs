@@ -2682,28 +2682,40 @@ impl Pipeline {
         list.items.extend(edge_labels::items(&edge, false));
         list.push(Item::PopClip);
         if frame.neatline.on {
-            // The neatline has a gap where the frame break crosses it.
-            let gap = region.as_ref().map(|r| {
+            // The neatline is cut where the frame break crosses it.
+            let trim = region.as_ref().map(|r| {
                 let reach = (full.union(Rect::new(0.0, 0.0, list.width, list.height)))
                     .inflate(frame.neatline.width + 1.0, frame.neatline.width + 1.0);
                 let mut path = reach.to_path(0.1);
-                path.extend(polylines_path(&mm_rings(&r.gap, target), true));
+                path.extend(polylines_path(&mm_rings(&r.trim, target), true));
                 path
             });
-            if let Some(path) = &gap {
+            let path = match &region {
+                Some(r) => {
+                    let mut path = BezPath::new();
+                    for line in &r.neatline {
+                        let points: Vec<Point> =
+                            line.points.iter().map(|p| target.to_target(*p)).collect();
+                        add_polyline(&mut path, &points, line.closed);
+                    }
+                    path
+                }
+                None => shape.clone(),
+            };
+            if let Some(trim) = &trim {
                 list.push(Item::PushClip {
-                    path: path.clone(),
+                    path: trim.clone(),
                     rule: FillRule::EvenOdd,
                 });
             }
             let [r, g, b, a] = frame.neatline.color;
             list.push(Item::Stroke {
-                path: shape.clone(),
+                path,
                 color: vale_render::Color::rgba(r, g, b, a),
                 width: frame.neatline.width,
                 round: false,
             });
-            if gap.is_some() {
+            if trim.is_some() {
                 list.push(Item::PopClip);
             }
         }

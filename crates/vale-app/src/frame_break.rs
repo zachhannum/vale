@@ -27,6 +27,18 @@ const ARC_STEP_MM: f64 = 0.1;
 /// A part with less area than this, in square millimeters, is empty.
 const EMPTY_MM2: f64 = 1e-6;
 
+/// The least growth of the gap, in millimeters, so that the edge of the
+/// shape under the area is inside the gap.
+const MIN_GAP_MM: f64 = 1e-3;
+
+/// A piece of the neatline, in page millimeters.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Line {
+    pub points: Vec<Point>,
+    /// The piece is a whole ring of the shape.
+    pub closed: bool,
+}
+
 /// The frame break region of a frame. Each set of rings is even-odd and has
 /// no crossings.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -35,9 +47,15 @@ pub struct Region {
     pub region: Vec<Vec<Point>>,
     /// The part of the region outside the shape.
     pub outside: Vec<Vec<Point>>,
-    /// Where the neatline and the edge labels do not draw: `outside`, grown
-    /// by half the neatline width and the gap.
+    /// `outside` grown by the gap. The neatline is cut where the edge of
+    /// the shape is in it, and an edge label there does not draw.
     pub gap: Vec<Vec<Point>>,
+    /// The edge of the shape less the cuts. Each end reaches into its cut,
+    /// so that `trim` ends it on the edge of the area.
+    pub neatline: Vec<Line>,
+    /// Where the neatline does not draw: `gap`, and near each cut, the area
+    /// grown by the gap.
+    pub trim: Vec<Vec<Point>>,
     /// The box of `region`.
     pub bbox: Rect,
 }
@@ -64,6 +82,7 @@ pub fn region(
     let reach_box = bbox(&reach_flat);
     let shape_box = bbox(&shape_flat);
     let mut kept: Rings = shape_flat.clone();
+    let mut area_rings: Rings = Vec::new();
     for part in parts {
         let p = to_rings(part);
         let b = bbox(&p);
@@ -86,32 +105,183 @@ pub fn region(
         match touches {
             true => {
                 let cut = p.overlay(&reach_flat, OverlayRule::Intersect, FillRule::EvenOdd);
+                area_rings.extend(flat(&cut));
                 kept.extend(flat(&cut));
             }
-            false => kept.extend(p),
+            false => {
+                area_rings.extend(p.iter().cloned());
+                kept.extend(p);
+            }
         }
     }
     // The kept parts overlap each other and the shape, so union them.
     let empty: Rings = Vec::new();
     let region = flat(&kept.overlay(&empty, OverlayRule::Union, FillRule::NonZero));
     let outside = region.overlay(&shape_flat, OverlayRule::Difference, FillRule::EvenOdd);
-    let gap = match area(&outside) > EMPTY_MM2 {
-        true => flat(&outline(
-            &outside,
-            spacing.neatline_mm / 2.0 + spacing.gap_mm,
-        )),
-        false => Vec::new(),
-    };
-    let outside = match gap.is_empty() {
-        true => Vec::new(),
-        false => flat(&outside),
+    if area(&outside) <= EMPTY_MM2 {
+        return Region {
+            bbox: bbox(&region),
+            region: to_points(&region),
+            ..Default::default()
+        };
+    }
+    let grow_by = spacing.gap_mm.max(MIN_GAP_MM);
+    let gap = flat(&outline(&outside, grow_by));
+    let (neatline, trim) = match spacing.neatline_mm > 0.0 {
+        true => {
+            let gap_points = to_points(&gap);
+            // Each end reaches far enough into its cut to meet an edge of
+            // the area at 30° or more to the edge of the shape.
+            let reach = spacing.neatline_mm + spacing.gap_mm;
+            let (lines, ends) = cut_edge(&to_points(&shape_flat), &gap_points, reach);
+            let half = reach + spacing.neatline_mm;
+            let windows: Rings = (ends.iter())
+                .map(|p| {
+                    let (x0, y0, x1, y1) = (p.x - half, p.y - half, p.x + half, p.y + half);
+                    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+                })
+                .collect();
+            let near = flat(&outline(&union(&area_rings), grow_by));
+            let windows =
+                flat(&windows.overlay(&Rings::new(), OverlayRule::Union, FillRule::NonZero));
+            let near = near.overlay(&windows, OverlayRule::Intersect, FillRule::EvenOdd);
+            let trim = gap.overlay(&flat(&near), OverlayRule::Union, FillRule::EvenOdd);
+            (lines, to_points(&flat(&trim)))
+        }
+        false => (Vec::new(), Vec::new()),
     };
     Region {
         bbox: bbox(&region),
         region: to_points(&region),
-        outside: to_points(&outside),
+        outside: to_points(&flat(&outside)),
         gap: to_points(&gap),
+        neatline,
+        trim,
     }
+}
+
+/// The rings of `shape` less their parts inside the even-odd `gap`. Each
+/// piece reaches `reach` farther along its ring into the cut. Also returns
+/// the ends of each cut.
+fn cut_edge(shape: &[Vec<Point>], gap: &[Vec<Point>], reach: f64) -> (Vec<Line>, Vec<Point>) {
+    let edges: Vec<(Point, Point)> = (gap.iter())
+        .flat_map(|r| (0..r.len()).map(|i| (r[i], r[(i + 1) % r.len()])))
+        .collect();
+    let mut lines = Vec::new();
+    let mut ends = Vec::new();
+    for ring in shape {
+        let n = ring.len();
+        if n < 2 {
+            continue;
+        }
+        // The distance along the ring at each vertex, and back at the start.
+        let mut at = vec![0.0];
+        for i in 0..n {
+            at.push(at[i] + ring[i].distance(ring[(i + 1) % n]));
+        }
+        let length = at[n];
+        // The cut intervals, by distance along the ring.
+        let mut cuts: Vec<(f64, f64)> = Vec::new();
+        for i in 0..n {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            let seg = Rect::from_points(a, b);
+            let mut ts = vec![0.0, 1.0];
+            for &(c, d) in &edges {
+                if !meets(seg, Rect::from_points(c, d)) {
+                    continue;
+                }
+                if let Some(t) = crossing(a, b, c, d) {
+                    ts.push(t);
+                }
+            }
+            ts.sort_by(f64::total_cmp);
+            for w in ts.windows(2) {
+                let (t0, t1) = (w[0], w[1]);
+                if t1 - t0 < 1e-12 || !contains(gap, a.lerp(b, (t0 + t1) / 2.0)) {
+                    continue;
+                }
+                let (s0, s1) = (
+                    at[i] + t0 * (at[i + 1] - at[i]),
+                    at[i] + t1 * (at[i + 1] - at[i]),
+                );
+                match cuts.last_mut() {
+                    Some(last) if s0 - last.1 < 1e-9 => last.1 = s1,
+                    _ => cuts.push((s0, s1)),
+                }
+            }
+        }
+        if cuts.is_empty() {
+            lines.push(Line {
+                points: ring.clone(),
+                closed: true,
+            });
+            continue;
+        }
+        // A cut over the start of the ring.
+        if cuts.len() > 1 && cuts[0].0 < 1e-9 && length - cuts[cuts.len() - 1].1 < 1e-9 {
+            let first = cuts.remove(0);
+            cuts.last_mut().unwrap().1 = length + first.1;
+        }
+        if cuts.len() == 1 && cuts[0].1 - cuts[0].0 >= length - 1e-9 {
+            continue;
+        }
+        let point_at = |s: f64| {
+            let s = s.rem_euclid(length);
+            let i = at.partition_point(|&x| x <= s).clamp(1, n) - 1;
+            let span = at[i + 1] - at[i];
+            let t = if span > 0.0 { (s - at[i]) / span } else { 0.0 };
+            ring[i].lerp(ring[(i + 1) % n], t)
+        };
+        ends.extend(cuts.iter().flat_map(|&(a, b)| [point_at(a), point_at(b)]));
+        let short: Vec<(f64, f64)> = (cuts.iter())
+            .map(|&(a, b)| (a + reach, b - reach))
+            .filter(|(a, b)| a < b)
+            .collect();
+        if short.is_empty() {
+            lines.push(Line {
+                points: ring.clone(),
+                closed: true,
+            });
+            continue;
+        }
+        for k in 0..short.len() {
+            let from = short[k].1;
+            let to = match short.get(k + 1) {
+                Some(next) => next.0,
+                None => short[0].0 + length,
+            };
+            // The vertices between the two ends, on the unrolled ring.
+            let mut points = vec![point_at(from)];
+            let turns = [0.0, length, 2.0 * length];
+            for turn in turns {
+                for (i, &s) in at[..n].iter().enumerate() {
+                    let s = s + turn;
+                    if s > from && s < to {
+                        points.push(ring[i]);
+                    }
+                }
+            }
+            points.push(point_at(to));
+            lines.push(Line {
+                points,
+                closed: false,
+            });
+        }
+    }
+    (lines, ends)
+}
+
+/// Where the segment `a`–`b` crosses the segment `c`–`d`, as a fraction of
+/// `a`–`b`.
+fn crossing(a: Point, b: Point, c: Point, d: Point) -> Option<f64> {
+    let (r, s) = (b - a, d - c);
+    let den = r.cross(s);
+    if den.abs() < 1e-15 {
+        return None;
+    }
+    let t = (c - a).cross(s) / den;
+    let u = (c - a).cross(r) / den;
+    ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then_some(t)
 }
 
 /// Even-odd `rings` grown by `d`, with round joins.
@@ -248,7 +418,7 @@ mod tests {
         assert!(!contains(&r.region, Point::new(105.0, 30.0)));
         assert!(contains(&r.outside, Point::new(105.0, 50.0)));
         assert!(!contains(&r.outside, Point::new(50.0, 50.0)));
-        // The gap covers the neatline where the part crosses it.
+        // The gap covers the edge where the part crosses it.
         assert!(contains(&r.gap, Point::new(100.0, 50.0)));
         assert!(!contains(&r.gap, Point::new(100.0, 20.0)));
     }
@@ -301,17 +471,55 @@ mod tests {
     #[test]
     fn the_gap_grows_with_its_setting() {
         let part = vec![rect(50.0, 40.0, 200.0, 60.0)];
-        // Half the neatline and the gap: 0.25 + 0.5 mm, then 0.25 + 2 mm.
         let r = region(&shape(), 10.0, std::slice::from_ref(&part), false, SPACING);
-        assert!(contains(&r.gap, Point::new(100.0, 39.5)));
-        assert!(!contains(&r.gap, Point::new(100.0, 38.0)));
+        assert!(contains(&r.gap, Point::new(100.0, 39.6)));
+        assert!(!contains(&r.gap, Point::new(100.0, 39.4)));
         let wide = Spacing {
             gap_mm: 2.0,
             ..SPACING
         };
         let r = region(&shape(), 10.0, &[part], false, wide);
-        assert!(contains(&r.gap, Point::new(100.0, 38.0)));
-        assert!(!contains(&r.gap, Point::new(100.0, 37.5)));
+        assert!(contains(&r.gap, Point::new(100.0, 38.1)));
+        assert!(!contains(&r.gap, Point::new(100.0, 37.9)));
+    }
+
+    #[test]
+    fn the_neatline_is_cut_at_the_gap_and_reaches_into_the_cut() {
+        let part = vec![rect(50.0, 40.0, 200.0, 60.0)];
+        let r = region(&shape(), 10.0, &[part], false, SPACING);
+        // The cut is from 39.5 to 60.5 mm down the right edge, and each end
+        // reaches 1 mm into it.
+        assert_eq!(r.neatline.len(), 1);
+        let line = &r.neatline[0];
+        assert!(!line.closed);
+        let ends = [line.points[0], line.points[line.points.len() - 1]];
+        let near = |p: Point, q: Point| p.distance(q) < 1e-6;
+        assert!(near(ends[0], Point::new(100.0, 59.5)), "{ends:?}");
+        assert!(near(ends[1], Point::new(100.0, 40.5)), "{ends:?}");
+        // The ends draw up to the area grown by the gap, on both sides of the
+        // edge, and only near the cut.
+        assert!(contains(&r.trim, Point::new(100.3, 39.8)));
+        assert!(contains(&r.trim, Point::new(99.0, 39.8)));
+        assert!(!contains(&r.trim, Point::new(99.0, 39.3)));
+        assert!(!contains(&r.trim, Point::new(97.0, 39.8)));
+    }
+
+    #[test]
+    fn a_ring_with_no_cut_stays_closed() {
+        let part = vec![rect(50.0, 40.0, 200.0, 60.0)];
+        let shape = vec![rect(0.0, 0.0, 100.0, 100.0), rect(20.0, 20.0, 30.0, 30.0)];
+        let r = region(&shape, 10.0, &[part], false, SPACING);
+        let closed: Vec<_> = r.neatline.iter().filter(|l| l.closed).collect();
+        assert_eq!(r.neatline.len(), 2);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].points.len(), 4);
+        let no_neatline = Spacing {
+            neatline_mm: 0.0,
+            ..SPACING
+        };
+        let part = vec![rect(50.0, 40.0, 200.0, 60.0)];
+        let r = region(&shape, 10.0, &[part], false, no_neatline);
+        assert!(r.neatline.is_empty() && r.trim.is_empty());
     }
 
     #[test]
