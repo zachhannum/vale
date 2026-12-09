@@ -136,6 +136,25 @@ const RELIEF: f64 = 1.0;
 const BROAD: f64 = 0.3;
 /// The radius of the low ground of the region, in `SIZE_KM`.
 const LOW: f64 = 0.6;
+/// The least relief over the low ground of the region, as a part of the
+/// height setting, where the ground is near the setting or above it.
+const LEAST_RELIEF: f64 = 0.2;
+/// The highest relief over the low ground of the region, as a part of the
+/// distance from the low ground to the top of the elevation range.
+const MOST_RELIEF: f64 = 0.98;
+
+/// The relief of the mountains over the low ground `low_m` of the region,
+/// so that the peaks are near the height setting `height_m` above sea
+/// level and below the top `top_m` of the elevation range.
+fn relief_of(height_m: f64, top_m: f64, low_m: f64) -> f64 {
+    (height_m - low_m)
+        .max(LEAST_RELIEF * height_m)
+        .min(most_relief(top_m, low_m))
+}
+
+fn most_relief(top_m: f64, low_m: f64) -> f64 {
+    (MOST_RELIEF * (top_m - low_m)).max(0.0)
+}
 
 /// The broad ground from before the stroke: the mean ground in a circle
 /// around each point of a coarse grid on the plane.
@@ -401,8 +420,7 @@ pub struct MountainArea {
     /// and the seed are fixed to it, so more paint changes only the
     /// mountains near the new paint.
     pub anchor: V3,
-    /// The height of the highest peak above the ground from before the
-    /// stroke, in meters.
+    /// The height of the highest peaks above sea level, in meters.
     pub height_m: f64,
     /// The radius of the world, in kilometers.
     pub world_km: f64,
@@ -953,7 +971,9 @@ impl Mountains {
                 if sink[k] {
                     let level =
                         PLATEAU_LEVEL * (1.0 + 0.1 * smooth2(x, y, 2.0 * s, seed ^ SALT_SINK));
-                    base[k] = ground.low_at(x, y) + level * area.height_m;
+                    let low_m = ground.low_at(x, y);
+                    let relief = relief_of(area.height_m, map.elevation().max, low_m);
+                    base[k] = low_m + level * relief;
                     inner[k] = true;
                 } else {
                     // A river that reaches the sea ends at sea level.
@@ -1306,24 +1326,27 @@ impl Mountains {
             return old_m;
         }
         // The mountains rise over the ground where their rivers leave the
-        // area. Their height over the low ground of the region has a soft
-        // cap near the height setting, or near the relief of the ground
-        // from before, if that is higher.
+        // area. Their relief over the low ground of the region takes the
+        // peaks near the height setting above sea level, and it has a soft
+        // cap there, or at the relief of the ground from before, if that is
+        // higher. The cap is below the top of the elevation range.
         let (raw, base) = self.raw_with(x, y, self.scale, self.hill);
+        let low = self.ground.low_at(x, y);
+        let setting = self.area.height_m;
+        let top = relief_of(setting, self.elevation.max, low);
         // A narrow area has short rivers and too little relief of its own,
         // so its relief rises to the relief of its massifs.
-        let top = self.area.height_m;
         let width = self.width_part(x, y);
         let massif = 0.6 * smooth2(x, y, MASSIF_SIZE * s, self.seed ^ SALT_MASSIF)
             + 0.4 * smooth2(x, y, 0.45 * MASSIF_SIZE * s, self.seed ^ SALT_MASSIF ^ 1);
-        let target =
-            top * (MASSIF_LOW + (MASSIF_TOP - MASSIF_LOW) * (0.5 + 0.5 * massif).clamp(0.0, 1.0));
+        let target = setting
+            * (MASSIF_LOW + (MASSIF_TOP - MASSIF_LOW) * (0.5 + 0.5 * massif).clamp(0.0, 1.0));
         let gain = (target / self.peak_at(x, y).max(1.0)).max(1.0);
-        let h = (raw - base) * gain * self.foothills(x, y, width);
+        let h = (raw - base) * gain * self.foothills(x, y, width) * top / setting;
         let detail = DETAIL * top * fractal_with(p, DETAIL_SIZE * s, self.seed ^ SALT_DETAIL, 4, 2);
         let m = base + h + detail * smoothstep(0.0, 0.3 * top, h);
-        let low = self.ground.low_at(x, y);
-        let cap = CAP * top.max(self.ground.at(x, y) - low);
+        let cap =
+            (CAP * top.max(self.ground.at(x, y) - low)).min(most_relief(self.elevation.max, low));
         // The cap leaves the ground below the knee as it is, and it bends
         // the ground above it toward the cap, so only the summits come
         // together.
@@ -1684,5 +1707,46 @@ mod tests {
         let levels = lay(5);
         assert!(levels.iter().all(|&l| l >= start));
         assert!(levels.iter().any(|&l| l > start + 100));
+    }
+
+    /// The highest ground in meters after mountains of `height_m` on flat
+    /// ground at `ground_m`, in a range with the top `top_m`, and the
+    /// number of texels at the top of the range.
+    fn highest(ground_m: f64, top_m: f64, height_m: f64) -> (f64, usize) {
+        let mut map = Heightmap::new(512, Elevation::default().level(ground_m));
+        let range = Elevation::new(-6000.0, top_m).unwrap();
+        map.set_range(range, crate::RangeMode::Keep).unwrap();
+        let mountains = Mountains::new(
+            MountainArea {
+                height_m,
+                ..area(4)
+            },
+            &map,
+        );
+        map.begin_stroke();
+        map.mountains(&mountains);
+        map.end_stroke();
+        let n = map.face_size() as i64;
+        let levels: Vec<u16> = (0..FACES)
+            .flat_map(|f| (0..n * n).map(move |k| (f, k % n, k / n)))
+            .map(|(f, x, y)| map.get(f, x, y))
+            .collect();
+        let most = levels.iter().copied().max().unwrap();
+        let at_top = levels.iter().filter(|&&l| l == range.level(top_m)).count();
+        (range.meters(most), at_top)
+    }
+
+    #[test]
+    fn the_height_setting_is_the_height_of_the_peaks_above_sea_level() {
+        let (most, at_top) = highest(4000.0, 9000.0, 7000.0);
+        assert!(most > 5500.0 && most <= 7000.5, "{most}");
+        assert_eq!(at_top, 0);
+    }
+
+    #[test]
+    fn the_peaks_stay_below_the_top_of_the_range() {
+        let (most, at_top) = highest(200.0, 3000.0, 7000.0);
+        assert!(most < 3000.0, "{most}");
+        assert_eq!(at_top, 0);
     }
 }
