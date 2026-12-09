@@ -307,13 +307,13 @@ pub const RIA_DEPTH_M: f64 = 60.0;
 pub const RIA_REACH_M: f64 = 300.0;
 
 /// The default width of a fjord, in kilometers.
-pub const FJORD_WIDTH_KM: f64 = 4.0;
+pub const FJORD_WIDTH_KM: f64 = 12.0;
 
 /// The default depth of a fjord, in meters.
 pub const FJORD_DEPTH_M: f64 = 400.0;
 
 /// The default reach of a fjord, in meters.
-pub const FJORD_REACH_M: f64 = 1000.0;
+pub const FJORD_REACH_M: f64 = 2500.0;
 
 impl Inlet {
     /// Inlets of a kind on a world with a radius of `world_km`.
