@@ -51,6 +51,12 @@
 //! The variable `SEA_LOOK_FOLLOW` sets how closely the island modes follow
 //! the paint, from 0 to 1, and the variable `SEA_LOOK_LAID` leaves out
 //! their erosion.
+//! The mode `areahigh` is the Mountains mode on the blob of `areablob`,
+//! with no erosion, as the app lays it, on high ground in a layer with a
+//! top of 9,000 m. The variable `SEA_LOOK_GROUND` sets the ground in meters,
+//! 4,000 m if it is not set, and `SEA_LOOK_HEIGHT` sets the Height setting,
+//! 7,000 m if it is not set. The variable `SEA_LOOK_TOP` sets the height of
+//! the palest land tint, 3,000 m if it is not set.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -61,8 +67,8 @@ use vale_terrain::{
     FarSide, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot,
     HotspotLine, ISLANDS_HEIGHT_M, ISLANDS_LAND, ISLANDS_RADIUS_KM, IslandErosion, IslandLine,
     Islands, LINE_SPACING, Limits, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, MarginStroke,
-    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, Ridge, RidgeLine,
-    SCARP_DROP_M, SCARP_WIDTH_KM, Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench,
+    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, RangeMode, Ridge,
+    RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench,
     TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_island_chain, erode_islands,
     erode_margin, erode_trench, hotspot_windows, island_chain_windows, margin_window,
     trench_window,
@@ -102,7 +108,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 44] = [
+const MODES: [(&str, Region); 45] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -147,6 +153,7 @@ const MODES: [(&str, Region); 44] = [
     ("tibetnear", Region("everest", 86.9, 28.6)),
     ("tibetfar", Region("tibet-far", 87.0, 32.5)),
     ("areaisland", Region("crete", 24.9, 35.25)),
+    ("areahigh", Region("alps", 10.0, 46.4)),
 ];
 
 /// The stroke of the mode `chain`, in kilometers east and north of the
@@ -584,7 +591,8 @@ fn main() {
         };
         let patch = Patch::from_heightmap(&map, center, KM, SIZE, cell_m);
         let top = patch.heights.iter().fold(f32::MIN, |a, &b| a.max(b));
-        eprintln!("highest point {top:.0} m");
+        let at_top = patch.heights.iter().filter(|&&h| h >= top - 1.0).count();
+        eprintln!("highest point {top:.0} m, {at_top} cells within 1 m of it");
         let painted = draw_any(&patch.heights, cell_m);
         let gap = 12;
         let mut out = image::RgbImage::from_pixel(
@@ -674,7 +682,7 @@ fn draw(heights: &[f32], cell_m: f64) -> image::RgbImage {
             let tint = if z > 0.0 && bands {
                 band_color(z)
             } else if z > 0.0 {
-                let h = (z / 3000.0).clamp(0.0, 1.0);
+                let h = (z / env_or("SEA_LOOK_TOP", 3000.0)).clamp(0.0, 1.0);
                 [120.0 + 100.0 * h, 135.0 + 75.0 * h, 90.0 + 100.0 * h]
             } else {
                 [30.0 + 140.0 * t, 60.0 + 140.0 * t, 130.0 + 100.0 * t]
@@ -813,7 +821,7 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         // it.
         "areaisland" => {
             let band = band_along(&ISLAND_RIDGE, ISLAND_BAND_KM);
-            s.mountains_as_app(island_map(), &[band])
+            s.mountains_as_app(island_map(), &[band], MOUNTAINS_HEIGHT_M)
         }
         // The band across an older massif.
         "areaover" => {
@@ -838,6 +846,13 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         "islandmid" | "islandlong" | "islandhook" | "islandpeninsulas" | "islandlagoon"
         | "islandtwo" => s.island_rings(&island_rings(mode), true),
         "islandlarge" => s.island(&BLOB_RING, 2.5, true),
+        "areahigh" => {
+            let ground = env_or("SEA_LOOK_GROUND", 4000.0);
+            let mut map = flat(ground);
+            map.set_range(HIGH_RANGE, RangeMode::Keep).unwrap();
+            let height = env_or("SEA_LOOK_HEIGHT", 7000.0);
+            s.mountains_as_app(map, &[ring_of(&BLOB_RING)], height)
+        }
         "areahills" => {
             let hills = s.mountains_on(
                 flat(RANGE_GROUND_M),
@@ -890,6 +905,17 @@ fn highest(map: &Heightmap) -> V3 {
         ((k % SIZE) as f64 - half) * km,
         ((k / SIZE) as f64 - half) * km,
     )
+}
+
+/// The elevation range of the mode `areahigh`.
+const HIGH_RANGE: Elevation = Elevation {
+    min: -6000.0,
+    max: 9000.0,
+};
+
+/// The value of the variable `name`, or `default` if it is not set.
+fn env_or(name: &str, default: f64) -> f64 {
+    std::env::var(name).map_or(default, |v| v.parse().unwrap())
 }
 
 fn elev() -> Elevation {
@@ -1417,11 +1443,11 @@ impl Strokes {
     }
 
     /// The mountain area brush with no erosion, as the app lays it.
-    fn mountains_as_app(&self, mut map: Heightmap, rings: &[Vec<V3>]) -> Heightmap {
+    fn mountains_as_app(&self, mut map: Heightmap, rings: &[Vec<V3>], height_m: f64) -> Heightmap {
         let area = MountainArea {
             anchor: rings[0][0],
             rings: rings.to_vec(),
-            height_m: MOUNTAINS_HEIGHT_M,
+            height_m,
             world_km: KM,
             seed: self.seed,
             limits: Limits::default(),
