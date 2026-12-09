@@ -2534,12 +2534,12 @@ fn gpu_push_leaves_flat_ground_flat() {
     assert!(levels(&cpu).iter().all(|&l| l == 30000));
 }
 
-/// Ground that rises and falls by 3000 levels around sea level.
+/// Ground that rises and falls by 1000 levels around sea level.
 fn coastline_ground(n: usize) -> Heightmap {
     let sea = f64::from(Elevation::default().sea_level());
     ground(n, |d| {
-        let hill = 3000.0 * (9.0 * d[0] + 1.0).sin() * (7.0 * d[1]).cos();
-        (sea + hill + 1000.0 * (11.0 * d[2] + d[0]).sin()).round() as u16
+        let hill = 700.0 * (9.0 * d[0] + 1.0).sin() * (7.0 * d[1]).cos();
+        (sea + hill + 300.0 * (11.0 * d[2] + d[0]).sin()).round() as u16
     })
 }
 

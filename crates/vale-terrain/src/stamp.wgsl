@@ -131,8 +131,9 @@ const SHAPE = 15u;
 // The start set of the tiles holds the levels from the start of the stroke.
 const PAINT = 16u;
 const COASTLINE = 24u;
-// The same number as `COAST_BAND` in `heightmap.rs`.
-const COAST_BAND = 2.5;
+// The same numbers as `COAST_SPREAD` and `COAST_EDGE` in `heightmap.rs`.
+const COAST_SPREAD = 2.0;
+const COAST_EDGE = 1.0;
 // The same number as `COAST_GAIN` in `heightmap.rs`.
 const COAST_GAIN = 0.65;
 // `INLET_REFERENCE_KM2` over `REFERENCE_AREA_KM2`, and `INLET_LEAST_WIDTH`.
@@ -1196,6 +1197,15 @@ fn push_level(stamp: Stamp, at: vec2<i32>, old: f32) -> f32 {
         return old;
     }
     return floor(level_between(p - t * (len / full)) + 0.5);
+}
+
+// The change of a texel at `level` that moves the shore by `shift`, as
+// `coast_change` in `heightmap.rs`.
+fn coast_change(level: f32, sea: f32, shift: f32) -> f32 {
+    let off = level - (sea - shift);
+    let spread = select(COAST_EDGE, COAST_SPREAD, off * shift > 0.0);
+    let t = min(abs(off) / max(spread * abs(shift), 1.0), 1.0);
+    return shift * (1.0 - t * t) * (1.0 - t * t);
 }
 
 // The fractal noise of a noise stamp at a unit direction. The steps are
@@ -5637,12 +5647,10 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
                     cut = inlet_cut(lines.x, lines.y, p, start, stamp);
                 }
                 let floor = cut.x;
-                let band = COAST_BAND * max(max(stamp.strength, stamp.lower), 1.0);
-                let t = clamp((floor - f32(group.sea)) / band, -1.0, 1.0);
-                let weight = (1.0 - t * t) * (1.0 - t * t);
                 let size = select(stamp.lower, stamp.strength, value > 0.0);
                 let islands = 1.0 + (FJORD_ISLANDS - 1.0) * cut.z;
-                let goal = floor + size * value * weight * islands * (1.0 - cut.y);
+                let shift = size * value * islands * (1.0 - cut.y);
+                let goal = floor + coast_change(floor, f32(group.sea), shift);
                 change = (goal - old) * min(amount, 1.0);
             }
             default {

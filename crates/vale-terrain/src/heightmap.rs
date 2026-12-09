@@ -141,13 +141,14 @@ pub enum Mode {
     /// The mode of the scarp brush. A stamp of this mode changes nothing.
     /// `Heightmap::scarp` makes the change.
     Scarp,
-    /// Adds fractal noise near sea level, so the coast gets bays, capes, and
-    /// small islands. The noise is that of the noise mode. Its weight is 1 at
-    /// sea level and 0 at `COAST_BAND` times the larger of `Stamp::strength`
-    /// and `Stamp::lower` above or below it, so high land and the deep sea
-    /// floor stay. In one
-    /// stroke, a texel moves toward its level at the start of the stroke plus
-    /// the weighted noise, so a held stroke does not add up. `Stamp::inlet`
+    /// Moves the shore by fractal noise, so the coast gets bays, capes, and
+    /// small islands. The noise is that of the noise mode. The new shore is
+    /// on ground up to `Stamp::strength` below sea level, which becomes land,
+    /// or up to `Stamp::lower` above it, which becomes sea. Only ground near
+    /// the new shore changes, so the land behind
+    /// the coast and the deep sea floor stay. In one stroke, a texel moves
+    /// toward its target from its level at the start of the stroke, so a held
+    /// stroke does not add up. `Stamp::inlet`
     /// can cut inlets along the rivers of the channel map, where the noise
     /// fades. The rivers are those at the start of the stroke.
     Coastline,
@@ -2296,10 +2297,15 @@ pub(crate) fn terrace_level(old: f64, sea: f64, step: u16) -> f64 {
     }
 }
 
-/// The band of the coastline mode, as a multiple of its largest change. The
-/// slope of the weight is then gentle enough that the target rises with the
-/// start level, so the band edge gets no ridge.
-pub const COAST_BAND: f64 = 2.5;
+/// The width of the change of the coastline mode on the side of the new
+/// shore toward the old shore, as a multiple of the shift of the shore. The
+/// target then rises with the start level, so the ground does not fold.
+pub const COAST_SPREAD: f64 = 2.0;
+
+/// The width of the change of the coastline mode on the far side of the new
+/// shore, as a multiple of the shift of the shore. Land above a new bay and
+/// the sea floor below a new cape change only in this narrow strip.
+pub const COAST_EDGE: f64 = 1.0;
 
 /// The weight of each octave of the noise of the coastline mode, as a part
 /// of the weight of the octave before it. A coast is rougher than the
@@ -2309,20 +2315,33 @@ pub const COAST_GAIN: f64 = 0.65;
 /// The target level of a coastline stamp for a texel at `start` at the start
 /// of the stroke, with the fractal noise `value` from -1 to 1.
 pub(crate) fn coast_level(start: f64, sea: f64, value: f64, stamp: &Stamp) -> f64 {
-    start + coast_change(start, sea, value, stamp)
+    start + coast_change(start, sea, coast_shift(value, stamp))
 }
 
-/// The weighted noise of a coastline stamp for a texel at `level`.
-fn coast_change(level: f64, sea: f64, value: f64, stamp: &Stamp) -> f64 {
-    let band = COAST_BAND * stamp.strength.max(stamp.lower).max(1.0);
-    let t = ((level - sea) / band).clamp(-1.0, 1.0);
-    let weight = (1.0 - t * t) * (1.0 - t * t);
+/// The shift of the shore of a coastline stamp, in levels, for the fractal
+/// noise `value`. The new shore is where the start level is `sea - shift`.
+fn coast_shift(value: f64, stamp: &Stamp) -> f64 {
     let size = if value > 0.0 {
         stamp.strength
     } else {
         stamp.lower
     };
-    size * value * weight
+    size * value
+}
+
+/// The change of a texel at `level` that moves the shore by `shift`. The
+/// level at the new shore goes to sea level, and the change fades to 0 at
+/// `COAST_SPREAD` times the shift toward the old shore and at `COAST_EDGE`
+/// times the shift away from it.
+fn coast_change(level: f64, sea: f64, shift: f64) -> f64 {
+    let from = level - (sea - shift);
+    let spread = if from * shift > 0.0 {
+        COAST_SPREAD
+    } else {
+        COAST_EDGE
+    };
+    let t = (from.abs() / (spread * shift.abs()).max(1.0)).min(1.0);
+    shift * (1.0 - t * t) * (1.0 - t * t)
 }
 
 /// The curves of `lines` that can have an inlet at a texel in `bin`: those
@@ -2404,7 +2423,12 @@ pub(crate) fn coast_target(
     }
     // The coast noise is larger near the mouth of a fjord.
     let islands = 1.0 + (FJORD_ISLANDS - 1.0) * halo;
-    floor + coast_change(floor, sea, value, stamp) * islands * (1.0 - most)
+    floor
+        + coast_change(
+            floor,
+            sea,
+            coast_shift(value, stamp) * islands * (1.0 - most),
+        )
 }
 
 /// The drained area where the inlets of a stamp have their width, in
@@ -5673,11 +5697,31 @@ mod tests {
     fn a_coastline_stamp_leaves_high_land_and_the_deep_floor() {
         let n = 128;
         let center = lonlat_to_dir(10.0, 10.0);
-        for meters in [751.0, 2000.0, -751.0, -4000.0] {
+        for meters in [601.0, 2000.0, -601.0, -4000.0] {
             let mut map = ground_at(n, meters);
             let before = all_levels(&map);
             assert!(!stroke(&mut map, coast_stamp(n, center)), "{meters}");
             assert!(all_levels(&map) == before, "{meters}");
+        }
+    }
+
+    /// The stamp of `coast_stamp` moves the shore by 300 m at most. Land
+    /// higher than that does not rise, and sea floor deeper than that does
+    /// not drop.
+    #[test]
+    fn a_coastline_stamp_does_not_raise_the_land_behind_the_coast() {
+        let n = 128;
+        let center = lonlat_to_dir(10.0, 10.0);
+        for meters in [301.0, 450.0, 599.0, -301.0, -450.0, -599.0] {
+            let mut map = ground_at(n, meters);
+            let old = map.get(0, 0, 0);
+            map.stamp(&coast_stamp(n, center));
+            let levels = all_levels(&map);
+            if meters > 0.0 {
+                assert!(levels.iter().all(|&l| l <= old), "{meters}");
+            } else {
+                assert!(levels.iter().all(|&l| l >= old), "{meters}");
+            }
         }
     }
 
@@ -5854,8 +5898,9 @@ mod tests {
             for _ in 0..5 {
                 map.stamp(&stamp);
             }
-            assert!(map.end_stroke());
+            map.end_stroke();
         }
+        assert!(face_levels(&kept) != face_levels(&valley()));
         assert!(face_levels(&changed) == face_levels(&kept));
         assert!(face_levels(&changed) != face_levels(&plain));
     }
