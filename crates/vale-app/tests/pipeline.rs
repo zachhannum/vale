@@ -5179,9 +5179,9 @@ const RED: [u8; 3] = [220, 20, 20];
 
 /// A frame from 40 to 200 mm across and 40 to 160 mm down, with a polygon
 /// layer that fills red. Each feature is a box in page millimeters:
-/// `[x0, y0, x1, y1]`. The breakout is on with the layer as its area, at a
+/// `[x0, y0, x1, y1]`. The frame break is on with the layer as its area, at a
 /// distance of 10 mm.
-fn breakout_doc(boxes: &[[f64; 4]]) -> (Document, Pipeline, FrameId, vale_store::LayerId) {
+fn frame_break_doc(boxes: &[[f64; 4]]) -> (Document, Pipeline, FrameId, vale_store::LayerId) {
     let mut doc = Document::empty();
     doc.frame.labels = false;
     doc.frame.graticule = false;
@@ -5241,10 +5241,10 @@ fn breakout_doc(boxes: &[[f64; 4]]) -> (Document, Pipeline, FrameId, vale_store:
         )],
     };
     let frame = doc.project.atlas.frame_mut(id).unwrap();
-    frame.breakout.on = true;
-    frame.breakout.distance_mm = 10.0;
-    frame.breakout.area = vale_store::BreakoutArea::Layer;
-    frame.breakout.layer = Some(layer);
+    frame.frame_break.on = true;
+    frame.frame_break.distance_mm = 10.0;
+    frame.frame_break.area = vale_store::FrameBreakArea::Layer;
+    frame.frame_break.layer = Some(layer);
     (doc, pipeline, id, layer)
 }
 
@@ -5260,7 +5260,7 @@ fn page_pixels(list: &vale_render::DisplayList) -> impl Fn(f64, f64) -> [u8; 3] 
     }
 }
 
-/// A box that crosses the right edge of the breakout frame, one that is
+/// A box that crosses the right edge of the frame, one that is
 /// fully within the distance, and one that is not.
 const CROSS: [f64; 4] = [150.0, 90.0, 260.0, 110.0];
 const CROSS_2: [f64; 4] = [150.0, 120.0, 260.0, 130.0];
@@ -5268,8 +5268,8 @@ const ISLAND: [f64; 4] = [204.0, 60.0, 208.0, 70.0];
 const FAR: [f64; 4] = [205.0, 140.0, 230.0, 150.0];
 
 #[test]
-fn a_breakout_draws_the_layers_outside_the_shape_up_to_its_distance() {
-    let (doc, mut pipeline, _, _) = breakout_doc(&[CROSS, ISLAND, FAR]);
+fn a_frame_break_draws_the_layers_outside_the_shape_up_to_its_distance() {
+    let (doc, mut pipeline, _, _) = frame_break_doc(&[CROSS, ISLAND, FAR]);
     let at = page_pixels(&page_list(&doc, &mut pipeline));
     let paper = [PAPER.r, PAPER.g, PAPER.b];
     assert_eq!(at(170.0, 100.0), RED, "inside the shape");
@@ -5285,11 +5285,11 @@ fn a_breakout_draws_the_layers_outside_the_shape_up_to_its_distance() {
 
 #[test]
 fn the_water_draws_only_inside_the_shape() {
-    let (mut doc, mut pipeline, id, layer) = breakout_doc(&[CROSS]);
+    let (mut doc, mut pipeline, id, layer) = frame_break_doc(&[CROSS]);
     // The hidden layer still gives the area.
     assert!(doc.set_shown(doc.first_map(), layer, false));
     let frame = doc.project.atlas.frame(id).unwrap().clone();
-    assert!(pipeline.breakout(&doc, &frame).is_some());
+    assert!(pipeline.frame_break(&doc, &frame).is_some());
     let at = page_pixels(&page_list(&doc, &mut pipeline));
     let water = doc.frame.style.water;
     let water = [water.r, water.g, water.b];
@@ -5298,11 +5298,11 @@ fn the_water_draws_only_inside_the_shape() {
 }
 
 #[test]
-fn a_breakout_of_chosen_features_draws_only_them_outside_the_shape() {
-    let (mut doc, mut pipeline, id, layer) = breakout_doc(&[CROSS, CROSS_2]);
+fn a_frame_break_of_chosen_features_draws_only_them_outside_the_shape() {
+    let (mut doc, mut pipeline, id, layer) = frame_break_doc(&[CROSS, CROSS_2]);
     let chosen = doc.layer(layer).unwrap().features[0].uuid();
-    let b = &mut doc.project.atlas.frame_mut(id).unwrap().breakout;
-    b.area = vale_store::BreakoutArea::Features;
+    let b = &mut doc.project.atlas.frame_mut(id).unwrap().frame_break;
+    b.area = vale_store::FrameBreakArea::Features;
     b.features.insert(chosen);
     let at = page_pixels(&page_list(&doc, &mut pipeline));
     assert_eq!(at(205.0, 100.0), RED, "the chosen feature");
@@ -5311,14 +5311,14 @@ fn a_breakout_of_chosen_features_draws_only_them_outside_the_shape() {
 }
 
 #[test]
-fn a_breakout_of_the_land_comes_from_its_page_mask() {
-    use vale_app::breakout::contains;
+fn a_frame_break_of_the_land_comes_from_its_page_mask() {
+    use vale_app::frame_break::contains;
     use vale_app::mask::PageMask;
-    use vale_app::pipeline::BREAKOUT_KEY;
-    let (mut doc, mut pipeline, id, _) = breakout_doc(&[CROSS, CROSS_2]);
-    doc.project.atlas.frame_mut(id).unwrap().breakout.area = vale_store::BreakoutArea::Land;
+    use vale_app::pipeline::FRAME_BREAK_KEY;
+    let (mut doc, mut pipeline, id, _) = frame_break_doc(&[CROSS, CROSS_2]);
+    doc.project.atlas.frame_mut(id).unwrap().frame_break.area = vale_store::FrameBreakArea::Land;
     let frame = doc.project.atlas.frame(id).unwrap().clone();
-    assert!(pipeline.breakout(&doc, &frame).is_none(), "no mask yet");
+    assert!(pipeline.frame_break(&doc, &frame).is_none(), "no mask yet");
     let [x0, y0, x1, y1] = CROSS_2;
     let ring = vec![
         Point::new(x0, y0),
@@ -5326,8 +5326,8 @@ fn a_breakout_of_the_land_comes_from_its_page_mask() {
         Point::new(x1, y1),
         Point::new(x0, y1),
     ];
-    pipeline.set_page_mask(id, BREAKOUT_KEY, Some(PageMask::new(vec![ring])));
-    let region = pipeline.breakout(&doc, &frame).unwrap();
+    pipeline.set_page_mask(id, FRAME_BREAK_KEY, Some(PageMask::new(vec![ring])));
+    let region = pipeline.frame_break(&doc, &frame).unwrap();
     assert!(contains(&region.outside, Point::new(205.0, 125.0)));
     assert!(!contains(&region.outside, Point::new(205.0, 100.0)));
     assert!(!contains(&region.outside, Point::new(215.0, 125.0)));
@@ -5338,12 +5338,13 @@ fn a_breakout_of_the_land_comes_from_its_page_mask() {
 
 #[test]
 fn whole_features_draw_a_feature_within_the_distance_whole() {
-    let (mut doc, mut pipeline, id, _) = breakout_doc(&[ISLAND, FAR, [150.0, 90.0, 205.0, 110.0]]);
+    let (mut doc, mut pipeline, id, _) =
+        frame_break_doc(&[ISLAND, FAR, [150.0, 90.0, 205.0, 110.0]]);
     doc.project
         .atlas
         .frame_mut(id)
         .unwrap()
-        .breakout
+        .frame_break
         .whole_features = true;
     let at = page_pixels(&page_list(&doc, &mut pipeline));
     let paper = [PAPER.r, PAPER.g, PAPER.b];
@@ -5353,8 +5354,8 @@ fn whole_features_draw_a_feature_within_the_distance_whole() {
 }
 
 #[test]
-fn the_graticule_draws_in_the_breakout_only_with_its_switch() {
-    let (mut doc, mut pipeline, id, _) = breakout_doc(&[CROSS]);
+fn the_graticule_draws_in_the_frame_break_only_with_its_switch() {
+    let (mut doc, mut pipeline, id, _) = frame_break_doc(&[CROSS]);
     let frame = doc.project.atlas.frame_mut(id).unwrap();
     frame.graticule.on = true;
     frame.graticule.interval = Some(1.0);
@@ -5376,28 +5377,33 @@ fn the_graticule_draws_in_the_breakout_only_with_its_switch() {
     };
     assert!(blue(&doc, &mut pipeline, (201.0, 209.0)));
     assert!(blue(&doc, &mut pipeline, (180.0, 199.0)));
-    doc.project.atlas.frame_mut(id).unwrap().breakout.graticule = false;
+    doc.project
+        .atlas
+        .frame_mut(id)
+        .unwrap()
+        .frame_break
+        .graticule = false;
     assert!(!blue(&doc, &mut pipeline, (201.0, 209.0)));
     assert!(blue(&doc, &mut pipeline, (180.0, 199.0)));
 }
 
 #[test]
-fn the_reference_grid_labels_do_not_change_with_a_breakout() {
-    let (mut doc, mut pipeline, id, _) = breakout_doc(&[CROSS]);
+fn the_reference_grid_labels_do_not_change_with_a_frame_break() {
+    let (mut doc, mut pipeline, id, _) = frame_break_doc(&[CROSS]);
     let frame = doc.project.atlas.frame_mut(id).unwrap();
     frame.border.on = true;
     frame.border.grid = true;
     frame.graticule.interval = Some(10.0);
     let with = runs(&page_list(&doc, &mut pipeline).items);
     assert!(!with.is_empty());
-    doc.project.atlas.frame_mut(id).unwrap().breakout.on = false;
+    doc.project.atlas.frame_mut(id).unwrap().frame_break.on = false;
     let without = runs(&page_list(&doc, &mut pipeline).items);
     assert_eq!(with, without);
 }
 
 #[test]
-fn the_neatline_has_a_gap_where_the_breakout_crosses_it() {
-    let (mut doc, mut pipeline, id, _) = breakout_doc(&[CROSS]);
+fn the_neatline_has_a_gap_where_the_frame_break_crosses_it() {
+    let (mut doc, mut pipeline, id, _) = frame_break_doc(&[CROSS]);
     let frame = doc.project.atlas.frame_mut(id).unwrap();
     frame.neatline.on = true;
     frame.neatline.color = [0, 160, 0, 255];
@@ -5412,7 +5418,7 @@ fn the_neatline_has_a_gap_where_the_breakout_crosses_it() {
 #[test]
 fn an_edge_label_skips_the_gap_of_the_neatline() {
     use vale_app::edge_labels::Side;
-    let (mut doc, mut pipeline, id, _) = breakout_doc(&[CROSS]);
+    let (mut doc, mut pipeline, id, _) = frame_break_doc(&[CROSS]);
     let frame = doc.project.atlas.frame_mut(id).unwrap();
     frame.graticule.on = true;
     frame.graticule.interval = Some(10.0);
@@ -5423,10 +5429,10 @@ fn an_edge_label_skips_the_gap_of_the_neatline() {
         origin: Point::ZERO,
         pts_per_mm: PT_PER_MM,
     };
-    let region = pipeline.breakout(&doc, &frame);
+    let region = pipeline.frame_break(&doc, &frame);
     assert!(region.is_some());
     // The equator meets the right edge in the middle of the crossing box.
-    let equator = |region: Option<&vale_app::breakout::Region>, pipeline: &mut Pipeline| {
+    let equator = |region: Option<&vale_app::frame_break::Region>, pipeline: &mut Pipeline| {
         let projection = pipeline.projection(&doc, frame.map).unwrap();
         let labels = edge_labels(projection, &frame, target, region, &mut fonts().unwrap());
         (labels.iter())

@@ -494,7 +494,7 @@ pub fn lock_angle(
 mod tests {
     use super::*;
     use vale_store::{
-        Border, Breakout, FrameRecord, FrameShape, Graticule, MapId, Neatline, PageId, PageUnits,
+        Border, FrameBreak, FrameRecord, FrameShape, Graticule, MapId, Neatline, PageId, PageUnits,
     };
 
     fn frame(id: u32, shape: FrameShape) -> FrameRecord {
@@ -509,7 +509,7 @@ mod tests {
             neatline: Neatline::default(),
             world_outline: Neatline::world_outline(),
             border: Border::default(),
-            breakout: Breakout::default(),
+            frame_break: FrameBreak::default(),
         }
     }
 

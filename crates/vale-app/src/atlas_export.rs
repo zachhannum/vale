@@ -11,11 +11,11 @@ use vale_labeler::Fonts;
 use vale_render::Rgba;
 use vale_render::{DisplayList, FillRule, Item, PdfDocument};
 use vale_sphere::Projection;
-use vale_store::{BreakoutArea, FrameRecord, LayerId, PageId, PageRecord};
+use vale_store::{FrameBreakArea, FrameRecord, LayerId, PageId, PageRecord};
 
 use crate::atlas::{self, FrameTarget, PT_PER_MM};
-use crate::breakout;
 use crate::document::Document;
+use crate::frame_break;
 use crate::globe::flat::FlatMesh;
 use crate::globe::gpu::{Captured, Mask};
 use crate::globe::{FrameDraw, FrameItem, FramePlace, RasterMask};
@@ -99,8 +99,8 @@ struct PendingCapture {
     /// The captures of the strip that egui dropped before the GPU drew
     /// them, as in a UI frame that egui ran and did not paint.
     lost: u32,
-    /// The runs draw as far as the breakout reaches, and the breakout
-    /// region cuts them once the land of the breakout arrives.
+    /// The runs draw as far as the frame break reaches, and the frame break
+    /// region cuts them once the land of the frame break arrives.
     cut: bool,
 }
 
@@ -384,21 +384,21 @@ impl PdfExport {
         let vt = atlas::frame_transform(projection, frame, capture_target);
         let unit_projection =
             Projection::new(spec, 1.0).map_err(|error| anyhow::anyhow!("projection: {error}"))?;
-        // The land of a breakout comes with the capture.
-        let b = &frame.breakout;
-        let cut = b.on && b.area == BreakoutArea::Land;
+        // The land of a frame break comes with the capture.
+        let b = &frame.frame_break;
+        let cut = b.on && b.area == FrameBreakArea::Land;
         let region = match cut {
             true => {
                 let shape: Vec<Vec<Point>> = (frame.shape.rings().iter())
                     .map(|r| r.iter().map(|&[x, y]| Point::new(x, y)).collect())
                     .collect();
-                let region = breakout::grow(&shape, b.distance_mm);
-                Some(Arc::new(breakout::Region {
+                let region = frame_break::grow(&shape, b.distance_mm);
+                Some(Arc::new(frame_break::Region {
                     region,
                     ..Default::default()
                 }))
             }
-            false => self.pipeline.breakout(&self.doc, frame),
+            false => self.pipeline.frame_break(&self.doc, frame),
         };
         let size_pt = (part.width(), part.height());
         let mask_list = Pipeline::frame_mask(frame, region.as_deref(), capture_target, size_pt);
@@ -548,10 +548,10 @@ impl PdfExport {
         Ok(())
     }
 
-    /// Cuts the runs of a frame to its breakout region, or to its shape if
+    /// Cuts the runs of a frame to its frame break region, or to its shape if
     /// it has no region.
     fn cut_runs(&mut self, pending: &mut PendingCapture) -> anyhow::Result<()> {
-        let region = self.pipeline.breakout(&self.doc, &pending.frame);
+        let region = self.pipeline.frame_break(&self.doc, &pending.frame);
         let r = pending.image_rect;
         let target = FrameTarget {
             origin: Point::new(-r.x0, -r.y0),

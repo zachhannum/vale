@@ -1598,14 +1598,16 @@ fn a_frame_with_a_detail_map_smooths_the_sea_floor_by_the_sea_floor_size() {
     );
 }
 
-/// The breakout distance of `land_breakout`, in millimeters.
-const BREAKOUT_MM: f64 = 10.0;
+/// The frame break distance of `land_frame_break`, in millimeters.
+const FRAME_BREAK_MM: f64 = 10.0;
 
 /// The masked atlas with its polygon layer hidden, and the frame cut to its
-/// middle, 15 mm in from each side, with a breakout of the land. Returns
+/// middle, 15 mm in from each side, with a frame break of the land. Returns
 /// the app, the screen and the PNG export of the uncut frame with no
-/// breakout, and the box of the uncut frame in page millimeters.
-fn land_breakout(dir: &std::path::Path) -> (App, image::RgbaImage, image::RgbaImage, kurbo::Rect) {
+/// frame break, and the box of the uncut frame in page millimeters.
+fn land_frame_break(
+    dir: &std::path::Path,
+) -> (App, image::RgbaImage, image::RgbaImage, kurbo::Rect) {
     let (mut h, _, layer) = masked_atlas();
     settled_mask(&mut h, layer);
     hide_in_frame(&mut h, layer);
@@ -1620,15 +1622,15 @@ fn land_breakout(dir: &std::path::Path) -> (App, image::RgbaImage, image::RgbaIm
     let inner = full.inset(-15.0);
     let record = h.state_mut().doc.project.atlas.frame_mut(frame.id).unwrap();
     record.shape = vale_store::FrameShape::Rectangle([inner.x0, inner.y0, inner.x1, inner.y1]);
-    record.breakout.on = true;
-    record.breakout.distance_mm = BREAKOUT_MM;
-    record.breakout.area = vale_store::BreakoutArea::Land;
+    record.frame_break.on = true;
+    record.frame_break.distance_mm = FRAME_BREAK_MM;
+    record.frame_break.area = vale_store::FrameBreakArea::Land;
     h.state_mut().touch();
-    settled_mask(&mut h, vale_app::pipeline::BREAKOUT_KEY);
+    settled_mask(&mut h, vale_app::pipeline::FRAME_BREAK_KEY);
     (h, screen, png, full)
 }
 
-/// What a pixel of `land_breakout` shows: `Some(true)` for land, `Some(false)`
+/// What a pixel of `land_frame_break` shows: `Some(true)` for land, `Some(false)`
 /// for the paper, and `None` for anything else.
 fn land_or_paper(p: &image::Rgba<u8>) -> Option<bool> {
     let [r, g, b, _] = p.0;
@@ -1651,19 +1653,20 @@ fn away_from_coast(image: &image::RgbaImage, (x, y): (u32, u32), r: u32) -> bool
 
 #[test]
 #[ignore = "gpu"]
-fn a_land_breakout_draws_the_land_outside_the_frame_on_the_screen_and_in_the_png() {
+fn a_land_frame_break_draws_the_land_outside_the_frame_on_the_screen_and_in_the_png() {
     let _gpu = one_gpu_test();
     let dir = tempfile::tempdir().unwrap();
-    let (mut h, uncut_screen, uncut_png, full) = land_breakout(dir.path());
+    let (mut h, uncut_screen, uncut_png, full) = land_frame_break(dir.path());
     let frame = open_frame(&h);
     let state = h.state_mut();
-    let region = (state.pipeline.breakout(&state.doc, &frame)).expect("the frame breaks out");
+    let region =
+        (state.pipeline.frame_break(&state.doc, &frame)).expect("the frame has a frame break");
     h.remove_cursor();
     h.run_steps(4);
     let cut_screen = h.render().unwrap();
     let cut_png = export_png(&mut h, &dir.path().join("cut.png"));
-    masked::save_images("breakout-screen", &uncut_screen, &cut_screen);
-    masked::save_images("breakout-png", &uncut_png, &cut_png);
+    masked::save_images("frame-break-screen", &uncut_screen, &cut_screen);
+    masked::save_images("frame-break-png", &uncut_png, &cut_png);
     let inner = vale_app::atlas::shape_bbox(&frame.shape);
     let place = h.state().atlas.place.unwrap();
     let ppp = h.ctx.pixels_per_point();
@@ -1686,7 +1689,7 @@ fn a_land_breakout_draws_the_land_outside_the_frame_on_the_screen_and_in_the_png
             let (s, e) = (on_screen(p), in_png(p));
             let screen = land_or_paper(cut_screen.get_pixel(s.0, s.1));
             let png = land_or_paper(cut_png.get_pixel(e.0, e.1));
-            if d > BREAKOUT_MM + 1.0 {
+            if d > FRAME_BREAK_MM + 1.0 {
                 assert_eq!(
                     (screen, png),
                     (Some(false), Some(false)),
@@ -1695,14 +1698,14 @@ fn a_land_breakout_draws_the_land_outside_the_frame_on_the_screen_and_in_the_png
                 far += 1;
                 continue;
             }
-            if !(1.0..BREAKOUT_MM - 1.0).contains(&d)
+            if !(1.0..FRAME_BREAK_MM - 1.0).contains(&d)
                 || !away_from_coast(&uncut_screen, s, 3)
                 || !away_from_coast(&uncut_png, e, 8)
             {
                 continue;
             }
             let uncut = masked::ground(uncut_screen.get_pixel(s.0, s.1));
-            if vale_app::breakout::contains(&region.outside, p) {
+            if vale_app::frame_break::contains(&region.outside, p) {
                 assert_eq!(
                     uncut,
                     masked::Ground::Land,
@@ -1721,23 +1724,24 @@ fn a_land_breakout_draws_the_land_outside_the_frame_on_the_screen_and_in_the_png
 
 #[test]
 #[ignore = "gpu"]
-fn the_pdf_image_of_a_land_breakout_covers_its_region() {
+fn the_pdf_image_of_a_land_frame_break_covers_its_region() {
     let _gpu = one_gpu_test();
     let dir = tempfile::tempdir().unwrap();
-    let (mut h, ..) = land_breakout(dir.path());
+    let (mut h, ..) = land_frame_break(dir.path());
     let frame = open_frame(&h);
     let state = h.state_mut();
-    let region = (state.pipeline.breakout(&state.doc, &frame)).expect("the frame breaks out");
+    let region =
+        (state.pipeline.frame_break(&state.doc, &frame)).expect("the frame has a frame break");
     let inner = vale_app::atlas::shape_bbox(&frame.shape);
     // The land breaks out at the bottom of the frame.
     assert!(region.bbox.y1 > inner.y1 + 1.0, "{:?}", region.bbox);
-    let pdf = export_pdf(&mut h, &dir.path().join("breakout.pdf"));
+    let pdf = export_pdf(&mut h, &dir.path().join("frame-break.pdf"));
     let (width, height) = (widest_image(&pdf), tallest_image(&pdf));
     let (width, height) = (f64::from(width), f64::from(height));
     let e = EXPORT_PIXELS_PER_MM;
     assert!(width >= region.bbox.width() * e, "{width}");
     assert!(height >= region.bbox.height() * e, "{height}");
-    let reach = 2.0 * BREAKOUT_MM;
+    let reach = 2.0 * FRAME_BREAK_MM;
     assert!(width <= (inner.width() + reach) * e + 2.0, "{width}");
     assert!(height <= (inner.height() + reach) * e + 2.0, "{height}");
 }

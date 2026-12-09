@@ -1,20 +1,20 @@
 //! The raster masks of the layers in the map frames.
 
-use vale_store::{BreakoutArea, FrameRecord, Layer, LayerId};
+use vale_store::{FrameBreakArea, FrameRecord, Layer, LayerId};
 use vale_style::Mask;
 
 use crate::atlas::FrameTarget;
 use crate::document::Document;
 use crate::globe::RasterMask;
 use crate::mask::PageMask;
-use crate::pipeline::BREAKOUT_KEY;
+use crate::pipeline::FRAME_BREAK_KEY;
 
 /// The raster mask of each layer that the map of `frame` draws with a
 /// raster mask in its style in that map, and the mask of the land of its
-/// breakout as `BREAKOUT_KEY`.
+/// frame break as `FRAME_BREAK_KEY`.
 pub fn frame_raster_masks(doc: &Document, frame: &FrameRecord) -> Vec<(LayerId, RasterMask)> {
     let mut masks = layer_masks(doc, frame);
-    masks.extend(land_mask(doc, frame).map(|mask| (BREAKOUT_KEY, mask)));
+    masks.extend(land_mask(doc, frame).map(|mask| (FRAME_BREAK_KEY, mask)));
     masks
 }
 
@@ -45,12 +45,12 @@ fn layer_masks(doc: &Document, frame: &FrameRecord) -> Vec<(LayerId, RasterMask)
         .collect()
 }
 
-/// The mask of the land of a breakout of the land: the part at or above 0
+/// The mask of the land of a frame break of the land: the part at or above 0
 /// of the top height layer that the map shows, or else of the first height
 /// layer.
 fn land_mask(doc: &Document, frame: &FrameRecord) -> Option<RasterMask> {
-    let b = &frame.breakout;
-    if !b.on || b.area != BreakoutArea::Land {
+    let b = &frame.frame_break;
+    if !b.on || b.area != FrameBreakArea::Land {
         return None;
     }
     let height = |l: &&Layer| {

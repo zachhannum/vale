@@ -1,4 +1,4 @@
-//! The breakout region of a map frame: the frame shape and the parts of an
+//! The frame break region of a map frame: the frame shape and the parts of an
 //! area near the shape that draw outside it. All geometry is in page
 //! millimeters.
 
@@ -11,7 +11,7 @@ use kurbo::{Point, Rect};
 
 use crate::atlas::PT_PER_MM;
 
-/// The space between the neatline ends and the breakout, in points.
+/// The space between the neatline ends and the frame break, in points.
 pub const GAP_PT: f64 = 1.5;
 
 /// The longest segment of a round join, in millimeters.
@@ -20,7 +20,7 @@ const ARC_STEP_MM: f64 = 0.1;
 /// A part with less area than this, in square millimeters, is empty.
 const EMPTY_MM2: f64 = 1e-6;
 
-/// The breakout region of a frame. Each set of rings is even-odd and has
+/// The frame break region of a frame. Each set of rings is even-odd and has
 /// no crossings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Region {
@@ -38,7 +38,7 @@ pub struct Region {
 type Rings = Vec<Vec<[f64; 2]>>;
 type Shapes = Vec<Vec<Vec<[f64; 2]>>>;
 
-/// The breakout region of a shape. `shape` is even-odd rings. Each part is
+/// The frame break region of a shape. `shape` is even-odd rings. Each part is
 /// a polygon: an outer ring and its holes. A part that meets the shape is
 /// cut at `distance` from the shape. With `whole_features`, a part that is
 /// fully within `distance` draws whole, even if it does not meet the shape.

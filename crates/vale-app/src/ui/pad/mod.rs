@@ -32,7 +32,6 @@ use crate::strip::{self, Slider};
 use crate::world;
 
 pub mod atlas;
-pub mod breakout;
 pub mod browser;
 pub mod cases;
 pub mod chip_popover;
@@ -49,6 +48,7 @@ pub mod fields;
 pub mod filter;
 pub mod flyout;
 pub mod fonts;
+pub mod frame_break;
 pub mod furniture;
 pub mod geometry;
 pub mod grid_labels;

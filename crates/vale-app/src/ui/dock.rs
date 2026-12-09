@@ -219,46 +219,46 @@ fn frame_tab(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
         border_rows(ui, state, frame);
     }
     grid_rows(ui, state, frame);
-    breakout_rows(ui, state, frame);
+    frame_break_rows(ui, state, frame);
 }
 
-/// The breakout of a frame, with the names of the iPad rows.
-fn breakout_rows(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
-    use super::pad::breakout as names;
-    use vale_store::{Breakout, BreakoutArea};
-    let (id, b) = (frame.id, &frame.breakout);
+/// The frame break of a frame, with the names of the iPad rows.
+fn frame_break_rows(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
+    use super::pad::frame_break as names;
+    use vale_store::{FrameBreak, FrameBreakArea};
+    let (id, b) = (frame.id, &frame.frame_break);
     let mut on = b.on;
-    if ui.checkbox(&mut on, names::BREAKOUT).changed() {
-        atlas::set_breakout(state, id, on);
+    if ui.checkbox(&mut on, names::FRAME_BREAK).changed() {
+        atlas::set_frame_break(state, id, on);
     }
     if !b.on {
         return;
     }
     let mut v = b.distance_mm;
-    let stepper = number::stepper(names::BREAKOUT_DISTANCE, &mut v)
-        .range(Breakout::DISTANCES)
+    let stepper = number::stepper(names::FRAME_BREAK_DISTANCE, &mut v)
+        .range(FrameBreak::DISTANCES)
         .step(0.5)
         .suffix(" mm");
     if stepper.row(ui).changed() {
-        atlas::set_breakout_distance(state, id, v);
+        atlas::set_frame_break_distance(state, id, v);
     }
     let areas = [
-        (BreakoutArea::Land, names::AREAS[0]),
-        (BreakoutArea::Layer, names::AREAS[1]),
-        (BreakoutArea::Features, names::CHOSEN_FEATURES),
+        (FrameBreakArea::Land, names::AREAS[0]),
+        (FrameBreakArea::Layer, names::AREAS[1]),
+        (FrameBreakArea::Features, names::CHOSEN_FEATURES),
     ];
     ui.horizontal(|ui| {
-        ui.label(names::BREAKOUT_AREA);
+        ui.label(names::FRAME_BREAK_AREA);
         for (area, label) in areas {
             if ui.selectable_label(b.area == area, label).clicked() && b.area != area {
-                atlas::set_breakout_area(state, id, area);
+                atlas::set_frame_break_area(state, id, area);
             }
         }
     });
-    if b.area == BreakoutArea::Land && !atlas::has_height_layer(state) {
+    if b.area == FrameBreakArea::Land && !atlas::has_height_layer(state) {
         ui.label(egui::RichText::new(names::NO_HEIGHT_LAYER).weak());
     }
-    if b.area != BreakoutArea::Land {
+    if b.area != FrameBreakArea::Land {
         let layers = atlas::polygon_layers(state);
         let name = |l: vale_store::LayerId| {
             (state.doc.project.layer(l)).map_or_else(String::new, |l| l.name.clone())
@@ -266,8 +266,8 @@ fn breakout_rows(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
         let shown = b.layer.map_or_else(|| names::NONE.to_owned(), name);
         let mut chosen = None;
         ui.horizontal(|ui| {
-            ui.label(names::BREAKOUT_LAYER);
-            egui::ComboBox::from_id_salt("atlas-breakout-layer")
+            ui.label(names::FRAME_BREAK_LAYER);
+            egui::ComboBox::from_id_salt("atlas-frame-break-layer")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
                     if layers.is_empty() {
@@ -281,14 +281,14 @@ fn breakout_rows(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
                 });
         });
         if let Some(l) = chosen {
-            atlas::set_breakout_layer(state, id, l);
+            atlas::set_frame_break_layer(state, id, l);
         }
     }
-    if b.area == BreakoutArea::Features
+    if b.area == FrameBreakArea::Features
         && let Some(layer) = b.layer
     {
         egui::CollapsingHeader::new(names::CHOSEN_FEATURES)
-            .id_salt("atlas-breakout-features")
+            .id_salt("atlas-frame-break-features")
             .show(ui, |ui| {
                 let features = state.feature_names(layer);
                 if features.is_empty() {
@@ -297,21 +297,21 @@ fn breakout_rows(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
                 for (uuid, name) in features {
                     let mut on = b.features.contains(&uuid);
                     if ui.checkbox(&mut on, name).changed() {
-                        atlas::toggle_breakout_feature(state, id, uuid);
+                        atlas::toggle_frame_break_feature(state, id, uuid);
                     }
                 }
             });
     }
     let mut whole = b.whole_features;
     if ui.checkbox(&mut whole, names::WHOLE_FEATURES).changed() {
-        atlas::set_breakout_whole_features(state, id, whole);
+        atlas::set_frame_break_whole_features(state, id, whole);
     }
     let mut graticule = b.graticule;
     if ui
-        .checkbox(&mut graticule, names::GRATICULE_IN_BREAKOUT)
+        .checkbox(&mut graticule, names::GRATICULE_IN_FRAME_BREAK)
         .changed()
     {
-        atlas::set_breakout_graticule(state, id, graticule);
+        atlas::set_frame_break_graticule(state, id, graticule);
     }
 }
 

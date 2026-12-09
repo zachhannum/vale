@@ -1125,8 +1125,8 @@ pub(super) fn head(state: &mut AppState, panel: Panel) -> Option<Head> {
                 super::grid_labels::head(state, id)
             } else if state.atlas.open_edge().is_some() {
                 super::edge_labels::head(state, id)
-            } else if let Some((_, page)) = state.atlas.open_breakout() {
-                super::breakout::head(state, id, page)
+            } else if let Some((_, page)) = state.atlas.open_frame_break() {
+                super::frame_break::head(state, id, page)
             } else {
                 Some(tab_head(panel, "pad-atlas-frame", id, frame_tab))
             }
@@ -1365,7 +1365,7 @@ fn frame_tab(
             state.atlas.grid_page = None;
         }
     }
-    super::breakout::rows(ui, state, controls, &frame);
+    super::frame_break::rows(ui, state, controls, &frame);
 }
 
 /// The Map style row of a map, which opens the Map style page, and the

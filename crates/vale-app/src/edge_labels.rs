@@ -7,7 +7,7 @@ use vale_sphere::{Projection, graticule_in};
 use vale_store::{CoordFormat, EdgeLabels, EdgeOrientation, FrameRecord};
 
 use crate::atlas::{FrameTarget, PT_PER_MM, coord_text, frame_transform, graticule_interval};
-use crate::breakout::Region;
+use crate::frame_break::Region;
 use crate::furniture;
 use crate::pipeline::{frame_area, graticule_window};
 
@@ -60,8 +60,8 @@ struct Crossing {
 /// shape. A label reads from left to right. A label that overlaps another
 /// label, or is not on its side of the edge, is not in the list. The labels
 /// come from the whole shape, so each part of a frame has the same ones.
-/// With a breakout region, a line that meets the edge in the gap of the
-/// neatline has no label, and an outside label stays off the breakout.
+/// With a frame break region, a line that meets the edge in the gap of the
+/// neatline has no label, and an outside label stays off the frame break.
 pub fn edge_labels(
     projection: &Projection,
     frame: &FrameRecord,
@@ -87,7 +87,7 @@ pub fn edge_labels(
             .collect()
     };
     let gap = region.map_or_else(Vec::new, |r| to_target(&r.gap));
-    let breakout = region.map_or_else(Vec::new, |r| to_target(&r.outside));
+    let frame_break = region.map_or_else(Vec::new, |r| to_target(&r.outside));
 
     let mut candidates = Vec::new();
     for line in graticule_in(interval, window) {
@@ -168,7 +168,7 @@ pub fn edge_labels(
         let fits = |quad: &[Point; 4]| {
             quad.iter().all(|q| inside(*q, &rings) != set.outside)
                 && !crosses_rings(quad, &rings)
-                && !(set.outside && overlaps(quad, &breakout))
+                && !(set.outside && overlaps(quad, &frame_break))
         };
         let Some((origin, u, quad)) = (0..=SLIDES)
             .map(|k| box_at((set.offset + k as f64 * set.size / 4.0) * unit))

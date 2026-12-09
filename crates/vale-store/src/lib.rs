@@ -15,10 +15,10 @@ mod tile;
 mod undo;
 
 pub use atlas::{
-    Atlas, Border, BorderStyle, Breakout, BreakoutArea, ColorKeyItem, CoordFormat, DEFAULT_DPI,
-    DPI_RANGE, EdgeLabels, EdgeOrientation, Edges, FrameId, FrameRecord, FrameShape, Furniture,
-    FurnitureId, FurnitureRecord, FurnitureText, Graticule, GridColumns, KeyLayout, LayoutGrid,
-    LegendEntry, LegendItem, MapId, MapRecord, MapStyleId, MapStyleRecord, Neatline,
+    Atlas, Border, BorderStyle, ColorKeyItem, CoordFormat, DEFAULT_DPI, DPI_RANGE, EdgeLabels,
+    EdgeOrientation, Edges, FrameBreak, FrameBreakArea, FrameId, FrameRecord, FrameShape,
+    Furniture, FurnitureId, FurnitureRecord, FurnitureText, Graticule, GridColumns, KeyLayout,
+    LayoutGrid, LegendEntry, LegendItem, MapId, MapRecord, MapStyleId, MapStyleRecord, Neatline,
     NorthArrowItem, PageId, PageRecord, PageUnits, ProjectionPreset, SecondUnit, TextAlign,
     TextCase, TextItem, text_literal, title_case,
 };
@@ -1599,7 +1599,7 @@ impl Project {
         }
         self.prune_snap_targets();
         self.drop_removed_members();
-        self.prune_breakouts();
+        self.prune_frame_breaks();
         Some(layer)
     }
 
@@ -1643,15 +1643,15 @@ impl Project {
         true
     }
 
-    /// Clears the layer and the features of each breakout whose layer is
+    /// Clears the layer and the features of each frame break whose layer is
     /// missing.
-    pub(crate) fn prune_breakouts(&mut self) {
+    pub(crate) fn prune_frame_breaks(&mut self) {
         let ids: BTreeSet<LayerId> = self.layers.iter().map(|l| l.id).collect();
         let frames = self.atlas.pages.iter_mut().flat_map(|p| &mut p.frames);
-        for breakout in frames.map(|f| &mut f.breakout) {
-            if breakout.layer.is_some_and(|l| !ids.contains(&l)) {
-                breakout.layer = None;
-                breakout.features.clear();
+        for frame_break in frames.map(|f| &mut f.frame_break) {
+            if frame_break.layer.is_some_and(|l| !ids.contains(&l)) {
+                frame_break.layer = None;
+                frame_break.features.clear();
             }
         }
     }
@@ -2018,9 +2018,9 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_layer_leaves_the_breakouts() {
+    fn a_removed_layer_leaves_the_frame_breaks() {
         use crate::atlas::{
-            Border, Breakout, BreakoutArea, FrameId, FrameRecord, FrameShape, Graticule, MapId,
+            Border, FrameBreak, FrameBreakArea, FrameId, FrameRecord, FrameShape, Graticule, MapId,
             Neatline,
         };
         let mut p = Project::new(World::default());
@@ -2038,22 +2038,25 @@ mod tests {
             neatline: Neatline::default(),
             world_outline: Neatline::world_outline(),
             border: Border::default(),
-            breakout: Breakout {
+            frame_break: FrameBreak {
                 on: true,
-                area: BreakoutArea::Features,
+                area: FrameBreakArea::Features,
                 layer: Some(layer),
                 features: [Uuid::from_u128(1)].into(),
-                ..Breakout::default()
+                ..FrameBreak::default()
             },
         };
         let on_a = p.atlas.add_frame(page, frame(a)).unwrap();
         let on_b = p.atlas.add_frame(page, frame(b)).unwrap();
         assert!(p.remove_layer(a).is_some());
-        let breakout = &p.atlas.frame(on_a).unwrap().breakout;
-        assert_eq!(breakout.layer, None);
-        assert!(breakout.features.is_empty());
-        assert!(breakout.on);
-        assert_eq!(p.atlas.frame(on_b).unwrap().breakout, frame(b).breakout);
+        let frame_break = &p.atlas.frame(on_a).unwrap().frame_break;
+        assert_eq!(frame_break.layer, None);
+        assert!(frame_break.features.is_empty());
+        assert!(frame_break.on);
+        assert_eq!(
+            p.atlas.frame(on_b).unwrap().frame_break,
+            frame(b).frame_break
+        );
     }
 
     #[test]

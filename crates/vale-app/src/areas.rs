@@ -263,7 +263,7 @@ pub fn frame_levels(map: &Heightmap, key: &FrameKey) -> FrameBins {
         neatline: Default::default(),
         world_outline: vale_store::Neatline::world_outline(),
         border: Default::default(),
-        breakout: Default::default(),
+        frame_break: Default::default(),
     };
     let bbox = shape_bbox(&frame.shape);
     let step = bbox.width().max(bbox.height()) / FRAME_CELLS as f64;

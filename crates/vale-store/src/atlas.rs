@@ -175,7 +175,7 @@ pub struct FrameRecord {
     /// The line along the edge of the projection.
     pub world_outline: Neatline,
     pub border: Border,
-    pub breakout: Breakout,
+    pub frame_break: FrameBreak,
 }
 
 /// The line along the edge of the shape of a map frame.
@@ -323,25 +323,25 @@ impl GridColumns {
 /// Where a map frame breaks out of its shape: the parts of the map near the
 /// frame that draw outside the shape.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Breakout {
+pub struct FrameBreak {
     pub on: bool,
-    /// How far outside the shape the breakout reaches, in millimeters.
+    /// How far outside the shape the frame break reaches, in millimeters.
     pub distance_mm: f64,
-    pub area: BreakoutArea,
-    /// The polygon layer of [`BreakoutArea::Layer`] and
-    /// [`BreakoutArea::Features`].
+    pub area: FrameBreakArea,
+    /// The polygon layer of [`FrameBreakArea::Layer`] and
+    /// [`FrameBreakArea::Features`].
     pub layer: Option<LayerId>,
-    /// The chosen features of the layer, for [`BreakoutArea::Features`].
+    /// The chosen features of the layer, for [`FrameBreakArea::Features`].
     pub features: BTreeSet<Uuid>,
-    /// Each feature in the breakout draws whole, past the distance.
+    /// Each feature in the frame break draws whole, past the distance.
     pub whole_features: bool,
-    /// The graticule draws in the breakout.
+    /// The graticule draws in the frame break.
     pub graticule: bool,
 }
 
 /// What a map frame breaks out with.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub enum BreakoutArea {
+pub enum FrameBreakArea {
     /// The land of the world.
     #[default]
     Land,
@@ -351,32 +351,32 @@ pub enum BreakoutArea {
     Features,
 }
 
-impl BreakoutArea {
-    pub const ALL: [BreakoutArea; 3] = [
-        BreakoutArea::Land,
-        BreakoutArea::Layer,
-        BreakoutArea::Features,
+impl FrameBreakArea {
+    pub const ALL: [FrameBreakArea; 3] = [
+        FrameBreakArea::Land,
+        FrameBreakArea::Layer,
+        FrameBreakArea::Features,
     ];
 
     /// The name in a project file.
     pub fn id(self) -> &'static str {
         match self {
-            BreakoutArea::Land => "land",
-            BreakoutArea::Layer => "layer",
-            BreakoutArea::Features => "features",
+            FrameBreakArea::Land => "land",
+            FrameBreakArea::Layer => "layer",
+            FrameBreakArea::Features => "features",
         }
     }
 
-    pub fn from_id(id: &str) -> Option<BreakoutArea> {
-        BreakoutArea::ALL.into_iter().find(|a| a.id() == id)
+    pub fn from_id(id: &str) -> Option<FrameBreakArea> {
+        FrameBreakArea::ALL.into_iter().find(|a| a.id() == id)
     }
 }
 
-impl Breakout {
+impl FrameBreak {
     /// The distances in millimeters that the app offers.
     pub const DISTANCES: RangeInclusive<f64> = 0.5..=50.0;
 
-    /// The breakout as JSON text, for a project file.
+    /// The frame break as JSON text, for a project file.
     pub fn to_json(&self) -> String {
         let features: Vec<String> = self.features.iter().map(|u| u.to_string()).collect();
         serde_json::json!({
@@ -391,15 +391,15 @@ impl Breakout {
         .to_string()
     }
 
-    /// Reads [`Breakout::to_json`]. A missing key gets its default. `None`
+    /// Reads [`FrameBreak::to_json`]. A missing key gets its default. `None`
     /// if a value is bad.
-    pub fn from_json(text: &str) -> Option<Breakout> {
+    pub fn from_json(text: &str) -> Option<FrameBreak> {
         let map = json_object(text)?;
-        let mut b = Breakout::default();
+        let mut b = FrameBreak::default();
         read_flag(&map, "on", &mut b.on)?;
         read_number(&map, "distance", &mut b.distance_mm)?;
         if let Some(v) = map.get("area") {
-            b.area = BreakoutArea::from_id(v.as_str()?)?;
+            b.area = FrameBreakArea::from_id(v.as_str()?)?;
         }
         if let Some(v) = map.get("layer").filter(|v| !v.is_null()) {
             b.layer = Some(LayerId(u32::try_from(v.as_u64()?).ok()?));
@@ -415,12 +415,12 @@ impl Breakout {
     }
 }
 
-impl Default for Breakout {
+impl Default for FrameBreak {
     fn default() -> Self {
-        Breakout {
+        FrameBreak {
             on: false,
             distance_mm: 10.0,
-            area: BreakoutArea::Land,
+            area: FrameBreakArea::Land,
             layer: None,
             features: BTreeSet::new(),
             whole_features: false,
@@ -2079,42 +2079,42 @@ mod tests {
             neatline: Neatline::default(),
             world_outline: Neatline::world_outline(),
             border: Border::default(),
-            breakout: Breakout::default(),
+            frame_break: FrameBreak::default(),
         }
     }
 
     #[test]
-    fn a_breakout_is_off_by_default() {
-        let b = Breakout::default();
+    fn a_frame_break_is_off_by_default() {
+        let b = FrameBreak::default();
         assert!(!b.on);
         assert_eq!(b.distance_mm, 10.0);
-        assert_eq!(b.area, BreakoutArea::Land);
+        assert_eq!(b.area, FrameBreakArea::Land);
         assert_eq!(b.layer, None);
         assert!(b.features.is_empty());
         assert!(!b.whole_features);
         assert!(b.graticule);
-        assert_eq!(Breakout::from_json("{}"), Some(b));
+        assert_eq!(FrameBreak::from_json("{}"), Some(b));
     }
 
     #[test]
-    fn a_breakout_reads_its_json() {
-        let b = Breakout {
+    fn a_frame_break_reads_its_json() {
+        let b = FrameBreak {
             on: true,
             distance_mm: 4.5,
-            area: BreakoutArea::Features,
+            area: FrameBreakArea::Features,
             layer: Some(LayerId(7)),
             features: [Uuid::from_u128(1), Uuid::from_u128(2)].into(),
             whole_features: true,
             graticule: false,
         };
-        assert_eq!(Breakout::from_json(&b.to_json()), Some(b));
+        assert_eq!(FrameBreak::from_json(&b.to_json()), Some(b));
         for bad in [
             r#"{"area": "sea"}"#,
             r#"{"distance": 0}"#,
             r#"{"layer": -1}"#,
             r#"{"features": ["x"]}"#,
         ] {
-            assert_eq!(Breakout::from_json(bad), None, "{bad}");
+            assert_eq!(FrameBreak::from_json(bad), None, "{bad}");
         }
     }
 

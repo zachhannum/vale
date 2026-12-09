@@ -14,7 +14,7 @@ use vale_sphere::{
     ClipRect, LonLat, Projection, ProjectionSpec, auto_interval, graticule, graticule_in, wrap180,
 };
 use vale_store::{
-    Breakout, BreakoutArea, FrameId, FrameRecord, FrameShape, Geometry, GeometryKind, Layer,
+    FrameBreak, FrameBreakArea, FrameId, FrameRecord, FrameShape, Geometry, GeometryKind, Layer,
     LayerId, MapId, PageRecord, Uuid, Value,
 };
 use vale_style::expr::{Context, RasterValues};
@@ -23,8 +23,8 @@ use vale_style::{
 };
 
 use crate::atlas::{self, FrameTarget, PT_PER_MM};
-use crate::breakout::{self, Region};
 use crate::document::{Document, LayerEntry};
+use crate::frame_break::{self, Region};
 use crate::globe::shapes::ShapeCache;
 use crate::globe::vtiles::{LEVELS, VectorTiles};
 use crate::lod::{self, LodCache};
@@ -285,20 +285,20 @@ pub struct Pipeline {
     /// The levels of the raster layers inside the frames of the color keys
     /// that show the bands of their frame.
     frame_levels: crate::color_key::FrameLevels,
-    /// The breakout region of each frame, with the settings it comes from.
-    breakouts: HashMap<FrameId, (BreakoutKey, Option<Arc<Region>>)>,
-    /// The polygons of the breakout layers in projected meters.
-    breakout_layers: HashMap<LayerId, BreakoutLayer>,
+    /// The frame break region of each frame, with the settings it comes from.
+    frame_breaks: HashMap<FrameId, (FrameBreakKey, Option<Arc<Region>>)>,
+    /// The polygons of the frame break layers in projected meters.
+    frame_break_layers: HashMap<LayerId, FrameBreakLayer>,
 }
 
-/// The layer of the page mask of the land of a breakout, in
+/// The layer of the page mask of the land of a frame break, in
 /// `Pipeline::set_page_mask`. It is not the ID of a layer.
-pub const BREAKOUT_KEY: LayerId = LayerId(u32::MAX);
+pub const FRAME_BREAK_KEY: LayerId = LayerId(u32::MAX);
 
-/// What the breakout region of a frame depends on, besides its source.
+/// What the frame break region of a frame depends on, besides its source.
 #[derive(Clone, PartialEq)]
-struct BreakoutKey {
-    breakout: Breakout,
+struct FrameBreakKey {
+    frame_break: FrameBreak,
     shape: FrameShape,
     center: LonLat,
     scale: f64,
@@ -310,7 +310,7 @@ struct BreakoutKey {
 
 /// The polygons of a layer in projected meters, each with the UUID of its
 /// feature.
-struct BreakoutLayer {
+struct FrameBreakLayer {
     spec: ProjectionSpec,
     radius_m: f64,
     polygons: Vec<(Uuid, Vec<Vec<Point>>)>,
@@ -1521,7 +1521,7 @@ fn draw_map<'a>(
         });
     }
     let outline_path = polylines_path([&map_pts(vt, &cache.outline)], true);
-    // The shape of a frame with a breakout clips the water.
+    // The shape of a frame with a frame break clips the water.
     let push_shape = |list: &mut DisplayList| {
         if let Some((path, _)) = shape {
             list.push(Item::PushClip {
@@ -1729,9 +1729,9 @@ impl Pipeline {
         self.lod.forget(id);
         self.rasters.forget(id);
         self.vtiles.forget(id);
-        self.breakout_layers.remove(&id);
-        self.breakouts
-            .retain(|_, (key, _)| key.breakout.layer != Some(id));
+        self.frame_break_layers.remove(&id);
+        self.frame_breaks
+            .retain(|_, (key, _)| key.frame_break.layer != Some(id));
     }
 
     /// A pipeline with no kept geometry, that keeps the levels of detail
@@ -1849,8 +1849,8 @@ impl Pipeline {
     /// Sets the raster mask of layer `layer` in frame `frame`, from the
     /// view of the frame. `None` removes it.
     pub fn set_page_mask(&mut self, frame: FrameId, layer: LayerId, mask: Option<PageMask>) {
-        if layer == BREAKOUT_KEY {
-            self.breakouts.remove(&frame);
+        if layer == FRAME_BREAK_KEY {
+            self.frame_breaks.remove(&frame);
         }
         match mask {
             Some(mask) => {
@@ -1870,13 +1870,13 @@ impl Pipeline {
     /// Removes the raster masks of each layer in each frame.
     pub fn clear_page_masks(&mut self) {
         self.page_masks.clear();
-        self.breakouts.clear();
+        self.frame_breaks.clear();
     }
 
-    /// The breakout region of `frame`. `None` if the breakout is off, it
+    /// The frame break region of `frame`. `None` if the frame break is off, it
     /// has no source, or no part of its area is outside the shape.
-    pub fn breakout(&mut self, doc: &Document, frame: &FrameRecord) -> Option<Arc<Region>> {
-        let b = &frame.breakout;
+    pub fn frame_break(&mut self, doc: &Document, frame: &FrameRecord) -> Option<Arc<Region>> {
+        let b = &frame.frame_break;
         if !b.on {
             return None;
         }
@@ -1884,8 +1884,8 @@ impl Pipeline {
             true => frame.neatline.width / PT_PER_MM,
             false => 0.0,
         };
-        let key = BreakoutKey {
-            breakout: b.clone(),
+        let key = FrameBreakKey {
+            frame_break: b.clone(),
             shape: frame.shape.clone(),
             center: frame.center,
             scale: frame.scale,
@@ -1894,34 +1894,34 @@ impl Pipeline {
             radius_m: doc.project.world.radius_km * 1000.0,
             neatline_mm,
         };
-        if let Some((k, region)) = self.breakouts.get(&frame.id)
+        if let Some((k, region)) = self.frame_breaks.get(&frame.id)
             && *k == key
         {
             return region.clone();
         }
-        let region = (self.breakout_parts(doc, frame))
+        let region = (self.frame_break_parts(doc, frame))
             .filter(|parts| !parts.is_empty())
             .map(|parts| {
                 let shape = target_rings(&frame.shape.rings(), FrameTarget::MM);
-                breakout::region(&shape, b.distance_mm, &parts, b.whole_features, neatline_mm)
+                frame_break::region(&shape, b.distance_mm, &parts, b.whole_features, neatline_mm)
             })
             .filter(|r| !r.outside.is_empty())
             .map(Arc::new);
-        self.breakouts.insert(frame.id, (key, region.clone()));
+        self.frame_breaks.insert(frame.id, (key, region.clone()));
         region
     }
 
-    /// The polygons of the area of the breakout of `frame`, in page
+    /// The polygons of the area of the frame break of `frame`, in page
     /// millimeters.
-    fn breakout_parts(
+    fn frame_break_parts(
         &mut self,
         doc: &Document,
         frame: &FrameRecord,
     ) -> Option<Vec<Vec<Vec<Point>>>> {
-        let b = &frame.breakout;
-        if b.area == BreakoutArea::Land {
-            let mask = self.page_masks.get(&(frame.id, BREAKOUT_KEY))?;
-            return Some(breakout::parts(mask.rings()));
+        let b = &frame.frame_break;
+        if b.area == FrameBreakArea::Land {
+            let mask = self.page_masks.get(&(frame.id, FRAME_BREAK_KEY))?;
+            return Some(frame_break::parts(mask.rings()));
         }
         let id = b.layer?;
         let layer = doc.layer(id)?;
@@ -1930,7 +1930,7 @@ impl Pipeline {
         let projection = Projection::new(spec, radius_m).ok()?;
         let vt = atlas::frame_transform(&projection, frame, FrameTarget::MM);
         let kept = self
-            .breakout_layers
+            .frame_break_layers
             .get(&id)
             .is_some_and(|l| l.spec == spec && l.radius_m == radius_m);
         if !kept {
@@ -1944,15 +1944,15 @@ impl Pipeline {
                 })
                 .filter(|(_, rings)| !rings.is_empty())
                 .collect();
-            let l = BreakoutLayer {
+            let l = FrameBreakLayer {
                 spec,
                 radius_m,
                 polygons,
             };
-            self.breakout_layers.insert(id, l);
+            self.frame_break_layers.insert(id, l);
         }
-        let polygons = &self.breakout_layers[&id].polygons;
-        let chosen = |uuid: &Uuid| b.area == BreakoutArea::Layer || b.features.contains(uuid);
+        let polygons = &self.frame_break_layers[&id].polygons;
+        let chosen = |uuid: &Uuid| b.area == FrameBreakArea::Layer || b.features.contains(uuid);
         let parts = (polygons.iter())
             .filter(|(uuid, _)| chosen(uuid))
             .map(|(_, rings)| rings.iter().map(|r| map_pts(&vt, r)).collect())
@@ -2443,8 +2443,8 @@ impl Pipeline {
         Ok(list)
     }
 
-    /// A list that fills the shape of a map frame, or its breakout region
-    /// from `Pipeline::breakout`. A mask for the raster layers of the frame
+    /// A list that fills the shape of a map frame, or its frame break region
+    /// from `Pipeline::frame_break`. A mask for the raster layers of the frame
     /// comes from it. The list is `size` points big.
     pub fn frame_mask(
         frame: &FrameRecord,
@@ -2505,7 +2505,7 @@ impl Pipeline {
             false => crate::raster_style::frame_cuts(doc, frame.map),
         };
         let masks = self.frame_masks(doc, frame, &ids);
-        let region = self.breakout(doc, frame);
+        let region = self.frame_break(doc, frame);
         let pixel = self.frame_pixel(doc, frame, target, detail)?;
         let cache = self.ensure(doc, frame.map, Some(frame.map), &ids, pixel)?;
         let vt = atlas::frame_transform(&cache.projection, frame, target);
@@ -2521,7 +2521,7 @@ impl Pipeline {
             .map(|lines| (lines, stroke));
 
         let shape = shape_path(&frame.shape.rings(), target);
-        // The map draws in the breakout region, the shape with a breakout.
+        // The map draws in the frame break region, the shape with a frame break.
         let clip_rings = match &region {
             Some(r) => mm_rings(&r.region, target),
             None => target_rings(&frame.shape.rings(), target),
@@ -2552,7 +2552,9 @@ impl Pipeline {
             &self.rasters,
             symbol_scale,
             Some((&masks, target)),
-            region.as_ref().map(|_| (&shape, !frame.breakout.graticule)),
+            region
+                .as_ref()
+                .map(|_| (&shape, !frame.frame_break.graticule)),
         );
         let edge = if step.is_some() {
             edge_labels::edge_labels(&cache.projection, frame, target, region.as_deref(), fonts)
@@ -2623,7 +2625,7 @@ impl Pipeline {
         list.items.extend(edge_labels::items(&edge, false));
         list.push(Item::PopClip);
         if frame.neatline.on {
-            // The neatline has a gap where the breakout crosses it.
+            // The neatline has a gap where the frame break crosses it.
             let gap = region.as_ref().map(|r| {
                 let reach = (full.union(Rect::new(0.0, 0.0, list.width, list.height)))
                     .inflate(frame.neatline.width + 1.0, frame.neatline.width + 1.0);
@@ -2816,12 +2818,12 @@ pub(crate) fn swatch(
 }
 
 /// The box that the map of a frame draws in, in target points: the box of
-/// the shape, grown by the breakout distance when the breakout is on.
+/// the shape, grown by the frame break distance when the frame break is on.
 pub(crate) fn draw_area(frame: &FrameRecord, target: FrameTarget) -> Rect {
     let area = frame_area(frame, target);
-    match frame.breakout.on {
+    match frame.frame_break.on {
         true => {
-            let d = frame.breakout.distance_mm * target.pts_per_mm;
+            let d = frame.frame_break.distance_mm * target.pts_per_mm;
             area.inflate(d, d)
         }
         false => area,

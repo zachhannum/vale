@@ -8,8 +8,8 @@ use vale_sphere::{Projection, graticule_in};
 use vale_store::{BorderStyle, FrameRecord, GridColumns};
 
 use crate::atlas::{FrameTarget, PT_PER_MM, frame_transform, interval_at_scale};
-use crate::breakout::{self, Region};
 use crate::edge_labels::{inside, target_rings};
+use crate::frame_break::{self, Region};
 use crate::furniture::{Painted, TextInk, rgba};
 use crate::pipeline::{frame_area, graticule_window};
 
@@ -62,7 +62,7 @@ pub fn column_name(i: u32) -> String {
 
 /// The band, its stroke, and the grid labels of a frame, in target points.
 /// The stroke of a graduated band also goes across the band at each change
-/// of color. The breakout of `region` covers the band too, with the same
+/// of color. The frame break of `region` covers the band too, with the same
 /// gap.
 pub fn items(
     projection: &Projection,
@@ -81,11 +81,11 @@ pub fn items(
     let rings = grown(&shape, b.gap_mm * target.pts_per_mm);
     let cover = match region {
         Some(r) => {
-            let outside = breakout::grow(&r.outside, b.gap_mm);
+            let outside = frame_break::grow(&r.outside, b.gap_mm);
             let outside: Vec<Vec<Point>> = (outside.iter())
                 .map(|r| r.iter().map(|p| target.to_target(*p)).collect())
                 .collect();
-            breakout::union_of(&rings, &outside)
+            frame_break::union_of(&rings, &outside)
         }
         None => rings.clone(),
     };

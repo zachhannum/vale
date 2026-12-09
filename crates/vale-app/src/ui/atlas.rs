@@ -8,7 +8,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, TextureFilter, pos2, vec2};
 use kurbo::{Point, Vec2};
 use vale_sphere::{Projection, ProjectionKind, ProjectionSpec};
 use vale_store::{
-    Border, BorderStyle, Breakout, BreakoutArea, CoordFormat, EdgeLabels, FrameId, FrameRecord,
+    Border, BorderStyle, CoordFormat, EdgeLabels, FrameBreak, FrameBreakArea, FrameId, FrameRecord,
     FrameShape, Furniture, FurnitureId, FurnitureRecord, FurnitureText, GeometryKind, Graticule,
     LayerId, LegendItem, MapId, MapStyleId, Neatline, NorthArrowItem, PageId, PageRecord,
     PageUnits, Rgb, Rgba, ScaleBarItem, TextItem,
@@ -23,9 +23,9 @@ use super::frame_tiles::{FrameLists, FramePaint, Layer, Screen, Shown, Spill, Ti
 use super::map_texture::{self, MapTexture};
 use super::pad::list::ListState;
 use crate::atlas::{self as math, FrameTarget, Handle, PT_PER_MM, PagePreset, Vertex};
-use crate::breakout::Region as BreakoutRegion;
 use crate::distortion::ScaleError;
 use crate::document::Document;
+use crate::frame_break::Region as FrameBreakRegion;
 use crate::globe::Canvas;
 use crate::globe::flat::FlatMesh;
 use crate::globe::gpu::Mask;
@@ -288,9 +288,9 @@ pub enum GridPage {
     Cases,
 }
 
-/// A page of the breakout of a frame, under the Frame tab.
+/// A page of the frame break of a frame, under the Frame tab.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum BreakoutPage {
+pub enum FrameBreakPage {
     /// The polygon layers, to choose the layer of the area.
     Layer,
     /// The features of the layer, to choose the features of the area.
@@ -700,8 +700,8 @@ pub struct AtlasState {
     pub grid_page: Option<GridPage>,
     /// The panel shows the distance of each side of the border.
     pub border_sides: bool,
-    /// The frame whose breakout page the Frame tab shows, and the page.
-    pub breakout: Option<(FrameId, BreakoutPage)>,
+    /// The frame whose frame break page the Frame tab shows, and the page.
+    pub frame_break: Option<(FrameId, FrameBreakPage)>,
     /// The panel of this selection and tab showed in the last frame, and
     /// whether it was the inspector.
     pub(crate) shown: Option<(AtlasSelection, FrameTab, bool)>,
@@ -798,9 +798,9 @@ impl AtlasState {
         }
     }
 
-    /// The frame whose breakout page the Frame tab shows, and the page.
-    pub fn open_breakout(&self) -> Option<(FrameId, BreakoutPage)> {
-        match (self.selection, self.on(FrameTab::Frame), self.breakout) {
+    /// The frame whose frame break page the Frame tab shows, and the page.
+    pub fn open_frame_break(&self) -> Option<(FrameId, FrameBreakPage)> {
+        match (self.selection, self.on(FrameTab::Frame), self.frame_break) {
             (AtlasSelection::Frame(f), true, Some((of, page))) if f == of => Some((f, page)),
             _ => None,
         }
@@ -928,7 +928,7 @@ impl Default for AtlasState {
             grid: None,
             grid_page: None,
             border_sides: false,
-            breakout: None,
+            frame_break: None,
             shown: None,
             item_page: None,
             clip: None,
@@ -2858,7 +2858,7 @@ fn mesh_of(state: &mut AppState, spec: ProjectionSpec) -> Option<Arc<FlatMesh>> 
 fn shape_mask(
     state: &mut AppState,
     frame: &FrameRecord,
-    (region, breakout): (Option<&BreakoutRegion>, u64),
+    (region, frame_break): (Option<&FrameBreakRegion>, u64),
     place: PagePlace,
     rect: [u32; 4],
     ppp: f32,
@@ -2887,7 +2887,13 @@ fn shape_mask(
         state.atlas.masks.remove(&frame.id);
         return None;
     }
-    let key = hash_of((&frame.shape, place.target(), rect, ppp.to_bits(), breakout));
+    let key = hash_of((
+        &frame.shape,
+        place.target(),
+        rect,
+        ppp.to_bits(),
+        frame_break,
+    ));
     if let Some((of, mask)) = state.atlas.masks.get(&frame.id)
         && *of == key
     {
@@ -3003,8 +3009,8 @@ fn frames(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) {
         let masks: Vec<_> = (frame_raster_masks(&state.doc, frame).into_iter())
             .filter(|(_, mask)| state.globe.holds(mask.raster))
             .collect();
-        let region = state.pipeline.breakout(&state.doc, frame);
-        let breakout = breakout_key(frame, region.as_deref());
+        let region = state.pipeline.frame_break(&state.doc, frame);
+        let frame_break = frame_break_key(frame, region.as_deref());
         let content = hash_of((
             map,
             state.map_generation,
@@ -3017,7 +3023,7 @@ fn frames(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) {
             &frame.border,
             page.paper,
             ppp.to_bits(),
-            (layered, &cuts, breakout),
+            (layered, &cuts, frame_break),
             state.atlas.raster_masks.number(frame.id),
             state.pipeline.lod().arrived(),
             state.pipeline.rasters().arrived(),
@@ -3034,7 +3040,7 @@ fn frames(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) {
         let band = crate::frame_border::reach(frame);
         let mut reach = neatline.max(labels).max(band);
         if region.is_some() {
-            reach = reach.max(frame.breakout.distance_mm * PT_PER_MM);
+            reach = reach.max(frame.frame_break.distance_mm * PT_PER_MM);
         }
         let on_screen = (reach * place.pts_per_mm / PT_PER_MM) as f32;
         let shown = snap(
@@ -3103,7 +3109,7 @@ fn frames(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) {
                 let mask = shape_mask(
                     state,
                     frame,
-                    (region.as_deref(), breakout),
+                    (region.as_deref(), frame_break),
                     place,
                     rect,
                     ppp,
@@ -3340,7 +3346,7 @@ fn mask_capture(
     (layers, mask_looks): (Vec<FrameItem>, Vec<(RasterId, RasterLook)>),
     needed: f32,
 ) -> MaskCapture {
-    // The masks reach as far as the breakout.
+    // The masks reach as far as the frame break.
     let bounds = crate::pipeline::draw_area(frame, PAGE_POINTS);
     let largest = (state.globe.max_face_size() as f64).min(MASK_PIXELS);
     let side = bounds.width().max(bounds.height()).max(1.0);
@@ -3435,7 +3441,7 @@ fn mask_key(state: &AppState, frame: &FrameRecord, mask: &RasterMask) -> u64 {
     let style = layer.and_then(|l| doc.map_style(frame.map, l));
     let look = style.as_ref().and_then(|s| s.raster_symbolizer());
     let shown = layer.is_some_and(|l| doc.shown(frame.map, l));
-    let reach = (frame.breakout.on, frame.breakout.distance_mm);
+    let reach = (frame.frame_break.on, frame.frame_break.distance_mm);
     hash_of((
         (
             &frame.shape,
@@ -3620,15 +3626,15 @@ fn compose_spill(ctx: &egui::Context, state: &mut AppState, frame: &FrameRecord,
     }
 }
 
-/// The triangles of the shape of a frame on the screen, or of its breakout
+/// The triangles of the shape of a frame on the screen, or of its frame break
 /// region.
 fn shape_triangles(
     frame: &FrameRecord,
-    region: Option<&BreakoutRegion>,
+    region: Option<&FrameBreakRegion>,
     place: PagePlace,
 ) -> Vec<[Pos2; 3]> {
     let polygons = match region {
-        Some(r) => crate::breakout::parts(&r.region),
+        Some(r) => crate::frame_break::parts(&r.region),
         None => {
             let rings = frame.shape.rings();
             let ring = |r: &Vec<[f64; 2]>| r.iter().map(|&[x, y]| Point::new(x, y)).collect();
@@ -3659,9 +3665,9 @@ fn shape_triangles(
     triangles
 }
 
-/// What the breakout of a frame draws from: its settings and its region.
-fn breakout_key(frame: &FrameRecord, region: Option<&BreakoutRegion>) -> u64 {
-    let b = &frame.breakout;
+/// What the frame break of a frame draws from: its settings and its region.
+fn frame_break_key(frame: &FrameRecord, region: Option<&FrameBreakRegion>) -> u64 {
+    let b = &frame.frame_break;
     let mut hasher = DefaultHasher::new();
     (b.on, b.distance_mm.to_bits(), b.area, b.layer).hash(&mut hasher);
     (&b.features, b.whole_features, b.graticule).hash(&mut hasher);
@@ -4611,12 +4617,12 @@ pub fn set_border_stroke_width(state: &mut AppState, id: FrameId, width: f64) {
     }
 }
 
-/// Changes the breakout of a frame.
-pub fn edit_breakout(state: &mut AppState, id: FrameId, change: impl FnOnce(&mut Breakout)) {
+/// Changes the frame break of a frame.
+pub fn edit_frame_break(state: &mut AppState, id: FrameId, change: impl FnOnce(&mut FrameBreak)) {
     edit_frame(state, id, |f, _| {
-        let before = f.breakout.clone();
-        change(&mut f.breakout);
-        f.breakout != before
+        let before = f.frame_break.clone();
+        change(&mut f.frame_break);
+        f.frame_break != before
     });
 }
 
@@ -4628,7 +4634,7 @@ pub fn polygon_layers(state: &AppState) -> Vec<LayerId> {
         .collect()
 }
 
-/// The project has a height layer, for a breakout of the land.
+/// The project has a height layer, for a frame break of the land.
 pub fn has_height_layer(state: &AppState) -> bool {
     let p = &state.doc.project;
     (p.layers().iter())
@@ -4636,35 +4642,35 @@ pub fn has_height_layer(state: &AppState) -> bool {
         .any(super::is_height)
 }
 
-/// Turns the breakout of a frame on or off.
-pub fn set_breakout(state: &mut AppState, id: FrameId, on: bool) {
-    edit_breakout(state, id, |b| b.on = on);
+/// Turns the frame break of a frame on or off.
+pub fn set_frame_break(state: &mut AppState, id: FrameId, on: bool) {
+    edit_frame_break(state, id, |b| b.on = on);
 }
 
-/// Sets the breakout distance of a frame, in millimeters, rounded to 0.5.
-pub fn set_breakout_distance(state: &mut AppState, id: FrameId, distance: f64) {
+/// Sets the frame break distance of a frame, in millimeters, rounded to 0.5.
+pub fn set_frame_break_distance(state: &mut AppState, id: FrameId, distance: f64) {
     if distance.is_finite() {
-        let distance = stepped(distance, Breakout::DISTANCES, 0.5);
-        edit_breakout(state, id, |b| b.distance_mm = distance);
+        let distance = stepped(distance, FrameBreak::DISTANCES, 0.5);
+        edit_frame_break(state, id, |b| b.distance_mm = distance);
     }
 }
 
-/// Sets the area of the breakout of a frame. An area of a layer with no
+/// Sets the area of the frame break of a frame. An area of a layer with no
 /// layer takes the first polygon layer. The chosen features stay.
-pub fn set_breakout_area(state: &mut AppState, id: FrameId, area: BreakoutArea) {
+pub fn set_frame_break_area(state: &mut AppState, id: FrameId, area: FrameBreakArea) {
     let first = polygon_layers(state).first().copied();
-    edit_breakout(state, id, |b| {
+    edit_frame_break(state, id, |b| {
         b.area = area;
-        if area != BreakoutArea::Land && b.layer.is_none() {
+        if area != FrameBreakArea::Land && b.layer.is_none() {
             b.layer = first;
         }
     });
 }
 
-/// Sets the polygon layer of the breakout of a frame. The chosen features
+/// Sets the polygon layer of the frame break of a frame. The chosen features
 /// of another layer go.
-pub fn set_breakout_layer(state: &mut AppState, id: FrameId, layer: LayerId) {
-    edit_breakout(state, id, |b| {
+pub fn set_frame_break_layer(state: &mut AppState, id: FrameId, layer: LayerId) {
+    edit_frame_break(state, id, |b| {
         if b.layer != Some(layer) {
             b.layer = Some(layer);
             b.features.clear();
@@ -4672,22 +4678,22 @@ pub fn set_breakout_layer(state: &mut AppState, id: FrameId, layer: LayerId) {
     });
 }
 
-/// Adds a feature to the chosen features of the breakout of a frame, or
+/// Adds a feature to the chosen features of the frame break of a frame, or
 /// removes it.
-pub fn toggle_breakout_feature(state: &mut AppState, id: FrameId, feature: vale_store::Uuid) {
-    edit_breakout(state, id, |b| {
+pub fn toggle_frame_break_feature(state: &mut AppState, id: FrameId, feature: vale_store::Uuid) {
+    edit_frame_break(state, id, |b| {
         if !b.features.remove(&feature) {
             b.features.insert(feature);
         }
     });
 }
 
-pub fn set_breakout_whole_features(state: &mut AppState, id: FrameId, on: bool) {
-    edit_breakout(state, id, |b| b.whole_features = on);
+pub fn set_frame_break_whole_features(state: &mut AppState, id: FrameId, on: bool) {
+    edit_frame_break(state, id, |b| b.whole_features = on);
 }
 
-pub fn set_breakout_graticule(state: &mut AppState, id: FrameId, on: bool) {
-    edit_breakout(state, id, |b| b.graticule = on);
+pub fn set_frame_break_graticule(state: &mut AppState, id: FrameId, on: bool) {
+    edit_frame_break(state, id, |b| b.graticule = on);
 }
 
 #[cfg(test)]
