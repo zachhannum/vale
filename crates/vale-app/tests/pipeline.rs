@@ -5174,3 +5174,223 @@ fn a_reference_scale_keeps_the_widths_on_the_ground() {
     assert!(!widths.is_empty());
     assert!(widths.iter().all(|w| (w - 6.0).abs() < 1e-6), "{widths:?}");
 }
+
+const RED: [u8; 3] = [220, 20, 20];
+
+/// A frame from 40 to 200 mm across and 40 to 160 mm down, with a polygon
+/// layer that fills red. Each feature is a box in page millimeters:
+/// `[x0, y0, x1, y1]`. The breakout is on with the layer as its area, at a
+/// distance of 10 mm.
+fn breakout_doc(boxes: &[[f64; 4]]) -> (Document, Pipeline, FrameId, vale_store::LayerId) {
+    let mut doc = Document::empty();
+    doc.frame.labels = false;
+    doc.frame.graticule = false;
+    let mut pipeline = Pipeline::new();
+    let id = first_frame(&mut doc, &mut pipeline);
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.shape = FrameShape::Rectangle([40.0, 40.0, 200.0, 160.0]);
+    frame.scale /= 2.0;
+    frame.graticule.on = false;
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    let projection = pipeline.projection(&doc, doc.first_map()).unwrap();
+    let target = FrameTarget {
+        origin: Point::ZERO,
+        pts_per_mm: PT_PER_MM,
+    };
+    let vt = frame_transform(projection, &frame, target);
+    let lonlat = |x: f64, y: f64| {
+        let m = vt.from_page(Point::new(x * PT_PER_MM, y * PT_PER_MM));
+        projection.inverse(m).unwrap()
+    };
+    let features: Vec<String> = (boxes.iter())
+        .map(|&[x0, y0, x1, y1]| {
+            // The edges in steps of 0.5 mm, so that they stay straight on
+            // the page.
+            let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
+            let mut ring = Vec::new();
+            for w in corners.windows(2) {
+                let ((ax, ay), (bx, by)) = (w[0], w[1]);
+                let n = ((bx - ax).abs().max((by - ay).abs()) / 0.5).ceil() as usize;
+                for i in 0..n {
+                    let t = i as f64 / n as f64;
+                    let [lon, lat] = lonlat(ax + (bx - ax) * t, ay + (by - ay) * t);
+                    ring.push(format!("[{lon},{lat}]"));
+                }
+            }
+            ring.push(ring[0].clone());
+            format!(
+                r#"{{"type":"Feature","properties":{{}},"geometry":{{"type":"Polygon","coordinates":[[{}]]}}}}"#,
+                ring.join(",")
+            )
+        })
+        .collect();
+    let text = format!(
+        r#"{{"type":"FeatureCollection","features":[{}]}}"#,
+        features.join(",")
+    );
+    let imported = vale_import::geojson::read_str("Areas", &text).unwrap();
+    let layer = doc.add_imported(imported, None)[0];
+    doc.entry_mut(layer).unwrap().style.style = Style {
+        mask: None,
+        rules: vec![Rule::new(
+            "Default",
+            vec![Symbolizer::Fill {
+                color: Property::constant(Color::rgb(RED[0], RED[1], RED[2])),
+                apply_mask: true,
+            }],
+        )],
+    };
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.breakout.on = true;
+    frame.breakout.distance_mm = 10.0;
+    frame.breakout.area = vale_store::BreakoutArea::Layer;
+    frame.breakout.layer = Some(layer);
+    (doc, pipeline, id, layer)
+}
+
+/// The color of each page millimeter of the page of a list.
+fn page_pixels(list: &vale_render::DisplayList) -> impl Fn(f64, f64) -> [u8; 3] + use<> {
+    let pixmap = render_pixmap(list, 1.0).unwrap();
+    move |x_mm, y_mm| {
+        let w = usize::from(pixmap.width());
+        let (x, y) = ((x_mm * PT_PER_MM) as usize, (y_mm * PT_PER_MM) as usize);
+        let i = (y * w + x) * 4;
+        let d = pixmap.data_as_u8_slice();
+        [d[i], d[i + 1], d[i + 2]]
+    }
+}
+
+/// A box that crosses the right edge of the breakout frame, one that is
+/// fully within the distance, and one that is not.
+const CROSS: [f64; 4] = [150.0, 90.0, 260.0, 110.0];
+const CROSS_2: [f64; 4] = [150.0, 120.0, 260.0, 130.0];
+const ISLAND: [f64; 4] = [204.0, 60.0, 208.0, 70.0];
+const FAR: [f64; 4] = [205.0, 140.0, 230.0, 150.0];
+
+#[test]
+fn a_breakout_draws_the_layers_outside_the_shape_up_to_its_distance() {
+    let (doc, mut pipeline, _, _) = breakout_doc(&[CROSS, ISLAND, FAR]);
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    let paper = [PAPER.r, PAPER.g, PAPER.b];
+    assert_eq!(at(170.0, 100.0), RED, "inside the shape");
+    assert_eq!(at(205.0, 100.0), RED, "inside the distance");
+    assert_eq!(at(215.0, 100.0), paper, "past the distance");
+    assert_eq!(at(206.0, 65.0), paper, "an island");
+    assert_eq!(
+        at(207.0, 145.0),
+        paper,
+        "a part that does not meet the shape"
+    );
+}
+
+#[test]
+fn the_water_draws_only_inside_the_shape() {
+    let (mut doc, mut pipeline, id, layer) = breakout_doc(&[CROSS]);
+    // The hidden layer still gives the area.
+    assert!(doc.set_shown(doc.first_map(), layer, false));
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    assert!(pipeline.breakout(&doc, &frame).is_some());
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    let water = doc.frame.style.water;
+    let water = [water.r, water.g, water.b];
+    assert_eq!(at(190.0, 100.0), water);
+    assert_eq!(at(205.0, 100.0), [PAPER.r, PAPER.g, PAPER.b]);
+}
+
+#[test]
+fn a_breakout_of_chosen_features_draws_only_them_outside_the_shape() {
+    let (mut doc, mut pipeline, id, layer) = breakout_doc(&[CROSS, CROSS_2]);
+    let chosen = doc.layer(layer).unwrap().features[0].uuid();
+    let b = &mut doc.project.atlas.frame_mut(id).unwrap().breakout;
+    b.area = vale_store::BreakoutArea::Features;
+    b.features.insert(chosen);
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    assert_eq!(at(205.0, 100.0), RED, "the chosen feature");
+    assert_eq!(at(205.0, 125.0), [PAPER.r, PAPER.g, PAPER.b], "the other");
+    assert_eq!(at(190.0, 125.0), RED, "the other inside the shape");
+}
+
+#[test]
+fn a_breakout_of_the_land_comes_from_its_page_mask() {
+    use vale_app::breakout::contains;
+    use vale_app::mask::PageMask;
+    use vale_app::pipeline::BREAKOUT_KEY;
+    let (mut doc, mut pipeline, id, _) = breakout_doc(&[CROSS, CROSS_2]);
+    doc.project.atlas.frame_mut(id).unwrap().breakout.area = vale_store::BreakoutArea::Land;
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    assert!(pipeline.breakout(&doc, &frame).is_none(), "no mask yet");
+    let [x0, y0, x1, y1] = CROSS_2;
+    let ring = vec![
+        Point::new(x0, y0),
+        Point::new(x1, y0),
+        Point::new(x1, y1),
+        Point::new(x0, y1),
+    ];
+    pipeline.set_page_mask(id, BREAKOUT_KEY, Some(PageMask::new(vec![ring])));
+    let region = pipeline.breakout(&doc, &frame).unwrap();
+    assert!(contains(&region.outside, Point::new(205.0, 125.0)));
+    assert!(!contains(&region.outside, Point::new(205.0, 100.0)));
+    assert!(!contains(&region.outside, Point::new(215.0, 125.0)));
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    assert_eq!(at(205.0, 125.0), RED);
+    assert_eq!(at(205.0, 100.0), [PAPER.r, PAPER.g, PAPER.b]);
+}
+
+#[test]
+fn whole_features_draw_a_feature_within_the_distance_whole() {
+    let (mut doc, mut pipeline, id, _) = breakout_doc(&[ISLAND, FAR, [150.0, 90.0, 205.0, 110.0]]);
+    doc.project
+        .atlas
+        .frame_mut(id)
+        .unwrap()
+        .breakout
+        .whole_features = true;
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    let paper = [PAPER.r, PAPER.g, PAPER.b];
+    assert_eq!(at(206.0, 65.0), RED, "the island");
+    assert_eq!(at(204.0, 100.0), RED, "a feature across the edge");
+    assert_eq!(at(207.0, 145.0), paper, "a feature past the distance");
+}
+
+#[test]
+fn the_graticule_draws_in_the_breakout_only_with_its_switch() {
+    let (mut doc, mut pipeline, id, _) = breakout_doc(&[CROSS]);
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.graticule.on = true;
+    frame.graticule.interval = Some(1.0);
+    frame.graticule.color = [0, 0, 255, 255];
+    frame.graticule.width = 2.0;
+    let blue = |doc: &Document, pipeline: &mut Pipeline, (x0, x1): (f64, f64)| {
+        let at = page_pixels(&page_list(doc, pipeline));
+        let mut x = x0;
+        while x < x1 {
+            for y in [92.0, 96.0, 100.0, 104.0, 108.0] {
+                let [r, _, b] = at(x, y);
+                if b > 150 && r < 120 {
+                    return true;
+                }
+            }
+            x += 0.25;
+        }
+        false
+    };
+    assert!(blue(&doc, &mut pipeline, (201.0, 209.0)));
+    assert!(blue(&doc, &mut pipeline, (180.0, 199.0)));
+    doc.project.atlas.frame_mut(id).unwrap().breakout.graticule = false;
+    assert!(!blue(&doc, &mut pipeline, (201.0, 209.0)));
+    assert!(blue(&doc, &mut pipeline, (180.0, 199.0)));
+}
+
+#[test]
+fn the_reference_grid_labels_do_not_change_with_a_breakout() {
+    let (mut doc, mut pipeline, id, _) = breakout_doc(&[CROSS]);
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.border.on = true;
+    frame.border.grid = true;
+    frame.graticule.interval = Some(10.0);
+    let with = runs(&page_list(&doc, &mut pipeline).items);
+    assert!(!with.is_empty());
+    doc.project.atlas.frame_mut(id).unwrap().breakout.on = false;
+    let without = runs(&page_list(&doc, &mut pipeline).items);
+    assert_eq!(with, without);
+}

@@ -94,6 +94,11 @@ pub fn region(
     }
 }
 
+/// The polygons of even-odd `rings`: each outer ring with its holes.
+pub fn parts(rings: &[Vec<Point>]) -> Vec<Vec<Vec<Point>>> {
+    union(&to_rings(rings)).iter().map(to_points).collect()
+}
+
 fn to_rings(rings: &[Vec<Point>]) -> Rings {
     (rings.iter())
         .map(|r| r.iter().map(|p| [p.x, p.y]).collect())

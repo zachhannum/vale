@@ -2872,7 +2872,7 @@ fn shape_mask(
         pts_per_mm: place.pts_per_mm,
     };
     let size = (f64::from(w) / f64::from(ppp), f64::from(h) / f64::from(ppp));
-    let list = crate::pipeline::Pipeline::frame_mask(frame, target, size);
+    let list = crate::pipeline::Pipeline::frame_mask(frame, None, target, size);
     let image = vale_render::render_rgba(&list, f64::from(ppp)).ok()?;
     let alpha: Vec<u8> = image
         .data

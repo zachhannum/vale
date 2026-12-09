@@ -384,7 +384,8 @@ impl PdfExport {
         let vt = atlas::frame_transform(projection, frame, capture_target);
         let unit_projection =
             Projection::new(spec, 1.0).map_err(|error| anyhow::anyhow!("projection: {error}"))?;
-        let mask_list = Pipeline::frame_mask(frame, capture_target, (part.width(), part.height()));
+        let mask_list =
+            Pipeline::frame_mask(frame, None, capture_target, (part.width(), part.height()));
         let image = vale_render::render_rgba(&mask_list, ratio)?;
         let mask = Arc::new(Mask {
             id: MASK_ID.fetch_add(1, Ordering::Relaxed),
