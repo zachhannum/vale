@@ -655,9 +655,7 @@ fn main() {
         let top = patch.heights.iter().fold(f32::MIN, |a, &b| a.max(b));
         let at_top = patch.heights.iter().filter(|&&h| h >= top - 1.0).count();
         let near = patch.heights.iter().filter(|&&h| h >= top - 100.0).count();
-        eprintln!(
-            "highest point {top:.0} m, {at_top} cells within 1 m of it, {near} within 100 m"
-        );
+        eprintln!("highest point {top:.0} m, {at_top} cells within 1 m of it, {near} within 100 m");
         let painted = draw_any(&patch.heights, cell_m);
         let gap = 12;
         let mut out = image::RgbImage::from_pixel(
