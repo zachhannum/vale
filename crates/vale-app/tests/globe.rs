@@ -2487,7 +2487,7 @@ fn the_brush_panel_has_the_coastline_mode_and_its_settings() {
     h.run_steps(2);
     assert_eq!(h.state().globe.brush.mode, Mode::Coastline);
     for label in [
-        "Land", "Sea", "Scale", "Grain", "Inlets", "None", "Rias", "Fjords", "Seed",
+        "Land", "Sea", "Scale", "Grain", "Detail", "Inlets", "None", "Rias", "Fjords", "Seed",
     ] {
         assert!(h.query_all_by_label(label).next().is_some(), "{label}");
     }

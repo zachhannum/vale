@@ -1667,6 +1667,10 @@ fn coastline_rows(ui: &mut egui::Ui, brush: &mut crate::globe::brush::BrushSetti
     if grain.changed() {
         brush.coast_grain = ratio - 1.0;
     }
+    let detail = crate::globe::brush::COAST_DETAIL;
+    number::slider("Detail", &mut brush.coast_detail, detail)
+        .percent()
+        .show(ui);
     ui.horizontal(|ui| {
         ui.label(INLETS);
         for (kind, name) in INLET_KINDS {

@@ -35,10 +35,11 @@ pub enum Slider {
     Width,
     Length,
     Bend,
+    Detail,
 }
 
 /// The sliders, with their names in the file of the tools.
-pub const NAMES: [(Slider, &str); 26] = [
+pub const NAMES: [(Slider, &str); 27] = [
     (Slider::Size, "size"),
     (Slider::Hardness, "hardness"),
     (Slider::Flow, "flow"),
@@ -65,6 +66,7 @@ pub const NAMES: [(Slider, &str); 26] = [
     (Slider::Width, "width"),
     (Slider::Length, "length"),
     (Slider::Bend, "bend"),
+    (Slider::Detail, "detail"),
 ];
 
 /// The most sliders that the strip shows.
@@ -125,7 +127,8 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
         Mode::Paint => out.extend([Opacity, Value]),
         // The raise and the lower of the Coastline mode are its land and
         // its sea.
-        Mode::Noise | Mode::Coastline => out.extend([Raise, Lower, Scale, Grain]),
+        Mode::Noise => out.extend([Raise, Lower, Scale, Grain]),
+        Mode::Coastline => out.extend([Raise, Lower, Scale, Grain, Detail]),
         Mode::Terrace => out.push(Step),
         Mode::Shape => out.push(Shape),
         mode if has_strength(mode) => out.push(Strength),
@@ -355,7 +358,7 @@ mod tests {
         use Slider::*;
         assert_eq!(
             sliders(Mode::Coastline, true),
-            [Size, Hardness, Flow, Raise, Lower, Scale, Grain]
+            [Size, Hardness, Flow, Raise, Lower, Scale, Grain, Detail]
         );
     }
 

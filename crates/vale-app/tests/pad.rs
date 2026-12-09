@@ -25125,6 +25125,7 @@ fn the_terrain_cell_has_the_coastline_mode_and_its_settings() {
         "Brush lower",
         "Brush scale",
         "Brush grain",
+        "Brush detail",
         "Brush seed",
     ];
     for row in rows.into_iter().chain(INLET_KIND_NAMES) {

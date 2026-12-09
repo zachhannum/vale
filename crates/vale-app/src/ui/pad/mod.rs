@@ -3296,7 +3296,14 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             row(ui, controls, state, Slider::Value);
         }
         Mode::Coastline => {
-            for slider in [Slider::Raise, Slider::Lower, Slider::Scale, Slider::Grain] {
+            let sliders = [
+                Slider::Raise,
+                Slider::Lower,
+                Slider::Scale,
+                Slider::Grain,
+                Slider::Detail,
+            ];
+            for slider in sliders {
                 row(ui, controls, state, slider);
             }
             inlet_rows(ui, controls, &mut state.globe.brush);
@@ -3569,6 +3576,7 @@ pub fn slider_name(slider: Slider) -> &'static str {
         Slider::Width => "Brush width",
         Slider::Length => "Brush length",
         Slider::Bend => "Brush bend",
+        Slider::Detail => "Brush detail",
     }
 }
 
@@ -3603,6 +3611,7 @@ pub fn slider_label(mode: Mode, slider: Slider) -> &'static str {
         Slider::Width => "Width",
         Slider::Length => "Length",
         Slider::Bend => "Bend",
+        Slider::Detail => "Detail",
     }
 }
 
@@ -3915,6 +3924,11 @@ pub(super) fn brush_slider(
                 };
                 let number = fraction(*value, HILL_BEND).default(0.0);
                 set(number, value);
+            }
+            Slider::Detail => {
+                let detail = crate::globe::brush::COAST_DETAIL;
+                let number = fraction(brush.coast_detail, detail).default(defaults.coast_detail);
+                set(number, &mut brush.coast_detail);
             }
             Slider::Width => {
                 let number = km(brush.scarp_width_km, SCARP_WIDTH)

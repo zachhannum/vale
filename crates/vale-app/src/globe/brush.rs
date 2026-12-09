@@ -138,6 +138,9 @@ pub const UPLIFT_GAIN: f64 = 1.0;
 /// The limits of the largest rise and drop of the coastline mode, in
 /// meters.
 pub const COAST_M: std::ops::RangeInclusive<f64> = 10.0..=2000.0;
+/// The limits of the detail of the coastline mode.
+pub const COAST_DETAIL: std::ops::RangeInclusive<f64> =
+    vale_terrain::COAST_DETAIL[0]..=vale_terrain::COAST_DETAIL[1];
 /// The limits of the width of the inlets of the coastline mode, in
 /// kilometers.
 pub const INLET_WIDTH_KM: std::ops::RangeInclusive<f64> = 0.5..=50.0;
@@ -241,6 +244,9 @@ pub struct BrushSettings {
     pub coast_scale_km: f64,
     /// The grain of the coastline mode, as `noise_grain`.
     pub coast_grain: f64,
+    /// The weight of each octave of the noise of the coastline mode, as a
+    /// part of the weight of the octave before it.
+    pub coast_detail: f64,
     /// The inlets of the coastline mode along the rivers. The width of
     /// the inlet of a river that drains `vale_terrain::INLET_REFERENCE_KM2`
     /// is in kilometers, and the depth and the reach are in meters.
@@ -431,6 +437,7 @@ impl Default for BrushSettings {
             coast_sea_m: 300.0,
             coast_scale_km: 80.0,
             coast_grain: 0.0,
+            coast_detail: vale_terrain::COAST_GAIN,
             inlet_kind: InletKind::None,
             inlet_width_km: vale_terrain::RIA_WIDTH_KM,
             inlet_depth_m: vale_terrain::RIA_DEPTH_M,
@@ -1328,8 +1335,9 @@ impl Tip<'_> {
             motion,
             ridged: self.brush.noise_ridged && !coastline,
             invert: self.brush.noise_inverted && !coastline,
+            // The relief of a coastline stamp is its detail.
             relief: if coastline {
-                0.0
+                clamped(self.brush.coast_detail, COAST_DETAIL)
             } else {
                 self.brush.noise_relief
             },
@@ -2493,7 +2501,13 @@ mod tests {
         assert!((stamp.lower - 100.0 / level).abs() < 1e-9);
         assert!((stamp.scale - 0.05).abs() < 1e-12);
         assert_eq!(stamp.seed, 9);
-        assert!(!stamp.ridged && stamp.relief == 0.0);
+        assert!(!stamp.ridged);
+        assert_eq!(stamp.relief, vale_terrain::COAST_GAIN);
+        brush.coast_detail = 0.8;
+        assert_eq!(first(&brush).relief, 0.8);
+        brush.coast_detail = 0.95;
+        assert_eq!(first(&brush).relief, vale_terrain::COAST_DETAIL[1]);
+        brush.coast_detail = vale_terrain::COAST_GAIN;
         assert_eq!(stamp.inlet, Inlet::default());
         brush.set_inlet_kind(InletKind::Fjord);
         let stamp = first(&brush);

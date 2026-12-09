@@ -109,7 +109,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 67] = [
+const FLOATS: [Field<f64>; 68] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -123,6 +123,7 @@ const FLOATS: [Field<f64>; 67] = [
     ("coast_sea_m", |b| &mut b.coast_sea_m),
     ("coast_scale_km", |b| &mut b.coast_scale_km),
     ("coast_grain", |b| &mut b.coast_grain),
+    ("coast_detail", |b| &mut b.coast_detail),
     ("inlet_width_km", |b| &mut b.inlet_width_km),
     ("inlet_depth_m", |b| &mut b.inlet_depth_m),
     ("inlet_reach_m", |b| &mut b.inlet_reach_m),
@@ -1039,6 +1040,7 @@ mod tests {
         globe.brush.coast_sea_m = 120.0;
         globe.brush.coast_scale_km = 140.0;
         globe.brush.coast_grain = 2.5;
+        globe.brush.coast_detail = 0.8;
         globe.brush.set_inlet_kind(InletKind::Fjord);
         globe.brush.inlet_width_km = 7.0;
         globe.brush.inlet_depth_m = 650.0;
