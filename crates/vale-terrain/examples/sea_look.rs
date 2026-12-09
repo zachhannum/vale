@@ -57,6 +57,13 @@
 //! 4,000 m if it is not set, and `SEA_LOOK_HEIGHT` sets the Height setting,
 //! 7,000 m if it is not set. The variable `SEA_LOOK_TOP` sets the height of
 //! the palest land tint, 3,000 m if it is not set.
+//! The mode `arearise` is the same stroke on a broad rise in ground at
+//! 200 m, with a top at `SEA_LOOK_GROUND`, 1,500 m if it is not set, and a
+//! Height of `SEA_LOOK_HEIGHT`, 3,000 m if it is not set.
+//! The mode `arearidge` is a band 60 km wide along a ridge of an island
+//! 100 km wide, with no erosion. The ridge is at `SEA_LOOK_GROUND`, 1,300 m
+//! if it is not set, and the Height is `SEA_LOOK_HEIGHT`, 1,051 m if it is
+//! not set.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -108,7 +115,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 45] = [
+const MODES: [(&str, Region); 47] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -154,6 +161,8 @@ const MODES: [(&str, Region); 45] = [
     ("tibetfar", Region("tibet-far", 87.0, 32.5)),
     ("areaisland", Region("crete", 24.9, 35.25)),
     ("areahigh", Region("alps", 10.0, 46.4)),
+    ("arearise", Region("alps", 10.0, 46.4)),
+    ("arearidge", Region("crete", 24.9, 35.25)),
 ];
 
 /// The stroke of the mode `chain`, in kilometers east and north of the
@@ -377,6 +386,59 @@ fn island_map() -> Heightmap {
     map
 }
 
+/// An island 100 km wide and 900 km long in the sea at -1,000 m, with a
+/// ridge at `top_m` along its middle.
+fn ridge_map(top_m: f64) -> Heightmap {
+    let mut map = flat(-1000.0);
+    let (f0, x0, y0) = map.texel_of(at(-500.0, -500.0));
+    let (_, x1, y1) = map.texel_of(at(500.0, 500.0));
+    let c = lonlat_to_dir(0.0, 0.0);
+    let e = normalize(cross([0.0, 0.0, 1.0], c));
+    let nn = cross(c, e);
+    for y in y0.min(y1)..y0.max(y1) {
+        for x in x0.min(x1)..x0.max(x1) {
+            let p = map.texel_dir(f0, x, y);
+            let (east, north) = (
+                vale_terrain::math::dot(p, e) * KM,
+                vale_terrain::math::dot(p, nn) * KM,
+            );
+            let across = (north / 50.0).powi(2) + (east / 450.0).powi(8);
+            if across < 1.0 {
+                let m = 50.0 + (top_m - 50.0) * (1.0 - across).powi(2);
+                map.set(f0, x, y, elev().level(m));
+            }
+        }
+    }
+    map
+}
+
+/// Ground at 200 m with a broad rise to `top_m` under the blob of
+/// `areablob`. The rise is 60 km wider than the blob, and its sides are 60
+/// km wide.
+fn rise_map(top_m: f64) -> Heightmap {
+    let mut map = flat(RANGE_GROUND_M);
+    let (f0, x0, y0) = map.texel_of(at(-500.0, -500.0));
+    let (_, x1, y1) = map.texel_of(at(500.0, 500.0));
+    let c = lonlat_to_dir(0.0, 0.0);
+    let e = normalize(cross([0.0, 0.0, 1.0], c));
+    let nn = cross(c, e);
+    for y in y0.min(y1)..y0.max(y1) {
+        for x in x0.min(x1)..x0.max(x1) {
+            let p = map.texel_dir(f0, x, y);
+            let (east, north) = (
+                vale_terrain::math::dot(p, e) * KM,
+                vale_terrain::math::dot(p, nn) * KM,
+            );
+            let r = ((east - 20.0) / 330.0).hypot(north / 270.0);
+            let t = ((1.0 + 60.0 / 300.0 - r) / (60.0 / 300.0)).clamp(0.0, 1.0);
+            let t = t * t * (3.0 - 2.0 * t);
+            let m = RANGE_GROUND_M + (top_m - RANGE_GROUND_M) * t;
+            map.set(f0, x, y, elev().level(m));
+        }
+    }
+    map
+}
+
 /// Ground at 200 m with the sea to the south of a wavy coast, at -1,500 m.
 fn coast_map() -> Heightmap {
     let mut map = flat(RANGE_GROUND_M);
@@ -592,7 +654,10 @@ fn main() {
         let patch = Patch::from_heightmap(&map, center, KM, SIZE, cell_m);
         let top = patch.heights.iter().fold(f32::MIN, |a, &b| a.max(b));
         let at_top = patch.heights.iter().filter(|&&h| h >= top - 1.0).count();
-        eprintln!("highest point {top:.0} m, {at_top} cells within 1 m of it");
+        let near = patch.heights.iter().filter(|&&h| h >= top - 100.0).count();
+        eprintln!(
+            "highest point {top:.0} m, {at_top} cells within 1 m of it, {near} within 100 m"
+        );
         let painted = draw_any(&patch.heights, cell_m);
         let gap = 12;
         let mut out = image::RgbImage::from_pixel(
@@ -852,6 +917,17 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
             map.set_range(HIGH_RANGE, RangeMode::Keep).unwrap();
             let height = env_or("SEA_LOOK_HEIGHT", 7000.0);
             s.mountains_as_app(map, &[ring_of(&BLOB_RING)], height)
+        }
+        "arearise" => {
+            let height = env_or("SEA_LOOK_HEIGHT", 3000.0);
+            let rise = rise_map(env_or("SEA_LOOK_GROUND", 1500.0));
+            s.mountains_as_app(rise, &[ring_of(&BLOB_RING)], height)
+        }
+        "arearidge" => {
+            let height = env_or("SEA_LOOK_HEIGHT", 1051.0);
+            let ridge = ridge_map(env_or("SEA_LOOK_GROUND", 1300.0));
+            let band = band_along(&[(-300.0, 0.0), (300.0, 0.0)], 30.0);
+            s.mountains_as_app(ridge, &[band], height)
         }
         "areahills" => {
             let hills = s.mountains_on(
