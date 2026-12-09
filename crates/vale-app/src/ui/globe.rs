@@ -2101,6 +2101,7 @@ pub(super) fn canvas_input(
     state.globe.nav.double_tap_zooms = !state.globe.measuring();
     let globe = &mut state.globe;
     globe.world_km = state.doc.project.world.radius_km;
+    globe.brush.world_km = globe.world_km;
     globe.world_seed = state.doc.project.world.seed;
     let world = &state.doc.project.world;
     globe.world_rain = vale_terrain::Rain {

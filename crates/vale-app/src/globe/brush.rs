@@ -13,8 +13,8 @@ use vale_terrain::{
     MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, MOUNTAINS_HEIGHT_M,
     MOUNTAINS_HEIGHT_RANGE, Margin, Mode, MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M,
     PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE,
-    SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, Scarp, Seamounts, Stamp,
-    StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
+    SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp,
+    Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -401,6 +401,8 @@ pub struct BrushSettings {
     /// The values of the lowest and of the highest level of the layer that
     /// the brush paints. `set_layer` sets them.
     pub value_range: (f64, f64),
+    /// The radius of the world, in kilometers. The globe sets it.
+    pub world_km: f64,
     /// The elevation range of the heights in meters of the settings: the
     /// range of a height layer, or else the default range. `set_layer`
     /// sets it.
@@ -503,6 +505,7 @@ impl Default for BrushSettings {
             ceiling_on: false,
             ceiling_m: 1000.0,
             value_range: (Elevation::default().min, Elevation::default().max),
+            world_km: 6371.0,
             elevation: Elevation::default(),
         }
     }
@@ -585,13 +588,13 @@ impl BrushSettings {
         )
     }
 
-    /// The radius of a fixed size before you change it, in radians. The
-    /// swell of a hotspot track is as wide as that of Hawaii on a world of
-    /// the size of the Earth.
+    /// The radius of a fixed size before you change it, in radians. A
+    /// hotspot track and an island chain keep their width in kilometers on
+    /// a world of any size.
     pub fn fixed_radius(&self) -> f64 {
         match self.mode {
-            Mode::Hotspot => (HOTSPOT_RADIUS_KM / 6371.0).min(self.max_radius()),
-            Mode::IslandChain => (ISLANDS_RADIUS_KM / 6371.0).min(self.max_radius()),
+            Mode::Hotspot => (HOTSPOT_RADIUS_KM / self.world_km).min(self.max_radius()),
+            Mode::IslandChain => (ISLANDS_RADIUS_KM / self.world_km).min(self.max_radius()),
             _ => self.max_radius(),
         }
     }
@@ -1110,7 +1113,9 @@ impl BrushSettings {
     /// The largest brush radius of the mode, in radians.
     fn max_radius(&self) -> f64 {
         match self.mode {
-            Mode::OceanRidge | Mode::Hotspot => MAX_RIDGE_RADIUS,
+            Mode::OceanRidge => MAX_RIDGE_RADIUS,
+            // The swell of a hotspot track is wider than the brush.
+            Mode::Hotspot => MAX_RIDGE_RADIUS / SWELL_REACH,
             // The ridge under the islands is wider than the brush.
             Mode::IslandChain => MAX_RIDGE_RADIUS / ISLANDS_RIDGE,
             Mode::Trench => MAX_TRENCH_RADIUS,
@@ -1389,12 +1394,12 @@ pub const BASIN_SPACING_TEXELS: f64 = 1.5;
 
 /// The distance between the stamps of a mode, as a part of the brush radius.
 /// The stamps of the ocean ridge, range, hotspot track, and trench modes
-/// are the points of the line of the stroke.
+/// are the points of the line of the stroke. The points of a hotspot track
+/// are as far apart as for a brush as wide as its swell.
 fn stamp_spacing(mode: Mode) -> f64 {
     match mode {
-        Mode::OceanRidge | Mode::Range | Mode::Hotspot | Mode::IslandChain | Mode::Trench => {
-            LINE_SPACING
-        }
+        Mode::Hotspot => LINE_SPACING * SWELL_REACH,
+        Mode::OceanRidge | Mode::Range | Mode::IslandChain | Mode::Trench => LINE_SPACING,
         _ => STAMP_SPACING,
     }
 }
@@ -2274,8 +2279,27 @@ mod tests {
         brush.hotspot_height_m = -1e6;
         let spec = brush.hotspot_spec(radius, 6371.0, 7);
         assert_eq!(spec.height_m, HOTSPOT_HEIGHT_RANGE.0);
+        // The swell of the largest brush is as wide as the widest ridge.
         brush.lock = Some(1.0);
-        assert_eq!(brush.radius(360.0), MAX_RIDGE_RADIUS);
+        assert_eq!(brush.radius(360.0), MAX_RIDGE_RADIUS / SWELL_REACH);
+    }
+
+    #[test]
+    fn the_fixed_hotspot_radius_keeps_its_width_in_km_on_a_small_world() {
+        let mars = 3389.5;
+        let brush = BrushSettings {
+            mode: Mode::Hotspot,
+            world_km: mars,
+            ..BrushSettings::default()
+        };
+        assert!((brush.fixed_radius() - HOTSPOT_RADIUS_KM / mars).abs() < 1e-12);
+        assert_eq!(brush.radius(360.0), brush.fixed_radius());
+        // On a tiny world, the radius stops at the largest radius.
+        let brush = BrushSettings {
+            world_km: 100.0,
+            ..brush
+        };
+        assert_eq!(brush.fixed_radius(), MAX_RIDGE_RADIUS / SWELL_REACH);
     }
 
     #[test]
