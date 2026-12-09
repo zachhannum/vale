@@ -52,6 +52,7 @@ pub mod export_thumbs;
 pub mod expr_field;
 pub mod expr_help;
 pub mod font_dialog;
+pub mod frame_break_pick;
 pub mod frame_masks;
 pub mod frame_tiles;
 pub mod globe;
@@ -757,6 +758,8 @@ pub struct AppState {
     pub vertex_drag: Option<vertex::VertexDrag>,
     /// The command that makes a map from a region, while it waits.
     pub region: Option<region::RegionMode>,
+    /// The choice of the features of a frame break on the globe.
+    pub frame_break_pick: Option<frame_break_pick::FrameBreakPick>,
     /// The fields of the one selected feature.
     pub selection_form: Option<select::SelectionForm>,
     /// The field of the inspector that the user edited last, and the
@@ -956,6 +959,7 @@ impl AppState {
             vertex_selection: Vec::new(),
             vertex_drag: None,
             region: None,
+            frame_break_pick: None,
             selection_form: None,
             attribute_focus: None,
             attribute_tool: Default::default(),
@@ -5490,6 +5494,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     }
     state.sync_measure();
     state.check_new_feature();
+    state.poll_frame_break_pick();
     state.atlas.every_tab = state.layout == Layout::Pad;
     // A switch to the World workspace exits the entered frame, and frees
     // the copies of the layers that only the frames draw.
@@ -5526,6 +5531,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
                 elevation::draw(ui, state);
                 select::desktop(ui, state);
                 table::desktop(ui, state);
+                frame_break_pick::desktop_keys(ui.ctx(), state);
                 globe::draw(ui, state);
             }
             Workspace::Atlas => {

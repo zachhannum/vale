@@ -94,9 +94,12 @@ use vale_render::Item;
 use vale_sphere::measure::{path_length, ring_area};
 use vale_sphere::{ProjectionKind, ProjectionSpec};
 use vale_store::{
-    CoordFormat, EdgeOrientation, Feature, FrameRecord, FrameShape, Furniture, FurnitureRecord,
-    Geometry, GeometryKind, LayerId, MapId, PageUnits, Project, ProjectFile, TextAlign, World,
+    CoordFormat, EdgeOrientation, Feature, FrameId, FrameRecord, FrameShape, Furniture,
+    FurnitureRecord, Geometry, GeometryKind, LayerId, MapId, PageUnits, Project, ProjectFile,
+    TextAlign, World,
 };
+
+use vale_app::globe::select::FeatureRef;
 
 type Pad = Harness<'static, AppState>;
 
@@ -14989,8 +14992,10 @@ fn the_frame_break_controls_work_with_a_finger() {
         assert!(control(&h, SELECT_FEATURES).is_none(), "{what}");
         tap_row(&mut h, FEATURE_CHOICES[1]);
         assert_eq!(frame(&h, 1).frame_break.area, FrameBreakArea::Features);
+        // The features are chosen on the globe, not in a list.
         scroll_to(&mut h, SELECT_FEATURES);
         assert!(control(&h, SELECT_FEATURES).is_some(), "{what}");
+        assert!(h.query_by_label("Feature 1").is_none(), "{what}");
         tap_row(&mut h, FEATURE_CHOICES[0]);
         assert_eq!(frame(&h, 1).frame_break.area, FrameBreakArea::Layer);
 
@@ -15074,11 +15079,276 @@ fn each_change_of_the_frame_break_is_one_undo_step() {
     assert_eq!(frame(&h, 0).frame_break, vale_store::FrameBreak::default());
 }
 
+/// A pad with a project file and one frame whose frame break shows the
+/// chosen features of Land, with its first feature chosen. The globe has
+/// the Pan tool. Returns the pad, the frame, and Land.
+fn pick_pad(size: (f32, f32), dir: &std::path::Path) -> (Pad, FrameId, LayerId) {
+    pick_pad_on(size, dir, false)
+}
+
+/// `pick_pad`, on the wgpu renderer with `gpu`.
+fn pick_pad_on(size: (f32, f32), dir: &std::path::Path, gpu: bool) -> (Pad, FrameId, LayerId) {
+    use vale_app::ui::atlas::{set_frame_break, set_frame_break_area, set_frame_break_features};
+    let path = dir.join("project.gpkg");
+    let mut s = state();
+    s.session = Some(Session::open(&path, &mut s.doc).unwrap());
+    s.globe.tool = vale_app::globe::Tool::Pan;
+    let mut h = match gpu {
+        true => {
+            let setup = egui_kittest::wgpu::default_wgpu_setup();
+            let size = (f64::from(size.0), f64::from(size.1));
+            let mut h = vale_app::headless::ui_harness(s, size, 1.0, setup);
+            h.set_render_every_step(true);
+            h.run_steps(3);
+            h
+        }
+        false => pad_with(s, size),
+    };
+    add_frame(&mut h);
+    let id = frame(&h, 0).id;
+    let land = layer_id(&h, "Land");
+    let first = h.state().doc.project.layer(land).unwrap().features[0].uuid();
+    let st = h.state_mut();
+    set_frame_break(st, id, true);
+    set_frame_break_area(st, id, vale_store::FrameBreakArea::Features);
+    set_frame_break_features(st, id, [first].into());
+    st.save_waiting().unwrap();
+    h.run_steps(2);
+    assert_eq!(frame(&h, 0).frame_break.layer, Some(land));
+    (h, id, land)
+}
+
+/// Taps Select features… on the Frame break page.
+fn start_pick(h: &mut Pad) {
+    use vale_app::ui::pad::frame_break::SELECT_FEATURES;
+    if h.state().atlas.open_frame_break().is_none() {
+        open_frame_break(h);
+    }
+    tap_row(h, SELECT_FEATURES);
+    h.run_steps(3);
+}
+
+/// Adds a feature to a layer in the middle of the globe, `dx` points right
+/// of the middle: a point, or else a square 20 points wide.
+fn add_at_middle(h: &mut Pad, layer: LayerId, dx: f32, point: bool) -> FeatureRef {
+    let center = h.state().globe.rect.center() + vec2(dx, 0.0);
+    let lonlat = |p: Pos2| {
+        let dir = h.state().globe.unproject(p).expect("off the globe");
+        let (lon, lat) = vale_app::globe::math::dir_to_lonlat(dir);
+        [lon, lat]
+    };
+    let geometry = if point {
+        Geometry::Points(vec![lonlat(center)])
+    } else {
+        let ring: Vec<[f64; 2]> = [(-10.0, -10.0), (10.0, -10.0), (10.0, 10.0), (-10.0, 10.0)]
+            .iter()
+            .map(|&(x, y)| lonlat(center + vec2(x, y)))
+            .collect();
+        let mut ring = ring;
+        ring.push(ring[0]);
+        Geometry::Polygons(vec![vec![ring]])
+    };
+    let feature = vale_store::Feature::new(geometry, Default::default());
+    let found = FeatureRef {
+        layer,
+        uuid: feature.uuid(),
+    };
+    assert!(h.state_mut().doc.project.add_feature(layer, feature));
+    h.run_steps(2);
+    found
+}
+
+/// A tap of a finger at `pos`.
+fn finger_tap_at(h: &mut Pad, pos: Pos2) {
+    touch(h, 1, egui::TouchPhase::Start, pos, None);
+    h.step();
+    touch(h, 1, egui::TouchPhase::End, pos, None);
+    h.run_steps(3);
+}
+
+#[test]
+fn select_features_chooses_the_features_of_the_frame_break_on_the_globe() {
+    use vale_app::globe::Tool;
+    use vale_app::ui::frame_break_pick::{CANCEL, DONE};
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, id, land) = pick_pad(size, dir.path());
+        let before = frame(&h, 0).frame_break.features.clone();
+        start_pick(&mut h);
+        let s = h.state();
+        assert_eq!(s.workspace, Workspace::Globe, "{what}");
+        assert_eq!(s.globe_map, Some(frame(&h, 0).map), "{what}");
+        assert!(s.globe.extent.is_some(), "{what}");
+        assert_eq!(s.globe.tool, Tool::Select, "{what}");
+        assert_eq!(s.selectable_layers(), vec![land], "{what}");
+        let first = *before.first().unwrap();
+        assert_eq!(
+            s.feature_selection,
+            vec![FeatureRef {
+                layer: land,
+                uuid: first
+            }],
+            "{what}"
+        );
+        for name in [CANCEL, DONE] {
+            let rect = control(&h, name).unwrap_or_else(|| panic!("{what}: no {name}"));
+            assert!(rect.width() >= 44.0 && rect.height() >= 44.0, "{what}");
+        }
+        h.get_by_label("Land: 1 feature");
+
+        // A tap on a feature of another layer selects nothing, and a tap
+        // on a feature of the layer adds it.
+        let other = h.state_mut().doc.add_layer(GeometryKind::Point);
+        let point = add_at_middle(&mut h, other, 80.0, true);
+        let square = add_at_middle(&mut h, land, -80.0, false);
+        let at = |h: &Pad, f: FeatureRef| {
+            let layer = h.state().doc.project.layer(f.layer).unwrap();
+            let x = layer.features.iter().find(|x| x.uuid() == f.uuid).unwrap();
+            let c = match &x.geometry {
+                Geometry::Points(p) => p[0],
+                Geometry::Polygons(p) => {
+                    let r = &p[0][0];
+                    [(r[0][0] + r[2][0]) / 2.0, (r[0][1] + r[2][1]) / 2.0]
+                }
+                _ => unreachable!(),
+            };
+            let dir = vale_app::globe::math::lonlat_to_dir(c[0], c[1]);
+            h.state().globe.project(dir).unwrap()
+        };
+        let p = at(&h, point);
+        finger_tap_at(&mut h, p);
+        let layers = h.state().feature_selection.iter().map(|f| f.layer);
+        assert!(layers.into_iter().all(|l| l == land), "{what}");
+        let p = at(&h, square);
+        finger_tap_at(&mut h, p);
+        assert!(h.state().feature_selection.contains(&square), "{what}");
+        assert!(!h.state().feature_selection.contains(&point), "{what}");
+
+        // Done stores the features and opens the Frame break page.
+        let chosen: std::collections::BTreeSet<_> =
+            h.state().feature_selection.iter().map(|f| f.uuid).collect();
+        tap(&mut h, DONE);
+        let s = h.state();
+        assert!(s.frame_break_pick.is_none(), "{what}");
+        assert_eq!(s.workspace, Workspace::Atlas, "{what}");
+        assert_eq!(s.globe_map, None, "{what}");
+        assert_eq!(s.globe.tool, Tool::Pan, "{what}");
+        assert!(s.feature_selection.is_empty(), "{what}");
+        assert_eq!(s.selectable, vale_app::ui::select::Selectable::Active);
+        assert_eq!(
+            s.atlas.open_frame_break(),
+            Some((id, atlas::FrameBreakPage::Main)),
+            "{what}"
+        );
+        assert_eq!(frame(&h, 0).frame_break.features, chosen, "{what}");
+        h.state_mut().save_waiting().unwrap();
+        tap(&mut h, "Undo");
+        assert_eq!(frame(&h, 0).frame_break.features, before, "{what}");
+    }
+}
+
+/// The globe while it chooses the features of a frame break, with the card
+/// of the map.
+#[test]
+#[ignore = "gpu"]
+fn manual_the_choice_of_the_features_of_a_frame_break() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _, _) = pick_pad_on(BOARDS[0], dir.path(), true);
+    start_pick(&mut h);
+    h.run_steps(10);
+    screenshot::save(&mut h, "pad-frame-break-pick");
+}
+
+#[test]
+fn cancel_keeps_the_features_and_puts_back_the_tool_and_the_selection() {
+    use vale_app::globe::Tool;
+    use vale_app::ui::frame_break_pick::CANCEL;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, id, land) = pick_pad(BOARDS[0], dir.path());
+    let before = frame(&h, 0).frame_break.features.clone();
+    let other = layer_id(&h, "Rivers");
+    let kept = FeatureRef {
+        layer: other,
+        uuid: h.state().doc.project.layer(other).unwrap().features[0].uuid(),
+    };
+    h.state_mut()
+        .select(Some(vale_app::ui::LayerRef::Vector(other)));
+    h.state_mut().feature_selection = vec![kept];
+    h.run_steps(2);
+    start_pick(&mut h);
+    let feature = h.state().doc.project.layer(land).unwrap().features[1].uuid();
+    let s = h.state_mut();
+    s.feature_selection.push(FeatureRef {
+        layer: land,
+        uuid: feature,
+    });
+    h.run_steps(2);
+    h.get_by_label("Land: 2 features");
+    tap(&mut h, CANCEL);
+    let s = h.state();
+    assert!(s.frame_break_pick.is_none());
+    assert_eq!(s.workspace, Workspace::Atlas);
+    assert_eq!(s.globe.tool, Tool::Pan);
+    assert_eq!(s.feature_selection, vec![kept]);
+    assert_eq!(s.selectable, vale_app::ui::select::Selectable::Active);
+    assert!(!s.select_add);
+    assert_eq!(
+        s.atlas.open_frame_break(),
+        Some((id, atlas::FrameBreakPage::Main))
+    );
+    assert_eq!(frame(&h, 0).frame_break.features, before);
+}
+
+#[test]
+fn another_tool_or_the_atlas_ends_the_choice_of_the_features() {
+    use vale_app::globe::Tool;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _, land) = pick_pad(BOARDS[0], dir.path());
+    let before = frame(&h, 0).frame_break.features.clone();
+    start_pick(&mut h);
+    assert!(h.state().frame_break_pick.is_some());
+    h.state_mut().globe.tool = Tool::Measure;
+    h.run_steps(2);
+    assert!(h.state().frame_break_pick.is_none());
+    assert_eq!(h.state().globe.tool, Tool::Measure);
+    assert_eq!(h.state().workspace, Workspace::Globe);
+
+    h.state_mut().workspace = Workspace::Atlas;
+    h.run_steps(2);
+    start_pick(&mut h);
+    let feature = h.state().doc.project.layer(land).unwrap().features[1].uuid();
+    h.state_mut().feature_selection.push(FeatureRef {
+        layer: land,
+        uuid: feature,
+    });
+    h.state_mut().workspace = Workspace::Atlas;
+    h.run_steps(2);
+    assert!(h.state().frame_break_pick.is_none());
+    assert_eq!(h.state().globe.tool, Tool::Measure);
+    assert_eq!(frame(&h, 0).frame_break.features, before);
+}
+
+#[test]
+fn select_features_is_off_while_the_layer_is_hidden() {
+    use vale_app::ui::pad::frame_break::SELECT_FEATURES;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, id, land) = pick_pad(BOARDS[0], dir.path());
+    h.state_mut().doc.project.set_layer_visible(land, false);
+    h.run_steps(2);
+    open_frame_break(&mut h);
+    scroll_to(&mut h, SELECT_FEATURES);
+    assert!(control(&h, SELECT_FEATURES).is_none());
+    vale_app::ui::frame_break_pick::start(h.state_mut(), id);
+    assert!(h.state().frame_break_pick.is_none());
+    assert_eq!(h.state().workspace, Workspace::Atlas);
+}
+
 #[test]
 fn the_frame_break_survives_a_close_and_an_open() {
     use vale_app::ui::atlas::{
-        set_frame_break, set_frame_break_area, set_frame_break_distance, set_frame_break_gap,
-        set_frame_break_graticule, set_frame_break_whole_features, toggle_frame_break_feature,
+        set_frame_break, set_frame_break_area, set_frame_break_distance, set_frame_break_features,
+        set_frame_break_gap, set_frame_break_graticule, set_frame_break_whole_features,
     };
     use vale_store::FrameBreakArea;
     let dir = tempfile::tempdir().unwrap();
@@ -15096,7 +15366,7 @@ fn the_frame_break_survives_a_close_and_an_open() {
     set_frame_break(st, id, true);
     set_frame_break_distance(st, id, 7.3);
     set_frame_break_area(st, id, FrameBreakArea::Features);
-    toggle_frame_break_feature(st, id, feature);
+    set_frame_break_features(st, id, [feature].into());
     set_frame_break_whole_features(st, id, true);
     set_frame_break_graticule(st, id, false);
     set_frame_break_gap(st, id, 1.3);

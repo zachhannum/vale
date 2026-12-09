@@ -15,6 +15,7 @@ use super::pad::raster::{BLEND, SHOW_AS};
 use super::atlas::{self, AtlasSelection, EdgeSet, FrameTab};
 use super::expr_field;
 use super::expr_help;
+use super::frame_break_pick;
 use super::pad::atlas::{
     ADD_HOLE, ADD_PAGE, AUTO_INTERVAL, AZIMUTH, BORDER, BORDER_COLOR, BORDER_DISTANCE,
     BORDER_STROKE, BORDER_STYLE, BORDER_STYLES, BORDER_WIDTH, CENTER_LATITUDE, CENTER_LONGITUDE,
@@ -314,23 +315,14 @@ fn frame_break_body(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord
             }
         });
     }
-    if b.area == FrameBreakArea::Features
-        && let Some(layer) = b.layer
-    {
-        egui::CollapsingHeader::new(names::SELECT_FEATURES)
-            .id_salt("atlas-frame-break-features")
-            .show(ui, |ui| {
-                let features = state.feature_names(layer);
-                if features.is_empty() {
-                    ui.label(names::NO_FEATURES);
-                }
-                for (uuid, name) in features {
-                    let mut on = b.features.contains(&uuid);
-                    if ui.checkbox(&mut on, name).changed() {
-                        atlas::toggle_frame_break_feature(state, id, uuid);
-                    }
-                }
-            });
+    if b.area == FrameBreakArea::Features {
+        let enabled = frame_break_pick::pick_layer(state, id).is_some();
+        if ui
+            .add_enabled(enabled, egui::Button::new(names::SELECT_FEATURES))
+            .clicked()
+        {
+            frame_break_pick::start(state, id);
+        }
     }
     let mut whole = b.whole_features;
     if ui.checkbox(&mut whole, names::WHOLE_FEATURES).changed() {

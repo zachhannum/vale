@@ -1,5 +1,7 @@
 //! The card of the map on the globe, at the top center of the canvas: the
-//! name of the map and a close button.
+//! name of the map and a close button. While the globe chooses the features
+//! of a frame break, the card has their count and the Cancel and Done
+//! buttons.
 
 use eframe::egui::{self, Order, Rect, pos2, vec2};
 
@@ -7,6 +9,7 @@ use super::geometry::{self, PAD, Rects, TOUCH};
 use super::icons::{self, Icon};
 use super::theme;
 use super::widgets::{self, Controls};
+use crate::ui::frame_break_pick::{self, CANCEL, DONE};
 use crate::ui::{AppState, Workspace};
 
 /// The name of the close button of the card.
@@ -32,6 +35,9 @@ pub(super) fn show(
     let Some(map) = state.map_on_globe() else {
         return;
     };
+    if let Some(count) = frame_break_pick::count_text(state) {
+        return pick_card(ctx, state, controls, rects, &count);
+    }
     let name = (state.doc.project.atlas.map(map)).map_or_else(String::new, |m| m.name.clone());
     let screen = geometry::canvas_part(rects.screen, rects.fold).shrink(geometry::PANEL_GAP);
     let room = (screen.width() - 2.0 * LEAD - ICON - TOUCH - 2.0 * PAD).max(TOUCH);
@@ -41,10 +47,7 @@ pub(super) fn show(
         LEAD + ICON + LEAD + text.x.ceil() + TOUCH + PAD,
         (text.y.ceil() + 2.0 * PAD).max(TOUCH) + 2.0 * PAD,
     );
-    let top = state
-        .pad
-        .banner
-        .map_or(rects.column_top, |b| b.bottom() + geometry::PANEL_GAP);
+    let top = card_top(state, rects);
     let left = (screen.center().x - size.x / 2.0).max(screen.left());
     let rect = Rect::from_min_size(pos2(left, top), size);
     state.pad.map_card = Some(rect);
@@ -82,5 +85,96 @@ pub(super) fn show(
     );
     if close {
         state.close_map_on_globe();
+    }
+}
+
+/// The top of the card: below the banner when the banner shows.
+fn card_top(state: &AppState, rects: &Rects) -> f32 {
+    state
+        .pad
+        .banner
+        .map_or(rects.column_top, |b| b.bottom() + geometry::PANEL_GAP)
+}
+
+/// The card of the choice of the features of a frame break: the count of
+/// the selected features, and the Cancel and Done buttons.
+fn pick_card(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    controls: &mut Controls,
+    rects: &Rects,
+    count: &str,
+) {
+    let screen = geometry::canvas_part(rects.screen, rects.fold).shrink(geometry::PANEL_GAP);
+    let width = |text: &str| {
+        let galley =
+            ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::body(), theme::TEXT));
+        galley.size().x.ceil()
+    };
+    let button = |text: &str| (width(text) + 2.0 * LEAD).max(TOUCH);
+    let (cancel_w, done_w) = (button(CANCEL), button(DONE));
+    let room = (screen.width() - 2.0 * PAD - cancel_w - done_w - LEAD - PAD).max(TOUCH);
+    let text = width(count).min(room);
+    let size = vec2(
+        LEAD + text + LEAD + cancel_w + done_w + 2.0 * PAD,
+        TOUCH + 2.0 * PAD,
+    );
+    let left = (screen.center().x - size.x / 2.0).max(screen.left());
+    let rect = Rect::from_min_size(pos2(left, card_top(state, rects)), size);
+    state.pad.map_card = Some(rect);
+    let radius = widgets::card_radius(rect, egui::CornerRadius::from(theme::capsule(rect)));
+    let backdrop = widgets::backdrop(ctx);
+    let (mut cancel, mut done) = (false, false);
+    widgets::card(
+        ctx,
+        backdrop,
+        "pad-map-card",
+        rect,
+        Order::Foreground,
+        radius,
+        |ui| {
+            let y = rect.center().y;
+            let place =
+                Rect::from_min_size(pos2(rect.left() + LEAD, y - TOUCH / 2.0), vec2(text, TOUCH));
+            let label = egui::Label::new(
+                egui::RichText::new(count)
+                    .font(theme::body())
+                    .color(theme::TEXT),
+            );
+            ui.put(place, label.selectable(false).truncate());
+            let right = pos2(rect.right() - PAD, y);
+            done = widgets::accent_button(ui, controls, right, DONE).clicked();
+            let cancel_rect = Rect::from_min_max(
+                pos2(right.x - done_w - cancel_w, y - TOUCH / 2.0),
+                pos2(right.x - done_w, y + TOUCH / 2.0),
+            );
+            let resp = widgets::hit(
+                ui,
+                controls,
+                cancel_rect,
+                CANCEL,
+                egui::Sense::click(),
+                true,
+                None,
+            );
+            if resp.is_pointer_button_down_on() {
+                let back = cancel_rect.shrink(widgets::HIGHLIGHT_INSET);
+                ui.painter()
+                    .rect_filled(back, theme::capsule(back), theme::raise());
+            }
+            ui.painter().text(
+                cancel_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                CANCEL,
+                theme::body(),
+                theme::TEXT,
+            );
+            cancel = resp.clicked();
+        },
+    );
+    if done {
+        frame_break_pick::done(state);
+    } else if cancel {
+        frame_break_pick::cancel(state);
     }
 }

@@ -295,8 +295,6 @@ pub enum FrameBreakPage {
     Main,
     /// The polygon layers, to choose the layer of the area.
     Layer,
-    /// The features of the layer, to choose the features of the area.
-    Features,
 }
 
 /// A page of the panel of an item of furniture.
@@ -4689,14 +4687,13 @@ pub fn set_frame_break_layer(state: &mut AppState, id: FrameId, layer: LayerId) 
     });
 }
 
-/// Adds a feature to the chosen features of the frame break of a frame, or
-/// removes it.
-pub fn toggle_frame_break_feature(state: &mut AppState, id: FrameId, feature: vale_store::Uuid) {
-    edit_frame_break(state, id, |b| {
-        if !b.features.remove(&feature) {
-            b.features.insert(feature);
-        }
-    });
+/// Sets the chosen features of the frame break of a frame.
+pub fn set_frame_break_features(
+    state: &mut AppState,
+    id: FrameId,
+    features: std::collections::BTreeSet<vale_store::Uuid>,
+) {
+    edit_frame_break(state, id, |b| b.features = features);
 }
 
 pub fn set_frame_break_whole_features(state: &mut AppState, id: FrameId, on: bool) {

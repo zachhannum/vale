@@ -463,7 +463,8 @@ impl AppState {
     }
 
     /// The selected features that Merge lists, the largest first, each with
-    /// its name.
+    /// its name. The name is the label text of the layer for the feature, or
+    /// else "Feature" and the place in the list.
     pub fn merge_choices(&self) -> Vec<(Uuid, String)> {
         if !self.can_merge() {
             return Vec::new();
@@ -472,58 +473,36 @@ impl AppState {
         let Some(layer) = self.doc.layer(id) else {
             return Vec::new();
         };
+        let text = (self.doc.entry(id)).and_then(|e| Expr::parse(&e.style.label.text).ok());
+        let geometry = layer.geometry().unwrap_or(GeometryKind::Point);
         let mut features: Vec<_> = (layer.features.iter().enumerate())
             .filter(|(_, f)| self.feature_selection.iter().any(|s| s.uuid == f.uuid()))
-            .map(|(index, f)| (crate::globe::merge::size(&f.geometry), index, f.uuid()))
+            .map(|(index, f)| (crate::globe::merge::size(&f.geometry), index, f))
             .collect();
         features.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let indices: Vec<usize> = features.iter().map(|f| f.1).collect();
-        let labels = self.feature_labels(id, &indices);
-        (features.iter().zip(labels).enumerate())
-            .map(|(i, (f, label))| (f.2, label.unwrap_or_else(|| feature_name(i))))
-            .collect()
-    }
-
-    /// Each feature of a layer in the order of the layer, with its name.
-    pub fn feature_names(&self, id: LayerId) -> Vec<(Uuid, String)> {
-        let Some(layer) = self.doc.layer(id) else {
-            return Vec::new();
-        };
-        let indices: Vec<usize> = (0..layer.features.len()).collect();
-        let labels = self.feature_labels(id, &indices);
-        (layer.features.iter().zip(labels).enumerate())
-            .map(|(i, (f, label))| (f.uuid(), label.unwrap_or_else(|| feature_name(i))))
-            .collect()
-    }
-
-    /// The label text of a layer for each feature at `indices` in the layer,
-    /// or `None` where the text is empty.
-    fn feature_labels(&self, id: LayerId, indices: &[usize]) -> Vec<Option<String>> {
-        let Some(layer) = self.doc.layer(id) else {
-            return vec![None; indices.len()];
-        };
-        let text = (self.doc.entry(id)).and_then(|e| Expr::parse(&e.style.label.text).ok());
-        let Some(text) = text else {
-            return vec![None; indices.len()];
-        };
-        let geometry = layer.geometry().unwrap_or(GeometryKind::Point);
         let radius_km = self.doc.project.world.radius_km;
         let rasters = self.pipeline.rasters().for_layer(id);
-        let label = |index: usize| {
-            let f = layer.features.get(index)?;
-            let value = text.eval(&Context {
-                attributes: &f.attributes,
-                scale: PREVIEW_SCALE,
-                geometry,
-                shape: Some(&f.geometry),
-                radius_km,
-                page: None,
-                rasters: Some(&rasters),
-                index,
+        let name = |i: usize, index: usize, f: &vale_store::Feature| {
+            let value = text.as_ref().map(|e| {
+                e.eval(&Context {
+                    attributes: &f.attributes,
+                    scale: PREVIEW_SCALE,
+                    geometry,
+                    shape: Some(&f.geometry),
+                    radius_km,
+                    page: None,
+                    rasters: Some(&rasters),
+                    index,
+                })
             });
-            value.label().filter(|s| !s.trim().is_empty())
+            let label = value
+                .and_then(|v| v.label())
+                .filter(|s| !s.trim().is_empty());
+            label.unwrap_or_else(|| format!("Feature {}", i + 1))
         };
-        indices.iter().map(|&i| label(i)).collect()
+        (features.iter().enumerate())
+            .map(|(i, (_, index, f))| (f.uuid(), name(i, *index, f)))
+            .collect()
     }
 
     /// Starts a merge of the selection. If all the selected features have
@@ -950,11 +929,6 @@ impl AppState {
             self.show_in_table();
         }
     }
-}
-
-/// The name of a feature with no label text: "Feature" and its place.
-pub fn feature_name(index: usize) -> String {
-    format!("Feature {}", index + 1)
 }
 
 /// The body of the Attributes panel of the iPad layout. It has a field for

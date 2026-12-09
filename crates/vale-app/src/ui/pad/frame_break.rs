@@ -1,5 +1,5 @@
 //! The Frame break row of the Frame tab, the Frame break page, and the
-//! pages of its layer and its chosen features.
+//! page of its layer.
 
 use eframe::egui;
 use vale_store::{FrameBreak, FrameBreakArea, FrameId, FrameRecord, LayerId};
@@ -8,8 +8,8 @@ use super::number::Number;
 use super::theme;
 use super::widgets::{self, Controls};
 use super::{Head, PageParts, Panel};
-use crate::ui::AppState;
 use crate::ui::atlas::{self, FrameBreakPage};
+use crate::ui::{AppState, frame_break_pick};
 
 /// The row of the Frame tab, the title of its page, and the switch.
 pub const FRAME_BREAK: &str = "Frame break";
@@ -30,7 +30,6 @@ pub const WHOLE_FEATURES: &str = "Whole features";
 pub const GRATICULE: &str = "Graticule";
 pub const NO_HEIGHT_LAYER: &str = "The map shows no height layer.";
 pub const NO_POLYGON_LAYERS: &str = "No polygon layers.";
-pub const NO_FEATURES: &str = "This layer has no features.";
 /// The value of the Layer row and the Select features row with nothing.
 pub const NONE: &str = "None";
 /// The value of the Frame break row of a frame with no frame break.
@@ -79,8 +78,8 @@ pub(super) fn row(
     }
 }
 
-/// The Frame break page of a frame, or the page of its layer or of its
-/// chosen features, in the pane of the Frame panel.
+/// The Frame break page of a frame, or the page of its layer, in the pane
+/// of the Frame panel.
 pub(super) fn head(state: &mut AppState, id: FrameId, page: FrameBreakPage) -> Option<Head> {
     state.doc.project.atlas.frame(id)?;
     let (key, title, back) = match page {
@@ -90,7 +89,6 @@ pub(super) fn head(state: &mut AppState, id: FrameId, page: FrameBreakPage) -> O
             super::atlas::PROPERTIES,
         ),
         FrameBreakPage::Layer => ("pad-atlas-frame-break-layer", LAYER, FRAME_BREAK),
-        FrameBreakPage::Features => ("pad-atlas-frame-break-features", FEATURES, FRAME_BREAK),
     };
     let back_to = move |state: &mut AppState| {
         state.atlas.frame_break = match page {
@@ -104,7 +102,6 @@ pub(super) fn head(state: &mut AppState, id: FrameId, page: FrameBreakPage) -> O
         match page {
             FrameBreakPage::Main => main_page(ui, state, controls, id),
             FrameBreakPage::Layer => layer_page(ui, state, controls, id),
-            FrameBreakPage::Features => features_page(ui, state, controls, id),
         }
     };
     let parts = PageParts::new(key, title, Some(back));
@@ -186,8 +183,10 @@ fn layer_rows(
     }
     if chosen {
         let value = count_text(chosen_count(state, b));
-        if widgets::open_row(ui, controls, SELECT_FEATURES, &value).clicked() {
-            state.atlas.frame_break = Some((id, FrameBreakPage::Features));
+        let enabled = frame_break_pick::pick_layer(state, id).is_some();
+        let row = widgets::open_row_enabled(ui, controls, SELECT_FEATURES, &value, enabled);
+        if row.clicked() {
+            frame_break_pick::start(state, id);
         }
     }
 }
@@ -226,26 +225,4 @@ fn layer_page(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, 
 fn layer_name(state: &AppState, layer: Option<LayerId>) -> String {
     let layer = layer.and_then(|l| state.doc.project.layer(l));
     layer.map_or_else(|| NONE.to_owned(), |l| l.name.clone())
-}
-
-/// Each feature of the layer of the frame break, in the order of the layer,
-/// with a mark on each chosen feature. A tap adds or removes the feature.
-fn features_page(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: FrameId) {
-    let Some(b) = (state.doc.project.atlas.frame(id)).map(|f| f.frame_break.clone()) else {
-        return;
-    };
-    let features = b.layer.map(|l| state.feature_names(l)).unwrap_or_default();
-    if features.is_empty() {
-        hint(ui, NO_FEATURES);
-        return;
-    }
-    for (uuid, name) in features {
-        let on = b.features.contains(&uuid);
-        let row = ui.push_id(("frame-break-feature", uuid), |ui| {
-            widgets::option_row(ui, controls, &name, &name, &[], on)
-        });
-        if row.inner.clicked() {
-            atlas::toggle_frame_break_feature(state, id, uuid);
-        }
-    }
 }
