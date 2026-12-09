@@ -89,6 +89,13 @@
 //! their depth and reach in meters. The variable `SEA_LOOK_DETAIL` sets the
 //! weight of each octave of the noise as a part of the octave before it.
 //! Each stroke ends with `Heightmap::fill_coast_holes`.
+//!
+//! The modes `hotspot`, `chain`, and `islands` paint on a flat floor at
+//! -5,000 m, -5,448 m, and -5,448 m. The variable `SEA_LOOK_FLOOR` sets the
+//! depth of the floor in meters. With the variable `SEA_LOOK_UNEVEN` set,
+//! the floor is uneven: broad relief of about 1,500 m up and down over a few
+//! hundred kilometers around that depth, a ridge across the stroke 500 km
+//! west of the middle, and a step 1,200 m up 400 km east of the middle.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1055,10 +1062,9 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         "scarp" => s.scarp(),
         "trench" => s.trench(0.0, false),
         "backarc" => s.trench(BACK_ARC_TRENCH_KM, true),
-        "hotspot" => s.hotspot(&[(-600.0, 150.0), (250.0, -100.0)], false, -5000.0),
-        // The floor of the chain is at the depth of floor of the Age
-        // setting by GDH1, as the floor near Hawaii is.
-        "chain" | "islands" => s.hotspot(&CHAIN_STROKE, true, -5448.0),
+        "hotspot" => s.hotspot(&[(-600.0, 150.0), (250.0, -100.0)], false, floor(-5000.0)),
+        // The floor of the chain is as deep as the floor near Hawaii.
+        "chain" | "islands" => s.hotspot(&CHAIN_STROKE, true, floor(-5448.0)),
         "margin" => s.margin(),
         "islandchain" | "islandnear" | "islandclose" => {
             s.island_chain(&ISLAND_STROKE, ISLANDS_LAND, 1.0)
@@ -1206,6 +1212,44 @@ const HIGH_RANGE: Elevation = Elevation {
 /// The value of the variable `name`, or `default` if it is not set.
 fn env_or(name: &str, default: f64) -> f64 {
     std::env::var(name).map_or(default, |v| v.parse().unwrap())
+}
+
+/// The floor of the hotspot modes: flat at `default_m`, or at the depth of
+/// the variable `SEA_LOOK_FLOOR`, and uneven if the variable
+/// `SEA_LOOK_UNEVEN` is set.
+fn floor(default_m: f64) -> Heightmap {
+    let base = std::env::var("SEA_LOOK_FLOOR").map_or(default_m, |v| v.parse().unwrap());
+    let mut map = flat(base);
+    if std::env::var_os("SEA_LOOK_UNEVEN").is_none() {
+        return map;
+    }
+    let reach = 1900.0;
+    let (f0, x0, y0) = map.texel_of(at(-reach, -reach));
+    let (_, x1, y1) = map.texel_of(at(reach, reach));
+    let c = lonlat_to_dir(0.0, 0.0);
+    let e = normalize(cross([0.0, 0.0, 1.0], c));
+    let nn = cross(c, e);
+    for y in y0.min(y1)..y0.max(y1) {
+        for x in x0.min(x1)..x0.max(x1) {
+            let p = map.texel_dir(f0, x, y);
+            let (east, north) = (
+                vale_terrain::math::dot(p, e) * KM,
+                vale_terrain::math::dot(p, nn) * KM,
+            );
+            let broad = 900.0 * (east / 260.0 + 0.7).sin() * (north / 310.0 - 0.4).cos()
+                + 450.0 * ((east + 0.6 * north) / 170.0 + 1.3).sin()
+                + 250.0 * ((0.8 * east - north) / 90.0 + 2.1).sin();
+            // The ridge and the step cross the stroke of `chain` nearly at
+            // a right angle.
+            let ridge_d = east + 500.0 + 0.4 * north;
+            let ridge = 1300.0 * (-(ridge_d / 60.0).powi(2)).exp();
+            let step_d = east - 400.0 + 0.4 * north;
+            let step = 600.0 * (1.0 + (step_d / 40.0).tanh());
+            let m = (base + broad + ridge + step).min(-200.0);
+            map.set(f0, x, y, elev().level(m));
+        }
+    }
+    map
 }
 
 fn elev() -> Elevation {
@@ -1549,10 +1593,10 @@ impl Strokes {
         map
     }
 
-    /// A hotspot track along a path of places in kilometers east and north
-    /// of the middle, from its old end to the hotspot.
-    fn hotspot(&self, places: &[(f64, f64)], reefs: bool, floor_m: f64) -> Heightmap {
-        let mut map = flat(floor_m);
+    /// A hotspot track on the floor `map` along a path of places in
+    /// kilometers east and north of the middle, from its old end to the
+    /// hotspot.
+    fn hotspot(&self, places: &[(f64, f64)], reefs: bool, mut map: Heightmap) -> Heightmap {
         let radius = HOTSPOT_RADIUS_KM / KM;
         let spec = Hotspot {
             radius,
