@@ -11,9 +11,10 @@ use vale_labeler::Fonts;
 use vale_render::Rgba;
 use vale_render::{DisplayList, FillRule, Item, PdfDocument};
 use vale_sphere::Projection;
-use vale_store::{FrameRecord, LayerId, PageId, PageRecord};
+use vale_store::{BreakoutArea, FrameRecord, LayerId, PageId, PageRecord};
 
 use crate::atlas::{self, FrameTarget, PT_PER_MM};
+use crate::breakout;
 use crate::document::Document;
 use crate::globe::flat::FlatMesh;
 use crate::globe::gpu::{Captured, Mask};
@@ -98,6 +99,9 @@ struct PendingCapture {
     /// The captures of the strip that egui dropped before the GPU drew
     /// them, as in a UI frame that egui ran and did not paint.
     lost: u32,
+    /// The runs draw as far as the breakout reaches, and the breakout
+    /// region cuts them once the land of the breakout arrives.
+    cut: bool,
 }
 
 /// A capture that the GPU makes, and its result once it arrives.
@@ -353,12 +357,8 @@ impl PdfExport {
         page: &PageRecord,
         frame: &FrameRecord,
     ) -> anyhow::Result<PendingCapture> {
-        let bbox = atlas::shape_bbox(&frame.shape).intersect(Rect::new(
-            0.0,
-            0.0,
-            page.width_mm,
-            page.height_mm,
-        ));
+        let page_rect = Rect::new(0.0, 0.0, page.width_mm, page.height_mm);
+        let bbox = crate::pipeline::draw_area(frame, FrameTarget::MM).intersect(page_rect);
         if !(bbox.width() > 0.0 && bbox.height() > 0.0) {
             anyhow::bail!("the map frame has no area on the page");
         }
@@ -384,8 +384,24 @@ impl PdfExport {
         let vt = atlas::frame_transform(projection, frame, capture_target);
         let unit_projection =
             Projection::new(spec, 1.0).map_err(|error| anyhow::anyhow!("projection: {error}"))?;
-        let mask_list =
-            Pipeline::frame_mask(frame, None, capture_target, (part.width(), part.height()));
+        // The land of a breakout comes with the capture.
+        let b = &frame.breakout;
+        let cut = b.on && b.area == BreakoutArea::Land;
+        let region = match cut {
+            true => {
+                let shape: Vec<Vec<Point>> = (frame.shape.rings().iter())
+                    .map(|r| r.iter().map(|&[x, y]| Point::new(x, y)).collect())
+                    .collect();
+                let region = breakout::grow(&shape, b.distance_mm);
+                Some(Arc::new(breakout::Region {
+                    region,
+                    ..Default::default()
+                }))
+            }
+            false => self.pipeline.breakout(&self.doc, frame),
+        };
+        let size_pt = (part.width(), part.height());
+        let mask_list = Pipeline::frame_mask(frame, region.as_deref(), capture_target, size_pt);
         let image = vale_render::render_rgba(&mask_list, ratio)?;
         let mask = Arc::new(Mask {
             id: MASK_ID.fetch_add(1, Ordering::Relaxed),
@@ -443,6 +459,7 @@ impl PdfExport {
             },
             receivers: None,
             lost: 0,
+            cut,
         })
     }
 
@@ -493,6 +510,9 @@ impl PdfExport {
             let mask = cover_mask(cover, width as usize, height as usize, pending.pixels);
             self.pipeline.set_page_mask(frame, *layer, Some(mask));
         }
+        if pending.cut {
+            self.cut_runs(&mut pending)?;
+        }
         let under = self.pipeline.compose_frame_under(
             &self.doc,
             &pending.frame,
@@ -525,6 +545,41 @@ impl PdfExport {
         self.list.as_mut().unwrap().items.extend(decor);
         self.pipeline.clear_page_masks();
         self.frame += 1;
+        Ok(())
+    }
+
+    /// Cuts the runs of a frame to its breakout region, or to its shape if
+    /// it has no region.
+    fn cut_runs(&mut self, pending: &mut PendingCapture) -> anyhow::Result<()> {
+        let region = self.pipeline.breakout(&self.doc, &pending.frame);
+        let r = pending.image_rect;
+        let target = FrameTarget {
+            origin: Point::new(-r.x0, -r.y0),
+            pts_per_mm: PT_PER_MM,
+        };
+        let ratio = pending.pixels.pts_per_mm / PT_PER_MM;
+        let size = (r.width(), r.height());
+        let list = Pipeline::frame_mask(&pending.frame, region.as_deref(), target, size);
+        let image = vale_render::render_rgba(&list, ratio)?;
+        let [.., width, height] = pending.whole.rect;
+        let (width, height) = (width as usize, height as usize);
+        // The rounding of the size can give the mask one more pixel.
+        let alpha_at = |i: usize| {
+            let (x, y) = (i % width, i / width);
+            let inside = x < image.width && y < image.height;
+            match inside {
+                true => u16::from(image.data[(y * image.width + x) * 4 + 3]),
+                false => 0,
+            }
+        };
+        let alpha: Vec<u16> = (0..width * height).map(alpha_at).collect();
+        for run in pending.rgba.iter_mut().filter(|run| !run.is_empty()) {
+            for (px, a) in run.as_chunks_mut::<4>().0.iter_mut().zip(&alpha) {
+                for c in px {
+                    *c = ((u16::from(*c) * a + 127) / 255) as u8;
+                }
+            }
+        }
         Ok(())
     }
 

@@ -22,6 +22,7 @@ use super::frame_tiles::{FrameLists, FramePaint, Layer, Screen, Shown, Spill, Ti
 use super::map_texture::{self, MapTexture};
 use super::pad::list::ListState;
 use crate::atlas::{self as math, FrameTarget, Handle, PT_PER_MM, PagePreset, Vertex};
+use crate::breakout::Region as BreakoutRegion;
 use crate::distortion::ScaleError;
 use crate::document::Document;
 use crate::globe::Canvas;
@@ -2836,6 +2837,7 @@ fn mesh_of(state: &mut AppState, spec: ProjectionSpec) -> Option<Arc<FlatMesh>> 
 fn shape_mask(
     state: &mut AppState,
     frame: &FrameRecord,
+    (region, breakout): (Option<&BreakoutRegion>, u64),
     place: PagePlace,
     rect: [u32; 4],
     ppp: f32,
@@ -2845,9 +2847,14 @@ fn shape_mask(
         let q = place.to_screen(Point::new(p[0], p[1])) * ppp;
         Point::new(f64::from(q.x), f64::from(q.y))
     };
-    let rings: Vec<Vec<Point>> = (frame.shape.rings().iter())
-        .map(|r| r.iter().map(to_pixels).collect())
-        .collect();
+    let rings: Vec<Vec<Point>> = match region {
+        Some(r) => (r.region.iter())
+            .map(|r| r.iter().map(|p| to_pixels(&[p.x, p.y])).collect())
+            .collect(),
+        None => (frame.shape.rings().iter())
+            .map(|r| r.iter().map(to_pixels).collect())
+            .collect(),
+    };
     let target = kurbo::Rect::new(
         f64::from(x),
         f64::from(y),
@@ -2859,7 +2866,7 @@ fn shape_mask(
         state.atlas.masks.remove(&frame.id);
         return None;
     }
-    let key = hash_of((&frame.shape, place.target(), rect, ppp.to_bits()));
+    let key = hash_of((&frame.shape, place.target(), rect, ppp.to_bits(), breakout));
     if let Some((of, mask)) = state.atlas.masks.get(&frame.id)
         && *of == key
     {
@@ -2872,7 +2879,7 @@ fn shape_mask(
         pts_per_mm: place.pts_per_mm,
     };
     let size = (f64::from(w) / f64::from(ppp), f64::from(h) / f64::from(ppp));
-    let list = crate::pipeline::Pipeline::frame_mask(frame, None, target, size);
+    let list = crate::pipeline::Pipeline::frame_mask(frame, region, target, size);
     let image = vale_render::render_rgba(&list, f64::from(ppp)).ok()?;
     let alpha: Vec<u8> = image
         .data
@@ -2975,6 +2982,8 @@ fn frames(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) {
         let masks: Vec<_> = (frame_raster_masks(&state.doc, frame).into_iter())
             .filter(|(_, mask)| state.globe.holds(mask.raster))
             .collect();
+        let region = state.pipeline.breakout(&state.doc, frame);
+        let breakout = breakout_key(frame, region.as_deref());
         let content = hash_of((
             map,
             state.map_generation,
@@ -2987,7 +2996,7 @@ fn frames(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) {
             &frame.border,
             page.paper,
             ppp.to_bits(),
-            (layered, &cuts),
+            (layered, &cuts, breakout),
             state.atlas.raster_masks.number(frame.id),
             state.pipeline.lod().arrived(),
             state.pipeline.rasters().arrived(),
@@ -3002,7 +3011,10 @@ fn frames(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) {
         };
         let labels = crate::edge_labels::outside_reach(frame, &mut state.fonts);
         let band = crate::frame_border::reach(frame);
-        let reach = neatline.max(labels).max(band);
+        let mut reach = neatline.max(labels).max(band);
+        if region.is_some() {
+            reach = reach.max(frame.breakout.distance_mm * PT_PER_MM);
+        }
         let on_screen = (reach * place.pts_per_mm / PT_PER_MM) as f32;
         let shown = snap(
             place
@@ -3067,7 +3079,14 @@ fn frames(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) {
             }
             if layered {
                 let rect = pixel_rect(shown, ppp);
-                let mask = shape_mask(state, frame, place, rect, ppp);
+                let mask = shape_mask(
+                    state,
+                    frame,
+                    (region.as_deref(), breakout),
+                    place,
+                    rect,
+                    ppp,
+                );
                 let [x, y, ..] = rect;
                 let center = vt.origin;
                 let units = vt.view.scale * radius;
@@ -3096,7 +3115,7 @@ fn frames(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) {
                 });
             }
         }
-        let inside = shape_triangles(frame, place);
+        let inside = shape_triangles(frame, region.as_deref(), place);
         let shown = Shown {
             id: frame.id,
             vt: in_page,
@@ -3300,8 +3319,8 @@ fn mask_capture(
     (layers, mask_looks): (Vec<FrameItem>, Vec<(RasterId, RasterLook)>),
     needed: f32,
 ) -> MaskCapture {
-    let b = math::shape_bbox(&frame.shape);
-    let bounds = kurbo::Rect::new(b.x0, b.y0, b.x1, b.y1).scale_from_origin(PT_PER_MM);
+    // The masks reach as far as the breakout.
+    let bounds = crate::pipeline::draw_area(frame, PAGE_POINTS);
     let largest = (state.globe.max_face_size() as f64).min(MASK_PIXELS);
     let side = bounds.width().max(bounds.height()).max(1.0);
     let cap = (largest - 2.0 * MASK_MARGIN - 2.0) / side;
@@ -3395,8 +3414,15 @@ fn mask_key(state: &AppState, frame: &FrameRecord, mask: &RasterMask) -> u64 {
     let style = layer.and_then(|l| doc.map_style(frame.map, l));
     let look = style.as_ref().and_then(|s| s.raster_symbolizer());
     let shown = layer.is_some_and(|l| doc.shown(frame.map, l));
+    let reach = (frame.breakout.on, frame.breakout.distance_mm);
     hash_of((
-        (&frame.shape, frame.center, frame.scale, frame.rotation),
+        (
+            &frame.shape,
+            frame.center,
+            frame.scale,
+            frame.rotation,
+            reach,
+        ),
         doc.projection(frame.map),
         (mask, look, shown),
         state.globe.raster_edits(mask.raster),
@@ -3573,28 +3599,58 @@ fn compose_spill(ctx: &egui::Context, state: &mut AppState, frame: &FrameRecord,
     }
 }
 
-/// The triangles of the shape of a frame on the screen.
-fn shape_triangles(frame: &FrameRecord, place: PagePlace) -> Vec<[Pos2; 3]> {
-    let mut points: Vec<[f64; 2]> = Vec::new();
-    let mut starts = Vec::new();
-    for (i, ring) in frame.shape.rings().iter().enumerate() {
-        if i > 0 {
-            starts.push(points.len() as u32);
+/// The triangles of the shape of a frame on the screen, or of its breakout
+/// region.
+fn shape_triangles(
+    frame: &FrameRecord,
+    region: Option<&BreakoutRegion>,
+    place: PagePlace,
+) -> Vec<[Pos2; 3]> {
+    let polygons = match region {
+        Some(r) => crate::breakout::parts(&r.region),
+        None => {
+            let rings = frame.shape.rings();
+            let ring = |r: &Vec<[f64; 2]>| r.iter().map(|&[x, y]| Point::new(x, y)).collect();
+            vec![rings.iter().map(ring).collect()]
         }
-        points.extend(ring.iter().map(|&[x, y]| {
-            let p = place.to_screen(Point::new(x, y));
-            [f64::from(p.x), f64::from(p.y)]
-        }));
-    }
-    let mut indices: Vec<u32> = Vec::new();
-    earcut::Earcut::new().earcut(points.iter().copied(), &starts, &mut indices);
-    let at = |i: u32| {
-        let [x, y] = points[i as usize];
-        pos2(x as f32, y as f32)
     };
-    (indices.as_chunks::<3>().0.iter())
-        .map(|t| t.map(at))
-        .collect()
+    let mut triangles = Vec::new();
+    for polygon in &polygons {
+        let mut points: Vec<[f64; 2]> = Vec::new();
+        let mut starts = Vec::new();
+        for (i, ring) in polygon.iter().enumerate() {
+            if i > 0 {
+                starts.push(points.len() as u32);
+            }
+            points.extend(ring.iter().map(|&p| {
+                let p = place.to_screen(p);
+                [f64::from(p.x), f64::from(p.y)]
+            }));
+        }
+        let mut indices: Vec<u32> = Vec::new();
+        earcut::Earcut::new().earcut(points.iter().copied(), &starts, &mut indices);
+        let at = |i: u32| {
+            let [x, y] = points[i as usize];
+            pos2(x as f32, y as f32)
+        };
+        triangles.extend(indices.as_chunks::<3>().0.iter().map(|t| t.map(at)));
+    }
+    triangles
+}
+
+/// What the breakout of a frame draws from: its settings and its region.
+fn breakout_key(frame: &FrameRecord, region: Option<&BreakoutRegion>) -> u64 {
+    let b = &frame.breakout;
+    let mut hasher = DefaultHasher::new();
+    (b.on, b.distance_mm.to_bits(), b.area, b.layer).hash(&mut hasher);
+    (&b.features, b.whole_features, b.graticule).hash(&mut hasher);
+    for ring in region.iter().flat_map(|r| &r.region) {
+        ring.len().hash(&mut hasher);
+        for p in ring {
+            (p.x.to_bits(), p.y.to_bits()).hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 /// The lines of the layout grid on the page. A grid that is denser than 4

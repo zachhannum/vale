@@ -14792,3 +14792,104 @@ fn the_frame_tab_centers_and_fits_the_map_and_the_frame_in_one_undo_step_each() 
     tap(&mut h, "Undo");
     assert_eq!(frame(&h, 0), start);
 }
+
+const BREAKOUT_RED: [u8; 3] = [220, 20, 20];
+
+/// A pad with one frame from 40 to 200 mm across and 40 to 160 mm down, on
+/// a page of 72 dpi. A red polygon layer has a box from 150 to 260 mm across
+/// and 90 to 110 mm down, and the frame breaks out with it at 10 mm.
+fn layer_breakout_pad() -> Pad {
+    let mut h = pad();
+    add_frame(&mut h);
+    let s = h.state_mut();
+    atlas::edit_page(s, |p| {
+        p.dpi = 72;
+        let f = &mut p.frames[0];
+        f.shape = FrameShape::Rectangle([40.0, 40.0, 200.0, 160.0]);
+        f.scale /= 4.0;
+        f.graticule.on = false;
+        f.neatline.on = false;
+    });
+    let f = open_page_of(s).frames[0].clone();
+    let target = vale_app::atlas::FrameTarget {
+        origin: Point::ZERO,
+        pts_per_mm: vale_app::atlas::PT_PER_MM,
+    };
+    let projection = s.pipeline.projection(&s.doc, f.map).unwrap();
+    let vt = frame_transform(projection, &f, target);
+    let lonlat = |x: f64, y: f64| {
+        let pt = vale_app::atlas::PT_PER_MM;
+        projection
+            .inverse(vt.from_page(Point::new(x * pt, y * pt)))
+            .unwrap()
+    };
+    let (x0, y0, x1, y1): (f64, f64, f64, f64) = (150.0, 90.0, 260.0, 110.0);
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
+    let mut ring = Vec::new();
+    for w in corners.windows(2) {
+        let ((ax, ay), (bx, by)) = (w[0], w[1]);
+        let n = ((bx - ax).abs().max((by - ay).abs()) / 0.5).ceil() as usize;
+        for i in 0..n {
+            let t = i as f64 / n as f64;
+            let [lon, lat] = lonlat(ax + (bx - ax) * t, ay + (by - ay) * t);
+            ring.push(format!("[{lon},{lat}]"));
+        }
+    }
+    ring.push(ring[0].clone());
+    let text = format!(
+        r#"{{"type":"FeatureCollection","features":[{{"type":"Feature","properties":{{}},"geometry":{{"type":"Polygon","coordinates":[[{}]]}}}}]}}"#,
+        ring.join(",")
+    );
+    let imported = vale_import::geojson::read_str("Areas", &text).unwrap();
+    let layer = s.doc.add_imported(imported, None)[0];
+    let [r, g, b] = BREAKOUT_RED;
+    s.doc.entry_mut(layer).unwrap().style.style = vale_style::Style {
+        mask: None,
+        rules: vec![vale_style::Rule::new(
+            "Default",
+            vec![vale_style::Symbolizer::Fill {
+                color: vale_style::expr::Property::constant(vale_style::Color::rgb(r, g, b)),
+                apply_mask: true,
+            }],
+        )],
+    };
+    atlas::edit_page(s, |p| {
+        let b = &mut p.frames[0].breakout;
+        b.on = true;
+        b.distance_mm = 10.0;
+        b.area = vale_store::BreakoutArea::Layer;
+        b.layer = Some(layer);
+    });
+    h.run_steps(3);
+    h
+}
+
+fn open_page_of(s: &AppState) -> vale_store::PageRecord {
+    vale_app::ui::atlas::open_page(s).clone()
+}
+
+#[test]
+fn the_screen_and_the_export_draw_the_same_breakout() {
+    let mut h = layer_breakout_pad();
+    let page = open_page(&h);
+    let pt = vale_app::atlas::PT_PER_MM;
+    let mut list = h.state().composed.as_ref().unwrap().list.clone();
+    (list.width, list.height) = (page.width_mm * pt, page.height_mm * pt);
+    let screen = vale_render::render_rgba(&list, 1.0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("breakout.png");
+    let s = h.state_mut();
+    s.run_action(Action::Export(path.clone()));
+    assert!(s.status.starts_with("Exported"), "{}", s.status);
+    let export = image::open(&path).unwrap().to_rgb8();
+    let red = |x_mm: f64, y_mm: f64| {
+        let (x, y) = ((x_mm * pt) as usize, (y_mm * pt) as usize);
+        let i = (y * screen.width + x) * 4;
+        let on_screen = screen.data[i..i + 3] == BREAKOUT_RED && screen.data[i + 3] == 255;
+        let exported = export.get_pixel(x as u32, y as u32).0 == BREAKOUT_RED;
+        (on_screen, exported)
+    };
+    assert_eq!(red(170.0, 100.0), (true, true), "inside the shape");
+    assert_eq!(red(205.0, 100.0), (true, true), "inside the distance");
+    assert_eq!(red(215.0, 100.0), (false, false), "past the distance");
+}
