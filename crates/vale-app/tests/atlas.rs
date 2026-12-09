@@ -14893,3 +14893,164 @@ fn the_screen_and_the_export_draw_the_same_breakout() {
     assert_eq!(red(205.0, 100.0), (true, true), "inside the distance");
     assert_eq!(red(215.0, 100.0), (false, false), "past the distance");
 }
+
+#[test]
+fn the_breakout_controls_work_with_a_finger() {
+    use vale_app::ui::pad::breakout::{
+        AREAS, BREAKOUT, BREAKOUT_DISTANCE, BREAKOUT_LAYER, CHOSEN_FEATURES, FEATURE_CHOICES,
+        GRATICULE_IN_BREAKOUT, NO_HEIGHT_LAYER, WHOLE_FEATURES,
+    };
+    use vale_store::BreakoutArea;
+    for size in BOARDS {
+        let what = format!("{size:?}");
+        let mut h = inset_pad(size);
+        let land = layer_id(&h, "Land");
+        scroll_to(&mut h, BREAKOUT);
+        assert_eq!(frame(&h, 1).breakout, vale_store::Breakout::default());
+        assert!(control(&h, BREAKOUT_DISTANCE).is_none(), "{what}");
+        tap(&mut h, BREAKOUT);
+        assert!(frame(&h, 1).breakout.on, "{what}");
+
+        // The distance is in page units, rounded to 0.5 mm, within the
+        // distances of a breakout.
+        type_keys(&mut h, BREAKOUT_DISTANCE, "12.3");
+        assert_eq!(frame(&h, 1).breakout.distance_mm, 12.5, "{what}");
+        type_keys(&mut h, BREAKOUT_DISTANCE, "80");
+        assert_eq!(frame(&h, 1).breakout.distance_mm, 50.0, "{what}");
+
+        // A breakout of the land warns while the project has no height layer.
+        scroll_to(&mut h, AREAS[0]);
+        assert!(h.query_by_label(NO_HEIGHT_LAYER).is_some(), "{what}");
+        h.state_mut().add_height();
+        h.run_steps(2);
+        assert!(h.query_by_label(NO_HEIGHT_LAYER).is_none(), "{what}");
+        check_controls(&h, "breakout of the land");
+
+        // The area of a layer takes the first polygon layer.
+        assert!(control(&h, BREAKOUT_LAYER).is_none(), "{what}");
+        tap_row(&mut h, AREAS[1]);
+        let b = frame(&h, 1).breakout;
+        assert_eq!(
+            (b.area, b.layer),
+            (BreakoutArea::Layer, Some(land)),
+            "{what}"
+        );
+        tap_row(&mut h, BREAKOUT_LAYER);
+        assert_eq!(h.state().atlas.breakout.map(|b| b.0), Some(frame(&h, 1).id));
+        check_controls(&h, "breakout layer");
+        tap(&mut h, "Land");
+        assert!(h.state().atlas.breakout.is_none(), "{what}");
+
+        // A chosen feature on the page.
+        assert!(control(&h, CHOSEN_FEATURES).is_none(), "{what}");
+        tap_row(&mut h, FEATURE_CHOICES[1]);
+        assert_eq!(frame(&h, 1).breakout.area, BreakoutArea::Features);
+        tap_row(&mut h, CHOSEN_FEATURES);
+        let (uuid, name) = h.state().feature_names(land)[1].clone();
+        tap_row(&mut h, &name);
+        assert_eq!(frame(&h, 1).breakout.features, [uuid].into(), "{what}");
+        check_controls(&h, "chosen features");
+        if size == BOARDS[0] {
+            screenshot::save(&mut h, "pad-atlas-breakout-features");
+        }
+        tap(&mut h, &format!("Back to {PROPERTIES}"));
+
+        // All features keeps the chosen features for a later change back.
+        tap_row(&mut h, FEATURE_CHOICES[0]);
+        let b = frame(&h, 1).breakout;
+        assert_eq!(b.area, BreakoutArea::Layer, "{what}");
+        assert_eq!(b.features, [uuid].into(), "{what}");
+
+        tap_row(&mut h, WHOLE_FEATURES);
+        assert!(frame(&h, 1).breakout.whole_features, "{what}");
+        tap_row(&mut h, GRATICULE_IN_BREAKOUT);
+        assert!(!frame(&h, 1).breakout.graticule, "{what}");
+        check_controls(&h, "breakout");
+        if size == BOARDS[0] {
+            screenshot::save(&mut h, "pad-atlas-frame-breakout");
+        }
+        tap_row(&mut h, AREAS[0]);
+        assert_eq!(frame(&h, 1).breakout.area, BreakoutArea::Land, "{what}");
+        tap_row(&mut h, BREAKOUT);
+        assert!(!frame(&h, 1).breakout.on, "{what}");
+        assert!(control(&h, BREAKOUT_DISTANCE).is_none(), "{what}");
+    }
+}
+
+#[test]
+fn the_value_of_the_chosen_features_row_counts_the_features() {
+    use vale_app::ui::pad::breakout::count_text;
+    assert_eq!(count_text(0), "None");
+    assert_eq!(count_text(1), "1 feature");
+    assert_eq!(count_text(3), "3 features");
+}
+
+#[test]
+fn each_change_of_the_breakout_is_one_undo_step() {
+    use vale_app::ui::pad::breakout::{AREAS, BREAKOUT, BREAKOUT_DISTANCE};
+    use vale_store::BreakoutArea;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let mut s = state();
+    s.session = Some(Session::open(&path, &mut s.doc).unwrap());
+    let mut h = pad_with(s, BOARDS[0]);
+    add_frame(&mut h);
+    h.state_mut().save_waiting().unwrap();
+    tap_row(&mut h, BREAKOUT);
+    h.state_mut().save_waiting().unwrap();
+    type_keys(&mut h, BREAKOUT_DISTANCE, "20");
+    h.state_mut().save_waiting().unwrap();
+    tap_row(&mut h, AREAS[1]);
+    h.state_mut().save_waiting().unwrap();
+    let b = frame(&h, 0).breakout;
+    assert!(b.on && b.distance_mm == 20.0 && b.area == BreakoutArea::Layer);
+
+    tap(&mut h, "Undo");
+    let b = frame(&h, 0).breakout;
+    assert!(b.on && b.distance_mm == 20.0 && b.area == BreakoutArea::Land);
+    tap(&mut h, "Undo");
+    let b = frame(&h, 0).breakout;
+    assert!(b.on && b.distance_mm == 10.0);
+    tap(&mut h, "Undo");
+    assert_eq!(frame(&h, 0).breakout, vale_store::Breakout::default());
+}
+
+#[test]
+fn the_breakout_survives_a_close_and_an_open() {
+    use vale_app::ui::atlas::{
+        set_breakout, set_breakout_area, set_breakout_distance, set_breakout_graticule,
+        set_breakout_whole_features, toggle_breakout_feature,
+    };
+    use vale_store::BreakoutArea;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let mut doc = Document::sample();
+    let mut session = Session::open(&path, &mut doc).unwrap();
+    let mut s = state();
+    s.doc = doc;
+    let mut h = pad_with(s, BOARDS[0]);
+    add_frame(&mut h);
+    let id = frame(&h, 0).id;
+    let land = layer_id(&h, "Land");
+    let feature = h.state().doc.project.layer(land).unwrap().features[2].uuid();
+    let st = h.state_mut();
+    set_breakout(st, id, true);
+    set_breakout_distance(st, id, 7.3);
+    set_breakout_area(st, id, BreakoutArea::Features);
+    toggle_breakout_feature(st, id, feature);
+    set_breakout_whole_features(st, id, true);
+    set_breakout_graticule(st, id, false);
+    h.run_steps(2);
+    let mut project = h.state().doc.project.clone();
+    session.flush(&mut project, &mut []).unwrap();
+    drop(session);
+
+    let mut doc = Document::sample();
+    let _session = Session::open(&path, &mut doc).unwrap();
+    assert_eq!(doc.project.atlas, project.atlas);
+    let b = &doc.project.atlas.frame(id).unwrap().breakout;
+    assert!(b.on && b.whole_features && !b.graticule);
+    assert_eq!(b.distance_mm, 7.5);
+    assert_eq!((b.area, b.layer), (BreakoutArea::Features, Some(land)));
+    assert_eq!(b.features, [feature].into());
+}

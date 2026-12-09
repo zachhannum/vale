@@ -8,9 +8,10 @@ use eframe::egui::{self, Color32, Pos2, Rect, TextureFilter, pos2, vec2};
 use kurbo::{Point, Vec2};
 use vale_sphere::{Projection, ProjectionKind, ProjectionSpec};
 use vale_store::{
-    Border, BorderStyle, CoordFormat, EdgeLabels, FrameId, FrameRecord, FrameShape, Furniture,
-    FurnitureId, FurnitureRecord, FurnitureText, Graticule, LayerId, LegendItem, MapId, MapStyleId,
-    Neatline, NorthArrowItem, PageId, PageRecord, PageUnits, Rgb, Rgba, ScaleBarItem, TextItem,
+    Border, BorderStyle, Breakout, BreakoutArea, CoordFormat, EdgeLabels, FrameId, FrameRecord,
+    FrameShape, Furniture, FurnitureId, FurnitureRecord, FurnitureText, GeometryKind, Graticule,
+    LayerId, LegendItem, MapId, MapStyleId, Neatline, NorthArrowItem, PageId, PageRecord,
+    PageUnits, Rgb, Rgba, ScaleBarItem, TextItem,
 };
 
 use std::sync::Arc;
@@ -285,6 +286,15 @@ impl BarPick {
 pub enum GridPage {
     Faces,
     Cases,
+}
+
+/// A page of the breakout of a frame, under the Frame tab.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BreakoutPage {
+    /// The polygon layers, to choose the layer of the area.
+    Layer,
+    /// The features of the layer, to choose the features of the area.
+    Features,
 }
 
 /// A page of the panel of an item of furniture.
@@ -690,6 +700,8 @@ pub struct AtlasState {
     pub grid_page: Option<GridPage>,
     /// The panel shows the distance of each side of the border.
     pub border_sides: bool,
+    /// The frame whose breakout page the Frame tab shows, and the page.
+    pub breakout: Option<(FrameId, BreakoutPage)>,
     /// The panel of this selection and tab showed in the last frame, and
     /// whether it was the inspector.
     pub(crate) shown: Option<(AtlasSelection, FrameTab, bool)>,
@@ -782,6 +794,14 @@ impl AtlasState {
     pub fn open_grid(&self) -> Option<FrameId> {
         match (self.selection, self.on(FrameTab::Frame), self.grid) {
             (AtlasSelection::Frame(f), true, Some(of)) if f == of => Some(f),
+            _ => None,
+        }
+    }
+
+    /// The frame whose breakout page the Frame tab shows, and the page.
+    pub fn open_breakout(&self) -> Option<(FrameId, BreakoutPage)> {
+        match (self.selection, self.on(FrameTab::Frame), self.breakout) {
+            (AtlasSelection::Frame(f), true, Some((of, page))) if f == of => Some((f, page)),
             _ => None,
         }
     }
@@ -908,6 +928,7 @@ impl Default for AtlasState {
             grid: None,
             grid_page: None,
             border_sides: false,
+            breakout: None,
             shown: None,
             item_page: None,
             clip: None,
@@ -4588,6 +4609,85 @@ pub fn set_border_stroke_width(state: &mut AppState, id: FrameId, width: f64) {
         let width = stepped(width, Border::STROKE_WIDTHS, 0.05);
         edit_border(state, id, |b| b.stroke_width = width);
     }
+}
+
+/// Changes the breakout of a frame.
+pub fn edit_breakout(state: &mut AppState, id: FrameId, change: impl FnOnce(&mut Breakout)) {
+    edit_frame(state, id, |f, _| {
+        let before = f.breakout.clone();
+        change(&mut f.breakout);
+        f.breakout != before
+    });
+}
+
+/// The polygon layers of the project, in the order of the Layers panel.
+pub fn polygon_layers(state: &AppState) -> Vec<LayerId> {
+    (state.doc.project.layers().iter())
+        .filter(|l| l.geometry() == Some(GeometryKind::Polygon))
+        .map(|l| l.id)
+        .collect()
+}
+
+/// The project has a height layer, for a breakout of the land.
+pub fn has_height_layer(state: &AppState) -> bool {
+    let p = &state.doc.project;
+    (p.layers().iter())
+        .filter_map(|l| p.raster(l.raster()?))
+        .any(super::is_height)
+}
+
+/// Turns the breakout of a frame on or off.
+pub fn set_breakout(state: &mut AppState, id: FrameId, on: bool) {
+    edit_breakout(state, id, |b| b.on = on);
+}
+
+/// Sets the breakout distance of a frame, in millimeters, rounded to 0.5.
+pub fn set_breakout_distance(state: &mut AppState, id: FrameId, distance: f64) {
+    if distance.is_finite() {
+        let distance = stepped(distance, Breakout::DISTANCES, 0.5);
+        edit_breakout(state, id, |b| b.distance_mm = distance);
+    }
+}
+
+/// Sets the area of the breakout of a frame. An area of a layer with no
+/// layer takes the first polygon layer. The chosen features stay.
+pub fn set_breakout_area(state: &mut AppState, id: FrameId, area: BreakoutArea) {
+    let first = polygon_layers(state).first().copied();
+    edit_breakout(state, id, |b| {
+        b.area = area;
+        if area != BreakoutArea::Land && b.layer.is_none() {
+            b.layer = first;
+        }
+    });
+}
+
+/// Sets the polygon layer of the breakout of a frame. The chosen features
+/// of another layer go.
+pub fn set_breakout_layer(state: &mut AppState, id: FrameId, layer: LayerId) {
+    edit_breakout(state, id, |b| {
+        if b.layer != Some(layer) {
+            b.layer = Some(layer);
+            b.features.clear();
+        }
+    });
+}
+
+/// Adds a feature to the chosen features of the breakout of a frame, or
+/// removes it.
+pub fn toggle_breakout_feature(state: &mut AppState, id: FrameId, feature: vale_store::Uuid) {
+    edit_breakout(state, id, |b| {
+        if !b.features.remove(&feature) {
+            b.features.insert(feature);
+        }
+    });
+}
+
+pub fn set_breakout_whole_features(state: &mut AppState, id: FrameId, on: bool) {
+    edit_breakout(state, id, |b| b.whole_features = on);
+}
+
+pub fn set_breakout_graticule(state: &mut AppState, id: FrameId, on: bool) {
+    edit_breakout(state, id, |b| b.graticule = on);
 }
 
 #[cfg(test)]
