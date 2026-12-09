@@ -1733,10 +1733,14 @@ fn mask_fill(p: &image::Rgba<u8>) -> bool {
 /// in the frame break on the screen and in the PNG, and that nothing draws
 /// outside the region. A frame break of a layer has a hidden polygon
 /// around the frame as its area.
-fn check_masked_frame_break(area: vale_store::FrameBreakArea, name: &str) {
+fn check_masked_frame_break(
+    area: vale_store::FrameBreakArea,
+    name: &str,
+    atlas: fn() -> (App, RasterId, vale_store::LayerId),
+) {
     let _gpu = one_gpu_test();
     let dir = tempfile::tempdir().unwrap();
-    let (mut h, _, layer) = masked_atlas();
+    let (mut h, _, layer) = atlas();
     // The label moves with the shape.
     let map = open_frame(&h).map;
     assert!(h.state_mut().doc.set_label_classes(map, layer, &[]));
@@ -1838,13 +1842,70 @@ fn a_masked_layer_keeps_its_mask_in_a_frame_break_of_a_layer() {
     check_masked_frame_break(
         vale_store::FrameBreakArea::Layer,
         "frame-break-masked-layer",
+        masked_atlas,
     );
 }
 
 #[test]
 #[ignore = "gpu"]
 fn a_masked_layer_keeps_its_mask_in_a_frame_break_of_the_land() {
-    check_masked_frame_break(vale_store::FrameBreakArea::Land, "frame-break-masked-land");
+    check_masked_frame_break(
+        vale_store::FrameBreakArea::Land,
+        "frame-break-masked-land",
+        masked_atlas,
+    );
+}
+
+/// The heights of the mask of `banded_atlas`, in meters: a band in the
+/// middle of the land.
+const BAND: (f64, f64) = (500.0, 1200.0);
+
+/// The masked atlas with its polygon layer hidden, and in its place a
+/// polygon layer over the whole frame with the mask of the heights in
+/// `BAND`.
+fn banded_atlas() -> (App, RasterId, vale_store::LayerId) {
+    let (mut h, height, old) = masked_atlas();
+    let text =
+        r#"{"type":"Polygon","coordinates":[[[-80,-60],[80,-60],[80,70],[-80,70],[-80,-60]]]}"#;
+    let map = open_frame(&h).map;
+    let state = h.state_mut();
+    let doc = &mut state.doc;
+    assert!(doc.set_shown(map, old, false));
+    let layer = doc.add_imported(vale_import::geojson::read_str("band", text).unwrap(), None)[0];
+    let raster = doc.project.raster_layer(height).unwrap().id;
+    let style = &mut doc.entry_mut(layer).unwrap().style;
+    style.set_fill(Some(masked::MASK_FILL));
+    style.set_stroke(None);
+    style.style.mask = Some(vale_style::Mask::Raster {
+        layer: raster,
+        min: Some(BAND.0),
+        max: Some(BAND.1),
+        offset: 0.0,
+    });
+    state.sync_globe();
+    state.touch();
+    h.run_steps(4);
+    (h, height, layer)
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_band_mask_of_a_large_polygon_stays_in_a_frame_break_of_the_land() {
+    check_masked_frame_break(
+        vale_store::FrameBreakArea::Land,
+        "frame-break-band-land",
+        banded_atlas,
+    );
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_band_mask_of_a_large_polygon_stays_in_a_frame_break_of_a_layer() {
+    check_masked_frame_break(
+        vale_store::FrameBreakArea::Layer,
+        "frame-break-band-layer",
+        banded_atlas,
+    );
 }
 
 #[test]
