@@ -11,7 +11,7 @@ use vale_labeler::Fonts;
 use vale_render::Rgba;
 use vale_render::{DisplayList, FillRule, Item, PdfDocument};
 use vale_sphere::Projection;
-use vale_store::{FrameBreakArea, FrameRecord, LayerId, PageId, PageRecord};
+use vale_store::{FrameRecord, LayerId, PageId, PageRecord};
 
 use crate::atlas::{self, FrameTarget, PT_PER_MM};
 use crate::document::Document;
@@ -385,10 +385,11 @@ impl PdfExport {
         let vt = atlas::frame_transform(projection, frame, capture_target);
         let unit_projection =
             Projection::new(spec, 1.0).map_err(|error| anyhow::anyhow!("projection: {error}"))?;
-        // The land of a frame break comes with the capture.
+        // The land of a frame break, and the raster mask of its layer, come
+        // with the capture.
         let b = &frame.frame_break;
         let cut = b.on;
-        let region = match b.on && b.area == FrameBreakArea::Land {
+        let region = match Pipeline::frame_break_mask(&self.doc, frame).is_some() {
             true => {
                 let shape: Vec<Vec<Point>> = (frame.shape.rings().iter())
                     .map(|r| r.iter().map(|&[x, y]| Point::new(x, y)).collect())

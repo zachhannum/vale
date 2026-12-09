@@ -5201,8 +5201,35 @@ fn frame_break_doc_rings(
     frame.shape = FrameShape::Rectangle([40.0, 40.0, 200.0, 160.0]);
     frame.scale /= 2.0;
     frame.graticule.on = false;
+    let layer = add_page_layer(&mut doc, &mut pipeline, id, rings);
+    doc.entry_mut(layer).unwrap().style.style = Style {
+        mask: None,
+        rules: vec![Rule::new(
+            "Default",
+            vec![Symbolizer::Fill {
+                color: Property::constant(Color::rgb(RED[0], RED[1], RED[2])),
+                apply_mask: true,
+            }],
+        )],
+    };
+    let frame = doc.project.atlas.frame_mut(id).unwrap();
+    frame.frame_break.on = true;
+    frame.frame_break.distance_mm = 10.0;
+    frame.frame_break.area = vale_store::FrameBreakArea::Layer;
+    frame.frame_break.layer = Some(layer);
+    (doc, pipeline, id, layer)
+}
+
+/// Adds a polygon layer with a feature for each ring of page millimeters in
+/// frame `id`.
+fn add_page_layer(
+    doc: &mut Document,
+    pipeline: &mut Pipeline,
+    id: FrameId,
+    rings: &[Vec<(f64, f64)>],
+) -> vale_store::LayerId {
     let frame = doc.project.atlas.frame(id).unwrap().clone();
-    let projection = pipeline.projection(&doc, doc.first_map()).unwrap();
+    let projection = pipeline.projection(doc, doc.first_map()).unwrap();
     let target = FrameTarget {
         origin: Point::ZERO,
         pts_per_mm: PT_PER_MM,
@@ -5240,23 +5267,7 @@ fn frame_break_doc_rings(
         features.join(",")
     );
     let imported = vale_import::geojson::read_str("Areas", &text).unwrap();
-    let layer = doc.add_imported(imported, None)[0];
-    doc.entry_mut(layer).unwrap().style.style = Style {
-        mask: None,
-        rules: vec![Rule::new(
-            "Default",
-            vec![Symbolizer::Fill {
-                color: Property::constant(Color::rgb(RED[0], RED[1], RED[2])),
-                apply_mask: true,
-            }],
-        )],
-    };
-    let frame = doc.project.atlas.frame_mut(id).unwrap();
-    frame.frame_break.on = true;
-    frame.frame_break.distance_mm = 10.0;
-    frame.frame_break.area = vale_store::FrameBreakArea::Layer;
-    frame.frame_break.layer = Some(layer);
-    (doc, pipeline, id, layer)
+    doc.add_imported(imported, None)[0]
 }
 
 /// The color of each page millimeter of the page of a list.
@@ -5398,6 +5409,70 @@ fn a_masked_layer_keeps_its_page_mask_in_the_frame_break() {
         "out of the mask, outside the shape"
     );
     assert_ne!(at(170.0, 100.0), RED, "out of the mask, inside the shape");
+}
+
+/// A box of page millimeters as a ring.
+fn page_box([x0, y0, x1, y1]: [f64; 4]) -> Vec<Point> {
+    vec![
+        Point::new(x0, y0),
+        Point::new(x1, y0),
+        Point::new(x1, y1),
+        Point::new(x0, y1),
+    ]
+}
+
+#[test]
+fn a_frame_break_of_a_layer_follows_its_raster_mask() {
+    use vale_app::frame_break::contains;
+    use vale_app::mask::PageMask;
+    let (mut doc, mut pipeline, id, layer) = frame_break_doc(&[CROSS]);
+    doc.entry_mut(layer).unwrap().style.style.mask = Some(Mask::Raster {
+        layer,
+        min: Some(0.0),
+        max: None,
+        offset: 0.0,
+    });
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    assert_eq!(Pipeline::frame_break_mask(&doc, &frame), Some(layer));
+    assert!(pipeline.frame_break(&doc, &frame).is_none(), "no mask yet");
+    // The mask leaves out a box outside the frame.
+    let mask = PageMask::new(vec![
+        page_box([0.0, 0.0, 300.0, 300.0]),
+        page_box([203.0, 95.0, 220.0, 105.0]),
+    ]);
+    pipeline.set_page_mask(id, layer, Some(mask));
+    let region = pipeline.frame_break(&doc, &frame).unwrap();
+    assert!(contains(&region.outside, Point::new(205.0, 92.0)));
+    assert!(contains(&region.outside, Point::new(201.0, 100.0)));
+    assert!(!contains(&region.outside, Point::new(205.0, 100.0)));
+    // A hidden layer gives its whole polygons.
+    assert!(doc.set_shown(doc.first_map(), layer, false));
+    assert_eq!(Pipeline::frame_break_mask(&doc, &frame), None);
+    let region = pipeline.frame_break(&doc, &frame).unwrap();
+    assert!(contains(&region.outside, Point::new(205.0, 100.0)));
+}
+
+#[test]
+fn a_frame_break_of_a_layer_follows_its_polygon_mask() {
+    use vale_app::frame_break::contains;
+    let (mut doc, mut pipeline, id, layer) = frame_break_doc(&[CROSS]);
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    // The mask covers the frame and the top half of the box outside it.
+    let rings = [
+        rect(30.0, 30.0, 200.0, 170.0),
+        rect(190.0, 85.0, 240.0, 100.0),
+    ];
+    let of = add_page_layer(&mut doc, &mut pipeline, id, &rings);
+    assert!(doc.set_shown(doc.first_map(), of, false));
+    doc.entry_mut(layer).unwrap().style.style.mask = Some(Mask::Polygons { layer: of });
+    let frame = doc.project.atlas.frame(id).unwrap().clone();
+    assert_eq!(Pipeline::frame_break_mask(&doc, &frame), None);
+    let region = pipeline.frame_break(&doc, &frame).unwrap();
+    assert!(contains(&region.outside, Point::new(205.0, 95.0)));
+    assert!(!contains(&region.outside, Point::new(205.0, 105.0)));
+    let at = page_pixels(&page_list(&doc, &mut pipeline));
+    assert_eq!(at(205.0, 95.0), RED);
+    assert_eq!(at(205.0, 105.0), [PAPER.r, PAPER.g, PAPER.b]);
 }
 
 #[test]

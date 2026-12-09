@@ -9,6 +9,9 @@ use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
 use kurbo::{Point, Rect};
 
+use crate::atlas::FrameTarget;
+use crate::mask::PageMask;
+
 /// The spaces around the area of a frame break, in millimeters.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Spacing {
@@ -56,6 +59,27 @@ pub fn region(
     whole_features: bool,
     spacing: Spacing,
 ) -> Region {
+    region_in(shape, distance, parts, whole_features, spacing, None)
+}
+
+/// As `region`, with only the part of each part inside `keep`. The coast
+/// grows the whole part, and then `keep` cuts it.
+pub fn region_in(
+    shape: &[Vec<Point>],
+    distance: f64,
+    parts: &[Vec<Vec<Point>>],
+    whole_features: bool,
+    spacing: Spacing,
+    keep: Option<&PageMask>,
+) -> Region {
+    let cut = |rings: Rings| -> Rings {
+        let Some(keep) = keep else {
+            return rings;
+        };
+        let points = to_points(&rings);
+        let b = bbox(&rings);
+        to_rings(&keep.clip(&points, b, FrameTarget::MM))
+    };
     let shape = union(&to_rings(shape));
     let shape_flat = flat(&shape);
     let reach = outline(&shape, distance);
@@ -65,7 +89,11 @@ pub fn region(
     let mut kept: Rings = shape_flat.clone();
     let mut cover: Rings = Vec::new();
     for part in parts {
-        let p = to_rings(part);
+        let whole_part = to_rings(part);
+        let p = cut(whole_part.clone());
+        if p.is_empty() {
+            continue;
+        }
         let b = bbox(&p);
         if !meets(b, reach_box) {
             continue;
@@ -80,7 +108,7 @@ pub fn region(
             continue;
         }
         let p = match spacing.coast_mm > 0.0 {
-            true => flat(&outline(&union(&p), spacing.coast_mm)),
+            true => cut(flat(&outline(&union(&whole_part), spacing.coast_mm))),
             false => flat(&union(&p)),
         };
         match touches {
@@ -126,6 +154,20 @@ pub fn grow(rings: &[Vec<Point>], d: f64) -> Vec<Vec<Point>> {
 pub fn union_of(a: &[Vec<Point>], b: &[Vec<Point>]) -> Vec<Vec<Point>> {
     let union = to_rings(a).overlay(&to_rings(b), OverlayRule::Union, FillRule::EvenOdd);
     to_points(&flat(&union))
+}
+
+/// The union of polygons, each an outer ring and its holes, as rings
+/// that do not cross.
+pub fn union_all(polygons: &[Vec<Vec<Point>>]) -> Vec<Vec<Point>> {
+    let rings: Rings = (polygons.iter())
+        .flat_map(|p| flat(&union(&to_rings(p))))
+        .collect();
+    let empty: Rings = Vec::new();
+    to_points(&flat(&rings.overlay(
+        &empty,
+        OverlayRule::Union,
+        FillRule::NonZero,
+    )))
 }
 
 /// The polygons of even-odd `rings`: each outer ring with its holes.
