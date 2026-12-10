@@ -141,6 +141,33 @@ mod tests {
     }
 
     #[test]
+    fn a_result_gives_the_highest_texel_that_differs_from_the_ground() {
+        for sync in [true, false] {
+            let mut mountaineer = Mountaineer::new(sync);
+            mountaineer.begin(ground());
+            assert_eq!(mountaineer.peak(), None);
+            let rings = band(&stroke(0.0, 6.0), RADIUS);
+            mountaineer.request(Some(area(&rings)), Step::Last);
+            let map = after(&wait(&mut mountaineer));
+            let (start, mut highest) = (ground(), None);
+            for face in 0..FACES {
+                for y in 0..N as i64 {
+                    for x in 0..N as i64 {
+                        let level = map.get(face, x, y);
+                        if level != start.get(face, x, y) {
+                            highest = highest.max(Some(level));
+                        }
+                    }
+                }
+            }
+            assert!(highest.is_some(), "sync {sync}");
+            assert_eq!(mountaineer.peak(), highest, "sync {sync}");
+            mountaineer.cancel();
+            assert_eq!(mountaineer.peak(), None, "sync {sync}");
+        }
+    }
+
+    #[test]
     fn the_builds_of_a_stroke_give_the_texels_of_one_build_of_its_last_area() {
         let anchor = lonlat_to_dir(0.0, 0.0);
         let early = band(&stroke(0.0, 3.0), RADIUS);

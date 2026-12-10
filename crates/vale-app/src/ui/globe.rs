@@ -2010,7 +2010,7 @@ fn map_card(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
 /// basin, at the bottom of the canvas. A held basin with a river also has
 /// the Undo river button.
 fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
-    use super::panels::{APPLY, DISCARD, FLIP_SIDE, READY, UPDATING};
+    use super::panels::{APPLY, DISCARD, FLIP_SIDE, READY, UPDATING, peak_text};
     let globe = &mut state.globe;
     if globe.holding().is_none() {
         return finish_state(ui, globe, rect);
@@ -2023,6 +2023,10 @@ fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    if let Some(peak) = globe.held_peak_m() {
+                        ui.label(peak_text(peak));
+                        ui.separator();
+                    }
                     // A spinner shows while the stroke follows the settings.
                     if globe.held_updating() {
                         ui.add(egui::Spinner::new());
