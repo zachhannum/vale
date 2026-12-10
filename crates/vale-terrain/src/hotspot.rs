@@ -71,9 +71,9 @@ const RATIO_RANGE: (f64, f64) = (0.05, 0.2);
 const FLOOR_ACROSS: f64 = 0.5;
 const FLOOR_SMOOTH: f64 = 1.5;
 
-/// The plate speed of a chain with one age, in radians per million years,
-/// so that each place of the line has age 0.
-const EVEN_SPEED: f64 = 1e30;
+/// The plate speed of a non-age-progressive chain, in radians per million
+/// years, so that each place of the line has age 0.
+const FLAT_SPEED: f64 = 1e30;
 
 /// The height of the swell over the hotspot, in meters (Crough 1983).
 const SWELL_M: f64 = 1000.0;
@@ -170,7 +170,7 @@ const OLD_BOOST: f64 = 0.6;
 /// the setting times an envelope. The envelope is 1 in the group at the
 /// hotspot. Past it, the envelope falls by `OLDER` over `OLDER_SIZE` mean
 /// distances, and then by up to `OLDEST` more with a size of `OLDEST_SIZE`
-/// mean distances. In a chain with one age, the envelope is 1.
+/// mean distances. In a non-age-progressive chain, the envelope is 1.
 const OLDER: f64 = 0.15;
 const OLDER_SIZE: f64 = 8.0;
 const OLDEST: f64 = 0.1;
@@ -288,9 +288,11 @@ pub struct Hotspot {
     pub speed_mm: f64,
     /// Whether reefs grow at sea level on the sinking volcanoes.
     pub reefs: bool,
-    /// Whether all volcanoes have one age: fully grown, with no erosion
-    /// and no sinking, on the full swell. The plate speed has no effect.
-    pub even_age: bool,
+    /// Whether the age of the volcanoes grows along the line with the plate
+    /// speed. If not, the chain is non-age-progressive, as the Cameroon
+    /// Line is: all volcanoes are fully grown, with no erosion and no
+    /// sinking, on the full swell, and the plate speed has no effect.
+    pub age_progression: bool,
     /// The radius of the world, in kilometers.
     pub world_km: f64,
     /// The seed of the chain.
@@ -307,8 +309,8 @@ pub(crate) struct Chain {
     pub floor_age: f64,
     /// The hotspot heats the plate to the depth of floor of this age.
     pub reset_age: f64,
-    /// The plate speed, in radians per million years. It is `EVEN_SPEED`
-    /// in a chain with one age.
+    /// The plate speed, in radians per million years. It is `FLAT_SPEED`
+    /// in a non-age-progressive chain.
     pub speed: f64,
     /// The seed of the chain, with the place of the hotspot in it.
     pub seed: u32,
@@ -451,8 +453,8 @@ impl HotspotLine {
         let step = FRAC_PI_2 / n as f64;
         let km = spec.world_km;
         let length = line.length();
-        let even = spec.even_age;
-        let speed = if even { EVEN_SPEED } else { spec.speed_mm / km };
+        let flat = !spec.age_progression;
+        let speed = if flat { FLAT_SPEED } else { spec.speed_mm / km };
         // The line reaches as far as the swell.
         let r = line.radius();
         let elevation = map.elevation();
@@ -518,7 +520,7 @@ impl HotspotLine {
         // strong one. The era starts past the group at the hotspot.
         let era = |s: f64, second: f64| {
             let n = noise1(s / (ERA_SIZE * spacing), SALT_ERA, 0, spec.seed).0;
-            let fade = if even {
+            let fade = if flat {
                 0.0
             } else if second.is_finite() {
                 smoothstep(second, second + ERA_FADE * spacing, s)
@@ -533,11 +535,11 @@ impl HotspotLine {
             if left == 0 && (group == 0 || sites.last().is_some_and(|t| t.s > 0.0)) {
                 let g = |i: u32| draw(hash(group, spec.seed, SALT_GROUP, 0), i);
                 left = 1 + (g(0) * GROUP_MOST) as u32;
-                if group == 0 && !even {
+                if group == 0 && !flat {
                     left = left.max(2);
                 }
                 // The group over the hotspot is the largest.
-                group_size = if group == 0 && !even {
+                group_size = if group == 0 && !flat {
                     1.0
                 } else {
                     GROUP_LOW + (1.0 - GROUP_LOW) * g(1)
@@ -545,7 +547,7 @@ impl HotspotLine {
                 if group > 0 {
                     let (strong, fade) = era(s, second);
                     let weak = 1.0 - strong;
-                    let (low, high) = if group == 1 && !even {
+                    let (low, high) = if group == 1 && !flat {
                         FIRST_GAP
                     } else if g(3) < LONG_GAP_PART * fade * (0.5 + weak) {
                         LONG_GAP
@@ -606,7 +608,7 @@ impl HotspotLine {
                 };
             let flux = noise1(s / (FLUX_SIZE * spacing), SALT_FLUX, 0, spec.seed).0;
             let flux = FLUX_LOW + (1.0 - FLUX_LOW) * (0.5 + 0.5 * flux);
-            let fade = if even {
+            let fade = if flat {
                 1.0
             } else if second.is_finite() {
                 smoothstep(second, second + FLUX_FADE * spacing, s)
@@ -614,7 +616,7 @@ impl HotspotLine {
                 0.0
             };
             let flux = 1.0 - (1.0 - flux) * fade;
-            let env = if second.is_finite() && !even {
+            let env = if second.is_finite() && !flat {
                 envelope((s - second) / spacing)
             } else {
                 1.0
@@ -655,10 +657,10 @@ impl HotspotLine {
         // volcano of the group at the hotspot past the hotspot, at its full
         // height, has the part of its flow. No volcano has more than its
         // envelope and its flow. The volcanoes over the hotspot are still
-        // growing, so they are smaller. In a chain with one age, the
+        // growing, so they are smaller. In a non-age-progressive chain, the
         // largest volcano of the chain has the part of its flow.
         let most = (sites.iter())
-            .filter(|t| even || (t.group == 1 && t.s > 0.0))
+            .filter(|t| flat || (t.group == 1 && t.s > 0.0))
             .map(|t| t.raw)
             .fold(0.0, f64::max);
         let size_of = |t: &Site| {
@@ -669,7 +671,7 @@ impl HotspotLine {
                 0.0
             };
             let tallest = t.group == 1 && t.s > 0.0 && t.raw == most;
-            let part = part.min(if even || tallest || t.group > 2 {
+            let part = part.min(if flat || tallest || t.group > 2 {
                 1.0
             } else if t.s == 0.0 {
                 HOTSPOT_PART
@@ -693,7 +695,7 @@ impl HotspotLine {
                 scale(axis, turn.cos()),
                 scale(cross(center, axis), turn.sin()),
             );
-            let age = if even { GROW_MYR } else { site.s / speed };
+            let age = if flat { GROW_MYR } else { site.s / speed };
             let reach = REACH * r - a.abs() - 2.0 * step;
             let seed = hash(k as u32, spec.seed, SALT_SHAPE, 0);
             let load_age = (chain.floor_age - age).max(0.0);
@@ -1554,7 +1556,7 @@ mod tests {
             height_m: HOTSPOT_HEIGHT_M,
             speed_mm: HOTSPOT_SPEED_MM,
             reefs: false,
-            even_age: false,
+            age_progression: true,
             world_km: KM,
             seed: 7,
             limits: Limits::default(),
@@ -1841,10 +1843,10 @@ mod tests {
     }
 
     #[test]
-    fn a_chain_with_one_age_has_one_age_at_any_plate_speed() {
+    fn a_non_age_progressive_chain_has_one_age_at_any_plate_speed() {
         let chain = |speed_mm: f64| {
             let spec = Hotspot {
-                even_age: true,
+                age_progression: false,
                 speed_mm,
                 ..spec()
             };
