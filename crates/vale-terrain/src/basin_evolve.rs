@@ -404,6 +404,9 @@ pub(crate) struct Evolution<'a> {
     /// The fixed levels of the cells outside the area for the diffusion, or
     /// none for no flux across the side.
     pub(crate) side: Option<&'a [f64]>,
+    /// More cells that keep their levels in `rivers`. Their water flows on
+    /// as on the other cells.
+    pub(crate) pinned: &'a [usize],
 }
 
 /// Runs the steps of the evolution on the inside cells of `levels`. The
@@ -424,8 +427,13 @@ pub(crate) fn evolve(
         river[c] = true;
         levels[c] = run.rivers[c];
     }
+    let mut fixed = river.clone();
+    for &c in run.pinned {
+        fixed[c] = true;
+        levels[c] = run.rivers[c];
+    }
     let free: Vec<usize> = (0..count)
-        .filter(|&i| area.inside[i] && !river[i])
+        .filter(|&i| area.inside[i] && !fixed[i])
         .collect();
     let mut line = Line::new(area.window.cells);
     for _ in 0..run.steps {
@@ -440,6 +448,10 @@ pub(crate) fn evolve(
         // The implicit stream-power step, each cell after its receivers.
         for &i in &routing.order[routing.rivers..] {
             let i = i as usize;
+            if fixed[i] {
+                lake[i] = false;
+                continue;
+            }
             let lifted = levels[i] + dt * run.uplift[i];
             lake[i] = routing.filled[i] - levels[i] > depth;
             if lake[i] {
@@ -468,7 +480,7 @@ pub(crate) fn evolve(
         }
         if run.diffusion > 0.0 {
             let r = run.diffusion * dt;
-            diffuse(area, &river, run.side, levels, r, &mut line);
+            diffuse(area, &fixed, run.side, levels, r, &mut line);
         }
         if let Some(ceiling) = run.ceiling {
             for &i in &free {
@@ -674,6 +686,7 @@ mod tests {
                 seed: 3,
                 ceiling: None,
                 side: None,
+                pinned: &[],
             }
         }
     }

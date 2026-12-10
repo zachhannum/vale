@@ -127,8 +127,9 @@ const FINE_CELLS: usize = 1024;
 const FRONT: f64 = 0.25;
 
 /// The uplift fades out over this part of the half-width at the side of the
-/// area and at the coast.
-const UPLIFT_FADE: f64 = 0.4;
+/// area and at the coast. The cells of that band keep the start surface, so
+/// the side meets the old ground and no stream cuts along it.
+const UPLIFT_FADE: f64 = 0.15;
 
 /// The valleys of a steady state of creep and stream erosion are evenly
 /// spaced, by the length (D/K)^(1/2m) (Perron, Kirchner, and Dietrich
@@ -1910,6 +1911,11 @@ impl Level {
         let channel_water = self.channel_water(basin);
         let water = self.water();
         let rivers = self.levels.clone();
+        let cell = FRAC_PI_2 * self.window.cell as f64 / self.window.face_size as f64;
+        let band = UPLIFT_FADE * basin.radius - 0.5 * cell;
+        let pinned: Vec<usize> = (0..self.levels.len())
+            .filter(|&i| self.inside[i] && self.edge[i] < band)
+            .collect();
         let uplift = vec![0.0; self.levels.len()];
         let old = self.old.clone();
         let side: Vec<f64> = old.iter().map(|&o| o.max(self.sea)).collect();
@@ -1925,6 +1931,7 @@ impl Level {
             seed: self.seed,
             ceiling: (!basin.spec.uplift).then_some(&old[..]),
             side: Some(&side),
+            pinned: &pinned,
         };
         let area = Area {
             window: &self.window,
