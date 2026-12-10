@@ -130,6 +130,10 @@ const FINE_FRONT: f64 = 0.4;
 /// the side meets the old ground and no stream cuts along it.
 const UPLIFT_FADE: f64 = 0.15;
 
+/// The uplift reaches the Height setting at this part of the longest flow
+/// distance from an outlet in the area.
+const UPLIFT_REACH: f64 = 0.5;
+
 /// At the middle age, the diffusion length of each level is this many of its
 /// cells, so creep rounds the crests and the channels at the scale of the
 /// level and keeps the larger forms.
@@ -150,7 +154,11 @@ const HILL: f64 = 0.1;
 /// the factor by which it grows to old land, so old land has rounder crests
 /// and keeps its narrow valleys.
 const CREEP_YOUNG: f64 = 0.25;
-const CREEP_AGE: f64 = 2.0;
+const CREEP_AGE: f64 = 4.0;
+
+/// Old land has this part less of the relief of young land above its
+/// channels.
+const WORN: f64 = 0.4;
 
 /// On old land, the floor of the main river is this many kilometers wide at
 /// its outlet, and the floor of a smaller river is narrower by the square
@@ -160,7 +168,7 @@ const CREEP_AGE: f64 = 2.0;
 /// slope is `FLOOR_GENTLE` times the mean slope of the rivers or more.
 /// Land of the middle age has floors of `FLOOR_MIDDLE` of that width, and
 /// young land none.
-const FLOOR_KM: f64 = 2.0;
+const FLOOR_KM: f64 = 3.0;
 const FLOOR_LOW: f64 = 0.3;
 const FLOOR_GENTLE: f64 = 1.0;
 const FLOOR_MIDDLE: f64 = 0.15;
@@ -625,6 +633,28 @@ pub fn basin_until(
     // the streams.
     let fine_cell = FRAC_PI_2 * grid.window.cell as f64 / n as f64;
     let min_water = grid.channel_water(&basin);
+    // Old land is worn: the relief of each cell above the channel that it
+    // drains to is lower by up to `WORN`.
+    let worn = WORN * smoothstep(spec.age);
+    if worn > 0.0 {
+        let routing = grid.route(&basin);
+        let mut end = grid.levels.clone();
+        for &i in &routing.order {
+            let i = i as usize;
+            if !routing.channel[i]
+                && let Some(r) = routing.primary(i)
+                && r != OUT
+            {
+                end[i] = end[r as usize];
+            }
+        }
+        for i in (0..grid.levels.len()).filter(|&i| routing.is_routed(i) && !routing.is_river(i)) {
+            let above = grid.levels[i] - end[i];
+            if above > 0.0 {
+                grid.levels[i] = end[i] + above * (1.0 - worn);
+            }
+        }
+    }
     let age = if spec.age < 0.5 {
         FLOOR_MIDDLE * smoothstep(spec.age / 0.5)
     } else {
@@ -995,6 +1025,33 @@ impl Basin<'_> {
         // Height setting or more. The uplift fades out at the side of the
         // area, at the coast, and in the mouth. With no uplift, the noise only
         // goes down.
+        // The uplift grows with the distance along the flow from the rivers'
+        // ends, the coast, and the low places of the side, to the full height
+        // at `UPLIFT_REACH` of the longest distance, so the mouths and the
+        // coast stay low and the headwaters stand highest.
+        for (chain, floor) in level.chains.iter().zip(&floors) {
+            for (&c, &f) in chain.iter().zip(floor) {
+                level.levels[c] = f;
+            }
+        }
+        let flow = level.route(self);
+        let mut along = vec![0.0; count];
+        for &i in &flow.order {
+            let i = i as usize;
+            let links = flow.links(i);
+            if let Some(link) = links.iter().max_by(|a, b| a.weight.total_cmp(&b.weight)) {
+                let below = if link.to == OUT {
+                    0.0
+                } else {
+                    along[link.to as usize]
+                };
+                along[i] = below + link.run;
+            }
+        }
+        for &o in &level.outlets {
+            along[o] = 0.0;
+        }
+        let longest = along.iter().copied().fold(1.0, f64::max);
         let wavelength = WAVELENGTH * self.density;
         let octaves = ((wavelength / (SMALLEST_BUMP * cell)).log2().floor() as u32 + 1).max(3);
         let height = spec.height.max(1.0);
@@ -1007,7 +1064,8 @@ impl Basin<'_> {
             level.levels[i] += if spec.uplift {
                 let fade = smoothstep(level.edge[i] / (UPLIFT_FADE * self.radius));
                 let low = 1.0 - smoothstep(local_relief[i] / height);
-                spec.height * low * fade * self.gap(dirs[i]) + noise
+                let reach = smoothstep(along[i] / (UPLIFT_REACH * longest));
+                spec.height * low * fade * reach * self.gap(dirs[i]) + noise
             } else {
                 -noise.abs()
             };

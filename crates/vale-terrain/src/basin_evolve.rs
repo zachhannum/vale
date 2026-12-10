@@ -439,6 +439,7 @@ pub(crate) fn evolve(
         .filter(|&i| area.inside[i] && !fixed[i])
         .collect();
     let mut line = Line::new(area.window.cells);
+    let mut held = vec![false; count];
     for _ in 0..run.steps {
         if stop() {
             return None;
@@ -488,8 +489,13 @@ pub(crate) fn evolve(
             }
         }
         if run.diffusion > 0.0 {
+            // Creep moves the ground of the hillslopes; the channels keep
+            // their beds.
+            for (i, kept) in held.iter_mut().enumerate() {
+                *kept = fixed[i] || routing.channel[i];
+            }
             let r = run.diffusion * dt;
-            diffuse(area, &fixed, run.side, levels, r, &mut line);
+            diffuse(area, &held, run.side, levels, r, &mut line);
         }
         if let Some(ceiling) = run.ceiling {
             for &i in &free {
