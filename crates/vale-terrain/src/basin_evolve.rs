@@ -408,10 +408,6 @@ pub(crate) struct Evolution<'a> {
     /// More cells that keep their levels in `rivers`. Their water flows on
     /// as on the other cells.
     pub(crate) pinned: &'a [usize],
-    /// A base that the levels are above, or none. The water flows on the
-    /// levels plus the base, and the erosion works on the levels alone, so
-    /// the base keeps its forms.
-    pub(crate) base: Option<&'a [f64]>,
 }
 
 /// Runs the steps of the evolution on the inside cells of `levels`. The
@@ -441,18 +437,13 @@ pub(crate) fn evolve(
         .filter(|&i| area.inside[i] && !fixed[i])
         .collect();
     let mut line = Line::new(area.window.cells);
-    let mut surface = vec![0.0; count];
-    let below = |i: usize| run.base.map_or(0.0, |b| b[i]);
     for _ in 0..run.steps {
         if stop() {
             return None;
         }
-        for (i, s) in surface.iter_mut().enumerate() {
-            *s = levels[i] + below(i);
-        }
-        routing.route(area, &surface, run.water, run.channel_water, run.seed);
+        routing.route(area, levels, run.water, run.channel_water, run.seed);
         let (low, high) = free.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &i| {
-            (lo.min(surface[i]), hi.max(surface[i]))
+            (lo.min(levels[i]), hi.max(levels[i]))
         });
         let depth = LAKE_DEPTH * (high - low).max(0.0);
         // The implicit stream-power step, each cell after its receivers.
@@ -463,7 +454,7 @@ pub(crate) fn evolve(
                 continue;
             }
             let lifted = levels[i] + dt * run.uplift[i];
-            lake[i] = routing.filled[i] - surface[i] > depth;
+            lake[i] = routing.filled[i] - levels[i] > depth;
             if lake[i] {
                 levels[i] = lifted;
                 continue;
@@ -478,7 +469,7 @@ pub(crate) fn evolve(
             for link in routing.links(i) {
                 let j = link.to as usize;
                 let base = if lake[j] {
-                    levels[j].max(routing.filled[j] - below(j))
+                    levels[j].max(routing.filled[j])
                 } else {
                     levels[j]
                 };
@@ -703,7 +694,6 @@ mod tests {
                 ceiling: None,
                 side: None,
                 pinned: &[],
-                base: None,
             }
         }
     }
