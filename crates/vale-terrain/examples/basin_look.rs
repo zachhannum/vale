@@ -14,13 +14,16 @@
 //! The variables set the settings: `HEIGHT` in meters (50), `DENSITY` in km
 //! (40), `EROSION`, `AGE`, `LAKES`, and `RIVER_CUT` from 0 to 1 (0.5, 0.5,
 //! 0, 0.3). `UPLIFT` set to 0 turns off the uplift. `ZOOM` shows the middle
-//! of the band at that many times the scale. `RIVER`
+//! of the band at that many times the scale. `GRADIENT`
+//! set to 1 shows the land with a ramp of colors from the lowest to the
+//! highest land before the stroke, with no hillshade. `RIVER`
 //! set to 1 adds a drawn river along the middle of the band. `FLOW` set to
 //! 1 shows the flow of the water on the new ground in place of the change:
 //! green streams reach the sea, red streams leave the area at its side, and
 //! pink ground holds the water of a pit more than 0.5 m deep. `LIFT` adds
 //! that many meters to the ground, so the band is high ground with no sea.
-//! `RADIUS` sets the radius of the band in km (7), and the band, its length,
+//! The width of the valleys along the main river and its largest tributary
+//! goes to stderr. `RADIUS` sets the radius of the band in km (7), and the band, its length,
 //! and the picture grow with it. The ground keeps its hills.
 //! `N` sets the face size, and `OUT` sets the path.
 
@@ -184,6 +187,18 @@ fn main() {
         let t = ky.clamp(y0, y1);
         kx.hypot(ky - t) < radius
     };
+    // With `GRADIENT`, the land has a ramp of colors from the lowest to the
+    // highest land of the picture before the stroke, and no hillshade.
+    let gradient = var("GRADIENT", 0.0) > 0.0;
+    let (lo, hi) = (0..w * h)
+        .map(|i| at(&map, i % w, i / w))
+        .filter(|&m| m >= 0.0)
+        .fold((f64::MAX, f64::MIN), |(lo, hi), m| (lo.min(m), hi.max(m)));
+    // `GRADIENT_ADD` raises the top of the ramp by that many meters.
+    let hi = hi + var("GRADIENT_ADD", 0.0);
+    if gradient {
+        eprintln!("ramp: {lo:.0} m to {hi:.0} m");
+    }
     let draw = |img: &mut RgbImage, map: &Heightmap, ox: u32, oy: u32| {
         let heights: Vec<f64> = (0..w * h).map(|i| at(map, i % w, i / w)).collect();
         for y in 0..h {
@@ -195,8 +210,11 @@ fn main() {
                 let (nx, ny) = (-dx * 8.0, dy * 8.0);
                 let len = (nx * nx + ny * ny + 1.0).sqrt();
                 let light = ((-nx + ny + 1.0) / (len * 3f64.sqrt())).clamp(0.0, 1.0);
-                let tint = color(m);
-                let shade = 0.55 + 0.6 * light;
+                let (tint, shade) = if gradient && m >= 0.0 {
+                    (ramp((m - lo) / (hi - lo).max(1.0)), 1.0)
+                } else {
+                    (color(m), 0.55 + 0.6 * light)
+                };
                 let mut c = tint.map(|v| (v * shade).clamp(0.0, 255.0) as u8);
                 // The outline of the area.
                 let edge = inside(x, y) != inside(x + 1, y) || inside(x, y) != inside(x, y + 1);
@@ -240,6 +258,13 @@ fn main() {
         let mut after = map.snapshot();
         after.basin(&basin(&map, &line));
         eprintln!("seed {seed}: {:.2} s", time.elapsed().as_secs_f64());
+        valley_widths(
+            &|x, y| at(&after, x, y),
+            &inside,
+            (w, h),
+            px_km,
+            0.5 * radius,
+        );
         let oy = gap + row as u32 * (h as u32 + gap);
         draw(&mut img, &map, gap, oy);
         draw(&mut img, &after, 2 * gap + w as u32, oy);
@@ -285,6 +310,28 @@ fn main() {
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();
     img.save(&out).unwrap();
     eprintln!("{}", out.display());
+}
+
+/// A ramp of high contrast from dark blue through green and yellow to
+/// white, for a value from 0 to 1.
+fn ramp(t: f64) -> [f64; 3] {
+    let stops = [
+        (0.0, [20.0, 20.0, 90.0]),
+        (0.2, [30.0, 110.0, 190.0]),
+        (0.4, [40.0, 170.0, 110.0]),
+        (0.6, [200.0, 210.0, 60.0]),
+        (0.8, [200.0, 90.0, 40.0]),
+        (1.0, [255.0, 255.0, 255.0]),
+    ];
+    let t = t.clamp(0.0, 1.0);
+    for pair in stops.windows(2) {
+        let ((a, ca), (b, cb)) = (pair[0], pair[1]);
+        if t <= b {
+            let u = (t - a) / (b - a);
+            return [0, 1, 2].map(|k| ca[k] + (cb[k] - ca[k]) * u);
+        }
+    }
+    stops[stops.len() - 1].1
 }
 
 /// The tint of a height: blue sea, then green and tan land, in steps of
@@ -407,4 +454,156 @@ fn flow(
         }
         img.put_pixel(ox + x as u32, oy + y as u32, Rgb(c));
     }
+}
+
+/// Prints the width of the valley from rim to rim at 5 places along the
+/// main river, from the source to the outlet, and at 3 places along its
+/// largest tributary. The width is where the ground across the valley rises
+/// by half the relief within `reach_km` of the river.
+fn valley_widths(
+    height: &dyn Fn(usize, usize) -> f64,
+    inside: &dyn Fn(usize, usize) -> bool,
+    (w, h): (usize, usize),
+    px_km: f64,
+    reach_km: f64,
+) {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    const NONE: usize = usize::MAX;
+    let z: Vec<f64> = (0..w * h).map(|i| height(i % w, i / w)).collect();
+    let key = |v: f64| (v * 1000.0) as i64;
+    let mut receiver = vec![NONE; w * h];
+    let mut full = z.clone();
+    let mut done = vec![false; w * h];
+    let mut heap = BinaryHeap::new();
+    let mut count = 0u64;
+    for i in 0..w * h {
+        if z[i] < 0.0 || !inside(i % w, i / w) {
+            done[i] = true;
+            heap.push(Reverse((key(full[i]), count, i)));
+            count += 1;
+        }
+    }
+    let mut order = Vec::new();
+    let steps = [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
+    ];
+    while let Some(Reverse((_, _, i))) = heap.pop() {
+        order.push(i);
+        let (x, y) = ((i % w) as i64, (i / w) as i64);
+        for (dx, dy) in steps {
+            let (u, v) = (x + dx, y + dy);
+            if u < 0 || v < 0 || u >= w as i64 || v >= h as i64 {
+                continue;
+            }
+            let j = v as usize * w + u as usize;
+            if done[j] {
+                continue;
+            }
+            done[j] = true;
+            full[j] = z[j].max(full[i]);
+            receiver[j] = i;
+            heap.push(Reverse((key(full[j]), count, j)));
+            count += 1;
+        }
+    }
+    let mut water = vec![1.0f64; w * h];
+    for &i in order.iter().rev() {
+        if receiver[i] != NONE {
+            water[receiver[i]] += water[i];
+        }
+    }
+    let on_land = |i: usize| z[i] >= 0.0 && inside(i % w, i / w);
+    // A river from a cell up, along the donor with the most water.
+    let upstream = |start: usize, skip: &dyn Fn(usize) -> bool| {
+        let mut path = vec![start];
+        let mut at = start;
+        loop {
+            let (x, y) = ((at % w) as i64, (at / w) as i64);
+            let next = steps
+                .iter()
+                .filter_map(|&(dx, dy)| {
+                    let (u, v) = (x + dx, y + dy);
+                    (u >= 0 && v >= 0 && u < w as i64 && v < h as i64)
+                        .then(|| v as usize * w + u as usize)
+                })
+                .filter(|&j| receiver[j] == at && on_land(j) && !skip(j))
+                .max_by(|&a, &b| water[a].total_cmp(&water[b]));
+            match next {
+                Some(j) if water[j] > 20.0 => {
+                    path.push(j);
+                    at = j;
+                }
+                _ => break,
+            }
+        }
+        path.reverse();
+        path
+    };
+    let Some(outlet) = (0..w * h)
+        .filter(|&i| on_land(i) && (receiver[i] == NONE || !on_land(receiver[i])))
+        .max_by(|&a, &b| water[a].total_cmp(&water[b]))
+    else {
+        return;
+    };
+    let main = upstream(outlet, &|_| false);
+    let on_main: std::collections::HashSet<usize> = main.iter().copied().collect();
+    let tributary_mouth = (0..w * h)
+        .filter(|&i| on_land(i) && !on_main.contains(&i))
+        .filter(|&i| receiver[i] != NONE && on_main.contains(&receiver[i]))
+        .max_by(|&a, &b| water[a].total_cmp(&water[b]));
+    let tributary =
+        tributary_mouth.map_or_else(Vec::new, |m| upstream(m, &|j| on_main.contains(&j)));
+    let reach = (reach_km / px_km).round() as i64;
+    let width = |path: &[usize], k: usize| -> f64 {
+        let at = path[k];
+        let (a, b) = (path[k.saturating_sub(3)], path[(k + 3).min(path.len() - 1)]);
+        let (dx, dy) = (
+            (b % w) as f64 - (a % w) as f64,
+            (b / w) as f64 - (a / w) as f64,
+        );
+        let len = dx.hypot(dy).max(1e-9);
+        let (nx, ny) = (-dy / len, dx / len);
+        let (x0, y0) = ((at % w) as f64, (at / w) as f64);
+        let sample = |t: i64| {
+            let (x, y) = (x0 + nx * t as f64, y0 + ny * t as f64);
+            let (x, y) = (x.round() as i64, y.round() as i64);
+            (x >= 0 && y >= 0 && x < w as i64 && y < h as i64)
+                .then(|| z[y as usize * w + x as usize])
+        };
+        let base = z[at];
+        let rim = |sign: i64| {
+            (1..=reach)
+                .filter_map(|t| sample(sign * t))
+                .fold(base, f64::max)
+        };
+        let half = base + 0.5 * (rim(1).min(rim(-1)) - base);
+        let side = |sign: i64| {
+            (1..=reach)
+                .find(|&t| sample(sign * t).is_none_or(|v| v >= half))
+                .unwrap_or(reach) as f64
+        };
+        (side(1) + side(-1)) * px_km
+    };
+    let at = |path: &[usize], parts: &[f64]| -> Vec<String> {
+        if path.len() < 8 {
+            return Vec::new();
+        }
+        parts
+            .iter()
+            .map(|&t| format!("{:.1}", width(path, ((path.len() - 1) as f64 * t) as usize)))
+            .collect()
+    };
+    eprintln!(
+        "valley width km, main river source to outlet: {}; largest tributary: {}",
+        at(&main, &[0.1, 0.3, 0.5, 0.7, 0.9]).join(" "),
+        at(&tributary, &[0.2, 0.5, 0.8]).join(" ")
+    );
 }
