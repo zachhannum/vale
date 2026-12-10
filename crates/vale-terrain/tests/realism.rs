@@ -6,14 +6,14 @@ use std::path::Path;
 use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
     ALEUTIAN_TRENCH, ATLANTIC_RIDGE, AbyssalHills, AbyssalStroke, EPR_RIDGE, Elevation, Erosion,
-    FarSide, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot,
-    HotspotLine, IslandErosion, JAPAN_SEA_MARGIN, LINE_SPACING, Limits, MANIHIKI, MANIHIKI_SCARP,
-    MARIANA_ARC, MARIANA_REMNANT, Margin, MarginStroke, Mode, PACIFIC_FLANK, PLATEAU_AGE_MYR,
-    PLATEAU_HEIGHT_M, PROFILE_STEP_KM, Patch, Plateau, PlateauStroke, Rain, Realism, Reference,
-    Ridge, RidgeLine, SMOOTHSTEP_10_90, Scarp, ScarpProfile, ScarpReference, ScarpStroke,
-    SeamountStroke, Seamounts, Stamp, Trench, TrenchLine, TrenchMargin, TrenchSide, US_EAST_MARGIN,
-    WindowHeights, erode_islands, erode_margin, hotspot_windows, margin_window, median, realism,
-    scarp_profile,
+    FarSide, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING, HOTSPOT_SPEED_MM, Heightmap,
+    Hotspot, HotspotLine, IslandErosion, JAPAN_SEA_MARGIN, LINE_SPACING, Limits, MANIHIKI,
+    MANIHIKI_SCARP, MARIANA_ARC, MARIANA_REMNANT, Margin, MarginStroke, Mode, PACIFIC_FLANK,
+    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PROFILE_STEP_KM, Patch, Plateau, PlateauStroke, Rain,
+    Realism, Reference, Ridge, RidgeLine, SMOOTHSTEP_10_90, Scarp, ScarpProfile, ScarpReference,
+    ScarpStroke, SeamountStroke, Seamounts, Stamp, Trench, TrenchLine, TrenchMargin, TrenchSide,
+    US_EAST_MARGIN, WindowHeights, erode_islands, erode_margin, hotspot_windows, margin_window,
+    median, realism, scarp_profile,
 };
 
 fn meters_level(m: f64) -> u16 {
@@ -657,6 +657,7 @@ fn paint_hotspot(painted: &mut Painted, seed: u32, start: V3, end: V3, length_km
         height_m: HOTSPOT_HEIGHT_M,
         speed_mm: HOTSPOT_SPEED_MM,
         reefs: false,
+        spacing: HOTSPOT_SPACING,
         age_progression: true,
         world_km: EARTH_KM,
         seed,

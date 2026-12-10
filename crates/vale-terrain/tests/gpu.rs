@@ -5708,6 +5708,7 @@ fn hotspot_spec() -> Hotspot {
         height_m: 4000.0,
         speed_mm: 40.0,
         reefs: true,
+        spacing: 1.0,
         age_progression: true,
         world_km: 6371.0,
         seed: 7,

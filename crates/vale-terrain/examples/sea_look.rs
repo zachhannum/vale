@@ -97,7 +97,7 @@
 //! hundred kilometers around that depth, a ridge across the stroke 500 km
 //! west of the middle, and a step 1,200 m up 400 km east of the middle. With
 //! the variable `SEA_LOOK_FLAT_AGE` set, the chains of the hotspot modes are
-//! non-age-progressive.
+//! non-age-progressive. The variable `SEA_LOOK_SPACING` sets their Spacing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -106,12 +106,12 @@ use std::sync::Arc;
 use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
     AbyssalHills, AbyssalStroke, CHANNEL_WIDTH_KM, ChannelShape, Elevation, Erosion, FLOODPLAIN_KM,
-    FarSide, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot,
-    HotspotLine, ISLANDS_HEIGHT_M, ISLANDS_LAND, ISLANDS_RADIUS_KM, IslandErosion, IslandLine,
-    Islands, LINE_SPACING, Limits, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, MarginStroke,
-    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, RangeMode, Ridge,
-    RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, SWELL_REACH, Scarp, ScarpStroke, SeamountStroke,
-    Seamounts, Trench, TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights,
+    FarSide, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING, HOTSPOT_SPEED_MM, Heightmap,
+    Hotspot, HotspotLine, ISLANDS_HEIGHT_M, ISLANDS_LAND, ISLANDS_RADIUS_KM, IslandErosion,
+    IslandLine, Islands, LINE_SPACING, Limits, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin,
+    MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain,
+    RangeMode, Ridge, RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, SWELL_REACH, Scarp, ScarpStroke,
+    SeamountStroke, Seamounts, Trench, TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights,
     erode_island_chain, erode_islands, erode_margin, erode_trench, hotspot_windows,
     island_chain_windows, margin_window, trench_window,
 };
@@ -1605,6 +1605,8 @@ impl Strokes {
             height_m: HOTSPOT_HEIGHT_M,
             speed_mm: HOTSPOT_SPEED_MM,
             reefs,
+            spacing: std::env::var("SEA_LOOK_SPACING")
+                .map_or(HOTSPOT_SPACING, |v| v.parse().unwrap()),
             age_progression: std::env::var_os("SEA_LOOK_FLAT_AGE").is_none(),
             world_km: KM,
             seed: self.seed,

@@ -43,6 +43,11 @@ pub const SWELL_REACH: f64 = 2.5;
 pub const HOTSPOT_HEIGHT_M: f64 = 4000.0;
 pub const HOTSPOT_HEIGHT_RANGE: (f64, f64) = (-4000.0, 9000.0);
 
+/// The default factor on the mean distance between two volcanoes, and the
+/// range of the setting.
+pub const HOTSPOT_SPACING: f64 = 1.0;
+pub const HOTSPOT_SPACING_RANGE: (f64, f64) = (0.5, 3.0);
+
 /// The default plate speed in millimeters per year, and the range of the
 /// setting.
 pub const HOTSPOT_SPEED_MM: f64 = 90.0;
@@ -88,7 +93,9 @@ const SWELL_SHIFT: f64 = 0.12;
 
 /// The mean distance between two volcanoes, as a part of the base radius of
 /// the largest volcano, and the smallest and the largest part of that
-/// distance of one step.
+/// distance of one step. The Spacing setting multiplies the mean distance of
+/// the steps and the gaps. The sizes of the fields along the line, the fades,
+/// and the envelope are in mean distances at a Spacing of 1.
 const SPACING: f64 = 0.5;
 const STEP: (f64, f64) = (0.6, 1.4);
 
@@ -286,6 +293,9 @@ pub struct Hotspot {
     pub height_m: f64,
     /// The plate speed, in millimeters per year.
     pub speed_mm: f64,
+    /// The factor on the mean distance between two volcanoes along the
+    /// line. It does not change the size of the volcanoes.
+    pub spacing: f64,
     /// Whether reefs grow at sea level on the sinking volcanoes.
     pub reefs: bool,
     /// Whether the age of the volcanoes grows along the line with the plate
@@ -394,6 +404,9 @@ impl HotspotLine {
             speed_mm: spec
                 .speed_mm
                 .clamp(HOTSPOT_SPEED_RANGE.0, HOTSPOT_SPEED_RANGE.1),
+            spacing: spec
+                .spacing
+                .clamp(HOTSPOT_SPACING_RANGE.0, HOTSPOT_SPACING_RANGE.1),
             world_km: spec.world_km.max(1.0),
             ..spec
         };
@@ -486,12 +499,16 @@ impl HotspotLine {
 
         // The places of the volcanoes, from the end of the line back.
         let largest = PLACE * spec.radius;
-        let spacing = SPACING * largest;
-        let bend = bend_field(spec.seed, spacing, step);
+        // The fields along the line have sizes in mean distances at a
+        // Spacing of 1, and the steps and the gaps in mean distances at the
+        // Spacing of the setting.
+        let mean = SPACING * largest;
+        let spacing = mean * spec.spacing;
+        let bend = bend_field(spec.seed, mean, step);
 
         // The floor under the chain, in meters, and the swell and the
         // sinking of the floor at the hotspot.
-        let floor_m = smooth_floor(map, line, largest, spacing, step);
+        let floor_m = smooth_floor(map, line, largest, mean, step);
         let depth = -floor_m(0.0);
         chain.floor_depth = depth;
         chain.floor_age = gdh1_age(depth);
@@ -519,11 +536,11 @@ impl HotspotLine {
         // The strength of the era at `s`, from 0 in a weak era to 1 in a
         // strong one. The era starts past the group at the hotspot.
         let era = |s: f64, second: f64| {
-            let n = noise1(s / (ERA_SIZE * spacing), SALT_ERA, 0, spec.seed).0;
+            let n = noise1(s / (ERA_SIZE * mean), SALT_ERA, 0, spec.seed).0;
             let fade = if flat {
                 0.0
             } else if second.is_finite() {
-                smoothstep(second, second + ERA_FADE * spacing, s)
+                smoothstep(second, second + ERA_FADE * mean, s)
             } else {
                 0.0
             };
@@ -573,7 +590,7 @@ impl HotspotLine {
             let old = era(s, second).1;
             // The two lines open and close slowly, and they are rarer in the
             // old chain.
-            let double = noise1(s / (DOUBLE_SIZE * spacing), SALT_DOUBLE, 0, spec.seed).0;
+            let double = noise1(s / (DOUBLE_SIZE * mean), SALT_DOUBLE, 0, spec.seed).0;
             let above = DOUBLE_ABOVE + DOUBLE_OLD * old;
             let open = smoothstep(above, above + DOUBLE_RAMP, double);
             let double = open > 0.0;
@@ -581,7 +598,7 @@ impl HotspotLine {
             // line, the distance between two lines, the spacing, and the
             // size.
             let (dir, _, flow) = line.frame(length - s);
-            let change = wander(dir, WANDER_SIZE * spacing, spec.seed ^ SALT_WANDER);
+            let change = wander(dir, WANDER_SIZE * mean, spec.seed ^ SALT_WANDER);
             let off = d(3) < OFF_LINE.0 + (OFF_LINE.1 - OFF_LINE.0) * old;
             // Mostly the two lines take turns.
             let side = if double && d(8) < 0.8 {
@@ -606,18 +623,18 @@ impl HotspotLine {
                 } else {
                     0.0
                 };
-            let flux = noise1(s / (FLUX_SIZE * spacing), SALT_FLUX, 0, spec.seed).0;
+            let flux = noise1(s / (FLUX_SIZE * mean), SALT_FLUX, 0, spec.seed).0;
             let flux = FLUX_LOW + (1.0 - FLUX_LOW) * (0.5 + 0.5 * flux);
             let fade = if flat {
                 1.0
             } else if second.is_finite() {
-                smoothstep(second, second + FLUX_FADE * spacing, s)
+                smoothstep(second, second + FLUX_FADE * mean, s)
             } else {
                 0.0
             };
             let flux = 1.0 - (1.0 - flux) * fade;
             let env = if second.is_finite() && !flat {
-                envelope((s - second) / spacing)
+                envelope((s - second) / mean)
             } else {
                 1.0
             };
@@ -1555,6 +1572,7 @@ mod tests {
             radius: HOTSPOT_RADIUS_KM / KM,
             height_m: HOTSPOT_HEIGHT_M,
             speed_mm: HOTSPOT_SPEED_MM,
+            spacing: HOTSPOT_SPACING,
             reefs: false,
             age_progression: true,
             world_km: KM,
@@ -1840,6 +1858,35 @@ mod tests {
         };
         let ratio = largest(200.0) / largest(100.0);
         assert!((ratio - 2.0).abs() < 0.02, "{ratio}");
+    }
+
+    #[test]
+    fn the_spacing_sets_the_distance_between_volcanoes_and_not_their_size() {
+        let chain = |spacing: f64| {
+            let spec = Hotspot { spacing, ..spec() };
+            let mut line = line(spec, N, -20.0, 20.0, 1.0);
+            line.finish(&Heightmap::new(N, test_level(FLOOR_M)));
+            let largest = (line.volcanoes().iter())
+                .map(|v| v.base_radius())
+                .fold(0.0, f64::max);
+            (line.volcanoes().len() as f64, largest)
+        };
+        let (one, one_largest) = chain(1.0);
+        let (two, two_largest) = chain(2.0);
+        let ratio = two / one;
+        assert!((0.35..0.65).contains(&ratio), "{two} of {one}");
+        assert!((two_largest / one_largest - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn the_spacing_goes_inside_its_range() {
+        let spacing = |spacing: f64| {
+            let spec = Hotspot { spacing, ..spec() };
+            HotspotLine::new(spec, N).spec().spacing
+        };
+        assert_eq!(spacing(0.1), HOTSPOT_SPACING_RANGE.0);
+        assert_eq!(spacing(10.0), HOTSPOT_SPACING_RANGE.1);
+        assert_eq!(spacing(1.5), 1.5);
     }
 
     #[test]
