@@ -18,12 +18,12 @@ use super::{
     Action, AppState, LayerRef, SaveMark, Workspace, atlas, elevation, orient, pad, polygonize,
     select,
 };
-use vale_terrain::{FarSide, Mode, TRENCH_DIP_DEG, TrenchMargin};
+use vale_terrain::{FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin};
 
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP,
     CHANNEL_KM, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND,
-    HILL_LENGTH, HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN, OPACITY as BRUSH_OPACITY,
+    HILL_LENGTH, HILL_SCALE, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN, OPACITY as BRUSH_OPACITY,
     RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
     SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
     TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
@@ -91,6 +91,14 @@ pub const AREA_PAINTS: [(AreaPaint, &str); 3] = [
 /// closely the coast follows the paint.
 pub const ISLAND: &str = "Island";
 pub const ISLAND_FIDELITY: &str = "Fidelity";
+/// The name of the coastline mode of the brush, and of its inlets.
+pub const COASTLINE: &str = "Coastline";
+pub const INLETS: &str = "Inlets";
+pub const INLET_KINDS: [(InletKind, &str); 3] = [
+    (InletKind::None, "None"),
+    (InletKind::Ria, "Rias"),
+    (InletKind::Fjord, "Fjords"),
+];
 /// The hint of the scarp mode.
 pub const SCARP_HINT: &str = "The ground on the right of the stroke drops.";
 /// The label of the switch of the slide scars of the scarp mode.
@@ -1586,6 +1594,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::Scarp, SCARP),
             (Mode::Mountains, MOUNTAINS),
             (Mode::Island, ISLAND),
+            (Mode::Coastline, COASTLINE),
         ] {
             let button = egui::Button::selectable(*current == mode, name);
             if ui
@@ -1641,6 +1650,58 @@ pub(super) fn hotspot_age_text(brush: &crate::globe::brush::BrushSettings) -> St
 /// The text of a density of the seamounts mode.
 fn density_text(density: f64) -> String {
     format!("{density:.0} per 10,000 km²")
+}
+
+/// The scale, the grain, and the inlets of the coastline mode.
+fn coastline_rows(ui: &mut egui::Ui, brush: &mut crate::globe::brush::BrushSettings) {
+    number::slider("Scale", &mut brush.coast_scale_km, SCALE_KM)
+        .log()
+        .suffix(" km")
+        .show(ui);
+    let mut ratio = 1.0 + brush.coast_grain;
+    let range = 1.0 + NOISE_GRAIN.start()..=1.0 + NOISE_GRAIN.end();
+    let grain = number::slider("Grain", &mut ratio, range)
+        .decimals(1)
+        .suffix("×")
+        .show(ui);
+    if grain.changed() {
+        brush.coast_grain = ratio - 1.0;
+    }
+    let detail = crate::globe::brush::COAST_DETAIL;
+    number::slider("Detail", &mut brush.coast_detail, detail)
+        .percent()
+        .show(ui);
+    ui.horizontal(|ui| {
+        ui.label(INLETS);
+        for (kind, name) in INLET_KINDS {
+            if ui
+                .selectable_label(brush.inlet_kind == kind, name)
+                .clicked()
+            {
+                brush.set_inlet_kind(kind);
+            }
+        }
+    });
+    if brush.inlet_kind == InletKind::None {
+        return;
+    }
+    number::slider("Width", &mut brush.inlet_width_km, INLET_WIDTH_KM)
+        .log()
+        .suffix(" km")
+        .show(ui);
+    let depth = brush.inlet_depth_limits();
+    number::slider("Depth", &mut brush.inlet_depth_m, depth)
+        .log()
+        .smallest(10.0)
+        .decimals(0)
+        .suffix(" m")
+        .show(ui);
+    let reach = brush.inlet_reach_limits();
+    number::slider("Reach", &mut brush.inlet_reach_m, reach)
+        .step(50.0)
+        .decimals(0)
+        .suffix(" m")
+        .show(ui);
 }
 
 /// The name of the strength slider. In the uplift mode, the strength is the
@@ -1922,7 +1983,20 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             brush.value_range.1 - brush.value_range.0,
         );
         let text = |v: f64| world::value_text(v, span, &unit);
-        if brush.mode == Mode::Noise {
+        if brush.mode == Mode::Coastline {
+            let coast = brush.coast_limits();
+            for (name, meters) in [
+                ("Land", &mut brush.coast_land_m),
+                ("Sea", &mut brush.coast_sea_m),
+            ] {
+                number::slider(name, meters, coast.clone())
+                    .log()
+                    .smallest(10.0)
+                    .factor(scale)
+                    .format(text)
+                    .show(ui);
+            }
+        } else if brush.mode == Mode::Noise {
             let noise = brush.noise_limits();
             for (name, meters) in [
                 ("Raise", &mut brush.noise_raise_m),
@@ -2049,6 +2123,11 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                 globe.brush.noise_relief = relief;
             }
         }
+        seed(ui, state);
+    }
+    let globe = &mut state.globe;
+    if globe.brush.mode == Mode::Coastline {
+        coastline_rows(ui, &mut globe.brush);
         seed(ui, state);
     }
     let globe = &mut state.globe;

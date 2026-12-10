@@ -72,9 +72,27 @@
 //! 100 km wide, with no erosion. The ridge is at `SEA_LOOK_GROUND`, 1,300 m
 //! if it is not set, and the Height is `SEA_LOOK_HEIGHT`, 1,051 m if it is
 //! not set.
+//!
+//! The mode `coastline` is one stroke of the Coastline mode along a wavy
+//! coast with slopes of 3 m per km and eroded hills of 500 m on the land,
+//! next to the coast of Maine. The mode `coastbase` is that coast before
+//! the stroke. The mode `coastria` is the stroke with rias along the
+//! rivers, next to Galicia. The mode `fjords` is the stroke with fjords
+//! along a coast with slopes of 8 m per km up to 1,000 m and eroded mountains
+//! of 1,200 m,
+//! next to western Norway, and `fjordbase` is that coast before the stroke.
+//! The coasts have the rivers of the app: a channel map and a window of
+//! small rivers. The variables `SEA_LOOK_BAND` and `SEA_LOOK_FEATURE` set
+//! the largest change in meters and the largest feature in kilometers. The
+//! variables `SEA_LOOK_INLET_WIDTH`, `SEA_LOOK_INLET_DEPTH`, and
+//! `SEA_LOOK_INLET_REACH` set the width of the inlets in kilometers, and
+//! their depth and reach in meters. The variable `SEA_LOOK_DETAIL` sets the
+//! weight of each octave of the noise as a part of the octave before it.
+//! Each stroke ends with `Heightmap::fill_coast_holes`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
@@ -88,10 +106,15 @@ use vale_terrain::{
     erode_margin, erode_trench, hotspot_windows, island_chain_windows, margin_window,
     trench_window,
 };
+use vale_terrain::{
+    CoarseHeights, FJORD_DEPTH_M, FJORD_REACH_M, FJORD_WIDTH_KM, FlowMap, Inlet, InletKind,
+    RIA_DEPTH_M, RIA_REACH_M, RIA_WIDTH_KM, window_channels,
+};
 use vale_terrain::{ISLAND_FOLLOW, Island, IslandArea, erode_island, island_window};
 use vale_terrain::{
     MOUNTAINS_HEIGHT_M, MountainArea, Mountains, erode_mountains, mountains_window,
 };
+use vale_terrain::{Mode, Stamp};
 
 /// The radius of the world, in kilometers.
 const KM: f64 = 6371.0;
@@ -123,7 +146,12 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 48] = [
+const MODES: [(&str, Region); 53] = [
+    ("coastbase", Region("maine", -68.6, 44.0)),
+    ("coastline", Region("maine", -68.6, 44.0)),
+    ("coastria", Region("galicia", -8.8, 42.5)),
+    ("fjordbase", Region("norway", 5.5, 61.0)),
+    ("fjords", Region("norway", 5.5, 61.0)),
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -493,6 +521,147 @@ fn coast_map() -> Heightmap {
         }
     }
     map
+}
+
+/// The signed distance north of the wavy coast of `slope_coast_map`, in
+/// kilometers.
+fn coast_north(east: f64, north: f64) -> f64 {
+    north + 40.0 - 50.0 * (east / 170.0).sin()
+}
+
+/// The slope of the ground of a coast on each side of the coast, in meters
+/// for each kilometer, the highest ground in meters, and the height of the
+/// mountains on the land in meters.
+struct CoastShape {
+    slope: f64,
+    top_m: f64,
+    height_m: f64,
+}
+
+/// A low coast with hills, for the modes `coastbase`, `coastline`, and
+/// `coastria`.
+const LOW_COAST: CoastShape = CoastShape {
+    slope: 3.0,
+    top_m: 900.0,
+    height_m: 500.0,
+};
+
+/// A high, steep coast with mountains, for the modes `fjordbase` and
+/// `fjords`.
+const FJORD_COAST: CoastShape = CoastShape {
+    slope: 8.0,
+    top_m: 1000.0,
+    height_m: 1200.0,
+};
+
+/// The number of cells along one side of the window of small rivers of the
+/// coast modes. A cell is one texel, and the window holds the picture.
+const COAST_WINDOW_CELLS: usize = 1024;
+
+/// Ground that rises from a wavy coast and falls from it at the slope of
+/// `shape`, between -600 m and the top of `shape`.
+fn slope_coast_map(shape: &CoastShape) -> Heightmap {
+    let mut map = flat(shape.top_m);
+    let (f0, x0, y0) = map.texel_of(at(-1100.0, -1100.0));
+    let (_, x1, y1) = map.texel_of(at(1100.0, 1100.0));
+    let c = lonlat_to_dir(0.0, 0.0);
+    let e = normalize(cross([0.0, 0.0, 1.0], c));
+    let nn = cross(c, e);
+    for y in y0.min(y1)..y0.max(y1) {
+        for x in x0.min(x1)..x0.max(x1) {
+            let p = map.texel_dir(f0, x, y);
+            let (east, north) = (
+                vale_terrain::math::dot(p, e) * KM,
+                vale_terrain::math::dot(p, nn) * KM,
+            );
+            let m = (shape.slope * coast_north(east, north)).clamp(-600.0, shape.top_m);
+            map.set(f0, x, y, elev().level(m));
+        }
+    }
+    map
+}
+
+/// One stroke of the Coastline mode along the coast of `slope_coast_map`,
+/// with inlets of a kind. The variables `SEA_LOOK_BAND` and
+/// `SEA_LOOK_FEATURE` set the largest change in meters, 300 if not set, and
+/// the largest feature in kilometers, 80 if not set. The variables
+/// `SEA_LOOK_INLET_WIDTH`, `SEA_LOOK_INLET_DEPTH`, and `SEA_LOOK_INLET_REACH`
+/// set the width of the inlets in kilometers and their depth and reach in
+/// meters, with the defaults of the kind if not set.
+fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
+    let var =
+        |name: &str, default: f64| std::env::var(name).map_or(default, |v| v.parse().unwrap());
+    let band_m = var("SEA_LOOK_BAND", 300.0);
+    let feature_km = var("SEA_LOOK_FEATURE", 80.0);
+    let detail = var("SEA_LOOK_DETAIL", 0.0);
+    let band = band_m / elev().meters_per_level();
+    let (width, depth, reach) = match kind {
+        InletKind::Fjord => (FJORD_WIDTH_KM, FJORD_DEPTH_M, FJORD_REACH_M),
+        _ => (RIA_WIDTH_KM, RIA_DEPTH_M, RIA_REACH_M),
+    };
+    let inlet = Inlet::new(
+        kind,
+        var("SEA_LOOK_INLET_WIDTH", width),
+        var("SEA_LOOK_INLET_DEPTH", depth),
+        var("SEA_LOOK_INLET_REACH", reach),
+        KM,
+        elev(),
+    );
+    let radius = BRUSH_KM / KM;
+    let line: Vec<(f64, f64)> = (-12..=12)
+        .map(|i| {
+            let east = 100.0 * f64::from(i);
+            (east, -40.0 + 50.0 * (east / 170.0).sin())
+        })
+        .collect();
+    map.begin_stroke();
+    for center in path(&line, STAMP_SPACING * radius) {
+        map.stamp(&Stamp {
+            center,
+            radius,
+            hardness: HARDNESS,
+            flow: FLOW,
+            mode: Mode::Coastline,
+            level: 0,
+            strength: band,
+            lower: band,
+            talus: 0.0,
+            scale: feature_km / KM,
+            seed,
+            motion: [0.0; 3],
+            ridged: false,
+            invert: false,
+            relief: detail,
+            grain: 0.0,
+            channel: ChannelShape::default(),
+            inlet,
+            limits: Limits::default(),
+        });
+    }
+    // The land that the stroke took below sea level away from the water
+    // goes back to sea level, as in the app.
+    let t = std::time::Instant::now();
+    let filled = map.fill_coast_holes();
+    eprintln!(
+        "holes {} rects, {:.2} s",
+        filled.len(),
+        t.elapsed().as_secs_f64()
+    );
+    map.end_stroke();
+    map
+}
+
+/// The ring of the land of `slope_coast_map`, 5 km inside the coast, out
+/// to 560 km from the middle.
+fn coast_land_ring() -> Vec<V3> {
+    let mut places: Vec<(f64, f64)> = (-28..=28)
+        .map(|i| {
+            let east = 20.0 * f64::from(i);
+            (east, 5.0 - 40.0 + 50.0 * (east / 170.0).sin())
+        })
+        .collect();
+    places.extend([(560.0, 560.0), (-560.0, 560.0)]);
+    ring_of(&places)
 }
 
 /// The Valleys setting of the mountain modes: 0.3, or the variable
@@ -874,6 +1043,11 @@ fn fetch(path: &PathBuf, lon: f64, lat: f64, stride: usize) -> bool {
 fn paint(mode: &str, seed: u32) -> Heightmap {
     let s = Strokes { seed };
     match mode {
+        "coastbase" => s.valley_coast(LOW_COAST),
+        "coastline" => coastline(seed, s.valley_coast(LOW_COAST), InletKind::None),
+        "coastria" => coastline(seed, s.valley_coast(LOW_COAST), InletKind::Ria),
+        "fjordbase" => s.valley_coast(FJORD_COAST),
+        "fjords" => coastline(seed, s.valley_coast(FJORD_COAST), InletKind::Fjord),
         "abyssal" => s.abyssal(),
         "seamounts" => s.seamounts(),
         "ridge" => s.ridge(),
@@ -1556,6 +1730,22 @@ impl Strokes {
         more: u32,
     ) -> Heightmap {
         self.mountains_plateau(map, rings, height_m, more, plateau())
+    }
+
+    /// The coast of `slope_coast_map` with eroded mountains on the land, and
+    /// the rivers as the app sets them: the channel map and a window of
+    /// small rivers around the picture.
+    fn valley_coast(&self, shape: CoastShape) -> Heightmap {
+        let base = slope_coast_map(&shape);
+        let mut map = self.mountains_on(base, &[coast_land_ring()], shape.height_m, 0);
+        let t = std::time::Instant::now();
+        let flow = FlowMap::new(&CoarseHeights::new(&map));
+        map.set_channels(Some(Arc::new(flow.channels(KM))));
+        let window = Window::centered(at(0.0, 0.0), FACE, 1, COAST_WINDOW_CELLS);
+        let window = window_channels(&WindowHeights::new(&map, window), &flow, KM);
+        map.set_window(Some(Arc::new(window)));
+        eprintln!("rivers {:.2} s", t.elapsed().as_secs_f64());
+        map
     }
 
     /// The mountain area brush with no erosion, as the app lays it.

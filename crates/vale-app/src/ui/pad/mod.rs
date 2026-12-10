@@ -16,10 +16,10 @@ use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panel
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_KM, EROSION,
     FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
-    HOTSPOT_SPEED, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
-    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
-    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
-    TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
+    HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA,
+    RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT,
+    SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND,
+    TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -243,7 +243,7 @@ pub const SCULPT_MODES: [(&str, Icon, Mode); 8] = [
     ("Noise", Icon::Noise, Mode::Noise),
 ];
 /// The modes of the Terrain cell.
-pub const TERRAIN_MODES: [(&str, Icon, Mode); 21] = [
+pub const TERRAIN_MODES: [(&str, Icon, Mode); 22] = [
     ("Carve", Icon::Carve, Mode::Carve),
     ("Ridge", Icon::Ridge, Mode::Ridge),
     ("Deposit", Icon::Deposit, Mode::Deposit),
@@ -269,6 +269,7 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 21] = [
     (panels::SCARP, Icon::Scarp, Mode::Scarp),
     (panels::MOUNTAINS, Icon::Mountains, Mode::Mountains),
     (panels::ISLAND, Icon::Island, Mode::Island),
+    (panels::COASTLINE, Icon::Coastline, Mode::Coastline),
 ];
 
 /// A cell of the tool strip that chooses the brush, and the group of the
@@ -3294,6 +3295,20 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             row(ui, controls, state, Slider::Opacity);
             row(ui, controls, state, Slider::Value);
         }
+        Mode::Coastline => {
+            let sliders = [
+                Slider::Raise,
+                Slider::Lower,
+                Slider::Scale,
+                Slider::Grain,
+                Slider::Detail,
+            ];
+            for slider in sliders {
+                row(ui, controls, state, slider);
+            }
+            inlet_rows(ui, controls, &mut state.globe.brush);
+            seed_stepper(ui, controls, &mut state.doc.project.world.seed);
+        }
         Mode::Noise => {
             for slider in [Slider::Raise, Slider::Lower, Slider::Scale, Slider::Grain] {
                 row(ui, controls, state, slider);
@@ -3477,6 +3492,44 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     flatten_rows(ui, controls, &mut state.globe, &unit);
 }
 
+/// The kind of the inlets of the coastline mode, and their width, depth,
+/// and reach.
+fn inlet_rows(ui: &mut egui::Ui, controls: &mut Controls, brush: &mut BrushSettings) {
+    let kinds = panels::INLET_KINDS.iter();
+    let active = kinds.clone().position(|k| k.0 == brush.inlet_kind);
+    let choices = (
+        panels::INLETS,
+        &INLET_KIND_LABELS[..],
+        &INLET_KIND_NAMES[..],
+    );
+    if let Some(i) = widgets::segment_row(ui, controls, choices, active.unwrap_or(0)) {
+        brush.set_inlet_kind(panels::INLET_KINDS[i].0);
+    }
+    if brush.inlet_kind == vale_terrain::InletKind::None {
+        return;
+    }
+    let mut defaults = BrushSettings::default();
+    defaults.set_inlet_kind(brush.inlet_kind);
+    let number = Number::new(INLET_WIDTH, brush.inlet_width_km, INLET_WIDTH_KM)
+        .label("Width")
+        .unit("km")
+        .log()
+        .default(defaults.inlet_width_km);
+    apply(number.slider(ui, controls), &mut brush.inlet_width_km);
+    let number = Number::new(INLET_DEPTH, brush.inlet_depth_m, brush.inlet_depth_limits())
+        .label("Depth")
+        .unit("m")
+        .log()
+        .default(defaults.inlet_depth_m);
+    apply(number.slider(ui, controls), &mut brush.inlet_depth_m);
+    let number = Number::new(INLET_REACH, brush.inlet_reach_m, brush.inlet_reach_limits())
+        .label("Reach")
+        .unit("m")
+        .step(50.0)
+        .default(defaults.inlet_reach_m);
+    apply(number.slider(ui, controls), &mut brush.inlet_reach_m);
+}
+
 /// Where `brush_slider` adds a slider: as a row of the Brush panel with a
 /// pin, or in the strip with the control that the closure adds.
 pub(super) enum Place<'f> {
@@ -3523,12 +3576,15 @@ pub fn slider_name(slider: Slider) -> &'static str {
         Slider::Width => "Brush width",
         Slider::Length => "Brush length",
         Slider::Bend => "Brush bend",
+        Slider::Detail => "Brush detail",
     }
 }
 
 /// The label of a slider of the brush in `mode`.
 pub fn slider_label(mode: Mode, slider: Slider) -> &'static str {
     match slider {
+        Slider::Raise if mode == Mode::Coastline => "Land",
+        Slider::Lower if mode == Mode::Coastline => "Sea",
         Slider::Size => "Size",
         Slider::Hardness => "Hardness",
         Slider::Flow => "Flow",
@@ -3555,6 +3611,7 @@ pub fn slider_label(mode: Mode, slider: Slider) -> &'static str {
         Slider::Width => "Width",
         Slider::Length => "Length",
         Slider::Bend => "Bend",
+        Slider::Detail => "Detail",
     }
 }
 
@@ -3684,6 +3741,12 @@ pub(super) fn brush_slider(
                 let number = fraction(*value, HILL_SCALE).log().default(1.0);
                 set(number, value);
             }
+            Slider::Scale if mode == Mode::Coastline => {
+                let number = km(brush.coast_scale_km, SCALE_KM)
+                    .log()
+                    .default(defaults.coast_scale_km);
+                set(number, &mut brush.coast_scale_km);
+            }
             Slider::Scale => {
                 let number = km(brush.scale_km, SCALE_KM)
                     .log()
@@ -3713,6 +3776,21 @@ pub(super) fn brush_slider(
                 if let Some(value) = show(number, ui, controls) {
                     brush.paint_level = brush.level(value);
                 }
+            }
+            Slider::Raise | Slider::Lower if mode == Mode::Coastline => {
+                let limits = brush.coast_limits();
+                let (value, default) = match slider {
+                    Slider::Raise => (&mut brush.coast_land_m, defaults.coast_land_m),
+                    _ => (&mut brush.coast_sea_m, defaults.coast_sea_m),
+                };
+                let number = meters(*value, limits).log().default(default);
+                set(number, value);
+            }
+            Slider::Grain if mode == Mode::Coastline => {
+                let number = Number::new(name, brush.coast_grain, NOISE_GRAIN)
+                    .label(label)
+                    .text(|grain| format!("{:.1}×", 1.0 + grain));
+                set(number, &mut brush.coast_grain);
             }
             Slider::Raise => {
                 let number = meters(brush.noise_raise_m, brush.noise_limits())
@@ -3846,6 +3924,11 @@ pub(super) fn brush_slider(
                 };
                 let number = fraction(*value, HILL_BEND).default(0.0);
                 set(number, value);
+            }
+            Slider::Detail => {
+                let detail = crate::globe::brush::COAST_DETAIL;
+                let number = fraction(brush.coast_detail, detail).default(defaults.coast_detail);
+                set(number, &mut brush.coast_detail);
             }
             Slider::Width => {
                 let number = km(brush.scarp_width_km, SCARP_WIDTH)
@@ -3983,6 +4066,22 @@ const TRENCH_FAR_SIDE_LABELS: [&str; 2] =
     [panels::TRENCH_FAR_SIDES[0].1, panels::TRENCH_FAR_SIDES[1].1];
 pub const TRENCH_FAR_SIDE_NAMES: [&str; 2] =
     ["Brush far side remnant arc", "Brush far side continent"];
+
+/// The choices of the inlets of the coastline mode, the names of their
+/// controls, and the names of the width, depth, and reach sliders.
+const INLET_KIND_LABELS: [&str; 3] = [
+    panels::INLET_KINDS[0].1,
+    panels::INLET_KINDS[1].1,
+    panels::INLET_KINDS[2].1,
+];
+pub const INLET_KIND_NAMES: [&str; 3] = [
+    "Brush inlets none",
+    "Brush inlets rias",
+    "Brush inlets fjords",
+];
+pub const INLET_WIDTH: &str = "Brush inlet width";
+pub const INLET_DEPTH: &str = "Brush inlet depth";
+pub const INLET_REACH: &str = "Brush inlet reach";
 
 /// The name of the shelf depth stepper of the margin mode.
 pub const MARGIN_SHELF: &str = "Brush shelf depth";

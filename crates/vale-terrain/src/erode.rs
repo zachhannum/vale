@@ -2910,6 +2910,7 @@ mod tests {
             grain: 0.0,
             channel: crate::channel::ChannelShape::default(),
             invert: false,
+            inlet: crate::Inlet::default(),
             limits: Limits::default(),
         };
         map.begin_stroke();

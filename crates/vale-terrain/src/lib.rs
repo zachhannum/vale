@@ -56,8 +56,8 @@ pub use bands::{
 pub use basin::{BASIN_DENSITY_KM, BasinCut, BasinLine, BasinSpec, basin, basin_until};
 pub use channel::{
     CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, CURVE_FLOATS, ChannelBuffers, ChannelCurve, ChannelCut,
-    ChannelLines, ChannelPlace, ChannelShape, FLOODPLAIN_KM, FLOODPLAINS_KM, PLAIN_AREAS_KM2,
-    PLAIN_SLOPES, REFERENCE_AREA_KM2, WINDOW_BIN_CELLS, channel_size,
+    ChannelLines, ChannelPlace, ChannelShape, FJORD_STRAIGHT_KM, FLOODPLAIN_KM, FLOODPLAINS_KM,
+    PLAIN_AREAS_KM2, PLAIN_SLOPES, REFERENCE_AREA_KM2, WINDOW_BIN_CELLS, channel_size,
 };
 pub use cube::{
     DEFAULT_ELEV_MAX, DEFAULT_ELEV_MIN, ELEV_LIMIT, ELEV_MAX_LOWEST, ELEV_MIN_HIGHEST, Elevation,
@@ -75,8 +75,11 @@ pub use gpu::{
     GROUP_STAMPS, GpuHeightmap, RIDGE_SLOTS, Readback, SEAMOUNT_SLOTS, STAMP_SLOTS, StampPipeline,
 };
 pub use heightmap::{
-    Heightmap, Limits, MAX_BRUSH_RADIUS, Mode, NOISE_OCTAVES, NOISE_RELIEF_M, RangeMode, Stamp,
-    StampPlan, TILE_SIZE, TexelRect, UNDO_MEMORY_LIMIT, talus_levels,
+    COAST_DETAIL, COAST_EDGE, COAST_GAIN, COAST_OCTAVES, COAST_SPREAD, FJORD_DEPTH_M, FJORD_HALO,
+    FJORD_HEAD, FJORD_ISLANDS, FJORD_REACH_M, FJORD_WALL, FJORD_WALL_OCTAVES, FJORD_WALL_SCALE,
+    FJORD_WIDTH_KM, Heightmap, INLET_LEAST_WIDTH, INLET_REFERENCE_KM2, Inlet, InletKind, Limits,
+    MAX_BRUSH_RADIUS, Mode, NOISE_OCTAVES, NOISE_RELIEF_M, RIA_DEPTH_M, RIA_REACH_M, RIA_WIDTH_KM,
+    RangeMode, Stamp, StampPlan, TILE_SIZE, TexelRect, UNDO_MEMORY_LIMIT, talus_levels,
 };
 pub use hotspot::{
     HOTSPOT_ERODE_RATE, HOTSPOT_ERODE_STEPS, HOTSPOT_HEIGHT_M, HOTSPOT_HEIGHT_RANGE,

@@ -35,10 +35,11 @@ pub enum Slider {
     Width,
     Length,
     Bend,
+    Detail,
 }
 
 /// The sliders, with their names in the file of the tools.
-pub const NAMES: [(Slider, &str); 26] = [
+pub const NAMES: [(Slider, &str); 27] = [
     (Slider::Size, "size"),
     (Slider::Hardness, "hardness"),
     (Slider::Flow, "flow"),
@@ -65,6 +66,7 @@ pub const NAMES: [(Slider, &str); 26] = [
     (Slider::Width, "width"),
     (Slider::Length, "length"),
     (Slider::Bend, "bend"),
+    (Slider::Detail, "detail"),
 ];
 
 /// The most sliders that the strip shows.
@@ -82,6 +84,7 @@ fn has_strength(mode: Mode) -> bool {
             | Mode::Paint
             | Mode::Push
             | Mode::Noise
+            | Mode::Coastline
             | Mode::Terrace
             | Mode::Shape
             | Mode::OceanRidge
@@ -122,7 +125,10 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
         Mode::Flatten => out.push(Rate),
         Mode::AbyssalHills => out.extend([Rate, Hills, Scale, Length, Bend]),
         Mode::Paint => out.extend([Opacity, Value]),
+        // The raise and the lower of the Coastline mode are its land and
+        // its sea.
         Mode::Noise => out.extend([Raise, Lower, Scale, Grain]),
+        Mode::Coastline => out.extend([Raise, Lower, Scale, Grain, Detail]),
         Mode::Terrace => out.push(Step),
         Mode::Shape => out.push(Shape),
         mode if has_strength(mode) => out.push(Strength),
@@ -168,7 +174,7 @@ pub fn default_pins(mode: Mode) -> [Slider; 2] {
         Mode::Smooth | Mode::Push | Mode::Deposit | Mode::Weather | Mode::Margin => Flow,
         Mode::Flatten => Rate,
         Mode::Paint => Value,
-        Mode::Warp | Mode::Noise => Scale,
+        Mode::Warp | Mode::Noise | Mode::Coastline => Scale,
         Mode::Terrace => Step,
         Mode::Shape => Shape,
         Mode::OceanRidge => Magma,
@@ -300,6 +306,7 @@ mod tests {
             (Mode::Scarp, [Size, Strength]),
             (Mode::Mountains, [Size, Strength]),
             (Mode::Island, [Size, Strength]),
+            (Mode::Coastline, [Size, Scale]),
         ] {
             assert_eq!(pins.strip(mode, true), pair, "{mode:?}");
         }
@@ -344,6 +351,15 @@ mod tests {
         pins.toggle(Mode::Raise, Hardness);
         pins.toggle(Mode::Raise, Flow);
         assert!(pins.strip(Mode::Raise, true).is_empty());
+    }
+
+    #[test]
+    fn the_coastline_mode_has_the_sliders_of_its_noise_and_no_strength() {
+        use Slider::*;
+        assert_eq!(
+            sliders(Mode::Coastline, true),
+            [Size, Hardness, Flow, Raise, Lower, Scale, Grain, Detail]
+        );
     }
 
     #[test]

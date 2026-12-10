@@ -3,6 +3,7 @@ mod common;
 mod images;
 mod lines;
 mod masked;
+mod screenshot;
 
 use clap::Parser;
 use eframe::egui::{self, Pos2, Vec2};
@@ -2475,6 +2476,271 @@ fn the_brush_panel_has_the_noise_mode_and_its_settings() {
     h.get_by_label("Invert").click();
     h.run_steps(2);
     assert!(h.state().globe.brush.noise_inverted);
+}
+
+#[test]
+fn the_brush_panel_has_the_coastline_mode_and_its_settings() {
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(2);
+    h.get_by_label("Coastline").click();
+    h.run_steps(2);
+    assert_eq!(h.state().globe.brush.mode, Mode::Coastline);
+    for label in [
+        "Land", "Sea", "Scale", "Grain", "Detail", "Inlets", "None", "Rias", "Fjords", "Seed",
+    ] {
+        assert!(h.query_all_by_label(label).next().is_some(), "{label}");
+    }
+    assert!(h.query_all_by_label("Strength").next().is_none());
+    // Width, Depth, and Reach show while the inlets are on.
+    for label in ["Width", "Depth", "Reach"] {
+        assert!(h.query_all_by_label(label).next().is_none(), "{label}");
+    }
+    h.get_by_label("Fjords").click();
+    h.run_steps(2);
+    let brush = h.state().globe.brush;
+    assert_eq!(brush.inlet_kind, vale_terrain::InletKind::Fjord);
+    assert_eq!(brush.inlet_width_km, vale_terrain::FJORD_WIDTH_KM);
+    for label in ["Width", "Depth", "Reach"] {
+        assert!(h.query_all_by_label(label).next().is_some(), "{label}");
+    }
+    screenshot::save(&mut h, "desktop-coastline-fjords");
+}
+
+/// A Coastline stroke with `inlets` along the coast of the island of
+/// `set_island`. Returns the levels before and after the stroke.
+fn coastline_stroke(
+    inlets: vale_terrain::InletKind,
+) -> (Harness<'static, AppState>, Vec<u16>, Vec<u16>) {
+    let mut h = gpu_harness();
+    let globe = &mut h.state_mut().globe;
+    globe.view = GlobeView::centered(30.0, 0.0);
+    globe.preview.graticule = false;
+    set_island(&mut globe.map);
+    globe.tool = Tool::Brush;
+    globe.brush.mode = Mode::Coastline;
+    globe.brush.set_inlet_kind(inlets);
+    h.run_steps(2);
+    settle_rivers(&mut h);
+    assert!(h.state().globe.channels().unwrap().has_rivers());
+    let before = all_levels(&h);
+    // The coast of the island is about 51° from its center.
+    let samples = (0..=20)
+        .map(|i| vale_app::globe::brush::Sample {
+            dir: Some(lonlat_to_dir(51.5, f64::from(i) - 10.0)),
+            flow: 0.5,
+            radius: 0.08,
+        })
+        .collect();
+    let channels = h.state().globe.channels().unwrap().bytes().to_vec();
+    pen_line_of(&mut h, samples, |h| {
+        // The rivers do not change during the stroke.
+        assert!(h.state().globe.channels().unwrap().bytes() == channels);
+    });
+    settle(&mut h);
+    let after = all_levels(&h);
+    (h, before, after)
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_coastline_stroke_with_fjords_drowns_the_valleys_in_one_undo_step() {
+    use vale_terrain::InletKind;
+    let _gpu = one_gpu_test();
+    let sea = Elevation::default().level(0.0);
+    let drowned = |before: &[u16], after: &[u16]| {
+        let pairs = before.iter().zip(after);
+        pairs.filter(|&(&b, &a)| b > sea && a < sea).count()
+    };
+    let (_, before, plain) = coastline_stroke(InletKind::None);
+    assert!(plain != before);
+    let (mut h, before, after) = coastline_stroke(InletKind::Fjord);
+    let (plain, fjords) = (drowned(&before, &plain), drowned(&before, &after));
+    assert!(fjords > plain + 50, "{fjords} and {plain}");
+    // One undo puts back the ground from before the stroke.
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before);
+    assert!(!h.state().globe.can_undo());
+    assert!(h.state_mut().globe.redo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == after);
+}
+
+/// Runs frames until no stroke and no upload waits, and the rivers of the
+/// last change are on the GPU.
+fn settle_all(h: &mut Harness<'static, AppState>) {
+    settle(h);
+    settle_rivers(h);
+    run_until_idle(h);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_coastline_stroke_fills_the_inland_holes_in_one_undo_step() {
+    let _gpu = one_gpu_test();
+    let mut h = gpu_harness();
+    let globe = &mut h.state_mut().globe;
+    globe.view = GlobeView::centered(30.0, 0.0);
+    globe.preview.graticule = false;
+    // A low plain 20 m above the sea, with the only sea far from the
+    // stroke, so no new water joins the old water.
+    let map = &mut globe.map;
+    let n = map.face_size();
+    let sea_center = lonlat_to_dir(-90.0, 0.0);
+    let (plain, deep) = (
+        Elevation::default().level(20.0),
+        Elevation::default().level(-500.0),
+    );
+    for face in 0..6 {
+        for y in 0..n {
+            for x in 0..n {
+                let far = angle(map.texel_dir(face, x, y), sea_center) > 0.5;
+                map.set(face, x, y, if far { plain } else { deep });
+            }
+        }
+    }
+    globe.tool = Tool::Brush;
+    globe.brush.mode = Mode::Coastline;
+    globe.brush.coast_sea_m = 1000.0;
+    settle_all(&mut h);
+    let before = (all_levels(&h), canvas_image(&mut h));
+    let samples = (0..=20)
+        .map(|i| vale_app::globe::brush::Sample {
+            dir: Some(lonlat_to_dir(30.0, f64::from(i) - 10.0)),
+            flow: 0.5,
+            radius: 0.08,
+        })
+        .collect();
+    pen_line_of(&mut h, samples, |_| {});
+    settle_all(&mut h);
+    let after = all_levels(&h);
+    let sea = Elevation::default().level(0.0);
+    let pairs = || before.0.iter().zip(&after);
+    assert!(pairs().any(|(b, a)| a > b), "the land does not grow");
+    // Each texel that was land is still land: the new water joins no old
+    // water, so the fill lifts it to sea level.
+    let lifted = pairs().filter(|&(&b, &a)| b >= sea && a == sea).count();
+    assert!(lifted > 100, "{lifted}");
+    assert!(pairs().all(|(&b, &a)| b < sea || a >= sea));
+    // The GPU has the texels of the CPU: a new harness with the CPU map
+    // draws the same picture.
+    let shown = canvas_image(&mut h);
+    let mut copy = gpu_harness();
+    let globe = &mut copy.state_mut().globe;
+    globe.view = GlobeView::centered(30.0, 0.0);
+    globe.preview.graticule = false;
+    globe.set_map(h.state().globe.map.snapshot());
+    globe.tool = Tool::Brush;
+    globe.brush.mode = Mode::Coastline;
+    settle_all(&mut copy);
+    assert!(canvas_image(&mut copy).as_raw() == shown.as_raw());
+    drop(copy);
+    // One undo puts back the ground from before the stroke.
+    assert!(h.state_mut().globe.undo());
+    settle_all(&mut h);
+    assert!(all_levels(&h) == before.0);
+    assert!(!h.state().globe.can_undo());
+    assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
+}
+
+/// The bytes of the curves and of the index of lines on the GPU, with the
+/// straightened lines.
+fn line_bytes(
+    lines: &vale_terrain::ChannelLines,
+    straight: &vale_terrain::ChannelLines,
+) -> [usize; 2] {
+    let (a, b) = (lines.to_gpu(), straight.to_gpu());
+    [
+        (a.curves.len() + b.curves.len()) * 4,
+        (a.index.len() + b.index.len()) * 4,
+    ]
+}
+
+/// Prints the bytes of the river lines on the GPU and the delay of a
+/// Coastline stroke with fjords on the first height layer of the project
+/// file of `VALE_COAST_PROJECT`. Copy the file first: the test opens it.
+#[test]
+#[ignore = "gpu"]
+fn manual_line_bytes_and_delay_of_a_coastline_stroke() {
+    use vale_app::session::Session;
+    use vale_terrain::{
+        CoarseHeights, FlowMap, InletKind, WINDOW_CELLS, Window, WindowHeights, window_channels,
+    };
+    let Ok(path) = std::env::var("VALE_COAST_PROJECT") else {
+        return;
+    };
+    let _gpu = one_gpu_test();
+    let mut doc = Document::sample();
+    let session = Session::open(std::path::Path::new(&path), &mut doc).unwrap();
+    let km = doc.project.world.radius_km;
+    let (_, map) = session.load_maps().unwrap().remove(0);
+    let n = map.face_size();
+    let sea = map.elevation().level(0.0);
+    let land = map.elevation().level(300.0);
+    let start = std::time::Instant::now();
+    let flow = FlowMap::new(&CoarseHeights::new(&map));
+    let channels = flow.channels(km);
+    let global = line_bytes(channels.lines(), channels.straight_lines());
+    eprintln!(
+        "world {km} km, face {n}, global lines {global:?} bytes, {:.0} ms",
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+    // A coast: sea at a place and land 1° east of it.
+    let mut coast = None;
+    'find: for lat in (-60..=60).step_by(3) {
+        for lon in (-180..180).step_by(3) {
+            let (lon, lat) = (f64::from(lon), f64::from(lat));
+            let at = |lon: f64| map.sample(lonlat_to_dir(lon, lat));
+            if at(lon) < sea && at(lon + 1.0) > land {
+                coast = Some((lon + 0.5, lat));
+                break 'find;
+            }
+        }
+    }
+    let (lon, lat) = coast.expect("a coast");
+    let mut worst = [0, 0];
+    for cell in [1, 2, 4] {
+        let window = Window::centered(lonlat_to_dir(lon, lat), n, cell, WINDOW_CELLS);
+        let near = window_channels(&WindowHeights::new(&map, window), &flow, km);
+        let bytes = line_bytes(near.lines(), near.straight_lines());
+        eprintln!("window of cell {cell} at {lon}, {lat}: {bytes:?} bytes");
+        worst = [worst[0].max(bytes[0]), worst[1].max(bytes[1])];
+    }
+    let limit = 128 << 20;
+    assert!(global[0].max(worst[0]) < limit && global[1].max(worst[1]) < limit);
+
+    for inlets in [InletKind::None, InletKind::Ria, InletKind::Fjord] {
+        let mut h = gpu_harness();
+        let globe = &mut h.state_mut().globe;
+        globe.world_km = km;
+        globe.set_map(map.snapshot());
+        globe.view = GlobeView::centered(lon, lat);
+        globe.view.zoom = 4.0;
+        globe.tool = Tool::Brush;
+        globe.brush.mode = Mode::Coastline;
+        globe.brush.set_inlet_kind(inlets);
+        run_until_idle(&mut h);
+        settle_rivers(&mut h);
+        let samples = (0..=40)
+            .map(|i| vale_app::globe::brush::Sample {
+                dir: Some(lonlat_to_dir(lon, lat + f64::from(i) * 0.1 - 2.0)),
+                flow: 0.5,
+                radius: 30.0 / km,
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        pen_line_of(&mut h, samples, |_| {});
+        settle(&mut h);
+        let stats = h.state().globe.stats.last().unwrap().clone();
+        eprintln!(
+            "{inlets:?}: stroke {:.0} ms, delay mean {:.1} ms, worst {:.1} ms, {} stamps",
+            start.elapsed().as_secs_f64() * 1000.0,
+            stats.delay_ms.mean(),
+            stats.delay_ms.worst,
+            stats.stamps_line(),
+        );
+    }
 }
 
 #[test]

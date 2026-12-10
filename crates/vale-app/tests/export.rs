@@ -39,6 +39,7 @@ fn paint(map: &mut Heightmap, lon: f64, lat: f64, radius: f64) {
         grain: 0.0,
         channel: vale_terrain::ChannelShape::default(),
         invert: false,
+        inlet: vale_terrain::Inlet::default(),
         limits: Limits::default(),
     });
     assert!(map.end_stroke());

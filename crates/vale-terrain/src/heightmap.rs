@@ -10,7 +10,10 @@ use std::sync::Arc;
 use crate::abyssal::AbyssalPlan;
 use crate::bands::{Bands, SEA_LEVEL};
 use crate::basin::BasinCut;
-use crate::channel::{ChannelCut, ChannelShape};
+use crate::channel::{
+    ChannelCut, ChannelLines, ChannelShape, REFERENCE_AREA_KM2, SMALLEST_STEP, channel_size,
+    smoothstep,
+};
 use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::erode::ErodeStep;
 use crate::flow::{ChannelMap, ChannelWindow};
@@ -138,6 +141,17 @@ pub enum Mode {
     /// The mode of the scarp brush. A stamp of this mode changes nothing.
     /// `Heightmap::scarp` makes the change.
     Scarp,
+    /// Moves the shore by fractal noise, so the coast gets bays, capes, and
+    /// small islands. The noise is that of the noise mode. The new shore is
+    /// on ground up to `Stamp::strength` below sea level, which becomes land,
+    /// or up to `Stamp::lower` above it, which becomes sea. Only ground near
+    /// the new shore changes, so the land behind
+    /// the coast and the deep sea floor stay. In one stroke, a texel moves
+    /// toward its target from its level at the start of the stroke, so a held
+    /// stroke does not add up. `Stamp::inlet`
+    /// can cut inlets along the rivers of the channel map, where the noise
+    /// fades. The rivers are those at the start of the stroke.
+    Coastline,
 }
 
 /// The elevation limits of a stamp, in 16-bit steps. A stamp changes only
@@ -233,7 +247,9 @@ pub struct Stamp {
     pub invert: bool,
     /// How much the noise of the noise mode grows with the height of the
     /// ground above sea level, from 0 to 1. At 1, the noise is zero at sea
-    /// level and full at `NOISE_RELIEF_M` above it.
+    /// level and full at `NOISE_RELIEF_M` above it. In the coastline mode,
+    /// the weight of each octave as a part of the octave before it, within
+    /// `COAST_DETAIL`, or 0 for `COAST_GAIN`.
     pub relief: f64,
     /// The grain of the noise mode. The features of the noise are `1 + grain`
     /// times longer along the great circle of `motion` than across it. With
@@ -241,7 +257,95 @@ pub struct Stamp {
     pub grain: f64,
     /// The width and the floodplain of the channels of the carve mode.
     pub channel: ChannelShape,
+    /// The inlets of the coastline mode.
+    pub inlet: Inlet,
     pub limits: Limits,
+}
+
+/// The kind of the inlets of the coastline mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InletKind {
+    #[default]
+    None,
+    /// The sea floods the lower part of each river valley, with a V-shaped
+    /// cross-section.
+    Ria,
+    /// A deep U-shaped trough goes up each river valley, through high land.
+    Fjord,
+}
+
+/// The inlets of the coastline mode along the rivers of the channel map.
+/// The width of an inlet grows with the fourth root of the drained area,
+/// from `INLET_LEAST_WIDTH` times `width`. The depth and the reach grow with
+/// `channel_size`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Inlet {
+    pub kind: InletKind,
+    /// The width of the inlet of a river that drains `INLET_REFERENCE_KM2`,
+    /// in radians.
+    pub width: f64,
+    /// The depth below sea level at the mouth of the largest river, in
+    /// 16-bit steps.
+    pub depth: f64,
+    /// The height of the largest river above sea level where its inlet
+    /// ends, in 16-bit steps.
+    pub reach: f64,
+}
+
+/// The drained area where an inlet has the width of `Inlet::width`, in
+/// square kilometers.
+pub const INLET_REFERENCE_KM2: f64 = 1.0e5;
+
+/// The width of the inlet of the smallest river, as a part of
+/// `Inlet::width`.
+pub const INLET_LEAST_WIDTH: f64 = 0.3;
+
+/// The default width of a ria, in kilometers.
+pub const RIA_WIDTH_KM: f64 = 3.0;
+
+/// The default depth of a ria, in meters.
+pub const RIA_DEPTH_M: f64 = 60.0;
+
+/// The default reach of a ria, in meters.
+pub const RIA_REACH_M: f64 = 300.0;
+
+/// The default width of a fjord, in kilometers.
+pub const FJORD_WIDTH_KM: f64 = 12.0;
+
+/// The default depth of a fjord, in meters.
+pub const FJORD_DEPTH_M: f64 = 400.0;
+
+/// The default reach of a fjord, in meters.
+pub const FJORD_REACH_M: f64 = 2500.0;
+
+impl Inlet {
+    /// Inlets of a kind on a world with a radius of `world_km`.
+    pub fn new(
+        kind: InletKind,
+        width_km: f64,
+        depth_m: f64,
+        reach_m: f64,
+        world_km: f64,
+        elevation: Elevation,
+    ) -> Inlet {
+        let level = elevation.meters_per_level();
+        Inlet {
+            kind,
+            width: width_km / world_km,
+            depth: depth_m / level,
+            reach: reach_m / level,
+        }
+    }
+
+    /// The inlets of a kind with the default settings.
+    pub fn defaults(kind: InletKind, world_km: f64, elevation: Elevation) -> Inlet {
+        let (width, depth, reach) = match kind {
+            InletKind::None => return Inlet::default(),
+            InletKind::Ria => (RIA_WIDTH_KM, RIA_DEPTH_M, RIA_REACH_M),
+            InletKind::Fjord => (FJORD_WIDTH_KM, FJORD_DEPTH_M, FJORD_REACH_M),
+        };
+        Inlet::new(kind, width, depth, reach, world_km, elevation)
+    }
 }
 
 /// The height above sea level, in meters, where the noise mode has its full
@@ -437,6 +541,17 @@ pub struct StampPlan {
 /// that makes a copy.
 type Tile = Arc<[u16]>;
 
+/// The `inlet_curves` of each bin, by the address of the lines and the bin,
+/// for the inlets and the reference area of `key`.
+#[derive(Clone, Debug, Default)]
+struct InletNear {
+    key: Option<(Inlet, f64)>,
+    lists: HashMap<(usize, usize), Vec<u32>>,
+}
+
+/// The channel map and the window of small rivers.
+type Rivers = (Option<Arc<ChannelMap>>, Option<Arc<ChannelWindow>>);
+
 /// The most rectangles that `Heightmap::take_dirty_parts` gives for one
 /// face.
 const MAX_DIRTY_PARTS: usize = 256;
@@ -518,6 +633,12 @@ pub struct Heightmap {
     /// The rivers of a part of the sphere at a small scale. The carve mode
     /// and the ridge mode follow them where the window has them.
     window: Option<Arc<ChannelWindow>>,
+    /// The channel map and the window at the start of the stroke. The
+    /// coastline mode reads them.
+    stroke_rivers: Option<Rivers>,
+    /// The `inlet_curves` of the bins of the stroke, for the inlets and the
+    /// reference area of the channels of its coastline stamps.
+    inlet_near: InletNear,
     /// The color stops of the preview.
     pub bands: Bands,
 }
@@ -554,6 +675,8 @@ impl Heightmap {
             changed_all: false,
             channels: None,
             window: None,
+            stroke_rivers: None,
+            inlet_near: InletNear::default(),
             bands: Bands::default(),
         };
         map.mark_all_dirty();
@@ -583,6 +706,8 @@ impl Heightmap {
             changed_all: false,
             channels: self.channels.clone(),
             window: self.window.clone(),
+            stroke_rivers: None,
+            inlet_near: InletNear::default(),
             bands: self.bands.clone(),
         }
     }
@@ -1212,10 +1337,158 @@ impl Heightmap {
             base: self.base,
             tiles: HashMap::new(),
         });
+        self.stroke_rivers = Some((self.channels.clone(), self.window.clone()));
+        self.inlet_near = InletNear::default();
+    }
+
+    /// The face and the texel next to a texel, where `x` and `y` can be one
+    /// texel past the face edge.
+    fn neighbor(&self, face: usize, x: i64, y: i64) -> (usize, usize, usize) {
+        let n = self.n as i64;
+        if (0..n).contains(&x) && (0..n).contains(&y) {
+            return (face, x as usize, y as usize);
+        }
+        let flat = |i: i64| unwarp((i as f64 + 0.5) / self.n as f64 * 2.0 - 1.0);
+        self.texel_of(face_dir(face, flat(x), flat(y)))
+    }
+
+    /// Lifts the land that the open stroke took below sea level, where that
+    /// new water does not join water from before the stroke, to sea level.
+    /// Water from before the stroke is each texel below sea level at the
+    /// start of the stroke that is still below it, and new water joins it
+    /// along a chain of texels below sea level, each next to the one before
+    /// it along a row or a column. The search runs on the tiles that the
+    /// stroke changed and the tiles next to them. A lifted texel ends at or
+    /// below its level at the start of the stroke, so it stays inside the
+    /// limits of the stroke. Returns the rectangles that changed. Outside a
+    /// stroke, nothing changes.
+    pub fn fill_coast_holes(&mut self) -> Vec<(usize, TexelRect)> {
+        let Some(saved) = &self.stroke else {
+            return Vec::new();
+        };
+        let sea = self.elevation().level(SEA_LEVEL);
+        let (t, n) = (self.tile, self.n as i64);
+        let changed: Vec<usize> = {
+            let mut list: Vec<usize> = saved.tiles.keys().copied().collect();
+            list.sort_unstable();
+            list
+        };
+        if changed.is_empty() {
+            return Vec::new();
+        }
+        // The tiles of the search: the changed tiles and the tiles next to
+        // them, also across a face edge.
+        let mut slots: HashMap<usize, usize> = HashMap::new();
+        let mut region = Vec::new();
+        for &index in &changed {
+            let (face, rect) = self.tile_rect(index);
+            let middle = |a: usize, b: usize| ((a + b) / 2) as i64;
+            let (cx, cy) = (middle(rect.x0, rect.x1), middle(rect.y0, rect.y1));
+            for j in -1..=1i64 {
+                for i in -1..=1i64 {
+                    let (x, y) = (cx + i * t as i64, cy + j * t as i64);
+                    let clamp = |c: i64| c.clamp(-1, n);
+                    let (f, x, y) = self.neighbor(face, clamp(x), clamp(y));
+                    let tile = self.tile_index(f, x, y);
+                    slots.entry(tile).or_insert_with(|| {
+                        region.push(tile);
+                        region.len() - 1
+                    });
+                }
+            }
+        }
+        // The level of a texel at the start of the stroke.
+        let start = |index: usize, offset: usize| match saved.tiles.get(&index) {
+            Some(tile) => tile.as_ref().map_or(saved.base, |tile| tile[offset]),
+            None => self.tiles[index]
+                .as_ref()
+                .map_or(self.base, |tile| tile[offset]),
+        };
+        let now = |index: usize, offset: usize| {
+            self.tiles[index]
+                .as_ref()
+                .map_or(self.base, |tile| tile[offset])
+        };
+        // The water from before the stroke, then each texel below sea level
+        // that it reaches.
+        let mut reached = vec![false; region.len() * t * t];
+        let mut queue = Vec::new();
+        for (slot, &index) in region.iter().enumerate() {
+            let (face, rect) = self.tile_rect(index);
+            for y in rect.y0..rect.y1 {
+                for x in rect.x0..rect.x1 {
+                    let offset = self.offset(x, y);
+                    if start(index, offset) < sea && now(index, offset) < sea {
+                        reached[slot * t * t + offset] = true;
+                        queue.push((face, x, y));
+                    }
+                }
+            }
+        }
+        while let Some((face, x, y)) = queue.pop() {
+            let (x, y) = (x as i64, y as i64);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (f, nx, ny) = self.neighbor(face, x + dx, y + dy);
+                let index = self.tile_index(f, nx, ny);
+                let Some(&slot) = slots.get(&index) else {
+                    continue;
+                };
+                let offset = self.offset(nx, ny);
+                let at = slot * t * t + offset;
+                if !reached[at] && now(index, offset) < sea {
+                    reached[at] = true;
+                    queue.push((f, nx, ny));
+                }
+            }
+        }
+        // Only a changed tile can have land that went below sea level.
+        let mut lifts = Vec::new();
+        for &index in &changed {
+            let slot = slots[&index];
+            let (face, rect) = self.tile_rect(index);
+            let mut part: Option<TexelRect> = None;
+            let mut offsets = Vec::new();
+            for y in rect.y0..rect.y1 {
+                for x in rect.x0..rect.x1 {
+                    let offset = self.offset(x, y);
+                    let hole = now(index, offset) < sea
+                        && start(index, offset) >= sea
+                        && !reached[slot * t * t + offset];
+                    if hole {
+                        offsets.push(offset);
+                        let one = TexelRect {
+                            x0: x,
+                            y0: y,
+                            x1: x + 1,
+                            y1: y + 1,
+                        };
+                        part = Some(part.map_or(one, |p| p.union(one)));
+                    }
+                }
+            }
+            if let Some(part) = part {
+                lifts.push((index, face, part, offsets));
+            }
+        }
+        let base = self.base;
+        let mut rects = Vec::new();
+        for (index, face, part, offsets) in lifts {
+            let tile = &mut self.tiles[index];
+            save_tile(&mut self.stroke, &mut self.changed, index, tile);
+            let texels = Arc::make_mut(tile.get_or_insert_with(|| vec![base; t * t].into()));
+            for offset in offsets {
+                texels[offset] = sea;
+            }
+            self.mark_dirty(face, part);
+            rects.push((face, part));
+        }
+        rects
     }
 
     /// Ends the stroke. Returns `true` if the stroke changed the heightmap.
     pub fn end_stroke(&mut self) -> bool {
+        self.stroke_rivers = None;
+        self.inlet_near = InletNear::default();
         match self.stroke.take() {
             Some(saved) if !saved.tiles.is_empty() => {
                 self.push_undo(saved);
@@ -1228,6 +1501,8 @@ impl Heightmap {
     /// Ends the stroke and puts back the tiles from before it. The undo and
     /// redo steps stay as they are.
     pub fn cancel_stroke(&mut self) {
+        self.stroke_rivers = None;
+        self.inlet_near = InletNear::default();
         if let Some(mut saved) = self.stroke.take() {
             self.swap(&mut saved);
         }
@@ -1337,7 +1612,8 @@ impl Heightmap {
         // 1/16 is exact there. No slope is more than 65535.
         let talus = ((stamp.talus * 16.0).round() / 16.0).clamp(0.0, 65536.0);
         let step = FRAC_PI_2 / self.n as f64;
-        let (strength, scale) = if matches!(stamp.mode, Mode::Warp | Mode::Noise) {
+        let (strength, scale) = if matches!(stamp.mode, Mode::Warp | Mode::Noise | Mode::Coastline)
+        {
             // The noise changes too fast for the texels below 2 texel steps.
             // The shader gets the same 32-bit feature size.
             let scale = f64::from(stamp.scale.max(2.0 * step) as f32);
@@ -1359,12 +1635,27 @@ impl Heightmap {
         };
         // The shape mode reads the texels in half the radius.
         let reach = if stamp.mode == Mode::Shape { 0.5 } else { 0.25 };
+        // The shader gets the same 32-bit inlets.
+        let round = |v: f64| f64::from(v as f32);
+        let inlet = Inlet {
+            width: round(stamp.inlet.width),
+            depth: round(stamp.inlet.depth),
+            reach: round(stamp.inlet.reach),
+            ..stamp.inlet
+        };
+        // The relief of a coastline stamp is the weight of each octave.
+        let relief = match stamp.mode {
+            Mode::Coastline => round(coast_gain(stamp)),
+            _ => stamp.relief,
+        };
         StampPlan {
             stamp: Stamp {
                 radius,
                 talus,
                 strength,
                 scale,
+                relief,
+                inlet,
                 ..*stamp
             },
             rects: std::array::from_fn(|face| brush_rect(self.n, face, stamp.center, radius)),
@@ -1425,8 +1716,11 @@ impl Heightmap {
             Vec::new()
         };
         let old_at = |x: usize, y: usize| f64::from(before[y * bw + x]);
-        let channels = self.channels.clone();
-        let window = self.window.clone();
+        let (channels, window) = match (&self.stroke_rivers, stamp.mode) {
+            (Some(rivers), Mode::Coastline) => rivers.clone(),
+            _ => (self.channels.clone(), self.window.clone()),
+        };
+        let face_size = self.n;
         let elevation = self.elevation();
         let sea = f64::from(elevation.level(SEA_LEVEL));
         let channel_size = channels.as_ref().map_or(0.0, |c| c.size() as f64);
@@ -1438,29 +1732,21 @@ impl Heightmap {
         };
         // The level of a texel after the cut of the channels. The window
         // comes first. With no channel map, no river is near.
+        let lines = |x: usize, y: usize, p: V3, straight: bool| {
+            lines_at(
+                channels.as_deref(),
+                window.as_deref(),
+                (face, x, y, face_size),
+                p,
+                straight,
+            )
+        };
         let carve = |x: usize, y: usize, fu: f64, fv: f64, old: f64, rate: f64| {
             let p = face_dir(face, fu, fv);
-            let in_window = window.as_ref().and_then(|channels| {
-                let window = channels.window();
-                let (u, v) = if window.face == face {
-                    window.channel_of_texel(x as i64, y as i64)
-                } else {
-                    window.channel_of_dir(p)?
-                };
-                if !window.covers(u, v) {
-                    return None;
-                }
-                let lines = channels.lines();
-                let bin = lines.window_bin(0.5 * (u + 0.5), 0.5 * (v + 0.5))?;
-                Some(lines.lowered(bin, p, old, rate, &cut))
-            });
-            in_window.or_else(|| {
-                let lines = channels.as_ref()?.lines();
-                let bin = lines.texel_bin(face, x, y, self.n)?;
-                Some(lines.lowered(bin, p, old, rate, &cut))
-            })
+            let (lines, bin) = lines(x, y, p, false)?;
+            Some(lines.lowered(bin, p, old, rate, &cut))
         };
-        let octaves = noise_octaves(stamp.scale, self.n);
+        let octaves = mode_octaves(stamp.mode, stamp.scale, self.n);
         let relief_span = f64::from(elevation.level(SEA_LEVEL + NOISE_RELIEF_M)) - sea;
         // The ridge height at a texel. The window comes first. With no
         // channel map, no river is near, so the ridge has its full height.
@@ -1501,14 +1787,25 @@ impl Heightmap {
                 Some(channels.as_ref()?.fill_level(face, at(x), at(y)))
             })
         };
+        // The lists of a stroke stay for its next stamps, while its rivers
+        // and the settings of its inlets stay.
+        let key = Some((stamp.inlet, stamp.channel.reference));
+        let mut inlet_near = std::mem::take(&mut self.inlet_near);
+        if self.stroke.is_none() || inlet_near.key != key {
+            inlet_near = InletNear {
+                key,
+                lists: HashMap::new(),
+            };
+        }
         for ty in rect.y0 / t..=(rect.y1 - 1) / t {
             for tx in rect.x0 / t..=(rect.x1 - 1) / t {
                 let index = (face * self.per_side + ty) * self.per_side + tx;
-                // The paint mode reads the tile from the start of the stroke.
+                // The paint mode and the coastline mode read the tile from
+                // the start of the stroke.
                 // A tile that the stroke did not change is the same as at its
                 // start.
                 let start = match (&self.stroke, stamp.mode) {
-                    (Some(saved), Mode::Paint) => saved
+                    (Some(saved), Mode::Paint | Mode::Coastline) => saved
                         .tiles
                         .get(&index)
                         .map(|tile| (tile.clone(), saved.base)),
@@ -1584,6 +1881,28 @@ impl Heightmap {
                                 };
                                 old + amount * size * value * gain
                             }
+                            Mode::Coastline => {
+                                let start = start.0.as_ref().map_or(start.1, |tile| tile[offset]);
+                                let start = f64::from(start);
+                                let p = face_dir(face, fu, fv);
+                                let value = fractal_with(p, stamp, octaves, stamp.relief);
+                                let lines = match stamp.inlet.kind {
+                                    InletKind::None => None,
+                                    // The fjords follow the straightened rivers.
+                                    kind => lines(x, y, p, kind == InletKind::Fjord),
+                                };
+                                // The texels of a bin share its list of curves.
+                                let lines = lines.map(|(lines, bin)| {
+                                    let key = (std::ptr::from_ref(lines) as usize, bin);
+                                    let near = inlet_near.lists.entry(key).or_insert_with(|| {
+                                        inlet_curves(stamp, lines, bin, cut.texel)
+                                    });
+                                    (lines, &near[..])
+                                });
+                                let target =
+                                    coast_target(start, sea, value, stamp, lines, p, cut.texel);
+                                old + (target - old) * amount.min(1.0)
+                            }
                             Mode::Carve => {
                                 let rate = amount * stamp.strength;
                                 let Some(new) = carve(x, y, fu, fv, old, rate) else {
@@ -1645,6 +1964,9 @@ impl Heightmap {
                     }
                 }
             }
+        }
+        if self.stroke.is_some() && stamp.mode == Mode::Coastline {
+            self.inlet_near = inlet_near;
         }
         (rect.x1 - rect.x0) * (rect.y1 - rect.y0)
     }
@@ -2127,12 +2449,290 @@ pub(crate) fn terrace_level(old: f64, sea: f64, step: u16) -> f64 {
     }
 }
 
+/// The width of the change of the coastline mode on the side of the new
+/// shore toward the old shore, as a multiple of the shift of the shore. The
+/// target then rises with the start level, so the ground does not fold.
+pub const COAST_SPREAD: f64 = 2.0;
+
+/// The width of the change of the coastline mode on the far side of the new
+/// shore, as a multiple of the shift of the shore. Land above a new bay and
+/// the sea floor below a new cape change only in this narrow strip.
+pub const COAST_EDGE: f64 = 1.0;
+
+/// The weight of each octave of the noise of the coastline mode, as a part
+/// of the weight of the octave before it. A coast is rougher than the
+/// noise of the noise mode.
+pub const COAST_GAIN: f64 = 0.65;
+
+/// The least and the largest weight of each octave of the coastline mode, as
+/// a part of the weight of the octave before it. `Stamp::relief` sets it.
+pub const COAST_DETAIL: [f64; 2] = [0.5, 0.85];
+
+/// The most octaves of the coastline mode. Its smallest octave has features
+/// of 2 texel steps at any scale.
+pub const COAST_OCTAVES: u32 = 16;
+
+/// The weight of each octave of a coastline stamp, as a part of the weight
+/// of the octave before it. A relief of 0 gives `COAST_GAIN`.
+pub(crate) fn coast_gain(stamp: &Stamp) -> f64 {
+    if stamp.relief > 0.0 {
+        stamp.relief.clamp(COAST_DETAIL[0], COAST_DETAIL[1])
+    } else {
+        COAST_GAIN
+    }
+}
+
+/// The target level of a coastline stamp for a texel at `start` at the start
+/// of the stroke, with the fractal noise `value` from -1 to 1.
+pub(crate) fn coast_level(start: f64, sea: f64, value: f64, stamp: &Stamp) -> f64 {
+    start + coast_change(start, sea, coast_shift(value, stamp))
+}
+
+/// The shift of the shore of a coastline stamp, in levels, for the fractal
+/// noise `value`. The new shore is where the start level is `sea - shift`.
+fn coast_shift(value: f64, stamp: &Stamp) -> f64 {
+    let size = if value > 0.0 {
+        stamp.strength
+    } else {
+        stamp.lower
+    };
+    size * value
+}
+
+/// The change of a texel at `level` that moves the shore by `shift`. The
+/// level at the new shore goes to sea level, and the change fades to 0 at
+/// `COAST_SPREAD` times the shift toward the old shore and at `COAST_EDGE`
+/// times the shift away from it.
+fn coast_change(level: f64, sea: f64, shift: f64) -> f64 {
+    let from = level - (sea - shift);
+    let spread = if from * shift > 0.0 {
+        COAST_SPREAD
+    } else {
+        COAST_EDGE
+    };
+    let t = (from.abs() / (spread * shift.abs()).max(1.0)).min(1.0);
+    shift * (1.0 - t * t) * (1.0 - t * t)
+}
+
+/// The curves of `lines` that can have an inlet at a texel in `bin`: those
+/// near the bins of the `inlet_ring` around it. `texel` is the angle of one
+/// texel step.
+pub(crate) fn inlet_curves(
+    stamp: &Stamp,
+    lines: &ChannelLines,
+    bin: usize,
+    texel: f64,
+) -> Vec<u32> {
+    let ring = inlet_ring(stamp, lines.largest_area(), lines.bin_angle(), texel);
+    let mut near = lines.ring_curves(bin, ring);
+    // A texel of the bin is less than one bin angle from its center. A curve
+    // farther from the center than that and its widest inlet has no inlet
+    // in the bin.
+    let center = lines.bin_center(bin);
+    let reference = inlet_reference(stamp);
+    near.retain(|&k| {
+        let curve = &lines.curves()[k as usize];
+        let widest = curve.areas.into_iter().fold(0.0, f64::max);
+        let reach = inlet_width(&stamp.inlet, widest, reference, texel) * inlet_reach(stamp);
+        curve.nearest(center).0 <= reach + lines.bin_angle()
+    });
+    near
+}
+
+/// The target level of a coastline stamp with the inlets of the curves
+/// `near` of `lines` at the texel at `p`. Each curve gives a floor and a
+/// weight. The lowest floor is the new start level, and the largest weight
+/// fades the noise. With no lines, it is `coast_level`. `texel` is the
+/// angle of one texel step.
+pub(crate) fn coast_target(
+    start: f64,
+    sea: f64,
+    value: f64,
+    stamp: &Stamp,
+    lines: Option<(&ChannelLines, &[u32])>,
+    p: V3,
+    texel: f64,
+) -> f64 {
+    let Some((lines, near)) = lines else {
+        return coast_level(start, sea, value, stamp);
+    };
+    let inlet = &stamp.inlet;
+    let fjord = inlet.kind == InletKind::Fjord;
+    let reference = inlet_reference(stamp);
+    let (mut floor, mut most, mut halo) = (start, 0.0f64, 0.0f64);
+    // The noise of the walls, only where a fjord reaches.
+    let mut wall = None;
+    for curve in near.iter().map(|&k| &lines.curves()[k as usize]) {
+        let (d, [level, area, _]) = curve.nearest(p);
+        let size = channel_size(area);
+        let width = inlet_width(inlet, area, reference, texel);
+        // 1 at the mouth and 0 where the river is `reach` above the sea.
+        let k = 1.0 - smoothstep(level - sea, 0.0, (inlet.reach * size).max(1.0));
+        let (bottom, weight) = if fjord {
+            if k <= 0.0 {
+                continue;
+            }
+            // The fjord narrows to its head.
+            let width = width * (FJORD_HEAD + (1.0 - FJORD_HEAD) * k.sqrt());
+            halo = halo.max(k * (1.0 - smoothstep(d, 0.0, FJORD_HALO * width)));
+            if d >= (1.0 + FJORD_WALL) * width {
+                continue;
+            }
+            let wall = *wall.get_or_insert_with(|| fjord_wall(p, stamp));
+            let d = d + FJORD_WALL * width * wall;
+            let across = 1.0 - smoothstep(d, 0.6 * width, width);
+            let bottom = level - (level - sea + inlet.depth * size) * k;
+            (bottom, across * (2.0 * k).min(1.0))
+        } else {
+            let t = (d / width).min(1.0);
+            let across = (1.0 - t * t) * (1.0 - t * t);
+            (sea - inlet.depth * size, across * k)
+        };
+        floor = floor.min(start - (start - bottom).max(0.0) * weight);
+        most = most.max(weight);
+    }
+    // The coast noise is larger near the mouth of a fjord.
+    let islands = 1.0 + (FJORD_ISLANDS - 1.0) * halo;
+    floor
+        + coast_change(
+            floor,
+            sea,
+            coast_shift(value, stamp) * islands * (1.0 - most),
+        )
+}
+
+/// The drained area where the inlets of a stamp have their width, in
+/// steradians.
+fn inlet_reference(stamp: &Stamp) -> f64 {
+    stamp.channel.reference * INLET_REFERENCE_KM2 / REFERENCE_AREA_KM2
+}
+
+/// The width of the inlet of a river that drains `area` steradians, in
+/// radians. It is one texel step `texel` at least.
+fn inlet_width(inlet: &Inlet, area: f64, reference: f64, texel: f64) -> f64 {
+    let grow = (area.max(0.0) / reference)
+        .powf(0.25)
+        .max(INLET_LEAST_WIDTH);
+    (inlet.width * grow).max(texel)
+}
+
+/// The number of bins around the bin of a texel that hold each curve whose
+/// inlet reaches the texel. `largest` is the largest drained area of the
+/// lines, and `bin` is the angle of one bin.
+pub(crate) fn inlet_ring(stamp: &Stamp, largest: f64, bin: f64, texel: f64) -> usize {
+    if bin <= 0.0 {
+        return 0;
+    }
+    let widest = inlet_width(&stamp.inlet, largest, inlet_reference(stamp), texel);
+    (widest * inlet_reach(stamp) / (bin * SMALLEST_STEP)).ceil() as usize + 1
+}
+
+/// The distance from a curve where its inlet has an effect, as a multiple
+/// of the width. A fjord has a halo of islands around it.
+fn inlet_reach(stamp: &Stamp) -> f64 {
+    if stamp.inlet.kind == InletKind::Fjord {
+        FJORD_HALO
+    } else {
+        1.0
+    }
+}
+
+/// The width of a fjord at its head, as a part of its width at the mouth.
+pub const FJORD_HEAD: f64 = 0.15;
+
+/// The largest move of the walls of a fjord by their noise, as a part of
+/// the width.
+pub const FJORD_WALL: f64 = 0.45;
+
+/// The number of octaves of the noise of the walls of a fjord.
+pub const FJORD_WALL_OCTAVES: u32 = 4;
+
+/// The size of the largest features of the noise of the walls of a fjord,
+/// as a multiple of `Inlet::width`.
+pub const FJORD_WALL_SCALE: f64 = 2.0;
+
+/// The salt of the seed of the noise of the walls of a fjord.
+const FJORD_WALL_SALT: u32 = 0x5f3a_c71d;
+
+/// The distance of the edge of the halo of islands around a fjord, as a
+/// multiple of its width.
+pub const FJORD_HALO: f64 = 3.0;
+
+/// The largest factor of the size of the coast noise in the halo of a
+/// fjord at its mouth.
+pub const FJORD_ISLANDS: f64 = 3.0;
+
+/// The noise of the walls of the fjords of a stamp at `p`, from -1 to 1.
+pub(crate) fn fjord_wall(p: V3, stamp: &Stamp) -> f64 {
+    let wall = Stamp {
+        scale: FJORD_WALL_SCALE * stamp.inlet.width,
+        seed: stamp.seed ^ FJORD_WALL_SALT,
+        ridged: false,
+        invert: false,
+        grain: 0.0,
+        ..*stamp
+    };
+    fractal_with(p, &wall, FJORD_WALL_OCTAVES, COAST_GAIN)
+}
+
+/// The channel lines and the bin of texel `x`, `y` of a face with
+/// `face_size` texels along one side, at direction `p`. The window comes
+/// first where it covers the texel. With `straight`, the lines are the
+/// straightened lines.
+fn lines_at<'a>(
+    channels: Option<&'a ChannelMap>,
+    window: Option<&'a ChannelWindow>,
+    (face, x, y, face_size): (usize, usize, usize, usize),
+    p: V3,
+    straight: bool,
+) -> Option<(&'a ChannelLines, usize)> {
+    let in_window = window.and_then(|channels| {
+        let window = channels.window();
+        let (u, v) = if window.face == face {
+            window.channel_of_texel(x as i64, y as i64)
+        } else {
+            window.channel_of_dir(p)?
+        };
+        if !window.covers(u, v) {
+            return None;
+        }
+        let lines = if straight {
+            channels.straight_lines()
+        } else {
+            channels.lines()
+        };
+        Some((lines, lines.window_bin(0.5 * (u + 0.5), 0.5 * (v + 0.5))?))
+    });
+    in_window.or_else(|| {
+        let channels = channels?;
+        let lines = if straight {
+            channels.straight_lines()
+        } else {
+            channels.lines()
+        };
+        Some((lines, lines.texel_bin(face, x, y, face_size)?))
+    })
+}
+
 /// The number of octaves of the noise mode on a face with `n` texels along
 /// one side. The smallest octave has features of 2 texel steps or more.
 pub(crate) fn noise_octaves(scale: f64, n: usize) -> u32 {
+    octaves_to(scale, n, NOISE_OCTAVES)
+}
+
+/// The number of octaves of a stamp of `mode`, as `noise_octaves` gives
+/// them. The coastline mode has up to `COAST_OCTAVES`.
+pub(crate) fn mode_octaves(mode: Mode, scale: f64, n: usize) -> u32 {
+    match mode {
+        Mode::Coastline => octaves_to(scale, n, COAST_OCTAVES),
+        _ => noise_octaves(scale, n),
+    }
+}
+
+fn octaves_to(scale: f64, n: usize, most: u32) -> u32 {
     let step = FRAC_PI_2 / n as f64;
     let count = (scale / (2.0 * step)).log2().floor() as i64 + 1;
-    count.clamp(1, i64::from(NOISE_OCTAVES)) as u32
+    count.clamp(1, i64::from(most)) as u32
 }
 
 /// The fractal noise of a noise stamp at a unit direction, from -1 to 1. It
@@ -2141,6 +2741,12 @@ pub(crate) fn noise_octaves(scale: f64, n: usize) -> u32 {
 /// octave is folded at zero, so its value is high where the noise is near
 /// zero. The inverted ridged noise is the ridged noise times -1.
 pub(crate) fn fractal(p: V3, stamp: &Stamp, octaves: u32) -> f64 {
+    fractal_with(p, stamp, octaves, 0.5)
+}
+
+/// The fractal noise of `fractal`, where the weight of each octave is `gain`
+/// times the weight of the one before it.
+pub(crate) fn fractal_with(p: V3, stamp: &Stamp, octaves: u32, gain: f64) -> f64 {
     let p = match grain_axis(stamp) {
         Some(axis) => {
             // The part of `p` in the plane of the great circle shrinks, and
@@ -2162,7 +2768,7 @@ pub(crate) fn fractal(p: V3, stamp: &Stamp, octaves: u32) -> f64 {
         sum += weight * v;
         total += weight;
         size *= 0.5;
-        weight *= 0.5;
+        weight *= gain;
     }
     if stamp.ridged && stamp.invert {
         -sum / total
@@ -2373,6 +2979,7 @@ mod tests {
             grain: 0.0,
             channel: ChannelShape::default(),
             invert: false,
+            inlet: Inlet::default(),
             limits: Limits::default(),
         }
     }
@@ -4037,9 +4644,15 @@ mod tests {
             Mode::Warp,
             Mode::Push,
             Mode::Noise,
+            Mode::Coastline,
         ];
         for mode in modes {
-            let mut map = Heightmap::with_tile_size(64, 16, 20_000);
+            // The coastline mode changes only ground near sea level.
+            let base = match mode {
+                Mode::Coastline => Elevation::default().sea_level(),
+                _ => 20_000,
+            };
+            let mut map = Heightmap::with_tile_size(64, 16, base);
             // A hill gives the smooth mode a slope.
             assert!(stroke(&mut map, raise(center, 0.1)));
             let before = texels(&map);
@@ -5201,6 +5814,494 @@ mod tests {
                 assert!(changed > 1000, "{place}: {changed}");
             }
         }
+    }
+
+    /// A coastline stamp with a band of 300 meters, on a face with `n` texels
+    /// along one side.
+    fn coast_stamp(n: usize, center: V3) -> Stamp {
+        let band = 300.0 / Elevation::default().meters_per_level();
+        Stamp {
+            mode: Mode::Coastline,
+            strength: band,
+            lower: band,
+            seed: 7,
+            ..raise(center, 0.2)
+        }
+        .with_scale_for(n)
+    }
+
+    impl Stamp {
+        /// The stamp with features of 16 texel steps on a face with `n`
+        /// texels along one side.
+        fn with_scale_for(self, n: usize) -> Stamp {
+            Stamp {
+                scale: 16.0 * FRAC_PI_2 / n as f64,
+                ..self
+            }
+        }
+    }
+
+    #[test]
+    fn a_coastline_stamp_moves_each_texel_to_its_target() {
+        let n = 256;
+        for (place, center) in warp_places() {
+            let mut map = ground_at(n, 20.0);
+            let old = f64::from(map.get(0, 0, 0));
+            let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+            let stamp = coast_stamp(n, center);
+            let plan = map.stamp_plan(&stamp);
+            let octaves = noise_octaves(plan.stamp.scale, n);
+            map.stamp(&stamp);
+            let (mut land, mut water) = (0, 0);
+            for (face, x, y) in plan_texels(&plan) {
+                let falloff = Falloff::new(face, &plan.stamp, n);
+                let amount = falloff.texel(x, y, &map.flat).unwrap_or(0.0);
+                let p = map.texel_dir(face, x, y);
+                let target = coast_level(
+                    old,
+                    sea,
+                    fractal_with(p, &plan.stamp, octaves, plan.stamp.relief),
+                    &plan.stamp,
+                );
+                let expected = (old + (target - old) * amount.min(1.0)).round();
+                let level = f64::from(map.get(face, x as i64, y as i64));
+                assert_eq!(level, expected, "{place}: {face} {x} {y}");
+                if amount >= 1.0 {
+                    land += usize::from(level >= sea);
+                    water += usize::from(level < sea);
+                }
+            }
+            // The coast gets new land and new sea.
+            assert!(land > 100 && water > 100, "{place}: {land} {water}");
+        }
+    }
+
+    #[test]
+    fn a_coastline_stamp_leaves_high_land_and_the_deep_floor() {
+        let n = 128;
+        let center = lonlat_to_dir(10.0, 10.0);
+        for meters in [601.0, 2000.0, -601.0, -4000.0] {
+            let mut map = ground_at(n, meters);
+            let before = all_levels(&map);
+            assert!(!stroke(&mut map, coast_stamp(n, center)), "{meters}");
+            assert!(all_levels(&map) == before, "{meters}");
+        }
+    }
+
+    /// The stamp of `coast_stamp` moves the shore by 300 m at most. Land
+    /// higher than that does not rise, and sea floor deeper than that does
+    /// not drop.
+    #[test]
+    fn a_coastline_stamp_does_not_raise_the_land_behind_the_coast() {
+        let n = 128;
+        let center = lonlat_to_dir(10.0, 10.0);
+        for meters in [301.0, 450.0, 599.0, -301.0, -450.0, -599.0] {
+            let mut map = ground_at(n, meters);
+            let old = map.get(0, 0, 0);
+            map.stamp(&coast_stamp(n, center));
+            let levels = all_levels(&map);
+            if meters > 0.0 {
+                assert!(levels.iter().all(|&l| l <= old), "{meters}");
+            } else {
+                assert!(levels.iter().all(|&l| l >= old), "{meters}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_coastline_stroke_does_not_add_up() {
+        let n = 128;
+        let stamp = Stamp {
+            flow: 0.3,
+            ..coast_stamp(n, lonlat_to_dir(10.0, 10.0))
+        };
+        let mut map = ground_at(n, 20.0);
+        let start = f64::from(map.get(0, 0, 0));
+        let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+        let plan = map.stamp_plan(&stamp);
+        let octaves = noise_octaves(plan.stamp.scale, n);
+        map.begin_stroke();
+        for _ in 0..100 {
+            map.stamp(&stamp);
+        }
+        assert!(map.end_stroke());
+        // Each texel is between its start and its target.
+        let mut reached = 0;
+        for (face, x, y) in plan_texels(&plan) {
+            let p = map.texel_dir(face, x, y);
+            let target = coast_level(
+                start,
+                sea,
+                fractal_with(p, &plan.stamp, octaves, plan.stamp.relief),
+                &plan.stamp,
+            );
+            let level = f64::from(map.get(face, x as i64, y as i64));
+            let (low, high) = (start.min(target), start.max(target));
+            assert!((low - 1.0..=high + 1.0).contains(&level), "{face} {x} {y}");
+            reached += usize::from((level - target).abs() <= 1.0 && level != start);
+        }
+        assert!(reached > 100, "{reached}");
+    }
+
+    /// Inlets that reach far up the valley of `valley`, about two texels
+    /// wide.
+    fn test_inlet(kind: InletKind) -> Inlet {
+        let level = Elevation::default().meters_per_level();
+        Inlet {
+            kind,
+            width: 0.008,
+            depth: 200.0 / level,
+            reach: 3000.0 / level,
+        }
+    }
+
+    /// A coastline stamp with inlets on `valley`, centered on the river at
+    /// longitude `lon`.
+    fn inlet_stamp(kind: InletKind, lon: f64, radius: f64) -> Stamp {
+        Stamp {
+            inlet: test_inlet(kind),
+            radius,
+            ..coast_stamp(256, lonlat_to_dir(lon, RIVER_LAT))
+        }
+    }
+
+    /// The target of each texel of a coastline stamp on `map`, from the
+    /// levels in `start` and the rivers of `map`.
+    fn coast_targets(map: &Heightmap, stamp: &Stamp, start: &[u16]) -> Vec<(usize, f64)> {
+        let n = map.face_size();
+        let plan = map.stamp_plan(stamp);
+        let octaves = noise_octaves(plan.stamp.scale, n);
+        let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+        let channels = map.channels().map(|c| &**c);
+        let window = map.window().map(|w| &**w);
+        let mut targets = Vec::new();
+        for (face, x, y) in plan_texels(&plan) {
+            assert_eq!(face, 0, "the stamp is on face 0");
+            let p = map.texel_dir(face, x, y);
+            let value = fractal_with(p, &plan.stamp, octaves, plan.stamp.relief);
+            let texel = FRAC_PI_2 / n as f64;
+            let fjord = stamp.inlet.kind == InletKind::Fjord;
+            let lines = lines_at(channels, window, (face, x, y, n), p, fjord);
+            let near = lines.map(|(l, bin)| (l, inlet_curves(&plan.stamp, l, bin, texel)));
+            let lines = near.as_ref().map(|(l, near)| (*l, &near[..]));
+            let start = f64::from(start[y * n + x]);
+            let target = coast_target(start, sea, value, &plan.stamp, lines, p, texel);
+            targets.push((y * n + x, target));
+        }
+        targets
+    }
+
+    #[test]
+    fn a_coastline_stamp_with_no_inlets_or_no_rivers_keeps_its_result() {
+        let stamp = inlet_stamp(InletKind::None, -28.0, 0.2);
+        let mut plain = valley_land(256);
+        plain.stamp(&stamp);
+        let mut none = valley();
+        none.stamp(&stamp);
+        assert!(face_levels(&none) == face_levels(&plain));
+        for kind in [InletKind::Ria, InletKind::Fjord] {
+            let mut map = valley();
+            map.set_channels(None);
+            map.stamp(&Stamp {
+                inlet: test_inlet(kind),
+                ..stamp
+            });
+            assert!(face_levels(&map) == face_levels(&plain), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_coastline_stamp_with_inlets_moves_each_texel_to_its_target() {
+        let n = 256;
+        for kind in [InletKind::Ria, InletKind::Fjord] {
+            let mut map = valley();
+            let before = face_levels(&map);
+            let stamp = inlet_stamp(kind, -25.0, 0.2);
+            let targets = coast_targets(&map, &stamp, &before);
+            let plan = map.stamp_plan(&stamp);
+            let falloff = Falloff::new(0, &plan.stamp, n);
+            map.stamp(&stamp);
+            let after = face_levels(&map);
+            let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+            let mut cut = 0;
+            for (i, target) in targets {
+                let amount = falloff.texel(i % n, i / n, &map.flat).unwrap_or(0.0);
+                let old = f64::from(before[i]);
+                let expected = (old + (target - old) * amount.min(1.0)).round();
+                assert_eq!(f64::from(after[i]), expected, "{kind:?} {i}");
+                cut += usize::from(old > sea && f64::from(after[i]) < sea);
+            }
+            assert!(cut > 3, "{kind:?}: {cut}");
+        }
+    }
+
+    #[test]
+    fn a_held_coastline_stroke_with_inlets_does_not_pass_its_target() {
+        for kind in [InletKind::Ria, InletKind::Fjord] {
+            let mut map = valley();
+            let start = face_levels(&map);
+            let stamp = Stamp {
+                flow: 0.3,
+                ..inlet_stamp(kind, -25.0, 0.2)
+            };
+            let targets = coast_targets(&map, &stamp, &start);
+            map.begin_stroke();
+            for _ in 0..100 {
+                map.stamp(&stamp);
+            }
+            assert!(map.end_stroke());
+            let after = face_levels(&map);
+            let mut reached = 0;
+            for (i, target) in targets {
+                let (old, level) = (f64::from(start[i]), f64::from(after[i]));
+                let (low, high) = (old.min(target), old.max(target));
+                assert!((low - 1.0..=high + 1.0).contains(&level), "{kind:?} {i}");
+                reached += usize::from((level - target).abs() <= 1.0 && level != old);
+            }
+            assert!(reached > 100, "{kind:?}: {reached}");
+        }
+    }
+
+    #[test]
+    fn new_rivers_in_a_coastline_stroke_change_nothing() {
+        let stamp = Stamp {
+            flow: 0.3,
+            ..inlet_stamp(InletKind::Fjord, -25.0, 0.2)
+        };
+        let mut kept = valley();
+        let mut changed = valley();
+        let mut plain = valley();
+        plain.set_channels(None);
+        for map in [&mut kept, &mut changed, &mut plain] {
+            map.begin_stroke();
+            map.stamp(&stamp);
+        }
+        changed.set_channels(None);
+        for map in [&mut kept, &mut changed, &mut plain] {
+            for _ in 0..5 {
+                map.stamp(&stamp);
+            }
+            map.end_stroke();
+        }
+        assert!(face_levels(&kept) != face_levels(&valley()));
+        assert!(face_levels(&changed) == face_levels(&kept));
+        assert!(face_levels(&changed) != face_levels(&plain));
+    }
+
+    #[test]
+    fn fjords_follow_the_straightened_lines_and_rias_do_not() {
+        let land = valley_land(256);
+        let lines = || channel_map(&CoarseHeights::new(&land), 6371.0);
+        let full = Arc::new(lines());
+        let bare = Arc::new(lines().without_straight_lines());
+        for kind in [InletKind::Ria, InletKind::Fjord] {
+            let stamp = inlet_stamp(kind, -25.0, 0.2);
+            let after = |channels: Option<Arc<ChannelMap>>| {
+                let mut map = valley_land(256);
+                map.set_channels(channels);
+                map.stamp(&stamp);
+                face_levels(&map)
+            };
+            let (with, without) = (after(Some(full.clone())), after(Some(bare.clone())));
+            match kind {
+                InletKind::Fjord => {
+                    assert!(with != without);
+                    assert!(without == after(None));
+                }
+                _ => assert!(with == without),
+            }
+        }
+    }
+
+    #[test]
+    fn inlets_read_the_window_where_it_covers_the_texel() {
+        for kind in [InletKind::Ria, InletKind::Fjord] {
+            inlets_read_the_window(kind);
+        }
+    }
+
+    fn inlets_read_the_window(kind: InletKind) {
+        let mut with = valley_with_window(48);
+        let mut without = valley_with_window(48);
+        without.set_window(None);
+        let before = face_levels(&with);
+        let stamp = inlet_stamp(kind, 0.0, 0.3);
+        let targets = coast_targets(&with, &stamp, &before);
+        with.stamp(&stamp);
+        without.stamp(&stamp);
+        let (a, b) = (face_levels(&with), face_levels(&without));
+        let window = with.window().expect("the map has a window").window();
+        let mut inside = 0;
+        for (i, (a, b)) in a.iter().zip(&b).enumerate() {
+            let (u, v) = window.channel_of_texel((i % 256) as i64, (i / 256) as i64);
+            if window.covers(u, v) {
+                inside += usize::from(a != b);
+            } else {
+                assert_eq!(a, b, "texel {i}");
+            }
+        }
+        assert!(inside > 20, "{inside}");
+        // Each texel in the full part of the brush is at its target.
+        let plan = with.stamp_plan(&stamp);
+        let falloff = Falloff::new(0, &plan.stamp, 256);
+        for (i, target) in targets {
+            if falloff.texel(i % 256, i / 256, &with.flat) >= Some(1.0) {
+                assert_eq!(f64::from(a[i]), target.round(), "texel {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn one_undo_step_takes_back_a_coastline_stroke_with_inlets() {
+        let mut map = valley();
+        let before = face_levels(&map);
+        map.begin_stroke();
+        for lon in [-28.0, -26.0, -24.0] {
+            map.stamp(&inlet_stamp(InletKind::Ria, lon, 0.1));
+        }
+        assert!(map.end_stroke());
+        assert!(face_levels(&map) != before);
+        assert!(map.undo());
+        assert!(face_levels(&map) == before);
+    }
+
+    /// The texels of face 0 that a coastline stamp with a change of one
+    /// level takes from land to the sea, and those that it lowers from more
+    /// than 300 meters above sea level.
+    fn inlet_cuts(kind: InletKind, lon: f64) -> (usize, usize) {
+        let mut map = valley();
+        let before = face_levels(&map);
+        map.stamp(&Stamp {
+            strength: 1.0,
+            lower: 1.0,
+            ..inlet_stamp(kind, lon, 0.2)
+        });
+        let sea = Elevation::default().level(SEA_LEVEL);
+        let high = Elevation::default().level(300.0);
+        let pairs = before.iter().zip(face_levels(&map));
+        let (mut flooded, mut cut) = (0, 0);
+        for (&old, new) in pairs {
+            flooded += usize::from(old >= sea && new < sea);
+            cut += usize::from(old > high && new < old);
+        }
+        (flooded, cut)
+    }
+
+    #[test]
+    fn inlets_take_the_ground_at_a_river_mouth_below_sea_level() {
+        assert_eq!(inlet_cuts(InletKind::None, -28.0), (0, 0));
+        for kind in [InletKind::Ria, InletKind::Fjord] {
+            let (flooded, _) = inlet_cuts(kind, -28.0);
+            assert!(flooded > 3, "{kind:?}: {flooded}");
+        }
+    }
+
+    #[test]
+    fn a_fjord_cuts_ground_above_the_band() {
+        assert_eq!(inlet_cuts(InletKind::None, -15.0), (0, 0));
+        let (_, cut) = inlet_cuts(InletKind::Fjord, -15.0);
+        assert!(cut > 10, "{cut}");
+    }
+
+    /// Land 20 m above sea level on faces of 128 texels in tiles of 32, with
+    /// sea on the texels of face 0 with `x` below 16.
+    fn coast_ground() -> Heightmap {
+        let e = Elevation::default();
+        let mut map = Heightmap::with_tile_size(128, 32, e.level(20.0));
+        for y in 0..128 {
+            for x in 0..16 {
+                map.set(0, x, y, e.level(-100.0));
+            }
+        }
+        map
+    }
+
+    /// Sets the texels of a rectangle of a face to `meters`.
+    fn set_block(map: &mut Heightmap, face: usize, rect: TexelRect, meters: f64) {
+        let level = Elevation::default().level(meters);
+        for y in rect.y0..rect.y1 {
+            for x in rect.x0..rect.x1 {
+                map.set(face, x, y, level);
+            }
+        }
+    }
+
+    fn block(x0: usize, y0: usize, x1: usize, y1: usize) -> TexelRect {
+        TexelRect { x0, y0, x1, y1 }
+    }
+
+    #[test]
+    fn a_hole_inland_goes_back_to_sea_level_and_new_water_at_the_sea_stays() {
+        let mut map = coast_ground();
+        let e = Elevation::default();
+        map.begin_stroke();
+        // A hole far from the sea, and a bay that joins the sea.
+        set_block(&mut map, 0, block(60, 60, 66, 64), -10.0);
+        set_block(&mut map, 0, block(16, 30, 24, 34), -10.0);
+        let rects = map.fill_coast_holes();
+        assert!(!rects.is_empty());
+        assert_eq!(map.get(0, 62, 62), e.level(SEA_LEVEL));
+        assert_eq!(map.get(0, 20, 32), e.level(-10.0));
+        // One undo step takes back the stroke and the fill.
+        assert!(map.end_stroke());
+        assert!(map.undo());
+        assert!(all_levels(&map) == all_levels(&coast_ground()));
+    }
+
+    #[test]
+    fn a_lake_from_before_the_stroke_stays() {
+        let mut map = coast_ground();
+        let e = Elevation::default();
+        set_block(&mut map, 0, block(80, 80, 90, 90), -30.0);
+        map.begin_stroke();
+        // New water at the edge of the lake.
+        set_block(&mut map, 0, block(90, 84, 94, 86), -5.0);
+        map.fill_coast_holes();
+        assert_eq!(map.get(0, 85, 85), e.level(-30.0));
+        assert_eq!(map.get(0, 92, 85), e.level(-5.0));
+        map.end_stroke();
+    }
+
+    #[test]
+    fn the_fill_crosses_a_face_edge() {
+        let mut map = coast_ground();
+        let e = Elevation::default();
+        // The texel of the next face beside texel 127, 40 of face 0.
+        let (face, x, y) = map.neighbor(0, 128, 40);
+        assert_ne!(face, 0);
+        map.begin_stroke();
+        map.set(0, 127, 40, e.level(-10.0));
+        map.set(face, x, y, e.level(-10.0));
+        map.fill_coast_holes();
+        assert_eq!(map.get(0, 127, 40), e.level(SEA_LEVEL));
+        assert_eq!(map.texel(face, x, y), e.level(SEA_LEVEL));
+        map.end_stroke();
+
+        // New water beside water of the next face stays.
+        let mut map = coast_ground();
+        let next = |map: &Heightmap| map.neighbor(0, 128, 70);
+        let (face, x, y) = next(&map);
+        map.set(face, x, y, e.level(-100.0));
+        map.begin_stroke();
+        map.set(0, 127, 70, e.level(-10.0));
+        map.fill_coast_holes();
+        assert_eq!(map.get(0, 127, 70), e.level(-10.0));
+        map.end_stroke();
+    }
+
+    #[test]
+    fn a_stroke_with_no_holes_has_no_fill() {
+        let mut map = coast_ground();
+        map.begin_stroke();
+        set_block(&mut map, 0, block(16, 30, 24, 34), -10.0);
+        set_block(&mut map, 0, block(60, 60, 66, 64), 50.0);
+        let before = all_levels(&map);
+        assert!(map.fill_coast_holes().is_empty());
+        assert!(all_levels(&map) == before);
+        map.end_stroke();
+        // Outside a stroke, nothing changes.
+        set_block(&mut map, 0, block(60, 60, 66, 64), -10.0);
+        assert!(map.fill_coast_holes().is_empty());
     }
 
     /// The number of texels that a stamp raises and the number that it

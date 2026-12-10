@@ -7,19 +7,21 @@
 //! The textures hold only the tiles that have a level other than the base
 //! level. `tiles.rs` has the pool of the tiles.
 
+use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 use std::num::NonZeroU64;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::abyssal::AbyssalPlan;
 use crate::bands::SEA_LEVEL;
-use crate::channel::{ChannelBuffers, ChannelLines, ChannelShape};
-use crate::cube::{Elevation, FACES};
+use crate::channel::{CURVE_FLOATS, ChannelBuffers, ChannelLines, ChannelShape, WINDOW_BIN_CELLS};
+use crate::cube::{Elevation, FACES, face_dir, unwarp};
 use crate::erode::{ErodeGrid, ErodeStep};
 use crate::flow::{ChannelMap, ChannelWindow, CoarseHeights, WINDOW_CELLS, Window};
 use crate::heightmap::{
-    Limits, Mode, NOISE_RELIEF_M, StampPlan, TILE_SIZE, TexelRect, grain_axis, noise_octaves,
+    Inlet, InletKind, Limits, Mode, NOISE_RELIEF_M, Stamp, StampPlan, TILE_SIZE, TexelRect,
+    grain_axis, inlet_curves, inlet_ring, mode_octaves,
 };
 use crate::hotspot::HotspotPlan;
 use crate::line::{LINE_SEGMENTS, LinePlan, REACH};
@@ -126,11 +128,28 @@ struct FaceStamp {
     /// for a stamp without grain.
     grain_axis: [f32; 3],
     grain: f32,
+    /// The inlets of the coastline mode: 0 for none, 1 for rias, and 2 for
+    /// fjords, then the width, the depth, and the reach.
+    inlet: u32,
+    inlet_width: f32,
+    inlet_depth: f32,
+    inlet_reach: f32,
+    /// The `inlet_ring` of the channel lines and of the window lines.
+    inlet_rings: [u32; 2],
+    pad: [u32; 2],
 }
 
 impl FaceStamp {
-    fn new(size: u32, face: usize, rect: TexelRect, plan: &StampPlan) -> FaceStamp {
+    fn new(
+        size: u32,
+        face: usize,
+        rect: TexelRect,
+        plan: &StampPlan,
+        scales: [(f64, f64); 2],
+    ) -> FaceStamp {
         let stamp = &plan.stamp;
+        let texel = FRAC_PI_2 / f64::from(size);
+        let rings = scales.map(|(largest, bin)| inlet_ring(stamp, largest, bin, texel) as u32);
         let axis = face / 2;
         let sign = if face.is_multiple_of(2) { 1.0 } else { -1.0 };
         let depth = stamp.center[axis] * sign;
@@ -159,7 +178,7 @@ impl FaceStamp {
             relief: stamp.relief.clamp(0.0, 1.0) as f32,
             relief_span: f32::from(plan.elevation.level(SEA_LEVEL + NOISE_RELIEF_M))
                 - f32::from(plan.elevation.level(SEA_LEVEL)),
-            octaves: noise_octaves(stamp.scale, size as usize),
+            octaves: mode_octaves(stamp.mode, stamp.scale, size as usize),
             lower: stamp.lower as f32,
             grain_axis: grain_axis(stamp).map_or([0.0; 3], |a| a.map(|c| c as f32)),
             grain: if grain_axis(stamp).is_some() {
@@ -167,6 +186,16 @@ impl FaceStamp {
             } else {
                 0.0
             },
+            inlet: match stamp.inlet.kind {
+                InletKind::None => 0,
+                InletKind::Ria => 1,
+                InletKind::Fjord => 2,
+            },
+            inlet_width: stamp.inlet.width as f32,
+            inlet_depth: stamp.inlet.depth as f32,
+            inlet_reach: stamp.inlet.reach as f32,
+            inlet_rings: rings,
+            pad: [0; 2],
         }
     }
 }
@@ -216,6 +245,14 @@ struct Uniforms {
     /// the lowest level of land and the highest level of the sea after the
     /// stroke in the other two, and the other passes get 0.
     elevation: [f32; 4],
+    /// The first curve and the first index number of the straightened
+    /// lines in the buffers of the channel lines, then the same in the
+    /// buffers of the window lines.
+    straight: [u32; 4],
+    /// The place of the table of the inlet curves of the bins of the pass in
+    /// the buffer of the window index, for the channel lines and for the
+    /// window lines. `NO_TABLE` is no table.
+    inlet_tables: [u32; 4],
     stamps: [FaceStamp; GROUP_STAMPS],
 }
 
@@ -252,6 +289,11 @@ struct Bind {
     lines: [[wgpu::Buffer; 2]; 3],
     /// The `bin_side` of each of those lines.
     sides: [u32; 3],
+    /// The largest drained area and the bin angle of each of those lines.
+    scales: [(f64, f64); 3],
+    /// The first curve and the first index number of the straightened
+    /// lines after each of those lines.
+    straight: [[u32; 2]; 3],
 }
 
 /// The resources of the stamp bind group that do not change.
@@ -471,6 +513,39 @@ struct State {
     scratch: [Option<Scratch>; BRUSH_FACES],
 }
 
+/// The number of 32-bit numbers after the window lines in the buffer of the
+/// window index, for the tables of the inlet curves of the passes of a
+/// batch.
+const INLET_TABLE_WORDS: usize = 1 << 21;
+
+/// The most stamps in a group of coastline stamps with inlets.
+const INLET_GROUP_STAMPS: usize = 8;
+
+/// The place of no table of inlet curves. A pass with no table reads the
+/// bins of the `inlet_ring` around each texel.
+const NO_TABLE: u32 = u32::MAX;
+
+/// The most numbers of the lists of inlet curves that `Inlets` keeps.
+const INLET_CACHE_WORDS: usize = 1 << 23;
+
+/// The river lines that the inlets of the coastline mode read on the CPU,
+/// to make the list of the curves of each bin, and those lists.
+#[derive(Default)]
+struct Inlets {
+    channels: Option<Arc<ChannelMap>>,
+    /// The window, its lines, and its straightened lines.
+    window: Option<(Window, ChannelLines, ChannelLines)>,
+    /// The inlets and the reference area of the lists.
+    key: Option<(Inlet, f64)>,
+    /// The `inlet_curves` of each bin, by the set of lines (0 for the
+    /// channel lines, 1 for the window lines) and the bin.
+    lists: HashMap<(usize, usize), Vec<u32>>,
+    /// The numbers in `lists`.
+    words: usize,
+    /// The numbers of the tables of the batch.
+    used: usize,
+}
+
 /// The tiles of a heightmap in a pool of textures, and the brush pipeline.
 pub struct GpuHeightmap {
     device: wgpu::Device,
@@ -519,6 +594,9 @@ pub struct GpuHeightmap {
     margin_field: wgpu::Buffer,
     margin_field_id: AtomicU64,
     used_margin_passes: AtomicU32,
+    inlets: Mutex<Inlets>,
+    /// The place after the window lines in the buffer of the window index.
+    table_base: AtomicU32,
 }
 
 fn extent(rect: TexelRect) -> wgpu::Extent3d {
@@ -838,11 +916,22 @@ impl GpuHeightmap {
             ],
         };
         let empty = ChannelLines::empty().to_gpu();
-        let lines = std::array::from_fn(|_| lines_buffers(device, &empty));
+        let lines = std::array::from_fn(|slot| {
+            if slot == 1 {
+                let mut index = empty.index.clone();
+                index.resize(index.len() + INLET_TABLE_WORDS, 0);
+                let curves = empty.curves.clone();
+                lines_buffers(device, &ChannelBuffers { curves, index })
+            } else {
+                lines_buffers(device, &empty)
+            }
+        });
         let bind = Bind {
             group: bind_parts.group(device, &lines),
             lines,
             sides: [0; 3],
+            scales: [(0.0, 0.0); 3],
+            straight: [[0; 2]; 3],
         };
 
         GpuHeightmap {
@@ -880,6 +969,8 @@ impl GpuHeightmap {
             used_ridge_slots: AtomicU32::new(0),
             volcano_slot_size,
             used_seamount_slots: AtomicU32::new(0),
+            inlets: Mutex::new(Inlets::default()),
+            table_base: AtomicU32::new(empty.index.len() as u32),
         }
     }
 
@@ -897,23 +988,48 @@ impl GpuHeightmap {
 
     /// Writes channel lines to the buffers of slot `slot`: 0 for the channel
     /// map, 1 for the window, and 2 for an erode step. With `None`, the slot
-    /// has no lines. The write runs at the next submit. Larger lines get new
+    /// has no lines. The straightened lines go after the lines, in the same
+    /// buffers. The write runs at the next submit. Larger lines get new
     /// buffers and a new bind group.
-    fn write_lines(&self, queue: &wgpu::Queue, slot: usize, lines: Option<&ChannelLines>) {
+    fn write_lines(
+        &self,
+        queue: &wgpu::Queue,
+        slot: usize,
+        lines: Option<&ChannelLines>,
+        straight: Option<&ChannelLines>,
+    ) {
         let bind = &mut *self.bind();
         let Some(lines) = lines else {
             bind.sides[slot] = 0;
+            bind.scales[slot] = (0.0, 0.0);
             return;
         };
-        let data = lines.to_gpu();
+        let mut data = lines.to_gpu();
+        bind.straight[slot] = [
+            (data.curves.len() / CURVE_FLOATS) as u32,
+            data.index.len() as u32,
+        ];
+        if let Some(straight) = straight {
+            let more = straight.to_gpu();
+            data.curves.extend(more.curves);
+            data.index.extend(more.index);
+        }
         bind.sides[slot] = lines.bin_side() as u32;
+        bind.scales[slot] = (lines.largest_area(), lines.bin_angle());
+        // The buffer of the window index has room for the inlet tables.
+        let tables = if slot == 1 { INLET_TABLE_WORDS } else { 0 };
+        if slot == 1 {
+            self.table_base
+                .store(data.index.len() as u32, Ordering::Relaxed);
+        }
         let [curves, index] = &bind.lines[slot];
         let fits = curves.size() >= (data.curves.len() * 4) as u64
-            && index.size() >= (data.index.len() * 4) as u64;
+            && index.size() >= ((data.index.len() + tables) * 4) as u64;
         if fits {
             queue.write_buffer(curves, 0, bytemuck::cast_slice(&data.curves));
             queue.write_buffer(index, 0, bytemuck::cast_slice(&data.index));
         } else {
+            data.index.resize(data.index.len() + tables, 0);
             bind.lines[slot] = lines_buffers(&self.device, &data);
             bind.group = self.bind_parts.group(&self.device, &bind.lines);
         }
@@ -958,7 +1074,13 @@ impl GpuHeightmap {
     /// Writes the channel map, its lines, and its fill levels. The write runs at the next submit, before the
     /// commands of each encoder in that submit. The size of the map comes
     /// from `ChannelMap::size_for`.
-    pub fn upload_channels(&self, queue: &wgpu::Queue, map: &ChannelMap) {
+    pub fn upload_channels(&self, queue: &wgpu::Queue, map: &Arc<ChannelMap>) {
+        {
+            let inlets = &mut *self.inlets();
+            inlets.channels = Some(map.clone());
+            inlets.lists.clear();
+            inlets.words = 0;
+        }
         let size = self.channels.size();
         assert_eq!(map.size() as u32, size.width, "the channel map size");
         queue.write_texture(
@@ -971,7 +1093,7 @@ impl GpuHeightmap {
             },
             size,
         );
-        self.write_lines(queue, 0, Some(map.lines()));
+        self.write_lines(queue, 0, Some(map.lines()), Some(map.straight_lines()));
         let size = self.fills.size();
         queue.write_texture(
             texels(&self.fills, 0, 0, 0),
@@ -1013,7 +1135,12 @@ impl GpuHeightmap {
                 },
                 size,
             );
-            self.write_lines(queue, 1, Some(channels.lines()));
+            self.write_lines(
+                queue,
+                1,
+                Some(channels.lines()),
+                Some(channels.straight_lines()),
+            );
             let size = self.window_fills.size();
             queue.write_texture(
                 texels(&self.window_fills, 0, 0, 0),
@@ -1026,8 +1153,147 @@ impl GpuHeightmap {
                 size,
             );
         }
+        {
+            let inlets = &mut *self.inlets();
+            inlets.window = window.map(|channels| {
+                let lines = channels.lines().clone();
+                (channels.window(), lines, channels.straight_lines().clone())
+            });
+            inlets.lists.clear();
+            inlets.words = 0;
+        }
         let window = window.map(ChannelWindow::window);
         *self.window.lock().expect("no thread stops with the lock") = window;
+    }
+
+    fn inlets(&self) -> std::sync::MutexGuard<'_, Inlets> {
+        self.inlets.lock().expect("no thread stops with the lock")
+    }
+
+    /// The tables of the inlet curves of the bins that the texels of `rect`
+    /// of `face` read in a coastline pass, for the channel lines and for the
+    /// window lines. A table has the first bin and the number of bins along
+    /// each axis, the start of the list of each bin and the end of the last
+    /// list, and then the lists. The bins have one more bin at each side,
+    /// because a shader can find the next bin at an edge.
+    fn inlet_tables(&self, stamp: &Stamp, face: usize, rect: TexelRect) -> [Option<Vec<u32>>; 2] {
+        let mut tables = [None, None];
+        if stamp.mode != Mode::Coastline || stamp.inlet.kind == InletKind::None {
+            return tables;
+        }
+        let inlets = &mut *self.inlets();
+        let key = Some((stamp.inlet, stamp.channel.reference));
+        if inlets.key != key || inlets.words > INLET_CACHE_WORDS {
+            inlets.key = key;
+            inlets.lists.clear();
+            inlets.words = 0;
+        }
+        let n = self.face_size as usize;
+        let texel = FRAC_PI_2 / n as f64;
+        let straight = stamp.inlet.kind == InletKind::Fjord;
+        let Inlets {
+            channels,
+            window,
+            lists,
+            words,
+            ..
+        } = inlets;
+        // The bins along each axis that the texels of the rectangle are in.
+        let face_bins = channels.as_deref().and_then(|channels| {
+            let lines = if straight {
+                channels.straight_lines()
+            } else {
+                channels.lines()
+            };
+            let side = lines.bin_side();
+            (side > 0).then(|| {
+                let bin = |t: usize| t * side / n;
+                let range = (
+                    bin(rect.x0),
+                    bin(rect.y0),
+                    bin(rect.x1 - 1),
+                    bin(rect.y1 - 1),
+                );
+                (0usize, lines, side, range, face * side * side)
+            })
+        });
+        let window_bins = window.as_ref().and_then(|(window, lines, straight_lines)| {
+            let lines = if straight { straight_lines } else { lines };
+            let side = lines.bin_side();
+            let bin = |c: f64| (0.5 * (c + 0.5) / WINDOW_BIN_CELLS as f64).floor();
+            let mut low = (f64::INFINITY, f64::INFINITY);
+            let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+            let mut add = |(u, v): (f64, f64)| {
+                low = (low.0.min(bin(u)), low.1.min(bin(v)));
+                high = (high.0.max(bin(u)), high.1.max(bin(v)));
+            };
+            if window.face == face {
+                // The place in the window is linear in the texel.
+                for (x, y) in [(rect.x0, rect.y0), (rect.x1 - 1, rect.y1 - 1)] {
+                    add(window.channel_of_texel(x as i64, y as i64));
+                }
+            } else {
+                let flat = |t: usize| unwarp((t as f64 + 0.5) / n as f64 * 2.0 - 1.0);
+                for y in rect.y0..rect.y1 {
+                    for x in rect.x0..rect.x1 {
+                        if let Some(at) = window.channel_of_dir(face_dir(face, flat(x), flat(y))) {
+                            add(at);
+                        }
+                    }
+                }
+            }
+            let last = side as f64 - 1.0;
+            let clamp = |c: f64| c.clamp(0.0, last.max(0.0)) as usize;
+            let inside = low.0 <= last && low.1 <= last && high.0 >= 0.0 && high.1 >= 0.0;
+            let range = (clamp(low.0), clamp(low.1), clamp(high.0), clamp(high.1));
+            (side > 0 && low.0 <= high.0 && inside).then_some((1usize, lines, side, range, 0))
+        });
+        for (set, lines, side, (x0, y0, x1, y1), first) in
+            [face_bins, window_bins].into_iter().flatten()
+        {
+            let (x0, y0) = (x0.saturating_sub(1), y0.saturating_sub(1));
+            let (x1, y1) = ((x1 + 1).min(side - 1), (y1 + 1).min(side - 1));
+            let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+            let mut table = vec![x0 as u32, y0 as u32, w as u32, h as u32];
+            let mut items = Vec::new();
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    table.push(items.len() as u32);
+                    let bin = first + y * side + x;
+                    let list = lists.entry((set, bin)).or_insert_with(|| {
+                        let list = inlet_curves(stamp, lines, bin, texel);
+                        *words += list.len();
+                        list
+                    });
+                    items.extend_from_slice(list);
+                }
+            }
+            table.push(items.len() as u32);
+            table.extend(items);
+            tables[set] = Some(table);
+        }
+        tables
+    }
+
+    /// Writes inlet tables to the room of the batch in the buffer of the
+    /// window index. Returns the place of each table. A table with no room
+    /// has no place, and its pass reads the ring of bins.
+    fn write_inlet_tables(&self, queue: &wgpu::Queue, tables: &[Option<Vec<u32>>; 2]) -> [u32; 4] {
+        let mut places = [NO_TABLE; 4];
+        let index = self.bind().lines[1][1].clone();
+        let base = self.table_base.load(Ordering::Relaxed) as usize;
+        let used = &mut self.inlets().used;
+        for (place, table) in places.iter_mut().zip(tables) {
+            let Some(table) = table else { continue };
+            if *used + table.len() > INLET_TABLE_WORDS {
+                continue;
+            }
+            let at = base + *used;
+            queue.write_buffer(&index, (at * 4) as u64, bytemuck::cast_slice(table));
+            *used += table.len();
+            *place = at as u32;
+        }
+        places
     }
 
     /// Sets all texels to `level`, and takes the memory from each tile. The
@@ -1074,6 +1340,7 @@ impl GpuHeightmap {
         self.used_ridge_slots.store(0, Ordering::Relaxed);
         self.used_seamount_slots.store(0, Ordering::Relaxed);
         self.used_margin_passes.store(0, Ordering::Relaxed);
+        self.inlets().used = 0;
     }
 
     /// Adds one stamp to `enc`. The plan comes from a `Heightmap` with the
@@ -1138,6 +1405,8 @@ impl GpuHeightmap {
         // texels. The other modes read one texel.
         let most = match mode {
             Mode::Smooth | Mode::Shape | Mode::Weather | Mode::Warp | Mode::Push => 1,
+            // The inlet tables of a pass grow with the area of its stamps.
+            Mode::Coastline if first.stamp.inlet.kind != InletKind::None => INLET_GROUP_STAMPS,
             _ => GROUP_STAMPS,
         };
         // The values of each slot go to the GPU at the submit, so each pass
@@ -1150,7 +1419,8 @@ impl GpuHeightmap {
             let next = cover.with(plan);
             let other = plan.stamp.mode != mode
                 || plan.stamp.limits != first.stamp.limits
-                || plan.stamp.channel != first.stamp.channel;
+                || plan.stamp.channel != first.stamp.channel
+                || plan.stamp.inlet != first.stamp.inlet;
             let apart = count > 0 && (other || next.is_wide());
             if apart || next.passes() > free {
                 break;
@@ -1162,6 +1432,20 @@ impl GpuHeightmap {
             return 0;
         }
         let group = &plans[..count];
+        // The inlet tables of the passes. A batch with no room for them
+        // ends, and a pass that is too large for an empty batch reads the
+        // ring of bins.
+        let tables: Vec<[Option<Vec<u32>>; 2]> = (0..FACES)
+            .map(|face| match cover.rects[face] {
+                Some(rect) => self.inlet_tables(&first.stamp, face, rect),
+                None => [None, None],
+            })
+            .collect();
+        let words: usize = tables.iter().flatten().flatten().map(Vec::len).sum();
+        let used = self.inlets().used;
+        if used > 0 && used + words > INLET_TABLE_WORDS {
+            return 0;
+        }
         self.used_slots
             .store(first_slot + cover.passes(), Ordering::Relaxed);
 
@@ -1169,7 +1453,15 @@ impl GpuHeightmap {
         // The faces go in rising order, as in `Heightmap::stamp`. A smooth
         // pass reads the new levels of the faces before it.
         let window = *self.window.lock().expect("no thread stops with the lock");
-        let sides = self.bind().sides;
+        let (sides, scales, straight) = {
+            let bind = self.bind();
+            let [a, b, _] = bind.straight;
+            (
+                bind.sides,
+                [bind.scales[0], bind.scales[1]],
+                [a[0], a[1], b[0], b[1]],
+            )
+        };
         let touched = cover.rects.iter().enumerate();
         let touched = touched.filter_map(|(face, rect)| Some((face, (*rect)?)));
         let touched: Vec<_> = touched.collect();
@@ -1182,7 +1474,7 @@ impl GpuHeightmap {
                 self.ensure(queue, state, face, rect);
             }
         }
-        if mode == Mode::Paint {
+        if matches!(mode, Mode::Paint | Mode::Coastline) {
             for &(face, rect) in &touched {
                 self.keep_start(queue, enc, state, face, rect);
             }
@@ -1220,6 +1512,7 @@ impl GpuHeightmap {
                     Mode::Terrace => 14,
                     Mode::Shape => 15,
                     Mode::Paint => 16,
+                    Mode::Coastline => 24,
                 },
                 reach: first.reach as i32,
                 size: self.face_size as i32,
@@ -1236,13 +1529,15 @@ impl GpuHeightmap {
                 window_bins: if window.is_some() { sides[1] } else { 0 },
                 texel: (FRAC_PI_2 / f64::from(self.face_size)) as f32,
                 channel: channel_values(first.stamp.channel),
+                straight,
+                inlet_tables: self.write_inlet_tables(queue, &tables[face]),
                 ..bytemuck::Zeroable::zeroed()
             };
             // A stamp with no rectangle on this face is not in the list.
             for plan in group {
                 if let Some(rect) = plan.rects[face] {
                     uniforms.stamps[uniforms.count as usize] =
-                        FaceStamp::new(self.face_size, face, rect, plan);
+                        FaceStamp::new(self.face_size, face, rect, plan, scales);
                     uniforms.count += 1;
                 }
             }
@@ -1518,7 +1813,7 @@ impl GpuHeightmap {
             });
             Some(cells)
         });
-        self.write_lines(queue, 2, step.lines());
+        self.write_lines(queue, 2, step.lines(), None);
         let erode_side = self.bind().sides[2];
         let touched = rects.iter().enumerate();
         let touched = touched.filter_map(|(face, rect)| Some((face, (*rect)?)));

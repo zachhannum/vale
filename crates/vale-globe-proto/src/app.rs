@@ -316,7 +316,8 @@ impl ProtoApp {
                 | Mode::Paint
                 | Mode::Terrace
                 | Mode::Shape
-                | Mode::Deposit => flow * 0.3,
+                | Mode::Deposit
+                | Mode::Coastline => flow * 0.3,
             },
             mode: brush.mode,
             level,
@@ -331,6 +332,7 @@ impl ProtoApp {
             grain: 0.0,
             channel: vale_terrain::ChannelShape::default(),
             invert: false,
+            inlet: vale_terrain::Inlet::default(),
             limits: Limits::default(),
         };
         let start = Instant::now();
