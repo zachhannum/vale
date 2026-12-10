@@ -25,7 +25,10 @@
 //! The width of the valleys along the main river and its largest tributary
 //! goes to stderr. `RADIUS` sets the radius of the band in km (7), and the band, its length,
 //! and the picture grow with it. The ground keeps its hills.
-//! `N` sets the face size, and `OUT` sets the path.
+//! `N` sets the face size, and `OUT` sets the path. `RUGGED` multiplies the
+//! height of the hills and scales their size with `RADIUS`. `INLAND` makes
+//! the ground rise that many meters from the coast over about half the
+//! frame, with four large old valleys to the coast.
 
 use std::path::PathBuf;
 
@@ -91,12 +94,38 @@ fn ground_m(x: f64, y: f64) -> f64 {
 fn coast_ground_m(x: f64, y: f64) -> f64 {
     let coast = 2.0 * fractal(x, 0.0, 12.0, 91);
     let d = y - coast;
-    let hills = 45.0 * fractal(x, y, 9.0, 17) + 15.0 * fractal(x, y, 2.5, 33);
-    if d < 0.0 {
-        -20.0 + 6.0 * d + 0.2 * hills
+    let rugged = var("RUGGED", 0.0);
+    let inland = var("INLAND", 0.0);
+    // With `RUGGED`, the hills grow with the band.
+    let s = if rugged > 0.0 {
+        var("RADIUS", 7.0) / 7.0
     } else {
-        (8.0 + 4.5 * d + hills * (d / 4.0).min(1.0)).max(2.0)
+        1.0
+    };
+    let amp = if rugged > 0.0 { rugged } else { 1.0 };
+    let hills = amp * (45.0 * fractal(x, y, 9.0 * s, 17) + 15.0 * fractal(x, y, 2.5 * s, 33));
+    if d < 0.0 {
+        return -20.0 + 6.0 * d + 0.2 * hills;
     }
+    if inland <= 0.0 {
+        return (8.0 + 4.5 * d + hills * (d / 4.0).min(1.0)).max(2.0);
+    }
+    // The ground rises by `INLAND` meters over about half the frame, and
+    // old valleys run from the inland to the coast.
+    let span = 28.6 * var("RADIUS", 7.0) / 7.0;
+    let t = (d / span).min(1.5);
+    let base = 8.0 + inland * (1.0 - (-2.0 * t).exp()) / (1.0 - (-3.0f64).exp());
+    let mut m = base + hills * (d / (4.0 * s)).min(1.0);
+    for (k, x0) in [-0.5, -0.15, 0.13, 0.5].into_iter().enumerate() {
+        let k = k as u32;
+        let center = x0 * span
+            + 0.12 * span * (y / (0.6 * span) + k as f64).sin()
+            + 0.08 * span * fractal(0.0, y, 0.5 * span, 60 + k);
+        let width = 0.07 * span * (1.0 + 0.5 * (d / span).min(1.0));
+        let depth = 0.35 * (base - 8.0);
+        m -= depth * (-((x - center) / width).powi(2)).exp();
+    }
+    m.max(2.0)
 }
 
 /// The level at a direction, blended between the 4 nearest texels, so the

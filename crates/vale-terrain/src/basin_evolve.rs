@@ -93,6 +93,8 @@ pub(crate) struct Routing {
     span: Vec<(u32, u8)>,
     links: Vec<Link>,
     heap: BinaryHeap<Low>,
+    /// A factor of the channel water of each cell, or empty for 1.
+    pub(crate) channel_scale: Vec<f64>,
 }
 
 impl Routing {
@@ -108,6 +110,7 @@ impl Routing {
             span: vec![(0, 0); count],
             links: Vec::with_capacity(count * 2),
             heap: BinaryHeap::with_capacity(count),
+            channel_scale: Vec::new(),
         }
     }
 
@@ -251,7 +254,12 @@ impl Routing {
                     run,
                 });
                 self.channel[i] = true;
-            } else if a >= channel_water {
+            } else if a
+                >= self
+                    .channel_scale
+                    .get(i)
+                    .map_or(channel_water, |s| channel_water * s)
+            {
                 let to = self.channel_receiver(area.window, i, seed);
                 let run = run(side, i, to);
                 self.links.push(Link {
@@ -410,6 +418,8 @@ pub(crate) struct Evolution<'a> {
     pub(crate) pinned: &'a [usize],
     /// A factor of the erodibility of each cell, or none.
     pub(crate) rock: Option<&'a [f64]>,
+    /// A factor of the channel water of each cell, or none.
+    pub(crate) channel_scale: Option<&'a [f64]>,
 }
 
 /// Runs the steps of the evolution on the inside cells of `levels`. The
@@ -424,6 +434,9 @@ pub(crate) fn evolve(
     let count = levels.len();
     let dt = run.dt;
     let mut routing = Routing::new(count);
+    if let Some(scale) = run.channel_scale {
+        routing.channel_scale = scale.to_vec();
+    }
     let mut lake = vec![false; count];
     let mut river = vec![false; count];
     for &c in area.chains.iter().flatten().chain(area.outlets) {
@@ -704,6 +717,7 @@ mod tests {
                 side: None,
                 pinned: &[],
                 rock: None,
+                channel_scale: None,
             }
         }
     }

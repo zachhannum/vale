@@ -17,8 +17,10 @@
 //! surface rises by the Height setting over low old ground, and the streams
 //! cut into it for a fixed time, so the divides and the large forms of the
 //! old ground stay. Each finer level takes the change of the coarser level
-//! and adds rough ground at its scale, so the gullies of all sizes come from the erosion. Last, the rivers are
-//! cut into the texels as thin channels.
+//! and adds rough ground at its scale, so the gullies of all sizes come from the erosion. Each level adds
+//! channels with less water than the coarser level, and the large channels
+//! of the coarser level keep their levels. Last, the rivers are cut into
+//! the texels as thin channels.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -36,7 +38,7 @@ use crate::math::{V3, add, angle, cross, dot, normalize, scale};
 use crate::rain::Rain;
 
 /// The smallest and the largest Density setting, in kilometers.
-pub const BASIN_DENSITY_KM: (f64, f64) = (10.0, 500.0);
+pub const BASIN_DENSITY_KM: (f64, f64) = (2.0, 200.0);
 
 /// The brush radius is this number of cells or more, if the texels of the
 /// heightmap are small enough.
@@ -125,9 +127,32 @@ const FRONT: f64 = 0.25;
 /// farther into the uplands between the large valleys.
 const FINE_FRONT: f64 = 0.4;
 
+/// A channel of a level with this many times the water of its smallest
+/// channel keeps its level on the finer levels.
+const FROZEN: f64 = 4.0;
+
+/// The uplift during a run, as a part of the height of each cell above its
+/// outlet over the time of the run.
+const GRADE: f64 = 1.0;
+
+/// Each level has channels with this many times less water than the
+/// coarser level, down to the smallest channel of the Erosion setting.
+const STAGE: f64 = 4.0;
+
+/// The valley of a river is this many half-widths wide at the outlet of
+/// the river with the most water, and its ground has this part less height
+/// above the river at the river.
+const VALLEY: f64 = 0.12;
+const VALLEY_DEPTH: f64 = 0.6;
+
+/// A traced river cuts at least this part of the way from the lowest old
+/// ground to the concave profile, so it is as low as the streams of the
+/// basin that reach the coast on their own.
+const TRACED_CUT: f64 = 0.8;
+
 /// The uplift fades out over this part of the half-width at the side of the
-/// area and at the coast. The cells of that band keep the start surface, so
-/// the side meets the old ground and no stream cuts along it.
+/// area and at the coast. The cells of that band at the side keep the start
+/// surface, so the side meets the old ground and no stream cuts along it.
 const UPLIFT_FADE: f64 = 0.15;
 
 /// The uplift reaches the Height setting at this part of the longest flow
@@ -148,7 +173,7 @@ const GULLY_RANGE: f64 = 4.0;
 /// The erodibility of a hillslope cell, as a part of the erodibility of a
 /// channel cell, so the valley sides erode less than the channels and the
 /// valleys stay narrow.
-const HILL: f64 = 0.1;
+const HILL: f64 = 0.3;
 
 /// The diffusivity of young land, as a part of `CREEP_CELLS` squared, and
 /// the factor by which it grows to old land, so old land has rounder crests
@@ -194,6 +219,14 @@ const COAST_M: f64 = 10.0;
 
 const SALT_BASIN: u32 = 0x5b2e_93c7;
 const SALT_ROCK: u32 = 0x2c9f_41d5;
+const SALT_GULLY: u32 = 0x7f4a_7c15;
+
+/// The water of the smallest channels changes from place to place by up to
+/// this many times.
+const GULLY_VARY: f64 = 4.0;
+
+/// The rough ground of a stage, as `ROUGH` is for a finer level.
+const STAGE_ROUGH: f64 = 0.15;
 
 /// The erodibility of hard rock is this many times less than the mean, and
 /// of soft rock this many times more.
@@ -499,6 +532,8 @@ struct River {
     /// The earlier river that a tributary joins, and the distance along that
     /// river of the join, in radians. A tributary ends at the join.
     join: Option<(usize, f64)>,
+    /// A river that the water of the old ground gives, not a drawn river.
+    traced: bool,
 }
 
 /// Makes the basin of an area and its rivers on the ground of `map`. In
@@ -542,7 +577,7 @@ pub fn basin_until(
         .collect();
     let (part_of, sizes) = area_parts(&window, &mask);
     let mut lines = line.rivers.clone();
-    let drawn = prepare_rivers(&line.rivers, &bounds, &window, land, JOIN * cell);
+    let drawn = prepare_rivers(&line.rivers, 0, &bounds, &window, land, JOIN * cell);
     let mut has_river = vec![false; sizes.len()];
     for river in &drawn {
         for c in chain_cells(&river.line, &window) {
@@ -558,7 +593,14 @@ pub fn basin_until(
         let part: Vec<bool> = part_of.iter().map(|&q| q == p as u32).collect();
         lines.extend(trace_river(map, line, &window, &bounds, &part));
     }
-    let rivers = prepare_rivers(&lines, &bounds, &window, land, JOIN * cell);
+    let rivers = prepare_rivers(
+        &lines,
+        line.rivers.len(),
+        &bounds,
+        &window,
+        land,
+        JOIN * cell,
+    );
     let (chains, _) = river_chains(&rivers, &window, &vec![true; rivers.len()]);
     if !chains.iter().any(|chain| chain.len() >= 2) {
         return Some(BasinCut::default());
@@ -626,6 +668,16 @@ pub fn basin_until(
             FINE_STEPS
         };
         grid.evolve(&basin, steps, 1.0, FINE_FRONT, stop)?;
+    }
+
+    // Then stages on the finest cells add smaller channels, down to the
+    // smallest channel of the Erosion setting.
+    while grid.has_stage(&basin) {
+        if stop() {
+            return None;
+        }
+        grid = grid.stage(&basin);
+        grid.evolve(&basin, FINE_STEPS, 1.0, FINE_FRONT, stop)?;
     }
 
     // Old land has flat floors along its large streams. Then each cell of
@@ -956,9 +1008,9 @@ impl Basin<'_> {
         let heights = WindowHeights::new(self.map, window);
         let old: Vec<f64> = heights.levels.iter().map(|&l| f64::from(l)).collect();
         let (chains, ends) = river_chains(self.rivers, &window, &self.used);
-        let edge = area_edge(self.rings, &window, &old, self.sea);
+        let (edge, side_edge) = area_edge(self.rings, &window, &old, self.sea);
         let reach = self.radius / cell;
-        let (inside, outlets) = area_cells(&window, &edge, &chains, &old, self.sea, reach);
+        let (inside, outlets) = area_cells(&window, &edge, &chains, &old, self.sea, reach, None);
         let places = river_places(self.rivers, &chains, &window, stop)?;
         let rain = if spec.rain.is_even() {
             vec![1.0; count]
@@ -977,12 +1029,14 @@ impl Basin<'_> {
             distance: places.iter().map(|p| p.0).collect(),
             along: places.iter().map(|p| p.2).collect(),
             edge,
+            side_edge,
             rain,
             levels: old.clone(),
             old,
             relief: Vec::new(),
             gully: self.min_area,
             lifts: Vec::new(),
+            frozen: Vec::new(),
             sea: self.sea,
             seed: self.seed,
         };
@@ -1092,7 +1146,9 @@ impl Basin<'_> {
         let lift = |c: usize| self.depth * channel_size(routing.water[c] * unit);
         let mut chi = vec![0.0; count];
         let mut river_levels = vec![0.0; count];
-        for ((chain, &end), floor) in level.chains.iter().zip(&level.ends).zip(&floors) {
+        for (k, ((chain, &end), floor)) in
+            (level.chains.iter().zip(&level.ends).zip(&floors)).enumerate()
+        {
             let Some(&last_cell) = chain.last() else {
                 continue;
             };
@@ -1105,6 +1161,11 @@ impl Basin<'_> {
                 below = Some(c);
             }
             let first = floor[0];
+            let cut = if self.rivers[k].traced {
+                TRACED_CUT + (1.0 - TRACED_CUT) * spec.river_cut
+            } else {
+                spec.river_cut
+            };
             let (last, bottom) = match end {
                 OUT => (floor[floor.len() - 1], chi[last_cell]),
                 e => (river_levels[e as usize], chi[e as usize]),
@@ -1112,7 +1173,7 @@ impl Basin<'_> {
             let source = (chi[chain[0]] - bottom).max(f64::MIN_POSITIVE);
             for (&c, &f) in chain.iter().zip(floor) {
                 let concave = last + (first - last) * (chi[c] - bottom) / source;
-                river_levels[c] = f + spec.river_cut * (f.min(concave) - f) + lift(c);
+                river_levels[c] = f + cut * (f.min(concave) - f) + lift(c);
             }
             downhill_one(&mut river_levels, chain, end);
         }
@@ -1122,6 +1183,38 @@ impl Basin<'_> {
         level.lifts = (0..level.chains.len())
             .map(|k| level.profile_of(k, &|_, c| lift(c)))
             .collect();
+
+        // Each river lies in a valley that widens with the square root of
+        // its water (Leopold and Maddock 1953): near the river, the height
+        // of the ground above it is less, by up to `VALLEY_DEPTH` at the
+        // river.
+        {
+            let profiles: Vec<Vec<(f64, f64)>> =
+                (0..level.chains.len()).map(|k| level.profile(k)).collect();
+            let waters: Vec<Vec<(f64, f64)>> = (0..level.chains.len())
+                .map(|k| level.profile_of(k, &|_, c| routing.water[c]))
+                .collect();
+            let most = (level.chains.iter().flatten())
+                .map(|&c| routing.water[c])
+                .fold(1e-9, f64::max);
+            for i in (0..count).filter(|&i| level.inside[i] && routing.is_routed(i)) {
+                let k = level.near[i];
+                if profiles[k].is_empty() || routing.is_river(i) {
+                    continue;
+                }
+                let water = profile_at(&waters[k], level.along[i]);
+                let width = VALLEY * self.radius * (water / most).sqrt();
+                if level.distance[i] >= width {
+                    continue;
+                }
+                let river = profile_at(&profiles[k], level.along[i]);
+                let above = level.levels[i] - river;
+                if above > 0.0 {
+                    let w = 1.0 - smoothstep(level.distance[i] / width);
+                    level.levels[i] = river + above * (1.0 - VALLEY_DEPTH * w);
+                }
+            }
+        }
 
         Some(level)
     }
@@ -1153,15 +1246,16 @@ fn coarser(window: &Window, factor: usize) -> Window {
 
 /// The distance of each cell to the edge of the area and to the sea, in
 /// radians. It is less than zero outside the area.
-fn area_edge(rings: &[Vec<V3>], window: &Window, old: &[f64], sea: f64) -> Vec<f64> {
+fn area_edge(rings: &[Vec<V3>], window: &Window, old: &[f64], sea: f64) -> (Vec<f64>, Vec<f64>) {
     let count = old.len();
     let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
     let to_edge = AreaGrid::new(rings, window).distances();
     let sea_cells: Vec<usize> = (0..count).filter(|&i| old[i] < sea).collect();
     let to_sea = river_distances(window, &sea_cells, &vec![true; count], cell);
-    (to_edge.iter().zip(&to_sea))
+    let edge = (to_edge.iter().zip(&to_sea))
         .map(|(&e, &d)| (e * cell).min(d - 0.5 * cell))
-        .collect()
+        .collect();
+    (edge, to_edge.iter().map(|&e| e * cell).collect())
 }
 
 /// The cells of the area and its outlets. The area is the cells inside the
@@ -1169,7 +1263,9 @@ fn area_edge(rings: &[Vec<V3>], window: &Window, old: &[f64], sea: f64) -> Vec<f
 /// that the rivers and the outlets reach. Each cell next to the sea is an
 /// outlet. A cell at the side of the area where the old ground falls out of
 /// the area is an outlet if it is the lowest cell of the side within `reach`
-/// cells. The rest of the side is a wall.
+/// cells. The rest of the side is a wall. With `given` outlets of a coarser
+/// level and a distance in cells, each outlet is the lowest cell of the side
+/// within that distance of a given outlet.
 fn area_cells(
     window: &Window,
     edge: &[f64],
@@ -1177,6 +1273,7 @@ fn area_cells(
     old: &[f64],
     sea: f64,
     reach: f64,
+    given: Option<(&[V3], f64)>,
 ) -> (Vec<bool>, Vec<usize>) {
     let side = window.cells;
     let count = edge.len();
@@ -1190,13 +1287,18 @@ fn area_cells(
     let mut outlets = Vec::new();
     let mut rim = Vec::new();
     let mut falls = Vec::new();
+    // The cells of the sea and the cells next to it. The cells next to the
+    // sea are not inside, as their texels reach the sea.
+    let wet = |j: usize| {
+        old[j] < sea || (window.neighbors(j).iter()).any(|&k| k != NONE && old[k as usize] < sea)
+    };
     for i in (0..count).filter(|&i| inside[i] && !on_chain[i]) {
         let near = window.neighbors(i);
         let out = |j: &&u32| **j == NONE || !inside[**j as usize];
         if near
             .iter()
             .filter(out)
-            .any(|&j| j != NONE && old[j as usize] < sea)
+            .any(|&j| j != NONE && wet(j as usize))
         {
             outlets.push(i);
         } else if near.iter().any(|j| out(&j)) {
@@ -1211,6 +1313,30 @@ fn area_cells(
         }
     }
     let at = |i: usize| ((i % side) as f64, (i / side) as f64);
+    if let Some((dirs, distance)) = given {
+        let coast = outlets.clone();
+        for &d in dirs {
+            let Some((u, v)) = window.place(d) else {
+                continue;
+            };
+            let near = |&&c: &&usize| {
+                let (x, y) = at(c);
+                (x + 0.5 - u).hypot(y + 0.5 - v) <= distance
+            };
+            if coast.iter().any(|c| near(&c)) {
+                continue;
+            }
+            let low = (rim.iter())
+                .filter(near)
+                .min_by(|&&a, &&b| (old[a], a).partial_cmp(&(old[b], b)).unwrap());
+            if let Some(&c) = low
+                && !outlets.contains(&c)
+            {
+                outlets.push(c);
+            }
+        }
+        falls.clear();
+    }
     for &c in &falls {
         let (x, y) = at(c);
         let lowest = rim.iter().all(|&d| {
@@ -1583,13 +1709,14 @@ fn chain_cells(line: &StrokeLine, window: &Window) -> Vec<usize> {
 /// it ends at the nearest place on that river.
 fn prepare_rivers(
     lines: &[StrokeLine],
+    drawn: usize,
     bounds: &AreaGrid,
     window: &Window,
     land: impl Fn(V3) -> bool,
     join: f64,
 ) -> Vec<River> {
     let mut rivers: Vec<River> = Vec::new();
-    for line in lines {
+    for (index, line) in lines.iter().enumerate() {
         let Some(clipped) = bounds.clip(line, window, &land) else {
             continue;
         };
@@ -1638,6 +1765,7 @@ fn prepare_rivers(
             rivers.push(River {
                 line: river,
                 join: joined,
+                traced: index >= drawn,
             });
         }
     }
@@ -1773,6 +1901,8 @@ struct Level {
     /// The distance of each cell to the edge of the area, in radians. It is
     /// less than zero outside the area.
     edge: Vec<f64>,
+    /// The distance of each cell to the side of the area, not to the sea.
+    side_edge: Vec<f64>,
     rain: Vec<f64>,
     /// The level of each cell before the basin.
     old: Vec<f64>,
@@ -1785,6 +1915,9 @@ struct Level {
     /// The height of the level of each river above its bed at each distance
     /// along the river.
     lifts: Vec<Vec<(f64, f64)>>,
+    /// The cells of the large channels of the coarser level. They keep
+    /// their levels, and the erosion fronts of this level start at them.
+    frozen: Vec<usize>,
     /// The level of the sea.
     sea: f64,
     seed: u32,
@@ -1836,6 +1969,7 @@ impl Level {
         let distance = up(&self.distance);
         let mut along = up(&self.along);
         let edge = up(&self.edge);
+        let side_edge = up(&self.side_edge);
         let relief = up(&self.relief);
         let last = coarse as i64 - 1;
         let mut near: Vec<usize> = (0..side * side)
@@ -1853,7 +1987,13 @@ impl Level {
             .map(|&l| f64::from(l))
             .collect();
         let reach = basin.radius / cell;
-        let (inside, outlets) = area_cells(&window, &edge, &chains, &old, basin.sea, reach);
+        // The outlets stay at the places of the outlets of this level.
+        let coarse_outlets: Vec<V3> = (self.outlets.iter())
+            .map(|&o| self.window.cell_dir(o % coarse, o / coarse))
+            .collect();
+        let given = (&coarse_outlets[..], ratio + 1.0);
+        let (inside, outlets) =
+            area_cells(&window, &edge, &chains, &old, basin.sea, reach, Some(given));
         // The rough ground is a part of the relief near each cell, so it seeds
         // gullies at the scale of the cells.
         let base: Vec<f64> = (0..side * side).map(|i| old[i] + change[i]).collect();
@@ -1874,7 +2014,7 @@ impl Level {
         // setting, down to `GULLY_CELLS` cells.
         let unit = window.solid_angle(side / 2 * side + side / 2);
         let cells = GULLY_CELLS * GULLY_RANGE.powf(1.0 - 2.0 * basin.spec.erosion);
-        let gully = (cells * unit).min(basin.min_area);
+        let gully = (self.gully / STAGE).max(cells * unit).min(basin.min_area);
         // Each river keeps the profile of the coarser level, and it stays at
         // or below the lowest old ground upstream of it. A tributary ends
         // above the river that it joins.
@@ -1907,6 +2047,36 @@ impl Level {
             }
             downhill_one(&mut levels, chain, ends[k]);
         }
+        // The large channels of this level keep their levels on the finer
+        // level: in each of their cells, the finer cell with the lowest
+        // ground.
+        let mut frozen = Vec::new();
+        {
+            let routing = self.route_with(self.gully / self.unit());
+            let threshold = FROZEN * self.gully / self.unit();
+            let mut best: Vec<usize> = vec![usize::MAX; coarse * coarse];
+            for i in (0..side * side).filter(|&i| inside[i]) {
+                let (u, v) = place(i);
+                if u < 0.0 || v < 0.0 || u >= coarse as f64 || v >= coarse as f64 {
+                    continue;
+                }
+                let c = v as usize * coarse + u as usize;
+                if !self.inside[c] || routing.is_river(c) || routing.water[c] < threshold {
+                    continue;
+                }
+                if best[c] == usize::MAX || base[i] < base[best[c]] {
+                    best[c] = i;
+                }
+            }
+            let on_chain: std::collections::HashSet<usize> =
+                chains.iter().flatten().copied().collect();
+            for &i in best.iter().filter(|&&i| i != usize::MAX) {
+                if !on_chain.contains(&i) && !outlets.contains(&i) {
+                    levels[i] = base[i];
+                    frozen.push(i);
+                }
+            }
+        }
         for &o in &outlets {
             levels[o] = old[o];
         }
@@ -1926,9 +2096,81 @@ impl Level {
             relief,
             gully,
             lifts: self.lifts.clone(),
+            side_edge,
+            frozen,
             sea: self.sea,
             seed: self.seed,
         }
+    }
+
+    /// The level on the same cells with channels of `STAGE` times less
+    /// water, down to the smallest channel of the Erosion setting. The
+    /// channels of this level keep their levels.
+    fn stage(&self, basin: &Basin) -> Level {
+        let unit = self.unit();
+        let cells = GULLY_CELLS * GULLY_RANGE.powf(1.0 - 2.0 * basin.spec.erosion);
+        let gully = (self.gully / STAGE).max(cells * unit);
+        let routing = self.route_with(self.gully / unit);
+        let threshold = FROZEN * self.gully / unit;
+        let frozen = (0..self.levels.len())
+            .filter(|&i| {
+                self.inside[i]
+                    && routing.is_routed(i)
+                    && !routing.is_river(i)
+                    && routing.channel[i]
+                    && routing.water[i] >= threshold
+            })
+            .collect();
+        // Rough ground of the size of a few cells turns the new channels.
+        let side = self.window.cells;
+        let mut levels = self.levels.clone();
+        {
+            let fixed: std::collections::HashSet<usize> = (self.chains.iter().flatten())
+                .chain(&self.outlets)
+                .copied()
+                .collect();
+            let salt = crate::flow::mix(self.seed ^ gully.to_bits() as u32);
+            for i in (0..levels.len()).filter(|&i| self.inside[i] && !fixed.contains(&i)) {
+                let near = self.window.neighbors(i).into_iter().filter(|&j| j != NONE);
+                let (low, high) = near.fold((self.levels[i], self.levels[i]), |(lo, hi), j| {
+                    (
+                        lo.min(self.levels[j as usize]),
+                        hi.max(self.levels[j as usize]),
+                    )
+                });
+                let p = self.window.cell_dir(i % side, i / side);
+                let cell = FRAC_PI_2 * self.window.cell as f64 / self.window.face_size as f64;
+                levels[i] +=
+                    STAGE_ROUGH * (high - low) * fractal(p, 3.0 * cell, salt) * basin.gap(p);
+            }
+        }
+        Level {
+            window: self.window,
+            inside: self.inside.clone(),
+            chains: self.chains.clone(),
+            ends: self.ends.clone(),
+            outlets: self.outlets.clone(),
+            near: self.near.clone(),
+            distance: self.distance.clone(),
+            along: self.along.clone(),
+            edge: self.edge.clone(),
+            side_edge: self.side_edge.clone(),
+            rain: self.rain.clone(),
+            old: self.old.clone(),
+            levels,
+            relief: self.relief.clone(),
+            gully,
+            lifts: self.lifts.clone(),
+            sea: self.sea,
+            seed: self.seed,
+            frozen,
+        }
+    }
+
+    /// Whether `stage` makes smaller channels.
+    fn has_stage(&self, basin: &Basin) -> bool {
+        let cells = GULLY_CELLS * GULLY_RANGE.powf(1.0 - 2.0 * basin.spec.erosion);
+        self.gully > 1.01 * cells * self.unit()
     }
 
     /// The solid angle of the middle cell, the unit of the water.
@@ -1962,9 +2204,14 @@ impl Level {
 
     /// The flow of the water on the levels.
     fn route(&self, basin: &Basin) -> Routing {
+        self.route_with(self.channel_water(basin))
+    }
+
+    /// The flow of the water on the levels, with channels from `channel`
+    /// water.
+    fn route_with(&self, channel: f64) -> Routing {
         let mut routing = Routing::new(self.levels.len());
         let water = self.water();
-        let channel = self.channel_water(basin);
         routing.route(&self.area(), &self.levels, &water, channel, self.seed);
         routing
     }
@@ -1988,15 +2235,33 @@ impl Level {
         // An erosion front moves up a channel by χ = Σ L / A^m in a time of
         // χ / K (Whipple and Tucker 1999), so K makes the fronts reach the
         // channel cells with χ below the part `front` of them in `time`: those
-        // channels cut down to their outlets, and the divides keep the start
-        // surface. Hillslopes erode much less, so the valleys stay narrow.
+        // channels cut down to graded profiles, and the divides keep the start
+        // surface. Hillslopes erode less, so the valleys stay narrow.
+        // The smallest channels need more or less water from place to
+        // place, by up to `GULLY_VARY` times, so the gullies are denser in
+        // some places than in others.
+        let channel_scale: Vec<f64> = (0..self.levels.len())
+            .map(|i| {
+                let side = self.window.cells;
+                let p = self.window.cell_dir(i % side, i / side);
+                let seed = self.seed ^ SALT_GULLY;
+                let n = noise3(scale(p, 1.5 / basin.radius), seed)[0]
+                    + 0.5 * noise3(scale(p, 3.0 / basin.radius), seed.wrapping_add(1))[0];
+                GULLY_VARY.powf((n / 0.75).clamp(-1.0, 1.0))
+            })
+            .collect();
         let mut routing = Routing::new(self.levels.len());
+        routing.channel_scale = channel_scale.clone();
         routing.route(&self.area(), &self.levels, &water, channel_water, self.seed);
         let mut chi = vec![0.0; self.levels.len()];
         let mut chis = Vec::new();
+        let mut frozen = vec![false; self.levels.len()];
+        for &c in &self.frozen {
+            frozen[c] = true;
+        }
         for &i in &routing.order {
             let i = i as usize;
-            if routing.is_river(i) {
+            if routing.is_river(i) || frozen[i] {
                 continue;
             }
             let links = routing.links(i);
@@ -2021,10 +2286,31 @@ impl Level {
         let rivers = self.levels.clone();
         let cell = FRAC_PI_2 * self.window.cell as f64 / self.window.face_size as f64;
         let band = UPLIFT_FADE * basin.radius - 0.5 * cell;
-        let pinned: Vec<usize> = (0..self.levels.len())
-            .filter(|&i| self.inside[i] && self.edge[i] < band)
+        let mut pinned: Vec<usize> = (0..self.levels.len())
+            .filter(|&i| self.inside[i] && self.side_edge[i] < band && !frozen[i])
             .collect();
-        let uplift = vec![0.0; self.levels.len()];
+        pinned.extend(&self.frozen);
+        // The uplift during the run grades the cut channels: behind an
+        // erosion front, a channel rises from its outlet with χ, to the
+        // start surface at the front (Whipple and Tucker 1999). The uplift
+        // of a cell is its height above the river or outlet that it drains
+        // to, over the time, and no cell rises above its start level.
+        let mut end = self.levels.clone();
+        for &i in &routing.order {
+            let i = i as usize;
+            if !routing.is_river(i)
+                && !frozen[i]
+                && let Some(r) = routing.primary(i)
+                && r != OUT
+            {
+                end[i] = end[r as usize];
+            }
+        }
+        let rise: Vec<f64> = (0..self.levels.len())
+            .map(|i| (self.levels[i] - end[i]).max(0.0))
+            .collect();
+        let rise = blur(&rise, &self.inside, self.window.cells, 1);
+        let uplift: Vec<f64> = rise.iter().map(|&r| GRADE * r / time).collect();
         // Hard and soft rock: a smooth noise of about the half-width and one
         // smaller octave changes the erodibility by up to `ROCK` times.
         let side = self.window.cells;
@@ -2038,6 +2324,15 @@ impl Level {
             })
             .collect();
         let old = self.old.clone();
+        let top: Vec<f64> = (0..old.len())
+            .map(|i| {
+                if basin.spec.uplift {
+                    self.levels[i]
+                } else {
+                    self.levels[i].min(old[i])
+                }
+            })
+            .collect();
         let side: Vec<f64> = old.iter().map(|&o| o.max(self.sea)).collect();
         let run = Evolution {
             rivers: &rivers,
@@ -2050,10 +2345,11 @@ impl Level {
             dt: time / steps as f64,
             steps,
             seed: self.seed,
-            ceiling: (!basin.spec.uplift).then_some(&old[..]),
+            ceiling: Some(&top),
             side: Some(&side),
             pinned: &pinned,
             rock: Some(&rock),
+            channel_scale: Some(&channel_scale),
         };
         let area = Area {
             window: &self.window,
@@ -2967,6 +3263,59 @@ mod tests {
         };
         let (none, some) = (lakes(0.0), lakes(1.0));
         assert!(some.0 >= none.0 + 5, "{none:?}, {some:?}");
+    }
+
+    #[test]
+    fn each_cell_next_to_the_sea_is_an_outlet() {
+        // Land rises from a straight coast. The cells next to the sea are not
+        // inside, so the outlets are the inside cells next to them.
+        let side = 32;
+        let window = Window {
+            face: 0,
+            x0: 0,
+            y0: 0,
+            cell: 1,
+            cells: side,
+            face_size: 4096,
+        };
+        let count = side * side;
+        let cell = FRAC_PI_2 / 4096.0;
+        let sea = 1000.0;
+        let old: Vec<f64> = (0..count)
+            .map(|i| {
+                let y = i / side;
+                if y < 8 {
+                    900.0
+                } else {
+                    1000.0 + 10.0 * y as f64
+                }
+            })
+            .collect();
+        let sea_cells: Vec<usize> = (0..count).filter(|&i| old[i] < sea).collect();
+        let to_sea = river_distances(&window, &sea_cells, &vec![true; count], cell);
+        let edge: Vec<f64> = (0..count)
+            .map(|i| {
+                let (x, y) = (i % side, i / side);
+                let border = x.min(y).min(side - 1 - x).min(side - 1 - y) as f64 + 0.5;
+                (border * cell).min(to_sea[i] - 0.5 * cell)
+            })
+            .collect();
+        let (inside, outlets) = area_cells(&window, &edge, &[], &old, sea, 4.0, None);
+        let wet = |j: usize| {
+            old[j] < sea
+                || (window.neighbors(j).iter()).any(|&k| k != NONE && old[k as usize] < sea)
+        };
+        let coast: Vec<usize> = (0..count)
+            .filter(|&i| inside[i])
+            .filter(|&i| {
+                (window.neighbors(i).iter())
+                    .any(|&j| j != NONE && !inside[j as usize] && wet(j as usize))
+            })
+            .collect();
+        assert!(coast.len() >= side / 2, "{} coast cells", coast.len());
+        for c in coast {
+            assert!(outlets.contains(&c), "cell {c} is not an outlet");
+        }
     }
 
     #[test]
