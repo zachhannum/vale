@@ -1872,8 +1872,8 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .decimals(0)
             .suffix(" m")
             .show(ui);
-        ui.checkbox(&mut brush.hotspot_even_age, "Even age");
-        if !brush.hotspot_even_age {
+        ui.checkbox(&mut brush.hotspot_age_progression, "Age progression");
+        if brush.hotspot_age_progression {
             number::stepper("Plate speed", &mut brush.hotspot_speed_mm)
                 .range(HOTSPOT_SPEED)
                 .step(1.0)

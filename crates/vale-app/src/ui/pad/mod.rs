@@ -3213,9 +3213,10 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         Mode::Hotspot => {
             row(ui, controls, state, Slider::Strength);
             let brush = &mut state.globe.brush;
-            let even = &mut brush.hotspot_even_age;
-            widgets::switch_row(ui, controls, HOTSPOT_EVEN_AGE, "Even age", even);
-            if !brush.hotspot_even_age {
+            let progression = &mut brush.hotspot_age_progression;
+            let (name, label) = (HOTSPOT_AGE_PROGRESSION, "Age progression");
+            widgets::switch_row(ui, controls, name, label, progression);
+            if brush.hotspot_age_progression {
                 let number = Number::new(HOTSPOT_SPEED_NAME, brush.hotspot_speed_mm, HOTSPOT_SPEED)
                     .label("Plate speed")
                     .step(1.0)
@@ -4085,8 +4086,8 @@ pub const MARGIN_SHELF: &str = "Brush shelf depth";
 pub const HOTSPOT_SPEED_NAME: &str = "Brush plate speed";
 /// The name of the reefs switch of the hotspot track mode.
 pub const HOTSPOT_REEFS: &str = "Brush reefs";
-/// The name of the even age switch of the hotspot track mode.
-pub const HOTSPOT_EVEN_AGE: &str = "Brush even age";
+/// The name of the age progression switch of the hotspot track mode.
+pub const HOTSPOT_AGE_PROGRESSION: &str = "Brush age progression";
 /// The name of the land slider of the island chain mode.
 pub const ISLANDS_LAND: &str = "Brush land";
 /// The names of the plateau, valleys, and variance sliders of the

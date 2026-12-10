@@ -335,9 +335,9 @@ pub struct BrushSettings {
     /// Whether reefs grow on the sinking volcanoes of the hotspot track
     /// mode.
     pub hotspot_reefs: bool,
-    /// Whether the floor under the hotspot track has one age along the
-    /// track, so the plate speed has no effect.
-    pub hotspot_even_age: bool,
+    /// Whether the volcanoes and the floor of the hotspot track get older
+    /// along the track, at the plate speed.
+    pub hotspot_age_progression: bool,
     /// The height of the highest peak of the island chain mode, in meters.
     pub islands_height_m: f64,
     /// The part of the length of the island chain that is land, from 0 to
@@ -477,7 +477,7 @@ impl Default for BrushSettings {
             hotspot_speed_mm: HOTSPOT_SPEED_MM,
             hotspot_height_m: HOTSPOT_HEIGHT_M,
             hotspot_reefs: false,
-            hotspot_even_age: false,
+            hotspot_age_progression: true,
             islands_height_m: ISLANDS_HEIGHT_M,
             islands_land: ISLANDS_LAND,
             island_height_m: ISLANDS_HEIGHT_M,
@@ -935,7 +935,8 @@ impl BrushSettings {
                 .hotspot_speed_mm
                 .clamp(HOTSPOT_SPEED_RANGE.0, HOTSPOT_SPEED_RANGE.1),
             reefs: self.hotspot_reefs,
-            even_age: self.hotspot_even_age,
+            age_progression: self.hotspot_age_progression,
+            spacing: vale_terrain::HOTSPOT_SPACING,
             world_km,
             seed,
             limits: self.limits(),
@@ -2263,19 +2264,19 @@ mod tests {
             (HOTSPOT_SPEED_MM, HOTSPOT_HEIGHT_M)
         );
         assert!(!spec.reefs);
-        assert!(!spec.even_age);
+        assert!(spec.age_progression);
         assert!((brush.hotspot_age_per_1000_km() - 1000.0 / HOTSPOT_SPEED_MM).abs() < 1e-9);
         brush.hotspot_speed_mm = 1.0;
         brush.hotspot_height_m = 1e6;
         brush.hotspot_reefs = true;
-        brush.hotspot_even_age = true;
+        brush.hotspot_age_progression = false;
         let spec = brush.hotspot_spec(radius, 6371.0, 7);
         assert_eq!(
             (spec.speed_mm, spec.height_m),
             (HOTSPOT_SPEED_RANGE.0, HOTSPOT_HEIGHT_RANGE.1)
         );
         assert!(spec.reefs);
-        assert!(spec.even_age);
+        assert!(!spec.age_progression);
         brush.hotspot_height_m = -1e6;
         let spec = brush.hotspot_spec(radius, 6371.0, 7);
         assert_eq!(spec.height_m, HOTSPOT_HEIGHT_RANGE.0);

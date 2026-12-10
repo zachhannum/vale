@@ -187,7 +187,9 @@ const BOOLS: [Field<bool>; 11] = [
     ("ridge_fit", |b| &mut b.ridge_fit),
     ("abyssal_fit", |b| &mut b.abyssal_fit),
     ("hotspot_reefs", |b| &mut b.hotspot_reefs),
-    ("hotspot_even_age", |b| &mut b.hotspot_even_age),
+    ("hotspot_age_progression", |b| {
+        &mut b.hotspot_age_progression
+    }),
     ("scarp_scars", |b| &mut b.scarp_scars),
     ("trench_arc", |b| &mut b.trench_arc),
     ("trench_back_arc", |b| &mut b.trench_back_arc),
@@ -916,7 +918,7 @@ mod tests {
         globe.brush.noise_ridged = true;
         globe.brush.channel_km = 2.5;
         globe.brush.seamount_age_myr = 120.0;
-        globe.brush.hotspot_even_age = true;
+        globe.brush.hotspot_age_progression = false;
         globe.brush.islands_height_m = 1800.0;
         globe.brush.islands_land = 0.3;
         globe.brush.island_height_m = 3200.0;
@@ -988,7 +990,7 @@ mod tests {
         assert!(next.brush.noise_ridged);
         assert_eq!(next.brush.channel_km, 2.5);
         assert_eq!(next.brush.seamount_age_myr, 120.0);
-        assert!(next.brush.hotspot_even_age);
+        assert!(!next.brush.hotspot_age_progression);
         assert_eq!(next.brush.islands_height_m, 1800.0);
         assert_eq!(next.brush.islands_land, 0.3);
         assert_eq!(next.brush.island_height_m, 3200.0);
@@ -1101,7 +1103,7 @@ mod tests {
         next.tools.load(text, &mut tool, brush, line, &mut snap);
         assert_eq!(next.brush.mode, Mode::Hotspot);
         assert!(next.brush.hotspot_reefs);
-        assert!(!next.brush.hotspot_even_age);
+        assert!(next.brush.hotspot_age_progression);
         assert_eq!(next.brush.hotspot_height_m, vale_terrain::HOTSPOT_HEIGHT_M);
     }
 

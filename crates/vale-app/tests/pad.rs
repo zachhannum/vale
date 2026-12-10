@@ -2972,16 +2972,16 @@ fn the_terrain_cell_has_the_hotspot_track_mode_and_its_settings() {
             brush.hotspot_speed_mm,
             brush.hotspot_height_m,
             brush.hotspot_reefs,
-            brush.hotspot_even_age
+            brush.hotspot_age_progression
         ),
-        (90.0, 4000.0, false, false)
+        (90.0, 4000.0, false, true)
     );
     // The strip has Size and Height.
     assert!(control(&h, "Strip size").is_some());
     assert!(control(&h, "Strip height").is_some());
     let label = vale_app::ui::pad::slider_label(Mode::Hotspot, vale_app::strip::Slider::Strength);
     assert_eq!(label, "Height");
-    // The panel has the size, the flow, the height, the even age, the plate
+    // The panel has the size, the flow, the height, the age progression, the plate
     // speed, the reefs, the seed, the erosion, and the branching, and no
     // age, no hardness, no lock, no wind, and no Apply before the stroke.
     let hint = vale_app::ui::panels::HOTSPOT_HINT;
@@ -2991,7 +2991,7 @@ fn the_terrain_cell_has_the_hotspot_track_mode_and_its_settings() {
         "Brush size",
         "Brush flow",
         "Brush strength",
-        "Brush even age",
+        "Brush age progression",
         "Brush plate speed value",
         "Brush reefs",
         "Brush seed value",
@@ -3048,25 +3048,26 @@ fn the_terrain_cell_has_the_hotspot_track_mode_and_its_settings() {
 }
 
 #[test]
-fn even_age_hides_the_plate_speed_of_the_hotspot_track_mode() {
+fn turning_age_progression_off_hides_the_plate_speed_of_the_hotspot_track_mode() {
     let mut h = pad(BOARDS[0]);
     tap(&mut h, "Brush settings");
     choose_mode(&mut h, "Hotspot track");
-    assert_eq!(toggled(&h, "Brush even age"), Some(false));
+    let progression = "Brush age progression";
+    assert_eq!(toggled(&h, progression), Some(true));
     assert!(control(&h, "Brush plate speed value").is_some());
     assert!(h.query_by_label("11 Myr for each 1,000 km").is_some());
-    screenshot::save(&mut h, "pad-hotspot-even-age-off");
-    tap(&mut h, "Brush even age");
+    screenshot::save(&mut h, "pad-hotspot-age-progression-on");
+    tap(&mut h, progression);
     h.run_steps(2);
-    assert!(h.state().globe.brush.hotspot_even_age);
-    assert_eq!(toggled(&h, "Brush even age"), Some(true));
+    assert!(!h.state().globe.brush.hotspot_age_progression);
+    assert_eq!(toggled(&h, progression), Some(false));
     assert!(control(&h, "Brush plate speed value").is_none());
     assert!(h.query_by_label("11 Myr for each 1,000 km").is_none());
     assert!(control(&h, "Brush reefs").is_some());
-    screenshot::save(&mut h, "pad-hotspot-even-age-on");
-    tap(&mut h, "Brush even age");
+    screenshot::save(&mut h, "pad-hotspot-age-progression-off");
+    tap(&mut h, progression);
     h.run_steps(2);
-    assert!(!h.state().globe.brush.hotspot_even_age);
+    assert!(h.state().globe.brush.hotspot_age_progression);
     assert!(control(&h, "Brush plate speed value").is_some());
 }
 
