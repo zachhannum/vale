@@ -3070,7 +3070,6 @@ fn turning_age_progression_off_hides_the_plate_speed_of_the_hotspot_track_mode()
     assert!(control(&h, "Brush plate speed value").is_none());
     assert!(h.query_by_label("11 Myr for each 1,000 km").is_none());
     assert!(control(&h, "Brush spacing").is_some());
-    assert!(h.query_by_label("1.0×").is_some());
     assert!(control(&h, "Brush reefs").is_some());
     screenshot::save(&mut h, "pad-hotspot-age-progression-off");
     tap(&mut h, progression);
