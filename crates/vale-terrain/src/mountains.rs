@@ -55,6 +55,9 @@ const WOBBLE_SIZE: f64 = 0.3;
 const PULL: f64 = 0.4;
 /// The change of the pull toward the edge from place to place.
 const PULL_CHANGE: f64 = 0.3;
+/// How much the roughed-out ground raises the weights of the flood, for a
+/// height of the relief setting, so the rivers run down the rough shape.
+const DOWNHILL: f64 = 0.4;
 /// The largest change of the size of a river from the Variance setting:
 /// its bed is lower and its floor wider by up to this part, or higher and
 /// narrower.
@@ -136,13 +139,21 @@ const RELIEF: f64 = 1.0;
 const BROAD: f64 = 0.3;
 /// The radius of the low ground of the region, in `SIZE_KM`.
 const LOW: f64 = 0.6;
-/// The highest relief over the outlet ground, as a part of the distance
-/// from the outlet ground to the top of the elevation range.
+/// The highest relief over the roughed-out ground, as a part of the distance
+/// from the roughed-out ground to the top of the elevation range.
 const MOST_RELIEF: f64 = 0.98;
-/// The reach of the mean of the outlet ground, in `SIZE_KM`.
-const REST: f64 = 1.0;
+/// The radius of the mean of the roughed-out ground, in `SIZE_KM`.
+const ROUGH: f64 = 0.1;
+/// The drainage areas, in lattice cells, from which a river starts to cut
+/// down toward the ground at its outlet, and at which it reaches it.
+const GORGE: (f64, f64) = (200.0, 2000.0);
+/// The distance upstream over which the cut of a river fades where the
+/// ground does not rise under it, and the width of the walls of a cut
+/// beside the floor of its valley, in `SIZE_KM`.
+const GORGE_REACH: f64 = 0.4;
+const GORGE_WALL: f64 = 0.025;
 
-/// The relief of the mountains over the outlet ground `rest_m`: the
+/// The relief of the mountains over the roughed-out ground `rest_m`: the
 /// relief setting `relief_m`, so that the peaks stay below the top `top_m`
 /// of the elevation range.
 fn relief_of(relief_m: f64, top_m: f64, rest_m: f64) -> f64 {
@@ -163,6 +174,9 @@ struct Ground {
     meters: Vec<f64>,
     /// The low ground of the region, with the sea floor at sea level.
     low: Vec<f64>,
+    /// The ground that the user roughed out: the mean ground within
+    /// `ROUGH`, without the small shapes.
+    rough: Vec<f64>,
 }
 
 impl Ground {
@@ -180,25 +194,29 @@ impl Ground {
         let elevation = map.elevation();
         let mut meters = vec![0.0; size.0 * size.1];
         let mut low = vec![0.0; size.0 * size.1];
+        let mut rough = vec![0.0; size.0 * size.1];
         for j in 0..size.1 {
             for i in 0..size.0 {
                 let (x, y) = (
                     (first.0 + i as i64) as f64 * step,
                     (first.1 + j as i64) as f64 * step,
                 );
-                let mut sum = 0.0;
-                let mut count = 0.0;
-                for (ring, n) in [(0.0, 1), (0.5, 6), (1.0, 12)] {
-                    for k in 0..n {
-                        let a = std::f64::consts::TAU * k as f64 / n as f64;
-                        let p =
-                            plane.dir_at(x + ring * radius * a.cos(), y + ring * radius * a.sin());
-                        let (face, tx, ty) = map.texel_of(p);
-                        sum += elevation.meters(map.level_before(face, tx, ty));
-                        count += 1.0;
+                let mean = |radius: f64| {
+                    let mut sum = 0.0;
+                    let mut count = 0.0;
+                    for (ring, n) in [(0.0, 1), (0.5, 6), (1.0, 12)] {
+                        for k in 0..n {
+                            let a = std::f64::consts::TAU * k as f64 / n as f64;
+                            let (dx, dy) = (ring * radius * a.cos(), ring * radius * a.sin());
+                            let (face, tx, ty) = map.texel_of(plane.dir_at(x + dx, y + dy));
+                            sum += elevation.meters(map.level_before(face, tx, ty));
+                            count += 1.0;
+                        }
                     }
-                }
-                meters[j * size.0 + i] = sum / count;
+                    sum / count
+                };
+                meters[j * size.0 + i] = mean(radius);
+                rough[j * size.0 + i] = mean(ROUGH * s);
                 let mut least = f64::INFINITY;
                 for (ring, n) in [(0.0, 1), (0.35, 8), (0.7, 12), (1.0, 18)] {
                     for k in 0..n {
@@ -219,6 +237,7 @@ impl Ground {
             size,
             meters,
             low,
+            rough,
         }
     }
 
@@ -228,6 +247,10 @@ impl Ground {
 
     fn low_at(&self, x: f64, y: f64) -> f64 {
         self.sample(&self.low, x, y)
+    }
+
+    fn rough_at(&self, x: f64, y: f64) -> f64 {
+        self.sample(&self.rough, x, y)
     }
 
     fn sample(&self, values: &[f64], x: f64, y: f64) -> f64 {
@@ -306,34 +329,6 @@ const BASIN_FAN: f64 = 0.7;
 const SALT_BASIN: u32 = 0x62_736e;
 const SALT_TROUGH: u32 = 0x74_7267;
 const SALT_SINK: u32 = 0x73_6e6b;
-
-/// The mean within `reach` cells along each axis of a grid, from running
-/// sums, so a wide reach costs no more than a narrow one.
-fn wide_blur(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f64> {
-    let pass = |v: &[f64], along_x: bool| {
-        let (lines, len) = if along_x { (ny, nx) } else { (nx, ny) };
-        let at = |line: usize, c: usize| {
-            if along_x {
-                line * nx + c
-            } else {
-                c * nx + line
-            }
-        };
-        let mut out = vec![0.0; v.len()];
-        let mut sums = vec![0.0; len + 1];
-        for line in 0..lines {
-            for c in 0..len {
-                sums[c + 1] = sums[c] + v[at(line, c)];
-            }
-            for c in 0..len {
-                let (a, b) = (c.saturating_sub(reach), (c + reach).min(len - 1));
-                out[at(line, c)] = (sums[b + 1] - sums[a]) / (b - a + 1) as f64;
-            }
-        }
-        out
-    };
-    pass(&pass(v, true), false)
-}
 
 /// The mean within `reach` cells along each axis of a grid.
 fn box_blur(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f64> {
@@ -474,10 +469,13 @@ struct Bed {
     x: (f64, f64),
     y: (f64, f64),
     z: (f64, f64),
-    /// The height of the outlet of the river over the outlet ground, in
+    /// The height of the outlet of the river over the roughed-out ground, in
     /// meters: the height of an inner basin over the low ground of the
     /// region, and 0 for a river that leaves the area.
     lift: f64,
+    /// The depth of the cut of the river below the roughed-out ground at
+    /// each end, in meters.
+    cut: (f64, f64),
     /// The slope of the hillsides from the bed, as a part of the slope of
     /// the hillsides.
     hill: f64,
@@ -520,8 +518,6 @@ pub struct Mountains {
     /// The pull of the flood toward the low basins at each lattice point,
     /// from 0 to 1. It is 1 at the outlet of a basin.
     basin_pull: Vec<f64>,
-    /// The outlet ground at each lattice point, in meters.
-    rest: Vec<f64>,
     /// The beds in buckets of `BUCKET` cells.
     buckets: Vec<Vec<Bed>>,
     bucket_origin: (f64, f64),
@@ -599,6 +595,9 @@ impl Mountains {
             ..
         } = grid;
         let n = nx * ny;
+        // The ground from before: the broad ground, the low ground, and the
+        // roughed-out ground around each place.
+        let ground = Ground::new(map, plane, (x0, y0, x1, y1), cell, s);
         let mut foot = vec![0.0; n];
         for k in 0..n {
             let (x, y) = (x0 + (k % nx) as f64 * cell, y0 + (k / nx) as f64 * cell);
@@ -787,7 +786,7 @@ impl Mountains {
                     return -BASIN_PULL;
                 }
                 if outlet[k] {
-                    return foot[k] / s;
+                    return foot[k] / s + DOWNHILL * ground.rough_at(x, y) / area.height_m;
                 }
                 if sink[k] {
                     return PULL * margin[k] / s;
@@ -808,6 +807,7 @@ impl Mountains {
                     PULL * (1.0 + PULL_CHANGE * smooth2(x, y, 1.5 * s, seed ^ SALT_SIZE)).max(0.2);
                 -trough(k, x, y) - grain - BASIN_PULL * basin_pull[k]
                     + pull * foot[k] / s
+                    + DOWNHILL * ground.rough_at(x, y) / area.height_m
                     + SMOOTH
                         * (0.4 * smooth2(x, y, 1.0 * s, seed ^ 2)
                             + 0.4 * smooth2(x, y, 0.35 * s, seed)
@@ -957,9 +957,8 @@ impl Mountains {
                 }
             }
         }
-        // The ground: the broad ground around each place, and the ground at
-        // the outlet of each river, where the river leaves the area.
-        let ground = Ground::new(map, plane, (x0, y0, x1, y1), cell, s);
+        // The ground at the outlet of each river, where the river leaves
+        // the area.
         let point_m = |x: f64, y: f64| {
             let (face, i, j) = map.texel_of(plane.dir_at(x, y));
             map.elevation().meters(map.level_before(face, i, j))
@@ -1018,20 +1017,28 @@ impl Mountains {
                 low[k] = low[down[k]];
             }
         }
-        // The outlet ground: the ground where the rivers leave the area,
-        // or the low ground of the region for an inner basin, as a mean
-        // over `REST`, so that it has no steps between the rivers.
-        let rest: Vec<f64> = (0..n)
-            .map(|k| {
-                if inner[k] {
-                    ground.low_at(pos[k].0, pos[k].1)
-                } else {
-                    base[k]
-                }
-            })
+        // A large river cuts down toward the ground at its outlet, so it
+        // crosses a high front in a gorge. Upstream, the cut grows where the
+        // ground rises under the river and fades where it does not, so the
+        // river climbs back to the ground behind the front. The depth of the
+        // cut grows with the drainage area.
+        let mut depth = vec![0.0; n];
+        for &k in &order {
+            let d = down[k];
+            if d == usize::MAX || inner[k] {
+                continue;
+            }
+            let (here, there) = (
+                ground.rough_at(pos[k].0, pos[k].1),
+                ground.rough_at(pos[d].0, pos[d].1),
+            );
+            let len = (pos[k].0 - pos[d].0).hypot(pos[k].1 - pos[d].1);
+            let kept = (depth[d] + (here - there).max(0.0)) * (-len / (GORGE_REACH * s)).exp();
+            depth[k] = kept.min((here - base[k]).max(0.0));
+        }
+        let cut: Vec<f64> = (0..n)
+            .map(|k| smoothstep(GORGE.0, GORGE.1, area_of[k]) * depth[k])
             .collect();
-        let rest_reach = ((REST * s / cell).round() as usize).max(1);
-        let rest = wide_blur(&wide_blur(&rest, nx, ny, rest_reach), nx, ny, rest_reach);
         let mut z = vec![0.0; n];
         for &k in &order {
             let d = down[k];
@@ -1120,6 +1127,7 @@ impl Mountains {
                 y: (py, qy),
                 z: (z[k], z[d]),
                 lift: lift(k),
+                cut: (cut[k], cut[d]),
                 floor: width,
                 fan: if low[k] { BASIN_FAN * width } else { 0.0 },
                 hill: if inner[k] { INNER_HILL } else { 1.0 },
@@ -1147,6 +1155,7 @@ impl Mountains {
                     y: (py, py),
                     z: (0.0, 0.0),
                     lift: lift(k),
+                    cut: (cut[k], cut[k]),
                     // The floor of a basin covers the ground between its
                     // nodes.
                     floor: if foot[k] > 0.0 { 1.3 * cell } else { 0.0 },
@@ -1179,7 +1188,7 @@ impl Mountains {
                     ^ w
                     ^ u64::from(outlet[k])
                     ^ u64::from((drain[k] as f32).to_bits()).rotate_left(29)
-                    ^ u64::from((rest[k] as f32).to_bits()).rotate_left(53)
+                    ^ u64::from((cut[k] as f32).to_bits()).rotate_left(53)
             })
             .collect();
         let mut mountains = Mountains {
@@ -1197,7 +1206,6 @@ impl Mountains {
             peak: Vec::new(),
             peak_size: (0, 0),
             basin_pull,
-            rest,
             buckets,
             bucket_origin: origin,
             bucket,
@@ -1248,7 +1256,8 @@ impl Mountains {
                                     out.push(0.0);
                                     continue;
                                 }
-                                out.push(m.relief_with(x, y, m.scale, m.hill).max(0.0));
+                                let relief = m.relief_with(x, y, m.scale, m.hill, None);
+                                out.push(relief.max(0.0));
                             }
                         }
                         out
@@ -1317,7 +1326,12 @@ impl Mountains {
     /// The height at a place of the plane with a scale of the beds and a
     /// slope of the hillsides: the least of the heights that the hillsides
     /// from the nearby beds give.
-    fn relief_with(&self, x: f64, y: f64, scale: f64, hill: f64) -> f64 {
+    /// The relief at a place of the plane over the roughed-out ground: the
+    /// lowest of the hillsides that rise from the beds near it. With a
+    /// part `scaled`, the relief of the beds scales by it and the large
+    /// rivers cut below the ground.
+    fn relief_with(&self, x: f64, y: f64, scale: f64, hill: f64, scaled: Option<f64>) -> f64 {
+        let wall = GORGE_WALL * SIZE_KM / self.area.world_km;
         let o = self.bucket_origin;
         let bx = ((x - o.0) / self.bucket).floor() as i64;
         let by = ((y - o.1) / self.bucket).floor() as i64;
@@ -1349,6 +1363,13 @@ impl Mountains {
                         let h = bed.lift
                             + scale * (bed.z.0 + (bed.z.1 - bed.z.0) * t)
                             + hill * bed.hill * d;
+                        let h = match scaled {
+                            Some(part) => {
+                                let cut = bed.cut.0 + (bed.cut.1 - bed.cut.0) * t;
+                                part * h - cut * (1.0 - smoothstep(0.0, wall, d))
+                            }
+                            None => h,
+                        };
                         best = best.min(h);
                     }
                 }
@@ -1371,35 +1392,26 @@ impl Mountains {
         if inside <= 0.0 {
             return old_m;
         }
-        // The mountains rise over the ground where their rivers leave the
-        // area. Their relief over the outlet ground is the relief setting,
-        // and it has a soft cap there, or at the relief of the ground from
-        // before, if that is higher. The cap is below the top of the
-        // elevation range.
-        let relief = self.relief_with(x, y, self.scale, self.hill);
-        // The relief stands on the outlet ground, which has no steps, so the
-        // heights have no steps or cliffs between rivers that leave the area
-        // at different heights. Near the foot, the base goes to the ground
-        // from before, so the area meets the ground around it.
-        let width = self.width_part(x, y);
-        let reach = FOOTHILLS * s * width.max(0.05);
-        let rest = self.lattice_at(&self.rest, x, y);
-        let under = old_m + (rest - old_m) * smoothstep(0.0, reach, self.foot_at(x, y));
+        // The relief has a soft cap at the relief setting, below the top of
+        // the elevation range. The relief stands on the ground that the user roughed out, so a
+        // steep front stays steep and no front shows where there was none.
+        let under = self.ground.rough_at(x, y);
         let setting = self.area.height_m;
         let top = relief_of(setting, self.elevation.max, under);
         // A narrow area has short rivers and too little relief of its own,
         // so its relief rises to the relief of its massifs, and a wide area
         // with too much relief comes down to them.
+        let width = self.width_part(x, y);
         let massif = 0.6 * smooth2(x, y, MASSIF_SIZE * s, self.seed ^ SALT_MASSIF)
             + 0.4 * smooth2(x, y, 0.45 * MASSIF_SIZE * s, self.seed ^ SALT_MASSIF ^ 1);
         let target = setting
             * (MASSIF_LOW + (MASSIF_TOP - MASSIF_LOW) * (0.5 + 0.5 * massif).clamp(0.0, 1.0));
         let gain = target / self.peak_at(x, y).max(1.0);
-        let h = relief * gain * self.foothills(x, y, width) * top / setting;
+        let part = gain * self.foothills(x, y, width) * top / setting;
+        let h = self.relief_with(x, y, self.scale, self.hill, Some(part));
         let detail = DETAIL * top * fractal_with(p, DETAIL_SIZE * s, self.seed ^ SALT_DETAIL, 4, 2);
         let m = under + h + detail * smoothstep(0.0, 0.3 * top, h);
-        let cap = (CAP * top.max(self.ground.at(x, y) - under))
-            .min(most_relief(self.elevation.max, under));
+        let cap = (CAP * top).min(most_relief(self.elevation.max, under));
         // The cap leaves the ground below the knee as it is, and it bends
         // the ground above it toward the cap, so only the summits come
         // together.
