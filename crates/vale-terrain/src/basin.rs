@@ -3459,7 +3459,7 @@ mod tests {
             })
             .collect();
         for seed in 0..12 {
-            let line = BasinLine::new(spec(4.0, seed), &[ring.clone()], N);
+            let line = BasinLine::new(spec(4.0, seed), std::slice::from_ref(&ring), N);
             let net = basin(&map, &line).net.unwrap();
             let side = net.window.cells;
             let &outlet = net.chains[0].last().unwrap();
@@ -3468,6 +3468,70 @@ mod tests {
                 (lon - 12.0).abs() < 1.0,
                 "seed {seed}: the outlet is at {lon}"
             );
+        }
+    }
+
+    /// Writes pictures of basins of six seeds on low land at a coast to
+    /// `target/outlet-<tag>-<seed>.ppm`, with no drawn river. `TAG` sets the
+    /// tag.
+    #[test]
+    #[ignore = "manual"]
+    fn manual_sea_outlet_pictures() {
+        let n = 512;
+        let mut map = Heightmap::new(n, level(10.0));
+        for face in 0..crate::cube::FACES {
+            for y in 0..n {
+                for x in 0..n {
+                    let p = map.texel_dir(face, x, y);
+                    let (lon, _) = dir_to_lonlat(p);
+                    let coast = 12.0 + 0.8 * fractal(p, 0.1, 9);
+                    let m = if lon > coast && lon < 60.0 {
+                        -200.0
+                    } else {
+                        20.0 + 18.0 * fractal(p, 0.05, 3).clamp(-1.0, 1.0)
+                    };
+                    map.set(face, x, y, level(m));
+                }
+            }
+        }
+        let ring: Vec<V3> = (0..120)
+            .map(|k| {
+                let a = k as f64 / 120.0 * std::f64::consts::TAU;
+                lonlat_to_dir(10.0 + 4.0 * a.cos(), 2.4 * a.sin())
+            })
+            .collect();
+        let tag = std::env::var("TAG").unwrap_or_else(|_| "after".to_string());
+        for seed in 0..6u32 {
+            let mut spec = spec(2.0, seed);
+            spec.height = f64::from(level(300.0) - level(0.0));
+            let line = BasinLine::new(spec, std::slice::from_ref(&ring), n);
+            let after = apply(&map, &basin(&map, &line));
+            let (w, h) = (480usize, 320usize);
+            let mut img = vec![0u8; w * h * 3];
+            for y in 0..h {
+                for x in 0..w {
+                    let lon = 4.0 + 12.0 * x as f64 / w as f64;
+                    let lat = 4.0 - 8.0 * y as f64 / h as f64;
+                    let p = lonlat_to_dir(lon, lat);
+                    let m = (f64::from(after.sample(p)) - f64::from(level(0.0)))
+                        * Elevation::default().meters_per_level();
+                    let px = &mut img[(y * w + x) * 3..][..3];
+                    if m < 0.0 {
+                        px.copy_from_slice(&[70, 100, 170]);
+                    } else {
+                        let t = (m / 300.0).clamp(0.0, 1.0);
+                        let c = |a: f64, b: f64| (a + (b - a) * t) as u8;
+                        px.copy_from_slice(&[c(40.0, 235.0), c(90.0, 220.0), c(60.0, 170.0)]);
+                    }
+                    let (dl, dt) = (lon - 10.0, lat / 0.6);
+                    if ((dl * dl + dt * dt).sqrt() - 4.0).abs() < 0.03 {
+                        px.copy_from_slice(&[255, 255, 255]);
+                    }
+                }
+            }
+            let mut out = format!("P6 {w} {h} 255\n").into_bytes();
+            out.extend(img);
+            std::fs::write(format!("../../target/outlet-{tag}-{seed}.ppm"), out).unwrap();
         }
     }
 
