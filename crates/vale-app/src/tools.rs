@@ -109,7 +109,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 68] = [
+const FLOATS: [Field<f64>; 69] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -155,8 +155,9 @@ const FLOATS: [Field<f64>; 68] = [
     ("abyssal_bend", |b| &mut b.abyssal_bend),
     ("margin_shelf_m", |b| &mut b.margin_shelf_m),
     ("hotspot_speed_mm", |b| &mut b.hotspot_speed_mm),
-    ("hotspot_height_m", |b| &mut b.hotspot_height_m),
-    ("hotspot_age_myr", |b| &mut b.hotspot_age_myr),
+    ("hotspot_summit_m", |b| &mut b.hotspot_height_m),
+    ("hotspot_spacing", |b| &mut b.hotspot_spacing),
+    ("hotspot_chain_age_myr", |b| &mut b.hotspot_chain_age_myr),
     ("islands_height_m", |b| &mut b.islands_height_m),
     ("islands_land", |b| &mut b.islands_land),
     ("island_height_m", |b| &mut b.island_height_m),
@@ -180,7 +181,7 @@ const FLOATS: [Field<f64>; 68] = [
     ("paint_opacity", |b| &mut b.opacity),
 ];
 
-const BOOLS: [Field<bool>; 10] = [
+const BOOLS: [Field<bool>; 11] = [
     ("noise_ridged", |b| &mut b.noise_ridged),
     ("noise_inverted", |b| &mut b.noise_inverted),
     ("floor_on", |b| &mut b.floor_on),
@@ -188,6 +189,9 @@ const BOOLS: [Field<bool>; 10] = [
     ("ridge_fit", |b| &mut b.ridge_fit),
     ("abyssal_fit", |b| &mut b.abyssal_fit),
     ("hotspot_reefs", |b| &mut b.hotspot_reefs),
+    ("hotspot_age_progression", |b| {
+        &mut b.hotspot_age_progression
+    }),
     ("scarp_scars", |b| &mut b.scarp_scars),
     ("trench_arc", |b| &mut b.trench_arc),
     ("trench_back_arc", |b| &mut b.trench_back_arc),
@@ -916,7 +920,9 @@ mod tests {
         globe.brush.noise_ridged = true;
         globe.brush.channel_km = 2.5;
         globe.brush.seamount_age_myr = 120.0;
-        globe.brush.hotspot_age_myr = 30.0;
+        globe.brush.hotspot_age_progression = false;
+        globe.brush.hotspot_spacing = 2.5;
+        globe.brush.hotspot_chain_age_myr = 12.0;
         globe.brush.islands_height_m = 1800.0;
         globe.brush.islands_land = 0.3;
         globe.brush.island_height_m = 3200.0;
@@ -988,7 +994,9 @@ mod tests {
         assert!(next.brush.noise_ridged);
         assert_eq!(next.brush.channel_km, 2.5);
         assert_eq!(next.brush.seamount_age_myr, 120.0);
-        assert_eq!(next.brush.hotspot_age_myr, 30.0);
+        assert!(!next.brush.hotspot_age_progression);
+        assert_eq!(next.brush.hotspot_spacing, 2.5);
+        assert_eq!(next.brush.hotspot_chain_age_myr, 12.0);
         assert_eq!(next.brush.islands_height_m, 1800.0);
         assert_eq!(next.brush.islands_land, 0.3);
         assert_eq!(next.brush.island_height_m, 3200.0);
@@ -1089,6 +1097,20 @@ mod tests {
         next.tools
             .load(&text, &mut tool, brush, line, &mut next_snap);
         assert_eq!(next.brush.flatten_level, None);
+    }
+
+    #[test]
+    fn a_file_with_the_old_hotspot_settings_loads_with_the_default_height() {
+        let text = "brush_mode hotspot_track\nhotspot_age_myr 30\nhotspot_height_m 9000\nhotspot_reefs true\n";
+        let mut next = Globe::new();
+        let (brush, line) = (&mut next.brush, &mut next.line);
+        let mut tool = Tool::Pan;
+        let mut snap = SnapSettings::default();
+        next.tools.load(text, &mut tool, brush, line, &mut snap);
+        assert_eq!(next.brush.mode, Mode::Hotspot);
+        assert!(next.brush.hotspot_reefs);
+        assert!(next.brush.hotspot_age_progression);
+        assert_eq!(next.brush.hotspot_height_m, vale_terrain::HOTSPOT_HEIGHT_M);
     }
 
     #[test]

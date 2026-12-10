@@ -16,10 +16,10 @@ use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panel
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_KM, EROSION,
     FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
-    HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA,
-    RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT,
-    SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND,
-    TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
+    HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN,
+    RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
+    SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
+    TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -3212,17 +3212,34 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         }
         Mode::Hotspot => {
             row(ui, controls, state, Slider::Strength);
+            row(ui, controls, state, Slider::Spacing);
             let brush = &mut state.globe.brush;
-            let number = Number::new(HOTSPOT_SPEED_NAME, brush.hotspot_speed_mm, HOTSPOT_SPEED)
-                .label("Plate speed")
-                .step(1.0)
-                .default(BrushSettings::default().hotspot_speed_mm)
-                .unit("mm/yr");
-            apply(number.stepper(ui, controls), &mut brush.hotspot_speed_mm);
-            raster::note(ui, &panels::hotspot_age_text(brush));
+            let progression = &mut brush.hotspot_age_progression;
+            let (name, label) = (HOTSPOT_AGE_PROGRESSION, "Age progression");
+            widgets::switch_row(ui, controls, name, label, progression);
+            if brush.hotspot_age_progression {
+                let number = Number::new(HOTSPOT_SPEED_NAME, brush.hotspot_speed_mm, HOTSPOT_SPEED)
+                    .label("Plate speed")
+                    .step(1.0)
+                    .default(BrushSettings::default().hotspot_speed_mm)
+                    .unit("mm/yr");
+                apply(number.stepper(ui, controls), &mut brush.hotspot_speed_mm);
+                raster::note(ui, &panels::hotspot_age_text(brush));
+            } else {
+                let age = brush.hotspot_chain_age_myr;
+                let number = Number::new(HOTSPOT_CHAIN_AGE_NAME, age, HOTSPOT_CHAIN_AGE)
+                    .label("Age")
+                    .step(1.0)
+                    .default(BrushSettings::default().hotspot_chain_age_myr)
+                    .unit("Myr")
+                    .text(|age| format!("{age:.0} Myr"));
+                apply(
+                    number.stepper(ui, controls),
+                    &mut brush.hotspot_chain_age_myr,
+                );
+            }
             let reefs = &mut brush.hotspot_reefs;
             widgets::switch_row(ui, controls, HOTSPOT_REEFS, "Reefs", reefs);
-            row(ui, controls, state, Slider::Age);
             seed_stepper(ui, controls, &mut state.doc.project.world.seed);
         }
         Mode::IslandChain => {
@@ -3681,7 +3698,6 @@ pub(super) fn brush_slider(
             }
             Slider::Strength if mode == Mode::Hotspot => {
                 let number = meters(brush.hotspot_height_m, brush.hotspot_height_limits())
-                    .log()
                     .default(defaults.hotspot_height_m);
                 set(number, &mut brush.hotspot_height_m);
             }
@@ -3827,6 +3843,14 @@ pub(super) fn brush_slider(
                     .default(defaults.shape);
                 set(number, &mut brush.shape);
             }
+            Slider::Spacing if mode == Mode::Hotspot => {
+                let number = Number::new(name, brush.hotspot_spacing, HOTSPOT_SPACING_LIMITS)
+                    .label(label)
+                    .step(0.1)
+                    .text(|spacing| format!("{spacing:.1}×"))
+                    .default(defaults.hotspot_spacing);
+                set(number, &mut brush.hotspot_spacing);
+            }
             Slider::Spacing => {
                 let number = km(brush.range_spacing_km, RANGE_SPACING_KM)
                     .log()
@@ -3847,14 +3871,8 @@ pub(super) fn brush_slider(
                     .default(defaults.basin_density_km);
                 set(number, &mut brush.basin_density_km);
             }
-            Slider::Age
-                if matches!(
-                    mode,
-                    Mode::Seamounts | Mode::Hotspot | Mode::Plateau | Mode::Trench
-                ) =>
-            {
+            Slider::Age if matches!(mode, Mode::Seamounts | Mode::Plateau | Mode::Trench) => {
                 let (age, default) = match mode {
-                    Mode::Hotspot => (&mut brush.hotspot_age_myr, defaults.hotspot_age_myr),
                     Mode::Plateau => (&mut brush.plateau_age_myr, defaults.plateau_age_myr),
                     Mode::Trench => (&mut brush.trench_age_myr, defaults.trench_age_myr),
                     _ => (&mut brush.seamount_age_myr, defaults.seamount_age_myr),
@@ -4089,6 +4107,10 @@ pub const MARGIN_SHELF: &str = "Brush shelf depth";
 pub const HOTSPOT_SPEED_NAME: &str = "Brush plate speed";
 /// The name of the reefs switch of the hotspot track mode.
 pub const HOTSPOT_REEFS: &str = "Brush reefs";
+/// The name of the age progression switch of the hotspot track mode.
+pub const HOTSPOT_AGE_PROGRESSION: &str = "Brush age progression";
+/// The name of the age stepper of a hotspot track with no age progression.
+pub const HOTSPOT_CHAIN_AGE_NAME: &str = "Brush chain age";
 /// The name of the land slider of the island chain mode.
 pub const ISLANDS_LAND: &str = "Brush land";
 /// The names of the plateau, valleys, and variance sliders of the

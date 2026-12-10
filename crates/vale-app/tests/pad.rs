@@ -2972,18 +2972,19 @@ fn the_terrain_cell_has_the_hotspot_track_mode_and_its_settings() {
             brush.hotspot_speed_mm,
             brush.hotspot_height_m,
             brush.hotspot_reefs,
-            brush.hotspot_age_myr
+            brush.hotspot_age_progression
         ),
-        (90.0, 9000.0, false, 90.0)
+        (90.0, 4000.0, false, true)
     );
     // The strip has Size and Height.
     assert!(control(&h, "Strip size").is_some());
     assert!(control(&h, "Strip height").is_some());
     let label = vale_app::ui::pad::slider_label(Mode::Hotspot, vale_app::strip::Slider::Strength);
     assert_eq!(label, "Height");
-    // The panel has the size, the flow, the height, the plate speed, the
-    // age, the reefs, the seed, the erosion, and the branching, and no
-    // hardness, no lock, no wind, and no Apply before the stroke.
+    // The panel has the size, the flow, the height, the spacing, the age
+    // progression, the plate speed, the reefs, the seed, the erosion, and
+    // the branching, and no age, no hardness, no lock, no wind, and no
+    // Apply before the stroke.
     let hint = vale_app::ui::panels::HOTSPOT_HINT;
     assert!(h.query_by_label(hint).is_some());
     assert!(h.query_by_label("11 Myr for each 1,000 km").is_some());
@@ -2991,9 +2992,10 @@ fn the_terrain_cell_has_the_hotspot_track_mode_and_its_settings() {
         "Brush size",
         "Brush flow",
         "Brush strength",
+        "Brush spacing",
+        "Brush age progression",
         "Brush plate speed value",
         "Brush reefs",
-        "Brush age",
         "Brush seed value",
         "Brush erosion",
         "Brush branching",
@@ -3001,6 +3003,7 @@ fn the_terrain_cell_has_the_hotspot_track_mode_and_its_settings() {
         assert!(control(&h, row).is_some(), "{row}");
     }
     for row in [
+        "Brush age",
         "Brush hardness",
         "Lock size",
         "Brush wind",
@@ -3010,21 +3013,24 @@ fn the_terrain_cell_has_the_hotspot_track_mode_and_its_settings() {
     ] {
         assert!(control(&h, row).is_none(), "{row}");
     }
-    // A typed value past an end gives the end.
+    // A typed value past an end gives the end. The height can be below sea
+    // level.
     for (row, text, value) in [
         ("Brush plate speed", "1", 10.0),
         ("Brush plate speed", "900", 200.0),
         ("Brush plate speed", "50", 50.0),
-        ("Brush strength", "10", 500.0),
-        ("Brush strength", "90000", 12000.0),
-        ("Brush age", "900", 200.0),
-        ("Brush age", "30", 30.0),
+        ("Brush strength", "-90000", -4000.0),
+        ("Brush strength", "-1500", -1500.0),
+        ("Brush strength", "90000", 9000.0),
+        ("Brush spacing", "9", 3.0),
+        ("Brush spacing", "0.1", 0.5),
+        ("Brush spacing", "1.5", 1.5),
     ] {
         type_value(&mut h, row, text);
         let brush = h.state().globe.brush;
         let got = match row {
             "Brush plate speed" => brush.hotspot_speed_mm,
-            "Brush age" => brush.hotspot_age_myr,
+            "Brush spacing" => brush.hotspot_spacing,
             _ => brush.hotspot_height_m,
         };
         assert!((got - value).abs() < 1e-6, "{row} {text}: {got}");
@@ -3034,8 +3040,6 @@ fn the_terrain_cell_has_the_hotspot_track_mode_and_its_settings() {
     // The height does not change the strength of the other modes.
     let strength = vale_app::globe::brush::BrushSettings::default().strength_m;
     assert_eq!(h.state().globe.brush.strength_m, strength);
-    // The age of the floor of the track does not change the seamounts mode.
-    assert_eq!(h.state().globe.brush.seamount_age_myr, 60.0);
     // The age follows the plate speed.
     h.run_steps(2);
     assert!(h.query_by_label("20 Myr for each 1,000 km").is_some());
@@ -3047,6 +3051,40 @@ fn the_terrain_cell_has_the_hotspot_track_mode_and_its_settings() {
     assert_eq!(h.state().doc.project.world.seed, seed + 1);
     check_controls(&h, "the Hotspot track mode");
     screenshot::save(&mut h, "pad-hotspot");
+}
+
+#[test]
+fn age_progression_switches_the_plate_speed_and_the_age_of_the_hotspot_track_mode() {
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    choose_mode(&mut h, "Hotspot track");
+    let progression = "Brush age progression";
+    assert_eq!(toggled(&h, progression), Some(true));
+    assert!(control(&h, "Brush plate speed value").is_some());
+    assert!(h.query_by_label("11 Myr for each 1,000 km").is_some());
+    assert!(control(&h, "Brush chain age value").is_none());
+    screenshot::save(&mut h, "pad-hotspot-age-progression-on");
+    tap(&mut h, progression);
+    h.run_steps(2);
+    assert!(!h.state().globe.brush.hotspot_age_progression);
+    assert_eq!(toggled(&h, progression), Some(false));
+    assert!(control(&h, "Brush plate speed value").is_none());
+    assert!(h.query_by_label("11 Myr for each 1,000 km").is_none());
+    assert!(control(&h, "Brush chain age value").is_some());
+    assert!(control(&h, "Brush spacing").is_some());
+    assert!(control(&h, "Brush reefs").is_some());
+    // The age stepper takes a typed age in its limits.
+    for (text, value) in [("900", 50.0), ("-5", 0.0), ("12", 12.0)] {
+        type_value(&mut h, "Brush chain age", text);
+        let age = h.state().globe.brush.hotspot_chain_age_myr;
+        assert!((age - value).abs() < 1e-6, "{text}: {age}");
+    }
+    screenshot::save(&mut h, "pad-hotspot-age-progression-off");
+    tap(&mut h, progression);
+    h.run_steps(2);
+    assert!(h.state().globe.brush.hotspot_age_progression);
+    assert!(control(&h, "Brush plate speed value").is_some());
+    assert!(control(&h, "Brush chain age value").is_none());
 }
 
 #[test]
@@ -3257,7 +3295,6 @@ fn the_plateau_mode_is_in_the_terrain_cell_and_has_its_sliders() {
     assert_eq!(brush.strength_m, defaults.strength_m);
     assert_eq!(brush.seamount_height_m, defaults.seamount_height_m);
     assert_eq!(brush.seamount_age_myr, defaults.seamount_age_myr);
-    assert_eq!(brush.hotspot_age_myr, defaults.hotspot_age_myr);
     // The seed stepper sets the seed of the world.
     let seed = h.state().doc.project.world.seed;
     step(&mut h, "Brush seed", true);

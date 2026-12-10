@@ -3,9 +3,10 @@
 //! The line of a stroke is the track of a plate over a hotspot. The end of
 //! the line is over the hotspot, and the age of each point of the line is its
 //! distance from the end over the plate speed. After the pen goes up,
-//! `HotspotLine::finish` places a chain of shield volcanoes along the line.
-//! A texel near the line gets the swell of the hotspot, the moats of the
-//! volcanoes, and the volcanoes, each by its age.
+//! `HotspotLine::finish` places a chain of shield volcanoes along the line,
+//! on the floor from before the stroke, smoothed along the line. A texel
+//! near the line gets the swell of the hotspot, the moats of the volcanoes,
+//! and the volcanoes, each by its age.
 
 use std::cell::Cell;
 use std::f64::consts::FRAC_PI_2;
@@ -29,13 +30,28 @@ use crate::seamount::{
 };
 
 /// The brush radius of the app on a world of the size of the Earth, in
-/// kilometers. The swell is this wide on each side of the line.
-pub const HOTSPOT_RADIUS_KM: f64 = 500.0;
+/// kilometers. The chain of volcanoes is about this wide on each side of
+/// the line.
+pub const HOTSPOT_RADIUS_KM: f64 = 200.0;
 
-/// The default height of the largest volcano of the group at the hotspot in
-/// meters, and the range of the setting.
-pub const HOTSPOT_HEIGHT_M: f64 = 9000.0;
-pub const HOTSPOT_HEIGHT_RANGE: (f64, f64) = (500.0, 12000.0);
+/// The swell of the hotspot reaches this many brush radii from the line.
+pub const SWELL_REACH: f64 = 2.5;
+
+/// The default summit of the tallest volcano of the group at the hotspot,
+/// in meters above sea level, and the range of the setting. Mauna Kea rises
+/// 4,207 m above the sea (USGS, "Mauna Kea", Hawaiian Volcano Observatory).
+pub const HOTSPOT_HEIGHT_M: f64 = 4000.0;
+pub const HOTSPOT_HEIGHT_RANGE: (f64, f64) = (-4000.0, 9000.0);
+
+/// The default factor on the mean distance between two volcanoes, and the
+/// range of the setting.
+pub const HOTSPOT_SPACING: f64 = 1.0;
+pub const HOTSPOT_SPACING_RANGE: (f64, f64) = (0.5, 3.0);
+
+/// The default age of a non-age-progressive chain in millions of years, and
+/// the range of the setting.
+pub const HOTSPOT_CHAIN_AGE_MYR: f64 = 3.0;
+pub const HOTSPOT_CHAIN_AGE_RANGE: (f64, f64) = (0.0, 50.0);
 
 /// The default plate speed in millimeters per year, and the range of the
 /// setting.
@@ -48,9 +64,22 @@ pub const HOTSPOT_SPEED_RANGE: (f64, f64) = (10.0, 200.0);
 const HOTSPOT_RATIO: f64 = 0.1;
 const OLD_RATIO: f64 = 0.13;
 
-/// The places of the volcanoes are parts of the base radius of the largest
-/// volcano at this ratio of height over base radius.
+/// The places of the volcanoes are parts of a length of this part of the
+/// brush radius. The base radius of a volcano is that length times
+/// `PLACE_RATIO` over its ratio of height over base radius, times its part
+/// of the size of the largest.
+const PLACE: f64 = 0.375;
 const PLACE_RATIO: f64 = 0.12;
+
+/// The ratio of height over base radius of a volcano stays in this range.
+/// Over it, the volcano is lower. Under it, its base is smaller.
+const RATIO_RANGE: (f64, f64) = (0.05, 0.2);
+
+/// The floor under the chain is the mean of the floor on the line and
+/// `FLOOR_ACROSS` lengths of the places to each side, smoothed along the
+/// line with a spread of `FLOOR_SMOOTH` mean distances.
+const FLOOR_ACROSS: f64 = 0.5;
+const FLOOR_SMOOTH: f64 = 1.5;
 
 /// The height of the swell over the hotspot, in meters (Crough 1983).
 const SWELL_M: f64 = 1000.0;
@@ -65,7 +94,9 @@ const SWELL_SHIFT: f64 = 0.12;
 
 /// The mean distance between two volcanoes, as a part of the base radius of
 /// the largest volcano, and the smallest and the largest part of that
-/// distance of one step.
+/// distance of one step. The Spacing setting multiplies the mean distance of
+/// the steps and the gaps. The sizes of the fields along the line, the fades,
+/// and the envelope are in mean distances at a Spacing of 1.
 const SPACING: f64 = 0.5;
 const STEP: (f64, f64) = (0.6, 1.4);
 
@@ -143,10 +174,11 @@ const SIZE_LOW: f64 = 0.4;
 const OLD_SMALL: f64 = 0.3;
 const OLD_BOOST: f64 = 0.6;
 
-/// No volcano is taller than the setting times an envelope. The envelope is
-/// 1 in the group at the hotspot. Past it, the envelope falls by `OLDER`
-/// over `OLDER_SIZE` mean distances, and then by up to `OLDEST` more with a
-/// size of `OLDEST_SIZE` mean distances.
+/// No volcano rises higher over the floor and the swell than the summit of
+/// the setting times an envelope. The envelope is 1 in the group at the
+/// hotspot. Past it, the envelope falls by `OLDER` over `OLDER_SIZE` mean
+/// distances, and then by up to `OLDEST` more with a size of `OLDEST_SIZE`
+/// mean distances. In a non-age-progressive chain, the envelope is 1.
 const OLDER: f64 = 0.15;
 const OLDER_SIZE: f64 = 8.0;
 const OLDEST: f64 = 0.1;
@@ -253,17 +285,27 @@ const SALT_SWELL: u32 = 0x73_776c;
 /// The settings of a hotspot track stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hotspot {
-    /// The brush radius as an angle, in radians. The swell ends at this
-    /// distance from the line.
+    /// The brush radius as an angle, in radians: the half width of the
+    /// chain. The size of the volcanoes and their spacing scale with it.
+    /// The swell reaches `SWELL_REACH` brush radii from the line.
     pub radius: f64,
-    /// The height of the largest volcano above the floor, in meters.
+    /// The summit of the tallest volcano of the group at the hotspot at its
+    /// full height, before erosion, in meters above sea level.
     pub height_m: f64,
     /// The plate speed, in millimeters per year.
     pub speed_mm: f64,
+    /// The factor on the mean distance between two volcanoes along the
+    /// line. It does not change the size of the volcanoes.
+    pub spacing: f64,
     /// Whether reefs grow at sea level on the sinking volcanoes.
     pub reefs: bool,
-    /// The age of the floor at the hotspot, in millions of years.
-    pub age_myr: f64,
+    /// Whether the age of the volcanoes grows along the line with the plate
+    /// speed. If not, the chain is non-age-progressive, as the Cameroon
+    /// Line is: each volcano and each place of the line has the age
+    /// `chain_age_myr`, and the plate speed has no effect.
+    pub age_progression: bool,
+    /// The age of a non-age-progressive chain, in millions of years.
+    pub chain_age_myr: f64,
     /// The radius of the world, in kilometers.
     pub world_km: f64,
     /// The seed of the chain.
@@ -282,6 +324,9 @@ pub(crate) struct Chain {
     pub reset_age: f64,
     /// The plate speed, in radians per million years.
     pub speed: f64,
+    /// The age of each place of a non-age-progressive chain, in millions of
+    /// years.
+    pub chain_age: Option<f64>,
     /// The seed of the chain, with the place of the hotspot in it.
     pub seed: u32,
     pub volcanoes: Vec<Volcano>,
@@ -328,6 +373,13 @@ impl Deref for HotspotPlan {
 }
 
 impl Chain {
+    /// The age of the place `to_end` radians along the line from its end,
+    /// in millions of years.
+    pub fn age_at(&self, to_end: f64) -> f64 {
+        self.chain_age
+            .unwrap_or_else(|| to_end.max(0.0) / self.speed)
+    }
+
     /// The height of the swell over the line at an age in millions of
     /// years, in meters. The heated plate sinks by the GDH1 curve, and the
     /// swell ends where it is as deep as the floor around it.
@@ -336,7 +388,7 @@ impl Chain {
     }
 
     /// The part of `swell_m` at unit direction `p`, `across` radians across
-    /// a line with brush radius `radius` and `past` radians past its end.
+    /// a line and `past` radians past its end. The swell reaches `radius`.
     /// The field of the line changes the width and the height of the swell,
     /// and it moves its middle off the line.
     pub fn swell_part(&self, p: V3, across: f64, past: f64, radius: f64) -> f64 {
@@ -355,7 +407,7 @@ impl HotspotLine {
         let step = FRAC_PI_2 / face_size as f64;
         let radius = spec
             .radius
-            .clamp(4.0 * step, crate::ridge::MAX_RIDGE_RADIUS);
+            .clamp(4.0 * step, crate::ridge::MAX_RIDGE_RADIUS / SWELL_REACH);
         let spec = Hotspot {
             radius,
             height_m: spec
@@ -364,12 +416,18 @@ impl HotspotLine {
             speed_mm: spec
                 .speed_mm
                 .clamp(HOTSPOT_SPEED_RANGE.0, HOTSPOT_SPEED_RANGE.1),
+            spacing: spec
+                .spacing
+                .clamp(HOTSPOT_SPACING_RANGE.0, HOTSPOT_SPACING_RANGE.1),
+            chain_age_myr: spec
+                .chain_age_myr
+                .clamp(HOTSPOT_CHAIN_AGE_RANGE.0, HOTSPOT_CHAIN_AGE_RANGE.1),
             world_km: spec.world_km.max(1.0),
             ..spec
         };
         HotspotLine {
             spec,
-            line: StrokeLine::new(radius, face_size),
+            line: StrokeLine::new(SWELL_REACH * radius, face_size),
             chain: None,
         }
     }
@@ -423,8 +481,11 @@ impl HotspotLine {
         let step = FRAC_PI_2 / n as f64;
         let km = spec.world_km;
         let length = line.length();
+        let flat = !spec.age_progression;
         let speed = spec.speed_mm / km;
-        let r = spec.radius;
+        let chain_age = flat.then_some(spec.chain_age_myr);
+        // The line reaches as far as the swell.
+        let r = line.radius();
         let elevation = map.elevation();
         let per_m = 1.0 / elevation.meters_per_level();
         let mut chain = Chain {
@@ -432,6 +493,7 @@ impl HotspotLine {
             floor_age: 0.0,
             reset_age: 0.0,
             speed,
+            chain_age,
             seed: spec.seed,
             volcanoes: Vec::new(),
             ages: Vec::new(),
@@ -451,14 +513,23 @@ impl HotspotLine {
             ..spec
         };
         chain.seed = spec.seed;
-        chain.floor_age = spec.age_myr.max(0.0);
-        chain.floor_depth = gdh1_depth(chain.floor_age);
-        chain.reset_age = gdh1_age(chain.floor_depth - SWELL_M);
 
         // The places of the volcanoes, from the end of the line back.
-        let largest = spec.height_m / PLACE_RATIO / (km * 1000.0);
-        let spacing = SPACING * largest;
-        let bend = bend_field(spec.seed, spacing, step);
+        let largest = PLACE * spec.radius;
+        // The fields along the line have sizes in mean distances at a
+        // Spacing of 1, and the steps and the gaps in mean distances at the
+        // Spacing of the setting.
+        let mean = SPACING * largest;
+        let spacing = mean * spec.spacing;
+        let bend = bend_field(spec.seed, mean, step);
+
+        // The floor under the chain, in meters, and the swell and the
+        // sinking of the floor at the hotspot.
+        let floor_m = smooth_floor(map, line, largest, mean, step);
+        let depth = -floor_m(0.0);
+        chain.floor_depth = depth;
+        chain.floor_age = gdh1_age(depth);
+        chain.reset_age = gdh1_age(depth - SWELL_M);
         struct Site {
             s: f64,
             across: f64,
@@ -482,9 +553,11 @@ impl HotspotLine {
         // The strength of the era at `s`, from 0 in a weak era to 1 in a
         // strong one. The era starts past the group at the hotspot.
         let era = |s: f64, second: f64| {
-            let n = noise1(s / (ERA_SIZE * spacing), SALT_ERA, 0, spec.seed).0;
-            let fade = if second.is_finite() {
-                smoothstep(second, second + ERA_FADE * spacing, s)
+            let n = noise1(s / (ERA_SIZE * mean), SALT_ERA, 0, spec.seed).0;
+            let fade = if flat {
+                0.0
+            } else if second.is_finite() {
+                smoothstep(second, second + ERA_FADE * mean, s)
             } else {
                 0.0
             };
@@ -496,11 +569,11 @@ impl HotspotLine {
             if left == 0 && (group == 0 || sites.last().is_some_and(|t| t.s > 0.0)) {
                 let g = |i: u32| draw(hash(group, spec.seed, SALT_GROUP, 0), i);
                 left = 1 + (g(0) * GROUP_MOST) as u32;
-                if group == 0 {
+                if group == 0 && !flat {
                     left = left.max(2);
                 }
                 // The group over the hotspot is the largest.
-                group_size = if group == 0 {
+                group_size = if group == 0 && !flat {
                     1.0
                 } else {
                     GROUP_LOW + (1.0 - GROUP_LOW) * g(1)
@@ -508,9 +581,16 @@ impl HotspotLine {
                 if group > 0 {
                     let (strong, fade) = era(s, second);
                     let weak = 1.0 - strong;
-                    let (low, high) = if group == 1 {
+                    // A non-age-progressive chain has the long gaps of a
+                    // strong era.
+                    let long = if flat {
+                        0.5 * LONG_GAP_PART
+                    } else {
+                        LONG_GAP_PART * fade * (0.5 + weak)
+                    };
+                    let (low, high) = if group == 1 && !flat {
                         FIRST_GAP
-                    } else if g(3) < LONG_GAP_PART * fade * (0.5 + weak) {
+                    } else if g(3) < long {
                         LONG_GAP
                     } else {
                         let (low, high) = GROUP_GAP;
@@ -534,7 +614,7 @@ impl HotspotLine {
             let old = era(s, second).1;
             // The two lines open and close slowly, and they are rarer in the
             // old chain.
-            let double = noise1(s / (DOUBLE_SIZE * spacing), SALT_DOUBLE, 0, spec.seed).0;
+            let double = noise1(s / (DOUBLE_SIZE * mean), SALT_DOUBLE, 0, spec.seed).0;
             let above = DOUBLE_ABOVE + DOUBLE_OLD * old;
             let open = smoothstep(above, above + DOUBLE_RAMP, double);
             let double = open > 0.0;
@@ -542,7 +622,7 @@ impl HotspotLine {
             // line, the distance between two lines, the spacing, and the
             // size.
             let (dir, _, flow) = line.frame(length - s);
-            let change = wander(dir, WANDER_SIZE * spacing, spec.seed ^ SALT_WANDER);
+            let change = wander(dir, WANDER_SIZE * mean, spec.seed ^ SALT_WANDER);
             let off = d(3) < OFF_LINE.0 + (OFF_LINE.1 - OFF_LINE.0) * old;
             // Mostly the two lines take turns.
             let side = if double && d(8) < 0.8 {
@@ -567,16 +647,18 @@ impl HotspotLine {
                 } else {
                     0.0
                 };
-            let flux = noise1(s / (FLUX_SIZE * spacing), SALT_FLUX, 0, spec.seed).0;
+            let flux = noise1(s / (FLUX_SIZE * mean), SALT_FLUX, 0, spec.seed).0;
             let flux = FLUX_LOW + (1.0 - FLUX_LOW) * (0.5 + 0.5 * flux);
-            let fade = if second.is_finite() {
-                smoothstep(second, second + FLUX_FADE * spacing, s)
+            let fade = if flat {
+                1.0
+            } else if second.is_finite() {
+                smoothstep(second, second + FLUX_FADE * mean, s)
             } else {
                 0.0
             };
             let flux = 1.0 - (1.0 - flux) * fade;
-            let env = if second.is_finite() {
-                envelope((s - second) / spacing)
+            let env = if second.is_finite() && !flat {
+                envelope((s - second) / mean)
             } else {
                 1.0
             };
@@ -612,16 +694,17 @@ impl HotspotLine {
             }
             k += 1;
         }
-        // The tallest volcano of the group at the hotspot past the hotspot,
-        // at its full height, has the height of the setting times its flow.
-        // No volcano is taller than the setting times its envelope and its
-        // flow. The volcanoes over the hotspot are still growing, so they
-        // are smaller.
+        // The size of each volcano as a part of the largest. The tallest
+        // volcano of the group at the hotspot past the hotspot, at its full
+        // height, has the part of its flow. No volcano has more than its
+        // envelope and its flow. The volcanoes over the hotspot are still
+        // growing, so they are smaller. In a non-age-progressive chain, the
+        // largest volcano of the chain has the part of its flow.
         let most = (sites.iter())
-            .filter(|t| t.group == 1 && t.s > 0.0)
+            .filter(|t| flat || (t.group == 1 && t.s > 0.0))
             .map(|t| t.raw)
             .fold(0.0, f64::max);
-        let height_of = |t: &Site| {
+        let size_of = |t: &Site| {
             let boost = 1.0 + OLD_BOOST * t.old;
             let part = if most > 0.0 {
                 boost * t.raw / most
@@ -629,15 +712,17 @@ impl HotspotLine {
                 0.0
             };
             let tallest = t.group == 1 && t.s > 0.0 && t.raw == most;
-            let part = part.min(if t.s == 0.0 {
-                HOTSPOT_PART
-            } else if tallest || t.group > 2 {
+            let part = part.min(if flat || tallest || t.group > 2 {
                 1.0
+            } else if t.s == 0.0 {
+                HOTSPOT_PART
             } else {
                 OTHERS
             });
-            (spec.height_m * t.flow * t.env * part).min(HEIGHT_MOST_M)
+            t.flow * t.env * part
         };
+        let km_m = km * 1000.0;
+        let swell_full = chain.swell_m(GROW_MYR);
         for (k, site) in sites.iter().enumerate() {
             let (dir, tangent, _) = line.frame(length - site.s);
             let left = normalize(cross(dir, tangent));
@@ -651,28 +736,30 @@ impl HotspotLine {
                 scale(axis, turn.cos()),
                 scale(cross(center, axis), turn.sin()),
             );
-            let age = site.s / speed;
+            let age = chain.age_at(site.s);
             let reach = REACH * r - a.abs() - 2.0 * step;
             let seed = hash(k as u32, spec.seed, SALT_SHAPE, 0);
             let load_age = (chain.floor_age - age).max(0.0);
-            let height = height_of(site);
+            // The volcano rises from the smoothed floor and the full swell
+            // to its part of the summit of the setting. Its base radius
+            // comes from the brush radius.
+            let part = chain.swell_part(center, a, 0.0, r);
+            let relief = spec.height_m - floor_m(site.s) - swell_full * part;
+            let size = size_of(site);
+            let height = (relief * size).min(HEIGHT_MOST_M);
+            if height <= 0.0 {
+                continue;
+            }
+            let ratio = HOTSPOT_RATIO + (OLD_RATIO - HOTSPOT_RATIO) * site.old;
+            let base_m = largest * PLACE_RATIO / ratio * size * km_m;
+            let ratio = (height / base_m).clamp(RATIO_RANGE.0, RATIO_RANGE.1);
+            let height = height.min(ratio * base_m);
             let Some(mut v) = shield_volcano(
-                seed,
-                center,
-                axis,
-                height,
-                HOTSPOT_RATIO + (OLD_RATIO - HOTSPOT_RATIO) * site.old,
-                reach,
-                age,
-                load_age,
-                km,
-                n,
-                per_m,
+                seed, center, axis, height, ratio, reach, age, load_age, km, n, per_m,
             ) else {
                 continue;
             };
             v.0[GROWTH] = growth(age) as f32;
-            let part = chain.swell_part(center, a, 0.0, r);
             chain.swell_parts.push(part);
             chain.heights_m.push(v.height() / per_m);
             chain.volcanoes.push(v);
@@ -686,7 +773,8 @@ impl HotspotLine {
             vs.iter().map(|v| at(v.center())).collect()
         };
         let most = moats(&chain.volcanoes).into_iter().fold(0.0, f64::max);
-        let target = LINE_MOAT * spec.height_m * per_m;
+        let tallest = chain.heights_m.iter().copied().fold(0.0, f64::max);
+        let target = LINE_MOAT * tallest * per_m;
         if most > target {
             let k = target / most;
             for v in &mut chain.volcanoes {
@@ -697,7 +785,6 @@ impl HotspotLine {
 
         // The summit of an island goes down, and the waves cut its top flat
         // when it goes under the sea.
-        let swell_full = chain.swell_m(GROW_MYR);
         for (i, v) in chain.volcanoes.iter_mut().enumerate() {
             let age = chain.ages[i];
             let moat = sums[i];
@@ -851,11 +938,15 @@ impl HotspotLine {
         }
     }
 
-    /// The age of the place at a distance along the line, in millions of
-    /// years.
-    #[cfg(test)]
-    fn age(&self, u: f64) -> f64 {
-        (self.line.length() - u).max(0.0) * self.spec.world_km / self.spec.speed_mm
+    /// The age of the place at a distance `u` along the line, in millions
+    /// of years. Each place of a non-age-progressive chain has the age of
+    /// the chain.
+    pub fn age(&self, u: f64) -> f64 {
+        if self.spec.age_progression {
+            (self.line.length() - u).max(0.0) * self.spec.world_km / self.spec.speed_mm
+        } else {
+            self.spec.chain_age_myr
+        }
     }
 }
 
@@ -878,13 +969,21 @@ impl HotspotPlan {
     }
 
     /// The depth of the floor at the end of the line in meters, the reset
-    /// age, the plate speed in radians per million years, and the seed of
-    /// the chain.
+    /// age, the plate speed in radians per million years, the seed of the
+    /// chain, and the age of a non-age-progressive chain or -1.
     #[cfg(feature = "gpu")]
-    pub(crate) fn swell_numbers(&self) -> (f64, f64, f64, u32) {
-        self.chain.as_ref().map_or((0.0, 0.0, 1.0, 0), |chain| {
-            (chain.floor_depth, chain.reset_age, chain.speed, chain.seed)
-        })
+    pub(crate) fn swell_numbers(&self) -> (f64, f64, f64, u32, f64) {
+        self.chain
+            .as_ref()
+            .map_or((0.0, 0.0, 1.0, 0, -1.0), |chain| {
+                (
+                    chain.floor_depth,
+                    chain.reset_age,
+                    chain.speed,
+                    chain.seed,
+                    chain.chain_age.unwrap_or(-1.0),
+                )
+            })
     }
 
     /// The level of a texel at unit direction `p` with level `start` from
@@ -894,9 +993,9 @@ impl HotspotPlan {
         let Some(chain) = &self.chain else {
             return start;
         };
-        let age = (self.line.length - at.u).max(0.0) / chain.speed;
+        let age = chain.age_at(self.line.length - at.u);
         let elevation = chain.elevation;
-        let part = chain.swell_part(p, at.across, at.past, self.hotspot.radius);
+        let part = chain.swell_part(p, at.across, at.past, self.line.radius);
         let swell = chain.swell_m(age) * part / elevation.meters_per_level();
         let moat: f64 = near.iter().map(|v| v.growth() * v.moat(p)).sum();
         let old = f64::from(start);
@@ -1009,7 +1108,6 @@ fn erode_with(
         floor: limits.floor.max(sea),
         ..limits
     });
-    let speed = plan.chain.as_ref().map_or(1.0, |chain| chain.speed);
     let ages: Vec<Cell<f64>> = erosion.levels().iter().map(|_| Cell::new(0.0)).collect();
     let sides: Vec<Cell<f64>> = erosion.levels().iter().map(|_| Cell::new(1.0)).collect();
     let rain = erosion.rain();
@@ -1020,7 +1118,11 @@ fn erode_with(
     };
     erosion.lift_cells(brushes, |i, dir, now| match plan.line.place(dir) {
         LinePlace::On(at) => {
-            ages[i].set((plan.line.length - at.u).max(0.0) / speed);
+            let age = plan
+                .chain
+                .as_ref()
+                .map_or(0.0, |c| c.age_at(plan.line.length - at.u));
+            ages[i].set(age);
             // The side of the nearest island that the cell is on.
             let near = (brushes.iter()).min_by(|a, b| {
                 (angle(a.center, dir) / a.radius).total_cmp(&(angle(b.center, dir) / b.radius))
@@ -1285,6 +1387,67 @@ pub fn erode_islands(
     ErodeStep::of_parts(erosion.whole, &steps, erosion.limits, erosion.channel)
 }
 
+/// The floor under a line in meters at each distance from its end: the mean
+/// of the floor of `map` on the line and `FLOOR_ACROSS` times `largest` to
+/// each side, smoothed along the line with a spread of `FLOOR_SMOOTH` times
+/// `spacing`. A texel is `step` radians.
+fn smooth_floor(
+    map: &Heightmap,
+    line: &StrokeLine,
+    largest: f64,
+    spacing: f64,
+    step: f64,
+) -> impl Fn(f64) -> f64 {
+    let elevation = map.elevation();
+    let meters = elevation.meters_per_level();
+    let length = line.length();
+    let ds = (0.5 * spacing).max(step).max(length / 4096.0);
+    let count = (length / ds).ceil() as usize + 1;
+    let ds = length / (count - 1).max(1) as f64;
+    let across = FLOOR_ACROSS * largest;
+    let raw: Vec<f64> = (0..count)
+        .map(|i| {
+            let (dir, tangent, _) = line.frame(length - i as f64 * ds);
+            let left = normalize(cross(dir, tangent));
+            let sum: f64 = [-across, 0.0, across]
+                .iter()
+                .map(|&a| {
+                    let p = normalize(add(scale(dir, a.cos()), scale(left, a.sin())));
+                    elevation.min + map.level_at(p) * meters
+                })
+                .sum();
+            sum / 3.0
+        })
+        .collect();
+    let sigma = (FLOOR_SMOOTH * spacing / ds).max(1e-9);
+    let half = (3.0 * sigma).ceil() as i64;
+    let weights: Vec<f64> = (-half..=half)
+        .map(|j| (-0.5 * (j as f64 / sigma).powi(2)).exp())
+        .collect();
+    let smooth: Vec<f64> = (0..count as i64)
+        .map(|i| {
+            let (mut sum, mut total) = (0.0, 0.0);
+            for (j, w) in (-half..=half).zip(&weights) {
+                if let Some(&z) = usize::try_from(i + j).ok().and_then(|k| raw.get(k)) {
+                    sum += w * z;
+                    total += w;
+                }
+            }
+            sum / total
+        })
+        .collect();
+    move |s: f64| {
+        let x = (s / ds).clamp(0.0, (count - 1) as f64);
+        let i = (x.floor() as usize).min(count.saturating_sub(2));
+        let t = x - i as f64;
+        match (smooth.get(i), smooth.get(i + 1)) {
+            (Some(&a), Some(&b)) => a + (b - a) * t,
+            (Some(&a), None) => a,
+            _ => 0.0,
+        }
+    }
+}
+
 /// The field that moves the volcanoes of a chain with seed `seed` across
 /// the line, with a mean distance `spacing` and a texel `step` in radians.
 fn bend_field(seed: u32, spacing: f64, step: f64) -> LineField {
@@ -1448,17 +1611,15 @@ mod tests {
             radius: HOTSPOT_RADIUS_KM / KM,
             height_m: HOTSPOT_HEIGHT_M,
             speed_mm: HOTSPOT_SPEED_MM,
+            spacing: HOTSPOT_SPACING,
             reefs: false,
-            age_myr: 90.0,
+            age_progression: true,
+            chain_age_myr: HOTSPOT_CHAIN_AGE_MYR,
             world_km: KM,
             seed: 7,
             limits: Limits::default(),
         }
     }
-
-    /// The seeds of the tests that measure the volcanoes of a kind. One
-    /// chain has few of a kind, so these tests look at many chains.
-    const SEEDS: std::ops::Range<u32> = 0..8;
 
     fn seeded(seed: u32) -> Hotspot {
         Hotspot { seed, ..spec() }
@@ -1663,7 +1824,7 @@ mod tests {
             assert!((age - line.age(u)).abs() < 0.02, "{age} {}", line.age(u));
         }
         assert_eq!(chain.ages[0], 0.0);
-        assert!(angle(chain.volcanoes[0].center(), lonlat_to_dir(to, 0.0)) < 0.1 * spec.radius);
+        assert!(angle(chain.volcanoes[0].center(), lonlat_to_dir(to, 0.0)) < 0.25 * spec.radius);
     }
 
     #[test]
@@ -1681,19 +1842,154 @@ mod tests {
         assert_ne!(a.heights_m, b.heights_m);
     }
 
+    /// The summit of each volcano at its full height before erosion, in
+    /// meters, on flat floor at `floor_m`.
+    fn summits(chain: &Chain, floor_m: f64) -> Vec<f64> {
+        let swell = chain.swell_m(GROW_MYR);
+        (chain.heights_m.iter().zip(&chain.swell_parts))
+            .map(|(h, part)| floor_m + swell * part + h)
+            .collect()
+    }
+
     #[test]
-    fn the_tallest_volcano_has_the_height_setting() {
-        for seed in SEEDS {
+    fn the_tallest_volcano_has_its_summit_at_the_height_setting() {
+        let meters = Elevation::default().meters_per_level();
+        for floor_m in [-2500.0, -6000.0] {
+            for seed in 0..4 {
+                let spec = seeded(seed);
+                let mut line = line(spec, N, -10.0, 10.0, 1.0);
+                let floor_m = Elevation::default().meters(test_level(floor_m));
+                lay(&mut line, N, floor_m);
+                let chain = line.chain.clone().unwrap();
+                let top = summits(&chain, floor_m)
+                    .into_iter()
+                    .fold(f64::MIN, f64::max);
+                let error = top - HOTSPOT_HEIGHT_M;
+                assert!(error.abs() < meters, "{floor_m} {seed}: {top}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_summit_under_the_floor_gives_no_volcanoes() {
+        let spec = Hotspot {
+            height_m: -4000.0,
+            ..spec()
+        };
+        let mut line = line(spec, N, -6.0, 6.0, 1.0);
+        lay(&mut line, N, -3000.0);
+        assert!(line.volcanoes().is_empty());
+    }
+
+    #[test]
+    fn the_size_of_the_volcanoes_scales_with_the_radius() {
+        let largest = |radius_km: f64| {
             let spec = Hotspot {
-                height_m: 6000.0,
-                ..seeded(seed)
+                radius: radius_km / KM,
+                height_m: 2000.0,
+                ..spec()
             };
             let mut line = line(spec, N, -10.0, 10.0, 1.0);
-            lay(&mut line, N, FLOOR_M);
-            let chain = line.chain.clone().unwrap();
-            let h = chain.heights_m.iter().copied().fold(0.0, f64::max);
-            assert!((h - 6000.0).abs() < 1.0, "{seed}: {h}");
+            let map = Heightmap::new(N, test_level(-4000.0));
+            line.finish(&map);
+            (line.volcanoes().iter())
+                .map(|v| v.base_radius())
+                .fold(0.0, f64::max)
+        };
+        let ratio = largest(200.0) / largest(100.0);
+        assert!((ratio - 2.0).abs() < 0.02, "{ratio}");
+    }
+
+    #[test]
+    fn the_spacing_sets_the_distance_between_volcanoes_and_not_their_size() {
+        let chain = |spacing: f64| {
+            let spec = Hotspot { spacing, ..spec() };
+            let mut line = line(spec, N, -20.0, 20.0, 1.0);
+            line.finish(&Heightmap::new(N, test_level(FLOOR_M)));
+            let largest = (line.volcanoes().iter())
+                .map(|v| v.base_radius())
+                .fold(0.0, f64::max);
+            (line.volcanoes().len() as f64, largest)
+        };
+        let (one, one_largest) = chain(1.0);
+        let (two, two_largest) = chain(2.0);
+        let ratio = two / one;
+        assert!((0.35..0.65).contains(&ratio), "{two} of {one}");
+        assert!((two_largest / one_largest - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn the_spacing_goes_inside_its_range() {
+        let spacing = |spacing: f64| {
+            let spec = Hotspot { spacing, ..spec() };
+            HotspotLine::new(spec, N).spec().spacing
+        };
+        assert_eq!(spacing(0.1), HOTSPOT_SPACING_RANGE.0);
+        assert_eq!(spacing(10.0), HOTSPOT_SPACING_RANGE.1);
+        assert_eq!(spacing(1.5), 1.5);
+    }
+
+    #[test]
+    fn a_non_age_progressive_chain_has_one_age_at_any_plate_speed() {
+        let chain = |speed_mm: f64| {
+            let spec = Hotspot {
+                age_progression: false,
+                speed_mm,
+                ..spec()
+            };
+            let mut line = line(spec, N, -10.0, 10.0, 1.0);
+            let (map, _) = lay(&mut line, N, FLOOR_M);
+            (line.chain.clone().unwrap(), map)
+        };
+        let (slow, slow_map) = chain(30.0);
+        let (fast, fast_map) = chain(150.0);
+        assert!(slow.ages.len() > 10, "{}", slow.ages.len());
+        assert!(slow.ages.iter().all(|&a| a == HOTSPOT_CHAIN_AGE_MYR));
+        assert_eq!(slow.ages, fast.ages);
+        assert_eq!(slow.heights_m, fast.heights_m);
+        assert_same(&slow_map, &fast_map);
+    }
+
+    #[test]
+    fn the_chain_age_goes_inside_its_range() {
+        let age = |chain_age_myr: f64| {
+            let spec = Hotspot {
+                chain_age_myr,
+                ..spec()
+            };
+            HotspotLine::new(spec, N).spec().chain_age_myr
+        };
+        assert_eq!(age(-1.0), HOTSPOT_CHAIN_AGE_RANGE.0);
+        assert_eq!(age(80.0), HOTSPOT_CHAIN_AGE_RANGE.1);
+        assert_eq!(age(12.0), 12.0);
+    }
+
+    #[test]
+    fn a_non_age_progressive_chain_erodes() {
+        let spec = Hotspot {
+            age_progression: false,
+            chain_age_myr: 3.0,
+            ..spec()
+        };
+        let mut a = line(spec, N, -6.0, 6.0, 1.0);
+        let mut b = line(spec, N, -6.0, 6.0, 1.0);
+        let eroded = lay_eroded(&mut a, N, 1.0);
+        let plain = lay_eroded(&mut b, N, 0.0);
+        let sea = test_level(0.0);
+        let (mut land, mut lowered) = (0, 0);
+        for face in 0..FACES {
+            for y in (0..N as i64).step_by(2) {
+                for x in (0..N as i64).step_by(2) {
+                    let (p, e) = (plain.get(face, x, y), eroded.get(face, x, y));
+                    if p > sea {
+                        land += 1;
+                        lowered += usize::from(e < p);
+                    }
+                }
+            }
         }
+        assert!(land > 100, "{land}");
+        assert!(lowered > land / 10, "{lowered} of {land}");
     }
 
     #[test]
@@ -1727,11 +2023,11 @@ mod tests {
     }
 
     #[test]
-    fn ground_past_1_5_radii_does_not_change() {
+    fn ground_past_the_reach_of_the_swell_does_not_change() {
         let spec = spec();
         let mut line = line(spec, N, -10.0, 10.0, 1.0);
         let (map, before) = lay(&mut line, N, FLOOR_M);
-        let reach = REACH * line.spec().radius;
+        let reach = REACH * SWELL_REACH * line.spec().radius;
         let (mut near, mut far) = (0, 0);
         for face in 0..FACES {
             for y in (0..N).step_by(3) {
@@ -1753,6 +2049,19 @@ mod tests {
         assert_eq!(far, 0);
     }
 
+    /// Asserts that two heightmaps have the same level at each other texel.
+    fn assert_same(a: &Heightmap, b: &Heightmap) {
+        let n = a.face_size();
+        for face in 0..FACES {
+            for y in (0..n).step_by(2) {
+                for x in (0..n).step_by(2) {
+                    let (x, y) = (x as i64, y as i64);
+                    assert_eq!(a.get(face, x, y), b.get(face, x, y));
+                }
+            }
+        }
+    }
+
     #[test]
     fn equal_strokes_give_equal_results() {
         let spec = spec();
@@ -1760,13 +2069,6 @@ mod tests {
         let mut b = line(spec, N, -6.0, 6.0, 0.8);
         let a = lay_eroded(&mut a, N, 0.5);
         let b = lay_eroded(&mut b, N, 0.5);
-        for face in 0..FACES {
-            for y in (0..N).step_by(2) {
-                for x in (0..N).step_by(2) {
-                    let (x, y) = (x as i64, y as i64);
-                    assert_eq!(a.get(face, x, y), b.get(face, x, y));
-                }
-            }
-        }
+        assert_same(&a, &b);
     }
 }
