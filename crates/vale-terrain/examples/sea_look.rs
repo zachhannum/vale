@@ -63,6 +63,11 @@
 //! `SEA_LOOK_SHIFT` moves the rise east by that many kilometers, 20 km if
 //! it is not set, and `SEA_LOOK_RANGE_TOP` sets the top of the elevation
 //! range, 6,000 m if it is not set.
+//! The mode `areafront` is a band 150 km wide along the front of a
+//! plateau, with no erosion. The plains are at 200 m, the plateau is at
+//! `SEA_LOOK_GROUND`, 5,000 m if it is not set, and the front is 20 km
+//! wide. The Relief is `SEA_LOOK_HEIGHT`, 3,000 m if it is not set, and the
+//! top of the range is 9,000 m.
 //! The mode `arearidge` is a band 60 km wide along a ridge of an island
 //! 100 km wide, with no erosion. The ridge is at `SEA_LOOK_GROUND`, 1,300 m
 //! if it is not set, and the Height is `SEA_LOOK_HEIGHT`, 1,051 m if it is
@@ -118,7 +123,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 47] = [
+const MODES: [(&str, Region); 48] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -166,6 +171,7 @@ const MODES: [(&str, Region); 47] = [
     ("areahigh", Region("alps", 10.0, 46.4)),
     ("arearise", Region("alps", 10.0, 46.4)),
     ("arearidge", Region("crete", 24.9, 35.25)),
+    ("areafront", Region("everest", 86.9, 28.6)),
 ];
 
 /// The stroke of the mode `chain`, in kilometers east and north of the
@@ -384,6 +390,28 @@ fn island_map() -> Heightmap {
             if (north - mid).abs() < half {
                 map.set(f0, x, y, land);
             }
+        }
+    }
+    map
+}
+
+/// Plains at 200 m to the south and a plateau at `top_m` to the north of a
+/// front 20 km wide along the middle.
+fn front_map(top_m: f64) -> Heightmap {
+    let mut map = flat(RANGE_GROUND_M);
+    let (f0, x0, y0) = map.texel_of(at(-500.0, -500.0));
+    let (_, x1, y1) = map.texel_of(at(500.0, 500.0));
+    let c = lonlat_to_dir(0.0, 0.0);
+    let e = normalize(cross([0.0, 0.0, 1.0], c));
+    let nn = cross(c, e);
+    for y in y0.min(y1)..y0.max(y1) {
+        for x in x0.min(x1)..x0.max(x1) {
+            let p = map.texel_dir(f0, x, y);
+            let north = vale_terrain::math::dot(p, nn) * KM;
+            let t = ((north + 10.0) / 20.0).clamp(0.0, 1.0);
+            let t = t * t * (3.0 - 2.0 * t);
+            let m = RANGE_GROUND_M + (top_m - RANGE_GROUND_M) * t;
+            map.set(f0, x, y, elev().level(m));
         }
     }
     map
@@ -927,6 +955,13 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
             let range = Elevation::new(-6000.0, top).unwrap();
             rise.set_range(range, RangeMode::Keep).unwrap();
             s.mountains_as_app(rise, &[ring_of(&BLOB_RING)], height)
+        }
+        "areafront" => {
+            let height = env_or("SEA_LOOK_HEIGHT", 3000.0);
+            let mut front = front_map(env_or("SEA_LOOK_GROUND", 5000.0));
+            front.set_range(HIGH_RANGE, RangeMode::Keep).unwrap();
+            let band = band_along(&[(-300.0, 0.0), (300.0, 0.0)], 75.0);
+            s.mountains_as_app(front, &[band], height)
         }
         "arearidge" => {
             let height = env_or("SEA_LOOK_HEIGHT", 1051.0);
