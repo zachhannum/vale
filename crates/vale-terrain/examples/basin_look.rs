@@ -25,7 +25,7 @@
 use std::path::PathBuf;
 
 use image::{Rgb, RgbImage};
-use vale_terrain::math::{V3, dir_to_lonlat, lonlat_to_dir};
+use vale_terrain::math::{V3, add, dir_to_lonlat, dot, lonlat_to_dir, scale};
 use vale_terrain::{
     BasinLine, BasinSpec, CHANNEL_WIDTH_KM, ChannelShape, Elevation, FLOODPLAIN_KM, Heightmap,
     Limits, Rain, basin,
@@ -94,6 +94,26 @@ fn coast_ground_m(x: f64, y: f64) -> f64 {
     }
 }
 
+/// The level at a direction, blended between the 4 nearest texels, so the
+/// shading shows no steps at the texel edges.
+fn smooth_sample(map: &Heightmap, p: V3) -> f64 {
+    let (face, x, y) = map.texel_of(p);
+    let n = map.face_size();
+    let (x1, y1) = ((x + 1).min(n - 1), (y + 1).min(n - 1));
+    let c = map.texel_dir(face, x, y);
+    let ex = add(map.texel_dir(face, x1, y), scale(c, -1.0));
+    let ey = add(map.texel_dir(face, x, y1), scale(c, -1.0));
+    let d = add(p, scale(c, -1.0));
+    let fx = dot(d, ex) / dot(ex, ex).max(1e-30);
+    let fy = dot(d, ey) / dot(ey, ey).max(1e-30);
+    let (bx, by) = (x as i64 + fx.floor() as i64, y as i64 + fy.floor() as i64);
+    let (tx, ty) = (fx - fx.floor(), fy - fy.floor());
+    let get = |i: i64, j: i64| f64::from(map.get(face, bx + i, by + j));
+    let top = get(0, 0) * (1.0 - tx) + get(1, 0) * tx;
+    let bottom = get(0, 1) * (1.0 - tx) + get(1, 1) * tx;
+    top * (1.0 - ty) + bottom * ty
+}
+
 /// The place in km of a direction.
 fn km(p: V3) -> (f64, f64) {
     let (lon, lat) = dir_to_lonlat(p);
@@ -150,7 +170,7 @@ fn main() {
     let (west, north) = (-0.5 * w as f64 * px_km, 11.4 + 0.5 * h as f64 * px_km);
     let at = |map: &Heightmap, x: usize, y: usize| {
         let p = dir(west + x as f64 * px_km, north - y as f64 * px_km);
-        f64::from(map.sample(p)) * mpl + elevation.min
+        smooth_sample(map, p) * mpl + elevation.min
     };
     let inside = |x: usize, y: usize| {
         let (kx, ky) = (west + x as f64 * px_km, north - y as f64 * px_km);

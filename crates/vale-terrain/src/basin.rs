@@ -10,14 +10,14 @@
 //! ground is the river.
 //!
 //! The rivers have fixed levels on concave profiles, at or below the old
-//! ground. The ground of the area evolves with uplift, stream-power erosion,
-//! and hillslope diffusion, on a pyramid of levels from coarse cells to
+//! ground. The ground of the area evolves with stream-power erosion and
+//! hillslope diffusion, on a pyramid of levels from coarse cells to
 //! fine cells. The water drains to the rivers, to the coast, and to the low
-//! places of the side, and the rest of the side is a wall. The uplift gives
-//! the steady state the relief of the Height setting over low old ground
-//! and the relief of the old ground over high ground. Each finer level
-//! takes the change of the coarser level and adds rough ground at its scale,
-//! so the gullies of all sizes come from the erosion. Last, the rivers are
+//! places of the side, and the rest of the side is a wall. The start
+//! surface rises by the Height setting over low old ground, and the streams
+//! cut into it for a fixed time, so the divides and the large forms of the
+//! old ground stay. Each finer level takes the change of the coarser level
+//! and adds rough ground at its scale, so the gullies of all sizes come from the erosion. Last, the rivers are
 //! cut into the texels as thin channels.
 
 use std::cmp::Ordering;
@@ -121,10 +121,10 @@ const ROUGH_FALLOFF: f64 = 0.55;
 /// The finest level has this number of cells along one side or fewer.
 const FINE_CELLS: usize = 1024;
 
-/// The response time of the first level, as a part of the model time. The
-/// erodibility gives this time, and the uplift is the Height setting over
-/// it, so the steady state has the relief of the Height setting.
-const RESPONSE: f64 = 0.25;
+/// The erosion fronts cut back from the rivers and the outlets over the
+/// cells with χ below this part of the cells, so the streams reach the level
+/// of their outlets and the divides keep the uplift.
+const FRONT: f64 = 0.25;
 
 /// The uplift fades out over this part of the half-width at the side of the
 /// area and at the coast.
@@ -135,6 +135,11 @@ const UPLIFT_FADE: f64 = 0.4;
 /// 2009). The diffusivity D makes that length this part of the tributary
 /// distance.
 const SPACING: f64 = 0.15;
+
+/// At the middle age, the diffusion length over the model time is this many
+/// cells of the first level or less, so creep keeps the large forms of the
+/// old ground and does not fill the valleys that the streams cut.
+const CREEP_CELLS: f64 = 1.0;
 
 /// The finer levels have the diffusivity of the first level at an Erosion
 /// setting of 0, and this many times less at 1, so they cut gullies smaller
@@ -903,7 +908,6 @@ impl Basin<'_> {
             levels: old.clone(),
             old,
             relief: Vec::new(),
-            uplift: vec![0.0; count],
             erodibility: 0.0,
             diffusion: 0.0,
             lifts: Vec::new(),
@@ -944,16 +948,27 @@ impl Basin<'_> {
         level.relief = local_relief.iter().map(|&r| r.max(spec.height)).collect();
 
         // The start surface is the old ground with noise, down to bumps of a
-        // few cells. With no uplift, the noise only goes down.
+        // few cells. The uplift raises it by the Height setting where the old
+        // ground is low above the rivers, and not where it is higher by the
+        // Height setting or more. The uplift fades out at the side of the
+        // area, at the coast, and in the mouth. With no uplift, the noise only
+        // goes down.
         let wavelength = WAVELENGTH * self.density;
         let octaves = ((wavelength / (SMALLEST_BUMP * cell)).log2().floor() as u32 + 1).max(3);
+        let height = spec.height.max(1.0);
         for i in (0..count).filter(|&i| level.inside[i]) {
             let octave = |k: u32| {
                 let size = f64::from(1u32 << k);
                 noise3(scale(dirs[i], size / wavelength), self.seed.wrapping_add(k))[0] / size
             };
             let noise = NOISE * level.relief[i] * (0..octaves).map(octave).sum::<f64>();
-            level.levels[i] += if spec.uplift { noise } else { -noise.abs() };
+            level.levels[i] += if spec.uplift {
+                let fade = smoothstep(level.edge[i] / (UPLIFT_FADE * self.radius));
+                let low = 1.0 - smoothstep(local_relief[i] / height);
+                spec.height * low * fade * self.gap(dirs[i]) + noise
+            } else {
+                -noise.abs()
+            };
         }
         for (chain, floor) in level.chains.iter().zip(&floors) {
             for (&c, &f) in chain.iter().zip(floor) {
@@ -1008,13 +1023,14 @@ impl Basin<'_> {
             .map(|k| level.profile_of(k, &|_, c| lift(c)))
             .collect();
 
-        // The response time is the largest χ = Σ L / (K A^m) along the way of
-        // the water from a cell to a river. K makes it `RESPONSE`, so the
-        // ground comes to its steady state early in the model time. The
-        // diffusivity sets the spacing of the valleys from the Density
-        // setting, and old land creeps more.
+        // The erosion runs for the model time of 1. An erosion front moves up
+        // a stream by χ = Σ L / A^m in a time of χ / K (Whipple and Tucker
+        // 1999), so K makes the fronts reach the cells with χ below the part
+        // `FRONT` of the cells: the streams cut down to their outlets, and the
+        // divides keep the start surface. The diffusivity sets the spacing of
+        // the valleys from the Density setting, and old land creeps more.
         let mut chi = vec![0.0; count];
-        let mut response = f64::MIN_POSITIVE;
+        let mut chis = Vec::new();
         for &i in &routing.order {
             let i = i as usize;
             if routing.is_river(i) {
@@ -1028,54 +1044,19 @@ impl Basin<'_> {
                     chi[link.to as usize]
                 };
                 chi[i] = below + link.run / routing.water[i].powf(AREA_EXPONENT);
-                response = response.max(chi[i]);
+                chis.push(chi[i]);
             }
         }
-        level.erodibility = response / RESPONSE;
+        chis.sort_by(f64::total_cmp);
+        let front = chis
+            .get(((chis.len() as f64 * FRONT) as usize).min(chis.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or(1.0);
+        level.erodibility = front.max(f64::MIN_POSITIVE);
         let spacing = SPACING * self.density / cell;
-        level.diffusion = level.erodibility
-            * spacing.powf(2.0 * AREA_EXPONENT)
+        level.diffusion = (level.erodibility * spacing.powf(2.0 * AREA_EXPONENT))
+            .min(CREEP_CELLS * CREEP_CELLS)
             * CREEP_RANGE.powf(2.0 * spec.age - 1.0);
-        // Creep alone gives a hillslope of length L the steady relief
-        // U L^2 / (2 D). The two processes act together, so the steady
-        // relief is U times the time of both in parallel.
-        let reach = (0..count)
-            .filter(|&i| level.inside[i])
-            .map(|i| level.distance[i] / cell)
-            .fold(1.0, f64::max);
-        let creep_time = reach * reach / (2.0 * level.diffusion);
-        let steady = 1.0 / (1.0 / RESPONSE + 1.0 / creep_time);
-
-        // The uplift gives the steady state the relief of the Height setting
-        // where the old ground is low above the rivers near it, and the
-        // relief of the old ground where that is higher, so the valleys cut
-        // into high ground and its ridges stay. Toward the side of the area
-        // and the coast, the relief goes to the height of the old ground
-        // above the rivers, so the divide meets the old ground. In the mouth,
-        // the uplift fades out. With no uplift, the ground stays below the
-        // old ground, so the basin only cuts it.
-        {
-            let profiles: Vec<Vec<(f64, f64)>> = (0..level.chains.len())
-                .map(|k| level.profile_of(k, &|_, c| river_levels[c]))
-                .collect();
-            let base = level.near_level(&profiles, LOCAL * self.radius, span);
-            let mut on_chain = vec![false; count];
-            for &c in level.chains.iter().flatten() {
-                on_chain[c] = true;
-            }
-            let mask: Vec<bool> = (0..count)
-                .map(|i| level.inside[i] && !on_chain[i])
-                .collect();
-            let rise: Vec<f64> = (0..count)
-                .map(|i| (smooth_old[i] - base[i]).max(0.0))
-                .collect();
-            let rise = blur(&rise, &mask, side, span);
-            for i in (0..count).filter(|&i| mask[i]) {
-                let fade = smoothstep(level.edge[i] / (UPLIFT_FADE * self.radius));
-                let relief = rise[i] + (spec.height - rise[i]).max(0.0) * fade;
-                level.uplift[i] = relief / steady * self.gap(dirs[i]);
-            }
-        }
         Some(level)
     }
 }
@@ -1732,8 +1713,6 @@ struct Level {
     levels: Vec<f64>,
     /// The height of the relief at each cell.
     relief: Vec<f64>,
-    /// The uplift of each cell in one unit of model time.
-    uplift: Vec<f64>,
     /// The erodibility K and the diffusivity D, in the cells of the level.
     /// They are the same on each level in units of length.
     erodibility: f64,
@@ -1869,7 +1848,6 @@ impl Level {
             old,
             levels,
             relief,
-            uplift: up(&self.uplift),
             erodibility: self.erodibility * ratio.powf(1.0 - 2.0 * AREA_EXPONENT),
             diffusion: self.diffusion * ratio * ratio,
             lifts: self.lifts.clone(),
@@ -1932,11 +1910,12 @@ impl Level {
         let channel_water = self.channel_water(basin);
         let water = self.water();
         let rivers = self.levels.clone();
+        let uplift = vec![0.0; self.levels.len()];
         let old = self.old.clone();
         let side: Vec<f64> = old.iter().map(|&o| o.max(self.sea)).collect();
         let run = Evolution {
             rivers: &rivers,
-            uplift: &self.uplift,
+            uplift: &uplift,
             water: &water,
             channel_water,
             erodibility: self.erodibility,
