@@ -59,7 +59,10 @@
 //! the palest land tint, 3,000 m if it is not set.
 //! The mode `arearise` is the same stroke on a broad rise in ground at
 //! 200 m, with a top at `SEA_LOOK_GROUND`, 1,500 m if it is not set, and a
-//! Height of `SEA_LOOK_HEIGHT`, 3,000 m if it is not set.
+//! Height of `SEA_LOOK_HEIGHT`, 3,000 m if it is not set. The variable
+//! `SEA_LOOK_SHIFT` moves the rise east by that many kilometers, 20 km if
+//! it is not set, and `SEA_LOOK_RANGE_TOP` sets the top of the elevation
+//! range, 6,000 m if it is not set.
 //! The mode `arearidge` is a band 60 km wide along a ridge of an island
 //! 100 km wide, with no erosion. The ridge is at `SEA_LOOK_GROUND`, 1,300 m
 //! if it is not set, and the Height is `SEA_LOOK_HEIGHT`, 1,051 m if it is
@@ -429,7 +432,8 @@ fn rise_map(top_m: f64) -> Heightmap {
                 vale_terrain::math::dot(p, e) * KM,
                 vale_terrain::math::dot(p, nn) * KM,
             );
-            let r = ((east - 20.0) / 330.0).hypot(north / 270.0);
+            let shift = env_or("SEA_LOOK_SHIFT", 20.0);
+            let r = ((east - shift) / 330.0).hypot(north / 270.0);
             let t = ((1.0 + 60.0 / 300.0 - r) / (60.0 / 300.0)).clamp(0.0, 1.0);
             let t = t * t * (3.0 - 2.0 * t);
             let m = RANGE_GROUND_M + (top_m - RANGE_GROUND_M) * t;
@@ -918,7 +922,10 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         }
         "arearise" => {
             let height = env_or("SEA_LOOK_HEIGHT", 3000.0);
-            let rise = rise_map(env_or("SEA_LOOK_GROUND", 1500.0));
+            let mut rise = rise_map(env_or("SEA_LOOK_GROUND", 1500.0));
+            let top = env_or("SEA_LOOK_RANGE_TOP", 6000.0);
+            let range = Elevation::new(-6000.0, top).unwrap();
+            rise.set_range(range, RangeMode::Keep).unwrap();
             s.mountains_as_app(rise, &[ring_of(&BLOB_RING)], height)
         }
         "arearidge" => {

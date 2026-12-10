@@ -1360,16 +1360,16 @@ impl Mountains {
         let target = setting
             * (MASSIF_LOW + (MASSIF_TOP - MASSIF_LOW) * (0.5 + 0.5 * massif).clamp(0.0, 1.0));
         let gain = target / self.peak_at(x, y).max(1.0);
-        let h = (raw - base) * gain * self.foothills(x, y, width);
-        let detail =
-            DETAIL * setting * fractal_with(p, DETAIL_SIZE * s, self.seed ^ SALT_DETAIL, 4, 2);
-        let m = base + h + detail * smoothstep(0.0, 0.3 * setting, h);
-        // The relief scales over the outlet ground. At the foot, the
-        // ground keeps its height, so the rivers leave the area at the
+        // The relief scales over the outlet ground, which has no steps, so
+        // the heights have no steps between rivers that leave the area at
+        // different heights. Near the foot, the relief scales over the
+        // outlet of its own river, so the rivers leave the area at the
         // ground from before.
         let reach = FOOTHILLS * s * width.max(0.05);
-        let scaled = smoothstep(0.0, reach, self.foot_at(x, y));
-        let m = m - (1.0 - top / setting) * (m - rest) * scaled;
+        let reference = base + (rest - base) * smoothstep(0.0, reach, self.foot_at(x, y));
+        let h = (raw - reference) * gain * self.foothills(x, y, width) * top / setting;
+        let detail = DETAIL * top * fractal_with(p, DETAIL_SIZE * s, self.seed ^ SALT_DETAIL, 4, 2);
+        let m = reference + h + detail * smoothstep(0.0, 0.3 * top, h);
         let cap =
             (CAP * top.max(self.ground.at(x, y) - rest)).min(most_relief(self.elevation.max, rest));
         // The cap leaves the ground below the knee as it is, and it bends
