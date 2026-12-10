@@ -23,11 +23,11 @@ use vale_terrain::{FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin};
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP,
     CHANNEL_KM, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND,
-    HILL_LENGTH, HILL_SCALE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN,
-    OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
-    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
-    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
-    TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
+    HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
+    INLET_WIDTH_KM, NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM, RIDGE_HILLS,
+    RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP,
+    SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M,
+    TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::sweep;
@@ -1891,6 +1891,13 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                 .suffix(" mm/yr")
                 .show(ui);
             ui.label(hotspot_age_text(brush));
+        } else {
+            number::stepper("Age", &mut brush.hotspot_chain_age_myr)
+                .range(HOTSPOT_CHAIN_AGE)
+                .step(1.0)
+                .decimals(0)
+                .suffix(" Myr")
+                .show(ui);
         }
         ui.checkbox(&mut brush.hotspot_reefs, "Reefs");
         seed(ui, state);

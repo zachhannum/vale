@@ -16,9 +16,9 @@ use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panel
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_KM, EROSION,
     FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
-    HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN, RANGE_SPACING_KM,
-    RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM,
-    SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
+    HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN,
+    RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
+    SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
     TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
@@ -3225,6 +3225,18 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
                     .unit("mm/yr");
                 apply(number.stepper(ui, controls), &mut brush.hotspot_speed_mm);
                 raster::note(ui, &panels::hotspot_age_text(brush));
+            } else {
+                let age = brush.hotspot_chain_age_myr;
+                let number = Number::new(HOTSPOT_CHAIN_AGE_NAME, age, HOTSPOT_CHAIN_AGE)
+                    .label("Age")
+                    .step(1.0)
+                    .default(BrushSettings::default().hotspot_chain_age_myr)
+                    .unit("Myr")
+                    .text(|age| format!("{age:.0} Myr"));
+                apply(
+                    number.stepper(ui, controls),
+                    &mut brush.hotspot_chain_age_myr,
+                );
             }
             let reefs = &mut brush.hotspot_reefs;
             widgets::switch_row(ui, controls, HOTSPOT_REEFS, "Reefs", reefs);
@@ -4097,6 +4109,8 @@ pub const HOTSPOT_SPEED_NAME: &str = "Brush plate speed";
 pub const HOTSPOT_REEFS: &str = "Brush reefs";
 /// The name of the age progression switch of the hotspot track mode.
 pub const HOTSPOT_AGE_PROGRESSION: &str = "Brush age progression";
+/// The name of the age stepper of a hotspot track with no age progression.
+pub const HOTSPOT_CHAIN_AGE_NAME: &str = "Brush chain age";
 /// The name of the land slider of the island chain mode.
 pub const ISLANDS_LAND: &str = "Brush land";
 /// The names of the plateau, valleys, and variance sliders of the

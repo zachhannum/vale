@@ -3054,7 +3054,7 @@ fn the_terrain_cell_has_the_hotspot_track_mode_and_its_settings() {
 }
 
 #[test]
-fn turning_age_progression_off_hides_the_plate_speed_of_the_hotspot_track_mode() {
+fn age_progression_switches_the_plate_speed_and_the_age_of_the_hotspot_track_mode() {
     let mut h = pad(BOARDS[0]);
     tap(&mut h, "Brush settings");
     choose_mode(&mut h, "Hotspot track");
@@ -3062,6 +3062,7 @@ fn turning_age_progression_off_hides_the_plate_speed_of_the_hotspot_track_mode()
     assert_eq!(toggled(&h, progression), Some(true));
     assert!(control(&h, "Brush plate speed value").is_some());
     assert!(h.query_by_label("11 Myr for each 1,000 km").is_some());
+    assert!(control(&h, "Brush chain age value").is_none());
     screenshot::save(&mut h, "pad-hotspot-age-progression-on");
     tap(&mut h, progression);
     h.run_steps(2);
@@ -3069,13 +3070,21 @@ fn turning_age_progression_off_hides_the_plate_speed_of_the_hotspot_track_mode()
     assert_eq!(toggled(&h, progression), Some(false));
     assert!(control(&h, "Brush plate speed value").is_none());
     assert!(h.query_by_label("11 Myr for each 1,000 km").is_none());
+    assert!(control(&h, "Brush chain age value").is_some());
     assert!(control(&h, "Brush spacing").is_some());
     assert!(control(&h, "Brush reefs").is_some());
+    // The age stepper takes a typed age in its limits.
+    for (text, value) in [("900", 50.0), ("-5", 0.0), ("12", 12.0)] {
+        type_value(&mut h, "Brush chain age", text);
+        let age = h.state().globe.brush.hotspot_chain_age_myr;
+        assert!((age - value).abs() < 1e-6, "{text}: {age}");
+    }
     screenshot::save(&mut h, "pad-hotspot-age-progression-off");
     tap(&mut h, progression);
     h.run_steps(2);
     assert!(h.state().globe.brush.hotspot_age_progression);
     assert!(control(&h, "Brush plate speed value").is_some());
+    assert!(control(&h, "Brush chain age value").is_none());
 }
 
 #[test]

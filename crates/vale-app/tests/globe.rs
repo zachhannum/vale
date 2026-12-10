@@ -6047,6 +6047,14 @@ fn the_brush_panel_has_the_hotspot_track_mode_and_its_settings() {
     ] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
+    // With no age progression, the age of the chain takes the place of the
+    // plate speed.
+    h.state_mut().globe.brush.hotspot_age_progression = false;
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Age").next().is_some());
+    for name in ["Plate speed", "11 Myr for each 1,000 km"] {
+        assert!(h.query_all_by_label(name).next().is_none(), "{name}");
+    }
 }
 
 /// A harness in the island chain mode on the empty world.
