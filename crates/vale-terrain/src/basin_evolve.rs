@@ -408,6 +408,8 @@ pub(crate) struct Evolution<'a> {
     /// More cells that keep their levels in `rivers`. Their water flows on
     /// as on the other cells.
     pub(crate) pinned: &'a [usize],
+    /// A factor of the erodibility of each cell, or none.
+    pub(crate) rock: Option<&'a [f64]>,
 }
 
 /// Runs the steps of the evolution on the inside cells of `levels`. The
@@ -464,6 +466,7 @@ pub(crate) fn evolve(
             } else {
                 run.hill_erodibility
             };
+            let k = k * run.rock.map_or(1.0, |r| r[i]);
             let f = dt * k * routing.water[i].powf(AREA_EXPONENT);
             let (mut sum, mut pull) = (0.0, 0.0);
             for link in routing.links(i) {
@@ -694,6 +697,7 @@ mod tests {
                 ceiling: None,
                 side: None,
                 pinned: &[],
+                rock: None,
             }
         }
     }

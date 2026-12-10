@@ -134,7 +134,7 @@ const CREEP_CELLS: f64 = 0.5;
 /// At the middle Erosion setting, the smallest channel of a finer level
 /// drains this many of its cells. The number changes by `GULLY_RANGE` from
 /// the middle to an Erosion setting of 0 and of 1.
-const GULLY_CELLS: f64 = 8.0;
+const GULLY_CELLS: f64 = 3.0;
 const GULLY_RANGE: f64 = 4.0;
 
 /// The erodibility of a hillslope cell, as a part of the erodibility of a
@@ -146,11 +146,15 @@ const HILL: f64 = 0.1;
 /// and to old land.
 const CREEP_RANGE: f64 = 4.0;
 
-/// The floor of a valley of old land is this part of the tributary distance
-/// wide for a stream with the water of a tributary, and this many times
-/// that or less.
-const FLOOR: f64 = 0.15;
-const FLOOR_CELLS: f64 = 3.0;
+/// On old land, the floor of the main river is this many kilometers wide at
+/// its outlet, and the floor of a smaller river is narrower by the square
+/// root of its water (Leopold and Maddock 1953). A floor needs a gentle
+/// river: it narrows to none as the slope of the river grows to
+/// `FLOOR_SLOPE`. Land of the middle age has floors of `FLOOR_MIDDLE` of
+/// that width, and young land none.
+const FLOOR_KM: f64 = 2.0;
+const FLOOR_SLOPE: f64 = 0.01;
+const FLOOR_MIDDLE: f64 = 0.15;
 
 /// The number of lakes for each tributary distance along the main river at
 /// a Lakes setting of 1. The radius of a dam, the least distance of a lake
@@ -172,6 +176,11 @@ const LAKE_WATER: f64 = 0.25;
 const COAST_M: f64 = 10.0;
 
 const SALT_BASIN: u32 = 0x5b2e_93c7;
+const SALT_ROCK: u32 = 0x2c9f_41d5;
+
+/// The erodibility of hard rock is this many times less than the mean, and
+/// of soft rock this many times more.
+const ROCK: f64 = 3.0;
 const SALT_TRACE: u32 = 0x3c6e_f372;
 
 /// With no drawn river, the noise of the ground that the water flows on is
@@ -607,10 +616,19 @@ pub fn basin_until(
     // the streams.
     let fine_cell = FRAC_PI_2 * grid.window.cell as f64 / n as f64;
     let min_water = grid.channel_water(&basin);
-    let floor = (2.0 * spec.age - 1.0).max(0.0);
-    if floor > 0.0 {
+    let age = if spec.age < 0.5 {
+        FLOOR_MIDDLE * smoothstep(spec.age / 0.5)
+    } else {
+        FLOOR_MIDDLE + (1.0 - FLOOR_MIDDLE) * smoothstep((spec.age - 0.5) / 0.5)
+    };
+    if age > 0.0 {
         let routing = grid.route(&basin);
-        grid.floors(&routing, floor * FLOOR * density / fine_cell, min_water);
+        let width = age * FLOOR_KM / (fine_cell * spec.world_km);
+        let meters = elevation.meters_per_level();
+        let cell_m = fine_cell * spec.world_km * 1000.0;
+        grid.floors(&routing, width, min_water, &|drop: f64| {
+            1.0 - smoothstep(drop * meters / cell_m / FLOOR_SLOPE)
+        });
     }
     grid.drain(spec.uplift);
     if spec.lakes > 0.0 {
@@ -1916,6 +1934,18 @@ impl Level {
             .filter(|&i| self.inside[i] && self.edge[i] < band)
             .collect();
         let uplift = vec![0.0; self.levels.len()];
+        // Hard and soft rock: a smooth noise of about the half-width and one
+        // smaller octave changes the erodibility by up to `ROCK` times.
+        let side = self.window.cells;
+        let rock: Vec<f64> = (0..self.levels.len())
+            .map(|i| {
+                let p = self.window.cell_dir(i % side, i / side);
+                let seed = self.seed ^ SALT_ROCK;
+                let n = noise3(scale(p, 1.0 / basin.radius), seed)[0]
+                    + 0.5 * noise3(scale(p, 2.0 / basin.radius), seed.wrapping_add(1))[0];
+                ROCK.powf((n / 0.75).clamp(-1.0, 1.0))
+            })
+            .collect();
         let old = self.old.clone();
         let side: Vec<f64> = old.iter().map(|&o| o.max(self.sea)).collect();
         let run = Evolution {
@@ -1932,6 +1962,7 @@ impl Level {
             ceiling: (!basin.spec.uplift).then_some(&old[..]),
             side: Some(&side),
             pinned: &pinned,
+            rock: Some(&rock),
         };
         let area = Area {
             window: &self.window,
@@ -1981,18 +2012,39 @@ impl Level {
         blur(&raw, &self.inside, self.window.cells, span)
     }
 
-    /// Flattens the floors of the valleys of the large streams. A stream with
-    /// `min_water` water has a floor of `width` cells, and the floor grows
-    /// with the square root of the water. The ground near a stream goes down
-    /// toward the level of the stream.
-    fn floors(&mut self, routing: &Routing, width: f64, min_water: f64) {
+    /// Flattens the floors of the valleys of the streams with `min_water`
+    /// water or more. The stream with the most water has a floor of `width`
+    /// cells, and a floor narrows with the square root of the water and by
+    /// `gentle` of the drop of the stream to its receiver. The ground near a
+    /// stream goes down toward the level of the stream.
+    fn floors(
+        &mut self,
+        routing: &Routing,
+        width: f64,
+        min_water: f64,
+        gentle: &dyn Fn(f64) -> f64,
+    ) {
         let water = &routing.water;
         let count = self.levels.len();
+        let most = (0..count)
+            .filter(|&i| self.inside[i])
+            .map(|i| water[i])
+            .fold(min_water, f64::max);
         let mut near = vec![(f64::INFINITY, 0.0, 0.0); count];
         let mut heap = BinaryHeap::new();
         let mut pushes = 0u32;
         for i in (0..count).filter(|&i| self.inside[i] && water[i] >= min_water) {
-            let w = (width * (water[i] / min_water).sqrt()).min(FLOOR_CELLS * width);
+            let drop = routing.primary(i).map_or(0.0, |r| {
+                if r == OUT {
+                    0.0
+                } else {
+                    (self.levels[i] - self.levels[r as usize]).max(0.0)
+                }
+            });
+            let w = width * (water[i] / most).sqrt() * gentle(drop);
+            if w <= 0.5 {
+                continue;
+            }
             near[i] = (0.0, self.levels[i], w);
             heap.push(Low(0.0, pushes, i));
             pushes += 1;
@@ -2017,7 +2069,9 @@ impl Level {
         for i in (0..count).filter(|&i| self.inside[i] && !routing.is_river(i)) {
             let (d, level, w) = near[i];
             if d.is_finite() && self.levels[i] > level {
-                let rise = smoothstep(d / w);
+                // The floor is flat over half its width, and the valley side
+                // rises beyond it.
+                let rise = smoothstep((2.0 * d / w - 1.0).max(0.0));
                 self.levels[i] = level + (self.levels[i] - level) * rise;
             }
         }
