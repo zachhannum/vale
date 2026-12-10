@@ -145,11 +145,6 @@ const STAGE: f64 = 4.0;
 const VALLEY: f64 = 0.12;
 const VALLEY_DEPTH: f64 = 0.6;
 
-/// A traced river cuts at least this part of the way from the lowest old
-/// ground to the concave profile, so it is as low as the streams of the
-/// basin that reach the coast on their own.
-const TRACED_CUT: f64 = 0.8;
-
 /// The uplift fades out over this part of the half-width at the side of the
 /// area and at the coast. The cells of that band at the side keep the start
 /// surface, so the side meets the old ground and no stream cuts along it.
@@ -532,8 +527,6 @@ struct River {
     /// The earlier river that a tributary joins, and the distance along that
     /// river of the join, in radians. A tributary ends at the join.
     join: Option<(usize, f64)>,
-    /// A river that the water of the old ground gives, not a drawn river.
-    traced: bool,
 }
 
 /// Makes the basin of an area and its rivers on the ground of `map`. In
@@ -577,7 +570,7 @@ pub fn basin_until(
         .collect();
     let (part_of, sizes) = area_parts(&window, &mask);
     let mut lines = line.rivers.clone();
-    let drawn = prepare_rivers(&line.rivers, 0, &bounds, &window, land, JOIN * cell);
+    let drawn = prepare_rivers(&line.rivers, &bounds, &window, land, JOIN * cell);
     let mut has_river = vec![false; sizes.len()];
     for river in &drawn {
         for c in chain_cells(&river.line, &window) {
@@ -593,14 +586,7 @@ pub fn basin_until(
         let part: Vec<bool> = part_of.iter().map(|&q| q == p as u32).collect();
         lines.extend(trace_river(map, line, &window, &bounds, &part));
     }
-    let rivers = prepare_rivers(
-        &lines,
-        line.rivers.len(),
-        &bounds,
-        &window,
-        land,
-        JOIN * cell,
-    );
+    let rivers = prepare_rivers(&lines, &bounds, &window, land, JOIN * cell);
     let (chains, _) = river_chains(&rivers, &window, &vec![true; rivers.len()]);
     if !chains.iter().any(|chain| chain.len() >= 2) {
         return Some(BasinCut::default());
@@ -1146,9 +1132,7 @@ impl Basin<'_> {
         let lift = |c: usize| self.depth * channel_size(routing.water[c] * unit);
         let mut chi = vec![0.0; count];
         let mut river_levels = vec![0.0; count];
-        for (k, ((chain, &end), floor)) in
-            (level.chains.iter().zip(&level.ends).zip(&floors)).enumerate()
-        {
+        for ((chain, &end), floor) in level.chains.iter().zip(&level.ends).zip(&floors) {
             let Some(&last_cell) = chain.last() else {
                 continue;
             };
@@ -1161,11 +1145,7 @@ impl Basin<'_> {
                 below = Some(c);
             }
             let first = floor[0];
-            let cut = if self.rivers[k].traced {
-                TRACED_CUT + (1.0 - TRACED_CUT) * spec.river_cut
-            } else {
-                spec.river_cut
-            };
+            let cut = spec.river_cut;
             let (last, bottom) = match end {
                 OUT => (floor[floor.len() - 1], chi[last_cell]),
                 e => (river_levels[e as usize], chi[e as usize]),
@@ -1709,14 +1689,13 @@ fn chain_cells(line: &StrokeLine, window: &Window) -> Vec<usize> {
 /// it ends at the nearest place on that river.
 fn prepare_rivers(
     lines: &[StrokeLine],
-    drawn: usize,
     bounds: &AreaGrid,
     window: &Window,
     land: impl Fn(V3) -> bool,
     join: f64,
 ) -> Vec<River> {
     let mut rivers: Vec<River> = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
+    for line in lines {
         let Some(clipped) = bounds.clip(line, window, &land) else {
             continue;
         };
@@ -1765,7 +1744,6 @@ fn prepare_rivers(
             rivers.push(River {
                 line: river,
                 join: joined,
-                traced: index >= drawn,
             });
         }
     }

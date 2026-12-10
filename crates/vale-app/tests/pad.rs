@@ -4571,7 +4571,7 @@ fn the_brush_panel_has_the_sliders_of_the_basin_mode() {
     slide_to_end(&mut h, "Brush density", true);
     assert!((h.state().globe.brush.basin_density_km - 200.0).abs() < 1e-6);
     // The river cut goes from 0 to 1, and the switch turns off the uplift.
-    assert_eq!(h.state().globe.brush.basin_river_cut, 0.3);
+    assert_eq!(h.state().globe.brush.basin_river_cut, 0.8);
     scroll_brush_to(&mut h, "Brush uplift");
     slide_to_end(&mut h, "Brush river cut", false);
     assert_eq!(h.state().globe.brush.basin_river_cut, 0.0);

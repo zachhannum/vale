@@ -486,7 +486,7 @@ impl Default for BrushSettings {
             basin_density_km: 20.0,
             basin_age: 0.5,
             basin_lakes: 0.0,
-            basin_river_cut: 0.3,
+            basin_river_cut: 0.8,
             basin_uplift: true,
             seamount_density: 50.0,
             seamount_height_m: 400.0,
