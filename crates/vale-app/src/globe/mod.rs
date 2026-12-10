@@ -1156,6 +1156,9 @@ struct Active {
     /// The stamps follow the rivers of the start of the stroke, so new
     /// rivers wait for the end of the stroke before they go to the GPU.
     keeps_rivers: bool,
+    /// The stroke is a Coastline stroke. At its end, the land that it took
+    /// below sea level away from the old water goes back to sea level.
+    fills_holes: bool,
 }
 
 /// An ocean ridge, a trench, a basin, or the area of the Mountains mode that shows on
@@ -4463,6 +4466,12 @@ impl Globe {
                     let left = active.reading.get_or_insert(1);
                     *left -= 1;
                     if *left == 0 {
+                        // The fill marks its tiles as changed, so the next
+                        // frame sends them to the GPU and the rivers.
+                        if active.fills_holes {
+                            let _span = tracing::info_span!("heightmap.fill_coast_holes").entered();
+                            self.map.fill_coast_holes();
+                        }
                         self.request_rivers();
                         let _span = tracing::info_span!("heightmap.end_stroke").entered();
                         self.edits += u64::from(self.map.end_stroke());
@@ -4685,6 +4694,7 @@ impl Globe {
                         finishing: None,
                         keeps_rivers: self.brush.mode == Mode::Coastline
                             && self.brush.inlet_kind != vale_terrain::InletKind::None,
+                        fills_holes: self.brush.mode == Mode::Coastline,
                     });
                 }
                 Input::Sample(sample, time) => {

@@ -2567,6 +2567,83 @@ fn a_coastline_stroke_with_fjords_drowns_the_valleys_in_one_undo_step() {
     assert!(all_levels(&h) == after);
 }
 
+/// Runs frames until no stroke and no upload waits, and the rivers of the
+/// last change are on the GPU.
+fn settle_all(h: &mut Harness<'static, AppState>) {
+    settle(h);
+    settle_rivers(h);
+    run_until_idle(h);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_coastline_stroke_fills_the_inland_holes_in_one_undo_step() {
+    let _gpu = one_gpu_test();
+    let mut h = gpu_harness();
+    let globe = &mut h.state_mut().globe;
+    globe.view = GlobeView::centered(30.0, 0.0);
+    globe.preview.graticule = false;
+    // A low plain 20 m above the sea, with the only sea far from the
+    // stroke, so no new water joins the old water.
+    let map = &mut globe.map;
+    let n = map.face_size();
+    let sea_center = lonlat_to_dir(-90.0, 0.0);
+    let (plain, deep) = (
+        Elevation::default().level(20.0),
+        Elevation::default().level(-500.0),
+    );
+    for face in 0..6 {
+        for y in 0..n {
+            for x in 0..n {
+                let far = angle(map.texel_dir(face, x, y), sea_center) > 0.5;
+                map.set(face, x, y, if far { plain } else { deep });
+            }
+        }
+    }
+    globe.tool = Tool::Brush;
+    globe.brush.mode = Mode::Coastline;
+    globe.brush.coast_sea_m = 1000.0;
+    settle_all(&mut h);
+    let before = (all_levels(&h), canvas_image(&mut h));
+    let samples = (0..=20)
+        .map(|i| vale_app::globe::brush::Sample {
+            dir: Some(lonlat_to_dir(30.0, f64::from(i) - 10.0)),
+            flow: 0.5,
+            radius: 0.08,
+        })
+        .collect();
+    pen_line_of(&mut h, samples, |_| {});
+    settle_all(&mut h);
+    let after = all_levels(&h);
+    let sea = Elevation::default().level(0.0);
+    let pairs = || before.0.iter().zip(&after);
+    assert!(pairs().any(|(b, a)| a > b), "the land does not grow");
+    // Each texel that was land is still land: the new water joins no old
+    // water, so the fill lifts it to sea level.
+    let lifted = pairs().filter(|&(&b, &a)| b >= sea && a == sea).count();
+    assert!(lifted > 100, "{lifted}");
+    assert!(pairs().all(|(&b, &a)| b < sea || a >= sea));
+    // The GPU has the texels of the CPU: a new harness with the CPU map
+    // draws the same picture.
+    let shown = canvas_image(&mut h);
+    let mut copy = gpu_harness();
+    let globe = &mut copy.state_mut().globe;
+    globe.view = GlobeView::centered(30.0, 0.0);
+    globe.preview.graticule = false;
+    globe.set_map(h.state().globe.map.snapshot());
+    globe.tool = Tool::Brush;
+    globe.brush.mode = Mode::Coastline;
+    settle_all(&mut copy);
+    assert!(canvas_image(&mut copy).as_raw() == shown.as_raw());
+    drop(copy);
+    // One undo puts back the ground from before the stroke.
+    assert!(h.state_mut().globe.undo());
+    settle_all(&mut h);
+    assert!(all_levels(&h) == before.0);
+    assert!(!h.state().globe.can_undo());
+    assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
+}
+
 /// The bytes of the curves and of the index of lines on the GPU, with the
 /// straightened lines.
 fn line_bytes(
