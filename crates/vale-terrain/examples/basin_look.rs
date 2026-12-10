@@ -18,8 +18,9 @@
 //! set to 1 adds a drawn river along the middle of the band. `FLOW` set to
 //! 1 shows the flow of the water on the new ground in place of the change:
 //! green streams reach the sea, red streams leave the area at its side, and
-//! pink ground holds the water of a pit more than 0.5 m deep. `N` sets the
-//! face size, and `OUT` sets the path.
+//! pink ground holds the water of a pit more than 0.5 m deep. `LIFT` adds
+//! that many meters to the ground, so the band is high ground with no sea.
+//! `N` sets the face size, and `OUT` sets the path.
 
 use std::path::PathBuf;
 
@@ -79,6 +80,10 @@ fn fractal(x: f64, y: f64, size: f64, seed: u32) -> f64 {
 /// of the middle of the coast. The land rises from a ragged coast, with
 /// hills and valleys.
 fn ground_m(x: f64, y: f64) -> f64 {
+    var("LIFT", 0.0) + coast_ground_m(x, y)
+}
+
+fn coast_ground_m(x: f64, y: f64) -> f64 {
     let coast = 2.0 * fractal(x, 0.0, 12.0, 91);
     let d = y - coast;
     let hills = 45.0 * fractal(x, y, 9.0, 17) + 15.0 * fractal(x, y, 2.5, 33);

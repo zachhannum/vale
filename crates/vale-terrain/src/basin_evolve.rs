@@ -39,9 +39,6 @@ const FACETS: [(usize, usize); 8] = [
     (3, 7),
 ];
 
-/// The largest diffusion number of one explicit substep.
-const DIFFUSION_STEP: f64 = 0.2;
-
 /// A cell is in a lake if the filled level is above its level by more than
 /// this part of the relief.
 const LAKE_DEPTH: f64 = 1e-9;
@@ -55,6 +52,9 @@ pub(crate) struct Area<'a> {
     pub(crate) inside: &'a [bool],
     pub(crate) chains: &'a [Vec<usize>],
     pub(crate) ends: &'a [u32],
+    /// More cells that drain out of the area at fixed levels, as the river
+    /// ends with `OUT` do.
+    pub(crate) outlets: &'a [usize],
 }
 
 /// A part of the water of a cell that goes to one receiver.
@@ -87,7 +87,7 @@ pub(crate) struct Routing {
     /// The cell from which the flood reached each cell. For a river cell, its
     /// fixed receiver.
     parent: Vec<u32>,
-    /// The number of river cells. They are first in `order`.
+    /// The number of river and outlet cells. They are first in `order`.
     rivers: usize,
     /// The first link of each cell and the number of its links.
     span: Vec<(u32, u8)>,
@@ -129,6 +129,7 @@ impl Routing {
         self.rank[i] != NONE
     }
 
+    /// A river or outlet cell: a cell with a fixed level.
     pub(crate) fn is_river(&self, i: usize) -> bool {
         (self.rank[i] as usize) < self.rivers
     }
@@ -159,6 +160,12 @@ impl Routing {
                     self.parent[c] = chain.get(k + 1).map_or(end, |&next| next as u32);
                     self.order.push(c as u32);
                 }
+            }
+        }
+        for &c in area.outlets {
+            if self.parent[c] == NONE {
+                self.parent[c] = OUT;
+                self.order.push(c as u32);
             }
         }
         self.rivers = self.order.len();
@@ -385,9 +392,8 @@ pub(crate) struct Evolution<'a> {
     /// The water of each cell, as for `Routing::route`.
     pub(crate) water: &'a [f64],
     pub(crate) channel_water: f64,
-    /// The erodibility K of a channel cell and of a hillslope cell.
-    pub(crate) k_channel: f64,
-    pub(crate) k_hill: f64,
+    /// The erodibility K.
+    pub(crate) erodibility: f64,
     /// The diffusivity D, in cells squared per unit of time.
     pub(crate) diffusion: f64,
     pub(crate) dt: f64,
@@ -395,6 +401,9 @@ pub(crate) struct Evolution<'a> {
     pub(crate) seed: u32,
     /// The highest level of each cell, or none.
     pub(crate) ceiling: Option<&'a [f64]>,
+    /// The fixed levels of the cells outside the area for the diffusion, or
+    /// none for no flux across the side.
+    pub(crate) side: Option<&'a [f64]>,
 }
 
 /// Runs the steps of the evolution on the inside cells of `levels`. The
@@ -411,15 +420,14 @@ pub(crate) fn evolve(
     let mut routing = Routing::new(count);
     let mut lake = vec![false; count];
     let mut river = vec![false; count];
-    for &c in area.chains.iter().flatten() {
+    for &c in area.chains.iter().flatten().chain(area.outlets) {
         river[c] = true;
         levels[c] = run.rivers[c];
     }
     let free: Vec<usize> = (0..count)
         .filter(|&i| area.inside[i] && !river[i])
         .collect();
-    let substeps = (run.diffusion * dt / DIFFUSION_STEP).ceil().max(0.0) as usize;
-    let mut old = vec![0.0; count];
+    let mut line = Line::new(area.window.cells);
     for _ in 0..run.steps {
         if stop() {
             return None;
@@ -438,12 +446,7 @@ pub(crate) fn evolve(
                 levels[i] = lifted;
                 continue;
             }
-            let k = if routing.channel[i] {
-                run.k_channel
-            } else {
-                run.k_hill
-            };
-            let f = dt * k * routing.water[i].powf(AREA_EXPONENT);
+            let f = dt * run.erodibility * routing.water[i].powf(AREA_EXPONENT);
             let (mut sum, mut pull) = (0.0, 0.0);
             for link in routing.links(i) {
                 let j = link.to as usize;
@@ -463,22 +466,9 @@ pub(crate) fn evolve(
                 levels[i] += dt * run.uplift[i];
             }
         }
-        // Explicit diffusion with no flux across the side of the area.
-        if substeps > 0 {
-            let r = run.diffusion * dt / substeps as f64;
-            for _ in 0..substeps {
-                old.copy_from_slice(levels);
-                for &i in &free {
-                    let near = area.window.neighbors(i);
-                    let mut sum = 0.0;
-                    for &j in &near[..4] {
-                        if j != NONE && (area.inside[j as usize] || river[j as usize]) {
-                            sum += old[j as usize] - old[i];
-                        }
-                    }
-                    levels[i] = old[i] + r * sum;
-                }
-            }
+        if run.diffusion > 0.0 {
+            let r = run.diffusion * dt;
+            diffuse(area, &river, run.side, levels, r, &mut line);
         }
         if let Some(ceiling) = run.ceiling {
             for &i in &free {
@@ -487,6 +477,102 @@ pub(crate) fn evolve(
         }
     }
     Some(())
+}
+
+/// The work rows of `diffuse`.
+struct Line {
+    upper: Vec<f64>,
+    rhs: Vec<f64>,
+}
+
+impl Line {
+    fn new(side: usize) -> Line {
+        Line {
+            upper: vec![0.0; side],
+            rhs: vec![0.0; side],
+        }
+    }
+}
+
+/// One step of diffusion with the diffusion number `r`, implicit along x
+/// and then along y (a locally one-dimensional backward Euler step), so it
+/// is stable at each `r`. The cells of `fixed` keep their levels. A cell
+/// outside the area has its level in `outside`, or with none, takes no flux.
+fn diffuse(
+    area: &Area,
+    fixed: &[bool],
+    outside: Option<&[f64]>,
+    levels: &mut [f64],
+    r: f64,
+    line: &mut Line,
+) {
+    let side = area.window.cells;
+    let free = |i: usize| area.inside[i] && !fixed[i];
+    let open = |i: usize| outside.is_some() || area.inside[i] || fixed[i];
+    let level = |i: usize, levels: &[f64]| match outside {
+        Some(o) if !area.inside[i] && !fixed[i] => o[i],
+        _ => levels[i],
+    };
+    for along_x in [true, false] {
+        let at = |row: usize, k: usize| {
+            if along_x {
+                row * side + k
+            } else {
+                k * side + row
+            }
+        };
+        for row in 0..side {
+            let mut k = 0;
+            while k < side {
+                if !free(at(row, k)) {
+                    k += 1;
+                    continue;
+                }
+                // A run of free cells from `a` to `b`, solved with the Thomas
+                // algorithm. A river next to the run is a fixed level, and a
+                // cell outside the area takes no flux.
+                let a = k;
+                while k < side && free(at(row, k)) {
+                    k += 1;
+                }
+                let b = k;
+                let mut lower = 0.0;
+                for m in a..b {
+                    let i = at(row, m);
+                    let mut diag = 1.0;
+                    let mut rhs = levels[i];
+                    let left = m > 0 && open(at(row, m - 1));
+                    let right = m + 1 < side && open(at(row, m + 1));
+                    if left {
+                        diag += r;
+                        if m == a {
+                            rhs += r * level(at(row, m - 1), levels);
+                        }
+                    }
+                    if right {
+                        diag += r;
+                        if m + 1 == b {
+                            rhs += r * level(at(row, m + 1), levels);
+                        }
+                    }
+                    let upper = if m + 1 < b { -r } else { 0.0 };
+                    let (prev_upper, prev) = if m > a {
+                        (line.upper[m - 1], line.rhs[m - 1])
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let denom = diag - lower * prev_upper;
+                    line.upper[m] = upper / denom;
+                    line.rhs[m] = (rhs - lower * prev) / denom;
+                    lower = -r;
+                }
+                levels[at(row, b - 1)] = line.rhs[b - 1];
+                for m in (a..b - 1).rev() {
+                    levels[at(row, m)] = line.rhs[m] - line.upper[m] * levels[at(row, m + 1)];
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -565,6 +651,7 @@ mod tests {
                 inside: &self.inside,
                 chains: &self.chains,
                 ends: &self.ends,
+                outlets: &[],
             }
         }
 
@@ -580,13 +667,13 @@ mod tests {
                 uplift: &self.water,
                 water: &self.water,
                 channel_water: 8.0,
-                k_channel: 0.0,
-                k_hill: 0.0,
+                erodibility: 0.0,
                 diffusion: 0.0,
                 dt: 0.1,
                 steps: 5,
                 seed: 3,
                 ceiling: None,
+                side: None,
             }
         }
     }
@@ -614,6 +701,28 @@ mod tests {
                 assert!(steps <= count, "the path ends");
             }
         }
+    }
+
+    #[test]
+    fn an_outlet_takes_the_water_near_it() {
+        let scene = Scene::new(N);
+        let outlet = (N - 2) * N + 2;
+        let area = Area {
+            outlets: &[outlet],
+            ..scene.area()
+        };
+        let mut routing = Routing::new(N * N);
+        routing.route(&area, &scene.levels, &scene.water, 8.0, 7);
+        assert!(routing.is_river(outlet));
+        assert_eq!(routing.links(outlet)[0].to, OUT);
+        let near = (N - 3) * N + 2;
+        let (mut c, mut steps) = (near as u32, 0);
+        while routing.primary(c as usize) != Some(OUT) {
+            c = routing.primary(c as usize).unwrap();
+            steps += 1;
+            assert!(steps <= N * N);
+        }
+        assert!(c as usize == outlet || routing.is_river(c as usize));
     }
 
     #[test]
@@ -661,8 +770,7 @@ mod tests {
         assert_eq!(a.water, b.water);
         assert_eq!(a.links, b.links);
         let mut run = scene.evolution();
-        run.k_channel = 0.5;
-        run.k_hill = 0.1;
+        run.erodibility = 0.5;
         run.diffusion = 0.3;
         let (mut x, mut y) = (scene.levels.clone(), scene.levels.clone());
         evolve(&scene.area(), &run, &mut x, &|| false).unwrap();
@@ -711,8 +819,7 @@ mod tests {
     fn a_ceiling_lets_the_area_only_go_down() {
         let scene = Scene::new(N);
         let mut run = scene.evolution();
-        run.k_channel = 0.5;
-        run.k_hill = 0.1;
+        run.erodibility = 0.5;
         run.diffusion = 0.3;
         run.ceiling = Some(&scene.levels);
         let mut levels = scene.levels.clone();
@@ -737,8 +844,7 @@ mod tests {
     fn the_evolution_drains_each_cell_downhill() {
         let scene = Scene::new(N);
         let mut run = scene.evolution();
-        run.k_channel = 1.0;
-        run.k_hill = 1.0;
+        run.erodibility = 1.0;
         run.dt = 2.0;
         run.steps = 300;
         let mut levels = scene.levels.clone();
