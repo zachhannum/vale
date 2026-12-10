@@ -564,9 +564,16 @@ impl HotspotLine {
                 if group > 0 {
                     let (strong, fade) = era(s, second);
                     let weak = 1.0 - strong;
+                    // A non-age-progressive chain has the long gaps of a
+                    // strong era.
+                    let long = if flat {
+                        0.5 * LONG_GAP_PART
+                    } else {
+                        LONG_GAP_PART * fade * (0.5 + weak)
+                    };
                     let (low, high) = if group == 1 && !flat {
                         FIRST_GAP
-                    } else if g(3) < LONG_GAP_PART * fade * (0.5 + weak) {
+                    } else if g(3) < long {
                         LONG_GAP
                     } else {
                         let (low, high) = GROUP_GAP;
