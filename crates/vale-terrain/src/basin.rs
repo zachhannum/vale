@@ -140,7 +140,7 @@ const GULLY_RANGE: f64 = 4.0;
 /// The erodibility of a hillslope cell, as a part of the erodibility of a
 /// channel cell, so the valley sides erode less than the channels and the
 /// valleys stay narrow.
-const HILL: f64 = 0.3;
+const HILL: f64 = 0.1;
 
 /// The diffusivity changes by this factor from the middle age to young land
 /// and to old land.
