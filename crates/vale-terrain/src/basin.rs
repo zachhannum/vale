@@ -69,10 +69,6 @@ const NOISE: f64 = 0.05;
 const COARSE_RADIUS_CELLS: f64 = 12.0;
 const COARSE_DENSITY_CELLS: f64 = 6.0;
 
-/// The model time of all the levels is 1. The first level runs this part of
-/// it, and the finer levels share the rest.
-const COARSE_TIME: f64 = 0.75;
-
 /// The number of steps of the first level, of a finer level with cells of
 /// the window or larger, and of a level with smaller cells.
 const COARSE_STEPS: usize = 64;
@@ -113,17 +109,16 @@ const LOCAL: f64 = 0.5;
 /// of the area.
 const EDGE: f64 = 0.1;
 
-/// The height of the rough ground of the first finer level, as a part of
-/// the height of the basin, and the part that each next level keeps.
-const ROUGH: f64 = 0.03;
-const ROUGH_FALLOFF: f64 = 0.55;
+/// The height of the rough ground of a finer level, as a part of the relief
+/// of the coarser level between a cell and its neighbors.
+const ROUGH: f64 = 0.15;
 
 /// The finest level has this number of cells along one side or fewer.
 const FINE_CELLS: usize = 1024;
 
-/// The erosion fronts cut back from the rivers and the outlets over the
-/// cells with χ below this part of the cells, so the streams reach the level
-/// of their outlets and the divides keep the uplift.
+/// On each level, the erosion fronts cut back from the rivers and the
+/// outlets over the cells with χ below this part of the cells, so the
+/// streams reach the level of their outlets and the divides keep the uplift.
 const FRONT: f64 = 0.25;
 
 /// The uplift fades out over this part of the half-width at the side of the
@@ -131,21 +126,21 @@ const FRONT: f64 = 0.25;
 /// the side meets the old ground and no stream cuts along it.
 const UPLIFT_FADE: f64 = 0.15;
 
-/// The valleys of a steady state of creep and stream erosion are evenly
-/// spaced, by the length (D/K)^(1/2m) (Perron, Kirchner, and Dietrich
-/// 2009). The diffusivity D makes that length this part of the tributary
-/// distance.
-const SPACING: f64 = 0.15;
+/// At the middle age, the diffusion length of each level is this many of its
+/// cells, so creep rounds the crests and the channels at the scale of the
+/// level and keeps the larger forms.
+const CREEP_CELLS: f64 = 0.5;
 
-/// At the middle age, the diffusion length over the model time is this many
-/// cells of the first level or less, so creep keeps the large forms of the
-/// old ground and does not fill the valleys that the streams cut.
-const CREEP_CELLS: f64 = 1.0;
+/// At the middle Erosion setting, the smallest channel of a finer level
+/// drains this many of its cells. The number changes by `GULLY_RANGE` from
+/// the middle to an Erosion setting of 0 and of 1.
+const GULLY_CELLS: f64 = 8.0;
+const GULLY_RANGE: f64 = 4.0;
 
-/// The finer levels have the diffusivity of the first level at an Erosion
-/// setting of 0, and this many times less at 1, so they cut gullies smaller
-/// than the tributary distance.
-const GULLIES: f64 = 50.0;
+/// The erodibility of a hillslope cell, as a part of the erodibility of a
+/// channel cell, so the valley sides erode less than the channels and the
+/// valleys stay narrow.
+const HILL: f64 = 0.3;
 
 /// The diffusivity changes by this factor from the middle age to young land
 /// and to old land.
@@ -578,22 +573,10 @@ pub fn basin_until(
     {
         factor *= 2;
     }
-    let (mut fine, mut past) = ((window.cell, side), 0);
-    while fine.0 > 1 && 2 * fine.1 <= FINE_CELLS {
-        fine = (fine.0 / 2, 2 * fine.1);
-        past += 1;
-    }
-    let finer_levels = factor.trailing_zeros() as usize + past;
-    let (coarse_time, level_time) = if finer_levels == 0 {
-        (1.0, 0.0)
-    } else {
-        (COARSE_TIME, (1.0 - COARSE_TIME) / finer_levels as f64)
-    };
     let mut grid = basin.first_level(coarser(&window, factor), stop)?;
-    grid.evolve(&basin, COARSE_STEPS, coarse_time, stop)?;
+    grid.evolve(&basin, COARSE_STEPS, 1.0, stop)?;
 
-    let mut rough = ROUGH;
-    let mut first = true;
+    let rough = ROUGH;
     while grid.window.cell > window.cell
         || (grid.window.cell > 1 && 2 * grid.window.cells <= FINE_CELLS)
     {
@@ -608,10 +591,6 @@ pub fn basin_until(
         };
         let rough_at = |p: V3, size: f64| fractal(p, size, seed) * basin.gap(p);
         grid = grid.finer(&basin, target, rough, rough_at);
-        if first {
-            grid.diffusion *= GULLIES.powf(-spec.erosion);
-            first = false;
-        }
         if stop() {
             return None;
         }
@@ -620,9 +599,7 @@ pub fn basin_until(
         } else {
             FINE_STEPS
         };
-        grid.evolve(&basin, steps, level_time, stop)?;
-
-        rough *= ROUGH_FALLOFF;
+        grid.evolve(&basin, steps, 1.0, stop)?;
     }
 
     // Old land has flat floors along its large streams. Then each cell of
@@ -726,6 +703,19 @@ pub fn basin_until(
         })
         .collect();
     let texel_size = FRAC_PI_2 / n as f64;
+    // The relief of the finest level between each cell and its neighbors.
+    let fine_relief: Vec<f64> = (0..fine_count)
+        .map(|i| {
+            let near = grid.window.neighbors(i).into_iter().filter(|&j| j != NONE);
+            let (low, high) = near.fold((grid.levels[i], grid.levels[i]), |(lo, hi), j| {
+                (
+                    lo.min(grid.levels[j as usize]),
+                    hi.max(grid.levels[j as usize]),
+                )
+            });
+            high - low
+        })
+        .collect();
     let edge_width = EDGE * radius;
     // A cut of the ground gets less near sea level, so it does not reach
     // the sea.
@@ -763,7 +753,8 @@ pub fn basin_until(
         if fine_cell > 1.5 * texel_size {
             // The detail fades out at the main river.
             let calm = smoothstep(d / (3.0 * fine_cell));
-            new += 0.5 * rough * spec.height * fractal(p, fine_cell, seed) * basin.gap(p) * calm;
+            let relief = bilinear(&fine_relief, fine_side, u, v);
+            new += 0.5 * rough * relief * fractal(p, fine_cell, seed) * basin.gap(p) * calm;
         }
         if let Some(bin) = lines.window_bin(u, v) {
             let surface = new;
@@ -909,8 +900,7 @@ impl Basin<'_> {
             levels: old.clone(),
             old,
             relief: Vec::new(),
-            erodibility: 0.0,
-            diffusion: 0.0,
+            gully: self.min_area,
             lifts: Vec::new(),
             sea: self.sea,
             seed: self.seed,
@@ -1024,40 +1014,6 @@ impl Basin<'_> {
             .map(|k| level.profile_of(k, &|_, c| lift(c)))
             .collect();
 
-        // The erosion runs for the model time of 1. An erosion front moves up
-        // a stream by χ = Σ L / A^m in a time of χ / K (Whipple and Tucker
-        // 1999), so K makes the fronts reach the cells with χ below the part
-        // `FRONT` of the cells: the streams cut down to their outlets, and the
-        // divides keep the start surface. The diffusivity sets the spacing of
-        // the valleys from the Density setting, and old land creeps more.
-        let mut chi = vec![0.0; count];
-        let mut chis = Vec::new();
-        for &i in &routing.order {
-            let i = i as usize;
-            if routing.is_river(i) {
-                continue;
-            }
-            let links = routing.links(i);
-            if let Some(link) = links.iter().max_by(|a, b| a.weight.total_cmp(&b.weight)) {
-                let below = if link.to == OUT {
-                    0.0
-                } else {
-                    chi[link.to as usize]
-                };
-                chi[i] = below + link.run / routing.water[i].powf(AREA_EXPONENT);
-                chis.push(chi[i]);
-            }
-        }
-        chis.sort_by(f64::total_cmp);
-        let front = chis
-            .get(((chis.len() as f64 * FRONT) as usize).min(chis.len().saturating_sub(1)))
-            .copied()
-            .unwrap_or(1.0);
-        level.erodibility = front.max(f64::MIN_POSITIVE);
-        let spacing = SPACING * self.density / cell;
-        level.diffusion = (level.erodibility * spacing.powf(2.0 * AREA_EXPONENT))
-            .min(CREEP_CELLS * CREEP_CELLS)
-            * CREEP_RANGE.powf(2.0 * spec.age - 1.0);
         Some(level)
     }
 }
@@ -1714,10 +1670,9 @@ struct Level {
     levels: Vec<f64>,
     /// The height of the relief at each cell.
     relief: Vec<f64>,
-    /// The erodibility K and the diffusivity D, in the cells of the level.
-    /// They are the same on each level in units of length.
-    erodibility: f64,
-    diffusion: f64,
+    /// The water of the smallest channel of the level, in steradians of even
+    /// rain.
+    gully: f64,
     /// The height of the level of each river above its bed at each distance
     /// along the river.
     lifts: Vec<Vec<(f64, f64)>>,
@@ -1790,16 +1745,27 @@ impl Level {
             .collect();
         let reach = basin.radius / cell;
         let (inside, outlets) = area_cells(&window, &edge, &chains, &old, basin.sea, reach);
+        // The rough ground is a part of the relief near each cell, so it seeds
+        // gullies at the scale of the cells.
+        let base: Vec<f64> = (0..side * side).map(|i| old[i] + change[i]).collect();
         let mut levels: Vec<f64> = (0..side * side)
             .map(|i| {
-                if inside[i] {
-                    let p = window.cell_dir(i % side, i / side);
-                    old[i] + change[i] + part * basin.spec.height * rough(p, 2.0 * cell)
-                } else {
-                    old[i]
+                if !inside[i] {
+                    return old[i];
                 }
+                let near = window.neighbors(i).into_iter().filter(|&j| j != NONE);
+                let (low, high) = near.fold((base[i], base[i]), |(lo, hi), j| {
+                    (lo.min(base[j as usize]), hi.max(base[j as usize]))
+                });
+                let p = window.cell_dir(i % side, i / side);
+                base[i] + part * (high - low) * rough(p, 2.0 * cell)
             })
             .collect();
+        // The finer levels add channels with less water, by the Erosion
+        // setting, down to `GULLY_CELLS` cells.
+        let unit = window.solid_angle(side / 2 * side + side / 2);
+        let cells = GULLY_CELLS * GULLY_RANGE.powf(1.0 - 2.0 * basin.spec.erosion);
+        let gully = (cells * unit).min(basin.min_area);
         // Each river keeps the profile of the coarser level, and it stays at
         // or below the lowest old ground upstream of it. A tributary ends
         // above the river that it joins.
@@ -1849,8 +1815,7 @@ impl Level {
             old,
             levels,
             relief,
-            erodibility: self.erodibility * ratio.powf(1.0 - 2.0 * AREA_EXPONENT),
-            diffusion: self.diffusion * ratio * ratio,
+            gully,
             lifts: self.lifts.clone(),
             sea: self.sea,
             seed: self.seed,
@@ -1908,8 +1873,42 @@ impl Level {
         if time <= 0.0 || steps == 0 {
             return Some(());
         }
-        let channel_water = self.channel_water(basin);
+        let channel_water = self.gully / self.unit();
         let water = self.water();
+        // An erosion front moves up a channel by χ = Σ L / A^m in a time of
+        // χ / K (Whipple and Tucker 1999), so K makes the fronts reach the
+        // channel cells with χ below the part `FRONT` of them in `time`: those
+        // channels cut down to their outlets, and the divides keep the start
+        // surface. Hillslopes erode much less, so the valleys stay narrow.
+        let mut routing = Routing::new(self.levels.len());
+        routing.route(&self.area(), &self.levels, &water, channel_water, self.seed);
+        let mut chi = vec![0.0; self.levels.len()];
+        let mut chis = Vec::new();
+        for &i in &routing.order {
+            let i = i as usize;
+            if routing.is_river(i) {
+                continue;
+            }
+            let links = routing.links(i);
+            if let Some(link) = links.iter().max_by(|a, b| a.weight.total_cmp(&b.weight)) {
+                let below = if link.to == OUT {
+                    0.0
+                } else {
+                    chi[link.to as usize]
+                };
+                chi[i] = below + link.run / routing.water[i].powf(AREA_EXPONENT);
+                chis.push(chi[i]);
+            }
+        }
+        chis.sort_by(f64::total_cmp);
+        let front = FRONT;
+        let k = chis
+            .get(((chis.len() as f64 * front) as usize).min(chis.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or(1.0)
+            / time;
+        let creep = CREEP_CELLS;
+        let diffusion = creep * creep * CREEP_RANGE.powf(2.0 * basin.spec.age - 1.0) / time;
         let rivers = self.levels.clone();
         let cell = FRAC_PI_2 * self.window.cell as f64 / self.window.face_size as f64;
         let band = UPLIFT_FADE * basin.radius - 0.5 * cell;
@@ -1924,8 +1923,9 @@ impl Level {
             uplift: &uplift,
             water: &water,
             channel_water,
-            erodibility: self.erodibility,
-            diffusion: self.diffusion,
+            erodibility: k,
+            hill_erodibility: k * HILL,
+            diffusion,
             dt: time / steps as f64,
             steps,
             seed: self.seed,

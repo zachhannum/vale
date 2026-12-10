@@ -20,6 +20,8 @@
 //! green streams reach the sea, red streams leave the area at its side, and
 //! pink ground holds the water of a pit more than 0.5 m deep. `LIFT` adds
 //! that many meters to the ground, so the band is high ground with no sea.
+//! `RADIUS` sets the radius of the band in km (7), and the band, its length,
+//! and the picture grow with it. The ground keeps its hills.
 //! `N` sets the face size, and `OUT` sets the path.
 
 use std::path::PathBuf;
@@ -141,7 +143,8 @@ fn main() {
     let mpl = elevation.meters_per_level();
 
     // The ground of the region, on face 0 around longitude 0 and latitude 0.
-    let reach_km = 45.0;
+    let size = var("RADIUS", 7.0) / 7.0;
+    let reach_km = 45.0 * size;
     let mut map = Heightmap::new(n, level(0.0));
     let half = (deg(reach_km).to_radians() * n as f64 * 0.75) as usize + 4;
     for y in n / 2 - half..n / 2 + half {
@@ -152,9 +155,10 @@ fn main() {
         }
     }
 
-    // A band of 7 km radius along the line from (0, -6) to (0, 34) km.
-    let radius = 7.0;
-    let (y0, y1) = (-6.0, 34.0);
+    // A band of 7 km radius along the line from (0, -6) to (0, 34) km, at
+    // the scale of `RADIUS`.
+    let radius = 7.0 * size;
+    let (y0, y1) = (-6.0 * size, 34.0 * size);
     let mut ring = Vec::new();
     for k in 0..=40 {
         let a = std::f64::consts::PI * k as f64 / 40.0;
@@ -166,8 +170,11 @@ fn main() {
     }
 
     let (w, h) = (360usize, 520usize);
-    let px_km = var("PX", 0.11) / var("ZOOM", 1.0);
-    let (west, north) = (-0.5 * w as f64 * px_km, 11.4 + 0.5 * h as f64 * px_km);
+    let px_km = var("PX", 0.11) * size / var("ZOOM", 1.0);
+    let (west, north) = (
+        -0.5 * w as f64 * px_km,
+        11.4 * size + 0.5 * h as f64 * px_km,
+    );
     let at = |map: &Heightmap, x: usize, y: usize| {
         let p = dir(west + x as f64 * px_km, north - y as f64 * px_km);
         smooth_sample(map, p) * mpl + elevation.min
@@ -225,7 +232,7 @@ fn main() {
         let mut line = BasinLine::new(spec, &[ring.clone()], n);
         if var("RIVER", 0.0) > 0.0 {
             for k in 0..=200 {
-                let y = y1 - (y1 - y0 - 4.0) * k as f64 / 200.0;
+                let y = y1 - (y1 - y0 - 4.0 * size) * k as f64 / 200.0;
                 line.push(dir(1.5 * (y / 6.0).sin(), y));
             }
         }

@@ -392,8 +392,9 @@ pub(crate) struct Evolution<'a> {
     /// The water of each cell, as for `Routing::route`.
     pub(crate) water: &'a [f64],
     pub(crate) channel_water: f64,
-    /// The erodibility K.
+    /// The erodibility K of a channel cell and of a hillslope cell.
     pub(crate) erodibility: f64,
+    pub(crate) hill_erodibility: f64,
     /// The diffusivity D, in cells squared per unit of time.
     pub(crate) diffusion: f64,
     pub(crate) dt: f64,
@@ -458,7 +459,12 @@ pub(crate) fn evolve(
                 levels[i] = lifted;
                 continue;
             }
-            let f = dt * run.erodibility * routing.water[i].powf(AREA_EXPONENT);
+            let k = if routing.channel[i] {
+                run.erodibility
+            } else {
+                run.hill_erodibility
+            };
+            let f = dt * k * routing.water[i].powf(AREA_EXPONENT);
             let (mut sum, mut pull) = (0.0, 0.0);
             for link in routing.links(i) {
                 let j = link.to as usize;
@@ -680,6 +686,7 @@ mod tests {
                 water: &self.water,
                 channel_water: 8.0,
                 erodibility: 0.0,
+                hill_erodibility: 0.0,
                 diffusion: 0.0,
                 dt: 0.1,
                 steps: 5,
@@ -784,6 +791,7 @@ mod tests {
         assert_eq!(a.links, b.links);
         let mut run = scene.evolution();
         run.erodibility = 0.5;
+        run.hill_erodibility = 0.5;
         run.diffusion = 0.3;
         let (mut x, mut y) = (scene.levels.clone(), scene.levels.clone());
         evolve(&scene.area(), &run, &mut x, &|| false).unwrap();
@@ -833,6 +841,7 @@ mod tests {
         let scene = Scene::new(N);
         let mut run = scene.evolution();
         run.erodibility = 0.5;
+        run.hill_erodibility = 0.5;
         run.diffusion = 0.3;
         run.ceiling = Some(&scene.levels);
         let mut levels = scene.levels.clone();
@@ -858,6 +867,7 @@ mod tests {
         let scene = Scene::new(N);
         let mut run = scene.evolution();
         run.erodibility = 1.0;
+        run.hill_erodibility = 1.0;
         run.dt = 2.0;
         run.steps = 300;
         let mut levels = scene.levels.clone();
