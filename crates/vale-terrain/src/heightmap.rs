@@ -1341,6 +1341,150 @@ impl Heightmap {
         self.inlet_near = InletNear::default();
     }
 
+    /// The face and the texel next to a texel, where `x` and `y` can be one
+    /// texel past the face edge.
+    fn neighbor(&self, face: usize, x: i64, y: i64) -> (usize, usize, usize) {
+        let n = self.n as i64;
+        if (0..n).contains(&x) && (0..n).contains(&y) {
+            return (face, x as usize, y as usize);
+        }
+        let flat = |i: i64| unwarp((i as f64 + 0.5) / self.n as f64 * 2.0 - 1.0);
+        self.texel_of(face_dir(face, flat(x), flat(y)))
+    }
+
+    /// Lifts the land that the open stroke took below sea level, where that
+    /// new water does not join water from before the stroke, to sea level.
+    /// Water from before the stroke is each texel below sea level at the
+    /// start of the stroke that is still below it, and new water joins it
+    /// along a chain of texels below sea level, each next to the one before
+    /// it along a row or a column. The search runs on the tiles that the
+    /// stroke changed and the tiles next to them. A lifted texel ends at or
+    /// below its level at the start of the stroke, so it stays inside the
+    /// limits of the stroke. Returns the rectangles that changed. Outside a
+    /// stroke, nothing changes.
+    pub fn fill_coast_holes(&mut self) -> Vec<(usize, TexelRect)> {
+        let Some(saved) = &self.stroke else {
+            return Vec::new();
+        };
+        let sea = self.elevation().level(SEA_LEVEL);
+        let (t, n) = (self.tile, self.n as i64);
+        let changed: Vec<usize> = {
+            let mut list: Vec<usize> = saved.tiles.keys().copied().collect();
+            list.sort_unstable();
+            list
+        };
+        if changed.is_empty() {
+            return Vec::new();
+        }
+        // The tiles of the search: the changed tiles and the tiles next to
+        // them, also across a face edge.
+        let mut slots: HashMap<usize, usize> = HashMap::new();
+        let mut region = Vec::new();
+        for &index in &changed {
+            let (face, rect) = self.tile_rect(index);
+            let middle = |a: usize, b: usize| ((a + b) / 2) as i64;
+            let (cx, cy) = (middle(rect.x0, rect.x1), middle(rect.y0, rect.y1));
+            for j in -1..=1i64 {
+                for i in -1..=1i64 {
+                    let (x, y) = (cx + i * t as i64, cy + j * t as i64);
+                    let clamp = |c: i64| c.clamp(-1, n);
+                    let (f, x, y) = self.neighbor(face, clamp(x), clamp(y));
+                    let tile = self.tile_index(f, x, y);
+                    slots.entry(tile).or_insert_with(|| {
+                        region.push(tile);
+                        region.len() - 1
+                    });
+                }
+            }
+        }
+        // The level of a texel at the start of the stroke.
+        let start = |index: usize, offset: usize| match saved.tiles.get(&index) {
+            Some(tile) => tile.as_ref().map_or(saved.base, |tile| tile[offset]),
+            None => self.tiles[index]
+                .as_ref()
+                .map_or(self.base, |tile| tile[offset]),
+        };
+        let now = |index: usize, offset: usize| {
+            self.tiles[index]
+                .as_ref()
+                .map_or(self.base, |tile| tile[offset])
+        };
+        // The water from before the stroke, then each texel below sea level
+        // that it reaches.
+        let mut reached = vec![false; region.len() * t * t];
+        let mut queue = Vec::new();
+        for (slot, &index) in region.iter().enumerate() {
+            let (face, rect) = self.tile_rect(index);
+            for y in rect.y0..rect.y1 {
+                for x in rect.x0..rect.x1 {
+                    let offset = self.offset(x, y);
+                    if start(index, offset) < sea && now(index, offset) < sea {
+                        reached[slot * t * t + offset] = true;
+                        queue.push((face, x, y));
+                    }
+                }
+            }
+        }
+        while let Some((face, x, y)) = queue.pop() {
+            let (x, y) = (x as i64, y as i64);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (f, nx, ny) = self.neighbor(face, x + dx, y + dy);
+                let index = self.tile_index(f, nx, ny);
+                let Some(&slot) = slots.get(&index) else {
+                    continue;
+                };
+                let offset = self.offset(nx, ny);
+                let at = slot * t * t + offset;
+                if !reached[at] && now(index, offset) < sea {
+                    reached[at] = true;
+                    queue.push((f, nx, ny));
+                }
+            }
+        }
+        // Only a changed tile can have land that went below sea level.
+        let mut lifts = Vec::new();
+        for &index in &changed {
+            let slot = slots[&index];
+            let (face, rect) = self.tile_rect(index);
+            let mut part: Option<TexelRect> = None;
+            let mut offsets = Vec::new();
+            for y in rect.y0..rect.y1 {
+                for x in rect.x0..rect.x1 {
+                    let offset = self.offset(x, y);
+                    let hole = now(index, offset) < sea
+                        && start(index, offset) >= sea
+                        && !reached[slot * t * t + offset];
+                    if hole {
+                        offsets.push(offset);
+                        let one = TexelRect {
+                            x0: x,
+                            y0: y,
+                            x1: x + 1,
+                            y1: y + 1,
+                        };
+                        part = Some(part.map_or(one, |p| p.union(one)));
+                    }
+                }
+            }
+            if let Some(part) = part {
+                lifts.push((index, face, part, offsets));
+            }
+        }
+        let base = self.base;
+        let mut rects = Vec::new();
+        for (index, face, part, offsets) in lifts {
+            let tile = &mut self.tiles[index];
+            save_tile(&mut self.stroke, &mut self.changed, index, tile);
+            let texels = Arc::make_mut(tile.get_or_insert_with(|| vec![base; t * t].into()));
+            for offset in offsets {
+                texels[offset] = sea;
+            }
+            self.mark_dirty(face, part);
+            rects.push((face, part));
+        }
+        rects
+    }
+
     /// Ends the stroke. Returns `true` if the stroke changed the heightmap.
     pub fn end_stroke(&mut self) -> bool {
         self.stroke_rivers = None;
@@ -6057,6 +6201,107 @@ mod tests {
         assert_eq!(inlet_cuts(InletKind::None, -15.0), (0, 0));
         let (_, cut) = inlet_cuts(InletKind::Fjord, -15.0);
         assert!(cut > 10, "{cut}");
+    }
+
+    /// Land 20 m above sea level on faces of 128 texels in tiles of 32, with
+    /// sea on the texels of face 0 with `x` below 16.
+    fn coast_ground() -> Heightmap {
+        let e = Elevation::default();
+        let mut map = Heightmap::with_tile_size(128, 32, e.level(20.0));
+        for y in 0..128 {
+            for x in 0..16 {
+                map.set(0, x, y, e.level(-100.0));
+            }
+        }
+        map
+    }
+
+    /// Sets the texels of a rectangle of a face to `meters`.
+    fn set_block(map: &mut Heightmap, face: usize, rect: TexelRect, meters: f64) {
+        let level = Elevation::default().level(meters);
+        for y in rect.y0..rect.y1 {
+            for x in rect.x0..rect.x1 {
+                map.set(face, x, y, level);
+            }
+        }
+    }
+
+    fn block(x0: usize, y0: usize, x1: usize, y1: usize) -> TexelRect {
+        TexelRect { x0, y0, x1, y1 }
+    }
+
+    #[test]
+    fn a_hole_inland_goes_back_to_sea_level_and_new_water_at_the_sea_stays() {
+        let mut map = coast_ground();
+        let e = Elevation::default();
+        map.begin_stroke();
+        // A hole far from the sea, and a bay that joins the sea.
+        set_block(&mut map, 0, block(60, 60, 66, 64), -10.0);
+        set_block(&mut map, 0, block(16, 30, 24, 34), -10.0);
+        let rects = map.fill_coast_holes();
+        assert!(!rects.is_empty());
+        assert_eq!(map.get(0, 62, 62), e.level(SEA_LEVEL));
+        assert_eq!(map.get(0, 20, 32), e.level(-10.0));
+        // One undo step takes back the stroke and the fill.
+        assert!(map.end_stroke());
+        assert!(map.undo());
+        assert!(all_levels(&map) == all_levels(&coast_ground()));
+    }
+
+    #[test]
+    fn a_lake_from_before_the_stroke_stays() {
+        let mut map = coast_ground();
+        let e = Elevation::default();
+        set_block(&mut map, 0, block(80, 80, 90, 90), -30.0);
+        map.begin_stroke();
+        // New water at the edge of the lake.
+        set_block(&mut map, 0, block(90, 84, 94, 86), -5.0);
+        map.fill_coast_holes();
+        assert_eq!(map.get(0, 85, 85), e.level(-30.0));
+        assert_eq!(map.get(0, 92, 85), e.level(-5.0));
+        map.end_stroke();
+    }
+
+    #[test]
+    fn the_fill_crosses_a_face_edge() {
+        let mut map = coast_ground();
+        let e = Elevation::default();
+        // The texel of the next face beside texel 127, 40 of face 0.
+        let (face, x, y) = map.neighbor(0, 128, 40);
+        assert_ne!(face, 0);
+        map.begin_stroke();
+        map.set(0, 127, 40, e.level(-10.0));
+        map.set(face, x, y, e.level(-10.0));
+        map.fill_coast_holes();
+        assert_eq!(map.get(0, 127, 40), e.level(SEA_LEVEL));
+        assert_eq!(map.texel(face, x, y), e.level(SEA_LEVEL));
+        map.end_stroke();
+
+        // New water beside water of the next face stays.
+        let mut map = coast_ground();
+        let next = |map: &Heightmap| map.neighbor(0, 128, 70);
+        let (face, x, y) = next(&map);
+        map.set(face, x, y, e.level(-100.0));
+        map.begin_stroke();
+        map.set(0, 127, 70, e.level(-10.0));
+        map.fill_coast_holes();
+        assert_eq!(map.get(0, 127, 70), e.level(-10.0));
+        map.end_stroke();
+    }
+
+    #[test]
+    fn a_stroke_with_no_holes_has_no_fill() {
+        let mut map = coast_ground();
+        map.begin_stroke();
+        set_block(&mut map, 0, block(16, 30, 24, 34), -10.0);
+        set_block(&mut map, 0, block(60, 60, 66, 64), 50.0);
+        let before = all_levels(&map);
+        assert!(map.fill_coast_holes().is_empty());
+        assert!(all_levels(&map) == before);
+        map.end_stroke();
+        // Outside a stroke, nothing changes.
+        set_block(&mut map, 0, block(60, 60, 66, 64), -10.0);
+        assert!(map.fill_coast_holes().is_empty());
     }
 
     /// The number of texels that a stamp raises and the number that it

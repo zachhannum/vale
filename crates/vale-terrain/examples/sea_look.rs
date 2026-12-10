@@ -88,6 +88,7 @@
 //! `SEA_LOOK_INLET_REACH` set the width of the inlets in kilometers, and
 //! their depth and reach in meters. The variable `SEA_LOOK_DETAIL` sets the
 //! weight of each octave of the noise as a part of the octave before it.
+//! Each stroke ends with `Heightmap::fill_coast_holes`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -637,6 +638,15 @@ fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
             limits: Limits::default(),
         });
     }
+    // The land that the stroke took below sea level away from the water
+    // goes back to sea level, as in the app.
+    let t = std::time::Instant::now();
+    let filled = map.fill_coast_holes();
+    eprintln!(
+        "holes {} rects, {:.2} s",
+        filled.len(),
+        t.elapsed().as_secs_f64()
+    );
     map.end_stroke();
     map
 }
