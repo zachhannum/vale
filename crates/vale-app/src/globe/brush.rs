@@ -483,7 +483,7 @@ impl Default for BrushSettings {
             mountains_basins: 0.0,
             mountains_valleys: 0.3,
             mountains_variance: 0.5,
-            basin_density_km: 40.0,
+            basin_density_km: 20.0,
             basin_age: 0.5,
             basin_lakes: 0.0,
             basin_river_cut: 0.3,
@@ -2126,7 +2126,7 @@ mod tests {
         assert_eq!(spec.channel, channel);
         assert_eq!(spec.world_km, 6371.0);
         assert_eq!(spec.limits, brush.limits());
-        assert_eq!(BrushSettings::default().basin_density_km, 40.0);
+        assert_eq!(BrushSettings::default().basin_density_km, 20.0);
         assert!(needs_height(Mode::Basin));
     }
 
