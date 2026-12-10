@@ -163,9 +163,10 @@ pub const EROSION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The limits of the branching setting of the erode mode and the uplift mode.
 pub const BRANCHING: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 
-/// The limits of the age and the lakes of the basin mode.
+/// The limits of the age, the lakes, and the river cut of the basin mode.
 pub const BASIN_AGE: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 pub const BASIN_LAKES: std::ops::RangeInclusive<f64> = 0.0..=1.0;
+pub const BASIN_RIVER_CUT: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 pub const SIZE_POINTS: std::ops::RangeInclusive<f32> = 4.0..=160.0;
 /// The most passes that the stamps of one frame cost. A smooth stamp costs
 /// one pass. A stamp of another mode costs one part in `GROUP_STAMPS` of a
@@ -315,6 +316,11 @@ pub struct BrushSettings {
     /// old land, and the amount of its lakes, from 0 to 1.
     pub basin_age: f64,
     pub basin_lakes: f64,
+    /// How far the rivers of the basin mode cut below the old ground, from
+    /// 0 to 1.
+    pub basin_river_cut: f64,
+    /// Whether the basin mode raises the ground before it erodes it.
+    pub basin_uplift: bool,
     /// The number of seamounts of the seamounts mode for each 10,000 km².
     pub seamount_density: f64,
     /// The characteristic height of the seamounts mode, in meters.
@@ -480,6 +486,8 @@ impl Default for BrushSettings {
             basin_density_km: 40.0,
             basin_age: 0.5,
             basin_lakes: 0.0,
+            basin_river_cut: 0.3,
+            basin_uplift: true,
             seamount_density: 50.0,
             seamount_height_m: 400.0,
             seamount_age_myr: 60.0,
@@ -1048,6 +1056,8 @@ impl BrushSettings {
             erosion: self.erosion,
             age: self.basin_age,
             lakes: self.basin_lakes,
+            river_cut: self.basin_river_cut,
+            uplift: self.basin_uplift,
             rain,
             channel: ChannelShape::new(CHANNEL_WIDTH_KM, FLOODPLAIN_KM, world_km),
             world_km,
@@ -2091,6 +2101,8 @@ mod tests {
             basin_density_km: 80.0,
             basin_age: 0.9,
             basin_lakes: 0.3,
+            basin_river_cut: 0.6,
+            basin_uplift: false,
             erosion: 0.8,
             channel_km: 5.0,
             floor_on: true,
@@ -2107,6 +2119,7 @@ mod tests {
         assert!((spec.density - 80.0 / 6371.0).abs() < 1e-12);
         assert_eq!(spec.erosion, brush.erosion);
         assert_eq!((spec.age, spec.lakes), (0.9, 0.3));
+        assert_eq!((spec.river_cut, spec.uplift), (0.6, false));
         assert_eq!(spec.seed, 9);
         assert_eq!(spec.rain, rain);
         let channel = ChannelShape::new(CHANNEL_WIDTH_KM, FLOODPLAIN_KM, 6371.0);

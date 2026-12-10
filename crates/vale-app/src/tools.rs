@@ -145,6 +145,7 @@ const FLOATS: [Field<f64>; 69] = [
     ("basin_density_km", |b| &mut b.basin_density_km),
     ("basin_age", |b| &mut b.basin_age),
     ("basin_lakes", |b| &mut b.basin_lakes),
+    ("basin_river_cut", |b| &mut b.basin_river_cut),
     ("seamount_density", |b| &mut b.seamount_density),
     ("seamount_height_m", |b| &mut b.seamount_height_m),
     ("seamount_age_myr", |b| &mut b.seamount_age_myr),
@@ -195,6 +196,7 @@ const BOOLS: [Field<bool>; 11] = [
     ("scarp_scars", |b| &mut b.scarp_scars),
     ("trench_arc", |b| &mut b.trench_arc),
     ("trench_back_arc", |b| &mut b.trench_back_arc),
+    ("basin_uplift", |b| &mut b.basin_uplift),
 ];
 
 /// A tool of the tool strip. Each brush mode is a tool.
