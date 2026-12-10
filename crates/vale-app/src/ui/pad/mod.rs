@@ -16,10 +16,10 @@ use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panel
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_KM, EROSION,
     FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
-    HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA,
-    RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT,
-    SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND,
-    TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
+    HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN, RANGE_SPACING_KM,
+    RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM,
+    SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
+    TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -3212,6 +3212,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         }
         Mode::Hotspot => {
             row(ui, controls, state, Slider::Strength);
+            row(ui, controls, state, Slider::Spacing);
             let brush = &mut state.globe.brush;
             let progression = &mut brush.hotspot_age_progression;
             let (name, label) = (HOTSPOT_AGE_PROGRESSION, "Age progression");
@@ -3829,6 +3830,14 @@ pub(super) fn brush_slider(
                     .text(shape_text)
                     .default(defaults.shape);
                 set(number, &mut brush.shape);
+            }
+            Slider::Spacing if mode == Mode::Hotspot => {
+                let number = Number::new(name, brush.hotspot_spacing, HOTSPOT_SPACING_LIMITS)
+                    .label(label)
+                    .step(0.1)
+                    .text(|spacing| format!("{spacing:.1}×"))
+                    .default(defaults.hotspot_spacing);
+                set(number, &mut brush.hotspot_spacing);
             }
             Slider::Spacing => {
                 let number = km(brush.range_spacing_km, RANGE_SPACING_KM)

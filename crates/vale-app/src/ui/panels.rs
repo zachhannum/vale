@@ -23,10 +23,11 @@ use vale_terrain::{FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin};
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP,
     CHANNEL_KM, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND,
-    HILL_LENGTH, HILL_SCALE, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN, OPACITY as BRUSH_OPACITY,
-    RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
-    SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
-    TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
+    HILL_LENGTH, HILL_SCALE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN,
+    OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
+    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
+    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
+    TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::sweep;
@@ -1872,6 +1873,15 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .decimals(0)
             .suffix(" m")
             .show(ui);
+        number::slider(
+            "Spacing",
+            &mut brush.hotspot_spacing,
+            HOTSPOT_SPACING_LIMITS,
+        )
+        .step(0.1)
+        .decimals(1)
+        .suffix("×")
+        .show(ui);
         ui.checkbox(&mut brush.hotspot_age_progression, "Age progression");
         if brush.hotspot_age_progression {
             number::stepper("Plate speed", &mut brush.hotspot_speed_mm)

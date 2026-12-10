@@ -7,14 +7,15 @@ use std::time::Instant;
 use vale_terrain::{
     AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, ChannelShape,
     ELEV_LIMIT, Elevation, FLOODPLAIN_KM, FLOODPLAINS_KM, FarSide, GROUP_STAMPS, HOTSPOT_HEIGHT_M,
-    HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
-    ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND,
-    ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LINE_SPACING, Limits,
-    MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, MOUNTAINS_HEIGHT_M,
-    MOUNTAINS_HEIGHT_RANGE, Margin, Mode, MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M,
-    PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE,
-    SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp,
-    Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
+    HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING, HOTSPOT_SPACING_RANGE,
+    HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot, ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE,
+    ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet,
+    InletKind, IslandArea, Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS,
+    MAX_TRENCH_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, MountainArea,
+    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge,
+    SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE,
+    SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench,
+    TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -100,6 +101,10 @@ pub const MARGIN_SHELF_M: std::ops::RangeInclusive<f64> = SHELF_DEPTH_RANGE.0..=
 /// per year.
 pub const HOTSPOT_SPEED: std::ops::RangeInclusive<f64> =
     HOTSPOT_SPEED_RANGE.0..=HOTSPOT_SPEED_RANGE.1;
+/// The limits of the spacing of the volcanoes of the hotspot track mode, as
+/// a factor on the mean distance between them.
+pub const HOTSPOT_SPACING_LIMITS: std::ops::RangeInclusive<f64> =
+    HOTSPOT_SPACING_RANGE.0..=HOTSPOT_SPACING_RANGE.1;
 /// The limits of the height of the largest volcano of the hotspot track
 /// mode, in meters.
 pub const HOTSPOT_HEIGHT: std::ops::RangeInclusive<f64> =
@@ -338,6 +343,9 @@ pub struct BrushSettings {
     /// Whether the volcanoes and the floor of the hotspot track get older
     /// along the track, at the plate speed.
     pub hotspot_age_progression: bool,
+    /// The factor on the mean distance between the volcanoes of the
+    /// hotspot track mode.
+    pub hotspot_spacing: f64,
     /// The height of the highest peak of the island chain mode, in meters.
     pub islands_height_m: f64,
     /// The part of the length of the island chain that is land, from 0 to
@@ -478,6 +486,7 @@ impl Default for BrushSettings {
             hotspot_height_m: HOTSPOT_HEIGHT_M,
             hotspot_reefs: false,
             hotspot_age_progression: true,
+            hotspot_spacing: HOTSPOT_SPACING,
             islands_height_m: ISLANDS_HEIGHT_M,
             islands_land: ISLANDS_LAND,
             island_height_m: ISLANDS_HEIGHT_M,
@@ -936,7 +945,9 @@ impl BrushSettings {
                 .clamp(HOTSPOT_SPEED_RANGE.0, HOTSPOT_SPEED_RANGE.1),
             reefs: self.hotspot_reefs,
             age_progression: self.hotspot_age_progression,
-            spacing: vale_terrain::HOTSPOT_SPACING,
+            spacing: self
+                .hotspot_spacing
+                .clamp(HOTSPOT_SPACING_RANGE.0, HOTSPOT_SPACING_RANGE.1),
             world_km,
             seed,
             limits: self.limits(),
@@ -2265,11 +2276,13 @@ mod tests {
         );
         assert!(!spec.reefs);
         assert!(spec.age_progression);
+        assert_eq!(spec.spacing, HOTSPOT_SPACING);
         assert!((brush.hotspot_age_per_1000_km() - 1000.0 / HOTSPOT_SPEED_MM).abs() < 1e-9);
         brush.hotspot_speed_mm = 1.0;
         brush.hotspot_height_m = 1e6;
         brush.hotspot_reefs = true;
         brush.hotspot_age_progression = false;
+        brush.hotspot_spacing = 100.0;
         let spec = brush.hotspot_spec(radius, 6371.0, 7);
         assert_eq!(
             (spec.speed_mm, spec.height_m),
@@ -2277,9 +2290,12 @@ mod tests {
         );
         assert!(spec.reefs);
         assert!(!spec.age_progression);
+        assert_eq!(spec.spacing, HOTSPOT_SPACING_RANGE.1);
         brush.hotspot_height_m = -1e6;
+        brush.hotspot_spacing = 0.0;
         let spec = brush.hotspot_spec(radius, 6371.0, 7);
         assert_eq!(spec.height_m, HOTSPOT_HEIGHT_RANGE.0);
+        assert_eq!(spec.spacing, HOTSPOT_SPACING_RANGE.0);
         // The swell of the largest brush is as wide as the widest ridge.
         brush.lock = Some(1.0);
         assert_eq!(brush.radius(360.0), MAX_RIDGE_RADIUS / SWELL_REACH);

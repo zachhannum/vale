@@ -136,7 +136,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     }
     match mode {
         Mode::Noise if height => out.push(Relief),
-        Mode::Range => out.push(Spacing),
+        Mode::Range | Mode::Hotspot => out.push(Spacing),
         Mode::Basin => out.extend([Density, Age, Lakes]),
         Mode::Seamounts => out.extend([Density, Age]),
         Mode::Plateau => out.push(Age),

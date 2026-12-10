@@ -6023,6 +6023,7 @@ fn the_brush_panel_has_the_hotspot_track_mode_and_its_settings() {
         "Radius",
         "Flow",
         "Height",
+        "Spacing",
         "Age progression",
         "Plate speed",
         "11 Myr for each 1,000 km",
