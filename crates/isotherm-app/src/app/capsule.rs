@@ -97,6 +97,7 @@ fn parts(look: &Look) -> Vec<Part> {
                     Button(RESTART, Icon::Restart),
                 ];
             }
+            CapsuleState::Computing => return vec![Text],
             _ => {}
         }
     }
@@ -130,6 +131,8 @@ fn parts(look: &Look) -> Vec<Part> {
             Divider,
             Accent(RESTART, None),
         ],
+        CapsuleState::Computing => vec![Mark(self::Mark::Spinner), Text],
+        CapsuleState::Ready => Vec::new(),
     }
 }
 
@@ -229,15 +232,21 @@ impl IsothermApp {
         }
     }
 
-    /// The width of the run capsule in its state.
+    /// The width of the run capsule in its state, or 0 while it does not
+    /// show.
     pub(super) fn capsule_width(&self, ui: &egui::Ui) -> f32 {
         let look = self.capsule_look(ui.ctx());
+        let parts = parts(&look);
+        if parts.is_empty() {
+            return 0.0;
+        }
         let width = |&p: &Part| look.part_width(ui, p);
-        parts(&look).iter().map(width).sum::<f32>() + 2.0 * PAD
+        parts.iter().map(width).sum::<f32>() + 2.0 * PAD
     }
 
     /// The run capsule with its middle at `center_x` and its top at `top`.
-    /// A tap on its text opens the Run panel. Returns its rect.
+    /// A tap on its text opens the Model panel. Returns its rect, which is
+    /// empty while the capsule does not show.
     pub(super) fn capsule_card(
         &mut self,
         ui: &egui::Ui,
@@ -247,6 +256,10 @@ impl IsothermApp {
     ) -> Rect {
         let ctx = ui.ctx().clone();
         let look = self.capsule_look(&ctx);
+        if parts(&look).is_empty() {
+            self.failure_anchor = None;
+            return Rect::from_min_size(pos2(center_x, top), egui::Vec2::ZERO);
+        }
         let (state, text, compact) = (look.state, look.text.clone(), look.compact);
         let width = self.capsule_width(ui);
         let rect = Rect::from_min_size(
@@ -402,22 +415,22 @@ impl IsothermApp {
         self.failure_anchor = warning_rect;
         match action {
             Some(Action::ToggleReason) => self.failure_card = !self.failure_card,
-            Some(Action::OpenPanel) => self.open_run_panel(),
+            Some(Action::OpenPanel) => self.open_model_panel(),
             Some(Action::Press(RUN_CLIMATE | RUN)) => self.start_run(),
             Some(Action::Press(PAUSE)) => self.pause(),
             Some(Action::Press(PLAY)) => self.play(),
             Some(Action::Press(RESTART)) => self.restart(),
             _ => {}
         }
-        if self.running() {
+        if self.running() || state == CapsuleState::Computing {
             ctx.request_repaint();
         }
         rect
     }
 
-    /// Opens the Run panel.
-    pub fn open_run_panel(&mut self) {
-        self.open_panel(super::Panel::Run);
+    /// Opens the Model panel.
+    pub fn open_model_panel(&mut self) {
+        self.open_panel(super::Panel::Model);
     }
 
     /// The card of the reason of a failed run below the warning sign of the

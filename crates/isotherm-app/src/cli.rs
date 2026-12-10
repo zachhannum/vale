@@ -113,16 +113,17 @@ pub struct Args {
     /// The hardware that runs the steps of `--run-years`.
     #[arg(long, value_enum, default_value_t)]
     pub engine: EngineArg,
-    /// Print the checks of the run of `--run-years` against observations,
-    /// and fail if a check misses its target or gets worse than its last
-    /// value. Only the Earth preset has observations.
-    #[arg(long, requires = "run_years")]
+    /// Print the checks of the climate against observations, and fail if a
+    /// check misses its target or gets worse than its last value. The
+    /// climate is the run of `--run-years`, or else the diagnostic climate
+    /// on the grid of `--grid`. Only the Earth preset has observations.
+    #[arg(long, requires = "preset")]
     pub score_observations: bool,
-    /// Print the agreement of the Köppen-Geiger classes of the run of
-    /// `--run-years` with the observed classes and with the map of Beck et
-    /// al. (2023), and the table of the wrong classes. Fail if the
-    /// agreement gets worse than its last value.
-    #[arg(long, requires = "run_years")]
+    /// Print the agreement of the Köppen-Geiger classes of the climate with
+    /// the observed classes and with the map of Beck et al. (2023), and the
+    /// table of the wrong classes. Fail if the agreement gets worse than its
+    /// last value. The climate is the one of `--score-observations`.
+    #[arg(long, requires = "preset")]
     pub score_koppen: bool,
     /// Start the run of `--run-years` from the last state of a run of the
     /// same world at the same grid, of any version of the model, and save
@@ -160,6 +161,11 @@ pub struct Args {
 }
 
 impl Args {
+    /// True if the arguments ask for a score.
+    pub fn scores(&self) -> bool {
+        self.score_observations || self.score_koppen
+    }
+
     /// True if the arguments name experiments.
     pub fn has_experiments(&self) -> bool {
         self.experiments.is_some() || !self.experiment.is_empty()
@@ -455,6 +461,16 @@ mod tests {
                 Args::try_parse_from(std::iter::once("isotherm-app").chain(bad.iter().copied()));
             assert!(parse.is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_score_with_no_run_scores_the_diagnostic_climate() {
+        let args =
+            Args::try_parse_from(["isotherm-app", "--preset", "earth", "--score-koppen"]).unwrap();
+        assert!(args.scores());
+        assert_eq!(args.run_years, None);
+        let old = Args::try_parse_from(["isotherm-app", "--preset", "earth", "--diagnostic"]);
+        assert!(old.is_err());
     }
 
     #[test]

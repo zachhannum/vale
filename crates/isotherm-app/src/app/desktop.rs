@@ -23,7 +23,7 @@ pub const DOCK_TABS: &str = "dock-tabs";
 pub const LEGEND_CARD: &str = "legend-card";
 
 /// The panels of the tabs of the dock. The legend is a card on the canvas.
-pub const DOCK_TABS_PANELS: [Panel; 3] = [Panel::Layers, Panel::Point, Panel::Run];
+pub const DOCK_TABS_PANELS: [Panel; 3] = [Panel::Layers, Panel::Point, Panel::Model];
 
 /// The height of the title bar: the height of the run capsule.
 pub const TITLE_HEIGHT: f32 = TOUCH + 2.0 * PAD;

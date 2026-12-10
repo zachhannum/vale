@@ -105,7 +105,7 @@ fn a_tap_on_the_text_of_the_capsule_opens_the_run_panel() {
     h.get_by_label(RUN_CLIMATE).click();
     h.run_steps(2);
     assert!(h.state().running());
-    let run = isotherm_app::app::Panel::Run;
+    let run = isotherm_app::app::Panel::Model;
     h.state_mut().dock.close(run);
     h.state_mut().dock_open = false;
     h.run_steps(2);

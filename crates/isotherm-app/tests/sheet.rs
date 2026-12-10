@@ -186,7 +186,7 @@ fn the_open_panels_are_the_tabs_of_the_sheet_and_close_closes_one() {
     assert!(!has_control(&h, &tab(Panel::Layers)));
     // The sheet shows another open panel.
     assert!(find_card(&h, SHEET).is_some());
-    for panel in [Panel::Legend, Panel::Point, Panel::Run] {
+    for panel in [Panel::Legend, Panel::Point, Panel::Model] {
         assert!(h.state().dock.is_open(panel), "{panel:?}");
     }
 }
@@ -205,20 +205,20 @@ fn the_panels_menu_opens_a_panel_in_the_sheet() {
         "Legend",
         "Layers",
         "Point",
-        "Run",
+        "Model",
         "Close all",
         "Reset layout",
     ] {
         assert!(has_control(&h, name), "{name}");
     }
-    tap_control(&mut h, "Run");
+    tap_control(&mut h, "Model");
     assert!(!h.state().panels_menu);
-    assert_eq!(h.state().dock.sheet_panel(), Some(Panel::Run));
+    assert_eq!(h.state().dock.sheet_panel(), Some(Panel::Model));
     card(&h, SHEET);
-    assert!(has_control(&h, "Close Run"));
+    assert!(has_control(&h, "Close Model"));
     // A tile of the panel of the sheet closes it.
     tap_control(&mut h, PANELS);
-    tap_control(&mut h, "Run");
+    tap_control(&mut h, "Model");
     assert!(find_card(&h, SHEET).is_none());
     // Reset layout opens the Legend.
     tap_control(&mut h, PANELS);
@@ -525,6 +525,6 @@ fn a_tap_on_the_capsule_text_opens_the_run_panel_in_the_sheet() {
     assert!(find_card(&h, SHEET).is_none());
     let text = card(&h, CAPSULE_TEXT).center();
     tap(&mut h, text);
-    assert_eq!(h.state().dock.sheet_panel(), Some(Panel::Run));
+    assert_eq!(h.state().dock.sheet_panel(), Some(Panel::Model));
     card(&h, SHEET);
 }

@@ -22,19 +22,19 @@ pub enum Panel {
     Legend,
     Layers,
     Point,
-    Run,
+    Model,
 }
 
 impl Panel {
     /// The panels in the order of the dock.
-    pub const ALL: [Panel; 4] = [Panel::Legend, Panel::Layers, Panel::Point, Panel::Run];
+    pub const ALL: [Panel; 4] = [Panel::Legend, Panel::Layers, Panel::Point, Panel::Model];
 
     pub fn name(self) -> &'static str {
         match self {
             Panel::Legend => "Legend",
             Panel::Layers => "Layers",
             Panel::Point => "Point",
-            Panel::Run => "Run",
+            Panel::Model => "Model",
         }
     }
 
@@ -43,7 +43,7 @@ impl Panel {
             Panel::Legend => Icon::Legend,
             Panel::Layers => Icon::Layers,
             Panel::Point => Icon::Point,
-            Panel::Run => Icon::Run,
+            Panel::Model => Icon::Run,
         }
     }
 
@@ -52,7 +52,7 @@ impl Panel {
             Panel::Legend => "legend",
             Panel::Layers => "layers",
             Panel::Point => "point",
-            Panel::Run => "run",
+            Panel::Model => "run",
         }
     }
 }
@@ -64,6 +64,8 @@ pub const TIME_PER_YEAR: &str = "Time per year";
 pub const TIME_LEFT: &str = "Time left in year";
 pub const ENERGY_BALANCE: &str = "Energy balance";
 pub const TIME_MODEL: &str = "Time model";
+/// The reason for the run on a planet that the diagnostic climate does not
+/// apply to.
 pub const ABSORBED: &str = "Absorbed sunlight";
 pub const OUTGOING: &str = "Outgoing heat";
 /// The heading of the switches of the overlays in the Layers panel.
@@ -344,7 +346,7 @@ impl IsothermApp {
             Panel::Legend => self.legend_body(ui, controls),
             Panel::Layers => self.layers_body(ui, controls),
             Panel::Point => self.point_body(ui),
-            Panel::Run => self.run_body(ui, controls),
+            Panel::Model => self.model_body(ui, controls),
         }
     }
 
@@ -357,8 +359,8 @@ impl IsothermApp {
                 Some(class) => class.code().to_owned(),
                 None => self.point_value().unwrap_or_else(|| NO_VALUE.to_owned()),
             },
-            Panel::Run => match self.years().last() {
-                Some(year) => explore::celsius_text(year.mean_c as f32),
+            Panel::Model => match self.global_mean() {
+                Some(mean) => explore::celsius_text(mean as f32),
                 None => self.capsule().text(),
             },
         }
@@ -435,7 +437,7 @@ impl IsothermApp {
                 explore::legend(ui, &bands, (layer.unit(), 1.0), Some(&ticks), false);
             }
             _ => {
-                let striped = self.stale();
+                let striped = self.dimmed();
                 let bands = layer.legend_bands();
                 let unit = (layer.unit(), layer.legend_factor());
                 let ticks = layer.ticks();
@@ -596,13 +598,26 @@ impl IsothermApp {
         }
     }
 
-    /// The summary of each finished year of the run.
+    /// The summary of each finished year of the run, or none while the
+    /// globe shows the diagnostic climate.
     fn years(&self) -> Vec<isotherm_sim::YearSummary> {
+        if self.diag.shown.is_some() {
+            return Vec::new();
+        }
         self.run
             .borrow()
             .sim
             .as_ref()
             .map_or_else(Vec::new, |sim| sim.years().to_vec())
+    }
+
+    /// The global mean temperature of the last year of the run, or of the
+    /// diagnostic climate, in °C.
+    fn global_mean(&self) -> Option<f64> {
+        match self.diag.shown {
+            Some(_) => crate::run::summary(self.maps.as_ref()?).map(|(mean, _)| mean),
+            None => self.years().last().map(|year| year.mean_c),
+        }
     }
 
     /// The mean time of the finished model years, and the estimated time
@@ -619,10 +634,13 @@ impl IsothermApp {
         (sim.year_secs(), left)
     }
 
-    /// The Run panel: the quality, the time of a model year, the global
+    /// The Model panel: the quality, the time of a model year, the global
     /// mean with a chart of each year, and the energy balance of the last
-    /// year. A quality that the quality setting does not offer is off.
-    pub fn run_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
+    /// year. With the diagnostic climate, it holds only the quality and the
+    /// global mean. A quality that the quality setting does not offer is
+    /// off.
+    pub fn model_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
+        let diagnostic = self.diagnostic_applies();
         heading(ui, super::QUALITY);
         let items: Vec<(&str, bool)> = QUALITY_NAMES
             .iter()
@@ -640,16 +658,22 @@ impl IsothermApp {
         if let Some(i) = segments_fill(&mut child, controls, &items, active) {
             self.set_quality(QUALITY_NAMES[i].0);
         }
+        let mean = self.global_mean().map_or_else(
+            || NO_VALUE.to_owned(),
+            |mean| explore::celsius_text(mean as f32),
+        );
+        if diagnostic {
+            ui.add_space(8.0);
+            value_row(ui, GLOBAL_MEAN, &mean);
+            self.status_text(ui);
+            return;
+        }
         let (year_secs, left_secs) = self.year_times();
         let time = |secs: Option<f64>| secs.map_or_else(|| NO_VALUE.to_owned(), duration_text);
         ui.add_space(8.0);
         value_row(ui, TIME_PER_YEAR, &time(year_secs));
         value_row(ui, TIME_LEFT, &time(left_secs));
         let years = self.years();
-        let mean = years.last().map_or_else(
-            || NO_VALUE.to_owned(),
-            |year| explore::celsius_text(year.mean_c as f32),
-        );
         ui.add_space(8.0);
         value_row(ui, GLOBAL_MEAN, &mean);
         let means: Vec<f64> = years.iter().map(|y| y.mean_c).collect();
@@ -664,13 +688,7 @@ impl IsothermApp {
             |w: Option<f64>| w.map_or_else(|| NO_VALUE.to_owned(), |w| format!("{w:.1} W/m²"));
         value_row(ui, ABSORBED, &watts(years.last().map(|y| y.absorbed_w)));
         value_row(ui, OUTGOING, &watts(years.last().map(|y| y.outgoing_w)));
-        if let Some(text) = &self.status {
-            ui.add_space(4.0);
-            let text = egui::RichText::new(text)
-                .font(theme::hint())
-                .color(theme::WARN);
-            ui.add(egui::Label::new(text).wrap());
-        }
+        self.status_text(ui);
         ui.add_space(8.0);
         let busy = crate::bench::busy();
         let enabled = !busy && !self.running();
@@ -684,6 +702,17 @@ impl IsothermApp {
         if busy {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(500));
+        }
+    }
+
+    /// The error of the last save, if any.
+    fn status_text(&self, ui: &mut egui::Ui) {
+        if let Some(text) = &self.status {
+            ui.add_space(4.0);
+            let text = egui::RichText::new(text)
+                .font(theme::hint())
+                .color(theme::WARN);
+            ui.add(egui::Label::new(text).wrap());
         }
     }
 
@@ -725,7 +754,8 @@ impl IsothermApp {
 
     /// The globe is dim while the result is out of date.
     pub fn dimmed(&self) -> bool {
-        self.stale()
+        self.diagnostic_out_of_date()
+            .unwrap_or_else(|| self.stale())
     }
 
     /// Dims the globe in `rect` while the result is out of date, and paints

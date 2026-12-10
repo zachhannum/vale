@@ -84,6 +84,11 @@ pub enum CapsuleState {
     /// The settings changed after the run.
     OutOfDate,
     Failed,
+    /// The diagnostic climate of the settings is not ready.
+    Computing,
+    /// The globe shows the diagnostic climate of the settings. The capsule
+    /// does not show.
+    Ready,
 }
 
 impl CapsuleState {
@@ -123,6 +128,8 @@ impl CapsuleState {
             CapsuleState::Stable(year) => format!("Stable · year {year}"),
             CapsuleState::OutOfDate => "Run".to_owned(),
             CapsuleState::Failed => "Run failed".to_owned(),
+            CapsuleState::Computing => COMPUTING.to_owned(),
+            CapsuleState::Ready => String::new(),
         }
     }
 
@@ -134,6 +141,7 @@ impl CapsuleState {
             }
             CapsuleState::Stable(_) => "Stable".to_owned(),
             CapsuleState::Failed => "Failed".to_owned(),
+            CapsuleState::Computing => "Computing…".to_owned(),
             _ => self.text(),
         }
     }
@@ -141,6 +149,9 @@ impl CapsuleState {
 
 /// The text of the capsule while the model builds and spins up.
 pub const PREPARING: &str = "Preparing…";
+
+/// The text of the capsule while the diagnostic climate computes.
+pub const COMPUTING: &str = "Computing climate…";
 
 /// The monthly and yearly maps of each output that the globe shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -281,7 +292,7 @@ pub const OUT_OF_RANGE: &str = "The climate of the run went out of range.";
 pub const STOPPED: &str = "The run stopped unexpectedly.";
 
 /// The first line of `text`, at most 160 characters long, as a reason in
-/// the Run panel.
+/// the Model panel.
 fn reason(text: &str) -> String {
     let line = text
         .lines()
@@ -1569,5 +1580,18 @@ mod tests {
         let running = CapsuleState::of(Phase::Running, step, false);
         assert_eq!(running.short_text(), "Year 14 · Jun");
         assert_eq!(running.progress().map(|p| p.day), Some(160));
+    }
+
+    #[test]
+    fn the_capsule_text_of_the_diagnostic_climate() {
+        let cases = [
+            (CapsuleState::Computing, "Computing climate…", "Computing…"),
+            (CapsuleState::Ready, "", ""),
+        ];
+        for (state, text, short) in cases {
+            assert_eq!(state.text(), text);
+            assert_eq!(state.short_text(), short);
+            assert_eq!(state.progress(), None);
+        }
     }
 }

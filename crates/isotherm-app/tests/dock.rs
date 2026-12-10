@@ -183,7 +183,7 @@ fn a_closed_header_shows_a_summary() {
     let point = app.summary(Panel::Point);
     assert!(point.ends_with(" °C"), "{point}");
     let texts = painted(&h);
-    for panel in [Panel::Layers, Panel::Point, Panel::Run] {
+    for panel in [Panel::Layers, Panel::Point, Panel::Model] {
         let summary = app.summary(panel);
         assert!(texts.contains(&summary), "{summary}: {texts:?}");
     }
@@ -712,7 +712,7 @@ fn a_tap_on_the_globe_places_the_marker_and_the_point_panel_shows_it() {
 #[test]
 fn the_run_panel_has_the_quality_the_global_mean_and_the_energy_balance() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = only(run_app(dir.path()), Panel::Run);
+    let mut app = only(run_app(dir.path()), Panel::Model);
     app.qualities = vec![32, 64];
     let h = harness(app);
     let texts = painted(&h);
@@ -745,7 +745,7 @@ fn the_run_panel_has_the_quality_the_global_mean_and_the_energy_balance() {
 
 #[test]
 fn a_quality_of_the_run_panel_sets_the_quality() {
-    let mut app = only(sample(None), Panel::Run);
+    let mut app = only(sample(None), Panel::Model);
     app.qualities = vec![32, 64];
     app.quality = 32;
     let mut h = harness(app);
@@ -757,7 +757,7 @@ fn a_quality_of_the_run_panel_sets_the_quality() {
 #[test]
 fn the_quality_setting_has_four_touch_size_segments() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = only(run_app(dir.path()), Panel::Run);
+    let mut app = only(run_app(dir.path()), Panel::Model);
     app.qualities = isotherm_app::memory::QUALITIES.to_vec();
     let h = harness(app);
     for name in ["Coarse", "Medium", "Fine", "Finest"] {

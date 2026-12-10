@@ -8,6 +8,7 @@ pub mod checks;
 pub mod classes;
 pub mod cli;
 pub mod derived;
+pub mod diagnostic;
 pub mod document;
 pub mod experiments;
 pub mod explore;
@@ -50,6 +51,7 @@ pub fn run(args: cli::Args) -> eframe::Result {
             let files: Box<dyn Files> = Box::new(vale_shell::files::PlainFiles);
             let mut app = app::IsothermApp::from_args_in(&args, state.as_deref(), folders, files)?;
             app.set_threaded();
+            app.diag.enabled = true;
             app.measure_gpu();
             app.headless = false;
             if let Some(render_state) = &cc.wgpu_render_state {

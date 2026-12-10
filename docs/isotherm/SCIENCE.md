@@ -993,6 +993,502 @@ Sources: Beck et al. (2023), Peel, Finlayson, and McMahon (2007).
 
 A run is stable when the least-squares slope of its last 8 yearly means of the global temperature is below 0.02 K per year. The limit and the length of the fit are our choice.
 
+## Diagnostic climate
+
+The diagnostic climate gives the twelve monthly means of a planet with no time steps. It runs in stages, and each stage takes the results of the stages before it. The energy balance gives the temperature. The air masses give the continentality. The temperature gives the pressure and the wind, the wind gives the currents, and all of them give the water. The water and the clouds feed back to the temperature in the next round. The model runs 5 rounds, and each field that feeds back takes half of its change in each round.
+
+The insolation of a month is the mean of the insolation of the section "Insolation" over 6 parts of the month. `μ̄` is the cosine of the zenith angle of the sun in a month, as a mean over the day, weighted by the light. `T_0` is the global mean surface temperature of the gray balance of the section "Gray atmosphere". `T_f = 271.35 K` is the freezing point of sea water.
+
+The settings come from published papers and from ERA5. A setting with a published range is fitted within that range. The fit makes the climate classes of the Earth preset agree with the classes of Beck et al. (2023) on each continent and in 12 regions, with equal weight for each. The tables give the range, its source, and the fitted value. A setting marked tuned has no published value. Each ERA5 value comes from the monthly means of 2008 to 2010 (Hersbach et al. 2020).
+
+### Seasonal energy balance
+
+Each cell has two layers: the air and the surface. The surface is the mixed layer of the sea or the ground. The air radiates and diffuses heat, and the surface exchanges heat only with the air. The temperatures are a mean and two harmonics of the year, after North and Coakley (1979) and North et al. (1981). For each harmonic `n` from 0 to 2:
+
+```
+(B + i n ω C_a) T_a,n − ∇·(D ∇T_a,n) + C_a u·∇T_a,n + γ (T_a,n − T_s,n) = F_a,n
+i n ω C_s T_s,n + γ (T_s,n − T_a,n) = F_s,n
+```
+
+`ω` is the angular rate of the year. `A + B T` is the line of the outgoing infrared of the section "Gray atmosphere", about `T_0`. `C_a` is the heat capacity of the air of the section "Heat capacity". `C_s` is the heat capacity of the ground on land. On the sea, it is the heat capacity of the mixed layer of the depth `h` of the section "The sea of the diagnostic climate". Ice parts the surface from the water (Wagner and Eisenman 2015). So the yearly share of sea ice moves `C_s` toward the heat capacity of the ground. Each harmonic has one sparse factorization. The monthly mean of harmonic `n` is its value at the middle of the month times `sin(π n / 12) / (π n / 12)`.
+
+The diffusivity is the one of the section "Transport of moist static energy", with a part for the Hadley cells. Inside the edge `φ_H` of the Hadley cells, the mean circulation carries heat as well as the eddies (Trenberth and Stepaniak 2003). Its share falls to zero at the edge, where the eddies carry all the heat (Held and Hou 1980):
+
+```
+D = D_0 (p_s / p_0) (Ω_0 / Ω)² (1 + h_m cos²(π φ / 2φ_H) / cos²(π 15° / 2φ_H))
+```
+
+The factor `(Ω_0 / Ω)²` is at most 100. Outside `φ_H`, the last factor is 1. `u` is the yearly mean east wind of the round before. It carries the heat of the air along the circles of latitude (Seager et al. 2002). The heat of the mean meridional flow is in the diffusion, because a surface wind has no return flow aloft.
+
+The surface exchange `γ` is the local bulk exchange of a surface that evaporates at the potential rate (Penman 1948, and Garratt 1992, chapter 3). The air is held fixed in it:
+
+```
+γ = ρ C_H |U| (c_p + L dq_s/dT) + 4 σ T_g³
+```
+
+`ρ c_p C_H |U| = 13.7 W/(m² K)` is the ground exchange of tier 1. `T_g = T_s − Γ_s z` is the temperature of the ground at its mean height `z`, with the lapse rate `Γ_s` of the air over the ground. The operator takes the yearly mean of `γ` in each cell. The difference of the monthly `γ` from that mean goes to the right side as a correction. 8 passes of the albedo and of the correction converge them, and each pass takes 0.7 of the change.
+
+The sunlight that a cell absorbs, `S = Q (1 − α_p)`, and the infrared that its clouds hold back force the surface. The yearly mean of `S` passes on to the air. So the exchange is linear about the state where the surface gives up the sunlight that it takes in. `F_a,0` is the yearly mean of `S` less `A`, and `F_s,n` holds the harmonics of `S` and the heat of the sea. The infrared of the clouds is the cloudy longwave of the section "Clouds" (Ramanathan et al. 1989). It takes the cloud cover `c` of the cell and the ground temperature. The longwave at the mean cloud cover `c_0` is taken off.
+
+The planetary albedo comes from the adding method for the layers above the surface (Liou 2002, section 3.5):
+
+```
+α_p = c α(r_c ⊕ R, r̄_c ⊕ R̄) + (1 − c) α(R, R̄)
+α(r, r*) = r + (1 − r − A↓)(1 − r* − A↑) α_s / (1 − r* α_s)
+x ⊕ y = 1 − (1 − x)(1 − y)
+```
+
+`r` is the reflectance for the sunlight, and `r*` is the reflectance for the diffuse light from below. The clear air reflects `R = 0.28 / (1 + 6.43 μ̄) + R_aer` of the sunlight and `R̄ = 0.0685 + R_aer` of the light from below (Lacis and Hansen 1974, Eqs. 18 and 19). Water vapor and ozone absorb `A↓` on the path of the sunlight and `A↑` on the diffuse path up (Lacis and Hansen 1974, Eqs. 14, 15, and 17):
+
+```
+A = A_wv(y M) + A_oz(x M)
+A_wv(y) = 2.9 y / ((1 + 141.5 y)^0.635 + 5.925 y)
+A_oz(x) = 0.02118 x / (1 + 0.042 x + 0.000323 x²) + 1.082 x / (1 + 138.6 x)^0.805 + 0.0658 x / (1 + (103.6 x)³)
+```
+
+`y` is the column water of the round before, in cm, and `x` is the ozone column, in cm. The path `M` is `35 / sqrt(1224 μ̄² + 1)` for the sunlight and 1.66 for the diffuse light (Lacis and Hansen 1974).
+
+A cloud reflects by the Eddington solution for a layer that does not absorb (Shettle and Weinman 1970). A cloud thus reflects more of a low sun:
+
+```
+r_c(μ) = (x + (2/3 − μ)(1 − exp(−τ / μ))) / (4/3 + x),  x = (1 − g) τ
+r̄_c = ∫₀¹ r_c(μ) 2μ dμ
+```
+
+`g` is the asymmetry factor of cloud drops. A share `s_low` of the clouds has low tops. The low clouds and the high clouds each have an optical depth `τ`. It gives the albedo `α_c` of each at the mean `μ̄` of the planet, weighted by the light.
+
+The albedo `α_s` of the surface:
+
+- Land without snow has `α_plant + d (α_bare − α_plant)`, with the yearly mean dryness `d` of the section "Water of the diagnostic climate". Plants cover the ground that is wet through the year, and dry ground is bare.
+- The share of land under snow is `clamp((1 − T) / 6, 0, 1)`, with the ground temperature `T` in °C. It moves the albedo toward `α_snow`.
+- Land with its warmest month below 0 °C is an ice sheet with the albedo `α_sheet`.
+- Open water has `0.026 / (μ̄^1.7 + 0.065) + 0.15 (μ̄ − 0.1)(μ̄ − 0.5)(μ̄ − 1)` (Briegleb et al. 1986). The share of sea ice moves it toward the albedo of sea ice of the section "Snow, ice, and albedo feedback".
+
+| Constant | Value | Source |
+| --- | --- | --- |
+| `D_0` (`diffusion`) | 0.58 W/(m² K) | North et al. (1981) give 0.649, and Wagner and Eisenman (2015) give the range 0.40 to 0.66. Fitted |
+| `h_m` (`hadley_mixing`) | 2 | Trenberth and Stepaniak (2003), about 2 at 15° |
+| `α_c` of high and low clouds (`cloud_albedo`, `low_cloud_albedo`) | 0.3325, 0.3375 | Fitted within 0.30 to 0.36. The pair gives the Earth the planetary albedo 0.291 of Loeb et al. (2018) |
+| `s_low` | 0.6 | Tuned |
+| `g` | 0.85 | Hansen and Travis (1974) |
+| `R_aer` | 0.02 | Fitted to the clear-sky albedo of ERA5. It is near the clear-sky direct effect of the aerosol of the Earth, about 6 W/m² (Bellouin et al. 2005) |
+| Ozone column | 0.3 cm | 300 Dobson units, about the global mean of the Earth. Not yet checked against a source |
+| `α_plant`, `α_bare` | 0.13, 0.35 | The forest of the Amazon (Culf et al. 1995), and the deserts of North Africa and Arabia (Tsvetsinskaya et al. 2002) |
+| `α_snow` (`land_snow_albedo`) | 0.56 | Moody et al. (2007) give 0.36 to 0.58 for the regions at 60 to 75° N. Fitted |
+| `α_sheet` (`ice_sheet_albedo`) | 0.82 | Kuipers Munneke et al. (2008) give 0.77 to 0.88 for clear sky over Antarctica. Fitted |
+| `Γ_s` (`surface_lapse`) | 5 K/km | Barry (2008, chapter 2), Rolland (2003), and Kattel et al. (2013) give 4.5 to 5 K/km. The slopes heat the air on them |
+| Range of the snow cover | 1 °C to −5 °C | Tuned |
+| Harmonics | 2 | Numerical choice |
+| Passes of the albedo, share of a pass (`albedo_rounds`, `albedo_relax`) | 8, 0.7 | Numerical choice |
+
+Sources: North and Coakley (1979), North et al. (1981), Wagner and Eisenman (2015), Trenberth and Stepaniak (2003), Held and Hou (1980), Seager et al. (2002), Penman (1948), Garratt (1992), Ramanathan et al. (1989), Liou (2002), Lacis and Hansen (1974), Shettle and Weinman (1970), Hansen and Travis (1974), Briegleb et al. (1986), Loeb et al. (2018), Bellouin et al. (2005), Culf et al. (1995), Tsvetsinskaya et al. (2002), Moody et al. (2007), Kuipers Munneke et al. (2008), Barry (2008), Rolland (2003), Kattel et al. (2013).
+
+### Air masses
+
+The air masses give the continentality. The surface wind carries the air, and the air takes on the temperature of the surface below it over the time `τ`. This is the change of an air mass over a surface of another temperature (Garratt 1992, chapter 3):
+
+```
+A / τ + u · ∇A = θ / τ
+θ = T_g + (g / c_p) z − (1 − f_ice) ΔT_sea
+```
+
+`θ` brings the ground temperature `T_g` to sea level at the dry lapse rate, so air that comes down from a plateau is warm. `f_ice` is the share of sea ice. Upwind sweeps solve the equation, until no cell changes by more than 0.01 K, or for 200 sweeps. The air temperature of a cell is `A − (g / c_p) z`. `τ` is `τ_sea` over the sea. Over land, it goes from `τ_dark` to `τ_sun`, linear in the monthly insolation from `S_*/10` to `S_*/5`. `S_*` is the flux of the star at the semi-major axis.
+
+The air over open water is colder than the water by `ΔT_sea`. The sensible heat of the sea and the heat that the subcloud layer entrains at its top balance the radiative cooling of the layer:
+
+```
+ρ c_p C_H U ΔT_sea (1 + e) = ρ c_p h_sub Q_r
+U = |u| / s_w + w_g
+```
+
+`C_H` is the coefficient `C_E` of the section "Constants of the water cycle". `s_w` is the ratio of the surface wind to the wind of the friction layer. `w_g` is the gust speed of the section "Water of the diagnostic climate".
+
+| Constant | Value | Source |
+| --- | --- | --- |
+| `τ_sea`, `τ_sun`, `τ_dark` (`air_sea_days`, `air_sunlit_days`, `air_dark_days`) | 1, 0.5, 4 days | Tuned |
+| `h_sub` | 600 m | The subcloud layer over the sea (Betts and Ridgway 1989) |
+| `Q_r` | 2 K/day | The radiative cooling of the clear lower troposphere (Manabe and Strickler 1964) |
+| `e` | 0.2 | Tennekes (1973), and Stull (1988, chapter 11) |
+| Sweeps (`air_sweeps`) | 200 | Numerical choice |
+
+Sources: Garratt (1992), Betts and Ridgway (1989), Manabe and Strickler (1964), Tennekes (1973), Stull (1988).
+
+### Pressure and wind of the diagnostic climate
+
+The pressure and the wind of each month come from the temperature, with no equations of motion. The temperature that drives them is `θ = T + (g / c_p − Γ_s) z`, the warmth of the air above each cell at the dry lapse rate. `T` is the sea-level temperature. The smoothing `(1 − L_R² ∇²) θ̃ = θ` spreads it over the Rossby radius:
+
+```
+L_R = N H_s / (2 Ω sin 45°),  H_s = R_d T_H / g
+```
+
+`θ̄` is the zonal mean of `θ̃` in bands of 2° of latitude, linear between the centers of the bands. A band holds at least half a cell to each side.
+
+The edge of the Hadley cells is where the wind of a ring that keeps its angular momentum becomes baroclinically unstable (Held 2000):
+
+```
+φ_H = s_H (g H Δ_v / (Ω a)²)^(1/4),  Δ_v = (g / c_p − Γ) H / T_H
+```
+
+`H` is the height of the tropopause, and `Γ` is the lapse rate of the planet. `φ_H` is at most 1.2 rad. The edge depends on the stability, not on the contrast to the pole, so both hemispheres have the same width. The subtropical highs move with the seasonal shift of the crest of the zonal-mean heating (Lindzen and Hou 1988):
+
+```
+φ_high = ±φ_H + s_shift (φ_c − φ_c,year)
+```
+
+`φ_c` is the crest of `θ̄` within 40° of the equator: the mean latitude of the bands within 1 K of the largest value, weighted by their excess over that level. `φ_c,year` is the crest of the yearly mean. The heat transport of the sea gives the crest a yearly offset and leaves the yearly edges symmetric (Marshall et al. 2014). The highs are at most at 80°. The subpolar lows stay at `±(φ_H + φ_F)` through the year, because the storm tracks move little (Trenberth 1991).
+
+Between the two highs, the pressure follows the temperature of the boundary layer (Lindzen and Nigam 1987), with a linear part that meets the highs:
+
+```
+p = p_S + s (p_N − p_S) − κ (θ̄ − θ̄_max),  s = (φ − φ_high,S) / (φ_high,N − φ_high,S)
+p_h = p_high S_h + κ (θ̄(φ_high,h) − θ̄_max)
+```
+
+`θ̄_max` is the largest `θ̄` between the highs. Poleward of a high, `p` is a cosine between the knots of the table below, as in the section "Surface pressure and winds":
+
+| Knot | Latitude | Pressure |
+| --- | --- | --- |
+| Subtropical high | `φ_high` | `p_high S_h` |
+| Subpolar low | `±(φ_H + φ_F)` | `−p_low s_b^2 S_low,h s_sea / s̄_sea` |
+| Pole | 90° | `p_polar S_h` |
+
+The belts follow the contrast of each hemisphere in proportion, `S_h = c_h / c_ref`, so the summer hemisphere gives air to the winter one. `c_h = (θ̄_warm − θ̄_pole) / θ̄_warm` is the contrast from the warmest band to the mean poleward of 60°. The storm tracks keep most of their strength through the year (Trenberth 1991). So the depth of a low follows the contrast of the year, `S_low,h = (c_year,h / c_ref)^n_low`. The depth grows with the share of sea `s_b` within 0.15 rad of the latitude of the low. The storm tracks and their mean lows lie over the sea (Hoskins and Valdes 1990). So the low keeps its zonal mean and follows the share of sea `s_sea` around each cell, smoothed over `L_sea`. `s̄_sea` is the zonal mean of `s_sea`. Where `s̄_sea` is below 0.05, the ratio is 1.
+
+The subtropical highs are stronger over the sea. Within 15° of a high, the pressure gets `p_ocean cos²(π d / 2) (s_sea − s̄_sea) S_h`, with `d = (φ − φ_high) / 15°`.
+
+Air that is warm for its latitude has low pressure, and cold air has high pressure (Lindzen and Nigam 1987):
+
+```
+p_T = −κ_T (θ̃ − θ̄)
+```
+
+`κ_T = κ` over the sea. Over land with a warm anomaly, `κ_T = κ clamp((T_g − 15 °C) / 20 K, 0, 1) (1 + b_heat)`. Over land below −25 °C with a cold anomaly, `κ_T = κ (1 + b_cold)`.
+
+Deep convection holds the tropical troposphere on the moist adiabat of the surface air. This is convective quasi-equilibrium (Arakawa and Schubert 1974, and Emanuel et al. 1994). A parcel of the surface air of the round before rises on the dry adiabat to its condensation level. Above that level, it rises on the moist adiabat `Γ_m` of the section "Finishing step". Its warmth projects onto the lowest baroclinic mode, with the surface pressure of Gill (1982, section 6.11):
+
+```
+T_m = (2 / H) ∫₀^H T'(z) sin(π z / H) dz
+p_D = −ρ g H T_w / (π T_H)
+```
+
+`T'` is the departure of the parcel from the fixed profile `288.15 K − 6.5 K/km z`. Below the ground, `T'` is the departure at the surface. Weak gradients of temperature hold the free troposphere of the tropics at the moist adiabat of the sea that convects (Sobel and Bretherton 2000). The reference `T_m,ref` is the mean `T_m` of the sea between the highs that is warmer than 27.5 °C (Graham and Barnett 1987). `T_w` is `max(T_m − T_m,ref, 0)` between the highs, smoothed over `L_R`, because gravity waves spread the warmth of the free air (Bretherton and Smolarkiewicz 1989). Its global mean is taken off, so the mass of the air stays the same.
+
+The thermal part `p_T + p_D` is the forcing `p_eq` of the steady response of the lowest baroclinic mode (Gill 1980). The layer relaxes to `p_eq` at the rate `ε`, and its mass converges at the speed `c` of gravity waves:
+
+```
+ε (p − p_eq) = −ρ c² ∇·u,  ε = r,  c = N H / π
+```
+
+`u` is the wind of the friction law below. The response spreads over `c / sqrt(r² + f²)`, and the change of `f` with latitude moves it west. The mode of a troposphere of uniform stability moves at `c` (Gill 1982, section 6.11).
+
+The inflow of a dry heat low rises and returns within the mixed layer, which is well mixed in its humidity. So it converges no water (Rácz and Smith 1999, and Parker et al. 2005). The share `d` of the heat low over land is dry, with the dryness `d` of the ground. Over land, the share `d` of the deep low is also dry. The Gill response of the dry part gives the wind `u_dry`, which the water stage uses.
+
+The surface wind balances the pressure force, the Coriolis force, and a linear friction:
+
+```
+u = s_w (−r ∇p + f k × ∇p) / (ρ (r² + f²))
+u_× = −s_w r ∇p / (ρ (r² + f²))
+```
+
+`u_×` is the part across the isobars. A change of the friction converges the air, and the pressure spreads the convergence over the Rossby radius (Gill 1982, chapter 7). So the friction follows the share `l` of land smoothed over `L_R`, `r_0 = r_sea + l (r_land − r_sea)`.
+
+The turbulent form drag of small hills adds to the friction of land (Beljaars et al. 2004):
+
+```
+r = r_0 + C U / h_f,  U = |∇p| / (ρ sqrt(r² + f²))
+C = α_d C_md C_corr 2.109 a₂ ∫ exp(−(z / 1500 m)^1.5) z^−1.2 (U(z) / U)² dz
+```
+
+Bisection solves for the speed `U` of the friction layer of depth `h_f`. `U(z) / U` is the log profile over the roughness `z_0,land` up to `h_f`. The constants are Eqs. 3.57 to 3.59 of ECMWF (2016). The spectrum of the heights below the grid is `a₁ k^n₁`. So the structure function at the lag `L_t` of two texels is `D(L_t) = 2 a₁ L_t^(−n₁−1) J`, with `J = −Γ(n₁ + 1) cos(π (−n₁ − 1) / 2)`. `D(L_t)` is the mean squared difference of the heights of adjacent texels in the cell, and `a₂ = a₁ k₁^(n₁ − n₂)`.
+
+Stable air below the dividing streamline `Δh − U/N` cannot climb a step of the height `Δh` (Sheppard 1956, and Smith 1979). A step is a face to a cell that is more than 100 m higher. Each cell takes the step that is nearest in units of the reach `L_b = b N Δh / sqrt(f² + r²)`. The cell must be on the low side of the face. Its weight is `w_b = exp(−d / L_b)`. The blocking reaches upstream over `N Δh / f` (Pierrehumbert and Wyman 1985). The friction `r` in `L_b` follows the spread of the Gill response. Where the wind heads into the step, the share `w_b (1 − Fr)⁺ cos θ` of the wind, with `Fr = U_n / (N Δh)`, takes the flow along the step. That flow balances the pressure force along the step with the friction, `u_s = −s_w (∂p/∂s) / (ρ r)`.
+
+The wind of the friction layer falls on the log profile over the land roughness to the blending height `z_b`. Below it, the 10 m wind of land is the wind of open terrain, as ERA5 defines it (ECMWF 2016, section 3.10 and Eq. 3.91). The sea follows the log profile from the top of the layer. The 10 m wind of land is the 10 m wind of the sea times:
+
+```
+[ln(z_b / z_0,land) / ln(h_f / z_0,land)] [ln(10 m / z_0,open) / ln(z_b / z_0,open)] / [ln(10 m / z_0,sea) / ln(h_f / z_0,sea)]
+```
+
+The ratio applies to the output only. The other stages use the wind of the sea law.
+
+| Constant | Value | Source |
+| --- | --- | --- |
+| `N` (`buoyancy`) | 0.01 1/s | Tuned |
+| `T_H` (`scale_temperature_k`) | 280 K | Tuned |
+| `H` (`tropopause_m`) | 15 km | The tropopause of the section "Surface pressure and winds" |
+| `s_H` (`hadley_scale`) | 0.99 | The crest of the zonal-mean sea-level pressure of ERA5 is at 32.7° to 33.4°, which gives 0.96 to 0.99. Fitted |
+| `s_shift` (`hadley_shift`) | 0.18 | From January to July, the crests of ERA5 move 5.4° in the north and 6.4° in the south. The warm crest of the model moves about 29°. This gives 0.18 to 0.24. Fitted |
+| `φ_F` (`ferrel_deg`) | 32° | The trough of ERA5 at 65 to 66° S, less the edge, gives 30 to 36°. Fitted |
+| `p_high`, `p_polar` (`high_hpa`, `polar_hpa`) | 8 hPa, 5 hPa | Tuned |
+| `p_low` (`low_hpa`) | 40 hPa | The trough of ERA5 at 65 to 70° S is 30 to 35 hPa below the highs, which gives 30 to 45 hPa. Fitted |
+| Power of `s_b` (`low_sea_power`) | 2 | Tuned |
+| `n_low` (`low_contrast_power`) | 0.5 | Below 1, because the storm tracks change little through the year (Trenberth 1991). Fitted within 0 to 1 |
+| `c_ref` (`reference_contrast`) | 0.15 | About the contrast `Δ_h` of the Earth, from the section "Surface pressure and winds" |
+| `p_ocean`, width of the ocean highs (`ocean_high_hpa`, `high_width_deg`) | 6 hPa, 15° | Tuned |
+| `L_sea` (`sea_share_m`) | 1,500 km | Tuned |
+| `κ` (`thermal_hpa_per_k`) | 1 hPa/K | The zonal means of the sea-level pressure of ERA5 between the highs, in both hemispheres in January and in July |
+| `b_heat`, `b_cold` (`heat_low_boost`, `cold_high_boost`) | 1, 0.7 | Tuned |
+| Range of the heat lows, limit of the cold highs | 15 to 35 °C, −25 °C | Tuned |
+| Temperature of the sea that convects | 27.5 °C | Graham and Barnett (1987) |
+| `r_sea` (`friction_sea`) | 2.325 × 10⁻⁵ 1/s | Stevens et al. (2002) and Held and Suarez (1994) give 1.16 × 10⁻⁵ to 3.5 × 10⁻⁵ 1/s. Fitted |
+| `r_land` (`friction_land`) | 5 × 10⁻⁵ 1/s | Tuned |
+| `s_w` (`surface_wind`) | 0.8 | Tuned |
+| `h_f` (`layer_m`) | 1,000 m | The friction layer (Stull 1988, section 1.1) |
+| `z_b` (`blend_m`) | 40 m | ECMWF (2016), Eq. 3.91 |
+| `z_0,land` (`roughness_land_m`) | 1 m | Land mixes forests (2 m) and crops and grass (0.2 to 0.5 m). The rough parts set its drag (ECMWF 2016, Table 8.3 and section 3.10) |
+| `z_0,open` (`roughness_open_m`) | 0.03 m | Open terrain, ECMWF (2016), Eq. 3.91 |
+| `z_0,sea` (`roughness_sea_m`) | 1.65 × 10⁻⁴ m | `α_Ch u*² / g` with `α_Ch = 0.018` (ECMWF 2016, Eq. 3.26) and `u* = 0.3 m/s` |
+| `α_d`, `C_md`, `C_corr` | 35, 0.005, 0.6 | ECMWF (2016), Eq. 3.58. `α_d` is tuned in that model |
+| `n₁`, `n₂`, `k₁` | −1.9, −2.8, 0.003 1/m | ECMWF (2016), Eq. 3.58 |
+| `b` (`barrier_reach`) | 1 | The deformation radius of Pierrehumbert and Wyman (1985) |
+| Least height of a step | 100 m | Numerical choice |
+
+Sources: Held (2000), Held and Hou (1980), Lindzen and Hou (1988), Lindzen and Nigam (1987), Marshall et al. (2014), Trenberth (1991), Hoskins and Valdes (1990), Arakawa and Schubert (1974), Emanuel et al. (1994), Sobel and Bretherton (2000), Graham and Barnett (1987), Bretherton and Smolarkiewicz (1989), Gill (1980), Gill (1982), Rácz and Smith (1999), Parker et al. (2005), Beljaars et al. (2004), ECMWF (2016), Sheppard (1956), Smith (1979), Pierrehumbert and Wyman (1985), Stevens et al. (2002), Held and Suarez (1994), Stull (1988).
+
+### The sea of the diagnostic climate
+
+The gyres of the section "Ocean currents" give the currents and the Ekman upwelling `w` of each month, from the wind of that month.
+
+A current brings water from another latitude, and the water keeps part of the zonal-mean temperature of the latitude that it comes from. The model traces each sea cell back along the yearly mean current, in steps of 100 km. The trace stops at the length `L_trace` or at land:
+
+```
+ΔT_cur = w_trace (T̄_sea(φ_source) − T̄_sea(φ))
+w_trace = (1 / n) Σ min(|u| / u_fade, 1)
+```
+
+`T̄_sea` is the zonal mean of the yearly sea temperature, and `n` is the number of steps. `ΔT_cur` less its zonal mean heats the mixed layer by `k_cur γ ΔT_cur (1 − f_ice)`. The heat of each band of latitude has a sum of zero, so the currents move heat and make none.
+
+The Ekman upwelling brings up the thermocline water that the subtropical cells subduct under the highs (McCreary and Lu 1994). So the upwelled water has the yearly zonal-mean temperature `T_sub` of the sea at the latitude of the highs:
+
+```
+F_up = C_o w min(T_sub − T_s, 0)
+```
+
+`C_o` is the heat capacity of the mixed layer of tier 1. The cells give the heat back to the sea from 10° to the highs, in proportion to the Ekman downwelling. Their heat transport converges there (Klinger and Marotzke 2000).
+
+An overturning carries the heat `P_ot` to the sea poleward of 40°, in each hemisphere with no channel around the pole. A channel is a band of 1° of latitude between 35° and 75° that is all sea. The heat goes to each sea cell in proportion to:
+
+```
+exp(−d / L_ot) clamp((|φ| − 40°) / 15°, 0, 1) w_gate (1 − f_ice)
+```
+
+`d` is the distance by sea from the polar sea, poleward of `φ_pole`. The warm water reaches the polar sea through the gateways, and the deep water forms in the basin with the open gateway (Ferreira et al. 2010). So each basin between 40° and `φ_pole` gets the weight `w_gate`. It is the width of the gateway of the basin to the polar sea over the width of the widest gateway. The polar sea has `w_gate = 1`, and inside it `d` is the distance from the gateways. The open sea of the whole planet gives up the same heat, because under ice the heat melts ice (Wagner and Eisenman 2015). The deep water has the coldest monthly temperature of the sea, at least `T_f`. It is a mean over the cells where the overturning gives up its heat, with the same weights.
+
+The share of sea ice of a month is `clamp((T_f + 1 K − T_s) / 4 K, 0, 1)`, and at least the share of ice that lasts through the summer. Ice lasts where the winter growth is more than the summer melt, about where the yearly mean surface is below freezing (Thorndike 1992). A fresh surface layer holds the warm deep water down (Aagaard et al. 1981). Where the sea upwells, the winter convection mixes the heat of the deep water up. So the ice melts each summer (Gordon 1981, and Martinson 1990). The share that lasts falls to zero at the heat `F_last`:
+
+```
+f_last = s_strat clamp((T_f + 1 K − T̄_s) / 4 K, 0, 1)
+s_strat = clamp(1 − C_o w̄⁺ (T_deep − T_f)⁺ / F_last, 0, 1)
+```
+
+`T̄_s` is the yearly mean surface temperature, and `w̄` is the yearly mean upwelling. Under the ice, the upwelling brings the deep water, which melts the ice from below (Martinson 1990). The mixed layer gets `C_o w̄⁺ (T_deep − T_f)⁺` times the yearly mean share of ice. The lasting ice has the albedo of ice all year. In summer, its surface stays at the melting point, 273.15 K (Maykut and Untersteiner 1971). The energy balance takes the melt that holds it there out of the surface. In the cold months, the melt comes back as the heat of the water that freezes onto the base of the ice. It comes back in proportion to `(273.15 K − T_s)⁺`.
+
+In a month that the sea gains heat, the wind mixes the layer down against the buoyancy of the heat. The depth of the mixed layer is (Kraus and Turner 1967, and Niiler and Kraus 1977):
+
+```
+h = max(h_0, 2 m u*³ / B)
+B = g α_T(T) Q_s / (ρ_w c_w)
+u* = sqrt(ρ_a C_D / ρ_w) U
+α_T(T) = (0.53 + 0.123 T − 0.0011 T²) × 10⁻⁴ 1/K
+```
+
+`Q_s` is the mean excess of the sunlight at the surface, `s_sfc Q (1 − α_p)`, over its yearly mean. The mean takes the months of the excess with less than half ice. The sunlight is the main part of the seasonal cycle of the net heat flux of the sea. `U` and `T`, in °C, are means over the same months. `U` is the mean speed of the surface wind with its eddies and its gusts, from the section "Water of the diagnostic climate". `α_T` is a fit to the table of the thermal expansion of sea water of salinity 35 in Gill (1982, appendix 3). It holds for −2 to 32 °C. Cold water has a small expansion, so a cold and windy sea mixes deep. `h_0` is the depth of the mixed layer of tier 1, which holds the winter mixing of the other seas.
+
+| Constant | Value | Source |
+| --- | --- | --- |
+| `L_trace`, `u_fade`, `k_cur` (`current_trace_m`, `current_fade_m_s`, `current_keep`) | 1,500 km, 0.005 m/s, 0.6 | Tuned |
+| Inner edge of the return of the upwelling heat | 10° | Klinger and Marotzke (2000) |
+| `P_ot` (`overturning_w`) | 1.0 × 10¹⁵ W | Johns et al. (2011) give 1.33 × 10¹⁵ W at 26.5° N, with the range 0.9 × 10¹⁵ to 1.7 × 10¹⁵ W. Fitted |
+| `L_ot` (`overturning_length_m`) | 2,500 km | Tuned |
+| `φ_pole` (`polar_sea_deg`) | 70° | Tuned |
+| Ramp of the overturning, band of a channel | 40 to 55°, 35 to 75° | Tuned |
+| Range of the sea ice | 4 K below `T_f + 1 K` | Tuned |
+| `F_last` | 5.3 W/m² | 4 kcal/(cm² yr), the heat from the sea at which the perennial ice of Maykut and Untersteiner (1971) vanishes |
+| `m` | 0.4 | The share of the work of the wind that mixes the layer down (Niiler and Kraus 1977) |
+| `C_D` | 1.2 × 10⁻³ | Large and Pond (1981), for 4 to 11 m/s |
+| `ρ_w`, `c_w` | 1,025 kg/m³, 3,990 J/(kg K) | As in the section "Ocean currents" |
+
+Sources: McCreary and Lu (1994), Klinger and Marotzke (2000), Johns et al. (2011), Ferreira et al. (2010), Wagner and Eisenman (2015), Thorndike (1992), Aagaard et al. (1981), Gordon (1981), Martinson (1990), Maykut and Untersteiner (1971), Kraus and Turner (1967), Niiler and Kraus (1977), Large and Pond (1981), Gill (1982).
+
+### Water of the diagnostic climate
+
+The water of each month is a steady budget of the column water `W`, in kg/m²:
+
+```
+E − P(W) − ∇·(u_w W) + ∇·(K ∇W) = 0
+```
+
+The unknown is the rain `P`. Newton steps solve it, with GMRES and a sparse factorization of the Jacobian as its preconditioner. The factorization of each month carries to the next round. If no cell is out of balance by more than 0.05 mm/day, the solve stops. It stops after 30 steps at most. In the first round, the water runs for two years, so that the soil and the snow carry from year to year.
+
+The saturation column is `W_s = ρ H_q q_s(T_c) m(z)`, with `H_q` and `m(z)` of tier 1. `T_c` is the air temperature smoothed over the Rossby radius. The temperature of the free troposphere changes little within that radius (Charney 1963, and Sobel and Bretherton 2000). Over the sea, `T_c` leaves out the gap `ΔT_sea` of the section "Air masses", because the free troposphere is above the subcloud layer. `r = W / W_s` is the column relative humidity.
+
+#### Transport
+
+The wind of the water is:
+
+```
+u_w = (u − u_× + c (u_× − u_dry,×)) / s_w + v_e ŷ
+c = 1 − exp(−min(D_E, z_i) / H)
+D_E = π sqrt(2 K_E / |f|)
+```
+
+The wind along the isobars carries the whole column. The wind across the isobars fills the Ekman layer of the depth `D_E` (Holton and Hakim 2013, section 8.4.2). The layer ends at the trade inversion at `z_i`. It carries the share `c` of the water of a column with the humidity scale height `H`. The air that converges rises in deep convection and leaves at the top, dry. The inflow of a dry low, `u_dry,×`, returns within the mixed layer and carries no water.
+
+The eddies mix the water with the diffusivity of the growth rate of Eady (1949):
+
+```
+K = K_min + σ_E L²
+σ_E = 0.31 g |∂T_free/∂y| / (N T_free)
+```
+
+`T_free` is the zonal mean of the air temperature smoothed over the Rossby radius. The eddies grow on the gradient of the free troposphere, which is smooth within the Rossby radius (Charney 1963). The air of a baroclinic eddy moves along half the slope of the isentropes, `s = g ∂T_free/∂y / (N² T_free)` (Green 1970, and Vallis 2017, section 9.6). Air that moves poleward rises and brings the moister air from below. So the eddies also move the column poleward at `v_e = −K s / (2 H_q)`.
+
+The eddies mix the humidity `W / m` of the layers that two columns share, through the mass `min(m_i, m_j)`. Each column holds the share `exp(−Δz / H)` of its water above the surface of the higher column.
+
+Stable air below the dividing streamline cannot climb the step to a higher cell (Sheppard 1956, and Smith 1979). Only the air above `Δh − |u_n| / N` crosses, and that air holds the share `exp(−z / H)` of the column water. Above its lifting condensation level, saturated air rises with little stability (Durran and Klemp 1982). So the climb is `min(Δh, z_LCL)`, with `z_LCL = 125 m/K (T − T_d)` (Lawrence 2005). The dew point `T_d` comes from the humidity at the start of the solve.
+
+#### Evaporation
+
+The surface wind speed holds the eddies and the gusts. The mean of the squared speed is the square of the mean wind plus the variance of the winds about it. The eddies of the mixing length move at `K / L` in each horizontal direction (Peixoto and Oort 1992, section 11.2). The gusts of convection add `w_g` (Godfrey and Beljaars 1991):
+
+```
+U = sqrt((|u| / s_w)² + 2 (K / L)² + w_g²)
+```
+
+The subcloud layer over the sea takes the water of the surface. It entrains the drier air above it as fast as that air subsides (Betts and Ridgway 1989, and Lilly 1968):
+
+```
+E = ρ C_E U w_e (q_s(T_sea) − q_free) / (C_E U + w_e) (1 − f_ice) f_h
+q_free = W / (ρ H_q m) exp(−h_sub / H_q)
+```
+
+`f_h` is the factor of the Humidity setting. The air subsides where its adiabatic warming meets its radiative cooling, `w_s = Q_r / (g / c_p − Γ)`. A layer heated from below grows into the stable air above it (Tennekes 1973, and Garratt 1992, section 6.1):
+
+```
+w_e = max(w_s, (1 + 2e) F / ((g / c_p − Γ) h_f))
+F = C_E U ((T_sea − T)⁺ + 0.61 T q_s(T_sea) w_s / (C_E U + w_s))
+```
+
+`F` is the buoyancy flux of the surface, and its latent part takes the humidity of the steady layer. The humidity of the subcloud air is `(C_E U q_s(T_sea) + w_e q_free) / (C_E U + w_e)`.
+
+Land evaporates by the formula of Penman and Monteith (Monteith 1965). The deficit of the air in it makes a wet surface evaporate at the rate of Priestley and Taylor (1972):
+
+```
+λ E_p = α Δ A_n / (Δ + γ_p (1 + r_s / r_a))
+A_n = s_sfc S − l_net σ T⁴ − G − L_f M
+r_a = 208 / u₂,  u₂ = 0.748 u₁₀
+r_s = r_s0 / (1 − 0.0016 (298 K − T)²)
+```
+
+`α = 1.26`. `Δ` is the slope of the saturation vapor pressure, and `γ_p` is the psychrometric constant. `A_n` is the energy of the surface. It is the share `s_sfc` of the absorbed sunlight `S`, less three parts. The first part is the net longwave of the surface, as the share `l_net` of `σ T⁴`. The second part is the heat `G` that goes into the ground, and the third part is the energy that melts snow. `M` is the melt of the snow by the degree-day law, and `L_f = 3.34 × 10⁵ J/kg`. `r_a` is the aerodynamic resistance of the reference surface (Allen et al. 1998, Eqs. 4 and 47). The 2 m wind `u₂` comes from the 10 m wind `u₁₀` of land, and it is at least 0.5 m/s. The stomata close in the cold and in the heat (Jarvis 1976, and Noilhan and Planton 1989). Snow has no surface resistance for the share of the month that the degree-day law keeps snow on the ground. The heat of the ground is `G = c_G (T_m+1 − T_m−1)`, with the air temperatures of the months before and after (Allen et al. 1998, Eq. 43).
+
+The water of the soil limits the evaporation, `E = E_p min(1, W_soil / (0.75 W_R))` (Manabe 1969), and land with snow evaporates at the potential rate. The dryness is `d = 1 − E / E_p`. The energy that dry ground does not evaporate warms it, until the longwave and the sensible heat carry it away:
+
+```
+ΔT_dry = λ (E_p − E) / (4 σ T³ + ρ c_p C_H |U|)
+```
+
+`ΔT_dry` adds to the sea-level temperature of land in the next round. The bare ground of the albedo and the dry lows take the yearly mean of `d`.
+
+The soil is a bucket with the capacity `W_R` of the root zone. The root zone holds the largest deficit of the year (Gao et al. 2014, and Wang-Erlandsson et al. 2016). The deficit is the mass curve of the rain against the demand of the plants:
+
+```
+D(t) = max(0, D(t − 1) + (Ē E_p(t) / Ē_p − P(t)) Δt)
+W_R = max(W_fc, max_t D(t))
+```
+
+`Ē` and `Ē_p` are the yearly means of `E` and `E_p`, and the curve runs over the second of two years. `W_fc` is the bucket of Manabe (1969). The snow of the section "Rain and snow" falls into a store, which melts at `c_M T⁺` for each day, with `T` in °C. The water above the capacity runs off. The air of land holds no more than its saturation, over ice below freezing (Alduchov and Eskridge 1996):
+
+```
+e_i = 611.21 Pa exp(22.587 (T − 273.16 K) / (T + 0.7 K))
+```
+
+#### Rain
+
+The rain grows as an exponential of the column relative humidity (Bretherton et al. 2004). Above saturation, the excess rains out on the same time scale. The rain is the mean of that law over a Gaussian spread `σ` of the column relative humidity within the month. The mean has a closed form:
+
+```
+P = (W_s / τ) exp(−β_s p'⁺) E_σ[f(x)]
+f(x) = exp(a (x − 1))   for x < 1
+f(x) = 1 + a (x − 1)    for x ≥ 1
+```
+
+`p'` is the sea-level pressure above the zonal mean, in hPa. Air under a high subsides and rains less. The spread has an eddy part and a part from the deficit below a critical humidity:
+
+```
+σ² = (c_v r)² + min(m_σ², k (r_c − r)⁺)
+c_v = L |∂T_free/∂y| (dq_s/dT) / q_s
+k = min(k_sea + (1 − d)(k_land − k_sea), 1 / a)
+```
+
+The eddies move the air across the gradient of the saturation column by the mixing length `L`. So the column relative humidity spreads by `r L |∂ ln W_s/∂y|` (Peixoto and Oort 1992, section 11.2). Convection holds the column near the critical humidity `r_c` of the pickup of convective rain (Peters and Neelin 2006, and Neelin et al. 2009). So the deficit part is zero there. Over the sea, `k = k_sea`. Convection over sunlit wet land spreads the humidity more, so land rains at a lower mean column humidity than the sea (Schiro et al. 2016, and Bergemann and Jakob 2016). Dry ground gives no such spread, so over land `k` goes from `k_sea` to `k_land` with the wetness `1 − d`. The bound `k ≤ 1 / a` keeps the slope `d ln P / dr` at least `a / 2`, so the solve of each month converges. The mean of `f` over a Gaussian grows with the spread as `σ E[f'']`, so `∂P/∂σ = σ a² E[exp(a (x − 1)); x < 1]` in the Jacobian.
+
+| Constant | Value | Source |
+| --- | --- | --- |
+| `H` (`humidity_depth_m`) | 2,500 m | ITU-R (2017) gives 2 km, and Otárola et al. (2010) give 1.8 ± 0.5 km. Fitted within 1,300 to 2,500 m |
+| `K_E` (`ekman_viscosity`) | 5 m²/s | Holton and Hakim (2013), section 8.4.2: an Ekman depth of about 1 km at `f = 10⁻⁴ 1/s` |
+| `z_i` (`inflow_top_m`) | 2,000 m | The base of the trade inversion is about 500 m in the east of the highs and about 2,000 m in the west and near the equator (American Meteorological Society, "Trade inversion") |
+| `K_min` (`eddy_min`) | 2 × 10⁵ m²/s | Tuned. Armour et al. (2019) give 0.96 × 10⁶ m²/s, but their zonal-mean diffusivity holds the transport of the Hadley cells, which the wind of the model carries |
+| `L` (`eddy_length_m`) | 500 km | Tuned |
+| Factor of the Eady growth rate | 0.31 | Eady (1949) |
+| `z_LCL` per kelvin of the dew-point depression | 125 m/K | Lawrence (2005) |
+| `w_g` (`gust_m_s`) | 3 m/s | Tuned |
+| `C_E`, `H_q`, `h_sub`, `Q_r`, `e` | 1.3 × 10⁻³, 2,400 m, 600 m, 2 K/day, 0.2 | The section "Constants of the water cycle" and the section "Air masses" |
+| `α` | 1.26 | Priestley and Taylor (1972) |
+| `s_sfc` (`surface_share`) | 0.665 | Trenberth et al. (2009) and Wild et al. (2013) give 0.64 to 0.69. Fitted |
+| `l_net` (`net_longwave`) | 0.16 | Trenberth et al. (2009) and Wild et al. (2013) give 0.14 to 0.16. Fitted |
+| `r_s0` (`surface_resistance`) | 85 s/m | Allen et al. (1998) give 70 s/m for the reference surface, and Allen et al. (2006) give 50 s/m by day and 200 s/m by night. Fitted within 50 to 200 s/m |
+| `r_a`, `u₂ / u₁₀` | 208 / `u₂`, 0.748 | Allen et al. (1998), Eqs. 4 and 47 |
+| Factor of the stomata | 0.0016 1/K², 298 K | Jarvis (1976), Noilhan and Planton (1989) |
+| `c_G` (`ground_heat`) | 0.07 MJ/(m² day K) | Allen et al. (1998), Eq. 43 |
+| `W_fc` (`soil_mm`), share of `W_R` for a wet soil | 150 mm, 0.75 | Manabe (1969) |
+| `c_M` (`melt_mm_per_k_day`) | 4 mm/(K day) | Within the range 2.5 to 5.7 mm of Hock (2003) |
+| `τ` (`rain_hours`) | 4.5 h | Betts and Miller (1986) give 1 to 5 h, and the monthly fit of Bretherton et al. (2004) gives about 6 h. Fitted within 2 to 7 h |
+| `a` (`rain_steepness`) | 13.3 | Bretherton et al. (2004) give 15.6 for daily means and 11.4 for monthly means. Fitted within that range |
+| `β_s` (`subsidence_per_hpa`) | 0.1 1/hPa | Tuned |
+| `k_sea` (`deficit_spread`) | 0.04 | The fit to the monthly rain of ERA5 against the monthly column relative humidity, within 60° of the equator, over the sea |
+| `k_land` (`deficit_spread_land`) | 0.06 | The same fit over land gives 0.06 to 0.075, and the bound `1 / a` closes the range. Fitted |
+| `m_σ` (`spread_max`) | 0.18 | The plateau of the spread of the same fit, 0.15 to 0.21 |
+| `r_c` (`spread_top`) | 0.8 | Neelin et al. (2009) give 0.75 to 0.8 |
+| Newton steps, GMRES vectors, tolerance (`water_newton`, `water_corrections`, `water_tolerance`) | 30, 12, 0.05 mm/day | Numerical choice |
+| Dryness at the start | 0.5 | Numerical choice |
+
+Sources: Bretherton et al. (2004), Betts and Miller (1986), Peters and Neelin (2006), Neelin et al. (2009), Schiro et al. (2016), Bergemann and Jakob (2016), Charney (1963), Sobel and Bretherton (2000), Holton and Hakim (2013), American Meteorological Society, Eady (1949), Green (1970), Vallis (2017), Armour et al. (2019), Sheppard (1956), Smith (1979), Durran and Klemp (1982), Lawrence (2005), Peixoto and Oort (1992), Godfrey and Beljaars (1991), Betts and Ridgway (1989), Lilly (1968), Tennekes (1973), Garratt (1992), Monteith (1965), Priestley and Taylor (1972), Allen et al. (1998), Allen et al. (2006), Jarvis (1976), Noilhan and Planton (1989), Trenberth et al. (2009), Wild et al. (2013), Manabe (1969), Gao et al. (2014), Wang-Erlandsson et al. (2016), Hock (2003), Alduchov and Eskridge (1996), ITU-R (2017), Otárola et al. (2010).
+
+### Clouds of the diagnostic climate
+
+The rain moves the clouds, and the clouds keep their global mean `c_0` of the section "Clouds". The rain of a cloudy sky scales with the water that condenses in it. That water follows the saturation humidity of the air (Betts and Harshvardhan 1987). So cold air is cloudy with little rain:
+
+```
+c_r = 1 − exp(−P_month q_s(288.15 K) / (P_c q_s(T)))
+c = clamp(c_0 + s_c (c_r − c̄_r), 0.05, 0.95)
+```
+
+`P_month` is the rain of the month, in mm. `c̄_r` is the global mean of `c_r`, by area.
+
+| Constant | Value | Source |
+| --- | --- | --- |
+| `P_c` (`cloud_rain_mm`) | 100 mm | Tuned |
+| `s_c` (`cloud_spread`) | 0.6 | Tuned |
+| Bounds of `c` | 0.05, 0.95 | Numerical choice |
+
+Source: Betts and Harshvardhan (1987).
+
+### Shared steps of the diagnostic climate
+
+The diagnostic climate shares these steps with a run:
+
+- The insolation of the section "Insolation", and the gray balance of the section "Gray atmosphere", which gives `T_0` and the line of the outgoing infrared.
+- The gyres of the section "Ocean currents".
+- The snow share of the section "Rain and snow".
+- The section "Finishing step" brings the monthly means of the diagnostic climate to the finishing grid.
+- The classes of the section "Köppen-Geiger classes" and the checks of the Earth preset.
+
+| Constant | Value | Source |
+| --- | --- | --- |
+| Rounds, share of the change of a round (`rounds`, `round_relax`) | 5, 0.5 | Numerical choice |
+| Parts of a month for the insolation | 6 | Numerical choice |
+
 ## Values of the cards
 
 ### Habitable zone
@@ -1146,31 +1642,61 @@ Over land, the checks of temperature and precipitation use the climatology of Be
 
 ## References
 
+Aagaard, K., Coachman, L. K., & Carmack, E. (1981). On the halocline of the Arctic Ocean. Deep Sea Research Part A, 28(6), 529–545.
+
 Abramowitz, M., & Stegun, I. A. (1964). Handbook of Mathematical Functions with Formulas, Graphs, and Mathematical Tables. National Bureau of Standards.
 
 Adler, R. F., Sapiano, M. R. P., Huffman, G. J., Wang, J.-J., Gu, G., Bolvin, D., Chiu, L., Schneider, U., Becker, A., Nelkin, E., Xie, P., Ferraro, R., & Shin, D.-B. (2018). The Global Precipitation Climatology Project (GPCP) monthly analysis (new version 2.3) and a review of 2017 global precipitation. Atmosphere, 9(4), 138. https://doi.org/10.3390/atmos9040138
 
 Adler, R., Wang, J.-J., Sapiano, M., Huffman, G., Chiu, L., Xie, P.-P., Ferraro, R., Schneider, U., Becker, A., Bolvin, D., Nelkin, E., Gu, G., & NOAA CDR Program. (2017). Global Precipitation Climatology Project (GPCP) Climate Data Record (CDR), Version 2.3 (Monthly). NOAA National Centers for Environmental Information. https://doi.org/10.7289/V56971M6
 
+Alduchov, O. A., & Eskridge, R. E. (1996). Improved Magnus form approximation of saturation vapor pressure. Journal of Applied Meteorology, 35(4), 601–609.
+
 Allen, R. G., Pereira, L. S., Raes, D., & Smith, M. (1998). Crop evapotranspiration: Guidelines for computing crop water requirements (FAO Irrigation and Drainage Paper 56). Food and Agriculture Organization of the United Nations. https://www.fao.org/3/X0490E/x0490e00.htm
+
+Allen, R. G., et al. (2006). A recommendation on standardized surface resistance for hourly calculation of reference ETo by the FAO56 Penman-Monteith method. Agricultural Water Management, 81(1–2), 1–22.
+
+American Meteorological Society. Trade inversion. In Glossary of Meteorology. American Meteorological Society.
 
 Amestoy, P. R., Davis, T. A., & Duff, I. S. (1996). An approximate minimum degree ordering algorithm. SIAM Journal on Matrix Analysis and Applications, 17(4), 886–905. https://doi.org/10.1137/S0895479894278952
 
 Arakawa, A., & Lamb, V. R. (1977). Computational design of the basic dynamical processes of the UCLA general circulation model. Methods in Computational Physics, 17, 173–265. https://doi.org/10.1016/B978-0-12-460817-7.50009-4
 
+Arakawa, A., & Schubert, W. H. (1974). Interaction of a cumulus cloud ensemble with the large-scale environment, Part I. Journal of the Atmospheric Sciences, 31(3), 674–701.
+
 Armour, K. C., Siler, N., Donohoe, A., & Roe, G. H. (2019). Meridional atmospheric heat transport constrained by energetics and mediated by large-scale diffusion. Journal of Climate, 32(12), 3655–3680. https://doi.org/10.1175/JCLI-D-18-0563.1. The model uses the revised manuscript of January 2019: https://eartharxiv.org/repository/object/1237/download/2843/
+
+Barry, R. G. (2008). Mountain Weather and Climate (3rd ed.). Cambridge University Press.
 
 Barth, T. J., & Jespersen, D. C. (1989). The design and application of upwind schemes on unstructured meshes. AIAA Paper 89-0366. https://doi.org/10.2514/6.1989-366
 
 Beck, H. E., McVicar, T. R., Vergopolan, N., Berg, A., Lutsko, N. J., Dufour, A., Zeng, Z., Jiang, X., van Dijk, A. I. J. M., & Miralles, D. G. (2023). High-resolution (1 km) Köppen-Geiger maps for 1901–2099 based on constrained CMIP6 projections. Scientific Data, 10, 724. https://doi.org/10.1038/s41597-023-02549-6
 
+Beljaars, A. C. M., Brown, A. R., & Wood, N. (2004). A new parametrization of turbulent orographic form drag. Quarterly Journal of the Royal Meteorological Society, 130(599), 1327–1347. https://doi.org/10.1256/qj.03.73
+
+Bellouin, N., Boucher, O., Haywood, J., & Reddy, M. S. (2005). Global estimate of aerosol direct radiative forcing from satellite measurements. Nature, 438(7071), 1138–1141. https://doi.org/10.1038/nature04348
+
+Bergemann, M., & Jakob, C. (2016). How important is tropospheric humidity for coastal rainfall in the tropics? Geophysical Research Letters, 43.
+
 Berger, A. L. (1978). Long-term variations of daily insolation and Quaternary climatic changes. Journal of the Atmospheric Sciences, 35(12), 2362–2367. https://doi.org/10.1175/1520-0469(1978)035<2362:ltvodi>2.0.co;2
+
+Betts, A. K., & Harshvardhan. (1987). Thermodynamic constraint on the cloud liquid water feedback in climate models. Journal of Geophysical Research: Atmospheres, 92(D7), 8483–8485.
+
+Betts, A. K., & Miller, M. J. (1986). A new convective adjustment scheme. Part II: Single column tests using GATE wave, BOMEX, ATEX and arctic air-mass data sets. Quarterly Journal of the Royal Meteorological Society, 112(473), 693–709.
+
+Betts, A. K., & Ridgway, W. (1989). Climatic equilibrium of the atmospheric convective boundary layer over a tropical ocean. Journal of the Atmospheric Sciences, 46(17), 2621–2641.
 
 Bolton, D. (1980). The computation of equivalent potential temperature. Monthly Weather Review, 108(7), 1046–1053. https://doi.org/10.1175/1520-0493(1980)108<1046:tcoept>2.0.co;2
 
 Braithwaite, R. J. (1995). Positive degree-day factors for ablation on the Greenland ice sheet studied by energy-balance modelling. Journal of Glaciology, 41(137), 153–160. https://doi.org/10.3189/S0022143000017846
 
+Bretherton, C. S., Peters, M. E., & Back, L. E. (2004). Relationships between water vapor path and precipitation over the tropical oceans. Journal of Climate, 17(7), 1517–1528.
+
+Bretherton, C. S., & Smolarkiewicz, P. K. (1989). Gravity waves, compensating subsidence and detrainment around cumulus clouds. Journal of the Atmospheric Sciences, 46(6), 740–759.
+
 Briegleb, B. P., Bitz, C. M., Hunke, E. C., Lipscomb, W. H., Holland, M. M., Schramm, J. L., & Moritz, R. E. (2004). Scientific description of the sea ice component in the Community Climate System Model, Version 3 (NCAR Technical Note NCAR/TN-463+STR). National Center for Atmospheric Research. https://doi.org/10.5065/D6HH6H1P
+
+Briegleb, B. P., Minnis, P., Ramanathan, V., & Harrison, E. (1986). Comparison of regional clear-sky albedos inferred from satellite observations and model computations. Journal of Climate and Applied Meteorology, 25(2), 214–226.
 
 Briggs, W. L., Henson, V. E., & McCormick, S. F. (2000). A Multigrid Tutorial (2nd ed.). SIAM. https://doi.org/10.1137/1.9780898719505
 
@@ -1180,11 +1706,15 @@ Budyko, M. I. (1969). The effect of solar radiation variations on the climate of
 
 Calov, R., & Greve, R. (2005). A semi-analytical solution for the positive degree-day model with stochastic temperature variations. Journal of Glaciology, 51(172), 173–175. https://doi.org/10.3189/172756505781829601
 
+Charney, J. G. (1963). A note on large-scale motions in the tropics. Journal of the Atmospheric Sciences, 20(6), 607–609.
+
 Copernicus Climate Change Service. (2019). ERA5 monthly averaged data on single levels from 1940 to present. Copernicus Climate Change Service (C3S) Climate Data Store (CDS). https://doi.org/10.24381/cds.f17050d7
 
 Codron, F. (2012). Ekman heat transport for slab oceans. Climate Dynamics, 38(1–2), 379–389. https://doi.org/10.1007/s00382-011-1031-3
 
 Cormier, J. G., Hodges, J. T., & Drummond, J. R. (2005). Infrared water vapor continuum absorption at atmospheric temperatures. The Journal of Chemical Physics, 122(11). https://doi.org/10.1063/1.1862623
+
+Culf, A. D., Fisch, G., & Hodnett, M. G. (1995). The albedo of Amazonian forest and ranch land. Journal of Climate, 8(6), 1544–1554.
 
 Davis, T. A. (2006). Direct Methods for Sparse Linear Systems. SIAM. https://doi.org/10.1137/1.9780898718881
 
@@ -1194,9 +1724,17 @@ Dickinson, R. E., Henderson-Sellers, A., & Kennedy, P. J. (1993). Biosphere-Atmo
 
 Donohoe, A., & Battisti, D. S. (2011). Atmospheric and surface contributions to planetary albedo. Journal of Climate, 24(16), 4402–4418. https://doi.org/10.1175/2011JCLI3946.1. The model uses the revised manuscript of 12 November 2010: https://atmos.uw.edu/~david/Donohoe_Battisti_Albedo.pdf
 
+Durran, D. R., & Klemp, J. B. (1982). On the effects of moisture on the Brunt-Väisälä frequency. Journal of the Atmospheric Sciences, 39(10), 2152–2158.
+
+Eady, E. T. (1949). Long waves and cyclone waves. Tellus, 1(3), 33–52.
+
+ECMWF. (2016). IFS Documentation CY41R2 – Part IV: Physical processes. European Centre for Medium-Range Weather Forecasts.
+
 ECMWF. (2021). IFS Documentation CY47R3 – Part IV: Physical processes. European Centre for Medium-Range Weather Forecasts. https://doi.org/10.21957/eyrpir4vj
 
 Ekman, V. W. (1905). On the influence of the earth's rotation on ocean-currents. Arkiv för Matematik, Astronomi och Fysik, 2(11), 1–52.
+
+Emanuel, K. A., Neelin, J. D., & Bretherton, C. S. (1994). On large-scale circulations in convecting atmospheres. Quarterly Journal of the Royal Meteorological Society, 120(519), 1111–1143. https://doi.org/10.1002/qj.49712051902
 
 Essery, R. (2006). Snow modelling. In ECMWF Seminar on Polar Meteorology, 4–8 September 2006 (pp. 129–142). European Centre for Medium-Range Weather Forecasts.
 
@@ -1205,6 +1743,8 @@ Elipot, S., Lumpkin, R., Perez, R. C., Lilly, J. M., Early, J. J., & Sykulski, A
 Elipot, S., Sykulski, A., Lumpkin, R., Centurioni, L., & Pazos, M. (2022). Hourly location, current velocity, and temperature collected from Global Drifter Program drifters world-wide, version 2.01. NOAA National Centers for Environmental Information. https://doi.org/10.25921/x46c-3620
 
 European Centre for Medium-Range Weather Forecasts. (2019). ERA5 Reanalysis (Monthly Mean 0.25 Degree Latitude-Longitude Grid). NSF National Center for Atmospheric Research. https://doi.org/10.5065/P8GT-0R61
+
+Ferreira, D., Marshall, J., & Campin, J.-M. (2010). Localization of deep water formation: Role of atmospheric moisture transport and geometrical constraints on ocean circulation. Journal of Climate, 23(6), 1456–1476.
 
 Ferziger, J. H., & Perić, M. (2002). Computational Methods for Fluid Dynamics (3rd ed.). Springer.
 
@@ -1218,6 +1758,8 @@ Frierson, D. M. W., Held, I. M., & Zurita-Gotor, P. (2007). A gray-radiation aqu
 
 Frierson, D. M. W., Lu, J., & Chen, G. (2007). Width of the Hadley cell in simple and comprehensive general circulation models. Geophysical Research Letters, 34(18), L18804. https://doi.org/10.1029/2007gl031115
 
+Gao, H., Hrachowitz, M., Schymanski, S. J., Fenicia, F., Sriwongsitanon, N., & Savenije, H. H. G. (2014). Climate controls how ecosystems size the root zone storage capacity at catchment scale. Geophysical Research Letters, 41(22), 7916–7923.
+
 Garratt, J. R. (1992). The atmospheric boundary layer. Cambridge University Press.
 
 Gent, P. R., & McWilliams, J. C. (1990). Isopycnal mixing in ocean circulation models. Journal of Physical Oceanography, 20(1), 150–155. https://doi.org/10.1175/1520-0485(1990)020<0150:IMIOCM>2.0.CO;2
@@ -1228,11 +1770,21 @@ Gill, A. E. (1968). A linear model of the Antarctic Circumpolar Current. Journal
 
 Gill, A. E. (1980). Some simple solutions for heat-induced tropical circulation. Quarterly Journal of the Royal Meteorological Society, 106(449), 447–462. https://doi.org/10.1002/qj.49710644905
 
+Gill, A. E. (1982). Atmosphere-Ocean Dynamics. Academic Press.
+
 Godfrey, J. S. (1989). A Sverdrup model of the depth-integrated flow for the world ocean allowing for island circulations. Geophysical and Astrophysical Fluid Dynamics, 45(1–2), 89–112. https://doi.org/10.1080/03091928908208894
+
+Godfrey, J. S., & Beljaars, A. C. M. (1991). On the turbulent fluxes of buoyancy, heat and moisture at the air-sea interface at low wind speeds. Journal of Geophysical Research: Oceans, 96(C12), 22043–22048.
 
 Golub, G. H., & Van Loan, C. F. (2013). Matrix Computations (4th ed.). Johns Hopkins University Press.
 
+Gordon, A. L. (1981). Seasonality of Southern Ocean sea ice. Journal of Geophysical Research, 86(C5), 4193–4197.
+
+Graham, N. E., & Barnett, T. P. (1987). Sea surface temperature, surface wind divergence, and convection over tropical oceans. Science, 238(4827), 657–659.
+
 Green, J. S. A. (1970). Transfer properties of the large-scale eddies and the general circulation of the atmosphere. Quarterly Journal of the Royal Meteorological Society, 96(408), 157–185. https://doi.org/10.1002/qj.49709640802
+
+Hansen, J. E., & Travis, L. D. (1974). Light scattering in planetary atmospheres. Space Science Reviews, 16(4), 527–610. https://doi.org/10.1007/BF00168069
 
 Hartmann, D. L. (2016). Global Physical Climatology (2nd ed.). Elsevier.
 
@@ -1254,13 +1806,21 @@ Hock, R. (2003). Temperature index melt modelling in mountain areas. Journal of 
 
 Holton, J. R., & Hakim, G. J. (2013). An Introduction to Dynamic Meteorology (5th ed.). Academic Press.
 
+Hoskins, B. J., & Valdes, P. J. (1990). On the existence of storm-tracks. Journal of the Atmospheric Sciences, 47(15), 1854–1864.
+
 Hunke, E. C., & Lipscomb, W. H. (2010). CICE: the Los Alamos sea ice model documentation and software user's manual, version 4.1 (LA-CC-06-012). Los Alamos National Laboratory.
 
 Hwang, Y.-T., & Frierson, D. M. W. (2010). Increasing atmospheric poleward energy transport with global warming. Geophysical Research Letters, 37(24), L24807. https://doi.org/10.1029/2010gl045440
 
+ITU-R. (2017). Recommendation ITU-R P.835-6: Reference standard atmospheres. International Telecommunication Union.
+
+Jarvis, P. G. (1976). The interpretation of the variations in leaf water potential and stomatal conductance found in canopies in the field. Philosophical Transactions of the Royal Society B, 273(927), 593–610.
+
 Jasak, H. (1996). Error analysis and estimation for the finite volume method with applications to fluid flows (PhD thesis). Imperial College London.
 
 Jennings, K. S., Winchell, T. S., Livneh, B., & Molotch, N. P. (2018). Spatial variation of the rain–snow temperature threshold across the Northern Hemisphere. Nature Communications, 9, 1148. https://doi.org/10.1038/s41467-018-03629-7
+
+Johns, W. E., Baringer, M. O., Beal, L. M., Cunningham, S. A., Kanzow, T., Bryden, H. L., Hirschi, J. J. M., Marotzke, J., Meinen, C. S., Shaw, B., & Curry, R. (2011). Continuous, array-based estimates of Atlantic Ocean heat transport at 26.5°N. Journal of Climate, 24(10), 2429–2449. https://doi.org/10.1175/2010JCLI3997.1
 
 Jolly, W. M., Nemani, R., & Running, S. W. (2005). A generalized, bioclimatic index to predict foliar phenology in response to climate. Global Change Biology, 11(4), 619–632. https://doi.org/10.1111/j.1365-2486.2005.00930.x
 
@@ -1268,31 +1828,63 @@ Joshi, M. M., & Haberle, R. M. (2012). Suppression of the water ice and snow alb
 
 Karger, D. N., Conrad, O., Böhner, J., Kawohl, T., Kreft, H., Soria-Auza, R. W., Zimmermann, N. E., Linder, H. P., & Kessler, M. (2017). Climatologies at high resolution for the earth's land surface areas. Scientific Data, 4, 170122. https://doi.org/10.1038/sdata.2017.122
 
+Kattel, D. B., Yao, T., Yang, K., Tian, L., Yang, G., & Joswiak, D. (2013). Temperature lapse rate in complex mountain terrain on the southern slope of the central Himalayas. Theoretical and Applied Climatology, 113(3–4), 671–682.
+
 Kelliher, F. M., Leuning, R., Raupach, M. R., & Schulze, E.-D. (1995). Maximum conductances for evaporation from global vegetation types. Agricultural and Forest Meteorology, 73(1–2), 1–16. https://doi.org/10.1016/0168-1923(94)02178-M
 
 Kiehl, J. T., & Trenberth, K. E. (1997). Earth's annual global mean energy budget. Bulletin of the American Meteorological Society, 78(2), 197–208. https://doi.org/10.1175/1520-0477(1997)078<0197:EAGMEB>2.0.CO;2
+
+Klinger, B. A., & Marotzke, J. (2000). Meridional heat transport by the subtropical cell. Journal of Physical Oceanography, 30(4), 696–705.
 
 Kopparapu, R. K., Ramirez, R., Kasting, J. F., Eymet, V., Robinson, T. D., Mahadevan, S., Terrien, R. C., Domagal-Goldman, S., Meadows, V., & Deshpande, R. (2013). Habitable zones around main-sequence stars: New estimates. The Astrophysical Journal, 765(2), 131. https://doi.org/10.1088/0004-637x/765/2/131
 
 Kopparapu, R. K., Ramirez, R. M., SchottelKotte, J., Kasting, J. F., Domagal-Goldman, S., & Eymet, V. (2014). Habitable zones around main-sequence stars: Dependence on planetary mass. The Astrophysical Journal Letters, 787(2), L29. https://doi.org/10.1088/2041-8205/787/2/l29
 
+Kraus, E. B., & Turner, J. S. (1967). A one-dimensional model of the seasonal thermocline II. The general theory and its consequences. Tellus, 19(1), 98–106.
+
+Kuipers Munneke, P., et al. (2008). Analysis of clear-sky Antarctic snow albedo using observations and radiative transfer modeling. Journal of Geophysical Research: Atmospheres, 113, D17118.
+
+Lacis, A. A., & Hansen, J. E. (1974). A parameterization for the absorption of solar radiation in the Earth's atmosphere. Journal of the Atmospheric Sciences, 31(1), 118–133.
+
 Large, W. G., & Pond, S. (1981). Open ocean momentum flux measurements in moderate to strong winds. Journal of Physical Oceanography, 11(3), 324–336. https://doi.org/10.1175/1520-0485(1981)011<0324:OOMFMI>2.0.CO;2
+
+Lawrence, M. G. (2005). The relationship between relative humidity and the dewpoint temperature in moist air: A simple conversion and applications. Bulletin of the American Meteorological Society, 86(2), 225–233. https://doi.org/10.1175/BAMS-86-2-225
+
+Lilly, D. K. (1968). Models of cloud-topped mixed layers under a strong inversion. Quarterly Journal of the Royal Meteorological Society, 94(401), 292–309.
 
 Lindzen, R. S., & Hou, A. Y. (1988). Hadley circulations for zonally averaged heating centered off the equator. Journal of the Atmospheric Sciences, 45(17), 2416–2427. https://doi.org/10.1175/1520-0469(1988)045<2416:hcfzah>2.0.co;2
 
 Lindzen, R. S., & Nigam, S. (1987). On the role of sea surface temperature gradients in forcing low-level winds and convergence in the tropics. Journal of the Atmospheric Sciences, 44(17), 2418–2436. https://doi.org/10.1175/1520-0469(1987)044<2418:otross>2.0.co;2
 
+Liou, K. N. (2002). An Introduction to Atmospheric Radiation (2nd ed.). Academic Press.
+
+Loeb, N. G., Doelling, D. R., Wang, H., Su, W., Nguyen, C., Corbett, J. G., Liang, L., Mitrescu, C., Rose, F. G., & Kato, S. (2018). Clouds and the Earth's Radiant Energy System (CERES) Energy Balanced and Filled (EBAF) top-of-atmosphere (TOA) Edition-4.0 data product. Journal of Climate, 31(2), 895–918. https://doi.org/10.1175/JCLI-D-17-0208.1
+
 Lu, J., Zhou, W., Kong, H., Leung, L. R., Harrop, B., & Song, F. (2022). On the diffusivity of moist static energy and implications for the polar amplification response to climate warming. Journal of Climate, 35(21), 3527–3546. https://doi.org/10.1175/JCLI-D-21-0721.1
 
 Manabe, S. (1969). Climate and the ocean circulation: I. The atmospheric circulation and the hydrology of the earth's surface. Monthly Weather Review, 97(11), 739–774. https://doi.org/10.1175/1520-0493(1969)097<0739:catoc>2.3.co;2
 
+Manabe, S., & Strickler, R. F. (1964). Thermal equilibrium of the atmosphere with a convective adjustment. Journal of the Atmospheric Sciences, 21(4), 361–385.
+
+Marshall, J., Donohoe, A., Ferreira, D., & McGee, D. (2014). The ocean's role in setting the mean position of the Inter-Tropical Convergence Zone. Climate Dynamics, 42(7–8), 1967–1979. https://doi.org/10.1007/s00382-013-1767-z
+
+Martinson, D. G. (1990). Evolution of the Southern Ocean winter mixed layer and sea ice: Open ocean deepwater formation and ventilation. Journal of Geophysical Research, 95(C7), 11641–11654.
+
 Matsuno, T. (1966). Quasi-geostrophic motions in the equatorial area. Journal of the Meteorological Society of Japan, 44(1), 25–43. https://doi.org/10.2151/jmsj1965.44.1_25
+
+Maykut, G. A., & Untersteiner, N. (1971). Some results from a time-dependent thermodynamic model of sea ice. Journal of Geophysical Research, 76(6), 1550–1575. https://doi.org/10.1029/JC076i006p01550
+
+McCreary, J. P., & Lu, P. (1994). Interaction between the subtropical and equatorial ocean circulations: The subtropical cell. Journal of Physical Oceanography, 24(2), 466–497.
 
 Meador, W. E., & Weaver, W. R. (1980). Two-stream approximations to radiative transfer in planetary atmospheres: A unified description of existing methods and a new improvement. Journal of the Atmospheric Sciences, 37(3), 630–643. https://doi.org/10.1175/1520-0469(1980)037<0630:TSATRT>2.0.CO;2
 
 Merlis, T. M., & Schneider, T. (2010). Atmospheric dynamics of Earth-like tidally locked aquaplanets. Journal of Advances in Modeling Earth Systems, 2(4), 13. https://doi.org/10.3894/james.2010.2.13
 
 Monsi, M., & Saeki, T. (1953). Über den Lichtfaktor in den Pflanzengesellschaften und seine Bedeutung für die Stoffproduktion. Japanese Journal of Botany, 14, 22–52.
+
+Monteith, J. L. (1965). Evaporation and environment. Symposia of the Society for Experimental Biology, 19, 205–234.
+
+Moody, E. G., King, M. D., Schaaf, C. B., Hall, D. K., & Platnick, S. (2007). Northern Hemisphere five-year average (2000–2004) spectral albedos of surfaces in the presence of snow: Statistics computed from Terra MODIS land products. Remote Sensing of Environment, 111(2–3), 337–345.
 
 Murray, C. D., & Dermott, S. F. (1999). Solar System Dynamics. Cambridge University Press. https://doi.org/10.1017/cbo9781139174817
 
@@ -1302,11 +1894,23 @@ Nansen, F. (1902). Oceanography of the North Polar Basin. The Norwegian North Po
 
 NASA (2021). CERES_EBAF_Ed4.1 data quality summary, version 3. NASA Langley Research Center. https://ceres.larc.nasa.gov/documents/DQ_summaries/CERES_EBAF_Ed4.1_DQS.pdf
 
+Neelin, J. D., Peters, O., & Hales, K. (2009). The transition to strong convection. Journal of the Atmospheric Sciences, 66(8), 2367–2384. https://doi.org/10.1175/2009JAS2962.1
+
+Niiler, P. P., & Kraus, E. B. (1977). One-dimensional models of the upper ocean. In E. B. Kraus (Ed.), Modelling and Prediction of the Upper Layers of the Ocean (pp. 143–172). Pergamon Press.
+
 NOAA National Centers for Environmental Information. (2022). ETOPO 2022 15 Arc-Second Global Relief Model. NOAA National Centers for Environmental Information. https://doi.org/10.25921/fd45-gt74
+
+Noilhan, J., & Planton, S. (1989). A simple parameterization of land surface processes for meteorological models. Monthly Weather Review, 117(3), 536–549.
 
 North, G. R. (1975). Theory of energy-balance climate models. Journal of the Atmospheric Sciences, 32(11), 2033–2043. https://doi.org/10.1175/1520-0469(1975)032<2033:toebcm>2.0.co;2
 
+North, G. R., & Coakley, J. A. (1979). Differences between seasonal and mean annual energy balance model calculations of climate and climate sensitivity. Journal of the Atmospheric Sciences, 36(7), 1189–1204.
+
 North, G. R., Cahalan, R. F., & Coakley, J. A. (1981). Energy balance climate models. Reviews of Geophysics and Space Physics, 19(1), 91–121. https://doi.org/10.1029/rg019i001p00091
+
+Otárola, A., et al. (2010). Thirty Meter Telescope site testing X: Precipitable water vapor. Publications of the Astronomical Society of the Pacific, 122(890), 470–484.
+
+Parker, D. J., Burton, R. R., Diongue-Niang, A., Ellis, R. J., Felton, M., Taylor, C. M., Thorncroft, C. D., Bessemoulin, P., & Tompkins, A. M. (2005). The diurnal cycle of the West African monsoon circulation. Quarterly Journal of the Royal Meteorological Society, 131(611), 2839–2860.
 
 Patankar, S. V. (1980). Numerical Heat Transfer and Fluid Flow. Hemisphere Publishing.
 
@@ -1314,9 +1918,17 @@ Pedlosky, J., Pratt, L. J., Spall, M. A., & Helfrich, K. R. (1997). Circulation 
 
 Peel, M. C., Finlayson, B. L., & McMahon, T. A. (2007). Updated world map of the Köppen-Geiger climate classification. Hydrology and Earth System Sciences, 11(5), 1633–1644. https://doi.org/10.5194/hess-11-1633-2007
 
+Peixoto, J. P., & Oort, A. H. (1992). Physics of Climate. American Institute of Physics.
+
+Penman, H. L. (1948). Natural evaporation from open water, bare soil and grass. Proceedings of the Royal Society of London. Series A, 193(1032), 120–145. https://doi.org/10.1098/rspa.1948.0037
+
+Peters, O., & Neelin, J. D. (2006). Critical phenomena in atmospheric precipitation. Nature Physics, 2(6), 393–396. https://doi.org/10.1038/nphys314
+
 Pierrehumbert, R. T. (2010). Principles of Planetary Climate. Cambridge University Press. https://doi.org/10.1017/cbo9780511780783
 
 Pierrehumbert, R. T. (2011). A palette of climates for Gliese 581g. The Astrophysical Journal Letters, 726(1), L8. https://doi.org/10.1088/2041-8205/726/1/l8
+
+Pierrehumbert, R. T., & Wyman, B. (1985). Upstream effects of mesoscale mountains. Journal of the Atmospheric Sciences, 42(10), 977–1003.
 
 Polvani, L. M., & Sobel, A. H. (2002). The Hadley circulation and the weak temperature gradient approximation. Journal of the Atmospheric Sciences, 59(10), 1744–1752. https://doi.org/10.1175/1520-0469(2002)059<1744:THCATW>2.0.CO;2
 
@@ -1326,7 +1938,11 @@ Priestley, C. H. B., & Taylor, R. J. (1972). On the assessment of surface heat f
 
 Rabatel, A., et al. (2013). Current state of glaciers in the tropical Andes: a multi-century perspective on glacier evolution and climate change. The Cryosphere, 7, 81–102. https://doi.org/10.5194/tc-7-81-2013
 
+Rácz, Z., & Smith, R. K. (1999). The dynamics of heat lows. Quarterly Journal of the Royal Meteorological Society, 125(553), 225–252.
+
 Ralph, E. A., & Niiler, P. P. (1999). Wind-driven currents in the tropical Pacific. Journal of Physical Oceanography, 29(9), 2121–2129.
+
+Ramanathan, V., Cess, R. D., Harrison, E. F., Minnis, P., Barkstrom, B. R., Ahmad, E., & Hartmann, D. (1989). Cloud-radiative forcing and climate: Results from the Earth Radiation Budget Experiment. Science, 243(4887), 57–63. https://doi.org/10.1126/science.243.4887.57
 
 Roach, C. J., Balwada, D., & Speer, K. (2018). Global observations of horizontal mixing from Argo float and surface drifter trajectories. Journal of Geophysical Research: Oceans, 123(7), 4560–4575. https://doi.org/10.1029/2018JC013750
 
@@ -1342,6 +1958,8 @@ Roe, G. H. (2005). Orographic precipitation. Annual Review of Earth and Planetar
 
 Roesch, A., Wild, M., Gilgen, H., & Ohmura, A. (2001). A new snow cover fraction parametrization for the ECHAM4 GCM. Climate Dynamics, 17(12), 933–946. https://doi.org/10.1007/s003820100153
 
+Rolland, C. (2003). Spatial and seasonal variations of air temperature lapse rates in Alpine regions. Journal of Climate, 16(7), 1032–1046.
+
 Röske, C., Birk, M., & Wagner, G. (2025). Water vapor self-continuum measurements in the infrared atmospheric window and ν2 band region (700–2000 cm⁻¹). Journal of Quantitative Spectroscopy and Radiative Transfer, 347, 109602. https://doi.org/10.1016/j.jqsrt.2025.109602
 
 Ronchi, C., Iacono, R., & Paolucci, P. S. (1996). The "cubed sphere": A new method for the solution of partial differential equations in spherical geometry. Journal of Computational Physics, 124(1), 93–114. https://doi.org/10.1006/jcph.1996.0047
@@ -1354,9 +1972,21 @@ Saad, Y. (2003). Iterative Methods for Sparse Linear Systems (2nd ed.). SIAM. ht
 
 Saad, Y., & Schultz, M. H. (1986). GMRES: A generalized minimal residual algorithm for solving nonsymmetric linear systems. SIAM Journal on Scientific and Statistical Computing, 7(3), 856–869. https://doi.org/10.1137/0907058
 
+Schiro, K. A., Neelin, J. D., Adams, D. K., & Lintner, B. R. (2016). Deep convection and column water vapor over tropical land versus tropical ocean: A comparison between the Amazon and the tropical western Pacific. Journal of the Atmospheric Sciences, 73(10), 4043–4063.
+
+Seager, R., Battisti, D. S., Yin, J., Gordon, N., Naik, N., Clement, A. C., & Cane, M. A. (2002). Is the Gulf Stream responsible for Europe's mild winters? Quarterly Journal of the Royal Meteorological Society, 128(586), 2563–2586. https://doi.org/10.1256/qj.01.128
+
+Sheppard, P. A. (1956). Airflow over mountains. Quarterly Journal of the Royal Meteorological Society, 82(354), 528–529.
+
+Shettle, E. P., & Weinman, J. A. (1970). The transfer of solar irradiance through inhomogeneous turbid atmospheres evaluated by Eddington's approximation. Journal of the Atmospheric Sciences, 27(7), 1048–1055.
+
 Shu, C.-W., & Osher, S. (1988). Efficient implementation of essentially non-oscillatory shock-capturing schemes. Journal of Computational Physics, 77(2), 439–471. https://doi.org/10.1016/0021-9991(88)90177-5
 
 Slingo, J. M. (1987). The development and verification of a cloud prediction scheme for the ECMWF model. Quarterly Journal of the Royal Meteorological Society, 113(477), 899–927. https://doi.org/10.1002/qj.49711347710
+
+Smith, R. B. (1979). The influence of mountains on the atmosphere. Advances in Geophysics, 21, 87–230.
+
+Stevens, B., Duan, J., McWilliams, J. C., Münnich, M., & Neelin, J. D. (2002). Entrainment, Rayleigh friction, and boundary layer winds over the tropical Pacific. Journal of Climate, 15(1), 30–44.
 
 Stone, P. H. (1972). A simplified radiative-dynamical model for the static stability of rotating atmospheres. Journal of the Atmospheric Sciences, 29(3), 405–418. https://doi.org/10.1175/1520-0469(1972)029<0405:ASRDMF>2.0.CO;2
 
@@ -1374,8 +2004,6 @@ Shields, A. L., Meadows, V. S., Bitz, C. M., Pierrehumbert, R. T., Joshi, M. M.,
 
 Showman, A. P., Wordsworth, R. D., Merlis, T. M., & Kaspi, Y. (2013). Atmospheric circulation of terrestrial exoplanets. In S. J. Mackwell, A. A. Simon-Miller, J. W. Harder, & M. A. Bullock (Eds.), Comparative Climatology of Terrestrial Planets (pp. 277–326). University of Arizona Press. https://doi.org/10.2458/azu_uapress_9780816530595-ch12
 
-Slingo, J. M. (1987). The development and verification of a cloud prediction scheme for the ECMWF model. Quarterly Journal of the Royal Meteorological Society, 113(477), 899–927. https://doi.org/10.1002/qj.49711347710
-
 Smith, R. N. B. (1990). A scheme for predicting layer clouds and their water content in a general circulation model. Quarterly Journal of the Royal Meteorological Society, 116(492), 435–460. https://doi.org/10.1002/qj.49711649210
 
 Smith, R. B., & Barstad, I. (2004). A linear theory of orographic precipitation. Journal of the Atmospheric Sciences, 61(12), 1377–1391. https://doi.org/10.1175/1520-0469(2004)061<1377:altoop>2.0.co;2
@@ -1390,11 +2018,23 @@ Stull, R. (2017). Practical Meteorology: An Algebra-based Survey of Atmospheric 
 
 Sverdrup, H. U. (1947). Wind-driven currents in a baroclinic ocean; with application to the equatorial currents of the eastern Pacific. Proceedings of the National Academy of Sciences, 33(11), 318–326. https://doi.org/10.1073/pnas.33.11.318
 
+Tennekes, H. (1973). A model for the dynamics of the inversion above a convective boundary layer. Journal of the Atmospheric Sciences, 30(4), 558–567.
+
+Thorndike, A. S. (1992). A toy model linking atmospheric thermal radiation and sea ice growth. Journal of Geophysical Research: Oceans, 97(C6), 9401–9410.
+
 Thornthwaite, C. W. (1948). An approach toward a rational classification of climate. Geographical Review, 38(1), 55–94. https://doi.org/10.2307/210739
 
 Tobler, W. R. (1979). Smooth pycnophylactic interpolation for geographical regions. Journal of the American Statistical Association, 74(367), 519–530. https://doi.org/10.1080/01621459.1979.10481647
 
+Trenberth, K. E. (1991). Storm tracks in the Southern Hemisphere. Journal of the Atmospheric Sciences, 48(19), 2159–2178.
+
+Trenberth, K. E., Fasullo, J. T., & Kiehl, J. (2009). Earth's global energy budget. Bulletin of the American Meteorological Society, 90(3), 311–323. https://doi.org/10.1175/2008BAMS2634.1
+
+Trenberth, K. E., & Stepaniak, D. P. (2003). Seamless poleward atmospheric energy transports and implications for the Hadley circulation. Journal of Climate, 16(22), 3706–3722.
+
 Trottenberg, U., Oosterlee, C. W., & Schüller, A. (2001). Multigrid. Academic Press.
+
+Tsvetsinskaya, E. A., Schaaf, C. B., Gao, F., Strahler, A. H., Dickinson, R. E., Zeng, X., & Lucht, W. (2002). Relating MODIS-derived surface albedo to soils and rock types over Northern Africa and the Arabian peninsula. Geophysical Research Letters, 29(9), 1353.
 
 UNEP. (1992). World Atlas of Desertification (N. Middleton & D. S. G. Thomas, Eds.). Edward Arnold.
 
@@ -1402,7 +2042,13 @@ Vallis, G. K. (2017). Atmospheric and Oceanic Fluid Dynamics (2nd ed.). Cambridg
 
 van der Vorst, H. A. (1992). Bi-CGSTAB: A fast and smoothly converging variant of Bi-CG for the solution of nonsymmetric linear systems. SIAM Journal on Scientific and Statistical Computing, 13(2), 631–644. https://doi.org/10.1137/0913035
 
+Wagner, T. J. W., & Eisenman, I. (2015). How climate model complexity influences sea ice stability. Journal of Climate, 28(10), 3998–4014. https://doi.org/10.1175/JCLI-D-14-00654.1
+
+Wang-Erlandsson, L., Bastiaanssen, W. G. M., Gao, H., Jägermeyr, J., Senay, G. B., van Dijk, A. I. J. M., Guerschman, J. P., Keys, P. W., Gordon, L. J., & Savenije, H. H. G. (2016). Global root zone storage capacity from satellite-based evaporation. Hydrology and Earth System Sciences, 20(4), 1459–1481.
+
 Widger, W. K., & Woodall, M. P. (1976). Integration of the Planck blackbody radiation function. Bulletin of the American Meteorological Society, 57(10), 1217–1219. https://doi.org/10.1175/1520-0477(1976)057<1217:iotpbr>2.0.co;2
+
+Wild, M., Folini, D., Schär, C., Loeb, N., Dutton, E. G., & König-Langlo, G. (2013). The global energy balance from a surface perspective. Climate Dynamics, 40(11–12), 3107–3134. https://doi.org/10.1007/s00382-012-1569-8
 
 Williams, D. M., & Kasting, J. F. (1997). Habitable planets with high obliquities. Icarus, 129(1), 254–267. https://doi.org/10.1006/icar.1997.5759
 

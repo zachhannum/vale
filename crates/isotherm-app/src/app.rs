@@ -44,7 +44,8 @@ pub use desktop::{
 pub use month_bar::{COMPACT_MONTH_BAR, MONTH_BAR, MONTH_BAR_HEIGHT, MONTH_KNOB, month_bar_width};
 pub use panels::{
     ABSORBED, ALL_CLASSES, CHART, DIM, ENERGY_BALANCE, FEWER_CLASSES, GLOBAL_MEAN, HEIGHT, MARKER,
-    NO_VALUE, OUTGOING, PLACE, Panel, RIVERS, STRIPES, duration_text, first_dock, layer_control,
+    NO_VALUE, OUTGOING, PLACE, Panel, RIVERS, STRIPES, TIME_MODEL, TIME_PER_YEAR, duration_text,
+    first_dock, layer_control,
 };
 pub use presets_card::PRESET_HIGHLIGHT;
 pub use rail::RAIL_WIDTH;
@@ -267,8 +268,13 @@ pub struct IsothermApp {
     pub headless: bool,
     /// The system asks for less motion.
     pub reduce_motion: bool,
-    /// The maps of the run that the globe shows.
+    /// The maps of the run or of the diagnostic climate that the globe
+    /// shows.
     maps: Option<Maps>,
+    /// The maps of the run while the globe shows the diagnostic climate.
+    run_maps: Option<Maps>,
+    /// The diagnostic climate.
+    pub diag: crate::diagnostic::Diagnostic,
     /// The count of the calls of `set_maps`.
     maps_generation: u64,
     pub explore: Explore,
@@ -449,6 +455,8 @@ impl IsothermApp {
             shown_sheet: None,
             camera: None,
             maps: None,
+            run_maps: None,
+            diag: Default::default(),
             maps_generation: 0,
             explore: Explore::default(),
             overlay_shown: None,
@@ -618,12 +626,19 @@ impl IsothermApp {
             .sim
             .as_mut()
             .and_then(Simulation::take_maps);
-        if let Some(maps) = news {
-            self.set_maps(Some(maps));
-            // The picture of a run that ended shows its classes.
-            if !self.running() {
-                self.save_thumbnail();
-            }
+        let Some(maps) = news else {
+            return;
+        };
+        // The maps of a run wait while the diagnostic climate applies.
+        if self.diagnostic_applies() {
+            self.run_maps = Some(maps);
+            return;
+        }
+        self.run_maps = None;
+        self.set_maps(Some(maps));
+        // The picture of a run that ended shows its classes.
+        if !self.running() {
+            self.save_thumbnail();
         }
     }
 
@@ -649,7 +664,111 @@ impl IsothermApp {
         };
         let building = self.take_finishing();
         self.take_maps();
-        running || building
+        let computing = self.update_diagnostic();
+        running || building || computing
+    }
+
+    /// The diagnostic climate is on, and it applies to the world.
+    pub fn diagnostic_applies(&self) -> bool {
+        self.diag.enabled && crate::diagnostic::applies(&self.doc.world)
+    }
+
+    /// The key of the settings of the world on the grid of the run.
+    fn key(&self) -> u64 {
+        self.doc.settings_key(self.grid)
+    }
+
+    /// Takes the result of the worker of the diagnostic climate, shows the
+    /// result for the settings while no run is current, and starts a
+    /// computation for the settings if there is no result for them. In a
+    /// window, a computation starts when no slider moves and the settings
+    /// did not change for [`crate::diagnostic::SETTLE`]. With no window, it
+    /// runs at once. True while a computation runs or waits.
+    pub fn update_diagnostic(&mut self) -> bool {
+        use crate::diagnostic::{compute, finished_size, refinish};
+        if let Some(computed) = self.diag.take() {
+            self.diag.keep(computed);
+        }
+        if !self.diagnostic_applies() {
+            // The maps of the run come back on a planet with only the run.
+            if self.diag.shown.is_some() {
+                let maps = self.run_maps.take();
+                self.set_maps(maps);
+            }
+            return self.diag.busy();
+        }
+        let key = self.key();
+        if self.diag.busy() || self.diag.failed == Some(key) {
+            return self.diag.busy();
+        }
+        let finishing = self.finishing_or_last();
+        let building = self.finishings.building.is_some();
+        if let Some(result) = self.diag.result(key).cloned() {
+            let size = finishing.as_ref().map(|f| f.size());
+            if finished_size(&result) != size && !(size.is_none() && building) {
+                // The finishing step of the quality setting.
+                if self.threaded {
+                    self.diag
+                        .spawn(key, move || refinish(&result, finishing.as_deref()));
+                    return true;
+                }
+                self.diag.keep(refinish(&result, finishing.as_deref()));
+                self.show_diagnostic(key);
+            } else if self.diag.shown != Some(key) {
+                self.show_diagnostic(key);
+            }
+            return false;
+        }
+        if !self.threaded {
+            let computed = compute(&self.doc.world, self.grid, key, finishing.as_deref());
+            self.diag.keep(computed);
+            self.show_diagnostic(key);
+            return false;
+        }
+        let moving = self.planet_start.is_some() || self.sea_start.is_some();
+        if !self.diag.settled(key) || moving {
+            return true;
+        }
+        let (world, grid) = (self.doc.world.copy(), self.grid);
+        self.diag.spawn(key, move || {
+            compute(&world, grid, key, finishing.as_deref())
+        });
+        true
+    }
+
+    /// Shows the diagnostic climate for `key`. The maps of the run wait.
+    fn show_diagnostic(&mut self, key: u64) {
+        let Some(result) = self.diag.result(key) else {
+            return;
+        };
+        let maps = result.maps.clone();
+        if self.diag.shown.is_none() {
+            self.run_maps = self.maps.take();
+        }
+        self.set_maps(Some(maps));
+        self.diag.shown = Some(key);
+        self.save_thumbnail();
+    }
+
+    /// Computes the diagnostic climate of the world on the grid of face
+    /// size `face_size` with no window, shows it, and gives the time of
+    /// each stage as text.
+    pub fn diagnostic(&mut self, face_size: usize) -> Result<String, String> {
+        self.grid = face_size;
+        self.diag.enabled = true;
+        if !self.diagnostic_applies() {
+            return Err("The diagnostic climate does not apply to this world.".to_owned());
+        }
+        self.update_diagnostic();
+        let result = self.diag.result(self.key());
+        Ok(crate::diagnostic::times_text(
+            result.ok_or("The diagnostic climate has no result.")?,
+        ))
+    }
+
+    /// The diagnostic climate shows, and the settings changed after it.
+    pub fn diagnostic_out_of_date(&self) -> Option<bool> {
+        self.diag.shown.map(|key| key != self.key())
     }
 
     /// Notes a save to the world file, or shows its error.
@@ -706,6 +825,15 @@ impl IsothermApp {
             .sim
             .as_ref()
             .map_or(0, Simulation::step_count);
+        if self.diagnostic_applies() {
+            let key = self.key();
+            if self.diag.result(key).is_some() {
+                return CapsuleState::Ready;
+            }
+            if self.diag.failed != Some(key) {
+                return CapsuleState::Computing;
+            }
+        }
         CapsuleState::of(self.phase(), step, self.stale())
     }
 
@@ -722,7 +850,12 @@ impl IsothermApp {
         sim.set_finishing(self.finishing_or_last());
         sim.resume();
         self.run.borrow_mut().sim = Some(sim);
-        self.set_maps(None);
+        self.run_maps = None;
+        // The diagnostic climate of the settings shows until the first
+        // year of the run ends.
+        if self.diag.shown != Some(key) {
+            self.set_maps(None);
+        }
     }
 
     /// Discards the run and starts again from year 0.
@@ -766,7 +899,7 @@ impl IsothermApp {
         match self.capsule() {
             CapsuleState::Preparing | CapsuleState::Running(_) => self.pause(),
             CapsuleState::Paused(_) => self.play(),
-            CapsuleState::Stable(_) => {}
+            CapsuleState::Stable(_) | CapsuleState::Computing | CapsuleState::Ready => {}
             CapsuleState::NoRun | CapsuleState::OutOfDate | CapsuleState::Failed => {
                 self.start_run()
             }
@@ -890,25 +1023,34 @@ impl IsothermApp {
         Ok(text)
     }
 
-    /// The checks of the last run against observations, the Köppen score,
-    /// or both, as a report, and the checks that fail. The report of the
-    /// checks ends with the diagnosis of the errors by region and cell.
-    /// Writes the files of [`crate::checks`] to `dir`, with `run_text`, the
-    /// text of the run, at the start of the report.
+    /// The checks of the shown maps against observations, the Köppen
+    /// score, or both, as a report, and the checks that fail against the
+    /// last values of `source`. The report of the checks ends with the
+    /// diagnosis of the errors by region and cell. Writes the files of
+    /// [`crate::checks`] to `dir`, with `run_text`, the text of the run or
+    /// of the diagnostic climate, at the start of the report.
     pub fn score(
         &self,
+        source: isotherm_sim::observations::Source,
         with_checks: bool,
         with_koppen: bool,
         run_text: &str,
         dir: &Path,
     ) -> Result<(String, Vec<String>), String> {
         use isotherm_sim::observations::{
-            Reference, RunMeans, checks, checks_tsv, diagnose, diagnose_report, failures, koppen,
-            koppen_report, last_values, radiation_checks, report, speeds, speeds_report,
+            Reference, RunMeans, Source, checks, checks_tsv, diagnose, diagnose_report, failures,
+            koppen, koppen_report, last_values, radiation_checks, report, speeds, speeds_report,
             speeds_tsv, update_last_values, write_cells, write_grid,
         };
         let maps = self.maps().ok_or("The run is shorter than one year.")?;
         let reference = Reference::earth(self.grid)?;
+        let state = match source {
+            Source::Run => match self.run.borrow_mut().sim.as_mut() {
+                Some(sim) => Some(sim.snapshot()?),
+                None => None,
+            },
+            Source::Diagnostic => None,
+        };
         let grid = isotherm_sim::Grid::new(self.grid);
         let land = isotherm_sim::land_cells(&self.doc.world, &grid);
         let height = isotherm_sim::cell_heights(&self.doc.world, &grid);
@@ -940,16 +1082,11 @@ impl IsothermApp {
             fine: Some(&fine),
             finished,
         };
-        let state = self
-            .run
-            .borrow_mut()
-            .sim
-            .as_mut()
-            .ok_or("The app has no run.")?
-            .snapshot()?;
         let mut checks = if with_checks {
             let mut all = checks(&run, &reference)?;
-            all.extend(radiation_checks(state.clear.radiation));
+            if let Some(state) = &state {
+                all.extend(radiation_checks(state.clear.radiation));
+            }
             all
         } else {
             Vec::new()
@@ -960,8 +1097,10 @@ impl IsothermApp {
             checks.extend(score.checks.iter().cloned());
             text.push(koppen_report(&score));
         }
-        let last = last_values(self.grid)?;
-        update_last_values(self.grid, &checks)?;
+        let last = last_values(source, self.grid)?;
+        if state.is_some() || source == Source::Diagnostic {
+            update_last_values(source, self.grid, &checks)?;
+        }
         text.insert(0, report(&checks, &last));
         if with_checks {
             text.push(String::new());
@@ -980,8 +1119,10 @@ impl IsothermApp {
             crate::checks::write(dir, "speeds.tsv", &speeds_tsv(&speeds(&run, &reference)?))?;
         }
         crate::checks::write(dir, "report.txt", &format!("{run_text}\n{text}\n"))?;
-        crate::checks::write(dir, "years.tsv", &crate::checks::years_tsv(&state.years))?;
-        crate::checks::write_world(dir, &self.doc, state)?;
+        if let Some(state) = state {
+            crate::checks::write(dir, "years.tsv", &crate::checks::years_tsv(&state.years))?;
+            crate::checks::write_world(dir, &self.doc, state)?;
+        }
         let mut failed = failures(&checks, &last);
         if last.is_empty() {
             failed.push(format!("There are no last values at grid {}.", self.grid));
@@ -1164,7 +1305,8 @@ impl IsothermApp {
         app.state_dir = state.map(Path::to_path_buf);
         app.open_section = args.section;
         // A run with no window does not depend on the memory of the machine.
-        let quality = (args.quality).or(args.run_years.map(|_| memory::DEFAULT_QUALITY));
+        let scored = args.run_years.is_some() || args.scores();
+        let quality = (args.quality).or(scored.then_some(memory::DEFAULT_QUALITY));
         if let Some(quality) = quality {
             if !app.qualities.contains(&quality) {
                 app.qualities.push(quality);
@@ -1426,6 +1568,8 @@ impl IsothermApp {
         self.run.borrow_mut().sim = sim;
         self.set_work(work);
         self.set_maps(None);
+        self.run_maps = None;
+        self.diag.clear();
         self.finishings = Finishings::default();
         self.quality = saved_quality(&self.doc, &self.qualities);
         self.refinish();
@@ -1476,6 +1620,7 @@ impl IsothermApp {
     /// Sets the maps that the globe shows.
     pub fn set_maps(&mut self, maps: Option<Maps>) {
         self.maps = maps;
+        self.diag.shown = None;
         self.maps_generation += 1;
     }
 

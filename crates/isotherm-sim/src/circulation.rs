@@ -473,6 +473,12 @@ impl Circulation {
         &self.upwelling
     }
 
+    /// The rate of the downwelling out of the surface layer of each cell,
+    /// in 1/s of the deep layer.
+    pub fn downwelling(&self) -> &[f64] {
+        &self.downwelling
+    }
+
     /// The rate of the inflow of the return flow into the deep layer of
     /// each cell through each edge, in 1/s of the deep layer, and the rate
     /// of the downwelling into it.

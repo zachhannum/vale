@@ -109,7 +109,7 @@ fn a_tab_of_the_dock_shows_its_panel_and_the_dock_button_hides_the_dock() {
     assert_eq!(h.state().dock_tab, Panel::Layers);
     let chart = |h: &H| h.state().cards.iter().any(|(id, _)| *id == CHART);
     assert!(!chart(&h));
-    h.get_by_label(&dock_tab(Panel::Run)).click();
+    h.get_by_label(&dock_tab(Panel::Model)).click();
     h.run_steps(3);
     assert!(chart(&h));
     h.get_by_label(DOCK).click();
