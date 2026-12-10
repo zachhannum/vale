@@ -5710,6 +5710,7 @@ fn hotspot_spec() -> Hotspot {
         reefs: true,
         spacing: 1.0,
         age_progression: true,
+        chain_age_myr: 3.0,
         world_km: 6371.0,
         seed: 7,
         limits: Limits::default(),
@@ -5754,12 +5755,19 @@ fn gpu_hotspot_matches_cpu_for_a_stroke() {
 fn gpu_hotspot_matches_cpu_without_age_progression() {
     let start = deep_floor(1024);
     let places = [(-25.0, 10.0), (-5.0, -2.0), (10.0, 4.0)];
-    let spec = Hotspot {
-        age_progression: false,
-        ..hotspot_spec()
-    };
-    let run = ridge_run(&start, spec, &places, false, true);
-    assert_hotspot("no age progression", &run, &[0]);
+    for chain_age_myr in [3.0, 20.0] {
+        let spec = Hotspot {
+            age_progression: false,
+            chain_age_myr,
+            ..hotspot_spec()
+        };
+        let run = ridge_run(&start, spec, &places, false, true);
+        assert_hotspot(
+            &format!("no age progression at {chain_age_myr}"),
+            &run,
+            &[0],
+        );
+    }
 }
 
 #[test]

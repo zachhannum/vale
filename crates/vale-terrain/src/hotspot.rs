@@ -48,6 +48,11 @@ pub const HOTSPOT_HEIGHT_RANGE: (f64, f64) = (-4000.0, 9000.0);
 pub const HOTSPOT_SPACING: f64 = 1.0;
 pub const HOTSPOT_SPACING_RANGE: (f64, f64) = (0.5, 3.0);
 
+/// The default age of a non-age-progressive chain in millions of years, and
+/// the range of the setting.
+pub const HOTSPOT_CHAIN_AGE_MYR: f64 = 3.0;
+pub const HOTSPOT_CHAIN_AGE_RANGE: (f64, f64) = (0.0, 50.0);
+
 /// The default plate speed in millimeters per year, and the range of the
 /// setting.
 pub const HOTSPOT_SPEED_MM: f64 = 90.0;
@@ -75,10 +80,6 @@ const RATIO_RANGE: (f64, f64) = (0.05, 0.2);
 /// line with a spread of `FLOOR_SMOOTH` mean distances.
 const FLOOR_ACROSS: f64 = 0.5;
 const FLOOR_SMOOTH: f64 = 1.5;
-
-/// The plate speed of a non-age-progressive chain, in radians per million
-/// years, so that each place of the line has age 0.
-const FLAT_SPEED: f64 = 1e30;
 
 /// The height of the swell over the hotspot, in meters (Crough 1983).
 const SWELL_M: f64 = 1000.0;
@@ -300,9 +301,11 @@ pub struct Hotspot {
     pub reefs: bool,
     /// Whether the age of the volcanoes grows along the line with the plate
     /// speed. If not, the chain is non-age-progressive, as the Cameroon
-    /// Line is: all volcanoes are fully grown, with no erosion and no
-    /// sinking, on the full swell, and the plate speed has no effect.
+    /// Line is: each volcano and each place of the line has the age
+    /// `chain_age_myr`, and the plate speed has no effect.
     pub age_progression: bool,
+    /// The age of a non-age-progressive chain, in millions of years.
+    pub chain_age_myr: f64,
     /// The radius of the world, in kilometers.
     pub world_km: f64,
     /// The seed of the chain.
@@ -319,9 +322,11 @@ pub(crate) struct Chain {
     pub floor_age: f64,
     /// The hotspot heats the plate to the depth of floor of this age.
     pub reset_age: f64,
-    /// The plate speed, in radians per million years. It is `FLAT_SPEED`
-    /// in a non-age-progressive chain.
+    /// The plate speed, in radians per million years.
     pub speed: f64,
+    /// The age of each place of a non-age-progressive chain, in millions of
+    /// years.
+    pub chain_age: Option<f64>,
     /// The seed of the chain, with the place of the hotspot in it.
     pub seed: u32,
     pub volcanoes: Vec<Volcano>,
@@ -368,6 +373,13 @@ impl Deref for HotspotPlan {
 }
 
 impl Chain {
+    /// The age of the place `to_end` radians along the line from its end,
+    /// in millions of years.
+    pub fn age_at(&self, to_end: f64) -> f64 {
+        self.chain_age
+            .unwrap_or_else(|| to_end.max(0.0) / self.speed)
+    }
+
     /// The height of the swell over the line at an age in millions of
     /// years, in meters. The heated plate sinks by the GDH1 curve, and the
     /// swell ends where it is as deep as the floor around it.
@@ -407,6 +419,9 @@ impl HotspotLine {
             spacing: spec
                 .spacing
                 .clamp(HOTSPOT_SPACING_RANGE.0, HOTSPOT_SPACING_RANGE.1),
+            chain_age_myr: spec
+                .chain_age_myr
+                .clamp(HOTSPOT_CHAIN_AGE_RANGE.0, HOTSPOT_CHAIN_AGE_RANGE.1),
             world_km: spec.world_km.max(1.0),
             ..spec
         };
@@ -467,7 +482,8 @@ impl HotspotLine {
         let km = spec.world_km;
         let length = line.length();
         let flat = !spec.age_progression;
-        let speed = if flat { FLAT_SPEED } else { spec.speed_mm / km };
+        let speed = spec.speed_mm / km;
+        let chain_age = flat.then_some(spec.chain_age_myr);
         // The line reaches as far as the swell.
         let r = line.radius();
         let elevation = map.elevation();
@@ -477,6 +493,7 @@ impl HotspotLine {
             floor_age: 0.0,
             reset_age: 0.0,
             speed,
+            chain_age,
             seed: spec.seed,
             volcanoes: Vec::new(),
             ages: Vec::new(),
@@ -719,7 +736,7 @@ impl HotspotLine {
                 scale(axis, turn.cos()),
                 scale(cross(center, axis), turn.sin()),
             );
-            let age = if flat { GROW_MYR } else { site.s / speed };
+            let age = chain.age_at(site.s);
             let reach = REACH * r - a.abs() - 2.0 * step;
             let seed = hash(k as u32, spec.seed, SALT_SHAPE, 0);
             let load_age = (chain.floor_age - age).max(0.0);
@@ -921,11 +938,15 @@ impl HotspotLine {
         }
     }
 
-    /// The age of the place at a distance along the line, in millions of
-    /// years.
-    #[cfg(test)]
-    fn age(&self, u: f64) -> f64 {
-        (self.line.length() - u).max(0.0) * self.spec.world_km / self.spec.speed_mm
+    /// The age of the place at a distance `u` along the line, in millions
+    /// of years. Each place of a non-age-progressive chain has the age of
+    /// the chain.
+    pub fn age(&self, u: f64) -> f64 {
+        if self.spec.age_progression {
+            (self.line.length() - u).max(0.0) * self.spec.world_km / self.spec.speed_mm
+        } else {
+            self.spec.chain_age_myr
+        }
     }
 }
 
@@ -948,13 +969,21 @@ impl HotspotPlan {
     }
 
     /// The depth of the floor at the end of the line in meters, the reset
-    /// age, the plate speed in radians per million years, and the seed of
-    /// the chain.
+    /// age, the plate speed in radians per million years, the seed of the
+    /// chain, and the age of a non-age-progressive chain or -1.
     #[cfg(feature = "gpu")]
-    pub(crate) fn swell_numbers(&self) -> (f64, f64, f64, u32) {
-        self.chain.as_ref().map_or((0.0, 0.0, 1.0, 0), |chain| {
-            (chain.floor_depth, chain.reset_age, chain.speed, chain.seed)
-        })
+    pub(crate) fn swell_numbers(&self) -> (f64, f64, f64, u32, f64) {
+        self.chain
+            .as_ref()
+            .map_or((0.0, 0.0, 1.0, 0, -1.0), |chain| {
+                (
+                    chain.floor_depth,
+                    chain.reset_age,
+                    chain.speed,
+                    chain.seed,
+                    chain.chain_age.unwrap_or(-1.0),
+                )
+            })
     }
 
     /// The level of a texel at unit direction `p` with level `start` from
@@ -964,7 +993,7 @@ impl HotspotPlan {
         let Some(chain) = &self.chain else {
             return start;
         };
-        let age = (self.line.length - at.u).max(0.0) / chain.speed;
+        let age = chain.age_at(self.line.length - at.u);
         let elevation = chain.elevation;
         let part = chain.swell_part(p, at.across, at.past, self.line.radius);
         let swell = chain.swell_m(age) * part / elevation.meters_per_level();
@@ -1079,7 +1108,6 @@ fn erode_with(
         floor: limits.floor.max(sea),
         ..limits
     });
-    let speed = plan.chain.as_ref().map_or(1.0, |chain| chain.speed);
     let ages: Vec<Cell<f64>> = erosion.levels().iter().map(|_| Cell::new(0.0)).collect();
     let sides: Vec<Cell<f64>> = erosion.levels().iter().map(|_| Cell::new(1.0)).collect();
     let rain = erosion.rain();
@@ -1090,7 +1118,11 @@ fn erode_with(
     };
     erosion.lift_cells(brushes, |i, dir, now| match plan.line.place(dir) {
         LinePlace::On(at) => {
-            ages[i].set((plan.line.length - at.u).max(0.0) / speed);
+            let age = plan
+                .chain
+                .as_ref()
+                .map_or(0.0, |c| c.age_at(plan.line.length - at.u));
+            ages[i].set(age);
             // The side of the nearest island that the cell is on.
             let near = (brushes.iter()).min_by(|a, b| {
                 (angle(a.center, dir) / a.radius).total_cmp(&(angle(b.center, dir) / b.radius))
@@ -1582,6 +1614,7 @@ mod tests {
             spacing: HOTSPOT_SPACING,
             reefs: false,
             age_progression: true,
+            chain_age_myr: HOTSPOT_CHAIN_AGE_MYR,
             world_km: KM,
             seed: 7,
             limits: Limits::default(),
@@ -1911,10 +1944,52 @@ mod tests {
         let (slow, slow_map) = chain(30.0);
         let (fast, fast_map) = chain(150.0);
         assert!(slow.ages.len() > 10, "{}", slow.ages.len());
-        assert!(slow.ages.iter().all(|&a| a == slow.ages[0]));
+        assert!(slow.ages.iter().all(|&a| a == HOTSPOT_CHAIN_AGE_MYR));
         assert_eq!(slow.ages, fast.ages);
         assert_eq!(slow.heights_m, fast.heights_m);
         assert_same(&slow_map, &fast_map);
+    }
+
+    #[test]
+    fn the_chain_age_goes_inside_its_range() {
+        let age = |chain_age_myr: f64| {
+            let spec = Hotspot {
+                chain_age_myr,
+                ..spec()
+            };
+            HotspotLine::new(spec, N).spec().chain_age_myr
+        };
+        assert_eq!(age(-1.0), HOTSPOT_CHAIN_AGE_RANGE.0);
+        assert_eq!(age(80.0), HOTSPOT_CHAIN_AGE_RANGE.1);
+        assert_eq!(age(12.0), 12.0);
+    }
+
+    #[test]
+    fn a_non_age_progressive_chain_erodes() {
+        let spec = Hotspot {
+            age_progression: false,
+            chain_age_myr: 3.0,
+            ..spec()
+        };
+        let mut a = line(spec, N, -6.0, 6.0, 1.0);
+        let mut b = line(spec, N, -6.0, 6.0, 1.0);
+        let eroded = lay_eroded(&mut a, N, 1.0);
+        let plain = lay_eroded(&mut b, N, 0.0);
+        let sea = test_level(0.0);
+        let (mut land, mut lowered) = (0, 0);
+        for face in 0..FACES {
+            for y in (0..N as i64).step_by(2) {
+                for x in (0..N as i64).step_by(2) {
+                    let (p, e) = (plain.get(face, x, y), eroded.get(face, x, y));
+                    if p > sea {
+                        land += 1;
+                        lowered += usize::from(e < p);
+                    }
+                }
+            }
+        }
+        assert!(land > 100, "{land}");
+        assert!(lowered > land / 10, "{lowered} of {land}");
     }
 
     #[test]

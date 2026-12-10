@@ -659,6 +659,7 @@ fn paint_hotspot(painted: &mut Painted, seed: u32, start: V3, end: V3, length_km
         reefs: false,
         spacing: HOTSPOT_SPACING,
         age_progression: true,
+        chain_age_myr: 3.0,
         world_km: EARTH_KM,
         seed,
         limits: Limits::default(),

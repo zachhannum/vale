@@ -405,7 +405,8 @@ struct RidgeUniforms {
     /// scars along one brush radius as the piece length, the width as
     /// `crest`, and the drop as `level`. Its `radius` is the radius of the
     /// line, its `segment` is the brush radius, and its slot of the
-    /// volcanoes holds the levels of the sides of each segment.
+    /// volcanoes holds the levels of the sides of each segment. A hotspot
+    /// pass has the age of a non-age-progressive chain as the height, or -1.
     range_height: f32,
     range_spacing: f32,
     range_piece: f32,
@@ -2210,7 +2211,7 @@ impl GpuHeightmap {
         // The cell of the distances along the line is the brush radius.
         let cell = plan.radius;
         let length_cell = (plan.length / cell + 0.5).floor();
-        let (depth, reset, speed, seed) = plan.swell_numbers();
+        let (depth, reset, speed, seed, chain_age) = plan.swell_numbers();
         let header = RidgeUniforms {
             length: [
                 length_cell as f32,
@@ -2224,6 +2225,7 @@ impl GpuHeightmap {
             offset: reset as f32,
             spread: speed as f32,
             seed,
+            range_height: chain_age as f32,
             ..bytemuck::Zeroable::zeroed()
         };
         let floats = plan.floats();

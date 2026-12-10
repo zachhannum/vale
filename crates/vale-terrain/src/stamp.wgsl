@@ -5337,10 +5337,14 @@ fn hotspot_join(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
 // The level of a texel of a hotspot track, from its level from before the
 // stroke. The steps are those of `HotspotPlan::level_of`. The header has
 // the depth of the floor at the end of the line as `crest`, the reset age as
-// `offset`, the plate speed as `spread`, and the seed of the chain as `seed`.
+// `offset`, the plate speed as `spread`, the seed of the chain as `seed`,
+// and the age of a non-age-progressive chain as `range_height`, or -1.
 fn hotspot_level(at: RidgePoint, p: vec3<f32>, start: f32) -> f32 {
     let to_end = (ridge.length.x - at.cell) * ridge.segment + (ridge.length.y - at.rest);
-    let age = max(to_end, 0.0) / ridge.spread;
+    var age = max(to_end, 0.0) / ridge.spread;
+    if ridge.range_height >= 0.0 {
+        age = ridge.range_height;
+    }
     // The steps of `Chain::swell_part`.
     let w = line_wander(p, HOTSPOT_SWELL_SIZE * ridge.radius, ridge.seed ^ HOTSPOT_SALT_SWELL);
     let across = at.across / ridge.radius - HOTSPOT_SWELL_SHIFT * w.z;
