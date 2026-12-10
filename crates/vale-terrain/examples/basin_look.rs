@@ -15,7 +15,10 @@
 //! (40), `EROSION`, `AGE`, `LAKES`, and `RIVER_CUT` from 0 to 1 (0.5, 0.5,
 //! 0, 0.3). `UPLIFT` set to 0 turns off the uplift. `ZOOM` shows the middle
 //! of the band at that many times the scale. `RIVER`
-//! set to 1 adds a drawn river along the middle of the band. `N` sets the
+//! set to 1 adds a drawn river along the middle of the band. `FLOW` set to
+//! 1 shows the flow of the water on the new ground in place of the change:
+//! green streams reach the sea, red streams leave the area at its side, and
+//! pink ground holds the water of a pit more than 0.5 m deep. `N` sets the
 //! face size, and `OUT` sets the path.
 
 use std::path::PathBuf;
@@ -138,7 +141,7 @@ fn main() {
     }
 
     let (w, h) = (360usize, 520usize);
-    let px_km = 0.11 / var("ZOOM", 1.0);
+    let px_km = var("PX", 0.11) / var("ZOOM", 1.0);
     let (west, north) = (-0.5 * w as f64 * px_km, 11.4 + 0.5 * h as f64 * px_km);
     let at = |map: &Heightmap, x: usize, y: usize| {
         let p = dir(west + x as f64 * px_km, north - y as f64 * px_km);
@@ -208,6 +211,17 @@ fn main() {
         let oy = gap + row as u32 * (h as u32 + gap);
         draw(&mut img, &map, gap, oy);
         draw(&mut img, &after, 2 * gap + w as u32, oy);
+        if var("FLOW", 0.0) > 0.0 {
+            flow(
+                &mut img,
+                &|x, y| at(&after, x, y),
+                &inside,
+                (w, h),
+                3 * gap + 2 * w as u32,
+                oy,
+            );
+            continue;
+        }
         // The change: red where the ground goes down, blue where it goes
         // up, full at `CHANGE` meters (20).
         let full = var("CHANGE", 20.0);
@@ -263,4 +277,102 @@ fn color(m: f64) -> [f64; 3] {
         }
     }
     stops[stops.len() - 1].1
+}
+
+/// Draws the streams on a grid of heights. A flood from the sea and from
+/// the ground outside the area gives the path of the water, so the water
+/// crosses flats, and a pit fills to its rim. Magenta marks the water of a
+/// pit more than 0.5 m deep.
+fn flow(
+    img: &mut RgbImage,
+    height: &dyn Fn(usize, usize) -> f64,
+    inside: &dyn Fn(usize, usize) -> bool,
+    (w, h): (usize, usize),
+    ox: u32,
+    oy: u32,
+) {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let z: Vec<f64> = (0..w * h).map(|i| height(i % w, i / w)).collect();
+    const NONE: usize = usize::MAX;
+    let key = |v: f64| (v * 1000.0) as i64;
+    let mut receiver = vec![NONE; w * h];
+    let mut full = z.clone();
+    let mut done = vec![false; w * h];
+    // 0: the sea, 1: the side of the area.
+    let mut end = vec![0u8; w * h];
+    let mut heap = BinaryHeap::new();
+    let mut count = 0u64;
+    for i in 0..w * h {
+        let (x, y) = (i % w, i / w);
+        let border = x == 0 || y == 0 || x == w - 1 || y == h - 1;
+        if z[i] < 0.0 || !inside(x, y) || border {
+            done[i] = true;
+            end[i] = if z[i] < 0.0 { 0 } else { 1 };
+            heap.push(Reverse((key(full[i]), count, i)));
+            count += 1;
+        }
+    }
+    let mut order = Vec::new();
+    while let Some(Reverse((_, _, i))) = heap.pop() {
+        order.push(i);
+        let (x, y) = ((i % w) as i64, (i / w) as i64);
+        for (dx, dy) in [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (1, -1),
+            (-1, 1),
+            (-1, -1),
+        ] {
+            let (u, v) = (x + dx, y + dy);
+            if u < 0 || v < 0 || u >= w as i64 || v >= h as i64 {
+                continue;
+            }
+            let j = v as usize * w + u as usize;
+            if done[j] {
+                continue;
+            }
+            done[j] = true;
+            full[j] = z[j].max(full[i]);
+            receiver[j] = i;
+            end[j] = end[i];
+            heap.push(Reverse((key(full[j]), count, j)));
+            count += 1;
+        }
+    }
+    let mut water = vec![1.0f64; w * h];
+    for &i in order.iter().rev() {
+        if receiver[i] != NONE {
+            water[receiver[i]] += water[i];
+        }
+    }
+    for i in 0..w * h {
+        let (x, y) = (i % w, i / w);
+        let mut c = if z[i] < 0.0 {
+            [225, 235, 248]
+        } else {
+            [255, 255, 255]
+        };
+        if inside(x, y) && z[i] >= 0.0 {
+            if full[i] - z[i] > 0.5 {
+                c = [240, 190, 240];
+            }
+            let t = ((water[i].log2() - 5.0) / 6.0).clamp(0.0, 1.0);
+            if t > 0.0 {
+                let color = if end[i] == 0 {
+                    [0.0, 140.0, 60.0]
+                } else {
+                    [220.0, 30.0, 30.0]
+                };
+                c = color.map(|v| (255.0 + (v - 255.0) * (0.3 + 0.7 * t)) as u8);
+            }
+        }
+        if inside(x, y) != inside(x + 1, y) {
+            c = [0, 0, 0];
+        }
+        img.put_pixel(ox + x as u32, oy + y as u32, Rgb(c));
+    }
 }
