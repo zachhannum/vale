@@ -1321,6 +1321,13 @@ fn trace_river(
         erosion.set_rain(spec.rain);
         erosion.cell_rain()
     };
+    // The sea next to the area. If the area touches the sea, the river ends
+    // at the sea.
+    let sea = f64::from(map.elevation().sea_level());
+    let coast: Vec<usize> = (0..count)
+        .filter(|&i| !area[i] && levels[i] < sea)
+        .filter(|&i| (window.neighbors(i).iter()).any(|&j| j != NONE && area[j as usize]))
+        .collect();
     // The receiver and the water of each cell of the area, and the water
     // that each cell outside the area takes from it, from a flood from the
     // cells next to the area.
@@ -1379,9 +1386,15 @@ fn trace_river(
                 r => exits[r as usize] += water[i],
             }
         }
-        let outlet = (0..count)
-            .filter(|&i| exits[i] > 0.0)
-            .max_by(|&a, &b| exits[a].total_cmp(&exits[b]));
+        let outlet = if coast.is_empty() {
+            (0..count)
+                .filter(|&i| exits[i] > 0.0)
+                .max_by(|&a, &b| exits[a].total_cmp(&exits[b]))
+        } else {
+            coast.iter().copied().max_by(|&a, &b| {
+                (exits[a].total_cmp(&exits[b])).then(surface[b].total_cmp(&surface[a]))
+            })
+        };
         (receiver, water, exits, outlet, filled)
     };
     let (_, _, _, outlet, _) = drain(&surface, None);
@@ -3433,6 +3446,29 @@ mod tests {
         let &outlet = net.chains[0].last().unwrap();
         let (lon, _) = dir_to_lonlat(net.window.cell_dir(outlet % side, outlet / side));
         assert!((lon - 12.0).abs() < 1.0, "the outlet is at {lon}");
+    }
+
+    #[test]
+    fn a_traced_river_ends_at_the_sea_for_each_seed() {
+        let map = coast();
+        // An outline across the coast, with no drawn river.
+        let ring: Vec<V3> = (0..120)
+            .map(|k| {
+                let a = k as f64 / 120.0 * std::f64::consts::TAU;
+                lonlat_to_dir(10.0 + 4.0 * a.cos(), 2.4 * a.sin())
+            })
+            .collect();
+        for seed in 0..12 {
+            let line = BasinLine::new(spec(4.0, seed), &[ring.clone()], N);
+            let net = basin(&map, &line).net.unwrap();
+            let side = net.window.cells;
+            let &outlet = net.chains[0].last().unwrap();
+            let (lon, _) = dir_to_lonlat(net.window.cell_dir(outlet % side, outlet / side));
+            assert!(
+                (lon - 12.0).abs() < 1.0,
+                "seed {seed}: the outlet is at {lon}"
+            );
+        }
     }
 
     #[test]
