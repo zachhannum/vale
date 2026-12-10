@@ -11,7 +11,6 @@ mod abyssal;
 mod area;
 mod bands;
 mod basin;
-#[cfg_attr(not(test), allow(dead_code))]
 mod basin_evolve;
 mod channel;
 mod cube;
