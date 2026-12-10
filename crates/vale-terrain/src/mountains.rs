@@ -136,22 +136,17 @@ const RELIEF: f64 = 1.0;
 const BROAD: f64 = 0.3;
 /// The radius of the low ground of the region, in `SIZE_KM`.
 const LOW: f64 = 0.6;
-/// The least relief over the low ground of the region, as a part of the
-/// height setting, where the ground is near the setting or above it.
-const LEAST_RELIEF: f64 = 0.2;
-/// The highest relief over the low ground of the region, as a part of the
-/// distance from the low ground to the top of the elevation range.
+/// The highest relief over the outlet ground, as a part of the distance
+/// from the outlet ground to the top of the elevation range.
 const MOST_RELIEF: f64 = 0.98;
 /// The reach of the mean of the outlet ground, in `SIZE_KM`.
 const REST: f64 = 0.15;
 
-/// The relief of the mountains over the outlet ground `rest_m`, so that
-/// the peaks are near the height setting `height_m` above sea level and
-/// below the top `top_m` of the elevation range.
-fn relief_of(height_m: f64, top_m: f64, rest_m: f64) -> f64 {
-    (height_m - rest_m)
-        .max(LEAST_RELIEF * height_m)
-        .min(most_relief(top_m, rest_m))
+/// The relief of the mountains over the outlet ground `rest_m`: the
+/// relief setting `relief_m`, so that the peaks stay below the top `top_m`
+/// of the elevation range.
+fn relief_of(relief_m: f64, top_m: f64, rest_m: f64) -> f64 {
+    relief_m.min(most_relief(top_m, rest_m))
 }
 
 fn most_relief(top_m: f64, rest_m: f64) -> f64 {
@@ -422,7 +417,8 @@ pub struct MountainArea {
     /// and the seed are fixed to it, so more paint changes only the
     /// mountains near the new paint.
     pub anchor: V3,
-    /// The height of the highest peaks above sea level, in meters.
+    /// The relief of the highest peaks over the ground where their rivers
+    /// leave the area, in meters.
     pub height_m: f64,
     /// The radius of the world, in kilometers.
     pub world_km: f64,
@@ -1211,6 +1207,10 @@ impl Mountains {
                             for i in 0..px {
                                 let x = m.origin.0 + i as f64 * step;
                                 let y = m.origin.1 + j as f64 * step;
+                                if m.foot_at(x, y) <= 0.0 {
+                                    out.push(0.0);
+                                    continue;
+                                }
                                 let (raw, base) = m.raw_with(x, y, m.scale, m.hill);
                                 out.push((raw - base).max(0.0));
                             }
@@ -1344,10 +1344,10 @@ impl Mountains {
             return old_m;
         }
         // The mountains rise over the ground where their rivers leave the
-        // area. Their relief over the outlet ground takes the peaks near
-        // the height setting above sea level, and it has a soft cap there,
-        // or at the relief of the ground from before, if that is higher.
-        // The cap is below the top of the elevation range.
+        // area. Their relief over the outlet ground is the relief setting,
+        // and it has a soft cap there, or at the relief of the ground from
+        // before, if that is higher. The cap is below the top of the
+        // elevation range.
         let (raw, base) = self.raw_with(x, y, self.scale, self.hill);
         let rest = self.lattice_at(&self.rest, x, y);
         let setting = self.area.height_m;
@@ -1359,7 +1359,7 @@ impl Mountains {
             + 0.4 * smooth2(x, y, 0.45 * MASSIF_SIZE * s, self.seed ^ SALT_MASSIF ^ 1);
         let target = setting
             * (MASSIF_LOW + (MASSIF_TOP - MASSIF_LOW) * (0.5 + 0.5 * massif).clamp(0.0, 1.0));
-        let gain = (target / self.peak_at(x, y).max(1.0)).max(1.0);
+        let gain = target / self.peak_at(x, y).max(1.0);
         let h = (raw - base) * gain * self.foothills(x, y, width);
         let detail =
             DETAIL * setting * fractal_with(p, DETAIL_SIZE * s, self.seed ^ SALT_DETAIL, 4, 2);
@@ -1762,8 +1762,8 @@ mod tests {
     }
 
     #[test]
-    fn the_height_setting_is_the_height_of_the_peaks_above_sea_level() {
-        let (most, at_top) = highest(4000.0, 9000.0, 7000.0);
+    fn the_relief_setting_is_the_relief_over_the_ground_where_the_rivers_leave() {
+        let (most, at_top) = highest(4000.0, 9000.0, 3000.0);
         assert!(most > 5500.0 && most <= 7000.5, "{most}");
         assert_eq!(at_top, 0);
     }
