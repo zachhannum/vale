@@ -4563,6 +4563,8 @@ fn image_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, 
 /// of its state.
 const HELD_BUTTON: f32 = 120.0;
 const HELD_STATE: f32 = 132.0;
+/// The height of the pill of the peak of a held mountains area.
+const PEAK_PILL: f32 = 40.0;
 
 /// The card of a held ocean ridge or basin, at the bottom of the canvas
 /// above the readout: its state, and the Discard and Apply buttons. A held
@@ -4576,6 +4578,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     }
     // The stroke follows the settings.
     let spinner = globe.held_updating();
+    let peak = globe.held_peak_m().map(panels::peak_text);
     let mut buttons = vec![(panels::DISCARD, theme::WARN)];
     if globe.holding() == Some(Mode::Trench) {
         buttons.push((panels::FLIP_SIDE, theme::raise()));
@@ -4643,6 +4646,32 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
             }
         },
     );
+    // The pill of the peak of a held mountains area, above the card.
+    if let Some(peak) = peak {
+        let width = ctx.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(peak.clone(), theme::body(), theme::TEXT)
+                .size()
+                .x
+        });
+        let size = vec2(width.ceil() + 2.0 * BODY_PAD, PEAK_PILL);
+        let bottom = rect.center_top() - vec2(0.0, geometry::GAP);
+        let pill = Rect::from_min_size(bottom - vec2(size.x / 2.0, size.y), size);
+        widgets::card(
+            ctx,
+            state.globe.backdrop(),
+            "pad-peak",
+            pill,
+            Order::Middle,
+            (PEAK_PILL / 2.0).into(),
+            |ui| {
+                let text = egui::RichText::new(&peak)
+                    .font(theme::body())
+                    .color(theme::TEXT);
+                ui.put(pill, egui::Label::new(text).selectable(false));
+            },
+        );
+    }
     let globe = &mut state.globe;
     match clicked {
         Some(panels::DISCARD) => globe.discard_held(),

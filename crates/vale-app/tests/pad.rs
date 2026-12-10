@@ -24982,7 +24982,7 @@ fn the_brush_panel_has_the_settings_of_the_mountains_mode() {
     assert_eq!(h.state().globe.world_seed, 999);
     // The strip has the size and the height.
     assert!(control(&h, STRIP_SIZE).is_some());
-    assert!(control(&h, "Strip height").is_some());
+    assert!(control(&h, "Strip relief").is_some());
     check_controls(&h, "the Range mode");
     screenshot::save(&mut h, "pad-mountains");
 }
@@ -25248,6 +25248,14 @@ fn a_held_mountains_area_has_its_buttons_on_the_canvas() {
         let rect = control(&h, name).unwrap();
         assert!(!panel.intersects(rect), "{name}: {rect:?}");
     }
+    // The pill above the buttons shows the peak of the held area.
+    let peak = panels::peak_text(h.state().globe.held_peak_m().unwrap());
+    let pill = h.get_by_label(&peak).rect();
+    let apply = control(&h, panels::APPLY).unwrap();
+    assert!(
+        !panel.intersects(pill) && pill.bottom() < apply.top(),
+        "{pill:?}"
+    );
     check_controls(&h, "a held range area");
     // Undo takes back the last stroke, and Redo paints it again. The area
     // stays held.

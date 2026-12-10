@@ -110,6 +110,11 @@ pub const DISCARD: &str = "Discard";
 /// the settings and after.
 pub const UPDATING: &str = "Updating…";
 pub const READY: &str = "Ready";
+
+/// The highest elevation of a held mountains area, in meters.
+pub fn peak_text(meters: f64) -> String {
+    format!("Peak {meters:.0} m")
+}
 /// The state on the canvas of a stroke that works after the pen goes up.
 pub const DRAWING: &str = "Drawing…";
 pub const ERODING: &str = "Eroding…";
@@ -1650,8 +1655,8 @@ pub(super) fn strength_name(mode: Mode) -> &'static str {
         | Mode::Hotspot
         | Mode::IslandChain
         | Mode::Plateau
-        | Mode::Mountains
         | Mode::Island => "Height",
+        Mode::Mountains => "Relief",
         Mode::Trench => "Depth",
         Mode::Scarp => "Drop",
         _ => "Strength",
@@ -1958,7 +1963,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                 .show(ui);
         } else if brush.mode == Mode::Mountains {
             let limits = brush.mountains_height_limits();
-            number::slider("Height", &mut brush.mountains_height_m, limits)
+            number::slider("Relief", &mut brush.mountains_height_m, limits)
                 .log()
                 .smallest(10.0)
                 .factor(scale)

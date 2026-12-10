@@ -465,6 +465,25 @@ impl<B: AreaBrush> Build<B> {
         Some(Arc::new(B::grow(area, &self.ground, base.as_deref())))
     }
 
+    /// The highest texel of `work` that differs from the ground.
+    fn peak(&self) -> Option<u16> {
+        let (mut work, mut ground) = (Vec::new(), Vec::new());
+        let mut peak = None;
+        for (face, rect) in self.laid.iter().enumerate() {
+            let Some(rect) = *rect else { continue };
+            work.clear();
+            ground.clear();
+            self.work.read_rect(face, rect, &mut work);
+            self.ground.read_rect(face, rect, &mut ground);
+            for (&w, &g) in work.iter().zip(&ground) {
+                if w != g {
+                    peak = peak.max(Some(w));
+                }
+            }
+        }
+        peak
+    }
+
     /// Lays `relief`, or the ground with `None`, over the relief that
     /// `work` holds. `fresh` lays each part.
     /// Returns the texels that changed.
@@ -511,8 +530,8 @@ enum Job<B: AreaBrush> {
 }
 
 /// A result of the worker: the number of its area, the number of its
-/// request, and the texels that changed.
-type Result = (u64, u64, ChainTexels);
+/// request, the texels that changed, and the highest level of the relief.
+type Result = (u64, u64, ChainTexels, Option<u16>);
 
 pub struct AreaWorker<B: AreaBrush> {
     /// A request computes its result on the thread that asks, so the result
@@ -530,6 +549,8 @@ pub struct AreaWorker<B: AreaBrush> {
     /// The number of the last request, and of the last result that arrived.
     request: u64,
     arrived: u64,
+    /// The highest level of the relief of the last result that arrived.
+    peak: Option<u16>,
     /// The area has a ground.
     begun: bool,
     /// The number of strokes that keep their relief.
@@ -554,6 +575,7 @@ impl<B: AreaBrush> AreaWorker<B> {
             area: 0,
             request: 0,
             arrived: 0,
+            peak: None,
             begun: false,
             cap,
         }
@@ -597,7 +619,8 @@ impl<B: AreaBrush> AreaWorker<B> {
         if self.sync {
             if let Some(build) = &mut self.build {
                 let texels = build.run(area, step);
-                let _ = self.done.send((self.area, self.request, texels));
+                let peak = build.peak();
+                let _ = self.done.send((self.area, self.request, texels, peak));
             }
             return;
         }
@@ -633,7 +656,8 @@ impl<B: AreaBrush> AreaWorker<B> {
                                 }
                                 let texels = tracing::info_span!("area.build")
                                     .in_scope(|| b.run(wanted, step));
-                                let _ = done.send((area, id, texels));
+                                let peak = b.peak();
+                                let _ = done.send((area, id, texels, peak));
                             }
                         }
                     }
@@ -652,13 +676,21 @@ impl<B: AreaBrush> AreaWorker<B> {
     /// last poll. Each result holds the changes after the result before it,
     /// so each one must go to the GPU.
     pub fn poll(&mut self) -> Option<ChainTexels> {
-        while let Ok((area, id, texels)) = self.results.try_recv() {
+        while let Ok((area, id, texels, peak)) = self.results.try_recv() {
             if area == self.area && self.begun {
                 self.arrived = id;
+                self.peak = peak;
                 return Some(texels);
             }
         }
         None
+    }
+
+    /// The highest level of the relief in the last result that arrived:
+    /// the highest texel that differs from the ground from before the
+    /// first stroke, or `None` if no texel differs.
+    pub fn peak(&self) -> Option<u16> {
+        self.peak
     }
 
     /// True if the result of the last request arrived.
@@ -671,6 +703,7 @@ impl<B: AreaBrush> AreaWorker<B> {
         self.area += 1;
         self.newest.store(self.area, Ordering::Relaxed);
         (self.request, self.arrived) = (0, 0);
+        self.peak = None;
         self.begun = false;
         self.build = None;
     }

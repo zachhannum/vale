@@ -5208,6 +5208,14 @@ impl Globe {
         Some(Finish::Finishing)
     }
 
+    /// The highest elevation of a held mountains area, in meters, or `None`
+    /// before its first result.
+    pub fn held_peak_m(&self) -> Option<f64> {
+        (self.holding() == Some(Mode::Mountains))
+            .then(|| self.mountaineer.peak())?
+            .map(|level| self.range.meters(level))
+    }
+
     /// The mode of the held stroke. After the pen goes up, an ocean ridge, a
     /// trench, or a basin shows and follows the settings, and the heightmap
     /// waits for `apply_held`.

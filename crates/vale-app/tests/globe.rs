@@ -12011,6 +12011,10 @@ fn the_desktop_shows_discard_and_apply_while_a_mountains_area_is_held() {
     for name in ["Discard", "Apply"] {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
+    // The capsule shows the peak of the held area.
+    let peak = h.state().globe.held_peak_m().unwrap();
+    let text = vale_app::ui::panels::peak_text(peak);
+    assert!(h.query_all_by_label(&text).next().is_some(), "{text}");
     h.get_by_label("Apply").click();
     for _ in 0..400 {
         h.step();
@@ -12350,7 +12354,7 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
     h.state_mut().globe.tool = Tool::Brush;
     h.run_steps(2);
     // The Plateau mode has the label "Plateau" too.
-    for name in ["Height", "Seed", "Subtract"] {
+    for name in ["Relief", "Seed", "Subtract"] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
     h.get_by_label("Mountains").click();
@@ -12367,7 +12371,7 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
         (vale_terrain::MOUNTAINS_HEIGHT_M, 0.0)
     );
     for name in [
-        "Radius", "Height", "Add", "Subtract", "Plateau", "Basins", "Valleys", "Variance", "Seed",
+        "Radius", "Relief", "Add", "Subtract", "Plateau", "Basins", "Valleys", "Variance", "Seed",
     ] {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
@@ -12385,7 +12389,7 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
     }
     // The controls set the height, the plateau, the mode, and the seed of
     // the world.
-    set_slider(&mut h, "Height", 4500.0);
+    set_slider(&mut h, "Relief", 4500.0);
     set_slider(&mut h, "Plateau", 40.0);
     set_slider(&mut h, "Basins", 60.0);
     set_slider(&mut h, "Valleys", 70.0);
