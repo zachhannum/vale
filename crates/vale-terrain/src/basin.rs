@@ -79,6 +79,10 @@ const AREA_EXPONENT: f64 = 0.6;
 /// The depth of the bed of the largest channel, in meters.
 const DEPTH_M: f64 = 10.0;
 
+/// The depth of the bed of the largest channel is at most this part of the
+/// Height setting.
+const DEPTH_SHARE: f64 = 0.1;
+
 /// Half of the diagonal of a cell, in cells, with a small margin.
 const HALF_DIAGONAL: f64 = 0.75;
 
@@ -248,6 +252,13 @@ pub struct BasinSpec {
     pub age: f64,
     /// The amount of lakes, from 0 for none to 1.
     pub lakes: f64,
+    /// How far the drawn rivers cut below the old ground, from 0 to 1. At
+    /// 0, each river follows the lowest old ground along it. At 1, it
+    /// follows the concave profile of the network.
+    pub river_cut: f64,
+    /// Whether the basin can raise the ground. If not, it only cuts the old
+    /// ground.
+    pub uplift: bool,
     pub rain: Rain,
     pub channel: ChannelShape,
     /// The radius of the world, in kilometers.
@@ -383,6 +394,7 @@ fn clamp_spec(spec: BasinSpec) -> BasinSpec {
         erosion: spec.erosion.clamp(0.0, 1.0),
         age: spec.age.clamp(0.0, 1.0),
         lakes: spec.lakes.clamp(0.0, 1.0),
+        river_cut: spec.river_cut.clamp(0.0, 1.0),
         ..spec
     }
 }
@@ -863,7 +875,7 @@ pub fn basin_until(
     // Each river follows a concave profile, and it stays at or below the
     // lowest old ground upstream of it. Its bed is the depth of the channel
     // below its level. A tributary ends above the river that it joins.
-    let depth = DEPTH_M / elevation.meters_per_level();
+    let depth = (DEPTH_M / elevation.meters_per_level()).min(DEPTH_SHARE * spec.height);
     let lift = |c: usize| depth * channel_size(area[c] * mean_solid);
     let mut river_levels = vec![0.0; count];
     for ((chain, &end), floor) in chains.iter().zip(&ends).zip(&floors) {
@@ -877,7 +889,8 @@ pub fn basin_until(
         };
         let source = (h[chain[0]] - bottom).max(f64::MIN_POSITIVE);
         for (&c, &f) in chain.iter().zip(floor) {
-            river_levels[c] = f.min(last + (first - last) * (h[c] - bottom) / source) + lift(c);
+            let concave = last + (first - last) * (h[c] - bottom) / source;
+            river_levels[c] = f + spec.river_cut * (f.min(concave) - f) + lift(c);
         }
         downhill_one(&mut river_levels, chain, end);
     }
@@ -912,7 +925,15 @@ pub fn basin_until(
     // The height of the old ground above the rivers near each cell.
     let mask: Vec<bool> = (0..count).map(|i| inside[i] && !on_chain[i]).collect();
     // The hollows of the old ground fill, so the network drains them.
-    let full = fill_hollows(&window, &old_levels, &river_levels, &on_chain, &inside);
+    let full = fill_hollows(
+        &window,
+        &old_levels,
+        &river_levels,
+        &on_chain,
+        &inside,
+        0.0,
+        None,
+    );
     let rise: Vec<f64> = (0..count).map(|i| (full[i] - base[i]).max(0.0)).collect();
     let ground_rise = blur(&rise, &mask, side, span);
     // The shape over the highest shape near the cell, so it reaches about 1
@@ -988,10 +1009,25 @@ pub fn basin_until(
             .fold(f64::MIN, f64::max);
         levels[i] = levels[i].max(river);
     }
-    for &i in &flow.stack {
-        let r = flow.receiver[i];
-        if r != OUT && !on_chain[i] {
-            levels[i] = levels[i].max(levels[r as usize] + STEP);
+    // The hollows that are left fill toward the rivers and the edge, on the
+    // new ground. The water leaves at the edge at the level of the rivers
+    // near it or higher.
+    levels = fill_hollows(
+        &window,
+        &levels,
+        &levels,
+        &on_chain,
+        &inside,
+        STEP,
+        Some(&base),
+    );
+    // Inside the divide, no ground is below the rivers near it.
+    for i in (0..count).filter(|&i| inner[i] && !on_chain[i]) {
+        levels[i] = levels[i].max(base[i] + STEP);
+    }
+    if !spec.uplift {
+        for i in (0..count).filter(|&i| inside[i] && !on_chain[i]) {
+            levels[i] = levels[i].min(old_levels[i]);
         }
     }
     let min_area = TRIBUTARY_AREA * (density / cell) * (radius / cell) * mean_solid;
@@ -1187,6 +1223,9 @@ pub fn basin_until(
                     new = new.min(surface + weight * (bed - surface));
                 }
             }
+        }
+        if !spec.uplift {
+            new = new.min(old);
         }
         // The change goes to zero at the edge of the area.
         Some(ease(old, old + (new - old) * smoothstep(e / edge_width)))
@@ -2297,6 +2336,8 @@ fn fill_hollows(
     rivers: &[f64],
     on_river: &[bool],
     inside: &[bool],
+    step: f64,
+    edge_floor: Option<&[f64]>,
 ) -> Vec<f64> {
     let count = levels.len();
     let mut full = levels.to_vec();
@@ -2309,6 +2350,13 @@ fn fill_hollows(
         if on_river[i] || edge {
             if on_river[i] {
                 full[i] = rivers[i];
+            } else if let Some(floor) = edge_floor {
+                let low = near
+                    .iter()
+                    .filter(|&&j| j != NONE && inside[j as usize])
+                    .map(|&j| floor[j as usize])
+                    .fold(f64::MIN, f64::max);
+                full[i] = full[i].max(low);
             }
             done[i] = true;
             heap.push(Low(full[i], pushes, i));
@@ -2322,7 +2370,7 @@ fn fill_hollows(
             }
             let j = j as usize;
             done[j] = true;
-            full[j] = levels[j].max(level);
+            full[j] = levels[j].max(level + step);
             heap.push(Low(full[j], pushes, j));
             pushes += 1;
         }
@@ -2784,6 +2832,8 @@ mod tests {
             erosion: 0.5,
             age: 0.5,
             lakes: 0.0,
+            river_cut: 1.0,
+            uplift: true,
             rain: Rain::default(),
             channel: ChannelShape::default(),
             world_km: 6371.0,
