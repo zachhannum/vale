@@ -74,7 +74,7 @@ const TIME_STEP: f64 = 0.02;
 
 /// The exponent of the drained area in the stream-power law. The exponent
 /// of the slope is 1.
-const AREA_EXPONENT: f64 = 0.6;
+pub(crate) const AREA_EXPONENT: f64 = 0.6;
 
 /// The depth of the bed of the largest channel, in meters.
 const DEPTH_M: f64 = 10.0;
@@ -2417,7 +2417,7 @@ fn profile_at(profile: &[(f64, f64)], u: f64) -> f64 {
 /// in before it, and the cell. The heap gives the lowest level first, and of
 /// two cells at one level, the cell that went in first.
 #[derive(PartialEq)]
-struct Low(f64, u32, usize);
+pub(crate) struct Low(pub(crate) f64, pub(crate) u32, pub(crate) usize);
 
 impl Eq for Low {}
 
