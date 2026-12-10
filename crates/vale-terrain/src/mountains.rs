@@ -140,7 +140,7 @@ const LOW: f64 = 0.6;
 /// from the outlet ground to the top of the elevation range.
 const MOST_RELIEF: f64 = 0.98;
 /// The reach of the mean of the outlet ground, in `SIZE_KM`.
-const REST: f64 = 0.15;
+const REST: f64 = 1.0;
 
 /// The relief of the mountains over the outlet ground `rest_m`: the
 /// relief setting `relief_m`, so that the peaks stay below the top `top_m`
@@ -307,6 +307,34 @@ const SALT_BASIN: u32 = 0x62_736e;
 const SALT_TROUGH: u32 = 0x74_7267;
 const SALT_SINK: u32 = 0x73_6e6b;
 
+/// The mean within `reach` cells along each axis of a grid, from running
+/// sums, so a wide reach costs no more than a narrow one.
+fn wide_blur(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f64> {
+    let pass = |v: &[f64], along_x: bool| {
+        let (lines, len) = if along_x { (ny, nx) } else { (nx, ny) };
+        let at = |line: usize, c: usize| {
+            if along_x {
+                line * nx + c
+            } else {
+                c * nx + line
+            }
+        };
+        let mut out = vec![0.0; v.len()];
+        let mut sums = vec![0.0; len + 1];
+        for line in 0..lines {
+            for c in 0..len {
+                sums[c + 1] = sums[c] + v[at(line, c)];
+            }
+            for c in 0..len {
+                let (a, b) = (c.saturating_sub(reach), (c + reach).min(len - 1));
+                out[at(line, c)] = (sums[b + 1] - sums[a]) / (b - a + 1) as f64;
+            }
+        }
+        out
+    };
+    pass(&pass(v, true), false)
+}
+
 /// The mean within `reach` cells along each axis of a grid.
 fn box_blur(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f64> {
     let pass = |v: &[f64], along_x: bool| {
@@ -446,8 +474,10 @@ struct Bed {
     x: (f64, f64),
     y: (f64, f64),
     z: (f64, f64),
-    /// The ground at the outlet of the river, in meters.
-    base: f64,
+    /// The height of the outlet of the river over the outlet ground, in
+    /// meters: the height of an inner basin over the low ground of the
+    /// region, and 0 for a river that leaves the area.
+    lift: f64,
     /// The slope of the hillsides from the bed, as a part of the slope of
     /// the hillsides.
     hill: f64,
@@ -1001,7 +1031,7 @@ impl Mountains {
             })
             .collect();
         let rest_reach = ((REST * s / cell).round() as usize).max(1);
-        let rest = box_blur(&box_blur(&rest, nx, ny, rest_reach), nx, ny, rest_reach);
+        let rest = wide_blur(&wide_blur(&rest, nx, ny, rest_reach), nx, ny, rest_reach);
         let mut z = vec![0.0; n];
         for &k in &order {
             let d = down[k];
@@ -1057,6 +1087,13 @@ impl Mountains {
         );
         let origin = (x0 - cell, y0 - cell);
         let mut buckets = vec![Vec::new(); count.0 * count.1];
+        let lift = |k: usize| {
+            if inner[k] {
+                base[k] - ground.low_at(pos[k].0, pos[k].1)
+            } else {
+                0.0
+            }
+        };
         let mut put = |bed: Bed| {
             let bx = ((0.5 * (bed.x.0 + bed.x.1) - origin.0) / bucket)
                 .floor()
@@ -1082,7 +1119,7 @@ impl Mountains {
                 x: (px, qx),
                 y: (py, qy),
                 z: (z[k], z[d]),
-                base: base[k],
+                lift: lift(k),
                 floor: width,
                 fan: if low[k] { BASIN_FAN * width } else { 0.0 },
                 hill: if inner[k] { INNER_HILL } else { 1.0 },
@@ -1109,7 +1146,7 @@ impl Mountains {
                     x: (px, px),
                     y: (py, py),
                     z: (0.0, 0.0),
-                    base: base[k],
+                    lift: lift(k),
                     // The floor of a basin covers the ground between its
                     // nodes.
                     floor: if foot[k] > 0.0 { 1.3 * cell } else { 0.0 },
@@ -1211,8 +1248,7 @@ impl Mountains {
                                     out.push(0.0);
                                     continue;
                                 }
-                                let (raw, base) = m.raw_with(x, y, m.scale, m.hill);
-                                out.push((raw - base).max(0.0));
+                                out.push(m.relief_with(x, y, m.scale, m.hill).max(0.0));
                             }
                         }
                         out
@@ -1281,12 +1317,11 @@ impl Mountains {
     /// The height at a place of the plane with a scale of the beds and a
     /// slope of the hillsides: the least of the heights that the hillsides
     /// from the nearby beds give.
-    fn raw_with(&self, x: f64, y: f64, scale: f64, hill: f64) -> (f64, f64) {
+    fn relief_with(&self, x: f64, y: f64, scale: f64, hill: f64) -> f64 {
         let o = self.bucket_origin;
         let bx = ((x - o.0) / self.bucket).floor() as i64;
         let by = ((y - o.1) / self.bucket).floor() as i64;
         let mut best = f64::INFINITY;
-        let mut base = 0.0;
         for ring in 1..=4i64 {
             for v in by - ring..=by + ring {
                 for u in bx - ring..=bx + ring {
@@ -1311,13 +1346,10 @@ impl Mountains {
                         } else {
                             d
                         };
-                        let h = bed.base
+                        let h = bed.lift
                             + scale * (bed.z.0 + (bed.z.1 - bed.z.0) * t)
                             + hill * bed.hill * d;
-                        if h < best {
-                            best = h;
-                            base = bed.base;
-                        }
+                        best = best.min(h);
                     }
                 }
             }
@@ -1325,11 +1357,7 @@ impl Mountains {
                 break;
             }
         }
-        if best.is_finite() {
-            (best, base)
-        } else {
-            (0.0, 0.0)
-        }
+        if best.is_finite() { best } else { 0.0 }
     }
 
     /// The height in meters at unit direction `p`, with `old_m` the ground
@@ -1348,36 +1376,36 @@ impl Mountains {
         // and it has a soft cap there, or at the relief of the ground from
         // before, if that is higher. The cap is below the top of the
         // elevation range.
-        let (raw, base) = self.raw_with(x, y, self.scale, self.hill);
-        let rest = self.lattice_at(&self.rest, x, y);
-        let setting = self.area.height_m;
-        let top = relief_of(setting, self.elevation.max, rest);
-        // A narrow area has short rivers and too little relief of its own,
-        // so its relief rises to the relief of its massifs.
+        let relief = self.relief_with(x, y, self.scale, self.hill);
+        // The relief stands on the outlet ground, which has no steps, so the
+        // heights have no steps or cliffs between rivers that leave the area
+        // at different heights. Near the foot, the base goes to the ground
+        // from before, so the area meets the ground around it.
         let width = self.width_part(x, y);
+        let reach = FOOTHILLS * s * width.max(0.05);
+        let rest = self.lattice_at(&self.rest, x, y);
+        let under = old_m + (rest - old_m) * smoothstep(0.0, reach, self.foot_at(x, y));
+        let setting = self.area.height_m;
+        let top = relief_of(setting, self.elevation.max, under);
+        // A narrow area has short rivers and too little relief of its own,
+        // so its relief rises to the relief of its massifs, and a wide area
+        // with too much relief comes down to them.
         let massif = 0.6 * smooth2(x, y, MASSIF_SIZE * s, self.seed ^ SALT_MASSIF)
             + 0.4 * smooth2(x, y, 0.45 * MASSIF_SIZE * s, self.seed ^ SALT_MASSIF ^ 1);
         let target = setting
             * (MASSIF_LOW + (MASSIF_TOP - MASSIF_LOW) * (0.5 + 0.5 * massif).clamp(0.0, 1.0));
         let gain = target / self.peak_at(x, y).max(1.0);
-        // The relief scales over the outlet ground, which has no steps, so
-        // the heights have no steps between rivers that leave the area at
-        // different heights. Near the foot, the relief scales over the
-        // outlet of its own river, so the rivers leave the area at the
-        // ground from before.
-        let reach = FOOTHILLS * s * width.max(0.05);
-        let reference = base + (rest - base) * smoothstep(0.0, reach, self.foot_at(x, y));
-        let h = (raw - reference) * gain * self.foothills(x, y, width) * top / setting;
+        let h = relief * gain * self.foothills(x, y, width) * top / setting;
         let detail = DETAIL * top * fractal_with(p, DETAIL_SIZE * s, self.seed ^ SALT_DETAIL, 4, 2);
-        let m = reference + h + detail * smoothstep(0.0, 0.3 * top, h);
-        let cap =
-            (CAP * top.max(self.ground.at(x, y) - rest)).min(most_relief(self.elevation.max, rest));
+        let m = under + h + detail * smoothstep(0.0, 0.3 * top, h);
+        let cap = (CAP * top.max(self.ground.at(x, y) - under))
+            .min(most_relief(self.elevation.max, under));
         // The cap leaves the ground below the knee as it is, and it bends
         // the ground above it toward the cap, so only the summits come
         // together.
         let knee = KNEE * cap;
-        let m = if m > rest + knee {
-            rest + knee + (cap - knee) * ((m - rest - knee) / (cap - knee)).tanh()
+        let m = if m > under + knee {
+            under + knee + (cap - knee) * ((m - under - knee) / (cap - knee)).tanh()
         } else {
             m
         };
