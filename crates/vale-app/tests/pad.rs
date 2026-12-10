@@ -4481,11 +4481,13 @@ fn the_tool_strip_has_the_basin_mode() {
 }
 
 /// The rows of the basin mode in the brush panel.
-const BASIN_ROWS: [&str; 8] = [
+const BASIN_ROWS: [&str; 10] = [
     "Brush strength",
     "Brush density",
     "Brush age",
     "Brush lakes",
+    "Brush river cut",
+    "Brush uplift",
     "Brush erosion",
     "Brush seed",
     "Brush wind",
@@ -4499,9 +4501,21 @@ fn the_brush_panel_has_the_sliders_of_the_basin_mode() {
     assert!(control(&h, "Brush density").is_none());
     choose_mode(&mut h, "Basin");
     assert_eq!(h.state().globe.brush.mode, Mode::Basin);
-    for row in BASIN_ROWS.iter().chain(&["Brush size"]) {
-        assert!(row_of(&h, row).is_some(), "{row}");
+    // The rows show as the panel scrolls down.
+    let rows: Vec<&str> = BASIN_ROWS.iter().copied().chain(["Brush size"]).collect();
+    let mut seen = vec![false; rows.len()];
+    for _ in 0..8 {
+        for (row, seen) in rows.iter().zip(&mut seen) {
+            *seen |= row_of(&h, row).is_some();
+        }
+        scroll_brush_to(&mut h, "Brush rain shadow");
     }
+    for (row, seen) in rows.iter().zip(&seen) {
+        assert!(seen, "{row}");
+    }
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    choose_mode(&mut h, "Basin");
     // The pressure sets the radius of the band, so the mode has no flow.
     for row in [
         "Brush hardness",
@@ -4519,7 +4533,18 @@ fn the_brush_panel_has_the_sliders_of_the_basin_mode() {
     assert!((h.state().globe.brush.basin_density_km - 10.0).abs() < 1e-9);
     slide_to_end(&mut h, "Brush density", true);
     assert!((h.state().globe.brush.basin_density_km - 500.0).abs() < 1e-6);
+    // The river cut goes from 0 to 1, and the switch turns off the uplift.
+    assert_eq!(h.state().globe.brush.basin_river_cut, 0.3);
+    scroll_brush_to(&mut h, "Brush uplift");
+    slide_to_end(&mut h, "Brush river cut", false);
+    assert_eq!(h.state().globe.brush.basin_river_cut, 0.0);
+    slide_to_end(&mut h, "Brush river cut", true);
+    assert_eq!(h.state().globe.brush.basin_river_cut, 1.0);
+    assert!(h.state().globe.brush.basin_uplift);
+    tap(&mut h, "Brush uplift");
+    assert!(!h.state().globe.brush.basin_uplift);
     // The seed stepper sets the seed of the world.
+    scroll_brush_to(&mut h, "Brush seed");
     type_value(&mut h, "Brush seed", "999");
     assert_eq!(h.state().globe.world_seed, 999);
     check_controls(&h, "the Basin mode");
