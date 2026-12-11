@@ -357,10 +357,24 @@ fn open_modes(h: &mut Pad) {
     open_group(h, group);
 }
 
+/// Shows the section of the open flyout of a brush cell that has the mode
+/// with this name.
+fn show_section(h: &mut Pad, name: &str) {
+    let group = group_of(name);
+    let index = group.modes().iter().position(|(mode, ..)| *mode == name);
+    let Some((_, section, _)) = group.sections().get(group.section_of(index.unwrap())) else {
+        return;
+    };
+    if control(h, name).is_none() {
+        quick_tap(h, section);
+    }
+}
+
 /// Chooses a brush mode in the flyout of its group. The flyout scrolls to
 /// a row below its bottom.
 fn choose_mode(h: &mut Pad, name: &str) {
     open_group(h, group_of(name));
+    show_section(h, name);
     scroll_flyout_to(h, name);
     tap(h, name);
 }
@@ -510,6 +524,9 @@ fn check_controls(h: &Pad, what: &str) {
                 let menu = ["World", "Atlas", WORLDS_ROW].contains(&name);
                 let modes = in_modes
                     && (all_modes().any(|mode| mode == name)
+                        || vale_app::ui::pad::TERRAIN_SECTIONS
+                            .iter()
+                            .any(|s| s.1 == name)
                         || vale_app::ui::pad::POLYGON_MODES.iter().any(|m| m.0 == name)
                         || vale_app::ui::pad::AREA_PAINTS.iter().any(|m| m.0 == name)
                         || vale_app::ui::pad::VECTOR_TOOLS
@@ -701,13 +718,12 @@ fn each_control_is_large_and_is_outside_the_system_bands() {
             // its bottom.
             let shown =
                 |h: &Pad, name: &str| control(h, name).is_some_and(|r| modes.contains_rect(r));
-            let names = group.modes().iter().map(|(name, ..)| *name);
-            let hidden: Vec<&str> = names.filter(|name| !shown(&h, name)).collect();
-            if !hidden.is_empty() {
-                let from = modes.center();
-                drag(&mut h, from, from - vec2(0.0, modes.height()), None);
-            }
-            for name in hidden {
+            for (name, ..) in group.modes() {
+                show_section(&mut h, name);
+                if !shown(&h, name) {
+                    let from = modes.center();
+                    drag(&mut h, from, from - vec2(0.0, modes.height()), None);
+                }
                 assert!(shown(&h, name), "{size:?}: {name}");
             }
             let what = format!("{size:?} with the {} modes", group.name());
@@ -2599,6 +2615,7 @@ fn each_flyout_lists_the_modes_of_its_group_and_fits_on_each_screen() {
             check_safe(&h, size, safe, &what);
             // A flyout that is shorter than its rows scrolls to each row.
             for (name, ..) in group.modes() {
+                show_section(&mut h, name);
                 for _ in 0..4 {
                     if control(&h, name).is_some() {
                         break;
@@ -2655,6 +2672,7 @@ fn a_hold_or_a_second_tap_on_the_brush_cell_opens_the_flyout() {
         }
         // A list taller than the screen scrolls to its last rows.
         for (mode, ..) in group.modes() {
+            show_section(&mut h, mode);
             scroll_flyout_to(&mut h, mode);
             let row = control(&h, mode).unwrap();
             assert!(flyout.contains_rect(row), "{mode}");
@@ -2686,7 +2704,7 @@ fn a_hold_or_a_second_tap_on_the_brush_cell_opens_the_flyout() {
     // A tap on the other cell chooses its mode and closes the flyout.
     quick_tap(&mut h, SCULPT);
     quick_tap(&mut h, TERRAIN);
-    assert_eq!(h.state().globe.brush.mode, Mode::Carve);
+    assert_eq!(h.state().globe.brush.mode, Mode::Mountains);
     assert_eq!(h.state().pad.flyouts.open, None);
 
     // A hold while the brush is the tool opens the flyout too.
@@ -2704,6 +2722,46 @@ fn a_hold_or_a_second_tap_on_the_brush_cell_opens_the_flyout() {
     open_modes(&mut h);
     assert!(h.state().pad.flyouts.rect.is_some());
     assert!(h.state().pad.is_open(Panel::Brush));
+}
+
+#[test]
+fn the_terrain_flyout_shows_one_section_at_a_time() {
+    let mut h = pad(BOARDS[0]);
+    let sections = ModeGroup::Terrain.sections();
+    let modes = ModeGroup::Terrain.modes();
+    // Each mode is in one section.
+    let count: usize = sections.iter().map(|s| s.2.len()).sum();
+    assert_eq!(count, modes.len());
+    // The flyout opens on the section of the mode of the cell.
+    choose_mode(&mut h, panels::HOTSPOT);
+    open_modes(&mut h);
+    let flyout = h.state().pad.flyouts.rect.unwrap();
+    for (section, name, range) in sections {
+        if control(&h, modes[range.start].0).is_none() {
+            quick_tap(&mut h, name);
+        }
+        // A section changes the rows, and not the mode or the flyout.
+        assert_eq!(
+            h.state().pad.flyouts.open,
+            Some(Flyout::Brush(ModeGroup::Terrain))
+        );
+        assert_eq!(h.state().pad.flyouts.rect, Some(flyout), "{section}");
+        assert_eq!(h.state().globe.brush.mode, Mode::Hotspot, "{section}");
+        for (i, (mode, ..)) in modes.iter().enumerate() {
+            let row = control(&h, mode);
+            assert_eq!(row.is_some(), range.contains(&i), "{section}: {mode}");
+            // Each row of the section fits, so the flyout does not scroll.
+            assert!(
+                row.is_none_or(|r| flyout.contains_rect(r)),
+                "{section}: {mode}"
+            );
+        }
+    }
+    // A closed flyout opens again on the section of the mode.
+    quick_tap(&mut h, TERRAIN);
+    open_modes(&mut h);
+    assert!(control(&h, panels::HOTSPOT).is_some());
+    assert!(control(&h, panels::MOUNTAINS).is_none());
 }
 
 #[test]
@@ -2755,6 +2813,7 @@ fn the_shape_mode_is_in_the_terrain_cell_and_has_a_shape() {
     tap(&mut h, "Brush settings");
     assert!(control(&h, "Brush shape").is_none());
     open_group(&mut h, group_of("Shape"));
+    show_section(&mut h, "Shape");
     screenshot::save(&mut h, "pad-terrain-modes");
     tap(&mut h, "Shape");
     assert_eq!(h.state().globe.brush.mode, Mode::Shape);
@@ -2845,9 +2904,7 @@ fn the_seamounts_mode_fits_on_the_smallest_ipad() {
     let menu = h.state().pad.flyouts.rect.unwrap();
     let screen = h.state().pad.rects.unwrap().screen;
     assert!(screen.contains_rect(menu), "{menu:?}");
-    // The flyout scrolls to its last row.
-    let from = menu.center();
-    drag(&mut h, from, from - vec2(0.0, menu.height()), None);
+    show_section(&mut h, "Seamounts");
     let row = control(&h, "Seamounts").unwrap();
     assert!(menu.contains_rect(row), "{row:?}");
     screenshot::save(&mut h, "pad-seamounts-modes-744");
@@ -2930,9 +2987,7 @@ fn the_margin_mode_fits_on_the_smallest_ipad() {
     let menu = h.state().pad.flyouts.rect.unwrap();
     let screen = h.state().pad.rects.unwrap().screen;
     assert!(screen.contains_rect(menu), "{menu:?}");
-    // The flyout scrolls to its last row.
-    let from = menu.center();
-    drag(&mut h, from, from - vec2(0.0, menu.height()), None);
+    show_section(&mut h, "Margin");
     let row = control(&h, "Margin").unwrap();
     assert!(menu.contains_rect(row), "{row:?}");
     tap(&mut h, "Margin");
@@ -3095,9 +3150,7 @@ fn the_hotspot_track_mode_fits_on_the_smallest_ipad() {
         let menu = h.state().pad.flyouts.rect.unwrap();
         let screen = h.state().pad.rects.unwrap().screen;
         assert!(screen.contains_rect(menu), "{menu:?}");
-        // The flyout scrolls to its last row.
-        let from = menu.center();
-        drag(&mut h, from, from - vec2(0.0, menu.height()), None);
+        show_section(&mut h, "Hotspot track");
         let row = control(&h, "Hotspot track").unwrap();
         assert!(menu.contains_rect(row), "{row:?}");
         tap(&mut h, "Hotspot track");
@@ -3210,9 +3263,7 @@ fn the_island_chain_mode_fits_on_the_smallest_ipad() {
         let menu = h.state().pad.flyouts.rect.unwrap();
         let screen = h.state().pad.rects.unwrap().screen;
         assert!(screen.contains_rect(menu), "{menu:?}");
-        // The flyout scrolls to its last row.
-        let from = menu.center();
-        drag(&mut h, from, from - vec2(0.0, menu.height()), None);
+        show_section(&mut h, "Island chain");
         let row = control(&h, "Island chain").unwrap();
         assert!(menu.contains_rect(row), "{row:?}");
         tap(&mut h, "Island chain");
@@ -3311,9 +3362,7 @@ fn the_plateau_mode_fits_on_the_smallest_ipad() {
         let menu = h.state().pad.flyouts.rect.unwrap();
         let screen = h.state().pad.rects.unwrap().screen;
         assert!(screen.contains_rect(menu), "{menu:?}");
-        // The flyout scrolls to its last row.
-        let from = menu.center();
-        drag(&mut h, from, from - vec2(0.0, menu.height()), None);
+        show_section(&mut h, "Plateau");
         let row = control(&h, "Plateau").unwrap();
         assert!(menu.contains_rect(row), "{row:?}");
         screenshot::save(&mut h, &format!("pad-plateau-modes-{}", board.1));
@@ -3447,9 +3496,7 @@ fn the_trench_mode_fits_on_the_smallest_ipad() {
     let menu = h.state().pad.flyouts.rect.unwrap();
     let screen = h.state().pad.rects.unwrap().screen;
     assert!(screen.contains_rect(menu), "{menu:?}");
-    // The flyout scrolls to its last row.
-    let from = menu.center();
-    drag(&mut h, from, from - vec2(0.0, menu.height()), None);
+    show_section(&mut h, "Trench");
     let row = control(&h, "Trench").unwrap();
     assert!(menu.contains_rect(row), "{row:?}");
     tap(&mut h, "Trench");
@@ -3575,9 +3622,7 @@ fn the_abyssal_hills_mode_fits_on_the_smallest_ipad() {
     let menu = h.state().pad.flyouts.rect.unwrap();
     let screen = h.state().pad.rects.unwrap().screen;
     assert!(screen.contains_rect(menu), "{menu:?}");
-    // The flyout scrolls to its last row.
-    let from = menu.center();
-    drag(&mut h, from, from - vec2(0.0, menu.height()), None);
+    show_section(&mut h, "Abyssal hills");
     let row = control(&h, "Abyssal hills").unwrap();
     assert!(menu.contains_rect(row), "{row:?}");
     screenshot::save(&mut h, "pad-abyssal-modes-744");
@@ -4326,9 +4371,7 @@ fn the_ocean_ridge_mode_fits_on_the_smallest_ipad() {
     let menu = h.state().pad.flyouts.rect.unwrap();
     let screen = h.state().pad.rects.unwrap().screen;
     assert!(screen.contains_rect(menu), "{menu:?}");
-    // The flyout scrolls to its last row.
-    let from = menu.center();
-    drag(&mut h, from, from - vec2(0.0, 0.4 * menu.height()), None);
+    show_section(&mut h, "Ocean ridge");
     let row = control(&h, "Ocean ridge").unwrap();
     assert!(menu.contains_rect(row), "{row:?}");
     check_controls(&h, "744 high with the brush modes");
@@ -24665,9 +24708,7 @@ fn the_scarp_mode_fits_on_the_smallest_ipad() {
         let menu = h.state().pad.flyouts.rect.unwrap();
         let screen = h.state().pad.rects.unwrap().screen;
         assert!(screen.contains_rect(menu), "{menu:?}");
-        // The flyout scrolls to its last row.
-        let from = menu.center();
-        drag(&mut h, from, from - vec2(0.0, menu.height()), None);
+        show_section(&mut h, "Scarp");
         let row = control(&h, "Scarp").unwrap();
         assert!(menu.contains_rect(row), "{row:?}");
         screenshot::save(&mut h, &format!("pad-scarp-modes-{}", board.1));

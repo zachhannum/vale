@@ -817,7 +817,9 @@ fn frame_flyout(ctx: &egui::Context, state: &mut AppState, controls: &mut Contro
     let current = (state.atlas.tool == AtlasTool::Frame).then_some(0);
     let backdrop = state.globe.backdrop();
     let flyouts = &mut state.pad.flyouts;
-    match flyout::show(ctx, backdrop, controls, flyouts, rects, &choices, current) {
+    match flyout::show(
+        ctx, backdrop, controls, flyouts, rects, &choices, current, None,
+    ) {
         Some(0) => state.atlas.tool = AtlasTool::Frame,
         Some(_) => region::start(state),
         None => {}
@@ -840,7 +842,9 @@ fn furniture_flyout(
     let current = (kinds.iter()).position(|&k| state.atlas.tool == AtlasTool::Furniture(k));
     let backdrop = state.globe.backdrop();
     let flyouts = &mut state.pad.flyouts;
-    if let Some(i) = flyout::show(ctx, backdrop, controls, flyouts, rects, &choices, current) {
+    if let Some(i) = flyout::show(
+        ctx, backdrop, controls, flyouts, rects, &choices, current, None,
+    ) {
         state.atlas.tool = AtlasTool::Furniture(kinds[i]);
     }
 }

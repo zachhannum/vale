@@ -73,6 +73,7 @@ fn run() -> anyhow::Result<u8> {
         if let Some(width) = args.dock_width {
             state.pad.dock_mut().set_width(width);
         }
+        vale_app::cli::apply_brush_mode(&args, &mut state)?;
         state.pad.flyouts.open = args
             .brush_modes
             .then(|| Flyout::Brush(ModeGroup::of(state.globe.brush.mode)));

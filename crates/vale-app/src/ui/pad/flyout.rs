@@ -46,9 +46,25 @@ pub struct Choice {
     pub enabled: bool,
 }
 
+/// The sections of a flyout, in a segmented control above its rows.
+pub struct Sections<'a> {
+    pub labels: &'a [&'a str],
+    /// The control names of the sections.
+    pub names: &'a [&'a str],
+    /// The section that the rows show. A tap on a section sets it.
+    pub active: &'a mut usize,
+    /// The rows of the longest section. The flyout has room for them, so
+    /// its size does not change with the section.
+    pub rows: usize,
+}
+
 /// The time of a hold on a cell of the tool strip that opens the flyout of
 /// its modes, in seconds. A shorter hold shows the tooltip.
 pub const MODES_TIME: f64 = 0.8;
+/// The width of a flyout with sections.
+const SECTIONS_WIDTH: f32 = 240.0;
+/// The space below the sections of a flyout.
+const SECTIONS_GAP: f32 = 6.0;
 /// The text of the tooltip of a tool with modes.
 pub const HOLD_HINT: &str = "Hold to change mode";
 
@@ -380,7 +396,8 @@ fn paint_mark(ui: &egui::Ui, cell: Rect, active: bool, enabled: bool) {
 /// The open flyout, at the right of the tool column, next to its cell, or
 /// above the row of its cell in the row layout. A tick marks the row of
 /// `current`. Returns the row that the user chose. A choice or a press
-/// outside the flyout and its cell closes it.
+/// outside the flyout and its cell closes it. With `sections`, the flyout
+/// is wider and has a segmented control of the sections above the rows.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ctx: &egui::Context,
@@ -390,14 +407,23 @@ pub fn show(
     rects: &Rects,
     choices: &[Choice],
     current: Option<usize>,
+    mut sections: Option<&mut Sections>,
 ) -> Option<usize> {
     let key = flyouts.open?;
     let Some(&(_, cell)) = flyouts.cells.iter().find(|(k, _)| *k == key) else {
         flyouts.open = None;
         return None;
     };
-    let rows = choices.len() as f32;
-    let full = 2.0 * widgets::menu_inset().y + rows * PANEL_ROW;
+    let rows = choices.len().max(sections.as_ref().map_or(0, |s| s.rows)) as f32;
+    let header = match sections {
+        Some(_) => geometry::TOUCH + SECTIONS_GAP,
+        None => 0.0,
+    };
+    let width = match sections {
+        Some(_) => SECTIONS_WIDTH,
+        None => geometry::MODES_WIDTH,
+    };
+    let full = 2.0 * widgets::menu_inset().y + header + rows * PANEL_ROW;
     // In the row layout, the list is above its cell. Else it is at the
     // right of the strip.
     let rect = if rects.row {
@@ -405,13 +431,13 @@ pub fn show(
         // the control row.
         let card = rects.bar.unwrap_or(rects.tools);
         let bottom = card.top() - geometry::GAP;
-        let size = vec2(geometry::MODES_WIDTH, full.min(bottom - rects.column_top));
+        let size = vec2(width, full.min(bottom - rects.column_top));
         let screen = rects.screen.shrink2(vec2(geometry::MARGIN, 0.0));
         let left = cell.left().min(screen.right() - size.x).max(screen.left());
         Rect::from_min_size(pos2(left, bottom - size.y), size)
     } else {
         let room = rects.panel_bottom - rects.tools.top();
-        let size = vec2(geometry::MODES_WIDTH, full.min(room));
+        let size = vec2(width, full.min(room));
         let top = cell
             .top()
             .min(rects.panel_bottom - size.y)
@@ -440,6 +466,8 @@ pub fn show(
     if pressed.is_some_and(|pos| !rect.contains(pos) && !cell.contains(pos)) {
         flyouts.open = None;
     }
+    // Each section keeps its own scroll.
+    let scroll = sections.as_ref().map_or(0, |s| *s.active);
     let mut chosen = None;
     let radius = theme::CARD_RADIUS.into();
     widgets::card_from(
@@ -451,12 +479,28 @@ pub fn show(
         radius,
         cell.center().clamp(rect.min, rect.max),
         |ui| {
-            let inner = rect.shrink2(widgets::menu_inset());
+            let mut inner = rect.shrink2(widgets::menu_inset());
+            if let Some(sections) = sections.as_mut() {
+                let field = Rect::from_min_size(inner.min, vec2(inner.width(), geometry::TOUCH));
+                if let Some(i) = widgets::segmented_named_at(
+                    ui,
+                    controls,
+                    field,
+                    sections.labels,
+                    sections.names,
+                    Some(*sections.active),
+                    |_| true,
+                ) {
+                    *sections.active = i;
+                }
+                inner.min.y += header;
+            }
             let layout = egui::Layout::top_down(egui::Align::Min);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
             ui.set_clip_rect(inner);
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             egui::ScrollArea::vertical()
+                .id_salt(scroll)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(&mut ui, |ui| {
                     for (index, choice) in choices.iter().enumerate() {
