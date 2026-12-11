@@ -14,6 +14,16 @@ body { background: #0c0c0d; overflow: auto; }
 .tile .name span { font-weight: 400; color: var(--t2); margin-left: 6px; font-size: 11px; }
 .tile .selbox { position: absolute; left: 238px; top: 130px; width: 74px; height: 56px; border-radius: 3px; box-shadow: 0 0 0 1.5px var(--accent), 0 0 0 4px var(--accent-soft); }
 .tile .selbox i { position: absolute; width: 6px; height: 6px; background: #fff; box-shadow: 0 0 0 1px var(--accent); margin: -3px; }
+.subtle .sw.on { background: var(--sw); }
+.subtle .sw.on::after { background: var(--bg); }
+.subtle .sl .tr .f { background: var(--fill); opacity: .7; }
+.subtle .btn.primary { background: var(--prim-bg); color: var(--prim-fg); }
+.subtle .ib.on { background: var(--accent-soft) !important; color: var(--accent) !important; }
+.subtle .lyr.sel { background: var(--accent-soft); }
+.subtle .lyr.sel .ey { color: var(--accent); }
+.subtle .selbox { box-shadow: 0 0 0 1.5px #fff, 0 0 0 3px rgba(0,0,0,.45); }
+.subtle .selbox i { box-shadow: 0 0 0 1px #222; }
+.board.sub { grid-template-columns: repeat(4, 340px); }
 </style></head>
 <body><div class="board" id="b"></div>
 <script>
@@ -32,10 +42,25 @@ const PALETTES = [
   ["11", "Mist and teal", "#dfe6e6", "radial-gradient(70% 60% at 0% 0%, rgba(80,190,180,.25), transparent 70%)", "rgba(250,252,252,.86)", "#eef3f3", "#122222", "#5f7474", "#0f9c8c", "#fff"],
   ["12", "Night and amber", "#0e1014", "radial-gradient(70% 60% at 50% 100%, rgba(255,170,40,.14), transparent 70%)", "rgba(22,24,30,.88)", "#23262e", "#eceef2", "#959aa6", "#ffb020", "#1c1200"],
 ];
-document.getElementById("b").innerHTML = PALETTES.map(([n, name, bg, amb, panel, field, t1, t2, acc, on]) => {
+
+/* Subtle palettes: near-neutral surfaces and a quiet accent. The controls stay neutral; the accent marks only the active tool and the selected row. */
+const SUBTLE = [
+  ["S1", "Graphite", "#151516", "none", "rgba(32,32,34,.9)", "#2a2a2d", "#e6e6e7", "#9a9a9f", "#c9c9ce", "#151516"],
+  ["S2", "Slate and haze blue", "#14171b", "radial-gradient(80% 70% at 50% 0%, rgba(140,160,190,.08), transparent 70%)", "rgba(29,33,39,.9)", "#272c34", "#e4e7eb", "#939aa5", "#93a9c6", "#10151c"],
+  ["S3", "Stone and sage", "#171715", "none", "rgba(33,33,30,.9)", "#2b2b28", "#e8e7e2", "#9d9c94", "#a3b59c", "#121610"],
+  ["S4", "Charcoal and celadon", "#131515", "none", "rgba(28,31,31,.9)", "#272b2b", "#e3e7e6", "#939b9a", "#8fb5ae", "#0e1615"],
+  ["S5", "Dusk and pale iris", "#15151a", "radial-gradient(80% 70% at 50% 0%, rgba(150,150,200,.07), transparent 70%)", "rgba(30,30,37,.9)", "#2a2a33", "#e6e6ec", "#9898a6", "#aeb0d8", "#14141c"],
+  ["S6", "Umber and sand", "#181614", "none", "rgba(34,31,28,.9)", "#2d2925", "#ebe6df", "#a39b90", "#cdbb9e", "#191510"],
+  ["S7", "Fog and ink", "#e6e5e2", "none", "rgba(250,250,248,.92)", "#efeeeb", "#1a1a1a", "#6e6c68", "#2a2a2a", "#ffffff"],
+  ["S8", "Paper and slate blue", "#e8e7e3", "none", "rgba(251,251,249,.92)", "#efeeea", "#1b1d21", "#6c6f76", "#5a7392", "#ffffff"],
+];
+const SET = new URLSearchParams(location.search).get("set") === "subtle" ? SUBTLE : PALETTES;
+const SUB = SET === SUBTLE;
+document.getElementById("b").innerHTML = SET.map(([n, name, bg, amb, panel, field, t1, t2, acc, on]) => {
   const light = parseInt(t1.slice(1, 3), 16) < 128;
   const style = `--bg:${bg};--amb:${amb};--panel:${panel};--field:${field};--raised:${light ? "#fff" : field};--t1:${t1};--t2:${t2};--t3:${t2};--accent:${acc};--accent-2:${acc};--accent-soft:${acc}30;--on-accent:${on};--track:${light ? "#dcdbe2" : "rgba(255,255,255,.12)"};--knob:#fff;--edge:${light ? "rgba(0,0,0,.06)" : "rgba(255,255,255,.07)"};--edge-2:${light ? "rgba(0,0,0,.1)" : "rgba(255,255,255,.12)"};--div:${light ? "rgba(0,0,0,.07)" : "rgba(255,255,255,.07)"};--shadow:0 10px 30px rgba(0,0,0,${light ? .1 : .45})`;
-  return `<div class="tile" style="${style}"><div class="amb"></div><div class="map"></div>
+  const neutral = SUB ? `;--sw:${light ? "#2a2a2a" : "#d9d9dc"};--fill:${light ? "#3a3a3a" : "#bfc0c4"};--prim-bg:${light ? "#1d1d1f" : "#e4e4e6"};--prim-fg:${light ? "#fff" : "#151516"};--accent-soft:${acc}2a` : "";
+  return `<div class="tile${SUB ? " subtle" : ""}" style="${style}${neutral}"><div class="amb"></div><div class="map"></div>
     <div class="selbox"><i style="left:0;top:0"></i><i style="left:100%;top:0"></i><i style="left:0;top:100%"></i><i style="left:100%;top:100%"></i></div>
     <div class="island pill tools">${["hand", "terrain", "line", "select"].map((t, i) => `<span class="ib sm${i === 1 ? " on" : ""}" style="${i === 1 ? `background:${acc};color:${on}` : ""}">${ic(t)}</span>`).join("")}</div>
     <div class="island">
