@@ -53,6 +53,14 @@ pub enum Icon {
     /// A ragged coast seen from above, with a long inlet into the land and
     /// two small islands off the coast.
     Coastline,
+    /// A hill above a line of water: the Land section of the Terrain
+    /// modes.
+    Land,
+    /// A drop of water: the Erosion section of the Terrain modes.
+    Erosion,
+    /// A line of water above the profile of a floor: the Sea floor section
+    /// of the Terrain modes.
+    SeaFloor,
     More,
     Move,
     /// An open hand, for the Pan tool.
@@ -254,6 +262,15 @@ impl Icon {
             Icon::Coastline => {
                 "M13 2l-2 3 2 2.5-1 2.5-7 1.5 7 1.5 1 2.5-2 2.5 2 2.5-2 2.5\
                  M17.5 5.5l2 1-1 2-2-1zM17.5 16l2.5.5-.5 2-2.5-.5z"
+            }
+            Icon::Land => {
+                "M3 16l4.5-7 3 3.5 3.5-6.5 7 10\
+                 M2 20c2-1.3 4-1.3 6 0s4 1.3 6 0 4-1.3 6 0"
+            }
+            Icon::Erosion => "M12 3C9 7 6 10 6 14c0 3.3 2.7 6 6 6s6-2.7 6-6c0-4-3-7-6-11z",
+            Icon::SeaFloor => {
+                "M2 6c2-1.3 4-1.3 6 0s4 1.3 6 0 4-1.3 6 0\
+                 M2 19l5-3 3 2 4-5 3 3 5-2"
             }
             Icon::More => "",
             Icon::Move => {
@@ -734,6 +751,9 @@ mod tests {
             Icon::Mountains,
             Icon::Island,
             Icon::Coastline,
+            Icon::Land,
+            Icon::Erosion,
+            Icon::SeaFloor,
             Icon::More,
             Icon::Move,
             Icon::Hand,

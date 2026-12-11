@@ -19,7 +19,6 @@ use vale_app::session::Session;
 use vale_app::ui::collection_choice::CollectionChoice;
 use vale_app::ui::export_form::{self, EXPORT, ExportForm};
 use vale_app::ui::gradient::{band_row, widest_gap_value};
-use vale_app::ui::pad::BACK_TO_SECTIONS;
 use vale_app::ui::pad::collection_choice;
 use vale_app::ui::pad::eyedropper;
 use vale_app::ui::pad::flyout::Flyout;
@@ -373,13 +372,9 @@ fn show_section(h: &mut Pad, name: &str) {
     let Some(&(_, section, ..)) = group.sections().get(group.section_of(index.unwrap())) else {
         return;
     };
-    if control(h, name).is_some() {
-        return;
+    if control(h, name).is_none() {
+        quick_tap(h, section);
     }
-    if control(h, BACK_TO_SECTIONS).is_some() {
-        quick_tap(h, BACK_TO_SECTIONS);
-    }
-    quick_tap(h, section);
 }
 
 /// Chooses a brush mode in the flyout of its group. The flyout scrolls to
@@ -2594,7 +2589,8 @@ fn each_brush_cell_remembers_the_last_mode_of_its_group() {
 
 #[test]
 fn each_flyout_lists_the_modes_of_its_group_and_fits_on_each_screen() {
-    for (size, safe) in measure_screens() {
+    let duo = DUO.map(|(_, (w, h), safe)| ((w as f32, h as f32), safe));
+    for (size, safe) in measure_screens().into_iter().chain(duo) {
         let mut h = safe_pad(size, safe);
         let screen = Rect::from_min_size(Pos2::ZERO, size.into());
         for group in ModeGroup::ALL {
@@ -2639,6 +2635,8 @@ fn each_flyout_lists_the_modes_of_its_group_and_fits_on_each_screen() {
                 let row = control(&h, name).unwrap_or_else(|| panic!("{what}: {name}"));
                 let menu = menu_of(&h);
                 assert!(screen.contains_rect(menu), "{what}: {menu:?}");
+                // A submenu does not cover the tool strip.
+                assert!(!menu.intersects(tools), "{what}: {menu:?}");
                 assert!(menu.contains_rect(row), "{what}: {name}");
             }
             quick_tap(&mut h, group.name());
@@ -2800,23 +2798,45 @@ fn the_terrain_flyout_opens_a_submenu_for_each_section() {
 }
 
 #[test]
-fn on_a_phone_a_section_of_the_terrain_flyout_takes_the_place_of_the_list() {
+fn on_a_phone_the_submenu_of_a_section_is_above_the_sections() {
     let mut h = safe_pad((393.0, 852.0), [59.0, 0.0, 34.0, 0.0]);
+    let screen = h.state().pad.rects.unwrap().screen;
     choose_mode(&mut h, panels::MOUNTAINS);
     open_modes(&mut h);
+    let flyout = h.state().pad.flyouts.rect.unwrap();
     quick_tap(&mut h, "Sea floor modes");
-    assert!(h.state().pad.flyouts.sub_rect.is_none());
-    assert!(control(&h, "Sea floor modes").is_none());
-    assert!(control(&h, panels::TRENCH).is_some());
-    check_controls(&h, "the phone with the Sea floor section");
-    // Back shows the sections again.
-    quick_tap(&mut h, BACK_TO_SECTIONS);
-    assert!(control(&h, "Land modes").is_some());
-    assert!(control(&h, panels::TRENCH).is_none());
-    quick_tap(&mut h, "Sea floor modes");
+    let sub = h.state().pad.flyouts.sub_rect.unwrap();
+    assert!(screen.contains_rect(sub), "{sub:?}");
+    assert!(sub.bottom() <= flyout.top(), "{sub:?}");
+    for (mode, ..) in &ModeGroup::Terrain.modes()[14..] {
+        assert!(
+            control(&h, mode).is_some_and(|r| sub.contains_rect(r)),
+            "{mode}"
+        );
+    }
+    check_controls(&h, "the phone with the Sea floor submenu");
     tap(&mut h, panels::TRENCH);
     assert_eq!(h.state().globe.brush.mode, Mode::Trench);
     assert_eq!(h.state().pad.flyouts.open, None);
+}
+
+#[test]
+fn a_hold_on_a_section_shows_its_name() {
+    let mut h = pad(BOARDS[0]);
+    choose_mode(&mut h, panels::MOUNTAINS);
+    open_modes(&mut h);
+    let pos = control(&h, "Erosion modes").unwrap().center();
+    touch(&mut h, egui::TouchPhase::Start, pos, None);
+    for _ in 0..200 {
+        h.step();
+        if h.state().pad.flyouts.tip.is_some() {
+            break;
+        }
+    }
+    let tip = h.state().pad.flyouts.tip.clone().unwrap();
+    assert_eq!(tip.name, "Erosion");
+    touch(&mut h, egui::TouchPhase::End, pos, None);
+    h.run_steps(3);
 }
 
 #[test]

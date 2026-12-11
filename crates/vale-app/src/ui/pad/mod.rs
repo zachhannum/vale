@@ -272,19 +272,16 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 22] = [
     (panels::HOTSPOT, Icon::Hotspot, Mode::Hotspot),
     (panels::ISLAND_CHAIN, Icon::IslandChain, Mode::IslandChain),
 ];
-/// The sections of the flyout of the Terrain cell: the text, the name of
-/// the row, the icon, and the modes in `TERRAIN_MODES`. Each section is a
-/// submenu.
+/// The sections of the flyout of the Terrain cell: the name that the
+/// tooltip shows, the name of the control, the icon, and the modes in
+/// `TERRAIN_MODES`. Each section opens a submenu.
 pub const TERRAIN_SECTIONS: [Section; 3] = [
-    ("Land", "Land modes", Icon::Mountains, 0..7),
-    ("Erosion", "Erosion modes", Icon::Erode, 7..14),
-    ("Sea floor", "Sea floor modes", Icon::OceanRidge, 14..22),
+    ("Land", "Land modes", Icon::Land, 0..7),
+    ("Erosion", "Erosion modes", Icon::Erosion, 7..14),
+    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 14..22),
 ];
 /// A section of the flyout of a brush cell.
 pub type Section = (&'static str, &'static str, Icon, std::ops::Range<usize>);
-/// The row of a flyout that goes back from a section to the list of the
-/// sections, where the flyout has no room for a submenu.
-pub const BACK_TO_SECTIONS: &str = "Back to sections";
 
 /// A cell of the tool strip that chooses the brush, and the group of the
 /// modes in its flyout.
@@ -5192,9 +5189,9 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     state.pad.worlds = open.then_some(worlds);
 }
 
-/// The flyout of the modes of a brush cell. A group with sections lists
-/// its sections, and a section opens a submenu with its modes beside the
-/// flyout. In the row layout, the section takes the place of the list.
+/// The flyout of the modes of a brush cell. A group with sections shows a
+/// column of their icon cells, and a section opens a submenu with its
+/// modes beside the column.
 fn brush_flyout(
     ctx: &egui::Context,
     state: &mut AppState,
@@ -5210,63 +5207,31 @@ fn brush_flyout(
         Choice::new(name, icon, height || !needs_height(mode))
     };
     let current = modes.iter().position(|m| m.2 == globe.brush.mode);
-    let tick = |range: &std::ops::Range<usize>| {
-        current
-            .filter(|i| range.contains(i))
-            .map(|i| i - range.start)
-    };
     let backdrop = globe.backdrop();
     let flyouts = &mut state.pad.flyouts;
-    let key = Flyout::Brush(group);
-    let mut chosen = None;
-    match (sections.is_empty(), rects.row, state.pad.section) {
-        (true, ..) => {
-            let choices: Vec<Choice> = modes.iter().map(row).collect();
-            chosen = flyout::show(ctx, backdrop, controls, flyouts, rects, &choices, current);
+    let chosen = if sections.is_empty() {
+        let choices: Vec<Choice> = modes.iter().map(row).collect();
+        flyout::show(ctx, backdrop, controls, flyouts, rects, &choices, current)
+    } else {
+        let cells: Vec<flyout::IconChoice> = (sections.iter())
+            .map(|&(label, name, icon, _)| (label, name, icon))
+            .collect();
+        let open = state.pad.section;
+        if let Some(i) = flyout::icons(ctx, backdrop, controls, flyouts, rects, &cells, open) {
+            state.pad.section = Some(i);
         }
-        (false, true, Some(open)) => {
+        state.pad.section.and_then(|open| {
             let range = sections[open].3.clone();
-            let back = Choice {
-                text: Some("Back"),
-                ..Choice::new(BACK_TO_SECTIONS, Icon::Back, true)
-            };
-            let choices: Vec<Choice> = std::iter::once(back)
-                .chain(modes[range.clone()].iter().map(row))
-                .collect();
-            let tick = tick(&range).map(|i| i + 1);
-            match flyout::show(ctx, backdrop, controls, flyouts, rects, &choices, tick) {
-                Some(0) => {
-                    state.pad.section = None;
-                    flyouts.open = Some(key);
-                }
-                Some(i) => chosen = Some(range.start + i - 1),
-                None => {}
-            }
-        }
-        (false, row_layout, open) => {
-            let choices: Vec<Choice> = (sections.iter().enumerate())
-                .map(|(i, &(text, name, icon, _))| Choice {
-                    text: Some(text),
-                    more: true,
-                    open: open == Some(i),
-                    ..Choice::new(name, icon, true)
-                })
-                .collect();
-            if let Some(i) = flyout::show(ctx, backdrop, controls, flyouts, rects, &choices, None) {
-                state.pad.section = Some(i);
-                flyouts.open = Some(key);
-            }
-            if let (false, Some(open)) = (row_layout, state.pad.section) {
-                let range = sections[open].3.clone();
-                let choices: Vec<Choice> = modes[range.clone()].iter().map(row).collect();
-                let tick = tick(&range);
-                chosen = flyout::submenu(
-                    ctx, backdrop, controls, flyouts, rects, open, &choices, tick,
-                )
-                .map(|i| range.start + i);
-            }
-        }
-    }
+            let choices: Vec<Choice> = modes[range.clone()].iter().map(row).collect();
+            let tick = current
+                .filter(|i| range.contains(i))
+                .map(|i| i - range.start);
+            flyout::submenu(
+                ctx, backdrop, controls, flyouts, rects, open, &choices, tick,
+            )
+            .map(|i| range.start + i)
+        })
+    };
     if let Some(i) = chosen {
         globe.tool = Tool::Brush;
         globe.brush.mode = modes[i].2;
