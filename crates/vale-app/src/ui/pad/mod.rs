@@ -5217,7 +5217,10 @@ fn brush_flyout(
             .map(|&(label, name, icon, _)| (label, name, icon))
             .collect();
         let open = state.pad.section;
-        if let Some(i) = flyout::icons(ctx, backdrop, controls, flyouts, rects, &cells, open) {
+        let marked = current.map(|i| group.section_of(i));
+        if let Some(i) = flyout::icons(
+            ctx, backdrop, controls, flyouts, rects, &cells, open, marked,
+        ) {
             state.pad.section = Some(i);
         }
         state.pad.section.and_then(|open| {

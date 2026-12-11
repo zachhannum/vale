@@ -510,8 +510,9 @@ fn frame(
 }
 
 /// The open flyout as a column of icon cells, or a row of them in the row
-/// layout. The cell of `open` is on. A hold on a cell shows its name.
-/// Returns the cell that the user tapped, and a tap leaves the flyout open.
+/// layout. The cell of `open` is on, and the cell of `marked` has a dot
+/// below its icon. A hold on a cell shows its name. Returns the cell that
+/// the user tapped, and a tap leaves the flyout open.
 #[allow(clippy::too_many_arguments)]
 pub fn icons(
     ctx: &egui::Context,
@@ -521,6 +522,7 @@ pub fn icons(
     rects: &Rects,
     choices: &[IconChoice],
     open: Option<usize>,
+    marked: Option<usize>,
 ) -> Option<usize> {
     let cell_size = vec2(geometry::CELL.0, geometry::CELL.1);
     let count = choices.len() as f32;
@@ -564,6 +566,10 @@ pub fn icons(
                     Place::Above,
                 ) {
                     chosen = Some(index);
+                }
+                if marked == Some(index) {
+                    let at = pos2(cell.center().x, cell.center().y + 16.0);
+                    ui.painter().circle_filled(at, 2.0, theme::ACCENT);
                 }
             }
         },
