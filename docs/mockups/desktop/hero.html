@@ -5,7 +5,7 @@
 </head><body><div class="win" id="w"></div>
 <script>
 const Q = new URLSearchParams(location.search);
-const THEME = Q.get("theme") || "night", OS = Q.get("os") || "mac";
+const THEME = Q.get("theme") || "stone", OS = Q.get("os") || "mac";
 document.body.className = "t-" + THEME;
 const W = document.getElementById("w");
 
@@ -63,90 +63,102 @@ const LAYERS = [
   ["Height", th("", "36% 42%"), "", 0, 1],
 ];
 
+function panelHead(tabs, on, right = "") {
+  return `<div class="dh"><span class="grip">${ic("grip", "sm")}</span>${tabs.map((t, i) => `<span class="dt${i === on ? " on" : ""}">${t}</span>`).join("")}<span class="grow"></span>${right}</div>`;
+}
 function screen() {
-  const L = { x: 10, w: 252 }, R = { w: 304 }; R.x = 1440 - 10 - R.w;
-  const top = OS === "mac" ? 10 : 40;
-  const cx = (L.x + L.w + R.x) / 2, cy = 462, r = 372;
+  const LW = 264, RW = 312, RX = 1440 - RW;
+  const cx = (LW + RX) / 2, cy = 462, r = 376;
   const brush = { x: cx - 92, y: cy - 166, r: 54 };
+  const stops = [[0, '#1e3244'], [32, '#3a5e74'], [50, '#7ea8b6'], [54.5, '#96babe'], [54.6, '#68845c'], [60, '#a4aa76'], [70, '#b2966e'], [86, '#a49890'], [94, '#e8e6e2']];
   W.innerHTML = `
-  <img src="assets/world-globe.png" style="position:absolute;left:${cx - r}px;top:${cy - r}px;width:${2 * r}px;height:${2 * r}px;border-radius:50%;box-shadow:0 30px 90px rgba(0,0,0,${THEME === "day" ? .18 : .55})">
+  <img src="assets/world-globe.png" style="position:absolute;left:${cx - r}px;top:${cy - r}px;width:${2 * r}px;height:${2 * r}px;border-radius:50%;box-shadow:0 30px 90px rgba(0,0,0,${THEME === "fog" ? .16 : .5})">
   <div class="labels">${mapLabels(cx, cy, r, [{ x: brush.x - brush.r, y: brush.y - brush.r, w: brush.r * 2, h: brush.r * 2 }])}</div>
   <div class="cursor" style="left:${brush.x - brush.r}px;top:${brush.y - brush.r}px;width:${brush.r * 2}px;height:${brush.r * 2}px"><div class="in" style="inset:${brush.r * .45}px"></div><div class="x"></div></div>
 
-  ${OS !== "mac" ? `<div class="caption"><span>${ic("min")}</span><span>${ic("max")}</span><span>${ic("close")}</span></div>` : ""}
+  <div class="glass flex" style="left:${cx}px;transform:translateX(-50%);top:12px;height:44px;padding:0 6px;gap:1px">
+    ${["hand", "|", "sculpt*", "terrain*!", "|", "line", "polygon*", "point", "|", "select", "vertex", "split", "|", "measure"].map(t => t === "|" ? '<span class="vsep" style="background:var(--glass-rim);opacity:.5"></span>' :
+      `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`).join("")}
+  </div>
+  <div class="glass flex" style="left:${RX - 12}px;transform:translateX(-100%);top:12px;height:44px;padding:0 6px;gap:1px">
+    <span class="ib on">${ic("globe")}</span><span class="ib">${ic("flat")}</span><span class="vsep" style="background:var(--glass-rim);opacity:.5"></span><span class="ib">${ic("snap")}</span>
+  </div>
+  <div class="glass flex mono" style="left:${cx}px;transform:translateX(-50%);bottom:12px;height:40px;padding:0 6px 0 18px;gap:16px">
+    <span><span class="t2">LAT</span> 34°12′N</span><span><span class="t2">LON</span> 48°55′W</span><span><span class="t2">H</span> 2,416 m</span>
+    <span class="flex" style="gap:8px"><svg width="64" height="8"><rect x=".5" y=".5" width="63" height="5" fill="none" stroke="currentColor"/><rect x=".5" y=".5" width="16" height="5" fill="currentColor"/><rect x="32" y=".5" width="16" height="5" fill="currentColor"/></svg>1,000 km</span>
+    <span class="flex" style="gap:0"><span class="ib sm">${ic("minus")}</span><span>62%</span><span class="ib sm">${ic("plus")}</span></span>
+  </div>
 
-  <div class="island" style="left:${L.x}px;top:10px;width:${L.w}px;bottom:10px;display:flex;flex-direction:column">
+  <div class="dock" style="left:0;width:${LW}px;border-right:1px solid var(--line-hard)">
     <div class="flex" style="height:44px;padding:0 10px 0 14px;gap:8px">
-      ${OS === "mac" ? `<div class="flex" style="gap:8px">${["#ff5f57", "#febc2e", "#28c840"].map(c => `<i style="width:12px;height:12px;border-radius:50%;background:${c}"></i>`).join("")}</div>`
-        : `<span class="ib sm">${ic("list")}</span>`}
+      ${OS === "mac" ? `<div class="flex" style="gap:8px">${["#ff5f57", "#febc2e", "#28c840"].map(c => `<i style="width:12px;height:12px;border-radius:50%;background:${c}"></i>`).join("")}</div>` : `<span class="ib sm">${ic("list")}</span>`}
       <span class="grow"></span><span class="ib sm">${ic("panelL")}</span>
     </div>
-    <div class="flex" style="gap:10px;padding:2px 14px 12px">
+    <div class="flex" style="gap:10px;padding:0 14px 12px">
       <img src="assets/world-globe.png" style="width:30px;height:30px;border-radius:50%">
       <div class="grow"><div class="flex" style="gap:4px"><b style="font-size:13.5px;font-weight:600">Aldmere</b><span class="t3">${ic("down", "sm")}</span></div><div class="t3" style="font-size:11px">Saved · 1.2 GB</div></div>
     </div>
     <div style="padding:0 10px 12px"><div class="seg"><span class="on">${ic("globe")}World</span><span>${ic("atlas")}Atlas</span></div></div>
-    <div class="hsep" style="margin:0"></div>
-    <div class="flex" style="padding:12px 10px 6px 14px;gap:6px"><span class="cap grow">Layers</span>
-      <span class="flex t2" style="gap:4px;font-size:11px">${ic("coll", "sm")}World${ic("down", "sm")}</span><span class="ib sm">${ic("plus")}</span></div>
-    ${LAYERS.map(([n, s, ct, off, sel]) => `<div class="lyr${off ? " off" : ""}${sel ? " sel" : ""}">${s}<span class="nm">${n}</span><span class="ct">${ct}</span><span class="ey">${ic(off ? "eyeoff" : "eye", "sm")}</span></div>`).join("")}
-    <div class="flex" style="padding:16px 10px 6px 14px;gap:6px"><span class="cap grow">Collections</span><span class="ib sm">${ic("plus")}</span></div>
-    ${[["Politics", 3], ["Physical", 4], ["Survey", 2]].map(([n, c]) => `<div class="lyr"><span class="sy t3">${ic("coll")}</span><span class="nm">${n}</span><span class="ct">${c}</span></div>`).join("")}
-    <div class="grow"></div>
-    <div style="padding:10px"><div class="fld"><span class="p">${ic("search")}</span><span class="t3">Search layers</span></div></div>
+    <div class="dp grow">
+      ${panelHead(["Layers", "Collections"], 0, `<span class="ib sm">${ic("plus")}</span><span class="ib sm">${ic("more")}</span>`)}
+      <div style="padding:4px 0">${LAYERS.map(([n, s, ct, off, sel]) => `<div class="lyr${off ? " off" : ""}${sel ? " sel" : ""}">${s}<span class="nm">${n}</span><span class="ct">${ct}</span><span class="ey">${ic(off ? "eyeoff" : "eye", "sm")}</span></div>`).join("")}</div>
+      <div class="grow"></div>
+      <div style="padding:10px"><div class="fld"><span class="p">${ic("search")}</span><span class="t3">Search layers</span></div></div>
+    </div>
+    <div class="dp">${panelHead(["Attributes"], 0, `<span class="ib sm t3">${ic("right", "sm")}</span>`)}</div>
+    <div class="dp">${panelHead(["Toolbox"], 0, `<span class="ib sm t3">${ic("right", "sm")}</span>`)}</div>
   </div>
 
-  <div class="island pill flex" style="left:${cx}px;transform:translateX(-50%);top:10px;height:46px;padding:0 7px;gap:2px">
-    ${["hand", "|", "sculpt*", "terrain*!", "|", "line", "polygon*", "point", "|", "select", "vertex", "split", "|", "measure"].map(t => t === "|" ? '<span class="vsep"></span>' :
-      `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`).join("")}
-  </div>
-
-  <div class="island pill flex" style="left:${R.x - 10}px;transform:translateX(-100%);top:${top}px;height:46px;padding:0 7px;gap:2px">
-    <span class="ib on">${ic("globe")}</span><span class="ib">${ic("flat")}</span><span class="vsep"></span><span class="ib">${ic("snap")}</span>
-  </div>
-
-  <div class="island pill flex mono" style="left:${cx}px;transform:translateX(-50%);bottom:10px;height:40px;padding:0 6px 0 16px;gap:16px;color:var(--t2)">
-    <span><span class="t3">LAT</span> 34°12′N</span><span><span class="t3">LON</span> 48°55′W</span><span><span class="t3">H</span> 2,416 m</span>
-    <span class="vsep" style="margin:0"></span>
-    <span class="flex" style="gap:8px"><svg width="64" height="8"><rect x=".5" y=".5" width="63" height="5" fill="none" stroke="currentColor"/><rect x=".5" y=".5" width="16" height="5" fill="currentColor"/><rect x="32" y=".5" width="16" height="5" fill="currentColor"/></svg>1,000 km</span>
-    <span class="vsep" style="margin:0"></span>
-    <span class="flex" style="gap:2px"><span class="ib sm">${ic("minus")}</span><span style="color:var(--t1)">62%</span><span class="ib sm">${ic("plus")}</span></span>
-  </div>
-
-  <div class="island" style="left:${R.x}px;top:${top}px;width:${R.w}px;bottom:10px;display:flex;flex-direction:column;overflow:hidden">
-    <div class="flex" style="height:46px;padding:0 8px 0 8px;gap:2px">
+  <div class="dock" style="left:${RX}px;width:${RW}px;border-left:1px solid var(--line-hard)">
+    <div class="flex" style="height:44px;padding:0 ${OS === "mac" ? 10 : 0}px 0 8px;gap:2px">
       <span class="ib">${ic("undo")}</span><span class="ib">${ic("redo")}</span><span class="grow"></span>
-      <span class="btn primary">${ic("export")}Export…</span>
+      <span class="btn primary" style="height:28px">${ic("export")}Export…</span>
+      ${OS !== "mac" ? `<span style="width:8px"></span><div class="flex" style="height:44px;align-self:flex-start">${["min", "max", "close"].map(n => `<span style="width:40px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--t2)">${ic(n)}</span>`).join("")}</div>` : ""}
     </div>
-    <div class="hsep" style="margin:0"></div>
-    <div class="card">
-      <div class="mode"><span class="gl">${gl("Mountains")}</span><div class="grow"><b>Mountains</b><div class="t3" style="font-size:11px">Terrain brush</div></div><span class="t3">${ic("updown")}</span></div>
-      <div style="height:6px"></div>
-      ${sl("Size", 38, "420 km")}${sl("Flow", 55, "55%")}${sl("Hardness", 30, "30%")}
-      <div class="flex" style="height:28px"><span class="grow">Pen pressure</span><span class="t3" style="margin-right:8px">Flow</span><span class="sw on"></span></div>
+    <div class="dp">
+      ${panelHead(["Brush", "Snap"], 0, `<span class="ib sm">${ic("more")}</span>`)}
+      <div style="padding:6px 14px 8px">
+        <div class="mode"><span class="gl">${gl("Mountains")}</span><div class="grow"><b>Mountains</b><div class="t3" style="font-size:11px">Terrain brush</div></div><span class="t3">${ic("updown")}</span></div>
+        <div style="height:4px"></div>
+        ${sl("Size", 38, "420 km")}${sl("Flow", 55, "55%")}${sl("Hardness", 30, "30%")}
+        <div class="flex" style="height:28px"><span class="grow">Pen pressure</span><span class="t3" style="margin-right:8px">Flow</span><span class="sw on"></span></div>
+        <div class="cap" style="margin:12px 0 8px">Mountains</div>
+        <div class="seg" style="margin-bottom:2px"><span class="on">Add</span><span>Subtract</span></div>
+        ${sl("Relief", 62, "3,800 m")}${sl("Plateau", 20, "20%")}${sl("Basins", 35, "35%")}${sl("Valleys", 58, "58%")}${sl("Variance", 44, "44%")}
+      </div>
+      <div class="disc">${ic("right", "sm")}<span>Limits</span><span class="grow"></span><span class="t3 mono">— to 6,000 m</span></div>
+      <div class="disc">${ic("right", "sm")}<span>Climate</span><span class="grow"></span><span class="t3 mono">W 52° · 48%</span></div>
     </div>
-    <div class="card">
-      <div class="hd"><span class="cap grow">Mountains</span></div>
-      <div class="seg" style="margin-bottom:4px"><span class="on">Add</span><span>Subtract</span></div>
-      ${sl("Relief", 62, "3,800 m")}${sl("Plateau", 20, "20%")}${sl("Basins", 35, "35%")}${sl("Valleys", 58, "58%")}${sl("Variance", 44, "44%")}
-    </div>
-    <div class="card">
-      <div class="hd"><span class="cap grow">Limits</span></div>
-      <div class="row2"><div class="fld"><span class="p">Floor</span><span class="v t3">—</span></div><div class="fld"><span class="p">Ceiling</span><span class="v">6,000</span><span class="u">m</span></div></div>
-    </div>
-    <div class="card">
-      <div class="hd"><span class="cap grow">Climate</span><span class="t3" style="font-size:11px">World</span></div>
-      <div class="row2"><div class="fld"><span class="p">Wind</span><span class="v">W 52</span><span class="u">°</span></div><div class="fld"><span class="p">Shadow</span><span class="v">48</span><span class="u">%</span></div></div>
-    </div>
-    <div class="grow"></div>
-    <div class="card" style="border-top:1px solid var(--div)">
-      <div class="hd"><span class="cap grow">Active layer</span><span class="t3 flex" style="gap:4px;font-size:11px">Style${ic("right", "sm")}</span></div>
-      <div class="flex" style="gap:10px;margin-bottom:10px"><span class="th" style="width:34px;height:24px;border-radius:5px;background:url(${FLAT}) 36% 42%/420%;box-shadow:inset 0 0 0 1px var(--edge-2)"></span>
-        <div class="grow"><b style="font-weight:600">Height</b><div class="t3" style="font-size:11px">Raster · −6,000 to 5,000 m</div></div><span class="sw on"></span></div>
-      <div class="ramp" style="background:linear-gradient(90deg, ${[[0,'#1e3244'],[32,'#3a5e74'],[50,'#7ea8b6'],[54.5,'#96babe'],[54.6,'#68845c'],[60,'#a4aa76'],[70,'#b2966e'],[86,'#a49890'],[94,'#e8e6e2']].map(([p, c]) => `${c} ${p}%`).join(", ")})">${[0, 32, 50, 54.5, 60, 70, 86, 94].map(p => `<span class="stop${p === 70 ? " on" : ""}" style="left:${p}%"></span>`).join("")}</div>
-      <div class="flex mono t3" style="justify-content:space-between;margin-top:10px;font-size:10px"><span>−6,000</span><span style="position:relative;left:2%">0</span><span>5,000 m</span></div>
+    <div class="dp grow">
+      ${panelHead(["Style", "Layer"], 0, `<span class="ib sm">${ic("more")}</span>`)}
+      <div style="padding:8px 14px">
+        <div class="flex" style="gap:10px;margin-bottom:12px"><span style="width:34px;height:24px;border-radius:5px;background:url(${FLAT}) 36% 42%/420%;box-shadow:inset 0 0 0 1px var(--edge-2)"></span>
+          <div class="grow"><b style="font-weight:600">Height</b><div class="t3" style="font-size:11px">Raster · −6,000 to 5,000 m</div></div></div>
+        <div class="seg" style="margin-bottom:12px"><span>Bands</span><span class="on">Gradient</span><span>Grey</span></div>
+        <div class="ramp" style="background:linear-gradient(90deg, ${stops.map(([p, c]) => `${c} ${p}%`).join(", ")})">${[0, 32, 50, 54.5, 60, 70, 86, 94].map(p => `<span class="stop${p === 70 ? " on" : ""}" style="left:${p}%"></span>`).join("")}</div>
+        <div class="flex mono t3" style="justify-content:space-between;margin-top:10px;font-size:10px"><span>−6,000</span><span style="position:relative;left:2%">0</span><span>5,000 m</span></div>
+        <div class="flex" style="height:28px;margin-top:8px"><span class="grow">Hillshade</span><span class="t3 mono" style="margin-right:8px">60%</span><span class="sw on"></span></div>
+      </div>
     </div>
   </div>`;
 }
-document.fonts.load("italic 15px InstSerif").then(() => document.fonts.load("600 12px Inst")).then(screen);
+/* A drag of the Layers panel by its header, from the left dock into the tabs of the Brush panel. */
+function dockDrag() {
+  screen();
+  const left = W.querySelectorAll(".dock")[0], right = W.querySelectorAll(".dock")[1];
+  const lp = left.querySelector(".dp.grow");
+  lp.outerHTML = `<div class="dp grow" style="align-items:center;justify-content:center;color:var(--t3)"></div>`;
+  // The left dock keeps its other panels, which now share its height.
+  const tabs = right.querySelector(".dh");
+  tabs.querySelector(".dt.on").insertAdjacentHTML("afterend", "");
+  tabs.children[2].insertAdjacentHTML("afterend", `<span class="dt drop">Layers</span>`);
+  right.querySelectorAll(".dp")[0].classList.add("target");
+  // Drop zones at the other edges, shown while a panel is dragged.
+  W.insertAdjacentHTML("beforeend", `
+    <div class="zone" style="left:272px;top:72px;width:46px;bottom:72px"><span>${ic("panelL")}</span></div>
+    <div class="zone" style="left:330px;right:324px;height:46px;bottom:64px"><span>${ic("panelB")}</span></div>
+    <div class="glass ghost flex" style="left:1252px;top:84px;height:34px;padding:0 14px 0 8px;gap:6px"><span class="t2">${ic("grip", "sm")}</span>${ic("layers", "sm")}<b style="font-weight:600">Layers</b><span class="t2">8</span></div>
+    <svg style="position:absolute;left:1262px;top:58px;z-index:30" width="18" height="22" viewBox="0 0 18 22"><path d="M2 2l12 9-5.5 1.2L6 18z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>`);
+}
+document.fonts.load("italic 15px InstSerif").then(() => document.fonts.load("600 12px Inst")).then(() => (location.hash === "#dock" ? dockDrag : screen)());
 </script></body></html>

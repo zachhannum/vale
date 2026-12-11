@@ -153,3 +153,67 @@ svg.g .land { fill: currentColor; fill-opacity: .16; }
 /* Window controls of Windows and Linux. */
 .caption { position: absolute; top: 0; right: 0; height: 32px; display: flex; z-index: 50; }
 .caption span { width: 46px; display: flex; align-items: center; justify-content: center; color: var(--t2); }
+
+/* The two themes of the app: Stone (dark) and Fog (light). The controls are neutral, and the accent marks only the active tool and the selection. */
+.t-stone {
+  --canvas: #121210; --canvas-2: #191917;
+  --panel: #1d1d1a; --panel-solid: #1d1d1a; --raised: #2a2a26; --hover: #262622;
+  --field: #272723; --field-hi: #302f2b; --track: #3a3934;
+  --edge: rgba(255, 255, 240, .06); --edge-2: rgba(255, 255, 240, .1); --div: rgba(255, 255, 240, .07); --line-hard: #0c0c0b;
+  --t1: #e8e7e2; --t2: #9d9c94; --t3: #6b6a63; --t4: #4a4944;
+  --accent: #a3b59c; --accent-2: #b6c6af; --accent-soft: rgba(163, 181, 156, .15); --on-accent: #121610;
+  --sw-on: #d6d5cf; --sw-knob: #1d1d1a; --fill: #bdbcb5; --prim-bg: #e8e7e2; --prim-fg: #161614;
+  --shadow: 0 0 0 .5px rgba(0, 0, 0, .6), 0 10px 30px rgba(0, 0, 0, .4);
+  --knob: #efeee9;
+  --glass-tint: rgba(28, 28, 25, .42); --glass-rim: rgba(255, 255, 245, .22); --glass-bright: .62;
+}
+.t-fog {
+  --canvas: #d9d8d4; --canvas-2: #e2e1dd;
+  --panel: #f5f4f1; --panel-solid: #f5f4f1; --raised: #ffffff; --hover: #ecebe8;
+  --field: #eae9e5; --field-hi: #e1e0dc; --track: #d4d3ce;
+  --edge: rgba(0, 0, 0, .06); --edge-2: rgba(0, 0, 0, .1); --div: rgba(0, 0, 0, .07); --line-hard: #cfcec9;
+  --t1: #1a1a1a; --t2: #6e6c68; --t3: #a3a19c; --t4: #c6c4bf;
+  --accent: #2a2a2a; --accent-2: #1a1a1a; --accent-soft: rgba(0, 0, 0, .07); --on-accent: #ffffff;
+  --sw-on: #2a2a2a; --sw-knob: #ffffff; --fill: #3a3a3a; --prim-bg: #1d1d1f; --prim-fg: #ffffff;
+  --shadow: 0 0 0 .5px rgba(0, 0, 0, .08), 0 8px 26px rgba(0, 0, 0, .1);
+  --knob: #ffffff;
+  --glass-tint: rgba(250, 250, 247, .5); --glass-rim: rgba(255, 255, 255, .85); --glass-bright: 1.12;
+}
+.t-stone .sw.on, .t-fog .sw.on { background: var(--sw-on); }
+.t-stone .sw.on::after, .t-fog .sw.on::after { background: var(--sw-knob); }
+.t-stone .sl .tr .f, .t-fog .sl .tr .f { background: var(--fill); opacity: .75; }
+.t-stone .btn.primary, .t-fog .btn.primary { background: var(--prim-bg); color: var(--prim-fg); }
+.t-fog .ib.on { color: var(--t1); }
+
+/* Liquid Glass, as the shader of the app draws it: the canvas below with a blur and a band of tone,
+   a rim that bends the light at the edge, and a faint light along the edge. Only for controls over the canvas. */
+.glass { position: absolute; border-radius: 999px; overflow: hidden; isolation: isolate;
+  backdrop-filter: blur(6px) saturate(1.25) brightness(var(--glass-bright)); -webkit-backdrop-filter: blur(6px) saturate(1.25) brightness(var(--glass-bright));
+  background: var(--glass-tint);
+  box-shadow: inset 0 0 0 .75px var(--glass-rim), inset 0 1.5px 1px -1px rgba(255,255,255,.55), inset 0 -8px 14px -10px rgba(255,255,255,.18), 0 8px 24px rgba(0,0,0,.28); }
+.glass::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: radial-gradient(120% 140% at 50% -20%, rgba(255,255,255,.16), transparent 45%), radial-gradient(120% 140% at 50% 130%, rgba(255,255,255,.07), transparent 50%); }
+.glass > * { position: relative; }
+.glass.card { border-radius: 18px; }
+.t-fog .glass { box-shadow: inset 0 0 0 .75px var(--glass-rim), inset 0 1.5px 1px -1px #fff, 0 8px 24px rgba(0,0,0,.12), 0 0 0 .5px rgba(0,0,0,.08); }
+.glass .ib { border-radius: 999px; }
+.glass .ib.on { background: rgba(255,255,255,.14); color: var(--accent-2); }
+.t-fog .glass .ib.on { background: rgba(0,0,0,.08); color: var(--t1); }
+.t-stone .glass, .t-stone .glass .t2 { color: var(--t1); }
+
+/* Dock: a column at an edge of the window. Each panel in it has a header with tabs and a grip, and you can drag the header to another edge, into another panel as a tab, or out over the canvas. */
+.dock { position: absolute; top: 0; bottom: 0; background: var(--panel-solid); display: flex; flex-direction: column; z-index: 5; }
+.dp { display: flex; flex-direction: column; border-top: 1px solid var(--div); min-height: 0; }
+.dh { height: 34px; display: flex; align-items: center; gap: 2px; padding: 0 6px 0 4px; flex: none; }
+.dh .grip { width: 14px; color: var(--t4); display: flex; justify-content: center; }
+.dh .dt { padding: 0 8px; height: 24px; display: flex; align-items: center; border-radius: 6px; color: var(--t3); font-weight: 500; }
+.dh .dt.on { color: var(--t1); font-weight: 600; }
+.disc { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 14px; border-top: 1px solid var(--div); color: var(--t1); }
+.disc svg { color: var(--t3); }
+
+/* Docking: drop zones and the dragged panel. */
+.dh .dt.drop { color: var(--t1); background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.dp.target { box-shadow: inset 0 0 0 2px var(--accent-soft); }
+.zone { position: absolute; border-radius: 12px; border: 1.5px dashed var(--t3); background: rgba(127,127,127,.08); display: flex; align-items: center; justify-content: center; color: var(--t2); z-index: 6; }
+.ghost { z-index: 20; transform: rotate(-1.2deg); opacity: .96; }
+.ghost .dh .dt.on { color: var(--t1); }
