@@ -41,30 +41,33 @@ impl Flyout {
 /// One row of a flyout.
 #[derive(Clone, Copy, Debug)]
 pub struct Choice {
+    /// The name of the control, and its text without `text`.
     pub name: &'static str,
     pub icon: Icon,
     pub enabled: bool,
+    pub text: Option<&'static str>,
+    /// The row opens a submenu, and it has a chevron.
+    pub more: bool,
+    /// The submenu of the row is open.
+    pub open: bool,
 }
 
-/// The sections of a flyout, in a segmented control above its rows.
-pub struct Sections<'a> {
-    pub labels: &'a [&'a str],
-    /// The control names of the sections.
-    pub names: &'a [&'a str],
-    /// The section that the rows show. A tap on a section sets it.
-    pub active: &'a mut usize,
-    /// The rows of the longest section. The flyout has room for them, so
-    /// its size does not change with the section.
-    pub rows: usize,
+impl Choice {
+    pub fn new(name: &'static str, icon: Icon, enabled: bool) -> Self {
+        Choice {
+            name,
+            icon,
+            enabled,
+            text: None,
+            more: false,
+            open: false,
+        }
+    }
 }
 
 /// The time of a hold on a cell of the tool strip that opens the flyout of
 /// its modes, in seconds. A shorter hold shows the tooltip.
 pub const MODES_TIME: f64 = 0.8;
-/// The width of a flyout with sections.
-const SECTIONS_WIDTH: f32 = 240.0;
-/// The space below the sections of a flyout.
-const SECTIONS_GAP: f32 = 6.0;
 /// The text of the tooltip of a tool with modes.
 pub const HOLD_HINT: &str = "Hold to change mode";
 
@@ -105,12 +108,20 @@ pub struct Flyouts {
     held: Option<String>,
     /// The cells of this frame.
     cells: Vec<(Flyout, Rect)>,
+    /// The rows of the flyout in this frame.
+    rows: Vec<Rect>,
+    /// The submenu of the flyout in this frame.
+    pub sub_rect: Option<Rect>,
+    /// The submenu in the last frame.
+    sub_last: Option<Rect>,
 }
 
 impl Flyouts {
     /// Forgets the cells and the tooltip of the last frame.
     pub fn begin_frame(&mut self) {
         self.cells.clear();
+        self.rows.clear();
+        self.sub_last = self.sub_rect.take();
         self.rect = None;
         self.tip = None;
         self.tip_rect = None;
@@ -396,8 +407,7 @@ fn paint_mark(ui: &egui::Ui, cell: Rect, active: bool, enabled: bool) {
 /// The open flyout, at the right of the tool column, next to its cell, or
 /// above the row of its cell in the row layout. A tick marks the row of
 /// `current`. Returns the row that the user chose. A choice or a press
-/// outside the flyout and its cell closes it. With `sections`, the flyout
-/// is wider and has a segmented control of the sections above the rows.
+/// outside the flyout and its cell closes it.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ctx: &egui::Context,
@@ -407,23 +417,14 @@ pub fn show(
     rects: &Rects,
     choices: &[Choice],
     current: Option<usize>,
-    mut sections: Option<&mut Sections>,
 ) -> Option<usize> {
     let key = flyouts.open?;
     let Some(&(_, cell)) = flyouts.cells.iter().find(|(k, _)| *k == key) else {
         flyouts.open = None;
         return None;
     };
-    let rows = choices.len().max(sections.as_ref().map_or(0, |s| s.rows)) as f32;
-    let header = match sections {
-        Some(_) => geometry::TOUCH + SECTIONS_GAP,
-        None => 0.0,
-    };
-    let width = match sections {
-        Some(_) => SECTIONS_WIDTH,
-        None => geometry::MODES_WIDTH,
-    };
-    let full = 2.0 * widgets::menu_inset().y + header + rows * PANEL_ROW;
+    let rows = choices.len() as f32;
+    let full = 2.0 * widgets::menu_inset().y + rows * PANEL_ROW;
     // In the row layout, the list is above its cell. Else it is at the
     // right of the strip.
     let rect = if rects.row {
@@ -431,13 +432,13 @@ pub fn show(
         // the control row.
         let card = rects.bar.unwrap_or(rects.tools);
         let bottom = card.top() - geometry::GAP;
-        let size = vec2(width, full.min(bottom - rects.column_top));
+        let size = vec2(geometry::MODES_WIDTH, full.min(bottom - rects.column_top));
         let screen = rects.screen.shrink2(vec2(geometry::MARGIN, 0.0));
         let left = cell.left().min(screen.right() - size.x).max(screen.left());
         Rect::from_min_size(pos2(left, bottom - size.y), size)
     } else {
         let room = rects.panel_bottom - rects.tools.top();
-        let size = vec2(width, full.min(room));
+        let size = vec2(geometry::MODES_WIDTH, full.min(room));
         let top = cell
             .top()
             .min(rects.panel_bottom - size.y)
@@ -463,12 +464,17 @@ pub fn show(
             .then(|| i.pointer.interact_pos())
             .flatten()
     });
-    if pressed.is_some_and(|pos| !rect.contains(pos) && !cell.contains(pos)) {
+    let sub = flyouts.sub_last;
+    let inside = |pos: egui::Pos2| {
+        rect.contains(pos) || cell.contains(pos) || sub.is_some_and(|r| r.contains(pos))
+    };
+    if pressed.is_some_and(|pos| !inside(pos)) {
         flyouts.open = None;
     }
-    // Each section keeps its own scroll.
-    let scroll = sections.as_ref().map_or(0, |s| *s.active);
     let mut chosen = None;
+    let rows = &mut flyouts.rows;
+    // The submenus of a flyout of the rail open at its left.
+    let rail = rects.rail && !rects.row;
     let radius = theme::CARD_RADIUS.into();
     widgets::card_from(
         ctx,
@@ -479,54 +485,125 @@ pub fn show(
         radius,
         cell.center().clamp(rect.min, rect.max),
         |ui| {
-            let mut inner = rect.shrink2(widgets::menu_inset());
-            if let Some(sections) = sections.as_mut() {
-                let field = Rect::from_min_size(inner.min, vec2(inner.width(), geometry::TOUCH));
-                if let Some(i) = widgets::segmented_named_at(
-                    ui,
-                    controls,
-                    field,
-                    sections.labels,
-                    sections.names,
-                    Some(*sections.active),
-                    |_| true,
-                ) {
-                    *sections.active = i;
-                }
-                inner.min.y += header;
-            }
+            let inner = rect.shrink2(widgets::menu_inset());
             let layout = egui::Layout::top_down(egui::Align::Min);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
             ui.set_clip_rect(inner);
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             egui::ScrollArea::vertical()
-                .id_salt(scroll)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(&mut ui, |ui| {
-                    for (index, choice) in choices.iter().enumerate() {
-                        let (name, enabled) = (choice.name, choice.enabled);
-                        let row = widgets::text_row(ui, controls, name, 32.0, false, enabled);
-                        let at = pos2(row.rect.left() + 11.0, row.rect.center().y);
-                        let icon_rect =
-                            Rect::from_center_size(at, vec2(widgets::ICON, widgets::ICON));
-                        let color = widgets::fade(theme::TEXT, enabled);
-                        icons::paint(ui.painter(), icon_rect, choice.icon, widgets::ICON, color);
-                        if current == Some(index) {
-                            let tick = Rect::from_center_size(
-                                pos2(row.rect.right() - 14.0, row.rect.center().y),
-                                vec2(18.0, 18.0),
-                            );
-                            icons::paint(ui.painter(), tick, Icon::Tick, 18.0, theme::ACCENT);
-                        }
-                        if row.clicked() {
-                            chosen = Some(index);
-                        }
-                    }
+                    chosen = list(ui, controls, choices, current, rows, rail);
                 });
         },
     );
     if chosen.is_some() {
         flyouts.open = None;
+    }
+    chosen
+}
+
+/// The submenu of the row `parent` of the open flyout, beside the flyout,
+/// with its first row at the height of the parent row. Returns the row
+/// that the user chose, and a choice closes the flyout.
+#[allow(clippy::too_many_arguments)]
+pub fn submenu(
+    ctx: &egui::Context,
+    backdrop: Option<wgpu::TextureFormat>,
+    controls: &mut Controls,
+    flyouts: &mut Flyouts,
+    rects: &Rects,
+    parent: usize,
+    choices: &[Choice],
+    current: Option<usize>,
+) -> Option<usize> {
+    let key = flyouts.open?;
+    let main = flyouts.rect?;
+    let row = *flyouts.rows.get(parent)?;
+    let inset = widgets::menu_inset();
+    let full = 2.0 * inset.y + choices.len() as f32 * PANEL_ROW;
+    let room = rects.panel_bottom - rects.column_top;
+    let size = vec2(geometry::MODES_WIDTH, full.min(room));
+    let screen = rects.screen.shrink2(vec2(geometry::MARGIN, 0.0));
+    let right = main.right() + geometry::GAP;
+    let left = main.left() - geometry::GAP - size.x;
+    // The submenu is on the far side of the flyout from the tool strip,
+    // and on the other side where it does not fit.
+    let x = match rects.rail || right + size.x > screen.right() {
+        true if left >= screen.left() => left,
+        _ => right.min(screen.right() - size.x),
+    };
+    let top = (row.top() - inset.y)
+        .min(rects.panel_bottom - size.y)
+        .max(rects.column_top);
+    let rect = Rect::from_min_size(pos2(x, top), size);
+    flyouts.sub_rect = Some(rect);
+    let mut chosen = None;
+    let mut rows = Vec::new();
+    let id = format!("{}-{parent}", key.id());
+    let origin = row.center().clamp(rect.min, rect.max);
+    let radius = theme::CARD_RADIUS.into();
+    widgets::card_from(
+        ctx,
+        backdrop,
+        &id,
+        rect,
+        Order::Foreground,
+        radius,
+        origin,
+        |ui| {
+            let inner = rect.shrink2(inset);
+            let layout = egui::Layout::top_down(egui::Align::Min);
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
+            ui.set_clip_rect(inner);
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            egui::ScrollArea::vertical()
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(&mut ui, |ui| {
+                    chosen = list(ui, controls, choices, current, &mut rows, false);
+                });
+        },
+    );
+    if chosen.is_some() {
+        flyouts.open = None;
+    }
+    chosen
+}
+
+/// The rows of a flyout. A tick marks the row of `current`. Returns the
+/// row that the user chose, and puts the place of each row in `rects`. The
+/// chevron of a row with a submenu points to the left with `left`.
+fn list(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    choices: &[Choice],
+    current: Option<usize>,
+    rects: &mut Vec<Rect>,
+    left: bool,
+) -> Option<usize> {
+    let mut chosen = None;
+    for (index, choice) in choices.iter().enumerate() {
+        let (name, enabled) = (choice.name, choice.enabled);
+        let text = choice.text.unwrap_or(name);
+        let row = widgets::text_row_as(ui, controls, name, text, 32.0, choice.open, enabled);
+        rects.push(row.rect);
+        let at = pos2(row.rect.left() + 11.0, row.rect.center().y);
+        let icon_rect = Rect::from_center_size(at, vec2(widgets::ICON, widgets::ICON));
+        let color = widgets::fade(theme::TEXT, enabled);
+        icons::paint(ui.painter(), icon_rect, choice.icon, widgets::ICON, color);
+        let mark = Rect::from_center_size(
+            pos2(row.rect.right() - 14.0, row.rect.center().y),
+            vec2(18.0, 18.0),
+        );
+        if choice.more {
+            let chevron = if left { Icon::Back } else { Icon::Open };
+            icons::paint(ui.painter(), mark, chevron, 18.0, theme::MUTE);
+        } else if current == Some(index) {
+            icons::paint(ui.painter(), mark, Icon::Tick, 18.0, theme::ACCENT);
+        }
+        if row.clicked() {
+            chosen = Some(index);
+        }
     }
     chosen
 }

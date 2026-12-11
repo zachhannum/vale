@@ -229,8 +229,14 @@ fn run() -> anyhow::Result<u8> {
                 // The flyout of the brush modes closes while no layer is
                 // painted, so it opens after the import.
                 if args.brush_modes {
-                    state.pad.flyouts.open =
-                        Some(Flyout::Brush(ModeGroup::of(state.globe.brush.mode)));
+                    let group = ModeGroup::of(state.globe.brush.mode);
+                    state.pad.flyouts.open = Some(Flyout::Brush(group));
+                    // A group with sections opens the section of the mode.
+                    let mut modes = group.modes().iter();
+                    let index = modes.position(|m| m.2 == state.globe.brush.mode);
+                    state.pad.section = index
+                        .filter(|_| !group.sections().is_empty())
+                        .map(|i| group.section_of(i));
                 }
                 Ok(())
             };

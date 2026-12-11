@@ -803,23 +803,13 @@ fn furniture_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contro
 /// The list of the Frame cell.
 fn frame_flyout(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
     let choices = [
-        Choice {
-            name: FRAME_ROW,
-            icon: Icon::Frame,
-            enabled: true,
-        },
-        Choice {
-            name: region::MAP_FROM_REGION,
-            icon: Icon::World,
-            enabled: true,
-        },
+        Choice::new(FRAME_ROW, Icon::Frame, true),
+        Choice::new(region::MAP_FROM_REGION, Icon::World, true),
     ];
     let current = (state.atlas.tool == AtlasTool::Frame).then_some(0);
     let backdrop = state.globe.backdrop();
     let flyouts = &mut state.pad.flyouts;
-    match flyout::show(
-        ctx, backdrop, controls, flyouts, rects, &choices, current, None,
-    ) {
+    match flyout::show(ctx, backdrop, controls, flyouts, rects, &choices, current) {
         Some(0) => state.atlas.tool = AtlasTool::Frame,
         Some(_) => region::start(state),
         None => {}
@@ -834,17 +824,11 @@ fn furniture_flyout(
     rects: &Rects,
 ) {
     let kinds = atlas::ItemKind::ALL;
-    let choices = kinds.map(|kind| Choice {
-        name: kind.name(),
-        icon: kind_icon(kind),
-        enabled: true,
-    });
+    let choices = kinds.map(|kind| Choice::new(kind.name(), kind_icon(kind), true));
     let current = (kinds.iter()).position(|&k| state.atlas.tool == AtlasTool::Furniture(k));
     let backdrop = state.globe.backdrop();
     let flyouts = &mut state.pad.flyouts;
-    if let Some(i) = flyout::show(
-        ctx, backdrop, controls, flyouts, rects, &choices, current, None,
-    ) {
+    if let Some(i) = flyout::show(ctx, backdrop, controls, flyouts, rects, &choices, current) {
         state.atlas.tool = AtlasTool::Furniture(kinds[i]);
     }
 }

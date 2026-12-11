@@ -1745,7 +1745,7 @@ pub fn segmented_at(
 }
 
 /// A `segmented_at` whose choices have the control names `names`.
-pub fn segmented_named_at(
+fn segmented_named_at(
     ui: &egui::Ui,
     controls: &mut Controls,
     field: Rect,
