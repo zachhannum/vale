@@ -142,6 +142,37 @@ def main():
     # The flat map without the cities, for the atlas, which draws its own symbols.
     base_vec = Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB")
     base_vec.save(f"{out}/world-flat-base.png")
+    # The rivers as polylines from each source to the sea or to a larger river, for the maps that draw them as curves.
+    river = land & (acc > th)
+    has_up = np.zeros(river.shape, bool)
+    ys, xs = np.nonzero(river)
+    for y, x in zip(ys, xs):
+        ry, rx = divmod(recv[y, x], ww)
+        if river[ry, rx]:
+            has_up[ry, rx] = True
+    seen = np.zeros(river.shape, bool)
+    chains = []
+    for y, x in zip(*np.nonzero(river & ~has_up)):
+        pts = []
+        while True:
+            pts.append((float(np.degrees(LAT[y, x])), float(np.degrees(LON[y, x])), float(acc[y, x] / th)))
+            if seen[y, x]:
+                break
+            seen[y, x] = True
+            r = recv[y, x]
+            if r < 0:
+                break
+            ny, nx = divmod(r, ww)
+            if abs(nx - x) > 2:
+                break
+            y, x = ny, nx
+            if not river[y, x]:
+                pts.append((float(np.degrees(LAT[y, x])), float(np.degrees(LON[y, x])), float(acc[y, x] / th)))
+                break
+        if len(pts) > 2:
+            chains.append([[round(a, 3), round(b, 3), round(c, 2)] for a, b, c in pts])
+    with open(f"{out}/rivers.json", "w") as fh:
+        json.dump(chains, fh)
     # Cities: low land near a big river or the coast, far from each other.
     score = np.where(land & (h < 700) & (np.abs(LAT) < 1.1), np.log(acc + 1) + rng.random(h.shape) * 2, -1)
     cities = []

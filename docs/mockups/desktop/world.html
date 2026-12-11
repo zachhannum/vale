@@ -1,240 +1,151 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>Vale desktop: World workspace</title>
-<link rel="stylesheet" href="ui.css">
-<script src="icons.js"></script><script src="parts.js"></script><script src="assets/places.js"></script>
-</head><body><div class="win" id="w"></div>
+<link rel="stylesheet" href="kit.css">
+<script src="icons.js"></script><script src="controls.js"></script><script src="assets/places.js"></script>
+</head><body><div class="win" id="w"></div><script src="app.js"></script>
 <script>
-const W = document.getElementById("w");
-const SCREEN = (location.hash || "#brush").slice(1);
-
-/* The color stops of the Height layer, in m, with their colors. */
-const STOPS = [[-6000, "#1e3244"], [-3500, "#28445a"], [-1500, "#3a5e74"], [-400, "#588092"], [-60, "#7ea8b6"], [0, "#96babe"],
-  [1, "#68845c"], [250, "#809664"], [600, "#a4aa76"], [1100, "#beb484"], [1800, "#b2966e"], [2700, "#927660"], [3500, "#a49890"], [4300, "#e8e6e2"]];
-const LO = -6000, HI = 5000;
-const pos = v => (v - LO) / (HI - LO) * 100;
-function rampCss() { return `linear-gradient(90deg, ${STOPS.map(([v, c]) => `${c} ${pos(v).toFixed(1)}%`).join(", ")}, #f4f3f0 100%)`; }
-
-function brushOptions() {
-  return `<div class="options">
-    <span class="toolname">${ic("terrain")}Terrain</span>
-    <span class="drop big" style="width:168px">${gl("Mountains")}<span>Mountains</span><span class="cv" style="margin-left:auto">${ic("down", "sm")}</span></span>
-    <div class="osep"></div>
-    ${num("Size", "420", "km", 38, 104)}${num("Flow", "55", "%", 55, 84)}${num("Hardness", "30", "%", 30, 108)}
-    <span class="btn icon on" title="Pen pressure">${ic("pen")}</span>
-    <div class="osep"></div>
-    ${seg(["Add", "Subtract"], 0)}
-    ${num("Relief", "3,800", "m", 62, 112)}${num("Plateau", "20", "%", 20, 92)}${num("Basins", "35", "%", 35, 88)}${num("Valleys", "58", "%", 58, 92)}${num("Variance", "44", "%", 44, 104)}
-    <div class="grow"></div>
-    <span class="btn ghost">${ic("wind")}<span>W 52°</span></span>
-    <span class="btn ghost">Limits<span class="t3">${ic("down", "sm")}</span></span>
-  </div>`;
+function toolCard(cx, top) {
+  return `<div class="glass card tc" style="left:${cx}px;transform:translateX(-50%);top:${top}px">
+    <div class="flex trow1">${["undo", "redo", "|", "hand", "|", "sculpt*!", "|", "line", "polygon*", "point", "|", "select", "vertex", "split", "|", "measure"].map(t => t === "|" ? '<span class="vsep gl"></span>' :
+      `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`).join("")}</div>
+    <div class="flex trow2">
+      <span class="pick">${gl("Mountains")}<b>Mountains</b><span class="t2">${ic("down", "sm")}</span></span>
+      <span class="ud"><span class="on">${glyphUD(1)}</span><span>${glyphUD(0)}</span></span>
+      ${bar("Size", 38, "420 km", { w: 148, pmin: 12, pen: 1, small: 1 })}${bar("Hardness", 30, "30%", { w: 112, small: 1 })}${bar("Flow", 55, "55%", { w: 96, small: 1 })}
+    </div></div>`;
 }
 
-function heightInspector() {
-  const shown = [-6000, -1500, 0, 600, 1800, 3500];
-  const stops = STOPS.filter(s => s[0] !== 1).map(([v, c]) => `<span class="st${v === 1800 ? " on" : ""}" style="left:${pos(v)}%;--c:${c}"></span>`).join("");
-  // An area histogram over the ramp: the land area at each height.
-  let hist = "";
-  for (let i = 0; i < 110; i++) {
-    const x = i / 110, v = LO + x * (HI - LO);
-    const a = v < 0 ? Math.exp(-(((v + 4200) / 1300) ** 2)) * .9 + Math.exp(-(((v + 150) / 260) ** 2)) * .55 : Math.exp(-(v / 900)) * .85;
-    hist += `<rect x="${(x * 100).toFixed(2)}" y="${(18 - a * 15).toFixed(1)}" width=".72" height="${(a * 15).toFixed(1)}"/>`;
-  }
-  return `<div class="pane grow" style="border:0">
-    <div class="tabs"><span>Layer</span><span class="on">Style</span><div class="act"><span class="tbtn">${ic("more")}</span></div></div>
-    <div class="phead"><span class="kind">${ic("height")}</span><div class="grow"><b>Height</b><div class="t3" style="font-size:11px">Raster · m · 4,096 px faces</div></div></div>
-    <div style="overflow:hidden" class="grow">
-    <div class="body" style="padding:2px 12px 10px;display:flex;flex-direction:column;gap:6px">${prow("Opacity", num("", "100", "%", 100))}${prow("Blend", drop("Normal") + '<span class="grow"></span>')}</div>
-    ${sec("Colors", `
-      ${prow("Show as", seg(["Bands", "Gradient", "Grey"], 1, "fill") )}
-      <div class="stops"><div class="ramp" style="background:${rampCss()}"></div>
-        <svg class="hist" viewBox="0 0 100 18" preserveAspectRatio="none"><g fill="rgba(0,0,0,.35)">${hist}</g></svg>${stops}</div>
-      <div class="flex" style="justify-content:space-between;color:var(--t3);font-size:10px;margin-top:-6px"><span>−6,000</span><span>0</span><span>5,000 m</span></div>
-      <div class="pair" style="margin-top:2px">${num("Stop", "1,800", "m", 0)}<span class="flex" style="gap:6px"><span class="swatch" style="background:#b2966e"></span><span class="text">Highlands</span></span></div>
-      <div class="flex" style="gap:6px">${drop("Hypsometric")}<span class="btn ghost">Reverse</span><span class="grow"></span><span class="btn icon ghost">${ic("plus")}</span><span class="btn icon ghost">${ic("minus")}</span></div>`,
-      { right: `<span class="t3">14 stops</span>` })}
-    ${sec("Hillshade", `
-      ${prow("Opacity", num("", "60", "%", 60))}
-      ${prow("Light", num("Az", "315", "°", 87) + num("Alt", "42", "°", 47))}
-      ${prow("Relief", num("", "× 4.0", "", 40))}
-      ${prow("Highlights", '<span class="tog on"></span>')}`,
-      { right: `<span class="tog on"></span>` })}
-    ${sec("Rivers", "", { closed: 1, right: `<span class="tog on"></span>` })}
-    
-    </div>
-  </div>`;
-}
-
-function layersPane(h = 278, sel = "Height", shown = []) {
-  return `<div class="pane" style="height:${h}px">
-    <div class="tabs"><span class="on">Layers</span><span>Attributes</span><span>Toolbox</span>
-      <div class="act"><span class="tbtn">${ic("coll")}</span><span class="tbtn">${ic("plus")}</span></div></div>
-    <div class="flex" style="gap:6px;padding:6px 8px 2px">${drop(`${ic("coll")}<span>World</span>`)}<div class="search grow">${ic("search", "sm")}Filter</div></div>
-    <div class="list grow" style="overflow:hidden">${layerRows(sel, shown)}</div>
-  </div>`;
-}
-
-function brush() {
-  const cw = 1440 - 40 - 316, ch = 900 - 74 - 24;
-  const r = 392, cx = cw / 2 - 4, cy = ch / 2 + 6;
+function screen() {
+  const TB = 40, LW = 248, RW = 300, RX = 1440 - RW;
+  const cx = (LW + RX) / 2, cy = TB + 450, r = 372;
+  const brush = { x: cx - 92, y: cy - 166, r: 54 };
   W.innerHTML = `
-  ${titlebar("world", `<span class="tbtn wide">${ic("globe")}<span>Globe</span><span class="t3">${ic("down", "sm")}</span></span><div class="tsep"></div>`)}
-  ${brushOptions()}
-  ${rail(WORLD_TOOLS, "terrain")}
-  <div class="canvas" style="left:40px;top:74px;width:${cw}px;height:${ch}px">
-    <img class="globe" src="assets/world-globe.png" style="left:${cx - r}px;top:${cy - r}px;width:${2 * r}px;height:${2 * r}px">
-    <div class="labels">${globeLabels(cx, cy, r)}</div>
-    <div class="cursor" style="left:${cx + 52 - 56}px;top:${cy - 170 - 56}px;width:112px;height:112px"><div class="inner" style="inset:28px"></div><div class="x"></div></div>
-    <div class="nav" style="right:14px;top:14px">${compass(-12)}<div class="zoom"><span>${ic("plus")}</span><hr><span>${ic("minus")}</span></div></div>
-    <div class="scale" style="left:16px;bottom:14px;width:180px">${scaleBar("", ["0", "500", "1,000 km"])}</div>
+  <img src="assets/world-globe.png" style="position:absolute;left:${cx - r}px;top:${cy - r}px;width:${2 * r}px;height:${2 * r}px;border-radius:50%;box-shadow:0 30px 90px rgba(0,0,0,${THEME === "fog" ? .16 : .5})">
+  <div class="labels">${mapLabels(cx, cy, r, [{ x: brush.x - brush.r, y: brush.y - brush.r, w: brush.r * 2, h: brush.r * 2 }])}</div>
+  <div class="cursor" style="left:${brush.x - brush.r}px;top:${brush.y - brush.r}px;width:${brush.r * 2}px;height:${brush.r * 2}px"><div class="in" style="inset:${brush.r * .3}px"></div><div class="x"></div></div>
+  ${toolCard(cx, TB + 10)}
+  <div class="glass flex" style="left:${RX - 12}px;transform:translateX(-100%);bottom:12px;height:36px;padding:0 4px;gap:0">
+    <span class="ib sm on">${ic("globe")}</span><span class="ib sm">${ic("flat")}</span><span class="vsep gl"></span><span class="ib sm">${ic("minus")}</span><span class="ib sm">${ic("plus")}</span>
   </div>
-  <div class="dock">${layersPane()}${heightInspector()}</div>
-  ${statusbar([["<span class='dot'></span>Saved"], "Lat <b>34°12′ N</b>&nbsp; Lon <b>48°55′ W</b>", "Height <b>2,416 m</b>", "Scale <b>1 : 18.4 M</b>",
-    ["", "grow nb"], "Labels <b>216</b> placed · <b>40</b> unplaced", "Undo <b>38 MB</b>", ["Zoom <b>62%</b>", "nb"]])}
-  `;
-  W.querySelector(".status .grow").style.flex = "1";
+  ${titlebar("world")}
+  <div class="dock" style="left:0;top:${TB}px;width:${LW}px;border-right:1px solid var(--line-hard)">
+    <div class="dh"><span class="dt on">Layers</span><span class="grow"></span><span class="coll">All layers${ic("down", "sm")}</span></div>
+    <div style="padding:2px 0">${layerRows()}</div>
+  </div>
+  <div class="dock" style="left:${RX}px;top:${TB}px;width:${RW}px;border-left:1px solid var(--line-hard)">
+    <div class="dp brushp">
+      <div class="dh"><span class="dt on">Mountains</span></div>
+      <div class="sect">${bar("Relief", 62, "3,800 m")}${bar("Plateau", 20, "20%")}${bar("Basins", 35, "35%")}${bar("Valleys", 58, "58%")}${bar("Variance", 44, "44%")}</div>
+      <div class="sect"><div class="sh">Limits</div>${limits()}</div>
+      <div class="sect"><div class="sh">Pen pressure</div><div class="seg"><span class="on">Size</span><span>Flow</span><span>Off</span></div></div>
+      <div class="disc">${ic("right", "sm")}<span>Climate</span><span class="grow"></span><span class="t3">World</span></div>
+    </div>
+    <div class="grow"></div>
+    <div class="dp"><div class="dh"><span class="dt on">Style</span><span class="dt">Layer</span><span class="dt">Attributes</span><span class="grow"></span><span class="t3" style="padding-right:8px">${ic("up", "sm")}</span></div></div>
+  </div>`;
 }
 
-
-/* Orthographic projection of the globe picture of gen/vectors.py: center 32° W, 18° N. */
-function ortho(lat, lon, cx, cy, r) {
-  const d = Math.PI / 180, la0 = 18 * d, lo0 = -32 * d, la = lat * d, lo = lon * d;
-  const z = Math.sin(la0) * Math.sin(la) + Math.cos(la0) * Math.cos(la) * Math.cos(lo - lo0);
-  const x = Math.cos(la) * Math.sin(lo - lo0);
-  const y = Math.cos(la0) * Math.sin(la) - Math.sin(la0) * Math.cos(la) * Math.cos(lo - lo0);
-  return { x: cx + x * r, y: cy - y * r, z };
+/* A drag of the Layers panel by its tab. Every drop target shows, and the one under the pointer is lit: a split below the Brush panel. */
+function dockDrag() {
+  screen();
+  const [left, right] = W.querySelectorAll(".dock");
+  left.remove();
+  const bp = right.querySelector(".brushp");
+  bp.style.cssText = "height:330px;overflow:hidden;flex:none";
+  bp.querySelector(".dh").insertAdjacentHTML("beforeend", `<span class="tabslot">Tab</span>`);
+  bp.insertAdjacentHTML("afterend", `<div class="split2"><div class="dh"><span class="dt on">${ic("layers", "sm")}&nbsp;Layers</span></div></div>`);
+  right.querySelector(".grow").remove();
+  W.insertAdjacentHTML("beforeend", `
+    <div class="zone2" style="left:8px;top:52px;bottom:8px;width:40px">${ic("panelL")}</div>
+    <div class="zone2" style="left:60px;right:440px;bottom:8px;height:40px">${ic("panelB")}</div>
+    <div class="zone2 float" style="left:470px;top:330px;width:340px;height:200px">Float</div>
+    <div class="glass ghost flex" style="left:1178px;top:520px;height:30px;padding:0 12px 0 10px;gap:7px">${ic("layers", "sm")}<b style="font-weight:600">Layers</b></div>
+    <svg style="position:absolute;left:1166px;top:500px;z-index:30" width="18" height="22" viewBox="0 0 18 22"><path d="M2 2l12 9-5.5 1.2L6 18z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>`);
 }
-function globeLabels(cx, cy, r) {
-  // Place the capitals first. Each label tries four places beside its point and is left out if all of them collide.
+/* The list of the brush modes, open from the mode picker. Recent modes come first. */
+function modes() {
+  screen();
+  const pick = W.querySelector(".tc .pick").getBoundingClientRect();
+  const row = n => `<div class="mrow${n === "Mountains" ? " on" : ""}">${gl(n)}<span>${n}</span></div>`;
+  const [sc, land, sea] = MODE_GROUPS;
+  W.insertAdjacentHTML("beforeend", `<div class="glass card modes2" style="left:${pick.left - 6}px;top:${pick.bottom + 12}px">
+    <div class="msearch">${ic("search", "sm")}<span>Search</span></div>
+    <div class="recent">${["Mountains", "Coastline", "Smooth", "Basin"].map(n => `<span class="chip${n === "Mountains" ? " on" : ""}">${gl(n)}${n}</span>`).join("")}</div>
+    <div class="mcols">
+      <div><div class="mh">Sculpt</div>${sc[2].map(row).join("")}</div>
+      <div><div class="mh">Land</div>${land[2].slice(0, 8).map(row).join("")}</div>
+      <div><div class="mh">&nbsp;</div>${land[2].slice(8).map(row).join("")}</div>
+      <div><div class="mh">Sea floor</div>${sea[2].map(row).join("")}</div>
+    </div></div>`);
+}
+/* The flat view with the Select tool: a realm selected, its attributes in the right dock, and the attribute table in the bottom dock. */
+function selectScreen() {
+  const TB = 40, LW = 248, RW = 300, RX = 1440 - RW, TH = 236;
+  const FX = [-112, 48, -14, 70];
+  const cw = RX - LW, ch = 900 - TB - TH;
+  // The map covers the canvas: it is scaled to the height of the canvas and cut at the sides.
+  const ih = ch, iw = ih * (FX[1] - FX[0]) / (FX[3] - FX[2]), ox = (cw - iw) / 2, oy = 0;
+  const P = (lat, lon) => ({ x: ox + (lon - FX[0]) / (FX[1] - FX[0]) * iw, y: oy + (FX[3] - lat) / (FX[3] - FX[2]) * ih });
   const boxes = [], out = [];
   const hit = b => boxes.some(o => b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h);
-  const cities = [...PLACES.cities].sort((a, b) => b.capital - a.capital);
-  for (const g of PLACES.realms) {
-    const p = ortho(g.lat, g.lon, cx, cy, r);
-    if (p.z < 0.45) continue;
-    const w = g.name.length * 9.6, b = { x: p.x - w / 2, y: p.y - 8, w, h: 16 };
-    if (hit(b)) continue;
-    boxes.push(b);
-    out.push(`<span class="rlabel" style="left:${p.x.toFixed(1)}px;top:${p.y.toFixed(1)}px">${g.name}</span>`);
-  }
-  for (const c of cities) {
-    const p = ortho(c.lat, c.lon, cx, cy, r);
-    if (p.z < 0.3) continue;
-    boxes.push({ x: p.x - 4, y: p.y - 4, w: 8, h: 8 });
-  }
-  for (const c of cities) {
-    const p = ortho(c.lat, c.lon, cx, cy, r);
-    if (p.z < 0.3) continue;
-    const w = c.name.length * (c.capital ? 7 : 6.1) + 2, h = 13;
-    const tries = [[6, -h / 2 - 1], [-6 - w, -h / 2 - 1], [-w / 2, -h - 5], [-w / 2, 5]];
-    for (const [dx, dy] of tries) {
-      const b = { x: p.x + dx, y: p.y + dy, w, h };
-      if (hit(b)) continue;
-      boxes.push(b);
-      out.push(`<span class="plabel${c.capital ? " cap" : ""}" style="left:${b.x.toFixed(1)}px;top:${b.y.toFixed(1)}px">${c.name}</span>`);
-      break;
-    }
-  }
-  return out.join("");
-}
-
-function modes() {
-  brush();
-  const col = ([name, , items], keys = {}) => `<div class="mcol"><div class="mh">${name}</div>${items.map(n =>
-    `<div class="mrow${n === "Mountains" ? " on" : ""}">${gl(n)}<span>${n}</span><span class="key">${keys[n] || ""}</span></div>`).join("")}</div>`;
-  const [sc, land, sea] = MODE_GROUPS;
-  const land1 = ["Land", "", land[2].slice(0, 8)], land2 = [" ", "", land[2].slice(8)];
-  W.insertAdjacentHTML("beforeend", `<div class="popover modes" style="left:96px;top:70px;width:742px">
-    <div class="arrow" style="left:40px"></div>
-    <div class="flex" style="padding:10px 10px 4px;gap:8px"><div class="search grow">${ic("search", "sm")}Search modes</div></div>
-    <div class="flex" style="align-items:flex-start;padding:2px 6px 8px">${col(sc, { Raise: "R", Lower: "F", Smooth: "S", Flatten: "E" })}<div class="vline"></div>${col(land1)}${col(land2)}<div class="vline"></div>${col(sea)}</div>
-  </div>`);
-}
-
-/* The flat view, with a realm selected and the attribute table open. */
-const FX = [-112, 48, -14, 70];
-function selectScreen() {
-  const cw = 1440 - 40 - 316, top = 74, tableH = 232, ch = 900 - top - 24 - tableH;
-  const iw = cw, ih = iw * (FX[3] - FX[2]) / (FX[1] - FX[0]);
-  const oy = (ch - ih) / 2;
-  const P = (lat, lon) => ({ x: (lon - FX[0]) / (FX[1] - FX[0]) * iw, y: oy + (FX[3] - lat) / (FX[3] - FX[2]) * ih });
-  const boxes = [], labels = [];
-  const hit = b => boxes.some(o => b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h);
-  PLACES.realms.forEach((g, i) => {
-    const p = P(g.lat, g.lon); if (p.x < 40 || p.x > cw - 40 || p.y < 20 || p.y > ch - 20) return;
-    const wdt = g.name.length * 9.6; boxes.push({ x: p.x - wdt / 2, y: p.y - 8, w: wdt, h: 16 });
-    labels.push(`<span class="rlabel" style="left:${p.x}px;top:${p.y}px${i === 9 ? ";color:#0b2a55" : ""}">${g.name}</span>`);
+  boxes.push({ x: cw / 2 - 300, y: 0, w: 600, h: 100 });
+  PLACES.realms.forEach(g => {
+    const p = P(g.lat, g.lon); if (p.x < 50 || p.x > cw - 50 || p.y < 110 || p.y > ch - 20) return;
+    const w = tw(g.name, "italic 15px InstSerif") * 1.14 + 8, b = { x: p.x - w / 2, y: p.y - 9, w, h: 18 };
+    if (hit(b)) return; boxes.push(b); out.push(`<span class="rlabel" style="left:${p.x}px;top:${p.y}px">${g.name}</span>`);
   });
   const cities = PLACES.cities.map(c => ({ ...c, p: P(c.lat, c.lon) })).filter(c => c.p.x > 8 && c.p.x < cw - 8 && c.p.y > 8 && c.p.y < ch - 8);
-  for (const c of cities) {
-    boxes.push({ x: c.p.x - 4, y: c.p.y - 4, w: 8, h: 8 });
-    labels.push(`<svg style="position:absolute;left:${c.p.x - 5}px;top:${c.p.y - 5}px" width="10" height="10">${c.capital
-      ? '<circle cx="5" cy="5" r="3.7" fill="#f6f0e2" stroke="#1c1b19" stroke-width="1.2"/><circle cx="5" cy="5" r="1.4" fill="#1c1b19"/>'
-      : '<circle cx="5" cy="5" r="2.8" fill="#f6f0e2" stroke="#1c1b19" stroke-width="1.1"/>'}</svg>`);
-  }
+  for (const c of cities) { boxes.push({ x: c.p.x - 5, y: c.p.y - 5, w: 10, h: 10 }); out.push(`<span class="city${c.capital ? " capital" : ""}" style="left:${c.p.x}px;top:${c.p.y}px"></span>`); }
   for (const c of cities.sort((a, b) => b.capital - a.capital)) {
-    const wdt = c.name.length * (c.capital ? 7 : 6.1) + 2, h = 13;
-    for (const [dx, dy] of [[6, -h / 2 - 1], [-6 - wdt, -h / 2 - 1], [-wdt / 2, -h - 5], [-wdt / 2, 5]]) {
-      const b = { x: c.p.x + dx, y: c.p.y + dy, w: wdt, h };
-      if (hit(b)) continue;
-      boxes.push(b); labels.push(`<span class="plabel${c.capital ? " cap" : ""}" style="left:${b.x}px;top:${b.y}px">${c.name}</span>`); break;
+    const w = tw(c.name, c.capital ? "650 12px Inst" : "500 11px Inst") + 2, h = 14;
+    for (const [dx, dy] of [[7, -h / 2], [-7 - w, -h / 2], [-w / 2, -h - 6], [-w / 2, 6]]) {
+      const b = { x: c.p.x + dx, y: c.p.y + dy, w, h };
+      if (hit(b)) continue; boxes.push(b); out.push(`<span class="plabel${c.capital ? " capital" : ""}" style="left:${b.x}px;top:${b.y}px">${c.name}</span>`); break;
     }
   }
   const R = PLACES.realms;
   const rulers = ["Queen Maelis II", "The Synod", "Duke Aron Vell", "Emperor Tavic", "Lord Brannock", "Council of Sel", "Prince Iolo", "The League Diet", "King Corran", "Khan Uzeth", "Lady Whitlow", "Regent Osk", "Margrave Hale", "Velin Assembly"];
   const founded = [1120, 884, 1302, 410, 966, 1188, 1240, 1355, 702, 1044, 1290, 1162, 1009, 1311];
   const pop = [2.4, 1.1, 0.6, 9.8, 3.2, 1.9, 0.4, 2.7, 1.5, 0.9, 0.7, 1.3, 2.2, 0.8];
-  const order = R.map((r, i) => i).sort((a, b) => R[a].name.localeCompare(R[b].name));
-  const cols = "36px 170px 120px 150px 86px 110px 130px 1fr";
   const fmt = n => n.toLocaleString("en-US");
+  const rows = R.map((r, i) => i).filter(i => founded[i] > 500).sort((a, b) => R[a].name.localeCompare(R[b].name));
+  const cols = "200px 130px 170px 100px 120px 1fr";
   W.innerHTML = `
-  ${titlebar("world", `<span class="tbtn wide">${ic("flat")}<span>Flat</span><span class="t3">${ic("down", "sm")}</span></span><div class="tsep"></div>`)}
-  <div class="options">
-    <span class="toolname">${ic("select")}Select</span>
-    ${seg(["Replace", "Add"], 0)}
-    ${drop("Active layer")}
-    <div class="osep"></div>
-    <span class="btn">Merge…</span><span class="btn">Subtract</span><span class="btn">Delete</span>
-    <div class="osep"></div>
-    <span class="t3">1 of 14 selected</span>
-    <div class="grow"></div>
-    <span class="btn ghost">${ic("table")}Show in table</span>
+  <div style="position:absolute;left:${LW}px;top:${TB}px;width:${cw}px;height:${ch}px;overflow:hidden">
+    <img src="assets/flat-select.png" style="position:absolute;left:${ox}px;top:0;width:${iw}px;height:${ih}px">
+    <div class="labels">${out.join("")}</div>
   </div>
-  ${rail(WORLD_TOOLS, "select")}
-  <div class="canvas" style="left:40px;top:${top}px;width:${cw}px;height:${ch}px">
-    <img src="assets/flat-select.png" style="position:absolute;left:0;top:${oy}px;width:${iw}px;height:${ih}px">
-    <div class="labels">${labels.join("")}</div>
-    <div class="nav" style="right:14px;top:14px"><div class="zoom"><span>${ic("plus")}</span><hr><span>${ic("minus")}</span></div></div>
-    <div class="scale" style="left:16px;bottom:14px;width:180px">${scaleBar("", ["0", "1,000", "2,000 km"])}</div>
+  <div class="glass card tc" style="left:${(LW + RX) / 2}px;transform:translateX(-50%);top:${TB + 10}px">
+    <div class="flex trow1">${["undo", "redo", "|", "hand", "|", "sculpt*", "|", "line", "polygon*", "point", "|", "select!", "vertex", "split", "|", "measure", "|", "snap"].map(t => t === "|" ? '<span class="vsep gl"></span>' :
+      `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`).join("")}</div>
+    <div class="flex trow2" style="justify-content:center">
+      <span class="ud"><span class="on" style="width:auto;padding:0 12px">Replace</span><span style="width:auto;padding:0 12px">Add</span></span>
+      <span class="vsep gl"></span>
+      <span class="gbtn">Merge…</span><span class="gbtn">Subtract</span><span class="gbtn">${ic("close", "sm")}Delete</span>
+    </div></div>
+  <div class="glass flex" style="left:${RX - 12}px;transform:translateX(-100%);top:${TB + ch - 48}px;height:36px;padding:0 4px;gap:0">
+    <span class="ib sm">${ic("globe")}</span><span class="ib sm on">${ic("flat")}</span><span class="vsep gl"></span><span class="ib sm">${ic("minus")}</span><span class="ib sm">${ic("plus")}</span>
   </div>
-  <div class="table" style="left:40px;right:316px;bottom:24px;height:${tableH}px">
-    <div class="tabs" style="background:var(--chrome)"><span class="on">${ic("poly")}&nbsp; Realms</span><span>Cities</span>
-      <div class="act" style="gap:6px;padding-right:6px">
-        <div class="search" style="width:300px"><span class="mono" style="color:var(--accent-t)">ƒ</span><span class="mono" style="color:var(--t2)">founded &gt; 500</span></div>
-        ${seg(["All", "Selected"], 0)}<span class="t3" style="padding:0 6px">13 of 14 rows</span><span class="tbtn">${ic("more")}</span><span class="tbtn">${ic("close")}</span></div></div>
-    <div class="trow head" style="grid-template-columns:${cols}"><span class="n">#</span><span>name ${ic("up", "sm")}</span><span>seat</span><span>ruler</span><span class="n">founded</span><span class="n">population</span><span class="n">area_km2</span><span></span></div>
-    ${order.filter(i => founded[i] > 500).slice(0, 7).map(i => `<div class="trow${i === 9 ? " sel" : ""}" style="grid-template-columns:${cols}"><span class="n t3">${i + 1}</span><span>${R[i].name}</span><span>${R[i].seat}</span><span>${rulers[i]}</span><span class="n">${founded[i]}</span><span class="n">${fmt(Math.round(pop[i] * 1e6))}</span><span class="n">${fmt(R[i].area_km2)}</span><span></span></div>`).join("")}
+  ${titlebar("world")}
+  <div class="dock" style="left:0;top:${TB}px;width:${LW}px;border-right:1px solid var(--line-hard)">
+    <div class="dh"><span class="dt on">Layers</span><span class="grow"></span><span class="coll">All layers${ic("down", "sm")}</span></div>
+    <div style="padding:2px 0">${layerRows("Realms", ["Realms"])}</div>
   </div>
-  <div class="dock">
-    ${layersPane(278, "Realms", ["Realms"])}
-    <div class="pane grow" style="border:0">
-      <div class="tabs"><span class="on">Attributes</span><span>Style</span><span>Fields</span><div class="act"><span class="tbtn">${ic("more")}</span></div></div>
-      <div class="phead"><span class="kind">${ic("poly")}</span><div class="grow"><b>Iskari Steppe</b><div class="t3" style="font-size:11px">Realms · feature 10</div></div></div>
-      <div class="body" style="padding:4px 12px;display:flex;flex-direction:column;gap:6px">
-        ${prow("name", '<span class="text">Iskari Steppe</span>')}
-        ${prow("seat", '<span class="text">Tirmouth</span>')}
-        ${prow("ruler", '<span class="text">Khan Uzeth</span>')}
-        ${prow("founded", num("", "1044", "", 0))}
-        ${prow("population", num("", "900,000", "", 0))}
-        ${prow("area_km2", '<span class="text t3">' + fmt(R[9].area_km2) + '</span>')}
-        ${prow("vassal", '<span class="chk"></span>')}
-      </div>
-      ${sec("Geometry", `${prow("Parts", '<span class="t2">1 polygon · 0 holes</span>')}${prow("Perimeter", '<span class="t2">31,480 km</span>')}${prow("Vertices", '<span class="t2">4,212</span>')}`)}
+  <div class="dock" style="left:${LW}px;width:${cw}px;top:${TB + ch}px;bottom:0;border-top:1px solid var(--line-hard)">
+    <div class="dh"><span class="dt on">Realms</span><span class="dt">Cities</span><span class="grow"></span>
+      <div class="fld" style="flex:none;width:280px;height:26px"><span class="p">${ic("filter", "sm")}</span><span style="color:var(--t1)">founded &gt; 500</span></div>
+      <div class="seg sm" style="margin:0 6px 0 8px"><span class="on">All</span><span>Selected</span></div>
+      <span class="ib sm">${ic("more")}</span></div>
+    <div class="tr2 th2" style="grid-template-columns:${cols}"><span>name ${ic("up", "sm")}</span><span>seat</span><span>ruler</span><span class="n">founded</span><span class="n">population</span><span></span></div>
+    ${rows.slice(0, 6).map(i => `<div class="tr2${i === 9 ? " sel" : ""}" style="grid-template-columns:${cols}"><span>${R[i].name}</span><span>${R[i].seat}</span><span>${rulers[i]}</span><span class="n">${founded[i]}</span><span class="n">${fmt(Math.round(pop[i] * 1e6))}</span><span></span></div>`).join("")}
+  </div>
+  <div class="dock" style="left:${RX}px;top:${TB}px;width:${RW}px;border-left:1px solid var(--line-hard)">
+    <div class="dh"><span class="dt on">Attributes</span><span class="dt">Style</span><span class="dt">Layer</span></div>
+    <div class="attrs">
+      ${[["name", "Iskari Steppe"], ["seat", "Tirmouth"], ["ruler", "Khan Uzeth"], ["founded", "1044", 1], ["population", "900,000", 1]].map(([k, v, n]) => `<div class="lr"><label>${k}</label><div><div class="fld"><span class="${n ? "v" : ""}" ${n ? "" : 'style="color:var(--t1)"'}>${v}</span></div></div></div>`).join("")}
+      <div class="lr"><label>area_km2</label><div><span class="t2" style="padding-left:9px">${fmt(R[9].area_km2)}</span></div></div>
     </div>
-  </div>
-  ${statusbar([["<span class='dot'></span>Saved"], "Lat <b>41°03′ N</b>&nbsp; Lon <b>22°40′ W</b>", "Equirectangular", "Scale <b>1 : 31.2 M</b>", ["", "grow nb"], "Labels <b>188</b> placed · <b>12</b> unplaced", ["Zoom <b>100%</b>", "nb"]])}`;
-  W.querySelector(".status .grow").style.flex = "1";
+  </div>`;
 }
-
-({ brush, modes, select: selectScreen })[SCREEN]();
+document.fonts.load("italic 15px InstSerif").then(() => document.fonts.load("600 12px Inst")).then(() => ({ "#dock": dockDrag, "#modes": modes, "#select": selectScreen }[location.hash] || screen)());
 </script></body></html>

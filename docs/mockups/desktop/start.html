@@ -1,73 +1,75 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>Vale desktop: start screen</title>
-<link rel="stylesheet" href="ui.css">
-<script src="icons.js"></script><script src="parts.js"></script>
+<link rel="stylesheet" href="kit.css">
+<script src="icons.js"></script><script src="controls.js"></script>
 <style>
-.side { position: absolute; left: 0; top: 38px; bottom: 0; width: 220px; background: var(--chrome); border-right: 1px solid var(--line-hard); padding: 10px 8px; }
-.side .h { padding: 12px 8px 4px; color: var(--t3); font-size: 11px; font-weight: 500; }
-.side .it { height: 28px; display: flex; align-items: center; gap: 9px; padding: 0 8px; border-radius: 5px; color: var(--t2); }
-.side .it.on { background: var(--control); color: var(--t1); }
-.side .it .n { margin-left: auto; color: var(--t3); font-size: 11px; }
-.side .it .glb { width: 16px; height: 16px; border-radius: 50%; background-size: cover; }
-.main { position: absolute; left: 220px; right: 0; top: 38px; bottom: 0; background: var(--panel); }
-.head { height: 56px; display: flex; align-items: center; gap: 8px; padding: 0 24px; border-bottom: 1px solid var(--line-soft); }
-.head h1 { font-size: 17px; font-weight: 600; margin: 0 10px 0 0; }
-.cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 22px 18px; padding: 22px 24px; }
-.card { border-radius: 7px; }
-.card .pic { height: 196px; border-radius: 6px; background: radial-gradient(circle at 50% 50%, #1a1c1f 0%, #121315 75%); box-shadow: inset 0 0 0 1px var(--line); display: flex; align-items: center; justify-content: center; position: relative; overflow: hidden; }
-.card .pic img { width: 158px; height: 158px; }
-.card.sel .pic { box-shadow: inset 0 0 0 2px var(--accent); }
-.card .nm { margin-top: 9px; font-weight: 500; font-size: 13px; display: flex; align-items: center; gap: 6px; }
-.card .meta { color: var(--t3); font-size: 11px; margin-top: 2px; }
-.card .badge { position: absolute; right: 8px; top: 8px; height: 20px; padding: 0 7px; border-radius: 4px; background: rgba(17,18,19,.85); color: var(--t2); font-size: 11px; display: flex; align-items: center; gap: 5px; }
-.card.cloud img { filter: grayscale(.85) brightness(.6); }
-</style></head>
-<body><div class="win" id="w"></div>
+.places { padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.place { height: 30px; display: flex; align-items: center; gap: 10px; padding: 0 10px; border-radius: 8px; color: var(--t2); }
+.place.on { background: var(--accent-soft); color: var(--t1); font-weight: 500; }
+.grid { position: absolute; display: grid; grid-template-columns: repeat(4, 1fr); gap: 30px 24px; }
+.world { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.world .g { width: 164px; height: 164px; border-radius: 50%; position: relative; }
+.world .g img { width: 100%; height: 100%; border-radius: 50%; box-shadow: 0 14px 40px rgba(0,0,0,.45); }
+.t-fog .world .g img { box-shadow: 0 14px 40px rgba(0,0,0,.14); }
+.world.sel .g::after { content: ""; position: absolute; inset: -7px; border-radius: 50%; box-shadow: 0 0 0 2px var(--t1); }
+.world.cloud img { filter: grayscale(.8) brightness(.55); }
+.world .cl { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: #fff; }
+.world b { font-weight: 600; font-size: 13px; }
+.world .w { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.menu2 { position: absolute; padding: 6px; z-index: 30; width: 196px; }
+.menu2 .mi { height: 28px; display: flex; align-items: center; padding: 0 10px; border-radius: 8px; }
+.menu2 .mi.on { background: rgba(255,255,255,.16); }
+.t-fog .menu2 .mi.on { background: rgba(0,0,0,.07); }
+.menu2 .mi .k { margin-left: auto; color: var(--t2); }
+.menu2 .ms { height: 1px; margin: 4px 8px; background: rgba(255,255,255,.12); }
+.t-fog .menu2 .ms { background: rgba(0,0,0,.08); }
+.glass.card.menu2 { backdrop-filter: blur(22px) saturate(1.2) brightness(.42); -webkit-backdrop-filter: blur(22px) saturate(1.2) brightness(.42); background: rgba(26,26,23,.6); border-radius: 14px; }
+.t-fog .glass.card.menu2 { backdrop-filter: blur(22px) brightness(1.2); -webkit-backdrop-filter: blur(22px) brightness(1.2); background: rgba(250,250,247,.84); }
+</style>
+</head><body><div class="win" id="w"></div><script src="app.js"></script>
 <script>
-const W = document.getElementById("w");
+const TB = 40, LW = 220;
 const WORLDS = [
-  ["Aldmere", "assets/world-globe.png", "Edited 12 minutes ago", "1.2 GB", 1],
-  ["Corrin Deep", "assets/thumb-11.png", "Edited yesterday", "640 MB"],
-  ["The Sundering", "assets/thumb-23.png", "Edited 3 Dec", "2.4 GB"],
-  ["Hesper", "assets/thumb-31.png", "Edited 28 Nov", "310 MB"],
-  ["Varn", "assets/thumb-44.png", "Edited 14 Nov", "880 MB"],
-  ["Low Tethys", "assets/thumb-58.png", "Edited 2 Nov", "1.1 GB"],
-  ["Saltreach", "assets/thumb-31.png", "iCloud Drive", "520 MB", 0, "cloud"],
-  ["Ninefold", "assets/thumb-11.png", "iCloud Drive", "95 MB", 0, "cloud"],
+  ["Aldmere", "assets/world-globe.png", "Edited 12 minutes ago"],
+  ["Corrin Deep", "assets/thumb-11.png", "Edited yesterday"],
+  ["The Sundering", "assets/thumb-23.png", "Edited 3 Dec"],
+  ["Hesper", "assets/thumb-31.png", "Edited 28 Nov"],
+  ["Varn", "assets/thumb-44.png", "Edited 14 Nov"],
+  ["Low Tethys", "assets/thumb-58.png", "Edited 2 Nov"],
+  ["Saltreach", "assets/thumb-31.png", "Edited 9 Oct", 1],
 ];
-const tb = titlebar("", "").replace(/<div class="spaces">[\s\S]*?<\/div>/, "").replace('<b>Aldmere</b><span class="state">Saved</span>', "<b>Vale</b>")
-  .replace(/<span class="tbtn">[\s\S]*<span class="tbtn on">.*?<\/span>/, "");
-W.innerHTML = `${tb}
-<div class="side">
-  <div class="it on">${ic("clock")}Recent<span class="n">${OS === "mac" ? 8 : 6}</span></div>
-  <div class="it">${ic("star")}Pinned<span class="n">2</span></div>
-  <div class="h">Locations</div>
-  <div class="it">${ic("folder")}On this computer<span class="n">6</span></div>
-  ${OS === "mac" ? `<div class="it">${ic("cloud")}iCloud Drive<span class="n">2</span></div>` : ""}
-  <div class="h">Open recently</div>
-  ${WORLDS.slice(0, 4).map(w => `<div class="it"><span class="glb" style="background-image:url(${w[1]})"></span>${w[0]}</div>`).join("")}
-  <div style="position:absolute;left:8px;right:8px;bottom:10px"><div class="it">${ic("folder")}Open file…</div></div>
-</div>
-<div class="main">
-  <div class="head"><h1>Recent</h1>
-    <div class="search" style="width:240px">${ic("search", "sm")}Search worlds</div>
-    <div class="grow"></div>
-    ${drop("Last edited")}
-    ${seg([ic("grid"), ic("list")], 0)}
-    <span class="btn primary" style="height:26px;padding:0 12px">${ic("plus")}New world…</span>
+const shown = WORLDS.filter(w => OS === "mac" || !w[3]);
+const mod = OS === "mac" ? "⌘" : "Ctrl+";
+const gx = LW + 48, gy = TB + 92, gw = 1440 - LW - 96;
+W.innerHTML = `
+  <div style="position:absolute;left:${LW}px;top:${TB}px;right:0;height:64px;display:flex;align-items:center;gap:10px;padding:0 48px">
+    <b style="font-size:18px;font-weight:600">Recent</b><span class="grow"></span>
+    <div class="fld" style="flex:none;width:220px"><span class="p">${ic("search", "sm")}</span><span class="t3">Search</span></div>
+    <span class="btn primary">${ic("plus", "sm")}New world…</span>
   </div>
-  <div class="cards">${WORLDS.filter(w => OS === "mac" || !w[5]).map((w, i) => `<div class="card${i === 2 ? " sel" : ""}${w[5] ? " cloud" : ""}">
-    <div class="pic"><img src="${w[1]}">${w[5] ? `<span class="badge">${ic("cloud", "sm")}Not downloaded</span>` : ""}</div>
-    <div class="nm">${w[0]}</div><div class="meta">${w[2]} · ${w[3]}</div></div>`).join("")}</div>
-</div>
-<div class="menu" style="left:${220 + 24 + 2 * (1220 - 48 - 54) / 4 + 2 * 18 + 110}px;top:${38 + 56 + 22 + 120}px">
-  <div class="mi">Open<span class="key">${OS === "mac" ? "⌘O" : "Ctrl+O"}</span></div>
-  <div class="ms"></div>
-  <div class="mi on">Rename…</div>
-  <div class="mi">Duplicate<span class="key">${OS === "mac" ? "⌘D" : "Ctrl+D"}</span></div>
-  <div class="mi">Pin</div>
-  <div class="mi">${OS === "mac" ? "Show in Finder" : OS === "win" ? "Show in Explorer" : "Show in Files"}</div>
-  <div class="ms"></div>
-  <div class="mi">Delete…</div>
-</div>`;
+  <div class="grid" style="left:${gx}px;top:${gy}px;width:${gw}px">${shown.map((w, i) => `<div class="world${i === 2 ? " sel" : ""}${w[3] ? " cloud" : ""}">
+    <div class="g"><img src="${w[1]}">${w[3] ? `<span class="cl">${ic("cloud")}</span>` : ""}</div>
+    <div class="w"><b>${w[0]}</b><span class="t3">${w[3] ? "In iCloud" : w[2]}</span></div></div>`).join("")}</div>
+  <div class="glass card menu2" style="left:${gx + 2 * (gw + 24) / 4 + 120}px;top:${gy + 120}px">
+    <div class="mi">Open<span class="k">${mod}O</span></div>
+    <div class="mi on">Rename…</div>
+    <div class="mi">Duplicate<span class="k">${mod}D</span></div>
+    <div class="mi">${OS === "mac" ? "Show in Finder" : OS === "win" ? "Show in Explorer" : "Show in Files"}</div>
+    <div class="ms"></div>
+    <div class="mi">Delete…</div>
+  </div>
+  <div class="tbar">
+    ${OS === "mac" ? `<div class="flex" style="gap:8px;padding:0 10px 0 14px">${["#ff5f57", "#febc2e", "#28c840"].map(c => `<i style="width:12px;height:12px;border-radius:50%;background:${c}"></i>`).join("")}</div>` : `<span style="width:14px"></span>`}
+    <span class="grow"></span>
+    ${OS !== "mac" ? `<div class="flex" style="height:40px">${["min", "max", "close"].map(n => `<span style="width:44px;height:40px;display:flex;align-items:center;justify-content:center;color:var(--t2)">${ic(n)}</span>`).join("")}</div>` : ""}
+  </div>
+  <div class="dock" style="left:0;top:${TB}px;width:${LW}px;border-right:1px solid var(--line-hard)">
+    <div class="places" style="padding-top:12px">
+      <div class="place on">${ic("clock")}Recent</div>
+      <div class="place">${ic("folder")}On this ${OS === "mac" ? "Mac" : "computer"}</div>
+      ${OS === "mac" ? `<div class="place">${ic("cloud")}iCloud Drive</div>` : ""}
+    </div>
+    <div class="grow"></div>
+    <div class="places" style="padding-bottom:12px"><div class="place">${ic("folder")}Open file…</div></div>
+  </div>`;
 </script></body></html>

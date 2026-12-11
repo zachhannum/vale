@@ -74,7 +74,7 @@ svg.g .land { fill: currentColor; fill-opacity: .16; }
 /* Number field: a prefix, a value in the mono face, and a unit. Drag the prefix to scrub. */
 .fld { height: 28px; border-radius: 8px; background: var(--field); display: flex; align-items: center; gap: 8px; padding: 0 9px; min-width: 0; flex: 1; }
 .fld .p { color: var(--t3); display: flex; align-items: center; font-size: 11px; }
-.fld .v { margin-left: auto; font-family: "Mono", monospace; font-size: 11.5px; color: var(--t1); }
+.fld .v { margin-left: auto; font-size: 12px; color: var(--t1); }
 .fld .u { color: var(--t3); font-size: 11px; margin-left: -4px; }
 .fld.l .v { margin-left: 0; }
 .fld.ro .v { color: var(--t2); }
@@ -368,3 +368,35 @@ body { font-variant-numeric: tabular-nums; }
 .split2 .dt { display: flex; align-items: center; }
 .split2 { margin-top: 6px; }
 .zone2.float { border-color: rgba(255,255,255,.7); color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.7); background: rgba(0,0,0,.12); }
+
+/* The list of the brush modes. */
+.modes2 { width: 652px; padding: 10px; z-index: 30; }
+.msearch { height: 30px; border-radius: 999px; background: rgba(255,255,255,.08); display: flex; align-items: center; gap: 8px; padding: 0 12px; color: var(--t2); }
+.t-fog .msearch { background: rgba(0,0,0,.05); }
+.recent { display: flex; gap: 6px; padding: 10px 0 6px; }
+.chip { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px 0 8px; border-radius: 999px; background: rgba(255,255,255,.07); }
+.t-fog .chip { background: rgba(0,0,0,.045); }
+.chip svg.g { width: 24px; height: 16px; }
+.chip.on, .mrow.on { background: rgba(255,255,255,.18); }
+.t-fog .chip.on, .t-fog .mrow.on { background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.1); }
+.mcols { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; border-top: 1px solid rgba(255,255,255,.1); margin-top: 4px; padding-top: 4px; }
+.t-fog .mcols { border-top-color: rgba(0,0,0,.07); }
+.mcols .mh { padding: 8px 8px 4px; color: var(--t2); font-size: 11px; font-weight: 500; }
+.mrow { height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 6px; border-radius: 9px; white-space: nowrap; }
+.mrow svg.g { width: 24px; height: 16px; color: var(--t2); }
+.mrow.on svg.g { color: var(--t1); }
+/* A large glass card holds dense text, so its band of tone is narrower than that of a small capsule. */
+.glass.card.modes2 { backdrop-filter: blur(22px) saturate(1.2) brightness(.42); -webkit-backdrop-filter: blur(22px) saturate(1.2) brightness(.42); background: rgba(26, 26, 23, .55); }
+.t-fog .glass.card.modes2 { backdrop-filter: blur(22px) saturate(1.1) brightness(1.25); -webkit-backdrop-filter: blur(22px) saturate(1.1) brightness(1.25); background: rgba(250, 250, 247, .8); }
+
+/* A button on glass. */
+.gbtn { height: 28px; padding: 0 12px; border-radius: 999px; background: rgba(255,255,255,.08); display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.t-fog .gbtn { background: rgba(0,0,0,.055); }
+
+/* Attributes and the table. */
+.attrs { padding: 6px 12px; display: flex; flex-direction: column; gap: 4px; }
+.tr2 { display: grid; height: 28px; align-items: center; padding: 0 6px; margin: 0 6px; border-radius: 7px; }
+.tr2 > span { padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 4px; }
+.tr2 .n { justify-content: flex-end; }
+.th2 { color: var(--t3); font-weight: 500; height: 26px; }
+.tr2.sel { background: var(--accent-soft); }

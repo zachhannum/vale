@@ -1,9 +1,4 @@
-<!doctype html>
-<html><head><meta charset="utf-8"><title>Vale desktop: World workspace</title>
-<link rel="stylesheet" href="kit.css">
-<script src="icons.js"></script><script src="controls.js"></script><script src="assets/places.js"></script>
-</head><body><div class="win" id="w"></div>
-<script>
+/* The parts that each screen shares: the themes, the title bar, the amount bar, the limits strip, the layers, and the map labels. */
 const Q = new URLSearchParams(location.search);
 const THEME = Q.get("theme") || "stone", OS = Q.get("os") || "mac";
 document.body.className = "t-" + THEME;
@@ -41,9 +36,6 @@ function mapLabels(cx, cy, r, avoid) {
   }
   return out.join("");
 }
-
-const sl = (label, v, val, zero) => `<div class="sl"><div class="top"><span>${label}</span><span class="v">${val}</span></div>
-  <div class="tr"><div class="f" style="width:${v}%"></div>${zero != null ? `<div class="z" style="left:${zero}%"></div>` : ""}<div class="k" style="left:${v}%"></div></div></div>`;
 
 const FLAT = "assets/world-flat.png";
 const sym = {
@@ -97,63 +89,12 @@ function limits() {
     <div class="ll"><span style="left:0" class="t3">No floor</span><span style="left:${ceil}%">4,500 m</span></div></div>`;
 }
 
-function toolCard(cx, top) {
-  return `<div class="glass card tc" style="left:${cx}px;transform:translateX(-50%);top:${top}px">
-    <div class="flex trow1">${["undo", "redo", "|", "hand", "|", "sculpt*!", "|", "line", "polygon*", "point", "|", "select", "vertex", "split", "|", "measure"].map(t => t === "|" ? '<span class="vsep gl"></span>' :
-      `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`).join("")}</div>
-    <div class="flex trow2">
-      <span class="pick">${gl("Mountains")}<b>Mountains</b><span class="t2">${ic("down", "sm")}</span></span>
-      <span class="ud"><span class="on">${glyphUD(1)}</span><span>${glyphUD(0)}</span></span>
-      ${bar("Size", 38, "420 km", { w: 148, pmin: 12, pen: 1, small: 1 })}${bar("Hardness", 30, "30%", { w: 112, small: 1 })}${bar("Flow", 55, "55%", { w: 96, small: 1 })}
-    </div></div>`;
-}
 
-function screen() {
-  const TB = 40, LW = 248, RW = 300, RX = 1440 - RW;
-  const cx = (LW + RX) / 2, cy = TB + 450, r = 372;
-  const brush = { x: cx - 92, y: cy - 166, r: 54 };
-  W.innerHTML = `
-  <img src="assets/world-globe.png" style="position:absolute;left:${cx - r}px;top:${cy - r}px;width:${2 * r}px;height:${2 * r}px;border-radius:50%;box-shadow:0 30px 90px rgba(0,0,0,${THEME === "fog" ? .16 : .5})">
-  <div class="labels">${mapLabels(cx, cy, r, [{ x: brush.x - brush.r, y: brush.y - brush.r, w: brush.r * 2, h: brush.r * 2 }])}</div>
-  <div class="cursor" style="left:${brush.x - brush.r}px;top:${brush.y - brush.r}px;width:${brush.r * 2}px;height:${brush.r * 2}px"><div class="in" style="inset:${brush.r * .3}px"></div><div class="x"></div></div>
-  ${toolCard(cx, TB + 10)}
-  <div class="glass flex" style="left:${RX - 12}px;transform:translateX(-100%);bottom:12px;height:36px;padding:0 4px;gap:0">
-    <span class="ib sm on">${ic("globe")}</span><span class="ib sm">${ic("flat")}</span><span class="vsep gl"></span><span class="ib sm">${ic("minus")}</span><span class="ib sm">${ic("plus")}</span>
-  </div>
-  ${titlebar("world")}
-  <div class="dock" style="left:0;top:${TB}px;width:${LW}px;border-right:1px solid var(--line-hard)">
-    <div class="dh"><span class="dt on">Layers</span><span class="grow"></span><span class="coll">All layers${ic("down", "sm")}</span></div>
-    <div style="padding:2px 0">${LAYERS.map(([n, s, ct, off, sel]) => `<div class="lyr${off ? " off" : ""}${sel ? " sel" : ""}">${s}<span class="nm">${n}</span>${off ? `<span class="ey">${ic("eyeoff", "sm")}</span>` : sel ? `<span class="ey">${ic("eye", "sm")}</span>` : ""}</div>`).join("")}</div>
-  </div>
-  <div class="dock" style="left:${RX}px;top:${TB}px;width:${RW}px;border-left:1px solid var(--line-hard)">
-    <div class="dp brushp">
-      <div class="dh"><span class="dt on">Mountains</span></div>
-      <div class="sect">${bar("Relief", 62, "3,800 m")}${bar("Plateau", 20, "20%")}${bar("Basins", 35, "35%")}${bar("Valleys", 58, "58%")}${bar("Variance", 44, "44%")}</div>
-      <div class="sect"><div class="sh">Limits</div>${limits()}</div>
-      <div class="sect"><div class="sh">Pen pressure</div><div class="seg"><span class="on">Size</span><span>Flow</span><span>Off</span></div></div>
-      <div class="disc">${ic("right", "sm")}<span>Climate</span><span class="grow"></span><span class="t3">World</span></div>
-    </div>
-    <div class="grow"></div>
-    <div class="dp"><div class="dh"><span class="dt on">Style</span><span class="dt">Layer</span><span class="dt">Attributes</span><span class="grow"></span><span class="t3" style="padding-right:8px">${ic("up", "sm")}</span></div></div>
-  </div>`;
+// The rows of the layer list. A hidden layer shows a crossed eye, and the active layer shows its eye as a target for the pen.
+function layerRows(active = "Height", shown = []) {
+  return LAYERS.map(([n, s, ct, off]) => {
+    off = off && !shown.includes(n);
+    const sel = n === active;
+    return `<div class="lyr${off ? " off" : ""}${sel ? " sel" : ""}">${s}<span class="nm">${n}</span>${off ? `<span class="ey">${ic("eyeoff", "sm")}</span>` : sel ? `<span class="ey">${ic("eye", "sm")}</span>` : ""}</div>`;
+  }).join("");
 }
-
-/* A drag of the Layers panel by its tab. Every drop target shows, and the one under the pointer is lit: a split below the Brush panel. */
-function dockDrag() {
-  screen();
-  const [left, right] = W.querySelectorAll(".dock");
-  left.remove();
-  const bp = right.querySelector(".brushp");
-  bp.style.cssText = "height:330px;overflow:hidden;flex:none";
-  bp.querySelector(".dh").insertAdjacentHTML("beforeend", `<span class="tabslot">Tab</span>`);
-  bp.insertAdjacentHTML("afterend", `<div class="split2"><div class="dh"><span class="dt on">${ic("layers", "sm")}&nbsp;Layers</span></div></div>`);
-  right.querySelector(".grow").remove();
-  W.insertAdjacentHTML("beforeend", `
-    <div class="zone2" style="left:8px;top:52px;bottom:8px;width:40px">${ic("panelL")}</div>
-    <div class="zone2" style="left:60px;right:440px;bottom:8px;height:40px">${ic("panelB")}</div>
-    <div class="zone2 float" style="left:470px;top:330px;width:340px;height:200px">Float</div>
-    <div class="glass ghost flex" style="left:1178px;top:520px;height:30px;padding:0 12px 0 10px;gap:7px">${ic("layers", "sm")}<b style="font-weight:600">Layers</b></div>
-    <svg style="position:absolute;left:1166px;top:500px;z-index:30" width="18" height="22" viewBox="0 0 18 22"><path d="M2 2l12 9-5.5 1.2L6 18z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>`);
-}
-document.fonts.load("italic 15px InstSerif").then(() => document.fonts.load("600 12px Inst")).then(() => (location.hash === "#dock" ? dockDrag : screen)());
-</script></body></html>

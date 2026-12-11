@@ -1,76 +1,162 @@
-"""Cuts the regional map of the Atlas screen from the flat map of gen/vectors.py, with a light tint for each realm.
+"""Draws the regional maps of the Atlas screen and of the flat view, from the terrain of gen/terrain.py and the
+rivers and realms of gen/vectors.py. The rivers and the borders are drawn at the size of the output, so they stay smooth.
 
 Usage: python3 gen/atlas.py ASSET_DIR
-Writes atlas-map.png, the page pictures page-*.png, and the flat view flat-select.png.
+Writes atlas-map.png, atlas-inset.png, the page pictures page-*.png, the flat view flat-select.png,
+and labels.js with the places of the labels of the realms and the seas.
 """
+import json
 import sys
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFilter
 
-# The extent of the map frame: longitude and latitude in degrees.
-EXTENT = (-78.0, 2.0, 14.0, 64.0)
+REALM_NAMES = ["Corvane March", "Esk", "The Hallows", "Varran Empire", "Brannock", "Selmere", "Ostrel Isles",
+               "Quellish League", "Ardane", "Iskari Steppe", "Whitlow", "Kesh", "Saltmarch", "Velin Reach"]
 REALM_COLORS = ["#c9a66b", "#9fb47a", "#b98a7a", "#c7b56f", "#8fa7a0", "#b49ac0", "#a3b6c9",
                 "#c28f5d", "#8fb08a", "#d0b48a", "#a58f6f", "#b6a0a0", "#93a68f", "#c4a7c0"]
+SS = 2  # supersampling of the lines
 
 
-def crop(img, ext, out_w, aspect_lat):
-    W, H = img.size
-    lo0, lo1, la0, la1 = ext
-    box = ((lo0 + 180) / 360 * W, (90 - la1) / 180 * H, (lo1 + 180) / 360 * W, (90 - la0) / 180 * H)
-    # A plain stretch by the cosine of the middle latitude stands in for a conic projection.
-    k = np.cos(np.radians(aspect_lat))
-    out_h = int(out_w * (box[3] - box[1]) / ((box[2] - box[0]) * k))
-    return img.resize((out_w, out_h), Image.LANCZOS, box=box)
+def rgb(c):
+    return tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
 
 
-# The flat view of the World workspace: its extent, and the realm that the screen selects.
-FLAT_EXTENT = (-112.0, 48.0, -14.0, 70.0)
-SELECTED = 9
+class Map:
+    """A crop of the equirectangular world, stretched by the cosine of a latitude as a stand-in for a conic projection."""
+
+    def __init__(self, ext, out_w, lat0):
+        self.lo0, self.lo1, self.la0, self.la1 = ext
+        k = np.cos(np.radians(lat0))
+        self.w = out_w
+        self.h = int(out_w * (self.la1 - self.la0) / ((self.lo1 - self.lo0) * k))
+
+    def px(self, lat, lon):
+        return ((lon - self.lo0) / (self.lo1 - self.lo0) * self.w, (self.la1 - lat) / (self.la1 - self.la0) * self.h)
+
+    def crop(self, img):
+        W, H = img.size
+        box = ((self.lo0 + 180) / 360 * W, (90 - self.la1) / 180 * H, (self.lo1 + 180) / 360 * W, (90 - self.la0) / 180 * H)
+        return img.resize((self.w, self.h), Image.LANCZOS, box=box)
 
 
-def flat_view(out, flat, region):
-    """The flat view with the Realms layer shown, and one realm selected."""
-    W, H = flat.size
-    tint = np.zeros(region.shape + (4,), np.uint8)
+def realms(m, region):
+    """The realm of each pixel of the map, with smooth edges: each realm mask is scaled up and blurred, and the largest wins."""
+    best = np.full((m.h, m.w), -1, np.int16)
+    score = np.full((m.h, m.w), 0.5, np.float32)
+    for k in range(len(REALM_COLORS)):
+        mask = Image.fromarray(((region == k) * 255).astype(np.uint8))
+        up = np.asarray(m.crop(mask).filter(ImageFilter.GaussianBlur(m.w / 900)), np.float32) / 255
+        win = up > score
+        best[win] = k
+        score[win] = up[win]
+    return best
+
+
+def chaikin(pts, n=3):
+    for _ in range(n):
+        out = [pts[0]]
+        for a, b in zip(pts, pts[1:]):
+            out += [(a[0] * .75 + b[0] * .25, a[1] * .75 + b[1] * .25), (a[0] * .25 + b[0] * .75, a[1] * .25 + b[1] * .75)]
+        out.append(pts[-1])
+        pts = out
+    return pts
+
+
+def depth(mask, f=4, n=80):
+    """How far each cell of a mask lies from its edge, in steps of f pixels, by repeated erosion."""
+    m = mask[::f, ::f].copy()
+    d = np.zeros(m.shape, np.int32)
+    for _ in range(n):
+        if not m.any():
+            break
+        d += m
+        e = m.copy()
+        e[1:] &= m[:-1]; e[:-1] &= m[1:]; e[:, 1:] &= m[:, :-1]; e[:, :-1] &= m[:, 1:]
+        e[0] = e[-1] = False; e[:, 0] = e[:, -1] = False
+        m = e
+    return d, f
+
+
+def label_places(best, m, names):
+    """The places of the labels, as fractions of the map: the deepest point of each realm, and of two open seas."""
+    places = {"realms": [], "water": []}
+    for k, n in enumerate(names):
+        d, f = depth(best == k)
+        if d.max() < 4:
+            continue
+        y, x = np.unravel_index(d.argmax(), d.shape)
+        places["realms"].append([n, round(x * f / m.w, 4), round(y * f / m.h, 4), int(d.max())])
+    d, f = depth(best < 0)
+    for _ in range(2):
+        if d.max() < 6:
+            break
+        y, x = np.unravel_index(d.argmax(), d.shape)
+        places["water"].append([round(x * f / m.w, 4), round(y * f / m.h, 4)])
+        yy, xx = np.ogrid[:d.shape[0], :d.shape[1]]
+        d[(yy - y) ** 2 + (xx - x) ** 2 < (d.shape[1] * .3) ** 2] = 0
+    return places
+
+
+def draw(out, base, region, rivers, ext, out_w, lat0, name, line_scale=1.0, selected=None, tint=46):
+    m = Map(ext, out_w, lat0)
+    img = m.crop(base).convert("RGBA")
+    best = realms(m, region)
+    t = np.zeros((m.h, m.w, 4), np.uint8)
     for k, c in enumerate(REALM_COLORS):
-        tint[region == k] = (*(int(c[i:i + 2], 16) for i in (1, 3, 5)), 135)
-    sel = (region == SELECTED).astype(np.uint8) * 255
-    tint = Image.fromarray(tint, "RGBA").resize((W, H), Image.NEAREST)
-    img = Image.alpha_composite(flat.convert("RGBA"), tint)
-    # A smooth outline of the selected realm, in the accent color.
-    m = np.asarray(Image.fromarray(sel).resize((W, H), Image.BILINEAR)) > 127
-    edge = m ^ np.roll(m, 2, 0) | m ^ np.roll(m, 2, 1) | m ^ np.roll(m, -2, 0) | m ^ np.roll(m, -2, 1)
-    fill = np.zeros((H, W, 4), np.uint8)
-    fill[m] = (60, 140, 244, 46)
-    fill[edge] = (90, 160, 255, 255)
-    img = Image.alpha_composite(img, Image.fromarray(fill, "RGBA")).convert("RGB")
-    lo0, lo1, la0, la1 = FLAT_EXTENT
-    box = ((lo0 + 180) / 360 * W, (90 - la1) / 180 * H, (lo1 + 180) / 360 * W, (90 - la0) / 180 * H)
-    img.resize((2168, int(2168 * (box[3] - box[1]) / (box[2] - box[0]))), Image.LANCZOS, box=box).save(f"{out}/flat-select.png")
+        t[best == k] = (*rgb(c), tint)
+    img = Image.alpha_composite(img, Image.fromarray(t, "RGBA"))
+    lines = Image.new("RGBA", (m.w * SS, m.h * SS), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(lines)
+    # Borders: the edges between two realms, as a dotted line.
+    edge = (best != np.roll(best, 1, 1)) & (best >= 0) & (np.roll(best, 1, 1) >= 0)
+    edge |= (best != np.roll(best, 1, 0)) & (best >= 0) & (np.roll(best, 1, 0) >= 0)
+    ys, xs = np.nonzero(edge)
+    r = 0.9 * line_scale * SS
+    for y, x in zip(ys, xs):
+        if ((x + y) // max(2, int(4 * line_scale))) % 2 == 0:
+            dr.ellipse([x * SS - r, y * SS - r, x * SS + r, y * SS + r], fill=(96, 78, 128, 210))
+    # Rivers: each chain as a smooth curve that grows wider downstream.
+    for ch in rivers:
+        pts = [m.px(a, b) for a, b, _ in ch]
+        if not any(-20 < x < m.w + 20 and -20 < y < m.h + 20 for x, y in pts):
+            continue
+        sm = chaikin(pts)
+        flows = np.interp(np.linspace(0, 1, len(sm)), np.linspace(0, 1, len(ch)), [c for _, _, c in ch])
+        for (x0, y0), (x1, y1), f in zip(sm, sm[1:], flows):
+            w = (0.7 + 0.55 * np.log2(max(f, 1))) * line_scale * SS
+            dr.line([x0 * SS, y0 * SS, x1 * SS, y1 * SS], fill=(62, 118, 168, 235), width=max(1, int(round(w))))
+            dr.ellipse([x1 * SS - w / 2, y1 * SS - w / 2, x1 * SS + w / 2, y1 * SS + w / 2], fill=(62, 118, 168, 235))
+    if selected is not None:
+        sel = best == selected
+        e = sel ^ np.roll(sel, 1, 0) | sel ^ np.roll(sel, 1, 1)
+        fill = np.zeros((m.h, m.w, 4), np.uint8)
+        fill[sel] = (255, 255, 255, 26)
+        img = Image.alpha_composite(img, Image.fromarray(fill, "RGBA"))
+        ys, xs = np.nonzero(e)
+        for y, x in zip(ys, xs):
+            dr.ellipse([x * SS - 2.6, y * SS - 2.6, x * SS + 2.6, y * SS + 2.6], fill=(255, 255, 255, 255))
+    img = Image.alpha_composite(img, lines.resize((m.w, m.h), Image.LANCZOS))
+    img.convert("RGB").save(f"{out}/{name}")
+    return label_places(best, m, REALM_NAMES)
 
 
 def main():
     out = sys.argv[1]
-    flat = Image.open(f"{out}/world-flat-base.png").convert("RGB")
+    base = Image.open(f"{out}/world-flat.png").convert("RGB")
+    a = np.asarray(base).astype(float) * 0.92 + 255 * 0.08  # ink on paper
+    base = Image.fromarray(a.astype(np.uint8))
     region = np.load(f"{out}/region.npy")
-    tint = np.zeros(region.shape + (4,), np.uint8)
-    for k, c in enumerate(REALM_COLORS):
-        tint[region == k] = (*(int(c[i:i + 2], 16) for i in (1, 3, 5)), 70)
-    tint = Image.fromarray(tint, "RGBA").resize(flat.size, Image.BILINEAR)
-    lit = Image.alpha_composite(flat.convert("RGBA"), tint).convert("RGB")
-    # Paper: lift the colors a little, as ink on paper.
-    a = np.asarray(lit).astype(float)
-    a = a * 0.9 + 255 * 0.1
-    lit = Image.fromarray(a.astype(np.uint8))
-    crop(lit, EXTENT, 1400, 36).save(f"{out}/atlas-map.png")
-    flat_view(out, flat, region)
-    # The inset frame: the delta around Hallowford and Tirmouth.
-    crop(lit, (-46.0, -28.0, 24.5, 38.0), 700, 31).save(f"{out}/atlas-inset.png")
-    # Small pages for the page list.
-    crop(lit, (-180, 180, -70, 80), 300, 0).save(f"{out}/page-1.png")
-    crop(lit, (-62, -14, 22, 52), 300, 36).save(f"{out}/page-3.png")
-    crop(lit, (-70, 10, -55, -10), 300, -30).save(f"{out}/page-4.png")
+    rivers = json.load(open(f"{out}/rivers.json"))
+    labels = {
+        "atlas-map": draw(out, base, region, rivers, (-78.0, 2.0, 14.0, 64.0), 1400, 36, "atlas-map.png", 1.3),
+        "atlas-inset": draw(out, base, region, rivers, (-46.0, -28.0, 24.5, 38.0), 700, 31, "atlas-inset.png", 1.6),
+        "flat-select": draw(out, base, region, rivers, (-112.0, 48.0, -14.0, 70.0), 2168, 0, "flat-select.png", 1.2, selected=9, tint=60),
+    }
+    with open(f"{out}/labels.js", "w") as fh:
+        fh.write("const MAP_LABELS = " + json.dumps(labels) + ";\n")
+    for name, ext, lat0 in [("page-1.png", (-180, 180, -70, 80), 0), ("page-3.png", (-62, -14, 22, 52), 36), ("page-4.png", (-70, 10, -55, -10), -30)]:
+        draw(out, base, region, rivers, ext, 300, lat0, name, 0.6)
 
 
 if __name__ == "__main__":
