@@ -120,8 +120,8 @@ function shell(o) {
   const btn = t => t === "|" ? '<span class="sep2"></span>' : `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`;
   W.innerHTML = `
     <div class="cvs" style="left:0;top:0;right:0;bottom:0">${o.canvas(vis)}</div>
-    <div class="glass rail2" style="left:${vis.x + 4}px;top:${TB + 10}px">${o.tools.map(btn).join("")}<span class="sep2"></span>${["undo", "redo"].map(btn).join("")}</div>
-    ${o.settings ? `<div class="glass flex set2" style="left:${vis.x + 56}px;top:${TB + 10}px">${o.settings}</div>` : ""}
+    <div class="glass rail2" style="left:${vis.x + 4}px;top:${TB + 10}px">${o.tools.map(btn).join("")}${o.pinned ? `<span class="sep2"></span>${o.pinned}` : ""}<span class="sep2"></span>${["undo", "redo"].map(btn).join("")}</div>
+    ${o.settings ? `<div class="glass flex set2" style="left:${vis.x + 62}px;top:${TB + 10}px">${o.settings}</div>` : ""}
     ${o.view ? `<div class="glass flex" style="left:${vis.r - 4}px;transform:translateX(-100%);top:${vis.b - 48}px;height:36px;padding:0 4px;gap:0">${o.view}</div>` : ""}
     ${titlebar(o.space).replace('class="tbar"', 'class="tbar clear"')}
     <div class="slab dock2" style="left:${M}px;top:${TB}px;bottom:${M}px;width:${LW}px">${o.left}</div>
@@ -135,3 +135,15 @@ function shell(o) {
 const WORLD_TOOLS = ["hand", "|", "sculpt*", "|", "line", "polygon*", "point", "|", "select", "vertex", "split", "|", "measure"];
 const VIEW = flat => `<span class="ib sm${flat ? "" : " on"}">${ic("globe")}</span><span class="ib sm${flat ? " on" : ""}">${ic("flat")}</span><span class="sep2 h"></span><span class="ib sm">${ic("minus")}</span><span class="ib sm">${ic("plus")}</span>`;
 const LAYERS_PANEL = (active, shown) => `<div class="dh"><span class="dt on">Layers</span><span class="grow"></span><span class="coll">All layers${ic("down", "sm")}</span></div><div style="padding:2px 0">${layerRows(active, shown)}</div>`;
+
+/* The slider of the app (vale-shell pad/number.rs), at desktop size: a capsule track filled to the value, a round knob
+   inside the track 4 px from its edges, the value in its own field, and a pin that puts the slider on the rail. */
+function aps(label, v, val, pin) {
+  return `<div class="aps"><span class="al">${label}</span>${pin != null ? `<span class="apin${pin ? " on" : ""}">${ic("pin", "sm")}</span>` : ""}
+    <span class="atr"><span class="afl" style="width:calc(${v}% - ${v / 100 * 22}px + 22px)"></span><i style="left:calc(${v}% - ${v / 100 * 22}px + 11px)"></i></span>
+    <span class="avl">${val}</span></div>`;
+}
+// A pinned slider on the rail: vertical, with the value above and the label below, as in the tool column of the iPad.
+function vsl(label, v, val) {
+  return `<div class="vsl"><span class="vv2">${val}</span><span class="vtr"><span class="vfl" style="height:calc(${v}% - ${v / 100 * 22}px + 22px)"></span><i style="bottom:calc(${v}% - ${v / 100 * 22}px + 11px)"></i></span><span class="vl2">${label}</span></div>`;
+}

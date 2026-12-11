@@ -6,11 +6,12 @@
 <script>
 const vrow = (label, val, menu) => `<div class="vrow"><span class="vl">${label}</span><span class="vv">${val}</span>${menu ? `<span class="t3">${ic("down", "sm")}</span>` : ""}</div>`;
 const brushSettings = () => `<span class="pick">${gl("Mountains")}<b>Mountains</b><span class="t2">${ic("down", "sm")}</span></span>
-  <span class="ud"><span class="on">${glyphUD(1)}</span><span>${glyphUD(0)}</span></span>
-  ${hchip("Size", 38, "420 km", 124)}${hchip("Hardness", 30, "30%", 104)}${hchip("Flow", 55, "55%", 88)}`;
+  <span class="ud"><span class="on">${glyphUD(1)}</span><span>${glyphUD(0)}</span></span>`;
+const brushPinned = () => vsl("Size", 38, "420 km") + vsl("Relief", 62, "3,800");
 const brushPanel = () => `<div class="dh"><span class="dt on">Mountains</span></div>
-  <div class="group">${hs("Relief", 62, "3,800 m")}${hs("Plateau", 20, "20%")}${hs("Basins", 35, "35%")}${hs("Valleys", 58, "58%")}${hs("Variance", 44, "44%")}</div>
-  <div class="group">${vrow("Floor", "Off")}${hs("Ceiling", 75, "4,500 m")}</div>
+  <div class="group">${aps("Size", 38, "420 km", 1)}${aps("Hardness", 30, "30%", 0)}${aps("Flow", 55, "55%", 0)}</div>
+  <div class="group">${aps("Relief", 62, "3,800 m", 1)}${aps("Plateau", 20, "20%", 0)}${aps("Basins", 35, "35%", 0)}${aps("Valleys", 58, "58%", 0)}${aps("Variance", 44, "44%", 0)}</div>
+  <div class="group">${vrow("Floor", "Off")}${aps("Ceiling", 75, "4,500 m", 0)}</div>
   <div class="group">${vrow("Pen pressure", "Size", 1)}${vrow("Climate", "W 52°")}</div>
   <div class="grow"></div>
   <div class="dh foot"><span class="dt on">Style</span><span class="dt">Layer</span><span class="dt">Attributes</span><span class="grow"></span><span class="t3" style="padding-right:8px">${ic("up", "sm")}</span></div>`;
@@ -25,7 +26,7 @@ function globe(vis) {
 const brushTools = () => WORLD_TOOLS.map(t => t === "sculpt*" ? "sculpt*!" : t);
 
 function screen() {
-  shell({ space: "world", tools: brushTools(), settings: brushSettings(), view: VIEW(0), canvas: globe, left: LAYERS_PANEL(), right: brushPanel() });
+  shell({ space: "world", tools: brushTools(), pinned: brushPinned(), settings: brushSettings(), view: VIEW(0), canvas: globe, left: LAYERS_PANEL(), right: brushPanel() });
 }
 
 /* A drag of the Layers panel by its tab. Every drop target shows, and the one under the pointer is lit: a split below the Mountains panel. */
@@ -34,7 +35,7 @@ function dockDrag() {
   const [left, right] = W.querySelectorAll(".slab");
   left.style.display = "none";
   const groups = right.querySelectorAll(".group");
-  groups[2].remove();
+  groups[3].remove(); groups[2].remove();
   right.querySelector(".dh").insertAdjacentHTML("beforeend", `<span class="tabslot">Tab</span>`);
   right.querySelector(".grow").outerHTML = `<div class="split2"><div class="dh"><span class="dt on">${ic("layers", "sm")}&nbsp;Layers</span></div></div>`;
   const rb = right.getBoundingClientRect();

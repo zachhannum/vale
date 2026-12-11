@@ -145,7 +145,7 @@ function screen() {
       <div class="group"><div class="vrow"><span class="vl">Graticule</span><span class="vv"><span class="sw on"></span></span></div>
         <div class="vrow"><span class="vl">Every</span><span class="vv">10°</span></div><div class="vrow"><span class="vl">Labels</span><span class="vv">Top, left</span><span class="t3">${ic("down", "sm")}</span></div></div>
       <div class="group"><div class="vrow"><span class="vl">Neatline</span><span class="vv"><span class="sw on"></span></span></div>
-        ${hs("Width", 20, "0.5 pt")}<div class="vrow"><span class="vl">Color</span><span class="vv"><span class="swatch" style="width:16px;height:16px;border-radius:5px;background:#2b2a27"></span></span></div></div>
+        ${aps("Width", 20, "0.5 pt", 0)}<div class="vrow"><span class="vl">Color</span><span class="vv"><span class="swatch" style="width:16px;height:16px;border-radius:5px;background:#2b2a27"></span></span></div></div>
       <div class="group">${["Position", "Border", "Frame break"].map(n => `<div class="vrow"><span class="vl" style="color:var(--t1)">${n}</span><span class="vv t3">${ic("right", "sm")}</span></div>`).join("")}</div>`,
   });
 }

@@ -480,3 +480,23 @@ body { font-variant-numeric: tabular-nums; }
 .hchip .hsk i { top: -4px; width: 10px; height: 10px; margin-left: -5px; }
 .cvs { position: absolute; overflow: hidden; }
 .set2 { height: 46px; }
+
+/* The slider of the app. */
+.aps { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; }
+.aps + .aps, .vrow + .aps, .aps + .vrow { box-shadow: inset 0 1px 0 var(--div); }
+.aps .al { width: 66px; color: var(--t2); flex: none; white-space: nowrap; }
+.aps .apin { color: var(--t4); flex: none; display: flex; } .aps .apin.on { color: var(--sel); }
+.atr { position: relative; flex: 1; height: 22px; border-radius: 11px; background: var(--track); }
+.afl { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 11px; background: var(--sel); opacity: .85; }
+.atr i, .vtr i { position: absolute; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.35); }
+.atr i { top: 4px; margin-left: -7px; }
+.avl { width: 72px; height: 24px; border-radius: 12px; background: var(--hover); display: flex; align-items: center; justify-content: center; font-weight: 500; flex: none; white-space: nowrap; }
+.t-fog .avl { background: #fff; box-shadow: 0 0 0 .5px rgba(0,0,0,.08); }
+.vsl { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 6px 0 4px; }
+.vsl .vv2 { font-size: 10.5px; font-weight: 600; white-space: nowrap; }
+.vsl .vl2 { font-size: 10px; color: var(--t2); }
+.vtr { position: relative; width: 22px; height: 104px; border-radius: 11px; background: rgba(255,255,255,.1); }
+.t-fog .vtr { background: rgba(0,0,0,.08); }
+.vfl { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 11px; background: var(--sel); opacity: .85; }
+.vtr i { left: 4px; margin-bottom: -7px; }
+.rail2 { width: 52px; border-radius: 26px; }
