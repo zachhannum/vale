@@ -217,3 +217,98 @@ svg.g .land { fill: currentColor; fill-opacity: .16; }
 .zone { position: absolute; border-radius: 12px; border: 1.5px dashed var(--t3); background: rgba(127,127,127,.08); display: flex; align-items: center; justify-content: center; color: var(--t2); z-index: 6; }
 .ghost { z-index: 20; transform: rotate(-1.2deg); opacity: .96; }
 .ghost .dh .dt.on { color: var(--t1); }
+
+/* Ruler slider. */
+.rule { padding: 4px 0 6px; }
+.rule .rt { display: flex; align-items: baseline; height: 18px; }
+.rule .rt .rv { margin-left: auto; font-family: "Mono", monospace; font-size: 11px; color: var(--t1); }
+.rule .rs { position: relative; height: 14px; margin-top: 2px; }
+.rule .rs i { position: absolute; bottom: 0; width: 1px; height: 4px; background: var(--t4); opacity: .8; }
+.rule .rs i.m { height: 6px; } .rule .rs i.M { height: 9px; }
+.rule .rs i.lit { background: var(--t1); opacity: .62; }
+.rule .rs .needle { position: absolute; bottom: -2px; width: 2px; height: 15px; margin-left: -1px; border-radius: 1px; background: var(--t1); }
+.rule .rs .needle::before { content: ""; position: absolute; top: -3px; left: -2.5px; width: 7px; height: 7px; border-radius: 50%; background: var(--t1); box-shadow: 0 0 0 2px var(--panel-solid); }
+.rule .rs u { position: absolute; bottom: -3px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--t3); }
+.rule.hot .rs .needle { background: var(--accent); }
+
+/* Brush footprint. */
+.foot { display: flex; gap: 14px; align-items: center; }
+.fp { width: 78px; height: 78px; border-radius: 12px; background: var(--field); flex: none; --fp: var(--t2);
+  background-image: radial-gradient(circle, var(--edge-2) 1px, transparent 1.2px); background-size: 9px 9px; background-position: 4px 4px; }
+.foot .fv { display: flex; flex-direction: column; gap: 10px; flex: 1; }
+.foot .fv > div { display: flex; align-items: baseline; justify-content: space-between; border-bottom: 1px solid var(--div); padding-bottom: 8px; }
+.foot .fv > div:last-child { border: 0; padding: 0; }
+.foot .fv b { font-weight: 400; font-size: 11.5px; }
+
+/* Faders. */
+.faders { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.fd { display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 8px 0 8px; border-radius: 10px; background: var(--field); }
+.fd .fv { font-size: 11px; color: var(--t1); }
+.fd .ft { position: relative; width: 22px; height: 70px; }
+.fd .ft i { position: absolute; left: 0; width: 5px; height: 1px; background: var(--t4); }
+.fd .ft i::after { content: ""; position: absolute; left: 17px; width: 5px; height: 1px; background: var(--t4); }
+.fd .ft b { position: absolute; bottom: 0; left: 9px; width: 4px; border-radius: 2px; background: var(--t2); }
+.fd .ft::before { content: ""; position: absolute; top: 0; bottom: 0; left: 9px; width: 4px; border-radius: 2px; background: var(--track); }
+.fd .ft em { position: absolute; left: 3px; width: 16px; height: 6px; margin-bottom: -3px; border-radius: 3px; background: var(--knob); box-shadow: 0 1px 2px rgba(0,0,0,.4), 0 0 0 .5px rgba(0,0,0,.3); }
+.fd .fl { font-size: 11px; color: var(--t2); }
+
+/* Elevation range. */
+.erange .er { position: relative; height: 22px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--edge-2); }
+.erange .hatch { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, rgba(0,0,0,.55) 0 2px, rgba(0,0,0,.25) 2px 5px); }
+.erange .hatch[style*="left:0"] { border-radius: 6px 0 0 6px; } .erange .hatch[style*="right:0"] { border-radius: 0 6px 6px 0; }
+.erange .brk { position: absolute; top: -4px; bottom: -4px; width: 7px; margin-left: -3.5px; border: 2px solid var(--knob); box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
+.erange .brk.l { border-right: 0; border-radius: 3px 0 0 3px; } .erange .brk.r { border-left: 0; border-radius: 0 3px 3px 0; }
+.erange .erv { position: relative; height: 14px; margin-top: 7px; white-space: nowrap; font-size: 10.5px; color: var(--t2); }
+
+/* Dial. */
+.dial { display: flex; align-items: center; gap: 10px; }
+.dial > div { display: flex; flex-direction: column; gap: 2px; }
+.dial b { font-weight: 400; font-size: 11.5px; }
+
+/* Numbers use the tabular figures of the UI face. */
+body { font-variant-numeric: tabular-nums; }
+
+/* Unified title bar. */
+.tbar { position: absolute; left: 0; right: 0; top: 0; height: 40px; display: flex; align-items: center; gap: 4px; background: var(--panel-solid); border-bottom: 1px solid var(--line-hard); z-index: 8; }
+.tbar .world { display: flex; align-items: center; gap: 4px; font-weight: 600; font-size: 13px; padding: 0 8px 0 6px; }
+.seg.sm { height: 26px; } .seg.sm span { padding: 0 12px; }
+
+/* Glass parts. */
+.vsep.gl { background: var(--glass-rim); opacity: .45; height: 20px; }
+.ctx .pick { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 8px 0 6px; border-radius: 999px; }
+.ctx .pick b { font-weight: 600; }
+.ctx .pick svg.g { width: 26px; height: 17px; }
+.ctx .pm { display: flex; gap: 2px; }
+.ctx .pm span { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: var(--t2); }
+.ctx .pm span.on { background: rgba(255,255,255,.16); color: var(--t1); }
+.t-fog .ctx .pm span.on { background: rgba(0,0,0,.08); }
+.scrub { position: relative; height: 28px; border-radius: 999px; background: rgba(255,255,255,.07); overflow: hidden; display: flex; align-items: center; padding: 0 12px; }
+.t-fog .scrub { background: rgba(0,0,0,.05); }
+.scrub .sf { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(255,255,255,.17); }
+.scrub .pr { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(90deg, rgba(255,255,255,.12) 0 2px, rgba(255,255,255,.06) 2px 4px); }
+.t-fog .scrub .sf { background: rgba(0,0,0,.1); } .t-fog .scrub .pr { background: repeating-linear-gradient(90deg, rgba(0,0,0,.08) 0 2px, rgba(0,0,0,.03) 2px 4px); }
+.scrub .sl2 { position: relative; color: var(--t2); }
+.scrub .sv { position: relative; margin-left: auto; color: var(--t1); }
+.tag { height: 22px; padding: 0 9px; display: flex; align-items: center; font-size: 11px; color: var(--t1); }
+.cursor .cplus { position: absolute; right: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: rgba(255,255,255,.92); color: #111; font: 600 12px/14px "Inst"; text-align: center; }
+
+/* Dock headers without a grip: the tab itself is the handle. */
+.dh { padding-left: 6px; }
+.coll { display: flex; align-items: center; gap: 4px; color: var(--t2); padding-right: 8px; }
+.lyr { gap: 10px; }
+
+/* Relief on the elevation strip, with the ceiling bracket. */
+.rt2 { display: flex; align-items: baseline; margin-bottom: 8px; }
+.rt2 b { margin-left: auto; font-weight: 500; }
+.relief { position: relative; height: 20px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--edge-2); }
+.relief .hatch { position: absolute; top: 0; bottom: 0; border-radius: 0 6px 6px 0; background: repeating-linear-gradient(135deg, rgba(0,0,0,.55) 0 2px, rgba(0,0,0,.22) 2px 5px); }
+.relief .peak { position: absolute; top: -6px; bottom: -6px; width: 2px; margin-left: -1px; background: var(--t1); border-radius: 1px; }
+.relief .peak::before { content: ""; position: absolute; top: -5px; left: -4px; border: 5px solid transparent; border-top: 6px solid var(--t1); }
+.relief .brk { position: absolute; top: -4px; bottom: -4px; width: 7px; margin-left: -3.5px; border: 2px solid var(--knob); border-left: 0; border-radius: 0 3px 3px 0; box-shadow: 1px 0 0 rgba(0,0,0,.3); }
+.rlab { position: relative; height: 14px; margin-top: 8px; font-size: 10.5px; color: var(--t3); white-space: nowrap; }
+.rlab span { position: absolute; } .rlab span + span { transform: translateX(-100%); }
+
+/* Docking targets. */
+.home { margin: 8px; flex: 1; border-radius: 10px; border: 1.5px dashed var(--t4); display: flex; align-items: center; justify-content: center; color: var(--t3); }
+.split { height: 120px; margin: 6px 8px; border-radius: 10px; background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); display: flex; align-items: center; justify-content: center; color: var(--t1); font-weight: 600; }
+.edge { position: absolute; background: var(--accent); opacity: .35; z-index: 9; }
