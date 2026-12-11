@@ -9549,13 +9549,14 @@ fn the_top_row_has_undo_redo_the_panels_button_and_the_dock_button() {
         let inset = if compact { 6.0 } else { 4.0 };
         let redo = h.state().pad.rects.unwrap().actions.left() + inset + 48.0;
         let panels = x(PANELS).unwrap_or_else(|| panic!("{size:?}"));
-        // The Dock button is at the right end of the screen, and on a phone,
-        // which has no Dock button, the Panels button is. Beside the rail,
-        // the card ends 8 points at the left of the column of the rail.
+        // The Dock button is at the right end of the card, 16 points from
+        // the edge, and on a phone, which has no Dock button, the Panels
+        // button is. Beside the rail, the card ends 8 points at the left of
+        // the column of the rail.
         let rects = h.state().pad.rects.unwrap();
         let end = match rects.rail {
             true => rects.tools.left() - 8.0,
-            false => size.0,
+            false => size.0 - 16.0,
         };
         assert_eq!(rects.actions.right(), end, "{size:?}");
         let last = if compact { panels } else { panels + 48.0 };

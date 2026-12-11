@@ -616,33 +616,16 @@ pub fn layout(input: &Input) -> Rects {
     } = frame;
     let column_top = frame.below_top_row();
 
-    // The cards at the ends of the top row and the tool column touch the
-    // side edges of the screen. On a compact screen with glass, the cards
-    // of the top row float at the margin.
-    let float = input.glass && class == WidthClass::Compact;
+    // The cards of the top row float at the margin as capsules.
     let compact = 2.0 * (actions_inset(class) - PAD);
     let actions_width = match class {
         WidthClass::Compact if input.top_view => ACTIONS_WIDTH + DIVIDER_WIDTH + compact,
         WidthClass::Compact => ACTIONS_WIDTH - BUTTON_STEP + compact,
         _ => ACTIONS_WIDTH,
     };
-    let (workspace, mut actions) = if float {
-        (
-            Rect::from_min_size(pos2(left, top), vec2(input.workspace_width, ROW)),
-            Rect::from_min_size(pos2(right - actions_width, top), vec2(actions_width, ROW)),
-        )
-    } else {
-        (
-            Rect::from_min_size(
-                pos2(screen.left(), top),
-                vec2(bands.left + input.workspace_width, ROW),
-            ),
-            Rect::from_min_max(
-                pos2(screen.right() - bands.right - actions_width, top),
-                pos2(screen.right(), top + ROW),
-            ),
-        )
-    };
+    let workspace = Rect::from_min_size(pos2(left, top), vec2(input.workspace_width, ROW));
+    let mut actions =
+        Rect::from_min_size(pos2(right - actions_width, top), vec2(actions_width, ROW));
     let mut workspace = workspace;
     // The card of the top row at the corner of the camera moves along the
     // row, out of the region of the camera.
@@ -1100,8 +1083,8 @@ mod tests {
     fn the_landscape_board_has_the_measured_places() {
         let r = layout(&board(1194.0, 834.0));
         assert_eq!(r.class, WidthClass::Wide);
-        assert_eq!(r.workspace, rect(0.0, 28.0, 149.0, 52.0));
-        assert_eq!(r.actions, rect(985.0, 28.0, 209.0, 52.0));
+        assert_eq!(r.workspace, rect(16.0, 28.0, 149.0, 52.0));
+        assert_eq!(r.actions, rect(969.0, 28.0, 209.0, 52.0));
         // The tools, the divider, the two sliders, and the Brush button.
         let content = 12.0 + 7.0 * 44.0 + 13.0 + 2.0 * (TRACK + SLIDER_TEXT);
         assert_eq!(r.tools, rect(0.0, 92.0, COLUMN, content));
@@ -1117,7 +1100,7 @@ mod tests {
     fn the_portrait_board_has_the_measured_places() {
         let r = layout(&board(834.0, 1194.0));
         assert_eq!(r.class, WidthClass::Medium);
-        assert_eq!(r.actions, rect(625.0, 28.0, 209.0, 52.0));
+        assert_eq!(r.actions, rect(609.0, 28.0, 209.0, 52.0));
         assert_eq!(r.dock.left(), 494.0);
         assert_eq!(r.tools.width(), COLUMN);
         assert_eq!(r.brush_card, BrushCard::Full(TRACK));
@@ -1455,11 +1438,6 @@ mod tests {
         let low = r.sheet.unwrap();
         let footer = r.footer.unwrap();
         assert_eq!(low.top(), footer.top() - GRABBER_SPACE - ROW);
-        // A tablet keeps the cards at the edges.
-        let mut tablet = board(1194.0, 834.0);
-        tablet.glass = true;
-        let r = layout(&tablet);
-        assert_eq!((r.workspace.left(), r.actions.right()), (0.0, 1194.0));
     }
 
     #[test]
@@ -1581,13 +1559,12 @@ mod tests {
         let safe = Rect::from_min_max(pos2(30.0, 40.0), pos2(1164.0, 800.0));
         input.bands = Bands::new(input.screen, safe);
         let r = layout(&input);
-        // The cards at the edges reach the edges, and their controls stay
-        // out of the bands.
-        assert_eq!(r.workspace.min, pos2(0.0, 44.0));
-        assert_eq!(r.actions.right(), 1194.0);
+        // The cards of the top row float at the margin inside the bands.
+        // The tool column reaches the edge, and its controls stay out of
+        // the bands.
+        assert_eq!(r.workspace.min, pos2(30.0 + MARGIN, 44.0));
+        assert_eq!(r.actions.right(), 1164.0 - MARGIN);
         let content = |rect| edge_content(rect, r.screen, r.bands);
-        assert_eq!(content(r.workspace).left(), 30.0);
-        assert_eq!(content(r.actions).right(), 1164.0);
         assert_eq!(content(r.tools).left(), 30.0);
         assert_eq!(content(r.tools).width(), COLUMN);
         assert_eq!(r.readout.unwrap().bottom(), 792.0);
@@ -1595,22 +1572,28 @@ mod tests {
     }
 
     #[test]
-    fn the_chrome_touches_the_side_edges_and_sits_4_points_below_the_status_bar() {
+    fn the_top_row_floats_4_points_below_the_status_bar_and_the_column_touches_the_edge() {
         for (width, height) in [(1194.0, 834.0), (834.0, 1194.0)] {
             let r = layout(&board(width, height));
             let size = format!("{width}x{height}");
             assert_eq!(r.workspace.top(), Bands::MIN.top + TOP_GAP, "{size}");
             assert_eq!(r.actions.top(), r.workspace.top(), "{size}");
-            assert_eq!(r.workspace.left(), 0.0, "{size}");
-            assert_eq!(r.actions.right(), width, "{size}");
+            assert_eq!(r.workspace.left(), MARGIN, "{size}");
+            assert_eq!(r.actions.right(), width - MARGIN, "{size}");
             assert_eq!(r.tools.left(), 0.0, "{size}");
             // Only the inner corners are round.
             let left = edge_radius(r.tools, r.screen);
             assert_eq!((left.nw, left.sw), (0, 0), "{size}");
             assert!(left.ne > 0 && left.se > 0, "{size}");
-            let right = edge_radius(r.actions, r.screen);
-            assert_eq!((right.ne, right.se), (0, 0), "{size}");
-            assert!(right.nw > 0 && right.sw > 0, "{size}");
+            // The cards of the top row are capsules.
+            for card in [r.workspace, r.actions] {
+                let radius = edge_radius(card, r.screen);
+                assert!(
+                    [radius.nw, radius.ne, radius.sw, radius.se]
+                        .iter()
+                        .all(|&c| c > 0)
+                );
+            }
         }
     }
 

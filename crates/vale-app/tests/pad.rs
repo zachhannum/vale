@@ -6020,12 +6020,12 @@ fn the_top_row_and_the_panels_match_the_landscape_board() {
     let mut h = pad(BOARDS[0]);
     let r = h.state().pad.rects.unwrap();
     assert_eq!(r.class, WidthClass::Wide);
-    assert_eq!(r.workspace.min, pos2(0.0, 28.0));
+    assert_eq!(r.workspace.min, pos2(16.0, 28.0));
     assert_eq!(r.workspace.height(), 52.0);
     // The Worlds button and a line are at the left of the workspaces.
-    assert_eq!(control(&h, WORLDS).unwrap().min, pos2(4.0, 32.0));
-    assert_eq!(control(&h, "World").unwrap().min, pos2(57.0, 32.0));
-    assert_eq!(control(&h, "Atlas").unwrap().min, pos2(101.0, 32.0));
+    assert_eq!(control(&h, WORLDS).unwrap().min, pos2(20.0, 32.0));
+    assert_eq!(control(&h, "World").unwrap().min, pos2(73.0, 32.0));
+    assert_eq!(control(&h, "Atlas").unwrap().min, pos2(117.0, 32.0));
     assert_eq!(r.workspace.width(), 149.0);
     assert!(control(&h, "Workspace").is_none());
     // The View button is at the lower left of the canvas.
@@ -6034,10 +6034,10 @@ fn the_top_row_and_the_panels_match_the_landscape_board() {
     assert_eq!(control(&h, VIEW).unwrap().min, pos2(76.0, 758.0));
     assert_eq!(
         r.actions,
-        Rect::from_min_size(pos2(985.0, 28.0), vec2(209.0, 52.0))
+        Rect::from_min_size(pos2(969.0, 28.0), vec2(209.0, 52.0))
     );
     // Undo, Redo, a line, the Panels button, and the Dock button.
-    assert_eq!(control(&h, PANELS).unwrap().min, pos2(1098.0, 32.0));
+    assert_eq!(control(&h, PANELS).unwrap().min, pos2(1082.0, 32.0));
     for name in ["Layers", "Toolbox", select::ATTRIBUTES] {
         assert!(control(&h, name).is_none(), "{name}");
     }
@@ -6093,15 +6093,15 @@ fn the_top_row_and_the_panels_match_the_portrait_board() {
     let r = h.state().pad.rects.unwrap();
     assert_eq!(r.class, WidthClass::Medium);
     // The workspace buttons are icons, as in the landscape board.
-    assert_eq!(control(&h, WORLDS).unwrap().min, pos2(4.0, 32.0));
-    assert_eq!(control(&h, "World").unwrap().min, pos2(57.0, 32.0));
+    assert_eq!(control(&h, WORLDS).unwrap().min, pos2(20.0, 32.0));
+    assert_eq!(control(&h, "World").unwrap().min, pos2(73.0, 32.0));
     assert!(control(&h, "Workspace").is_none());
     assert_eq!(
         (r.workspace.min, r.workspace.height()),
-        (pos2(0.0, 28.0), 52.0)
+        (pos2(16.0, 28.0), 52.0)
     );
     assert!(control(&h, VIEW).is_some());
-    assert_eq!(r.actions.right(), 834.0);
+    assert_eq!(r.actions.right(), 818.0);
 
     toolbox(&mut h);
     let toolbox = panel(&h, Panel::Toolbox).unwrap();
@@ -6122,7 +6122,7 @@ fn the_top_row_and_the_panels_match_the_split_view_boards() {
         let mut h = pad(size);
         let r = h.state().pad.rects.unwrap();
         assert_eq!(r.class, WidthClass::Compact);
-        assert_eq!(r.workspace.min, pos2(0.0, 28.0));
+        assert_eq!(r.workspace.min, pos2(16.0, 28.0));
         assert!(r.workspace.right() < r.actions.left());
         // From 450 points, the tools are a rail at the right margin, 16
         // points from the bottom edge, and the actions card ends 8 points
@@ -6139,7 +6139,7 @@ fn the_top_row_and_the_panels_match_the_split_view_boards() {
             assert!(rail.contains_rect(control(&h, SCULPT).unwrap()));
             assert_eq!(r.bar, None);
         } else {
-            assert_eq!(r.actions.right(), size.0);
+            assert_eq!(r.actions.right(), size.0 - 16.0);
             let bar = r.bar.unwrap();
             assert_eq!(
                 bar,
