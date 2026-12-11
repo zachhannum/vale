@@ -916,7 +916,8 @@ pub fn basin_until(
         // The blend of the cells can leave small pits in narrow valleys. They
         // fill to their rims, but the lakes stay. The blend and the rough
         // ground can also leave knobs of one texel, which go down to their
-        // highest neighbors.
+        // highest neighbors. Each diagonal step of the water gets a side
+        // texel between its two levels.
         let raise = |k: usize| {
             let (x, y) = (rect.x0 + k % width, rect.y0 + k / width);
             !in_pond(map.texel_dir(face, x, y))
@@ -926,6 +927,7 @@ pub fn basin_until(
             on_river(map.texel_dir(face, x, y))
         };
         fill_texels(&mut data, &before, width, &raise, &sink, spec.uplift);
+        open_texels(&mut data, &before, width, &raise);
         cap_texels(&mut data, &before, width, &raise, elevation.sea_level());
         rects.push((face, rect, data));
     }
@@ -2980,6 +2982,44 @@ fn fill_texels(
     }
 }
 
+/// Opens the diagonal steps of the water in a rectangle, `width` texels
+/// wide. A texel lower than its 4 side neighbors that drains to a diagonal
+/// neighbor shows as a ring in a view that blends the 4 nearest texels. The
+/// lower of the two side texels between them goes down to the middle of the
+/// two levels, if it changed and is in `raise`.
+fn open_texels(data: &mut [u16], before: &[u16], width: usize, raise: &dyn Fn(usize) -> bool) {
+    let height = data.len() / width.max(1);
+    for y in 1..height.saturating_sub(1) {
+        for x in 1..width.saturating_sub(1) {
+            let k = y * width + x;
+            let at = |dx: i64, dy: i64| (y as i64 + dy) as usize * width + (x as i64 + dx) as usize;
+            let level = data[k];
+            if [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .any(|&(dx, dy)| data[at(dx, dy)] <= level)
+            {
+                continue;
+            }
+            let Some((dx, dy)) = [(1, 1), (1, -1), (-1, 1), (-1, -1)]
+                .into_iter()
+                .filter(|&(dx, dy)| data[at(dx, dy)] < level)
+                .min_by_key(|&(dx, dy)| data[at(dx, dy)])
+            else {
+                continue;
+            };
+            let low = data[at(dx, dy)];
+            let mid = low + (level - low) / 2;
+            let side = [at(dx, 0), at(0, dy)]
+                .into_iter()
+                .filter(|&j| data[j] != before[j] && raise(j))
+                .min_by_key(|&j| data[j]);
+            if let Some(j) = side {
+                data[j] = data[j].min(mid);
+            }
+        }
+    }
+}
+
 /// Lowers each changed texel of `raise` in a rectangle, `width` texels wide,
 /// that is higher than all its 8 neighbors to its highest neighbor, and not
 /// below `sea`.
@@ -3820,6 +3860,41 @@ mod tests {
                 assert!(steps <= net.inside.len(), "the path of cell {i} ends");
             }
             assert!(outlets.contains(&at), "cell {i} ends at {at}");
+        }
+    }
+
+    #[test]
+    fn water_leaves_each_changed_texel_through_a_side() {
+        let map = hills();
+        let mpl = map.elevation().meters_per_level();
+        for seed in [7, 8] {
+            let cut = basin(&map, &line(spec(2.0, seed), -20.0, 20.0, 2.0));
+            let after = apply(&map, &cut);
+            let mut changed = 0;
+            for (face, rect, data) in &cut.rects {
+                let width = rect.x1 - rect.x0;
+                for (k, &new) in data.iter().enumerate() {
+                    let (x, y) = ((rect.x0 + k % width) as i64, (rect.y0 + k / width) as i64);
+                    if new == map.get(*face, x, y) {
+                        continue;
+                    }
+                    changed += 1;
+                    let low = |steps: &[(i64, i64)]| {
+                        let low = (steps.iter())
+                            .map(|&(dx, dy)| after.get(*face, x + dx, y + dy))
+                            .min()
+                            .unwrap();
+                        (f64::from(low) - f64::from(new)) * mpl
+                    };
+                    let side = low(&[(1, 0), (-1, 0), (0, 1), (0, -1)]);
+                    let corner = low(&[(1, 1), (1, -1), (-1, 1), (-1, -1)]);
+                    assert!(
+                        side <= 0.5 || corner >= 0.0,
+                        "the texel {x}, {y} drains only to a corner, {side} m below its sides"
+                    );
+                }
+            }
+            assert!(changed > 1000);
         }
     }
 
