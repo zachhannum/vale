@@ -1,10 +1,13 @@
 #!/bin/sh
-# Renders the screens to screens/<page>-<screen>[-<os>].png at a pixel ratio of 2.
-# Usage: ./render.sh [page#screen[?os=win|linux] ...]
+# Renders the screens to screens/<page>-<screen>[-<os>]-<theme>.png at a pixel ratio of 2.
+# Usage: ./render.sh [page#screen?theme=stone|fog[&os=win|linux] ...]
 # Without arguments, it renders each screen of index.html.
 set -e
-[ $# -eq 0 ] && set -- "world#brush" "world#modes" "world#select" "atlas#frame" "start#recent" \
-  "world#brush?os=win" "start#recent?os=win" "world#select?os=linux"
+[ $# -eq 0 ] && set -- "world#world?theme=stone" "world#modes?theme=stone" "world#dock?theme=stone" \
+  "world#select?theme=stone" "atlas#page?theme=stone" "start#recent?theme=stone" \
+  "world#world?theme=fog" "world#modes?theme=fog" "world#dock?theme=fog" \
+  "world#select?theme=fog" "atlas#page?theme=fog" "start#recent?theme=fog" \
+  "world#world?theme=stone&os=win" "start#recent?theme=stone&os=win" "world#world?theme=fog&os=linux"
 cd "$(dirname "$0")"
 DIR=$(pwd)
 mkdir -p screens

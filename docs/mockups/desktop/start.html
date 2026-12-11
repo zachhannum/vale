@@ -6,14 +6,13 @@
 .places { padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .place { height: 30px; display: flex; align-items: center; gap: 10px; padding: 0 10px; border-radius: 8px; color: var(--t2); }
 .place.on { background: var(--accent-soft); color: var(--t1); font-weight: 500; }
-.grid { position: absolute; display: grid; grid-template-columns: repeat(4, 1fr); gap: 30px 24px; }
+.grid { position: absolute; display: grid; grid-template-columns: repeat(4, 164px); justify-content: space-between; gap: 34px 0; }
 .world { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .world .g { width: 164px; height: 164px; border-radius: 50%; position: relative; }
 .world .g img { width: 100%; height: 100%; border-radius: 50%; box-shadow: 0 14px 40px rgba(0,0,0,.45); }
 .t-fog .world .g img { box-shadow: 0 14px 40px rgba(0,0,0,.14); }
 .world.sel .g::after { content: ""; position: absolute; inset: -7px; border-radius: 50%; box-shadow: 0 0 0 2px var(--t1); }
-.world.cloud img { filter: grayscale(.8) brightness(.55); }
-.world .cl { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: #fff; }
+.world .cl { position: absolute; right: 4px; bottom: 4px; width: 28px; height: 28px; border-radius: 50%; background: var(--panel-solid); color: var(--t2); display: flex; align-items: center; justify-content: center; box-shadow: 0 0 0 1px var(--edge-2); }
 .world b { font-weight: 600; font-size: 13px; }
 .world .w { display: flex; flex-direction: column; align-items: center; gap: 3px; }
 .menu2 { position: absolute; padding: 6px; z-index: 30; width: 196px; }
@@ -40,7 +39,7 @@ const WORLDS = [
 ];
 const shown = WORLDS.filter(w => OS === "mac" || !w[3]);
 const mod = OS === "mac" ? "⌘" : "Ctrl+";
-const gx = LW + 48, gy = TB + 92, gw = 1440 - LW - 96;
+const gx = LW + 48, gy = TB + 96, gw = 1440 - LW - 96;
 W.innerHTML = `
   <div style="position:absolute;left:${LW}px;top:${TB}px;right:0;height:64px;display:flex;align-items:center;gap:10px;padding:0 48px">
     <b style="font-size:18px;font-weight:600">Recent</b><span class="grow"></span>
@@ -49,9 +48,9 @@ W.innerHTML = `
   </div>
   <div class="grid" style="left:${gx}px;top:${gy}px;width:${gw}px">${shown.map((w, i) => `<div class="world${i === 2 ? " sel" : ""}${w[3] ? " cloud" : ""}">
     <div class="g"><img src="${w[1]}">${w[3] ? `<span class="cl">${ic("cloud")}</span>` : ""}</div>
-    <div class="w"><b>${w[0]}</b><span class="t3">${w[3] ? "In iCloud" : w[2]}</span></div></div>`).join("")}</div>
-  <div class="glass card menu2" style="left:${gx + 2 * (gw + 24) / 4 + 120}px;top:${gy + 120}px">
-    <div class="mi">Open<span class="k">${mod}O</span></div>
+    <div class="w"><b>${w[0]}</b></div></div>`).join("")}</div>
+  <div class="glass card menu2" style="left:${gx + 2 * (gw - 164) / 3 + 176}px;top:${gy + 46}px">
+    <div class="mi">Open</div>
     <div class="mi on">Rename…</div>
     <div class="mi">Duplicate<span class="k">${mod}D</span></div>
     <div class="mi">${OS === "mac" ? "Show in Finder" : OS === "win" ? "Show in Explorer" : "Show in Files"}</div>
@@ -70,6 +69,6 @@ W.innerHTML = `
       ${OS === "mac" ? `<div class="place">${ic("cloud")}iCloud Drive</div>` : ""}
     </div>
     <div class="grow"></div>
-    <div class="places" style="padding-bottom:12px"><div class="place">${ic("folder")}Open file…</div></div>
+    <div class="places" style="padding-bottom:12px"><div class="place">Open file…</div></div>
   </div>`;
 </script></body></html>

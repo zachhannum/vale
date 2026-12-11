@@ -14,10 +14,10 @@ function ortho(lat, lon, cx, cy, r) {
   const z = Math.sin(la0) * Math.sin(la) + Math.cos(la0) * Math.cos(la) * Math.cos(lo - lo0);
   return { x: cx + r * Math.cos(la) * Math.sin(lo - lo0), y: cy - r * (Math.cos(la0) * Math.sin(la) - Math.sin(la0) * Math.cos(la) * Math.cos(lo - lo0)), z };
 }
-function mapLabels(cx, cy, r, avoid) {
+function mapLabels(cx, cy, r, avoid, realms = false) {
   const boxes = [...avoid], out = [];
   const hit = b => boxes.some(o => b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h);
-  for (const g of PLACES.realms) {
+  for (const g of realms ? PLACES.realms : []) {
     const p = ortho(g.lat, g.lon, cx, cy, r);
     if (p.z < 0.5) continue;
     const w = tw(g.name, "italic 15px InstSerif") * 1.14 + 8, b = { x: p.x - w / 2, y: p.y - 9, w, h: 18 };
@@ -37,6 +37,8 @@ function mapLabels(cx, cy, r, avoid) {
   return out.join("");
 }
 
+const SEATS = new Set(PLACES.realms.map(r => r.seat));
+PLACES.cities.forEach(c => { c.capital = SEATS.has(c.name); });
 const FLAT = "assets/world-flat.png";
 const sym = {
   pts: `<svg width="24" height="18"><circle cx="12" cy="9" r="3.4" fill="#f6f1e4" stroke="#17171a" stroke-width="1.2"/></svg>`,

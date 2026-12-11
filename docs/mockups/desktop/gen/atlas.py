@@ -2,7 +2,7 @@
 rivers and realms of gen/vectors.py. The rivers and the borders are drawn at the size of the output, so they stay smooth.
 
 Usage: python3 gen/atlas.py ASSET_DIR
-Writes atlas-map.png, atlas-inset.png, the page pictures page-*.png, the flat view flat-select.png,
+Writes atlas-map.png, atlas-inset.png, the page pictures page-*.png, the flat view flat-select.png with its selection mask,
 and labels.js with the places of the labels of the realms and the seas.
 """
 import json
@@ -108,14 +108,19 @@ def draw(out, base, region, rivers, ext, out_w, lat0, name, line_scale=1.0, sele
     img = Image.alpha_composite(img, Image.fromarray(t, "RGBA"))
     lines = Image.new("RGBA", (m.w * SS, m.h * SS), (0, 0, 0, 0))
     dr = ImageDraw.Draw(lines)
-    # Borders: the edges between two realms, as a dotted line.
+    # Borders: the edges between two realms, as light dashes over a soft dark casing, as in the layer list.
     edge = (best != np.roll(best, 1, 1)) & (best >= 0) & (np.roll(best, 1, 1) >= 0)
     edge |= (best != np.roll(best, 1, 0)) & (best >= 0) & (np.roll(best, 1, 0) >= 0)
+    edge[:2] = edge[-2:] = False
+    edge[:, :2] = edge[:, -2:] = False
     ys, xs = np.nonzero(edge)
-    r = 0.9 * line_scale * SS
+    rc, rd = 1.5 * line_scale * SS, 0.85 * line_scale * SS
+    period = max(3, int(5 * line_scale))
     for y, x in zip(ys, xs):
-        if ((x + y) // max(2, int(4 * line_scale))) % 2 == 0:
-            dr.ellipse([x * SS - r, y * SS - r, x * SS + r, y * SS + r], fill=(96, 78, 128, 210))
+        dr.ellipse([x * SS - rc, y * SS - rc, x * SS + rc, y * SS + rc], fill=(40, 36, 52, 60))
+    for y, x in zip(ys, xs):
+        if ((x + y) // period) % 2 == 0:
+            dr.ellipse([x * SS - rd, y * SS - rd, x * SS + rd, y * SS + rd], fill=(242, 236, 252, 235))
     # Rivers: each chain as a smooth curve that grows wider downstream.
     for ch in rivers:
         pts = [m.px(a, b) for a, b, _ in ch]
@@ -128,14 +133,26 @@ def draw(out, base, region, rivers, ext, out_w, lat0, name, line_scale=1.0, sele
             dr.line([x0 * SS, y0 * SS, x1 * SS, y1 * SS], fill=(62, 118, 168, 235), width=max(1, int(round(w))))
             dr.ellipse([x1 * SS - w / 2, y1 * SS - w / 2, x1 * SS + w / 2, y1 * SS + w / 2], fill=(62, 118, 168, 235))
     if selected is not None:
+        # The selection is a mask of its own, so the screen can draw it in the accent of its theme.
         sel = best == selected
         e = sel ^ np.roll(sel, 1, 0) | sel ^ np.roll(sel, 1, 1)
-        fill = np.zeros((m.h, m.w, 4), np.uint8)
-        fill[sel] = (255, 255, 255, 26)
-        img = Image.alpha_composite(img, Image.fromarray(fill, "RGBA"))
+        mask = Image.new("L", (m.w * SS, m.h * SS), 0)
+        md = ImageDraw.Draw(mask)
         ys, xs = np.nonzero(e)
         for y, x in zip(ys, xs):
-            dr.ellipse([x * SS - 2.6, y * SS - 2.6, x * SS + 2.6, y * SS + 2.6], fill=(255, 255, 255, 255))
+            md.ellipse([x * SS - 3, y * SS - 3, x * SS + 3, y * SS + 3], fill=255)
+        fill = Image.fromarray((sel * 40).astype(np.uint8)).resize((m.w * SS, m.h * SS))
+        a = np.maximum(np.asarray(mask), np.asarray(fill))
+        # One picture for each theme, in its accent, with a halo so it reads on any terrain.
+        halo = np.asarray(Image.fromarray(np.asarray(mask)).filter(ImageFilter.MaxFilter(7)))
+        for theme, col, hal in (("stone", (222, 238, 210), (0, 0, 0)), ("fog", (31, 42, 28), (255, 255, 255))):
+            rgbc = np.zeros(a.shape + (4,), np.uint8)
+            rgbc[...] = (*hal, 0)
+            rgbc[..., 3] = (halo * .8).astype(np.uint8)
+            on = a > 0
+            rgbc[on, :3] = col
+            rgbc[on, 3] = np.maximum(a[on], rgbc[on, 3])
+            Image.fromarray(rgbc, "RGBA").resize((m.w, m.h), Image.LANCZOS).save(f"{out}/{name.replace('.png', f'-sel-{theme}.png')}")
     img = Image.alpha_composite(img, lines.resize((m.w, m.h), Image.LANCZOS))
     img.convert("RGB").save(f"{out}/{name}")
     return label_places(best, m, REALM_NAMES)
@@ -150,8 +167,8 @@ def main():
     rivers = json.load(open(f"{out}/rivers.json"))
     labels = {
         "atlas-map": draw(out, base, region, rivers, (-78.0, 2.0, 14.0, 64.0), 1400, 36, "atlas-map.png", 1.3),
-        "atlas-inset": draw(out, base, region, rivers, (-46.0, -28.0, 24.5, 38.0), 700, 31, "atlas-inset.png", 1.6),
-        "flat-select": draw(out, base, region, rivers, (-112.0, 48.0, -14.0, 70.0), 2168, 0, "flat-select.png", 1.2, selected=9, tint=60),
+        "atlas-inset": draw(out, base, region, rivers, (-41.0, -26.0, 21.0, 32.5), 700, 27, "atlas-inset.png", 1.6),
+        "flat-select": draw(out, base, region, rivers, (-112.0, 48.0, -14.0, 70.0), 2168, 0, "flat-select.png", 1.2, selected=9, tint=95),
     }
     with open(f"{out}/labels.js", "w") as fh:
         fh.write("const MAP_LABELS = " + json.dumps(labels) + ";\n")

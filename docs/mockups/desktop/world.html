@@ -68,13 +68,13 @@ function modes() {
   const pick = W.querySelector(".tc .pick").getBoundingClientRect();
   const row = n => `<div class="mrow${n === "Mountains" ? " on" : ""}">${gl(n)}<span>${n}</span></div>`;
   const [sc, land, sea] = MODE_GROUPS;
-  W.insertAdjacentHTML("beforeend", `<div class="glass card modes2" style="left:${pick.left - 6}px;top:${pick.bottom + 12}px">
+  const card = W.querySelector(".tc").getBoundingClientRect();
+  W.insertAdjacentHTML("beforeend", `<div class="glass card modes2" style="left:${card.left}px;width:${card.width}px;top:${card.bottom + 8}px">
+    <div class="recent">${["Coastline", "Smooth", "Basin", "Ocean ridge"].map(n => `<span class="chip">${gl(n)}${n}</span>`).join("")}</div>
     <div class="msearch">${ic("search", "sm")}<span>Search</span></div>
-    <div class="recent">${["Mountains", "Coastline", "Smooth", "Basin"].map(n => `<span class="chip${n === "Mountains" ? " on" : ""}">${gl(n)}${n}</span>`).join("")}</div>
     <div class="mcols">
       <div><div class="mh">Sculpt</div>${sc[2].map(row).join("")}</div>
-      <div><div class="mh">Land</div>${land[2].slice(0, 8).map(row).join("")}</div>
-      <div><div class="mh">&nbsp;</div>${land[2].slice(8).map(row).join("")}</div>
+      <div class="land"><div class="mh">Land</div><div class="two"><div>${land[2].slice(0, 8).map(row).join("")}</div><div>${land[2].slice(8).map(row).join("")}</div></div></div>
       <div><div class="mh">Sea floor</div>${sea[2].map(row).join("")}</div>
     </div></div>`);
 }
@@ -109,19 +109,20 @@ function selectScreen() {
   const pop = [2.4, 1.1, 0.6, 9.8, 3.2, 1.9, 0.4, 2.7, 1.5, 0.9, 0.7, 1.3, 2.2, 0.8];
   const fmt = n => n.toLocaleString("en-US");
   const rows = R.map((r, i) => i).filter(i => founded[i] > 500).sort((a, b) => R[a].name.localeCompare(R[b].name));
-  const cols = "200px 130px 170px 100px 120px 1fr";
+  const cols = "190px 120px 160px 90px 110px 1fr";
   W.innerHTML = `
   <div style="position:absolute;left:${LW}px;top:${TB}px;width:${cw}px;height:${ch}px;overflow:hidden">
     <img src="assets/flat-select.png" style="position:absolute;left:${ox}px;top:0;width:${iw}px;height:${ih}px">
+    <img src="assets/flat-select-sel-${THEME}.png" style="position:absolute;left:${ox}px;top:0;width:${iw}px;height:${ih}px">
     <div class="labels">${out.join("")}</div>
   </div>
   <div class="glass card tc" style="left:${(LW + RX) / 2}px;transform:translateX(-50%);top:${TB + 10}px">
-    <div class="flex trow1">${["undo", "redo", "|", "hand", "|", "sculpt*", "|", "line", "polygon*", "point", "|", "select!", "vertex", "split", "|", "measure", "|", "snap"].map(t => t === "|" ? '<span class="vsep gl"></span>' :
+    <div class="flex trow1">${["undo", "redo", "|", "hand", "|", "sculpt*", "|", "line", "polygon*", "point", "|", "select!", "vertex", "split", "|", "measure"].map(t => t === "|" ? '<span class="vsep gl"></span>' :
       `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`).join("")}</div>
-    <div class="flex trow2" style="justify-content:center">
+    <div class="flex trow2">
       <span class="ud"><span class="on" style="width:auto;padding:0 12px">Replace</span><span style="width:auto;padding:0 12px">Add</span></span>
-      <span class="vsep gl"></span>
-      <span class="gbtn">Merge…</span><span class="gbtn">Subtract</span><span class="gbtn">${ic("close", "sm")}Delete</span>
+      <span class="grow"></span>
+      <span class="gbtn dim">Merge…</span><span class="gbtn dim">Subtract</span><span class="gbtn">Delete</span>
     </div></div>
   <div class="glass flex" style="left:${RX - 12}px;transform:translateX(-100%);top:${TB + ch - 48}px;height:36px;padding:0 4px;gap:0">
     <span class="ib sm">${ic("globe")}</span><span class="ib sm on">${ic("flat")}</span><span class="vsep gl"></span><span class="ib sm">${ic("minus")}</span><span class="ib sm">${ic("plus")}</span>
@@ -136,15 +137,16 @@ function selectScreen() {
       <div class="fld" style="flex:none;width:280px;height:26px"><span class="p">${ic("filter", "sm")}</span><span style="color:var(--t1)">founded &gt; 500</span></div>
       <div class="seg sm" style="margin:0 6px 0 8px"><span class="on">All</span><span>Selected</span></div>
       <span class="ib sm">${ic("more")}</span></div>
-    <div class="tr2 th2" style="grid-template-columns:${cols}"><span>name ${ic("up", "sm")}</span><span>seat</span><span>ruler</span><span class="n">founded</span><span class="n">population</span><span></span></div>
-    ${rows.slice(0, 6).map(i => `<div class="tr2${i === 9 ? " sel" : ""}" style="grid-template-columns:${cols}"><span>${R[i].name}</span><span>${R[i].seat}</span><span>${rulers[i]}</span><span class="n">${founded[i]}</span><span class="n">${fmt(Math.round(pop[i] * 1e6))}</span><span></span></div>`).join("")}
+    <div class="tr2 th2" style="grid-template-columns:${cols}"><span>name ${ic("up", "sm")}</span><span>seat</span><span>ruler</span><span class="n">founded</span><span class="n">population</span><span class="n">area_km2</span></div>
+    ${rows.slice(0, 6).map(i => `<div class="tr2${i === 9 ? " sel" : ""}" style="grid-template-columns:${cols}"><span>${R[i].name}</span><span>${R[i].seat}</span><span>${rulers[i]}</span><span class="n">${founded[i]}</span><span class="n">${fmt(Math.round(pop[i] * 1e6))}</span><span class="n">${fmt(R[i].area_km2)}</span></div>`).join("")}
   </div>
   <div class="dock" style="left:${RX}px;top:${TB}px;width:${RW}px;border-left:1px solid var(--line-hard)">
-    <div class="dh"><span class="dt on">Attributes</span><span class="dt">Style</span><span class="dt">Layer</span></div>
+    <div class="dh"><span class="dt on">Select</span><span class="grow"></span><span class="t3" style="padding-right:8px">${ic("down", "sm")}</span></div>
+    <div class="dp"><div class="dh"><span class="dt">Style</span><span class="dt">Layer</span><span class="dt on">Attributes</span></div>
     <div class="attrs">
       ${[["name", "Iskari Steppe"], ["seat", "Tirmouth"], ["ruler", "Khan Uzeth"], ["founded", "1044", 1], ["population", "900,000", 1]].map(([k, v, n]) => `<div class="lr"><label>${k}</label><div><div class="fld"><span class="${n ? "v" : ""}" ${n ? "" : 'style="color:var(--t1)"'}>${v}</span></div></div></div>`).join("")}
       <div class="lr"><label>area_km2</label><div><span class="t2" style="padding-left:9px">${fmt(R[9].area_km2)}</span></div></div>
-    </div>
+    </div></div>
   </div>`;
 }
 document.fonts.load("italic 15px InstSerif").then(() => document.fonts.load("600 12px Inst")).then(() => ({ "#dock": dockDrag, "#modes": modes, "#select": selectScreen }[location.hash] || screen)());

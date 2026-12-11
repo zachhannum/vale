@@ -400,3 +400,28 @@ body { font-variant-numeric: tabular-nums; }
 .tr2 .n { justify-content: flex-end; }
 .th2 { color: var(--t3); font-weight: 500; height: 26px; }
 .tr2.sel { background: var(--accent-soft); }
+
+/* One accent for each selection and each "on" state, in both themes. */
+.t-stone { --sel: #b4c7ab; --sel-soft: rgba(163, 181, 156, .26); --sel-halo: rgba(0, 0, 0, .55); }
+.t-fog { --sel: #1f2a1c; --sel-soft: rgba(40, 60, 35, .1); --sel-halo: rgba(255, 255, 255, .8); }
+.t-stone .sw.on, .t-fog .sw.on { background: var(--sel); }
+.t-stone .sw.on::after { background: #1d1d1a; } .t-fog .sw.on::after { background: #fff; }
+.lyr.sel, .tr2.sel, .place.on { background: var(--sel-soft); }
+.lyr.sel .ey { color: var(--sel); }
+.pg.on .sheet { box-shadow: 0 0 0 2px var(--sel) !important; }
+.selbox { box-shadow: 0 0 0 1px var(--sel-halo), 0 0 0 2px var(--sel) !important; }
+.selbox i { background: var(--sel) !important; box-shadow: 0 0 0 1px var(--sel-halo) !important; border-radius: 2px; }
+.world.sel .g::after { box-shadow: 0 0 0 2px var(--sel) !important; }
+.mrow.on, .chip.on { background: var(--sel-soft) !important; box-shadow: none !important; font-weight: 600; }
+.swatch, .fld .swatch { box-shadow: inset 0 0 0 1px rgba(255,255,255,.25), 0 0 0 1px rgba(0,0,0,.4) !important; }
+.t-fog .swatch, .t-fog .fld .swatch { box-shadow: inset 0 0 0 1px rgba(0,0,0,.15) !important; }
+
+/* The tool card has one width, so the tools never move when the tool changes. */
+.tc { width: 612px; }
+.tc .trow2 { justify-content: flex-start !important; }
+.gbtn.dim { opacity: .4; }
+
+.modes2 .recent { padding: 0 0 8px; flex-wrap: wrap; }
+.modes2 .mcols { grid-template-columns: 1fr 2fr 1fr; gap: 14px; margin-top: 8px; }
+.modes2 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
+.modes2 .mrow { padding-right: 4px; }

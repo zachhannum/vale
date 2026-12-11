@@ -3,9 +3,9 @@
 <link rel="stylesheet" href="kit.css">
 <script src="icons.js"></script><script src="controls.js"></script><script src="assets/places.js"></script><script src="assets/labels.js"></script>
 <style>
-.pgs { padding: 4px 10px; display: flex; flex-direction: column; gap: 14px; }
+.pgs { padding: 4px 34px; display: flex; flex-direction: column; gap: 14px; }
 .pg { display: flex; flex-direction: column; gap: 6px; }
-.pg .sheet { height: 112px; border-radius: 4px; background: #f3efe6; position: relative; overflow: hidden; box-shadow: 0 0 0 1px var(--edge-2); }
+.pg .sheet { aspect-ratio: 1.414; border-radius: 4px; background: #f3efe6; position: relative; overflow: hidden; box-shadow: 0 0 0 1px var(--edge-2); }
 .pg .sheet i { position: absolute; left: 6px; top: 6px; bottom: 6px; width: 64%; background-size: cover; background-position: center; }
 .pg .sheet b { position: absolute; right: 8px; top: 9px; width: 34px; height: 4px; border-radius: 1px; background: #3d3a34; }
 .pg .sheet u { position: absolute; right: 8px; top: 18px; width: 26px; height: 3px; border-radius: 1px; background: #a39d91; }
@@ -13,7 +13,7 @@
 .pg span { color: var(--t2); } .pg.on span { color: var(--t1); font-weight: 500; }
 .paper { position: absolute; background: #f4f0e7; box-shadow: 0 1px 2px rgba(0,0,0,.3), 0 14px 40px rgba(0,0,0,.35); }
 .t-fog .paper { box-shadow: 0 1px 2px rgba(0,0,0,.12), 0 14px 40px rgba(0,0,0,.12); }
-.frame { position: absolute; overflow: hidden; box-shadow: 0 0 0 1px #2b2a27; }
+.frame { position: absolute; overflow: hidden; box-shadow: 0 0 0 1.4px #2b2a27; }
 .frame img { position: absolute; }
 .selbox { position: absolute; box-shadow: 0 0 0 1px var(--t1); pointer-events: none; }
 .selbox i { position: absolute; width: 8px; height: 8px; margin: -4px; border-radius: 2px; background: var(--panel-solid); box-shadow: 0 0 0 1.25px var(--t1); }
@@ -35,8 +35,17 @@
 </style>
 </head><body><div class="win" id="w"></div><script src="app.js"></script>
 <script>
-const TB = 40, LW = 200, RW = 300, RX = 1440 - RW;
+const TB = 40, LW = 248, RW = 300, RX = 1440 - RW;
 const EXT = [-78, 2, 14, 64], IMG = [1400, 1081];
+
+// The extent of the main frame on the locator globe, as a dark red outline.
+function locator(d) {
+  const r = d / 2, pts = [];
+  const vis = 0.809, lo0 = -38 - 40 * vis, lo1 = -38 + 40 * vis;
+  for (const [la, lo] of [...Array(9)].map((_, i) => [64, lo0 + (lo1 - lo0) * i / 8]).concat([...Array(9)].map((_, i) => [64 - 50 * i / 8, lo1]), [...Array(9)].map((_, i) => [14, lo1 - (lo1 - lo0) * i / 8]), [...Array(9)].map((_, i) => [14 + 50 * i / 8, lo0])))
+    { const p = ortho(la, lo, r, r, r); pts.push(`${p.x.toFixed(1)},${p.y.toFixed(1)}`); }
+  return `<svg style="position:absolute;inset:0" width="${d}" height="${d}"><polygon points="${pts.join(" ")}" fill="none" stroke="#a3302a" stroke-width="1.3"/></svg>`;
+}
 
 // The cities of the inset frame, whose extent is 46° to 28° W and 24.5° to 38° N.
 function inset(w, h, top) {
@@ -79,7 +88,7 @@ function screen() {
   }
   // The graticule, every 10 degrees, with labels outside the top and left edges.
   let lines = "", edges = "";
-  for (let lon = -70; lon <= 0; lon += 10) { const x = proj(0, lon).x; if (x < 16 || x > fw - 16) continue;
+  for (let lon = -70; lon <= 0; lon += 10) { const x = proj(0, lon).x; if (x < 16 || x > fw - 16 || Math.abs(x - fw / 2) < 22) continue;
     lines += `<line x1="${x}" y1="0" x2="${x}" y2="${fh}"/>`; edges += `<span class="glab" style="left:${mm(F.x) + x}px;top:${mm(F.y) - 11}px;transform:translateX(-50%)">${Math.abs(lon)}°W</span>`; }
   for (let lat = 20; lat <= 60; lat += 10) { const y = proj(lat, 0).y; if (y < 12 || y > fh - 12) continue;
     lines += `<line x1="0" y1="${y}" x2="${fw}" y2="${y}"/>`; edges += `<span class="glab" style="left:${mm(F.x) - 4}px;top:${mm(F.y) + y}px;transform:translate(-100%,-50%)">${lat}°N</span>`; }
@@ -105,12 +114,12 @@ function screen() {
         <div class="ck">${["#68845c", "#809664", "#a4aa76", "#beb484", "#b2966e", "#927660", "#a49890", "#e8e6e2"].map(c => `<i style="background:${c}"></i>`).join("")}</div>
         <div class="cv"><span>0</span><span>1,000</span><span>2,500</span><span>4,500 m</span></div>
       </div>
-      <div class="lg" style="margin-top:${mm(9)}px"><h5>The Hallow delta</h5>
-        <div class="frame" style="position:relative;width:${RCW}px;height:${mm(62)}px"><img src="assets/atlas-inset.png" style="left:0;top:${-mm(8)}px;width:${RCW}px">${inset(RCW, mm(62), -mm(8))}</div>
+      <div class="lg" style="margin-top:${mm(9)}px"><h5>Aldmere</h5>
+        <div style="position:relative;width:${mm(52)}px;height:${mm(52)}px"><img src="assets/world-globe.png" style="width:100%;height:100%;border-radius:50%">${locator(mm(52))}</div>
       </div>
     </div>
-    <div style="position:absolute;left:${RC}px;top:${mm(268)}px;width:${mm(56)}px" class="lg">
-      <div class="sbar"><i></i><i></i><i></i><i></i></div><div class="cv"><span>0</span><span>250</span><span>500 km</span></div>
+    <div style="position:absolute;left:${RC}px;top:${mm(268)}px;width:${mm(49)}px" class="lg">
+      <div class="sbar"><i></i><i></i><i></i><i></i></div><div class="cv"><span>0</span><span>500</span><span>1,000 km</span></div>
     </div>
     <svg style="position:absolute;left:${mm(398)}px;top:${mm(262)}px" width="20" height="32" viewBox="0 0 20 32"><path d="M10 2l6 24-6-4.5L4 26z" fill="#2a2722"/><path d="M10 2v19.5L4 26z" fill="#f4f0e7" stroke="#2a2722" stroke-width=".8"/><text x="10" y="31.5" font-size="6.5" text-anchor="middle" fill="#2a2722" font-family="Inst" font-weight="600">N</text></svg>
   </div>
@@ -122,9 +131,9 @@ function screen() {
     <div class="flex trow1">${["undo", "redo", "|", "hand", "|", "select!", "vertex", "|", "frame*", "text*", "|", "measure"].map(t => t === "|" ? '<span class="vsep gl"></span>' :
       `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`).join("")}</div>
     <div class="flex trow2" style="justify-content:center">
-      <span class="pick"><b>Inner Sea</b><span class="t2">${ic("down", "sm")}</span></span>
+      <span class="pick">${ic("flat")}<b>Inner Sea</b><span class="t2">${ic("down", "sm")}</span></span>
       <span class="vsep gl"></span>
-      <div class="bar sm" style="width:176px"><span class="bl">Scale</span><span class="bv">1 : 12,000,000</span></div>
+      <div class="bar sm" style="width:176px"><span class="bl">Scale</span><span class="bv">1 : 20,400,000</span></div>
       <span class="gbtn">Fit map</span>
     </div></div>
   <div class="glass flex" style="left:${RX - 12}px;transform:translateX(-100%);bottom:12px;height:36px;padding:0 4px;gap:0">
@@ -138,17 +147,14 @@ function screen() {
       `<div class="pg${on ? " on" : ""}"><div class="sheet"><i style="background-image:url(assets/${img})"></i><b></b><u></u></div><span>${n}</span></div>`).join("")}</div>
   </div>
   <div class="dock" style="left:${RX}px;top:${TB}px;width:${RW}px;border-left:1px solid var(--line-hard)">
-    <div class="dh"><span class="dt on">Frame</span><span class="dt">Projection</span><span class="dt">Layers</span><span class="dt">Labels</span></div>
-    <div class="sect">
-      <div class="row2"><div class="fld"><span class="p">X</span><span class="v">12</span><span class="u">mm</span></div><div class="fld"><span class="p">Y</span><span class="v">12</span><span class="u">mm</span></div>
-        <div class="fld"><span class="p">W</span><span class="v">286</span><span class="u">mm</span></div><div class="fld"><span class="p">H</span><span class="v">273</span><span class="u">mm</span></div></div>
-    </div>
+    <div class="dh" style="border-top:0"><span class="dt on">Frame</span><span class="dt">Projection</span><span class="dt">Layers</span><span class="dt">Labels</span></div>
     <div class="sect"><div class="flex sh" style="margin-bottom:8px"><span class="grow">Graticule</span><span class="sw on"></span></div>
       <div class="row2"><div class="fld"><span class="p">Every</span><span class="v">10</span><span class="u">°</span></div><div class="fld"><span class="p">Labels</span><span class="v">Top, left</span></div></div>
     </div>
     <div class="sect"><div class="flex sh" style="margin-bottom:8px"><span class="grow">Neatline</span><span class="sw on"></span></div>
       <div class="row2"><div class="fld"><span class="swatch" style="width:14px;height:14px;border-radius:4px;background:#2b2a27"></span><span class="v">0.5</span><span class="u">pt</span></div></div>
     </div>
+    <div class="disc">${ic("right", "sm")}<span>Position</span></div>
     <div class="disc">${ic("right", "sm")}<span>Border</span></div>
     <div class="disc">${ic("right", "sm")}<span>Frame break</span></div>
   </div>`;
