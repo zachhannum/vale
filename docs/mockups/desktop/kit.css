@@ -1,0 +1,155 @@
+/* Vale desktop toolkit. The canvas fills the window, and the UI floats over it in panels.
+   Three themes share one set of components: night, brass, and day. */
+@font-face { font-family: "Inst"; src: url(fonts/InstrumentSans.ttf); font-weight: 400 700; font-stretch: 75% 100%; }
+@font-face { font-family: "InstSerif"; src: url(fonts/InstrumentSerif-Regular.ttf); }
+@font-face { font-family: "InstSerif"; src: url(fonts/InstrumentSerif-Italic.ttf); font-style: italic; }
+@font-face { font-family: "Mono"; src: url(fonts/IBMPlexMono-Regular.woff2); }
+
+.t-night {
+  --canvas: #0b0e13; --canvas-2: #121822;
+  --panel: rgba(19, 23, 31, .88); --panel-solid: #141820; --raised: #1c222d; --hover: #222937;
+  --field: #1b2029; --field-hi: #242b37; --track: #2a3140;
+  --edge: rgba(255, 255, 255, .07); --edge-2: rgba(255, 255, 255, .12); --div: rgba(255, 255, 255, .06);
+  --t1: #e9ecf1; --t2: #98a1b0; --t3: #5f6877; --t4: #3c4350;
+  --accent: #8083ff; --accent-2: #a3a5ff; --accent-soft: rgba(128, 131, 255, .16); --on-accent: #0b0d1c;
+  --shadow: 0 0 0 .5px rgba(0, 0, 0, .6), 0 12px 40px rgba(0, 0, 0, .45);
+  --knob: #eef0f4; --map-halo: #10141b;
+}
+.t-brass {
+  --canvas: #0d0c0a; --canvas-2: #17150f;
+  --panel: rgba(23, 21, 18, .9); --panel-solid: #181613; --raised: #221f1a; --hover: #2a2620;
+  --field: #221f1a; --field-hi: #2c2821; --track: #353027;
+  --edge: rgba(255, 240, 210, .07); --edge-2: rgba(255, 240, 210, .12); --div: rgba(255, 240, 210, .06);
+  --t1: #eee8dc; --t2: #a89e8c; --t3: #6c6455; --t4: #443f36;
+  --accent: #e2ad55; --accent-2: #f0c77f; --accent-soft: rgba(226, 173, 85, .15); --on-accent: #1d1608;
+  --shadow: 0 0 0 .5px rgba(0, 0, 0, .7), 0 12px 40px rgba(0, 0, 0, .5);
+  --knob: #f3ede2; --map-halo: #15130f;
+}
+.t-day {
+  --canvas: #e4e5e1; --canvas-2: #eeefeb;
+  --panel: rgba(252, 252, 250, .9); --panel-solid: #fbfbf9; --raised: #ffffff; --hover: #f0f0ed;
+  --field: #f0f0ed; --field-hi: #e7e7e3; --track: #dcddd8;
+  --edge: rgba(20, 22, 30, .07); --edge-2: rgba(20, 22, 30, .12); --div: rgba(20, 22, 30, .07);
+  --t1: #18191d; --t2: #62656e; --t3: #9b9ea6; --t4: #c4c6cb;
+  --accent: #3446e6; --accent-2: #3446e6; --accent-soft: rgba(52, 70, 230, .1); --on-accent: #ffffff;
+  --shadow: 0 0 0 .5px rgba(20, 22, 30, .1), 0 10px 32px rgba(30, 32, 40, .1);
+  --knob: #ffffff; --map-halo: #f4f1ea;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #000; }
+body { font: 400 12px/16px "Inst", system-ui, sans-serif; font-stretch: 96%; color: var(--t1); -webkit-font-smoothing: antialiased; overflow: hidden; }
+.win { position: absolute; inset: 0; overflow: hidden; background: radial-gradient(120% 90% at 50% 40%, var(--canvas-2) 0%, var(--canvas) 62%); }
+.flex { display: flex; align-items: center; }
+.grow { flex: 1; min-width: 0; }
+.t2 { color: var(--t2); } .t3 { color: var(--t3); }
+.mono { font-family: "Mono", ui-monospace, monospace; font-size: 11px; letter-spacing: -.01em; }
+
+svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round; flex: none; display: block; }
+svg.i.sm { width: 12px; height: 12px; stroke-width: 1.6; }
+svg.g { width: 28px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; display: block; }
+svg.g .sea { stroke: #4f9bd6; stroke-dasharray: 2 2; stroke-width: 1; }
+svg.g .land { fill: currentColor; fill-opacity: .16; }
+
+/* A floating panel. */
+.island { position: absolute; background: var(--panel); border-radius: 14px; box-shadow: var(--shadow), inset 0 0 0 1px var(--edge); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4); }
+.island.pill { border-radius: 12px; }
+
+/* Small text label of a group, in capitals. */
+.cap { font-size: 10px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: var(--t3); }
+
+/* Icon button. */
+.ib { width: 30px; height: 30px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--t2); flex: none; position: relative; }
+.ib.sm { width: 24px; height: 24px; border-radius: 6px; }
+.ib.on { background: var(--accent-soft); color: var(--accent-2); }
+.ib.flyout::after { content: ""; position: absolute; right: 4px; bottom: 4px; border: 2.5px solid transparent; border-right-color: currentColor; border-bottom-color: currentColor; opacity: .6; }
+.vsep { width: 1px; height: 18px; background: var(--div); margin: 0 4px; flex: none; }
+.hsep { height: 1px; background: var(--div); margin: 0 -2px; }
+
+/* Buttons. */
+.btn { height: 28px; padding: 0 12px; border-radius: 8px; background: var(--field); color: var(--t1); display: inline-flex; align-items: center; gap: 7px; font-weight: 500; flex: none; white-space: nowrap; }
+.btn.primary { background: var(--accent); color: var(--on-accent); }
+.btn.quiet { background: none; color: var(--t2); }
+
+/* Number field: a prefix, a value in the mono face, and a unit. Drag the prefix to scrub. */
+.fld { height: 28px; border-radius: 8px; background: var(--field); display: flex; align-items: center; gap: 8px; padding: 0 9px; min-width: 0; flex: 1; }
+.fld .p { color: var(--t3); display: flex; align-items: center; font-size: 11px; }
+.fld .v { margin-left: auto; font-family: "Mono", monospace; font-size: 11.5px; color: var(--t1); }
+.fld .u { color: var(--t3); font-size: 11px; margin-left: -4px; }
+.fld.l .v { margin-left: 0; }
+.fld.ro .v { color: var(--t2); }
+
+/* Slider: the label and the value above a thin track. */
+.sl { display: flex; flex-direction: column; gap: 7px; padding: 5px 0 7px; }
+.sl .top { display: flex; align-items: baseline; }
+.sl .top span:first-child { color: var(--t1); }
+.sl .top .v { margin-left: auto; font-family: "Mono", monospace; font-size: 11px; color: var(--t2); }
+.sl .tr { position: relative; height: 3px; border-radius: 2px; background: var(--track); }
+.sl .tr .f { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: var(--accent); opacity: .85; }
+.sl .tr .k { position: absolute; top: -5px; width: 13px; height: 13px; margin-left: -6.5px; border-radius: 50%; background: var(--knob); box-shadow: 0 1px 3px rgba(0,0,0,.4), 0 0 0 .5px rgba(0,0,0,.25); }
+.sl .tr .z { position: absolute; top: -3px; width: 1px; height: 9px; background: var(--t4); }
+
+/* Segmented control. */
+.seg { display: flex; height: 28px; padding: 2px; border-radius: 8px; background: var(--field); gap: 2px; }
+.seg span { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; border-radius: 6px; color: var(--t2); font-weight: 500; white-space: nowrap; padding: 0 10px; }
+.seg span.on { background: var(--raised); color: var(--t1); box-shadow: 0 1px 2px rgba(0,0,0,.25), inset 0 0 0 .5px var(--edge-2); }
+.t-day .seg span.on { box-shadow: 0 1px 3px rgba(0,0,0,.1), inset 0 0 0 .5px var(--edge-2); }
+.seg.inline { display: inline-flex; }
+
+/* Switch. */
+.sw { width: 26px; height: 15px; border-radius: 8px; background: var(--track); position: relative; flex: none; }
+.sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--t2); }
+.sw.on { background: var(--accent); } .sw.on::after { left: 13px; background: var(--on-accent); }
+.t-day .sw.on::after { background: #fff; }
+
+.swatch { width: 18px; height: 18px; border-radius: 5px; flex: none; box-shadow: inset 0 0 0 1px rgba(255,255,255,.18), 0 0 0 1px rgba(0,0,0,.35); }
+.t-day .swatch { box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); }
+
+/* Panel parts. */
+.ph { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px 0 14px; }
+.ph b { font-weight: 600; font-size: 12.5px; }
+.card { padding: 12px 14px 12px; }
+.card + .card { border-top: 1px solid var(--div); }
+.card .hd { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; min-height: 20px; }
+.card .hd b { font-weight: 600; }
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.lr { display: grid; grid-template-columns: 70px 1fr; gap: 8px; align-items: center; min-height: 28px; }
+.lr > label { color: var(--t2); }
+.lr > div { display: flex; gap: 6px; align-items: center; min-width: 0; }
+
+/* Layer rows. */
+.lyr { height: 30px; display: flex; align-items: center; gap: 9px; padding: 0 8px 0 8px; border-radius: 8px; margin: 0 6px; }
+.lyr .th { width: 24px; height: 18px; border-radius: 4px; flex: none; background-size: 420%; box-shadow: inset 0 0 0 1px var(--edge-2); }
+.lyr .sy { width: 24px; height: 18px; flex: none; display: flex; align-items: center; justify-content: center; }
+.lyr .nm { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lyr .ct { font-family: "Mono", monospace; font-size: 10.5px; color: var(--t3); }
+.lyr .ey { color: var(--t3); }
+.lyr.off .nm, .lyr.off .th, .lyr.off .sy { opacity: .45; }
+.lyr.sel { background: var(--accent-soft); }
+.lyr.sel .nm { color: var(--t1); font-weight: 600; }
+.lyr.sel .ey { color: var(--accent-2); }
+
+/* Map overlays. */
+.labels { position: absolute; inset: 0; pointer-events: none; }
+.city { position: absolute; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%; background: #f6f1e4; box-shadow: 0 0 0 1.3px #17171a; }
+.city.capital { width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; background: radial-gradient(circle, #17171a 0 1.6px, #f6f1e4 2px); }
+.plabel { position: absolute; font-size: 11px; font-weight: 500; color: #f7f3ea; white-space: nowrap; text-shadow: 0 0 2px #15171b, 0 0 3px #15171b, 0 0 4px rgba(21,23,27,.7); }
+.plabel.capital { font-weight: 650; font-size: 12px; }
+.rlabel { position: absolute; transform: translate(-50%, -50%); font-family: "InstSerif", serif; font-style: italic; font-size: 15px; letter-spacing: .14em; color: rgba(44, 32, 22, .82); white-space: nowrap; text-shadow: 0 0 4px rgba(246, 239, 222, .5); }
+.cursor { position: absolute; border-radius: 50%; border: 1.25px solid rgba(255,255,255,.95); box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
+.cursor .in { position: absolute; border-radius: 50%; border: 1px dashed rgba(255,255,255,.65); }
+.cursor .x { position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.5); }
+
+/* The mode badge of the active tool. */
+.mode { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 10px; border-radius: 10px; background: var(--field); }
+.mode .gl { width: 40px; height: 30px; border-radius: 7px; background: var(--accent-soft); color: var(--accent-2); display: flex; align-items: center; justify-content: center; }
+.mode b { font-weight: 600; font-size: 13px; }
+
+/* Color ramp with stops. */
+.ramp { position: relative; height: 26px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--edge-2); }
+.stop { position: absolute; bottom: -7px; width: 0; height: 0; margin-left: -5px; border: 5px solid transparent; border-bottom: 6px solid var(--t2); }
+.stop.on { border-bottom-color: var(--accent); }
+
+/* Window controls of Windows and Linux. */
+.caption { position: absolute; top: 0; right: 0; height: 32px; display: flex; z-index: 50; }
+.caption span { width: 46px; display: flex; align-items: center; justify-content: center; color: var(--t2); }

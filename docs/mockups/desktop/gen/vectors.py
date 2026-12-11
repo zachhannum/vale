@@ -140,7 +140,8 @@ def main():
         dr.line([(x + .5) * S, (y + .5) * S, (rx + .5) * S, (ry + .5) * S], fill=(78, 138, 186, 235), width=wdt)
 
     # The flat map without the cities, for the atlas, which draws its own symbols.
-    Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB").save(f"{out}/world-flat-base.png")
+    base_vec = Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB")
+    base_vec.save(f"{out}/world-flat-base.png")
     # Cities: low land near a big river or the coast, far from each other.
     score = np.where(land & (h < 700) & (np.abs(LAT) < 1.1), np.log(acc + 1) + rng.random(h.shape) * 2, -1)
     cities = []
@@ -167,7 +168,8 @@ def main():
     img = img.convert("RGBA")
     flatv = Image.alpha_composite(img, ov).convert("RGB")
     flatv.save(f"{out}/world-flat-vec.png")
-    col = np.asarray(flatv).astype(np.float64)
+    # The globe has no city symbols: the screens draw them, so they stay round near the limb.
+    col = np.asarray(base_vec).astype(np.float64)
     terrain.globe(col, 1600, -32, 18).save(f"{out}/world-globe.png")
     # The realms as a tint, for the screens that select one.
     np.save(f"{out}/region.npy", region.astype(np.int8))

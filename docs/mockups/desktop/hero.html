@@ -1,0 +1,152 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Vale desktop: World workspace</title>
+<link rel="stylesheet" href="kit.css">
+<script src="icons.js"></script><script src="assets/places.js"></script>
+</head><body><div class="win" id="w"></div>
+<script>
+const Q = new URLSearchParams(location.search);
+const THEME = Q.get("theme") || "night", OS = Q.get("os") || "mac";
+document.body.className = "t-" + THEME;
+const W = document.getElementById("w");
+
+// Text widths for the label placement, in the fonts of the labels.
+const ctx = document.createElement("canvas").getContext("2d");
+const tw = (s, font) => (ctx.font = font, ctx.measureText(s).width);
+
+/* Orthographic projection of assets/world-globe.png: center 32° W, 18° N. */
+function ortho(lat, lon, cx, cy, r) {
+  const d = Math.PI / 180, la0 = 18 * d, lo0 = -32 * d, la = lat * d, lo = lon * d;
+  const z = Math.sin(la0) * Math.sin(la) + Math.cos(la0) * Math.cos(la) * Math.cos(lo - lo0);
+  return { x: cx + r * Math.cos(la) * Math.sin(lo - lo0), y: cy - r * (Math.cos(la0) * Math.sin(la) - Math.sin(la0) * Math.cos(la) * Math.cos(lo - lo0)), z };
+}
+function mapLabels(cx, cy, r, avoid) {
+  const boxes = [...avoid], out = [];
+  const hit = b => boxes.some(o => b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h);
+  for (const g of PLACES.realms) {
+    const p = ortho(g.lat, g.lon, cx, cy, r);
+    if (p.z < 0.5) continue;
+    const w = tw(g.name, "italic 15px InstSerif") * 1.14 + 8, b = { x: p.x - w / 2, y: p.y - 9, w, h: 18 };
+    if (hit(b)) continue;
+    boxes.push(b); out.push(`<span class="rlabel" style="left:${p.x}px;top:${p.y}px">${g.name}</span>`);
+  }
+  const cities = PLACES.cities.map(c => ({ ...c, p: ortho(c.lat, c.lon, cx, cy, r) })).filter(c => c.p.z > 0.28);
+  for (const c of cities) { boxes.push({ x: c.p.x - 5, y: c.p.y - 5, w: 10, h: 10 }); out.push(`<span class="city${c.capital ? " capital" : ""}" style="left:${c.p.x}px;top:${c.p.y}px"></span>`); }
+  for (const c of cities.sort((a, b) => b.capital - a.capital)) {
+    const w = tw(c.name, c.capital ? "650 12px Inst" : "500 11px Inst") + 2, h = 14;
+    for (const [dx, dy] of [[7, -h / 2], [-7 - w, -h / 2], [-w / 2, -h - 6], [-w / 2, 6]]) {
+      const b = { x: c.p.x + dx, y: c.p.y + dy, w, h };
+      if (hit(b)) continue;
+      boxes.push(b); out.push(`<span class="plabel${c.capital ? " capital" : ""}" style="left:${b.x}px;top:${b.y}px">${c.name}</span>`); break;
+    }
+  }
+  return out.join("");
+}
+
+const sl = (label, v, val, zero) => `<div class="sl"><div class="top"><span>${label}</span><span class="v">${val}</span></div>
+  <div class="tr"><div class="f" style="width:${v}%"></div>${zero != null ? `<div class="z" style="left:${zero}%"></div>` : ""}<div class="k" style="left:${v}%"></div></div></div>`;
+
+const FLAT = "assets/world-flat.png";
+const sym = {
+  pts: `<svg width="24" height="18"><circle cx="12" cy="9" r="3.4" fill="#f6f1e4" stroke="#17171a" stroke-width="1.2"/></svg>`,
+  line: (c, dash) => `<svg width="24" height="18"><path d="M3 12c5-7 8 2 18-6" fill="none" stroke="${c}" stroke-width="1.8" ${dash ? `stroke-dasharray="${dash}"` : ""} stroke-linecap="round"/></svg>`,
+  poly: c => `<svg width="24" height="18"><rect x="4" y="3.5" width="16" height="11" rx="3" fill="${c}" fill-opacity=".5" stroke="${c}" stroke-width="1.2"/></svg>`,
+};
+const th = (f, pos) => `<span class="th" style="background-image:url(${FLAT});background-position:${pos};filter:${f}"></span>`;
+const LAYERS = [
+  ["Cities", `<span class="sy">${sym.pts}</span>`, "48"],
+  ["Roads", `<span class="sy">${sym.line("#cf8f6a")}</span>`, "212", 1],
+  ["Rivers", `<span class="sy">${sym.line("#5aa5dc")}</span>`, "96"],
+  ["Borders", `<span class="sy">${sym.line("#b9a9e0", "3 2")}</span>`, "31"],
+  ["Realms", `<span class="sy">${sym.poly("#c9a66b")}</span>`, "14", 1],
+  ["Coast sketch", th("grayscale(1) contrast(1.6) brightness(1.2)", "30% 40%"), "", 1],
+  ["Rainfall", th("grayscale(1) sepia(1) hue-rotate(170deg) saturate(2.4)", "60% 50%"), "", 1],
+  ["Height", th("", "36% 42%"), "", 0, 1],
+];
+
+function screen() {
+  const L = { x: 10, w: 252 }, R = { w: 304 }; R.x = 1440 - 10 - R.w;
+  const top = OS === "mac" ? 10 : 40;
+  const cx = (L.x + L.w + R.x) / 2, cy = 462, r = 372;
+  const brush = { x: cx - 92, y: cy - 166, r: 54 };
+  W.innerHTML = `
+  <img src="assets/world-globe.png" style="position:absolute;left:${cx - r}px;top:${cy - r}px;width:${2 * r}px;height:${2 * r}px;border-radius:50%;box-shadow:0 30px 90px rgba(0,0,0,${THEME === "day" ? .18 : .55})">
+  <div class="labels">${mapLabels(cx, cy, r, [{ x: brush.x - brush.r, y: brush.y - brush.r, w: brush.r * 2, h: brush.r * 2 }])}</div>
+  <div class="cursor" style="left:${brush.x - brush.r}px;top:${brush.y - brush.r}px;width:${brush.r * 2}px;height:${brush.r * 2}px"><div class="in" style="inset:${brush.r * .45}px"></div><div class="x"></div></div>
+
+  ${OS !== "mac" ? `<div class="caption"><span>${ic("min")}</span><span>${ic("max")}</span><span>${ic("close")}</span></div>` : ""}
+
+  <div class="island" style="left:${L.x}px;top:10px;width:${L.w}px;bottom:10px;display:flex;flex-direction:column">
+    <div class="flex" style="height:44px;padding:0 10px 0 14px;gap:8px">
+      ${OS === "mac" ? `<div class="flex" style="gap:8px">${["#ff5f57", "#febc2e", "#28c840"].map(c => `<i style="width:12px;height:12px;border-radius:50%;background:${c}"></i>`).join("")}</div>`
+        : `<span class="ib sm">${ic("list")}</span>`}
+      <span class="grow"></span><span class="ib sm">${ic("panelL")}</span>
+    </div>
+    <div class="flex" style="gap:10px;padding:2px 14px 12px">
+      <img src="assets/world-globe.png" style="width:30px;height:30px;border-radius:50%">
+      <div class="grow"><div class="flex" style="gap:4px"><b style="font-size:13.5px;font-weight:600">Aldmere</b><span class="t3">${ic("down", "sm")}</span></div><div class="t3" style="font-size:11px">Saved · 1.2 GB</div></div>
+    </div>
+    <div style="padding:0 10px 12px"><div class="seg"><span class="on">${ic("globe")}World</span><span>${ic("atlas")}Atlas</span></div></div>
+    <div class="hsep" style="margin:0"></div>
+    <div class="flex" style="padding:12px 10px 6px 14px;gap:6px"><span class="cap grow">Layers</span>
+      <span class="flex t2" style="gap:4px;font-size:11px">${ic("coll", "sm")}World${ic("down", "sm")}</span><span class="ib sm">${ic("plus")}</span></div>
+    ${LAYERS.map(([n, s, ct, off, sel]) => `<div class="lyr${off ? " off" : ""}${sel ? " sel" : ""}">${s}<span class="nm">${n}</span><span class="ct">${ct}</span><span class="ey">${ic(off ? "eyeoff" : "eye", "sm")}</span></div>`).join("")}
+    <div class="flex" style="padding:16px 10px 6px 14px;gap:6px"><span class="cap grow">Collections</span><span class="ib sm">${ic("plus")}</span></div>
+    ${[["Politics", 3], ["Physical", 4], ["Survey", 2]].map(([n, c]) => `<div class="lyr"><span class="sy t3">${ic("coll")}</span><span class="nm">${n}</span><span class="ct">${c}</span></div>`).join("")}
+    <div class="grow"></div>
+    <div style="padding:10px"><div class="fld"><span class="p">${ic("search")}</span><span class="t3">Search layers</span></div></div>
+  </div>
+
+  <div class="island pill flex" style="left:${cx}px;transform:translateX(-50%);top:10px;height:46px;padding:0 7px;gap:2px">
+    ${["hand", "|", "sculpt*", "terrain*!", "|", "line", "polygon*", "point", "|", "select", "vertex", "split", "|", "measure"].map(t => t === "|" ? '<span class="vsep"></span>' :
+      `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`).join("")}
+  </div>
+
+  <div class="island pill flex" style="left:${R.x - 10}px;transform:translateX(-100%);top:${top}px;height:46px;padding:0 7px;gap:2px">
+    <span class="ib on">${ic("globe")}</span><span class="ib">${ic("flat")}</span><span class="vsep"></span><span class="ib">${ic("snap")}</span>
+  </div>
+
+  <div class="island pill flex mono" style="left:${cx}px;transform:translateX(-50%);bottom:10px;height:40px;padding:0 6px 0 16px;gap:16px;color:var(--t2)">
+    <span><span class="t3">LAT</span> 34°12′N</span><span><span class="t3">LON</span> 48°55′W</span><span><span class="t3">H</span> 2,416 m</span>
+    <span class="vsep" style="margin:0"></span>
+    <span class="flex" style="gap:8px"><svg width="64" height="8"><rect x=".5" y=".5" width="63" height="5" fill="none" stroke="currentColor"/><rect x=".5" y=".5" width="16" height="5" fill="currentColor"/><rect x="32" y=".5" width="16" height="5" fill="currentColor"/></svg>1,000 km</span>
+    <span class="vsep" style="margin:0"></span>
+    <span class="flex" style="gap:2px"><span class="ib sm">${ic("minus")}</span><span style="color:var(--t1)">62%</span><span class="ib sm">${ic("plus")}</span></span>
+  </div>
+
+  <div class="island" style="left:${R.x}px;top:${top}px;width:${R.w}px;bottom:10px;display:flex;flex-direction:column;overflow:hidden">
+    <div class="flex" style="height:46px;padding:0 8px 0 8px;gap:2px">
+      <span class="ib">${ic("undo")}</span><span class="ib">${ic("redo")}</span><span class="grow"></span>
+      <span class="btn primary">${ic("export")}Export…</span>
+    </div>
+    <div class="hsep" style="margin:0"></div>
+    <div class="card">
+      <div class="mode"><span class="gl">${gl("Mountains")}</span><div class="grow"><b>Mountains</b><div class="t3" style="font-size:11px">Terrain brush</div></div><span class="t3">${ic("updown")}</span></div>
+      <div style="height:6px"></div>
+      ${sl("Size", 38, "420 km")}${sl("Flow", 55, "55%")}${sl("Hardness", 30, "30%")}
+      <div class="flex" style="height:28px"><span class="grow">Pen pressure</span><span class="t3" style="margin-right:8px">Flow</span><span class="sw on"></span></div>
+    </div>
+    <div class="card">
+      <div class="hd"><span class="cap grow">Mountains</span></div>
+      <div class="seg" style="margin-bottom:4px"><span class="on">Add</span><span>Subtract</span></div>
+      ${sl("Relief", 62, "3,800 m")}${sl("Plateau", 20, "20%")}${sl("Basins", 35, "35%")}${sl("Valleys", 58, "58%")}${sl("Variance", 44, "44%")}
+    </div>
+    <div class="card">
+      <div class="hd"><span class="cap grow">Limits</span></div>
+      <div class="row2"><div class="fld"><span class="p">Floor</span><span class="v t3">—</span></div><div class="fld"><span class="p">Ceiling</span><span class="v">6,000</span><span class="u">m</span></div></div>
+    </div>
+    <div class="card">
+      <div class="hd"><span class="cap grow">Climate</span><span class="t3" style="font-size:11px">World</span></div>
+      <div class="row2"><div class="fld"><span class="p">Wind</span><span class="v">W 52</span><span class="u">°</span></div><div class="fld"><span class="p">Shadow</span><span class="v">48</span><span class="u">%</span></div></div>
+    </div>
+    <div class="grow"></div>
+    <div class="card" style="border-top:1px solid var(--div)">
+      <div class="hd"><span class="cap grow">Active layer</span><span class="t3 flex" style="gap:4px;font-size:11px">Style${ic("right", "sm")}</span></div>
+      <div class="flex" style="gap:10px;margin-bottom:10px"><span class="th" style="width:34px;height:24px;border-radius:5px;background:url(${FLAT}) 36% 42%/420%;box-shadow:inset 0 0 0 1px var(--edge-2)"></span>
+        <div class="grow"><b style="font-weight:600">Height</b><div class="t3" style="font-size:11px">Raster · −6,000 to 5,000 m</div></div><span class="sw on"></span></div>
+      <div class="ramp" style="background:linear-gradient(90deg, ${[[0,'#1e3244'],[32,'#3a5e74'],[50,'#7ea8b6'],[54.5,'#96babe'],[54.6,'#68845c'],[60,'#a4aa76'],[70,'#b2966e'],[86,'#a49890'],[94,'#e8e6e2']].map(([p, c]) => `${c} ${p}%`).join(", ")})">${[0, 32, 50, 54.5, 60, 70, 86, 94].map(p => `<span class="stop${p === 70 ? " on" : ""}" style="left:${p}%"></span>`).join("")}</div>
+      <div class="flex mono t3" style="justify-content:space-between;margin-top:10px;font-size:10px"><span>−6,000</span><span style="position:relative;left:2%">0</span><span>5,000 m</span></div>
+    </div>
+  </div>`;
+}
+document.fonts.load("italic 15px InstSerif").then(() => document.fonts.load("600 12px Inst")).then(screen);
+</script></body></html>
