@@ -46,6 +46,23 @@ pub struct Choice {
     pub enabled: bool,
 }
 
+impl Choice {
+    pub fn new(name: &'static str, icon: Icon, enabled: bool) -> Self {
+        Choice {
+            name,
+            icon,
+            enabled,
+        }
+    }
+}
+
+/// A section of a flyout with icon cells: the name that its tooltip
+/// shows, the name of its control, and its icon.
+pub type IconChoice = (&'static str, &'static str, Icon);
+
+/// The space around the cells of a flyout of icon cells.
+const ICONS_INSET: f32 = 8.0;
+
 /// The time of a hold on a cell of the tool strip that opens the flyout of
 /// its modes, in seconds. A shorter hold shows the tooltip.
 pub const MODES_TIME: f64 = 0.8;
@@ -89,12 +106,20 @@ pub struct Flyouts {
     held: Option<String>,
     /// The cells of this frame.
     cells: Vec<(Flyout, Rect)>,
+    /// The rows of the flyout in this frame.
+    rows: Vec<Rect>,
+    /// The submenu of the flyout in this frame.
+    pub sub_rect: Option<Rect>,
+    /// The submenu in the last frame.
+    sub_last: Option<Rect>,
 }
 
 impl Flyouts {
     /// Forgets the cells and the tooltip of the last frame.
     pub fn begin_frame(&mut self) {
         self.cells.clear();
+        self.rows.clear();
+        self.sub_last = self.sub_rect.take();
         self.rect = None;
         self.tip = None;
         self.tip_rect = None;
@@ -391,32 +416,69 @@ pub fn show(
     choices: &[Choice],
     current: Option<usize>,
 ) -> Option<usize> {
+    let full = 2.0 * widgets::menu_inset().y + choices.len() as f32 * PANEL_ROW;
+    let (key, cell, rect) = frame(ctx, flyouts, rects, vec2(geometry::MODES_WIDTH, full))?;
+    let mut chosen = None;
+    let rows = &mut flyouts.rows;
+    let radius = theme::CARD_RADIUS.into();
+    widgets::card_from(
+        ctx,
+        backdrop,
+        &key.id(),
+        rect,
+        Order::Foreground,
+        radius,
+        cell.center().clamp(rect.min, rect.max),
+        |ui| {
+            let inner = rect.shrink2(widgets::menu_inset());
+            let layout = egui::Layout::top_down(egui::Align::Min);
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
+            ui.set_clip_rect(inner);
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            egui::ScrollArea::vertical()
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(&mut ui, |ui| {
+                    chosen = list(ui, controls, choices, current, rows);
+                });
+        },
+    );
+    if chosen.is_some() {
+        flyouts.open = None;
+    }
+    chosen
+}
+
+/// Places the open flyout with this size: at the right of the tool strip
+/// beside its cell, at the left of the rail, or above the row of its cell
+/// in the row layout. A press outside the flyout, its cell, and its
+/// submenu closes it. Returns the flyout, its cell, and its place.
+fn frame(
+    ctx: &egui::Context,
+    flyouts: &mut Flyouts,
+    rects: &Rects,
+    size: egui::Vec2,
+) -> Option<(Flyout, Rect, Rect)> {
     let key = flyouts.open?;
     let Some(&(_, cell)) = flyouts.cells.iter().find(|(k, _)| *k == key) else {
         flyouts.open = None;
         return None;
     };
-    let rows = choices.len() as f32;
-    let full = 2.0 * widgets::menu_inset().y + rows * PANEL_ROW;
-    // In the row layout, the list is above its cell. Else it is at the
-    // right of the strip.
     let rect = if rects.row {
         // The list is above the card of the tools, so it does not cover
         // the control row.
         let card = rects.bar.unwrap_or(rects.tools);
         let bottom = card.top() - geometry::GAP;
-        let size = vec2(geometry::MODES_WIDTH, full.min(bottom - rects.column_top));
+        let size = vec2(size.x, size.y.min(bottom - rects.column_top));
         let screen = rects.screen.shrink2(vec2(geometry::MARGIN, 0.0));
         let left = cell.left().min(screen.right() - size.x).max(screen.left());
         Rect::from_min_size(pos2(left, bottom - size.y), size)
     } else {
         let room = rects.panel_bottom - rects.tools.top();
-        let size = vec2(geometry::MODES_WIDTH, full.min(room));
+        let size = vec2(size.x, size.y.min(room));
         let top = cell
             .top()
             .min(rects.panel_bottom - size.y)
             .max(rects.tools.top());
-        // The list of a cell of the rail is at the left of the rail.
         let x = match rects.rail {
             true => rects.tools.left() - geometry::GAP - size.x,
             false => rects.tools.right() + geometry::GAP,
@@ -437,11 +499,41 @@ pub fn show(
             .then(|| i.pointer.interact_pos())
             .flatten()
     });
-    if pressed.is_some_and(|pos| !rect.contains(pos) && !cell.contains(pos)) {
+    let sub = flyouts.sub_last;
+    let inside = |pos: egui::Pos2| {
+        rect.contains(pos) || cell.contains(pos) || sub.is_some_and(|r| r.contains(pos))
+    };
+    if pressed.is_some_and(|pos| !inside(pos)) {
         flyouts.open = None;
     }
+    Some((key, cell, rect))
+}
+
+/// The open flyout as a column of icon cells, or a row of them in the row
+/// layout. The cell of `open` is on, and the cell of `marked` has a dot
+/// below its icon. A hold on a cell shows its name. Returns the cell that
+/// the user tapped, and a tap leaves the flyout open.
+#[allow(clippy::too_many_arguments)]
+pub fn icons(
+    ctx: &egui::Context,
+    backdrop: Option<wgpu::TextureFormat>,
+    controls: &mut Controls,
+    flyouts: &mut Flyouts,
+    rects: &Rects,
+    choices: &[IconChoice],
+    open: Option<usize>,
+    marked: Option<usize>,
+) -> Option<usize> {
+    let cell_size = vec2(geometry::CELL.0, geometry::CELL.1);
+    let count = choices.len() as f32;
+    let size = match rects.row {
+        true => vec2(count * cell_size.x, cell_size.y),
+        false => vec2(cell_size.x, count * cell_size.y),
+    } + vec2(2.0 * ICONS_INSET, 2.0 * ICONS_INSET);
+    let (key, cell, rect) = frame(ctx, flyouts, rects, size)?;
     let mut chosen = None;
     let radius = theme::CARD_RADIUS.into();
+    let origin = cell.center().clamp(rect.min, rect.max);
     widgets::card_from(
         ctx,
         backdrop,
@@ -449,9 +541,137 @@ pub fn show(
         rect,
         Order::Foreground,
         radius,
-        cell.center().clamp(rect.min, rect.max),
+        origin,
         |ui| {
-            let inner = rect.shrink2(widgets::menu_inset());
+            for (index, &(label, name, icon)) in choices.iter().enumerate() {
+                let step = index as f32;
+                let offset = match rects.row {
+                    true => vec2(step * cell_size.x, 0.0),
+                    false => vec2(0.0, step * cell_size.y),
+                };
+                let at = rect.min + vec2(ICONS_INSET, ICONS_INSET) + offset;
+                let cell = Rect::from_min_size(at, cell_size);
+                flyouts.rows.push(cell);
+                let on = open == Some(index);
+                let names = (name, label);
+                if button(
+                    ui,
+                    controls,
+                    flyouts,
+                    cell,
+                    names,
+                    icon,
+                    on,
+                    true,
+                    Place::Above,
+                ) {
+                    chosen = Some(index);
+                }
+                if marked == Some(index) {
+                    let at = pos2(cell.center().x, cell.center().y + 16.0);
+                    ui.painter().circle_filled(at, 2.0, theme::ACCENT);
+                }
+            }
+        },
+    );
+    chosen
+}
+
+/// The submenu of the row `parent` of the open flyout, beside the flyout,
+/// with its first row at the height of the parent row. Returns the row
+/// that the user chose, and a choice closes the flyout.
+#[allow(clippy::too_many_arguments)]
+pub fn submenu(
+    ctx: &egui::Context,
+    backdrop: Option<wgpu::TextureFormat>,
+    controls: &mut Controls,
+    flyouts: &mut Flyouts,
+    rects: &Rects,
+    parent: usize,
+    choices: &[Choice],
+    current: Option<usize>,
+) -> Option<usize> {
+    let key = flyouts.open?;
+    let main = flyouts.rect?;
+    let row = *flyouts.rows.get(parent)?;
+    let inset = widgets::menu_inset();
+    let full = 2.0 * inset.y + choices.len() as f32 * PANEL_ROW;
+    let screen = rects.screen.shrink2(vec2(geometry::MARGIN, 0.0));
+    // In the row layout, the submenu is above the flyout.
+    if rects.row {
+        let bottom = main.top() - geometry::GAP;
+        let size = vec2(geometry::MODES_WIDTH, full.min(bottom - rects.column_top));
+        let left = (row.center().x - size.x / 2.0)
+            .min(screen.right() - size.x)
+            .max(screen.left());
+        let rect = Rect::from_min_size(pos2(left, bottom - size.y), size);
+        return sub_card(
+            ctx,
+            backdrop,
+            controls,
+            flyouts,
+            (key, parent, row),
+            rect,
+            choices,
+            current,
+        );
+    }
+    let room = rects.panel_bottom - rects.column_top;
+    let size = vec2(geometry::MODES_WIDTH, full.min(room));
+    let right = main.right() + geometry::GAP;
+    let left = main.left() - geometry::GAP - size.x;
+    // The submenu is on the far side of the flyout from the tool strip,
+    // and on the other side where it does not fit.
+    let x = match rects.rail || right + size.x > screen.right() {
+        true if left >= screen.left() => left,
+        _ => right.min(screen.right() - size.x),
+    };
+    let top = (row.top() - inset.y)
+        .min(rects.panel_bottom - size.y)
+        .max(rects.column_top);
+    let rect = Rect::from_min_size(pos2(x, top), size);
+    sub_card(
+        ctx,
+        backdrop,
+        controls,
+        flyouts,
+        (key, parent, row),
+        rect,
+        choices,
+        current,
+    )
+}
+
+/// The card of a submenu at `rect`, for the row `parent` of the flyout
+/// `key` at `row`.
+#[allow(clippy::too_many_arguments)]
+fn sub_card(
+    ctx: &egui::Context,
+    backdrop: Option<wgpu::TextureFormat>,
+    controls: &mut Controls,
+    flyouts: &mut Flyouts,
+    (key, parent, row): (Flyout, usize, Rect),
+    rect: Rect,
+    choices: &[Choice],
+    current: Option<usize>,
+) -> Option<usize> {
+    flyouts.sub_rect = Some(rect);
+    let inset = widgets::menu_inset();
+    let mut chosen = None;
+    let mut rows = Vec::new();
+    let id = format!("{}-{parent}", key.id());
+    let origin = row.center().clamp(rect.min, rect.max);
+    let radius = theme::CARD_RADIUS.into();
+    widgets::card_from(
+        ctx,
+        backdrop,
+        &id,
+        rect,
+        Order::Foreground,
+        radius,
+        origin,
+        |ui| {
+            let inner = rect.shrink2(inset);
             let layout = egui::Layout::top_down(egui::Align::Min);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
             ui.set_clip_rect(inner);
@@ -459,30 +679,44 @@ pub fn show(
             egui::ScrollArea::vertical()
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(&mut ui, |ui| {
-                    for (index, choice) in choices.iter().enumerate() {
-                        let (name, enabled) = (choice.name, choice.enabled);
-                        let row = widgets::text_row(ui, controls, name, 32.0, false, enabled);
-                        let at = pos2(row.rect.left() + 11.0, row.rect.center().y);
-                        let icon_rect =
-                            Rect::from_center_size(at, vec2(widgets::ICON, widgets::ICON));
-                        let color = widgets::fade(theme::TEXT, enabled);
-                        icons::paint(ui.painter(), icon_rect, choice.icon, widgets::ICON, color);
-                        if current == Some(index) {
-                            let tick = Rect::from_center_size(
-                                pos2(row.rect.right() - 14.0, row.rect.center().y),
-                                vec2(18.0, 18.0),
-                            );
-                            icons::paint(ui.painter(), tick, Icon::Tick, 18.0, theme::ACCENT);
-                        }
-                        if row.clicked() {
-                            chosen = Some(index);
-                        }
-                    }
+                    chosen = list(ui, controls, choices, current, &mut rows);
                 });
         },
     );
     if chosen.is_some() {
         flyouts.open = None;
+    }
+    chosen
+}
+
+/// The rows of a flyout. A tick marks the row of `current`. Returns the
+/// row that the user chose, and puts the place of each row in `rects`.
+fn list(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    choices: &[Choice],
+    current: Option<usize>,
+    rects: &mut Vec<Rect>,
+) -> Option<usize> {
+    let mut chosen = None;
+    for (index, choice) in choices.iter().enumerate() {
+        let (name, enabled) = (choice.name, choice.enabled);
+        let row = widgets::text_row(ui, controls, name, 32.0, false, enabled);
+        rects.push(row.rect);
+        let at = pos2(row.rect.left() + 11.0, row.rect.center().y);
+        let icon_rect = Rect::from_center_size(at, vec2(widgets::ICON, widgets::ICON));
+        let color = widgets::fade(theme::TEXT, enabled);
+        icons::paint(ui.painter(), icon_rect, choice.icon, widgets::ICON, color);
+        if current == Some(index) {
+            let tick = Rect::from_center_size(
+                pos2(row.rect.right() - 14.0, row.rect.center().y),
+                vec2(18.0, 18.0),
+            );
+            icons::paint(ui.painter(), tick, Icon::Tick, 18.0, theme::ACCENT);
+        }
+        if row.clicked() {
+            chosen = Some(index);
+        }
     }
     chosen
 }

@@ -243,35 +243,45 @@ pub const SCULPT_MODES: [(&str, Icon, Mode); 8] = [
     ("Push", Icon::Push, Mode::Push),
     ("Noise", Icon::Noise, Mode::Noise),
 ];
-/// The modes of the Terrain cell.
+/// The modes of the Terrain cell, by section: land, erosion, and sea floor.
 pub const TERRAIN_MODES: [(&str, Icon, Mode); 22] = [
+    (panels::MOUNTAINS, Icon::Mountains, Mode::Mountains),
+    (panels::RANGE, Icon::Range, Mode::Range),
+    ("Uplift", Icon::Uplift, Mode::Uplift),
+    (panels::BASIN, Icon::Basin, Mode::Basin),
+    (panels::ISLAND, Icon::Island, Mode::Island),
+    (panels::ISLAND_CHAIN, Icon::IslandChain, Mode::IslandChain),
+    (panels::COASTLINE, Icon::Coastline, Mode::Coastline),
+    (panels::SCARP, Icon::Scarp, Mode::Scarp),
+    ("Erode", Icon::Erode, Mode::Erode),
     ("Carve", Icon::Carve, Mode::Carve),
     ("Ridge", Icon::Ridge, Mode::Ridge),
     ("Deposit", Icon::Deposit, Mode::Deposit),
-    ("Terrace", Icon::Terrace, Mode::Terrace),
-    ("Shape", Icon::Shape, Mode::Shape),
-    ("Erode", Icon::Erode, Mode::Erode),
     ("Weather", Icon::Weather, Mode::Weather),
-    ("Uplift", Icon::Uplift, Mode::Uplift),
+    ("Shape", Icon::Shape, Mode::Shape),
+    ("Terrace", Icon::Terrace, Mode::Terrace),
+    (panels::MARGIN, Icon::Margin, Mode::Margin),
     (panels::OCEAN_RIDGE, Icon::OceanRidge, Mode::OceanRidge),
-    (panels::RANGE, Icon::Range, Mode::Range),
-    (panels::BASIN, Icon::Basin, Mode::Basin),
-    (panels::SEAMOUNTS, Icon::Seamounts, Mode::Seamounts),
     (
         panels::ABYSSAL_HILLS,
         Icon::AbyssalHills,
         Mode::AbyssalHills,
     ),
-    (panels::MARGIN, Icon::Margin, Mode::Margin),
-    (panels::HOTSPOT, Icon::Hotspot, Mode::Hotspot),
-    (panels::ISLAND_CHAIN, Icon::IslandChain, Mode::IslandChain),
-    (panels::PLATEAU, Icon::Plateau, Mode::Plateau),
     (panels::TRENCH, Icon::Trench, Mode::Trench),
-    (panels::SCARP, Icon::Scarp, Mode::Scarp),
-    (panels::MOUNTAINS, Icon::Mountains, Mode::Mountains),
-    (panels::ISLAND, Icon::Island, Mode::Island),
-    (panels::COASTLINE, Icon::Coastline, Mode::Coastline),
+    (panels::PLATEAU, Icon::Plateau, Mode::Plateau),
+    (panels::SEAMOUNTS, Icon::Seamounts, Mode::Seamounts),
+    (panels::HOTSPOT, Icon::Hotspot, Mode::Hotspot),
 ];
+/// The sections of the flyout of the Terrain cell: the name that the
+/// tooltip shows, the name of the control, the icon, and the modes in
+/// `TERRAIN_MODES`. Each section opens a submenu.
+pub const TERRAIN_SECTIONS: [Section; 3] = [
+    ("Land", "Land modes", Icon::Land, 0..8),
+    ("Erosion", "Erosion modes", Icon::Erosion, 8..15),
+    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 15..22),
+];
+/// A section of the flyout of a brush cell.
+pub type Section = (&'static str, &'static str, Icon, std::ops::Range<usize>);
 
 /// A cell of the tool strip that chooses the brush, and the group of the
 /// modes in its flyout.
@@ -310,6 +320,22 @@ impl ModeGroup {
 
     fn index(self) -> usize {
         self as usize
+    }
+
+    /// The sections of the flyout. A group with no sections lists all its
+    /// modes.
+    pub fn sections(self) -> &'static [Section] {
+        match self {
+            ModeGroup::Sculpt => &[],
+            ModeGroup::Terrain => &TERRAIN_SECTIONS,
+        }
+    }
+
+    /// The section of the mode at `index` in `modes`.
+    pub fn section_of(self, index: usize) -> usize {
+        (self.sections().iter())
+            .position(|(.., range)| range.contains(&index))
+            .unwrap_or(0)
     }
 
     fn first(self) -> Mode {
@@ -600,6 +626,8 @@ pub struct PadState {
     /// The last mode that was chosen in each group, by `ModeGroup::ALL`.
     /// `None`: the first mode of the group.
     group_modes: [Option<Mode>; 2],
+    /// The open section of the flyout of a brush cell.
+    pub section: Option<usize>,
     /// The last tool that was chosen in the Vector cell.
     vector_tool: Option<Tool>,
     /// The last kind that was chosen in the Furniture cell of the Atlas.
@@ -1505,6 +1533,9 @@ fn brush_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, 
         state.pad.group_modes[group.index()] = Some(globe.brush.mode);
     }
     let mode = state.pad.group_modes[group.index()].unwrap_or(group.first());
+    if !matches!(state.pad.flyouts.open, Some(Flyout::Brush(_))) {
+        state.pad.section = None;
+    }
     let (label, icon) = mode_face(mode);
     // With no raster layer to paint, the tool is Move.
     let enabled = globe.paintable && (group == ModeGroup::Sculpt || globe.is_height());
@@ -5158,7 +5189,9 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     state.pad.worlds = open.then_some(worlds);
 }
 
-/// The flyout of the modes of a brush cell.
+/// The flyout of the modes of a brush cell. A group with sections shows a
+/// column of their icon cells, and a section opens a submenu with its
+/// modes beside the column.
 fn brush_flyout(
     ctx: &egui::Context,
     state: &mut AppState,
@@ -5167,21 +5200,44 @@ fn brush_flyout(
     group: ModeGroup,
 ) {
     let globe = &mut state.globe;
-    let choices: Vec<Choice> = group
-        .modes()
-        .iter()
-        .map(|&(name, icon, mode)| Choice {
-            name,
-            icon,
-            enabled: globe.is_height() || !needs_height(mode),
-        })
-        .collect();
-    let current = group.modes().iter().position(|m| m.2 == globe.brush.mode);
+    let height = globe.is_height();
+    let modes = group.modes();
+    let sections = group.sections();
+    let row = |&(name, icon, mode): &(&'static str, Icon, Mode)| {
+        Choice::new(name, icon, height || !needs_height(mode))
+    };
+    let current = modes.iter().position(|m| m.2 == globe.brush.mode);
     let backdrop = globe.backdrop();
     let flyouts = &mut state.pad.flyouts;
-    if let Some(i) = flyout::show(ctx, backdrop, controls, flyouts, rects, &choices, current) {
+    let chosen = if sections.is_empty() {
+        let choices: Vec<Choice> = modes.iter().map(row).collect();
+        flyout::show(ctx, backdrop, controls, flyouts, rects, &choices, current)
+    } else {
+        let cells: Vec<flyout::IconChoice> = (sections.iter())
+            .map(|&(label, name, icon, _)| (label, name, icon))
+            .collect();
+        let open = state.pad.section;
+        let marked = current.map(|i| group.section_of(i));
+        if let Some(i) = flyout::icons(
+            ctx, backdrop, controls, flyouts, rects, &cells, open, marked,
+        ) {
+            state.pad.section = Some(i);
+        }
+        state.pad.section.and_then(|open| {
+            let range = sections[open].3.clone();
+            let choices: Vec<Choice> = modes[range.clone()].iter().map(row).collect();
+            let tick = current
+                .filter(|i| range.contains(i))
+                .map(|i| i - range.start);
+            flyout::submenu(
+                ctx, backdrop, controls, flyouts, rects, open, &choices, tick,
+            )
+            .map(|i| range.start + i)
+        })
+    };
+    if let Some(i) = chosen {
         globe.tool = Tool::Brush;
-        globe.brush.mode = group.modes()[i].2;
+        globe.brush.mode = modes[i].2;
     }
 }
 
@@ -5197,11 +5253,7 @@ fn vector_flyout(
     };
     let tools = vector_tools(kind);
     let choices: Vec<Choice> = (tools.iter())
-        .map(|t| Choice {
-            name: t.name,
-            icon: t.icon,
-            enabled: true,
-        })
+        .map(|t| Choice::new(t.name, t.icon, true))
         .collect();
     let globe = &mut state.globe;
     let current = tools.iter().position(|t| t.tool == globe.tool);
@@ -5220,11 +5272,7 @@ fn area_flyout(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     };
     let choices: Vec<Choice> = paints
         .iter()
-        .map(|&(name, icon, _)| Choice {
-            name,
-            icon,
-            enabled: true,
-        })
+        .map(|&(name, icon, _)| Choice::new(name, icon, true))
         .collect();
     let current = Some(area_index(&state.globe, paints));
     let backdrop = state.globe.backdrop();
@@ -5241,11 +5289,7 @@ fn polygon_flyout(
     controls: &mut Controls,
     rects: &Rects,
 ) {
-    let choices = POLYGON_MODES.map(|(name, icon, _)| Choice {
-        name,
-        icon,
-        enabled: true,
-    });
+    let choices = POLYGON_MODES.map(|(name, icon, _)| Choice::new(name, icon, true));
     let current = POLYGON_MODES
         .iter()
         .position(|m| m.2 == state.globe.line.polygon_mode);
