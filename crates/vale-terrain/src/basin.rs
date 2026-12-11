@@ -914,7 +914,9 @@ pub fn basin_until(
             return None;
         }
         // The blend of the cells can leave small pits in narrow valleys. They
-        // fill to their rims, but the lakes stay.
+        // fill to their rims, but the lakes stay. The blend and the rough
+        // ground can also leave knobs of one texel, which go down to their
+        // highest neighbors.
         let raise = |k: usize| {
             let (x, y) = (rect.x0 + k % width, rect.y0 + k / width);
             !in_pond(map.texel_dir(face, x, y))
@@ -924,6 +926,7 @@ pub fn basin_until(
             on_river(map.texel_dir(face, x, y))
         };
         fill_texels(&mut data, &before, width, &raise, &sink, spec.uplift);
+        cap_texels(&mut data, &before, width, &raise, elevation.sea_level());
         rects.push((face, rect, data));
     }
     for &c in grid.chains.iter().flatten() {
@@ -2977,6 +2980,35 @@ fn fill_texels(
     }
 }
 
+/// Lowers each changed texel of `raise` in a rectangle, `width` texels wide,
+/// that is higher than all its 8 neighbors to its highest neighbor, and not
+/// below `sea`.
+fn cap_texels(
+    data: &mut [u16],
+    before: &[u16],
+    width: usize,
+    raise: &dyn Fn(usize) -> bool,
+    sea: u16,
+) {
+    let height = data.len() / width.max(1);
+    let source = data.to_vec();
+    for y in 1..height.saturating_sub(1) {
+        for x in 1..width.saturating_sub(1) {
+            let k = y * width + x;
+            if source[k] == before[k] || !raise(k) {
+                continue;
+            }
+            let top = (crate::flow::STEPS.iter())
+                .map(|&(dx, dy)| {
+                    source[(y as i64 + dy) as usize * width + (x as i64 + dx) as usize]
+                })
+                .max()
+                .unwrap_or(u16::MAX);
+            data[k] = data[k].min(top.max(sea));
+        }
+    }
+}
+
 /// The rectangle of each face that the cells of an area touch.
 fn basin_rects(window: &Window, inside: &[bool], n: usize) -> Vec<(usize, TexelRect)> {
     let side = window.cells;
@@ -3788,6 +3820,37 @@ mod tests {
                 assert!(steps <= net.inside.len(), "the path of cell {i} ends");
             }
             assert!(outlets.contains(&at), "cell {i} ends at {at}");
+        }
+    }
+
+    #[test]
+    fn no_changed_texel_is_a_knob() {
+        let map = hills();
+        let mpl = map.elevation().meters_per_level();
+        for seed in [7, 8] {
+            let cut = basin(&map, &line(spec(2.0, seed), -20.0, 20.0, 2.0));
+            let after = apply(&map, &cut);
+            let mut changed = 0;
+            for (face, rect, data) in &cut.rects {
+                let width = rect.x1 - rect.x0;
+                for (k, &new) in data.iter().enumerate() {
+                    let (x, y) = ((rect.x0 + k % width) as i64, (rect.y0 + k / width) as i64);
+                    if new == map.get(*face, x, y) {
+                        continue;
+                    }
+                    changed += 1;
+                    let top = (crate::flow::STEPS.iter())
+                        .map(|&(dx, dy)| after.get(*face, x + dx, y + dy))
+                        .max()
+                        .unwrap();
+                    let above = (f64::from(new) - f64::from(top)) * mpl;
+                    assert!(
+                        above <= 0.5,
+                        "the texel {x}, {y} is {above} m above its neighbors"
+                    );
+                }
+            }
+            assert!(changed > 1000);
         }
     }
 
