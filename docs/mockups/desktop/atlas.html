@@ -35,7 +35,7 @@
 </style>
 </head><body><div class="win" id="w"></div><script src="app.js"></script>
 <script>
-const TB = 40, LW = 248, RW = 300, RX = 1440 - RW;
+const TB = 40;
 const EXT = [-78, 2, 14, 64], IMG = [1400, 1081];
 
 // The extent of the main frame on the locator globe, as a dark red outline.
@@ -59,10 +59,11 @@ function inset(w, h, top) {
   return s;
 }
 
-function screen() {
+function page(vis) {
   // The page: A3 landscape, 420 by 297 mm, centered on the board.
-  const BW = RX - LW, BH = 900 - TB, S = 2.0, PW = 420 * S, PH = 297 * S;
-  const PX = LW + (BW - PW) / 2, PY = TB + (BH - PH) / 2 + 26;
+  // The page fits the free space right of the rail.
+  const S = Math.min(2, (vis.w - 56 - 40) / 420), PW = 420 * S, PH = 297 * S;
+  const PX = vis.x + 56 + (vis.w - 56 - PW) / 2, PY = vis.y + (vis.h - PH) / 2 + 20;
   const mm = v => v * S;
   const F = { x: 12, y: 12, w: 286, h: 273 }, fw = mm(F.w), fh = mm(F.h);
   const k = Math.max(fw / IMG[0], fh / IMG[1]), iw = IMG[0] * k, ih = IMG[1] * k, ix = (fw - iw) / 2, iy = (fh - ih) / 2;
@@ -95,7 +96,7 @@ function screen() {
 
   const RC = mm(306), RCW = mm(102);
   const sym = (cls) => `<span style="position:relative;width:16px;height:10px;display:inline-block"><span class="msym ${cls}" style="left:8px;top:5px"></span></span>`;
-  W.innerHTML = `
+  return `
   <div class="paper" style="left:${PX}px;top:${PY}px;width:${PW}px;height:${PH}px">
     <div class="frame" style="left:${mm(F.x)}px;top:${mm(F.y)}px;width:${fw}px;height:${fh}px">
       <img src="assets/atlas-map.png" style="left:${ix}px;top:${iy}px;width:${iw}px;height:${ih}px">
@@ -127,37 +128,27 @@ function screen() {
     ${[[0, 0], [50, 0], [100, 0], [0, 50], [100, 50], [0, 100], [50, 100], [100, 100]].map(([a, b]) => `<i style="left:${a}%;top:${b}%"></i>`).join("")}
   </div>
 
-  <div class="glass card tc" style="left:${(LW + RX) / 2}px;transform:translateX(-50%);top:${TB + 10}px">
-    <div class="flex trow1">${["undo", "redo", "|", "hand", "|", "select!", "vertex", "|", "frame*", "text*", "|", "measure"].map(t => t === "|" ? '<span class="vsep gl"></span>' :
-      `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`).join("")}</div>
-    <div class="flex trow2" style="justify-content:center">
-      <span class="pick">${ic("flat")}<b>Inner Sea</b><span class="t2">${ic("down", "sm")}</span></span>
-      <span class="vsep gl"></span>
-      <div class="bar sm" style="width:176px"><span class="bl">Scale</span><span class="bv">1 : 20,400,000</span></div>
-      <span class="gbtn">Fit map</span>
-    </div></div>
-  <div class="glass flex" style="left:${RX - 12}px;transform:translateX(-100%);bottom:12px;height:36px;padding:0 4px;gap:0">
-    <span class="ib sm">${ic("minus")}</span><span class="ib sm">${ic("plus")}</span>
-  </div>
-
-  ${titlebar("atlas")}
-  <div class="dock" style="left:0;top:${TB}px;width:${LW}px;border-right:1px solid var(--line-hard)">
-    <div class="dh"><span class="dt on">Pages</span></div>
-    <div class="pgs">${[["The known world", "page-1.png"], ["Inner Sea", "atlas-map.png", 1], ["Iskari Steppe", "page-3.png"], ["Southern Reach", "page-4.png"]].map(([n, img, on]) =>
-      `<div class="pg${on ? " on" : ""}"><div class="sheet"><i style="background-image:url(assets/${img})"></i><b></b><u></u></div><span>${n}</span></div>`).join("")}</div>
-  </div>
-  <div class="dock" style="left:${RX}px;top:${TB}px;width:${RW}px;border-left:1px solid var(--line-hard)">
-    <div class="dh" style="border-top:0"><span class="dt on">Frame</span><span class="dt">Projection</span><span class="dt">Layers</span><span class="dt">Labels</span></div>
-    <div class="sect"><div class="flex sh" style="margin-bottom:8px"><span class="grow">Graticule</span><span class="sw on"></span></div>
-      <div class="row2"><div class="fld"><span class="p">Every</span><span class="v">10</span><span class="u">°</span></div><div class="fld"><span class="p">Labels</span><span class="v">Top, left</span></div></div>
-    </div>
-    <div class="sect"><div class="flex sh" style="margin-bottom:8px"><span class="grow">Neatline</span><span class="sw on"></span></div>
-      <div class="row2"><div class="fld"><span class="swatch" style="width:14px;height:14px;border-radius:4px;background:#2b2a27"></span><span class="v">0.5</span><span class="u">pt</span></div></div>
-    </div>
-    <div class="disc">${ic("right", "sm")}<span>Position</span></div>
-    <div class="disc">${ic("right", "sm")}<span>Border</span></div>
-    <div class="disc">${ic("right", "sm")}<span>Frame break</span></div>
-  </div>`;
+`;
 }
+
+function screen() {
+  shell({
+    space: "atlas", tools: ["hand", "|", "select!", "vertex", "|", "frame*", "text*", "|", "measure"],
+    settings: `<span class="pick">${ic("flat")}<b>Inner Sea</b><span class="t2">${ic("down", "sm")}</span></span>
+      <span class="chipv"><span>Scale</span><b>1 : 20,400,000</b></span><span class="gbtn">Fit map</span>`,
+    view: `<span class="ib sm">${ic("minus")}</span><span class="ib sm">${ic("plus")}</span>`,
+    canvas: page,
+    left: `<div class="dh"><span class="dt on">Pages</span></div>
+    <div class="pgs">${[["The known world", "page-1.png"], ["Inner Sea", "atlas-map.png", 1], ["Iskari Steppe", "page-3.png"], ["Southern Reach", "page-4.png"]].map(([n, img, on]) =>
+      `<div class="pg${on ? " on" : ""}"><div class="sheet"><i style="background-image:url(assets/${img})"></i><b></b><u></u></div><span>${n}</span></div>`).join("")}</div>`,
+    right: `<div class="dh"><span class="dt on">Frame</span><span class="dt">Projection</span><span class="dt">Layers</span><span class="dt">Labels</span></div>
+      <div class="group"><div class="vrow"><span class="vl">Graticule</span><span class="vv"><span class="sw on"></span></span></div>
+        <div class="vrow"><span class="vl">Every</span><span class="vv">10°</span></div><div class="vrow"><span class="vl">Labels</span><span class="vv">Top, left</span><span class="t3">${ic("down", "sm")}</span></div></div>
+      <div class="group"><div class="vrow"><span class="vl">Neatline</span><span class="vv"><span class="sw on"></span></span></div>
+        ${hs("Width", 20, "0.5 pt")}<div class="vrow"><span class="vl">Color</span><span class="vv"><span class="swatch" style="width:16px;height:16px;border-radius:5px;background:#2b2a27"></span></span></div></div>
+      <div class="group">${["Position", "Border", "Frame break"].map(n => `<div class="vrow"><span class="vl" style="color:var(--t1)">${n}</span><span class="vv t3">${ic("right", "sm")}</span></div>`).join("")}</div>`,
+  });
+}
+
 document.fonts.load("italic 15px InstSerif").then(() => document.fonts.load("600 12px Inst")).then(screen);
 </script></body></html>

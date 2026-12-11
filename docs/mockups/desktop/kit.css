@@ -442,7 +442,7 @@ body { font-variant-numeric: tabular-nums; }
 .vrow { position: relative; height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 12px; }
 .vrow + .vrow { box-shadow: inset 0 1px 0 var(--div); }
 .vrow .vl { color: var(--t2); display: flex; align-items: center; gap: 6px; }
-.vrow .vv { margin-left: auto; color: var(--t1); font-weight: 500; }
+.vrow .vv { margin-left: auto; color: var(--t1); font-weight: 500; display: flex; align-items: center; }
 .vrow.drag { background: var(--sel-soft); border-radius: 12px; box-shadow: none; }
 .vrow.drag + .vrow { box-shadow: none; }
 .vrow.drag .vv { color: var(--t1); }
@@ -464,3 +464,19 @@ body { font-variant-numeric: tabular-nums; }
 .strip2 { height: 44px; padding: 0 6px; gap: 2px; flex-direction: row; border-radius: 16px; }
 .strip2 .ib { border-radius: 999px; }
 .strip2 .chipv, .strip2 .ud { background: var(--field); }
+
+/* The hairline slider. */
+.hs { padding: 7px 12px 10px; }
+.hs + .hs { box-shadow: inset 0 1px 0 var(--div); }
+.hst { display: flex; align-items: baseline; height: 18px; }
+.hst span { color: var(--t2); } .hst b { margin-left: auto; font-weight: 500; }
+.hsk { position: relative; height: 2px; margin-top: 8px; border-radius: 1px; background: var(--track); }
+.hsk span { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 1px; background: var(--t2); }
+.hsk i { position: absolute; top: -5px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--knob); box-shadow: 0 1px 3px rgba(0,0,0,.45), 0 0 0 .5px rgba(0,0,0,.25); }
+.hchip { height: 34px; border-radius: 12px; padding: 4px 11px 0; background: rgba(255,255,255,.07); }
+.t-fog .hchip { background: rgba(0,0,0,.05); }
+.hchip .hst { height: 14px; font-size: 11.5px; }
+.hchip .hsk { margin-top: 6px; }
+.hchip .hsk i { top: -4px; width: 10px; height: 10px; margin-left: -5px; }
+.cvs { position: absolute; overflow: hidden; }
+.set2 { height: 46px; }

@@ -100,3 +100,38 @@ function layerRows(active = "Height", shown = []) {
     return `<div class="lyr${off ? " off" : ""}${sel ? " sel" : ""}">${s}<span class="nm">${n}</span>${off ? `<span class="ey">${ic("eyeoff", "sm")}</span>` : sel ? `<span class="ey">${ic("eye", "sm")}</span>` : ""}</div>`;
   }).join("");
 }
+
+/* The hairline slider: a row with the label and the value, and a thin track with a small thumb along its foot. */
+function hs(label, v, val) {
+  return `<div class="hs"><div class="hst"><span>${label}</span><b>${val}</b></div><div class="hsk"><span style="width:${v}%"></span><i style="left:${v}%"></i></div></div>`;
+}
+// The same slider in a capsule, for the settings of the active tool.
+function hchip(label, v, val, w) {
+  return `<div class="hchip" style="width:${w}px"><div class="hst"><span>${label}</span><b>${val}</b></div><div class="hsk"><span style="width:${v}%"></span><i style="left:${v}%"></i></div></div>`;
+}
+
+/* The window: the canvas fills it, the docks are inset panels, the tools are a rail at the left edge of the canvas,
+   and the settings of the active tool are a capsule level with the active tool. */
+const L = { TB: 40, M: 8, LW: 248, RW: 300 };
+function shell(o) {
+  const { TB, M, LW, RW } = L;
+  const vis = { x: M + LW + M, y: TB, r: 1440 - M - RW - M, b: 900 - (o.bottom ? M + o.bottomH + M : 0) };
+  vis.w = vis.r - vis.x; vis.h = vis.b - vis.y;
+  const btn = t => t === "|" ? '<span class="sep2"></span>' : `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`;
+  W.innerHTML = `
+    <div class="cvs" style="left:0;top:0;right:0;bottom:0">${o.canvas(vis)}</div>
+    <div class="glass rail2" style="left:${vis.x + 4}px;top:${TB + 10}px">${o.tools.map(btn).join("")}<span class="sep2"></span>${["undo", "redo"].map(btn).join("")}</div>
+    ${o.settings ? `<div class="glass flex set2" style="left:${vis.x + 56}px;top:${TB + 10}px">${o.settings}</div>` : ""}
+    ${o.view ? `<div class="glass flex" style="left:${vis.r - 4}px;transform:translateX(-100%);top:${vis.b - 48}px;height:36px;padding:0 4px;gap:0">${o.view}</div>` : ""}
+    ${titlebar(o.space).replace('class="tbar"', 'class="tbar clear"')}
+    <div class="slab dock2" style="left:${M}px;top:${TB}px;bottom:${M}px;width:${LW}px">${o.left}</div>
+    <div class="slab dock2" style="left:${1440 - M - RW}px;top:${TB}px;bottom:${M}px;width:${RW}px">${o.right}</div>
+    ${o.bottom ? `<div class="slab dock2" style="left:${vis.x}px;width:${vis.w}px;bottom:${M}px;height:${o.bottomH}px">${o.bottom}</div>` : ""}`;
+  // The settings capsule sits level with the active tool.
+  const on = W.querySelector(".rail2 .ib.on"), set = W.querySelector(".set2");
+  if (on && set) { const b = on.getBoundingClientRect(); set.style.top = `${b.top + b.height / 2 - set.offsetHeight / 2}px`; }
+  return vis;
+}
+const WORLD_TOOLS = ["hand", "|", "sculpt*", "|", "line", "polygon*", "point", "|", "select", "vertex", "split", "|", "measure"];
+const VIEW = flat => `<span class="ib sm${flat ? "" : " on"}">${ic("globe")}</span><span class="ib sm${flat ? " on" : ""}">${ic("flat")}</span><span class="sep2 h"></span><span class="ib sm">${ic("minus")}</span><span class="ib sm">${ic("plus")}</span>`;
+const LAYERS_PANEL = (active, shown) => `<div class="dh"><span class="dt on">Layers</span><span class="grow"></span><span class="coll">All layers${ic("down", "sm")}</span></div><div style="padding:2px 0">${layerRows(active, shown)}</div>`;

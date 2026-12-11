@@ -57,12 +57,12 @@ W.innerHTML = `
     <div class="ms"></div>
     <div class="mi">Delete…</div>
   </div>
-  <div class="tbar">
+  <div class="tbar clear">
     ${OS === "mac" ? `<div class="flex" style="gap:8px;padding:0 10px 0 14px">${["#ff5f57", "#febc2e", "#28c840"].map(c => `<i style="width:12px;height:12px;border-radius:50%;background:${c}"></i>`).join("")}</div>` : `<span style="width:14px"></span>`}
     <span class="grow"></span>
     ${OS !== "mac" ? `<div class="flex" style="height:40px">${["min", "max", "close"].map(n => `<span style="width:44px;height:40px;display:flex;align-items:center;justify-content:center;color:var(--t2)">${ic(n)}</span>`).join("")}</div>` : ""}
   </div>
-  <div class="dock" style="left:0;top:${TB}px;width:${LW}px;border-right:1px solid var(--line-hard)">
+  <div class="slab" style="left:8px;top:${TB}px;bottom:8px;width:${LW - 8}px">
     <div class="places" style="padding-top:12px">
       <div class="place on">${ic("clock")}Recent</div>
       <div class="place">${ic("folder")}On this ${OS === "mac" ? "Mac" : "computer"}</div>
