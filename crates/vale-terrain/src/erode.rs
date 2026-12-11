@@ -302,7 +302,31 @@ impl ErodeStep {
                 drop += wu * wv * f64::from(cell);
             }
         }
-        drop
+        let variant = std::env::var("DBG_V").unwrap_or_default();
+        if variant.is_empty() {
+            return drop;
+        }
+        let (i0, j0) = (u.floor(), v.floor());
+        let (tu, tv) = (u - i0, v - j0);
+        let cell = |du: i64, dv: i64| f64::from(self.cell_drop(face, i0 as i64 + du, j0 as i64 + dv));
+        let (a, b, c, d) = (cell(0, 0), cell(1, 0), cell(0, 1), cell(1, 1));
+        let f1 = if tu >= tv {
+            a + tu * (b - a) + tv * (d - b)
+        } else {
+            a + tv * (c - a) + tu * (d - c)
+        };
+        let f2 = if tu + tv <= 1.0 {
+            a + tu * (b - a) + tv * (c - a)
+        } else {
+            d + (1.0 - tu) * (c - d) + (1.0 - tv) * (b - d)
+        };
+        let bil = (a * (1.0 - tu) + b * tu) * (1.0 - tv) + (c * (1.0 - tu) + d * tu) * tv;
+        match variant.as_str() {
+            "bil" => bil,
+            "tri" => f1.max(f2),
+            "maxb" => drop.max(f1.max(f2)),
+            _ => drop,
+        }
     }
 }
 

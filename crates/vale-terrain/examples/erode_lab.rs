@@ -823,6 +823,60 @@ struct Run {
     seconds: f64,
 }
 
+/// The number of hollows under the stroke that hold water more than 0.5 m
+/// deep, by their size in texels: 1 to 2, 3 to 9, and 10 or more. The water
+/// leaves at the texels that the stroke does not cover.
+fn hollows(h: &[f64], r: &Region, mpl: f64) -> [usize; 3] {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let key = |v: f64| (v * 1000.0) as i64;
+    let mut full = h.to_vec();
+    let mut done = vec![false; h.len()];
+    let mut heap = BinaryHeap::new();
+    for i in (0..h.len()).filter(|&i| !r.mask[i]) {
+        done[i] = true;
+        heap.push(Reverse((key(h[i]), i)));
+    }
+    let near = |i: usize| {
+        let (x, y) = ((i % r.w) as i64, (i / r.w) as i64);
+        STEPS.into_iter().filter_map(move |(dx, dy)| {
+            let (u, v) = (x + dx, y + dy);
+            (u >= 0 && v >= 0 && u < r.w as i64 && v < r.h as i64)
+                .then(|| v as usize * r.w + u as usize)
+        })
+    };
+    while let Some(Reverse((_, i))) = heap.pop() {
+        for j in near(i) {
+            if !done[j] {
+                done[j] = true;
+                full[j] = h[j].max(full[i]);
+                heap.push(Reverse((key(full[j]), j)));
+            }
+        }
+    }
+    let deep = |i: usize| (full[i] - h[i]) * mpl > 0.5;
+    let mut seen = vec![false; h.len()];
+    let mut counts = [0; 3];
+    for i in 0..h.len() {
+        if seen[i] || !deep(i) {
+            continue;
+        }
+        seen[i] = true;
+        let (mut stack, mut size) = (vec![i], 0);
+        while let Some(k) = stack.pop() {
+            size += 1;
+            for j in near(k) {
+                if !seen[j] && full[j] > h[j] {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        counts[if size <= 2 { 0 } else if size <= 9 { 1 } else { 2 }] += 1;
+    }
+    counts
+}
+
 fn run(v: &Variant, mode: StrokeMode, radius: f64, base: &Heightmap, out: &Path) -> Run {
     let r = region(radius);
     let before = heights(base, &r);
@@ -869,13 +923,15 @@ fn run(v: &Variant, mode: StrokeMode, radius: f64, base: &Heightmap, out: &Path)
             (pits, bumps)
         };
         eprintln!(
-            "{} {:?} r{radius}: texels {}, (pits, bumps) before {:?}, start {:?}, after {:?}",
+            "{} {:?} r{radius}: texels {}, (pits, bumps) before {:?}, start {:?}, after {:?}, \
+             hollows of 1-2, 3-9, 10+ texels {:?}",
             v.name,
             mode,
             r.mask.iter().filter(|&&m| m).count(),
             count(&before),
             count(&lifted),
-            count(&after)
+            count(&after),
+            hollows(&after, &r, mpl)
         );
         let mut img = shade(&after, &r);
         for &(x, y, pit) in marks.borrow().iter() {
