@@ -6930,13 +6930,15 @@ fn the_brush_panel_has_the_basin_mode_and_its_sliders() {
     h.run_steps(2);
     let brush = &h.state().globe.brush;
     assert_eq!(brush.mode, Mode::Basin);
-    assert_eq!(brush.basin_density_km, 40.0);
+    assert_eq!(brush.basin_density_km, 20.0);
     for name in [
         "Radius",
         "Height",
         "Density",
         "Age",
         "Lakes",
+        "River cut",
+        "Uplift",
         "Erosion",
         "Seed",
         "Wind",

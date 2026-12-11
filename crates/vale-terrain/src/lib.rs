@@ -11,6 +11,7 @@ mod abyssal;
 mod area;
 mod bands;
 mod basin;
+mod basin_evolve;
 mod channel;
 mod cube;
 mod equirect;

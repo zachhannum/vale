@@ -14,12 +14,13 @@ use super::select;
 use super::world_form::{self, WorldForm};
 use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panels};
 use crate::globe::brush::{
-    ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_KM, EROSION,
-    FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
-    HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN,
-    RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
-    SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
-    TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
+    ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BASIN_RIVER_CUT, BRANCHING, CHANNEL_KM,
+    EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH,
+    HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM,
+    NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
+    RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED,
+    SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM,
+    needs_height, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -3422,9 +3423,16 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
     if mode == Mode::Basin {
-        for slider in [Slider::Density, Slider::Age, Slider::Lakes] {
+        for slider in [
+            Slider::Density,
+            Slider::Age,
+            Slider::Lakes,
+            Slider::RiverCut,
+        ] {
             row(ui, controls, state, slider);
         }
+        let uplift = &mut state.globe.brush.basin_uplift;
+        widgets::switch_row(ui, controls, BASIN_UPLIFT, "Uplift", uplift);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
     let brush = &mut state.globe.brush;
@@ -3585,6 +3593,7 @@ pub fn slider_name(slider: Slider) -> &'static str {
         Slider::Density => "Brush density",
         Slider::Age => "Brush age",
         Slider::Lakes => "Brush lakes",
+        Slider::RiverCut => "Brush river cut",
         Slider::Erosion => "Brush erosion",
         Slider::Branching => "Brush branching",
         Slider::RainShadow => "Brush rain shadow",
@@ -3620,6 +3629,7 @@ pub fn slider_label(mode: Mode, slider: Slider) -> &'static str {
         Slider::Density => "Density",
         Slider::Age => "Age",
         Slider::Lakes => "Lakes",
+        Slider::RiverCut => "River cut",
         Slider::Erosion => "Erosion",
         Slider::Branching => "Branching",
         Slider::RainShadow => "Rain shadow",
@@ -3892,6 +3902,13 @@ pub(super) fn brush_slider(
                 let number = fraction(brush.basin_lakes, BASIN_LAKES).default(defaults.basin_lakes);
                 set(number, &mut brush.basin_lakes);
             }
+            Slider::RiverCut => {
+                let cut = fraction(brush.basin_river_cut, BASIN_RIVER_CUT);
+                set(
+                    cut.default(defaults.basin_river_cut),
+                    &mut brush.basin_river_cut,
+                );
+            }
             Slider::Erosion => {
                 let number = fraction(brush.erosion, EROSION).default(defaults.erosion);
                 set(number, &mut brush.erosion);
@@ -4124,6 +4141,7 @@ pub const ISLAND_FIDELITY: &str = "Brush island fidelity";
 /// The names of the arc switch, the dip stepper, and the back-arc switch of
 /// the trench mode.
 pub const TRENCH_ARC: &str = "Brush arc";
+pub const BASIN_UPLIFT: &str = "Brush uplift";
 pub const TRENCH_DIP: &str = "Brush dip";
 pub const TRENCH_GAP: &str = "Brush gap";
 pub const TRENCH_BACK_ARC: &str = "Brush back-arc";

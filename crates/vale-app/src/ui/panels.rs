@@ -21,9 +21,9 @@ use super::{
 use vale_terrain::{FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin};
 
 use crate::globe::brush::{
-    ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP,
-    CHANNEL_KM, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND,
-    HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
+    ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BASIN_RIVER_CUT, BRANCHING,
+    CHANNEL_HELP, CHANNEL_KM, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW,
+    HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
     INLET_WIDTH_KM, NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM, RIDGE_HILLS,
     RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP,
     SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M,
@@ -2188,6 +2188,9 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .show(ui);
         number::slider("Age", &mut globe.brush.basin_age, BASIN_AGE).show(ui);
         number::slider("Lakes", &mut globe.brush.basin_lakes, BASIN_LAKES).show(ui);
+        let cut = &mut globe.brush.basin_river_cut;
+        number::slider("River cut", cut, BASIN_RIVER_CUT).show(ui);
+        ui.checkbox(&mut globe.brush.basin_uplift, "Uplift");
         seed(ui, state);
     }
     let globe = &mut state.globe;
