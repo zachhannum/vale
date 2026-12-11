@@ -208,7 +208,7 @@ pub(super) fn text_capsule(
     Some(rect)
 }
 
-/// The card of the place, above the card of the readout, while
+/// The card of the place, at the right of the card of the readout, while
 /// `shows_place` is true. A test has no clock, so there the place does not
 /// stay after the touch.
 fn place_card(ctx: &egui::Context, state: &mut AppState, band: Rect, card: Rect) {
@@ -227,8 +227,11 @@ fn place_card(ctx: &egui::Context, state: &mut AppState, band: Rect, card: Rect)
     }
     let text = super::readout_line(state);
     let width = (mono_width(ctx, &text) + 2.0 * READOUT_PAD).min(band.width());
-    let top = card.top() - PLACE_GAP - PLACE_HEIGHT;
-    let rect = Rect::from_min_size(pos2(band.left(), top), vec2(width, PLACE_HEIGHT));
+    // The place is at the right of the readout, on its middle line.
+    let left = card.right() + PLACE_GAP;
+    let width = width.min(band.right() - left);
+    let top = card.center().y - PLACE_HEIGHT / 2.0;
+    let rect = Rect::from_min_size(pos2(left, top), vec2(width, PLACE_HEIGHT));
     state.pad.place_rect = Some(rect);
     widgets::card(
         ctx,

@@ -5250,7 +5250,7 @@ fn the_glass_of_a_card_shows_the_visible_vector_layers_in_the_draw_order() {
 #[test]
 fn the_keypad_of_the_brush_size_stays_clear_of_the_dock() {
     let mut h = docked(BOARDS[1], &[&[Panel::Brush], &[Panel::Layers]]);
-    for width in [340.0, 520.0] {
+    for width in [340.0, 500.0] {
         h.state_mut().pad.docks.world.width = width;
         h.run_steps(2);
         tap(&mut h, "Brush size value");
@@ -5879,19 +5879,16 @@ fn the_readout_at_rest_has_the_view_button_and_the_scale_bar_and_no_place() {
             assert!(scale.is_some_and(|s| s.ends_with("km")), "{what}");
             assert_eq!(h.state().pad.place_rect, None, "{what}");
 
-            // While a finger is down on the canvas, the place shows above
-            // the card. A test has no clock, so the place goes when the
+            // While a finger is down on the canvas, the place shows at the
+            // right of the card. A test has no clock, so the place goes when the
             // finger lifts.
             let at = h.state().globe.rect.center() + vec2(30.0, 0.0);
             touch(&mut h, egui::TouchPhase::Start, at, None);
             h.run_steps(2);
             let place = h.state().pad.place_rect.unwrap();
             assert_eq!(place.height(), 34.0, "{what}");
-            assert_eq!(place.left(), card.left(), "{what}");
-            assert!(
-                place.bottom() < card.top() && place.top() >= band.top(),
-                "{what}"
-            );
+            assert!(place.left() > card.right(), "{what}");
+            assert_eq!(place.center().y, card.center().y, "{what}");
             assert!(place.width() < band.width(), "{what}");
             touch(&mut h, egui::TouchPhase::End, at, None);
             h.run_steps(2);
@@ -6020,24 +6017,25 @@ fn the_top_row_and_the_panels_match_the_landscape_board() {
     let mut h = pad(BOARDS[0]);
     let r = h.state().pad.rects.unwrap();
     assert_eq!(r.class, WidthClass::Wide);
-    assert_eq!(r.workspace.min, pos2(16.0, 28.0));
+    assert_eq!(r.workspace.min, pos2(10.0, 28.0));
     assert_eq!(r.workspace.height(), 52.0);
     // The Worlds button and a line are at the left of the workspaces.
-    assert_eq!(control(&h, WORLDS).unwrap().min, pos2(20.0, 32.0));
-    assert_eq!(control(&h, "World").unwrap().min, pos2(73.0, 32.0));
-    assert_eq!(control(&h, "Atlas").unwrap().min, pos2(117.0, 32.0));
+    assert_eq!(control(&h, WORLDS).unwrap().min, pos2(14.0, 32.0));
+    assert_eq!(control(&h, "World").unwrap().min, pos2(67.0, 32.0));
+    assert_eq!(control(&h, "Atlas").unwrap().min, pos2(111.0, 32.0));
     assert_eq!(r.workspace.width(), 149.0);
     assert!(control(&h, "Workspace").is_none());
-    // The View button is at the lower left of the canvas.
+    // The View button is at the lower left of the canvas, below the tool
+    // column.
     let view = h.state().pad.view_rect.unwrap();
-    assert_eq!(view.min, pos2(72.0, 754.0));
-    assert_eq!(control(&h, VIEW).unwrap().min, pos2(76.0, 758.0));
+    assert_eq!(view.min, pos2(10.0, 754.0));
+    assert_eq!(control(&h, VIEW).unwrap().min, pos2(14.0, 758.0));
     assert_eq!(
         r.actions,
-        Rect::from_min_size(pos2(969.0, 28.0), vec2(209.0, 52.0))
+        Rect::from_min_size(pos2(975.0, 28.0), vec2(209.0, 52.0))
     );
     // Undo, Redo, a line, the Panels button, and the Dock button.
-    assert_eq!(control(&h, PANELS).unwrap().min, pos2(1082.0, 32.0));
+    assert_eq!(control(&h, PANELS).unwrap().min, pos2(1088.0, 32.0));
     for name in ["Layers", "Toolbox", select::ATTRIBUTES] {
         assert!(control(&h, name).is_none(), "{name}");
     }
@@ -6045,33 +6043,36 @@ fn the_top_row_and_the_panels_match_the_landscape_board() {
     // button.
     assert_eq!(
         r.tools,
-        Rect::from_min_size(pos2(0.0, 92.0), vec2(56.0, 661.0))
+        Rect::from_min_size(pos2(10.0, 92.0), vec2(56.0, 650.0))
     );
     assert_eq!(r.brush, None);
     assert_eq!(
         control(&h, SCULPT).unwrap(),
-        Rect::from_min_size(pos2(6.0, 98.0), vec2(44.0, 44.0))
+        Rect::from_min_size(pos2(16.0, 98.0), vec2(44.0, 44.0))
     );
     assert_eq!(
         control(&h, TERRAIN).unwrap(),
-        Rect::from_min_size(pos2(6.0, 142.0), vec2(44.0, 44.0))
+        Rect::from_min_size(pos2(16.0, 142.0), vec2(44.0, 44.0))
     );
-    assert_eq!(control(&h, "Brush settings").unwrap().min, pos2(6.0, 703.0));
+    assert_eq!(
+        control(&h, "Brush settings").unwrap().min,
+        pos2(16.0, 692.0)
+    );
 
     open_panel(&mut h, "Layers");
     tap(&mut h, "Brush settings");
-    // The dock is on the right edge, below the top row.
+    // The dock is at the right side, below the top row.
     let layers = panel(&h, Panel::Layers).unwrap();
-    assert_eq!((layers.min, layers.width()), (pos2(854.0, 92.0), 340.0));
+    assert_eq!((layers.min, layers.width()), (pos2(844.0, 92.0), 340.0));
     // The header, and the header row and the layer rows of World.
     assert_eq!(layers.height(), 52.0 + 5.0 * 48.0 + 10.0);
     // The action button is at the right end of the header.
-    assert_eq!(control(&h, ADD_LAYER).unwrap().min, pos2(1146.0, 96.0));
+    assert_eq!(control(&h, ADD_LAYER).unwrap().min, pos2(1136.0, 96.0));
     // The Brush panel is a pane below a bar.
     let brush = panel(&h, Panel::Brush).unwrap();
     assert_eq!(
         brush.min,
-        pos2(854.0, layers.bottom() + vale_app::ui::pad::panes::BAR)
+        pos2(844.0, layers.bottom() + vale_app::ui::pad::panes::BAR)
     );
     assert_eq!(brush.width(), 340.0);
     // Toolbox opens below the Brush pane, which gets shorter.
@@ -6093,19 +6094,19 @@ fn the_top_row_and_the_panels_match_the_portrait_board() {
     let r = h.state().pad.rects.unwrap();
     assert_eq!(r.class, WidthClass::Medium);
     // The workspace buttons are icons, as in the landscape board.
-    assert_eq!(control(&h, WORLDS).unwrap().min, pos2(20.0, 32.0));
-    assert_eq!(control(&h, "World").unwrap().min, pos2(73.0, 32.0));
+    assert_eq!(control(&h, WORLDS).unwrap().min, pos2(14.0, 32.0));
+    assert_eq!(control(&h, "World").unwrap().min, pos2(67.0, 32.0));
     assert!(control(&h, "Workspace").is_none());
     assert_eq!(
         (r.workspace.min, r.workspace.height()),
-        (pos2(16.0, 28.0), 52.0)
+        (pos2(10.0, 28.0), 52.0)
     );
     assert!(control(&h, VIEW).is_some());
-    assert_eq!(r.actions.right(), 818.0);
+    assert_eq!(r.actions.right(), 824.0);
 
     toolbox(&mut h);
     let toolbox = panel(&h, Panel::Toolbox).unwrap();
-    assert_eq!((toolbox.min, toolbox.width()), (pos2(494.0, 92.0), 340.0));
+    assert_eq!((toolbox.min, toolbox.width()), (pos2(484.0, 92.0), 340.0));
     tap(&mut h, "Brush settings");
     assert!(h.state().pad.is_open(Panel::Toolbox) && h.state().pad.is_open(Panel::Brush));
 
@@ -17039,7 +17040,7 @@ fn below_600_points_the_inspector_is_a_sheet() {
             assert_eq!(rect, sheet_panel(&rects), "{size:?}");
         } else {
             assert!(rects.sheet.is_none(), "{size:?}");
-            assert_eq!(rect.right(), rects.screen.right(), "{size:?}");
+            assert_eq!(rect.right(), rects.dock.right(), "{size:?}");
         }
         check_controls(&h, &format!("{size:?}: Attributes"));
     }
@@ -19371,7 +19372,7 @@ fn each_pane_has_a_bar_below_it_that_changes_its_height() {
     assert_eq!(attributes.top(), layers.bottom() + BAR);
     assert_eq!(
         (attributes.left(), attributes.right()),
-        (layers.left(), 1194.0)
+        (layers.left(), 1194.0 - 10.0)
     );
 
     // The last pane has a bar too, at the bottom of the dock.
@@ -19788,9 +19789,9 @@ fn the_dock_stays_at_the_edge_of_the_screen_while_it_slides_in() {
     for _ in 0..60 {
         h.step();
         if let Some(dock) = h.state().pad.dock_ui.rect {
-            // The spring of the slide overshoots, and the dock does not
-            // leave the edge, so its corners there stay square.
-            assert!(dock.right() >= 1194.0, "{dock:?}");
+            // The spring of the slide overshoots, and the dock keeps its
+            // right side.
+            assert!(dock.right() >= 1194.0 - 10.0, "{dock:?}");
             shown += 1;
         }
     }
@@ -20090,8 +20091,8 @@ fn the_readout_shows_the_place_and_a_scale_bar_with_a_round_distance() {
             miles.ends_with(" mi") || miles.ends_with(" ft"),
             "{what}: {miles}"
         );
-        // The readout is at the lower left of the canvas, at the right of
-        // the tool column.
+        // The readout is at the lower left of the canvas, below the tool
+        // column.
         // A compact screen has the scale bar on the canvas, and no readout
         // card.
         let r = h.state().pad.rects.unwrap();
@@ -20099,7 +20100,7 @@ fn the_readout_shows_the_place_and_a_scale_bar_with_a_round_distance() {
             true => assert_eq!(r.readout, None, "{what}"),
             false => {
                 let readout = r.readout.unwrap();
-                assert_eq!(readout.left(), r.tools.right() + 16.0, "{what}");
+                assert_eq!(readout.left(), r.tools.left(), "{what}");
                 assert_eq!(readout.bottom(), size.1 - 20.0 - 8.0, "{what}");
             }
         }
@@ -25569,5 +25570,21 @@ fn manual_color_picker_pictures() {
         scroll_to(&mut h, HILLSHADE_COLOR);
         tap(&mut h, HILLSHADE_COLOR);
         screenshot::save(&mut h, &format!("color-picker-{tag}"));
+    }
+}
+
+/// The floating chrome with the tallest tool column, the Terrain brush with
+/// its sliders, on the two boards.
+#[test]
+fn manual_screenshots_of_the_floating_chrome() {
+    for (size, name) in [(BOARDS[0], "landscape"), (BOARDS[1], "portrait")] {
+        let mut h = pad(size);
+        quick_tap(&mut h, TERRAIN);
+        open_panel(&mut h, "Layers");
+        h.run_steps(3);
+        screenshot::save(&mut h, &format!("float-brush-{name}"));
+        h.state_mut().pad.docks.world.collapsed = true;
+        h.run_steps(60);
+        screenshot::save(&mut h, &format!("float-hidden-dock-{name}"));
     }
 }
