@@ -159,6 +159,7 @@ def globe(col, size, lon0, lat0, graticule=True):
 
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "."
+    os.makedirs(out, exist_ok=True)
     col, h = colored()
     if os.environ.get("THUMB"):
         # A card of the start screen: a small globe of another world.
