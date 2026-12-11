@@ -1,0 +1,236 @@
+/* The desktop design system of Vale. The app draws all of its UI, so it looks the same on macOS, Windows, and Linux.
+   Only the window controls and the place of the menus change with the platform. */
+@font-face { font-family: "Plex"; src: url(fonts/IBMPlexSans-Regular.woff2); font-weight: 400; }
+@font-face { font-family: "Plex"; src: url(fonts/IBMPlexSans-Medium.woff2); font-weight: 500; }
+@font-face { font-family: "Plex"; src: url(fonts/IBMPlexSans-SemiBold.woff2); font-weight: 600; }
+@font-face { font-family: "PlexMono"; src: url(fonts/IBMPlexMono-Regular.woff2); }
+
+:root {
+  /* Surfaces, from the back to the front. */
+  --canvas: #111213;
+  --chrome: #18191b;
+  --panel: #1e1f22;
+  --raised: #26272b;
+  --control: #2d2e32;
+  --control-hi: #37383d;
+  --field: #141517;
+  --line: #2b2c30;
+  --line-soft: #242528;
+  --line-hard: #0b0b0c;
+  /* Text. */
+  --t1: #e3e4e6;
+  --t2: #a2a5ab;
+  --t3: #6d7077;
+  --t4: #4b4e54;
+  /* One accent, for the active tool, the selection, and the focus. */
+  --accent: #3c8cf4;
+  --accent-t: #7fb3ff;
+  --accent-bg: rgba(60, 140, 244, .16);
+  --accent-line: rgba(60, 140, 244, .55);
+  --warn: #e3a13b;
+  --ok: #57b27a;
+  --font: "Plex", system-ui, sans-serif;
+  --mono: "PlexMono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #000; }
+body { font: 400 12px/16px var(--font); color: var(--t1); -webkit-font-smoothing: antialiased; overflow: hidden; font-feature-settings: "tnum" 1; }
+.win { position: absolute; inset: 0; background: var(--panel); overflow: hidden; }
+.abs { position: absolute; }
+.flex { display: flex; align-items: center; }
+.col { display: flex; flex-direction: column; }
+.grow { flex: 1; min-width: 0; }
+.t2 { color: var(--t2); } .t3 { color: var(--t3); } .t4 { color: var(--t4); }
+.mono { font-family: var(--mono); font-size: 11px; }
+
+/* Icons: 16 px, a stroke of 1.25 px. */
+svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; flex: none; display: block; }
+svg.i .f { fill: currentColor; stroke: none; }
+svg.i.sm { width: 12px; height: 12px; stroke-width: 1.5; }
+svg.g { width: 28px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; display: block; }
+svg.g .sea { stroke: #4f86b8; stroke-dasharray: 2 2; stroke-width: 1; }
+svg.g .land { fill: currentColor; fill-opacity: .14; }
+
+/* Title bar: 38 px. */
+.titlebar { position: absolute; left: 0; right: 0; top: 0; height: 38px; background: var(--chrome); border-bottom: 1px solid var(--line-hard); display: flex; align-items: center; z-index: 10; }
+.lights { display: flex; gap: 8px; padding: 0 16px 0 14px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; box-shadow: inset 0 0 0 .5px rgba(0,0,0,.25); }
+.lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
+.winctl { display: flex; height: 100%; margin-left: 6px; }
+.winctl span { width: 46px; display: flex; align-items: center; justify-content: center; color: var(--t2); }
+.winctl.gnome { gap: 10px; padding: 0 12px 0 8px; }
+.winctl.gnome span { width: 22px; height: 22px; border-radius: 50%; background: var(--control); }
+.menus { display: flex; height: 100%; padding-left: 4px; }
+.menus span { padding: 0 8px; display: flex; align-items: center; color: var(--t1); }
+.menus span.on { background: var(--control-hi); }
+.appmark { width: 18px; height: 18px; margin: 0 6px 0 12px; }
+.doc { display: flex; align-items: center; gap: 8px; padding: 0 10px; }
+.doc b { font-weight: 500; }
+.doc .state { color: var(--t3); }
+.spaces { display: flex; height: 100%; margin-left: 4px; }
+.spaces span { display: flex; align-items: center; gap: 7px; padding: 0 12px; color: var(--t2); position: relative; font-weight: 500; }
+.spaces span.on { color: var(--t1); }
+.spaces span.on::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px; background: var(--accent); border-radius: 1px 1px 0 0; }
+.tbtn { width: 28px; height: 26px; border-radius: 4px; display: flex; align-items: center; justify-content: center; color: var(--t2); flex: none; }
+.tbtn.on { color: var(--t1); background: var(--control); }
+.tbtn.acc { color: var(--accent-t); }
+.tbtn.wide { width: auto; padding: 0 8px; gap: 6px; }
+.tsep { width: 1px; height: 18px; background: var(--line); margin: 0 6px; flex: none; }
+
+/* Options bar of the active tool: 36 px. */
+.options { position: absolute; left: 0; right: 0; top: 38px; height: 36px; background: var(--panel); border-bottom: 1px solid var(--line-hard); display: flex; align-items: center; gap: 6px; padding: 0 10px 0 8px; z-index: 9; white-space: nowrap; }
+.toolname { display: flex; align-items: center; gap: 7px; padding: 0 10px 0 4px; font-weight: 500; }
+.osep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; flex: none; }
+
+/* Controls. */
+.btn { height: 22px; padding: 0 9px; border-radius: 4px; background: var(--control); color: var(--t1); display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.btn.ghost { background: none; color: var(--t2); }
+.btn.primary { background: var(--accent); color: #fff; font-weight: 500; }
+.btn.icon { width: 24px; padding: 0; justify-content: center; }
+.btn.on { background: var(--accent-bg); color: var(--accent-t); box-shadow: inset 0 0 0 1px var(--accent-line); }
+.drop { height: 22px; padding: 0 6px 0 8px; border-radius: 4px; background: var(--control); display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.drop .cv { color: var(--t3); margin-left: 2px; }
+.drop.big { height: 26px; padding-left: 6px; }
+/* A number field that scrubs: drag sideways to change it, click to type. Its fill shows the place in the range. */
+.num { position: relative; height: 22px; border-radius: 4px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); display: inline-flex; align-items: center; padding: 0 7px; gap: 8px; overflow: hidden; flex: none; }
+.num::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--v, 0%); background: rgba(255,255,255,.075); }
+.num > * { position: relative; }
+.num .k { color: var(--t3); }
+.num .v { margin-left: auto; }
+.num .u { color: var(--t3); margin-left: -5px; }
+.num.focus { box-shadow: inset 0 0 0 1px var(--accent); }
+.seg { display: inline-flex; height: 22px; border-radius: 4px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); padding: 2px; gap: 2px; flex: none; }
+.seg span { display: flex; align-items: center; justify-content: center; gap: 5px; padding: 0 8px; border-radius: 3px; color: var(--t2); }
+.seg span.on { background: var(--control-hi); color: var(--t1); }
+.seg.fill { display: flex; } .seg.fill span { flex: 1; }
+.chk { width: 13px; height: 13px; border-radius: 3px; background: var(--field); box-shadow: inset 0 0 0 1px #45474d; flex: none; position: relative; }
+.chk.on { background: var(--accent); box-shadow: none; }
+.chk.on::after { content: ""; position: absolute; left: 4px; top: 1.5px; width: 3.5px; height: 7px; border: solid #fff; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.tog { width: 24px; height: 14px; border-radius: 7px; background: #3a3b40; position: relative; flex: none; }
+.tog::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: #9a9ca1; }
+.tog.on { background: var(--accent); } .tog.on::after { left: 12px; background: #fff; }
+.swatch { width: 22px; height: 16px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.12); flex: none; }
+.text { height: 22px; border-radius: 4px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); display: flex; align-items: center; padding: 0 7px; flex: 1; min-width: 0; }
+.search { height: 22px; border-radius: 4px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); display: flex; align-items: center; gap: 6px; padding: 0 6px; color: var(--t3); }
+
+/* Tool rail: 40 px. */
+.rail { position: absolute; left: 0; top: 74px; bottom: 24px; width: 40px; background: var(--chrome); border-right: 1px solid var(--line-hard); display: flex; flex-direction: column; align-items: center; padding: 6px 0; gap: 2px; z-index: 8; }
+.rail .tool { width: 30px; height: 30px; border-radius: 5px; display: flex; align-items: center; justify-content: center; color: var(--t2); position: relative; }
+.rail .tool.on { background: var(--accent-bg); color: var(--accent-t); box-shadow: inset 0 0 0 1px var(--accent-line); }
+.rail .tool.more::after { content: ""; position: absolute; right: 3px; bottom: 3px; border: 2.5px solid transparent; border-right-color: currentColor; border-bottom-color: currentColor; opacity: .7; }
+.rail .tool.dim { color: var(--t4); }
+.rail hr { width: 20px; border: 0; height: 1px; background: var(--line); margin: 5px 0; }
+
+/* Canvas. */
+.canvas { position: absolute; background: var(--canvas); overflow: hidden; }
+.canvas img.globe { position: absolute; }
+.cursor { position: absolute; border-radius: 50%; border: 1px solid rgba(255,255,255,.92); box-shadow: 0 0 0 1px rgba(0,0,0,.4); }
+.cursor .inner { position: absolute; border-radius: 50%; border: 1px dashed rgba(255,255,255,.6); }
+.cursor .x { position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; background: linear-gradient(#fff, #fff) center/1px 9px no-repeat, linear-gradient(#fff, #fff) center/9px 1px no-repeat; filter: drop-shadow(0 0 1px #000); }
+/* The compass and the zoom, at the upper right of the canvas. */
+.nav { position: absolute; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.compass { width: 52px; height: 52px; border-radius: 50%; background: rgba(24,25,27,.86); box-shadow: inset 0 0 0 1px var(--line), 0 2px 8px rgba(0,0,0,.4); position: relative; }
+.zoom { width: 26px; border-radius: 5px; background: rgba(24,25,27,.86); box-shadow: inset 0 0 0 1px var(--line); display: flex; flex-direction: column; align-items: center; color: var(--t2); }
+.zoom span { height: 26px; display: flex; align-items: center; justify-content: center; }
+.zoom hr { width: 14px; border: 0; height: 1px; background: var(--line); margin: 0; }
+/* The scale bar of the map, in the style of a printed map. */
+.scale { position: absolute; font-size: 10px; color: var(--t2); }
+.scale .bar { display: flex; height: 5px; margin: 3px 0 2px; box-shadow: 0 0 0 1px rgba(230,230,230,.85); }
+.scale .bar i { flex: 1; background: rgba(230,230,230,.85); } .scale .bar i:nth-child(even) { background: rgba(0,0,0,.6); }
+.scale .ticks { display: flex; justify-content: space-between; }
+
+/* Dock at the right. */
+.dock { position: absolute; right: 0; top: 74px; bottom: 24px; width: 316px; background: var(--panel); border-left: 1px solid var(--line-hard); display: flex; flex-direction: column; z-index: 8; }
+.pane { display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid var(--line-hard); }
+.tabs { height: 30px; display: flex; align-items: stretch; background: var(--chrome); border-bottom: 1px solid var(--line-hard); padding-right: 4px; flex: none; }
+.tabs span { display: flex; align-items: center; padding: 0 12px; color: var(--t3); font-weight: 500; border-right: 1px solid var(--line-hard); }
+.tabs span.on { background: var(--panel); color: var(--t1); margin-bottom: -1px; }
+.tabs .act { margin-left: auto; display: flex; align-items: center; gap: 0; border: 0; padding: 0; }
+.tabs .act .tbtn { width: 24px; height: 24px; }
+.phead { display: flex; align-items: center; gap: 8px; padding: 8px 12px 6px; }
+.phead .kind { width: 26px; height: 26px; border-radius: 5px; background: var(--raised); display: flex; align-items: center; justify-content: center; color: var(--t2); }
+.phead b { font-weight: 500; font-size: 13px; }
+
+/* Layer list. */
+.list { padding: 4px 0; }
+.lrow { height: 26px; display: flex; align-items: center; padding: 0 8px 0 0; gap: 6px; position: relative; }
+.lrow .eye { width: 26px; display: flex; justify-content: center; color: var(--t3); flex: none; }
+.lrow .eye.off { color: var(--t4); }
+.lrow .tw { width: 12px; color: var(--t3); flex: none; display: flex; justify-content: center; }
+.lrow .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lrow .meta { color: var(--t3); font-size: 11px; }
+.lrow.grp .nm { font-weight: 500; color: var(--t1); }
+.lrow.off .nm { color: var(--t3); }
+.lrow.sel { background: var(--accent-bg); }
+.lrow.sel::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--accent); }
+.lrow .thumb { width: 26px; height: 18px; border-radius: 2px; flex: none; background-size: cover; background-position: center; box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); }
+.lrow .sym { width: 26px; height: 18px; flex: none; display: flex; align-items: center; justify-content: center; }
+.lrow .ind { width: 14px; flex: none; }
+.lfoot { height: 30px; display: flex; align-items: center; gap: 2px; padding: 0 6px; border-top: 1px solid var(--line-soft); color: var(--t2); flex: none; }
+
+/* Property sections. */
+.sec { border-top: 1px solid var(--line-soft); }
+.sec > h3 { margin: 0; height: 30px; display: flex; align-items: center; gap: 6px; padding: 0 10px 0 8px; font-size: 12px; font-weight: 600; color: var(--t1); }
+.sec > h3 .cv { color: var(--t3); }
+.sec > h3 .r { margin-left: auto; display: flex; align-items: center; gap: 6px; font-weight: 400; color: var(--t2); }
+.sec .body { padding: 0 12px 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.prow { display: grid; grid-template-columns: 76px 1fr; align-items: center; gap: 8px; min-height: 22px; }
+.prow > label { color: var(--t2); white-space: nowrap; }
+.prow > div { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.prow .num { flex: 1; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+
+/* Color stops of a raster. */
+.stops { position: relative; height: 40px; margin: 2px 0 0; }
+.stops .ramp { position: absolute; left: 0; right: 0; top: 0; height: 18px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); }
+.stops .hist { position: absolute; left: 0; right: 0; top: 0; height: 18px; }
+.stops .st { position: absolute; top: 20px; width: 9px; height: 11px; margin-left: -4.5px; }
+.stops .st::before { content: ""; position: absolute; left: 0; top: 3px; width: 9px; height: 8px; border-radius: 1.5px; background: var(--c); box-shadow: 0 0 0 1px #0d0d0e, inset 0 0 0 1px rgba(255,255,255,.25); }
+.stops .st::after { content: ""; position: absolute; left: 2px; top: 0; border: 2.5px solid transparent; border-bottom: 3px solid #a7a9ad; border-top: 0; }
+.stops .st.on::before { box-shadow: 0 0 0 1px #0d0d0e, 0 0 0 2.5px var(--accent); }
+.stops .lab { position: absolute; top: 31px; font-size: 10px; color: var(--t3); transform: translateX(-50%); }
+
+/* Status bar: 24 px. */
+.status { position: absolute; left: 0; right: 0; bottom: 0; height: 24px; background: var(--chrome); border-top: 1px solid var(--line-hard); display: flex; align-items: center; font-size: 11px; color: var(--t3); z-index: 10; }
+.status > span { padding: 0 10px; height: 100%; display: flex; align-items: center; gap: 6px; border-right: 1px solid var(--line-soft); white-space: nowrap; }
+.status > span.nb { border: 0; }
+.status b { font-weight: 400; color: var(--t2); }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+
+/* Popover and menu. */
+.popover { position: absolute; background: var(--raised); border-radius: 6px; box-shadow: 0 0 0 1px #000, inset 0 0 0 1px rgba(255,255,255,.06), 0 16px 40px rgba(0,0,0,.55); z-index: 30; }
+.popover .arrow { position: absolute; top: -6px; width: 12px; height: 12px; background: var(--raised); transform: rotate(45deg); box-shadow: -1px -1px 0 #000; }
+.menu { position: absolute; background: var(--raised); border-radius: 6px; padding: 4px; box-shadow: 0 0 0 1px #000, inset 0 0 0 1px rgba(255,255,255,.06), 0 16px 40px rgba(0,0,0,.55); z-index: 30; min-width: 210px; }
+.menu .mi { height: 24px; padding: 0 10px 0 26px; border-radius: 4px; display: flex; align-items: center; gap: 8px; position: relative; white-space: nowrap; }
+.menu .mi.on { background: var(--accent); color: #fff; }
+.menu .mi .key { margin-left: auto; padding-left: 24px; color: var(--t3); }
+.menu .mi.on .key { color: rgba(255,255,255,.8); }
+.menu .mi .ico { position: absolute; left: 6px; color: var(--t2); }
+.menu .mi.dis { color: var(--t4); }
+.menu .ms { height: 1px; background: var(--line); margin: 4px 0; }
+.menu .mh { padding: 6px 10px 3px; color: var(--t3); font-size: 11px; font-weight: 500; }
+
+/* Table. */
+.table { position: absolute; background: var(--panel); border-top: 1px solid var(--line-hard); display: flex; flex-direction: column; }
+.trow { display: grid; height: 24px; align-items: center; border-bottom: 1px solid var(--line-soft); }
+.trow > span { padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-right: 1px solid var(--line-soft); height: 100%; display: flex; align-items: center; }
+.trow.head { background: var(--chrome); color: var(--t2); font-weight: 500; height: 26px; }
+.trow.sel { background: var(--accent-bg); }
+.trow .n { justify-content: flex-end; }
+
+/* Map labels drawn by the app over the canvas. */
+.labels { position: absolute; inset: 0; pointer-events: none; }
+.plabel { position: absolute; font-size: 10.5px; color: #f4f1ea; white-space: nowrap; text-shadow: 0 0 2px #1b1c1e, 0 0 2px #1b1c1e, 0 0 3px #1b1c1e; }
+.plabel.cap { font-weight: 600; font-size: 11.5px; }
+.rlabel { position: absolute; transform: translate(-50%, -50%); font-size: 11px; font-weight: 500; letter-spacing: .22em; text-transform: uppercase; color: rgba(40, 30, 22, .78); white-space: nowrap; text-shadow: 0 0 3px rgba(245, 238, 220, .55); }
+
+/* The list of the brush modes. */
+.modes .mcol { width: 172px; padding: 0 4px; }
+.modes .mh { padding: 6px 8px 4px; color: var(--t3); font-size: 11px; font-weight: 500; }
+.modes .mrow { height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 4px; border-radius: 4px; color: var(--t1); }
+.modes .mrow svg { color: var(--t2); }
+.modes .mrow.on { background: var(--accent); color: #fff; }
+.modes .mrow.on svg { color: #fff; }
+.modes .mrow.on svg .sea { stroke: #cfe3ff; }
+.modes .mrow .key { margin-left: auto; color: var(--t3); font-size: 11px; }
+.modes .vline { width: 1px; align-self: stretch; background: var(--line); margin: 6px 2px; }
