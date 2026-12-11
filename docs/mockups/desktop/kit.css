@@ -425,3 +425,42 @@ body { font-variant-numeric: tabular-nums; }
 .modes2 .mcols { grid-template-columns: 1fr 2fr 1fr; gap: 14px; margin-top: 8px; }
 .modes2 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
 .modes2 .mrow { padding-right: 4px; }
+
+/* One material for the whole UI. A slab is the frosted glass of the docks and strips: the canvas runs under it, and it
+   keeps the rim light of the glass, but its tone is so dense that it reads as a calm surface for dense settings. */
+.tbar.clear { background: transparent; border: 0; }
+.slab { position: absolute; border-radius: 16px; background: var(--slab); backdrop-filter: blur(40px) saturate(1.2); -webkit-backdrop-filter: blur(40px) saturate(1.2);
+  box-shadow: inset 0 0 0 .75px var(--glass-rim), inset 0 1px 0 rgba(255,255,255,.07), 0 10px 30px rgba(0,0,0,.28); display: flex; flex-direction: column; overflow: hidden; z-index: 5; }
+.t-stone { --slab: rgba(30, 30, 27, .92); }
+.t-fog { --slab: rgba(246, 245, 242, .92); }
+.t-fog .slab { box-shadow: inset 0 0 0 .75px rgba(0,0,0,.06), inset 0 1px 0 #fff, 0 8px 26px rgba(0,0,0,.08); }
+.slab .dh { height: 40px; padding: 0 8px; }
+.slab .dh.foot { border-top: 1px solid var(--div); }
+.slab .dt { height: 26px; border-radius: 999px; padding: 0 11px; }
+.slab .dt.on { background: var(--field); }
+.group { margin: 0 8px 10px; border-radius: 12px; background: var(--field); overflow: visible; }
+.vrow { position: relative; height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 12px; }
+.vrow + .vrow { box-shadow: inset 0 1px 0 var(--div); }
+.vrow .vl { color: var(--t2); display: flex; align-items: center; gap: 6px; }
+.vrow .vv { margin-left: auto; color: var(--t1); font-weight: 500; }
+.vrow.drag { background: var(--sel-soft); border-radius: 12px; box-shadow: none; }
+.vrow.drag + .vrow { box-shadow: none; }
+.vrow.drag .vv { color: var(--t1); }
+.ruler { position: absolute; height: 52px; border-radius: 16px; z-index: 30; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+.ruler b { font-weight: 600; font-size: 13px; }
+.ruler .rk { position: relative; width: 100%; height: 12px; }
+.ruler .rk i { position: absolute; bottom: 0; width: 1px; background: var(--t1); }
+.ruler .rk .nd { position: absolute; left: 50%; bottom: -2px; width: 2px; height: 16px; margin-left: -1px; border-radius: 1px; background: var(--sel); box-shadow: 0 0 0 1px var(--sel-halo); }
+.sep2 { width: 20px; height: 1px; background: var(--glass-rim); opacity: .5; margin: 4px auto; flex: none; }
+.sep2.h, .strip2 .sep2, .set2 .sep2 { width: 1px; height: 20px; margin: 0 4px; }
+.rail2 { width: 46px; padding: 5px 0; border-radius: 23px; display: flex; flex-direction: column; align-items: center; gap: 1px; }
+.set2 { height: 42px; padding: 0 5px 0 4px; gap: 6px; border-radius: 21px; }
+.set2 .pick, .strip2 .pick { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 6px 0 6px; }
+.set2 .pick b, .strip2 .pick b { font-weight: 600; }
+.set2 .pick svg.g, .strip2 .pick svg.g { width: 26px; height: 17px; }
+.chipv { height: 30px; border-radius: 999px; padding: 0 12px; display: flex; align-items: center; gap: 8px; background: rgba(255,255,255,.07); white-space: nowrap; }
+.t-fog .chipv { background: rgba(0,0,0,.05); }
+.chipv span { color: var(--t2); } .chipv b { font-weight: 500; }
+.strip2 { height: 44px; padding: 0 6px; gap: 2px; flex-direction: row; border-radius: 16px; }
+.strip2 .ib { border-radius: 999px; }
+.strip2 .chipv, .strip2 .ud { background: var(--field); }

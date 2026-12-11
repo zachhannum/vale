@@ -15,34 +15,71 @@ function toolCard(cx, top) {
     </div></div>`;
 }
 
+/* The value control: a calm row with a label and a value, and no track. Drag the row sideways to change the value,
+   or click the value to type. While a drag is on, a ruler grows out of the row, with the scale moving under a fixed needle. */
+function vrow(label, val, opts = {}) {
+  return `<div class="vrow${opts.drag ? " drag" : ""}"><span class="vl">${opts.icon || ""}${label}</span><span class="vv">${val}</span>${opts.menu ? `<span class="t3">${ic("down", "sm")}</span>` : ""}</div>`;
+}
+function ruler(val, frac) {
+  // The scale moves, and the needle stays at the middle. frac is where the value lies in its range.
+  const ticks = [];
+  for (let i = -40; i <= 40; i++) { const x = 50 + i * 2.6 - ((frac * 100) % 2.6); if (x < 4 || x > 96) continue; ticks.push(`<i style="left:${x}%;height:${i % 5 ? 5 : 10}px;opacity:${1 - Math.abs(x - 50) / 55}"></i>`); }
+  return `<div class="glass ruler"><b>${val}</b><div class="rk">${ticks.join("")}<span class="nd"></span></div></div>`;
+}
+const TOOLS = Q.get("tools") || "rail";
+const TOOL_LIST = ["hand", "|", "sculpt*!", "|", "line", "polygon*", "point", "|", "select", "vertex", "split", "|", "measure"];
+const toolBtns = list => list.map(t => t === "|" ? '<span class="sep2"></span>' : `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`).join("");
+function settingsRow() {
+  return `<span class="pick">${gl("Mountains")}<b>Mountains</b><span class="t2">${ic("down", "sm")}</span></span>
+    <span class="ud"><span class="on">${glyphUD(1)}</span><span>${glyphUD(0)}</span></span>
+    <span class="chipv"><span>Size</span><b>420 km</b></span><span class="chipv"><span>Hardness</span><b>30%</b></span><span class="chipv"><span>Flow</span><b>55%</b></span>`;
+}
+
 function screen() {
-  const TB = 40, LW = 248, RW = 300, RX = 1440 - RW;
-  const cx = (LW + RX) / 2, cy = TB + 450, r = 372;
+  // The canvas fills the window. The docks are inset panels of the same material as the glass.
+  const TB = 40, M = 8, LW = 248, RW = 300, RX = 1440 - RW - M;
+  const left = M + LW + M, right = RX - M;
+  const top = TOOLS === "strip" ? TB + M + 44 + M : TB;
+  const cx = (left + right) / 2 + (TOOLS === "rail" ? 26 : 0), cy = top + (900 - top) / 2 + 4, r = Math.min(372, (900 - top) / 2 - 16);
   const brush = { x: cx - 92, y: cy - 166, r: 54 };
+  let tools = "";
+  if (TOOLS === "rail") {
+    const ry = TB + 10;
+    tools = `<div class="glass rail2" style="left:${left + 4}px;top:${ry}px">${toolBtns(TOOL_LIST)}<span class="sep2"></span>${toolBtns(["undo", "redo"])}</div>
+      <div class="glass flex set2" style="left:${left + 4 + 52}px;top:${ry + 82}px">${settingsRow()}</div>`;
+  } else if (TOOLS === "strip") {
+    tools = `<div class="slab flex strip2" style="left:${left}px;right:${1440 - right}px;top:${TB + M}px">${toolBtns(TOOL_LIST)}<span class="grow"></span>${settingsRow().replace(gl("Mountains"), "")}</div>`;
+  } else {
+    tools = toolCard(cx, TB + 10);
+  }
   W.innerHTML = `
   <img src="assets/world-globe.png" style="position:absolute;left:${cx - r}px;top:${cy - r}px;width:${2 * r}px;height:${2 * r}px;border-radius:50%;box-shadow:0 30px 90px rgba(0,0,0,${THEME === "fog" ? .16 : .5})">
   <div class="labels">${mapLabels(cx, cy, r, [{ x: brush.x - brush.r, y: brush.y - brush.r, w: brush.r * 2, h: brush.r * 2 }])}</div>
   <div class="cursor" style="left:${brush.x - brush.r}px;top:${brush.y - brush.r}px;width:${brush.r * 2}px;height:${brush.r * 2}px"><div class="in" style="inset:${brush.r * .3}px"></div><div class="x"></div></div>
-  ${toolCard(cx, TB + 10)}
-  <div class="glass flex" style="left:${RX - 12}px;transform:translateX(-100%);bottom:12px;height:36px;padding:0 4px;gap:0">
-    <span class="ib sm on">${ic("globe")}</span><span class="ib sm">${ic("flat")}</span><span class="vsep gl"></span><span class="ib sm">${ic("minus")}</span><span class="ib sm">${ic("plus")}</span>
+  ${tools}
+  <div class="glass flex" style="left:${right - 4}px;transform:translateX(-100%);bottom:${M + 4}px;height:36px;padding:0 4px;gap:0">
+    <span class="ib sm on">${ic("globe")}</span><span class="ib sm">${ic("flat")}</span><span class="sep2 h"></span><span class="ib sm">${ic("minus")}</span><span class="ib sm">${ic("plus")}</span>
   </div>
-  ${titlebar("world")}
-  <div class="dock" style="left:0;top:${TB}px;width:${LW}px;border-right:1px solid var(--line-hard)">
+  ${titlebar("world").replace('class="tbar"', 'class="tbar clear"').replace('<span class="grow"></span>', `<span class="grow"></span>${TOOLS === "strip" ? `<span class="ib sm">${ic("undo")}</span><span class="ib sm">${ic("redo")}</span>` : ""}`)}
+  <div class="slab dock2" style="left:${M}px;top:${TB}px;bottom:${M}px;width:${LW}px">
     <div class="dh"><span class="dt on">Layers</span><span class="grow"></span><span class="coll">All layers${ic("down", "sm")}</span></div>
     <div style="padding:2px 0">${layerRows()}</div>
   </div>
-  <div class="dock" style="left:${RX}px;top:${TB}px;width:${RW}px;border-left:1px solid var(--line-hard)">
-    <div class="dp brushp">
-      <div class="dh"><span class="dt on">Mountains</span></div>
-      <div class="sect">${bar("Relief", 62, "3,800 m")}${bar("Plateau", 20, "20%")}${bar("Basins", 35, "35%")}${bar("Valleys", 58, "58%")}${bar("Variance", 44, "44%")}</div>
-      <div class="sect"><div class="sh">Limits</div>${limits()}</div>
-      <div class="sect"><div class="sh">Pen pressure</div><div class="seg"><span class="on">Size</span><span>Flow</span><span>Off</span></div></div>
-      <div class="disc">${ic("right", "sm")}<span>Climate</span><span class="grow"></span><span class="t3">World</span></div>
-    </div>
+  <div class="slab dock2" style="left:${RX}px;top:${TB}px;bottom:${M}px;width:${RW}px">
+    <div class="dh"><span class="dt on">Mountains</span></div>
+    <div class="group">${vrow("Relief", "3,800 m", { drag: location.hash === "#scrub" })}${vrow("Plateau", "20%")}${vrow("Basins", "35%")}${vrow("Valleys", "58%")}${vrow("Variance", "44%")}</div>
+    <div class="group">${vrow("Floor", "Off")}${vrow("Ceiling", "4,500 m")}</div>
+    <div class="group">${vrow("Pen pressure", "Size", { menu: 1 })}${vrow("Climate", "W 52°")}</div>
     <div class="grow"></div>
-    <div class="dp"><div class="dh"><span class="dt on">Style</span><span class="dt">Layer</span><span class="dt">Attributes</span><span class="grow"></span><span class="t3" style="padding-right:8px">${ic("up", "sm")}</span></div></div>
+    <div class="dh foot"><span class="dt on">Style</span><span class="dt">Layer</span><span class="dt">Attributes</span><span class="grow"></span><span class="t3" style="padding-right:8px">${ic("up", "sm")}</span></div>
   </div>`;
+  // The settings capsule of the rail sits level with the active tool.
+  const on = W.querySelector(".rail2 .ib.on"), set = W.querySelector(".set2");
+  if (on && set) { const b = on.getBoundingClientRect(); set.style.top = `${b.top + b.height / 2 - 21}px`; }
+  // While Relief is dragged, its ruler grows out of the row.
+  const rel = W.querySelector(".vrow.drag");
+  if (rel) { const b = rel.getBoundingClientRect();
+    W.insertAdjacentHTML("beforeend", ruler("3,800 m", .62).replace('class="glass ruler"', `class="glass ruler" style="left:${b.left - 16}px;top:${b.bottom + 6}px;width:${b.width + 32}px"`)); }
 }
 
 /* A drag of the Layers panel by its tab. Every drop target shows, and the one under the pointer is lit: a split below the Brush panel. */
@@ -149,5 +186,5 @@ function selectScreen() {
     </div></div>
   </div>`;
 }
-document.fonts.load("italic 15px InstSerif").then(() => document.fonts.load("600 12px Inst")).then(() => ({ "#dock": dockDrag, "#modes": modes, "#select": selectScreen }[location.hash] || screen)());
+document.fonts.load("italic 15px InstSerif").then(() => document.fonts.load("600 12px Inst")).then(() => ({ "#dock": dockDrag, "#modes": modes, "#select": selectScreen, "#scrub": screen }[location.hash] || screen)());
 </script></body></html>
