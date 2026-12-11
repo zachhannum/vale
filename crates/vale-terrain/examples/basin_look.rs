@@ -30,7 +30,9 @@
 //! the ground rise that many meters from the coast over about half the
 //! frame, with four large old valleys to the coast. `PITS` set to 1 counts
 //! the pits and the knobs inside the area, before the stroke as seed 0 and
-//! after it, and saves a picture of them for each seed.
+//! after it, and saves a picture of them for each seed. `BANDS` shows the
+//! land in bands of that many meters, with no hillshade. `CX` and `CY` set
+//! the middle of the picture in km.
 
 use std::path::PathBuf;
 
@@ -206,8 +208,8 @@ fn main() {
     let (w, h) = (360usize, 520usize);
     let px_km = var("PX", 0.11) * size / var("ZOOM", 1.0);
     let (west, north) = (
-        -0.5 * w as f64 * px_km,
-        11.4 * size + 0.5 * h as f64 * px_km,
+        var("CX", 0.0) - 0.5 * w as f64 * px_km,
+        var("CY", 11.4 * size) + 0.5 * h as f64 * px_km,
     );
     let at = |map: &Heightmap, x: usize, y: usize| {
         let p = dir(west + x as f64 * px_km, north - y as f64 * px_km);
@@ -230,6 +232,9 @@ fn main() {
     if gradient {
         eprintln!("ramp: {lo:.0} m to {hi:.0} m");
     }
+    // `BANDS` shows the land in bands of that many meters, with no
+    // hillshade, as the banded view of the app.
+    let bands = var("BANDS", 0.0);
     let draw = |img: &mut RgbImage, map: &Heightmap, ox: u32, oy: u32| {
         let heights: Vec<f64> = (0..w * h).map(|i| at(map, i % w, i / w)).collect();
         for y in 0..h {
@@ -241,7 +246,11 @@ fn main() {
                 let (nx, ny) = (-dx * 8.0, dy * 8.0);
                 let len = (nx * nx + ny * ny + 1.0).sqrt();
                 let light = ((-nx + ny + 1.0) / (len * 3f64.sqrt())).clamp(0.0, 1.0);
-                let (tint, shade) = if gradient && m >= 0.0 {
+                let (tint, shade) = if bands > 0.0 && m >= 0.0 {
+                    let band = ((m / bands).floor() as i64).rem_euclid(2) as f64;
+                    let t = ramp((m - lo) / (hi - lo).max(1.0));
+                    (t.map(|v| 0.5 * v + 60.0 + 110.0 * band), 1.0)
+                } else if gradient && m >= 0.0 {
                     (ramp((m - lo) / (hi - lo).max(1.0)), 1.0)
                 } else {
                     (color(m), 0.55 + 0.6 * light)
@@ -371,7 +380,8 @@ fn main() {
 /// down. Saves a picture of the texels in bands of 10 m at
 /// `target/basin-look/pits-SEED.png`: the streams are blue, the hollows
 /// pink, the larger knobs orange, the pits red, and the knobs of one texel
-/// black.
+/// black. A texel lower than its 4 side neighbors is purple, and a texel
+/// higher than them is green: each shows as a ring in a blended view.
 fn pits(map: &Heightmap, inside: &dyn Fn(f64, f64) -> bool, seed: u32) {
     const NEAR: [(i64, i64); 8] = [
         (1, 0),
@@ -494,7 +504,7 @@ fn pits(map: &Heightmap, inside: &dyn Fn(f64, f64) -> bool, seed: u32) {
     };
     let s = 4u32;
     let mut img = RgbImage::from_pixel(w as u32 * s, h as u32 * s, Rgb([255, 255, 255]));
-    let (mut low, mut high) = (0, 0);
+    let (mut low, mut high, mut low4, mut high4) = (0, 0, 0, 0);
     for &(x, y) in &texels {
         let i = idx(x, y);
         let near = NEAR.map(|(dx, dy)| z[(i as i64 + dy * w as i64 + dx) as usize]);
@@ -502,11 +512,22 @@ fn pits(map: &Heightmap, inside: &dyn Fn(f64, f64) -> bool, seed: u32) {
         let knob = !wet[i] && (z[i] - near.iter().copied().fold(f64::MIN, f64::max)) > 0.5;
         low += usize::from(pit);
         high += usize::from(knob);
+        // A texel lower or higher than its 4 side neighbors shows as a ring
+        // in a view that blends the 4 nearest texels.
+        let side = &near[..4];
+        let ring_low = !wet[i] && side.iter().copied().fold(f64::MAX, f64::min) - z[i] > 0.5;
+        let ring_high = !wet[i] && z[i] - side.iter().copied().fold(f64::MIN, f64::max) > 0.5;
+        low4 += usize::from(ring_low);
+        high4 += usize::from(ring_high);
         let m = z[i] + elevation.min;
         let c = if pit {
             [230, 20, 20]
         } else if knob {
             [0, 0, 0]
+        } else if ring_low {
+            [140, 0, 200]
+        } else if ring_high {
+            [0, 160, 0]
         } else if wet[i] {
             [214, 228, 242]
         } else if water[i] >= 30.0 {
@@ -530,7 +551,8 @@ fn pits(map: &Heightmap, inside: &dyn Fn(f64, f64) -> bool, seed: u32) {
     let [k1, k3, k10] = groups(&height);
     eprintln!(
         "seed {seed}: {} texels, {low} pits, {high} knobs of one texel; \
-         hollows of 1-2, 3-9, 10+ texels: {h1} {h3} {h10}; knobs: {k1} {k3} {k10}",
+         hollows of 1-2, 3-9, 10+ texels: {h1} {h3} {h10}; knobs: {k1} {k3} {k10}; \
+         rings (4 sides) low {low4} high {high4}",
         texels.len()
     );
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
