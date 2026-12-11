@@ -1,0 +1,216 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Vale desktop: three directions</title>
+<link rel="stylesheet" href="common.css">
+<script src="common.js"></script>
+<style>
+.side { position: absolute; top: 52px; bottom: 0; overflow: hidden; }
+.side.left { left: 0; width: 248px; border-right: 1px solid rgba(0,0,0,.6); }
+.side.right { right: 0; width: 300px; border-left: 1px solid rgba(0,0,0,.6); }
+.foot { position: absolute; left: 0; right: 0; bottom: 0; height: 30px; display: flex; align-items: center; gap: 2px; padding: 0 8px; border-top: 1px solid var(--sep); color: var(--text2); }
+.foot .tb { min-width: 26px; height: 22px; }
+.ihead { padding: 10px 14px 8px; display: flex; align-items: center; gap: 10px; }
+.mode-head { display: flex; align-items: center; gap: 10px; padding: 4px 14px 10px; }
+.mode-ico { width: 34px; height: 34px; border-radius: 8px; background: linear-gradient(#3a3a3f, #2c2c30); display: flex; align-items: center; justify-content: center; color: var(--accent); box-shadow: 0 0 0 .5px rgba(255,255,255,.12) inset; }
+/* B */
+.palette { position: absolute; left: 14px; top: 66px; width: 42px; border-radius: 12px; padding: 5px; display: flex; flex-direction: column; gap: 2px; box-shadow: 0 0 0 .5px rgba(255,255,255,.14), 0 10px 30px rgba(0,0,0,.4); }
+.palette .tb { width: 32px; min-width: 32px; height: 32px; padding: 0; }
+.palette hr { border: 0; height: 1px; background: var(--sep2); margin: 3px 4px; }
+.ctx { position: absolute; top: 62px; height: 40px; border-radius: 12px; display: flex; align-items: center; gap: 12px; padding: 0 10px 0 8px; box-shadow: 0 0 0 .5px rgba(255,255,255,.14), 0 10px 30px rgba(0,0,0,.4); }
+.ctx .sl { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text2); }
+.ctx .sl .slider { width: 92px; flex: none; }
+.ctx .sl b { color: var(--text); font-weight: 400; font-variant-numeric: tabular-nums; min-width: 44px; }
+.float { position: absolute; border-radius: 12px; box-shadow: 0 0 0 .5px rgba(255,255,255,.14), 0 10px 30px rgba(0,0,0,.4); overflow: hidden; }
+.ftabs { display: flex; gap: 2px; padding: 8px 8px 6px; align-items: center; }
+/* C */
+.shelf { position: absolute; left: 240px; right: 290px; bottom: 24px; height: 178px; border-top: 1px solid rgba(0,0,0,.6); display: flex; background: #232326; }
+.shelf .col { border-right: 1px solid var(--sep); padding: 10px 12px; }
+.toolgrid { display: grid; grid-template-columns: repeat(2, 32px); gap: 3px; }
+.toolgrid .tb { width: 32px; min-width: 32px; height: 30px; padding: 0; }
+.gal { display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
+.gal .grp { display: flex; align-items: flex-start; gap: 8px; }
+.gal .grp > span { width: 58px; font-size: 11px; font-weight: 600; color: var(--text3); padding-top: 10px; text-align: right; flex: none; }
+.tiles { display: flex; flex-wrap: wrap; gap: 3px; }
+.tile { width: 56px; height: 42px; border-radius: 7px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 10px; color: var(--text2); background: rgba(255,255,255,.04); }
+.tile svg { color: #d4d4d8; }
+.tile.on { background: var(--accent-soft); box-shadow: 0 0 0 1.5px var(--accent) inset; color: var(--text); }
+.tile.on svg { color: var(--accent); }
+.shelf .r { grid-template-columns: 64px 1fr; min-height: 24px; }
+.ramp { height: 18px; border-radius: 4px; background: linear-gradient(90deg, #6f95a8 0 30%, #a9c4c9 30% 34%, #a6b98e 34% 50%, #cfd0a0 50% 64%, #e7d79f 64% 78%, #dba878 78% 90%, #c27a62 90%); border: 1px solid var(--sep2); position: relative; }
+.ramp i { position: absolute; top: 15px; width: 9px; height: 9px; margin-left: -4.5px; background: #ddd; transform: rotate(45deg); border: 1px solid #333; }
+</style></head>
+<body><div class="win" id="w"></div>
+<script>
+const W = document.getElementById("w");
+const which = (location.hash || "#a").slice(1);
+if (location.search.includes("clean")) document.body.classList.add("clean");
+
+function globe(cx, cy, r, bx, by, br) {
+  return `<img class="globe" src="../project/globe.svg" style="left:${cx - r}px;top:${cy - r}px;width:${2 * r}px;height:${2 * r}px">
+  <div class="brush" style="left:${bx - br}px;top:${by - br}px;width:${2 * br}px;height:${2 * br}px"></div>`;
+}
+function layerList(opts = {}) {
+  let h = `<h5><span class="grow">World</span>${ic("down", "s")}</h5>`;
+  for (const l of LAYERS) {
+    h += `<div class="it${l.active ? " sel" : ""}"><span class="ind"></span>${ic(KIND_ICON[l.kind])}<span>${l.name}</span>
+      <span class="eye">${ic(l.hidden ? "eyeOff" : "eye", "s")}</span></div>`;
+  }
+  if (opts.colls) {
+    h += `<h5><span class="grow">Collections</span>${ic("plus", "s")}</h5>
+      <div class="it">${ic("coll")}<span>Politics</span><span class="eye dim">3</span></div>
+      <div class="it">${ic("coll")}<span>Physical</span><span class="eye dim">4</span></div>`;
+  }
+  return h;
+}
+
+/* A: a source list of the layers at the left, the tools in the tool bar, and one inspector at the right. */
+function A() {
+  const tools = [["pan"], ["sculpt"], ["terrain", 1], ["line"], ["polygon"], ["polybrush"], ["point"], ["select"], ["vertex"], ["split"], ["measure"]];
+  W.innerHTML = `
+  <div class="toolbar bar">${lights()}
+    <span class="tb">${ic("sideL")}</span>
+    <div class="title"><b>Kareth</b><span>Edited</span></div>
+    <div style="width:18px"></div>
+    ${seg([ic("globe", "s") + "World", ic("atlas", "s") + "Atlas"], 0, "big")}
+    <div class="grow"></div>
+    <div class="tbgroup">${tools.map(([t, on]) => `<span class="tb${on ? " on" : ""}">${ic(t)}</span>`).join("")}</div>
+    <span class="tb">${ic("snap")}</span>
+    <div class="grow"></div>
+    <span class="tb">${ic("globe")}<svg class="i caret" viewBox="0 0 24 24"><path d="${P.down}"/></svg></span>
+    <span class="tb">${ic("table")}</span>
+    <span class="tb">${ic("share")}</span>
+    <span class="tb on">${ic("sideR")}</span>
+  </div>
+  <div class="side left bar">
+    <div style="padding:10px 12px 0"><div class="search">${ic("search", "s")}Filter layers</div></div>
+    <div class="src">${layerList({ colls: true })}</div>
+    <div class="foot"><span class="tb">${ic("plus")}</span><span class="tb">${ic("minus")}</span><span class="tb">${ic("coll")}</span><div class="grow"></div><span class="tb">${ic("toolbox")}</span></div>
+  </div>
+  <div class="canvas" style="left:248px;right:300px;top:52px;bottom:0">
+    ${globe(446, 430, 340, 330, 330, 58)}
+    <div class="hud glass" style="left:14px;bottom:14px"><span>Lat <b>34°12′ N</b></span><span>Lon <b>48°55′ W</b></span><span>Height <b>2,416 m</b></span></div>
+    <div class="hud glass" style="right:14px;bottom:14px"><span class="scalebar"><i></i>0 — 1,000 km</span><span><b>62%</b></span></div>
+  </div>
+  <div class="side right bar">
+    <div class="ihead">${seg(["Brush", "Layer", "Feature"], 0, "full")}</div>
+    <div class="mode-head"><div class="mode-ico">${ic("mountains", "l")}</div>
+      <div class="grow"><div style="font-weight:600">Mountains</div><div class="dim" style="font-size:11px">Terrain · Height</div></div>
+      ${popup("Mode")}</div>
+    <div class="insp">${mountainSettings()}</div>
+  </div>
+  ${note(1, 562, 58, "All tools in the tool bar. Terrain holds the 30 brush modes.")}
+  ${note(2, 40, 104, "Layers are a source list, as in Finder or Mail.")}
+  ${note(3, 1150, 110, "One inspector with tabs: the tool, the active layer, the selection.")}`;
+}
+
+/* B: the canvas fills the window, and the tools, the options, and the panels float over it. */
+function B() {
+  const tools = ["pan", "-", "sculpt", "terrain", "-", "line", "polygon", "polybrush", "point", "-", "select", "vertex", "split", "-", "measure", "snap"];
+  W.innerHTML = `
+  <div class="canvas" style="inset:0">
+    ${globe(640, 480, 370, 520, 360, 62)}
+  </div>
+  <div class="toolbar" style="background:linear-gradient(rgba(18,19,21,.85),rgba(18,19,21,0));border:0">${lights()}
+    <div class="title"><b>Kareth</b><span>Edited</span></div>
+    <div style="width:10px"></div>
+    ${seg([ic("globe", "s") + "World", ic("atlas", "s") + "Atlas"], 0, "big")}
+    <div class="grow"></div>
+    <span class="tb">${ic("undo")}</span><span class="tb">${ic("redo")}</span><div class="vsep"></div>
+    <span class="tb">${ic("globe")}<svg class="i caret" viewBox="0 0 24 24"><path d="${P.down}"/></svg></span>
+    <span class="tb">${ic("share")}</span><span class="tb on">${ic("sideR")}</span>
+  </div>
+  <div class="palette glass">${tools.map(t => t === "-" ? "<hr>" : `<span class="tb${t === "terrain" ? " on" : ""}">${ic(t)}</span>`).join("")}</div>
+  <div class="ctx glass" style="left:72px">
+    ${popup("Mountains", "mountains")}
+    <div class="vsep"></div>
+    <div class="sl">Size ${slider(38)}<b>420 km</b></div>
+    <div class="sl">Flow ${slider(55)}<b>55%</b></div>
+    <div class="sl">Hardness ${slider(30)}<b>30%</b></div>
+    <span class="tb on" style="height:24px">${ic("pen")}</span>
+    <div class="vsep"></div>
+    <span class="tb hov" style="height:24px;font-size:12px">Mountains options ${ic("down", "s")}</span>
+  </div>
+  <div class="pop glass" style="left:560px;top:110px;width:300px;padding-top:6px"><div class="insp">
+    <div class="sect"><h4>Mountains</h4>
+      ${row("Area", seg(["Add", "Subtract"], 0, "full"))}
+      ${srow("Relief", 62, "3,800 m", true)}${srow("Plateau", 20, "20%", true)}${srow("Basins", 35, "35%", true)}${srow("Valleys", 58, "58%", true)}${srow("Variance", 44, "44%", true)}</div>
+    <div class="sect"><h4>Limits</h4>${row("Ceiling", `<span class="check on"></span><span class="field num">6,000 m</span>`)}</div>
+  </div></div>
+  <div class="float glass" style="right:14px;top:62px;width:276px;bottom:56px">
+    <div class="ftabs">${seg([ic("layers", "s") + "Layers", ic("info", "s") + "Attributes", ic("toolbox", "s") + "Toolbox"], 0, "full")}</div>
+    <div class="src" style="padding-top:0">${layerList()}</div>
+    <div style="border-top:1px solid var(--sep);margin-top:4px" class="insp">
+      <div class="sect"><h4><span class="grow">Height</span><span class="dim" style="font-weight:400">Raster · m</span></h4>
+        ${row("Opacity", slider(100) + '<span class="val">100%</span>')}
+        ${row("Blend", popup("Normal"))}
+        ${row("Show as", seg(["Bands", "Gradient", "Grey"], 0))}
+        ${row("Colors", '<div class="ramp grow"></div>')}
+        ${row("Hillshade", '<span class="switch on"></span>')}
+      </div>
+    </div>
+  </div>
+  <div class="hud glass" style="left:14px;bottom:14px"><span>Lat <b>34°12′ N</b></span><span>Lon <b>48°55′ W</b></span><span>Height <b>2,416 m</b></span></div>
+  <div class="hud glass" style="right:14px;bottom:14px"><span class="scalebar"><i></i>0 — 1,000 km</span><span><b>62%</b></span></div>
+  ${note(1, 66, 420, "A floating tool palette.")}
+  ${note(2, 300, 110, "The context bar holds the common settings. The rest of the mode is in a popover.")}
+  ${note(3, 1000, 520, "Layers, Attributes, and Toolbox share one floating panel.")}`;
+}
+
+/* C: a browser at the left, the inspector at the right, and a tool shelf under the canvas. */
+function C() {
+  const tools = ["pan", "select", "sculpt", "terrain", "line", "polygon", "polybrush", "point", "vertex", "split", "measure", "snap"];
+  const tiles = (g, on) => `<div class="grp"><span>${g}</span><div class="tiles">${MODES[g].map(([n, i]) => `<div class="tile${n === on ? " on" : ""}">${ic(i)}<span>${n}</span></div>`).join("")}</div></div>`;
+  W.innerHTML = `
+  <div class="toolbar bar">${lights()}
+    <span class="tb">${ic("sideL")}</span>
+    <div class="title"><b>Kareth</b><span>Kareth.gpkg — Edited</span></div>
+    <div class="grow"></div>
+    ${seg([ic("globe", "s") + "World", ic("atlas", "s") + "Atlas"], 0, "big")}
+    <div class="grow"></div>
+    ${seg(["Globe", "Flat"], 0)}
+    <span class="tb">${ic("share")}</span><span class="tb on">${ic("bottom")}</span><span class="tb on">${ic("sideR")}</span>
+  </div>
+  <div class="side left bar" style="width:240px;border-right:1px solid rgba(0,0,0,.6)">
+    <div class="src">${layerList({ colls: true })}
+      <h5><span class="grow">Library</span></h5>
+      <div class="it">${ic("style")}<span>Color ramps</span><span class="eye dim">19</span></div>
+      <div class="it">${ic("pts")}<span>Symbols</span><span class="eye dim">12</span></div>
+      <div class="it">${ic("toolbox")}<span>Operations</span></div>
+    </div>
+    <div class="foot"><span class="tb">${ic("plus")}</span><span class="tb">${ic("minus")}</span><div class="grow"></div><div class="search" style="width:130px;height:20px">${ic("search", "s")}Filter</div></div>
+  </div>
+  <div class="canvas" style="left:240px;right:290px;top:52px;bottom:202px">
+    ${globe(455, 330, 300, 350, 250, 52)}
+    <div class="hud glass" style="right:12px;bottom:12px"><span class="scalebar"><i></i>0 — 1,000 km</span></div>
+  </div>
+  <div class="shelf">
+    <div class="col"><div class="toolgrid">${tools.map(t => `<span class="tb${t === "terrain" ? " on" : ""}">${ic(t)}</span>`).join("")}</div></div>
+    <div class="col grow gal">${tiles("Land", "Mountains")}${tiles("Sea floor")}</div>
+    <div class="col" style="width:250px;border:0;padding-top:6px">
+      ${srow("Size", 38, "420 km")}${srow("Flow", 55, "55%")}${srow("Relief", 62, "3,800 m")}${srow("Valleys", 58, "58%")}${row("Area", seg(["Add", "Subtract"], 0, "full"))}
+    </div>
+  </div>
+  <div class="side right bar" style="width:290px;bottom:24px">
+    <div class="ihead"><div class="mode-ico" style="width:28px;height:28px">${ic("height")}</div><div class="grow"><b>Height</b><div class="dim" style="font-size:11px">Raster · 4,096 px faces</div></div></div>
+    <div class="ihead" style="padding-top:0">${seg([ic("style", "s"), ic("info", "s"), ic("coll", "s"), ic("mountains", "s")], 0, "full")}</div>
+    <div class="insp">
+      <div class="sect"><h4>Display</h4>
+        ${row("Show as", seg(["Bands", "Gradient", "Grey"], 0))}
+        ${row("Opacity", slider(100) + '<span class="val">100%</span>')}
+        ${row("Blend", popup("Normal"))}</div>
+      <div class="sect"><h4><span class="grow">Color stops</span>${popup("Hypsometric")}</h4>
+        <div class="ramp" style="margin:6px 4px 14px">${[30, 34, 50, 64, 78, 90].map(x => `<i style="left:${x}%"></i>`).join("")}</div>
+        ${row("Stop", '<span class="field num">1,500 m</span><div class="well"><i style="background:#cfd0a0"></i></div>')}
+        ${row("Band", '<span class="field" style="flex:1">Uplands</span>')}</div>
+      <div class="sect"><h4>Hillshade</h4>
+        ${row("Show", '<span class="switch on"></span>')}
+        ${srow("Opacity", 60, "60%")}${srow("Relief", 40, "×4")}
+        ${row("Light", '<span class="field num">315°</span><span class="field num">45°</span>')}</div>
+    </div>
+  </div>
+  <div class="status"><span>Lat <b>34°12′ N</b></span><span>Lon <b>48°55′ W</b></span><span>Height <b>2,416 m</b></span><div class="grow"></div><span>Labels <b>216</b> placed, <b>40</b> unplaced</span><span>Zoom <b>62%</b></span></div>
+  ${note(1, 560, 640, "A tool shelf under the canvas. Each brush mode is a tile.")}
+  ${note(2, 40, 400, "The browser also holds the library: ramps, symbols, operations.")}
+  ${note(3, 1160, 140, "The inspector always shows the active layer.")}`;
+}
+({ a: A, b: B, c: C })[which]();
+</script></body></html>
