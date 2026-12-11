@@ -312,3 +312,59 @@ body { font-variant-numeric: tabular-nums; }
 .home { margin: 8px; flex: 1; border-radius: 10px; border: 1.5px dashed var(--t4); display: flex; align-items: center; justify-content: center; color: var(--t3); }
 .split { height: 120px; margin: 6px 8px; border-radius: 10px; background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); display: flex; align-items: center; justify-content: center; color: var(--t1); font-weight: 600; }
 .edge { position: absolute; background: var(--accent); opacity: .35; z-index: 9; }
+
+/* The tool card: the tools, and below them the frequent settings of the active tool. */
+.tc { border-radius: 22px; padding: 4px 5px; display: flex; flex-direction: column; }
+.tc .trow1 { height: 38px; gap: 1px; justify-content: center; }
+.tc .trow2 { height: 40px; gap: 6px; padding: 0 3px; border-top: 1px solid rgba(255,255,255,.1); }
+.t-fog .tc .trow2 { border-top-color: rgba(0,0,0,.07); }
+.tc .pick { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 6px 0 4px; }
+.tc .pick b { font-weight: 600; }
+.tc .pick svg.g { width: 26px; height: 17px; }
+.ud { display: flex; padding: 2px; gap: 2px; border-radius: 999px; background: rgba(255,255,255,.07); }
+.ud span { width: 34px; height: 26px; border-radius: 999px; display: flex; align-items: center; justify-content: center; color: var(--t2); }
+.ud span.on { background: rgba(255,255,255,.17); color: var(--t1); }
+.t-fog .ud { background: rgba(0,0,0,.05); } .t-fog .ud span.on { background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+
+/* The amount bar. */
+.bar { position: relative; height: 32px; border-radius: 8px; background: var(--field); overflow: hidden; display: flex; align-items: center; padding: 0 11px; flex: none; }
+.dock .bar { margin-bottom: 6px; }
+.bar.sm { height: 28px; border-radius: 999px; background: rgba(255,255,255,.07); }
+.t-fog .bar.sm { background: rgba(0,0,0,.055); }
+.bar .fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--hover); }
+.t-stone .bar .fill { background: #3b3b35; } .t-fog .bar .fill { background: #d6d5cf; }
+.bar.sm .fill { background: rgba(255,255,255,.15); } .t-fog .bar.sm .fill { background: rgba(0,0,0,.1); }
+.bar .band { position: absolute; top: 0; bottom: 0; background: rgba(255,255,255,.075); }
+.t-fog .bar .band { background: rgba(0,0,0,.045); }
+.bar .scale { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; }
+.bar .scale i { position: absolute; bottom: 0; width: 1px; height: 3px; background: var(--t4); opacity: .7; }
+.bar .scale i.M { height: 5px; }
+.bar .notch { position: absolute; bottom: 0; height: 9px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--t1); opacity: .9; }
+.bar .bl { position: relative; display: flex; align-items: center; gap: 5px; color: var(--t2); }
+.bar .bv { position: relative; margin-left: auto; color: var(--t1); font-weight: 500; }
+.t-fog .glass .bar .bl { color: #4d4b47; }
+
+/* Sections of a dock panel. */
+.sect { padding: 6px 12px 10px; }
+.sect + .sect { border-top: 1px solid var(--div); padding-top: 10px; }
+.sh { color: var(--t2); margin: 0 0 8px; font-weight: 500; }
+.limits .lr2 { position: relative; height: 22px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--edge-2); }
+.limits .out { position: absolute; top: 0; bottom: 0; border-radius: 0 6px 6px 0; background: rgba(0,0,0,.6); }
+.t-fog .limits .out { background: rgba(255,255,255,.7); }
+.limits .brk { position: absolute; top: -4px; bottom: -4px; width: 8px; border: 2px solid var(--t1); box-shadow: 0 0 0 1px rgba(0,0,0,.25); }
+.limits .brk.l { border-right: 0; border-radius: 3px 0 0 3px; } .limits .brk.r { border-left: 0; border-radius: 0 3px 3px 0; margin-left: -6px; }
+.limits .brk.off { opacity: .35; }
+.limits .ll { position: relative; height: 14px; margin-top: 8px; font-size: 11px; white-space: nowrap; }
+.limits .ll span { position: absolute; } .limits .ll span + span { transform: translateX(-50%); }
+
+/* Fog glass keeps a light floor, so the text over it stays readable. */
+.t-fog { --glass-tint: rgba(250, 250, 247, .74); }
+
+/* Docking targets while a panel is dragged. */
+.zone2 { position: absolute; border-radius: 10px; border: 1.5px dashed var(--t3); color: var(--t3); display: flex; align-items: center; justify-content: center; z-index: 9; font-weight: 500; }
+.zone2.float { border-radius: 14px; }
+.tabslot { margin-left: 6px; height: 22px; padding: 0 10px; border-radius: 6px; border: 1.5px dashed var(--t3); color: var(--t3); display: flex; align-items: center; }
+.split2 { flex: 1; margin: 0 6px 6px; border-radius: 10px; background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.split2 .dt { display: flex; align-items: center; }
+.split2 { margin-top: 6px; }
+.zone2.float { border-color: rgba(255,255,255,.7); color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.7); background: rgba(0,0,0,.12); }
