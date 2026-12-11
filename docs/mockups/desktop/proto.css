@@ -1,0 +1,61 @@
+/* The parts that only the interactive prototype needs: the panel stacks of the docks, the rail at the top or bottom
+   edge, the drop targets, and the pointer feedback. */
+
+/* A stack is a group of panels with tabs in a dock. Open stacks share the height of the dock. */
+.stk { display: flex; flex-direction: column; min-height: 0; }
+.stk.open { flex: 1 1 0; }
+.stk.fold { flex: none; }
+.stk.open + .stk { border-top: 1px solid var(--div); }
+.stk .sb { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 2px; scrollbar-width: none; }
+.stk .sb::-webkit-scrollbar { display: none; }
+.stk .chev { color: var(--t3); padding: 0 8px; display: flex; cursor: pointer; }
+.stk.open .chev { opacity: 0; } .stk.open .dh:hover .chev { opacity: 1; }
+.dk-bottom { flex-direction: row; }
+.dk-bottom .stk.open + .stk { border-top: 0; border-left: 1px solid var(--div); }
+.slab.float { z-index: 12; box-shadow: inset 0 0 0 .75px var(--glass-rim), 0 18px 50px rgba(0,0,0,.4); }
+.t-fog .slab.float { box-shadow: inset 0 0 0 .75px rgba(0,0,0,.06), 0 14px 40px rgba(0,0,0,.16); }
+.empty { padding: 10px 14px; color: var(--t3); }
+.dbtn { margin: 0 8px 10px; height: 34px; border-radius: 12px; background: var(--field); display: flex; align-items: center; justify-content: center; font-weight: 500; cursor: pointer; }
+.ramp2 { margin: 10px 12px 12px; height: 22px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--edge-2); }
+
+/* The rail at the top or the bottom edge of the canvas: the same tools in a row, and the pinned sliders lie flat. */
+.rail2.h { width: auto; height: 52px; padding: 0 5px; flex-direction: row; }
+.rail2.h .sep2 { width: 1px; height: 20px; margin: 0 4px; }
+.hsl { display: flex; align-items: center; gap: 8px; padding: 0 6px; }
+.hsl .vl2 { font-size: 10px; color: var(--t2); }
+.hsl .vv2 { font-size: 10.5px; font-weight: 600; white-space: nowrap; min-width: 46px; }
+.htr { position: relative; width: 104px; height: 22px; border-radius: 11px; background: rgba(255,255,255,.1); }
+.t-fog .htr { background: rgba(0,0,0,.08); }
+.hfl { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 11px; background: var(--sel); opacity: .85; }
+.htr i { position: absolute; top: 4px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.35); }
+
+/* Drop targets. The target under the pointer is lit. */
+#dnd { position: fixed; inset: 0; pointer-events: none; z-index: 40; }
+.zone2.lit, .tabslot.lit { border-style: solid; border-color: var(--sel); background: var(--sel-soft); color: var(--t1); }
+.zone2.float.lit { border-color: var(--sel); background: var(--sel-soft); color: var(--t1); text-shadow: none; }
+.tabslot { position: absolute; z-index: 41; }
+.split3 { position: absolute; border-radius: 10px; background: var(--sel-soft); box-shadow: inset 0 0 0 1.5px var(--sel); display: flex; align-items: flex-start; padding: 8px 12px; font-weight: 600; }
+.rail2.drag { transition: none; opacity: .9; z-index: 42; }
+
+/* Pointer feedback. */
+.cvs.brush { cursor: none; }
+.cvs.grab { cursor: grab; } .cvs.grab.down { cursor: grabbing; }
+.cursor { pointer-events: none; z-index: 2; }
+.cursor.down { border-color: var(--sel); }
+.rail2 { cursor: grab; }
+.rail2 .ib, .tbar .ib, .tbar .world, .tbar .seg span, .set2 .pick, .ud span, .gbtn, .dt, .lyr, .apin, .mrow, .chip, .menu2 .mi, .pg, .tr2[data-realm], [data-act] { cursor: default; }
+.atr, .vtr, .htr { cursor: ew-resize; } .vtr { cursor: ns-resize; }
+.ib:hover, .set2 .pick:hover, .tbar .world:hover { background: rgba(127,127,127,.12); }
+.ib.on:hover { background: rgba(255,255,255,.14); }
+.t-fog .ib.on:hover { background: rgba(0,0,0,.08); }
+.lyr:hover:not(.sel) { background: rgba(127,127,127,.07); }
+.lyr .ey.hov { visibility: hidden; } .lyr:hover .ey.hov { visibility: visible; }
+.mrow:hover:not(.on), .chip:hover:not(.on), .menu2 .mi:hover { background: rgba(127,127,127,.14); }
+.msearch input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--t1); font: inherit; }
+.msearch input::placeholder { color: var(--t2); }
+.avl input { width: 100%; background: none; border: 0; outline: 0; color: var(--t1); font: inherit; text-align: center; }
+.avl:has(input) { box-shadow: 0 0 0 1.5px var(--sel); }
+.tbar .ib.off { color: var(--t3); }
+#globe { position: absolute; left: 0; top: 0; pointer-events: none; }
+.gshadow { position: absolute; border-radius: 50%; pointer-events: none; }
+body { user-select: none; -webkit-user-select: none; }

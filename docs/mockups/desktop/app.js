@@ -8,23 +8,23 @@ const W = document.getElementById("w");
 const ctx = document.createElement("canvas").getContext("2d");
 const tw = (s, font) => (ctx.font = font, ctx.measureText(s).width);
 
-/* Orthographic projection of assets/world-globe.png: center 32° W, 18° N. */
-function ortho(lat, lon, cx, cy, r) {
-  const d = Math.PI / 180, la0 = 18 * d, lo0 = -32 * d, la = lat * d, lo = lon * d;
+/* Orthographic projection. The default center, 32° W and 18° N, is that of assets/world-globe.png. */
+function ortho(lat, lon, cx, cy, r, c = [18, -32]) {
+  const d = Math.PI / 180, la0 = c[0] * d, lo0 = c[1] * d, la = lat * d, lo = lon * d;
   const z = Math.sin(la0) * Math.sin(la) + Math.cos(la0) * Math.cos(la) * Math.cos(lo - lo0);
   return { x: cx + r * Math.cos(la) * Math.sin(lo - lo0), y: cy - r * (Math.cos(la0) * Math.sin(la) - Math.sin(la0) * Math.cos(la) * Math.cos(lo - lo0)), z };
 }
-function mapLabels(cx, cy, r, avoid, realms = false) {
+function mapLabels(cx, cy, r, avoid, realms = false, c, showCities = true) {
   const boxes = [...avoid], out = [];
   const hit = b => boxes.some(o => b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h);
   for (const g of realms ? PLACES.realms : []) {
-    const p = ortho(g.lat, g.lon, cx, cy, r);
+    const p = ortho(g.lat, g.lon, cx, cy, r, c);
     if (p.z < 0.5) continue;
     const w = tw(g.name, "italic 15px InstSerif") * 1.14 + 8, b = { x: p.x - w / 2, y: p.y - 9, w, h: 18 };
     if (hit(b)) continue;
     boxes.push(b); out.push(`<span class="rlabel" style="left:${p.x}px;top:${p.y}px">${g.name}</span>`);
   }
-  const cities = PLACES.cities.map(c => ({ ...c, p: ortho(c.lat, c.lon, cx, cy, r) })).filter(c => c.p.z > 0.28);
+  const cities = showCities ? PLACES.cities.map(p => ({ ...p, p: ortho(p.lat, p.lon, cx, cy, r, c) })).filter(p => p.p.z > 0.28) : [];
   for (const c of cities) { boxes.push({ x: c.p.x - 5, y: c.p.y - 5, w: 10, h: 10 }); out.push(`<span class="city${c.capital ? " capital" : ""}" style="left:${c.p.x}px;top:${c.p.y}px"></span>`); }
   for (const c of cities.sort((a, b) => b.capital - a.capital)) {
     const w = tw(c.name, c.capital ? "650 12px Inst" : "500 11px Inst") + 2, h = 14;
@@ -136,6 +136,9 @@ const WORLD_TOOLS = ["hand", "|", "sculpt*", "|", "line", "polygon*", "point", "
 const VIEW = flat => `<span class="ib sm${flat ? "" : " on"}">${ic("globe")}</span><span class="ib sm${flat ? " on" : ""}">${ic("flat")}</span><span class="sep2 h"></span><span class="ib sm">${ic("minus")}</span><span class="ib sm">${ic("plus")}</span>`;
 const LAYERS_PANEL = (active, shown) => `<div class="dh"><span class="dt on">Layers</span><span class="grow"></span><span class="coll">All layers${ic("down", "sm")}</span></div><div style="padding:2px 0">${layerRows(active, shown)}</div>`;
 
+// A row with a label and a value, in a group of a dock panel.
+const vrow = (label, val, menu) => `<div class="vrow"><span class="vl">${label}</span><span class="vv">${val}</span>${menu ? `<span class="t3">${ic("down", "sm")}</span>` : ""}</div>`;
+
 /* The slider of the app (vale-shell pad/number.rs), at desktop size: a capsule track filled to the value, a round knob
    inside the track 4 px from its edges, the value in its own field, and a pin that puts the slider on the rail. */
 function aps(label, v, val, pin) {
@@ -146,4 +149,57 @@ function aps(label, v, val, pin) {
 // A pinned slider on the rail: vertical, with the value above and the label below, as in the tool column of the iPad.
 function vsl(label, v, val) {
   return `<div class="vsl"><span class="vv2">${val}</span><span class="vtr"><span class="vfl" style="height:calc(${v}% - ${v / 100 * 22}px + 22px)"></span><i style="bottom:calc(${v}% - ${v / 100 * 22}px + 11px)"></i></span><span class="vl2">${label}</span></div>`;
+}
+
+/* The realms of Aldmere and their attributes, for the attribute table and the Attributes panel. */
+const REALM_ATTRS = {
+  ruler: ["Queen Maelis II", "The Synod", "Duke Aron Vell", "Emperor Tavic", "Lord Brannock", "Council of Sel", "Prince Iolo", "The League Diet", "King Corran", "Khan Uzeth", "Lady Whitlow", "Regent Osk", "Margrave Hale", "Velin Assembly"],
+  founded: [1120, 884, 1302, 410, 966, 1188, 1240, 1355, 702, 1044, 1290, 1162, 1009, 1311],
+  pop: [2.4, 1.1, 0.6, 9.8, 3.2, 1.9, 0.4, 2.7, 1.5, 0.9, 0.7, 1.3, 2.2, 0.8],
+};
+const fmtN = n => n.toLocaleString("en-US");
+const SELECT_SETTINGS = any => `<span class="ud"><span class="on" style="width:auto;padding:0 12px">Replace</span><span style="width:auto;padding:0 12px">Add</span></span>
+  <span class="sep2 h"></span><span class="gbtn dim">Merge…</span><span class="gbtn dim">Subtract</span><span class="gbtn${any ? "" : " dim"}">Delete</span>`;
+const TABLE_TOOLS = `<div class="fld" style="flex:none;width:260px;height:28px;border-radius:999px"><span class="p">${ic("filter", "sm")}</span><span style="color:var(--t1)">founded &gt; 500</span></div>
+  <div class="seg sm" style="margin:0 6px 0 8px;border-radius:999px"><span class="on" style="border-radius:999px">All</span><span>Selected</span></div>
+  <span class="ib sm">${ic("more")}</span>`;
+// The rows of the attribute table of the realms, filtered to founded > 500 and sorted by name. The realm sel is selected.
+function realmTable(sel, max = 99) {
+  const R = PLACES.realms, A = REALM_ATTRS, cols = "190px 120px 160px 90px 110px 1fr";
+  const rows = R.map((r, i) => i).filter(i => A.founded[i] > 500).sort((a, b) => R[a].name.localeCompare(R[b].name));
+  return `<div class="tr2 th2" style="grid-template-columns:${cols}"><span>name ${ic("up", "sm")}</span><span>seat</span><span>ruler</span><span class="n">founded</span><span class="n">population</span><span class="n">area_km2</span></div>
+    ${rows.slice(0, max).map(i => `<div class="tr2${i === sel ? " sel" : ""}" data-realm="${i}" style="grid-template-columns:${cols}"><span>${R[i].name}</span><span>${R[i].seat}</span><span>${A.ruler[i]}</span><span class="n">${A.founded[i]}</span><span class="n">${fmtN(Math.round(A.pop[i] * 1e6))}</span><span class="n">${fmtN(R[i].area_km2)}</span></div>`).join("")}`;
+}
+// The attributes of a realm, as rows of a group. The area is computed, so it is read-only.
+function realmAttrs(i) {
+  const R = PLACES.realms[i], A = REALM_ATTRS;
+  return `<div class="group">${[["name", R.name], ["seat", R.seat], ["ruler", A.ruler[i]], ["founded", A.founded[i]], ["population", fmtN(Math.round(A.pop[i] * 1e6))]].map(([k, v]) => vrow(k, v)).join("")}
+    <div class="vrow"><span class="vl">area_km2</span><span class="vv t2" style="font-weight:400">${fmtN(R.area_km2)}</span></div></div>`;
+}
+
+/* The flat view of the region around the Inner Sea, with its labels. The map fills the height of the free area,
+   and o.k zooms it about its center, o.dx and o.dy pan it. With o.sel, the outline of the selected realm shows. */
+const FX = [-112, 48, -14, 70];
+function flatView(vis, o = {}) {
+  const k = o.k || 1, ih = vis.h * k, iw = ih * (FX[1] - FX[0]) / (FX[3] - FX[2]);
+  const ox = vis.x + (vis.w - iw) / 2 + (o.dx || 0), oy = vis.y + (vis.h - ih) / 2 + (o.dy || 0);
+  const P = (lat, lon) => ({ x: ox + (lon - FX[0]) / (FX[1] - FX[0]) * iw, y: oy + (FX[3] - lat) / (FX[3] - FX[2]) * ih });
+  const boxes = [{ x: vis.x, y: vis.y, w: 420, h: 60 }], out = [];
+  const hit = b => boxes.some(o => b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h);
+  const inside = b => b.x > vis.x + 60 && b.x + b.w < vis.r - 8 && b.y > vis.y + 8 && b.y + b.h < vis.b - 8;
+  const cities = o.cities === false ? [] : PLACES.cities.map(c => ({ ...c, p: P(c.lat, c.lon) })).filter(c => inside({ x: c.p.x, y: c.p.y, w: 1, h: 1 }));
+  for (const c of cities) { boxes.push({ x: c.p.x - 5, y: c.p.y - 5, w: 10, h: 10 }); out.push(`<span class="city${c.capital ? " capital" : ""}" style="left:${c.p.x}px;top:${c.p.y}px"></span>`); }
+  if (o.realms !== false) MAP_LABELS["flat-select"].realms.forEach(([n, fx, fy]) => { const p = { x: ox + fx * iw, y: oy + fy * ih }, w = tw(n, "italic 15px InstSerif") * 1.14 + 8, b = { x: p.x - w / 2, y: p.y - 9, w, h: 18 };
+    if (!inside(b) || hit(b)) return; boxes.push(b); out.push(`<span class="rlabel" style="left:${p.x}px;top:${p.y}px">${n}</span>`); });
+  for (const c of cities.sort((a, b) => b.capital - a.capital)) {
+    const w = tw(c.name, c.capital ? "650 12px Inst" : "500 11px Inst") + 2, h = 14;
+    for (const [dx, dy] of [[7, -h / 2], [-7 - w, -h / 2], [-w / 2, -h - 6], [-w / 2, 6]]) {
+      const b = { x: c.p.x + dx, y: c.p.y + dy, w, h };
+      if (!inside(b) || hit(b)) continue; boxes.push(b); out.push(`<span class="plabel${c.capital ? " capital" : ""}" style="left:${b.x}px;top:${b.y}px">${c.name}</span>`); break;
+    }
+  }
+  const theme = document.body.className.includes("fog") ? "fog" : "stone";
+  return `<img src="assets/flat-select.png" style="position:absolute;left:${ox}px;top:${oy}px;width:${iw}px;height:${ih}px">
+    ${o.sel ? `<img src="assets/flat-select-sel-${theme}.png" style="position:absolute;left:${ox}px;top:${oy}px;width:${iw}px;height:${ih}px">` : ""}
+    <div class="labels">${out.join("")}</div>`;
 }

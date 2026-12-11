@@ -77,26 +77,39 @@ The owner rejected thin sliders, filled bars, plain value rows that you drag, an
 
 Add `?theme=stone` or `?theme=fog`, and `&os=win` or `&os=linux`, to the URL.
 
-## The next goal: an interactive prototype
+## The prototype
 
-The owner asked for a prototype in a browser that the owner can click through. It covers the World workspace:
+The owner asked for a prototype in a browser that the owner can click through. `proto.html` is that prototype. The section "Prototype" of `README.md` tells how to open it and lists its controls. It draws the parts of the static screens from one state, with the same `kit.css`, `app.js`, and `icons.js`. `atlas.js` and `atlas.css` hold the Atlas page, so that the static screen and the prototype draw the same page. These parts work:
 
-- Switch tools on the rail. The settings capsule, the pinned sliders, and the panel in the right dock change with the tool.
-- Drag the sliders, in the dock and on the rail. Pin and unpin a slider.
-- Open the mode list and pick a mode.
-- Show and hide layers, and pick the active layer.
-- Switch the theme, the view (Globe or Flat), and the workspace (World or Atlas).
-- Drag the rail to another edge of the canvas.
-- Drag a panel by its tab to another dock, to a split, or over the canvas.
-- Optionally, a live globe: draw it in the browser from `assets/world-flat.png`, so that the user can turn it. The brush draws only its ring, and it does not change the terrain.
+- The tools of the rail. The settings capsule, the pinned sliders, and the panel of the tool change with the tool.
+- The sliders in the dock and on the rail, typed values, and the pins.
+- The mode list, with the recent modes and the search.
+- The layers: the active layer, and hide and show. The Rivers, Borders, Cities, and Realms layers change the globe.
+- The theme, the view (Globe or Flat), and the workspace (World or Atlas).
+- The rail at each edge of the canvas. At the top or the bottom edge, the pinned sliders lie flat.
+- The docking of the panels: to another dock, to the tabs of a panel, to a split, or over the canvas.
+- A live globe in WebGL, which turns and zooms. The brush draws only its ring.
 
-Build the prototype from the same `kit.css`, `app.js`, and `icons.js`, so that it stays one design. The assets are not in git. Make them first with the commands in `README.md`. `gen/terrain.py` takes about five minutes. The start screen needs the small globes of the seeds 11, 23, 31, 44, and 58.
+The prototype adds these parts, which no static screen shows. The owner did not review them yet:
+
+- The panels of the tools other than the brush and Select, and the Style and Layer panels. They use the rows and the sliders of the brush panel.
+- The capsule of the Polygon tool (Polygon or Polygon brush) and of the Measure tool (Distance or Area).
+- The world menu, with the theme in it.
+- A chevron that folds or opens a panel. It shows on a folded panel, and on an open panel while the pointer is over its header.
+- "Show table" in the Attributes panel, and a close button on the table.
+
+These are the limits of the prototype:
+
+- Only Iskari Steppe has an outline when it is selected, because only its outline is drawn. A click in the table selects any realm.
+- The Select tool selects only in the flat view.
+- The Atlas workspace changes only its page and its tool. Its panels do not dock.
 
 ## Open items
 
 - Rewrite the section "Desktop layout" of `docs/DESIGN.md` and `docs/mockups/README.md` to describe this design. Do it when the owner accepts the prototype.
 - Run one more review round on the screens with the app's slider and the rail.
 - The panel of the active layer (Style) is not mocked up in the new system.
+- The owner reviews the prototype.
 - No pull request is open. The branch is `chore/desktop-ui-mockups`.
 
 ## How the design work runs
