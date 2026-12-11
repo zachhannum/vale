@@ -2808,7 +2808,7 @@ fn on_a_phone_the_submenu_of_a_section_is_above_the_sections() {
     let sub = h.state().pad.flyouts.sub_rect.unwrap();
     assert!(screen.contains_rect(sub), "{sub:?}");
     assert!(sub.bottom() <= flyout.top(), "{sub:?}");
-    for (mode, ..) in &ModeGroup::Terrain.modes()[14..] {
+    for (mode, ..) in &ModeGroup::Terrain.modes()[15..] {
         assert!(
             control(&h, mode).is_some_and(|r| sub.contains_rect(r)),
             "{mode}"

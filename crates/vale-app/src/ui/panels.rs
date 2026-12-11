@@ -1579,6 +1579,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::Uplift, "Uplift"),
             (Mode::Basin, BASIN),
             (Mode::Island, ISLAND),
+            (Mode::IslandChain, ISLAND_CHAIN),
             (Mode::Coastline, COASTLINE),
             (Mode::Scarp, SCARP),
             (Mode::Erode, "Erode"),
@@ -1595,7 +1596,6 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::Plateau, PLATEAU),
             (Mode::Seamounts, SEAMOUNTS),
             (Mode::Hotspot, HOTSPOT),
-            (Mode::IslandChain, ISLAND_CHAIN),
         ] {
             let button = egui::Button::selectable(*current == mode, name);
             if ui
