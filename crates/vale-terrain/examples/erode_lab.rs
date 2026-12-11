@@ -3,6 +3,9 @@
 //! drainage networks, and writes pictures of the heights. A variant has the
 //! cells in the brush radius and the branching, for example `c32-b0.5`.
 //! `MONTAGE=a,b` also joins the pictures of the variants `a` and `b`.
+//! `PITS` set to 1 counts the pits and the knobs under the stroke, texels
+//! lower or higher than all 8 neighbors by more than 0.5 m, and marks them
+//! on a hillshade, the pits in red and the knobs in blue.
 //!
 //! ```sh
 //! cargo run --release -p vale-terrain --example erode_lab -- target/erode-lab [variants…]
@@ -836,6 +839,58 @@ fn run(v: &Variant, mode: StrokeMode, radius: f64, base: &Heightmap, out: &Path)
     paint(&mut map, mode, radius, v, true);
     let seconds = start.elapsed().as_secs_f64();
     let after = heights(&map, &r);
+    if std::env::var("PITS").is_ok() && !ALT.get() {
+        let mpl = Elevation::default().meters_per_level();
+        let marks = std::cell::RefCell::new(Vec::new());
+        let count = |h: &[f64]| {
+            marks.borrow_mut().clear();
+            let (mut pits, mut bumps) = (0, 0);
+            for y in 1..r.h - 1 {
+                for x in 1..r.w - 1 {
+                    let i = y * r.w + x;
+                    if !r.mask[i] {
+                        continue;
+                    }
+                    let near = STEPS.map(|(dx, dy)| {
+                        h[(y as i64 + dy) as usize * r.w + (x as i64 + dx) as usize]
+                    });
+                    let lo = near.iter().copied().fold(f64::MAX, f64::min);
+                    let hi = near.iter().copied().fold(f64::MIN, f64::max);
+                    if (lo - h[i]) * mpl > 0.5 {
+                        pits += 1;
+                        marks.borrow_mut().push((x, y, true));
+                    }
+                    if (h[i] - hi) * mpl > 0.5 {
+                        bumps += 1;
+                        marks.borrow_mut().push((x, y, false));
+                    }
+                }
+            }
+            (pits, bumps)
+        };
+        eprintln!(
+            "{} {:?} r{radius}: texels {}, (pits, bumps) before {:?}, start {:?}, after {:?}",
+            v.name,
+            mode,
+            r.mask.iter().filter(|&&m| m).count(),
+            count(&before),
+            count(&lifted),
+            count(&after)
+        );
+        let mut img = shade(&after, &r);
+        for &(x, y, pit) in marks.borrow().iter() {
+            let c = if pit {
+                Rgb([230, 20, 20])
+            } else {
+                Rgb([20, 60, 240])
+            };
+            for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                img.put_pixel(2 * x as u32 + i, 2 * y as u32 + j, c);
+            }
+        }
+        let stem = format!("{}-{:?}-{}", v.name, mode, radius).to_lowercase();
+        img.save(out.join(format!("{stem}-pits.png"))).unwrap();
+    }
     let scale = radius / 60.0;
     let mut m = measure(
         &after,

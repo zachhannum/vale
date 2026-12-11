@@ -28,7 +28,9 @@
 //! `N` sets the face size, and `OUT` sets the path. `RUGGED` multiplies the
 //! height of the hills and scales their size with `RADIUS`. `INLAND` makes
 //! the ground rise that many meters from the coast over about half the
-//! frame, with four large old valleys to the coast.
+//! frame, with four large old valleys to the coast. `PITS` set to 1 counts
+//! the pits and the knobs inside the area, before the stroke as seed 0 and
+//! after it, and saves a picture of them for each seed.
 
 use std::path::PathBuf;
 
@@ -294,6 +296,27 @@ fn main() {
             px_km,
             0.5 * radius,
         );
+        if var("PITS", 0.0) > 0.0 {
+            pits(
+                &after,
+                &|kx, ky| {
+                    let t = ky.clamp(y0, y1);
+                    kx.hypot(ky - t) < radius
+                },
+                seed,
+            );
+            // The ground before the stroke, as seed 0.
+            if row == 0 {
+                pits(
+                    &map,
+                    &|kx, ky| {
+                        let t = ky.clamp(y0, y1);
+                        kx.hypot(ky - t) < radius
+                    },
+                    0,
+                );
+            }
+        }
         let oy = gap + row as u32 * (h as u32 + gap);
         draw(&mut img, &map, gap, oy);
         draw(&mut img, &after, 2 * gap + w as u32, oy);
@@ -339,6 +362,181 @@ fn main() {
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();
     img.save(&out).unwrap();
     eprintln!("{}", out.display());
+}
+
+/// Counts the pits and the knobs of the land texels inside the area: a
+/// texel lower or higher than all its 8 neighbors by more than 0.5 m. It
+/// also counts the hollows, which hold water more than 0.5 m deep, and the
+/// knobs of more than one texel, which are the hollows of the ground upside
+/// down. Saves a picture of the texels in bands of 10 m at
+/// `target/basin-look/pits-SEED.png`: the streams are blue, the hollows
+/// pink, the larger knobs orange, the pits red, and the knobs of one texel
+/// black.
+fn pits(map: &Heightmap, inside: &dyn Fn(f64, f64) -> bool, seed: u32) {
+    const NEAR: [(i64, i64); 8] = [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
+    ];
+    let elevation = map.elevation();
+    let mpl = elevation.meters_per_level();
+    let n = map.face_size();
+    let mut texels = Vec::new();
+    let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
+    for y in n / 2 - n / 8..n / 2 + n / 8 {
+        for x in n / 2 - n / 8..n / 2 + n / 8 {
+            let (kx, ky) = km(map.texel_dir(0, x, y));
+            if inside(kx, ky) {
+                texels.push((x, y));
+                (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+            }
+        }
+    }
+    if texels.is_empty() {
+        return;
+    }
+    // A grid with one texel of room around the area.
+    let (w, h) = (x1 - x0 + 3, y1 - y0 + 3);
+    let idx = |x: usize, y: usize| (y + 1 - y0) * w + (x + 1 - x0);
+    let mut area = vec![false; w * h];
+    for &(x, y) in &texels {
+        area[idx(x, y)] = true;
+    }
+    let z: Vec<f64> = (0..w * h)
+        .map(|i| f64::from(map.get(0, (x0 + i % w) as i64 - 1, (y0 + i / w) as i64 - 1)) * mpl)
+        .collect();
+    let sea = f64::from(elevation.sea_level()) * mpl;
+    let wet: Vec<bool> = z.iter().map(|&v| v < sea).collect();
+    // The depth of the water from a flood from the texels outside the area
+    // and the sea, and the water that drains through each texel.
+    let flood = |z: &[f64]| {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+        let key = |v: f64| (v * 1000.0) as i64;
+        let mut full = z.to_vec();
+        let mut receiver = vec![usize::MAX; w * h];
+        let mut order = Vec::new();
+        let mut done = vec![false; w * h];
+        let mut heap = BinaryHeap::new();
+        for i in (0..w * h).filter(|&i| !area[i] || wet[i]) {
+            done[i] = true;
+            heap.push(Reverse((key(z[i]), i)));
+        }
+        while let Some(Reverse((_, i))) = heap.pop() {
+            order.push(i);
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            for (dx, dy) in NEAR {
+                let (u, v) = (x + dx, y + dy);
+                if u < 0 || v < 0 || u >= w as i64 || v >= h as i64 {
+                    continue;
+                }
+                let j = v as usize * w + u as usize;
+                if !done[j] {
+                    done[j] = true;
+                    receiver[j] = i;
+                    full[j] = z[j].max(full[i]);
+                    heap.push(Reverse((key(full[j]), j)));
+                }
+            }
+        }
+        let mut water = vec![1.0f64; w * h];
+        for &i in order.iter().rev() {
+            if receiver[i] != usize::MAX && area[i] {
+                water[receiver[i]] += water[i];
+            }
+        }
+        let depth: Vec<f64> = full.iter().zip(z).map(|(f, z)| f - z).collect();
+        (depth, water)
+    };
+    let (depth, water) = flood(&z);
+    let neg: Vec<f64> = z.iter().map(|v| -v).collect();
+    let (height, _) = flood(&neg);
+    // The size of each group of touching texels with more than 0.5 m.
+    let groups = |field: &[f64]| {
+        let mut seen = vec![false; w * h];
+        let mut sizes = Vec::new();
+        for i in 0..w * h {
+            if seen[i] || field[i] <= 0.5 || !area[i] {
+                continue;
+            }
+            let mut stack = vec![i];
+            seen[i] = true;
+            let mut size = 0;
+            while let Some(k) = stack.pop() {
+                size += 1;
+                let (x, y) = (k % w, k / w);
+                for (dx, dy) in NEAR {
+                    let j = (y as i64 + dy) as usize * w + (x as i64 + dx) as usize;
+                    if j < w * h && !seen[j] && area[j] && field[j] > 0.0 {
+                        seen[j] = true;
+                        stack.push(j);
+                    }
+                }
+            }
+            sizes.push(size);
+        }
+        let mut counts = [0usize; 3];
+        for size in sizes {
+            counts[if size <= 2 {
+                0
+            } else if size <= 9 {
+                1
+            } else {
+                2
+            }] += 1;
+        }
+        counts
+    };
+    let s = 4u32;
+    let mut img = RgbImage::from_pixel(w as u32 * s, h as u32 * s, Rgb([255, 255, 255]));
+    let (mut low, mut high) = (0, 0);
+    for &(x, y) in &texels {
+        let i = idx(x, y);
+        let near = NEAR.map(|(dx, dy)| z[(i as i64 + dy * w as i64 + dx) as usize]);
+        let pit = !wet[i] && (near.iter().copied().fold(f64::MAX, f64::min) - z[i]) > 0.5;
+        let knob = !wet[i] && (z[i] - near.iter().copied().fold(f64::MIN, f64::max)) > 0.5;
+        low += usize::from(pit);
+        high += usize::from(knob);
+        let m = z[i] + elevation.min;
+        let c = if pit {
+            [230, 20, 20]
+        } else if knob {
+            [0, 0, 0]
+        } else if wet[i] {
+            [214, 228, 242]
+        } else if water[i] >= 30.0 {
+            [90, 150, 230]
+        } else if depth[i] > 0.5 {
+            [250, 160, 230]
+        } else if height[i] > 0.5 {
+            [250, 170, 60]
+        } else {
+            let band = ((m / 10.0).floor() as i64).rem_euclid(2) as f64;
+            [(150.0 + 60.0 * band + (m / 4.0).min(40.0)) as u8; 3]
+        };
+        for j in 0..s {
+            for k in 0..s {
+                let (px, py) = ((x + 1 - x0) as u32 * s + k, (y1 + 1 - y) as u32 * s + j);
+                img.put_pixel(px, py, Rgb(c));
+            }
+        }
+    }
+    let [h1, h3, h10] = groups(&depth);
+    let [k1, k3, k10] = groups(&height);
+    eprintln!(
+        "seed {seed}: {} texels, {low} pits, {high} knobs of one texel; \
+         hollows of 1-2, 3-9, 10+ texels: {h1} {h3} {h10}; knobs: {k1} {k3} {k10}",
+        texels.len()
+    );
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/basin-look/pits-{seed}.png"));
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    img.save(&out).unwrap();
 }
 
 /// A ramp of high contrast from dark blue through green and yellow to
