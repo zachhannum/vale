@@ -348,6 +348,12 @@ pub struct DockArea {
 }
 
 impl DockArea {
+    /// The distance that the dock slides to leave the screen: its width,
+    /// and the margin at its right.
+    pub fn travel(&self) -> f32 {
+        self.screen.right() - self.dock.left()
+    }
+
     /// The part of a card that holds its controls: a card that touches a
     /// side edge of the screen leaves out the band of the system there.
     pub fn content(&self, rect: Rect) -> Rect {
@@ -399,9 +405,9 @@ pub fn show<H: DockHost>(
     if away {
         host.dock_ui_mut().menu = None;
     } else {
-        track_swipe(ctx, host, area.dock.width());
+        track_swipe(ctx, host, area.travel());
     }
-    let slide = slide(ctx, host, area.dock.width());
+    let slide = slide(ctx, host, area.travel());
     if slide < 1.0 {
         show_dock(ctx, host, controls, area, slide);
     }
@@ -542,7 +548,7 @@ fn edge_tab<H: DockHost>(
     );
     let live = slide >= 1.0;
     let pulled = pulling(ctx).is_some();
-    let dock_left = area.dock.left() + slide * area.dock.width();
+    let dock_left = area.dock.left() + slide * area.travel();
     let mut show = false;
     egui::Area::new(egui::Id::new("pad-dock-edge-tab"))
         .order(Order::Middle)
@@ -562,7 +568,7 @@ fn edge_tab<H: DockHost>(
             let alone = slide >= 1.0;
             paint_grip(&painter, pos2(grip_x(dock_left, right), y), active, alone);
             show = live && resp.clicked();
-            pull(ui, host, &resp, area.dock.width());
+            pull(ui, host, &resp, area.travel());
         });
     if show {
         host.dock_mut().collapsed = false;
@@ -718,13 +724,14 @@ fn show_dock<H: DockHost>(
     let rect = Rect::from_min_size(room.min, vec2(room.width(), total.min(room.height())));
     // A collapsing dock slides off the right edge. Where the spring of the
     // slide springs past the place of the dock, the dock grows to the left
-    // and stays at the edge, so that its corners there stay square.
-    let shift = (slide * room.width()).round();
+    // and keeps its right side, so that a dock at the edge keeps its
+    // square corners there.
+    let shift = (slide * area.travel()).round();
     let mut rect = rect.translate(vec2(shift.max(0.0), 0.0));
     rect.min.x += shift.min(0.0);
     ctx.data_mut(|d| d.insert_temp(handle_y_id(), rect.center().y));
     let radius = edge_radius(rect, area.screen);
-    let names = rect.width() - area.band_right >= NAMES_WIDTH;
+    let names = area.content(rect).width() >= NAMES_WIDTH;
     let backdrop = host.backdrop();
     let mut placed = Vec::new();
     let mut drag = None;
@@ -1011,9 +1018,10 @@ pub fn handle<H: DockHost>(
     {
         return;
     }
-    let mut most = area.screen.right() - area.band_right - area.column_right;
+    let right = area.content(area.dock).right();
+    let mut most = right - area.column_right;
     if let Some(fold) = area.fold.filter(|f| f.width() <= f.height()) {
-        most = most.min(area.screen.right() - area.band_right - fold.right() - FOLD_GAP);
+        most = most.min(right - fold.right() - FOLD_GAP);
     }
     let most = most.max(MIN_WIDTH);
     // A touch on the dock brings the dock to the top of its order, so the
