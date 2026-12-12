@@ -373,11 +373,14 @@ fn text_width(ui: &egui::Ui, text: &str) -> f32 {
 }
 
 /// The name of the tab of a panel. The Tool panel has the name of the
-/// brush mode while the brush is on.
+/// tool, or of the brush mode while the brush is on.
 pub fn tab_name(state: &AppState, panel: PanelId) -> &'static str {
+    let globe = &state.globe;
     match panel {
-        PanelId::Tool if state.globe.brushing() => {
-            crate::ui::pad::mode_face(state.globe.brush.mode).0
+        PanelId::Tool if globe.brushing() => crate::ui::pad::mode_face(globe.brush.mode).0,
+        PanelId::Tool if state.workspace == Workspace::Globe => {
+            super::command::Tool::of_globe(globe.tool, globe.brush.mode)
+                .map_or(panel.name(), |t| t.name())
         }
         _ => panel.name(),
     }
@@ -482,8 +485,7 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
 /// True if `stack` folds to its tab strip: its active panel is a tab of the
 /// lower panel, and the lower panel folds.
 fn folds(state: &AppState, stack: &Stack, show: &Show) -> bool {
-    let active = stack.active(show);
-    active.is_some_and(|p| panels::LOWER_TABS.contains(&p)) && panels::lower_folded(state)
+    stack.active(show).is_some_and(|p| panels::folds(state, p))
 }
 
 /// Draws a stack: its tab strip and the body of its active panel. Returns
