@@ -2,9 +2,11 @@
 //! `tests/desk`.
 
 mod desk {
+    mod docking;
     mod frame;
     mod geometry;
     mod panels;
+    mod start;
 }
 
 use eframe::egui::{self, vec2};

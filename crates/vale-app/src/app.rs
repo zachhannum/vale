@@ -454,7 +454,7 @@ pub fn run_window(
                     apply_touch_style(&cc.egui_ctx);
                 }
                 if state.layout == crate::ui::Layout::Desktop {
-                    desk::frame::install(&cc.egui_ctx, state);
+                    desk::frame::install(cc, state);
                     desk::native_menu::install(&cc.egui_ctx, state);
                 }
             }

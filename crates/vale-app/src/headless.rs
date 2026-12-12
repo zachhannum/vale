@@ -202,6 +202,7 @@ pub fn ui_harness_on(
     // depend on the time.
     state.globe.set_rivers_sync(true);
     state.globe.attach(&render_state);
+    crate::ui::desk::frame_mask::attach(&render_state);
     egui_kittest::Harness::builder()
         .with_size(eframe::egui::vec2(size.0 as f32, size.1 as f32))
         .with_pixels_per_point(pixel_ratio as f32)

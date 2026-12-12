@@ -65,6 +65,10 @@ fn run() -> anyhow::Result<u8> {
         state.set_layout(args.layout);
         state.desk.theme = args.theme;
         state.desk.platform = args.platform;
+        state.desk.start.menu_of = args.world_menu.clone();
+        if let (Some(panel), Some(aim)) = (args.drag_panel, args.drag_to) {
+            state.desk.docking.hold(panel, aim);
+        }
         state.pad.workspace = args.workspace;
         for tabs in &args.tabs {
             state.pad.dock_mut().open_tabs(tabs);

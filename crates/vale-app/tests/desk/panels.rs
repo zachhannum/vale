@@ -5,7 +5,8 @@ use eframe::egui::{self, Rect};
 use egui_kittest::kittest::Queryable;
 use vale_app::globe::Tool;
 use vale_app::globe::select::FeatureRef;
-use vale_app::ui::desk::panels::{self, PanelId};
+use vale_app::ui::desk::docks::{self, PanelId};
+use vale_app::ui::desk::panels;
 use vale_app::ui::pad::LayerRef;
 use vale_store::LayerId;
 
@@ -49,7 +50,9 @@ fn the_lower_panel_folds_for_a_brush_and_opens_on_a_selection() {
     select_feature(&mut h);
     assert!(!h.state().feature_selection.is_empty());
     assert!(!h.state().desk.panels.folded);
-    assert_eq!(h.state().desk.panels.tab, PanelId::Attributes);
+    let show = docks::show(h.state());
+    let lower = &h.state().desk.docks.model.right[1];
+    assert_eq!(lower.active(&show), Some(PanelId::Attributes));
 }
 
 #[test]
@@ -58,9 +61,7 @@ fn the_lower_panel_is_open_for_a_tool_that_is_not_a_brush() {
     h.state_mut().globe.tool = Tool::Select;
     h.run_steps(3);
     assert!(!h.state().desk.panels.folded);
-    for tab in ["Style", "Layer", "Attributes"] {
-        assert!(h.query_by_label(tab).is_some(), "{tab}");
-    }
+    assert!(!panels::lower_folded(h.state()));
 }
 
 #[test]

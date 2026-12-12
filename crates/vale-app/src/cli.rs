@@ -50,6 +50,12 @@ pub struct Args {
     /// The platform of the window frame and the menus of the desktop layout.
     #[arg(long, value_enum, default_value_t)]
     pub platform: crate::ui::desk::Platform,
+    /// With the desktop layout: drag the tab of this panel, for a screenshot.
+    #[arg(long, value_enum, value_name = "PANEL", requires = "drag_to")]
+    pub drag_panel: Option<crate::ui::desk::docks::PanelId>,
+    /// With --drag-panel: hold the drag over this target.
+    #[arg(long, value_enum, value_name = "TARGET")]
+    pub drag_to: Option<crate::ui::desk::docking::Aim>,
     /// With --layout pad: open this panel in a pane of the dock.
     /// You can give more than one, and each one gets its own pane.
     #[arg(long, value_enum, value_name = "PANEL")]
@@ -171,6 +177,10 @@ pub struct Args {
     /// there is no --project and no FILES.
     #[arg(long)]
     pub start_screen: bool,
+    /// With --layout desktop and the start screen: open the menu of the
+    /// world with this name.
+    #[arg(long, value_name = "NAME")]
+    pub world_menu: Option<String>,
     /// equirectangular, equal-earth, mercator, lambert-azimuthal, orthographic, or stereographic.
     #[arg(long, value_name = "ID", default_value = "equal-earth")]
     pub projection: String,
