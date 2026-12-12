@@ -443,8 +443,27 @@ pub fn eye_row(
     icon_button_at(ui, controls, eye, &name, icon, false, true).clicked()
 }
 
-/// The size of the swatch of a color row.
+/// The size of the swatch of a color row on the iPad.
 pub const SWATCH: f32 = 24.0;
+
+/// The size of the swatch of a color row at the density.
+fn swatch_size() -> f32 {
+    match vale_shell::pad::metrics::density() {
+        vale_shell::pad::metrics::Density::Pad => SWATCH,
+        vale_shell::pad::metrics::Density::Desk => 16.0,
+    }
+}
+
+/// A row of a color with `name` in the color of a row label. Returns the
+/// response of the whole row.
+fn color_label_row(ui: &mut egui::Ui, controls: &mut Controls, name: &str, open: bool) -> Response {
+    let row = text_row_as(ui, controls, name, "", 0.0, open, true);
+    let at = pos2(row.rect.left(), row.rect.center().y);
+    let color = row_label_color();
+    ui.painter()
+        .text(at, Align2::LEFT_CENTER, name, theme::body(), color);
+    row
+}
 
 /// A row with the name at the left and a swatch of `color` at the right.
 /// The swatch shows the alpha of the color over a checkerboard. A tap opens
@@ -456,15 +475,16 @@ pub fn color_row(
     color: [u8; 4],
     open: bool,
 ) -> Response {
-    let row = text_row(ui, controls, name, 0.0, open, true);
+    let row = color_label_row(ui, controls, name, open);
     let [r, g, b, a] = color;
+    let size = swatch_size();
     let swatch = Rect::from_center_size(
-        pos2(row.rect.right() - SWATCH / 2.0, row.rect.center().y),
-        vec2(SWATCH, SWATCH),
+        pos2(row.rect.right() - size / 2.0, row.rect.center().y),
+        vec2(size, size),
     );
     let painter = ui.painter();
     if a < 255 {
-        paint_checker(painter, swatch, SWATCH / 4.0, theme::SMALL_RADIUS as u8);
+        paint_checker(painter, swatch, size / 4.0, theme::SMALL_RADIUS as u8);
     }
     painter.rect_filled(
         swatch,
@@ -489,10 +509,11 @@ pub fn mixed_color_row(
     name: &str,
     open: bool,
 ) -> Response {
-    let row = text_row(ui, controls, name, 0.0, open, true);
+    let row = color_label_row(ui, controls, name, open);
+    let size = swatch_size();
     let swatch = Rect::from_center_size(
-        pos2(row.rect.right() - SWATCH / 2.0, row.rect.center().y),
-        vec2(SWATCH, SWATCH),
+        pos2(row.rect.right() - size / 2.0, row.rect.center().y),
+        vec2(size, size),
     );
     let painter = ui.painter();
     let stroke = egui::Stroke::new(1.0, theme::divider());

@@ -711,7 +711,13 @@ impl<'a> Number<'a> {
     /// the row grows to hold it.
     pub fn stepper(self, ui: &mut egui::Ui, controls: &mut Controls) -> Option<f64> {
         let enabled = self.enabled;
-        let text = fade(theme::text_color(), enabled);
+        let text = fade(widgets::row_label_color(), enabled);
+        // The half length and the width of the minus and the plus, and the
+        // space above and below each line between the parts.
+        let (arm, weight, inset) = match vale_shell::pad::metrics::density() {
+            vale_shell::pad::metrics::Density::Pad => (6.0, 2.0, 8.0),
+            vale_shell::pad::metrics::Density::Desk => (4.5, 1.5, 6.0),
+        };
         let width = ui.available_width();
         let cell = vale_shell::pad::metrics::touch();
         let (value_width, value_height) = value_box();
@@ -740,8 +746,8 @@ impl<'a> Number<'a> {
         let plus = touch(field.right(), cell);
         for x in [field.left(), field.right()] {
             let line = Rect::from_min_max(
-                pos2(x - 0.5, whole.top() + 8.0),
-                pos2(x + 0.5, whole.bottom() - 8.0),
+                pos2(x - 0.5, whole.top() + inset),
+                pos2(x + 0.5, whole.bottom() - inset),
             );
             painter.rect_filled(line, 0.0, theme::divider());
         }
@@ -782,10 +788,10 @@ impl<'a> Number<'a> {
             }
             let color = fade(theme::text_color(), on);
             let c = back.center();
-            let stroke = egui::Stroke::new(2.0, color);
-            painter.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], stroke);
+            let stroke = egui::Stroke::new(weight, color);
+            painter.line_segment([c - vec2(arm, 0.0), c + vec2(arm, 0.0)], stroke);
             if sign {
-                painter.line_segment([c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)], stroke);
+                painter.line_segment([c - vec2(0.0, arm), c + vec2(0.0, arm)], stroke);
             }
         }
         let value = out.unwrap_or(self.value);
