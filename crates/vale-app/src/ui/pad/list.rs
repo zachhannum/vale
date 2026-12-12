@@ -1042,6 +1042,11 @@ pub struct Look<'a> {
     pub check: Option<bool>,
     /// The eye that shows or hides the row, at the right.
     pub eye: Option<bool>,
+    /// The eye of a shown row shows only on the active row and while the
+    /// pointer is over the row.
+    pub eye_on_hover: bool,
+    /// The row is the active row, for `eye_on_hover`.
+    pub active: bool,
     /// The arrow that opens the row, at the far right.
     pub open: bool,
     /// The icon and the text are dim.
@@ -1153,9 +1158,11 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
         false => open_rect,
     };
     let eye_icon = if shown { Icon::Eye } else { Icon::EyeOff };
+    let hover = !look.eye_on_hover || !shown || look.active || ui.rect_contains_pointer(rect);
+    let eye = look.eye.filter(|_| hover);
     let mut trail = None;
     if cell.live {
-        if look.eye.is_some() {
+        if eye.is_some() {
             let name = widgets::eye_name(look.text, shown);
             let eye = widgets::icon_button_at(ui, controls, eye_rect, &name, eye_icon, false, true);
             if eye.clicked() {
@@ -1171,7 +1178,7 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
             }
         }
     } else {
-        if look.eye.is_some() {
+        if eye.is_some() {
             icons::paint(painter, eye_rect, eye_icon, ICON, theme::mute());
         }
         if look.open {

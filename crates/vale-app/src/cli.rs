@@ -107,6 +107,9 @@ pub struct Args {
     /// Open the attribute table of the vector layer with this name.
     #[arg(long, value_name = "LAYER")]
     pub table: Option<String>,
+    /// With --table: select the first feature of the layer.
+    #[arg(long, requires = "table")]
+    pub select_feature: bool,
     /// With --layout pad: open the menu of the worlds.
     #[arg(long)]
     pub worlds_menu: bool,
@@ -750,6 +753,12 @@ pub fn apply_import(args: &Args, state: &mut AppState, wait: bool) -> anyhow::Re
             .find(|l| &l.name == name && l.geometry().is_some())
             .map(|l| l.id)
             .ok_or_else(|| anyhow!("--table: no vector layer is named {name}"))?;
+        if args.select_feature
+            && let Some(f) = state.doc.project.layer(id).and_then(|l| l.features.first())
+        {
+            let uuid = f.uuid();
+            state.feature_selection = vec![crate::globe::select::FeatureRef { layer: id, uuid }];
+        }
         state.open_table(id);
     }
     Ok(())

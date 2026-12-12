@@ -874,6 +874,7 @@ fn layer_rows(
         field: super::LAYER_NAME,
         ..list::Spec::default()
     };
+    let desk = state.layout == crate::ui::Layout::Desktop;
     let list = state.pad.cards.lists.entry(id).or_default();
     let events = list::show(
         ui,
@@ -889,6 +890,8 @@ fn layer_rows(
                 note: (s.large && !s.dim).then_some(crate::ui::budget::TOO_LARGE),
                 warn: s.large,
                 eye: (!s.dim).then_some(s.visible),
+                eye_on_hover: desk,
+                active: list_rows[i].on,
                 open: !s.dim,
                 dim: s.dim,
                 ..list::Look::default()

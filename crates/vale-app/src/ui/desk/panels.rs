@@ -1,20 +1,165 @@
-//! The panels in the docks: Layers or Pages at the left, and at the right
-//! the panel of the active tool over the tabs Style, Layer, and Attributes.
+//! The bodies of the panels in the docks. The left dock holds Layers or
+//! Pages, and the right dock holds the panel of the active tool over the
+//! tabs Style, Layer, and Attributes.
+//!
+//! The bodies reuse the panels of the iPad layout.
 
 use eframe::egui::{self, Rect};
+use vale_shell::dock::DockHost;
+use vale_shell::pad::theme;
+use vale_shell::pad::widgets::Controls;
 
+use super::docks::PanelId;
 use crate::ui::AppState;
+use crate::ui::pad::{self, LayerPart, Panel};
+
+/// The tabs of the lower panel of the right dock.
+pub const LOWER_TABS: [PanelId; 3] = [PanelId::Style, PanelId::Layer, PanelId::Attributes];
+
+/// The empty state of the Style and Layer tabs.
+pub const NO_LAYER: &str = "No layer selected.";
 
 /// The state of the panels.
-#[derive(Default)]
-pub struct PanelsState {}
+pub struct PanelsState {
+    /// The lower panel was folded in the last frame.
+    pub folded: bool,
+    had_selection: bool,
+    controls: Controls,
+    pass: u64,
+}
 
-/// Draws the panels of the left dock in `rect`.
-pub fn left(_ui: &mut egui::Ui, _state: &mut AppState, _rect: Rect) {}
+impl Default for PanelsState {
+    fn default() -> PanelsState {
+        PanelsState {
+            folded: false,
+            had_selection: false,
+            controls: Controls::new(),
+            pass: u64::MAX,
+        }
+    }
+}
 
-/// Draws the panels of the right dock in `rect`.
-pub fn right(_ui: &mut egui::Ui, _state: &mut AppState, _rect: Rect) {}
+impl PanelsState {
+    /// The controls of the panels in the last frame.
+    pub fn controls(&self) -> &Controls {
+        &self.controls
+    }
+}
 
-/// Draws the body of `panel` in `rect`, below its tab.
-pub fn body(_ui: &mut egui::Ui, _state: &mut AppState, _panel: super::docks::PanelId, _rect: Rect) {
+/// True if the lower panel of the right dock folds: while a brush is the
+/// tool and no feature is selected.
+pub fn lower_folded(state: &AppState) -> bool {
+    state.globe.brushing() && state.feature_selection.is_empty()
+}
+
+/// Starts a frame of the panels: clears the controls, and opens the
+/// Attributes tab when the user selects a feature.
+fn begin(ui: &egui::Ui, state: &mut AppState) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    if state.desk.panels.pass == pass {
+        return;
+    }
+    let has = !state.feature_selection.is_empty();
+    let folded = lower_folded(state);
+    let panels = &mut state.desk.panels;
+    panels.pass = pass;
+    panels.controls.clear();
+    panels.folded = folded;
+    let opened = has && !panels.had_selection;
+    panels.had_selection = has;
+    if opened {
+        state.desk.docks.model.activate(PanelId::Attributes);
+    }
+}
+
+/// Draws the body of `panel` in `rect`, below its tab. The tabs of the
+/// lower panel draw nothing while it folds.
+pub fn body(ui: &mut egui::Ui, state: &mut AppState, panel: PanelId, rect: Rect) {
+    begin(ui, state);
+    if LOWER_TABS.contains(&panel) && state.desk.panels.folded {
+        return;
+    }
+    let inner = rect.shrink2(egui::vec2(8.0, 4.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    child.set_clip_rect(inner.intersect(ui.clip_rect()));
+    draw(&mut child, state, panel);
+}
+
+/// Draws the body of `panel` in the space of `ui`.
+fn draw(ui: &mut egui::Ui, state: &mut AppState, panel: PanelId) {
+    match panel {
+        PanelId::Layers => layer_list(ui, state),
+        PanelId::Pages => super::atlas::pages_panel(ui, state),
+        PanelId::Frame => super::atlas::frame_panel(ui, state),
+        PanelId::Tool => pad_panel(ui, state, Panel::Brush),
+        PanelId::Style => layer_tab(ui, state, LayerPart::Style),
+        PanelId::Layer => layer_tab(ui, state, LayerPart::Layer),
+        PanelId::Attributes => pad_panel(ui, state, Panel::Attributes),
+        PanelId::Table => super::table_dock::body(ui, state),
+    }
+}
+
+/// The list of the layers. Its open arrow shows the layer in the Style tab.
+fn layer_list(ui: &mut egui::Ui, state: &mut AppState) {
+    let kept = (state.pad.layer.take(), state.pad.page.take());
+    pad_panel(ui, state, Panel::Layers);
+    match state.pad.layer {
+        Some(layer) => {
+            state.select(Some(layer));
+            state.desk.docks.model.activate(PanelId::Style);
+            state.pad.page = None;
+        }
+        None => (state.pad.layer, state.pad.page) = kept,
+    }
+}
+
+/// The Style tab or the Layer tab of the selected layer. A page that a row
+/// opens, such as a rule, takes the place of the tab until its back button.
+fn layer_tab(ui: &mut egui::Ui, state: &mut AppState, part: LayerPart) {
+    let layer = state.selected_layer;
+    if state.pad.layer != layer {
+        state.pad.layer = layer;
+        state.pad.page = None;
+    }
+    let Some(layer) = layer else {
+        ui.label(egui::RichText::new(NO_LAYER).color(theme::mute()));
+        return;
+    };
+    if state.pad.page.is_some() {
+        pad_panel(ui, state, Panel::Layers);
+        return;
+    }
+    let mut controls = take_controls(ui, state);
+    egui::ScrollArea::vertical()
+        .id_salt(("desk_layer_tab", part == LayerPart::Style))
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            pad::layer_part(ui, state, &mut controls, layer, part);
+        });
+    state.desk.panels.controls = controls;
+}
+
+/// A panel of the iPad layout: the back row of a page, the rows that do
+/// not scroll, and the body.
+fn pad_panel(ui: &mut egui::Ui, state: &mut AppState, panel: Panel) {
+    let mut controls = take_controls(ui, state);
+    let mut head = state.head(panel);
+    if let Some(back) = head.back.clone() {
+        let text = egui::RichText::new(format!("‹ {back}")).color(theme::accent());
+        if ui.add(egui::Button::new(text).frame(false)).clicked() {
+            state.back(&mut head);
+        }
+    }
+    state.top(ui, &mut controls, &mut head);
+    egui::ScrollArea::vertical()
+        .id_salt(("desk_panel", head.key))
+        .auto_shrink(false)
+        .show(ui, |ui| state.body(ui, &mut controls, &mut head));
+    state.desk.panels.controls = controls;
+}
+
+/// The list of the controls of this frame.
+fn take_controls(ui: &egui::Ui, state: &mut AppState) -> Controls {
+    begin(ui, state);
+    std::mem::take(&mut state.desk.panels.controls)
 }

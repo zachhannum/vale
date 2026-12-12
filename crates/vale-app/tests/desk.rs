@@ -5,6 +5,7 @@ mod desk {
     mod docking;
     mod frame;
     mod geometry;
+    mod panels;
     mod rail;
     mod start;
 }

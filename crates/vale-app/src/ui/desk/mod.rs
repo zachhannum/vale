@@ -123,6 +123,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     let ctx = ui.ctx().clone();
     // The test harness puts a margin around the UI. See `browser::draw`.
     let screen = ctx.viewport_rect();
+    table_dock::sync(state);
     let rects = geometry::layout(
         &state
             .desk
