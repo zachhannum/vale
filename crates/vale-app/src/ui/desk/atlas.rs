@@ -47,7 +47,7 @@ pub struct AtlasState {
 
 /// Draws the open page in `rect`, centered in the space between the docks.
 pub fn draw(ui: &mut egui::Ui, state: &mut AppState, rect: Rect) {
-    let rects = geometry::layout(&state.desk.layout_input(rect, true));
+    let rects = geometry::layout(&state.desk.layout_input(rect, docks::show(state)));
     let mut free = rects.free;
     free.min.x = free.min.x.max(rects.rail.right());
     let free = free.shrink(16.0);
@@ -257,6 +257,9 @@ pub fn section_tabs(ui: &mut egui::Ui, state: &mut AppState, strip: Rect) -> Pos
             egui::Id::new(("desk_frame_tab", i)),
             Sense::click_and_drag(),
         );
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, i == active, name)
+        });
         docks::paint_tab(ui.painter(), *r, name, i == active);
         if response.clicked() {
             state.atlas.tab = FRAME_TABS[i];

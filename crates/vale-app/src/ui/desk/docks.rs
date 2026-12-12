@@ -112,18 +112,21 @@ pub const TAB: f32 = 26.0;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Show {
     /// The Atlas workspace is open. Pages and Frame show only there, and
-    /// the Tool panel and the panels of the active layer only in the World
-    /// workspace.
+    /// the Tool panel, Style, and Layer only in the World workspace.
     pub atlas: bool,
     /// The attribute table is open.
     pub table: bool,
+    /// Features are selected. In the Atlas workspace, Attributes shows
+    /// only then.
+    pub selection: bool,
 }
 
 impl Show {
     pub fn panel(&self, panel: PanelId) -> bool {
         match panel {
             PanelId::Pages | PanelId::Frame => self.atlas,
-            PanelId::Tool | PanelId::Style | PanelId::Layer | PanelId::Attributes => !self.atlas,
+            PanelId::Tool | PanelId::Style | PanelId::Layer => !self.atlas,
+            PanelId::Attributes => !self.atlas || self.selection,
             PanelId::Table => self.table,
             _ => true,
         }
@@ -307,6 +310,7 @@ pub fn show(state: &AppState) -> Show {
     Show {
         atlas: state.workspace == Workspace::Atlas,
         table: state.desk.table.open,
+        selection: !state.feature_selection.is_empty(),
     }
 }
 
@@ -642,20 +646,24 @@ mod tests {
         let world = Show {
             atlas: false,
             table: false,
+            selection: false,
         };
         let atlas = Show {
             atlas: true,
             table: false,
+            selection: false,
         };
         assert_eq!(m.left[0].shown(&world), [Layers]);
         assert_eq!(m.left[0].shown(&atlas), [Layers, Pages]);
         assert_eq!(m.right[0].tabs, [Tool]);
         assert!(m.right[0].shown(&atlas).is_empty());
         assert_eq!(m.right[1].shown(&world), [Style, Layer, Attributes]);
+        assert_eq!(m.right[1].shown(&atlas), [Frame]);
         assert!(m.shown(Side::Bottom, &world).is_empty());
         let open = Show {
             atlas: false,
             table: true,
+            selection: false,
         };
         assert_eq!(m.shown(Side::Bottom, &open), [0]);
     }

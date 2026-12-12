@@ -102,11 +102,7 @@ pub struct DeskState {
 
 impl DeskState {
     /// The input of the layout from the open docks.
-    pub fn layout_input(&self, screen: Rect, atlas: bool) -> geometry::Input {
-        let show = docks::Show {
-            atlas,
-            table: self.table.open,
-        };
+    pub fn layout_input(&self, screen: Rect, show: docks::Show) -> geometry::Input {
         // The docks keep their places while a panel is dragged.
         let model = &self.docks.model;
         let has = |side| !model.shown(side, &show).is_empty();
@@ -127,7 +123,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     table_dock::sync(state);
     let atlas = state.workspace == Workspace::Atlas;
     state.desk.docks.sync_workspace(atlas);
-    let rects = geometry::layout(&state.desk.layout_input(screen, atlas));
+    let rects = geometry::layout(&state.desk.layout_input(screen, docks::show(state)));
     apply(state);
     native_menu::poll(&ctx, state);
     keys::handle(&ctx, state);

@@ -2,6 +2,7 @@
 //! the Frame panel, and Fit map.
 
 use egui_kittest::kittest::Queryable;
+use vale_app::ui::atlas::FrameTab;
 use vale_app::ui::desk::atlas::{self, POSITION};
 use vale_app::ui::pad::atlas::{FIT_MAP_TO_FRAME, NEATLINE, SCALE, page_title};
 use vale_app::ui::{AppState, Workspace};
@@ -59,6 +60,21 @@ fn the_frame_panel_has_the_map_and_the_scale_first() {
     for later in [NEATLINE, POSITION] {
         assert!(scale < top(&h, later), "the scale is above {later}");
     }
+}
+
+#[test]
+fn the_tabs_of_the_frame_panel_are_the_tabs_of_its_dock() {
+    let mut h = with_frame();
+    assert!(h.state().desk.atlas.sections_in_strip);
+    let projection = h.get_by_label("Projection").rect();
+    assert!(
+        projection.bottom() < top(&h, atlas::MAP),
+        "the tabs are above the map"
+    );
+    assert!(h.query_by_label("Style").is_none());
+    h.get_by_label("Projection").click();
+    h.run_steps(2);
+    assert_eq!(h.state().atlas.tab, FrameTab::Projection);
 }
 
 #[test]
