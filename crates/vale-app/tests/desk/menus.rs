@@ -367,7 +367,11 @@ fn manual_the_menus_in_both_themes() {
                 headless::ui_harness(s, (f64::from(WINDOW.0), f64::from(WINDOW.1)), 2.0, setup);
             h.run_steps(4);
             let at = (!hover.is_empty())
-                .then(|| h.query_by_label(hover).map(|n| n.rect().center()))
+                .then(|| {
+                    h.query_all_by_label(hover)
+                        .last()
+                        .map(|n| n.rect().center())
+                })
                 .flatten();
             if let Some(at) = at {
                 h.event(egui::Event::PointerMoved(at));
@@ -385,7 +389,7 @@ fn manual_the_menus_in_both_themes() {
                 Menu::World => Command::NewWorld.name(),
                 Menu::Edit => Command::Clear.name(),
                 Menu::View => "Hide left dock",
-                Menu::Tools => "Select",
+                Menu::Tools => "Measure",
             };
             let file = format!("menu-{}", menu.name().to_lowercase());
             shot(
