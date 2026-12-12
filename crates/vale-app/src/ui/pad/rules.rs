@@ -227,6 +227,18 @@ pub fn section(
     id: LayerId,
     current: f64,
 ) {
+    widgets::section(ui, Some(STYLE), |ui| {
+        section_rows(ui, state, controls, id, current);
+    });
+}
+
+fn section_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: LayerId,
+    current: f64,
+) {
     let Some(kind) = state.doc.layer(id).and_then(|l| l.geometry()) else {
         return;
     };
@@ -252,7 +264,6 @@ pub fn section(
         })
         .collect();
 
-    heading(ui, STYLE);
     let renamed = state.pad.rules.list.rename.as_ref().map(|r| r.0.1);
     let valid = |name: &str| rule_name_free(&names, renamed, name);
     let spec = list::Spec {

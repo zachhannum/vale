@@ -73,6 +73,10 @@ fn take_draft(state: &mut AppState, id: LayerId, page: Page, field: Option<&Fiel
 /// field, with its type, and the row that adds a field. A tap on a field
 /// opens its page.
 pub fn list(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: LayerId) {
+    widgets::section(ui, Some(FIELDS), |ui| list_rows(ui, state, controls, id));
+}
+
+fn list_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: LayerId) {
     let Some(layer) = state.doc.layer(id) else {
         return;
     };
@@ -86,7 +90,6 @@ pub fn list(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id
             ..list::Row::new((id, i), name.clone())
         })
         .collect();
-    widgets::heading(ui, FIELDS);
     let renamed = state.pad.field_list.rename.as_ref().map(|r| r.0.1);
     let valid = |name: &str| {
         let name = name.trim();

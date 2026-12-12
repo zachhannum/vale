@@ -7,7 +7,6 @@ use vale_style::{LabelClass, LabelStyle};
 use super::Page;
 use super::label_text::{self, LABEL_TEXT};
 use super::note_text;
-use super::widgets::heading;
 use super::widgets::{self, Controls};
 use crate::fonts::{self, DEFAULT_FAMILY};
 use crate::ui::expr_help::ExprHelp;
@@ -20,6 +19,10 @@ pub const FONT: &str = "Font";
 /// The labels section: the row that opens the label text, the font of the
 /// labels, and a warning if the device has no such font.
 pub fn section(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: LayerId) {
+    widgets::section(ui, Some(LABELS), |ui| section_rows(ui, state, controls, id));
+}
+
+fn section_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: LayerId) {
     let Some(entry) = state.doc.entry(id) else {
         return;
     };
@@ -28,7 +31,6 @@ pub fn section(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls,
     let warning = fonts::missing(label.font.as_deref(), &state.font_families);
     let mut warning = warning.map(|t| Note::new(t, true, None));
     let text = short(&label.text);
-    heading(ui, LABELS);
     if widgets::open_row(ui, controls, LABEL_TEXT, &text).clicked() {
         state.pad.page = Some(Page::LabelText);
     }

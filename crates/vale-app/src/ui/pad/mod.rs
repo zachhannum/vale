@@ -4576,54 +4576,60 @@ fn vector_part(
     let features = layer.features.len().to_string();
     ui.spacing_mut().item_spacing.y = 0.0;
     if part.layer() {
-        let of = LayerRef::Vector(id);
-        let mut text = match state.pad.name.take() {
-            Some((layer, text)) if layer == of => text,
-            _ => name.clone(),
-        };
-        let valid = !text.trim().is_empty();
-        let field = widgets::text_field(ui, controls, LAYER_NAME, "Name", None, &mut text, valid);
-        if field.changed() {
-            state.doc.rename_layer(id, &text);
-        } else if !field.has_focus() {
-            // The field shows the name again after an undo and after a blank text.
-            text = name;
-        }
-        state.pad.name = Some((of, text));
-        widgets::value_row(ui, "Type", kind);
-        collection::open_row(ui, state, controls, id);
-        if crate::ui::budget::too_large(ui.ctx(), id) {
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(crate::ui::budget::TOO_LARGE_ABOUT).color(theme::warn()));
-            ui.add_space(8.0);
-        }
-        if state.is_stale_output(id) {
-            use crate::ui::polygonize::{RUN_AGAIN, STALE_LAYER};
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(STALE_LAYER).color(theme::mute()));
-            ui.add_space(8.0);
-            if widgets::button_row(ui, controls, RUN_AGAIN, state.can_polygonize()).clicked() {
-                let old = state.doc.layer(id).map(|l| l.name.clone());
-                state.run_polygonize_again();
-                // The panel shows the new layer of the same name.
-                let outputs = state.polygonize_outputs();
-                let named = |o: &&LayerId| state.doc.layer(**o).map(|l| l.name.clone()) == old;
-                let same = outputs.iter().find(named);
-                if let Some(&new) = same.or(outputs.last()) {
-                    state.pad.layer = Some(LayerRef::Vector(new));
-                }
+        widgets::section(ui, None, |ui| {
+            let of = LayerRef::Vector(id);
+            let mut text = match state.pad.name.take() {
+                Some((layer, text)) if layer == of => text,
+                _ => name.clone(),
+            };
+            let valid = !text.trim().is_empty();
+            let field =
+                widgets::text_field(ui, controls, LAYER_NAME, "Name", None, &mut text, valid);
+            if field.changed() {
+                state.doc.rename_layer(id, &text);
+            } else if !field.has_focus() {
+                // The field shows the name again after an undo and after a blank text.
+                text = name;
             }
-            ui.add_space(8.0);
-        }
-        if widgets::open_row(ui, controls, table::FEATURES, &features).clicked() {
-            state.open_table(id);
-        }
+            state.pad.name = Some((of, text));
+            widgets::value_row(ui, "Type", kind);
+            collection::open_row(ui, state, controls, id);
+            if crate::ui::budget::too_large(ui.ctx(), id) {
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(crate::ui::budget::TOO_LARGE_ABOUT).color(theme::warn()),
+                );
+                ui.add_space(8.0);
+            }
+            if state.is_stale_output(id) {
+                use crate::ui::polygonize::{RUN_AGAIN, STALE_LAYER};
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(STALE_LAYER).color(theme::mute()));
+                ui.add_space(8.0);
+                if widgets::button_row(ui, controls, RUN_AGAIN, state.can_polygonize()).clicked() {
+                    let old = state.doc.layer(id).map(|l| l.name.clone());
+                    state.run_polygonize_again();
+                    // The panel shows the new layer of the same name.
+                    let outputs = state.polygonize_outputs();
+                    let named = |o: &&LayerId| state.doc.layer(**o).map(|l| l.name.clone()) == old;
+                    let same = outputs.iter().find(named);
+                    if let Some(&new) = same.or(outputs.last()) {
+                        state.pad.layer = Some(LayerRef::Vector(new));
+                    }
+                }
+                ui.add_space(8.0);
+            }
+            if widgets::open_row(ui, controls, table::FEATURES, &features).clicked() {
+                state.open_table(id);
+            }
+        });
     }
     if part.style() {
         let current = vale_style::scale_denominator(
             state.doc.project.world.radius_km * 1000.0 / state.globe.radius(),
         );
         rules::section(ui, state, controls, id, current);
+        ui.add_space(12.0);
         copy_style::open_row(ui, state, controls);
         if kind != "Polygons" {
             fonts::section(ui, state, controls, id);
