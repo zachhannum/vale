@@ -3076,6 +3076,7 @@ impl AppState {
                 page: Some(self.atlas.page),
                 map: self.globe_map,
                 theme: self.desk.theme,
+                recent_modes: std::array::from_fn(|i| self.desk.modes.recent.get(i).copied()),
             }),
         }
     }
@@ -3157,6 +3158,11 @@ impl AppState {
             && self.desk.theme == desk::Theme::default()
         {
             self.desk.theme = view.theme;
+        }
+        if let Some(view) = resume.view
+            && self.desk.modes.recent.is_empty()
+        {
+            self.desk.modes.recent = view.recent_modes.iter().flatten().copied().collect();
         }
         let Some(path) = resume.project.filter(|path| path.is_file()) else {
             return;
