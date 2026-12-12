@@ -54,6 +54,15 @@ pub fn slider_height() -> f32 {
     }
 }
 
+/// The color of the label of a row with a control: muted in the desktop
+/// layout, and the text color on the iPad.
+pub fn row_label_color() -> Color32 {
+    match metrics::density() {
+        Density::Pad => theme::text_color(),
+        Density::Desk => theme::mute(),
+    }
+}
+
 /// The space between two groups of rows in the desktop layout.
 pub const GROUP_GAP: f32 = 10.0;
 
@@ -1363,22 +1372,37 @@ pub fn switch_row_enabled(
     }
     paint_switch(&track, resp.id, pos2(rect.right(), y), *on);
     let at = pos2(rect.left(), y);
-    let color = fade(theme::text_color(), enabled);
+    let color = fade(row_label_color(), enabled);
     ui.painter()
         .text(at, Align2::LEFT_CENTER, label, theme::body(), color);
     changed
 }
 
-/// The width of the track of a switch.
+/// The width of the track of a switch on the iPad.
 pub const SWITCH_WIDTH: f32 = SWITCH.x;
+
+/// The size of the track of a switch in the desktop layout.
+const DESK_SWITCH: egui::Vec2 = vec2(26.0, 15.0);
+
+/// The size of the track of a switch at the density.
+pub fn switch_size() -> egui::Vec2 {
+    match metrics::density() {
+        Density::Pad => SWITCH,
+        Density::Desk => DESK_SWITCH,
+    }
+}
 
 /// The track and the thumb of a switch, with the middle of its right edge
 /// at `right`. The thumb of the switch `id` slides on a spring.
 pub fn paint_switch(ui: &egui::Ui, id: egui::Id, right: Pos2, on: bool) {
     let y = right.y;
+    let t = motion::toggle(ui.ctx(), id.with("switch"), on);
+    if metrics::density() == Density::Desk {
+        paint_desk_switch(ui, right, t);
+        return;
+    }
     let track = Rect::from_min_size(pos2(right.x - SWITCH.x, y - SWITCH.y / 2.0), SWITCH);
     let reach = (SWITCH.x - SWITCH.y) / 2.0;
-    let t = motion::toggle(ui.ctx(), id.with("switch"), on);
     let color = theme::raise().lerp_to_gamma(theme::accent(), t.clamp(0.0, 1.0));
     let x = track.center().x - reach + 2.0 * reach * t;
     let painter = ui.painter();
@@ -1390,6 +1414,24 @@ pub fn paint_switch(ui: &egui::Ui, id: egui::Id, right: Pos2, on: bool) {
         Color32::from_black_alpha(70),
     );
     painter.circle_filled(pos2(x, y), THUMB / 2.0, theme::text_color());
+}
+
+/// The small switch of the desktop layout: a muted thumb on the track
+/// while off, and a thumb in the color on the accent while on. `t` runs
+/// from 0 (off) to 1 (on).
+fn paint_desk_switch(ui: &egui::Ui, right: Pos2, t: f32) {
+    let size = DESK_SWITCH;
+    let track = Rect::from_min_size(pos2(right.x - size.x, right.y - size.y / 2.0), size);
+    let thumb = size.y - 4.0;
+    let reach = (size.x - size.y) / 2.0;
+    let t = t.clamp(0.0, 1.0);
+    let x = track.center().x - reach + 2.0 * reach * t;
+    let painter = ui.painter();
+    let radius = size.y / 2.0;
+    painter.rect_filled(track, radius, theme::track());
+    painter.rect_filled(track, radius, theme::accent().gamma_multiply(t));
+    let knob = theme::mute().lerp_to_gamma(theme::on_accent(), t);
+    painter.circle_filled(pos2(x, right.y), thumb / 2.0, knob);
 }
 
 #[cfg(test)]

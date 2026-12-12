@@ -396,7 +396,7 @@ impl<'a> Number<'a> {
         let (value_width, value_height) = value_box();
         let cell_height = vale_shell::pad::metrics::touch();
         let y = row.center().y;
-        let text = fade(theme::text_color(), enabled);
+        let text = fade(widgets::row_label_color(), enabled);
         let label = ui
             .painter()
             .layout_no_wrap(self.label.to_owned(), theme::body(), text);

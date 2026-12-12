@@ -124,7 +124,7 @@ fn label_text(ui: &egui::Ui, row: Rect, label: &str, enabled: bool) -> f32 {
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
         theme::body(),
-        fade(theme::text_color(), enabled),
+        fade(super::widgets::row_label_color(), enabled),
     );
     let width = (galley.size().x + 16.0).max(LABEL_COLUMN);
     let at = pos2(row.left(), row.center().y - galley.size().y / 2.0);
