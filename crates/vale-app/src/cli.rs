@@ -168,6 +168,10 @@ pub struct Args {
     /// there is no --project and no FILES.
     #[arg(long)]
     pub start_screen: bool,
+    /// With --layout desktop and the start screen: open the menu of the
+    /// world with this name.
+    #[arg(long, value_name = "NAME")]
+    pub world_menu: Option<String>,
     /// equirectangular, equal-earth, mercator, lambert-azimuthal, orthographic, or stereographic.
     #[arg(long, value_name = "ID", default_value = "equal-earth")]
     pub projection: String,
