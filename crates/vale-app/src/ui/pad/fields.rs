@@ -193,23 +193,27 @@ pub fn selection_action(state: &mut AppState, id: LayerId, name: &'static str) {
 
 /// One option row for each type. Returns the type that the user chose.
 fn type_rows(ui: &mut egui::Ui, controls: &mut Controls, kind: FieldType) -> Option<FieldType> {
-    widgets::heading(ui, "Type");
-    let mut chosen = None;
-    for option in FieldType::ALL {
-        let label = option.label();
-        let on = option == kind;
-        if widgets::option_row(ui, controls, label, label, &[], on).clicked() && !on {
-            chosen = Some(option);
+    widgets::section(ui, Some("Type"), |ui| {
+        let mut chosen = None;
+        for option in FieldType::ALL {
+            let label = option.label();
+            let on = option == kind;
+            if widgets::option_row(ui, controls, label, label, &[], on).clicked() && !on {
+                chosen = Some(option);
+            }
         }
-    }
-    chosen
+        chosen
+    })
 }
 
 /// The row of the default value: a text field, or for a true or false field
 /// a choice of None, True, and False. Returns true if the user ends an edit
 /// of the default value, and true if the text field has the focus.
 fn default_row(ui: &mut egui::Ui, controls: &mut Controls, draft: &mut Draft) -> (bool, bool) {
-    ui.add_space(8.0);
+    widgets::section(ui, None, |ui| default_rows(ui, controls, draft))
+}
+
+fn default_rows(ui: &mut egui::Ui, controls: &mut Controls, draft: &mut Draft) -> (bool, bool) {
     if draft.kind == FieldType::Bool {
         let active = BOOL_TEXTS.iter().position(|t| t == &draft.default.trim());
         let chosen = widgets::choice_row(ui, controls, "Default", &BOOL_CHOICES, active);
@@ -245,15 +249,17 @@ pub fn new_field_body(
     };
     let free = layer.name_free(draft.name.trim(), None);
     ui.spacing_mut().item_spacing.y = 0.0;
-    let name = widgets::text_field(
-        ui,
-        controls,
-        FIELD_NAME,
-        "Name",
-        None,
-        &mut draft.name,
-        free,
-    );
+    let name = widgets::section(ui, None, |ui| {
+        widgets::text_field(
+            ui,
+            controls,
+            FIELD_NAME,
+            "Name",
+            None,
+            &mut draft.name,
+            free,
+        )
+    });
     if draft.focus && can_take_focus(ui.ctx()) {
         name.request_focus();
         draft.focus = false;
@@ -309,15 +315,17 @@ pub fn field_body(
     let free = new_name == field.name || layer.name_free(&new_name, Some(&field.name));
     ui.spacing_mut().item_spacing.y = 0.0;
 
-    let name = widgets::text_field(
-        ui,
-        controls,
-        FIELD_NAME,
-        "Name",
-        None,
-        &mut draft.name,
-        free,
-    );
+    let name = widgets::section(ui, None, |ui| {
+        widgets::text_field(
+            ui,
+            controls,
+            FIELD_NAME,
+            "Name",
+            None,
+            &mut draft.name,
+            free,
+        )
+    });
     if name.lost_focus() {
         if free && new_name != field.name {
             state.edit_schema(id, |doc| doc.rename_field(id, &field.name, &new_name));

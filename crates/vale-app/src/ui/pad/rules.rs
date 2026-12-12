@@ -442,126 +442,108 @@ pub fn selection_body(
     let mut changes = Vec::new();
     let shared = |get: &dyn Fn(&Rule) -> Option<f64>| rule_edit::shared(&rules, &picked, get);
 
-    for (name, min) in [(MIN_SCALE, true), (MAX_SCALE, false)] {
-        let value = |r: &Rule| Some(if min { r.min_scale } else { r.max_scale });
-        let shown = match rule_edit::shared(&rules, &picked, value) {
-            Some((_, true)) => crate::ui::select::MIXED.to_owned(),
-            Some((Some(v), false)) => scale_text(v),
-            _ => NO_LIMIT.to_owned(),
-        };
-        let none = |text: &str| text.trim().is_empty() || text == NO_LIMIT;
-        let valid = |text: &str| none(text) || parse_scale(text).is_some();
-        let typed = widgets::key_field(ui, controls, name, name, "", &shown, Keys::Number, valid);
-        if let Some(text) = typed {
-            let v = if none(&text) {
-                None
-            } else {
-                parse_scale(&text)
+    widgets::section(ui, None, |ui| {
+        for (name, min) in [(MIN_SCALE, true), (MAX_SCALE, false)] {
+            let value = |r: &Rule| Some(if min { r.min_scale } else { r.max_scale });
+            let shown = match rule_edit::shared(&rules, &picked, value) {
+                Some((_, true)) => crate::ui::select::MIXED.to_owned(),
+                Some((Some(v), false)) => scale_text(v),
+                _ => NO_LIMIT.to_owned(),
             };
-            if none(&text) || v.is_some() {
-                changes.push(if min {
-                    Change::MinScale(v)
+            let none = |text: &str| text.trim().is_empty() || text == NO_LIMIT;
+            let valid = |text: &str| none(text) || parse_scale(text).is_some();
+            let typed =
+                widgets::key_field(ui, controls, name, name, "", &shown, Keys::Number, valid);
+            if let Some(text) = typed {
+                let v = if none(&text) {
+                    None
                 } else {
-                    Change::MaxScale(v)
-                });
+                    parse_scale(&text)
+                };
+                if none(&text) || v.is_some() {
+                    changes.push(if min {
+                        Change::MinScale(v)
+                    } else {
+                        Change::MaxScale(v)
+                    });
+                }
             }
         }
-    }
-    let open = widgets::keypad_field(ui.ctx());
-    if open
-        .as_deref()
-        .is_some_and(|f| f == MIN_SCALE || f == MAX_SCALE)
-    {
-        ui.add_space(4.0);
-        widgets::keypad(ui, controls, KEYPAD);
-    }
-    ui.add_space(8.0);
+        let open = widgets::keypad_field(ui.ctx());
+        if open
+            .as_deref()
+            .is_some_and(|f| f == MIN_SCALE || f == MAX_SCALE)
+        {
+            ui.add_space(4.0);
+            widgets::keypad(ui, controls, KEYPAD);
+        }
+    });
 
     // An SVG symbol has no stroke and no fill.
     let paints: Vec<usize> = (picked.iter().copied())
         .filter(|&i| rules[i].symbol().is_none())
         .collect();
-    let strokes = rule_edit::shared(&rules, &paints, Rule::stroke);
-    if !paints.is_empty() {
-        let mut on = paints.iter().all(|&i| rules[i].stroke().is_some());
-        if widgets::switch_row(ui, controls, STROKE, STROKE, &mut on) {
-            let default = LayerStyle::default_for(kind, 0, &[]).stroke();
-            let stroke = default.unwrap_or(Stroke::solid(Color::rgb(90, 90, 90), 1.0));
-            changes.push(Change::Stroke(on.then_some(stroke)));
-        }
-    }
-    if strokes.is_some() {
-        let color = rule_edit::shared(&rules, &paints, |r| r.stroke().map(|s| s.color));
-        if let Some(c) = selection_color(ui, state, controls, (id, Part::Stroke), color) {
-            changes.push(Change::StrokeColor(c));
-        }
-        let (width, mixed) = shared(&|r| r.stroke().map(|s| s.width)).unwrap_or((1.0, false));
-        let width = Number::new(STROKE_WIDTH, width, WIDTHS.0..=WIDTHS.1)
-            .nice()
-            .step(0.05)
-            .unit("pt")
-            .mixed(mixed)
-            .stepper(ui, controls);
-        if let Some(w) = width {
-            changes.push(Change::StrokeWidth(w));
-        }
-        // A marker ignores the line type.
-        if kind != GeometryKind::Point
-            && selection_line_rows(ui, controls, kind, &rules, &paints, &mut changes)
-        {
-            state.pad.page = Some(Page::DashPattern(None));
-        }
-        let flow = |i: &usize| {
-            matches!(
-                rules[*i].stroke().map(|s| s.kind),
-                Some(StrokeKind::Flow { .. })
-            )
-        };
-        if kind == GeometryKind::Line && paints.iter().any(flow) {
-            flow_height_row(ui, state, controls, (id, None));
-        }
-        let value = rule_edit::shared(&rules, &paints, Rule::stroke_applies_mask);
-        if let Some(v) = mask_row(ui, controls, masked, STROKE_MASK, value) {
-            changes.push(Change::StrokeAppliesMask(v));
-        }
-    }
-    if kind == GeometryKind::Polygon {
-        let mut on = paints.iter().all(|&i| rules[i].fill().is_some());
-        if !paints.is_empty() && widgets::switch_row(ui, controls, FILL, FILL, &mut on) {
-            let default = LayerStyle::default_for(kind, 0, &[]).fill();
-            let fill = default.unwrap_or(Color::rgb(200, 200, 200));
-            changes.push(Change::Fill(on.then_some(fill)));
-        }
-    }
     let fill = rule_edit::shared(&rules, &paints, Rule::fill);
-    if kind != GeometryKind::Line && fill.is_some() {
-        let part = if kind == GeometryKind::Point {
-            Part::Marker(false)
-        } else {
-            Part::Fill
-        };
-        if let Some(c) = selection_color(ui, state, controls, (id, part), fill) {
-            changes.push(Change::FillColor(c));
-        }
-        let value = rule_edit::shared(&rules, &paints, Rule::fill_applies_mask);
-        if let Some(v) = mask_row(ui, controls, masked, FILL_MASK, value) {
-            changes.push(Change::FillAppliesMask(v));
-        }
+    let size = shared(&rule_edit::size);
+    if kind == GeometryKind::Point && (fill.is_some() || size.is_some()) {
+        widgets::section(ui, None, |ui| {
+            selection_fill_rows(
+                ui,
+                state,
+                controls,
+                (id, kind),
+                masked,
+                (&rules, &paints),
+                fill,
+                &mut changes,
+            );
+            if let Some((size, mixed)) = size {
+                let symbols = picked.iter().any(|&i| rules[i].symbol().is_some());
+                let range = if symbols { POINT_SIZES } else { CIRCLE_SIZES };
+                let size = Number::new(SIZE, size, range.0..=range.1)
+                    .nice()
+                    .step(0.05)
+                    .unit("pt")
+                    .mixed(mixed)
+                    .stepper(ui, controls);
+                if let Some(size) = size {
+                    changes.push(Change::Size(size));
+                }
+            }
+        });
     }
-    if kind == GeometryKind::Point
-        && let Some((size, mixed)) = shared(&rule_edit::size)
-    {
-        let symbols = picked.iter().any(|&i| rules[i].symbol().is_some());
-        let range = if symbols { POINT_SIZES } else { CIRCLE_SIZES };
-        let size = Number::new(SIZE, size, range.0..=range.1)
-            .nice()
-            .step(0.05)
-            .unit("pt")
-            .mixed(mixed)
-            .stepper(ui, controls);
-        if let Some(size) = size {
-            changes.push(Change::Size(size));
-        }
+    if !paints.is_empty() {
+        widgets::section(ui, None, |ui| {
+            selection_stroke_rows(
+                ui,
+                state,
+                controls,
+                (id, kind),
+                masked,
+                (&rules, &paints),
+                &mut changes,
+            );
+        });
+    }
+    if kind == GeometryKind::Polygon && !paints.is_empty() {
+        widgets::section(ui, None, |ui| {
+            let mut on = paints.iter().all(|&i| rules[i].fill().is_some());
+            if widgets::switch_row(ui, controls, FILL, FILL, &mut on) {
+                let default = LayerStyle::default_for(kind, 0, &[]).fill();
+                let fill = default.unwrap_or(Color::rgb(200, 200, 200));
+                changes.push(Change::Fill(on.then_some(fill)));
+            }
+            selection_fill_rows(
+                ui,
+                state,
+                controls,
+                (id, kind),
+                masked,
+                (&rules, &paints),
+                fill,
+                &mut changes,
+            );
+        });
     }
 
     let Some(entry) = state.doc.entry_mut(id) else {
@@ -573,6 +555,92 @@ pub fn selection_body(
     }
     if changed {
         state.touch();
+    }
+}
+
+/// The stroke switch of the selected rules and, while each has a stroke,
+/// its color, its width, its line type, and its mask switch.
+fn selection_stroke_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    (id, kind): (LayerId, GeometryKind),
+    masked: bool,
+    (rules, paints): (&[Rule], &[usize]),
+    changes: &mut Vec<Change>,
+) {
+    let mut on = paints.iter().all(|&i| rules[i].stroke().is_some());
+    if widgets::switch_row(ui, controls, STROKE, STROKE, &mut on) {
+        let default = LayerStyle::default_for(kind, 0, &[]).stroke();
+        let stroke = default.unwrap_or(Stroke::solid(Color::rgb(90, 90, 90), 1.0));
+        changes.push(Change::Stroke(on.then_some(stroke)));
+    }
+    if rule_edit::shared(rules, paints, Rule::stroke).is_none() {
+        return;
+    }
+    let color = rule_edit::shared(rules, paints, |r| r.stroke().map(|s| s.color));
+    if let Some(c) = selection_color(ui, state, controls, (id, Part::Stroke), color) {
+        changes.push(Change::StrokeColor(c));
+    }
+    let width = rule_edit::shared(rules, paints, |r| r.stroke().map(|s| s.width));
+    let (width, mixed) = width.unwrap_or((1.0, false));
+    let width = Number::new(STROKE_WIDTH, width, WIDTHS.0..=WIDTHS.1)
+        .nice()
+        .step(0.05)
+        .unit("pt")
+        .mixed(mixed)
+        .stepper(ui, controls);
+    if let Some(w) = width {
+        changes.push(Change::StrokeWidth(w));
+    }
+    // A marker ignores the line type.
+    if kind != GeometryKind::Point
+        && selection_line_rows(ui, controls, kind, rules, paints, changes)
+    {
+        state.pad.page = Some(Page::DashPattern(None));
+    }
+    let flow = |i: &usize| {
+        matches!(
+            rules[*i].stroke().map(|s| s.kind),
+            Some(StrokeKind::Flow { .. })
+        )
+    };
+    if kind == GeometryKind::Line && paints.iter().any(flow) {
+        flow_height_row(ui, state, controls, (id, None));
+    }
+    let value = rule_edit::shared(rules, paints, Rule::stroke_applies_mask);
+    if let Some(v) = mask_row(ui, controls, masked, STROKE_MASK, value) {
+        changes.push(Change::StrokeAppliesMask(v));
+    }
+}
+
+/// The fill color of the selected rules, or the color of their markers, and
+/// the mask switch of the fill, when each rule has a `fill`.
+#[allow(clippy::too_many_arguments)]
+fn selection_fill_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    (id, kind): (LayerId, GeometryKind),
+    masked: bool,
+    (rules, paints): (&[Rule], &[usize]),
+    fill: Option<(Color, bool)>,
+    changes: &mut Vec<Change>,
+) {
+    if fill.is_none() {
+        return;
+    }
+    let part = if kind == GeometryKind::Point {
+        Part::Marker(false)
+    } else {
+        Part::Fill
+    };
+    if let Some(c) = selection_color(ui, state, controls, (id, part), fill) {
+        changes.push(Change::FillColor(c));
+    }
+    let value = rule_edit::shared(rules, paints, Rule::fill_applies_mask);
+    if let Some(v) = mask_row(ui, controls, masked, FILL_MASK, value) {
+        changes.push(Change::FillAppliesMask(v));
     }
 }
 
@@ -873,45 +941,48 @@ pub fn mask_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Control
         offset,
     }) = current
     {
-        let mut range = (min, max);
-        heading(ui, "Range");
-        if range_rows(ui, controls, &mut range) {
-            let mask = Mask::Raster {
-                layer,
-                min: range.0,
-                max: range.1,
-                offset,
-            };
-            set_mask(state, id, Some(mask));
-        }
-        let (lo, hi) = MASK_OFFSETS;
-        let offset = Number::new(MASK_OFFSET, f64::from(offset), lo..=hi)
-            .step(0.05)
-            .unit("pt")
-            .stepper(ui, controls);
-        if let Some(offset) = offset {
-            let mask = Mask::Raster {
-                layer,
-                min,
-                max,
-                offset: offset as f32,
-            };
-            set_mask(state, id, Some(mask));
-        }
+        widgets::section(ui, Some("Range"), |ui| {
+            let mut range = (min, max);
+            if range_rows(ui, controls, &mut range) {
+                let mask = Mask::Raster {
+                    layer,
+                    min: range.0,
+                    max: range.1,
+                    offset,
+                };
+                set_mask(state, id, Some(mask));
+            }
+            let (lo, hi) = MASK_OFFSETS;
+            let offset = Number::new(MASK_OFFSET, f64::from(offset), lo..=hi)
+                .step(0.05)
+                .unit("pt")
+                .stepper(ui, controls);
+            if let Some(offset) = offset {
+                let mask = Mask::Raster {
+                    layer,
+                    min,
+                    max,
+                    offset: offset as f32,
+                };
+                set_mask(state, id, Some(mask));
+            }
+        });
     }
     if let Some(Mask::Markers { layer, gap }) = current {
-        let (lo, hi) = (*Mask::GAPS.start(), *Mask::GAPS.end());
-        let gap = Number::new(MASK_GAP, f64::from(gap), f64::from(lo)..=f64::from(hi))
-            .step(0.25)
-            .unit("pt")
-            .stepper(ui, controls);
-        if let Some(gap) = gap {
-            let mask = Mask::Markers {
-                layer,
-                gap: gap as f32,
-            };
-            set_mask(state, id, Some(mask));
-        }
+        widgets::section(ui, None, |ui| {
+            let (lo, hi) = (*Mask::GAPS.start(), *Mask::GAPS.end());
+            let gap = Number::new(MASK_GAP, f64::from(gap), f64::from(lo)..=f64::from(hi))
+                .step(0.25)
+                .unit("pt")
+                .stepper(ui, controls);
+            if let Some(gap) = gap {
+                let mask = Mask::Markers {
+                    layer,
+                    gap: gap as f32,
+                };
+                set_mask(state, id, Some(mask));
+            }
+        });
     }
     ui.add_space(8.0);
     let hint = match current {
@@ -1008,8 +1079,7 @@ pub fn rule_body(
     let mut changed = rule.clone();
 
     filter_rows(ui, state, controls, (id, i), &mut changed);
-    scale_rows(ui, controls, &mut changed);
-    ui.add_space(8.0);
+    widgets::section(ui, None, |ui| scale_rows(ui, controls, &mut changed));
     paint_rows(ui, state, controls, (id, i), kind, &mut changed);
 
     if changed != rule
@@ -1022,7 +1092,7 @@ pub fn rule_body(
         state.touch();
     }
 
-    ui.add_space(8.0);
+    ui.add_space(12.0);
     if widgets::button_row_in(ui, controls, DELETE_RULE, true, theme::warn()).clicked()
         && let Some(entry) = state.doc.entry_mut(id)
     {
@@ -1119,18 +1189,33 @@ fn paint_rows(
     let default = LayerStyle::default_for(kind, 0, &[]);
     let masked = has_mask(state, id);
     // An SVG symbol has no stroke and no fill.
-    if kind == GeometryKind::Point && symbol_rows(ui, state, controls, (id, i), rule) {
-        return;
+    if kind == GeometryKind::Point {
+        let symbol = widgets::section(ui, None, |ui| {
+            if symbol_rows(ui, state, controls, (id, i), rule) {
+                return true;
+            }
+            let value = rule.marker_fill_kind().map_or("", FillKind::label);
+            if widgets::open_row(ui, controls, FILL, value).clicked() {
+                state.pad.page = Some(Page::MarkerFill(i));
+            }
+            false
+        });
+        if symbol {
+            return;
+        }
     }
 
-    let mut on = rule.stroke().is_some();
-    if widgets::switch_row(ui, controls, STROKE, STROKE, &mut on) {
-        let stroke = default
-            .stroke()
-            .unwrap_or(Stroke::solid(Color::rgb(90, 90, 90), 1.0));
-        rule.set_stroke(on.then_some(stroke));
-    }
-    if let Some(mut stroke) = rule.stroke() {
+    widgets::section(ui, None, |ui| {
+        let mut on = rule.stroke().is_some();
+        if widgets::switch_row(ui, controls, STROKE, STROKE, &mut on) {
+            let stroke = default
+                .stroke()
+                .unwrap_or(Stroke::solid(Color::rgb(90, 90, 90), 1.0));
+            rule.set_stroke(on.then_some(stroke));
+        }
+        let Some(mut stroke) = rule.stroke() else {
+            return;
+        };
         if color_rows(
             ui,
             state,
@@ -1166,35 +1251,30 @@ fn paint_rows(
         if let Some(v) = mask_row(ui, controls, masked, STROKE_MASK, value) {
             rule.set_stroke_applies_mask(v);
         }
-    }
-    if kind == GeometryKind::Line {
-        return;
-    }
-    if kind == GeometryKind::Point {
-        let value = rule.marker_fill_kind().map_or("", FillKind::label);
-        if widgets::open_row(ui, controls, FILL, value).clicked() {
-            state.pad.page = Some(Page::MarkerFill(i));
-        }
+    });
+    if kind != GeometryKind::Polygon {
         return;
     }
 
-    let mut on = rule.fill().is_some();
-    if widgets::switch_row(ui, controls, FILL, FILL, &mut on) {
-        let fill = default.fill().unwrap_or(Color::rgb(200, 200, 200));
-        rule.set_fill(on.then_some(fill));
-    }
-    if let Some(mut fill) = rule.fill()
-        && color_rows(ui, state, controls, (id, i, Part::Fill), &mut fill)
-    {
-        rule.set_fill(Some(fill));
-    }
-    let value = rule.fill_applies_mask().map(|v| (v, false));
-    if let Some(v) = mask_row(ui, controls, masked, FILL_MASK, value) {
-        rule.set_fill_applies_mask(v);
-    }
-    if kind == GeometryKind::Polygon {
-        scatter_rows(ui, state, controls, (id, i), rule);
-    }
+    widgets::section(ui, None, |ui| {
+        let mut on = rule.fill().is_some();
+        if widgets::switch_row(ui, controls, FILL, FILL, &mut on) {
+            let fill = default.fill().unwrap_or(Color::rgb(200, 200, 200));
+            rule.set_fill(on.then_some(fill));
+        }
+        if let Some(mut fill) = rule.fill()
+            && color_rows(ui, state, controls, (id, i, Part::Fill), &mut fill)
+        {
+            rule.set_fill(Some(fill));
+        }
+        let value = rule.fill_applies_mask().map(|v| (v, false));
+        if let Some(v) = mask_row(ui, controls, masked, FILL_MASK, value) {
+            rule.set_fill_applies_mask(v);
+        }
+    });
+    widgets::section(ui, None, |ui| {
+        scatter_rows(ui, state, controls, (id, i), rule)
+    });
 }
 
 /// The switch and the field of the width expression of a line. The width
@@ -1552,7 +1632,21 @@ pub fn marker_fill_body(
     let Some(fill) = fill else {
         return;
     };
-    ui.add_space(6.0);
+    widgets::section(ui, None, |ui| {
+        marker_fill_rows(ui, state, controls, (id, i), fill, hatch);
+    });
+}
+
+/// The color of the fill of the marker of rule `i`, and the angle, the
+/// spacing, and the line width of its hatch.
+fn marker_fill_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    (id, i): (LayerId, usize),
+    fill: Color,
+    hatch: Option<Hatch>,
+) {
     let mut picked = fill;
     if color_rows(
         ui,
