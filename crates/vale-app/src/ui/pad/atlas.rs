@@ -1289,7 +1289,11 @@ fn frame_tab(
     });
     widgets::section(ui, Some(LINES_AND_GRIDS), |ui| {
         for feature in FEATURES {
-            let value = if feature_on(&frame, feature) { "On" } else { "Off" };
+            let value = if feature_on(&frame, feature) {
+                "On"
+            } else {
+                "Off"
+            };
             if widgets::open_row(ui, controls, feature_name(feature), value).clicked() {
                 state.atlas.feature = Some((id, feature));
             }
@@ -2087,13 +2091,18 @@ fn raster_head(
     raster: RasterId,
 ) -> Option<Head> {
     use super::Page;
-    use super::raster::{BLEND, COLOR_RAMPS, COLOR_STOPS, HILLSHADE, LABELS};
+    use super::raster::{BLEND, COLOR_RAMPS, COLOR_STOPS, HILLSHADE, LABELS, SMOOTHING};
     let map = state.doc.project.atlas.frame(id)?.map;
     let name = state.doc.layer(layer)?.name.clone();
     let page = state.atlas.layer_page.filter(|p| {
         matches!(
             p,
-            Page::Stops | Page::Ramps | Page::RampLabels(_) | Page::Hillshade | Page::Blend
+            Page::Stops
+                | Page::Ramps
+                | Page::RampLabels(_)
+                | Page::Hillshade
+                | Page::Smoothing
+                | Page::Blend
         ) || *p == Page::RampEditor && state.ramp_draft.is_some()
     });
     state.atlas.layer_page = page;
@@ -2108,6 +2117,7 @@ fn raster_head(
         ),
         Some(Page::Stops) => ("pad-atlas-stops", COLOR_STOPS, name.as_str()),
         Some(Page::Hillshade) => ("pad-atlas-hillshade", HILLSHADE, name.as_str()),
+        Some(Page::Smoothing) => ("pad-atlas-smoothing", SMOOTHING, name.as_str()),
         Some(_) => ("pad-atlas-blend", BLEND, name.as_str()),
         None => ("pad-atlas-raster", name.as_str(), FRAME_TABS[2]),
     };
@@ -2144,18 +2154,21 @@ fn raster_head(
             Some(Page::Hillshade) => {
                 super::raster::hillshade_body(ui, state, controls, raster);
             }
+            Some(Page::Smoothing) => super::raster::smoothing_body(ui, state, controls, raster),
             Some(Page::Blend) => super::raster::blend_body(ui, state, controls, raster),
             _ => {
                 let Some(opacity) = state.doc.project.raster(raster).map(|r| r.opacity) else {
                     return;
                 };
-                if let Some(v) = Number::new(super::OPACITY, f64::from(opacity), 0.0..=1.0)
-                    .label("Opacity")
-                    .percent()
-                    .slider(ui, controls)
-                {
-                    state.set_raster_opacity(raster, v as f32);
-                }
+                widgets::section(ui, None, |ui| {
+                    if let Some(v) = Number::new(super::OPACITY, f64::from(opacity), 0.0..=1.0)
+                        .label("Opacity")
+                        .percent()
+                        .slider(ui, controls)
+                    {
+                        state.set_raster_opacity(raster, v as f32);
+                    }
+                });
                 super::raster::style(ui, state, controls, raster, Some(id));
             }
         });

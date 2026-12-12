@@ -110,6 +110,7 @@ pub const BLEND: &str = "Blend mode";
 /// The row of the Style section that opens the page of the hillshade, and
 /// the title of the page.
 pub const HILLSHADE: &str = "Hillshade";
+pub const EFFECTS: &str = "Effects";
 /// The controls of the page of the hillshade.
 pub const HILLSHADE_ON: &str = "Hillshade switch";
 pub const HILLSHADE_OPACITY: &str = "Hillshade opacity";
@@ -221,9 +222,10 @@ pub fn unit_row(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls
     state.pad.style.unit = Some((id, text));
 }
 
-/// The Style section: the display and the color stops, and then the
-/// hillshade and the rivers of a height layer. In the panel of frame
-/// `frame`, the bar shows the bands that the frame shows.
+/// The Style section, with the display and the color stops, and the
+/// Effects section, with the rows that open the pages of the smoothing, of
+/// the hillshade and of the rivers. In the panel of frame `frame`, the bar
+/// shows the bands that the frame shows.
 pub fn style(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -236,57 +238,66 @@ pub fn style(
     };
     let (display, unit, blend) = (raster.display, raster.unit.clone(), raster.blend);
     let height = crate::ui::is_height(raster);
+    let (smoothing, hillshade, rivers) = (raster.smoothing.on, raster.hillshade.on, raster.rivers);
 
-    heading(ui, "Style");
-    let active = RasterDisplay::ALL.iter().position(|d| *d == display);
-    let choice = widgets::choice_row(ui, controls, SHOW_AS, &elevation::DISPLAYS, active);
-    if let Some(index) = choice {
-        state.set_raster_display(id, RasterDisplay::ALL[index]);
-    }
-    let display = state.doc.project.raster(id).map_or(display, |r| r.display);
-    let blend = state.doc.project.raster(id).map_or(blend, |r| r.blend);
-    if widgets::open_row(ui, controls, BLEND, elevation::blend_label(blend)).clicked() {
-        state.pad.page = Some(Page::Blend);
-    }
-    smoothing(ui, state, controls, id);
+    widgets::section(ui, Some("Style"), |ui| {
+        let active = RasterDisplay::ALL.iter().position(|d| *d == display);
+        let choice = widgets::choice_row(ui, controls, SHOW_AS, &elevation::DISPLAYS, active);
+        if let Some(index) = choice {
+            state.set_raster_display(id, RasterDisplay::ALL[index]);
+        }
+        let display = state.doc.project.raster(id).map_or(display, |r| r.display);
+        if widgets::open_row(ui, controls, BLEND, elevation::blend_label(blend)).clicked() {
+            state.pad.page = Some(Page::Blend);
+        }
+        let window = frame.and_then(|frame| frame_window(ui.ctx(), state, frame, id));
+        let shown = window.map(|(w, _)| w.bands);
+        if let Some(bands) = state.globe.bands_mut(id) {
+            ui.add_space(8.0);
+            let strip = ui
+                .scope(|ui| {
+                    ui.visuals_mut().override_text_color = Some(theme::mute());
+                    let m = &gradient::PAD;
+                    gradient::strip(ui, controls, COLOR_STOPS, m, bands, display, &unit, shown)
+                })
+                .inner;
+            if strip.clicked() {
+                state.pad.page = Some(Page::Stops);
+                state.atlas.stops_all = false;
+            }
+            ui.add_space(8.0);
+        }
+        let mut lines = state.doc.project.raster(id).is_some_and(|r| r.lines);
+        if widgets::switch_row(ui, controls, BAND_LINES, BAND_LINES, &mut lines) {
+            state.set_raster_lines(id, lines);
+        }
+    });
 
-    let window = frame.and_then(|frame| frame_window(ui.ctx(), state, frame, id));
-    let shown = window.map(|(w, _)| w.bands);
-    let Some(bands) = state.globe.bands_mut(id) else {
-        return;
-    };
-    ui.add_space(8.0);
-    let strip = ui
-        .scope(|ui| {
-            ui.visuals_mut().override_text_color = Some(theme::mute());
-            let m = &gradient::PAD;
-            gradient::strip(ui, controls, COLOR_STOPS, m, bands, display, &unit, shown)
-        })
-        .inner;
-    if strip.clicked() {
-        state.pad.page = Some(Page::Stops);
-        state.atlas.stops_all = false;
-    }
-    ui.add_space(8.0);
-    let Some(mut lines) = state.doc.project.raster(id).map(|r| r.lines) else {
-        return;
-    };
-    if widgets::switch_row(ui, controls, BAND_LINES, BAND_LINES, &mut lines) {
-        state.set_raster_lines(id, lines);
-    }
-
-    if height {
-        let on = state.doc.project.raster(id).is_some_and(|r| r.hillshade.on);
-        let value = if on { "On" } else { "Off" };
-        if widgets::open_row(ui, controls, HILLSHADE, value).clicked() {
+    let on = |on: bool| if on { "On" } else { "Off" };
+    widgets::section(ui, Some(EFFECTS), |ui| {
+        if widgets::open_row(ui, controls, SMOOTHING, on(smoothing)).clicked() {
+            state.pad.page = Some(Page::Smoothing);
+        }
+        if height && widgets::open_row(ui, controls, HILLSHADE, on(hillshade)).clicked() {
             state.pad.page = Some(Page::Hillshade);
         }
-    }
+        // The rivers belong to the globe. A map frame draws no rivers.
+        if height
+            && state.workspace != crate::ui::Workspace::Atlas
+            && widgets::open_row(ui, controls, RIVERS, on(rivers)).clicked()
+        {
+            state.pad.page = Some(Page::Rivers);
+        }
+    });
+}
+
+/// The page of the rivers of a height layer: the switch, and the width, the
+/// opacity, and the smallest lake of the preview.
+pub fn rivers_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: RasterId) {
     let Some(mut rivers) = state.doc.project.raster(id).map(|r| r.rivers) else {
         return;
     };
-    // The rivers belong to the globe. A map frame draws no rivers.
-    if height && state.workspace != crate::ui::Workspace::Atlas {
+    widgets::section(ui, None, |ui| {
         if widgets::switch_row(ui, controls, RIVERS, RIVERS, &mut rivers) {
             state.set_raster_rivers(id, rivers);
         }
@@ -321,7 +332,17 @@ pub fn style(
         if let Some(lake) = lake {
             preview.lake_km2 = lake;
         }
-    }
+    });
+}
+
+/// The page of the smoothing of a raster layer.
+pub fn smoothing_body(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: RasterId,
+) {
+    widgets::section(ui, None, |ui| smoothing(ui, state, controls, id));
 }
 
 /// The page of the color stops of the Layers panel: the histogram of the
@@ -773,6 +794,10 @@ pub fn hillshade_body(
     controls: &mut Controls,
     id: RasterId,
 ) {
+    widgets::section(ui, None, |ui| hillshade_rows(ui, state, controls, id));
+}
+
+fn hillshade_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: RasterId) {
     let Some(raster) = state.doc.project.raster(id) else {
         return;
     };
