@@ -124,11 +124,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     // The test harness puts a margin around the UI. See `browser::draw`.
     let screen = ctx.viewport_rect();
     table_dock::sync(state);
-    let rects = geometry::layout(
-        &state
-            .desk
-            .layout_input(screen, state.workspace == Workspace::Atlas),
-    );
+    let atlas = state.workspace == Workspace::Atlas;
+    state.desk.docks.sync_workspace(atlas);
+    let rects = geometry::layout(&state.desk.layout_input(screen, atlas));
     apply(state);
     native_menu::poll(&ctx, state);
     keys::handle(&ctx, state);
