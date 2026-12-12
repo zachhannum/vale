@@ -122,7 +122,7 @@ function shell(o) {
     <div class="cvs" style="left:0;top:0;right:0;bottom:0">${o.canvas(vis)}</div>
     <div class="glass rail2" style="left:${vis.x}px;top:${TB}px">${o.tools.map(btn).join("")}${o.controls ? `<span class="sep2"></span>${o.controls}` : ""}${o.pinned ? `<span class="sep2"></span>${o.pinned}` : ""}<span class="sep2"></span>${["undo", "redo"].map(btn).join("")}</div>
     ${o.settings ? `<div class="glass flex set2" style="left:${vis.x + 62}px;top:${TB + 10}px">${o.settings}</div>` : ""}
-    ${o.view ? `<div class="glass flex" style="left:${vis.r}px;transform:translateX(-100%);top:${vis.b - (o.bottom ? 0 : M) - 36}px;height:36px;padding:0 4px;gap:0">${o.view}</div>` : ""}
+    ${o.view ? `<div class="glass flex viewc" style="left:${vis.r}px;transform:translateX(-100%);top:${vis.b - (o.bottom ? 0 : M) - 36}px;height:36px;padding:0 4px;gap:0">${o.view}</div>` : ""}
     ${titlebar(o.space).replace('class="tbar"', 'class="tbar clear"')}
     <div class="slab dock2" style="left:${M}px;top:${TB}px;bottom:${M}px;width:${LW}px">${o.left}</div>
     <div class="slab dock2" style="left:${1440 - M - RW}px;top:${TB}px;bottom:${M}px;width:${RW}px">${o.right}</div>

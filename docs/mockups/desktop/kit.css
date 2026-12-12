@@ -520,3 +520,18 @@ body { font-variant-numeric: tabular-nums; }
 /* The regional map of the flat view fades into the world map below it. */
 .feather { -webkit-mask-image: linear-gradient(90deg, transparent, #000 60px, #000 calc(100% - 60px), transparent), linear-gradient(transparent, #000 60px, #000 calc(100% - 60px), transparent);
   -webkit-mask-composite: source-in; mask-composite: intersect; }
+
+/* The radii of the UI. A surface inside another surface takes the outer radius less its inset, so the curves are
+   concentric. A control or a highlight is a capsule: its ends are half its height. Only paper and thumbnails of
+   pages keep small square corners.
+   Dock 26 (8 from the window edge) > group 18 (8 in) > rows and fields, capsules.
+   Rail 26 (52 wide) > cell 15 (11 in). View control 18 (36 high) > cell 12 (6 in).
+   Card of the mode list 26 (10 of padding) > chip, search, and row 15. Menu 20 (6 of padding) > item 14. */
+:root { --r-dock: 26px; --r-group: 18px; --r-menu: 20px; }
+.slab, .glass.card, .zone2, .zone2.float { border-radius: var(--r-dock); }
+.group { border-radius: var(--r-group); }
+.glass.card.menu2 { border-radius: var(--r-menu); }
+.split2 { border-radius: calc(var(--r-dock) - 6px); }
+.lyr, .tr2, .place, .mrow, .menu2 .mi, .tabslot, .ib, .btn, .fld, .seg, .seg span { border-radius: 999px; }
+/* Equal insets on each side keep the end cells of the rail and the view control concentric with them. */
+.rail2 { padding: 11px 0; } .viewc { padding: 0 6px !important; } .modes2 { padding: 11px; }
