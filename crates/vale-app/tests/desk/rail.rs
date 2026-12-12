@@ -64,7 +64,7 @@ fn a_tooltip_shows_the_name_and_the_key() {
     assert_eq!(rail::tooltip(&s, rail::BRUSH), "Smooth (S)");
     assert_eq!(rail::tooltip(&s, rail::UNDO), "Undo (Ctrl+Z)");
     assert_eq!(rail::tooltip(&s, "Polygon brush"), "Polygon brush");
-    assert_eq!(rail::tool_key(Tool::Measure), Some("M"));
+    assert_eq!(rail::tooltip(&s, rail::REDO), "Redo (Ctrl+Shift+Z)");
 
     let mut h = desk_with(s, WINDOW);
     let at = cell(&h, "Select").center();
@@ -219,4 +219,18 @@ fn the_atlas_rail_has_fit_map_and_the_view_control_only_zooms() {
     assert!(h.query_all_by_label(rail::FIT_MAP).next().is_some());
     assert!(h.query_by_label(view_control::FLAT).is_none());
     assert!(h.query_by_label(view_control::ZOOM_IN).is_some());
+}
+
+#[test]
+fn the_recent_modes_are_saved_for_the_next_start() {
+    let mut s = state();
+    s.desk.modes.record(Mode::Smooth);
+    s.desk.modes.record(Mode::Raise);
+    let dir = tempfile::tempdir().unwrap();
+    s.projects = vale_app::projects::Locations::single(dir.path());
+    s.save_resume();
+    let mut next = state();
+    next.projects = vale_app::projects::Locations::single(dir.path());
+    next.restore();
+    assert_eq!(next.desk.modes.recent, [Mode::Raise, Mode::Smooth]);
 }
