@@ -506,7 +506,7 @@ pub fn paint_target(painter: &egui::Painter, rect: Rect, radius: f32, lit: bool)
 pub const TARGET_RADIUS: f32 = GROUP_RADIUS;
 
 /// Paints a dashed rounded rectangle.
-fn dashed(painter: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke) {
+pub fn dashed(painter: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke) {
     let r = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
     let mut points = Vec::new();
     let corners = [

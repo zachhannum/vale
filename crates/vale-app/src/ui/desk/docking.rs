@@ -45,18 +45,18 @@ pub enum Aim {
 
 impl Aim {
     fn matches(self, drop: &Drop) -> bool {
-        match (self, drop) {
-            (Aim::Left, Drop::Dock(Side::Left)) => true,
-            (Aim::Right, Drop::Dock(Side::Right)) => true,
-            (Aim::Bottom, Drop::Dock(Side::Bottom)) => true,
-            (Aim::LeftTabs, Drop::Tabs(Side::Left, _)) => true,
-            (Aim::RightTabs, Drop::Tabs(Side::Right, _)) => true,
-            (Aim::LeftSplit, Drop::Split(Side::Left, _)) => true,
-            (Aim::RightSplit, Drop::Split(Side::Right, _)) => true,
-            (Aim::BottomSplit, Drop::Split(Side::Bottom, _)) => true,
-            (Aim::Float, Drop::Float(_)) => true,
-            _ => false,
-        }
+        matches!(
+            (self, drop),
+            (Aim::Left, Drop::Dock(Side::Left))
+                | (Aim::Right, Drop::Dock(Side::Right))
+                | (Aim::Bottom, Drop::Dock(Side::Bottom))
+                | (Aim::LeftTabs, Drop::Tabs(Side::Left, _))
+                | (Aim::RightTabs, Drop::Tabs(Side::Right, _))
+                | (Aim::LeftSplit, Drop::Split(Side::Left, _))
+                | (Aim::RightSplit, Drop::Split(Side::Right, _))
+                | (Aim::BottomSplit, Drop::Split(Side::Bottom, _))
+                | (Aim::Float, Drop::Float(_))
+        )
     }
 }
 
@@ -257,11 +257,19 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
         _ => (float_home, false),
     };
     let float = Rect::from_min_size(float.min, FLOAT_TARGET);
-    docks::paint_target(&painter, float, SURFACE_RADIUS - GROUP_INSET / 2.0, on);
+    // Over the canvas, the target is light on a dim fill, as text on a map.
+    let radius = SURFACE_RADIUS - GROUP_INSET / 2.0;
+    if on {
+        docks::paint_target(&painter, float, radius, true);
+    } else {
+        painter.rect_filled(float, radius, egui::Color32::from_black_alpha(46));
+        let stroke = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(180));
+        docks::dashed(&painter, float.shrink(0.75), radius, stroke);
+    }
     let color = if on {
         theme::accent()
     } else {
-        theme::text_color()
+        egui::Color32::WHITE
     };
     painter.text(
         float.center(),
