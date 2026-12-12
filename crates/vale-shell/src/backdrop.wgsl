@@ -112,7 +112,7 @@ const INDEX: f32 = 1.5;
 // `p` relative to the center.
 fn rounded(p: vec2<f32>, half: vec2<f32>, radii: vec4<f32>) -> f32 {
     let side = mix(radii.xz, radii.yw, vec2<f32>(step(0.0, p.x)));
-    let radius = mix(side.x, side.y, step(0.0, p.y));
+    let radius = min(mix(side.x, side.y, step(0.0, p.y)), min(half.x, half.y));
     let q = abs(p) - half + radius;
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
 }
@@ -237,6 +237,21 @@ fn glass(pos: vec2<f32>, place: vec2<f32>, card: vec2<f32>, radii: vec4<f32>, pi
     return clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// The width in points of the band inside the edge that takes 8 samples
+// in each pixel.
+const RIM_SAMPLES_BAND: f32 = 3.0;
+// The places of the 8 samples in a pixel, relative to its center.
+const RIM_GRID = array<vec2<f32>, 8>(
+    vec2<f32>(-0.375, -0.125),
+    vec2<f32>(-0.125, 0.375),
+    vec2<f32>(0.125, -0.375),
+    vec2<f32>(0.375, 0.125),
+    vec2<f32>(-0.4375, 0.3125),
+    vec2<f32>(-0.1875, -0.4375),
+    vec2<f32>(0.1875, 0.4375),
+    vec2<f32>(0.4375, -0.3125),
+);
+
 // The glass inside the outline of a card.
 @fragment
 fn fs_card(in: CardVertex) -> @location(0) vec4<f32> {
@@ -244,6 +259,19 @@ fn fs_card(in: CardVertex) -> @location(0) vec4<f32> {
     let b = in.position.xy - in.blob.xy;
     let distance = shape(p, in.rect.zw, in.radii, b, in.blob.zw, JOIN * in.glass.x);
     let cover = clamp(0.5 - distance, 0.0, 1.0);
-    let color = glass(in.position.xy, p, in.rect.zw, in.radii, in.glass.x, in.glass.y, in.blob, in.glass.z);
+    // Near the edge, the bend of the ray changes by many pixels from one
+    // pixel to the next, so the edge takes the mean of 8 samples in the
+    // pixel, on a rotated grid.
+    var color = vec3<f32>(0.0);
+    if -distance < RIM_SAMPLES_BAND * in.glass.x {
+        var grid = RIM_GRID;
+        for (var i = 0; i < 8; i++) {
+            let o = grid[i];
+            color += glass(in.position.xy + o, p + o, in.rect.zw, in.radii, in.glass.x, in.glass.y, in.blob, in.glass.z);
+        }
+        color /= 8.0;
+    } else {
+        color = glass(in.position.xy, p, in.rect.zw, in.radii, in.glass.x, in.glass.y, in.blob, in.glass.z);
+    }
     return vec4<f32>(color * cover, cover);
 }

@@ -6,6 +6,8 @@ use std::ops::RangeInclusive;
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, pos2, vec2};
 
+use crate::backdrop::DOME_RIM;
+
 use super::metrics;
 use super::theme;
 use super::widgets::{Controls, GLASS_TIME, backdrop, fade, glass_knob, hit, push, slider_height};
@@ -13,7 +15,7 @@ use super::widgets::{Controls, GLASS_TIME, backdrop, fade, glass_knob, hit, push
 /// The height of the back of a stepper.
 const HEIGHT: f32 = 36.0;
 /// The thickness of the track of a slider row.
-pub const TRACK: f32 = 30.0;
+pub const TRACK: f32 = 26.0;
 /// The thickness of the track of a slider row in the desktop layout.
 pub const DESK_TRACK: f32 = 22.0;
 
@@ -27,10 +29,10 @@ pub fn track_height() -> f32 {
 
 /// The space between the knob of a slider and the edges of its track.
 const KNOB_INSET: f32 = 4.0;
-/// The thickness of the held knob, as a part of the thickness of the
-/// track, and its length as a part of its thickness.
-const HELD_ACROSS: f32 = 1.5;
-const HELD_ALONG: f32 = 1.4;
+/// How far the held knob reaches past each edge of the track, and its
+/// length as a part of its thickness.
+const HELD_PAST: f32 = 3.0;
+const HELD_ALONG: f32 = 1.35;
 /// How much thicker the track looks through the held knob.
 const LENS: f32 = 1.35;
 
@@ -231,7 +233,7 @@ const BLOCK_HEAD: f32 = 28.0;
 /// The space above the label line of a slider block.
 const BLOCK_TOP: f32 = 4.0;
 /// The height of the track of a slider block.
-pub const BLOCK_TRACK: f32 = 28.0;
+pub const BLOCK_TRACK: f32 = 24.0;
 /// The touch area of a slider block: the track and the space around it.
 const BLOCK_TOUCH: f32 = 46.0;
 /// The width of the tick of a mark.
@@ -591,8 +593,11 @@ fn knob_at(ui: &egui::Ui, id: egui::Id, track: Rect, at: f32, vertical: bool, t:
         pos2(at, c.y)
     };
     let rest = thick - 2.0 * KNOB_INSET;
-    let across = rest + t * (thick * HELD_ACROSS - rest);
-    let along = rest + t * (thick * HELD_ACROSS * HELD_ALONG - rest);
+    // Whole points keep the ends of the held glass round.
+    let held_across = (thick + 2.0 * HELD_PAST).round();
+    let held_along = (held_across * HELD_ALONG).round();
+    let across = rest + t * (held_across - rest);
+    let along = rest + t * (held_along - rest);
     let fill_rect = |end: f32, band: f32| {
         let band = Rect::from_center_size(
             c,
@@ -622,6 +627,7 @@ fn knob_at(ui: &egui::Ui, id: egui::Id, track: Rect, at: f32, vertical: bool, t:
             Rect::from_center_size(knob, size),
             theme::text_color(),
             t,
+            DOME_RIM,
         );
         return;
     }

@@ -375,7 +375,8 @@ impl<'a> Number<'a> {
 
     /// Adds the slider as a row of a panel: the label, the track, and the
     /// value. Returns the new value when the user changes it. A drag that
-    /// starts up or down scrolls the panel.
+    /// starts up or down on the track scrolls the panel, and on the knob
+    /// moves the knob.
     pub fn slider(self, ui: &mut egui::Ui, controls: &mut Controls) -> Option<f64> {
         self.slider_pin(ui, controls).0
     }
@@ -421,8 +422,8 @@ impl<'a> Number<'a> {
         } else {
             row.with_max_x(field.left())
         };
-        // The slider senses clicks, and takes a drag along its track. A
-        // drag up or down scrolls the panel.
+        // The slider senses clicks, and takes a drag along its track or on
+        // its knob. Another drag up or down scrolls the panel.
         let resp = hit(ui, controls, body, self.name, Sense::click(), enabled, None);
         let mut pinned = false;
         if let Some(on) = self.pin {
@@ -453,10 +454,11 @@ impl<'a> Number<'a> {
         );
         let left = track.left() + track_inset(track);
         let right = track.right() - track_inset(track);
-        let mut out = self.drag(ui, &resp, true, right - left, |p| (p.x, (p.y - y).abs()));
+        let x_of = |v: f64| left + self.place(v) as f32 * (right - left);
+        let knob = Some(x_of(self.value));
+        let mut out = self.drag(ui, &resp, knob, right - left, |p| (p.x, (p.y - y).abs()));
         let value = out.unwrap_or(self.value);
 
-        let x_of = |v: f64| left + self.place(v) as f32 * (right - left);
         let marks: Vec<f32> = (self.default.iter())
             .chain(self.ticks.iter().map(|(v, _)| v))
             .map(|v| x_of(*v))
@@ -551,7 +553,7 @@ impl<'a> Number<'a> {
         );
         let top = track.top() + track_inset(track);
         let bottom = track.bottom() - track_inset(track);
-        let mut out = self.drag(ui, &resp, false, bottom - top, |p| (-p.y, (p.x - x).abs()));
+        let mut out = self.drag(ui, &resp, None, bottom - top, |p| (-p.y, (p.x - x).abs()));
         let value = out.unwrap_or(self.value);
 
         let y_of = |v: f64| bottom - self.place(v) as f32 * (bottom - top);
@@ -611,7 +613,7 @@ impl<'a> Number<'a> {
         );
         let left = track.left() + track_inset(track);
         let right = track.right() - track_inset(track);
-        let out = self.drag(ui, &resp, false, right - left, |p| (p.x, (p.y - y).abs()));
+        let out = self.drag(ui, &resp, None, right - left, |p| (p.x, (p.y - y).abs()));
         let value = out.unwrap_or(self.value);
         let x_of = |v: f64| left + self.place(v) as f32 * (right - left);
         let marks: Vec<f32> = self.default.iter().map(|d| x_of(*d)).collect();
@@ -661,7 +663,7 @@ impl<'a> Number<'a> {
         let y = track.center().y;
         let left = track.left() + track_inset(track);
         let right = track.right() - track_inset(track);
-        let mut out = self.drag(ui, &resp, false, right - left, |p| (p.x, (p.y - y).abs()));
+        let mut out = self.drag(ui, &resp, None, right - left, |p| (p.x, (p.y - y).abs()));
         let value = out.unwrap_or(self.value);
 
         let x_of = |v: f64| left + self.place(v) as f32 * (right - left);
@@ -849,27 +851,28 @@ impl<'a> Number<'a> {
         moved.then_some(next)
     }
 
-    /// Moves the value with a drag on `resp`. If `scrolls`, `resp` senses
-    /// clicks, and it takes only a drag that is more along the track than
-    /// across it, so another drag scrolls the panel. `length` is the
-    /// length of the track. `along` gives, for a place on the screen, its place along the
+    /// Moves the value with a drag on `resp`. If `knob` is the place of the
+    /// knob along the track, the slider is in a panel that scrolls, and
+    /// `resp` senses clicks. It takes a drag that starts on the knob, or
+    /// that is more along the track than across it, so another drag
+    /// scrolls the panel. `length` is the length of the track. `along` gives, for a place on the screen, its place along the
     /// track and its distance from the track. Returns the value while the
     /// drag moves it.
     fn drag(
         &self,
         ui: &egui::Ui,
         resp: &egui::Response,
-        scrolls: bool,
+        knob: Option<f32>,
         length: f32,
         along: impl Fn(Pos2) -> (f32, f32),
     ) -> Option<f64> {
         let id = resp.id.with("drag");
         let origin = ui.input(|i| i.pointer.press_origin());
-        let started = if scrolls {
+        let started = if let Some(knob) = knob {
             widgets::take_drag(ui, resp, |moved| {
                 let from = origin.unwrap_or_default();
                 let ((a, b), (c, d)) = (along(from), along(from + moved));
-                (c - a).abs() > (d - b).abs()
+                (a - knob).abs() <= TOUCH / 2.0 || (c - a).abs() > (d - b).abs()
             })
         } else {
             resp.drag_started()
