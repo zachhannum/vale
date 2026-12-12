@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use eframe::egui::{self, Align2, Color32, Order, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use eframe::egui_wgpu::wgpu;
 
-use crate::backdrop::{card_shape, marker};
+use crate::backdrop::{FADE, card_fade_shape, card_shape, marker, paint_rect};
 use crate::pad::icons::{self, Icon};
 use crate::pad::metrics::{HOLD_SLOP, HOLD_TIME, PAD, ROW, TOUCH};
 use crate::pad::widgets::{self, BODY_PAD, Controls, ICON};
@@ -1258,27 +1258,56 @@ pub fn contents<H: DockHost>(
     host.dock_ui_mut().heights.insert(head.key, height);
 }
 
-/// The height of the fade at an edge of the body of a pane.
-const FADE: f32 = 24.0;
-
-/// Fades the body of a pane into the card at each edge with more content
-/// past it, so that a row goes out of view softly. `view` is the visible
-/// part of the body, and `content` is the height of the whole body.
+/// Fades the body of a pane into its card at each edge with more content
+/// past it, so that a row goes out of view softly. Over the edge, the card
+/// draws its glass and its fill again, whole at the edge and clear `FADE`
+/// points in. `view` is the visible part of the body, and `content` is the
+/// height of the whole body.
 fn fade_edges(ui: &egui::Ui, view: Rect, offset: f32, content: f32) {
-    let color = theme::card().to_opaque();
-    let painter = ui.painter().with_clip_rect(view.intersect(ui.clip_rect()));
     let above = (offset / FADE).clamp(0.0, 1.0);
     let below = ((content - offset - view.height()) / FADE).clamp(0.0, 1.0);
-    if above > 0.0 {
-        let rect = Rect::from_min_size(view.min, vec2(view.width(), FADE));
-        painter.add(fade(rect, color.gamma_multiply(above), true));
-    }
-    if below > 0.0 {
-        let rect = Rect::from_min_size(
-            pos2(view.left(), view.bottom() - FADE),
-            vec2(view.width(), FADE),
-        );
-        painter.add(fade(rect, color.gamma_multiply(below), false));
+    let look = widgets::card_look(ui, view.center());
+    // A fade that has just started is whole a little outside the view.
+    let edges = [
+        (above, view.top() - (1.0 - above) * FADE, true),
+        (below, view.bottom() + (1.0 - below) * FADE, false),
+    ];
+    for (amount, edge, down) in edges {
+        if amount <= 0.0 {
+            continue;
+        }
+        let strip = match down {
+            true => Rect::from_x_y_ranges(view.x_range(), view.top()..=edge + FADE),
+            false => Rect::from_x_y_ranges(view.x_range(), edge - FADE..=view.bottom()),
+        };
+        let clip = strip.intersect(ui.clip_rect());
+        let clip = look.map_or(clip, |l| clip.intersect(l.part));
+        let painter = ui.painter().with_clip_rect(clip);
+        let fill = match look {
+            Some(look) => {
+                if let Some(format) = look.glass {
+                    let pixels = ui.ctx().pixels_per_point();
+                    let mut glass = card_fade_shape(
+                        format,
+                        look.place,
+                        look.radius,
+                        pixels,
+                        look.blob,
+                        edge,
+                        down,
+                    );
+                    glass.rect = paint_rect(look.part, look.blob);
+                    painter.add(glass);
+                }
+                look.fill
+            }
+            None => theme::card(),
+        };
+        let band = match down {
+            true => Rect::from_min_size(pos2(view.left(), edge), vec2(view.width(), FADE)),
+            false => Rect::from_min_size(pos2(view.left(), edge - FADE), vec2(view.width(), FADE)),
+        };
+        painter.add(fade(band, fill, down));
     }
 }
 

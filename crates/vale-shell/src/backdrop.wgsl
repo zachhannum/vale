@@ -76,7 +76,9 @@ struct CardVertex {
     // The corner radii in pixels: top left, top right, bottom left, bottom right.
     @location(1) @interpolate(flat) radii: vec4<f32>,
     // The pixels per point, the radius of the curve of the rim in pixels,
-    // and 1 for clear glass or 0 for the glass of a card.
+    // 1 for clear glass or 0 for the glass of a card, and the fade: 0 for
+    // none, the row in pixels where the glass is whole and fades down below
+    // it, or minus the row where it is whole and fades up above it.
     @location(2) @interpolate(flat) glass: vec4<f32>,
     // A capsule that joins the card with a smooth outline, such as the
     // handle of the dock: its center, then half of its width and height,
@@ -144,6 +146,8 @@ fn shape(q: vec2<f32>, half: vec2<f32>, radii: vec4<f32>, b: vec2<f32>, blob: ve
 
 // The distance in points over which a card and its capsule join.
 const JOIN: f32 = 10.0;
+// The height in points of the fade of glass. It is `FADE` in `backdrop.rs`.
+const FADE: f32 = 24.0;
 
 fn hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
@@ -273,5 +277,10 @@ fn fs_card(in: CardVertex) -> @location(0) vec4<f32> {
     } else {
         color = glass(in.position.xy, p, in.rect.zw, in.radii, in.glass.x, in.glass.y, in.blob, in.glass.z);
     }
-    return vec4<f32>(color * cover, cover);
+    var fade = 1.0;
+    if in.glass.w != 0.0 {
+        let past = select(-in.glass.w - in.position.y, in.position.y - in.glass.w, in.glass.w > 0.0);
+        fade = clamp(1.0 - past / (FADE * in.glass.x), 0.0, 1.0);
+    }
+    return vec4<f32>(color * cover * fade, cover * fade);
 }

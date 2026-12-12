@@ -475,7 +475,27 @@ pub fn card_shape(
     pixels_per_point: f32,
     blob: Option<egui::Rect>,
 ) -> egui::PaintCallback {
-    glass_shape(format, rect, radius, pixels_per_point, blob, None)
+    glass_shape(format, rect, radius, pixels_per_point, blob, None, 0.0)
+}
+
+/// The height in points of the fade of glass. It is `FADE` in
+/// `backdrop.wgsl`.
+pub const FADE: f32 = 24.0;
+
+/// A `card_shape` that is whole at the row `edge`, in points, and fades
+/// away over `FADE` points below it (`down`) or above it.
+pub fn card_fade_shape(
+    format: wgpu::TextureFormat,
+    rect: egui::Rect,
+    radius: egui::CornerRadius,
+    pixels_per_point: f32,
+    blob: Option<egui::Rect>,
+    edge: f32,
+    down: bool,
+) -> egui::PaintCallback {
+    let row = (edge * pixels_per_point).max(1.0);
+    let fade = if down { row } else { -row };
+    glass_shape(format, rect, radius, pixels_per_point, blob, None, fade)
 }
 
 /// The shape that draws clear glass in the rounded rectangle of a small
@@ -489,7 +509,7 @@ pub fn clear_shape(
     pixels_per_point: f32,
     rim: f32,
 ) -> egui::PaintCallback {
-    glass_shape(format, rect, radius, pixels_per_point, None, Some(rim))
+    glass_shape(format, rect, radius, pixels_per_point, None, Some(rim), 0.0)
 }
 
 fn glass_shape(
@@ -500,6 +520,8 @@ fn glass_shape(
     blob: Option<egui::Rect>,
     // The rim of clear glass, or none for the glass of a card.
     rim: Option<f32>,
+    // The fade of `backdrop.wgsl`, or 0 for none.
+    fade: f32,
 ) -> egui::PaintCallback {
     let center = rect.center() * pixels_per_point;
     let half = rect.size() * 0.5 * pixels_per_point;
@@ -515,7 +537,7 @@ fn glass_shape(
                 pixels_per_point,
                 f32::from(radii.into_iter().max().unwrap_or(0)) * pixels_per_point * rim,
                 f32::from(u8::from(clear)),
-                0.0,
+                fade,
             ],
             blob: blob.map_or([0.0; 4], |b| {
                 let center = b.center() * pixels_per_point;
