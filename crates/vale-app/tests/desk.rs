@@ -2,6 +2,7 @@
 //! `tests/desk`.
 
 mod desk {
+    mod atlas;
     mod frame;
     mod geometry;
 }

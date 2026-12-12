@@ -129,6 +129,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         }
     };
     docks::draw(&ctx, state, &rects);
+    if state.workspace == Workspace::Atlas {
+        atlas::docks(&ctx, state, &rects);
+    }
     if let Some(rect) = rects.bottom_dock {
         part(&ctx, "desk_table", rect, |ui| {
             table_dock::draw(ui, state, rect)

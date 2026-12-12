@@ -66,7 +66,7 @@ pub fn summary(state: &AppState, b: &FrameBreak) -> String {
 }
 
 /// The Frame break row of the Frame tab, which opens the Frame break page.
-pub(super) fn row(
+pub(crate) fn row(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
