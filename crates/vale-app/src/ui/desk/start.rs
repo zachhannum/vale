@@ -196,6 +196,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
             pos2(header.right(), screen.bottom()),
         );
         worlds(ui, state, grid);
+        let bar = Rect::from_min_size(screen.min, vec2(screen.width(), TITLE_BAR));
+        super::frame::draw_start(ui, state, bar);
     });
     keys(&ctx, state);
     menu(&ctx, state);

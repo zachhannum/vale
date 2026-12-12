@@ -85,9 +85,17 @@ fn fit_map_fits_the_map_in_the_selected_frame() {
 
 #[test]
 fn position_holds_fit_map() {
+    // The rail has Fit map too, so only the right dock counts. The row can
+    // be below the fold of the panel.
+    let in_panel = |h: &Desk| {
+        let rects = h.state().desk.rects.expect("the layout ran");
+        let dock = rects.right_dock.expect("the right dock");
+        h.query_all_by_label(FIT_MAP_TO_FRAME)
+            .any(|n| dock.x_range().contains(n.rect().center().x))
+    };
     let mut h = with_frame();
-    assert!(h.query_by_label(FIT_MAP_TO_FRAME).is_none());
+    assert!(!in_panel(&h));
     h.get_by_label(POSITION).click();
     h.run_steps(2);
-    assert!(h.query_by_label(FIT_MAP_TO_FRAME).is_some());
+    assert!(in_panel(&h));
 }

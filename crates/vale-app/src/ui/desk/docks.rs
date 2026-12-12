@@ -97,7 +97,8 @@ pub const TAB: f32 = 24.0;
 /// The panels that can show now.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Show {
-    /// The Atlas workspace is open. Pages and Frame show only there.
+    /// The Atlas workspace is open. Pages and Frame show only there, and
+    /// the Tool panel only in the World workspace.
     pub atlas: bool,
     /// The attribute table is open.
     pub table: bool,
@@ -107,6 +108,7 @@ impl Show {
     pub fn panel(&self, panel: PanelId) -> bool {
         match panel {
             PanelId::Pages | PanelId::Frame => self.atlas,
+            PanelId::Tool => !self.atlas,
             PanelId::Table => self.table,
             _ => true,
         }
@@ -249,6 +251,8 @@ pub struct DocksState {
     pub left_open: bool,
     pub right_open: bool,
     pub model: DockModel,
+    /// The Atlas workspace was open in the last frame.
+    atlas: Option<bool>,
 }
 
 impl Default for DocksState {
@@ -257,11 +261,22 @@ impl Default for DocksState {
             left_open: true,
             right_open: true,
             model: DockModel::default(),
+            atlas: None,
         }
     }
 }
 
 impl DocksState {
+    /// Shows Pages and Frame when the Atlas workspace opens. In the World
+    /// workspace, their stacks show their first tab, Layers and Style.
+    pub fn sync_workspace(&mut self, atlas: bool) {
+        if self.atlas != Some(atlas) && atlas {
+            self.model.activate(PanelId::Pages);
+            self.model.activate(PanelId::Frame);
+        }
+        self.atlas = Some(atlas);
+    }
+
     /// The model that the docks show: during a drag, it lacks the dragged
     /// panel.
     pub fn shown_model(&self, dragged: Option<PanelId>) -> DockModel {
@@ -280,33 +295,39 @@ pub fn show(state: &AppState) -> Show {
     }
 }
 
-/// The places of the stacks of a dock in its rectangle. During a drag,
-/// `split` keeps a room at the end of the dock for a new stack.
-pub fn stack_rects(side: Side, rect: Rect, count: usize, split: bool) -> Vec<Rect> {
-    let n = count + split as usize;
+/// The places of the stacks of a dock in its rectangle. A folded stack is
+/// as long as its tab strip, and the other stacks share the rest. During a
+/// drag, `split` keeps a room at the end of the dock for a new stack.
+pub fn stack_rects(side: Side, rect: Rect, folded: &[bool], split: bool) -> Vec<Rect> {
+    let mut folded = folded.to_vec();
+    if split {
+        folded.push(false);
+    }
+    let n = folded.len();
     if n == 0 {
         return Vec::new();
     }
     let gap = GROUP_INSET / 2.0;
-    (0..n)
-        .map(|i| {
-            let f0 = i as f32 / n as f32;
-            let f1 = (i + 1) as f32 / n as f32;
-            let r = match side {
-                Side::Bottom => Rect::from_x_y_ranges(
-                    rect.left() + rect.width() * f0..=rect.left() + rect.width() * f1,
-                    rect.y_range(),
-                ),
-                _ => Rect::from_x_y_ranges(
-                    rect.x_range(),
-                    rect.top() + rect.height() * f0..=rect.top() + rect.height() * f1,
-                ),
-            };
-            let shrink = |a: bool, b: bool| (if a { 0.0 } else { gap }, if b { 0.0 } else { gap });
-            let (s0, s1) = shrink(i == 0, i == n - 1);
+    let axis = match side {
+        Side::Bottom => rect.x_range(),
+        _ => rect.y_range(),
+    };
+    let shut = folded.iter().filter(|f| **f).count();
+    let open = n - shut;
+    let free = axis.span() - 2.0 * gap * (n - 1) as f32 - TAB_STRIP * shut as f32;
+    let open_len = if open > 0 { free / open as f32 } else { 0.0 };
+    let mut at = axis.min;
+    folded
+        .iter()
+        .enumerate()
+        .map(|(i, &f)| {
+            let len = if f { TAB_STRIP } else { open_len };
+            let end = if i == n - 1 { axis.max } else { at + len };
+            let range = at..=end;
+            at += len + 2.0 * gap;
             match side {
-                Side::Bottom => Rect::from_x_y_ranges(r.left() + s0..=r.right() - s1, r.y_range()),
-                _ => Rect::from_x_y_ranges(r.x_range(), r.top() + s0..=r.bottom() - s1),
+                Side::Bottom => Rect::from_x_y_ranges(range, rect.y_range()),
+                _ => Rect::from_x_y_ranges(rect.x_range(), range),
             }
         })
         .collect()
@@ -399,7 +420,11 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
                 return;
             }
             surface(ui, state, rect);
-            let room = stack_rects(side, rect, stacks.len(), dragged.is_some());
+            let folded: Vec<bool> = stacks
+                .iter()
+                .map(|&i| folds(state, &model.side(side)[i], &show))
+                .collect();
+            let room = stack_rects(side, rect, &folded, dragged.is_some());
             for (k, r) in room.iter().enumerate() {
                 match stacks.get(k) {
                     Some(&i) => {
@@ -432,6 +457,13 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
         placed.floats.push((i, rect, after));
     }
     state.desk.docking.placed = placed;
+}
+
+/// True if `stack` folds to its tab strip: its active panel is a tab of the
+/// lower panel, and the lower panel folds.
+fn folds(state: &AppState, stack: &Stack, show: &Show) -> bool {
+    let active = stack.active(show);
+    active.is_some_and(|p| panels::LOWER_TABS.contains(&p)) && panels::lower_folded(state)
 }
 
 /// Draws a stack: its tab strip and the body of its active panel. Returns
@@ -550,6 +582,7 @@ mod tests {
         assert_eq!(m.left[0].shown(&world), [Layers]);
         assert_eq!(m.left[0].shown(&atlas), [Layers, Pages]);
         assert_eq!(m.right[0].tabs, [Tool]);
+        assert!(m.right[0].shown(&atlas).is_empty());
         assert_eq!(m.right[1].shown(&world), [Style, Layer, Attributes]);
         assert!(m.shown(Side::Bottom, &world).is_empty());
         let open = Show {
@@ -577,10 +610,20 @@ mod tests {
     #[test]
     fn stack_rects_split_the_dock() {
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
-        let r = stack_rects(Side::Right, rect, 2, true);
+        let r = stack_rects(Side::Right, rect, &[false, false], true);
         assert_eq!(r.len(), 3);
         assert_eq!(r[0].top(), 0.0);
         assert_eq!(r[2].bottom(), 400.0);
+        assert!(r[0].bottom() < r[1].top());
+    }
+
+    #[test]
+    fn a_folded_stack_is_its_tab_strip() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
+        let r = stack_rects(Side::Right, rect, &[false, true], false);
+        assert_eq!(r[1].height(), TAB_STRIP);
+        assert_eq!(r[1].bottom(), 400.0);
+        assert!(r[0].height() > 300.0);
         assert!(r[0].bottom() < r[1].top());
     }
 }

@@ -3,8 +3,7 @@
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, pos2, vec2};
 
-use super::geometry::{self, GROUP_INSET, Rects};
-use super::part;
+use super::geometry;
 use crate::atlas as math;
 use crate::ui::AppState;
 use crate::ui::atlas::{self, FrameTab};
@@ -43,21 +42,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState, rect: Rect) {
         ui.set_clip_rect(rect);
         atlas::canvas(ui, state, rect, free, theme::canvas());
     });
-}
-
-/// Shows the Pages panel in the left dock and the Frame panel in the right
-/// dock.
-pub fn docks(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
-    if let Some(rect) = rects.left_dock {
-        part(ctx, "desk_atlas_pages", rect.shrink(GROUP_INSET), |ui| {
-            pages_panel(ui, state)
-        });
-    }
-    if let Some(rect) = rects.right_dock {
-        part(ctx, "desk_atlas_frame", rect.shrink(GROUP_INSET), |ui| {
-            frame_panel(ui, state)
-        });
-    }
 }
 
 /// True if Fit map can act: a map frame is selected.

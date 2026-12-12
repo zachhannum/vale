@@ -9,6 +9,9 @@ use crate::globe::view::GlobeView;
 use crate::globe::{WorldView, flat, view};
 use crate::ui::Workspace;
 use crate::ui::desk::Theme;
+use crate::ui::desk::modes::RECENT;
+use crate::ui::pad::{SCULPT_MODES, TERRAIN_MODES};
+use vale_terrain::Mode;
 
 /// The view of the open world.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +31,8 @@ pub struct View {
     /// The theme of the desktop layout. It has no effect on the place of the
     /// view, so a file with no theme or a bad theme gives Stone.
     pub theme: Theme,
+    /// The recent modes of the mode list, the last first.
+    pub recent_modes: [Option<Mode>; RECENT],
 }
 
 /// The state of Vale for its next start.
@@ -65,6 +70,15 @@ impl ResumeView for View {
             Theme::Fog => "fog",
         };
         lines.push(format!("theme {theme}"));
+        let recent: Vec<String> = view
+            .recent_modes
+            .iter()
+            .flatten()
+            .map(|m| format!("{m:?}"))
+            .collect();
+        if !recent.is_empty() {
+            lines.push(format!("recent_modes {}", recent.join(" ")));
+        }
     }
 
     fn parse(lines: &Lines) -> Option<View> {
@@ -101,8 +115,22 @@ impl ResumeView for View {
                 Some("fog") => Theme::Fog,
                 _ => Theme::Stone,
             },
+            recent_modes: recent_modes(value("recent_modes").unwrap_or("")),
         })
     }
+}
+
+/// Reads the recent modes. A name that is not a mode is left out.
+fn recent_modes(text: &str) -> [Option<Mode>; RECENT] {
+    let modes = SCULPT_MODES.iter().chain(&TERRAIN_MODES).map(|m| m.2);
+    let mut recent = [None; RECENT];
+    let known = text
+        .split_whitespace()
+        .filter_map(|name| modes.clone().find(|m| format!("{m:?}") == name));
+    for (slot, mode) in recent.iter_mut().zip(known) {
+        *slot = Some(mode);
+    }
+    recent
 }
 
 /// True if the rows of the matrix have the length 1 and are at right angles.
@@ -145,6 +173,7 @@ mod tests {
             page: Some(PageId(3)),
             map: Some(MapId(2)),
             theme: Theme::Fog,
+            recent_modes: [Some(Mode::Smooth), Some(Mode::Raise), None, None],
         }
     }
 

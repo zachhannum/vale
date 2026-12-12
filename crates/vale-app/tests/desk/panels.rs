@@ -45,6 +45,22 @@ fn the_lower_panel_folds_for_a_brush_and_opens_on_a_selection() {
     assert!(h.state().globe.brushing());
     assert!(h.state().desk.panels.folded);
     assert!(panels::lower_folded(h.state()));
+    let placed = &h.state().desk.docking.placed.stacks;
+    let room = |i| {
+        let found = placed
+            .iter()
+            .find(|p| p.0 == docks::Side::Right && p.1 == i);
+        found.expect("a stack").2
+    };
+    assert_eq!(
+        room(1).height(),
+        docks::TAB_STRIP,
+        "the lower panel is its tabs"
+    );
+    assert!(
+        room(0).height() > 2.0 * room(1).height(),
+        "the Tool panel gets the room"
+    );
 
     h.state_mut().globe.tool = Tool::Select;
     select_feature(&mut h);

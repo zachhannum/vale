@@ -246,7 +246,12 @@ fn a_click_on_a_menu_item_runs_its_command_and_closes_the_menus() {
     s.desk.menu.toggle();
     s.desk.menu.menu = Some(Menu::View);
     let mut h = desk_with(s, crate::WINDOW);
-    h.get_by_label("Atlas").click();
+    // The switch of the title bar has Atlas too.
+    let list = h.state().desk.menu.rects[1];
+    let item = h
+        .get_all_by_label("Atlas")
+        .find(|n| list.contains_rect(n.rect()));
+    item.expect("the item Atlas").click();
     h.run_steps(2);
     assert_eq!(h.state().workspace, Workspace::Atlas);
     assert!(!h.state().desk.menu.open);

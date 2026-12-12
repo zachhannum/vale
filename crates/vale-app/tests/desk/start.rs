@@ -9,8 +9,8 @@ use vale_app::document::Document;
 use vale_app::projects::Locations;
 use vale_app::session::new_project_path;
 use vale_app::ui::browser::Dialog;
-use vale_app::ui::desk::Platform;
 use vale_app::ui::desk::start::{OPEN, OPEN_FILE, RECENT, menu_items, show_in_folder};
+use vale_app::ui::desk::{Platform, frame};
 use vale_app::ui::pad::browser::{COPY, DELETE, RENAME, open_name};
 use vale_app::ui::{Action, AppState, Layout, Screen};
 use vale_store::{Project, ProjectFile, World};
@@ -64,6 +64,19 @@ fn names(h: &Desk) -> Vec<String> {
     let mut names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
     names.sort();
     names
+}
+
+#[test]
+fn the_title_bar_has_only_the_window_buttons() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = screen(dir.path(), None);
+    h.state_mut().desk.platform = Platform::Linux;
+    run(&mut h);
+    for button in [frame::MINIMIZE, frame::MAXIMIZE, frame::CLOSE] {
+        assert!(h.query_by_label(button).is_some(), "no {button}");
+    }
+    assert!(h.query_by_label(frame::LEFT_DOCK).is_none());
+    assert!(h.query_by_label(frame::WORLD_MENU).is_none());
 }
 
 #[test]

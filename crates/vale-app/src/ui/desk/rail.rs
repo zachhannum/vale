@@ -2,9 +2,8 @@
 //! the active tool, the pinned sliders, undo, and redo.
 
 use eframe::egui::{self, Pos2, Rect, Vec2, pos2, vec2};
-use vale_terrain::Mode;
 
-use super::Platform;
+use super::command::{self, Command};
 use super::geometry::{MARGIN, RAIL, Rects, SURFACE_RADIUS};
 use crate::globe::Tool;
 use crate::ui::atlas::AtlasTool;
@@ -75,57 +74,26 @@ pub struct RailState {
     pub brush_cell: Option<Rect>,
 }
 
-/// The key of a World tool.
-pub fn tool_key(tool: Tool) -> Option<&'static str> {
-    match tool {
-        Tool::Line => Some("L"),
-        Tool::Point => Some("P"),
-        Tool::Select => Some("V"),
-        Tool::Vertex => Some("A"),
-        Tool::Pan => Some("H"),
-        Tool::Measure => Some("M"),
-        _ => None,
-    }
-}
-
-/// The key of a brush mode.
-pub fn mode_key(mode: Mode) -> Option<&'static str> {
-    match mode {
-        Mode::Raise => Some("R"),
-        Mode::Lower => Some("F"),
-        Mode::Smooth => Some("S"),
-        Mode::Flatten => Some("E"),
-        _ => None,
-    }
-}
-
-/// The key of an Atlas tool.
-pub fn atlas_key(tool: AtlasTool) -> Option<&'static str> {
-    match tool {
-        AtlasTool::Frame => Some("F"),
-        AtlasTool::Select => Some("V"),
-        AtlasTool::Vertex => Some("A"),
-        AtlasTool::Pan => Some("H"),
-        AtlasTool::Measure => Some("M"),
-        _ => None,
-    }
-}
-
 /// The text of the tooltip of the rail cell `name`: its name and its key.
 /// The brush cell shows the current mode.
 pub fn tooltip(state: &AppState, name: &str) -> String {
-    let mac = state.desk.platform == Platform::Mac;
+    let platform = state.desk.platform;
+    let shortcut = |command: Command| command.key().map(|k| k.label(platform));
     let (name, key): (&str, Option<String>) = match name {
         BRUSH => {
             let mode = state.globe.brush.mode;
-            (pad::mode_face(mode).0, mode_key(mode).map(str::to_owned))
+            let tool = command::Tool::of_globe(Tool::Brush, mode);
+            (
+                pad::mode_face(mode).0,
+                tool.and_then(|t| shortcut(Command::Tool(t))),
+            )
         }
-        UNDO => (UNDO, Some(if mac { "⌘Z" } else { "Ctrl+Z" }.to_owned())),
-        REDO => (
-            REDO,
-            Some(if mac { "⇧⌘Z" } else { "Ctrl+Shift+Z" }.to_owned()),
+        UNDO => (UNDO, shortcut(Command::Undo)),
+        REDO => (REDO, shortcut(Command::Redo)),
+        _ => (
+            name,
+            cell_tool(state, name).and_then(|t| shortcut(Command::Tool(t))),
         ),
-        _ => (name, cell_key(state, name).map(str::to_owned)),
     };
     match key {
         Some(key) => format!("{name} ({key})"),
@@ -133,18 +101,20 @@ pub fn tooltip(state: &AppState, name: &str) -> String {
     }
 }
 
-/// The key of a tool cell, from its name.
-fn cell_key(state: &AppState, name: &str) -> Option<&'static str> {
-    let tool = match (state.workspace, name) {
-        (_, pad::PAN) => Tool::Pan,
-        (_, select::TOOL) => Tool::Select,
-        (_, pad::MEASURE) => Tool::Measure,
-        (_, pad::VERTEX) => Tool::Vertex,
-        (Workspace::Atlas, pad::atlas::FRAME_TOOL) => return atlas_key(AtlasTool::Frame),
-        (Workspace::Globe, _) => VECTOR_TOOLS.iter().find(|t| t.name == name)?.tool,
-        _ => return None,
-    };
-    tool_key(tool)
+/// The tool of a tool cell, from its name.
+fn cell_tool(state: &AppState, name: &str) -> Option<command::Tool> {
+    match (state.workspace, name) {
+        (_, pad::PAN) => Some(command::Tool::Pan),
+        (_, select::TOOL) => Some(command::Tool::Select),
+        (_, pad::MEASURE) => Some(command::Tool::Measure),
+        (_, pad::VERTEX) => Some(command::Tool::Vertex),
+        (Workspace::Atlas, pad::atlas::FRAME_TOOL) => command::Tool::of_atlas(AtlasTool::Frame),
+        (Workspace::Globe, _) => {
+            let tool = VECTOR_TOOLS.iter().find(|t| t.name == name)?.tool;
+            command::Tool::of_globe(tool, state.globe.brush.mode)
+        }
+        _ => None,
+    }
 }
 
 /// The room of the rail at `edge`: a band as thick as the rail along that

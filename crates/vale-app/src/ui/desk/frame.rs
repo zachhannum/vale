@@ -104,7 +104,6 @@ struct Places {
     world: Rect,
     switch: Rect,
     right_dock: Rect,
-    window_buttons: Option<Rect>,
 }
 
 fn places(ui: &egui::Ui, platform: Platform, rect: Rect, name: &str) -> Places {
@@ -128,13 +127,9 @@ fn places(ui: &egui::Ui, platform: Platform, rect: Rect, name: &str) -> Places {
     x = world.right() + GAP;
     let width = widgets::small_segments_width(ui, &WORKSPACES);
     let switch = Rect::from_min_size(pos2(x, mid - SWITCH / 2.0), vec2(width, SWITCH));
-    let (window_buttons, right) = match platform {
-        Platform::Mac => (None, rect.right() - 10.0),
-        _ => {
-            let size = vec2(3.0 * WINDOW_BUTTON.x, WINDOW_BUTTON.y);
-            let buttons = Rect::from_min_size(pos2(rect.right() - size.x, rect.top()), size);
-            (Some(buttons), buttons.left() - 6.0)
-        }
+    let right = match platform {
+        Platform::Mac => rect.right() - 10.0,
+        _ => rect.right() - 3.0 * WINDOW_BUTTON.x - 6.0,
     };
     let right_dock = button(right - BUTTON);
     Places {
@@ -143,7 +138,6 @@ fn places(ui: &egui::Ui, platform: Platform, rect: Rect, name: &str) -> Places {
         world,
         switch,
         right_dock,
-        window_buttons,
     }
 }
 
@@ -178,21 +172,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState, rect: Rect) {
     let name = world_name(state);
     let places = places(ui, platform, rect, &name);
     let mut controls = Controls::new();
-
-    // The empty title bar moves the window. It comes first, so each control
-    // takes the pointer before it.
-    let bar = ui.interact(rect, ui.id().with("title_bar"), Sense::click_and_drag());
-    if platform != Platform::Mac {
-        if bar.double_clicked() {
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-        } else if bar.drag_started() {
-            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-        }
-    }
-
-    if platform == Platform::Mac && !cfg!(target_os = "macos") {
-        paint_traffic_lights(ui, rect);
-    }
+    window_bar(ui, platform, rect, maximized);
     if let Some(menu) = places.menu {
         let resp = small_button(ui, &mut controls, menu, MENU, Glyph::List);
         let frame = &mut state.desk.frame;
@@ -236,8 +216,51 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState, rect: Rect) {
         state.workspace = [Workspace::Globe, Workspace::Atlas][chosen];
     }
 
-    if let Some(buttons) = places.window_buttons {
-        window_buttons(ui, &mut controls, buttons, maximized);
+    window_edges(ui, &mut controls, platform, rect, maximized);
+}
+
+/// Draws the title bar of the start screen in `rect`: only the window
+/// buttons.
+pub fn draw_start(ui: &mut egui::Ui, state: &AppState, rect: Rect) {
+    let platform = state.desk.platform;
+    let maximized = ui.ctx().input(|i| i.viewport().maximized).unwrap_or(false);
+    let mut controls = Controls::new();
+    window_bar(ui, platform, rect, maximized);
+    window_edges(ui, &mut controls, platform, rect, maximized);
+}
+
+/// The empty title bar, which moves the window. It comes first, so each
+/// control takes the pointer before it. On a Mac that is not the host, it
+/// paints the traffic lights.
+fn window_bar(ui: &mut egui::Ui, platform: Platform, rect: Rect, maximized: bool) {
+    let bar = ui.interact(rect, ui.id().with("title_bar"), Sense::click_and_drag());
+    if platform != Platform::Mac {
+        if bar.double_clicked() {
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+        } else if bar.drag_started() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+    }
+    if platform == Platform::Mac && !cfg!(target_os = "macos") {
+        paint_traffic_lights(ui, rect);
+    }
+}
+
+/// The window buttons, the resize edges, and the round corners of the
+/// window on Windows and Linux.
+fn window_edges(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    platform: Platform,
+    rect: Rect,
+    maximized: bool,
+) {
+    let ctx = ui.ctx().clone();
+    if platform != Platform::Mac {
+        let size = vec2(3.0 * WINDOW_BUTTON.x, WINDOW_BUTTON.y);
+        let buttons = Rect::from_min_size(pos2(rect.right() - size.x, rect.top()), size);
+        window_buttons(ui, controls, buttons, maximized);
         resize_edges(&ctx, ctx.viewport_rect(), maximized);
     }
     if platform == Platform::Linux && !maximized {
