@@ -116,9 +116,9 @@ fn draw(ui: &mut egui::Ui, state: &mut AppState, panel: PanelId) {
 /// The Attributes tab: the fields of the selection as plain rows on a card.
 fn attributes(ui: &mut egui::Ui, state: &mut AppState) {
     let card = ui.painter().add(egui::Shape::Noop);
-    widgets::set_plain_fields(ui.ctx(), true);
+    widgets::set_plain_fields(ui.ctx(), true, 12.0);
     pad_panel(ui, state, Panel::Attributes);
-    widgets::set_plain_fields(ui.ctx(), false);
+    widgets::set_plain_fields(ui.ctx(), false, 0.0);
     let Some(rect) = widgets::plain_rows(ui.ctx()) else {
         return;
     };

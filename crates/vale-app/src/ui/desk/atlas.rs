@@ -20,8 +20,16 @@ pub const POSITION: &str = "Position";
 pub const BORDER: &str = pad::BORDER;
 /// The name of the switch of the border, in the Border group.
 pub const SHOW_BORDER: &str = "Show border";
-/// The height of the sheet of a page in the Pages panel.
-const SHEET: f32 = 34.0;
+/// The largest height of the sheet of a page in the Pages panel.
+const SHEET: f32 = 126.0;
+/// The space at the sides of the sheet of a page.
+const SHEET_INSET: f32 = 26.0;
+/// The height of the name below the sheet of a page.
+const NAME_ROW: f32 = 18.0;
+/// The color of a map frame in the picture of a page.
+const MAP_TONE: Color32 = Color32::from_rgb(112, 136, 120);
+/// The height of the row of the tabs of the Frame panel.
+const TABS: f32 = 36.0;
 
 /// The state of the Atlas workspace.
 #[derive(Default)]
@@ -30,6 +38,8 @@ pub struct AtlasState {
     pub position: bool,
     /// The Border group of the Frame panel is open.
     pub border: bool,
+    /// The menu of the maps in the Frame panel is open.
+    pub maps_open: bool,
 }
 
 /// Draws the open page in `rect`, centered in the space between the docks.
@@ -71,29 +81,31 @@ fn title(ui: &mut egui::Ui, text: &str) {
 /// name, and "Add page".
 pub fn pages_panel(ui: &mut egui::Ui, state: &mut AppState) {
     let mut controls = Controls::new();
-    title(ui, PAGES);
-    let pages: Vec<_> = state
-        .doc
-        .project
-        .atlas
-        .pages
-        .iter()
-        .map(|p| (p.id, p.name.clone(), p.width_mm, p.height_mm, p.paper))
-        .collect();
+    let pages: Vec<_> = state.doc.project.atlas.pages.clone();
     let open = state.atlas.page;
     egui::ScrollArea::vertical()
         .id_salt("desk_pages")
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            for (index, (id, name, w, h, paper)) in pages.into_iter().enumerate() {
-                let title = pad::page_title(index, &name);
-                let shown = if name.trim().is_empty() {
+            ui.add_space(4.0);
+            for (index, page) in pages.iter().enumerate() {
+                let id = page.id;
+                let title = pad::page_title(index, &page.name);
+                let shown = if page.name.trim().is_empty() {
                     title.as_str()
                 } else {
-                    name.as_str()
+                    page.name.as_str()
                 };
-                let (row, _) = ui
-                    .allocate_exact_size(vec2(ui.available_width(), SHEET + 12.0), Sense::hover());
+                let width = ui.available_width();
+                let room = vec2(width - 2.0 * SHEET_INSET, SHEET);
+                let aspect = (page.width_mm / page.height_mm.max(1.0)) as f32;
+                let size = if room.x / aspect > room.y {
+                    vec2(room.y * aspect, room.y)
+                } else {
+                    vec2(room.x, room.x / aspect)
+                };
+                let (row, _) =
+                    ui.allocate_exact_size(vec2(width, size.y + NAME_ROW + 12.0), Sense::hover());
                 let resp = widgets::hit(
                     ui,
                     &mut controls,
@@ -103,24 +115,31 @@ pub fn pages_panel(ui: &mut egui::Ui, state: &mut AppState) {
                     true,
                     Some(id == open),
                 );
+                let sheet =
+                    Rect::from_min_size(pos2(row.left() + SHEET_INSET, row.top() + 4.0), size);
                 let painter = ui.painter();
                 if id == open {
-                    painter.rect_filled(row, 8.0, theme::raise());
+                    let ring = sheet.expand(3.0);
+                    painter.rect_stroke(
+                        ring,
+                        4.0,
+                        egui::Stroke::new(2.0, theme::text_color()),
+                        egui::StrokeKind::Inside,
+                    );
                 } else if resp.hovered() {
-                    painter.rect_filled(row, 8.0, theme::track());
+                    painter.rect_filled(sheet.expand(3.0), 4.0, theme::track());
                 }
-                let aspect = (w / h.max(1.0)) as f32;
-                let size = vec2(SHEET * aspect, SHEET);
-                let sheet =
-                    Rect::from_center_size(pos2(row.left() + 8.0 + SHEET, row.center().y), size);
-                let [r, g, b] = paper;
-                painter.rect_filled(sheet, 2.0, Color32::from_rgb(r, g, b));
+                thumbnail(painter, sheet, page);
                 painter.text(
-                    pos2(row.left() + 16.0 + 2.0 * SHEET, row.center().y),
+                    pos2(sheet.left(), sheet.bottom() + 6.0 + NAME_ROW / 2.0),
                     Align2::LEFT_CENTER,
                     shown,
                     theme::body(),
-                    theme::text_color(),
+                    if id == open {
+                        theme::text_color()
+                    } else {
+                        theme::mute()
+                    },
                 );
                 if resp.clicked() && id != open {
                     open_page(state, id);
@@ -131,6 +150,40 @@ pub fn pages_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 atlas::add_page(state);
             }
         });
+}
+
+/// A small picture of a page: the paper, the map frames as blocks of the
+/// color of a map, and the other items as lines.
+fn thumbnail(painter: &egui::Painter, sheet: Rect, page: &vale_store::PageRecord) {
+    let [r, g, b] = page.paper;
+    painter.rect_filled(sheet, 2.0, Color32::from_rgb(r, g, b));
+    let k = sheet.width() / page.width_mm.max(1.0) as f32;
+    let place = |[x0, y0, x1, y1]: [f64; 4]| {
+        let a = sheet.min + vec2(x0 as f32, y0 as f32) * k;
+        let b = sheet.min + vec2(x1 as f32, y1 as f32) * k;
+        Rect::from_two_pos(a, b).intersect(sheet)
+    };
+    for frame in &page.frames {
+        let bounds = match &frame.shape {
+            vale_store::FrameShape::Rectangle(r) => *r,
+            vale_store::FrameShape::Polygon(rings) => {
+                let ring = rings.first().map_or(&[][..], Vec::as_slice);
+                ring.iter().fold(
+                    [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+                    |[a, b, c, d], [x, y]| [a.min(*x), b.min(*y), c.max(*x), d.max(*y)],
+                )
+            }
+        };
+        if bounds[0] < bounds[2] {
+            painter.rect_filled(place(bounds), 0.0, MAP_TONE);
+        }
+    }
+    for item in &page.furniture {
+        let rect = place(item.rect);
+        let line = rect.top() + rect.height().min(4.0);
+        let stroke = egui::Stroke::new(2.0, Color32::from_gray(70));
+        painter.line_segment([pos2(rect.left(), line), pos2(rect.right(), line)], stroke);
+    }
 }
 
 /// Opens a page and clears the selection of the page before.
@@ -161,8 +214,7 @@ pub fn frame_panel(ui: &mut egui::Ui, state: &mut AppState) {
         FrameTab::Labels,
     ];
     let active = tabs.iter().position(|t| *t == state.atlas.tab).unwrap_or(0);
-    let items = pad::FRAME_TABS.map(|n| (n, n, true));
-    if let Some(i) = pad::named_tabs(ui, &mut controls, &items, active) {
+    if let Some(i) = text_tabs(ui, &mut controls, &pad::FRAME_TABS, active) {
         state.atlas.tab = tabs[i];
     }
     egui::ScrollArea::vertical()
@@ -176,6 +228,47 @@ pub fn frame_panel(ui: &mut egui::Ui, state: &mut AppState) {
         });
 }
 
+/// A row of tabs with short text, as the tabs of a dock. Returns the tab
+/// that the user chose.
+fn text_tabs(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    names: &[&str],
+    active: usize,
+) -> Option<usize> {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), TABS), Sense::hover());
+    let mut left = row.left();
+    let mut chosen = None;
+    for (i, name) in names.iter().enumerate() {
+        let on = i == active;
+        let color = if on {
+            theme::text_color()
+        } else {
+            theme::mute()
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(name.to_string(), theme::body(), color);
+        let tab = Rect::from_min_size(
+            pos2(left, row.center().y - 14.0),
+            vec2(galley.size().x + 20.0, 28.0),
+        );
+        left = tab.right() + 2.0;
+        let resp = widgets::hit(ui, controls, tab, name, Sense::click(), true, Some(on));
+        if on {
+            ui.painter().rect_filled(tab, 8.0, theme::raise());
+        } else if resp.hovered() {
+            ui.painter().rect_filled(tab, 8.0, theme::track());
+        }
+        let at = tab.center() - galley.size() / 2.0;
+        ui.painter().galley(at, galley, color);
+        if resp.clicked() && !on {
+            chosen = Some(i);
+        }
+    }
+    chosen
+}
+
 /// The rows of the Frame tab: the map and the scale, the graticule, the
 /// neatline, and the rows that open Position, Border, and Frame break.
 fn frame_rows(
@@ -187,9 +280,26 @@ fn frame_rows(
     let Some(frame) = state.doc.project.atlas.frame(id).cloned() else {
         return;
     };
+    let maps: Vec<_> = (state.doc.project.atlas.maps.iter())
+        .map(|m| (m.id, m.name.clone()))
+        .collect();
+    let names: Vec<String> = maps.iter().map(|(_, n)| n.clone()).collect();
     let map = state.doc.project.atlas.map(frame.map);
     let mut name = map.map_or_else(String::new, |m| m.name.clone());
-    if widgets::text_field(ui, controls, pad::MAP_NAME, MAP, None, &mut name, true).changed() {
+    let mut open = state.desk.atlas.maps_open;
+    widgets::set_plain_fields(ui.ctx(), true, 0.0);
+    let (resp, chosen) =
+        widgets::choice_field(ui, controls, MAP, &mut name, true, &names, &mut open);
+    widgets::set_plain_fields(ui.ctx(), false, 0.0);
+    state.desk.atlas.maps_open = open;
+    if let Some(i) = chosen {
+        let map = maps[i].0;
+        atlas::edit_frame(state, id, |f, _| {
+            let changed = f.map != map;
+            f.map = map;
+            changed
+        });
+    } else if resp.changed() {
         atlas::rename_map(state, id, &name);
     }
     let keys = Keys::Number;

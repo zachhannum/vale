@@ -832,15 +832,22 @@ fn plain_id() -> egui::Id {
 
 /// Turns plain fields on or off for the rows that follow. A plain field
 /// has no fill until it has the focus, its text is at the right, and its
-/// row is short with a line below. The desktop layout uses it for the
-/// attributes of a feature.
-pub fn set_plain_fields(ctx: &egui::Context, on: bool) {
+/// row is short. `inset` is the space at the left of the label; with an
+/// inset, the rows have a line between them, as on a card.
+pub fn set_plain_fields(ctx: &egui::Context, on: bool, inset: f32) {
     ctx.data_mut(|d| {
         d.insert_temp(plain_id(), on);
+        d.insert_temp(plain_id().with("inset"), inset);
         if on {
             d.remove::<Rect>(plain_rows_id());
         }
     });
+}
+
+/// The space at the left of the label of a plain field.
+fn plain_inset(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp(plain_id().with("inset")))
+        .unwrap_or(0.0)
 }
 
 fn plain_rows_id() -> egui::Id {
@@ -863,17 +870,11 @@ fn form_row(ui: &mut egui::Ui, label: &str) -> Rect {
     if plain_fields(ui.ctx()) {
         let size = vec2(ui.available_width(), PLAIN_ROW);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let at = pos2(rect.left() + 12.0, rect.center().y);
+        let at = pos2(rect.left() + plain_inset(ui.ctx()), rect.center().y);
         let painter = ui.painter();
-        painter.text(
-            at,
-            Align2::LEFT_CENTER,
-            label,
-            theme::small(),
-            theme::mute(),
-        );
+        painter.text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
         let rows = plain_rows(ui.ctx());
-        if rows.is_some() {
+        if rows.is_some() && plain_inset(ui.ctx()) > 0.0 {
             let y = rect.top();
             let line = [pos2(rect.left() + 12.0, y), pos2(rect.right() - 12.0, y)];
             painter.line_segment(line, egui::Stroke::new(1.0, theme::divider()));
