@@ -20,7 +20,9 @@ pub mod start;
 pub mod table_dock;
 pub mod view_control;
 
-use eframe::egui::{self, Color32, Rect};
+use eframe::egui::{self, Rect};
+use vale_shell::pad::metrics::{self, Density};
+use vale_shell::pad::theme::{self, Palette};
 
 use super::{AppState, Workspace, globe};
 
@@ -35,29 +37,20 @@ pub enum Theme {
 }
 
 impl Theme {
-    /// The color of the canvas around the globe and the pages.
-    pub fn canvas(self) -> Color32 {
+    /// The palette of the UI in the theme.
+    pub fn palette(self) -> Palette {
         match self {
-            Theme::Stone => Color32::from_rgb(0x12, 0x12, 0x10),
-            Theme::Fog => Color32::from_rgb(0xd9, 0xd8, 0xd4),
+            Theme::Stone => Palette::Stone,
+            Theme::Fog => Palette::Fog,
         }
     }
+}
 
-    /// The color of the docks.
-    pub fn panel(self) -> Color32 {
-        match self {
-            Theme::Stone => Color32::from_rgb(0x1d, 0x1d, 0x1a),
-            Theme::Fog => Color32::from_rgb(0xf5, 0xf4, 0xf1),
-        }
-    }
-
-    /// The tint of the glass of the controls over the canvas.
-    pub fn glass(self) -> Color32 {
-        match self {
-            Theme::Stone => Color32::from_rgba_unmultiplied(28, 28, 25, 107),
-            Theme::Fog => Color32::from_rgba_unmultiplied(250, 250, 247, 128),
-        }
-    }
+/// Sets the palette of the theme and the density of the pointer on the
+/// thread that draws.
+pub fn apply(state: &AppState) {
+    theme::set_palette(state.desk.theme.palette());
+    metrics::set_density(Density::Desk);
 }
 
 /// The platform of the window buttons and the menus.
@@ -120,13 +113,13 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     // The test harness puts a margin around the UI. See `browser::draw`.
     let screen = ctx.viewport_rect();
     let rects = geometry::layout(&state.desk.layout_input(screen));
-    let theme = state.desk.theme;
+    apply(state);
     keys::handle(&ctx, state);
     let canvas = match state.workspace {
         Workspace::Globe => {
             ui.scope_builder(egui::UiBuilder::new().max_rect(rects.canvas), |ui| {
                 ui.set_clip_rect(rects.canvas);
-                globe::canvas_input(ui, state, theme.canvas())
+                globe::canvas_input(ui, state, theme::canvas())
             })
             .inner
         }
@@ -154,7 +147,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     menu::draw(&ctx, state, &rects);
     docking::draw(&ctx, state, &rects);
     if let Some(rect) = canvas {
-        globe::paint_canvas(ui, state, rect, theme.canvas());
+        globe::paint_canvas(ui, state, rect, theme::canvas());
     }
     state.desk.rects = Some(rects);
 }

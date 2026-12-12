@@ -5,6 +5,7 @@ use eframe::egui::{self, Rect};
 use super::geometry::{Rects, SURFACE_RADIUS};
 use super::{panels, part};
 use crate::ui::AppState;
+use vale_shell::pad::theme;
 
 /// The state of the side docks.
 pub struct DocksState {
@@ -38,8 +39,8 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
 }
 
 /// Paints the surface of a dock, and keeps the pointer off the canvas below.
-pub fn surface(ui: &mut egui::Ui, state: &AppState, rect: Rect) {
+pub fn surface(ui: &mut egui::Ui, _state: &AppState, rect: Rect) {
     ui.painter()
-        .rect_filled(rect, SURFACE_RADIUS, state.desk.theme.panel());
+        .rect_filled(rect, SURFACE_RADIUS, theme::card());
     ui.allocate_rect(rect, egui::Sense::click_and_drag());
 }

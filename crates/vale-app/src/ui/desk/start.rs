@@ -10,5 +10,6 @@ pub struct StartState {}
 
 /// Draws the start screen over the whole window.
 pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
+    super::apply(state);
     crate::ui::browser::draw(ui, state);
 }

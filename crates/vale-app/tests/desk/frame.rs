@@ -32,3 +32,17 @@ fn the_canvas_has_no_zoom_percentage_and_no_scale_bar() {
     let scale = texts.iter().find(|t| units.iter().any(|u| t.ends_with(u)));
     assert!(scale.is_none(), "a scale bar shows {scale:?}");
 }
+
+#[test]
+fn the_theme_sets_the_palette_and_the_density() {
+    use vale_app::ui::desk::Theme;
+    use vale_shell::pad::metrics::{Density, density};
+    use vale_shell::pad::theme::{Palette, palette};
+    let mut state = crate::state();
+    state.desk.theme = Theme::Fog;
+    let _h = crate::desk_with(state, WINDOW);
+    assert_eq!(palette(), Palette::Fog);
+    assert_eq!(density(), Density::Desk);
+    let _h = desk();
+    assert_eq!(palette(), Palette::Stone);
+}
