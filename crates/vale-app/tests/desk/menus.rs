@@ -9,10 +9,12 @@ use vale_app::session::Session;
 use vale_app::ui::desk::command::{Command, Item, Menu};
 use vale_app::ui::desk::menu::{ITEM, MENU_PAD};
 use vale_app::ui::desk::{Platform, Theme, frame, sheets, view_control};
+use vale_app::ui::export_form;
 use vale_app::ui::pad::readout::SAVE_FAILED;
 use vale_app::ui::pad::{GRATICULE, PROJECTION, RECENTER, RESET};
-use vale_app::ui::world_form::FormMode;
+use vale_app::ui::world_form::{self, FormMode};
 use vale_app::ui::{Action, Workspace};
+use vale_shell::pad::widgets::HIGHLIGHT_INSET;
 
 use crate::{Desk, WINDOW, desk, desk_with, painted_texts, state};
 
@@ -437,5 +439,85 @@ fn manual_the_menus_in_both_themes() {
             "world-form",
         );
         shot(&|s| s.fail_save(), "", "banner");
+    }
+}
+
+/// The space that the highlight of each control of a card keeps from each
+/// edge of the card.
+const INSET: f32 = 6.0;
+
+/// Checks that the highlight of each control of `names` in `card` is
+/// `INSET` inside it. A highlight is `HIGHLIGHT_INSET` inside the touch area.
+fn controls_are_inside(h: &Desk, card: Rect, names: &[&str], what: &str) {
+    for name in names {
+        let nodes: Vec<Rect> = (h.query_all_by_label(name))
+            .map(|n| n.rect())
+            .filter(|r| card.intersects(*r))
+            .collect();
+        assert!(!nodes.is_empty(), "{what}: {name} is in the card");
+        for r in nodes {
+            assert!(
+                card.shrink(INSET - HIGHLIGHT_INSET - 0.5).contains_rect(r),
+                "{what}: {name} {r:?} is not {INSET} inside {card:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn no_control_of_a_sheet_a_menu_or_a_popover_touches_the_edge_of_its_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = world_menu(&dir);
+    let card = h.state().desk.menu.rects[0];
+    let mut names = WORLDS.to_vec();
+    names.extend([Command::NewWorld.name(), Command::Export.name()]);
+    controls_are_inside(&h, card, &names, "world menu");
+
+    let units = ["Kilometers", "Miles"];
+    let new = [
+        &units[..],
+        &["Close New world", world_form::NAME, world_form::CREATE],
+    ]
+    .concat();
+    let properties = [&units[..], &["Close World", world_form::NAME]].concat();
+    let export = [
+        export_form::CANCEL,
+        export_form::EXPORT,
+        export_form::FORMATS[0],
+        export_form::FORMATS[1],
+    ];
+    for (command, id, names) in [
+        (Command::NewWorld, "world-form", &new[..]),
+        (Command::WorldProperties, "world-form", &properties[..]),
+        (Command::Export, "export-form", &export[..]),
+    ] {
+        let mut h = world_menu(&dir);
+        click(&mut h, command.name());
+        h.run_steps(3);
+        let card = h.ctx.memory(|m| m.area_rect(egui::Id::new(id))).unwrap();
+        controls_are_inside(&h, card, names, command.name());
+    }
+
+    h.state_mut().desk.menu.world = false;
+    assert!(Command::OpenWorld.run(h.state_mut()));
+    h.run_steps(3);
+    let card = h
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::new("desk-open-world")));
+    let mut names = WORLDS.to_vec();
+    names.push("Close Open world");
+    controls_are_inside(&h, card.unwrap(), &names, "Open world");
+    h.state_mut().desk.menu.open_list = None;
+
+    for view in [WorldView::Globe, WorldView::Flat] {
+        h.state_mut().globe.world_view = view;
+        h.state_mut().pad.view_menu = true;
+        h.run_steps(3);
+        let card = h.state().desk.view.popover.unwrap();
+        let names: &[&str] = match view {
+            WorldView::Globe => &[GRATICULE],
+            WorldView::Flat => &[GRATICULE, PROJECTION, RECENTER, RESET],
+        };
+        controls_are_inside(&h, card, names, &format!("View popover {view:?}"));
     }
 }

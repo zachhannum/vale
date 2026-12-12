@@ -354,9 +354,14 @@ pub fn sheet(
     // The row of the location is a fourth group.
     let locations = state.projects.available();
     let locations = if new { locations } else { Vec::new() };
+    let pad = state.layout == super::Layout::Pad;
     if !locations.is_empty() {
         height += GROUP_GAP + panel_row();
     }
+    // The rows of the last frame give the height, because a control can be
+    // higher than a row at the density of the desktop.
+    let height_id = egui::Id::new(CARD).with("height");
+    let height = ctx.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(height);
     let rect = place(WIDTH, height);
 
     // The form covers each other control.
@@ -411,7 +416,7 @@ pub fn sheet(
         }
         if !locations.is_empty() {
             ui.add_space(GROUP_GAP);
-            let names: Vec<&str> = locations.iter().map(|l| l.label(true)).collect();
+            let names: Vec<&str> = locations.iter().map(|l| l.label(pad)).collect();
             let active = locations.iter().position(|l| *l == state.projects.choice());
             if let Some(index) = widgets::choice_row(ui, controls, LOCATION, &names, active) {
                 state.projects.set_choice(locations[index]);
@@ -424,6 +429,10 @@ pub fn sheet(
                 did = Did::Create;
             }
         }
+        // A control can reach below the rect of its row.
+        let bottom = (controls.iter()).fold(ui.min_rect().bottom(), |b, c| b.max(c.rect.bottom()));
+        let used = bottom - rect.top() + BOTTOM;
+        ctx.data_mut(|d| d.insert_temp(height_id, used));
     });
     finish(state, form, did);
 }

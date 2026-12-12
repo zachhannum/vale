@@ -333,7 +333,7 @@ fn items_card(
 }
 
 /// An item of a command, with its key at the right.
-fn command_item(
+pub(super) fn command_item(
     ui: &mut egui::Ui,
     controls: &mut Controls,
     platform: Platform,
@@ -449,7 +449,7 @@ pub fn paint_key(painter: &egui::Painter, right: Pos2, label: &str, color: egui:
 }
 
 /// A tick at the left of the text of the item in `row`.
-fn tick(ui: &egui::Ui, row: Rect) {
+pub(super) fn tick(ui: &egui::Ui, row: Rect) {
     let rect = Rect::from_center_size(
         pos2(row.left() + ITEM_PAD + 7.0, row.center().y),
         vec2(14.0, 14.0),
