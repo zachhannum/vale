@@ -238,8 +238,8 @@ pub fn faint() -> Color32 {
 pub fn pick() -> Color32 {
     pick3(
         Color32::from_white_alpha(56),
-        Color32::from_rgba_unmultiplied(0xa3, 0xb5, 0x9c, 38),
-        Color32::from_black_alpha(18),
+        Color32::from_rgba_unmultiplied(0xa3, 0xb5, 0x9c, 66),
+        Color32::from_rgba_unmultiplied(40, 60, 35, 26),
     )
 }
 

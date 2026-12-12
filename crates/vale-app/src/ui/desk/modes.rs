@@ -272,7 +272,7 @@ fn row(ui: &mut egui::Ui, state: &AppState, (name, icon, mode): Entry, width: f3
     let (rect, resp) = ui.allocate_exact_size(vec2(width, ROW), sense);
     let current = state.globe.brushing() && state.globe.brush.mode == mode;
     if current {
-        ui.painter().rect_filled(rect, ROW / 2.0, theme::raise());
+        ui.painter().rect_filled(rect, ROW / 2.0, theme::pick());
     } else if resp.hovered() && on {
         ui.painter()
             .rect_filled(rect, ROW / 2.0, theme::raise().gamma_multiply(0.6));
@@ -296,11 +296,16 @@ fn face(ui: &egui::Ui, rect: Rect, name: &str, icon: Icon, on: bool, current: bo
     };
     icons::paint(ui.painter(), profile, icon, PROFILE, fade(tone));
     let at = rect.left_center() + vec2(8.0 + PROFILE + 7.0, 0.0);
+    let font = if current {
+        theme::semibold(ui.ctx(), 12.5)
+    } else {
+        theme::body()
+    };
     ui.painter().text(
         at,
         Align2::LEFT_CENTER,
         name,
-        theme::body(),
+        font,
         fade(theme::text_color()),
     );
 }

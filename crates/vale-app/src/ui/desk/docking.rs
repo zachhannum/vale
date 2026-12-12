@@ -282,7 +282,7 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
         let w = painter
             .layout_no_wrap(
                 drag.panel.name().to_owned(),
-                theme::font(13.0),
+                theme::semibold(ctx, 12.0),
                 theme::text_color(),
             )
             .size()
@@ -295,7 +295,7 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
             ghost.center(),
             Align2::CENTER_CENTER,
             drag.panel.name(),
-            theme::font(13.0),
+            theme::semibold(ctx, 12.0),
             theme::text_color(),
         );
     }
