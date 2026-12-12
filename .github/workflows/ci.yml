@@ -92,6 +92,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+    secrets: inherit
 
   ios-vale:
     name: iOS Vale

@@ -2,7 +2,10 @@ name: Build
 
 # `ci.yml` calls this workflow on each pull request. It builds `vale-app` for
 # Linux, macOS, and Windows, and keeps each build as an artifact. The macOS
-# build is a disk image. The last job writes the links in a comment of the PR.
+# build is a disk image. If the secret MACOS_CERT_P12 is set, the job signs
+# the disk image with the Developer ID certificate, and Apple notarizes it. If
+# not, for example on a PR from a fork, the app has an ad-hoc signature. The
+# last job writes the links in a comment of the PR.
 on:
   workflow_call:
   workflow_dispatch:
@@ -19,6 +22,9 @@ jobs:
       linux: ${{ steps.url.outputs.linux }}
       macos: ${{ steps.url.outputs.macos }}
       windows: ${{ steps.url.outputs.windows }}
+      notarized: ${{ steps.notary.outputs.notarized }}
+    env:
+      NOTARIZE: ${{ matrix.name == 'macos' && secrets.MACOS_CERT_P12 != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -68,9 +74,79 @@ jobs:
       - name: Build the app
         run: cargo build --release -p vale-app
 
+      # The keychain is temporary, so the certificate leaves the runner with it.
+      - name: Import the Developer ID certificate
+        if: env.NOTARIZE == 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(openssl rand -base64 24)"
+          echo "::add-mask::$password"
+          printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERT_PASSWORD" \
+            -T /usr/bin/codesign >/dev/null
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$keychain" | grep -q 'Developer ID Application'
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
       - name: Make the disk image
         if: runner.os == 'macOS'
+        env:
+          MACOS_SIGN_IDENTITY: ${{ env.NOTARIZE == 'true' && 'Developer ID Application' || '' }}
         run: scripts/ci/macos-dmg.sh target/dmg
+
+      - name: Notarize the disk image
+        id: notary
+        if: runner.os == 'macOS'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          dmg=target/dmg/Vale.dmg
+          if [ "$NOTARIZE" != true ]; then
+            echo "::notice::Vale.dmg is not notarized, because the secret MACOS_CERT_P12 is not set."
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          key="$RUNNER_TEMP/notary.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$key"
+          auth=(--key "$key" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+          xcrun notarytool submit "$dmg" "${auth[@]}" --wait --output-format json > "$RUNNER_TEMP/notary.json" || true
+          id="$(jq -r '.id // empty' "$RUNNER_TEMP/notary.json")"
+          status="$(jq -r '.status // empty' "$RUNNER_TEMP/notary.json")"
+          echo "Notarization $id: $status"
+          if [ "$status" != Accepted ]; then
+            cat "$RUNNER_TEMP/notary.json"
+            if [ -n "$id" ]; then xcrun notarytool log "$id" "${auth[@]}"; fi
+            exit 1
+          fi
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl -a -t open --context context:primary-signature -v "$dmg"
+          mount="$RUNNER_TEMP/vale-dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" >/dev/null
+          spctl -a -vv "$mount/Vale.app"
+          if [ -n "$APPLE_TEAM_ID" ]; then
+            codesign -dvv "$mount/Vale.app" 2>&1 | grep -q "^TeamIdentifier=$APPLE_TEAM_ID\$"
+          fi
+          hdiutil detach "$mount" >/dev/null
+          echo "notarized=true" >> "$GITHUB_OUTPUT"
+
+      - name: Remove the keychain and the key
+        if: always() && env.NOTARIZE == 'true'
+        run: |
+          if [ -n "${KEYCHAIN:-}" ]; then security delete-keychain "$KEYCHAIN"; fi
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8"
 
       - name: Keep the build
         id: binary
@@ -117,14 +193,16 @@ jobs:
       LINUX: ${{ needs.build.outputs.linux }}
       MACOS: ${{ needs.build.outputs.macos }}
       WINDOWS: ${{ needs.build.outputs.windows }}
+      NOTARIZED: ${{ needs.build.outputs.notarized }}
     steps:
       - name: Write the comment
         run: |
           marker='<!-- vale-desktop-builds -->'
+          if [ "$NOTARIZED" = true ]; then dmg='Vale.dmg, notarized'; else dmg='Vale.dmg, not notarized'; fi
           link() { if [ -n "$2" ]; then echo "- [$1]($2)"; else echo "- $1: the build failed"; fi; }
           body="$(printf '%s\n\n%s\n\n%s\n%s\n%s\n' "$marker" \
             "Desktop builds of Vale for $SHA:" \
-            "$(link 'macOS (Vale.dmg)' "$MACOS")" \
+            "$(link "macOS ($dmg)" "$MACOS")" \
             "$(link 'Windows (vale-app.exe)' "$WINDOWS")" \
             "$(link 'Linux (vale-app)' "$LINUX")")"
           id="$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \

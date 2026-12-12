@@ -1,6 +1,8 @@
 #!/bin/sh
 # Makes `Vale.dmg` from the release build of `vale-app`. The disk image holds
-# `Vale.app` with an ad-hoc signature and a link to the Applications folder.
+# `Vale.app` and a link to the Applications folder. If MACOS_SIGN_IDENTITY is
+# set, the script signs the app and the disk image with that identity and the
+# hardened runtime. If not, the app has an ad-hoc signature.
 #
 # Usage: scripts/ci/macos-dmg.sh OUT_DIR
 set -eu
@@ -54,8 +56,15 @@ cat > "$app/Contents/Info.plist" <<EOF
 EOF
 plutil -lint "$app/Contents/Info.plist"
 
-codesign --force --deep -s - "$app"
-codesign --verify --verbose "$app"
+identity="${MACOS_SIGN_IDENTITY:-}"
+if [ -n "$identity" ]; then
+  codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/vale-app"
+  codesign --force --options runtime --timestamp --sign "$identity" "$app"
+  codesign --verify --strict --verbose=2 "$app"
+else
+  codesign --force --deep -s - "$app"
+  codesign --verify --verbose "$app"
+fi
 
 stage="$work/stage"
 mkdir "$stage"
@@ -63,3 +72,7 @@ mv "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
 mkdir -p "$out"
 hdiutil create -volname Vale -srcfolder "$stage" -ov -format UDZO "$out/Vale.dmg"
+if [ -n "$identity" ]; then
+  codesign --force --timestamp --sign "$identity" "$out/Vale.dmg"
+  codesign --verify --verbose=2 "$out/Vale.dmg"
+fi
