@@ -627,14 +627,17 @@ fn text_segment(
     (_, map, layer, i): ClassAt,
     class: &LabelClass,
 ) {
-    let mut name = class.name.clone();
-    if widgets::text_field(ui, controls, CLASS_NAME, "Name", None, &mut name, true).changed() {
-        state.edit_label_class(map, layer, i, |c| c.name = name);
-    }
-    let layer_name = layer_name(state, layer);
-    if widgets::open_row(ui, controls, LAYER, &layer_name).clicked() {
-        state.atlas.label_page = Some(ClassPage::Layer);
-    }
+    widgets::section(ui, None, |ui| {
+        let mut name = class.name.clone();
+        if widgets::text_field(ui, controls, CLASS_NAME, "Name", None, &mut name, true).changed() {
+            state.edit_label_class(map, layer, i, |c| c.name = name);
+        }
+        let layer_name = layer_name(state, layer);
+        if widgets::open_row(ui, controls, LAYER, &layer_name).clicked() {
+            state.atlas.label_page = Some(ClassPage::Layer);
+        }
+    });
+    ui.add_space(12.0);
 
     let help = ExprHelp::for_layer(state, layer);
     let names = (TEXT, TEXT);
@@ -663,7 +666,6 @@ fn text_segment(
             state.edit_label_class(map, layer, i, |c| c.filter = text);
         }
     }
-    ui.add_space(6.0);
 
     let spec = TextSpec {
         size_name: LABEL_SIZE,
@@ -674,7 +676,10 @@ fn text_segment(
         colors: (ClassColor::Text, ClassColor::Halo),
     };
     let style = text_style(class);
-    match text_style::section(ui, state, controls, &style, spec) {
+    let event = widgets::section(ui, None, |ui| {
+        text_style::section(ui, state, controls, &style, spec)
+    });
+    match event {
         Some(TextEvent::PickFont) => {
             let target = FontTarget::Class(map, layer, i);
             state.actions.push(Action::PickFont(target));
@@ -784,43 +789,55 @@ fn placement_segment(
     kind: GeometryKind,
     class: &LabelClass,
 ) {
-    if widgets::open_row(ui, controls, PLACEMENT, class.placement.name()).clicked() {
-        state.atlas.label_page = Some(ClassPage::Placement);
-    }
-    if kind == GeometryKind::Polygon {
-        let spread = Number::new(SPREAD, class.spread, SPREADS.0..=SPREADS.1)
-            .step(0.1)
-            .unit("×")
-            .default(vale_style::SPREAD)
-            .slider(ui, controls);
-        if let Some(spread) = spread {
-            state.edit_label_class(map, layer, i, |c| c.spread = spread);
+    let at = (map, layer, i);
+    widgets::section(ui, None, |ui| {
+        if widgets::open_row(ui, controls, PLACEMENT, class.placement.name()).clicked() {
+            state.atlas.label_page = Some(ClassPage::Placement);
         }
-        if class.placement != LabelPlacement::Horizontal {
-            curve_limit(ui, state, controls, (map, layer, i), class);
+        match kind {
+            GeometryKind::Polygon => {
+                let spread = Number::new(SPREAD, class.spread, SPREADS.0..=SPREADS.1)
+                    .step(0.1)
+                    .unit("×")
+                    .default(vale_style::SPREAD)
+                    .slider(ui, controls);
+                if let Some(spread) = spread {
+                    state.edit_label_class(map, layer, i, |c| c.spread = spread);
+                }
+                if class.placement != LabelPlacement::Horizontal {
+                    curve_limit(ui, state, controls, at, class);
+                }
+                parallel_switches(ui, state, controls, at, kind, class);
+            }
+            GeometryKind::Point => point_options(ui, state, controls, at, class),
+            GeometryKind::Line => {
+                let offset = Number::new(OFFSET, class.offset, OFFSETS.0..=OFFSETS.1)
+                    .step(0.5)
+                    .unit("pt")
+                    .stepper(ui, controls);
+                if let Some(offset) = offset {
+                    state.edit_label_class(map, layer, i, |c| c.offset = offset);
+                }
+            }
         }
-        parallel_switches(ui, state, controls, (map, layer, i), kind, class);
-        polygon_options(ui, state, controls, (map, layer, i), class);
-        return;
+    });
+    match kind {
+        GeometryKind::Polygon => polygon_options(ui, state, controls, at, class),
+        GeometryKind::Point => {
+            widgets::section(ui, None, |ui| {
+                let field = class.angle_field.as_deref().unwrap_or(NO_ANGLE_FIELD);
+                if widgets::open_row(ui, controls, ANGLE_FIELD, field).clicked() {
+                    state.atlas.label_page = Some(ClassPage::AngleField);
+                }
+                parallel_switches(ui, state, controls, at, kind, class);
+            });
+        }
+        GeometryKind::Line => line_options(ui, state, controls, at, class),
     }
-    if kind == GeometryKind::Point {
-        point_options(ui, state, controls, (map, layer, i), class);
-        parallel_switches(ui, state, controls, (map, layer, i), kind, class);
-        return;
-    }
-    let offset = Number::new(OFFSET, class.offset, OFFSETS.0..=OFFSETS.1)
-        .step(0.5)
-        .unit("pt")
-        .stepper(ui, controls);
-    if let Some(offset) = offset {
-        state.edit_label_class(map, layer, i, |c| c.offset = offset);
-    }
-
-    line_options(ui, state, controls, (map, layer, i), class);
 }
 
 /// The options of a point class: the center shift of a centered class, or
-/// the positions, the offsets, and the outline switch; then the angle field.
+/// the positions, the offsets, and the outline switch.
 fn point_options(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -866,16 +883,12 @@ fn point_options(
             state.label_class_step(map, layer, i, |c| c.offset_from_outline = outline);
         }
     }
-    let field = class.angle_field.as_deref().unwrap_or(NO_ANGLE_FIELD);
-    if widgets::open_row(ui, controls, ANGLE_FIELD, field).clicked() {
-        state.atlas.label_page = Some(ClassPage::AngleField);
-    }
 }
 
-/// The options of a line class after its offset: the orientation, the
-/// position and its numbers, the direction switches, the repeat, the
-/// overrun, the spread, the join, the minimum length, the curve limit, and
-/// the smoothing.
+/// The options of a line class after its offset, in cards: the orientation
+/// and the direction switches; the position, its numbers, and the repeat;
+/// the overrun, the spread, the join, and the minimum length; and the curve
+/// limit and the smoothing of text along the line.
 fn line_options(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -894,134 +907,113 @@ fn line_options(
             state.label_class_step(map, layer, i, |c| set(c, on));
         }
     };
-    if widgets::open_row(ui, controls, ORIENTATION, class.orientation.name()).clicked() {
-        state.atlas.label_page = Some(ClassPage::Orientation);
-    }
-    if widgets::open_row(ui, controls, LINE_POSITION, class.line_anchor.name()).clicked() {
-        state.atlas.label_page = Some(ClassPage::LinePosition);
-    }
-    let best = class.line_anchor == LineAnchor::Best;
-    if !best {
-        let ((lo, hi), unit, step) = if class.anchor_percent {
-            (ANCHOR_PERCENTS, "%", 1.0)
-        } else {
-            (ANCHOR_DISTANCES, "pt", 5.0)
-        };
-        let distance = Number::new(ANCHOR_DISTANCE, class.anchor_distance, lo..=hi)
-            .step(step)
-            .unit(unit)
-            .stepper(ui, controls);
-        if let Some(distance) = distance {
-            state.edit_label_class(map, layer, i, |c| c.anchor_distance = distance);
+    widgets::section(ui, None, |ui| {
+        if widgets::open_row(ui, controls, ORIENTATION, class.orientation.name()).clicked() {
+            state.atlas.label_page = Some(ClassPage::Orientation);
         }
-        let tolerance = Number::new(ANCHOR_TOLERANCE, class.anchor_tolerance, lo..=hi)
-            .step(step)
-            .unit(unit)
-            .stepper(ui, controls);
-        if let Some(tolerance) = tolerance {
-            state.edit_label_class(map, layer, i, |c| c.anchor_tolerance = tolerance);
-        }
-        switch(
-            ui,
-            state,
-            controls,
-            ANCHOR_PERCENT,
-            class.anchor_percent,
-            |c, on| {
-                c.anchor_percent = on;
-            },
-        );
-    }
-    switch(
-        ui,
-        state,
-        controls,
-        BY_DIRECTION,
-        class.by_direction,
-        |c, on| {
+        let by_direction = class.by_direction;
+        switch(ui, state, controls, BY_DIRECTION, by_direction, |c, on| {
             c.by_direction = on;
-        },
-    );
-    switch(
-        ui,
-        state,
-        controls,
-        FOLLOW_DIRECTION,
-        class.follow_direction,
-        |c, on| {
-            c.follow_direction = on;
-        },
-    );
-    if best {
-        switch(ui, state, controls, REPEAT, class.repeat, |c, on| {
-            c.repeat = on
         });
-        if class.repeat {
-            let (lo, hi) = REPEAT_INTERVALS;
-            let distance = Number::new(REPEAT_INTERVAL, class.repeat_distance, lo..=hi)
-                .nice()
-                .step(10.0)
-                .unit("pt")
+        let follow = class.follow_direction;
+        switch(ui, state, controls, FOLLOW_DIRECTION, follow, |c, on| {
+            c.follow_direction = on;
+        });
+    });
+    let best = class.line_anchor == LineAnchor::Best;
+    widgets::section(ui, None, |ui| {
+        if widgets::open_row(ui, controls, LINE_POSITION, class.line_anchor.name()).clicked() {
+            state.atlas.label_page = Some(ClassPage::LinePosition);
+        }
+        if !best {
+            let ((lo, hi), unit, step) = if class.anchor_percent {
+                (ANCHOR_PERCENTS, "%", 1.0)
+            } else {
+                (ANCHOR_DISTANCES, "pt", 5.0)
+            };
+            let distance = Number::new(ANCHOR_DISTANCE, class.anchor_distance, lo..=hi)
+                .step(step)
+                .unit(unit)
                 .stepper(ui, controls);
             if let Some(distance) = distance {
-                state.edit_label_class(map, layer, i, |c| c.repeat_distance = distance);
+                state.edit_label_class(map, layer, i, |c| c.anchor_distance = distance);
+            }
+            let tolerance = Number::new(ANCHOR_TOLERANCE, class.anchor_tolerance, lo..=hi)
+                .step(step)
+                .unit(unit)
+                .stepper(ui, controls);
+            if let Some(tolerance) = tolerance {
+                state.edit_label_class(map, layer, i, |c| c.anchor_tolerance = tolerance);
+            }
+            let percent = class.anchor_percent;
+            switch(ui, state, controls, ANCHOR_PERCENT, percent, |c, on| {
+                c.anchor_percent = on;
+            });
+        }
+        if best {
+            switch(ui, state, controls, REPEAT, class.repeat, |c, on| {
+                c.repeat = on
+            });
+            if class.repeat {
+                let (lo, hi) = REPEAT_INTERVALS;
+                let distance = Number::new(REPEAT_INTERVAL, class.repeat_distance, lo..=hi)
+                    .nice()
+                    .step(10.0)
+                    .unit("pt")
+                    .stepper(ui, controls);
+                if let Some(distance) = distance {
+                    state.edit_label_class(map, layer, i, |c| c.repeat_distance = distance);
+                }
             }
         }
-    }
-    let overrun = Number::new(OVERRUN, class.overrun, LINE_OVERRUNS.0..=LINE_OVERRUNS.1)
-        .step(0.5)
-        .unit("pt")
-        .stepper(ui, controls);
-    if let Some(overrun) = overrun {
-        state.edit_label_class(map, layer, i, |c| c.overrun = overrun);
-    }
+    });
     let along = matches!(
         class.orientation,
         LineOrientation::Curved | LineOrientation::Straight
     );
-    if along {
-        if !class.spread_fill {
-            let (lo, hi) = LINE_SPREADS;
-            let spread = Number::new(SPREAD, class.line_spread, lo..=hi)
-                .step(0.1)
-                .unit("×")
-                .stepper(ui, controls);
-            if let Some(spread) = spread {
-                state.edit_label_class(map, layer, i, |c| c.line_spread = spread);
-            }
+    widgets::section(ui, None, |ui| {
+        let overrun = Number::new(OVERRUN, class.overrun, LINE_OVERRUNS.0..=LINE_OVERRUNS.1)
+            .step(0.5)
+            .unit("pt")
+            .stepper(ui, controls);
+        if let Some(overrun) = overrun {
+            state.edit_label_class(map, layer, i, |c| c.overrun = overrun);
         }
-        switch(
-            ui,
-            state,
-            controls,
-            SPREAD_FILL,
-            class.spread_fill,
-            |c, on| {
+        if along {
+            if !class.spread_fill {
+                let (lo, hi) = LINE_SPREADS;
+                let spread = Number::new(SPREAD, class.line_spread, lo..=hi)
+                    .step(0.1)
+                    .unit("×")
+                    .stepper(ui, controls);
+                if let Some(spread) = spread {
+                    state.edit_label_class(map, layer, i, |c| c.line_spread = spread);
+                }
+            }
+            let fill = class.spread_fill;
+            switch(ui, state, controls, SPREAD_FILL, fill, |c, on| {
                 c.spread_fill = on;
-            },
-        );
-    }
-    switch(
-        ui,
-        state,
-        controls,
-        MERGE_LINES,
-        class.merge_lines,
-        |c, on| {
+            });
+        }
+        let merge = class.merge_lines;
+        switch(ui, state, controls, MERGE_LINES, merge, |c, on| {
             c.merge_lines = on;
-        },
-    );
-    let length = Number::new(MIN_LENGTH, class.min_length, MIN_LENGTHS.0..=MIN_LENGTHS.1)
-        .step(5.0)
-        .unit("pt")
-        .stepper(ui, controls);
-    if let Some(length) = length {
-        state.edit_label_class(map, layer, i, |c| c.min_length = length);
+        });
+        let length = Number::new(MIN_LENGTH, class.min_length, MIN_LENGTHS.0..=MIN_LENGTHS.1)
+            .step(5.0)
+            .unit("pt")
+            .stepper(ui, controls);
+        if let Some(length) = length {
+            state.edit_label_class(map, layer, i, |c| c.min_length = length);
+        }
+    });
+    if !along {
+        return;
     }
-    if class.orientation == LineOrientation::Curved {
-        curve_limit(ui, state, controls, (map, layer, i), class);
-    }
-    if along {
+    widgets::section(ui, None, |ui| {
+        if class.orientation == LineOrientation::Curved {
+            curve_limit(ui, state, controls, (map, layer, i), class);
+        }
         let smoothing = Number::new(SMOOTHING, class.smoothing, SMOOTHINGS.0..=SMOOTHINGS.1)
             .step(0.1)
             .unit("×")
@@ -1030,7 +1022,7 @@ fn line_options(
         if let Some(smoothing) = smoothing {
             state.edit_label_class(map, layer, i, |c| c.smoothing = smoothing);
         }
-    }
+    });
 }
 
 /// The name of a zone button: the section and the zone, for example
@@ -1057,8 +1049,8 @@ fn has_outside(class: &LabelClass) -> bool {
     class.zones_outside.iter().any(|&r| r > 0)
 }
 
-/// The zones, the leader start, the switches, and the numbers of a polygon
-/// class.
+/// The zones and the leader line, the switches, and the numbers of a
+/// polygon class, each group in a card.
 fn polygon_options(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -1066,67 +1058,73 @@ fn polygon_options(
     (map, layer, i): (MapId, LayerId, usize),
     class: &LabelClass,
 ) {
-    let on = (class.zones_inside.iter())
-        .chain(&class.zones_outside)
-        .filter(|&&r| r > 0)
-        .count();
-    let all = class.zones_inside.len() + class.zones_outside.len();
-    if widgets::open_row(ui, controls, ZONES, &format!("{on} of {all}")).clicked() {
-        state.atlas.label_page = Some(ClassPage::Zones);
-    }
-    let value = if class.leader.show {
-        class.anchor.name()
-    } else {
-        ZONE_OFF
-    };
-    if has_outside(class) && widgets::open_row(ui, controls, LEADER_LINE, value).clicked() {
-        state.atlas.label_page = Some(ClassPage::LeaderLine);
-    }
-    type Set = fn(&mut LabelClass, bool);
-    let switches: [(&str, bool, Set); 3] = [
-        (OVER_HOLES, class.over_holes, |c, on| c.over_holes = on),
-        (AVOID_POLYGONS, class.avoid_polygons, |c, on| {
-            c.avoid_polygons = on;
-        }),
-        (LARGEST_PART, class.largest_part, |c, on| {
-            c.largest_part = on
-        }),
-    ];
-    for (name, mut on, set) in switches {
-        if widgets::switch_row(ui, controls, name, name, &mut on) {
-            state.label_class_step(map, layer, i, |c| set(c, on));
+    widgets::section(ui, None, |ui| {
+        let on = (class.zones_inside.iter())
+            .chain(&class.zones_outside)
+            .filter(|&&r| r > 0)
+            .count();
+        let all = class.zones_inside.len() + class.zones_outside.len();
+        if widgets::open_row(ui, controls, ZONES, &format!("{on} of {all}")).clicked() {
+            state.atlas.label_page = Some(ClassPage::Zones);
         }
-    }
-    let mut repeat = class.polygon_repeat;
-    if widgets::switch_row(ui, controls, REPEAT_LABEL, REPEAT_LABEL, &mut repeat) {
-        state.label_class_step(map, layer, i, |c| c.polygon_repeat = repeat);
-    }
-    if class.polygon_repeat {
-        let (lo, hi) = POLYGON_REPEAT_DISTANCES;
-        let distance = Number::new(REPEAT_DISTANCE, class.polygon_repeat_distance, lo..=hi)
-            .nice()
-            .step(10.0)
+        let value = if class.leader.show {
+            class.anchor.name()
+        } else {
+            ZONE_OFF
+        };
+        if has_outside(class) && widgets::open_row(ui, controls, LEADER_LINE, value).clicked() {
+            state.atlas.label_page = Some(ClassPage::LeaderLine);
+        }
+    });
+    widgets::section(ui, None, |ui| {
+        type Set = fn(&mut LabelClass, bool);
+        let switches: [(&str, bool, Set); 3] = [
+            (OVER_HOLES, class.over_holes, |c, on| c.over_holes = on),
+            (AVOID_POLYGONS, class.avoid_polygons, |c, on| {
+                c.avoid_polygons = on;
+            }),
+            (LARGEST_PART, class.largest_part, |c, on| {
+                c.largest_part = on
+            }),
+        ];
+        for (name, mut on, set) in switches {
+            if widgets::switch_row(ui, controls, name, name, &mut on) {
+                state.label_class_step(map, layer, i, |c| set(c, on));
+            }
+        }
+        let mut repeat = class.polygon_repeat;
+        if widgets::switch_row(ui, controls, REPEAT_LABEL, REPEAT_LABEL, &mut repeat) {
+            state.label_class_step(map, layer, i, |c| c.polygon_repeat = repeat);
+        }
+        if class.polygon_repeat {
+            let (lo, hi) = POLYGON_REPEAT_DISTANCES;
+            let distance = Number::new(REPEAT_DISTANCE, class.polygon_repeat_distance, lo..=hi)
+                .nice()
+                .step(10.0)
+                .unit("pt")
+                .default(vale_style::POLYGON_REPEAT_DISTANCE)
+                .slider(ui, controls);
+            if let Some(distance) = distance {
+                state.edit_label_class(map, layer, i, |c| c.polygon_repeat_distance = distance);
+            }
+        }
+    });
+    widgets::section(ui, None, |ui| {
+        let overrun = Number::new(OVERRUN, class.overrun, OVERRUNS.0..=OVERRUNS.1)
+            .step(0.5)
             .unit("pt")
-            .default(vale_style::POLYGON_REPEAT_DISTANCE)
-            .slider(ui, controls);
-        if let Some(distance) = distance {
-            state.edit_label_class(map, layer, i, |c| c.polygon_repeat_distance = distance);
+            .stepper(ui, controls);
+        if let Some(overrun) = overrun {
+            state.edit_label_class(map, layer, i, |c| c.overrun = overrun);
         }
-    }
-    let overrun = Number::new(OVERRUN, class.overrun, OVERRUNS.0..=OVERRUNS.1)
-        .step(0.5)
-        .unit("pt")
-        .stepper(ui, controls);
-    if let Some(overrun) = overrun {
-        state.edit_label_class(map, layer, i, |c| c.overrun = overrun);
-    }
-    let area = Number::new(MIN_AREA, class.min_area, MIN_AREAS.0..=MIN_AREAS.1)
-        .step(50.0)
-        .unit("pt²")
-        .stepper(ui, controls);
-    if let Some(area) = area {
-        state.edit_label_class(map, layer, i, |c| c.min_area = area);
-    }
+        let area = Number::new(MIN_AREA, class.min_area, MIN_AREAS.0..=MIN_AREAS.1)
+            .step(50.0)
+            .unit("pt²")
+            .stepper(ui, controls);
+        if let Some(area) = area {
+            state.edit_label_class(map, layer, i, |c| c.min_area = area);
+        }
+    });
 }
 
 /// The side of a zone button.
@@ -1196,13 +1194,17 @@ fn zones_page(
     (_, map, layer, i): ClassAt,
     class: &LabelClass,
 ) {
-    widgets::heading(ui, INSIDE);
-    if let Some(k) = zone_grid(ui, controls, true, &class.zones_inside) {
+    let inside = widgets::section(ui, Some(INSIDE), |ui| {
+        zone_grid(ui, controls, true, &class.zones_inside)
+    });
+    if let Some(k) = inside {
         let rank = next_rank(class.zones_inside[k]);
         state.label_class_step(map, layer, i, |c| c.zones_inside[k] = rank);
     }
-    widgets::heading(ui, OUTSIDE);
-    if let Some(k) = zone_grid(ui, controls, false, &class.zones_outside) {
+    let outside = widgets::section(ui, Some(OUTSIDE), |ui| {
+        zone_grid(ui, controls, false, &class.zones_outside)
+    });
+    if let Some(k) = outside {
         let rank = next_rank(class.zones_outside[k]);
         state.label_class_step(map, layer, i, |c| c.zones_outside[k] = rank);
     }
@@ -1227,65 +1229,73 @@ fn leader_page(
     let edit = |state: &mut AppState, f: &dyn Fn(&mut vale_style::LeaderStyle)| {
         state.edit_label_class(map, layer, i, |c| f(&mut c.leader));
     };
-    widgets::heading(ui, LEADER_START);
-    for anchor in LeaderAnchor::ALL {
-        let name = anchor.name();
-        let on = anchor == class.anchor;
-        if widgets::option_row(ui, controls, name, name, &[], on).clicked() {
-            state.label_class_step(map, layer, i, |c| c.anchor = anchor);
+    widgets::section(ui, Some(LEADER_START), |ui| {
+        for anchor in LeaderAnchor::ALL {
+            let name = anchor.name();
+            let on = anchor == class.anchor;
+            if widgets::option_row(ui, controls, name, name, &[], on).clicked() {
+                state.label_class_step(map, layer, i, |c| c.anchor = anchor);
+            }
         }
-    }
-    ui.add_space(6.0);
-    let mut show = style.show;
-    if widgets::switch_row(ui, controls, SHOW_LINE, SHOW_LINE, &mut show) {
-        step(state, &|l| l.show = show);
-    }
+    });
+    widgets::section(ui, None, |ui| {
+        let mut show = style.show;
+        if widgets::switch_row(ui, controls, SHOW_LINE, SHOW_LINE, &mut show) {
+            step(state, &|l| l.show = show);
+        }
+        if !style.show {
+            return;
+        }
+        let mut matched = style.color.is_none();
+        if widgets::switch_row(ui, controls, MATCH_TEXT, MATCH_TEXT, &mut matched) {
+            let color = (!matched).then_some(class.color);
+            step(state, &|l| l.color = color);
+        }
+        if let Some(color) = style.color {
+            let which = (COLOR, ClassColor::LeaderLine);
+            if let Some(c) = color_rows(ui, state, controls, which, color) {
+                edit(state, &|l| l.color = Some(c));
+            }
+        }
+        let width = Number::new(LINE_WIDTH, style.width, LINE_WIDTHS.0..=LINE_WIDTHS.1)
+            .step(0.25)
+            .unit("pt")
+            .stepper(ui, controls);
+        if let Some(width) = width {
+            edit(state, &|l| l.width = width);
+        }
+        let mut dashed = style.dashed;
+        if widgets::switch_row(ui, controls, DASHED, DASHED, &mut dashed) {
+            step(state, &|l| l.dashed = dashed);
+        }
+        if style.dashed {
+            let dash = Number::new(DASH, style.dash, DASHES.0..=DASHES.1)
+                .step(0.5)
+                .unit("pt")
+                .stepper(ui, controls);
+            if let Some(dash) = dash {
+                edit(state, &|l| l.dash = dash);
+            }
+            let gap = Number::new(DASH_GAP, style.dash_gap, DASHES.0..=DASHES.1)
+                .step(0.5)
+                .unit("pt")
+                .stepper(ui, controls);
+            if let Some(gap) = gap {
+                edit(state, &|l| l.dash_gap = gap);
+            }
+        }
+    });
     if !style.show {
         return;
     }
-    let mut matched = style.color.is_none();
-    if widgets::switch_row(ui, controls, MATCH_TEXT, MATCH_TEXT, &mut matched) {
-        let color = (!matched).then_some(class.color);
-        step(state, &|l| l.color = color);
-    }
-    if let Some(color) = style.color {
-        let which = (COLOR, ClassColor::LeaderLine);
-        if let Some(c) = color_rows(ui, state, controls, which, color) {
-            edit(state, &|l| l.color = Some(c));
+    widgets::section(ui, None, |ui| {
+        let mut halo = style.halo;
+        if widgets::switch_row(ui, controls, HALO, HALO, &mut halo) {
+            step(state, &|l| l.halo = halo);
         }
-    }
-    let width = Number::new(LINE_WIDTH, style.width, LINE_WIDTHS.0..=LINE_WIDTHS.1)
-        .step(0.25)
-        .unit("pt")
-        .stepper(ui, controls);
-    if let Some(width) = width {
-        edit(state, &|l| l.width = width);
-    }
-    let mut dashed = style.dashed;
-    if widgets::switch_row(ui, controls, DASHED, DASHED, &mut dashed) {
-        step(state, &|l| l.dashed = dashed);
-    }
-    if style.dashed {
-        let dash = Number::new(DASH, style.dash, DASHES.0..=DASHES.1)
-            .step(0.5)
-            .unit("pt")
-            .stepper(ui, controls);
-        if let Some(dash) = dash {
-            edit(state, &|l| l.dash = dash);
+        if !style.halo {
+            return;
         }
-        let gap = Number::new(DASH_GAP, style.dash_gap, DASHES.0..=DASHES.1)
-            .step(0.5)
-            .unit("pt")
-            .stepper(ui, controls);
-        if let Some(gap) = gap {
-            edit(state, &|l| l.dash_gap = gap);
-        }
-    }
-    let mut halo = style.halo;
-    if widgets::switch_row(ui, controls, HALO, HALO, &mut halo) {
-        step(state, &|l| l.halo = halo);
-    }
-    if style.halo {
         let mut matched = style.halo_color.is_none();
         if widgets::switch_row(ui, controls, MATCH_HALO, MATCH_HALO, &mut matched) {
             let color = (!matched).then_some(class.halo_color);
@@ -1305,39 +1315,41 @@ fn leader_page(
         if let Some(width) = width {
             edit(state, &|l| l.halo_width = width);
         }
-    }
-    widgets::heading(ui, LEADER_END);
-    for end in LeaderEnd::ALL {
-        let name = end.name();
-        if widgets::option_row(ui, controls, name, name, &[], end == style.end).clicked() {
-            step(state, &|l| l.end = end);
+    });
+    widgets::section(ui, Some(LEADER_END), |ui| {
+        for end in LeaderEnd::ALL {
+            let name = end.name();
+            if widgets::option_row(ui, controls, name, name, &[], end == style.end).clicked() {
+                step(state, &|l| l.end = end);
+            }
         }
-    }
-    if style.end != LeaderEnd::None {
-        let size = Number::new(END_SIZE, style.end_size, END_SIZES.0..=END_SIZES.1)
+        if style.end != LeaderEnd::None {
+            let size = Number::new(END_SIZE, style.end_size, END_SIZES.0..=END_SIZES.1)
+                .step(0.5)
+                .unit("pt")
+                .stepper(ui, controls);
+            if let Some(size) = size {
+                edit(state, &|l| l.end_size = size);
+            }
+        }
+    });
+    widgets::section(ui, None, |ui| {
+        let (lo, hi) = LEADER_GAPS;
+        let gap = Number::new(LABEL_GAP, style.label_gap, lo..=hi)
             .step(0.5)
             .unit("pt")
             .stepper(ui, controls);
-        if let Some(size) = size {
-            edit(state, &|l| l.end_size = size);
+        if let Some(gap) = gap {
+            edit(state, &|l| l.label_gap = gap);
         }
-    }
-    ui.add_space(6.0);
-    let (lo, hi) = LEADER_GAPS;
-    let gap = Number::new(LABEL_GAP, style.label_gap, lo..=hi)
-        .step(0.5)
-        .unit("pt")
-        .stepper(ui, controls);
-    if let Some(gap) = gap {
-        edit(state, &|l| l.label_gap = gap);
-    }
-    let gap = Number::new(ANCHOR_GAP, style.anchor_gap, lo..=hi)
-        .step(0.5)
-        .unit("pt")
-        .stepper(ui, controls);
-    if let Some(gap) = gap {
-        edit(state, &|l| l.anchor_gap = gap);
-    }
+        let gap = Number::new(ANCHOR_GAP, style.anchor_gap, lo..=hi)
+            .step(0.5)
+            .unit("pt")
+            .stepper(ui, controls);
+        if let Some(gap) = gap {
+            edit(state, &|l| l.anchor_gap = gap);
+        }
+    });
 }
 
 /// The curve limit of a class, in degrees.
@@ -1423,22 +1435,22 @@ fn weights_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls
     // The top layer comes first.
     for (layer, kind) in layers.into_iter().rev() {
         let name = layer_name(state, layer);
-        widgets::heading(ui, &name);
         let weights = state.doc.weights(map, layer);
-        for &(label, field) in weight_rows(kind) {
-            let control = weight_name(&name, label);
-            let mut value = weights;
-            let weight = Number::new(&control, *field(&mut value), 0.0..=FORBIDDEN_WEIGHT)
-                .label(label)
-                .step(1.0)
-                .text(weight_text)
-                .slider(ui, controls);
-            if let Some(weight) = weight {
-                state.edit_weights(map, layer, |w| *field(w) = weight);
+        widgets::section(ui, Some(&name), |ui| {
+            for &(label, field) in weight_rows(kind) {
+                let control = weight_name(&name, label);
+                let mut value = weights;
+                let weight = Number::new(&control, *field(&mut value), 0.0..=FORBIDDEN_WEIGHT)
+                    .label(label)
+                    .step(1.0)
+                    .text(weight_text)
+                    .slider(ui, controls);
+                if let Some(weight) = weight {
+                    state.edit_weights(map, layer, |w| *field(w) = weight);
+                }
             }
-        }
+        });
     }
-    ui.add_space(6.0);
 }
 
 /// The Conflicts segment of the panel of a class: the buffer, the switches
@@ -1452,77 +1464,80 @@ fn conflicts_segment(
     kind: GeometryKind,
     class: &LabelClass,
 ) {
-    let buffer = Number::new(BUFFER, class.buffer, BUFFERS.0..=BUFFERS.1)
-        .step(0.5)
-        .unit("pt")
-        .stepper(ui, controls);
-    if let Some(buffer) = buffer {
-        state.edit_label_class(map, layer, i, |c| c.buffer = buffer);
-    }
-    let mut hard = class.buffer_hard;
-    if widgets::switch_row(ui, controls, HARD_BUFFER, HARD_BUFFER, &mut hard) {
-        state.label_class_step(map, layer, i, |c| c.buffer_hard = hard);
-    }
-    let mut background = class.background;
-    if widgets::switch_row(ui, controls, BACKGROUND, BACKGROUND, &mut background) {
-        state.label_class_step(map, layer, i, |c| c.background = background);
-    }
-    let mut never = class.never_remove;
-    if widgets::switch_row(ui, controls, NEVER_REMOVE, NEVER_REMOVE, &mut never) {
-        state.label_class_step(map, layer, i, |c| c.never_remove = never);
-    }
-    let mut remove = class.remove_duplicates;
-    if widgets::switch_row(
-        ui,
-        controls,
-        REMOVE_DUPLICATES,
-        REMOVE_DUPLICATES,
-        &mut remove,
-    ) {
-        state.label_class_step(map, layer, i, |c| c.remove_duplicates = remove);
-    }
-    if class.remove_duplicates {
-        let (lo, hi) = DUPLICATE_DISTANCES;
-        let distance = Number::new(DUPLICATE_DISTANCE, class.duplicate_distance, lo..=hi)
-            .step(10.0)
+    widgets::section(ui, None, |ui| {
+        let buffer = Number::new(BUFFER, class.buffer, BUFFERS.0..=BUFFERS.1)
+            .step(0.5)
             .unit("pt")
             .stepper(ui, controls);
-        if let Some(distance) = distance {
-            state.edit_label_class(map, layer, i, |c| c.duplicate_distance = distance);
+        if let Some(buffer) = buffer {
+            state.edit_label_class(map, layer, i, |c| c.buffer = buffer);
         }
-    }
-    let mut mask = class.mask;
-    if widgets::switch_row(ui, controls, MASK_LAYERS, MASK_LAYERS, &mut mask) {
-        state.label_class_step(map, layer, i, |c| c.mask = mask);
-    }
-    if class.mask {
-        let width = Number::new(MASK_WIDTH, class.mask_width, MASK_WIDTHS.0..=MASK_WIDTHS.1)
-            .step(0.25)
-            .unit("pt")
-            .stepper(ui, controls);
-        if let Some(width) = width {
-            state.edit_label_class(map, layer, i, |c| c.mask_width = width);
+        let mut hard = class.buffer_hard;
+        if widgets::switch_row(ui, controls, HARD_BUFFER, HARD_BUFFER, &mut hard) {
+            state.label_class_step(map, layer, i, |c| c.buffer_hard = hard);
         }
-        let value = masked_layers_value(state, class);
-        if widgets::open_row(ui, controls, MASKED_LAYERS, &value).clicked() {
-            state.atlas.label_page = Some(ClassPage::MaskedLayers);
+        let mut background = class.background;
+        if widgets::switch_row(ui, controls, BACKGROUND, BACKGROUND, &mut background) {
+            state.label_class_step(map, layer, i, |c| c.background = background);
         }
-    }
-    let fits = |r: &&vale_style::FallbackRank| fallback_applies(kind, r.fallback);
-    let all = class.fallbacks.iter().filter(fits).count();
-    let on = class.fallbacks.iter().filter(fits).filter(|r| r.on).count();
-    let value = match on {
-        0 => ZONE_OFF.to_owned(),
-        on => format!("{on} of {all}"),
-    };
-    if widgets::open_row(ui, controls, FALLBACKS, &value).clicked() {
-        state.atlas.label_page = Some(ClassPage::Fallbacks);
-    }
-    if kind == GeometryKind::Point
-        && widgets::open_row(ui, controls, AMBIGUOUS, class.ambiguous.name()).clicked()
-    {
-        state.atlas.label_page = Some(ClassPage::Ambiguous);
-    }
+        let mut never = class.never_remove;
+        if widgets::switch_row(ui, controls, NEVER_REMOVE, NEVER_REMOVE, &mut never) {
+            state.label_class_step(map, layer, i, |c| c.never_remove = never);
+        }
+    });
+    widgets::section(ui, None, |ui| {
+        let mut remove = class.remove_duplicates;
+        let name = REMOVE_DUPLICATES;
+        if widgets::switch_row(ui, controls, name, name, &mut remove) {
+            state.label_class_step(map, layer, i, |c| c.remove_duplicates = remove);
+        }
+        if class.remove_duplicates {
+            let (lo, hi) = DUPLICATE_DISTANCES;
+            let distance = Number::new(DUPLICATE_DISTANCE, class.duplicate_distance, lo..=hi)
+                .step(10.0)
+                .unit("pt")
+                .stepper(ui, controls);
+            if let Some(distance) = distance {
+                state.edit_label_class(map, layer, i, |c| c.duplicate_distance = distance);
+            }
+        }
+    });
+    widgets::section(ui, None, |ui| {
+        let mut mask = class.mask;
+        if widgets::switch_row(ui, controls, MASK_LAYERS, MASK_LAYERS, &mut mask) {
+            state.label_class_step(map, layer, i, |c| c.mask = mask);
+        }
+        if class.mask {
+            let width = Number::new(MASK_WIDTH, class.mask_width, MASK_WIDTHS.0..=MASK_WIDTHS.1)
+                .step(0.25)
+                .unit("pt")
+                .stepper(ui, controls);
+            if let Some(width) = width {
+                state.edit_label_class(map, layer, i, |c| c.mask_width = width);
+            }
+            let value = masked_layers_value(state, class);
+            if widgets::open_row(ui, controls, MASKED_LAYERS, &value).clicked() {
+                state.atlas.label_page = Some(ClassPage::MaskedLayers);
+            }
+        }
+    });
+    widgets::section(ui, None, |ui| {
+        let fits = |r: &&vale_style::FallbackRank| fallback_applies(kind, r.fallback);
+        let all = class.fallbacks.iter().filter(fits).count();
+        let on = class.fallbacks.iter().filter(fits).filter(|r| r.on).count();
+        let value = match on {
+            0 => ZONE_OFF.to_owned(),
+            on => format!("{on} of {all}"),
+        };
+        if widgets::open_row(ui, controls, FALLBACKS, &value).clicked() {
+            state.atlas.label_page = Some(ClassPage::Fallbacks);
+        }
+        if kind == GeometryKind::Point
+            && widgets::open_row(ui, controls, AMBIGUOUS, class.ambiguous.name()).clicked()
+        {
+            state.atlas.label_page = Some(ClassPage::Ambiguous);
+        }
+    });
 }
 
 /// The value of the Masked layers row: the name of the one masked layer, the number of the
@@ -1637,28 +1652,31 @@ fn fallbacks_page(
     if fallback_applies(kind, LabelFallback::Stack) {
         stacked_lines_section(ui, state, controls, at, class);
     }
-    widgets::heading(ui, LabelFallback::Abbreviate.name());
-    let count = class.abbreviations.len().to_string();
-    if widgets::open_row(ui, controls, ABBREVIATIONS, &count).clicked() {
-        state.atlas.label_page = Some(ClassPage::Abbreviations);
-    }
-    widgets::heading(ui, LabelFallback::Truncate.name());
-    let mut marker = class.truncation_marker.clone();
-    if short_field_row(ui, controls, (TRUNCATION_MARKER, MARKER), &mut marker).changed() {
-        state.edit_label_class(map, layer, i, |c| c.truncation_marker = marker);
-    }
+    widgets::section(ui, Some(LabelFallback::Abbreviate.name()), |ui| {
+        let count = class.abbreviations.len().to_string();
+        if widgets::open_row(ui, controls, ABBREVIATIONS, &count).clicked() {
+            state.atlas.label_page = Some(ClassPage::Abbreviations);
+        }
+    });
+    widgets::section(ui, Some(LabelFallback::Truncate.name()), |ui| {
+        let mut marker = class.truncation_marker.clone();
+        if short_field_row(ui, controls, (TRUNCATION_MARKER, MARKER), &mut marker).changed() {
+            state.edit_label_class(map, layer, i, |c| c.truncation_marker = marker);
+        }
+    });
     // Only a point label has a leader line distance. A polygon sets its
     // leader line on the Leader line page.
     if kind == GeometryKind::Point {
-        widgets::heading(ui, LabelFallback::Leader.name());
-        let (lo, hi) = LEADER_DISTANCES;
-        let distance = Number::new(LEADER_DISTANCE, class.leader_distance, lo..=hi)
-            .step(1.0)
-            .unit("pt")
-            .stepper(ui, controls);
-        if let Some(distance) = distance {
-            state.edit_label_class(map, layer, i, |c| c.leader_distance = distance);
-        }
+        widgets::section(ui, Some(LabelFallback::Leader.name()), |ui| {
+            let (lo, hi) = LEADER_DISTANCES;
+            let distance = Number::new(LEADER_DISTANCE, class.leader_distance, lo..=hi)
+                .step(1.0)
+                .unit("pt")
+                .stepper(ui, controls);
+            if let Some(distance) = distance {
+                state.edit_label_class(map, layer, i, |c| c.leader_distance = distance);
+            }
+        });
     }
 }
 
@@ -1670,21 +1688,22 @@ fn smaller_font_section(
     (_, map, layer, i): ClassAt,
     class: &LabelClass,
 ) {
-    widgets::heading(ui, LabelFallback::SmallerFont.name());
-    let size = Number::new(MIN_SIZE, class.min_size, MIN_SIZES.0..=MIN_SIZES.1)
-        .step(0.5)
-        .unit("pt")
-        .stepper(ui, controls);
-    if let Some(size) = size {
-        state.edit_label_class(map, layer, i, |c| c.min_size = size);
-    }
-    let step = Number::new(SIZE_STEP, class.size_step, SIZE_STEPS.0..=SIZE_STEPS.1)
-        .step(0.25)
-        .unit("pt")
-        .stepper(ui, controls);
-    if let Some(step) = step {
-        state.edit_label_class(map, layer, i, |c| c.size_step = step);
-    }
+    widgets::section(ui, Some(LabelFallback::SmallerFont.name()), |ui| {
+        let size = Number::new(MIN_SIZE, class.min_size, MIN_SIZES.0..=MIN_SIZES.1)
+            .step(0.5)
+            .unit("pt")
+            .stepper(ui, controls);
+        if let Some(size) = size {
+            state.edit_label_class(map, layer, i, |c| c.min_size = size);
+        }
+        let step = Number::new(SIZE_STEP, class.size_step, SIZE_STEPS.0..=SIZE_STEPS.1)
+            .step(0.25)
+            .unit("pt")
+            .stepper(ui, controls);
+        if let Some(step) = step {
+            state.edit_label_class(map, layer, i, |c| c.size_step = step);
+        }
+    });
 }
 
 /// The options of the fallback "Narrow letters".
@@ -1695,22 +1714,23 @@ fn narrow_letters_section(
     (_, map, layer, i): ClassAt,
     class: &LabelClass,
 ) {
-    widgets::heading(ui, LabelFallback::Compress.name());
-    let width = Number::new(MIN_WIDTH, class.min_width, MIN_WIDTHS.0..=MIN_WIDTHS.1)
-        .step(5.0)
-        .unit("%")
-        .stepper(ui, controls);
-    if let Some(width) = width {
-        state.edit_label_class(map, layer, i, |c| c.min_width = width);
-    }
-    let (lo, hi) = (WIDTH_STEPS[0], WIDTH_STEPS[WIDTH_STEPS.len() - 1]);
-    let step = Number::new(WIDTH_STEP, class.width_step, lo..=hi)
-        .choices(&WIDTH_STEPS)
-        .unit("%")
-        .stepper(ui, controls);
-    if let Some(step) = step {
-        state.edit_label_class(map, layer, i, |c| c.width_step = step);
-    }
+    widgets::section(ui, Some(LabelFallback::Compress.name()), |ui| {
+        let width = Number::new(MIN_WIDTH, class.min_width, MIN_WIDTHS.0..=MIN_WIDTHS.1)
+            .step(5.0)
+            .unit("%")
+            .stepper(ui, controls);
+        if let Some(width) = width {
+            state.edit_label_class(map, layer, i, |c| c.min_width = width);
+        }
+        let (lo, hi) = (WIDTH_STEPS[0], WIDTH_STEPS[WIDTH_STEPS.len() - 1]);
+        let step = Number::new(WIDTH_STEP, class.width_step, lo..=hi)
+            .choices(&WIDTH_STEPS)
+            .unit("%")
+            .stepper(ui, controls);
+        if let Some(step) = step {
+            state.edit_label_class(map, layer, i, |c| c.width_step = step);
+        }
+    });
 }
 
 /// The options of the fallback "Stacked lines". The separators are a switch
@@ -1723,58 +1743,60 @@ fn stacked_lines_section(
     (_, map, layer, i): ClassAt,
     class: &LabelClass,
 ) {
-    widgets::heading(ui, LabelFallback::Stack.name());
-    let (lo, hi) = LINE_COUNTS;
-    let lines = Number::new(MAX_LINES, f64::from(class.max_lines), lo..=hi)
-        .step(1.0)
-        .stepper(ui, controls);
-    if let Some(lines) = lines {
-        let lines = lines.round() as u32;
-        state.edit_label_class(map, layer, i, |c| c.max_lines = lines);
-    }
-    let mut spaces = class.stack_separators.contains(' ');
-    let mut others: String = class.stack_separators.replace(' ', "");
-    let name = BREAK_AT_SPACES;
-    let switched = widgets::switch_row(ui, controls, name, name, &mut spaces);
-    let typed = short_field_row(ui, controls, (OTHER_SEPARATORS, OTHERS), &mut others).changed();
-    if switched || typed {
-        let text = separators(spaces, &others);
-        if switched {
-            state.label_class_step(map, layer, i, |c| c.stack_separators = text);
-        } else {
-            state.edit_label_class(map, layer, i, |c| c.stack_separators = text);
+    widgets::section(ui, Some(LabelFallback::Stack.name()), |ui| {
+        let (lo, hi) = LINE_COUNTS;
+        let lines = Number::new(MAX_LINES, f64::from(class.max_lines), lo..=hi)
+            .step(1.0)
+            .stepper(ui, controls);
+        if let Some(lines) = lines {
+            let lines = lines.round() as u32;
+            state.edit_label_class(map, layer, i, |c| c.max_lines = lines);
         }
-    }
-    hint(ui, SEPARATORS_HINT);
-    let (lo, hi) = LINE_CHARS;
-    let fewest = Number::new(MIN_LINE_CHARS, f64::from(class.min_line_chars), lo..=hi)
-        .step(1.0)
-        .stepper(ui, controls);
-    if let Some(fewest) = fewest {
-        let fewest = fewest.round() as u32;
-        state.edit_label_class(map, layer, i, |c| {
-            c.min_line_chars = fewest;
-            c.max_line_chars = c.max_line_chars.max(fewest);
-        });
-    }
-    let most = Number::new(MAX_LINE_CHARS, f64::from(class.max_line_chars), lo..=hi)
-        .step(1.0)
-        .stepper(ui, controls);
-    if let Some(most) = most {
-        let most = most.round() as u32;
-        state.edit_label_class(map, layer, i, |c| {
-            c.max_line_chars = most;
-            c.min_line_chars = c.min_line_chars.min(most);
-        });
-    }
-    let names = vale_style::StackAlign::ALL.map(|a| a.name());
-    let active = (vale_style::StackAlign::ALL.iter())
-        .position(|a| *a == class.stack_align)
-        .unwrap_or(1);
-    if let Some(k) = segment_row(ui, controls, ALIGNMENT, &names, active) {
-        let align = vale_style::StackAlign::ALL[k];
-        state.label_class_step(map, layer, i, |c| c.stack_align = align);
-    }
+        let mut spaces = class.stack_separators.contains(' ');
+        let mut others: String = class.stack_separators.replace(' ', "");
+        let name = BREAK_AT_SPACES;
+        let switched = widgets::switch_row(ui, controls, name, name, &mut spaces);
+        let typed =
+            short_field_row(ui, controls, (OTHER_SEPARATORS, OTHERS), &mut others).changed();
+        if switched || typed {
+            let text = separators(spaces, &others);
+            if switched {
+                state.label_class_step(map, layer, i, |c| c.stack_separators = text);
+            } else {
+                state.edit_label_class(map, layer, i, |c| c.stack_separators = text);
+            }
+        }
+        hint(ui, SEPARATORS_HINT);
+        let (lo, hi) = LINE_CHARS;
+        let fewest = Number::new(MIN_LINE_CHARS, f64::from(class.min_line_chars), lo..=hi)
+            .step(1.0)
+            .stepper(ui, controls);
+        if let Some(fewest) = fewest {
+            let fewest = fewest.round() as u32;
+            state.edit_label_class(map, layer, i, |c| {
+                c.min_line_chars = fewest;
+                c.max_line_chars = c.max_line_chars.max(fewest);
+            });
+        }
+        let most = Number::new(MAX_LINE_CHARS, f64::from(class.max_line_chars), lo..=hi)
+            .step(1.0)
+            .stepper(ui, controls);
+        if let Some(most) = most {
+            let most = most.round() as u32;
+            state.edit_label_class(map, layer, i, |c| {
+                c.max_line_chars = most;
+                c.min_line_chars = c.min_line_chars.min(most);
+            });
+        }
+        let names = vale_style::StackAlign::ALL.map(|a| a.name());
+        let active = (vale_style::StackAlign::ALL.iter())
+            .position(|a| *a == class.stack_align)
+            .unwrap_or(1);
+        if let Some(k) = segment_row(ui, controls, ALIGNMENT, &names, active) {
+            let align = vale_style::StackAlign::ALL[k];
+            state.label_class_step(map, layer, i, |c| c.stack_align = align);
+        }
+    });
 }
 
 /// The separators of the fallback "Stacked lines": a space if `spaces`,
@@ -1973,7 +1995,7 @@ fn class_buttons(
     controls: &mut Controls,
     (_, map, layer, i): ClassAt,
 ) {
-    ui.add_space(6.0);
+    ui.add_space(12.0);
     let delete = widgets::button_row_in(ui, controls, DELETE_CLASS, true, theme::warn());
     if delete.clicked() {
         state.delete_label_class(map, layer, i);
