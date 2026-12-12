@@ -75,9 +75,13 @@ pub struct Args {
     /// pane is 1.
     #[arg(long, value_name = "N")]
     pub fold_pane: Vec<usize>,
-    /// With --layout pad: open the flyout of the group of the brush mode.
+    /// Open the list of the brush modes: with --layout pad, the flyout of
+    /// the group of the mode.
     #[arg(long)]
     pub brush_modes: bool,
+    /// The edge of the canvas that holds the rail of the desktop layout.
+    #[arg(long, value_enum, default_value_t)]
+    pub rail_edge: crate::ui::desk::rail::Edge,
     /// Choose the brush mode with this name, for example "Hotspot track".
     #[arg(long, value_name = "NAME")]
     pub brush_mode: Option<String>,
