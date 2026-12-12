@@ -102,12 +102,18 @@ pub struct DeskState {
 
 impl DeskState {
     /// The input of the layout from the open docks.
-    pub fn layout_input(&self, screen: Rect) -> geometry::Input {
+    pub fn layout_input(&self, screen: Rect, atlas: bool) -> geometry::Input {
+        let show = docks::Show {
+            atlas,
+            table: self.table.open,
+        };
+        let model = self.docks.shown_model(self.docking.panel());
+        let has = |side| !model.shown(side, &show).is_empty();
         geometry::Input {
             screen,
-            left_open: self.docks.left_open,
-            right_open: self.docks.right_open,
-            bottom: self.table.open.then_some(self.table.height),
+            left_open: self.docks.left_open && has(docks::Side::Left),
+            right_open: self.docks.right_open && has(docks::Side::Right),
+            bottom: has(docks::Side::Bottom).then_some(self.table.height),
         }
     }
 }
@@ -117,7 +123,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     let ctx = ui.ctx().clone();
     // The test harness puts a margin around the UI. See `browser::draw`.
     let screen = ctx.viewport_rect();
-    let rects = geometry::layout(&state.desk.layout_input(screen));
+    let rects = geometry::layout(
+        &state
+            .desk
+            .layout_input(screen, state.workspace == Workspace::Atlas),
+    );
     apply(state);
     keys::handle(&ctx, state);
     let canvas = match state.workspace {
@@ -134,11 +144,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         }
     };
     docks::draw(&ctx, state, &rects);
-    if let Some(rect) = rects.bottom_dock {
-        part(&ctx, "desk_table", rect, |ui| {
-            table_dock::draw(ui, state, rect)
-        });
-    }
     part(&ctx, "desk_rail", rects.rail, |ui| {
         rail::draw(ui, state, rects.rail)
     });
