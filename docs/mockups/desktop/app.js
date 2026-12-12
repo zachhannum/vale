@@ -110,17 +110,17 @@ function hchip(label, v, val, w) {
   return `<div class="hchip" style="width:${w}px"><div class="hst"><span>${label}</span><b>${val}</b></div><div class="hsk"><span style="width:${v}%"></span><i style="left:${v}%"></i></div></div>`;
 }
 
-/* The window: the canvas fills it, the docks are inset panels, the tools are a rail at the left edge of the canvas,
-   and the settings of the active tool are a capsule level with the active tool. */
+/* The window: the canvas fills it, the docks are inset panels, and the tools are a rail at the left edge of the canvas.
+   As in the tool column of the iPad, the rail holds the tools, then the controls of the active tool, then undo and redo. */
 const L = { TB: 40, M: 8, LW: 248, RW: 300 };
 function shell(o) {
   const { TB, M, LW, RW } = L;
   const vis = { x: M + LW + M, y: TB, r: 1440 - M - RW - M, b: 900 - (o.bottom ? M + o.bottomH + M : 0) };
   vis.w = vis.r - vis.x; vis.h = vis.b - vis.y;
-  const btn = t => t === "|" ? '<span class="sep2"></span>' : `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`;
+  const btn = t => t.startsWith("<") ? t : t === "|" ? '<span class="sep2"></span>' : `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`;
   W.innerHTML = `
     <div class="cvs" style="left:0;top:0;right:0;bottom:0">${o.canvas(vis)}</div>
-    <div class="glass rail2" style="left:${vis.x + 4}px;top:${TB + 10}px">${o.tools.map(btn).join("")}${o.pinned ? `<span class="sep2"></span>${o.pinned}` : ""}<span class="sep2"></span>${["undo", "redo"].map(btn).join("")}</div>
+    <div class="glass rail2" style="left:${vis.x + 4}px;top:${TB + 10}px">${o.tools.map(btn).join("")}${o.controls ? `<span class="sep2"></span>${o.controls}` : ""}${o.pinned ? `<span class="sep2"></span>${o.pinned}` : ""}<span class="sep2"></span>${["undo", "redo"].map(btn).join("")}</div>
     ${o.settings ? `<div class="glass flex set2" style="left:${vis.x + 62}px;top:${TB + 10}px">${o.settings}</div>` : ""}
     ${o.view ? `<div class="glass flex" style="left:${vis.r - 4}px;transform:translateX(-100%);top:${vis.b - 48}px;height:36px;padding:0 4px;gap:0">${o.view}</div>` : ""}
     ${titlebar(o.space).replace('class="tbar"', 'class="tbar clear"')}
@@ -130,21 +130,12 @@ function shell(o) {
   // The settings capsule sits level with the active tool.
   const on = W.querySelector(".rail2 .ib.on"), set = W.querySelector(".set2");
   if (on && set) { const b = on.getBoundingClientRect(); set.style.top = `${b.top + b.height / 2 - set.offsetHeight / 2}px`; }
-  if (set) placeSettings(set, vis);
   return vis;
 }
-/* Options of the option sheets (options.html). set: the place of the settings capsule. rad: the corners of the docks and the glass. */
-const SET = Q.get("set") || "tool", RAD = Q.get("rad") || "now";
-function placeSettings(set, vis) {
-  if (SET === "top") { set.style.top = `${L.TB + 10}px`; set.style.left = `${vis.x + vis.w / 2}px`; set.style.transform = "translateX(-50%)"; }
-  else if (SET === "bar") { set.classList.add("inbar"); set.style.top = "4px"; set.style.left = "50%"; set.style.transform = "translateX(-50%)"; }
-  else if (SET === "dock") {
-    const t = W.querySelectorAll(".slab")[1].querySelector(".dh .dt.on");
-    t.outerHTML = `<div class="flex set2 indock">${set.innerHTML}</div>`; set.remove();
-  }
-}
+/* Option of the corner sheet (options.html): the corners of the docks and the glass. */
+const RAD = Q.get("rad") || "now";
 if (RAD !== "now") document.head.insertAdjacentHTML("beforeend", `<style>${{
-  r16: ".glass:not(.card), .rail2, .set2 { border-radius: 16px !important; } .glass .ib, .ud, .ud span { border-radius: 10px !important; } .set2 .ud span { border-radius: 8px !important; }",
+  r16: ".glass:not(.card), .rail2 { border-radius: 16px !important; } .glass .ib, .ud, .ud span { border-radius: 10px !important; }",
   r24: ".slab { border-radius: 26px !important; } .group { border-radius: 16px !important; }",
 }[RAD]}</style>`);
 const WORLD_TOOLS = ["hand", "|", "sculpt*", "|", "line", "polygon*", "point", "|", "select", "vertex", "split", "|", "measure"];
@@ -173,6 +164,13 @@ const REALM_ATTRS = {
   pop: [2.4, 1.1, 0.6, 9.8, 3.2, 1.9, 0.4, 2.7, 1.5, 0.9, 0.7, 1.3, 2.2, 0.8],
 };
 const fmtN = n => n.toLocaleString("en-US");
+// A control cell of the rail. Its name shows on hover.
+const cell = (inner, name, cls = "") => `<span class="ib ${cls}" title="${name}">${inner}</span>`;
+// The brush cell shows the icon of its mode, and opens the list of the modes.
+const MODE_CELL = mode => `<span class="ib on flyout mcell" title="${mode}">${gl(mode)}</span>`;
+// The area cell of Mountains, Island, and Basin: Add or Subtract, in a list.
+const AREA_CELL = add => cell(glyphUD(add), add ? "Add" : "Subtract", "flyout");
+const SELECT_CELLS = any => cell(ic("selAdd"), "Add") + cell(ic("trash"), "Delete selection", any ? "" : "dim") + cell(ic("merge"), "Merge…", "dim") + cell(ic("subtract"), "Subtract", "dim");
 const SELECT_SETTINGS = any => `<span class="ud"><span class="on" style="width:auto;padding:0 12px">Replace</span><span style="width:auto;padding:0 12px">Add</span></span>
   <span class="sep2 h"></span><span class="gbtn dim">Merge…</span><span class="gbtn dim">Subtract</span><span class="gbtn${any ? "" : " dim"}">Delete</span>`;
 const TABLE_TOOLS = `<div class="fld" style="flex:none;width:260px;height:28px;border-radius:999px"><span class="p">${ic("filter", "sm")}</span><span style="color:var(--t1)">founded &gt; 500</span></div>

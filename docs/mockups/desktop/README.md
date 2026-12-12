@@ -2,7 +2,7 @@
 
 These files show the desktop layout of Vale on macOS, Windows, and Linux. The app draws its own UI, so only the window controls and the menu button change with the platform.
 
-The canvas fills the window. The docks are inset panels of a dense frosted glass, so they read as calm surfaces of the same material as the controls over the canvas. You can drag the tab of a panel to another edge, into the tabs of another panel, to a split, or out over the canvas. The tools are a glass rail at an edge of the canvas, and the settings of the active tool are a capsule level with the active tool. The user can snap the rail to another edge, or use a strip across the top. An amount is the slider of the app: a capsule track with a round knob inside it. The app has two themes: Stone (dark) and Fog (light).
+The canvas fills the window. The docks are inset panels of a dense frosted glass, so they read as calm surfaces of the same material as the controls over the canvas. You can drag the tab of a panel to another edge, into the tabs of another panel, to a split, or out over the canvas. The tools are a glass rail at an edge of the canvas. As in the tool column of the iPad, the rail also holds the controls of the active tool. The user can snap the rail to another edge, or use a strip across the top. An amount is the slider of the app: a capsule track with a round knob inside it. The app has two themes: Stone (dark) and Fog (light).
 
 ## Files
 
@@ -19,6 +19,7 @@ The canvas fills the window. The docks are inset panels of a dense frosted glass
 | `start.html` | The start screen |
 | `palettes.html` | The boards of palettes: bold, and with `?set=subtle`, subtle |
 | `values.html` | The six value controls that were compared |
+| `options.html` | The options of the corners of the docks and the glass, side by side |
 | `index.html`, `serve.py` | The gallery of the screens, with comments on pins |
 | `gen/terrain.py` | Makes the height field, the flat map, and the globe of the sample world |
 | `gen/vectors.py` | Draws the rivers, the borders, and the cities, and writes `assets/places.js` and `assets/rivers.json` |

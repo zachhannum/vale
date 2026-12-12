@@ -4,8 +4,6 @@
 <script src="icons.js"></script><script src="controls.js"></script><script src="assets/places.js"></script><script src="assets/labels.js"></script>
 </head><body><div class="win" id="w"></div><script src="app.js"></script>
 <script>
-const brushSettings = () => `<span class="pick">${gl("Mountains")}<b>Mountains</b><span class="t2">${ic("down", "sm")}</span></span>
-  <span class="ud"><span class="on">${glyphUD(1)}</span><span>${glyphUD(0)}</span></span>`;
 const brushPinned = () => vsl("Size", 38, "420 km") + vsl("Relief", 62, "3,800");
 const brushPanel = () => `<div class="dh"><span class="dt on">Mountains</span></div>
   <div class="group">${aps("Size", 38, "420 km", 1)}${aps("Hardness", 30, "30%", 0)}${aps("Flow", 55, "55%", 0)}</div>
@@ -22,10 +20,10 @@ function globe(vis) {
     <div class="labels">${mapLabels(cx, cy, r, [{ x: brush.x - brush.r, y: brush.y - brush.r, w: brush.r * 2, h: brush.r * 2 }])}</div>
     <div class="cursor" style="left:${brush.x - brush.r}px;top:${brush.y - brush.r}px;width:${brush.r * 2}px;height:${brush.r * 2}px"><div class="in" style="inset:${brush.r * .3}px"></div><div class="x"></div></div>`;
 }
-const brushTools = () => WORLD_TOOLS.map(t => t === "sculpt*" ? "sculpt*!" : t);
+const brushTools = () => WORLD_TOOLS.map(t => t === "sculpt*" ? MODE_CELL("Mountains") : t);
 
 function screen() {
-  shell({ space: "world", tools: brushTools(), pinned: brushPinned(), settings: brushSettings(), view: VIEW(0), canvas: globe, left: LAYERS_PANEL(), right: brushPanel() });
+  shell({ space: "world", tools: brushTools(), controls: AREA_CELL(1), pinned: brushPinned(), view: VIEW(0), canvas: globe, left: LAYERS_PANEL(), right: brushPanel() });
 }
 
 /* A drag of the Layers panel by its tab. Every drop target shows, and the one under the pointer is lit: a split below the Mountains panel. */
@@ -46,13 +44,13 @@ function dockDrag() {
     <svg style="position:absolute;left:${rb.left + 28}px;top:620px;z-index:30" width="18" height="22" viewBox="0 0 18 22"><path d="M2 2l12 9-5.5 1.2L6 18z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>`);
 }
 
-/* The list of the brush modes, open from the mode picker in the settings capsule. Recent modes come first. */
+/* The list of the brush modes, open from the brush cell of the rail, at its right. Recent modes come first. */
 function modes() {
   screen();
-  const set = W.querySelector(".set2").getBoundingClientRect();
+  const set = W.querySelector(".mcell").getBoundingClientRect(), rail = W.querySelector(".rail2").getBoundingClientRect();
   const row = n => `<div class="mrow${n === "Mountains" ? " on" : ""}">${gl(n)}<span>${n}</span></div>`;
   const [sc, land, sea] = MODE_GROUPS;
-  W.insertAdjacentHTML("beforeend", `<div class="glass card modes2" style="left:${set.left}px;width:640px;top:${set.bottom + 8}px">
+  W.insertAdjacentHTML("beforeend", `<div class="glass card modes2" style="left:${rail.right + 8}px;width:640px;top:${set.top - 10}px">
     <div class="recent">${["Coastline", "Smooth", "Basin", "Ocean ridge"].map(n => `<span class="chip">${gl(n)}${n}</span>`).join("")}</div>
     <div class="msearch">${ic("search", "sm")}<span>Search</span></div>
     <div class="mcols">
@@ -66,7 +64,7 @@ function modes() {
 function selectScreen() {
   shell({
     space: "world", tools: WORLD_TOOLS.map(t => t === "select" ? "select!" : t), view: VIEW(1),
-    settings: SELECT_SETTINGS(true),
+    controls: SELECT_CELLS(true),
     canvas: vis => flatView(vis, { sel: true }),
     left: LAYERS_PANEL("Realms", ["Realms"]),
     bottom: `<div class="dh"><span class="dt on">Realms</span><span class="dt">Cities</span><span class="grow"></span>${TABLE_TOOLS}</div>${realmTable(9, 5)}`,

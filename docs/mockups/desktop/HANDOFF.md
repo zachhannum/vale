@@ -25,7 +25,7 @@ Three rounds of adversarial UX review then shaped the layout. Each round had one
 
 - The canvas fills the window, under all of the UI.
 - The docks are inset panels, 8 px from the window edges, with corners of 16 px. They are of a dense frosted glass (the class `.slab`), so they read as calm surfaces of the same material as the glass controls.
-- Controls over the canvas are Liquid Glass (the class `.glass`): the tool rail, the settings capsule, the view control, menus, and popovers. The app already has the shader of the glass (`crates/vale-shell/src/backdrop.wgsl`). The Fog theme needs a light band of tone in that shader, about 0.82 + 0.14v, in place of 0.16 + 0.19v.
+- Controls over the canvas are Liquid Glass (the class `.glass`): the tool rail, the view control, menus, and popovers. The app already has the shader of the glass (`crates/vale-shell/src/backdrop.wgsl`). The Fog theme needs a light band of tone in that shader, about 0.82 + 0.14v, in place of 0.16 + 0.19v.
 - The title bar is clear. It holds the window controls, the left dock toggle, the world menu ("Aldmere ⌄"), the World and Atlas switch, and the right dock toggle.
 
 ### Layout
@@ -36,9 +36,9 @@ Three rounds of adversarial UX review then shaped the layout. Each round had one
 - The user can drag the tab of a panel to another dock edge, into the tabs of another panel, to a split, or over the canvas, where it floats. While the user drags, all targets show, and the target under the pointer is lit. The screen `world#dock` shows this.
 - The tools are a glass rail at the left edge of the canvas. Undo and redo are at its foot, because pen users often have no keyboard. The user can snap the rail to another edge of the canvas, or use a strip across the top (`tools=strip` on `world#world`). The owner chose "Rail, configurable".
 - Pinned sliders stand vertically on the rail, between the tools and undo, as in the iPad tool column.
-- A slim glass capsule, level with the active tool, holds the few settings of the tool that are not sliders. For the brush, this is the mode picker and Raise or Lower. For Select, it is Replace or Add, Merge…, Subtract, and Delete. For a map frame in the Atlas, it is the map, the scale, and Fit map.
+- The rail works as the tool column of the iPad. The owner rejected a separate settings capsule. The brush cell shows the profile of the current mode, and a click on it opens the mode list at the right of the rail. Below the tools and a divider, the rail holds the controls of the active tool as cells: for Mountains, the area cell (Add or Subtract); for Select, Add, "Delete selection", "Merge…", and "Subtract"; for a map frame in the Atlas, Fit map. A cell shows its name on hover. The map and the scale of a map frame are at the top of the Frame panel.
 - At the bottom right of the canvas, a glass control holds Globe or Flat, and zoom out and in.
-- The brush mode list opens from the mode picker. It shows the recent modes first, a search field, and the groups Sculpt, Land, and Sea floor. Each mode has a profile glyph (`icons.js`, `G`).
+- The brush mode list opens from the brush cell. It shows the recent modes first, a search field, and the groups Sculpt, Land, and Sea floor. Each mode has a profile glyph (`icons.js`, `G`).
 - The start screen has an inset sidebar (Recent, On this Mac or On this computer, iCloud Drive on macOS only, Open file…) and a grid of world globes with their names.
 
 ### Terseness
@@ -81,7 +81,7 @@ Add `?theme=stone` or `?theme=fog`, and `&os=win` or `&os=linux`, to the URL.
 
 The owner asked for a prototype in a browser that the owner can click through. `proto.html` is that prototype. The section "Prototype" of `README.md` tells how to open it and lists its controls. It draws the parts of the static screens from one state, with the same `kit.css`, `app.js`, and `icons.js`. `atlas.js` and `atlas.css` hold the Atlas page, so that the static screen and the prototype draw the same page. These parts work:
 
-- The tools of the rail. The settings capsule, the pinned sliders, and the panel of the tool change with the tool.
+- The tools of the rail. The pinned sliders and the panel of the tool change with the tool. The prototype still has the settings capsule, and it must move the controls into the rail as the static screens do.
 - The sliders in the dock and on the rail, typed values, and the pins.
 - The mode list, with the recent modes and the search.
 - The layers: the active layer, and hide and show. The Rivers, Borders, Cities, and Realms layers change the globe.

@@ -9,21 +9,18 @@ body { margin: 0; background: var(--canvas); color: var(--t1); overflow: auto; }
 .fr iframe { width: 1440px; height: 900px; border: 0; transform: scale(var(--s)); transform-origin: 0 0; }
 </style></head><body><div class="sheet" id="s"></div>
 <script>
-/* Sheets of options side by side. ?sheet=set: the place of the settings capsule, with the brush and with Select.
-   ?sheet=rad: the corners of the docks and the glass. */
+/* Options side by side. ?sheet=rad: the corners of the docks and the glass. */
 const Q = new URLSearchParams(location.search), TH = Q.get("theme") || "stone";
 document.body.className = "t-" + TH;
 const SHEETS = {
-  set: { cols: 4, s: 0.5, rows: ["world", "select"], opts: [
-    ["tool", "A", "Level with the tool"], ["top", "B", "Top of the canvas"], ["bar", "C", "Title bar"], ["dock", "D", "Header of the tool panel"]] },
   rad: { cols: 3, s: 0.6, rows: ["world"], opts: [
     ["now", "A", "Docks 16 px, glass capsules"], ["r16", "B", "All 16 px"], ["r24", "C", "Docks 26 px, glass capsules"]] },
 };
-const sh = SHEETS[Q.get("sheet") || "set"], el = document.getElementById("s");
+const sh = SHEETS[Q.get("sheet") || "rad"], el = document.getElementById("s");
 el.style.gridTemplateColumns = `repeat(${sh.cols}, auto)`;
 el.style.setProperty("--s", Math.min(sh.s, (innerWidth - 32 - (sh.cols - 1) * 14) / sh.cols / 1440));
 for (const row of sh.rows) for (const [v, k, name] of sh.opts) {
-  const key = Q.get("sheet") === "rad" ? "rad" : "set";
+  const key = "rad";
   el.insertAdjacentHTML("beforeend", `<div class="opt"><h2>${k}<span>${name}</span></h2>
     <div class="fr"><iframe src="world.html?theme=${TH}&${key}=${v}#${row}"></iframe></div></div>`);
 }

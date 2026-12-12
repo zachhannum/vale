@@ -102,6 +102,8 @@ const PAGES_PANEL = on => `<div class="dh"><span class="dt on">Pages</span></div
       `<div class="pg${i === on ? " on" : ""}" data-page="${i}"><div class="sheet"><i style="background-image:url(assets/${img})"></i><b></b><u></u></div><span>${n}</span></div>`).join("")}</div>`;
 // The panel of the selected map frame.
 const FRAME_PANEL = `<div class="dh"><span class="dt on">Frame</span><span class="dt">Projection</span><span class="dt">Layers</span><span class="dt">Labels</span></div>
+      <div class="group"><div class="vrow"><span class="vl">Map</span><span class="vv">Inner Sea</span><span class="t3">${ic("down", "sm")}</span></div>
+        <div class="vrow"><span class="vl">Scale</span><span class="vv">1 : 20,400,000</span></div></div>
       <div class="group"><div class="vrow"><span class="vl">Graticule</span><span class="vv"><span class="sw on"></span></span></div>
         <div class="vrow"><span class="vl">Every</span><span class="vv">10°</span></div><div class="vrow"><span class="vl">Labels</span><span class="vv">Top, left</span><span class="t3">${ic("down", "sm")}</span></div></div>
       <div class="group"><div class="vrow"><span class="vl">Neatline</span><span class="vv"><span class="sw on"></span></span></div>
