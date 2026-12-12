@@ -13,11 +13,16 @@ impl AppState {
     /// Opens the globe workspace with the collections of `map` checked on
     /// top of the stack in the order of the map, as one undo step, and with
     /// the extent of the map. The view moves to the extent, and the flat
-    /// projection gets its center there.
+    /// projection gets its center there. The checks of before stay for
+    /// the close, also when another map was on the globe.
     pub fn show_map_on_globe(&mut self, map: MapId) {
+        let shown = self.map_on_globe().is_some();
         let project = &self.doc.project;
         if project.atlas.map(map).is_none() {
             return;
+        }
+        if !shown {
+            self.checks_before = Some(project.globe_collections().to_vec());
         }
         let stack = project.map_stack(map);
         let mut checks: Vec<_> = (project.globe_collections().iter())
@@ -39,9 +44,23 @@ impl AppState {
         }
     }
 
-    /// Removes the extent and keeps the checks.
+    /// Removes the extent and puts back the checks of before, in one undo
+    /// step. A collection that is gone stays out.
     pub fn close_map_on_globe(&mut self) {
+        let shown = self.map_on_globe().is_some();
         self.globe_map = None;
+        if let Some(before) = self.checks_before.take().filter(|_| shown) {
+            let project = &self.doc.project;
+            let checks: Vec<_> = (before.into_iter())
+                .filter(|&id| project.collection(id).is_some())
+                .collect();
+            if checks != project.globe_collections() {
+                self.save_edit();
+                let changed = self.doc.project.set_globe_collections(checks);
+                self.redraw_collections(changed);
+                self.save_edit();
+            }
+        }
         self.update_extent();
     }
 
@@ -55,6 +74,7 @@ impl AppState {
             && project.map_stack(map).iter().all(|id| checked.contains(id));
         if !shown {
             self.globe_map = None;
+            self.checks_before = None;
         }
         self.globe_map
     }
@@ -209,7 +229,7 @@ mod tests {
         state.show_map_on_globe(map);
         let view = state.resume_now().view.unwrap();
         assert_eq!(view.map, Some(map));
-        state.close_map_on_globe();
+        state.globe_map = None;
         state.show_view(view);
         assert_eq!(state.map_on_globe(), Some(map));
     }
@@ -230,13 +250,68 @@ mod tests {
     }
 
     #[test]
-    fn closing_keeps_the_checks() {
+    fn closing_puts_back_the_checks_of_before() {
         let (mut state, map, [world, a, b, c]) = state();
+        // The map checks B again, at another place in the stack.
+        assert!(state.doc.project.set_map_stack(map, vec![c, b, a]));
         state.show_map_on_globe(map);
+        assert_eq!(state.doc.project.globe_collections(), [world, c, b, a]);
         state.close_map_on_globe();
         assert_eq!(state.map_on_globe(), None);
         assert!(state.globe.extent.is_none());
+        assert_eq!(state.doc.project.globe_collections(), [world, b]);
+    }
+
+    #[test]
+    fn closing_is_one_undo_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, map, [world, a, b, c]) = state();
+        let path = dir.path().join("project.gpkg");
+        state.session = Some(crate::session::Session::open(&path, &mut state.doc).unwrap());
+        state.show_map_on_globe(map);
+        state.save_waiting().unwrap();
+        state.close_map_on_globe();
+        state.save_waiting().unwrap();
+        state.undo();
         assert_eq!(state.doc.project.globe_collections(), [world, b, c, a]);
+    }
+
+    #[test]
+    fn another_map_keeps_the_checks_of_before() {
+        let (mut state, map, [world, _, b, c]) = state();
+        let project = &mut state.doc.project;
+        let other = project.atlas.add_map();
+        assert!(project.set_map_stack(other, vec![b, c]));
+        state.show_map_on_globe(map);
+        state.show_map_on_globe(other);
+        assert_eq!(state.map_on_globe(), Some(other));
+        state.close_map_on_globe();
+        assert_eq!(state.doc.project.globe_collections(), [world, b]);
+    }
+
+    #[test]
+    fn a_restart_keeps_the_checks_of_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, map, [world, _, b, _]) = state();
+        let path = dir.path().join("project.gpkg");
+        state.session = Some(crate::session::Session::open(&path, &mut state.doc).unwrap());
+        state.screen = super::super::Screen::Editor;
+        state.show_map_on_globe(map);
+        let view = state.resume_now().view.unwrap();
+        state.globe_map = None;
+        state.checks_before = None;
+        state.show_view(view);
+        state.close_map_on_globe();
+        assert_eq!(state.doc.project.globe_collections(), [world, b]);
+    }
+
+    #[test]
+    fn a_cleared_check_of_the_map_keeps_the_checks() {
+        let (mut state, map, [world, a, b, c]) = state();
+        state.show_map_on_globe(map);
+        state.check_collection(a, false);
+        state.close_map_on_globe();
+        assert_eq!(state.doc.project.globe_collections(), [world, b, c]);
     }
 
     #[test]

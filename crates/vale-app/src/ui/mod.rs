@@ -716,6 +716,9 @@ pub struct AppState {
     /// The map that the globe shows, or `None` for the checked collections
     /// of the globe.
     pub globe_map: Option<MapId>,
+    /// The checks of the globe before `globe_map` came on the globe, from
+    /// the top of the stack. Closing the map puts them back.
+    pub checks_before: Option<Vec<vale_store::CollectionId>>,
     /// The extent of `globe_map`.
     pub extent: crate::extent::ExtentCache,
     /// The text of the last import of an image layer, and its layer.
@@ -944,6 +947,7 @@ impl AppState {
             import_collection: None,
             image_collection: None,
             globe_map: None,
+            checks_before: None,
             extent: Default::default(),
             image_note: None,
             toolbox_note: None,
@@ -3077,6 +3081,7 @@ impl AppState {
                 map: self.globe_map,
                 theme: self.desk.theme,
                 recent_modes: std::array::from_fn(|i| self.desk.modes.recent.get(i).copied()),
+                checks_before: self.globe_map.and(self.checks_before.clone()),
             }),
         }
     }
@@ -3154,12 +3159,12 @@ impl AppState {
         };
         self.resume = Some(resume.clone());
         // A theme from the command line comes first.
-        if let Some(view) = resume.view
+        if let Some(view) = &resume.view
             && self.desk.theme == desk::Theme::default()
         {
             self.desk.theme = view.theme;
         }
-        if let Some(view) = resume.view
+        if let Some(view) = &resume.view
             && self.desk.modes.recent.is_empty()
         {
             self.desk.modes.recent = view.recent_modes.iter().flatten().copied().collect();
@@ -3188,6 +3193,7 @@ impl AppState {
         self.globe_map = view
             .map
             .filter(|&m| self.doc.project.atlas.map(m).is_some());
+        self.checks_before = self.globe_map.and(view.checks_before);
     }
 
     /// True if the world has a raster layer.
@@ -3628,6 +3634,7 @@ impl AppState {
         self.start_world();
         self.show_world();
         self.globe_map = None;
+        self.checks_before = None;
         if let Some(view) = view {
             self.show_view(view);
         }
