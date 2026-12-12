@@ -9,12 +9,17 @@ pub mod command;
 pub mod docking;
 pub mod docks;
 pub mod frame;
+pub mod frame_mask;
 pub mod geometry;
 pub mod keys;
 pub mod menu;
 pub mod modes;
 pub mod native_menu;
 pub mod panels;
+#[cfg(target_os = "macos")]
+pub mod platform_mac;
+#[cfg(target_os = "windows")]
+pub mod platform_win;
 pub mod rail;
 pub mod start;
 pub mod table_dock;
