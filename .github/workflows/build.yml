@@ -86,6 +86,7 @@ jobs:
           echo "::add-mask::$password"
           printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security create-keychain -p "$password" "$keychain"
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$password" "$keychain"
           security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERT_PASSWORD" \
@@ -94,7 +95,9 @@ jobs:
           # The .p12 holds only the leaf certificate, so codesign needs the
           # intermediate certificate of Apple to build the chain.
           curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
-          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain" >/dev/null
+          if ! out="$(security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain" 2>&1)"; then
+            case "$out" in *"already exists"*) ;; *) echo "$out"; exit 1 ;; esac
+          fi
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
           # shellcheck disable=SC2046
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
@@ -104,7 +107,6 @@ jobs:
             echo "::error::The certificate in MACOS_CERT_P12 is not a valid Developer ID Application identity."
             exit 1
           fi
-          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
           echo "MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
 
       - name: Make the disk image

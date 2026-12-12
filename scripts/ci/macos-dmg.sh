@@ -2,8 +2,8 @@
 # Makes `Vale.dmg` from the release build of `vale-app`. The disk image holds
 # `Vale.app` and a link to the Applications folder. If MACOS_SIGN_IDENTITY is
 # set to a name or a SHA-1 hash of a signing identity, the script signs the
-# app and the disk image with that identity and the
-# hardened runtime. If not, the app has an ad-hoc signature.
+# app and the disk image with that identity and the hardened runtime. If not,
+# the app has an ad-hoc signature.
 #
 # Usage: scripts/ci/macos-dmg.sh OUT_DIR
 set -eu
