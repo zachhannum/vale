@@ -314,6 +314,29 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
 /// dark fill that takes each touch. The keyboard of the system then does
 /// not cover the card.
 pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
+    sheet(ctx, state, controls, rects.screen, |width, height| {
+        // On a partially folded device, the form is in one part of the canvas.
+        let part = super::pad::geometry::canvas_part(rects.screen, rects.fold);
+        let bottom = rects.panel_bottom.min(part.bottom());
+        let width = width.min(part.width() - 2.0 * MARGIN);
+        let height = height.min(bottom - rects.bands.top - GAP);
+        let top = (rects.workspace.bottom() + GAP).min(bottom - height);
+        Rect::from_min_size(
+            pos2(part.center().x - width / 2.0, top),
+            vec2(width, height),
+        )
+    });
+}
+
+/// The form as a card over a dark fill on `screen`. `place` gives the
+/// place of the card from the width and the height that the card wants.
+pub fn sheet(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    controls: &mut Controls,
+    screen: Rect,
+    place: impl FnOnce(f32, f32) -> Rect,
+) {
     let Some(mut form) = state.world_form.take() else {
         return;
     };
@@ -334,17 +357,7 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
     if !locations.is_empty() {
         height += GROUP_GAP + panel_row();
     }
-    let screen = rects.screen;
-    // On a partially folded device, the form is in one part of the canvas.
-    let part = super::pad::geometry::canvas_part(screen, rects.fold);
-    let bottom = rects.panel_bottom.min(part.bottom());
-    let width = WIDTH.min(part.width() - 2.0 * MARGIN);
-    let height = height.min(bottom - rects.bands.top - GAP);
-    let top = (rects.workspace.bottom() + GAP).min(bottom - height);
-    let rect = Rect::from_min_size(
-        pos2(part.center().x - width / 2.0, top),
-        vec2(width, height),
-    );
+    let rect = place(WIDTH, height);
 
     // The form covers each other control.
     controls.clear();

@@ -115,13 +115,15 @@ pub struct Args {
     /// With --table: select the first feature of the layer.
     #[arg(long, requires = "table")]
     pub select_feature: bool,
-    /// With --layout pad: open the menu of the worlds.
+    /// Open the menu of the worlds. In the desktop layout, it is the world
+    /// menu of the title bar.
     #[arg(long)]
     pub worlds_menu: bool,
     /// With --layout pad: open the Panels menu.
     #[arg(long)]
     pub panels_menu: bool,
-    /// With --layout pad: open the View popover of the readout.
+    /// Open the View popover: of the readout with --layout pad, and of the
+    /// view control in the desktop layout.
     #[arg(long)]
     pub view_menu: bool,
     /// With --layout pad and --panel layers: open the collection popover.

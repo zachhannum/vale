@@ -130,14 +130,14 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, _rects: &Rects) {
         .pivot(pivot)
         .constrain(true)
         .show(ctx, |ui| {
-            let frame = egui::Frame::new()
-                .fill(theme::glass_tone())
-                .corner_radius(SURFACE_RADIUS)
-                .inner_margin(INSET);
-            frame.show(ui, |ui| {
+            let slots = super::glass::reserve(ui.painter());
+            let frame = egui::Frame::new().inner_margin(INSET);
+            let shown = frame.show(ui, |ui| {
                 ui.set_width(WIDTH - 2.0 * INSET);
                 contents(ui, state)
-            })
+            });
+            super::glass::set(ui.painter(), slots, shown.response.rect, SURFACE_RADIUS);
+            shown
         });
     let outside = ctx.input(|i| i.pointer.any_pressed())
         && ctx

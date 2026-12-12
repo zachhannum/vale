@@ -536,16 +536,20 @@ enum Did {
 /// over a dark fill that takes each touch. On a compact screen, the form
 /// is a sheet with the height of the screen.
 pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
-    let Some(mut form) = state.export_form.take() else {
-        return;
-    };
-    let busy = state.atlas_export.is_some();
     let compact = rects.class == WidthClass::Compact;
     let screen = rects.screen;
-    // Each frame has the height of the rows of the frame before it.
-    let body_id = egui::Id::new(CARD).with("body");
-    let body = ctx.data(|d| d.get_temp::<f32>(body_id)).unwrap_or(460.0);
-    let (rect, radius) = if compact {
+    let bottom = if compact { rects.bands.bottom } else { 0.0 };
+    sheet(ctx, state, controls, screen, compact, bottom, |body| {
+        place(rects, body)
+    });
+}
+
+/// The place and the corners of the form in the iPad layout, for a body of
+/// the height `body`.
+fn place(rects: &Rects, body: f32) -> (Rect, egui::CornerRadius) {
+    let compact = rects.class == WidthClass::Compact;
+    let screen = rects.screen;
+    if compact {
         let rect = Rect::from_min_max(pos2(screen.left(), rects.bands.top), screen.max);
         let r = theme::CARD_RADIUS as u8;
         let radius = egui::CornerRadius {
@@ -568,7 +572,30 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
             vec2(width, height),
         );
         (rect, theme::CARD_RADIUS.into())
+    }
+}
+
+/// The form as a card over a dark fill on `screen`. `place` gives the
+/// place and the corners of the card from the height of its body. `compact`:
+/// the card is a sheet with the height of the screen, with `bottom` points
+/// of room below its rows.
+pub fn sheet(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    controls: &mut Controls,
+    screen: Rect,
+    compact: bool,
+    bottom: f32,
+    place: impl FnOnce(f32) -> (Rect, egui::CornerRadius),
+) {
+    let Some(mut form) = state.export_form.take() else {
+        return;
     };
+    let busy = state.atlas_export.is_some();
+    // Each frame has the height of the rows of the frame before it.
+    let body_id = egui::Id::new(CARD).with("body");
+    let body = ctx.data(|d| d.get_temp::<f32>(body_id)).unwrap_or(460.0);
+    let (rect, radius) = place(body);
 
     // The form covers each other control.
     controls.clear();
@@ -603,7 +630,6 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
                     }
                     // The progress is above the details, so it stays in view.
                     details_rows(ui, state, &form);
-                    let bottom = if compact { rects.bands.bottom } else { 0.0 };
                     ui.add_space(BOTTOM + bottom);
                 });
             });

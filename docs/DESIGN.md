@@ -890,13 +890,13 @@ The desktop layout has the workspaces, the tools, and the panels of the iPad lay
 
 The canvas fills the window, and the rest of the UI is above it:
 
-- The title bar is clear. It holds the window buttons, the button of the left dock, the world menu, the switch between World and Atlas, and the button of the right dock. The world menu shows the name of the world and holds the commands of the world, for example "Export…" (⌘E).
+- The title bar is clear. It holds the window buttons, the button of the left dock, the world menu, the switch between World and Atlas, and the button of the right dock. The world menu shows the name of the world. It holds the commands of the worlds menu of the iPad, each with its key: the list of the worlds, "New world…" (⌘N), "World properties…" (⌘I), Save (⌘S), "All worlds" (⇧⌘O), "Open world…" (⌘O), and "Export…" (⌘E). "Open world…" opens a sheet with the list of the worlds.
 - The left dock holds the Layers panel. In the Atlas workspace, it holds the Pages panel.
 - In the Atlas workspace, the right dock holds the Frame panel. While the Frame panel is alone in its stack, its tabs Frame, Projection, Layers, and Labels are the tabs of the stack.
 - The right dock holds the panel of the active tool at the top. Below it is one panel with the tabs Style, Layer, and Attributes. Style is the panel of the style of the active layer. The lower panel folds while a brush is the tool, and it opens when you select a feature.
 - The attribute table opens in a bottom dock between the side docks. It has a tab for each vector layer, a filter field, and the switch between All and Selected.
 - The rail at the left edge of the canvas holds the tools.
-- The view control at the lower right of the canvas holds Globe or Flat, zoom out, and zoom in. In the Atlas workspace, it holds zoom out and zoom in.
+- The view control at the lower right of the canvas holds Globe or Flat, View, zoom out, and zoom in. View opens the View popover with the Graticule switch. In the flat view, the popover also holds Projection, Recenter, and "Reset view", as on the iPad. In the Atlas workspace, the view control holds zoom out and zoom in.
 
 The rail works as the tool column of the iPad. From the top, it holds the tool cells, a divider, the control cells of the active tool, the pinned sliders, a divider, undo, and redo. Undo and redo are on the rail because a pen user often has no keyboard. You can drag the rail by its edge to another edge of the canvas. At the top edge or the bottom edge, the pinned sliders lie flat.
 
@@ -912,14 +912,14 @@ The layout shows only the information that you need at the moment:
 - The eye of a layer shows on a hidden layer as a crossed eye, on the active layer, and on the row under the pointer.
 - The layer list has no feature counts and no search field.
 - The canvas has no readout of the position, no zoom percentage, and no scale bar.
-- The window shows no file size and no save state. Export is in the world menu.
+- The window shows no file size and no save state. Export is in the world menu. A save that fails shows a banner below the title bar.
 
 The look of the layout follows these rules:
 
 - The app has two themes. Stone is dark: a warm gray, with a sage accent. Fog is light: a warm off-white, with an ink accent.
 - The UI font is Instrument Sans, and numbers use its tabular figures. The names of realms and seas on the maps use Instrument Serif italic.
 - The controls are neutral. The accent marks only the active tool, a selection, and a switch that is on.
-- The docks are frosted glass with a dense tone, so they read as calm surfaces. The controls over the canvas are Liquid Glass, from the glass shader of `vale-shell`: the rail, the view control, the menus, and the popovers. In the Fog theme, the band of tone of the shader is about 0.82 + 0.14v, in place of 0.16 + 0.19v.
+- All the UI floats over the canvas, so all of it is Liquid Glass, from the glass shader of `vale-shell`, as on the iPad: the docks, the controls of the title bar, the rail, the view control, the menus, and the popovers. The controls at the left of the title bar share one capsule of glass, and the button of the right dock has its own. In the Fog theme, the band of tone of the shader is about 0.82 + 0.14v, in place of 0.16 + 0.19v.
 - The globe, the flat map, and the pages are opaque, so their colors stay true. The canvas runs under the docks and the title bar.
 - A slider is the slider of the iPad: a capsule track filled up to the value, with a round knob inside the track. The value is in a field at the right, and a click on the value lets you type. On the desktop, the track is 22 px high. On the rail, a slider stands up, with its value above the track and its name below it.
 
@@ -928,7 +928,7 @@ The corners are concentric, from the corner of the window inward. A surface insi
 - On macOS 26, a window with a toolbar has corners of about 26 points, so the app window has a toolbar. On Linux, the app draws its window with corners of 26 px. Windows rounds a window by about 8 px, so there the docks are rounder than the window.
 - The docks, the rail, the view control, the mode list, and the menus are 6 px from the window edges and from each other. Their radius is 20 px. The rail is 40 px wide and the view control is 40 px high, so their ends are half circles.
 - The groups in a dock are 8 px in, with a radius of 12 px.
-- Each control and each highlight is a capsule: tabs, rows of lists and tables, cells, fields, buttons, and menu items.
+- Each control and each highlight is a capsule: tabs, rows of lists and tables, cells, fields, buttons, and menu items. A menu has 6 px of padding, and its items are 28 px high, with 10 px of padding at the sides. The item under the pointer has a capsule highlight.
 - A container has the same inset on each side, so that the cells at its ends are concentric with it.
 - Only the paper and the thumbnails of pages have small corners.
 

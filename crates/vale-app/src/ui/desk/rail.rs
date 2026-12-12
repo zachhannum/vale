@@ -143,7 +143,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState, room: Rect) -> Rect {
     // from a cell moves the rail.
     let grip = state.desk.rail.rect.unwrap_or(room);
     let drag = ui.interact(grip, egui::Id::new("desk-rail-drag"), egui::Sense::drag());
-    let background = ui.painter().add(egui::Shape::Noop);
+    let background = super::glass::reserve(ui.painter());
     let layout = if horizontal {
         egui::Layout::left_to_right(egui::Align::Center)
     } else {
@@ -157,8 +157,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState, room: Rect) -> Rect {
         contents(ui, state, &mut controls, horizontal)
     });
     let rect = child.min_rect().expand(INSET);
-    let shape = egui::Shape::rect_filled(rect, SURFACE_RADIUS, theme::glass_tone());
-    ui.painter().set(background, shape);
+    super::glass::set(ui.painter(), background, rect, SURFACE_RADIUS);
     for control in &controls {
         let id = egui::Id::new(("desk-rail-tip", &control.name));
         let tip = tooltip(state, &control.name);

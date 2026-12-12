@@ -117,10 +117,15 @@ mod mac {
         let mut entries = Vec::new();
         for menu in Menu::ALL {
             let sub = Submenu::new(menu.name(), true);
+            // The menu bar has no list of the worlds. "Open world…" opens it.
             for item in items(menu) {
-                let Item::Command(c) = item else {
-                    let _ = sub.append(&PredefinedMenuItem::separator());
-                    continue;
+                let c = match item {
+                    Item::Command(c) => c,
+                    Item::Worlds => continue,
+                    Item::Divider => {
+                        let _ = sub.append(&PredefinedMenuItem::separator());
+                        continue;
+                    }
                 };
                 let accel = c.key().and_then(accelerator);
                 let entry = match c {

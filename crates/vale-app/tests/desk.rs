@@ -7,6 +7,7 @@ mod desk {
     mod frame;
     mod geometry;
     mod keys;
+    mod menus;
     mod panels;
     mod rail;
     mod start;
@@ -16,6 +17,8 @@ use eframe::egui::{self, vec2};
 use egui_kittest::Harness;
 use vale_app::document::Document;
 use vale_app::ui::{AppState, Layout, draw};
+
+mod screenshot;
 
 pub type Desk = Harness<'static, AppState>;
 

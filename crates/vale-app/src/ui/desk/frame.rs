@@ -27,6 +27,8 @@ const GAP: f32 = 4.0;
 const TRAFFIC_LIGHTS: f32 = 76.0;
 /// The size of a window button on Windows and Linux.
 const WINDOW_BUTTON: egui::Vec2 = vec2(44.0, 40.0);
+/// The height of a capsule of glass below the controls.
+const GROUP: f32 = 32.0;
 /// The height of the switch between World and Atlas.
 const SWITCH: f32 = 26.0;
 /// The size of the text of the world menu.
@@ -106,6 +108,23 @@ struct Places {
     right_dock: Rect,
 }
 
+impl Places {
+    /// The capsules of glass below the controls: one below the controls at
+    /// the left, and one below the button of the right dock.
+    fn groups(&self) -> [Rect; 2] {
+        let mut left = self.left_dock.union(self.world).union(self.switch);
+        if let Some(menu) = self.menu {
+            left = left.union(menu);
+        }
+        let pad = (GROUP - BUTTON) / 2.0;
+        let left = Rect::from_min_max(
+            pos2(left.left() - pad, left.center().y - GROUP / 2.0),
+            pos2(left.right() + pad, left.center().y + GROUP / 2.0),
+        );
+        [left, self.right_dock.expand(pad)]
+    }
+}
+
 fn places(ui: &egui::Ui, platform: Platform, rect: Rect, name: &str) -> Places {
     let mid = rect.center().y;
     let button =
@@ -113,7 +132,7 @@ fn places(ui: &egui::Ui, platform: Platform, rect: Rect, name: &str) -> Places {
     let (menu, mut x) = match platform {
         Platform::Mac => (None, rect.left() + TRAFFIC_LIGHTS),
         _ => {
-            let menu = button(rect.left() + 8.0);
+            let menu = button(rect.left() + 12.0);
             (Some(menu), menu.right() + GAP)
         }
     };
@@ -128,8 +147,8 @@ fn places(ui: &egui::Ui, platform: Platform, rect: Rect, name: &str) -> Places {
     let width = widgets::small_segments_width(ui, &WORKSPACES);
     let switch = Rect::from_min_size(pos2(x, mid - SWITCH / 2.0), vec2(width, SWITCH));
     let right = match platform {
-        Platform::Mac => rect.right() - 10.0,
-        _ => rect.right() - 3.0 * WINDOW_BUTTON.x - 6.0,
+        Platform::Mac => rect.right() - 14.0,
+        _ => rect.right() - 3.0 * WINDOW_BUTTON.x - 10.0,
     };
     let right_dock = button(right - BUTTON);
     Places {
@@ -173,6 +192,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState, rect: Rect) {
     let places = places(ui, platform, rect, &name);
     let mut controls = Controls::new();
     window_bar(ui, platform, rect, maximized);
+    for group in places.groups() {
+        super::glass::paint(ui.painter(), group, group.height() / 2.0);
+    }
     if let Some(menu) = places.menu {
         let resp = small_button(ui, &mut controls, menu, MENU, Glyph::List);
         let frame = &mut state.desk.frame;
