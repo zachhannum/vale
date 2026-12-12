@@ -3,7 +3,9 @@
 
 use egui_kittest::kittest::Queryable;
 
-use crate::{WINDOW, desk, painted_texts};
+use vale_app::ui::desk::{Platform, frame};
+
+use crate::{WINDOW, desk, desk_with, painted_texts, state};
 
 #[test]
 fn the_canvas_covers_the_window() {
@@ -162,4 +164,37 @@ mod title_bar {
         assert_eq!(image.get_pixel(320, 240)[3], 255);
         assert_eq!(image.get_pixel(30, 240)[3], 255);
     }
+}
+
+#[test]
+fn the_menu_button_opens_the_menus() {
+    let mut s = state();
+    s.desk.platform = Platform::Linux;
+    let mut h = desk_with(s, WINDOW);
+    h.get_by_label(frame::MENU).click();
+    h.run_steps(2);
+    assert!(h.state().desk.menu.open);
+    assert!(h.query_by_label("Edit").is_some());
+    h.get_by_label(frame::MENU).click();
+    h.run_steps(2);
+    assert!(!h.state().desk.menu.open);
+}
+
+#[test]
+fn the_world_menu_opens_under_the_name_of_the_world() {
+    let mut h = desk();
+    h.get_by_label(frame::WORLD_MENU).click();
+    h.run_steps(2);
+    assert!(h.state().desk.menu.world);
+    let name = h
+        .state()
+        .desk
+        .frame
+        .world_menu_rect
+        .expect("the world menu");
+    let card = h.state().desk.menu.rects[0];
+    assert_eq!(card.left(), name.left());
+    assert!(card.top() > name.bottom());
+    assert!(h.query_by_label("Open world…").is_some());
+    assert!(h.query_by_label("Export…").is_some());
 }
