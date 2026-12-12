@@ -870,6 +870,7 @@ fn form_row(ui: &mut egui::Ui, label: &str) -> Rect {
     if plain_fields(ui.ctx()) {
         let size = vec2(ui.available_width(), PLAIN_ROW);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        note_row(ui, rect);
         let at = pos2(rect.left() + plain_inset(ui.ctx()), rect.center().y);
         let painter = ui.painter();
         painter.text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
