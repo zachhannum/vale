@@ -1105,10 +1105,11 @@ pub fn form_card(
         None,
         add_contents,
     );
-    // The layer that takes the touches is above the chrome, and the card is
-    // above the layer.
+    // The layer that takes the touches is above the chrome. The card is its
+    // sublayer, so the card is just above it, also if a layer with the name
+    // of the card showed before.
     ctx.move_to_top(scrim);
-    ctx.move_to_top(layer);
+    ctx.set_sublayer(scrim, layer);
 }
 
 /// A `card` that a capsule joins with a smooth outline when the cards are

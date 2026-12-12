@@ -577,3 +577,30 @@ fn a_sheet_does_not_dim_the_window() {
     assert_eq!(h.state().globe.view, view);
     assert!(h.state().world_form.is_some());
 }
+
+#[test]
+fn a_sheet_takes_clicks_after_a_layer_of_its_name_showed_before() {
+    let mut h = desk();
+    // An older layer with the name of the card, as a dialog of the start
+    // screen made, is in the order of the layers before the sheet opens.
+    let old = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("world-form"));
+    h.ctx.memory_mut(|m| m.areas_mut().move_to_top(old));
+    h.run_steps(2);
+    assert!(Command::WorldProperties.run(h.state_mut()));
+    h.run_steps(4);
+    let miles = h.get_by_label("Miles").rect().center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: miles,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(miles));
+    h.step();
+    h.event(button(true));
+    h.step();
+    h.event(button(false));
+    h.run_steps(3);
+    let units = h.state().world_form.as_ref().map(|f| f.units);
+    assert_eq!(units, Some(vale_store::Units::Imperial));
+}
