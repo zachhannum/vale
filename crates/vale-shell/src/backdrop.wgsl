@@ -76,9 +76,10 @@ struct CardVertex {
     // The corner radii in pixels: top left, top right, bottom left, bottom right.
     @location(1) @interpolate(flat) radii: vec4<f32>,
     // The pixels per point, the radius of the curve of the rim in pixels,
-    // 1 for clear glass or 0 for the glass of a card, and the fade: 0 for
-    // none, the row in pixels where the glass is whole and fades down below
-    // it, or minus the row where it is whole and fades up above it.
+    // 1 for clear glass, 2 for a blur of the frame with no glass, or 0 for
+    // the glass of a card, and the fade: 0 for none, the row in pixels where
+    // the shape is whole and fades down below it, or minus the row where it
+    // is whole and fades up above it.
     @location(2) @interpolate(flat) glass: vec4<f32>,
     // A capsule that joins the card with a smooth outline, such as the
     // handle of the dock: its center, then half of its width and height,
@@ -146,7 +147,7 @@ fn shape(q: vec2<f32>, half: vec2<f32>, radii: vec4<f32>, b: vec2<f32>, blob: ve
 
 // The distance in points over which a card and its capsule join.
 const JOIN: f32 = 10.0;
-// The height in points of the fade of glass. It is `FADE` in `backdrop.rs`.
+// The height in points of a fade. It is `FADE` in `backdrop.rs`.
 const FADE: f32 = 24.0;
 
 fn hash(p: vec2<f32>) -> f32 {
@@ -267,7 +268,9 @@ fn fs_card(in: CardVertex) -> @location(0) vec4<f32> {
     // pixel to the next, so the edge takes the mean of 8 samples in the
     // pixel, on a rotated grid.
     var color = vec3<f32>(0.0);
-    if -distance < RIM_SAMPLES_BAND * in.glass.x {
+    if in.glass.z > 1.5 {
+        color = textureSampleLevel(source, bilinear, (in.position.xy - g.canvas.xy) / g.copy.xy, 0.0).rgb;
+    } else if -distance < RIM_SAMPLES_BAND * in.glass.x {
         var grid = RIM_GRID;
         for (var i = 0; i < 8; i++) {
             let o = grid[i];

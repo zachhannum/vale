@@ -5,10 +5,10 @@
 
 use std::collections::HashMap;
 
-use eframe::egui::{self, Align2, Color32, Order, Pos2, Rect, Sense, Stroke, pos2, vec2};
+use eframe::egui::{self, Align2, Order, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use eframe::egui_wgpu::wgpu;
 
-use crate::backdrop::{FADE, card_fade_shape, card_shape, marker, paint_rect};
+use crate::backdrop::{FADE, blur_fade_shape, card_shape, marker, paint_rect};
 use crate::pad::icons::{self, Icon};
 use crate::pad::metrics::{HOLD_SLOP, HOLD_TIME, PAD, ROW, TOUCH};
 use crate::pad::widgets::{self, BODY_PAD, Controls, ICON};
@@ -1252,26 +1252,40 @@ pub fn contents<H: DockHost>(
                 host.body(ui, controls, head);
             });
         });
-    fade_edges(ui, out.inner_rect, out.state.offset.y, out.content_size.y);
+    blur_edges(
+        ui,
+        head.key,
+        out.inner_rect,
+        out.state.offset.y,
+        out.content_size.y,
+    );
     let back = top_start - start;
     let height = ROW + back + fixed + out.content_size.y;
     host.dock_ui_mut().heights.insert(head.key, height);
 }
 
-/// Fades the body of a pane into its card at each edge with more content
-/// past it, so that a row goes out of view softly. Over the edge, the card
-/// draws its glass and its fill again, whole at the edge and clear `FADE`
+/// Blurs the rows of the body of a pane at each edge with more rows past
+/// it, so that a row goes out of view softly. A shape in the layer above
+/// the card draws the blurred frame, whole at the edge and clear `FADE`
 /// points in. `view` is the visible part of the body, and `content` is the
-/// height of the whole body.
-fn fade_edges(ui: &egui::Ui, view: Rect, offset: f32, content: f32) {
+/// height of the whole body. A card with no glass has no blur.
+fn blur_edges(ui: &egui::Ui, key: &str, view: Rect, offset: f32, content: f32) {
+    let Some(look) = widgets::card_look(ui, view.center()) else {
+        return;
+    };
+    let (Some(format), Some(order)) = (look.glass, order_above(look.order)) else {
+        return;
+    };
     let above = (offset / FADE).clamp(0.0, 1.0);
     let below = ((content - offset - view.height()) / FADE).clamp(0.0, 1.0);
-    let look = widgets::card_look(ui, view.center());
-    // A fade that has just started is whole a little outside the view.
+    // A blur that has just started is whole a little outside the view.
     let edges = [
         (above, view.top() - (1.0 - above) * FADE, true),
         (below, view.bottom() + (1.0 - below) * FADE, false),
     ];
+    let layer = egui::LayerId::new(order, egui::Id::new(("pane-blur", key)));
+    let painter = ui.ctx().layer_painter(layer);
+    let mut marked = false;
     for (amount, edge, down) in edges {
         if amount <= 0.0 {
             continue;
@@ -1280,52 +1294,38 @@ fn fade_edges(ui: &egui::Ui, view: Rect, offset: f32, content: f32) {
             true => Rect::from_x_y_ranges(view.x_range(), view.top()..=edge + FADE),
             false => Rect::from_x_y_ranges(view.x_range(), edge - FADE..=view.bottom()),
         };
-        let clip = strip.intersect(ui.clip_rect());
-        let clip = look.map_or(clip, |l| clip.intersect(l.part));
-        let painter = ui.painter().with_clip_rect(clip);
-        let fill = match look {
-            Some(look) => {
-                if let Some(format) = look.glass {
-                    let pixels = ui.ctx().pixels_per_point();
-                    let mut glass = card_fade_shape(
-                        format,
-                        look.place,
-                        look.radius,
-                        pixels,
-                        look.blob,
-                        edge,
-                        down,
-                    );
-                    glass.rect = paint_rect(look.part, look.blob);
-                    painter.add(glass);
-                }
-                look.fill
-            }
-            None => theme::card(),
-        };
-        let band = match down {
-            true => Rect::from_min_size(pos2(view.left(), edge), vec2(view.width(), FADE)),
-            false => Rect::from_min_size(pos2(view.left(), edge - FADE), vec2(view.width(), FADE)),
-        };
-        painter.add(fade(band, fill, down));
+        let clip = strip.intersect(ui.clip_rect()).intersect(look.part);
+        if !clip.is_positive() {
+            continue;
+        }
+        if !marked {
+            painter.add(marker(order, look.part));
+            marked = true;
+        }
+        let pixels = ui.ctx().pixels_per_point();
+        let mut blur = blur_fade_shape(
+            format,
+            look.place,
+            look.radius,
+            pixels,
+            look.blob,
+            edge,
+            down,
+        );
+        blur.rect = paint_rect(look.part, look.blob);
+        painter.with_clip_rect(clip).add(blur);
     }
 }
 
-/// A gradient over `rect` from `color` at its top (`down`) or at its bottom
-/// to no color at the other side.
-fn fade(rect: Rect, color: Color32, down: bool) -> egui::Shape {
-    let (top, bottom) = match down {
-        true => (color, Color32::TRANSPARENT),
-        false => (Color32::TRANSPARENT, color),
-    };
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(rect.left_top(), top);
-    mesh.colored_vertex(rect.right_top(), top);
-    mesh.colored_vertex(rect.left_bottom(), bottom);
-    mesh.colored_vertex(rect.right_bottom(), bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 2, 3);
-    egui::Shape::mesh(mesh)
+/// The order of the layer that draws above a card of `order` and sees it
+/// through a marker.
+fn order_above(order: Order) -> Option<Order> {
+    match order {
+        Order::Background => Some(Order::Middle),
+        Order::Middle => Some(Order::Foreground),
+        Order::Foreground => Some(Order::Tooltip),
+        Order::Tooltip | Order::Debug => None,
+    }
 }
 
 /// The width of a tab, with or without its name.

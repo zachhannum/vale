@@ -1336,6 +1336,7 @@ fn any_card(
                     radius: shape(part),
                     blob,
                     fill: card_fill(backdrop.is_some()),
+                    order,
                 })
                 .collect();
             ctx.data_mut(|d| d.insert_temp(card_looks_id(ui.layer_id()), looks));
@@ -1361,6 +1362,8 @@ pub struct CardLook {
     pub blob: Option<Rect>,
     /// The fill above the glass.
     pub fill: Color32,
+    /// The order of the layer of the card.
+    pub order: egui::Order,
 }
 
 fn card_looks_id(layer: egui::LayerId) -> egui::Id {
