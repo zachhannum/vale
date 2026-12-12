@@ -1,9 +1,9 @@
 //! The Atlas workspace: the page canvas, the Pages panel, the Frame panel,
 //! and Fit map.
 
-use eframe::egui::{self, Align2, Color32, Rect, Sense, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, pos2, vec2};
 
-use super::geometry;
+use super::{docks, geometry};
 use crate::atlas as math;
 use crate::ui::AppState;
 use crate::ui::atlas::{self, FrameTab};
@@ -40,6 +40,9 @@ pub struct AtlasState {
     pub border: bool,
     /// The menu of the maps in the Frame panel is open.
     pub maps_open: bool,
+    /// The Frame panel is alone in its stack, so the tab strip of the stack
+    /// shows the tabs of the panel.
+    pub sections_in_strip: bool,
 }
 
 /// Draws the open page in `rect`, centered in the space between the docks.
@@ -207,15 +210,11 @@ pub fn frame_panel(ui: &mut egui::Ui, state: &mut AppState) {
         );
         return;
     };
-    let tabs = [
-        FrameTab::Frame,
-        FrameTab::Projection,
-        FrameTab::Layers,
-        FrameTab::Labels,
-    ];
-    let active = tabs.iter().position(|t| *t == state.atlas.tab).unwrap_or(0);
-    if let Some(i) = text_tabs(ui, &mut controls, &pad::FRAME_TABS, active) {
-        state.atlas.tab = tabs[i];
+    if !state.desk.atlas.sections_in_strip {
+        let active = active_tab(state);
+        if let Some(i) = text_tabs(ui, &mut controls, &pad::FRAME_TABS, active) {
+            state.atlas.tab = FRAME_TABS[i];
+        }
     }
     egui::ScrollArea::vertical()
         .id_salt("desk_frame")
@@ -228,6 +227,45 @@ pub fn frame_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 FrameTab::Labels => crate::ui::pad::labels::tab(ui, state, &mut controls, id),
             })
         });
+}
+
+/// The tabs of the Frame panel.
+const FRAME_TABS: [FrameTab; 4] = [
+    FrameTab::Frame,
+    FrameTab::Projection,
+    FrameTab::Layers,
+    FrameTab::Labels,
+];
+
+/// The index of the open tab of the Frame panel.
+fn active_tab(state: &AppState) -> usize {
+    FRAME_TABS
+        .iter()
+        .position(|t| *t == state.atlas.tab)
+        .unwrap_or(0)
+}
+
+/// The tabs of the Frame panel in the tab strip of its stack, as the tabs
+/// of the panels of a stack. A click opens a tab, and a drag of a tab drags
+/// the panel. Returns the place after the last tab.
+pub fn section_tabs(ui: &mut egui::Ui, state: &mut AppState, strip: Rect) -> Pos2 {
+    let (rects, after) = docks::tab_rects(ui, strip, &pad::FRAME_TABS);
+    let active = active_tab(state);
+    for (i, (r, name)) in rects.iter().zip(pad::FRAME_TABS).enumerate() {
+        let response = ui.interact(
+            *r,
+            egui::Id::new(("desk_frame_tab", i)),
+            Sense::click_and_drag(),
+        );
+        docks::paint_tab(ui.painter(), *r, name, i == active);
+        if response.clicked() {
+            state.atlas.tab = FRAME_TABS[i];
+        }
+        if response.drag_started() {
+            state.desk.docking.start(docks::PanelId::Frame);
+        }
+    }
+    after
 }
 
 /// A row of tabs with short text, as the tabs of a dock. Returns the tab
@@ -289,6 +327,7 @@ fn frame_rows(
     let map = state.doc.project.atlas.map(frame.map);
     let mut name = map.map_or_else(String::new, |m| m.name.clone());
     let mut open = state.desk.atlas.maps_open;
+    ui.spacing_mut().item_spacing.y = 0.0;
     widgets::set_plain_fields(ui.ctx(), true, 0.0);
     let (resp, chosen) =
         widgets::choice_field(ui, controls, MAP, &mut name, true, &names, &mut open);
@@ -323,7 +362,7 @@ fn frame_rows(
         atlas::set_scale(state, id, scale);
     }
     pad::map_style_rows(ui, state, controls, id, frame.map);
-    ui.add_space(6.0);
+    widgets::group_break(ui);
 
     let mut graticule = frame.graticule.on;
     let name = crate::ui::pad::GRATICULE;
@@ -333,6 +372,7 @@ fn frame_rows(
     if frame.graticule.on {
         pad::graticule_rows(ui, state, controls, &frame);
     }
+    widgets::group_break(ui);
     let mut neatline = frame.neatline.on;
     if widgets::switch_row(ui, controls, pad::NEATLINE, pad::NEATLINE, &mut neatline) {
         atlas::set_neatline(state, id, neatline);
@@ -340,7 +380,7 @@ fn frame_rows(
     if frame.neatline.on {
         pad::neatline_rows(ui, state, controls, &frame);
     }
-    ui.add_space(6.0);
+    widgets::group_break(ui);
 
     if widgets::open_row(ui, controls, POSITION, "").clicked() {
         state.desk.atlas.position = !state.desk.atlas.position;

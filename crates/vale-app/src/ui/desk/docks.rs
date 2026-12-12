@@ -112,7 +112,8 @@ pub const TAB: f32 = 26.0;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Show {
     /// The Atlas workspace is open. Pages and Frame show only there, and
-    /// the Tool panel only in the World workspace.
+    /// the Tool panel and the panels of the active layer only in the World
+    /// workspace.
     pub atlas: bool,
     /// The attribute table is open.
     pub table: bool,
@@ -122,7 +123,7 @@ impl Show {
     pub fn panel(&self, panel: PanelId) -> bool {
         match panel {
             PanelId::Pages | PanelId::Frame => self.atlas,
-            PanelId::Tool => !self.atlas,
+            PanelId::Tool | PanelId::Style | PanelId::Layer | PanelId::Attributes => !self.atlas,
             PanelId::Table => self.table,
             _ => true,
         }
@@ -514,6 +515,14 @@ fn draw_stack(
     let tabs = stack.shown(show);
     let active = stack.active(show);
     let strip = Rect::from_min_size(rect.min, vec2(rect.width(), TAB_STRIP));
+    // The Frame panel alone in its stack has its sections as the tabs.
+    let sections = tabs == [PanelId::Frame] && state.atlas.frame().is_some();
+    state.desk.atlas.sections_in_strip = sections;
+    if sections {
+        let after = super::atlas::section_tabs(ui, state, strip);
+        draw_body(ui, state, active, rect, strip);
+        return after;
+    }
     let names: Vec<&str> = tabs.iter().map(|&p| tab_name(state, p)).collect();
     let (tab_rects, after) = tab_rects(ui, strip, &names);
     for ((panel, r), name) in tabs.iter().zip(&tab_rects).zip(&names) {
@@ -530,6 +539,18 @@ fn draw_stack(
             state.desk.docking.start(*panel);
         }
     }
+    draw_body(ui, state, active, rect, strip);
+    after
+}
+
+/// Draws the body of the active panel of a stack below its tab strip.
+fn draw_body(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    active: Option<PanelId>,
+    rect: Rect,
+    strip: Rect,
+) {
     let body = Rect::from_min_max(pos2(rect.left(), strip.bottom()), rect.max);
     if let Some(panel) = active {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
@@ -540,7 +561,6 @@ fn draw_stack(
             panels::body(&mut child, state, panel, body);
         }
     }
-    after
 }
 
 /// Paints the surface of a dock, and keeps the pointer off the canvas below.
