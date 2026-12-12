@@ -377,8 +377,8 @@ pub fn tab_rects(ui: &egui::Ui, strip: Rect, names: &[&str]) -> (Vec<Rect>, Pos2
 /// The space at each side of the name of a tab.
 const TAB_PAD: f32 = 11.0;
 
-/// The font of a tab. Each tab has the semibold weight, so a tab keeps its
-/// width when it becomes active.
+/// The font of the active tab. Each tab has the width of this font, so a tab
+/// keeps its width when it becomes active.
 fn tab_font(ctx: &egui::Context) -> egui::FontId {
     theme::semibold(ctx, 12.0)
 }
@@ -406,13 +406,12 @@ pub fn tab_name(state: &AppState, panel: PanelId) -> &'static str {
 
 /// Paints a tab. The active tab has the fill of a field.
 pub fn paint_tab(painter: &egui::Painter, rect: Rect, name: &str, on: bool) {
-    let color = if on {
+    let (color, font) = if on {
         painter.rect_filled(rect, theme::capsule(rect), theme::field());
-        theme::text_color()
+        (theme::text_color(), tab_font(painter.ctx()))
     } else {
-        theme::faint()
+        (theme::faint(), theme::medium(painter.ctx(), 12.0))
     };
-    let font = tab_font(painter.ctx());
     painter.text(rect.center(), Align2::CENTER_CENTER, name, font, color);
 }
 
