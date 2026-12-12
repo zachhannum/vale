@@ -1,4 +1,4 @@
-//! The docks: frosted surfaces that hold the panels. The left dock and the
+//! The docks: surfaces of Liquid Glass that hold the panels. The left dock and the
 //! right dock hold stacks of panels, one under the other, and the bottom dock
 //! between them holds stacks side by side. Each stack shows its panels as
 //! tabs. A stack can also float over the canvas.
@@ -571,16 +571,9 @@ pub fn surface(ui: &mut egui::Ui, _state: &AppState, rect: Rect) {
     ui.allocate_rect(rect, Sense::click_and_drag());
 }
 
-/// Paints a dock or a floating stack: its shadow, its fill, and its rim.
+/// Paints a dock or a floating stack: its shadow, its glass, and its rim.
 pub fn paint_surface(painter: &egui::Painter, rect: Rect) {
-    painter.add(theme::shadow().as_shape(rect, SURFACE_RADIUS));
-    painter.rect(
-        rect,
-        SURFACE_RADIUS,
-        theme::card(),
-        Stroke::new(0.75, theme::rim()),
-        StrokeKind::Inside,
-    );
+    super::glass::paint(painter, rect, SURFACE_RADIUS);
 }
 
 /// Paints a target of a drag: a dashed outline, or the accent when the

@@ -2994,6 +2994,12 @@ impl AppState {
         self.open_world_now(&path, view);
     }
 
+    /// Marks the last save as failed, as a failed write does.
+    #[doc(hidden)]
+    pub fn fail_save(&mut self) {
+        self.save_failed = true;
+    }
+
     /// The state of the save, for the save mark. `None`: no project file is
     /// open.
     pub fn save_mark(&self, now: Instant) -> Option<SaveMark> {
