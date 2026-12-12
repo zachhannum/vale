@@ -122,7 +122,7 @@ fn card_action(h: &mut App, world: &str, action: CardAction) {
         CardAction::Delete => ("Delete", pad_browser::DELETE),
     };
     match h.state().layout {
-        Layout::Plain => {
+        Layout::Plain | Layout::Desktop => {
             let entries = &h.state().browser.entries;
             let index = entries.iter().position(|e| e.name == world).unwrap();
             click_in_card(h, desktop, index);
@@ -139,7 +139,7 @@ fn card_action(h: &mut App, world: &str, action: CardAction) {
 /// Goes from the editor to the start screen with the control of the layout.
 fn all_worlds(h: &mut App) {
     match h.state().layout {
-        Layout::Plain => click(h, FILE_MENU),
+        Layout::Plain | Layout::Desktop => click(h, FILE_MENU),
         Layout::Pad => click(h, WORLDS),
     }
     click(h, ALL_WORLDS);
@@ -348,7 +348,7 @@ fn delete_asks_before_it_removes_the_project() {
 
         card_action(&mut h, "Aurelia", CardAction::Delete);
         let (question, cancel) = match layout {
-            Layout::Plain => ("Delete Aurelia?", "Cancel".to_string()),
+            Layout::Plain | Layout::Desktop => ("Delete Aurelia?", "Cancel".to_string()),
             Layout::Pad => (
                 "\"Aurelia\" and its undo history",
                 pad_browser::close_name(pad_browser::DELETE_TITLE),
@@ -382,7 +382,7 @@ fn a_tap_on_a_file_with_an_error_shows_the_whole_error() {
 
         match layout {
             Layout::Pad => click(&mut h, &pad_browser::open_name("broken")),
-            Layout::Plain => click(&mut h, "Cannot read file"),
+            Layout::Plain | Layout::Desktop => click(&mut h, "Cannot read file"),
         }
         h.get_by_label(problem_text(&path, &error).as_str());
         click(&mut h, TRY_OPEN);
@@ -823,7 +823,7 @@ fn the_save_command_saves_a_change_that_waits_in_both_layouts() {
         assert_eq!(vale_store::summary(&path).unwrap().name, "Borea");
 
         match layout {
-            Layout::Plain => click(&mut h, FILE_MENU),
+            Layout::Plain | Layout::Desktop => click(&mut h, FILE_MENU),
             Layout::Pad => click(&mut h, WORLDS),
         }
         // The desktop row also has the text of its shortcut.
