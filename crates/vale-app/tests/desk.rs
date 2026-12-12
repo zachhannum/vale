@@ -4,6 +4,7 @@
 mod desk {
     mod frame;
     mod geometry;
+    mod keys;
 }
 
 use eframe::egui::{self, vec2};
