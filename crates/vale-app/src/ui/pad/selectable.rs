@@ -9,7 +9,7 @@ use vale_store::LayerId;
 
 use super::icons::{self, Icon};
 use super::list;
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls, panel_row};
 use super::{PAD, theme};
 use crate::ui::AppState;
 
@@ -85,7 +85,7 @@ pub(super) fn menu(
         .clamp(220.0, 360.0)
         .min(right_edge - left_edge);
     let rows = 3 + layers.len();
-    let full = 2.0 * widgets::menu_inset().y + rows as f32 * PANEL_ROW;
+    let full = 2.0 * widgets::menu_inset().y + rows as f32 * panel_row();
     // In the row layout, the list is above its cell.
     let rect = if rects.row {
         let height = full.min(cell.top() - 8.0 - top);

@@ -14,7 +14,7 @@ use super::icons::Icon;
 use super::number::Number;
 use super::stops;
 use super::theme;
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls, panel_row};
 use super::{Page, Panel};
 use super::{list, motion};
 use crate::areas::{FrameBins, FrameKey};
@@ -1039,7 +1039,7 @@ pub fn band_card(
         (false, false, true) => 7.0,
         (false, false, false) => 8.0,
     };
-    let guess = PANEL_ROW * rows + 196.0 + 16.0;
+    let guess = panel_row() * rows + 196.0 + 16.0;
     let height = state.pad.style.height.unwrap_or(guess) + 2.0 * CARD_PAD;
     let spring = egui::Id::new("pad-stop-height");
     if new {
@@ -1161,7 +1161,7 @@ struct Card<'a> {
 /// A row with a back button named for `back` and the title `title`.
 /// Returns true if the user tapped the button.
 fn back_row(ui: &mut egui::Ui, controls: &mut Controls, back: &str, title: &str) -> bool {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let button = Rect::from_min_size(
         pos2(row.left() - 8.0, row.center().y - TOUCH / 2.0),
         vec2(TOUCH, TOUCH),
@@ -1239,7 +1239,7 @@ fn groups(
 /// The row that removes the stops of the selected bands. Returns true if
 /// the user tapped it.
 fn remove_row(ui: &mut egui::Ui, controls: &mut Controls, name: &str) -> bool {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let resp = widgets::tap_area(ui, controls, row, name, true);
     if resp.is_pointer_button_down_on() {
         let back = row.shrink(widgets::HIGHLIGHT_INSET);
@@ -1505,7 +1505,7 @@ pub fn reset_card(
     let font = theme::body();
     let wrap = CARD_WIDTH - 2.0 * CARD_PAD;
     let text = ctx.fonts_mut(|f| f.layout(RESET_TEXT.to_owned(), font, theme::mute(), wrap));
-    let size = text.size().y + 12.0 + PANEL_ROW + 2.0 * CARD_PAD;
+    let size = text.size().y + 12.0 + panel_row() + 2.0 * CARD_PAD;
     let at = pos2(row.left() + 40.0, row.center().y);
     let (rect, origin) = place(rects, panel, at, row, size);
     if pressed_outside(ctx, rect, row) {
@@ -1672,7 +1672,7 @@ pub fn ramp_card(
     };
     let name = &ramp.name;
     let text = format!("{name} · {colors} colors");
-    let row_height = PANEL_ROW + 8.0;
+    let row_height = panel_row() + 8.0;
     let choices = u8::from(split)
         + u8::from(scoped)
         + u8::from(raster)
@@ -1688,10 +1688,10 @@ pub fn ramp_card(
         + usize::from(spacing.is_some());
     // The slider of the balance has the names of its ends below it.
     let balance = match spacing {
-        Some(_) => PANEL_ROW + widgets::TICK_NAMES,
+        Some(_) => panel_row() + widgets::TICK_NAMES,
         None => 0.0,
     };
-    let size = text.size().y + 12.0 + choice + rows as f32 * PANEL_ROW + balance + 2.0 * CARD_PAD;
+    let size = text.size().y + 12.0 + choice + rows as f32 * panel_row() + balance + 2.0 * CARD_PAD;
     let at = pos2(row.left() + 40.0, row.center().y);
     let (rect, origin) = place(rects, panel, at, row, size);
     let touched = ctx
@@ -1729,7 +1729,7 @@ pub fn ramp_card(
         ui.painter().galley(place.min, text, theme::mute());
         ui.add_space(12.0);
         if scoped {
-            let (row, _) = ui.allocate_exact_size(vec2(inner.width(), PANEL_ROW), Sense::hover());
+            let (row, _) = ui.allocate_exact_size(vec2(inner.width(), panel_row()), Sense::hover());
             let field = Rect::from_center_size(row.center(), vec2(row.width(), TOUCH));
             let active = Some(usize::from(all));
             let enabled = |i: usize| i == 1 || known.is_some();

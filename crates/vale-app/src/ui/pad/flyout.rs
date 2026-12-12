@@ -10,7 +10,7 @@ use eframe::egui_wgpu::wgpu;
 
 use super::geometry::{self, Rects};
 use super::icons::{self, Icon};
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls, panel_row};
 use super::{HOLD_SLOP, HOLD_TIME, ModeGroup, theme};
 
 /// A group of choices with a flyout.
@@ -424,7 +424,7 @@ pub fn show(
     choices: &[Choice],
     current: Option<usize>,
 ) -> Option<usize> {
-    let full = 2.0 * widgets::menu_inset().y + choices.len() as f32 * PANEL_ROW;
+    let full = 2.0 * widgets::menu_inset().y + choices.len() as f32 * panel_row();
     let (key, cell, rect) = frame(ctx, flyouts, rects, vec2(geometry::MODES_WIDTH, full))?;
     let mut chosen = None;
     let rows = &mut flyouts.rows;
@@ -603,7 +603,7 @@ pub fn submenu(
     let main = flyouts.rect?;
     let row = *flyouts.rows.get(parent)?;
     let inset = widgets::menu_inset();
-    let full = 2.0 * inset.y + choices.len() as f32 * PANEL_ROW;
+    let full = 2.0 * inset.y + choices.len() as f32 * panel_row();
     let screen = rects.screen.shrink2(vec2(geometry::MARGIN, 0.0));
     // In the row layout, the submenu is above the flyout.
     if rects.row {

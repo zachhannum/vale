@@ -7,14 +7,14 @@ use eframe::egui::{self, Align2, Color32, Order, Pos2, Rect, Sense, pos2, vec2};
 
 use super::geometry::{CELL, PAD, TOUCH};
 use super::theme;
-use super::widgets::{self, Controls, KEYPAD, KeyEdit, Keys, PANEL_ROW, TICK_NAMES, fade, hit};
+use super::widgets::{self, Controls, KEYPAD, KeyEdit, Keys, TICK_NAMES, fade, hit, panel_row};
 
 /// The height of a value box and of a stepper.
 const HEIGHT: f32 = 36.0;
 /// The width of a vertical track.
 const COLUMN: f32 = 24.0;
-use vale_shell::pad::number::TRACK;
 pub use vale_shell::pad::number::TRACK_INSET;
+use vale_shell::pad::number::track_height;
 use vale_shell::pad::number::{paint_track as paint, track_inset};
 /// The space between a panel and the card of the keypad or the bubble.
 const GAP: f32 = 12.0;
@@ -25,6 +25,14 @@ const BUBBLE_WIDTH: f32 = 112.0;
 pub const LABEL_COLUMN: f32 = 96.0;
 /// The width of the value field at the right of a row.
 const VALUE_WIDTH: f32 = 84.0;
+
+/// The width and the height of the value box of a slider row at the density.
+fn value_box() -> (f32, f32) {
+    match vale_shell::pad::metrics::density() {
+        vale_shell::pad::metrics::Density::Pad => (VALUE_WIDTH, HEIGHT),
+        vale_shell::pad::metrics::Density::Desk => (72.0, 24.0),
+    }
+}
 /// The thickness of the track of a bare horizontal slider.
 const BARE_TRACK: f32 = 20.0;
 /// The distance from the track at which each slower speed starts, and the
@@ -381,9 +389,12 @@ impl<'a> Number<'a> {
         } else {
             TICK_NAMES
         };
-        let size = vec2(ui.available_width(), PANEL_ROW + names);
+        let size = vec2(ui.available_width(), widgets::slider_height() + names);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let row = rect.with_max_y(rect.top() + PANEL_ROW);
+        let row = rect.with_max_y(rect.top() + widgets::slider_height());
+        widgets::note_row(ui, row);
+        let (value_width, value_height) = value_box();
+        let cell_height = vale_shell::pad::metrics::touch();
         let y = row.center().y;
         let text = fade(theme::text_color(), enabled);
         let label = ui
@@ -391,8 +402,8 @@ impl<'a> Number<'a> {
             .layout_no_wrap(self.label.to_owned(), theme::body(), text);
         let field = if self.field {
             Rect::from_min_max(
-                pos2(row.right() - VALUE_WIDTH, y - TOUCH / 2.0),
-                pos2(row.right(), y + TOUCH / 2.0),
+                pos2(row.right() - value_width, y - cell_height / 2.0),
+                pos2(row.right(), y + cell_height / 2.0),
             )
         } else {
             Rect::from_min_max(pos2(row.right(), y), pos2(row.right(), y))
@@ -436,7 +447,10 @@ impl<'a> Number<'a> {
         } else {
             row.right()
         };
-        let track = Rect::from_min_max(pos2(start, y - TRACK / 2.0), pos2(end, y + TRACK / 2.0));
+        let track = Rect::from_min_max(
+            pos2(start, y - track_height() / 2.0),
+            pos2(end, y + track_height() / 2.0),
+        );
         let left = track.left() + track_inset(track);
         let right = track.right() - track_inset(track);
         let mut out = self.drag(ui, &resp, true, right - left, |p| (p.x, (p.y - y).abs()));
@@ -476,7 +490,7 @@ impl<'a> Number<'a> {
         }
 
         if self.field {
-            let back = field.shrink2(vec2(0.0, (TOUCH - HEIGHT) / 2.0));
+            let back = field.shrink2(vec2(0.0, (cell_height - value_height) / 2.0));
             let typed = self.field(ui, controls, field, back, value, Look::Box);
             out = typed.or(out);
             self.keypad_beside(ui, controls, row);
@@ -699,26 +713,31 @@ impl<'a> Number<'a> {
         let enabled = self.enabled;
         let text = fade(theme::text_color(), enabled);
         let width = ui.available_width();
-        let room = (width - 2.0 * TOUCH - VALUE_WIDTH - GAP).max(TOUCH);
+        let cell = vale_shell::pad::metrics::touch();
+        let (value_width, value_height) = value_box();
+        let room = (width - 2.0 * cell - value_width - GAP).max(cell);
         let label = ui.fonts_mut(|f| f.layout(self.label.to_owned(), theme::body(), text, room));
-        let height = PANEL_ROW.max(label.size().y + PANEL_ROW - HEIGHT);
-        let (row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let height = panel_row().max(label.size().y + panel_row() - value_height);
+        let (row, _) = widgets::row_rect_of(ui, height);
         let y = row.center().y;
         let painter = ui.painter();
         let at = pos2(row.left(), y - label.size().y / 2.0);
         painter.galley(at, label, text);
         let whole = Rect::from_min_max(
-            pos2(row.right() - 2.0 * TOUCH - VALUE_WIDTH, y - HEIGHT / 2.0),
-            pos2(row.right(), y + HEIGHT / 2.0),
+            pos2(
+                row.right() - 2.0 * cell - value_width,
+                y - value_height / 2.0,
+            ),
+            pos2(row.right(), y + value_height / 2.0),
         );
         let radius = theme::capsule(whole);
         painter.rect_filled(whole, radius, fade(theme::raise(), enabled));
         let touch = |left: f32, width: f32| {
-            Rect::from_min_size(pos2(left, y - TOUCH / 2.0), vec2(width, TOUCH))
+            Rect::from_min_size(pos2(left, y - cell / 2.0), vec2(width, cell))
         };
-        let minus = touch(whole.left(), TOUCH);
-        let field = touch(minus.right(), VALUE_WIDTH);
-        let plus = touch(field.right(), TOUCH);
+        let minus = touch(whole.left(), cell);
+        let field = touch(minus.right(), value_width);
+        let plus = touch(field.right(), cell);
         for x in [field.left(), field.right()] {
             let line = Rect::from_min_max(
                 pos2(x - 0.5, whole.top() + 8.0),

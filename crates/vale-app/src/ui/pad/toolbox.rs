@@ -8,7 +8,7 @@ use super::geometry::TOUCH;
 use super::icons::{self, Icon};
 use super::number::Number;
 use super::rules::HEIGHT_LAYER;
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls};
 use super::{TOOLBOX, filter, panels, theme};
 use crate::ui::AppState;
 use crate::ui::orient::{self, ORIENT_ABOUT, ORIENT_DOWNHILL};
@@ -308,7 +308,7 @@ fn orient_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls)
 /// The row of the output of an operation: a new layer, which no operation
 /// makes yet, or an edit of the input in place.
 fn output_row(ui: &mut egui::Ui, controls: &mut Controls) {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let at = pos2(row.left(), row.center().y);
     (ui.painter()).text(
         at,

@@ -6,7 +6,7 @@ use eframe::egui::{self, Align2, Rect, Sense, pos2, vec2};
 use super::geometry::TOUCH;
 use super::icons::Icon;
 use super::theme;
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls, panel_row};
 use super::{Page, color_page, raster};
 use crate::ramps::DraftFrom;
 use crate::ui::AppState;
@@ -220,7 +220,7 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
 /// The line of sea level between two colors, with the buttons that move it
 /// up and down. Returns the taps on the two buttons.
 fn sea_line(ui: &mut egui::Ui, controls: &mut Controls, up: bool, down: bool) -> (bool, bool) {
-    let size = vec2(ui.available_width(), PANEL_ROW);
+    let size = vec2(ui.available_width(), panel_row());
     let (row, _) = ui.allocate_exact_size(size, Sense::hover());
     let y = row.center().y;
     let gap = 8.0;
@@ -262,7 +262,7 @@ fn warn_row(
     name: &str,
     enabled: bool,
 ) -> egui::Response {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let resp = widgets::tap_area(ui, controls, row, name, enabled);
     if resp.is_pointer_button_down_on() {
         let back = row.shrink(widgets::HIGHLIGHT_INSET);

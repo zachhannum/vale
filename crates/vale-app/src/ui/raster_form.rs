@@ -11,7 +11,7 @@ use super::collection_choice::CollectionChoice;
 use super::pad::collection_choice;
 use super::pad::geometry::{GAP, MARGIN, ROW, Rects, TOUCH};
 use super::pad::theme;
-use super::pad::widgets::{self, BODY_PAD, Controls, PANEL_ROW};
+use super::pad::widgets::{self, BODY_PAD, Controls, panel_row};
 use super::{Action, AppState, HEIGHT_UNIT, LayerRef, NOT_A_NUMBER, RasterSpec, range_error};
 use crate::globe::import::{Mapping, Probe, Source, file_name};
 use crate::world;
@@ -663,7 +663,7 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
         (true, true) => 5.0,
     };
     let rows = 1.0 + kind_rows + 1.0 + file_rows + form.sizes.len() as f32 + 2.0;
-    let mut body = 2.0 * TOUCH + rows * PANEL_ROW + 3.0 * GROUP_GAP + LABEL + BUTTON_GAP + BOTTOM;
+    let mut body = 2.0 * TOUCH + rows * panel_row() + 3.0 * GROUP_GAP + LABEL + BUTTON_GAP + BOTTOM;
     if note.is_some() {
         body += NOTE;
     }

@@ -6,7 +6,7 @@ use vale_store::{Units, World};
 use super::pad::geometry::{GAP, MARGIN, ROW, Rects};
 use super::pad::number::Number;
 use super::pad::theme;
-use super::pad::widgets::{self, BODY_PAD, Controls, PANEL_ROW};
+use super::pad::widgets::{self, BODY_PAD, Controls, panel_row};
 use super::{Action, AppState};
 use crate::world;
 
@@ -320,19 +320,19 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
     let new = form.mode == FormMode::New;
     let note = form.radius_note();
     // The rows are in three groups: the name, the radius, and the units.
-    let slider = PANEL_ROW + widgets::TICK_NAMES;
-    let mut height = ROW + 3.0 * PANEL_ROW + slider + 2.0 * GROUP_GAP + BOTTOM;
+    let slider = panel_row() + widgets::TICK_NAMES;
+    let mut height = ROW + 3.0 * panel_row() + slider + 2.0 * GROUP_GAP + BOTTOM;
     if note.is_some() {
         height += NOTE;
     }
     if new {
-        height += BUTTON_GAP + PANEL_ROW;
+        height += BUTTON_GAP + panel_row();
     }
     // The row of the location is a fourth group.
     let locations = state.projects.available();
     let locations = if new { locations } else { Vec::new() };
     if !locations.is_empty() {
-        height += GROUP_GAP + PANEL_ROW;
+        height += GROUP_GAP + panel_row();
     }
     let screen = rects.screen;
     // On a partially folded device, the form is in one part of the canvas.

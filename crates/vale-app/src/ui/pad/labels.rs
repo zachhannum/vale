@@ -18,7 +18,7 @@ use super::label_text;
 use super::list::{self, ListState};
 use super::number::Number;
 use super::text_style::{self, TextEdit, TextEvent, TextSpec};
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls, panel_row};
 use super::{Head, PageButtons, PageParts, Panel, theme};
 use crate::fonts;
 use crate::ui::atlas::{ClassColor, ClassPage, ClassSegment};
@@ -1797,8 +1797,10 @@ fn short_field_row(
     (name, label): (&str, &str),
     text: &mut String,
 ) -> egui::Response {
-    let (row, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), egui::Sense::hover());
+    let (row, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), panel_row()),
+        egui::Sense::hover(),
+    );
     let at = pos2(row.left(), row.center().y);
     (ui.painter()).text(
         at,
@@ -1823,8 +1825,10 @@ fn segment_row(
     choices: &[&str],
     active: usize,
 ) -> Option<usize> {
-    let (row, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), egui::Sense::hover());
+    let (row, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), panel_row()),
+        egui::Sense::hover(),
+    );
     let at = pos2(row.left(), row.center().y);
     (ui.painter()).text(
         at,

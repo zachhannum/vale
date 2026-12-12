@@ -86,7 +86,7 @@ use geometry::{
 };
 use icons::Icon;
 use number::{Number, Scale};
-use widgets::{BODY_PAD, Controls, PANEL_ROW};
+use widgets::{BODY_PAD, Controls, panel_row};
 
 /// The tool that moves and zooms the view, in both workspaces.
 pub const PAN: &str = "Pan";
@@ -1990,7 +1990,7 @@ fn merge_menu(
         .fold(0.0, f32::max);
     let screen = rects.screen.shrink(PAD);
     let width = (widest + 2.0 * widgets::BODY_PAD + 16.0).clamp(220.0, 360.0);
-    let height = 2.0 * widgets::menu_inset().y + (choices.len() + 1) as f32 * widgets::PANEL_ROW;
+    let height = 2.0 * widgets::menu_inset().y + (choices.len() + 1) as f32 * widgets::panel_row();
     // In the row layout, the list is above its cell.
     let rect = if rects.row {
         let height = height.min(cell.top() - 8.0 - rects.column_top);
@@ -2028,7 +2028,7 @@ fn merge_menu(
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             let (title, _) = ui.allocate_exact_size(
-                vec2(inner.width(), widgets::PANEL_ROW),
+                vec2(inner.width(), widgets::panel_row()),
                 egui::Sense::hover(),
             );
             ui.painter().text(
@@ -3123,6 +3123,7 @@ fn brush_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) 
     let globe = &state.globe;
     let draws = globe.brushing() || globe.stroking() || globe.placing();
     if state.workspace == Workspace::Globe && draws {
+        widgets::group_break(ui);
         let mut on = state.finger_paints();
         if widgets::switch_row(ui, controls, FINGER_PAINT, FINGER_PAINT, &mut on) {
             state.tools.finger_paints = Some(on);
@@ -3214,6 +3215,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             row(ui, controls, state, slider);
         }
     }
+    widgets::group_break(ui);
     match mode {
         Mode::OceanRidge => {
             let brush = &mut state.globe.brush;
@@ -3546,6 +3548,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             .nice();
         apply(number.stepper(ui, controls), &mut brush.talus_deg);
     }
+    widgets::group_break(ui);
     let range = brush.value_range;
     for (label, name, on, value) in [
         (
@@ -4324,7 +4327,7 @@ fn add_menu(
         vec2(PICK_WIDTH, height.min(room))
     } else {
         let rows = 4 + NEW_LAYERS.len() + usize::from(import);
-        let height = 2.0 * widgets::menu_inset().y + 2.0 * MENU_HEADING + rows as f32 * PANEL_ROW;
+        let height = 2.0 * widgets::menu_inset().y + 2.0 * MENU_HEADING + rows as f32 * panel_row();
         vec2(ADD_WIDTH, height)
     };
     let pane = state.pad.panels.iter().find(|(p, _)| *p == Panel::Layers);
@@ -4860,7 +4863,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
         slot = if spinner { lead + BODY_PAD } else { 0.0 };
     }
     let button = HELD_BUTTON.min((room - width(slot, 0.0)) / count).floor();
-    let size = vec2(width(slot, button), PANEL_ROW + 2.0 * PAD);
+    let size = vec2(width(slot, button), panel_row() + 2.0 * PAD);
     let rect = canvas_card_rect(state, rects, size);
     let mut clicked = None;
     // The card grows from the place where the pen left the canvas.
@@ -4894,7 +4897,8 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
             }
             for (i, &(name, fill)) in buttons.iter().enumerate() {
                 let x = rect.left() + slot + PAD + i as f32 * (button + PAD);
-                let place = Rect::from_min_size(pos2(x, rect.top() + PAD), vec2(button, PANEL_ROW));
+                let place =
+                    Rect::from_min_size(pos2(x, rect.top() + PAD), vec2(button, panel_row()));
                 let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
                 if widgets::button_row_in(&mut ui, controls, name, true, fill).clicked() {
                     clicked = Some(name);
@@ -4988,7 +4992,7 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     };
     let size = vec2(
         lead + text_width + bar + 2.0 * BODY_PAD + button,
-        PANEL_ROW + 2.0 * PAD,
+        panel_row() + 2.0 * PAD,
     );
     let rect = canvas_card_rect(state, rects, size);
     let hold = ctx
@@ -5030,7 +5034,7 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
             if cancel {
                 let x = rect.right() - PAD - HELD_BUTTON;
                 let place =
-                    Rect::from_min_size(pos2(x, rect.top() + PAD), vec2(HELD_BUTTON, PANEL_ROW));
+                    Rect::from_min_size(pos2(x, rect.top() + PAD), vec2(HELD_BUTTON, panel_row()));
                 let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
                 let name = panels::CANCEL_FINISH;
                 canceled =
@@ -5046,7 +5050,7 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
 /// The workspace menu of the compact layout: the two workspaces, the Worlds
 /// row, and the Export row.
 fn menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
-    let height = 2.0 * widgets::menu_inset().y + 4.0 * PANEL_ROW + 3.0 * 13.0;
+    let height = 2.0 * widgets::menu_inset().y + 4.0 * panel_row() + 3.0 * 13.0;
     let size = vec2(geometry::MENU_WIDTH, height);
     let rect = Rect::from_min_size(rects.menu, size);
     state.pad.menu_rect = Some(rect);
@@ -5149,7 +5153,7 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     let Some(worlds) = state.pad.worlds.take() else {
         return;
     };
-    let shown = worlds.len().min(WORLD_ROWS) as f32 * PANEL_ROW;
+    let shown = worlds.len().min(WORLD_ROWS) as f32 * panel_row();
     let rule_height = if worlds.is_empty() { 0.0 } else { 13.0 };
     let width = geometry::WORLDS_WIDTH.min(rects.screen.width() - 2.0 * geometry::MARGIN);
     // The row of the start screen needs a folder of projects, and the Save
@@ -5164,7 +5168,7 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     };
     let size = vec2(
         width,
-        2.0 * widgets::menu_inset().y + shown + rule_height + rows * PANEL_ROW,
+        2.0 * widgets::menu_inset().y + shown + rule_height + rows * panel_row(),
     );
     let rect = Rect::from_min_size(rects.menu, size);
     let room = Rect::from_x_y_ranges(rects.screen.x_range(), rects.menu.y..=rects.panel_bottom);

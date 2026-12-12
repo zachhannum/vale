@@ -12,7 +12,7 @@ use super::icons::{self, Icon};
 use super::motion;
 use super::number::speed;
 use super::theme;
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls, panel_row};
 use crate::ui::elevation::{self, SNAPS};
 use crate::ui::gradient::{self, band_row};
 use crate::world;
@@ -287,7 +287,7 @@ pub fn legend(
 ) -> Legend {
     let count = bands.colors().len();
     let shown = shown.start.min(count)..shown.end.min(count);
-    let size = vec2(ui.available_width(), PANEL_ROW * shown.len() as f32);
+    let size = vec2(ui.available_width(), panel_row() * shown.len() as f32);
     let (rows, _) = ui.allocate_exact_size(size, Sense::hover());
     if selected.is_some_and(|i| !shown.contains(&i)) {
         *selected = None;
@@ -297,8 +297,8 @@ pub fn legend(
         .filter(|_| selected.is_some())
         .map(|m| m & bits(&shown));
     let row_rect = |i: usize| {
-        let top = rows.top() + (shown.end - 1 - i) as f32 * PANEL_ROW;
-        Rect::from_min_size(pos2(rows.left(), top), vec2(rows.width(), PANEL_ROW))
+        let top = rows.top() + (shown.end - 1 - i) as f32 * panel_row();
+        Rect::from_min_size(pos2(rows.left(), top), vec2(rows.width(), panel_row()))
     };
     let row_of: Vec<Rect> = (0..count)
         .map(|i| match shown.contains(&i) {

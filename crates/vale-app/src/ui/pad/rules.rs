@@ -17,7 +17,7 @@ use super::furniture::{ANGLE, LINE_COLOR, LINE_WIDTH, fill_kind_rows};
 use super::geometry::TOUCH;
 use super::number::Number;
 use super::raster::{self, heading};
-use super::widgets::{self, Controls, Keys, PANEL_ROW};
+use super::widgets::{self, Controls, Keys};
 use super::{Icon, Page, filter, list, theme};
 use crate::document::Document;
 use crate::globe::symbol::paint_symbol;
@@ -165,7 +165,7 @@ const TINT_GRAY: Color = Color::rgb(60, 60, 60);
 /// The side of the preview of a symbol in its row.
 const PREVIEW: f32 = 30.0;
 /// The height of the keypad of the scale fields.
-const KEYPAD: f32 = 4.0 * PANEL_ROW;
+const KEYPAD: f32 = 4.0 * widgets::PANEL_ROW;
 /// The longest filter text that the row of a rule shows, in characters.
 const ROW_FILTER: usize = 18;
 

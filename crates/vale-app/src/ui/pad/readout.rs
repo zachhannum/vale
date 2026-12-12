@@ -9,7 +9,7 @@ use vale_sphere::{ProjectionKind, ProjectionSpec};
 use super::geometry::{self, PAD, ROW, Rects, TOUCH};
 use super::icons::{self, Icon};
 use super::list;
-use super::widgets::{self, BODY_PAD, Controls, PANEL_ROW};
+use super::widgets::{self, BODY_PAD, Controls, panel_row};
 use super::{DIVIDER, GRATICULE, PROJECTION, RECENTER, RESET, VIEW, VIEWS, theme};
 use crate::globe::WorldView;
 use crate::ui::{AppState, SaveMark, Workspace};
@@ -373,7 +373,7 @@ pub(super) fn view_menu(
         return;
     }
     let rows = if flat { 4.0 } else { 1.0 };
-    let height = 2.0 * widgets::menu_inset().y + TABS + rows * PANEL_ROW;
+    let height = 2.0 * widgets::menu_inset().y + TABS + rows * panel_row();
     let screen = rects.screen.shrink(geometry::PANEL_GAP);
     // On a compact screen, the popover is below the top row, at the right
     // end of the actions card, as wide as the margins allow.
@@ -397,7 +397,7 @@ pub(super) fn view_menu(
             let kinds = ProjectionKind::ALL.len() as f32;
             let size = vec2(
                 geometry::MENU_WIDTH,
-                2.0 * widgets::menu_inset().y + kinds * PANEL_ROW,
+                2.0 * widgets::menu_inset().y + kinds * panel_row(),
             );
             let side = menu.right() + geometry::PANEL_GAP;
             let left = if side + size.x <= screen.right() {

@@ -8,7 +8,7 @@ use eframe::egui::{self, Align2, FontId, Order, Rect, pos2, vec2};
 
 use super::geometry::{self, Bands, GAP, Input, MARGIN, PAD, ROW, TOUCH};
 use super::icons::Icon;
-use super::widgets::{self, BODY_PAD, Controls, PANEL_ROW};
+use super::widgets::{self, BODY_PAD, Controls, panel_row};
 use super::{HOLD_SLOP, HOLD_TIME, rule, theme};
 use crate::files::Availability;
 use crate::projects::Entry;
@@ -383,7 +383,7 @@ fn actions_menu(
     let rule_height = if readable { 13.0 } else { 0.0 };
     let size = vec2(
         MENU_WIDTH,
-        2.0 * widgets::menu_inset().y + rows * PANEL_ROW + rule_height,
+        2.0 * widgets::menu_inset().y + rows * panel_row() + rule_height,
     );
     // The menu opens below the button or the card, or above it near the
     // bottom of the screen.
@@ -465,7 +465,7 @@ fn dialog(
             name,
             focused,
         } => {
-            let height = ROW + PANEL_ROW + 14.0 + PANEL_ROW + 16.0;
+            let height = ROW + panel_row() + 14.0 + panel_row() + 16.0;
             let top = screen.top() + bands.top + MARGIN + ROW + GAP;
             let rect = Rect::from_min_size(pos2(left, top), vec2(width, height));
             card_above(ctx, "pad-project-dialog", rect, None, |ui| {
@@ -495,7 +495,7 @@ fn dialog(
             let wrap = width - 2.0 * BODY_PAD;
             let lines = ctx.fonts_mut(|f| f.layout(text.clone(), font, theme::mute(), wrap));
             let text_height = lines.size().y + 18.0;
-            let height = ROW + text_height + PANEL_ROW + 16.0;
+            let height = ROW + text_height + panel_row() + 16.0;
             let most = screen.height() - bands.top - bands.bottom - 2.0 * MARGIN;
             let height = height.min(most);
             let top = (screen.center().y - height / 2.0).max(screen.top() + bands.top);
@@ -507,7 +507,7 @@ fn dialog(
                 let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
                 let ui = &mut ui;
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                let room = height - ROW - PANEL_ROW - 16.0;
+                let room = height - ROW - panel_row() - 16.0;
                 egui::ScrollArea::vertical()
                     .max_height(room)
                     .min_scrolled_height(room)
@@ -529,7 +529,7 @@ fn dialog(
         } => {
             let buttons = version_buttons(*modified, others, true);
             let text_height = 66.0;
-            let rows = buttons.len() as f32 * (PANEL_ROW + VERSION_GAP);
+            let rows = buttons.len() as f32 * (panel_row() + VERSION_GAP);
             let height = ROW + text_height + rows + 16.0;
             let most = screen.height() - bands.top - bands.bottom - 2.0 * MARGIN;
             let height = height.min(most);
@@ -566,7 +566,7 @@ fn dialog(
             // The changes wait for an answer, so the dialog has no close.
             close = false;
             let text_height = 66.0;
-            let height = ROW + text_height + 2.0 * (PANEL_ROW + VERSION_GAP) + 16.0;
+            let height = ROW + text_height + 2.0 * (panel_row() + VERSION_GAP) + 16.0;
             let top = (screen.center().y - height / 2.0).max(screen.top() + bands.top);
             let rect = Rect::from_min_size(pos2(left, top), vec2(width, height));
             card_above(ctx, "pad-project-dialog", rect, None, |ui| {
@@ -604,7 +604,7 @@ fn dialog(
             let text =
                 format!("\"{name}\" and its undo history will be deleted. This cannot be undone.");
             let text_height = 66.0;
-            let height = ROW + text_height + PANEL_ROW + 16.0;
+            let height = ROW + text_height + panel_row() + 16.0;
             let top = (screen.center().y - height / 2.0).max(screen.top() + bands.top);
             let rect = Rect::from_min_size(pos2(left, top), vec2(width, height));
             card_above(ctx, "pad-project-dialog", rect, None, |ui| {

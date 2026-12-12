@@ -12,7 +12,7 @@ use vale_style::expr::{Category, FUNCTIONS, Function, Stat};
 use super::geometry::TOUCH;
 use super::popover;
 use super::theme;
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls, panel_row};
 use crate::ui::expr_help::{ExprHelp, page_label};
 use crate::ui::token_field::paint::{BAD, FUNCTION_TEXT};
 
@@ -123,7 +123,7 @@ pub fn contents(
 /// The title row of the popover: the name of the field, and its type and
 /// its value in the feature of the preview.
 fn header(ui: &mut egui::Ui, chip: &Chip, help: &ExprHelp) {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let y = row.center().y + 2.0;
     let name_font = theme::font(16.0);
     let painter = ui.painter();
@@ -163,7 +163,7 @@ fn header(ui: &mut egui::Ui, chip: &Chip, help: &ExprHelp) {
 
 /// A row with a back button and the name of the page.
 fn back_row(ui: &mut egui::Ui, controls: &mut Controls, title: &str) -> bool {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let button = Rect::from_min_size(
         pos2(row.left() - 8.0, row.center().y - TOUCH / 2.0),
         vec2(TOUCH, TOUCH),
@@ -191,7 +191,7 @@ fn back_row(ui: &mut egui::Ui, controls: &mut Controls, title: &str) -> bool {
 /// A row with a text in a color that does one thing when the user taps it.
 fn action_row(ui: &mut egui::Ui, controls: &mut Controls, name: &str, color: Color32) -> bool {
     popover::divider(ui);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let resp = widgets::hit(ui, controls, row, name, Sense::click(), true, None);
     if resp.is_pointer_button_down_on() {
         let back = row.expand2(vec2(popover::PAD, 0.0));
@@ -211,7 +211,7 @@ fn places_row(
     places: Option<i32>,
 ) -> Option<Option<i32>> {
     popover::divider(ui);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let painter = ui.painter();
     painter.text(
         pos2(row.left(), row.center().y),
@@ -280,7 +280,7 @@ fn segments_row(
     active: usize,
 ) -> Option<usize> {
     popover::divider(ui);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let at = pos2(row.left(), row.center().y);
     (ui.painter()).text(
         at,
@@ -401,7 +401,7 @@ fn segment_row(
     active: usize,
 ) -> Option<usize> {
     popover::divider(ui);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let at = pos2(row.left(), row.center().y);
     ui.painter().text(
         at,
@@ -424,7 +424,7 @@ pub fn page_contents(
     (name, options): (&'static str, &[String]),
     help: &ExprHelp,
 ) -> Option<Action> {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let y = row.center().y + 2.0;
     let piece = Piece::Page {
         name,
@@ -533,7 +533,7 @@ fn empty_page(
         }
     }
     let scroll = egui::ScrollArea::vertical()
-        .max_height(5.0 * PANEL_ROW)
+        .max_height(5.0 * panel_row())
         .id_salt("pad-chip-empty");
     scroll.show(ui, |ui| {
         let others: Vec<&String> = (help.fields.iter())

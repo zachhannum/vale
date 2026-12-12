@@ -90,7 +90,7 @@ fn pressed_outside(ctx: &egui::Context, state: &AppState, cards: &[Rect]) -> boo
 
 /// The height of a card with `items`.
 fn items_height(items: &[Item]) -> f32 {
-    let row = widgets::panel_row();
+    let row = vale_shell::pad::metrics::row();
     let inset = widgets::menu_inset();
     let dividers = items.iter().filter(|i| **i == Item::Divider).count() as f32;
     2.0 * inset.y + (items.len() as f32 - dividers) * row + dividers * DIVIDER
@@ -116,7 +116,7 @@ pub fn show_world(ctx: &egui::Context, state: &mut AppState, origin: Pos2) {
 /// Shows the menus with the top-left corner at `origin`. A press outside
 /// the menus closes them, and a click on an item runs its command.
 pub fn show(ctx: &egui::Context, state: &mut AppState, origin: Pos2) {
-    let row = widgets::panel_row();
+    let row = vale_shell::pad::metrics::row();
     let inset = widgets::menu_inset();
     let backdrop = state.globe.backdrop();
     let mut controls = Controls::default();

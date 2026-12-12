@@ -93,9 +93,12 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, panel: PanelId, rect: Rect)
     if folds(state, panel) {
         return;
     }
-    let inner = rect.shrink2(egui::vec2(8.0, 4.0));
+    let on = grouped(panel);
+    ui.ctx().data_mut(|d| d.insert_temp(grouped_id(), on));
+    let clip = rect.shrink2(egui::vec2(8.0, 4.0));
+    let inner = clip.shrink2(egui::vec2(if on { GROUP_PAD } else { 0.0 }, 0.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-    child.set_clip_rect(inner.intersect(ui.clip_rect()));
+    child.set_clip_rect(clip.intersect(ui.clip_rect()));
     draw(&mut child, state, panel);
 }
 
@@ -170,7 +173,9 @@ fn layer_tab(ui: &mut egui::Ui, state: &mut AppState, part: LayerPart) {
         .id_salt(("desk_layer_tab", part == LayerPart::Style))
         .auto_shrink(false)
         .show(ui, |ui| {
-            pad::layer_part(ui, state, &mut controls, layer, part);
+            cards(ui, |ui| {
+                pad::layer_part(ui, state, &mut controls, layer, part)
+            });
         });
     state.desk.panels.controls = controls;
 }
@@ -190,7 +195,9 @@ fn pad_panel(ui: &mut egui::Ui, state: &mut AppState, panel: Panel) {
     egui::ScrollArea::vertical()
         .id_salt(("desk_panel", head.key))
         .auto_shrink(false)
-        .show(ui, |ui| state.body(ui, &mut controls, &mut head));
+        .show(ui, |ui| {
+            cards(ui, |ui| state.body(ui, &mut controls, &mut head))
+        });
     state.desk.panels.controls = controls;
 }
 
@@ -198,4 +205,44 @@ fn pad_panel(ui: &mut egui::Ui, state: &mut AppState, panel: Panel) {
 fn take_controls(ui: &egui::Ui, state: &mut AppState) -> Controls {
     begin(ui, state);
     std::mem::take(&mut state.desk.panels.controls)
+}
+
+/// The space between the edge of the card of a group and its rows.
+const GROUP_PAD: f32 = 12.0;
+
+/// True if the rows of the panel sit on the cards of their groups.
+fn grouped(panel: PanelId) -> bool {
+    !matches!(
+        panel,
+        PanelId::Layers | PanelId::Pages | PanelId::Attributes | PanelId::Table
+    )
+}
+
+fn grouped_id() -> egui::Id {
+    egui::Id::new("desk_grouped")
+}
+
+/// Draws `draw`, and paints a card behind each group of its rows, with a
+/// line between the rows.
+pub(super) fn cards(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui)) {
+    if !ui.ctx().data(|d| d.get_temp(grouped_id())).unwrap_or(false) {
+        draw(ui);
+        return;
+    }
+    let slot = ui.painter().add(egui::Shape::Noop);
+    widgets::begin_groups(ui);
+    draw(ui);
+    let mut shapes = Vec::new();
+    for group in widgets::end_groups(ui.ctx()) {
+        let all = group.iter().fold(Rect::NOTHING, |a, r| a.union(*r));
+        let card = all.expand2(egui::vec2(GROUP_PAD, 0.0));
+        shapes.push(egui::Shape::rect_filled(card, CARD_RADIUS, theme::field()));
+        for row in &group[1..] {
+            let y = row.top();
+            let line = [egui::pos2(card.left(), y), egui::pos2(card.right(), y)];
+            let stroke = egui::Stroke::new(1.0, theme::divider());
+            shapes.push(egui::Shape::line_segment(line, stroke));
+        }
+    }
+    ui.painter().set(slot, egui::Shape::Vec(shapes));
 }

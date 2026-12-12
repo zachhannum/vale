@@ -31,6 +31,100 @@ pub const PANEL_ROW: f32 = 48.0;
 pub fn panel_row() -> f32 {
     match metrics::density() {
         Density::Pad => PANEL_ROW,
+        Density::Desk => DESK_ROW,
+    }
+}
+
+/// The height of a row of a panel in the desktop layout.
+pub const DESK_ROW: f32 = 34.0;
+
+/// The height of a slider row in a panel at the density.
+pub fn slider_height() -> f32 {
+    match metrics::density() {
+        Density::Pad => PANEL_ROW,
+        Density::Desk => 36.0,
+    }
+}
+
+/// The space between two groups of rows in the desktop layout.
+pub const GROUP_GAP: f32 = 10.0;
+
+/// The rows of a panel since `begin_groups`, and the layer that draws them.
+#[derive(Clone, Default)]
+struct Groups {
+    layer: Option<egui::LayerId>,
+    rows: Vec<Rect>,
+}
+
+fn groups_id() -> egui::Id {
+    egui::Id::new("pad_groups")
+}
+
+/// Starts to collect the rows that the layer of `ui` draws, for the cards
+/// of `end_groups`.
+pub fn begin_groups(ui: &egui::Ui) {
+    let groups = Groups {
+        layer: Some(ui.layer_id()),
+        rows: Vec::new(),
+    };
+    ui.ctx().data_mut(|d| d.insert_temp(groups_id(), groups));
+}
+
+/// Adds a row to the groups, if `begin_groups` collects the rows of its
+/// layer.
+pub fn note_row(ui: &egui::Ui, rect: Rect) {
+    ui.ctx().data_mut(|d| {
+        let groups = d.get_temp_mut_or_default::<Groups>(groups_id());
+        if groups.layer == Some(ui.layer_id()) {
+            groups.rows.push(rect);
+        }
+    });
+}
+
+/// Stops to collect the rows, and returns each group: the rows that touch,
+/// one below the other.
+pub fn end_groups(ctx: &egui::Context) -> Vec<Vec<Rect>> {
+    let groups = ctx.data_mut(|d| d.remove_temp::<Groups>(groups_id()));
+    let mut out: Vec<Vec<Rect>> = Vec::new();
+    for row in groups.map(|g| g.rows).unwrap_or_default() {
+        match out.last_mut() {
+            Some(last)
+                if last
+                    .last()
+                    .is_some_and(|r| (row.top() - r.bottom()).abs() < 1.0) =>
+            {
+                last.push(row);
+            }
+            _ => out.push(vec![row]),
+        }
+    }
+    out
+}
+
+/// Ends a group of rows: a gap in the desktop layout, and nothing on the
+/// iPad.
+pub fn group_break(ui: &mut egui::Ui) {
+    if metrics::density() == Density::Desk {
+        ui.add_space(GROUP_GAP);
+    }
+}
+
+/// Allocates a row of a panel the width of `ui`, and adds it to the groups.
+pub fn row_rect(ui: &mut egui::Ui) -> (Rect, Response) {
+    row_rect_of(ui, panel_row())
+}
+
+/// Allocates a row `height` high, and adds it to the groups.
+pub fn row_rect_of(ui: &mut egui::Ui, height: f32) -> (Rect, Response) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    note_row(ui, rect);
+    (rect, resp)
+}
+
+/// The height of a row of a list, such as the layers, at the density.
+pub fn list_row() -> f32 {
+    match metrics::density() {
+        Density::Pad => PANEL_ROW,
         Density::Desk => metrics::row(),
     }
 }
@@ -589,8 +683,7 @@ pub fn segment_row(
     (label, labels, names): (&str, &[&str], &[&str]),
     active: usize,
 ) -> Option<usize> {
-    let size = vec2(ui.available_width(), panel_row());
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, _) = row_rect(ui);
     let at = pos2(rect.left(), rect.center().y);
     ui.painter().text(
         at,
@@ -714,7 +807,7 @@ pub fn text_row_as(
     selected: bool,
     enabled: bool,
 ) -> Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), panel_row()), Sense::hover());
+    let (rect, _) = row_rect(ui);
     let resp = hit(
         ui,
         controls,
@@ -841,7 +934,7 @@ pub fn button_row_in(
     enabled: bool,
     fill: Color32,
 ) -> Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), panel_row()), Sense::hover());
+    let (rect, _) = row_rect(ui);
     let resp = hit(ui, controls, rect, name, Sense::click(), enabled, None);
     let start = press_start(ui);
     let back = rect.shrink(HIGHLIGHT_INSET);
@@ -1246,8 +1339,7 @@ pub fn switch_row_enabled(
     on: &mut bool,
     enabled: bool,
 ) -> bool {
-    let size = vec2(ui.available_width(), panel_row());
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, _) = row_rect(ui);
     let resp = hit(ui, controls, rect, name, Sense::click(), enabled, Some(*on));
     let changed = resp.clicked();
     if changed {

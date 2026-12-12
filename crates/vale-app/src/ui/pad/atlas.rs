@@ -17,7 +17,7 @@ use super::number::Number;
 use super::panes;
 use super::readout;
 use super::text_style;
-use super::widgets::{self, COPY, CUT, Controls, Keys, PANEL_ROW, PASTE, keypad_below};
+use super::widgets::{self, COPY, CUT, Controls, Keys, PASTE, keypad_below, panel_row};
 use super::{GRATICULE, Head, PageParts, Panel, WORKSPACES, WORLDS_ROW};
 use super::{NO_LAYERS, export_form_row, rule, theme, toggle_worlds, worlds_menu};
 use crate::atlas::{self as math, PAGE_PRESETS};
@@ -1029,7 +1029,7 @@ fn workspace_menu(
     let rules = if compact { 2.0 } else { 0.0 };
     let size = vec2(
         geometry::MENU_WIDTH,
-        2.0 * widgets::menu_inset().y + rows * PANEL_ROW + rules * 13.0,
+        2.0 * widgets::menu_inset().y + rows * panel_row() + rules * 13.0,
     );
     let rect = Rect::from_min_size(rects.menu, size);
     state.pad.menu_rect = Some(rect);

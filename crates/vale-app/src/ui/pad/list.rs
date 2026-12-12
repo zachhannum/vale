@@ -18,7 +18,7 @@ use super::geometry::TOUCH;
 use super::icons::{self, Icon};
 use super::motion;
 use super::theme;
-use super::widgets::{self, Controls, DELETE_WIDTH, HIGHLIGHT_INSET, ICON, PANEL_ROW, RENAME};
+use super::widgets::{self, Controls, DELETE_WIDTH, HIGHLIGHT_INSET, ICON, RENAME};
 
 pub use super::selectable::{DESELECT_ALL, SELECT_ALL};
 
@@ -200,7 +200,7 @@ impl<K> Row<K> {
             enabled: true,
             trailing: 0.0,
             leading: 0.0,
-            height: PANEL_ROW,
+            height: widgets::list_row(),
         }
     }
 
@@ -343,7 +343,7 @@ where
     let size = vec2(ui.available_width(), rows.iter().map(|r| r.height).sum());
     let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     // The rows of a list that reorders have one height.
-    let pitch = rows.first().map_or(PANEL_ROW, |r| r.height);
+    let pitch = rows.first().map_or(widgets::list_row(), |r| r.height);
     let slot = |top: f32| Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), pitch));
     // Each row moves to its place on a spring, as after a reorder.
     let (list_id, ctx) = (ui.id(), ui.ctx().clone());

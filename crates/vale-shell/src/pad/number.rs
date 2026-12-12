@@ -8,7 +8,7 @@ use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, pos2, vec2};
 
 use super::metrics;
 use super::theme;
-use super::widgets::{Controls, GLASS_TIME, backdrop, fade, glass_knob, hit, panel_row, push};
+use super::widgets::{Controls, GLASS_TIME, backdrop, fade, glass_knob, hit, push, slider_height};
 
 /// The height of the back of a stepper.
 const HEIGHT: f32 = 36.0;
@@ -144,13 +144,13 @@ pub fn slider_row(
     range: RangeInclusive<f64>,
     text: &str,
 ) -> SliderResponse {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), panel_row()), Sense::hover());
+    let (row, _) = super::widgets::row_rect_of(ui, slider_height());
     let y = row.center().y;
     let start = row.left() + label_text(ui, row, label, true);
     let end = row.right() - VALUE_WIDTH - 8.0;
     let body = Rect::from_min_max(
-        pos2(start, y - panel_row() / 2.0),
-        pos2(end.max(start + metrics::touch()), y + panel_row() / 2.0),
+        pos2(start, y - slider_height() / 2.0),
+        pos2(end.max(start + metrics::touch()), y + slider_height() / 2.0),
     );
     let resp = ui.interact(body, ui.id().with(label), Sense::click_and_drag());
     let (lo, hi) = (*range.start(), *range.end());
@@ -350,7 +350,7 @@ pub fn stepper_row(
     range: RangeInclusive<f64>,
     text: &str,
 ) -> bool {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), panel_row()), Sense::hover());
+    let (row, _) = super::widgets::row_rect_of(ui, slider_height());
     let y = row.center().y;
     label_text(ui, row, label, true);
     let whole = Rect::from_min_max(
@@ -641,7 +641,7 @@ fn knob_at(ui: &egui::Ui, id: egui::Id, track: Rect, at: f32, vertical: bool, t:
     if t < 1.0 {
         painter.add(egui::Shape::convex_polygon(
             shape.clone(),
-            theme::text_color().gamma_multiply(1.0 - t),
+            theme::knob().gamma_multiply(1.0 - t),
             egui::Stroke::NONE,
         ));
     }

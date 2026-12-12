@@ -220,11 +220,13 @@ pub fn frame_panel(ui: &mut egui::Ui, state: &mut AppState) {
     egui::ScrollArea::vertical()
         .id_salt("desk_frame")
         .auto_shrink([false, true])
-        .show(ui, |ui| match state.atlas.tab {
-            FrameTab::Frame => frame_rows(ui, state, &mut controls, id),
-            FrameTab::Projection => pad::projection_tab(ui, state, &mut controls, id),
-            FrameTab::Layers => pad::layers_tab(ui, state, &mut controls, id),
-            FrameTab::Labels => crate::ui::pad::labels::tab(ui, state, &mut controls, id),
+        .show(ui, |ui| {
+            super::panels::cards(ui, |ui| match state.atlas.tab {
+                FrameTab::Frame => frame_rows(ui, state, &mut controls, id),
+                FrameTab::Projection => pad::projection_tab(ui, state, &mut controls, id),
+                FrameTab::Layers => pad::layers_tab(ui, state, &mut controls, id),
+                FrameTab::Labels => crate::ui::pad::labels::tab(ui, state, &mut controls, id),
+            })
         });
 }
 

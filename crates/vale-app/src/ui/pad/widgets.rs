@@ -419,7 +419,7 @@ pub fn eye_row(
     name: &str,
     shown: bool,
 ) -> bool {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (rect, _) = row_rect(ui);
     let center = pos2(rect.right() + 8.0 - TOUCH / 2.0, rect.center().y);
     let eye = Rect::from_center_size(center, vec2(TOUCH, TOUCH));
     let painter = ui.painter();
@@ -675,7 +675,7 @@ pub fn compass_row(
     degrees: &mut f32,
 ) -> bool {
     let width = ui.available_width();
-    let (line, _) = ui.allocate_exact_size(vec2(width, PANEL_ROW), Sense::hover());
+    let (line, _) = ui.allocate_exact_size(vec2(width, panel_row()), Sense::hover());
     let at = pos2(line.left(), line.center().y);
     ui.painter().text(
         at,
@@ -785,7 +785,7 @@ pub fn option_row(
     lines: &[String],
     on: bool,
 ) -> Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (rect, _) = row_rect(ui);
     let resp = hit(ui, controls, rect, name, Sense::click(), true, Some(on));
     if on || resp.is_pointer_button_down_on() {
         let back = rect.shrink2(vec2(0.0, HIGHLIGHT_INSET));
@@ -883,7 +883,7 @@ fn form_row(ui: &mut egui::Ui, label: &str) -> Rect {
         ui.ctx().data_mut(|d| d.insert_temp(plain_rows_id(), rows));
         return Rect::from_min_max(pos2(rect.left() + FORM_LABEL, rect.top()), rect.max);
     }
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (rect, _) = row_rect(ui);
     let at = pos2(rect.left(), rect.center().y);
     ui.painter()
         .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
@@ -909,8 +909,7 @@ pub fn value_row(ui: &mut egui::Ui, label: &str, value: &str) {
 /// A row with a fact that the user cannot change: the label at the left
 /// and the value in the muted color at the right.
 pub fn detail_row(ui: &mut egui::Ui, label: &str, value: &str) {
-    let (rect, resp) =
-        ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (rect, resp) = row_rect(ui);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
     let painter = ui.painter().with_clip_rect(rect);
     let at = pos2(rect.left() + 2.0, rect.center().y);
@@ -1014,7 +1013,7 @@ pub fn choice_field(
     }
     let ctx = ui.ctx().clone();
     let rows = (choices.len() as f32).min(MENU_ROWS);
-    let size = vec2(row.width(), 2.0 * menu_inset().y + rows * PANEL_ROW);
+    let size = vec2(row.width(), 2.0 * menu_inset().y + rows * panel_row());
     let room = super::popover::room(&ctx, row);
     let below = row.bottom() + PAD;
     let y = if below + size.y <= room.bottom() {
@@ -1106,7 +1105,7 @@ pub fn text_area(
     lines: usize,
 ) -> Response {
     let line = ui.fonts_mut(|f| f.row_height(&theme::body()));
-    let height = (lines as f32 * line + 2.0 * 12.0).max(PANEL_ROW);
+    let height = (lines as f32 * line + 2.0 * 12.0).max(panel_row());
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let field = rect.shrink2(vec2(0.0, HIGHLIGHT_INSET));
     ui.painter()
@@ -1573,8 +1572,7 @@ pub fn key_field(
     let (field, right) = match keys {
         Keys::Hex => (form_row(ui, label), false),
         Keys::Number => {
-            let (rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+            let (rect, _) = row_rect(ui);
             let at = pos2(rect.left(), rect.center().y);
             ui.painter()
                 .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
@@ -1861,8 +1859,7 @@ pub fn choice_row_named(
         let at = pos2(top.left(), top.center().y);
         ui.painter()
             .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
-        let (row, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+        let (row, _) = row_rect(ui);
         Rect::from_center_size(row.center(), vec2(row.width(), TOUCH))
     };
     segmented_named_at(ui, controls, field, choices, names, active, |_| true)
@@ -2294,7 +2291,7 @@ pub fn value_field(
     text: &mut String,
     valid: bool,
 ) -> Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (rect, _) = row_rect(ui);
     let at = pos2(rect.left(), rect.center().y);
     ui.painter()
         .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
@@ -2389,7 +2386,7 @@ fn button_cells_in(
     fill: Color32,
     ink: Color32,
 ) -> Option<usize> {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = row_rect(ui);
     let width = row.width() / buttons.len().max(1) as f32;
     let mut tapped = None;
     for (i, (name, text)) in buttons.iter().enumerate() {

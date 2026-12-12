@@ -5404,7 +5404,7 @@ fn draw_wait(
             ui.put(below, egui::Label::new(hint).selectable(false));
         }
         let width = if pad { 280.0 } else { 200.0 };
-        let row = if pad { pad::widgets::PANEL_ROW } else { 24.0 };
+        let row = if pad { pad::widgets::panel_row() } else { 24.0 };
         let mut top = below.bottom() + gap;
         for (name, action) in buttons {
             let rect = egui::Rect::from_min_size(

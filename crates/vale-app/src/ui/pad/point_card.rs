@@ -6,7 +6,7 @@ use eframe::egui::{self, Align2, Order, Rect, Sense, pos2, vec2};
 
 use super::geometry::{GAP, MARGIN, PAD, ROW, Rects, TOUCH};
 use super::theme;
-use super::widgets::{self, BODY_PAD, Controls, PANEL_ROW};
+use super::widgets::{self, BODY_PAD, Controls, panel_row};
 use crate::ui::new_feature::keyboard_top;
 use crate::ui::{AppState, select};
 
@@ -54,7 +54,7 @@ pub fn show(
     // Before the first frame of the card, the height comes from the count
     // of the fields.
     let fields = state.selection_form.as_ref().map_or(0, |f| f.fields.len());
-    let guess = ROW + fields as f32 * (PANEL_ROW + 6.0) + 10.0;
+    let guess = ROW + fields as f32 * (panel_row() + 6.0) + 10.0;
     let bottom = rects
         .panel_bottom
         .min(keyboard_top(rects.screen) - POINT_ROOM);

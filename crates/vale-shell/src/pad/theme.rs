@@ -146,6 +146,11 @@ pub fn text_color() -> Color32 {
     pick3(TEXT, rgb(0xe8e7e2), rgb(0x1a1a1a))
 }
 
+/// The knob of a slider.
+pub fn knob() -> Color32 {
+    pick3(TEXT, Color32::WHITE, Color32::WHITE)
+}
+
 /// The color of a secondary text and of an icon that is not active.
 pub fn mute() -> Color32 {
     pick3(MUTE, rgb(0x9d9c94), rgb(0x6e6c68))

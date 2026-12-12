@@ -18,7 +18,7 @@ use super::label_text::{
     field_chips, keep_above,
 };
 use super::theme;
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls};
 use crate::ui::expr_help::{ExprHelp, ExprKind, NO_VALUE, ValueRange, range_text};
 use crate::ui::token_field::formula::{self, Completion, OPERATORS, op_label};
 use crate::ui::token_field::paint::{BAD, FUNCTION_TEXT, VARIABLE_TEXT, paint_glyph};
@@ -111,7 +111,7 @@ pub fn editor(
     }
     let mut edit = Edit::default();
 
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let at = pos2(row.left(), row.center().y);
     (ui.painter()).text(at, Align2::LEFT_CENTER, name, theme::body(), theme::mute());
     let views = [BLOCKS, CODE];
@@ -653,7 +653,7 @@ fn tray(
     ui.add_space(10.0);
     let top = ui.cursor().top();
     let tabs = [FIELDS, FUNCTIONS_TAB, OPERATORS_TAB];
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let w = widgets::small_segments_width(ui, &tabs);
     let seg = Rect::from_min_size(pos2(row.left(), row.center().y - 19.0), vec2(w, 38.0));
     if let Some(i) = widgets::small_segments(ui, controls, seg, &tabs, st.tab) {

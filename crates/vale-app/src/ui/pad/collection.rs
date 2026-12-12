@@ -8,7 +8,7 @@ use vale_store::{CollectionId, LayerId, MapId, Project};
 
 use super::geometry::TOUCH;
 use super::icons::{self, Icon};
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls};
 use super::{LayerRef, list, motion, popover, theme};
 use crate::ui::AppState;
 
@@ -400,7 +400,7 @@ pub(super) fn cards(
             let project = &state.doc.project;
             let above: f32 = (stack.iter().rev())
                 .take_while(|id| **id != lift.id)
-                .map(|id| PANEL_ROW + body_height(project, *id) * open)
+                .map(|id| widgets::list_row() + body_height(project, *id) * open)
                 .sum();
             let space = (finger(ui, lift) - lift.grab - top - above).max(0.0);
             motion::set(ui.ctx(), view.id(OFFSET), space);
@@ -425,7 +425,7 @@ fn body_height(project: &Project, id: CollectionId) -> f32 {
     let rows = project.collection(id).map_or(0, |c| c.layers.len());
     match (project.is_collapsed(id), rows) {
         (true, _) => 0.0,
-        (false, n) => n.max(1) as f32 * PANEL_ROW,
+        (false, n) => n.max(1) as f32 * widgets::list_row(),
     }
 }
 
@@ -479,7 +479,7 @@ fn restack(
             Some(list::Row {
                 label: header_name(&c.name),
                 select: false,
-                height: PANEL_ROW,
+                height: widgets::list_row(),
                 ..list::Row::new(c.id, c.name.clone())
             })
         })
@@ -493,7 +493,7 @@ fn restack(
     let top = ui.cursor().top();
     let finger = finger(ui, lift);
     let offset = *lift.offset.get_or_insert_with(|| {
-        let slot = top + from as f32 * PANEL_ROW;
+        let slot = top + from as f32 * widgets::list_row();
         (finger - lift.grab - slot).max(0.0)
     });
     cards_of(state, view).lift = Some(lift);
@@ -504,7 +504,7 @@ fn restack(
         pos2(area.left() + 8.0, area.top()),
         pos2(
             area.right() - 8.0,
-            area.top() + rows.len() as f32 * PANEL_ROW,
+            area.top() + rows.len() as f32 * widgets::list_row(),
         ),
     );
     let mut child = ui.new_child(
@@ -522,7 +522,7 @@ fn restack(
         // as a lifted layer row does.
         let pill = Rect::from_min_size(
             cell.rect.min - vec2(8.0, 0.0),
-            vec2(cell.rect.width() + 16.0, PANEL_ROW),
+            vec2(cell.rect.width() + 16.0, widgets::list_row()),
         );
         if cell.lifted {
             widgets::paint_lifted(&cell.painter, pill, theme::ROW_RADIUS);
@@ -575,10 +575,10 @@ fn card(
     let rows = card_rows_in(project, stack, id);
     let body = body_height(project, id);
     let shown = body * open;
-    let size = vec2(ui.available_width(), PANEL_ROW + shown);
+    let size = vec2(ui.available_width(), widgets::list_row() + shown);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let closed = collapsed || shown < 0.5;
-    let head = Rect::from_min_size(rect.min, vec2(rect.width(), PANEL_ROW));
+    let head = Rect::from_min_size(rect.min, vec2(rect.width(), widgets::list_row()));
     let removable = view == View::Globe || stack.len() > 1;
     header(ui, state, controls, view, (id, removable), head, &name);
     if closed {
