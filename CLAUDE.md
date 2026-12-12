@@ -176,7 +176,7 @@ A feature session keeps its context small on purpose.
 - Use one branch for each issue: `feat/<issue>-slug`, `fix/<issue>-slug`, or `chore/<issue>-slug`.
 - Write `Closes #N` in the PR description. Before you ask for review, make sure that each item of the "done when" list is true.
 - Do not wrap PR and issue bodies. Write one line for each paragraph and each list item, with blank lines between them. GitHub shows a single newline as a line break.
-- Before you push, run these commands for each crate that the change touches, and make sure that all three succeed. Replace `<crate>` with the name of the crate.
+- Before you push, run these commands for each crate that the change touches, and make sure that all three succeed. Replace `<crate>` with the name of the crate. A crate that the change touches has a changed file. Do not run these commands for a crate that only uses a changed crate, for example `isotherm-app` after a change to `vale-shell`. The smoke job of CI tests that crate.
 
   ```sh
   cargo fmt --all --check
