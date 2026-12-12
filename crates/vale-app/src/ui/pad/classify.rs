@@ -8,7 +8,8 @@ use vale_style::expr::{Expr, field_ref};
 
 use super::Page;
 use super::number::Number;
-use super::raster::{heading, note, ramp_row};
+use super::raster::{note, ramp_row};
+use super::widgets::heading;
 use super::rules::{CIRCLE_SIZES, WIDTHS};
 use super::value;
 use super::widgets::{self, Controls};

@@ -7,7 +7,7 @@ use vale_store::{Field, FieldType, LayerId, Value};
 use super::geometry::TOUCH;
 use super::icons::{self, Icon};
 use super::widgets::{self, Controls, ICON};
-use super::{Page, list, raster, theme};
+use super::{Page, list, theme};
 use crate::ui::AppState;
 use crate::ui::new_feature::can_take_focus;
 
@@ -86,7 +86,7 @@ pub fn list(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id
             ..list::Row::new((id, i), name.clone())
         })
         .collect();
-    raster::heading(ui, FIELDS);
+    widgets::heading(ui, FIELDS);
     let renamed = state.pad.field_list.rename.as_ref().map(|r| r.0.1);
     let valid = |name: &str| {
         let name = name.trim();
@@ -190,7 +190,7 @@ pub fn selection_action(state: &mut AppState, id: LayerId, name: &'static str) {
 
 /// One option row for each type. Returns the type that the user chose.
 fn type_rows(ui: &mut egui::Ui, controls: &mut Controls, kind: FieldType) -> Option<FieldType> {
-    raster::heading(ui, "Type");
+    widgets::heading(ui, "Type");
     let mut chosen = None;
     for option in FieldType::ALL {
         let label = option.label();

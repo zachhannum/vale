@@ -7,7 +7,7 @@ use vale_style::{LabelClass, LabelStyle};
 use super::Page;
 use super::label_text::{self, LABEL_TEXT};
 use super::note_text;
-use super::raster::heading;
+use super::widgets::heading;
 use super::widgets::{self, Controls};
 use crate::fonts::{self, DEFAULT_FAMILY};
 use crate::ui::expr_help::ExprHelp;

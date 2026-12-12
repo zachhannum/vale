@@ -1196,12 +1196,12 @@ fn zones_page(
     (_, map, layer, i): ClassAt,
     class: &LabelClass,
 ) {
-    super::raster::heading(ui, INSIDE);
+    widgets::heading(ui, INSIDE);
     if let Some(k) = zone_grid(ui, controls, true, &class.zones_inside) {
         let rank = next_rank(class.zones_inside[k]);
         state.label_class_step(map, layer, i, |c| c.zones_inside[k] = rank);
     }
-    super::raster::heading(ui, OUTSIDE);
+    widgets::heading(ui, OUTSIDE);
     if let Some(k) = zone_grid(ui, controls, false, &class.zones_outside) {
         let rank = next_rank(class.zones_outside[k]);
         state.label_class_step(map, layer, i, |c| c.zones_outside[k] = rank);
@@ -1227,7 +1227,7 @@ fn leader_page(
     let edit = |state: &mut AppState, f: &dyn Fn(&mut vale_style::LeaderStyle)| {
         state.edit_label_class(map, layer, i, |c| f(&mut c.leader));
     };
-    super::raster::heading(ui, LEADER_START);
+    widgets::heading(ui, LEADER_START);
     for anchor in LeaderAnchor::ALL {
         let name = anchor.name();
         let on = anchor == class.anchor;
@@ -1306,7 +1306,7 @@ fn leader_page(
             edit(state, &|l| l.halo_width = width);
         }
     }
-    super::raster::heading(ui, LEADER_END);
+    widgets::heading(ui, LEADER_END);
     for end in LeaderEnd::ALL {
         let name = end.name();
         if widgets::option_row(ui, controls, name, name, &[], end == style.end).clicked() {
@@ -1423,7 +1423,7 @@ fn weights_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls
     // The top layer comes first.
     for (layer, kind) in layers.into_iter().rev() {
         let name = layer_name(state, layer);
-        super::raster::heading(ui, &name);
+        widgets::heading(ui, &name);
         let weights = state.doc.weights(map, layer);
         for &(label, field) in weight_rows(kind) {
             let control = weight_name(&name, label);
@@ -1637,12 +1637,12 @@ fn fallbacks_page(
     if fallback_applies(kind, LabelFallback::Stack) {
         stacked_lines_section(ui, state, controls, at, class);
     }
-    super::raster::heading(ui, LabelFallback::Abbreviate.name());
+    widgets::heading(ui, LabelFallback::Abbreviate.name());
     let count = class.abbreviations.len().to_string();
     if widgets::open_row(ui, controls, ABBREVIATIONS, &count).clicked() {
         state.atlas.label_page = Some(ClassPage::Abbreviations);
     }
-    super::raster::heading(ui, LabelFallback::Truncate.name());
+    widgets::heading(ui, LabelFallback::Truncate.name());
     let mut marker = class.truncation_marker.clone();
     if short_field_row(ui, controls, (TRUNCATION_MARKER, MARKER), &mut marker).changed() {
         state.edit_label_class(map, layer, i, |c| c.truncation_marker = marker);
@@ -1650,7 +1650,7 @@ fn fallbacks_page(
     // Only a point label has a leader line distance. A polygon sets its
     // leader line on the Leader line page.
     if kind == GeometryKind::Point {
-        super::raster::heading(ui, LabelFallback::Leader.name());
+        widgets::heading(ui, LabelFallback::Leader.name());
         let (lo, hi) = LEADER_DISTANCES;
         let distance = Number::new(LEADER_DISTANCE, class.leader_distance, lo..=hi)
             .step(1.0)
@@ -1670,7 +1670,7 @@ fn smaller_font_section(
     (_, map, layer, i): ClassAt,
     class: &LabelClass,
 ) {
-    super::raster::heading(ui, LabelFallback::SmallerFont.name());
+    widgets::heading(ui, LabelFallback::SmallerFont.name());
     let size = Number::new(MIN_SIZE, class.min_size, MIN_SIZES.0..=MIN_SIZES.1)
         .step(0.5)
         .unit("pt")
@@ -1695,7 +1695,7 @@ fn narrow_letters_section(
     (_, map, layer, i): ClassAt,
     class: &LabelClass,
 ) {
-    super::raster::heading(ui, LabelFallback::Compress.name());
+    widgets::heading(ui, LabelFallback::Compress.name());
     let width = Number::new(MIN_WIDTH, class.min_width, MIN_WIDTHS.0..=MIN_WIDTHS.1)
         .step(5.0)
         .unit("%")
@@ -1723,7 +1723,7 @@ fn stacked_lines_section(
     (_, map, layer, i): ClassAt,
     class: &LabelClass,
 ) {
-    super::raster::heading(ui, LabelFallback::Stack.name());
+    widgets::heading(ui, LabelFallback::Stack.name());
     let (lo, hi) = LINE_COUNTS;
     let lines = Number::new(MAX_LINES, f64::from(class.max_lines), lo..=hi)
         .step(1.0)

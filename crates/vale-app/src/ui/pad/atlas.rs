@@ -2264,7 +2264,7 @@ pub(crate) fn projection_tab(
     if widgets::button_row(ui, controls, CENTER_ON_FRAME, true).clicked() {
         atlas::center_projection(state, id);
     }
-    widgets::list_heading(ui, DISTORTION);
+    widgets::heading(ui, DISTORTION);
     distortion_table(ui, &atlas::frame_errors(state, id));
     let mut tissot = state.atlas.tissot;
     if widgets::switch_row(ui, controls, TISSOT_CIRCLES, TISSOT_CIRCLES, &mut tissot) {

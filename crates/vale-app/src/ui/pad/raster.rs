@@ -126,7 +126,6 @@ pub const RIVER_OPACITY: &str = "River opacity";
 pub const SMALLEST_LAKE: &str = "Smallest lake";
 
 /// The height of the heading of a section.
-const HEADING: f32 = 40.0;
 /// The width of the card of the selected band.
 const CARD_WIDTH: f32 = 300.0;
 /// The space between the card of the selected band and the panel.
@@ -196,18 +195,7 @@ pub struct StyleState {
 /// picker page.
 pub const STOP_CARD: &str = "pad-stop";
 
-/// The heading of a section of a panel.
-pub fn heading(ui: &mut egui::Ui, text: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADING), Sense::hover());
-    let at = pos2(rect.left(), rect.bottom() - 8.0);
-    ui.painter().text(
-        at,
-        Align2::LEFT_BOTTOM,
-        text,
-        theme::title(),
-        theme::text_color(),
-    );
-}
+use super::widgets::heading;
 
 /// The unit row. A height layer has no unit row, because its unit cannot
 /// change, and the row of its values shows the unit.

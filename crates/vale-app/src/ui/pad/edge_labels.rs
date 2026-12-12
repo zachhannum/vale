@@ -8,7 +8,7 @@ use vale_store::{CoordFormat, EdgeLabels, EdgeOrientation, FrameId, Graticule, R
 use super::atlas::{LABEL_FORMAT, LABEL_FORMATS, named_tabs};
 use super::labels::color_rows;
 use super::number::Number;
-use super::raster::heading;
+use super::widgets::heading;
 use super::widgets::{self, Controls};
 use super::{Head, PageParts, Panel};
 use crate::fonts::DEFAULT_FAMILY;

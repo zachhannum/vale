@@ -155,7 +155,7 @@ fn grid_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         ui.label(egui::RichText::new(NO_MATCH).color(theme::mute()));
     }
     for (group, ops) in groups {
-        widgets::list_heading(ui, group);
+        widgets::heading(ui, group);
         let page = match tiles(ui, controls, &ops) {
             Some(ORIENT_DOWNHILL) => Some(ToolPage::Orient),
             Some(POLYGONIZE) => Some(ToolPage::Polygonize),
@@ -362,7 +362,7 @@ fn polygonize_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contr
     if let Some(simplify) = simplify {
         state.polygonize.simplify = simplify;
     }
-    widgets::list_heading(ui, OUTPUT);
+    widgets::heading(ui, OUTPUT);
     if state.polygonize_can_split() {
         widgets::switch_row(ui, controls, SPLIT, SPLIT, &mut state.polygonize.split);
         if state.polygonize.split {
