@@ -314,6 +314,29 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
 /// dark fill that takes each touch. The keyboard of the system then does
 /// not cover the card.
 pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
+    sheet(ctx, state, controls, rects.screen, |width, height| {
+        // On a partially folded device, the form is in one part of the canvas.
+        let part = super::pad::geometry::canvas_part(rects.screen, rects.fold);
+        let bottom = rects.panel_bottom.min(part.bottom());
+        let width = width.min(part.width() - 2.0 * MARGIN);
+        let height = height.min(bottom - rects.bands.top - GAP);
+        let top = (rects.workspace.bottom() + GAP).min(bottom - height);
+        Rect::from_min_size(
+            pos2(part.center().x - width / 2.0, top),
+            vec2(width, height),
+        )
+    });
+}
+
+/// The form as a card over a dark fill on `screen`. `place` gives the
+/// place of the card from the width and the height that the card wants.
+pub fn sheet(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    controls: &mut Controls,
+    screen: Rect,
+    place: impl FnOnce(f32, f32) -> Rect,
+) {
     let Some(mut form) = state.world_form.take() else {
         return;
     };
@@ -331,20 +354,15 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
     // The row of the location is a fourth group.
     let locations = state.projects.available();
     let locations = if new { locations } else { Vec::new() };
+    let pad = state.layout == super::Layout::Pad;
     if !locations.is_empty() {
         height += GROUP_GAP + panel_row();
     }
-    let screen = rects.screen;
-    // On a partially folded device, the form is in one part of the canvas.
-    let part = super::pad::geometry::canvas_part(screen, rects.fold);
-    let bottom = rects.panel_bottom.min(part.bottom());
-    let width = WIDTH.min(part.width() - 2.0 * MARGIN);
-    let height = height.min(bottom - rects.bands.top - GAP);
-    let top = (rects.workspace.bottom() + GAP).min(bottom - height);
-    let rect = Rect::from_min_size(
-        pos2(part.center().x - width / 2.0, top),
-        vec2(width, height),
-    );
+    // The rows of the last frame give the height, because a control can be
+    // higher than a row at the density of the desktop.
+    let height_id = egui::Id::new(CARD).with("height");
+    let height = ctx.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(height);
+    let rect = place(WIDTH, height);
 
     // The form covers each other control.
     controls.clear();
@@ -398,7 +416,7 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
         }
         if !locations.is_empty() {
             ui.add_space(GROUP_GAP);
-            let names: Vec<&str> = locations.iter().map(|l| l.label(true)).collect();
+            let names: Vec<&str> = locations.iter().map(|l| l.label(pad)).collect();
             let active = locations.iter().position(|l| *l == state.projects.choice());
             if let Some(index) = widgets::choice_row(ui, controls, LOCATION, &names, active) {
                 state.projects.set_choice(locations[index]);
@@ -411,6 +429,10 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
                 did = Did::Create;
             }
         }
+        // A control can reach below the rect of its row.
+        let bottom = (controls.iter()).fold(ui.min_rect().bottom(), |b, c| b.max(c.rect.bottom()));
+        let used = bottom - rect.top() + BOTTOM;
+        ctx.data_mut(|d| d.insert_temp(height_id, used));
     });
     finish(state, form, did);
 }

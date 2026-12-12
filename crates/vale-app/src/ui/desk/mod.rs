@@ -11,6 +11,7 @@ pub mod docks;
 pub mod frame;
 pub mod frame_mask;
 pub mod geometry;
+pub mod glass;
 pub mod keys;
 pub mod menu;
 pub mod modes;
@@ -21,6 +22,7 @@ pub mod platform_mac;
 #[cfg(target_os = "windows")]
 pub mod platform_win;
 pub mod rail;
+pub mod sheets;
 pub mod start;
 pub mod table_dock;
 pub mod view_control;
@@ -125,6 +127,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     state.desk.docks.sync_workspace(atlas);
     let rects = geometry::layout(&state.desk.layout_input(screen, docks::show(state)));
     apply(state);
+    vale_shell::pad::widgets::set_backdrop(&ctx, state.globe.backdrop());
     native_menu::poll(&ctx, state);
     keys::handle(&ctx, state);
     let canvas = match state.workspace {
@@ -152,7 +155,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         frame::draw(ui, state, rects.title_bar)
     });
     modes::draw(&ctx, state, &rects);
+    view_control::popover(&ctx, state, &rects);
     menu::draw(&ctx, state, &rects);
+    sheets::draw(&ctx, state, &rects);
     docking::draw(&ctx, state, &rects);
     if let Some(rect) = canvas {
         globe::paint_canvas(ui, state, rect, theme::canvas());

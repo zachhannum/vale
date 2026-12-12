@@ -453,6 +453,17 @@ fn view_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, f
     if let Some(view) = view_tabs(ui, controls, state.globe.world_view) {
         state.globe.world_view = view;
     }
+    view_options(ui, state, controls, flat);
+}
+
+/// The rows of the View popover below the views: the Graticule switch,
+/// and in the flat view, Projection, Recenter, and Reset view.
+pub(crate) fn view_options(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    flat: bool,
+) {
     let graticule = &mut state.globe.preview.graticule;
     widgets::switch_row(ui, controls, GRATICULE, GRATICULE, graticule);
     if !flat {
@@ -531,7 +542,7 @@ fn view_tabs(ui: &mut egui::Ui, controls: &mut Controls, view: WorldView) -> Opt
 
 /// The list of the projections of the flat view in `rect`. A tap on a row
 /// picks the projection and closes the list.
-fn projections(
+pub(crate) fn projections(
     ctx: &egui::Context,
     state: &mut AppState,
     controls: &mut Controls,
@@ -582,6 +593,14 @@ fn projections(
 /// fit in the memory. It stays while its state stays, and a touch goes
 /// through it.
 pub(super) fn banner(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
+    // On a partially folded device, the banner is in one part of the
+    // canvas.
+    let screen = geometry::canvas_part(rects.screen, rects.fold).shrink(geometry::PANEL_GAP);
+    banner_in(ctx, state, screen, rects.column_top);
+}
+
+/// The banner at the top center of `room`, with its top at `top`.
+pub(crate) fn banner_in(ctx: &egui::Context, state: &mut AppState, room: Rect, top: f32) {
     state.pad.banner = None;
     let text = if state.save_mark(Instant::now()) == Some(SaveMark::Failed) {
         SAVE_FAILED.to_owned()
@@ -594,9 +613,7 @@ pub(super) fn banner(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
     } else {
         return;
     };
-    // On a partially folded device, the banner is in one part of the
-    // canvas.
-    let screen = geometry::canvas_part(rects.screen, rects.fold).shrink(geometry::PANEL_GAP);
+    let screen = room;
     let lead = WARNING + 10.0;
     let side = BODY_PAD;
     let room = (screen.width() - 2.0 * side - lead).max(TOUCH);
@@ -607,7 +624,7 @@ pub(super) fn banner(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
         (text.y.ceil() + 24.0).max(TOUCH),
     );
     let left = (screen.center().x - size.x / 2.0).max(screen.left());
-    let rect = Rect::from_min_size(pos2(left, rects.column_top), size);
+    let rect = Rect::from_min_size(pos2(left, top), size);
     state.pad.banner = Some(rect);
     let radius = egui::CornerRadius::from(theme::CARD_RADIUS);
     egui::Area::new(egui::Id::new("pad-banner"))
