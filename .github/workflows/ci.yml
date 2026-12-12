@@ -85,6 +85,11 @@ jobs:
       level: ${{ needs.changes.outputs.isotherm }}
       tests: ${{ needs.changes.outputs.isotherm_tests }}
 
+  build:
+    name: Build
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/build.yml
+
   ios-vale:
     name: iOS Vale
     needs: changes
