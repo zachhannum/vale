@@ -14,3 +14,7 @@ pub fn left(_ui: &mut egui::Ui, _state: &mut AppState, _rect: Rect) {}
 
 /// Draws the panels of the right dock in `rect`.
 pub fn right(_ui: &mut egui::Ui, _state: &mut AppState, _rect: Rect) {}
+
+/// Draws the body of `panel` in `rect`, below its tab.
+pub fn body(_ui: &mut egui::Ui, _state: &mut AppState, _panel: super::docks::PanelId, _rect: Rect) {
+}
