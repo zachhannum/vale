@@ -130,8 +130,23 @@ function shell(o) {
   // The settings capsule sits level with the active tool.
   const on = W.querySelector(".rail2 .ib.on"), set = W.querySelector(".set2");
   if (on && set) { const b = on.getBoundingClientRect(); set.style.top = `${b.top + b.height / 2 - set.offsetHeight / 2}px`; }
+  if (set) placeSettings(set, vis);
   return vis;
 }
+/* Options of the option sheets (options.html). set: the place of the settings capsule. rad: the corners of the docks and the glass. */
+const SET = Q.get("set") || "tool", RAD = Q.get("rad") || "now";
+function placeSettings(set, vis) {
+  if (SET === "top") { set.style.top = `${L.TB + 10}px`; set.style.left = `${vis.x + vis.w / 2}px`; set.style.transform = "translateX(-50%)"; }
+  else if (SET === "bar") { set.classList.add("inbar"); set.style.top = "4px"; set.style.left = "50%"; set.style.transform = "translateX(-50%)"; }
+  else if (SET === "dock") {
+    const t = W.querySelectorAll(".slab")[1].querySelector(".dh .dt.on");
+    t.outerHTML = `<div class="flex set2 indock">${set.innerHTML}</div>`; set.remove();
+  }
+}
+if (RAD !== "now") document.head.insertAdjacentHTML("beforeend", `<style>${{
+  r16: ".glass:not(.card), .rail2, .set2 { border-radius: 16px !important; } .glass .ib, .ud, .ud span { border-radius: 10px !important; } .set2 .ud span { border-radius: 8px !important; }",
+  r24: ".slab { border-radius: 26px !important; } .group { border-radius: 16px !important; }",
+}[RAD]}</style>`);
 const WORLD_TOOLS = ["hand", "|", "sculpt*", "|", "line", "polygon*", "point", "|", "select", "vertex", "split", "|", "measure"];
 const VIEW = flat => `<span class="ib sm${flat ? "" : " on"}">${ic("globe")}</span><span class="ib sm${flat ? " on" : ""}">${ic("flat")}</span><span class="sep2 h"></span><span class="ib sm">${ic("minus")}</span><span class="ib sm">${ic("plus")}</span>`;
 const LAYERS_PANEL = (active, shown) => `<div class="dh"><span class="dt on">Layers</span><span class="grow"></span><span class="coll">All layers${ic("down", "sm")}</span></div><div style="padding:2px 0">${layerRows(active, shown)}</div>`;

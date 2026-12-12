@@ -16,7 +16,7 @@ for s in "$@"; do
   query=; case $rest in *\?*) query=${rest#*\?};; esac
   os=; th=; q=
   for kv in $(echo "$query" | tr '&' ' '); do
-    case $kv in os=*) os=-${kv#os=};; theme=*) th=-${kv#theme=};; esac
+    case $kv in os=*) os=-${kv#os=};; set=*|rad=*) os="$os-${kv#*=}";; theme=*) th=-${kv#theme=};; esac
   done
   [ -n "$query" ] && q="?$query"
   google-chrome --headless --no-sandbox --allow-file-access-from-files --hide-scrollbars \
