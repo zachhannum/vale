@@ -193,7 +193,7 @@ fn layer_rows(
 
 fn hint(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
-    ui.label(egui::RichText::new(text).color(theme::MUTE));
+    ui.label(egui::RichText::new(text).color(theme::mute()));
     ui.add_space(4.0);
 }
 

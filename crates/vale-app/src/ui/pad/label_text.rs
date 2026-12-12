@@ -120,7 +120,7 @@ pub fn editor(
         Align2::LEFT_CENTER,
         heading,
         theme::title(),
-        theme::TEXT,
+        theme::text_color(),
     );
     let views = [BLOCKS, CODE];
     let w = widgets::small_segments_width(ui, &views);
@@ -416,7 +416,7 @@ fn preview(ui: &mut egui::Ui, help: &ExprHelp, text: &str, look: &mut Look) {
         Align2::LEFT_CENTER,
         source,
         theme::small(),
-        theme::MUTE,
+        theme::mute(),
     );
 }
 
@@ -634,7 +634,7 @@ fn bar(
         if let Some(i) = widgets::small_segments(ui, controls, seg, &tabs, active) {
             st.functions = i == 1;
         }
-        let text = (ui.painter()).layout_no_wrap(GROUP.into(), theme::body(), theme::MUTE);
+        let text = (ui.painter()).layout_no_wrap(GROUP.into(), theme::body(), theme::mute());
         let w = 30.0 + text.size().x;
         let (group, _) = ui.allocate_exact_size(vec2(w, TOUCH), Sense::hover());
         if bar_button(ui, controls, group, GROUP, None) && template::group(&mut st.field) {
@@ -739,14 +739,14 @@ fn bar_button(
     };
     ui.painter().rect_filled(rect, theme::capsule(rect), fill);
     match arrow {
-        Some(()) => paint_break(ui.painter(), rect, theme::MUTE),
+        Some(()) => paint_break(ui.painter(), rect, theme::mute()),
         None => {
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,
                 name,
                 theme::body(),
-                theme::MUTE,
+                theme::mute(),
             );
         }
     }
@@ -766,7 +766,7 @@ pub fn bar_chip(
     let note_font = theme::font(12.0);
     let width_of = |t: &str, f: egui::FontId| {
         ui.painter()
-            .layout_no_wrap(t.into(), f, theme::TEXT)
+            .layout_no_wrap(t.into(), f, theme::text_color())
             .size()
             .x
     };
@@ -804,7 +804,7 @@ pub fn bar_chip(
     let r = painter.text(at, Align2::LEFT_CENTER, label.0, theme::body(), label.1);
     if !note.is_empty() {
         let at = pos2(r.right() + 8.0, y);
-        painter.text(at, Align2::LEFT_CENTER, note, note_font, theme::MUTE);
+        painter.text(at, Align2::LEFT_CENTER, note, note_font, theme::mute());
     }
     resp.clicked()
 }
@@ -832,7 +832,7 @@ pub fn field_chips(
             .and_then(|v| v.label())
             .unwrap_or_default();
         let glyph = Some(Glyph::of(*kind));
-        let label = (field.as_str(), theme::TEXT);
+        let label = (field.as_str(), theme::text_color());
         if bar_chip(ui, controls, &name(field), glyph, label, &short(sample)) {
             chosen = Some(field.clone());
         }
@@ -851,7 +851,7 @@ fn page_chips(ui: &mut egui::Ui, controls: &mut Controls, help: &ExprHelp) -> Op
             PAGE_NUMBER | PAGE_COUNT => Glyph::Number,
             _ => Glyph::Text,
         };
-        let shown = (label, theme::TEXT);
+        let shown = (label, theme::text_color());
         if bar_chip(
             ui,
             controls,
@@ -919,7 +919,7 @@ fn function_chips(
         ui.label(
             egui::RichText::new(WRAP_HINT)
                 .font(theme::body())
-                .color(theme::MUTE),
+                .color(theme::mute()),
         );
         return None;
     }

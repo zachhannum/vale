@@ -316,7 +316,8 @@ pub fn tooltip(
         return;
     };
     let width = |text: &str, font: egui::FontId| {
-        let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, theme::TEXT));
+        let galley =
+            ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, theme::text_color()));
         galley.size().x.ceil()
     };
     let name = width(&tip.name, theme::body());
@@ -373,7 +374,7 @@ pub fn tooltip(
                 Align2::LEFT_CENTER,
                 &tip.name,
                 theme::body(),
-                theme::TEXT,
+                theme::text_color(),
             );
             if tip.modes {
                 let at = at + vec2(name + 10.0, 0.0);
@@ -382,7 +383,7 @@ pub fn tooltip(
                     Align2::LEFT_CENTER,
                     HOLD_HINT,
                     theme::hint(),
-                    theme::MUTE,
+                    theme::mute(),
                 );
             }
         },
@@ -392,7 +393,14 @@ pub fn tooltip(
 /// The mark in the corner of a cell with a flyout. On glass cards, the
 /// highlight of the cell is a circle, and the mark is inside it.
 fn paint_mark(ui: &egui::Ui, cell: Rect, active: bool, enabled: bool) {
-    let color = widgets::fade(if active { theme::TEXT } else { theme::MUTE }, enabled);
+    let color = widgets::fade(
+        if active {
+            theme::text_color()
+        } else {
+            theme::mute()
+        },
+        enabled,
+    );
     let corner = match widgets::is_glass(ui.ctx()) {
         true => cell.center() + vec2(12.0, 12.0),
         false => cell.right_bottom() - vec2(6.0, 6.0),
@@ -569,7 +577,7 @@ pub fn icons(
                 }
                 if marked == Some(index) {
                     let at = pos2(cell.center().x, cell.center().y + 16.0);
-                    ui.painter().circle_filled(at, 2.0, theme::ACCENT);
+                    ui.painter().circle_filled(at, 2.0, theme::accent());
                 }
             }
         },
@@ -705,14 +713,14 @@ fn list(
         rects.push(row.rect);
         let at = pos2(row.rect.left() + 11.0, row.rect.center().y);
         let icon_rect = Rect::from_center_size(at, vec2(widgets::ICON, widgets::ICON));
-        let color = widgets::fade(theme::TEXT, enabled);
+        let color = widgets::fade(theme::text_color(), enabled);
         icons::paint(ui.painter(), icon_rect, choice.icon, widgets::ICON, color);
         if current == Some(index) {
             let tick = Rect::from_center_size(
                 pos2(row.rect.right() - 14.0, row.rect.center().y),
                 vec2(18.0, 18.0),
             );
-            icons::paint(ui.painter(), tick, Icon::Tick, 18.0, theme::ACCENT);
+            icons::paint(ui.painter(), tick, Icon::Tick, 18.0, theme::accent());
         }
         if row.clicked() {
             chosen = Some(index);

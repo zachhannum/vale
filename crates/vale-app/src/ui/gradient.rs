@@ -401,7 +401,7 @@ fn value_bubble(ui: &egui::Ui, id: egui::Id, at: Pos2, align: Align2, text: &str
     let layer = egui::LayerId::new(egui::Order::Tooltip, id.with("value"));
     let mut painter = ui.ctx().layer_painter(layer);
     painter.set_clip_rect(ui.ctx().viewport_rect());
-    let galley = painter.layout_no_wrap(text.to_owned(), theme::body(), theme::TEXT);
+    let galley = painter.layout_no_wrap(text.to_owned(), theme::body(), theme::text_color());
     let size = galley.size() + vec2(20.0, 10.0);
     let screen = ui.ctx().content_rect();
     let rect = align.anchor_size(at, size);
@@ -409,7 +409,11 @@ fn value_bubble(ui: &egui::Ui, id: egui::Id, at: Pos2, align: Align2, text: &str
     let rect = Rect::from_min_size(pos2(left, rect.top()), size);
     let identity = egui::emath::TSTransform::IDENTITY;
     widgets::paint_card(&painter, layer.order, rect, theme::capsule(rect), identity);
-    painter.galley(rect.center() - galley.size() / 2.0, galley, theme::TEXT);
+    painter.galley(
+        rect.center() - galley.size() / 2.0,
+        galley,
+        theme::text_color(),
+    );
 }
 
 /// The value at `fraction` of the bar, snapped to a step of the range.

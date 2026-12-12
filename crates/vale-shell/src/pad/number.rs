@@ -1,19 +1,30 @@
 //! The number rows of the pad layout: a slider and a stepper. Each row is
-//! `PANEL_ROW` high, with the label at the left and the value text at the
-//! right. The touch area of each control is at least `TOUCH` on each side.
+//! `panel_row()` high, with the label at the left and the value text at the
+//! right. The touch area of each control is at least `touch()` on each side.
 
 use std::ops::RangeInclusive;
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, pos2, vec2};
 
-use super::metrics::TOUCH;
+use super::metrics;
 use super::theme;
-use super::widgets::{Controls, GLASS_TIME, PANEL_ROW, backdrop, fade, glass_knob, hit, push};
+use super::widgets::{Controls, GLASS_TIME, backdrop, fade, glass_knob, hit, panel_row, push};
 
 /// The height of the back of a stepper.
 const HEIGHT: f32 = 36.0;
 /// The thickness of the track of a slider row.
 pub const TRACK: f32 = 30.0;
+/// The thickness of the track of a slider row in the desktop layout.
+pub const DESK_TRACK: f32 = 22.0;
+
+/// The thickness of the track of a slider row at the density.
+pub fn track_height() -> f32 {
+    match metrics::density() {
+        metrics::Density::Pad => TRACK,
+        metrics::Density::Desk => DESK_TRACK,
+    }
+}
+
 /// The space between the knob of a slider and the edges of its track.
 const KNOB_INSET: f32 = 4.0;
 /// The thickness of the held knob, as a part of the thickness of the
@@ -103,19 +114,21 @@ pub struct SliderResponse {
 /// The value text at the right of `row`.
 fn value_text(ui: &egui::Ui, row: Rect, text: &str, enabled: bool) {
     let at = pos2(row.right(), row.center().y);
-    let color = fade(theme::MUTE, enabled);
+    let color = fade(theme::mute(), enabled);
     ui.painter()
         .text(at, Align2::RIGHT_CENTER, text, theme::body(), color);
 }
 
 /// The label at the left of `row`. Returns its width with its space.
 fn label_text(ui: &egui::Ui, row: Rect, label: &str, enabled: bool) -> f32 {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), theme::body(), fade(theme::TEXT, enabled));
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        theme::body(),
+        fade(theme::text_color(), enabled),
+    );
     let width = (galley.size().x + 16.0).max(LABEL_COLUMN);
     let at = pos2(row.left(), row.center().y - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, theme::TEXT);
+    ui.painter().galley(at, galley, theme::text_color());
     width
 }
 
@@ -131,13 +144,13 @@ pub fn slider_row(
     range: RangeInclusive<f64>,
     text: &str,
 ) -> SliderResponse {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), panel_row()), Sense::hover());
     let y = row.center().y;
     let start = row.left() + label_text(ui, row, label, true);
     let end = row.right() - VALUE_WIDTH - 8.0;
     let body = Rect::from_min_max(
-        pos2(start, y - PANEL_ROW / 2.0),
-        pos2(end.max(start + TOUCH), y + PANEL_ROW / 2.0),
+        pos2(start, y - panel_row() / 2.0),
+        pos2(end.max(start + metrics::touch()), y + panel_row() / 2.0),
     );
     let resp = ui.interact(body, ui.id().with(label), Sense::click_and_drag());
     let (lo, hi) = (*range.start(), *range.end());
@@ -147,8 +160,8 @@ pub fn slider_row(
         false => 0.0,
     };
     let track = Rect::from_min_max(
-        pos2(body.left(), y - TRACK / 2.0),
-        pos2(body.right(), y + TRACK / 2.0),
+        pos2(body.left(), y - track_height() / 2.0),
+        pos2(body.right(), y + track_height() / 2.0),
     );
     let inset = track_inset(track);
     let left = track.left() + inset;
@@ -257,14 +270,14 @@ pub fn slider_block(
         Align2::LEFT_CENTER,
         label,
         theme::body(),
-        theme::TEXT,
+        theme::text_color(),
     );
     painter.text(
         head.right_center(),
         Align2::RIGHT_CENTER,
         text,
         theme::body(),
-        theme::MUTE,
+        theme::mute(),
     );
     let body = Rect::from_min_max(pos2(block.left(), head.bottom()), block.max);
     let track = Rect::from_min_size(body.min + vec2(0.0, 4.0), vec2(body.width(), BLOCK_TRACK));
@@ -294,12 +307,15 @@ pub fn slider_block(
 
     let mark = mark.map(x);
     if let Some(at) = mark {
-        let half = TOUCH / 2.0;
+        let half = metrics::touch() / 2.0;
         let center = at.clamp(
             body.left() + half,
             (body.right() - half).max(body.left() + half),
         );
-        let rect = Rect::from_center_size(pos2(center, track.center().y), vec2(TOUCH, TOUCH));
+        let rect = Rect::from_center_size(
+            pos2(center, track.center().y),
+            vec2(metrics::touch(), metrics::touch()),
+        );
         push(ui, controls, rect, &mark_name(label));
     }
     let held = resp.dragged() || resp.is_pointer_button_down_on();
@@ -334,21 +350,27 @@ pub fn stepper_row(
     range: RangeInclusive<f64>,
     text: &str,
 ) -> bool {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), panel_row()), Sense::hover());
     let y = row.center().y;
     label_text(ui, row, label, true);
     let whole = Rect::from_min_max(
-        pos2(row.right() - 2.0 * TOUCH - VALUE_WIDTH, y - HEIGHT / 2.0),
+        pos2(
+            row.right() - 2.0 * metrics::touch() - VALUE_WIDTH,
+            y - HEIGHT / 2.0,
+        ),
         pos2(row.right(), y + HEIGHT / 2.0),
     );
     let radius = theme::capsule(whole);
     ui.painter().rect_filled(whole, radius, theme::raise());
     let touch = |left: f32, width: f32| {
-        Rect::from_min_size(pos2(left, y - TOUCH / 2.0), vec2(width, TOUCH))
+        Rect::from_min_size(
+            pos2(left, y - metrics::touch() / 2.0),
+            vec2(width, metrics::touch()),
+        )
     };
-    let minus = touch(whole.left(), TOUCH);
+    let minus = touch(whole.left(), metrics::touch());
     let field = touch(minus.right(), VALUE_WIDTH);
-    let plus = touch(field.right(), TOUCH);
+    let plus = touch(field.right(), metrics::touch());
     for x in [field.left(), field.right()] {
         let line = Rect::from_min_max(
             pos2(x - 0.5, whole.top() + 8.0),
@@ -397,7 +419,7 @@ pub fn stepper_row(
             painter.rect_filled(back, corner, theme::raise());
         }
         let c = back.center();
-        let stroke = egui::Stroke::new(2.0, fade(theme::TEXT, on));
+        let stroke = egui::Stroke::new(2.0, fade(theme::text_color(), on));
         painter.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], stroke);
         if sign {
             painter.line_segment([c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)], stroke);
@@ -408,7 +430,7 @@ pub fn stepper_row(
         Align2::CENTER_CENTER,
         text,
         theme::body(),
-        theme::TEXT,
+        theme::text_color(),
     );
     match out {
         Some(next) => {
@@ -526,7 +548,7 @@ pub fn paint_track(
         }
     };
     let end = if vertical { at - past } else { at + past };
-    painter.rect_filled(fill_rect(end, thick), radius, theme::ACCENT);
+    painter.rect_filled(fill_rect(end, thick), radius, theme::accent());
     for &m in marks {
         let on = if vertical { m >= end } else { m <= end };
         let color = if on {
@@ -598,7 +620,7 @@ fn knob_at(ui: &egui::Ui, id: egui::Id, track: Rect, at: f32, vertical: bool, t:
             id,
             format,
             Rect::from_center_size(knob, size),
-            theme::TEXT,
+            theme::text_color(),
             t,
         );
         return;
@@ -619,7 +641,7 @@ fn knob_at(ui: &egui::Ui, id: egui::Id, track: Rect, at: f32, vertical: bool, t:
     if t < 1.0 {
         painter.add(egui::Shape::convex_polygon(
             shape.clone(),
-            theme::TEXT.gamma_multiply(1.0 - t),
+            theme::text_color().gamma_multiply(1.0 - t),
             egui::Stroke::NONE,
         ));
     }
@@ -642,7 +664,7 @@ fn knob_at(ui: &egui::Ui, id: egui::Id, track: Rect, at: f32, vertical: bool, t:
     }
     let lens_fill = clip_polygon(&shape, fill_rect(at, thick * LENS));
     if lens && lens_fill.len() > 2 {
-        let lit = theme::ACCENT_LIT.gamma_multiply(0.85 * t);
+        let lit = theme::accent_lit().gamma_multiply(0.85 * t);
         painter.add(egui::Shape::convex_polygon(
             lens_fill,
             lit,

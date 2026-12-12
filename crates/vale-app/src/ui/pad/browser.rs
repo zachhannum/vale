@@ -103,7 +103,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     let builder = egui::UiBuilder::new().max_rect(content).layout(layout);
     ui.scope_builder(builder, |ui| {
         ui.set_clip_rect(screen);
-        ui.painter().rect_filled(screen, 0.0, theme::CANVAS);
+        ui.painter().rect_filled(screen, 0.0, theme::canvas());
         theme::apply(ui);
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         header(ui, state, &mut controls);
@@ -114,7 +114,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
             );
             let text = egui::RichText::new(text).font(theme::body());
             ui.add_space(GAP);
-            ui.add(egui::Label::new(text.color(theme::MUTE)).selectable(false));
+            ui.add(egui::Label::new(text.color(theme::mute())).selectable(false));
         } else {
             grid(ui, state, &mut controls, bands.bottom);
         }
@@ -154,15 +154,20 @@ fn header(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEADER), egui::Sense::hover());
     let at = pos2(rect.left(), rect.center().y);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, TITLE, title_font(), theme::TEXT);
+    ui.painter().text(
+        at,
+        Align2::LEFT_CENTER,
+        TITLE,
+        title_font(),
+        theme::text_color(),
+    );
     let right = pos2(rect.right(), rect.center().y);
     if widgets::accent_button(ui, controls, right, world_form::NEW_WORLD).clicked() {
         state.world_form = Some(WorldForm::new_world());
     }
     if !state.status.is_empty() {
         let text = egui::RichText::new(&state.status).font(theme::body());
-        ui.add(egui::Label::new(text.color(theme::MUTE)).wrap());
+        ui.add(egui::Label::new(text.color(theme::mute())).wrap());
         ui.add_space(GAP);
     }
 }
@@ -235,10 +240,24 @@ fn card(
         vec2(TOUCH, TOUCH),
     );
     let text_width = button.left() - info.left() - 4.0;
-    let name = one_line(ui, &entry.name, theme::title(), theme::TEXT, text_width);
-    painter.galley(pos2(info.left(), info.top() + 10.0), name, theme::TEXT);
+    let name = one_line(
+        ui,
+        &entry.name,
+        theme::title(),
+        theme::text_color(),
+        text_width,
+    );
+    painter.galley(
+        pos2(info.left(), info.top() + 10.0),
+        name,
+        theme::text_color(),
+    );
     let (line, warning) = info_line(entry, true, true);
-    let color = if warning { theme::WARN } else { theme::MUTE };
+    let color = if warning {
+        theme::warn()
+    } else {
+        theme::mute()
+    };
     let line = one_line(ui, &line, date_font(), color, text_width);
     painter.galley(pos2(info.left(), info.top() + 33.0), line, color);
 
@@ -474,7 +493,7 @@ fn dialog(
             let text = problem_text(path, error);
             let font = theme::body();
             let wrap = width - 2.0 * BODY_PAD;
-            let lines = ctx.fonts_mut(|f| f.layout(text.clone(), font, theme::MUTE, wrap));
+            let lines = ctx.fonts_mut(|f| f.layout(text.clone(), font, theme::mute(), wrap));
             let text_height = lines.size().y + 18.0;
             let height = ROW + text_height + PANEL_ROW + 16.0;
             let most = screen.height() - bands.top - bands.bottom - 2.0 * MARGIN;
@@ -495,7 +514,7 @@ fn dialog(
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         let text = egui::RichText::new(text).font(theme::body());
-                        ui.add(egui::Label::new(text.color(theme::MUTE)).wrap());
+                        ui.add(egui::Label::new(text.color(theme::mute())).wrap());
                     });
                 if widgets::button_row(ui, controls, TRY_OPEN, true).clicked() {
                     action = Some(Action::OpenWorld(path.clone()));
@@ -527,7 +546,7 @@ fn dialog(
                 ui.allocate_ui_with_layout(size, layout, |ui| {
                     ui.set_min_height(text_height);
                     let text = egui::RichText::new(VERSIONS_TEXT).font(theme::body());
-                    ui.add(egui::Label::new(text.color(theme::MUTE)).wrap());
+                    ui.add(egui::Label::new(text.color(theme::mute())).wrap());
                 });
                 let room = height - ROW - text_height - 16.0;
                 egui::ScrollArea::vertical()
@@ -554,7 +573,7 @@ fn dialog(
                 let (title, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), ROW), egui::Sense::hover());
                 let text = egui::RichText::new(CHANGED_TITLE).font(theme::title());
-                let label = egui::Label::new(text.color(theme::TEXT));
+                let label = egui::Label::new(text.color(theme::text_color()));
                 let layout = egui::Layout::left_to_right(egui::Align::Center);
                 let builder = egui::UiBuilder::new()
                     .max_rect(title.shrink2(vec2(BODY_PAD, 0.0)))
@@ -569,9 +588,9 @@ fn dialog(
                 ui.allocate_ui_with_layout(size, layout, |ui| {
                     ui.set_min_height(text_height);
                     let text = egui::RichText::new(CHANGED_TEXT).font(theme::body());
-                    ui.add(egui::Label::new(text.color(theme::MUTE)).wrap());
+                    ui.add(egui::Label::new(text.color(theme::mute())).wrap());
                 });
-                let other = widgets::button_row_in(ui, controls, USE_OTHER, true, theme::WARN);
+                let other = widgets::button_row_in(ui, controls, USE_OTHER, true, theme::warn());
                 if other.clicked() {
                     action = Some(Action::UseOtherVersion);
                 }
@@ -599,9 +618,10 @@ fn dialog(
                 ui.allocate_ui_with_layout(size, layout, |ui| {
                     ui.set_min_height(text_height);
                     let text = egui::RichText::new(text).font(theme::body());
-                    ui.add(egui::Label::new(text.color(theme::MUTE)).wrap());
+                    ui.add(egui::Label::new(text.color(theme::mute())).wrap());
                 });
-                let delete = widgets::button_row_in(ui, controls, DELETE_TITLE, true, theme::WARN);
+                let delete =
+                    widgets::button_row_in(ui, controls, DELETE_TITLE, true, theme::warn());
                 if delete.clicked() {
                     action = Some(Action::DeleteProject(path.clone()));
                 }

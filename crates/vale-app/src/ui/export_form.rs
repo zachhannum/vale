@@ -510,12 +510,16 @@ fn paint_page(
     }
     let badge = Rect::from_center_size(rect.right_bottom() - vec2(15.0, 15.0), vec2(20.0, 20.0));
     if on {
-        painter.circle_filled(badge.center(), 10.0, widgets::fade(theme::ACCENT, enabled));
-        icons::paint(painter, badge, Icon::Tick, 14.0, theme::ON_ACCENT);
+        painter.circle_filled(
+            badge.center(),
+            10.0,
+            widgets::fade(theme::accent(), enabled),
+        );
+        icons::paint(painter, badge, Icon::Tick, 14.0, theme::on_accent());
     } else {
         let fill = egui::Color32::from_white_alpha(217);
         painter.circle_filled(badge.center(), 10.0, dim(fill));
-        let stroke = egui::Stroke::new(1.5, dim(theme::MUTE));
+        let stroke = egui::Stroke::new(1.5, dim(theme::mute()));
         painter.circle_stroke(badge.center(), 9.25, stroke);
     }
 }
@@ -595,7 +599,7 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
                         let (line, _) = ui.allocate_exact_size(size, Sense::hover());
                         let at = pos2(line.left() + 2.0, line.center().y);
                         let painter = ui.painter().with_clip_rect(line);
-                        painter.text(at, Align2::LEFT_CENTER, error, theme::body(), theme::WARN);
+                        painter.text(at, Align2::LEFT_CENTER, error, theme::body(), theme::warn());
                     }
                     // The progress is above the details, so it stays in view.
                     details_rows(ui, state, &form);
@@ -908,8 +912,13 @@ fn progress(ui: &mut egui::Ui, state: &AppState, controls: &mut Controls) -> boo
     ui.add_space(14.0);
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
     let at = pos2(line.left() + 2.0, line.center().y);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, text, theme::body(), theme::TEXT);
+    ui.painter().text(
+        at,
+        Align2::LEFT_CENTER,
+        text,
+        theme::body(),
+        theme::text_color(),
+    );
     ui.add_space(8.0);
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
     ui.painter()
@@ -921,9 +930,9 @@ fn progress(ui: &mut egui::Ui, state: &AppState, controls: &mut Controls) -> boo
     let done = (page.saturating_sub(1) as f32 / count.max(1) as f32).clamp(0.0, 1.0);
     let filled = Rect::from_min_size(bar.min, vec2(bar.width() * done, bar.height()));
     ui.painter()
-        .rect_filled(filled, theme::capsule(bar), theme::ACCENT);
+        .rect_filled(filled, theme::capsule(bar), theme::accent());
     ui.add_space(12.0);
-    widgets::button_row_in(ui, controls, CANCEL_EXPORT, true, theme::WARN).clicked()
+    widgets::button_row_in(ui, controls, CANCEL_EXPORT, true, theme::warn()).clicked()
 }
 
 #[cfg(test)]

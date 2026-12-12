@@ -10,7 +10,8 @@ struct Globals {
     // The width and the height of the copy in pixels, then the direction of
     // the blur pass.
     copy: vec4<f32>,
-    // The standard deviation of the blur in pixels.
+    // The standard deviation of the blur in pixels, then the floor and the
+    // range of the band of grey of the glass.
     blur: vec4<f32>,
 }
 
@@ -105,11 +106,6 @@ const CHROMA: f32 = 0.05;
 const EDGE_HIGHLIGHT: f32 = 0.05;
 const FRESNEL: f32 = 1.0;
 const DISTORTION: f32 = 0.05;
-// The glass maps the canvas into a band of grey from `FLOOR` to `FLOOR +
-// RANGE`, so that a dark canvas gets a little lighter and a light canvas
-// gets much darker.
-const FLOOR: f32 = 0.16;
-const RANGE: f32 = 0.19;
 const INDEX: f32 = 1.5;
 
 // The signed distance of `p` from the edge of a rounded rectangle, with
@@ -219,7 +215,9 @@ fn glass(pos: vec2<f32>, place: vec2<f32>, card: vec2<f32>, radii: vec4<f32>, pi
         canvas(at, clear).g,
         canvas(at - fringe * scale, clear).b,
     );
-    let tinted = FLOOR + RANGE * color;
+    // The glass maps the canvas into a band of grey from the floor to the
+    // floor plus the range.
+    let tinted = g.blur.y + g.blur.z * color;
     let lit = 0.04 + 1.02 * color;
     color = mix(tinted, lit, clear) * (1.0 + 0.06 * depth);
     let light = EDGE_HIGHLIGHT * (1.0 + 5.0 * clear);

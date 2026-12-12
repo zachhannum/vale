@@ -69,7 +69,7 @@ pub(super) fn menu(
     let active = active_name(state);
     let font = theme::body();
     let text_width = |t: &str| {
-        ctx.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), theme::TEXT))
+        ctx.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), theme::text_color()))
             .size()
             .x
     };
@@ -150,7 +150,7 @@ pub(super) fn menu(
                         Align2::RIGHT_CENTER,
                         &active,
                         theme::body(),
-                        theme::MUTE,
+                        theme::mute(),
                     );
                     if in_active {
                         tick(ui.painter(), row.rect);
@@ -211,5 +211,5 @@ enum Action {
 fn tick(painter: &egui::Painter, row: Rect) {
     let at = pos2(row.right() - 14.0, row.center().y);
     let rect = Rect::from_center_size(at, vec2(18.0, 18.0));
-    icons::paint(painter, rect, Icon::Tick, 18.0, theme::ACCENT);
+    icons::paint(painter, rect, Icon::Tick, 18.0, theme::accent());
 }

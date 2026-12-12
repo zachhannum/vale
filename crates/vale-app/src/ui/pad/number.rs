@@ -385,7 +385,7 @@ impl<'a> Number<'a> {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         let row = rect.with_max_y(rect.top() + PANEL_ROW);
         let y = row.center().y;
-        let text = fade(theme::TEXT, enabled);
+        let text = fade(theme::text_color(), enabled);
         let label = ui
             .painter()
             .layout_no_wrap(self.label.to_owned(), theme::body(), text);
@@ -425,9 +425,9 @@ impl<'a> Number<'a> {
             }
             let at = Rect::from_center_size(pos2(start - 8.0 - PIN / 2.0, y), vec2(PIN, PIN));
             let color = if on {
-                theme::ACCENT
+                theme::accent()
             } else {
-                theme::MUTE.gamma_multiply(0.45)
+                theme::mute().gamma_multiply(0.45)
             };
             super::icons::paint_pin(ui.painter(), at, PIN + 2.0, color, on);
         }
@@ -463,7 +463,14 @@ impl<'a> Number<'a> {
         painter.galley(at, label, text);
         for (tick, name) in self.ticks {
             let active = (tick - value).abs() <= tick.abs() * 1e-9;
-            let color = fade(if active { theme::TEXT } else { theme::MUTE }, enabled);
+            let color = fade(
+                if active {
+                    theme::text_color()
+                } else {
+                    theme::mute()
+                },
+                enabled,
+            );
             let at = pos2(x_of(*tick), row.bottom() - 4.0);
             painter.text(at, Align2::CENTER_TOP, *name, theme::small(), color);
         }
@@ -538,7 +545,7 @@ impl<'a> Number<'a> {
         let held = resp.dragged() || resp.is_pointer_button_down_on();
         paint_track(ui, resp.id, track, y_of(value), &marks, true, enabled, held);
         if bare.is_none() {
-            let color = fade(theme::MUTE, enabled);
+            let color = fade(theme::mute(), enabled);
             let at = pos2(x, rect.bottom() - 4.0);
             let painter = ui.painter();
             painter.text(at, Align2::CENTER_BOTTOM, self.label, theme::small(), color);
@@ -656,7 +663,7 @@ impl<'a> Number<'a> {
             enabled,
             held,
         );
-        let color = fade(theme::MUTE, enabled);
+        let color = fade(theme::mute(), enabled);
         let at = pos2(rect.left(), baseline);
         let painter = ui.painter();
         painter.text(at, Align2::LEFT_BOTTOM, self.label, theme::small(), color);
@@ -690,7 +697,7 @@ impl<'a> Number<'a> {
     /// the row grows to hold it.
     pub fn stepper(self, ui: &mut egui::Ui, controls: &mut Controls) -> Option<f64> {
         let enabled = self.enabled;
-        let text = fade(theme::TEXT, enabled);
+        let text = fade(theme::text_color(), enabled);
         let width = ui.available_width();
         let room = (width - 2.0 * TOUCH - VALUE_WIDTH - GAP).max(TOUCH);
         let label = ui.fonts_mut(|f| f.layout(self.label.to_owned(), theme::body(), text, room));
@@ -754,7 +761,7 @@ impl<'a> Number<'a> {
             if resp.is_pointer_button_down_on() {
                 painter.rect_filled(back, corner, theme::raise());
             }
-            let color = fade(theme::TEXT, on);
+            let color = fade(theme::text_color(), on);
             let c = back.center();
             let stroke = egui::Stroke::new(2.0, color);
             painter.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], stroke);
@@ -975,14 +982,14 @@ impl<'a> Number<'a> {
             _ => {}
         }
         if edit.is_some() {
-            let stroke = egui::Stroke::new(1.5, theme::ACCENT);
+            let stroke = egui::Stroke::new(1.5, theme::accent());
             let kind = egui::StrokeKind::Inside;
             let r = if look == Look::Segment { 0.0 } else { radius };
             painter.rect_stroke(back, r, stroke, kind);
         }
         let (font, color) = match look {
-            Look::Plain => (theme::small(), fade(theme::MUTE, self.enabled)),
-            _ => (theme::mono(), fade(theme::TEXT, self.enabled)),
+            Look::Plain => (theme::small(), fade(theme::mute(), self.enabled)),
+            _ => (theme::mono(), fade(theme::text_color(), self.enabled)),
         };
         let text = match &edit {
             Some(edit) => {
@@ -1001,7 +1008,7 @@ impl<'a> Number<'a> {
         {
             // The text that the next key replaces is selected.
             let shape = Rect::from_min_size(at, galley.size()).expand(2.0);
-            painter.rect_filled(shape, 3.0, theme::ACCENT.gamma_multiply(0.45));
+            painter.rect_filled(shape, 3.0, theme::accent().gamma_multiply(0.45));
         }
         painter.galley(at, galley, color);
         out
@@ -1070,11 +1077,15 @@ impl<'a> Number<'a> {
             let (center, r) = (screen.center(), radius(value).max(1.0));
             let dark = egui::Stroke::new(3.0, Color32::from_black_alpha(140));
             painter.circle_stroke(center, r, dark);
-            painter.circle_stroke(center, r, egui::Stroke::new(1.5, theme::TEXT));
+            painter.circle_stroke(center, r, egui::Stroke::new(1.5, theme::text_color()));
         }
-        let text =
-            painter.layout_no_wrap(self.bubble_text(value, name), theme::title(), theme::TEXT);
-        let note = note.map(|n| painter.layout_no_wrap(n.to_owned(), theme::small(), theme::MUTE));
+        let text = painter.layout_no_wrap(
+            self.bubble_text(value, name),
+            theme::title(),
+            theme::text_color(),
+        );
+        let note =
+            note.map(|n| painter.layout_no_wrap(n.to_owned(), theme::small(), theme::mute()));
         let note_size = note.as_ref().map_or(vec2(0.0, -2.0), |n| n.size());
         // A width that does not follow each digit, so the bubble stays put.
         let size = vec2(
@@ -1089,9 +1100,9 @@ impl<'a> Number<'a> {
         let x = rect.center().x;
         let y = rect.top() + 8.0;
         let below = y + text.size().y + 2.0;
-        painter.galley(pos2(x - text.size().x / 2.0, y), text, theme::TEXT);
+        painter.galley(pos2(x - text.size().x / 2.0, y), text, theme::text_color());
         if let Some(note) = note {
-            painter.galley(pos2(x - note.size().x / 2.0, below), note, theme::MUTE);
+            painter.galley(pos2(x - note.size().x / 2.0, below), note, theme::mute());
         }
     }
 }

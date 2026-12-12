@@ -1011,7 +1011,7 @@ pub fn rule_body(
     }
 
     ui.add_space(8.0);
-    if widgets::button_row_in(ui, controls, DELETE_RULE, true, theme::WARN).clicked()
+    if widgets::button_row_in(ui, controls, DELETE_RULE, true, theme::warn()).clicked()
         && let Some(entry) = state.doc.entry_mut(id)
     {
         entry.style.style.rules.remove(i);
@@ -1399,7 +1399,7 @@ fn symbol_row(
     let row = resp.rect;
     let name = ui
         .painter()
-        .layout_no_wrap(current.to_owned(), theme::body(), theme::MUTE);
+        .layout_no_wrap(current.to_owned(), theme::body(), theme::mute());
     let right = row.right() - widgets::ICON - 8.0 - name.size().x - 10.0;
     let square = egui::Rect::from_center_size(
         egui::pos2(right - PREVIEW / 2.0, row.center().y),
@@ -1456,7 +1456,7 @@ pub fn symbols_body(
     if names.is_empty() {
         let text = egui::RichText::new(NO_SYMBOLS)
             .font(theme::body())
-            .color(theme::MUTE);
+            .color(theme::mute());
         ui.vertical_centered(|ui| {
             ui.add_space(12.0);
             ui.add(egui::Label::new(text).wrap().selectable(false));
@@ -1617,7 +1617,7 @@ fn field_row(
         egui::Align2::RIGHT_CENTER,
         value.as_deref().unwrap_or(NO_FIELD),
         theme::body(),
-        theme::MUTE,
+        theme::mute(),
     );
     if row.clicked() {
         state.pad.rules.field = (!open).then_some((id, i, name));

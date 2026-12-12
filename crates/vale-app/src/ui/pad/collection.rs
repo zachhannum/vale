@@ -371,7 +371,7 @@ pub(super) fn cards(
     if stack.is_empty() {
         *cards_of(state, view) = Cards::default();
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(NO_CHECKED).color(theme::MUTE));
+        ui.label(egui::RichText::new(NO_CHECKED).color(theme::mute()));
         return None;
     }
     let cards = cards_of(state, view);
@@ -531,7 +531,7 @@ fn restack(
         }
         let chevron = Rect::from_center_size(chevron_center(pill), vec2(18.0, 18.0));
         let icon = if collapsed[i] { Icon::Open } else { Icon::Down };
-        icons::paint(&cell.painter, chevron, icon, 18.0, theme::MUTE);
+        icons::paint(&cell.painter, chevron, icon, 18.0, theme::mute());
         paint_name(&cell.painter, pill, &rows[i].name, font.clone());
         None
     });
@@ -600,9 +600,13 @@ fn card(
     if rows.is_empty() {
         let at = pos2(inner.left(), inner.center().y);
         let font = theme::body();
-        child
-            .painter()
-            .text(at, Align2::LEFT_CENTER, EMPTY_COLLECTION, font, theme::MUTE);
+        child.painter().text(
+            at,
+            Align2::LEFT_CENTER,
+            EMPTY_COLLECTION,
+            font,
+            theme::mute(),
+        );
         return None;
     }
     match view {
@@ -812,7 +816,7 @@ fn paint_name(painter: &egui::Painter, head: Rect, name: &str, font: egui::FontI
             Align2::LEFT_CENTER,
             name,
             font,
-            theme::TEXT,
+            theme::text_color(),
         );
 }
 

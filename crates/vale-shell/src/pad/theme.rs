@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Color32, FontId};
 
-use super::metrics::TOUCH;
+use super::metrics::touch;
 
 pub const CANVAS: Color32 = Color32::from_rgb(15, 17, 19);
 /// The globe below the raster layers of the world.
@@ -73,14 +73,124 @@ pub fn inner_radius(outer: f32, inset: f32) -> f32 {
     (outer - inset).max(0.0)
 }
 
+/// The set of colors of the UI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Palette {
+    /// The colors of the iPad layout.
+    #[default]
+    Pad,
+    /// The dark theme of the desktop layout: a warm gray, with a sage
+    /// accent.
+    Stone,
+    /// The light theme of the desktop layout: a warm off-white, with an ink
+    /// accent.
+    Fog,
+}
+
+impl Palette {
+    /// True for a palette with light text on a dark ground.
+    pub fn is_dark(self) -> bool {
+        self != Palette::Fog
+    }
+
+    /// The band of grey that the glass maps the canvas into: its floor and
+    /// its range.
+    pub fn tone(self) -> [f32; 2] {
+        match self {
+            Palette::Fog => crate::backdrop::LIGHT_TONE,
+            _ => crate::backdrop::DARK_TONE,
+        }
+    }
+}
+
+thread_local! {
+    static PALETTE: std::cell::Cell<Palette> = const { std::cell::Cell::new(Palette::Pad) };
+}
+
+/// Sets the palette of the UI on the thread that draws, and the band of
+/// grey of the glass.
+pub fn set_palette(palette: Palette) {
+    PALETTE.with(|p| p.set(palette));
+    crate::backdrop::set_tone(palette.tone());
+}
+
+pub fn palette() -> Palette {
+    PALETTE.with(std::cell::Cell::get)
+}
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// A color of the palette: the value of `Pad`, `Stone`, and `Fog`.
+fn pick3(pad: Color32, stone: Color32, fog: Color32) -> Color32 {
+    match palette() {
+        Palette::Pad => pad,
+        Palette::Stone => stone,
+        Palette::Fog => fog,
+    }
+}
+
+/// The color behind the globe and the pages.
+pub fn canvas() -> Color32 {
+    pick3(CANVAS, rgb(0x121210), rgb(0xd9d8d4))
+}
+
+/// The globe below the raster layers of the world.
+pub fn ground() -> Color32 {
+    pick3(GROUND, rgb(0x3a3934), rgb(0xc6c4bf))
+}
+
+/// The color of a text.
+pub fn text_color() -> Color32 {
+    pick3(TEXT, rgb(0xe8e7e2), rgb(0x1a1a1a))
+}
+
+/// The color of a secondary text and of an icon that is not active.
+pub fn mute() -> Color32 {
+    pick3(MUTE, rgb(0x9d9c94), rgb(0x6e6c68))
+}
+
+/// The color of a text that warns.
+pub fn warn() -> Color32 {
+    pick3(WARN, WARN, rgb(0x8a5a00))
+}
+
+pub fn accent() -> Color32 {
+    pick3(ACCENT, rgb(0xa3b59c), rgb(0x2a2a2a))
+}
+
+/// A light accent color, for the lens of a slider knob.
+pub fn accent_lit() -> Color32 {
+    pick3(ACCENT_LIT, rgb(0xb6c6af), rgb(0x1a1a1a))
+}
+
+/// The color of a text or an icon on the accent color.
+pub fn on_accent() -> Color32 {
+    pick3(ON_ACCENT, rgb(0x121610), Color32::WHITE)
+}
+
+/// The outline of a selection on the canvas.
+pub fn outline() -> Color32 {
+    pick3(OUTLINE, rgb(0x9d9c94), rgb(0x6e6c68))
+}
+
 /// The fill of a card with no glass.
 pub fn card() -> Color32 {
-    Color32::from_rgba_unmultiplied(26, 29, 33, 228)
+    pick3(
+        Color32::from_rgba_unmultiplied(26, 29, 33, 228),
+        Color32::from_rgba_unmultiplied(0x1d, 0x1d, 0x1a, 240),
+        Color32::from_rgba_unmultiplied(0xf5, 0xf4, 0xf1, 240),
+    )
 }
 
 /// A color near the look of a glass card.
 pub fn glass_tone() -> Color32 {
-    Color32::from_rgba_unmultiplied(58, 60, 64, 236)
+    pick3(
+        Color32::from_rgba_unmultiplied(58, 60, 64, 236),
+        Color32::from_rgba_unmultiplied(0x2a, 0x2a, 0x26, 236),
+        Color32::from_rgba_unmultiplied(0xfa, 0xfa, 0xf7, 236),
+    )
 }
 
 /// The fill of a card of glass. The glass dims the canvas itself, so the
@@ -97,42 +207,63 @@ pub fn menu() -> Color32 {
 
 /// The fill of a selected control.
 pub fn raise() -> Color32 {
-    Color32::from_white_alpha(33)
+    pick3(
+        Color32::from_white_alpha(33),
+        Color32::from_rgba_unmultiplied(255, 255, 240, 20),
+        Color32::from_black_alpha(15),
+    )
 }
 
 /// The fill of a picked row and of a control that is on.
 pub fn pick() -> Color32 {
-    Color32::from_white_alpha(56)
+    pick3(
+        Color32::from_white_alpha(56),
+        Color32::from_rgba_unmultiplied(0xa3, 0xb5, 0x9c, 38),
+        Color32::from_black_alpha(18),
+    )
 }
 
 /// The outline and the fill of a box that a drag draws on the canvas.
 pub fn marquee() -> (egui::Stroke, Color32) {
     (
-        egui::Stroke::new(1.5, OUTLINE),
-        OUTLINE.gamma_multiply(0.18),
+        egui::Stroke::new(1.5, outline()),
+        outline().gamma_multiply(0.18),
     )
 }
 
 pub fn track() -> Color32 {
-    Color32::from_black_alpha(102)
+    pick3(Color32::from_black_alpha(102), rgb(0x3a3934), rgb(0xd4d3ce))
 }
 
 /// The fill of a track of glass. It is lighter than `track`, so the glass
 /// shows.
 pub fn glass_track() -> Color32 {
-    Color32::from_black_alpha(40)
+    pick3(
+        Color32::from_black_alpha(40),
+        Color32::from_black_alpha(40),
+        Color32::from_black_alpha(20),
+    )
 }
 
 pub fn divider() -> Color32 {
-    Color32::from_white_alpha(41)
+    pick3(
+        Color32::from_white_alpha(41),
+        Color32::from_rgba_unmultiplied(255, 255, 240, 18),
+        Color32::from_black_alpha(18),
+    )
 }
 
 pub fn shadow() -> egui::Shadow {
+    let (offset, blur, alpha) = match palette() {
+        Palette::Pad => (4, 20, 89),
+        Palette::Stone => (10, 30, 102),
+        Palette::Fog => (8, 26, 26),
+    };
     egui::Shadow {
-        offset: [0, 4],
-        blur: 20,
+        offset: [0, offset],
+        blur,
         spread: 0,
-        color: Color32::from_black_alpha(89),
+        color: Color32::from_black_alpha(alpha),
     }
 }
 
@@ -219,13 +350,16 @@ pub fn mono() -> FontId {
 /// Sets the style of the egui widgets in a panel.
 pub fn apply(ui: &mut egui::Ui) {
     let style = ui.style_mut();
-    style.visuals = egui::Visuals::dark();
-    style.spacing.interact_size = egui::vec2(TOUCH, TOUCH);
+    style.visuals = match palette().is_dark() {
+        true => egui::Visuals::dark(),
+        false => egui::Visuals::light(),
+    };
+    style.spacing.interact_size = egui::vec2(touch(), touch());
     style.spacing.button_padding = egui::vec2(14.0, 12.0);
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.icon_width = 24.0;
     style.spacing.slider_width = 140.0;
-    style.visuals.override_text_color = Some(TEXT);
+    style.visuals.override_text_color = Some(text_color());
     for (text_style, font) in &mut style.text_styles {
         font.size = text(match text_style {
             egui::TextStyle::Heading => 16.0,
@@ -247,5 +381,54 @@ mod tests {
         assert_eq!(body().size, 12.5);
         set_text_scale(1.0);
         assert_eq!(small().size, 10.0);
+    }
+
+    #[test]
+    fn the_pad_palette_has_the_colors_of_the_consts() {
+        set_palette(Palette::Pad);
+        assert_eq!(canvas(), CANVAS);
+        assert_eq!(ground(), GROUND);
+        assert_eq!(text_color(), TEXT);
+        assert_eq!(mute(), MUTE);
+        assert_eq!(warn(), WARN);
+        assert_eq!(accent(), ACCENT);
+        assert_eq!(accent_lit(), ACCENT_LIT);
+        assert_eq!(on_accent(), ON_ACCENT);
+        assert_eq!(outline(), OUTLINE);
+        assert_eq!(card(), Color32::from_rgba_unmultiplied(26, 29, 33, 228));
+        assert_eq!(
+            glass_tone(),
+            Color32::from_rgba_unmultiplied(58, 60, 64, 236)
+        );
+        assert_eq!(raise(), Color32::from_white_alpha(33));
+        assert_eq!(pick(), Color32::from_white_alpha(56));
+        assert_eq!(track(), Color32::from_black_alpha(102));
+        assert_eq!(glass_track(), Color32::from_black_alpha(40));
+        assert_eq!(divider(), Color32::from_white_alpha(41));
+        assert_eq!(shadow().offset, [0, 4]);
+        assert_eq!(shadow().blur, 20);
+        assert_eq!(shadow().color, Color32::from_black_alpha(89));
+        assert_eq!(Palette::Pad.tone(), [0.16, 0.19]);
+        assert!(Palette::Pad.is_dark());
+    }
+
+    #[test]
+    fn stone_and_fog_have_the_colors_of_the_mockups() {
+        set_palette(Palette::Stone);
+        assert_eq!(canvas(), Color32::from_rgb(0x12, 0x12, 0x10));
+        assert_eq!(text_color(), Color32::from_rgb(0xe8, 0xe7, 0xe2));
+        assert_eq!(mute(), Color32::from_rgb(0x9d, 0x9c, 0x94));
+        assert_eq!(accent(), Color32::from_rgb(0xa3, 0xb5, 0x9c));
+        assert_eq!(on_accent(), Color32::from_rgb(0x12, 0x16, 0x10));
+        assert_eq!(Palette::Stone.tone(), [0.16, 0.19]);
+        set_palette(Palette::Fog);
+        assert_eq!(canvas(), Color32::from_rgb(0xd9, 0xd8, 0xd4));
+        assert_eq!(text_color(), Color32::from_rgb(0x1a, 0x1a, 0x1a));
+        assert_eq!(mute(), Color32::from_rgb(0x6e, 0x6c, 0x68));
+        assert_eq!(accent(), Color32::from_rgb(0x2a, 0x2a, 0x2a));
+        assert_eq!(on_accent(), Color32::WHITE);
+        assert_eq!(Palette::Fog.tone(), [0.82, 0.14]);
+        assert!(!Palette::Fog.is_dark());
+        set_palette(Palette::Pad);
     }
 }

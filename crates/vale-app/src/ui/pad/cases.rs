@@ -183,7 +183,7 @@ pub fn block(
         Align2::LEFT_CENTER,
         OTHERWISE,
         theme::body(),
-        theme::MUTE,
+        theme::mute(),
     );
     let place = Rect::from_min_size(
         pos2(word.right() + SPACE, row.center().y - TOUCH / 2.0),
@@ -240,7 +240,7 @@ pub fn block(
 
 /// An arrow to the right from `start`, between a condition and its result.
 fn paint_arrow(ui: &egui::Ui, start: egui::Pos2) {
-    let stroke = Stroke::new(1.5, theme::MUTE);
+    let stroke = Stroke::new(1.5, theme::mute());
     let tip = start + vec2(ARROW, 0.0);
     let painter = ui.painter();
     painter.line_segment([start, tip], stroke);

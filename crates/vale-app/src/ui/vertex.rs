@@ -313,7 +313,7 @@ pub fn paint(painter: &egui::Painter, state: &AppState) {
     let Some((f, geometry)) = state.vertex_feature() else {
         return;
     };
-    let ring = egui::Stroke::new(2.0, theme::ACCENT);
+    let ring = egui::Stroke::new(2.0, theme::accent());
     let dark = egui::Stroke::new(1.5, egui::Color32::from_rgb(11, 31, 26));
     let mut shown = geometry.clone();
     let mut selected = state.vertex_selection.clone();
@@ -327,7 +327,7 @@ pub fn paint(painter: &egui::Painter, state: &AppState) {
         let moves = state.drag_moves(from, (dir, exact), group);
         let froms: Vec<LonLat> = moves.iter().map(|m| m.0).collect();
         let scale = globe.radius();
-        let line = egui::Stroke::new(3.0, theme::OUTLINE);
+        let line = egui::Stroke::new(3.0, theme::outline());
         let layer = state.doc.layer(f.layer);
         for uuid in state.vertex_targets(f, &froms) {
             let feature = layer.and_then(|l| l.features.iter().find(|x| x.uuid() == uuid));
@@ -354,7 +354,7 @@ pub fn paint(painter: &egui::Painter, state: &AppState) {
         if selected.iter().any(|&s| vertex::same(s, v)) {
             painter.circle(pos, SELECTED, egui::Color32::WHITE, ring);
         } else {
-            painter.circle(pos, HANDLE, theme::ACCENT, dark);
+            painter.circle(pos, HANDLE, theme::accent(), dark);
         }
     }
     if let Some(VertexDrag::Box { start, end }) = state.vertex_drag {

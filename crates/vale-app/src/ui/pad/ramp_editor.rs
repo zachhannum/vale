@@ -164,9 +164,9 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             egui::Color32::from_rgb(r, g, b),
         );
         let (width, stroke) = if selected {
-            (2.0, theme::ACCENT)
+            (2.0, theme::accent())
         } else {
-            (1.0, theme::MUTE.gamma_multiply(0.5))
+            (1.0, theme::mute().gamma_multiply(0.5))
         };
         let outline = egui::Stroke::new(width, stroke);
         painter.rect_stroke(
@@ -270,7 +270,7 @@ fn warn_row(
             .rect_filled(back, theme::row_radius(back), theme::raise());
     }
     let at = pos2(row.left(), row.center().y);
-    let color = widgets::fade(theme::WARN, enabled);
+    let color = widgets::fade(theme::warn(), enabled);
     ui.painter()
         .text(at, Align2::LEFT_CENTER, name, theme::body(), color);
     resp

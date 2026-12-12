@@ -119,7 +119,13 @@ pub fn page(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     if filter.is_empty() {
         let at = pos2(field.left() + CELL_PAD, field.center().y);
         let painter = ui.painter();
-        painter.text(at, Align2::LEFT_CENTER, FILTER, theme::body(), theme::MUTE);
+        painter.text(
+            at,
+            Align2::LEFT_CENTER,
+            FILTER,
+            theme::body(),
+            theme::mute(),
+        );
     }
     super::expression::line(ui, &help, filter, ExprKind::Filter);
     ui.add_space(6.0);
@@ -134,7 +140,7 @@ pub fn page(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     if let Some(text) = empty_text(layer.fields.is_empty(), rows.len(), table) {
         header_row(ui, controls, layer, table, &widths, total, &mut act);
         let at = pos2(body.left(), body.top() + ROW_HEIGHT * 1.5);
-        let color = if valid { theme::MUTE } else { theme::WARN };
+        let color = if valid { theme::mute() } else { theme::warn() };
         ui.painter()
             .text(at, Align2::LEFT_CENTER, text, theme::body(), color);
         ui.allocate_space(ui.available_size());
@@ -266,9 +272,9 @@ fn header_row(
         }
         let sort = table.sort.as_ref().filter(|s| s.field == field.name);
         let color = if sort.is_some() {
-            theme::TEXT
+            theme::text_color()
         } else {
-            theme::MUTE
+            theme::mute()
         };
         let painter = ui.painter().with_clip_rect(cell.intersect(ui.clip_rect()));
         let number = matches!(field.kind, FieldType::Integer | FieldType::Real);
@@ -314,8 +320,8 @@ fn font(kind: FieldType) -> egui::FontId {
 
 fn paint_cell(ui: &egui::Ui, cell: Rect, kind: FieldType, text: &str) {
     let color = match kind {
-        FieldType::Bool => theme::MUTE,
-        _ => theme::TEXT,
+        FieldType::Bool => theme::mute(),
+        _ => theme::text_color(),
     };
     let (align, at) = anchor(cell, kind);
     let painter = ui.painter().with_clip_rect(cell.intersect(ui.clip_rect()));

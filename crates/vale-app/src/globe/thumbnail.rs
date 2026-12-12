@@ -40,7 +40,7 @@ pub fn render(layers: &[Layer], view: &GlobeView, size: u32) -> Thumbnail {
             Layer::Vector(meshes) => Paint::Vector(fill(meshes, size)),
         })
         .collect();
-    let ground = crate::ui::pad::theme::GROUND;
+    let ground = crate::ui::pad::theme::ground();
     let ground = [ground.r(), ground.g(), ground.b()].map(f32::from);
     let mut rgba = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
@@ -207,7 +207,7 @@ mod tests {
         let view = GlobeView::centered(0.0, 0.0);
         let low = Heightmap::new(64, Elevation::default().level(-3000.0));
         let high = Heightmap::new(64, Elevation::default().level(2000.0));
-        let ground = crate::ui::pad::theme::GROUND;
+        let ground = crate::ui::pad::theme::ground();
         let ground = [ground.r(), ground.g(), ground.b()].map(i32::from);
         let near = |a: [i32; 3], b: [i32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 2);
         let mean = |a: [i32; 3], b: [i32; 3]| std::array::from_fn(|c| (a[c] + b[c]) / 2);

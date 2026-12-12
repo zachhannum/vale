@@ -78,7 +78,7 @@ pub fn show(
         let font = theme::body();
         let galley = ui
             .painter()
-            .layout_no_wrap(CANCEL.into(), font.clone(), theme::ACCENT);
+            .layout_no_wrap(CANCEL.into(), font.clone(), theme::accent());
         let width = (galley.size().x + 2.0 * GAP).max(TOUCH);
         let cancel_rect = Rect::from_min_max(
             pos2(add_resp.rect.left() - width, row.center().y - TOUCH / 2.0),
@@ -87,7 +87,7 @@ pub fn show(
         cancel = widgets::tap_area(ui, controls, cancel_rect, CANCEL, true).clicked();
         let at = cancel_rect.center();
         let painter = ui.painter();
-        painter.text(at, Align2::CENTER_CENTER, CANCEL, font, theme::ACCENT);
+        painter.text(at, Align2::CENTER_CENTER, CANCEL, font, theme::accent());
         let text_left = row.left() + BODY_PAD;
         let clip = Rect::from_min_max(
             pos2(text_left, row.top()),
@@ -99,7 +99,7 @@ pub fn show(
             Align2::LEFT_CENTER,
             &name,
             theme::title(),
-            theme::TEXT,
+            theme::text_color(),
         );
 
         let most = (rect.bottom() - ui.cursor().top()).max(0.0);

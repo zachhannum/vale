@@ -397,7 +397,7 @@ fn paint_grabber(ui: &egui::Ui, rect: Rect, clip: Rect) {
     ui.painter().with_clip_rect(clip).rect_filled(
         grabber,
         theme::capsule(grabber),
-        theme::MUTE.gamma_multiply(0.6),
+        theme::mute().gamma_multiply(0.6),
     );
 }
 

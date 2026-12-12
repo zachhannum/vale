@@ -125,8 +125,13 @@ pub fn show<P: Copy>(
                 if !group.heading.is_empty() {
                     let at = pos2(inner.left() - PAD + HEADING_LEFT, top + HEADING / 2.0);
                     let heading = group.heading.to_uppercase();
-                    ui.painter()
-                        .text(at, Align2::LEFT_CENTER, heading, theme::hint(), theme::MUTE);
+                    ui.painter().text(
+                        at,
+                        Align2::LEFT_CENTER,
+                        heading,
+                        theme::hint(),
+                        theme::mute(),
+                    );
                 }
                 top += heading(group);
                 for (index, tile) in group.tiles.iter().enumerate() {
@@ -181,10 +186,18 @@ fn paint_tile<P>(ui: &egui::Ui, controls: &mut Controls, rect: Rect, tile: &Tile
     };
     let painter = ui.painter();
     painter.rect_filled(rect, theme::ROW_RADIUS, fill);
-    let color = if tile.open { theme::TEXT } else { theme::MUTE };
+    let color = if tile.open {
+        theme::text_color()
+    } else {
+        theme::mute()
+    };
     let icon = Rect::from_center_size(pos2(rect.center().x, rect.top() + 26.0), vec2(ICON, ICON));
     icons::paint(painter, icon, tile.icon, ICON, color);
-    let color = if tile.open { theme::TEXT } else { theme::MUTE };
+    let color = if tile.open {
+        theme::text_color()
+    } else {
+        theme::mute()
+    };
     let at = pos2(rect.center().x, rect.bottom() - 18.0);
     painter.text(at, Align2::CENTER_CENTER, tile.name, theme::hint(), color);
     widgets::press_end(ui, &resp, start);
@@ -206,7 +219,7 @@ fn text_button(ui: &egui::Ui, controls: &mut Controls, rect: Rect, name: &str) -
         Align2::CENTER_CENTER,
         name,
         theme::body(),
-        theme::TEXT,
+        theme::text_color(),
     );
     resp.clicked()
 }

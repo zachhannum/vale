@@ -256,7 +256,7 @@ pub fn draw(ctx: &egui::Context, controls: &mut Controls) {
                 Align2::LEFT_CENTER,
                 HINT,
                 theme::body(),
-                theme::TEXT,
+                theme::text_color(),
             );
             let button = Rect::from_min_max(
                 pos2(rect.right() - PAD - 2.0 * TOUCH, rect.top() + PAD),
@@ -268,7 +268,7 @@ pub fn draw(ctx: &egui::Context, controls: &mut Controls) {
                 Align2::CENTER_CENTER,
                 CANCEL,
                 theme::body(),
-                theme::ACCENT,
+                theme::accent(),
             );
         },
     );

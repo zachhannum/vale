@@ -1005,9 +1005,9 @@ fn behind(
     let back = Rect::from_x_y_ranges(left + BUTTON_GAP..=right, highlight.y_range());
     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(back));
     let (color, on) = match text {
-        "Delete" | REMOVE => (theme::WARN, theme::CANVAS),
-        RENAME => (theme::MUTE, theme::CANVAS),
-        _ => (theme::pick(), theme::TEXT),
+        "Delete" | REMOVE => (theme::warn(), theme::canvas()),
+        RENAME => (theme::mute(), theme::canvas()),
+        _ => (theme::pick(), theme::text_color()),
     };
     let color = match enabled {
         true => color,
@@ -1071,7 +1071,7 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
                 mark,
                 Icon::Tick,
                 18.0,
-                widgets::fade(theme::ACCENT, !look.dim),
+                widgets::fade(theme::accent(), !look.dim),
             );
         }
         x += 38.0;
@@ -1083,14 +1083,14 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
             kind,
             icon,
             18.0,
-            widgets::fade(theme::MUTE, !look.dim),
+            widgets::fade(theme::mute(), !look.dim),
         );
         x += 28.0;
     }
     let shown = look.eye != Some(false);
     let color = match look.check {
-        Some(false) => widgets::fade(theme::MUTE, !look.dim),
-        _ => widgets::fade(theme::TEXT, shown && !look.dim),
+        Some(false) => widgets::fade(theme::mute(), !look.dim),
+        _ => widgets::fade(theme::text_color(), shown && !look.dim),
     };
     let trailing = cell.trailing.translate(moved);
     let mut name_right = if look.trailing() > 0.0 {
@@ -1099,7 +1099,11 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
         rect.right() + moved.x - 4.0
     };
     if let Some(note) = look.note {
-        let color = if look.warn { theme::WARN } else { theme::MUTE };
+        let color = if look.warn {
+            theme::warn()
+        } else {
+            theme::mute()
+        };
         let galley = painter.layout_no_wrap(note.to_owned(), theme::body(), color);
         let width = galley.size().x.ceil();
         let place = Rect::from_min_max(
@@ -1123,7 +1127,7 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
             let at = pos2(clip.left(), mid + 1.0);
             text_painter.text(at, Align2::LEFT_BOTTOM, look.text, theme::body(), color);
             let at = pos2(clip.left(), mid + 2.0);
-            let gray = widgets::fade(theme::MUTE, !look.dim);
+            let gray = widgets::fade(theme::mute(), !look.dim);
             text_painter.text(at, Align2::LEFT_TOP, detail, theme::hint(), gray);
         }
         None => {
@@ -1168,10 +1172,10 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
         }
     } else {
         if look.eye.is_some() {
-            icons::paint(painter, eye_rect, eye_icon, ICON, theme::MUTE);
+            icons::paint(painter, eye_rect, eye_icon, ICON, theme::mute());
         }
         if look.open {
-            icons::paint(painter, open_rect, Icon::Open, ICON, theme::MUTE);
+            icons::paint(painter, open_rect, Icon::Open, ICON, theme::mute());
         }
     }
     trail
