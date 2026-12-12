@@ -5586,7 +5586,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
             }
         }
     });
-    world_form::desktop(ui.ctx(), state);
+    world_form::window(
+        ui.ctx(),
+        state,
+        ui.ctx().content_rect().top() + browser::PLAIN_TOP,
+    );
     raster_form::desktop(ui.ctx(), state);
     export_form::desktop(ui.ctx(), state);
     ramp_editor::window(ui.ctx(), state);
