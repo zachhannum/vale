@@ -24475,6 +24475,7 @@ fn the_maps_side_lists_each_map_and_shows_a_map_on_the_globe() {
             );
         }
         assert!(control(&h, CLOSE_MAP).is_none(), "{what}");
+        let before = h.state().doc.project.globe_collections().to_vec();
 
         tap(&mut h, &map_row("Isles"));
         assert_eq!(h.state().globe_map, Some(isles), "{what}");
@@ -24489,15 +24490,22 @@ fn the_maps_side_lists_each_map_and_shows_a_map_on_the_globe() {
         tap(&mut h, &map_row(&names[0]));
         assert_eq!(h.state().globe_map, Some(first), "{what}");
         assert!(h.state().globe.extent.is_some(), "{what}");
+
+        // A tap on the map on the globe closes it and puts back the checks.
+        tap(&mut h, &map_row(&names[0]));
+        assert_eq!(h.state().globe_map, None, "{what}");
+        assert!(h.state().globe.extent.is_none(), "{what}");
+        assert_eq!(h.state().doc.project.globe_collections(), before, "{what}");
     }
 }
 
 #[test]
-fn the_close_button_of_the_map_card_keeps_the_checks() {
+fn the_close_button_of_the_map_card_puts_back_the_checks() {
     use vale_app::ui::pad::map_card::CLOSE_MAP;
     for size in [BOARDS[0], BOARDS[3], (393.0, 852.0)] {
         let what = format!("{size:?}");
         let (mut h, [_, isles]) = maps_pad(size);
+        let stack = h.state().doc.project.globe_collections().to_vec();
         h.state_mut().show_map_on_globe(isles);
         h.run_steps(2);
         check_controls(&h, &format!("{what} with the map card"));
@@ -24509,7 +24517,6 @@ fn the_close_button_of_the_map_card_keeps_the_checks() {
             "{what}"
         );
         assert!(card.right() <= size.0, "{what}");
-        let stack = h.state().doc.project.globe_collections().to_vec();
         tap(&mut h, CLOSE_MAP);
         assert_eq!(h.state().globe_map, None, "{what}");
         assert!(h.state().pad.map_card.is_none(), "{what}");
