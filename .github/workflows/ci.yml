@@ -79,7 +79,8 @@ jobs:
   isotherm:
     name: Isotherm
     needs: changes
-    if: needs.changes.outputs.isotherm != 'none'
+    # Isotherm is paused. Start "Test Isotherm" by hand to test it.
+    if: false && needs.changes.outputs.isotherm != 'none'
     uses: ./.github/workflows/test-isotherm.yml
     with:
       level: ${{ needs.changes.outputs.isotherm }}
@@ -101,7 +102,8 @@ jobs:
   ios-isotherm:
     name: iOS Isotherm
     needs: changes
-    if: needs.changes.outputs.isotherm != 'none'
+    # Isotherm is paused. Start "Test Isotherm" by hand to test it.
+    if: false && needs.changes.outputs.isotherm != 'none'
     uses: ./.github/workflows/ios-app.yml
     with:
       app: isotherm

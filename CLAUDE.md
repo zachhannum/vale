@@ -60,7 +60,7 @@ The phase table in `docs/DESIGN.md` gives the order of the work after that. When
 
 ## Current phase of Isotherm
 
-Isotherm is in its phase 0, the specification and the skeleton. The phase table in `docs/isotherm/DESIGN.md` gives the order of the work. The GitHub issues of Isotherm have the label `isotherm`. When a phase is done, update this section.
+Isotherm is in its phase 0, the specification and the skeleton. The work on Isotherm is paused, and CI does not run the jobs of Isotherm. To test Isotherm on a branch, start the workflow "Test Isotherm" from the Actions tab. The phase table in `docs/isotherm/DESIGN.md` gives the order of the work. The GitHub issues of Isotherm have the label `isotherm`. When a phase is done, update this section.
 
 The app `isotherm-app` opens the world of the last run, at its last view. On the first start, it opens the start screen, which lists the world files with a picture of each globe. On the start screen, "New world…" makes a world from a heightmap image, a Vale project, or the sample world. The Worlds button of a world opens the start screen. On iOS, the worlds are in a local folder and in iCloud Drive. A world opens in one workspace: the section rail and its cards at the left, the globe and the month bar at the center, and the dock with the panels Legend, Layers, Point, and Run at the right. The run capsule at the top starts, pauses, and restarts the run. This command opens the window:
 
@@ -92,7 +92,7 @@ A run uses the energy balance of tier 1, and the air, the water cycle, and the c
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 10
 ```
 
-This command runs the Earth preset at the coarse grid of 32, with the preview air model, as the CI job does. It prints the checks against observations and the Köppen score. The grids 64, 128, and 256 run the primitive-equation core, which is too slow for CI. Their checks run locally on the GPU before a PR that changes the model. `scripts/isotherm-data/` has the scripts that make the terrain of the preset and the reference values. The section "Testing a change of the model" of `docs/isotherm/DESIGN.md` gives the local runs at 64, 128, and 256 on the GPU, and the warm start:
+This command runs the Earth preset at the coarse grid of 32, with the preview air model. It prints the checks against observations and the Köppen score. The grids 64, 128, and 256 run the primitive-equation core, which is too slow for CI. Their checks run locally on the GPU before a PR that changes the model. `scripts/isotherm-data/` has the scripts that make the terrain of the preset and the reference values. The section "Testing a change of the model" of `docs/isotherm/DESIGN.md` gives the local runs at 64, 128, and 256 on the GPU, and the warm start:
 
 ```sh
 cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-observations --score-koppen
