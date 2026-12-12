@@ -58,39 +58,18 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState) {
     let size = egui::vec2(ui.available_width(), crate::ui::table::HEAD);
     let (head, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let mut picked = None;
-    let mut left = head.left();
-    for (id, name) in &layers {
+    let names: Vec<&str> = layers.iter().map(|(_, n)| n.as_str()).collect();
+    let strip = head.with_min_x(head.left() - super::geometry::GROUP_INSET);
+    let (rects, _) = super::docks::tab_rects(ui, strip, &names);
+    for ((id, name), tab) in layers.iter().zip(rects) {
         let on = open == Some(*id);
-        let font = theme::body();
-        let galley = ui
-            .painter()
-            .layout_no_wrap(name.clone(), font, theme::text_color());
-        let tab = Rect::from_min_size(
-            egui::pos2(left, head.center().y - 14.0),
-            egui::vec2(galley.size().x + 24.0, 28.0),
-        );
-        left = tab.right() + 2.0;
         let resp = ui.interact(tab, ui.id().with(("table_tab", id)), egui::Sense::click());
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, name));
-        if on {
-            ui.painter().rect_filled(tab, 8.0, theme::raise());
-        } else if resp.hovered() {
-            ui.painter().rect_filled(tab, 8.0, theme::track());
+        if !on && resp.hovered() {
+            ui.painter()
+                .rect_filled(tab, theme::capsule(tab), theme::track());
         }
-        let color = if on {
-            theme::text_color()
-        } else {
-            theme::mute()
-        };
-        let text = egui::RichText::new(name).color(color);
-        let text = if on { text.strong() } else { text };
-        let mut child =
-            ui.new_child(egui::UiBuilder::new().max_rect(tab.shrink2(egui::vec2(12.0, 0.0))));
-        child.add(
-            egui::Label::new(text)
-                .selectable(false)
-                .sense(egui::Sense::hover()),
-        );
+        super::docks::paint_tab(ui.painter(), tab, name, on);
         if resp.clicked() {
             picked = Some(*id);
         }

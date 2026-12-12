@@ -25,6 +25,18 @@ fn the_window_shows_no_save_state() {
 }
 
 #[test]
+fn the_window_shows_no_file_size_and_no_position() {
+    let h = desk();
+    let texts = painted_texts(&h);
+    let sizes = [" KB", " MB", " GB"];
+    let size = texts.iter().find(|t| sizes.iter().any(|u| t.ends_with(u)));
+    assert!(size.is_none(), "a file size shows {size:?}");
+    let places = ["° N", "° S", "° E", "° W", "°N", "°S", "°E", "°W"];
+    let place = texts.iter().find(|t| places.iter().any(|p| t.contains(p)));
+    assert!(place.is_none(), "a position shows {place:?}");
+}
+
+#[test]
 fn the_canvas_has_no_zoom_percentage_and_no_scale_bar() {
     let h = desk();
     assert!(h.query_by_label_contains("%").is_none());

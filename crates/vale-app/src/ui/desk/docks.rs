@@ -112,7 +112,7 @@ pub const TAB: f32 = 26.0;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Show {
     /// The Atlas workspace is open. Pages and Frame show only there, and
-    /// the Tool panel, Style, and Layer only in the World workspace.
+    /// Layers, the Tool panel, Style, and Layer only in the World workspace.
     pub atlas: bool,
     /// The attribute table is open.
     pub table: bool,
@@ -125,10 +125,9 @@ impl Show {
     pub fn panel(&self, panel: PanelId) -> bool {
         match panel {
             PanelId::Pages | PanelId::Frame => self.atlas,
-            PanelId::Tool | PanelId::Style | PanelId::Layer => !self.atlas,
+            PanelId::Layers | PanelId::Tool | PanelId::Style | PanelId::Layer => !self.atlas,
             PanelId::Attributes => !self.atlas || self.selection,
             PanelId::Table => self.table,
-            _ => true,
         }
     }
 }
@@ -654,7 +653,7 @@ mod tests {
             selection: false,
         };
         assert_eq!(m.left[0].shown(&world), [Layers]);
-        assert_eq!(m.left[0].shown(&atlas), [Layers, Pages]);
+        assert_eq!(m.left[0].shown(&atlas), [Pages]);
         assert_eq!(m.right[0].tabs, [Tool]);
         assert!(m.right[0].shown(&atlas).is_empty());
         assert_eq!(m.right[1].shown(&world), [Style, Layer, Attributes]);
