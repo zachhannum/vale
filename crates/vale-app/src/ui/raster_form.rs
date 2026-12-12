@@ -800,7 +800,7 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
                     egui::Align2::LEFT_CENTER,
                     "Face size",
                     theme::body(),
-                    theme::MUTE,
+                    theme::mute(),
                 );
                 for size in form.sizes.clone() {
                     let title = world::grouped(size as u64);

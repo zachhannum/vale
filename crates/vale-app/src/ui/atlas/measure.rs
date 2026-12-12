@@ -195,7 +195,7 @@ pub(super) fn overlay(ui: &egui::Ui, state: &mut AppState, place: PagePlace, are
         painter.extend(egui::Shape::dashed_line(part, dash, 6.0, 4.0));
     }
     let shadow = egui::Stroke::new(4.5, Color32::from_black_alpha(110));
-    let line = egui::Stroke::new(2.5, theme::ACCENT);
+    let line = egui::Stroke::new(2.5, theme::accent());
     for part in &lines {
         painter.line(part.clone(), shadow);
     }
@@ -204,14 +204,18 @@ pub(super) fn overlay(ui: &egui::Ui, state: &mut AppState, place: PagePlace, are
     }
     for (mid, on_screen, text) in labels {
         let font = theme::font(12.0);
-        let galley = painter.layout_no_wrap(text, font, theme::TEXT);
+        let galley = painter.layout_no_wrap(text, font, theme::text_color());
         let pill = Rect::from_center_size(mid, galley.size() + egui::vec2(12.0, 4.0));
         if on_screen < pill.width() + 8.0 {
             continue;
         }
         let fill = Color32::from_black_alpha(190);
         painter.rect_filled(pill, pill.height() / 2.0, fill);
-        painter.galley(pill.center() - galley.size() / 2.0, galley, theme::TEXT);
+        painter.galley(
+            pill.center() - galley.size() / 2.0,
+            galley,
+            theme::text_color(),
+        );
     }
     let edge = egui::Stroke::new(1.0, Color32::from_black_alpha(160));
     for (i, pos) in dots {

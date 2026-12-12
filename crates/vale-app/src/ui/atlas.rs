@@ -58,7 +58,6 @@ fn paper(page: &PageRecord) -> Color32 {
     let [r, g, b] = page.paper;
     Color32::from_rgb(r, g, b)
 }
-const ACCENT: Color32 = super::pad::theme::ACCENT;
 /// The color of the snap guides.
 const GUIDE: Color32 = Color32::from_rgb(240, 70, 160);
 /// The smallest and the largest side of a page, in millimeters.
@@ -3737,7 +3736,7 @@ fn selection(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) 
         return;
     }
     let painter = ui.painter();
-    let stroke = egui::Stroke::new(2.0, super::pad::theme::OUTLINE);
+    let stroke = egui::Stroke::new(2.0, super::pad::theme::outline());
     if let Some(Drag::Box(start) | Drag::Draw(start)) = state.atlas.drag {
         let rect = Rect::from_two_pos(start, state.atlas.drag_last);
         let (line, fill) = super::pad::theme::marquee();
@@ -3762,7 +3761,7 @@ fn selection(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) 
             let dark = egui::Stroke::new(1.5, Color32::from_rgb(11, 31, 26));
             let shape = FrameShape::Rectangle(rec.rect);
             for (handle, center) in resize_handles(&shape, place) {
-                painter.circle(center, HANDLE_RADIUS, ACCENT, dark);
+                painter.circle(center, HANDLE_RADIUS, super::pad::theme::accent(), dark);
                 let size = vec2(HANDLE_TARGET, HANDLE_TARGET);
                 let touch = Rect::from_center_size(center, size);
                 state.atlas.handles.push((handle, touch));
@@ -3777,7 +3776,7 @@ fn selection(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) 
                 ui.painter_at(area).add(veil(frame, place, area));
             }
             let stroke = if entered {
-                egui::Stroke::new(3.0, super::pad::theme::OUTLINE)
+                egui::Stroke::new(3.0, super::pad::theme::outline())
             } else {
                 stroke
             };
@@ -3814,10 +3813,10 @@ fn selection(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) 
                         center,
                         HANDLE_RADIUS + 2.0,
                         Color32::WHITE,
-                        egui::Stroke::new(2.0, ACCENT),
+                        egui::Stroke::new(2.0, super::pad::theme::accent()),
                     );
                 } else {
-                    painter.circle(center, HANDLE_RADIUS, ACCENT, dark);
+                    painter.circle(center, HANDLE_RADIUS, super::pad::theme::accent(), dark);
                 }
                 let size = vec2(HANDLE_TARGET, HANDLE_TARGET);
                 handles.push((handle, Rect::from_center_size(center, size)));

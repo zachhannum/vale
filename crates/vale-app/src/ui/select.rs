@@ -742,7 +742,7 @@ pub fn choices(layer: &Layer, name: &str) -> Vec<String> {
 /// selection shows in each tool.
 pub fn paint(painter: &egui::Painter, state: &AppState) {
     let globe = &state.globe;
-    let ring = egui::Stroke::new(2.0, theme::ACCENT);
+    let ring = egui::Stroke::new(2.0, theme::accent());
     for f in &state.feature_selection {
         let Some(layer) = state.doc.layer(f.layer) else {
             continue;
@@ -764,7 +764,7 @@ pub fn paint(painter: &egui::Painter, state: &AppState) {
         }
         Some(SelectDrag::Move { to: Some(to), .. }) => {
             if let Some(pos) = globe.project(to) {
-                painter.circle_filled(pos, 4.0, theme::ACCENT);
+                painter.circle_filled(pos, 4.0, theme::accent());
                 painter.circle_stroke(pos, 9.0, ring);
             }
         }
@@ -776,7 +776,7 @@ pub fn paint(painter: &egui::Painter, state: &AppState) {
 /// white.
 pub fn paint_key(painter: &egui::Painter, shape: &Shape) {
     let under = egui::Stroke::new(8.0, egui::Color32::WHITE);
-    let over = egui::Stroke::new(5.0, theme::OUTLINE);
+    let over = egui::Stroke::new(5.0, theme::outline());
     for run in &shape.lines {
         painter.line(run.clone(), under);
         painter.line(run.clone(), over);
@@ -791,8 +791,8 @@ pub fn paint_key(painter: &egui::Painter, shape: &Shape) {
 /// on each line and each outline, and a handle in the accent color at each
 /// end of a line.
 pub fn paint_shape(painter: &egui::Painter, shape: Shape) {
-    let ring = egui::Stroke::new(2.0, theme::OUTLINE);
-    let line = egui::Stroke::new(3.0, theme::OUTLINE);
+    let ring = egui::Stroke::new(2.0, theme::outline());
+    let line = egui::Stroke::new(3.0, theme::outline());
     let dark = egui::Stroke::new(1.5, egui::Color32::from_rgb(11, 31, 26));
     for (_, pos) in &shape.points {
         painter.circle_stroke(*pos, 9.0, ring);
@@ -803,7 +803,7 @@ pub fn paint_shape(painter: &egui::Painter, shape: Shape) {
     // The ends of a line show as handles, so that the cut of a split shows
     // between two selected lines.
     for pos in shape.ends {
-        painter.circle(pos, END, theme::ACCENT, dark);
+        painter.circle(pos, END, theme::accent(), dark);
     }
 }
 
@@ -960,7 +960,7 @@ fn form_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, t
     let count = state.feature_selection.len();
     if count == 0 {
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(NO_SELECTION).color(theme::MUTE));
+        ui.label(egui::RichText::new(NO_SELECTION).color(theme::mute()));
         return;
     }
     let mut form = state.selection_form.take();
@@ -970,11 +970,11 @@ fn form_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, t
         Some(form) => {
             if count > 1 {
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(title(count)).color(theme::MUTE));
+                ui.label(egui::RichText::new(title(count)).color(theme::mute()));
             }
             if form.fields.is_empty() {
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(NO_FIELDS).color(theme::MUTE));
+                ui.label(egui::RichText::new(NO_FIELDS).color(theme::mute()));
             }
             let names: Vec<String> = form.fields.iter().map(|f| f.name.clone()).collect();
             let (focus, open) = (&mut form.focus, &mut form.open);
@@ -1009,7 +1009,7 @@ fn form_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, t
                 if field.mixed && field.text.is_empty() {
                     let at = resp.rect.left_center();
                     let font = theme::body();
-                    (ui.painter()).text(at, egui::Align2::LEFT_CENTER, MIXED, font, theme::MUTE);
+                    (ui.painter()).text(at, egui::Align2::LEFT_CENTER, MIXED, font, theme::mute());
                 }
             }
         }
@@ -1017,10 +1017,10 @@ fn form_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, t
             ui.add_space(4.0);
             let mixed = state.mixed_lines();
             if mixed.is_empty() {
-                ui.label(egui::RichText::new(title(count)).color(theme::MUTE));
+                ui.label(egui::RichText::new(title(count)).color(theme::mute()));
             }
             for line in mixed {
-                ui.label(egui::RichText::new(line).color(theme::MUTE));
+                ui.label(egui::RichText::new(line).color(theme::mute()));
             }
         }
     }

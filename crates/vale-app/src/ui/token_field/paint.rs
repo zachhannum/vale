@@ -19,17 +19,12 @@ const fn tint(a: u8) -> Color32 {
     rgba(255, 255, 255, a)
 }
 
-/// The text of a field chip.
-pub const FIELD_TEXT: Color32 = theme::TEXT;
-const BADGE_TEXT: Color32 = theme::MUTE;
 /// The text of a function.
 pub const FUNCTION_TEXT: Color32 = Color32::from_rgb(185, 196, 255);
 /// The text of a variable or a measure.
 pub const VARIABLE_TEXT: Color32 = Color32::from_rgb(232, 170, 236);
 const VALUE_TEXT: Color32 = Color32::from_rgb(245, 205, 138);
 pub const BAD: Color32 = Color32::from_rgb(239, 107, 107);
-/// The text of a selected chip.
-const ON_ACCENT: Color32 = theme::ON_ACCENT;
 /// The fill of the square of a type glyph.
 pub const GLYPH_FILL: Color32 = tint(41);
 /// The fill of a field.
@@ -40,7 +35,7 @@ const TAG_FILL: Color32 = Color32::from_rgb(29, 32, 36);
 /// The fill, the border, and the text of a chip of a kind.
 fn colors(kind: ChipKind) -> (Color32, Color32, Color32) {
     match kind {
-        ChipKind::Field => (tint(26), tint(77), FIELD_TEXT),
+        ChipKind::Field => (tint(26), tint(77), theme::text_color()),
         ChipKind::Function => (
             rgba(130, 150, 255, 26),
             rgba(140, 160, 255, 97),
@@ -52,7 +47,11 @@ fn colors(kind: ChipKind) -> (Color32, Color32, Color32) {
             VARIABLE_TEXT,
         ),
         ChipKind::Value => (rgba(242, 184, 92, 28), rgba(242, 184, 92, 89), VALUE_TEXT),
-        ChipKind::Operator => (rgba(255, 255, 255, 26), Color32::TRANSPARENT, theme::TEXT),
+        ChipKind::Operator => (
+            rgba(255, 255, 255, 26),
+            Color32::TRANSPARENT,
+            theme::text_color(),
+        ),
         ChipKind::Code => (rgba(239, 107, 107, 30), rgba(239, 107, 107, 140), BAD),
     }
 }
@@ -65,7 +64,11 @@ pub fn paint_glyph(painter: &egui::Painter, center: Pos2, glyph: Glyph, m: &Metr
     } else {
         GLYPH_FILL
     };
-    let color = if on { ON_ACCENT } else { FIELD_TEXT };
+    let color = if on {
+        theme::on_accent()
+    } else {
+        theme::text_color()
+    };
     painter.rect_filled(square, 5.0, fill);
     match glyph {
         Glyph::Bool => icons::paint(painter, square, Icon::Tick, m.glyph * 0.6, color),
@@ -129,24 +132,28 @@ pub fn paint<P: Clone>(
                 if on {
                     let back =
                         Rect::from_center_size(p.rect.center(), vec2(p.rect.width(), m.caret));
-                    painter.rect_filled(back, 0.0, theme::ACCENT.gamma_multiply(0.4));
+                    painter.rect_filled(back, 0.0, theme::accent().gamma_multiply(0.4));
                 }
                 painter.text(
                     p.rect.center(),
                     Align2::CENTER_CENTER,
                     c.to_string(),
                     m.font.clone(),
-                    theme::TEXT,
+                    theme::text_color(),
                 );
             }
             PlacedKind::Break => {
                 let fill = if on {
-                    theme::ACCENT
+                    theme::accent()
                 } else {
                     Color32::from_white_alpha(20)
                 };
                 painter.rect_filled(p.rect, 6.0, fill);
-                let color = if on { ON_ACCENT } else { theme::MUTE };
+                let color = if on {
+                    theme::on_accent()
+                } else {
+                    theme::mute()
+                };
                 paint_break(painter, p.rect, color);
             }
             PlacedKind::Chip => {
@@ -179,7 +186,7 @@ pub fn paint<P: Clone>(
         && field.sel.is_empty()
         && let Some(r) = layout.caret_rect(&field.sel.head)
     {
-        painter.rect_filled(r, 1.0, theme::ACCENT);
+        painter.rect_filled(r, 1.0, theme::accent());
     }
 }
 
@@ -200,9 +207,9 @@ pub fn paint_break(painter: &egui::Painter, rect: Rect, color: Color32) {
 pub fn paint_chip(painter: &egui::Painter, rect: Rect, look: &super::Look, m: &Metrics, on: bool) {
     let (mut fill, mut border, mut text) = colors(look.kind);
     if on {
-        fill = theme::ACCENT;
-        border = theme::ACCENT;
-        text = ON_ACCENT;
+        fill = theme::accent();
+        border = theme::accent();
+        text = theme::on_accent();
     }
     painter.rect(
         rect,
@@ -241,7 +248,11 @@ pub fn paint_chip(painter: &egui::Painter, rect: Rect, look: &super::Look, m: &M
             [pos2(x, rect.top() + 1.0), pos2(x, rect.bottom() - 1.0)],
             Stroke::new(1.0, line),
         );
-        let color = if on { ON_ACCENT } else { BADGE_TEXT };
+        let color = if on {
+            theme::on_accent()
+        } else {
+            theme::mute()
+        };
         painter.text(
             pos2(x + 1.0 + m.chip_gap, y),
             Align2::LEFT_CENTER,
@@ -264,27 +275,28 @@ fn paint_frame(
     match kind {
         BoxKind::Group => {
             let color = if on {
-                theme::ACCENT
+                theme::accent()
             } else {
                 rgba(174, 181, 190, 140)
             };
             if on {
-                painter.rect_filled(rect, m.radius + 3.0, theme::ACCENT.gamma_multiply(0.15));
+                painter.rect_filled(rect, m.radius + 3.0, theme::accent().gamma_multiply(0.15));
             }
             dashed(painter, rect, m.radius + 3.0, Stroke::new(1.5, color));
             if !label.is_empty() {
-                let galley = painter.layout_no_wrap(label.to_owned(), m.small.clone(), theme::MUTE);
+                let galley =
+                    painter.layout_no_wrap(label.to_owned(), m.small.clone(), theme::mute());
                 let tag = tag_rect(rect, galley.size().x, m);
                 // The fill of the field behind the tag makes a gap in the
                 // frame line.
                 painter.rect_filled(tag, 5.0, TAG_FILL);
                 let at = pos2(tag.left() + TAG_PAD, tag.center().y - galley.size().y / 2.0);
-                painter.galley(at, galley, theme::MUTE);
+                painter.galley(at, galley, theme::mute());
             }
         }
         BoxKind::Block => {
             let (fill, border, text) = colors(ChipKind::Function);
-            let border = if on { theme::ACCENT } else { border };
+            let border = if on { theme::accent() } else { border };
             painter.rect(
                 rect,
                 m.radius + 3.0,
@@ -308,7 +320,7 @@ fn paint_frame(
                     Align2::CENTER_CENTER,
                     label,
                     m.small.clone(),
-                    theme::MUTE,
+                    theme::mute(),
                 );
             } else {
                 painter.rect_filled(rect, m.radius, Color32::from_black_alpha(82));

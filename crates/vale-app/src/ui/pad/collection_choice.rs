@@ -104,10 +104,14 @@ pub fn picker(
     );
     let mark = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(18.0, 18.0));
     if new {
-        icons::paint(ui.painter(), mark, Icon::Tick, 18.0, theme::ACCENT);
+        icons::paint(ui.painter(), mark, Icon::Tick, 18.0, theme::accent());
     }
     let at = pos2(rect.left() + TEXT_X, rect.center().y);
-    let color = if new { theme::TEXT } else { theme::MUTE };
+    let color = if new {
+        theme::text_color()
+    } else {
+        theme::mute()
+    };
     (ui.painter()).text(
         at,
         Align2::LEFT_CENTER,

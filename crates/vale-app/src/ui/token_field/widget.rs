@@ -405,7 +405,7 @@ pub fn show<P: Token>(
     let painter = ui.painter_at(rect.expand(2.0));
     painter.rect_filled(rect, theme::TILE_RADIUS, FIELD_FILL);
     if focused {
-        let stroke = Stroke::new(1.5, theme::ACCENT);
+        let stroke = Stroke::new(1.5, theme::accent());
         painter.rect_stroke(rect, theme::TILE_RADIUS, stroke, egui::StrokeKind::Inside);
     }
     paint::paint(
@@ -421,7 +421,7 @@ pub fn show<P: Token>(
         }
         if let Some(c) = lift.target.as_ref().and_then(|t| lay.caret_rect(t)) {
             let line = Rect::from_center_size(c.center(), vec2(DROP_LINE, c.height() + 4.0));
-            painter.rect_filled(line, 1.0, theme::ACCENT);
+            painter.rect_filled(line, 1.0, theme::accent());
         }
         if let Some(node) = field.node(&lift.path) {
             paint_lifted(&ctx, id, node, m, lift.at);

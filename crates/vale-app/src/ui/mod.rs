@@ -5349,7 +5349,7 @@ fn draw_wait(
         ui.set_clip_rect(screen);
         let pad = state.layout == Layout::Pad;
         let (fill, color, font) = if pad {
-            (pad::theme::CANVAS, pad::theme::MUTE, pad::theme::body())
+            (pad::theme::canvas(), pad::theme::mute(), pad::theme::body())
         } else {
             let style = ui.style();
             (
@@ -5366,7 +5366,7 @@ fn draw_wait(
             center - egui::vec2(0.0, (size + gap) / 2.0),
             egui::vec2(size, size),
         );
-        let spinner_color = if pad { pad::theme::ACCENT } else { color };
+        let spinner_color = if pad { pad::theme::accent() } else { color };
         ui.put(
             spinner,
             egui::Spinner::new().size(size).color(spinner_color),

@@ -153,7 +153,7 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
         let inner = ui.available_rect_before_wrap().shrink2(vec2(BODY_PAD, 0.0));
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
-        ui.add(egui::Label::new(egui::RichText::new(HINT).color(theme::MUTE)).truncate());
+        ui.add(egui::Label::new(egui::RichText::new(HINT).color(theme::mute())).truncate());
     });
     if close {
         cancel(state);

@@ -275,7 +275,7 @@ fn editor_in(
         Align2::LEFT_CENTER,
         heading,
         theme::title(),
-        theme::TEXT,
+        theme::text_color(),
     );
     let views = [BLOCKS, CODE];
     let w = widgets::small_segments_width(ui, &views);
@@ -404,7 +404,7 @@ fn match_row(ui: &mut egui::Ui, controls: &mut Controls, rows: &mut Rows, all: b
         Align2::LEFT_CENTER,
         MATCH,
         theme::body(),
-        theme::TEXT,
+        theme::text_color(),
     );
     let word = if all { ALL } else { ANY };
     let w = menu_width(ui, word);
@@ -424,7 +424,7 @@ fn match_row(ui: &mut egui::Ui, controls: &mut Controls, rows: &mut Rows, all: b
         Align2::LEFT_CENTER,
         OF_THESE,
         theme::body(),
-        theme::TEXT,
+        theme::text_color(),
     );
 }
 
@@ -570,7 +570,7 @@ fn condition(
 fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_owned(), font, theme::TEXT);
+        .layout_no_wrap(text.to_owned(), font, theme::text_color());
     galley.size().x
 }
 
@@ -591,12 +591,18 @@ fn menu_button(ui: &egui::Ui, controls: &mut Controls, rect: Rect, name: &str, t
     let painter = ui.painter();
     painter.rect_filled(rect, theme::capsule(rect), fill);
     let at = pos2(rect.left() + 14.0, rect.center().y);
-    painter.text(at, Align2::LEFT_CENTER, text, theme::body(), theme::TEXT);
+    painter.text(
+        at,
+        Align2::LEFT_CENTER,
+        text,
+        theme::body(),
+        theme::text_color(),
+    );
     let chevron = Rect::from_center_size(
         pos2(rect.right() - 10.0 - 8.0, rect.center().y),
         vec2(16.0, 16.0),
     );
-    icons::paint(painter, chevron, Icon::Down, 16.0, theme::MUTE);
+    icons::paint(painter, chevron, Icon::Down, 16.0, theme::mute());
     resp.clicked()
 }
 
@@ -721,7 +727,7 @@ fn row_height(lines: usize) -> f32 {
 fn lead_word(ui: &egui::Ui, row: Rect, lead: Option<&str>) -> f32 {
     if let Some(l) = lead {
         let at = pos2(row.left() + SPACE, row.top() + SPACE + CONTROL / 2.0);
-        (ui.painter()).text(at, Align2::LEFT_CENTER, l, theme::body(), theme::MUTE);
+        (ui.painter()).text(at, Align2::LEFT_CENTER, l, theme::body(), theme::mute());
     }
     SPACE + lead.map_or(0.0, |l| text_width(ui, l, theme::body()) + SPACE)
 }
@@ -839,7 +845,7 @@ pub fn rule_row(
             }
             Piece::And => {
                 let at = pos2(rect.left(), rect.center().y);
-                (ui.painter()).text(at, Align2::LEFT_CENTER, AND, theme::body(), theme::MUTE);
+                (ui.painter()).text(at, Align2::LEFT_CENTER, AND, theme::body(), theme::mute());
             }
             Piece::Value(k) => {
                 value_control(ui, controls, rows, path, (kind, op, values, k), rect);
@@ -946,7 +952,7 @@ pub fn hole_row(
         Align2::CENTER_CENTER,
         HOLE,
         theme::body(),
-        theme::MUTE,
+        theme::mute(),
     );
     if resp.clicked() {
         rows.acts.push(Act::Fill(path.to_vec()));
@@ -1098,7 +1104,7 @@ fn match_line(ui: &mut egui::Ui, n: usize, m: usize) {
     ui.add_space(8.0);
     let text = egui::RichText::new(matches_text(n, m))
         .font(theme::body())
-        .color(theme::TEXT);
+        .color(theme::text_color());
     ui.add(egui::Label::new(text).selectable(false));
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
     let painter = ui.painter();
@@ -1108,7 +1114,7 @@ fn match_line(ui: &mut egui::Ui, n: usize, m: usize) {
         rect.min,
         vec2(rect.width() * part.clamp(0.0, 1.0), rect.height()),
     );
-    painter.rect_filled(fill, theme::capsule(rect), theme::ACCENT);
+    painter.rect_filled(fill, theme::capsule(rect), theme::accent());
     ui.add_space(4.0);
 }
 
@@ -1276,7 +1282,7 @@ pub fn search_field(ui: &mut egui::Ui, controls: &mut Controls, name: &str, sear
     widgets::field_at(ui, controls, rect, name, None, search, true, font);
     if search.is_empty() {
         let at = pos2(rect.left() + 12.0, rect.center().y);
-        (ui.painter()).text(at, Align2::LEFT_CENTER, name, theme::body(), theme::MUTE);
+        (ui.painter()).text(at, Align2::LEFT_CENTER, name, theme::body(), theme::mute());
     }
     ui.add_space(4.0);
 }

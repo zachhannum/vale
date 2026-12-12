@@ -223,7 +223,14 @@ pub(super) fn tool_cell_with(
             .rect_filled(capsule, theme::capsule(capsule), fill);
     }
     fill(ui, rect, &resp, active);
-    let color = fade_cell(if active { theme::TEXT } else { theme::MUTE }, enabled);
+    let color = fade_cell(
+        if active {
+            theme::text_color()
+        } else {
+            theme::mute()
+        },
+        enabled,
+    );
     if style != CellStyle::Labeled {
         icons::paint(ui.painter(), rect, icon, ICON, color);
         if hold {
@@ -291,7 +298,14 @@ pub fn icon_cell(
         Some(active),
     );
     fill(ui, rect, &resp, active);
-    let color = fade_cell(if active { theme::TEXT } else { theme::MUTE }, enabled);
+    let color = fade_cell(
+        if active {
+            theme::text_color()
+        } else {
+            theme::mute()
+        },
+        enabled,
+    );
     icons::paint(ui.painter(), rect, icon, ICON, color);
     resp
 }
@@ -366,7 +380,7 @@ pub fn title_row_with(
         Align2::LEFT_CENTER,
         title,
         theme::title(),
-        theme::TEXT,
+        theme::text_color(),
     );
     TitleRow {
         close,
@@ -408,7 +422,7 @@ pub fn eye_row(
     let eye = Rect::from_center_size(center, vec2(TOUCH, TOUCH));
     let painter = ui.painter();
     let kind = Rect::from_center_size(pos2(rect.left() + 10.0, rect.center().y), vec2(18.0, 18.0));
-    icons::paint(painter, kind, icon, 18.0, theme::MUTE);
+    icons::paint(painter, kind, icon, 18.0, theme::mute());
     let clip = Rect::from_min_max(
         pos2(rect.left() + 28.0, rect.top()),
         pos2(eye.left() - 4.0, rect.bottom()),
@@ -420,7 +434,7 @@ pub fn eye_row(
             Align2::LEFT_CENTER,
             name,
             theme::body(),
-            fade(theme::TEXT, shown),
+            fade(theme::text_color(), shown),
         );
     let icon = if shown { Icon::Eye } else { Icon::EyeOff };
     let name = eye_name(name, shown);
@@ -487,11 +501,17 @@ pub fn mixed_color_row(
         egui::StrokeKind::Inside,
     );
     let inset = swatch.shrink(5.0);
-    let slash = egui::Stroke::new(1.5, theme::MUTE);
+    let slash = egui::Stroke::new(1.5, theme::mute());
     painter.line_segment([inset.left_bottom(), inset.right_top()], slash);
     let at = pos2(swatch.left() - 10.0, row.rect.center().y);
     let mixed = crate::ui::select::MIXED;
-    painter.text(at, Align2::RIGHT_CENTER, mixed, theme::body(), theme::MUTE);
+    painter.text(
+        at,
+        Align2::RIGHT_CENTER,
+        mixed,
+        theme::body(),
+        theme::mute(),
+    );
     row
 }
 
@@ -574,7 +594,7 @@ pub fn paint_open(ui: &egui::Ui, row: Rect) {
         pos2(row.right() - ICON / 2.0, row.center().y),
         vec2(ICON, ICON),
     );
-    icons::paint(ui.painter(), rect, Icon::Open, ICON, theme::MUTE);
+    icons::paint(ui.painter(), rect, Icon::Open, ICON, theme::mute());
 }
 
 /// A row that opens a page: the name at the left, and `value` and an arrow
@@ -597,7 +617,7 @@ pub fn open_row_enabled(
         // The value ends with "…" where it would reach the name.
         let right = row.right() - ICON - 8.0;
         let left = row.left() + text_width(ui, name, theme::body()) + 16.0;
-        let color = fade(theme::MUTE, enabled);
+        let color = fade(theme::mute(), enabled);
         let mut job =
             egui::text::LayoutJob::simple_singleline(value.to_owned(), theme::body(), color);
         job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(0.0));
@@ -655,8 +675,13 @@ pub fn compass_row(
     let width = ui.available_width();
     let (line, _) = ui.allocate_exact_size(vec2(width, PANEL_ROW), Sense::hover());
     let at = pos2(line.left(), line.center().y);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::TEXT);
+    ui.painter().text(
+        at,
+        Align2::LEFT_CENTER,
+        label,
+        theme::body(),
+        theme::text_color(),
+    );
     let (area, _) = ui.allocate_exact_size(vec2(width, DIAL), Sense::hover());
     let square = Rect::from_center_size(area.center(), vec2(DIAL, DIAL));
     let resp = hit(
@@ -693,7 +718,7 @@ pub fn compass_row(
         let width = if long { 1.5 } else { 1.0 };
         painter.line_segment(
             [center + dir(deg) * inner, center + dir(deg) * r],
-            egui::Stroke::new(width, theme::MUTE),
+            egui::Stroke::new(width, theme::mute()),
         );
     }
     for (deg, point) in [(0.0, "N"), (90.0, "E"), (180.0, "S"), (270.0, "W")] {
@@ -703,17 +728,17 @@ pub fn compass_row(
             Align2::CENTER_CENTER,
             point,
             theme::small(),
-            theme::MUTE,
+            theme::mute(),
         );
     }
     let handle = center + dir(*degrees) * r;
-    painter.line_segment([center, handle], egui::Stroke::new(2.0, theme::ACCENT));
+    painter.line_segment([center, handle], egui::Stroke::new(2.0, theme::accent()));
     painter.circle_filled(
         handle + vec2(0.0, 1.0),
         THUMB / 2.0 + 1.0,
         Color32::from_black_alpha(70),
     );
-    painter.circle_filled(handle, THUMB / 2.0, theme::TEXT);
+    painter.circle_filled(handle, THUMB / 2.0, theme::text_color());
     painter.circle_filled(center, 22.0, theme::track());
     let text = format!("{:.0}\u{b0}", *degrees);
     painter.text(
@@ -721,14 +746,14 @@ pub fn compass_row(
         Align2::CENTER_CENTER,
         text,
         theme::mono(),
-        theme::TEXT,
+        theme::text_color(),
     );
     painter.text(
         center + vec2(0.0, 10.0),
         Align2::CENTER_CENTER,
         compass_point(*degrees),
         theme::small(),
-        theme::MUTE,
+        theme::mute(),
     );
     *degrees != before
 }
@@ -738,7 +763,13 @@ pub fn list_heading(ui: &mut egui::Ui, title: &str) {
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     let at = pos2(head.left() + 4.0, head.bottom() - 6.0);
     let title = title.to_uppercase();
-    (ui.painter()).text(at, Align2::LEFT_BOTTOM, title, theme::small(), theme::MUTE);
+    (ui.painter()).text(
+        at,
+        Align2::LEFT_BOTTOM,
+        title,
+        theme::small(),
+        theme::mute(),
+    );
 }
 
 /// A row of a form that is one choice of a list: a title at the left, and
@@ -761,9 +792,13 @@ pub fn option_row(
     }
     let mark = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(18.0, 18.0));
     if on {
-        icons::paint(ui.painter(), mark, Icon::Tick, 18.0, theme::ACCENT);
+        icons::paint(ui.painter(), mark, Icon::Tick, 18.0, theme::accent());
     }
-    let color = if on { theme::TEXT } else { theme::MUTE };
+    let color = if on {
+        theme::text_color()
+    } else {
+        theme::mute()
+    };
     let at = pos2(rect.left() + 38.0, rect.center().y);
     ui.painter()
         .text(at, Align2::LEFT_CENTER, title, theme::body(), color);
@@ -791,7 +826,7 @@ fn form_row(ui: &mut egui::Ui, label: &str) -> Rect {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
     let at = pos2(rect.left(), rect.center().y);
     ui.painter()
-        .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::MUTE);
+        .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
     Rect::from_min_max(
         pos2(rect.left() + FORM_LABEL, rect.center().y - TOUCH / 2.0),
         pos2(rect.right(), rect.center().y + TOUCH / 2.0),
@@ -802,8 +837,13 @@ fn form_row(ui: &mut egui::Ui, label: &str) -> Rect {
 pub fn value_row(ui: &mut egui::Ui, label: &str, value: &str) {
     let field = form_row(ui, label);
     let at = pos2(field.left() + 12.0, field.center().y);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, value, theme::body(), theme::TEXT);
+    ui.painter().text(
+        at,
+        Align2::LEFT_CENTER,
+        value,
+        theme::body(),
+        theme::text_color(),
+    );
 }
 
 /// A row with a fact that the user cannot change: the label at the left
@@ -814,9 +854,21 @@ pub fn detail_row(ui: &mut egui::Ui, label: &str, value: &str) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
     let painter = ui.painter().with_clip_rect(rect);
     let at = pos2(rect.left() + 2.0, rect.center().y);
-    painter.text(at, Align2::LEFT_CENTER, label, theme::body(), theme::TEXT);
+    painter.text(
+        at,
+        Align2::LEFT_CENTER,
+        label,
+        theme::body(),
+        theme::text_color(),
+    );
     let at = pos2(rect.right() - 2.0, rect.center().y);
-    painter.text(at, Align2::RIGHT_CENTER, value, theme::body(), theme::MUTE);
+    painter.text(
+        at,
+        Align2::RIGHT_CENTER,
+        value,
+        theme::body(),
+        theme::mute(),
+    );
 }
 
 /// A row of a form with a field for one line of text. `name` is the name
@@ -886,7 +938,7 @@ pub fn choice_field(
     );
     fill(ui, button, &tap, *open);
     let chevron = Rect::from_center_size(button.center(), vec2(18.0, 18.0));
-    icons::paint(ui.painter(), chevron, Icon::Down, 18.0, theme::MUTE);
+    icons::paint(ui.painter(), chevron, Icon::Down, 18.0, theme::mute());
     if tap.clicked() {
         *open = !*open;
     }
@@ -962,7 +1014,7 @@ pub fn choice_field(
                                 pos2(row.rect.right() - 14.0, row.rect.center().y),
                                 vec2(18.0, 18.0),
                             );
-                            icons::paint(ui.painter(), tick, Icon::Tick, 18.0, theme::ACCENT);
+                            icons::paint(ui.painter(), tick, Icon::Tick, 18.0, theme::accent());
                         }
                         if row.clicked() {
                             chosen = Some(index);
@@ -997,7 +1049,7 @@ pub fn text_area(
         .id(ui.id().with(name))
         .frame(egui::Frame::NONE)
         .font(theme::body())
-        .text_color(theme::TEXT)
+        .text_color(theme::text_color())
         .desired_rows(lines)
         .desired_width(inner.width());
     let resp = ui.put(inner, edit);
@@ -1057,11 +1109,20 @@ pub fn field_at(
     let mut inner = field.shrink2(vec2(12.0, 0.0));
     if let Some(suffix) = suffix {
         let at = pos2(inner.right(), inner.center().y);
-        ui.painter()
-            .text(at, Align2::RIGHT_CENTER, suffix, theme::body(), theme::MUTE);
+        ui.painter().text(
+            at,
+            Align2::RIGHT_CENTER,
+            suffix,
+            theme::body(),
+            theme::mute(),
+        );
         inner.max.x -= text_width(ui, suffix, theme::body()) + 8.0;
     }
-    let color = if valid { theme::TEXT } else { theme::WARN };
+    let color = if valid {
+        theme::text_color()
+    } else {
+        theme::warn()
+    };
     let edit = egui::TextEdit::singleline(text)
         .id(ui.id().with(name))
         .frame(egui::Frame::NONE)
@@ -1225,7 +1286,7 @@ pub fn edit_menu_items(
                 );
                 let resp = hit(ui, controls, at, item, Sense::click(), enabled, None);
                 fill(ui, at, &resp, false);
-                let color = fade(theme::TEXT, enabled);
+                let color = fade(theme::text_color(), enabled);
                 ui.painter().text(
                     at.center(),
                     Align2::CENTER_CENTER,
@@ -1440,7 +1501,7 @@ pub fn key_field(
                 ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
             let at = pos2(rect.left(), rect.center().y);
             ui.painter()
-                .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::MUTE);
+                .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
             let field = Rect::from_min_max(
                 pos2(rect.right() - FORM_VALUE, rect.center().y - TOUCH / 2.0),
                 pos2(rect.right(), rect.center().y + TOUCH / 2.0),
@@ -1530,21 +1591,27 @@ pub fn key_field_at(
     } else {
         painter.rect_filled(back, theme::capsule(back), theme::raise());
         if edit.is_some() {
-            let stroke = egui::Stroke::new(1.5, theme::ACCENT);
+            let stroke = egui::Stroke::new(1.5, theme::accent());
             painter.rect_stroke(back, theme::capsule(back), stroke, egui::StrokeKind::Inside);
         }
     }
     let mut inner = field.shrink2(vec2(12.0, 0.0));
     if right {
         let at = pos2(inner.right(), inner.center().y);
-        painter.text(at, Align2::RIGHT_CENTER, suffix, theme::body(), theme::MUTE);
+        painter.text(
+            at,
+            Align2::RIGHT_CENTER,
+            suffix,
+            theme::body(),
+            theme::mute(),
+        );
         inner.max.x -= text_width(ui, suffix, theme::body()) + 6.0;
     }
     let text = edit.as_ref().map_or(shown, |edit| edit.text.as_str());
     let color = if valid(text) {
-        theme::TEXT
+        theme::text_color()
     } else {
-        theme::WARN
+        theme::warn()
     };
     let galley = painter.layout_no_wrap(text.to_owned(), theme::body(), color);
     let x = if right {
@@ -1557,7 +1624,7 @@ pub fn key_field_at(
     match &edit {
         // The text that the next key replaces is selected.
         Some(edit) if edit.fresh && !text.is_empty() => {
-            painter.rect_filled(shape.expand(2.0), 3.0, theme::ACCENT.gamma_multiply(0.45));
+            painter.rect_filled(shape.expand(2.0), 3.0, theme::accent().gamma_multiply(0.45));
         }
         Some(_) => {
             let x = if right {
@@ -1566,7 +1633,7 @@ pub fn key_field_at(
                 shape.right() + 1.0
             };
             let caret = Rect::from_center_size(pos2(x, inner.center().y), vec2(2.0, 22.0));
-            painter.rect_filled(caret, 1.0, theme::ACCENT);
+            painter.rect_filled(caret, 1.0, theme::accent());
         }
         None => {}
     }
@@ -1618,17 +1685,24 @@ pub fn keypad(ui: &mut egui::Ui, controls: &mut Controls, height: f32) -> bool {
             let back = at.shrink(HIGHLIGHT_INSET);
             let fill = match (resp.is_pointer_button_down_on(), key) {
                 (true, _) => theme::raise().gamma_multiply(2.0),
-                (false, Key::Done) => theme::ACCENT,
+                (false, Key::Done) => theme::accent(),
                 (false, _) => theme::raise(),
             };
             ui.painter().rect_filled(back, theme::capsule(back), fill);
             let font = theme::font(17.0);
             match key {
-                Key::Delete => icons::paint(ui.painter(), at, Icon::Delete, ICON, theme::TEXT),
+                Key::Delete => {
+                    icons::paint(ui.painter(), at, Icon::Delete, ICON, theme::text_color())
+                }
                 _ => {
                     let label = key.label();
-                    ui.painter()
-                        .text(at.center(), Align2::CENTER_CENTER, label, font, theme::TEXT);
+                    ui.painter().text(
+                        at.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        font,
+                        theme::text_color(),
+                    );
                 }
             }
             if !resp.clicked() {
@@ -1710,7 +1784,7 @@ pub fn choice_row_named(
         let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
         let at = pos2(top.left(), top.center().y);
         ui.painter()
-            .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::MUTE);
+            .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
         let (row, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
         Rect::from_center_size(row.center(), vec2(row.width(), TOUCH))
@@ -1792,7 +1866,7 @@ pub fn form_label(ui: &mut egui::Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let at = pos2(rect.left() + 2.0, rect.bottom() - 6.0);
     ui.painter()
-        .text(at, Align2::LEFT_BOTTOM, text, theme::hint(), theme::MUTE);
+        .text(at, Align2::LEFT_BOTTOM, text, theme::hint(), theme::mute());
 }
 
 /// A field for a file name that fills the width of the form, with the
@@ -1824,7 +1898,7 @@ pub fn file_name_field(
     let left = field.left() + 12.0 + text_width(ui, text, theme::body());
     let clip = field.shrink2(vec2(12.0, 0.0));
     let at = pos2(left.min(clip.right()), field.center().y);
-    let color = fade(theme::MUTE, enabled);
+    let color = fade(theme::mute(), enabled);
     (ui.painter().with_clip_rect(clip)).text(
         at,
         Align2::LEFT_CENTER,
@@ -1862,7 +1936,7 @@ pub fn form_bar(
         Align2::CENTER_CENTER,
         cancel,
         theme::body(),
-        theme::ACCENT,
+        theme::accent(),
     );
     let right = pos2(rect.right() - BODY_PAD, y);
     let action = accent_button_in(ui, controls, right, action, enabled);
@@ -1871,7 +1945,7 @@ pub fn form_bar(
         Align2::CENTER_CENTER,
         title,
         theme::title(),
-        theme::TEXT,
+        theme::text_color(),
     );
     let line = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 1.0), rect.right_bottom());
     ui.painter().rect_filled(line, 0.0, theme::divider());
@@ -1919,7 +1993,11 @@ pub fn chips(
             theme::track()
         };
         ui.painter().rect_filled(back, theme::capsule(back), fill);
-        let color = if on { theme::TEXT } else { theme::MUTE };
+        let color = if on {
+            theme::text_color()
+        } else {
+            theme::mute()
+        };
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
@@ -1969,7 +2047,7 @@ pub fn chip_row(
                     Align2::CENTER_CENTER,
                     text,
                     theme::body(),
-                    theme::TEXT,
+                    theme::text_color(),
                 );
                 press_end(ui, &resp, start);
                 if resp.clicked() {
@@ -2023,15 +2101,15 @@ pub fn pill_toggle(
     let painter = ui.painter();
     let radius = PILL / 2.0;
     let (back, text) = match *on {
-        true => (theme::ACCENT.gamma_multiply(0.45), theme::TEXT),
-        false => (theme::raise(), theme::MUTE),
+        true => (theme::accent().gamma_multiply(0.45), theme::text_color()),
+        false => (theme::raise(), theme::mute()),
     };
     painter.rect_filled(pill, radius, fade(back, enabled));
     if pressed {
         painter.rect_filled(pill, radius, theme::raise());
     }
     if *on {
-        let stroke = egui::Stroke::new(1.5, fade(theme::ACCENT, enabled));
+        let stroke = egui::Stroke::new(1.5, fade(theme::accent(), enabled));
         painter.rect_stroke(pill, radius, stroke, egui::StrokeKind::Inside);
     }
     painter.text(
@@ -2093,7 +2171,7 @@ pub fn tiles(
         let painter = ui.painter();
         painter.rect_filled(rect, theme::TILE_RADIUS, fill);
         if on {
-            let stroke = egui::Stroke::new(2.0, theme::ACCENT);
+            let stroke = egui::Stroke::new(2.0, theme::accent());
             painter.rect_stroke(rect, theme::TILE_RADIUS, stroke, egui::StrokeKind::Inside);
         }
         let square = Rect::from_center_size(
@@ -2101,7 +2179,11 @@ pub fn tiles(
             vec2(picture, picture),
         );
         paint(painter, square, index);
-        let color = if on { theme::TEXT } else { theme::MUTE };
+        let color = if on {
+            theme::text_color()
+        } else {
+            theme::mute()
+        };
         let mut text = (*name).to_owned();
         let mut galley = painter.layout_no_wrap(text.clone(), theme::small(), color);
         while galley.size().x > rect.width() - 8.0 && text.pop().is_some() {
@@ -2139,7 +2221,7 @@ pub fn value_field(
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
     let at = pos2(rect.left(), rect.center().y);
     ui.painter()
-        .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::MUTE);
+        .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
     let field = Rect::from_min_max(
         pos2(rect.right() - FORM_VALUE, rect.center().y - TOUCH / 2.0),
         pos2(rect.right(), rect.center().y + TOUCH / 2.0),
@@ -2152,10 +2234,19 @@ pub fn value_field(
     }
     let mut inner = field.shrink2(vec2(12.0, 0.0));
     let at = pos2(inner.right(), inner.center().y);
-    ui.painter()
-        .text(at, Align2::RIGHT_CENTER, suffix, theme::body(), theme::MUTE);
+    ui.painter().text(
+        at,
+        Align2::RIGHT_CENTER,
+        suffix,
+        theme::body(),
+        theme::mute(),
+    );
     inner.max.x -= text_width(ui, suffix, theme::body()) + 6.0;
-    let color = if valid { theme::TEXT } else { theme::WARN };
+    let color = if valid {
+        theme::text_color()
+    } else {
+        theme::warn()
+    };
     let edit = egui::TextEdit::singleline(text)
         .id(id)
         .frame(egui::Frame::NONE)
@@ -2173,7 +2264,7 @@ pub fn form_note(ui: &mut egui::Ui, text: &str, height: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let text = egui::RichText::new(text)
         .font(theme::small())
-        .color(theme::WARN);
+        .color(theme::warn());
     let place = rect.shrink2(vec2(12.0, 0.0));
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     ui.scope_builder(
@@ -2202,7 +2293,7 @@ pub fn button_cells(
     controls: &mut Controls,
     buttons: &[(&str, &str)],
 ) -> Option<usize> {
-    button_cells_in(ui, controls, buttons, theme::ACCENT, theme::ON_ACCENT)
+    button_cells_in(ui, controls, buttons, theme::accent(), theme::on_accent())
 }
 
 /// A `button_cells` row in the raised fill of a control, for commands that
@@ -2212,7 +2303,7 @@ pub fn plain_cells(
     controls: &mut Controls,
     buttons: &[(&str, &str)],
 ) -> Option<usize> {
-    button_cells_in(ui, controls, buttons, theme::raise(), theme::TEXT)
+    button_cells_in(ui, controls, buttons, theme::raise(), theme::text_color())
 }
 
 fn button_cells_in(
@@ -2599,7 +2690,7 @@ fn hsv_square(
         radius + 1.0,
         Color32::from_black_alpha(70),
     );
-    painter.circle_filled(at, radius, theme::TEXT);
+    painter.circle_filled(at, radius, theme::text_color());
     painter.circle_filled(at, radius - 3.0, current);
     ui.add_space(PICKER_GAP);
     moved
@@ -2686,7 +2777,7 @@ fn opacity_strip(
         Align2::RIGHT_CENTER,
         percent,
         theme::small(),
-        theme::MUTE,
+        theme::mute(),
     );
 }
 

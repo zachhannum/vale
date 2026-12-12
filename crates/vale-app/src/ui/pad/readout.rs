@@ -48,7 +48,7 @@ pub fn shows_place(down: bool, measure: bool, last_down: Option<Instant>, now: I
 
 /// The width of a text in the monospace font.
 pub(super) fn mono_width(ctx: &egui::Context, text: &str) -> f32 {
-    ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::mono(), theme::TEXT))
+    ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::mono(), theme::text_color()))
         .size()
         .x
         .ceil()
@@ -59,7 +59,13 @@ pub(super) fn mono_width(ctx: &egui::Context, text: &str) -> f32 {
 pub(super) fn paint_line(ui: &egui::Ui, place: Rect, text: &str) {
     let painter = ui.painter_at(place.expand(2.0));
     let at = pos2(place.left(), place.center().y);
-    painter.text(at, Align2::LEFT_CENTER, text, theme::mono(), theme::TEXT);
+    painter.text(
+        at,
+        Align2::LEFT_CENTER,
+        text,
+        theme::mono(),
+        theme::text_color(),
+    );
 }
 
 /// The readout at the lower left of the canvas: a card with the View button
@@ -265,7 +271,11 @@ pub(super) fn view_button(
     if resp.is_pointer_button_down_on() {
         painter.rect_filled(inner, radius, theme::raise());
     }
-    let color = if open { theme::TEXT } else { theme::MUTE };
+    let color = if open {
+        theme::text_color()
+    } else {
+        theme::mute()
+    };
     let icon = if flat { Icon::Map } else { Icon::World };
     icons::paint(painter, rect, icon, widgets::ICON, color);
     if resp.clicked() {
@@ -277,7 +287,7 @@ pub(super) fn view_button(
 /// The width of the scale bar with the label at its end.
 fn scale_width(ctx: &egui::Context, scale: crate::scale_bar::ReadoutScale) -> f32 {
     let label = ctx
-        .fonts_mut(|f| f.layout_no_wrap(scale.label(), theme::small(), theme::TEXT))
+        .fonts_mut(|f| f.layout_no_wrap(scale.label(), theme::small(), theme::text_color()))
         .size()
         .x;
     scale.length as f32 + (label / 2.0).ceil()
@@ -291,7 +301,7 @@ fn paint_scale(ui: &egui::Ui, at: egui::Pos2, card: Rect, scale: crate::scale_ba
     let part = bar.width() / 4.0;
     for i in 0..4 {
         let fill = if i % 2 == 0 {
-            theme::TEXT
+            theme::text_color()
         } else {
             theme::track()
         };
@@ -302,9 +312,9 @@ fn paint_scale(ui: &egui::Ui, at: egui::Pos2, card: Rect, scale: crate::scale_ba
     let labels = bar.bottom() + 2.0;
     let font = theme::small();
     let zero = pos2(bar.left(), labels);
-    painter.text(zero, Align2::LEFT_TOP, "0", font.clone(), theme::MUTE);
+    painter.text(zero, Align2::LEFT_TOP, "0", font.clone(), theme::mute());
     let end = pos2(bar.right(), labels);
-    painter.text(end, Align2::CENTER_TOP, scale.label(), font, theme::MUTE);
+    painter.text(end, Align2::CENTER_TOP, scale.label(), font, theme::mute());
 }
 
 /// The kilometers in one point at the center of the view. On the flat map,
@@ -500,7 +510,11 @@ fn view_tabs(ui: &mut egui::Ui, controls: &mut Controls, view: WorldView) -> Opt
             let back = rect.shrink(widgets::HIGHLIGHT_INSET);
             painter.rect_filled(back, thumb, theme::raise());
         }
-        let color = if on { theme::TEXT } else { theme::MUTE };
+        let color = if on {
+            theme::text_color()
+        } else {
+            theme::mute()
+        };
         let galley = painter.layout_no_wrap(name.to_owned(), theme::body(), color);
         let left = rect.center().x - (TAB_ICON + 6.0 + galley.size().x) / 2.0;
         let y = rect.center().y;
@@ -544,7 +558,7 @@ fn projections(
                         pos2(cell.rect.right() - 14.0, cell.rect.center().y),
                         vec2(18.0, 18.0),
                     );
-                    icons::paint(&cell.painter, tick, Icon::Tick, 18.0, theme::ACCENT);
+                    icons::paint(&cell.painter, tick, Icon::Tick, 18.0, theme::accent());
                 }
                 let look = list::Look {
                     text: kinds[i].name(),
@@ -586,7 +600,7 @@ pub(super) fn banner(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
     let lead = WARNING + 10.0;
     let side = BODY_PAD;
     let room = (screen.width() - 2.0 * side - lead).max(TOUCH);
-    let galley = ctx.fonts_mut(|f| f.layout(text, theme::body(), theme::TEXT, room));
+    let galley = ctx.fonts_mut(|f| f.layout(text, theme::body(), theme::text_color(), room));
     let text = galley.size();
     let size = vec2(
         text.x.ceil() + lead + 2.0 * side,
@@ -612,7 +626,7 @@ pub(super) fn banner(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
             );
             paint_warning(painter, sign, ALERT);
             let at = pos2(rect.left() + side + lead, y - text.y / 2.0);
-            painter.galley(at, galley, theme::TEXT);
+            painter.galley(at, galley, theme::text_color());
         });
 }
 

@@ -782,7 +782,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     let bands = geometry::bands(&ctx);
     let canvas = ui.scope_builder(egui::UiBuilder::new().max_rect(screen), |ui| {
         ui.set_clip_rect(screen);
-        globe::canvas_input(ui, state, theme::CANVAS)
+        globe::canvas_input(ui, state, theme::canvas())
     });
 
     let class = WidthClass::of(screen.width());
@@ -909,7 +909,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     map_card::show(&ctx, state, &mut controls, &rects);
     dock_ui::handle(&ctx, state, &mut controls, &rects);
     if let Some(rect) = canvas.inner {
-        globe::paint_canvas(ui, state, rect, theme::CANVAS);
+        globe::paint_canvas(ui, state, rect, theme::canvas());
     }
 
     state.pad.controls = controls;
@@ -1035,13 +1035,13 @@ fn save_mark(ui: &mut egui::Ui, state: &AppState, button: Rect) {
         SaveMark::Saving if !state.headless => {
             let spin = egui::Spinner::new()
                 .size(SAVE_MARK - 4.0)
-                .color(theme::MUTE);
+                .color(theme::mute());
             ui.put(rect.shrink(2.0), spin);
             SAVING
         }
         SaveMark::Saving | SaveMark::Saved => SAVING,
         SaveMark::Failed => {
-            readout::paint_warning(painter, rect.shrink(1.0), theme::WARN);
+            readout::paint_warning(painter, rect.shrink(1.0), theme::warn());
             NOT_SAVED
         }
     };
@@ -1136,7 +1136,11 @@ pub(super) fn dock_button(
     if resp.is_pointer_button_down_on() {
         painter.rect_filled(inner, radius, theme::raise());
     }
-    let color = if shown { theme::TEXT } else { theme::MUTE };
+    let color = if shown {
+        theme::text_color()
+    } else {
+        theme::mute()
+    };
     let color = widgets::fade(color, enabled);
     icons::paint(painter, rect, Icon::Dock, widgets::ICON, color);
     widgets::press_end(ui, &resp, start);
@@ -1974,7 +1978,9 @@ fn merge_menu(
     let font = theme::body();
     let widest = (choices.iter().map(|c| c.1.as_str()))
         .chain([select::MERGE_TITLE])
-        .map(|t| ctx.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), theme::TEXT)))
+        .map(|t| {
+            ctx.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), theme::text_color()))
+        })
         .map(|g| g.size().x)
         .fold(0.0, f32::max);
     let screen = rects.screen.shrink(PAD);
@@ -2025,7 +2031,7 @@ fn merge_menu(
                 egui::Align2::LEFT_CENTER,
                 select::MERGE_TITLE,
                 theme::body(),
-                theme::MUTE,
+                theme::mute(),
             );
             let rows: Vec<list::Row<usize>> = (choices.iter().enumerate())
                 .map(|(i, (_, name))| list::Row::new(i, name.clone()))
@@ -2876,7 +2882,7 @@ pub fn snap_target_name(label: &str, layer: &str) -> String {
 
 fn muted(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
-    ui.label(egui::RichText::new(text).color(theme::MUTE));
+    ui.label(egui::RichText::new(text).color(theme::mute()));
 }
 
 /// A visible layer that can be a snap target.
@@ -3061,10 +3067,10 @@ fn snap_row(
         let (left, _) = widgets::pill_toggle(ui, controls, right, &name, label, on, enabled);
         right.x = left - widgets::PILL_GAP;
     }
-    let color = theme::TEXT;
+    let color = theme::text_color();
     let painter = &cell.painter;
     let kind = Rect::from_center_size(pos2(rect.left() + 10.0, rect.center().y), vec2(18.0, 18.0));
-    let icon = theme::MUTE;
+    let icon = theme::mute();
     icons::paint(
         painter,
         kind,
@@ -3111,7 +3117,7 @@ fn brush_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) 
 fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     if !brush_settings(state) {
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(NO_SETTINGS).color(theme::MUTE));
+        ui.label(egui::RichText::new(NO_SETTINGS).color(theme::mute()));
         return;
     }
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -4117,7 +4123,7 @@ fn flatten_rows(
 /// A row with a hint.
 fn hint_rows(ui: &mut egui::Ui, hint: &str) {
     ui.add_space(8.0);
-    let text = egui::RichText::new(hint).color(theme::MUTE);
+    let text = egui::RichText::new(hint).color(theme::mute());
     ui.add(egui::Label::new(text).selectable(false));
     ui.add_space(8.0);
 }
@@ -4188,7 +4194,7 @@ fn ridge_hint_rows(ui: &mut egui::Ui, globe: &crate::globe::Globe) {
         return;
     }
     ui.add_space(8.0);
-    let text = egui::RichText::new(panels::HELD_HINT).color(theme::MUTE);
+    let text = egui::RichText::new(panels::HELD_HINT).color(theme::mute());
     ui.add(egui::Label::new(text).selectable(false));
     ui.add_space(8.0);
 }
@@ -4253,7 +4259,7 @@ fn layer_list(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) 
     if state.doc.project.layers().is_empty() {
         state.pad.cards = collection::Cards::default();
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(NO_LAYERS).color(theme::MUTE));
+        ui.label(egui::RichText::new(NO_LAYERS).color(theme::mute()));
         return;
     }
     collection::cards(ui, state, controls, collection::View::Globe);
@@ -4396,7 +4402,7 @@ fn add_menu_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Control
         pos2(raster.rect.right() - 10.0, raster.rect.center().y),
         vec2(18.0, 18.0),
     );
-    icons::paint(ui.painter(), arrow, Icon::Open, 18.0, theme::MUTE);
+    icons::paint(ui.painter(), arrow, Icon::Open, 18.0, theme::mute());
     if raster.clicked() {
         let mut form = RasterForm::open(state);
         form.collection = choice.clone();
@@ -4467,7 +4473,7 @@ fn menu_heading(ui: &mut egui::Ui, text: &str) {
         ui.set_min_size(size);
         let text = egui::RichText::new(text)
             .font(theme::small())
-            .color(theme::MUTE);
+            .color(theme::mute());
         ui.label(text);
     });
 }
@@ -4506,13 +4512,13 @@ fn vector_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls,
     collection::open_row(ui, state, controls, id);
     if crate::ui::budget::too_large(ui.ctx(), id) {
         ui.add_space(8.0);
-        ui.label(egui::RichText::new(crate::ui::budget::TOO_LARGE_ABOUT).color(theme::WARN));
+        ui.label(egui::RichText::new(crate::ui::budget::TOO_LARGE_ABOUT).color(theme::warn()));
         ui.add_space(8.0);
     }
     if state.is_stale_output(id) {
         use crate::ui::polygonize::{RUN_AGAIN, STALE_LAYER};
         ui.add_space(8.0);
-        ui.label(egui::RichText::new(STALE_LAYER).color(theme::MUTE));
+        ui.label(egui::RichText::new(STALE_LAYER).color(theme::mute()));
         ui.add_space(8.0);
         if widgets::button_row(ui, controls, RUN_AGAIN, state.can_polygonize()).clicked() {
             let old = state.doc.layer(id).map(|l| l.name.clone());
@@ -4572,9 +4578,9 @@ fn note_text(
         }
     }
     let (text, color) = match (progress, note.as_ref().filter(|n| ours(n))) {
-        (Some(progress), _) => (progress, theme::MUTE),
-        (None, Some(note)) if note.warning => (note.text.clone(), theme::WARN),
-        (None, Some(note)) => (note.text.clone(), theme::MUTE),
+        (Some(progress), _) => (progress, theme::mute()),
+        (None, Some(note)) if note.warning => (note.text.clone(), theme::warn()),
+        (None, Some(note)) => (note.text.clone(), theme::mute()),
         (None, None) => return,
     };
     ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
@@ -4749,11 +4755,11 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     // The stroke follows the settings.
     let spinner = globe.held_updating();
     let peak = globe.held_peak_m().map(panels::peak_text);
-    let mut buttons = vec![(panels::DISCARD, theme::WARN)];
+    let mut buttons = vec![(panels::DISCARD, theme::warn())];
     if globe.holding() == Some(Mode::Trench) {
         buttons.push((panels::FLIP_SIDE, theme::raise()));
     }
-    buttons.push((panels::APPLY, theme::ACCENT));
+    buttons.push((panels::APPLY, theme::accent()));
     let text = if spinner {
         panels::UPDATING
     } else {
@@ -4761,7 +4767,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     };
     let lead = if spinner { 24.0 } else { 0.0 };
     let text_width = ctx.fonts_mut(|fonts| {
-        let galley = fonts.layout_no_wrap(text.to_string(), theme::body(), theme::MUTE);
+        let galley = fonts.layout_no_wrap(text.to_string(), theme::body(), theme::mute());
         galley.size().x
     });
     let mut slot = HELD_STATE.max(lead + text_width.ceil() + 2.0 * BODY_PAD);
@@ -4795,7 +4801,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
             // A spinner shows while the stroke follows the settings.
             if spinner {
                 let spin = Rect::from_center_size(pos2(left + 8.0, middle), vec2(16.0, 16.0));
-                ui.put(spin, egui::Spinner::new().size(16.0).color(theme::MUTE));
+                ui.put(spin, egui::Spinner::new().size(16.0).color(theme::mute()));
             }
             if let Some(text) = text {
                 ui.painter().text(
@@ -4803,7 +4809,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
                     egui::Align2::LEFT_CENTER,
                     text,
                     theme::body(),
-                    theme::MUTE,
+                    theme::mute(),
                 );
             }
             for (i, &(name, fill)) in buttons.iter().enumerate() {
@@ -4820,7 +4826,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     if let Some(peak) = peak {
         let width = ctx.fonts_mut(|fonts| {
             fonts
-                .layout_no_wrap(peak.clone(), theme::body(), theme::TEXT)
+                .layout_no_wrap(peak.clone(), theme::body(), theme::text_color())
                 .size()
                 .x
         });
@@ -4837,7 +4843,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
             |ui| {
                 let text = egui::RichText::new(&peak)
                     .font(theme::body())
-                    .color(theme::TEXT);
+                    .color(theme::text_color());
                 ui.put(pill, egui::Label::new(text).selectable(false));
             },
         );
@@ -4892,7 +4898,7 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     };
     let lead = 24.0;
     let text_width = ctx.fonts_mut(|fonts| {
-        let galley = fonts.layout_no_wrap(text.to_string(), theme::body(), theme::MUTE);
+        let galley = fonts.layout_no_wrap(text.to_string(), theme::body(), theme::mute());
         galley.size().x.ceil()
     });
     let bar = if share.is_some() {
@@ -4920,14 +4926,14 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
             let middle = rect.center().y;
             let left = rect.left() + BODY_PAD;
             let spin = Rect::from_center_size(pos2(left + 8.0, middle), vec2(16.0, 16.0));
-            ui.put(spin, egui::Spinner::new().size(16.0).color(theme::MUTE));
+            ui.put(spin, egui::Spinner::new().size(16.0).color(theme::mute()));
             let place = Rect::from_min_size(
                 pos2(left + lead, rect.top()),
                 vec2(text_width, rect.height()),
             );
             let label = egui::RichText::new(text)
                 .font(theme::body())
-                .color(theme::MUTE);
+                .color(theme::mute());
             let label = egui::Label::new(label).selectable(false);
             ui.put(place, label.wrap_mode(egui::TextWrapMode::Extend));
             if let Some(share) = share {
@@ -4948,7 +4954,7 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
                 let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
                 let name = panels::CANCEL_FINISH;
                 canceled =
-                    widgets::button_row_in(&mut ui, controls, name, true, theme::WARN).clicked();
+                    widgets::button_row_in(&mut ui, controls, name, true, theme::warn()).clicked();
             }
         },
     );
@@ -5022,7 +5028,7 @@ pub(super) fn export_form_row(
         pos2(row.rect.right() - 12.0, row.rect.center().y),
         vec2(20.0, 20.0),
     );
-    icons::paint(ui.painter(), icon, Icon::Share, 20.0, theme::MUTE);
+    icons::paint(ui.painter(), icon, Icon::Share, 20.0, theme::mute());
     if row.clicked() {
         state.export_form = Some(export_form::ExportForm::new(state));
     }
@@ -5127,7 +5133,7 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
                                 pos2(cell.rect.right() - 14.0, cell.rect.center().y),
                                 vec2(18.0, 18.0),
                             );
-                            icons::paint(&cell.painter, tick, Icon::Tick, 18.0, theme::ACCENT);
+                            icons::paint(&cell.painter, tick, Icon::Tick, 18.0, theme::accent());
                         }
                         let look = list::Look {
                             text: &rows[i].name,

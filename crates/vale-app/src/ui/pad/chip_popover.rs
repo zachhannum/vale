@@ -132,7 +132,7 @@ fn header(ui: &mut egui::Ui, chip: &Chip, help: &ExprHelp) {
         Align2::LEFT_CENTER,
         chip.subject.label(),
         name_font,
-        theme::TEXT,
+        theme::text_color(),
     );
     let kind = help.subject_type(chip.subject).map_or("", FieldType::label);
     let sample = match chip.subject {
@@ -157,7 +157,7 @@ fn header(ui: &mut egui::Ui, chip: &Chip, help: &ExprHelp) {
         Align2::RIGHT_CENTER,
         note,
         theme::body(),
-        theme::MUTE,
+        theme::mute(),
     );
 }
 
@@ -178,8 +178,13 @@ fn back_row(ui: &mut egui::Ui, controls: &mut Controls, title: &str) -> bool {
         true,
     );
     let at = pos2(button.right() + 4.0, row.center().y);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, title, theme::title(), theme::TEXT);
+    ui.painter().text(
+        at,
+        Align2::LEFT_CENTER,
+        title,
+        theme::title(),
+        theme::text_color(),
+    );
     back.clicked()
 }
 
@@ -213,7 +218,7 @@ fn places_row(
         Align2::LEFT_CENTER,
         DECIMAL_PLACES,
         theme::body(),
-        theme::TEXT,
+        theme::text_color(),
     );
     let track = Rect::from_min_size(
         pos2(row.right() - 124.0, row.center().y - 18.0),
@@ -226,7 +231,7 @@ fn places_row(
         Align2::CENTER_CENTER,
         value,
         theme::body(),
-        theme::TEXT,
+        theme::text_color(),
     );
     let minus = Rect::from_center_size(
         pos2(track.left() + 22.0, track.center().y),
@@ -245,7 +250,7 @@ fn places_row(
             _ => format!("Increase {DECIMAL_PLACES}"),
         };
         let resp = widgets::hit(ui, controls, rect, &name, Sense::click(), enabled, None);
-        let color = widgets::fade(theme::TEXT, enabled);
+        let color = widgets::fade(theme::text_color(), enabled);
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
@@ -277,7 +282,13 @@ fn segments_row(
     popover::divider(ui);
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
     let at = pos2(row.left(), row.center().y);
-    (ui.painter()).text(at, Align2::LEFT_CENTER, title, theme::body(), theme::TEXT);
+    (ui.painter()).text(
+        at,
+        Align2::LEFT_CENTER,
+        title,
+        theme::body(),
+        theme::text_color(),
+    );
     let w = widgets::small_segments_width(ui, labels);
     let seg = Rect::from_min_size(pos2(row.right() - w, row.center().y - 18.0), vec2(w, 36.0));
     widgets::small_segments(ui, controls, seg, labels, active)
@@ -366,13 +377,13 @@ fn main_page(
     if widgets::open_row(ui, controls, WHEN_EMPTY, &value).clicked() {
         out = Some(Action::Page(Page::Empty));
     }
-    if action_row(ui, controls, WRAP, theme::TEXT) {
+    if action_row(ui, controls, WRAP, theme::text_color()) {
         out = Some(Action::Page(Page::Wrap));
     }
-    if action_row(ui, controls, CUT_FIELD, theme::TEXT) {
+    if action_row(ui, controls, CUT_FIELD, theme::text_color()) {
         out = Some(Action::Cut);
     }
-    if action_row(ui, controls, COPY_FIELD, theme::TEXT) {
+    if action_row(ui, controls, COPY_FIELD, theme::text_color()) {
         out = Some(Action::Copy);
     }
     if action_row(ui, controls, REMOVE_FIELD, BAD) {
@@ -392,8 +403,13 @@ fn segment_row(
     popover::divider(ui);
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
     let at = pos2(row.left(), row.center().y);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::TEXT);
+    ui.painter().text(
+        at,
+        Align2::LEFT_CENTER,
+        label,
+        theme::body(),
+        theme::text_color(),
+    );
     let w = widgets::small_segments_width(ui, choices);
     let seg = Rect::from_min_size(pos2(row.right() - w, row.center().y - 18.0), vec2(w, 36.0));
     widgets::small_segments(ui, controls, seg, choices, active)
@@ -423,11 +439,11 @@ pub fn page_contents(
         Align2::LEFT_CENTER,
         page_label(name),
         name_font,
-        theme::TEXT,
+        theme::text_color(),
     );
     if let Some(s) = sample.and_then(|v| v.label()) {
         let at = pos2(row.right(), y);
-        painter.text(at, Align2::RIGHT_CENTER, s, theme::body(), theme::MUTE);
+        painter.text(at, Align2::RIGHT_CENTER, s, theme::body(), theme::mute());
     }
     let mut out = None;
     let option = |i: usize| options.get(i).map_or("", String::as_str);
@@ -459,10 +475,10 @@ pub fn page_contents(
         _ => {}
     }
     let mut out = out.map(Action::Options);
-    if action_row(ui, controls, CUT_VALUE, theme::TEXT) {
+    if action_row(ui, controls, CUT_VALUE, theme::text_color()) {
         out = Some(Action::Cut);
     }
-    if action_row(ui, controls, COPY_VALUE, theme::TEXT) {
+    if action_row(ui, controls, COPY_VALUE, theme::text_color()) {
         out = Some(Action::Copy);
     }
     if action_row(ui, controls, REMOVE_VALUE, BAD) {
@@ -553,8 +569,13 @@ fn wrap_page(ui: &mut egui::Ui, controls: &mut Controls, chip: &Chip) -> Option<
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
             let at = pos2(row.left(), row.bottom() - 4.0);
             let font = theme::font(12.0);
-            ui.painter()
-                .text(at, Align2::LEFT_BOTTOM, category.name(), font, theme::MUTE);
+            ui.painter().text(
+                at,
+                Align2::LEFT_BOTTOM,
+                category.name(),
+                font,
+                theme::mute(),
+            );
             for f in FUNCTIONS.iter().filter(|f| f.category == category) {
                 let (row, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), TOUCH), Sense::hover());
@@ -578,7 +599,7 @@ fn wrap_page(ui: &mut egui::Ui, controls: &mut Controls, chip: &Chip) -> Option<
                     Align2::LEFT_CENTER,
                     f.hint,
                     theme::small(),
-                    theme::MUTE,
+                    theme::mute(),
                 );
                 if resp.clicked() {
                     out = Some(Action::Wrap(f));

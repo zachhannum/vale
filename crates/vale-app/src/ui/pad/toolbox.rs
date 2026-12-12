@@ -152,7 +152,7 @@ fn grid_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     filter::search_field(ui, controls, SEARCH, &mut state.pad.toolbox.search);
     let groups = matches(&state.pad.toolbox.search);
     if groups.is_empty() {
-        ui.label(egui::RichText::new(NO_MATCH).color(theme::MUTE));
+        ui.label(egui::RichText::new(NO_MATCH).color(theme::mute()));
     }
     for (group, ops) in groups {
         widgets::list_heading(ui, group);
@@ -214,7 +214,7 @@ fn tiles(
         let job = name_job(
             name,
             text.clone(),
-            widgets::fade(theme::TEXT, ready),
+            widgets::fade(theme::text_color(), ready),
             side - 12.0,
         );
         let galley = painter.layout_job(job);
@@ -227,10 +227,10 @@ fn tiles(
             pos2(rect.center().x, top + TILE_ICON / 2.0),
             vec2(TILE_ICON, TILE_ICON),
         );
-        let color = widgets::fade(theme::TEXT, ready);
+        let color = widgets::fade(theme::text_color(), ready);
         icons::paint(painter, square, icon, TILE_ICON, color);
         let at = pos2(rect.center().x, top + TILE_ICON + 10.0);
-        painter.galley(at, galley, theme::TEXT);
+        painter.galley(at, galley, theme::text_color());
         widgets::press_end(ui, &resp, start);
         if resp.clicked() {
             tapped = Some(name);
@@ -262,9 +262,9 @@ fn hero(ui: &mut egui::Ui, icon: Icon, about: &str) {
         let (square, _) = ui.allocate_exact_size(vec2(HERO_ICON, HERO_ICON), Sense::hover());
         let painter = ui.painter();
         painter.rect_filled(square, theme::TILE_RADIUS, theme::raise());
-        icons::paint(painter, square, icon, 32.0, theme::TEXT);
+        icons::paint(painter, square, icon, 32.0, theme::text_color());
         ui.add_space(6.0);
-        let about = egui::RichText::new(about).color(theme::MUTE);
+        let about = egui::RichText::new(about).color(theme::mute());
         let height = vec2(ui.available_width(), HERO_ICON);
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(height, layout, |ui| {
@@ -301,7 +301,7 @@ fn orient_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls)
     ui.add_space(8.0);
     let note = state.orient_hint().or(state.toolbox_note.as_deref());
     if let Some(note) = note {
-        ui.label(egui::RichText::new(note).color(theme::MUTE));
+        ui.label(egui::RichText::new(note).color(theme::mute()));
     }
 }
 
@@ -310,10 +310,18 @@ fn orient_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls)
 fn output_row(ui: &mut egui::Ui, controls: &mut Controls) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
     let at = pos2(row.left(), row.center().y);
-    (ui.painter()).text(at, Align2::LEFT_CENTER, OUTPUT, theme::body(), theme::TEXT);
+    (ui.painter()).text(
+        at,
+        Align2::LEFT_CENTER,
+        OUTPUT,
+        theme::body(),
+        theme::text_color(),
+    );
     let choices = [NEW_LAYER, EDIT_IN_PLACE];
     let widest = (choices.iter())
-        .map(|c| ui.fonts_mut(|f| f.layout_no_wrap(c.to_string(), theme::body(), theme::TEXT)))
+        .map(|c| {
+            ui.fonts_mut(|f| f.layout_no_wrap(c.to_string(), theme::body(), theme::text_color()))
+        })
         .map(|g| g.size().x)
         .fold(0.0, f32::max);
     let width = (2.0 * (widest + 28.0)).min(row.width() - 80.0);
@@ -367,7 +375,7 @@ fn polygonize_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contr
     if let Some(names) = &stale {
         let text = polygonize::stale_text(names);
         ui.add_space(8.0);
-        ui.label(egui::RichText::new(text).color(theme::MUTE));
+        ui.label(egui::RichText::new(text).color(theme::mute()));
     }
     let choice = state.polygonize.collection.clone();
     if collection_choice::row(ui, state, controls, choice.as_ref()) {
@@ -377,7 +385,7 @@ fn polygonize_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contr
     if let Some((share, text)) = state.polygonize_progress() {
         progress_bar(ui, share);
         ui.add_space(6.0);
-        ui.label(egui::RichText::new(text).color(theme::MUTE));
+        ui.label(egui::RichText::new(text).color(theme::mute()));
         ui.add_space(8.0);
         if widgets::button_row(ui, controls, CANCEL, true).clicked() {
             state.cancel_polygonize();
@@ -395,7 +403,7 @@ fn polygonize_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contr
         Some(_) => state.toolbox_note.as_deref().filter(|_| stale.is_none()),
     };
     if let Some(note) = note {
-        ui.label(egui::RichText::new(note).color(theme::MUTE));
+        ui.label(egui::RichText::new(note).color(theme::mute()));
     }
 }
 
@@ -426,7 +434,7 @@ pub(super) fn progress_bar(ui: &mut egui::Ui, share: f32) {
     ui.painter().rect_filled(rect, radius, theme::raise());
     let mut fill = rect;
     fill.set_width(rect.width() * share.clamp(0.0, 1.0));
-    ui.painter().rect_filled(fill, radius, theme::ACCENT);
+    ui.painter().rect_filled(fill, radius, theme::accent());
 }
 
 /// The value of the Levels row.
@@ -476,7 +484,7 @@ fn levels_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls)
         None if state.polygonize_input().is_some() => TOO_MANY_BANDS.to_owned(),
         None => NEEDS_RASTER.to_owned(),
     };
-    ui.label(egui::RichText::new(note).color(theme::MUTE));
+    ui.label(egui::RichText::new(note).color(theme::mute()));
 }
 
 fn input_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
@@ -485,7 +493,7 @@ fn input_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) 
     ui.add_space(8.0);
     let layers = state.held_rasters();
     if layers.is_empty() {
-        ui.label(egui::RichText::new(NEEDS_RASTER).color(theme::MUTE));
+        ui.label(egui::RichText::new(NEEDS_RASTER).color(theme::mute()));
     }
     for (id, name) in layers {
         let on = current == Some(id);
@@ -502,7 +510,7 @@ fn lines_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) 
     ui.add_space(8.0);
     let layers = state.line_layers();
     if layers.is_empty() {
-        ui.label(egui::RichText::new(orient::NEEDS_LINES).color(theme::MUTE));
+        ui.label(egui::RichText::new(orient::NEEDS_LINES).color(theme::mute()));
     }
     for (id, name) in layers {
         let on = current == Some(id);
@@ -519,7 +527,7 @@ fn height_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls)
     ui.add_space(8.0);
     let layers = state.held_heights();
     if layers.is_empty() {
-        ui.label(egui::RichText::new(orient::NEEDS_HEIGHT).color(theme::MUTE));
+        ui.label(egui::RichText::new(orient::NEEDS_HEIGHT).color(theme::mute()));
     }
     for (id, name) in layers {
         let on = current == Some(id);

@@ -147,7 +147,7 @@ fn warning(ui: &mut egui::Ui, text: &str) {
     ui.add_space(6.0);
     let text = egui::RichText::new(text)
         .font(theme::small())
-        .color(theme::WARN);
+        .color(theme::warn());
     ui.add(egui::Label::new(text).wrap());
     ui.add_space(6.0);
 }

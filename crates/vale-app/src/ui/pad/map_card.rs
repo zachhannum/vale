@@ -41,7 +41,8 @@ pub(super) fn show(
     let name = (state.doc.project.atlas.map(map)).map_or_else(String::new, |m| m.name.clone());
     let screen = geometry::canvas_part(rects.screen, rects.fold).shrink(geometry::PANEL_GAP);
     let room = (screen.width() - 2.0 * LEAD - ICON - TOUCH - 2.0 * PAD).max(TOUCH);
-    let galley = ctx.fonts_mut(|f| f.layout(name.clone(), theme::body(), theme::TEXT, room));
+    let galley =
+        ctx.fonts_mut(|f| f.layout(name.clone(), theme::body(), theme::text_color(), room));
     let text = galley.size();
     let size = vec2(
         LEAD + ICON + LEAD + text.x.ceil() + TOUCH + PAD,
@@ -65,13 +66,13 @@ pub(super) fn show(
             let y = rect.center().y;
             let icon =
                 Rect::from_center_size(pos2(rect.left() + LEAD + ICON / 2.0, y), vec2(ICON, ICON));
-            icons::paint(ui.painter(), icon, Icon::Map, ICON, theme::TEXT);
+            icons::paint(ui.painter(), icon, Icon::Map, ICON, theme::text_color());
             let at = pos2(icon.right() + LEAD, y);
             let place = Rect::from_min_size(at - vec2(0.0, text.y / 2.0), text);
             let label = egui::Label::new(
                 egui::RichText::new(&name)
                     .font(theme::body())
-                    .color(theme::TEXT),
+                    .color(theme::text_color()),
             );
             ui.put(place.expand(1.0), label.selectable(false).wrap());
             let button = Rect::from_center_size(
@@ -107,8 +108,8 @@ fn pick_card(
 ) {
     let screen = geometry::canvas_part(rects.screen, rects.fold).shrink(geometry::PANEL_GAP);
     let width = |text: &str| {
-        let galley =
-            ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::body(), theme::TEXT));
+        let galley = ctx
+            .fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::body(), theme::text_color()));
         galley.size().x.ceil()
     };
     let button = |text: &str| (width(text) + 2.0 * LEAD).max(TOUCH);
@@ -139,7 +140,7 @@ fn pick_card(
             let label = egui::Label::new(
                 egui::RichText::new(count)
                     .font(theme::body())
-                    .color(theme::TEXT),
+                    .color(theme::text_color()),
             );
             ui.put(place, label.selectable(false).truncate());
             let right = pos2(rect.right() - PAD, y);
@@ -167,7 +168,7 @@ fn pick_card(
                 egui::Align2::CENTER_CENTER,
                 CANCEL,
                 theme::body(),
-                theme::TEXT,
+                theme::text_color(),
             );
             cancel = resp.clicked();
         },

@@ -162,7 +162,8 @@ const TOOL_CELLS: usize = 7;
 pub const TAB_PAD: f32 = 12.0;
 
 fn text_width(ctx: &egui::Context, text: &str) -> f32 {
-    let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::body(), theme::TEXT));
+    let galley =
+        ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::body(), theme::text_color()));
     galley.size().x.ceil()
 }
 
@@ -376,7 +377,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     }
     ui.scope_builder(egui::UiBuilder::new().max_rect(screen), |ui| {
         ui.set_clip_rect(screen);
-        atlas::canvas(ui, state, screen, free, theme::CANVAS);
+        atlas::canvas(ui, state, screen, free, theme::canvas());
     });
 
     state.pad.controls = controls;
@@ -978,8 +979,13 @@ fn page_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
                 state.pad.open(Panel::Pages);
             }
             let at = middle.center();
-            ui.painter()
-                .text(at, Align2::CENTER_CENTER, &text, theme::body(), theme::TEXT);
+            ui.painter().text(
+                at,
+                Align2::CENTER_CENTER,
+                &text,
+                theme::body(),
+                theme::text_color(),
+            );
             if extra > 0.0 {
                 divider(
                     ui,
@@ -1076,7 +1082,7 @@ fn no_rows(_: &mut egui::Ui, _: &mut AppState, _: &mut Controls) {}
 
 fn muted(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
-    ui.label(egui::RichText::new(text).color(theme::MUTE));
+    ui.label(egui::RichText::new(text).color(theme::mute()));
 }
 
 /// The first page of a panel of a frame: the rows of `rows`.
@@ -1211,7 +1217,11 @@ pub(super) fn named_tabs(
             ui.painter()
                 .rect_filled(rect.shrink(2.0), thumb, theme::raise());
         }
-        let color = if on { theme::TEXT } else { theme::MUTE };
+        let color = if on {
+            theme::text_color()
+        } else {
+            theme::mute()
+        };
         let color = if enabled {
             color
         } else {
@@ -1723,7 +1733,7 @@ fn layers_tab(
     };
     if state.doc.project.layers().is_empty() {
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(NO_LAYERS).color(theme::MUTE));
+        ui.label(egui::RichText::new(NO_LAYERS).color(theme::mute()));
         return;
     }
     let view = super::collection::View::Map(map);
@@ -2171,7 +2181,7 @@ fn projection_tab(
         state.atlas.kinds = !state.atlas.kinds;
     }
     if let Some(reason) = atlas::suggestion_reason(state, id) {
-        let text = egui::RichText::new(reason).color(theme::MUTE);
+        let text = egui::RichText::new(reason).color(theme::mute());
         ui.add(egui::Label::new(text).truncate());
         ui.add_space(4.0);
     }
@@ -2272,7 +2282,7 @@ fn projection_tab(
         .presets()
         .iter()
         .any(|p| p.name == state.atlas.preset_name);
-    if widgets::button_row_in(ui, controls, DELETE_PROJECTION, saved, theme::WARN).clicked() {
+    if widgets::button_row_in(ui, controls, DELETE_PROJECTION, saved, theme::warn()).clicked() {
         atlas::delete_preset(state);
     }
 }
@@ -2345,13 +2355,25 @@ fn distortion_table(ui: &mut egui::Ui, errors: &[Option<ScaleError>; 5]) {
             head.right() - COLUMN * (1 - i) as f32 - 4.0,
             head.center().y,
         );
-        painter.text(at, Align2::RIGHT_CENTER, title, theme::small(), theme::MUTE);
+        painter.text(
+            at,
+            Align2::RIGHT_CENTER,
+            title,
+            theme::small(),
+            theme::mute(),
+        );
     }
     for (place, error) in distortion::PLACES.iter().zip(errors) {
         let (row, _) = ui.allocate_exact_size(vec2(width, LINE), egui::Sense::hover());
         let painter = ui.painter();
         let at = pos2(row.left() + 4.0, row.center().y);
-        painter.text(at, Align2::LEFT_CENTER, *place, theme::body(), theme::TEXT);
+        painter.text(
+            at,
+            Align2::LEFT_CENTER,
+            *place,
+            theme::body(),
+            theme::text_color(),
+        );
         let values = match error {
             Some(e) => [
                 distortion::percent_text(e.scale),
@@ -2361,7 +2383,13 @@ fn distortion_table(ui: &mut egui::Ui, errors: &[Option<ScaleError>; 5]) {
         };
         for (i, value) in values.into_iter().enumerate() {
             let at = pos2(row.right() - COLUMN * (1 - i) as f32 - 4.0, row.center().y);
-            painter.text(at, Align2::RIGHT_CENTER, value, theme::mono(), theme::TEXT);
+            painter.text(
+                at,
+                Align2::RIGHT_CENTER,
+                value,
+                theme::mono(),
+                theme::text_color(),
+            );
         }
     }
     ui.add_space(4.0);
@@ -2494,7 +2522,7 @@ fn page_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         atlas::add_page(state);
     }
     let count = state.doc.project.atlas.pages.len();
-    let delete = widgets::button_row_in(ui, controls, DELETE_PAGE, count > 1, theme::WARN);
+    let delete = widgets::button_row_in(ui, controls, DELETE_PAGE, count > 1, theme::warn());
     if delete.clicked() {
         atlas::delete_page(state);
     }

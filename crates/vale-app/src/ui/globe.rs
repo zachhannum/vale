@@ -1089,7 +1089,7 @@ fn snap_highlight(
     highlight: &Highlight,
     width: f32,
 ) {
-    let [r, g, b, _] = theme::ACCENT.to_array();
+    let [r, g, b, _] = theme::accent().to_array();
     let color = egui::Color32::from_rgba_unmultiplied(r, g, b, 160);
     let stroke = egui::Stroke::new(width, color);
     let ppp = painter.ctx().pixels_per_point();
@@ -1124,7 +1124,7 @@ pub fn measure_lines(
 fn extent_overlay(painter: &egui::Painter, rect: egui::Rect, globe: &Globe, outline: &[Vec<V3>]) {
     let ppp = painter.ctx().pixels_per_point();
     let shadow = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(110));
-    let line = egui::Stroke::new(EXTENT_WIDTH, theme::ACCENT);
+    let line = egui::Stroke::new(EXTENT_WIDTH, theme::accent());
     let parts: Vec<_> = (outline.iter())
         .flat_map(|run| screen_lines(globe, rect, ppp, run))
         .filter(|part| part.len() > 1)
@@ -1152,7 +1152,7 @@ fn measure_overlay(
     }
     let ppp = painter.ctx().pixels_per_point();
     let shadow = egui::Stroke::new(4.5, egui::Color32::from_black_alpha(110));
-    let line = egui::Stroke::new(2.5, theme::ACCENT);
+    let line = egui::Stroke::new(2.5, theme::accent());
     let segments = measure_lines(globe, rect, ppp, measure);
     if let (false, Some(last), Some(pos)) = (measure.closed, measure.points.last(), globe.input.pos)
         && let Some(cursor) = globe.unproject(pos)
@@ -1182,14 +1182,18 @@ fn measure_overlay(
             continue;
         };
         let font = theme::font(12.0);
-        let galley = painter.layout_no_wrap(text, font, theme::TEXT);
+        let galley = painter.layout_no_wrap(text, font, theme::text_color());
         let pill = egui::Rect::from_center_size(mid, galley.size() + egui::vec2(12.0, 4.0));
         if on_screen < pill.width() + 8.0 {
             continue;
         }
         let fill = egui::Color32::from_black_alpha(190);
         painter.rect_filled(pill, pill.height() / 2.0, fill);
-        painter.galley(pill.center() - galley.size() / 2.0, galley, theme::TEXT);
+        painter.galley(
+            pill.center() - galley.size() / 2.0,
+            galley,
+            theme::text_color(),
+        );
     }
     let dot = egui::Stroke::new(1.0, egui::Color32::from_black_alpha(160));
     for (i, point) in measure.points.iter().enumerate() {
@@ -2592,7 +2596,7 @@ pub(super) fn paint_canvas(
         let layer = layer.and_then(|id| state.doc.layer(id));
         let feature = layer.and_then(|l| l.features.iter().find(|f| Some(f.uuid()) == reshape));
         if let Some(feature) = feature {
-            let outline = egui::Stroke::new(3.0, theme::OUTLINE);
+            let outline = egui::Stroke::new(3.0, theme::outline());
             for run in crate::globe::select::shape(globe, &feature.geometry).lines {
                 painter.line(run, outline);
             }

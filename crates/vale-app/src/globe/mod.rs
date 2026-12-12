@@ -6092,7 +6092,7 @@ impl Globe {
                 }
                 None => [0.0; 4],
             },
-            ground: color(crate::ui::pad::theme::GROUND),
+            ground: color(crate::ui::pad::theme::ground()),
             back: color(canvas.background),
             detail: match layer {
                 Some(layer) => {
