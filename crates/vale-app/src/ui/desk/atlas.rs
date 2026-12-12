@@ -103,6 +103,11 @@ pub fn pages_panel(ui: &mut egui::Ui, state: &mut AppState) {
         .show(ui, |ui| {
             for (index, (id, name, w, h, paper)) in pages.into_iter().enumerate() {
                 let title = pad::page_title(index, &name);
+                let shown = if name.trim().is_empty() {
+                    title.as_str()
+                } else {
+                    name.as_str()
+                };
                 let (row, _) = ui
                     .allocate_exact_size(vec2(ui.available_width(), SHEET + 12.0), Sense::hover());
                 let resp = widgets::hit(
@@ -129,7 +134,7 @@ pub fn pages_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 painter.text(
                     pos2(row.left() + 16.0 + 2.0 * SHEET, row.center().y),
                     Align2::LEFT_CENTER,
-                    &name,
+                    shown,
                     theme::body(),
                     theme::text_color(),
                 );
