@@ -5,7 +5,7 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Response, Se
 use eframe::egui_wgpu::wgpu;
 
 use super::icons::{self, Icon};
-use super::metrics::{PAD, TOUCH};
+use super::metrics::{self, Density, PAD, touch};
 use super::{motion, theme};
 use crate::backdrop::{card_shape, clear_shape, marker, paint_rect};
 
@@ -27,6 +27,14 @@ pub const ICON: f32 = 22.0;
 /// The height of a row in a panel.
 pub const PANEL_ROW: f32 = 48.0;
 
+/// The height of a row in a panel at the density.
+pub fn panel_row() -> f32 {
+    match metrics::density() {
+        Density::Pad => PANEL_ROW,
+        Density::Desk => metrics::row(),
+    }
+}
+
 /// The size of the thumb of a switch and of a slider.
 pub const THUMB: f32 = 26.0;
 
@@ -36,7 +44,7 @@ pub const BODY_PAD: f32 = 16.0;
 pub fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_owned(), font, theme::TEXT);
+        .layout_no_wrap(text.to_owned(), font, theme::text_color());
     galley.size().x.ceil()
 }
 
@@ -78,7 +86,7 @@ pub fn hit(
 pub fn push(ui: &egui::Ui, controls: &mut Controls, rect: Rect, name: &str) {
     let whole = rect;
     let rect = rect.intersect(ui.clip_rect());
-    let cut = |whole: f32, part: f32| part < TOUCH.min(whole);
+    let cut = |whole: f32, part: f32| part < touch().min(whole);
     let cut = cut(whole.width(), rect.width()) || cut(whole.height(), rect.height());
     if rect.is_positive() && !cut {
         controls.push(Control {
@@ -287,7 +295,11 @@ pub fn icon_button_at(
     );
     let start = press_start(ui);
     fill(ui, rect, &resp, active);
-    let color = if active { theme::TEXT } else { theme::MUTE };
+    let color = if active {
+        theme::text_color()
+    } else {
+        theme::mute()
+    };
     icons::paint(ui.painter(), rect, icon, ICON, fade(color, enabled));
     press_end(ui, &resp, start);
     resp
@@ -297,7 +309,7 @@ pub fn icon_button_at(
 pub fn segments_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
     let widths = labels
         .iter()
-        .map(|label| (text_width(ui, label, theme::body()) + 2.0 * SEGMENT_PAD).max(TOUCH));
+        .map(|label| (text_width(ui, label, theme::body()) + 2.0 * SEGMENT_PAD).max(touch()));
     widths.sum::<f32>() + 2.0 * PAD
 }
 
@@ -314,8 +326,8 @@ pub fn segments(
     let rects: Vec<Rect> = items
         .iter()
         .map(|&(label, _)| {
-            let width = (text_width(ui, label, theme::body()) + 2.0 * SEGMENT_PAD).max(TOUCH);
-            let rect = Rect::from_min_size(pos2(left, card.top() + PAD), vec2(width, TOUCH));
+            let width = (text_width(ui, label, theme::body()) + 2.0 * SEGMENT_PAD).max(touch());
+            let rect = Rect::from_min_size(pos2(left, card.top() + PAD), vec2(width, touch()));
             left += width;
             rect
         })
@@ -517,7 +529,14 @@ pub fn segment_control(
         }
         // The label below the thumb is bright, also during a drag.
         let on = target == Some(i);
-        let mut color = fade(if on { theme::TEXT } else { theme::MUTE }, s.enabled);
+        let mut color = fade(
+            if on {
+                theme::text_color()
+            } else {
+                theme::mute()
+            },
+            s.enabled,
+        );
         if !on && resp.is_pointer_button_down_on() {
             color = color.gamma_multiply(0.5);
         }
@@ -570,11 +589,16 @@ pub fn segment_row(
     (label, labels, names): (&str, &[&str], &[&str]),
     active: usize,
 ) -> Option<usize> {
-    let size = vec2(ui.available_width(), PANEL_ROW);
+    let size = vec2(ui.available_width(), panel_row());
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let at = pos2(rect.left(), rect.center().y);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::TEXT);
+    ui.painter().text(
+        at,
+        Align2::LEFT_CENTER,
+        label,
+        theme::body(),
+        theme::text_color(),
+    );
     let w = small_segments_width(ui, labels);
     let seg = Rect::from_min_size(
         pos2(rect.right() - w, rect.center().y - 18.0),
@@ -616,7 +640,7 @@ pub fn small_segments_named(
             name: names.get(i).unwrap_or(label),
             touch: Rect::from_center_size(
                 item.center(),
-                vec2(item.width(), item.height().max(TOUCH)),
+                vec2(item.width(), item.height().max(touch())),
             ),
             thumb: item,
             enabled: true,
@@ -654,11 +678,16 @@ pub fn menu_button(
             .rect_filled(rect, theme::capsule(rect), theme::raise());
     }
     let at = pos2(rect.left() + 18.0, rect.center().y);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, text, theme::body(), theme::TEXT);
+    ui.painter().text(
+        at,
+        Align2::LEFT_CENTER,
+        text,
+        theme::body(),
+        theme::text_color(),
+    );
     let chevron =
         Rect::from_center_size(pos2(rect.right() - 21.0, rect.center().y), vec2(18.0, 18.0));
-    icons::paint(ui.painter(), chevron, Icon::Down, 18.0, theme::MUTE);
+    icons::paint(ui.painter(), chevron, Icon::Down, 18.0, theme::mute());
     resp
 }
 
@@ -685,7 +714,7 @@ pub fn text_row_as(
     selected: bool,
     enabled: bool,
 ) -> Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), panel_row()), Sense::hover());
     let resp = hit(
         ui,
         controls,
@@ -703,7 +732,7 @@ pub fn text_row_as(
         );
     }
     let at = pos2(rect.left() + indent, rect.center().y);
-    let color = fade(theme::TEXT, enabled);
+    let color = fade(theme::text_color(), enabled);
     ui.painter()
         .text(at, Align2::LEFT_CENTER, text, theme::body(), color);
     resp
@@ -753,15 +782,15 @@ pub fn accent_button_in(
 ) -> Response {
     let width = text_width(ui, name, theme::body()) + 2.0 * 18.0;
     let rect = Rect::from_min_max(
-        pos2(right.x - width, right.y - TOUCH / 2.0),
-        pos2(right.x, right.y + TOUCH / 2.0),
+        pos2(right.x - width, right.y - touch() / 2.0),
+        pos2(right.x, right.y + touch() / 2.0),
     );
     let resp = hit(ui, controls, rect, name, Sense::click(), enabled, None);
     let start = press_start(ui);
     let (color, text) = match (enabled, resp.is_pointer_button_down_on()) {
-        (false, _) => (theme::raise(), fade(theme::MUTE, false)),
-        (true, true) => (theme::ACCENT, theme::ON_ACCENT),
-        (true, false) => (theme::ACCENT.gamma_multiply(0.8), theme::ON_ACCENT),
+        (false, _) => (theme::raise(), fade(theme::mute(), false)),
+        (true, true) => (theme::accent(), theme::on_accent()),
+        (true, false) => (theme::accent().gamma_multiply(0.8), theme::on_accent()),
     };
     let back = rect.shrink(HIGHLIGHT_INSET);
     ui.painter().rect_filled(back, theme::capsule(back), color);
@@ -790,17 +819,17 @@ pub fn accent_row(
     name: &str,
     enabled: bool,
 ) -> Response {
-    button_row_in(ui, controls, name, enabled, theme::ACCENT)
+    button_row_in(ui, controls, name, enabled, theme::accent())
 }
 
 /// The color of a text on `fill`.
 pub fn on_fill(fill: Color32) -> Color32 {
-    if fill == theme::ACCENT {
-        theme::ON_ACCENT
+    if fill == theme::accent() {
+        theme::on_accent()
     } else if fill == theme::raise() {
-        theme::TEXT
+        theme::text_color()
     } else {
-        theme::CANVAS
+        theme::canvas()
     }
 }
 
@@ -812,7 +841,7 @@ pub fn button_row_in(
     enabled: bool,
     fill: Color32,
 ) -> Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), panel_row()), Sense::hover());
     let resp = hit(ui, controls, rect, name, Sense::click(), enabled, None);
     let start = press_start(ui);
     let back = rect.shrink(HIGHLIGHT_INSET);
@@ -1217,7 +1246,7 @@ pub fn switch_row_enabled(
     on: &mut bool,
     enabled: bool,
 ) -> bool {
-    let size = vec2(ui.available_width(), PANEL_ROW);
+    let size = vec2(ui.available_width(), panel_row());
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let resp = hit(ui, controls, rect, name, Sense::click(), enabled, Some(*on));
     let changed = resp.clicked();
@@ -1231,7 +1260,7 @@ pub fn switch_row_enabled(
     }
     paint_switch(&track, resp.id, pos2(rect.right(), y), *on);
     let at = pos2(rect.left(), y);
-    let color = fade(theme::TEXT, enabled);
+    let color = fade(theme::text_color(), enabled);
     ui.painter()
         .text(at, Align2::LEFT_CENTER, label, theme::body(), color);
     changed
@@ -1247,7 +1276,7 @@ pub fn paint_switch(ui: &egui::Ui, id: egui::Id, right: Pos2, on: bool) {
     let track = Rect::from_min_size(pos2(right.x - SWITCH.x, y - SWITCH.y / 2.0), SWITCH);
     let reach = (SWITCH.x - SWITCH.y) / 2.0;
     let t = motion::toggle(ui.ctx(), id.with("switch"), on);
-    let color = theme::raise().lerp_to_gamma(theme::ACCENT, t.clamp(0.0, 1.0));
+    let color = theme::raise().lerp_to_gamma(theme::accent(), t.clamp(0.0, 1.0));
     let x = track.center().x - reach + 2.0 * reach * t;
     let painter = ui.painter();
     painter.rect_filled(track, SWITCH.y / 2.0, theme::track());
@@ -1257,7 +1286,7 @@ pub fn paint_switch(ui: &egui::Ui, id: egui::Id, right: Pos2, on: bool) {
         THUMB / 2.0 + 1.0,
         Color32::from_black_alpha(70),
     );
-    painter.circle_filled(pos2(x, y), THUMB / 2.0, theme::TEXT);
+    painter.circle_filled(pos2(x, y), THUMB / 2.0, theme::text_color());
 }
 
 #[cfg(test)]

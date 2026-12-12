@@ -805,9 +805,9 @@ fn show_dock<H: DockHost>(
                 let sense = Sense::click_and_drag();
                 let resp = ui.interact(touch, ui.id().with(("pad-bar", i)), sense);
                 let color = if resp.dragged() {
-                    theme::ACCENT
+                    theme::accent()
                 } else {
-                    theme::MUTE.gamma_multiply(0.6)
+                    theme::mute().gamma_multiply(0.6)
                 };
                 ui.painter().rect_filled(pill, theme::capsule(pill), color);
                 if resp.dragged() && resp.drag_delta().y != 0.0 {
@@ -953,14 +953,14 @@ fn paint_drop<H: DockHost>(
                 None => placed.last().map_or(rect.top(), |p| p.rect.bottom() - 2.0),
             };
             let x = rect.x_range().shrink(BODY_PAD);
-            painter.hline(x, y, Stroke::new(3.0, theme::ACCENT));
+            painter.hline(x, y, Stroke::new(3.0, theme::accent()));
         }
         Some(Target::Tabs(i, _)) => {
             let tabs = placed[i].tabs;
             painter.rect_stroke(
                 tabs,
                 widgets::tab_radius(tabs),
-                Stroke::new(2.0, theme::ACCENT),
+                Stroke::new(2.0, theme::accent()),
                 egui::StrokeKind::Inside,
             );
         }
@@ -974,9 +974,15 @@ fn paint_drop<H: DockHost>(
         pos2(ghost.left() + BODY_PAD + ICON / 2.0, ghost.center().y),
         vec2(ICON, ICON),
     );
-    icons::paint(&painter, icon_rect, icon, ICON, theme::TEXT);
+    icons::paint(&painter, icon_rect, icon, ICON, theme::text_color());
     let at = pos2(icon_rect.right() + 10.0, ghost.center().y);
-    painter.text(at, Align2::LEFT_CENTER, name, theme::title(), theme::TEXT);
+    painter.text(
+        at,
+        Align2::LEFT_CENTER,
+        name,
+        theme::title(),
+        theme::text_color(),
+    );
 }
 
 /// The handle at the middle of the left edge of the dock, and the label of
@@ -1078,8 +1084,11 @@ pub fn handle<H: DockHost>(
                         Order::Foreground,
                         "pad-dock-width".into(),
                     ));
-                    let galley =
-                        painter.layout_no_wrap(HIDE_DOCK.to_owned(), theme::body(), theme::TEXT);
+                    let galley = painter.layout_no_wrap(
+                        HIDE_DOCK.to_owned(),
+                        theme::body(),
+                        theme::text_color(),
+                    );
                     let size = galley.size() + vec2(24.0, 14.0);
                     let label = Rect::from_min_size(
                         pos2(rect.left() - 8.0 - size.x, rect.center().y - size.y / 2.0),
@@ -1088,7 +1097,11 @@ pub fn handle<H: DockHost>(
                     let identity = egui::emath::TSTransform::IDENTITY;
                     let radius = theme::capsule(label);
                     widgets::paint_card(&painter, Order::Foreground, label, radius, identity);
-                    painter.galley(label.center() - galley.size() / 2.0, galley, theme::TEXT);
+                    painter.galley(
+                        label.center() - galley.size() / 2.0,
+                        galley,
+                        theme::text_color(),
+                    );
                 }
                 ctx.request_repaint();
             } else if host.dock_ui().drag == Some(DockDrag::Width) {
@@ -1120,7 +1133,11 @@ fn paint_grip(painter: &egui::Painter, center: Pos2, active: bool, alone: bool) 
         }
     }
     let pill = Rect::from_center_size(center, vec2(4.0, 48.0));
-    let color = if active { theme::ACCENT } else { theme::TEXT };
+    let color = if active {
+        theme::accent()
+    } else {
+        theme::text_color()
+    };
     painter.rect_filled(pill, theme::capsule(pill), color);
 }
 
@@ -1192,7 +1209,7 @@ pub fn contents<H: DockHost>(
                     Align2::LEFT_CENTER,
                     &head.title,
                     theme::title(),
-                    theme::TEXT,
+                    theme::text_color(),
                 );
             if tap.clicked() {
                 host.back(head);
@@ -1247,7 +1264,7 @@ fn tab_width(ui: &egui::Ui, name: &str, named: bool) -> f32 {
     }
     let galley = ui
         .painter()
-        .layout_no_wrap(name.to_owned(), theme::body(), theme::TEXT);
+        .layout_no_wrap(name.to_owned(), theme::body(), theme::text_color());
     TAB_PAD + ICON + 8.0 + galley.size().x.ceil() + TAB_PAD
 }
 
@@ -1356,20 +1373,26 @@ pub fn pane_header<H: DockHost>(
             PaneMode::Dock => BODY_PAD + ICON / 2.0,
         };
         let icon = Rect::from_center_size(pos2(rect.left() + x, rect.center().y), vec2(ICON, ICON));
-        icons::paint(&painter, icon, host.icon(pane.panel()), ICON, theme::MUTE);
+        icons::paint(&painter, icon, host.icon(pane.panel()), ICON, theme::mute());
         let at = pos2(icon.right() + 10.0, rect.center().y);
-        let title = painter.text(at, Align2::LEFT_CENTER, name, theme::title(), theme::TEXT);
+        let title = painter.text(
+            at,
+            Align2::LEFT_CENTER,
+            name,
+            theme::title(),
+            theme::text_color(),
+        );
         title_rect = Rect::from_min_max(
             pos2(rect.left(), rect.top() + PAD),
             pos2(title.right().min(left_of), rect.bottom() - PAD),
         );
         if let Some(summary) = &head.summary {
             let at = pos2(left_of - 8.0, rect.center().y);
-            let galley = painter.layout_no_wrap(summary.clone(), theme::body(), theme::MUTE);
+            let galley = painter.layout_no_wrap(summary.clone(), theme::body(), theme::mute());
             // The summary shows only where it does not cover the title.
             if at.x - galley.size().x > title.right() + 12.0 {
                 let min = pos2(at.x - galley.size().x, at.y - galley.size().y / 2.0);
-                painter.galley(min, galley, theme::MUTE);
+                painter.galley(min, galley, theme::mute());
             }
         }
         centers.push(tabs_area.center().x);
@@ -1406,7 +1429,11 @@ pub fn pane_header<H: DockHost>(
                 let radius = widgets::tab_radius(back);
                 painter.rect_filled(back, radius, theme::raise());
             }
-            let color = if active { theme::TEXT } else { theme::MUTE };
+            let color = if active {
+                theme::text_color()
+            } else {
+                theme::mute()
+            };
             let icon_x = if named {
                 tab.left() + TAB_PAD + ICON / 2.0
             } else {
