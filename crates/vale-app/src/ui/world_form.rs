@@ -311,7 +311,7 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
 }
 
 /// The form in the iPad layout: a card near the top of the screen, over a
-/// dark fill that takes each touch. The keyboard of the system then does
+/// clear layer that takes each touch. The keyboard of the system then does
 /// not cover the card.
 pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
     sheet(ctx, state, controls, rects.screen, |width, height| {
@@ -328,7 +328,7 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
     });
 }
 
-/// The form as a card over a dark fill on `screen`. `place` gives the
+/// The form as a card over a clear layer that takes each touch on `screen`. `place` gives the
 /// place of the card from the width and the height that the card wants.
 pub fn sheet(
     ctx: &egui::Context,

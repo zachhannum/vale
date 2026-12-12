@@ -1050,12 +1050,10 @@ pub fn grow(ctx: &egui::Context, layer: egui::LayerId, origin: Pos2) -> Grow {
     }
 }
 
-/// A form card over a dark fill that takes each touch, in the foreground. On
-/// the desktop, the fill is clear.
-/// The card grows from its middle and fades in, and a `sheet` slides up
-/// from the bottom edge of `screen`. The fill fades in. After the form
-/// closes, the card shrinks and fades out, or the sheet slides down, and
-/// the fill fades out.
+/// A form card in the foreground, over a clear layer that takes each touch
+/// outside the card. The card grows from its middle and fades in, and a
+/// `sheet` slides up from the bottom edge of `screen`. After the form
+/// closes, the card shrinks and fades out, or the sheet slides down.
 #[allow(clippy::too_many_arguments)]
 pub fn form_card(
     ctx: &egui::Context,
@@ -1069,11 +1067,9 @@ pub fn form_card(
     let order = egui::Order::Foreground;
     let scrim_id = egui::Id::new(id).with("scrim");
     let scrim = egui::LayerId::new(order, scrim_id);
-    let shade = motion::appear_on(ctx, scrim_id.with("appear"), motion::SNAPPY).clamp(0.0, 1.0);
     motion::under_fill(ctx);
-    // The fill covers the whole screen, also the safe area.
+    // The layer covers the whole screen, also the safe area.
     let whole = ctx.viewport_rect().union(screen);
-    motion::keep_with(ctx, scrim, whole.min, motion::Exit::Fade);
     egui::Area::new(scrim_id)
         .order(order)
         .fixed_pos(whole.min)
@@ -1081,13 +1077,7 @@ pub fn form_card(
         .constrain(false)
         .fade_in(false)
         .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(whole.size(), Sense::click_and_drag());
-            // On the desktop, a sheet does not dim the window.
-            if metrics::density() == Density::Pad {
-                ui.multiply_opacity(shade);
-                ui.painter()
-                    .rect_filled(rect, 0.0, Color32::from_black_alpha(120));
-            }
+            ui.allocate_exact_size(whole.size(), Sense::click_and_drag());
         });
     let layer = egui::LayerId::new(order, egui::Id::new(id));
     let grow = if sheet {
@@ -1115,7 +1105,8 @@ pub fn form_card(
         None,
         add_contents,
     );
-    // The dark fill is above the chrome, and the card is above the fill.
+    // The layer that takes the touches is above the chrome, and the card is
+    // above the layer.
     ctx.move_to_top(scrim);
     ctx.move_to_top(layer);
 }

@@ -548,7 +548,7 @@ fn a_sheet_does_not_dim_the_window() {
     let mut h = desk();
     assert!(Command::WorldProperties.run(h.state_mut()));
     h.run_steps(8);
-    // The dark fill of a sheet on the iPad.
+    // The dark fill that a sheet had before.
     let dark = egui::Color32::from_black_alpha(120);
     let dim = h.output().shapes.iter().any(|c| match &c.shape {
         egui::Shape::Rect(r) => r.fill == dark,

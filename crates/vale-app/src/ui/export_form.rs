@@ -533,7 +533,7 @@ enum Did {
 }
 
 /// The form in the iPad layout: a form sheet near the top of the screen,
-/// over a dark fill that takes each touch. On a compact screen, the form
+/// over a clear layer that takes each touch. On a compact screen, the form
 /// is a sheet with the height of the screen.
 pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
     let compact = rects.class == WidthClass::Compact;
@@ -575,7 +575,7 @@ fn place(rects: &Rects, body: f32) -> (Rect, egui::CornerRadius) {
     }
 }
 
-/// The form as a card over a dark fill on `screen`. `place` gives the
+/// The form as a card over a clear layer that takes each touch on `screen`. `place` gives the
 /// place and the corners of the card from the height of its body. `compact`:
 /// the card is a sheet with the height of the screen, with `bottom` points
 /// of room below its rows.

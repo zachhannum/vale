@@ -6960,7 +6960,7 @@ fn the_world_menu_ends_with_export_in_both_workspaces() {
 }
 
 #[test]
-fn the_dark_fill_of_a_form_covers_the_chrome() {
+fn the_layer_below_a_form_covers_the_chrome() {
     type Open = fn(&mut AppState);
     let forms: [(&str, Open); 3] = [
         ("export-form", |s| s.export_form = Some(ExportForm::new(s))),
@@ -7000,7 +7000,7 @@ fn the_dark_fill_of_a_form_covers_the_chrome() {
     }
 }
 
-/// True if `r` is the dark fill of a form: black, see-through, and at
+/// True if `r` is a dark fill over the screen: black, see-through, and at
 /// least as wide as the screen in the safe area.
 fn is_fill(r: &egui::epaint::RectShape) -> bool {
     let black = r.fill.r() == 0 && r.fill.g() == 0 && r.fill.b() == 0;
@@ -7008,12 +7008,11 @@ fn is_fill(r: &egui::epaint::RectShape) -> bool {
 }
 
 /// The layers of the middle and the foreground that the last frame
-/// painted above the dark fill of the export form, and the rect of the
-/// fill with its clip.
-fn above_the_fill(h: &Pad) -> (Vec<egui::Id>, Option<Rect>) {
+/// painted above the layer below the export form that takes the touches.
+fn above_the_layer(h: &Pad) -> Vec<egui::Id> {
     let card = egui::Id::new(export_form::CARD);
     let scrim = card.with("scrim");
-    let above = h.ctx.memory(|m| {
+    h.ctx.memory(|m| {
         let shown: Vec<egui::LayerId> = (m.layer_ids())
             .filter(|l| matches!(l.order, egui::Order::Middle | egui::Order::Foreground))
             .filter(|l| m.areas().is_visible(l))
@@ -7022,16 +7021,11 @@ fn above_the_fill(h: &Pad) -> (Vec<egui::Id>, Option<Rect>) {
         at.map_or_else(Vec::new, |at| {
             shown[at + 1..].iter().map(|l| l.id).collect()
         })
-    });
-    let fill = (h.output().shapes.iter()).find_map(|c| match &c.shape {
-        egui::Shape::Rect(r) if is_fill(r) => Some(r.rect.intersect(c.clip_rect)),
-        _ => None,
-    });
-    (above, fill)
+    })
 }
 
 #[test]
-fn the_dark_fill_covers_the_screen_while_the_menu_closes_and_the_form_opens() {
+fn a_form_does_not_dim_the_screen_while_the_menu_closes_and_the_form_opens() {
     let size = BOARDS[0];
     let mut h = pad(size);
     let insets = egui::epaint::MarginF32 {
@@ -7054,25 +7048,18 @@ fn the_dark_fill_covers_the_screen_while_the_menu_closes_and_the_form_opens() {
     touch(&mut h, egui::TouchPhase::Start, pos, None);
     h.step();
     touch(&mut h, egui::TouchPhase::End, pos, None);
-    let screen = Rect::from_min_size(Pos2::ZERO, size.into());
     let card = egui::Id::new(export_form::CARD);
-    let mut seen = false;
     for frame in 0..60 {
         h.step();
-        let (above, fill) = above_the_fill(&h);
-        let Some(fill) = fill else {
-            // The fill shows from its second frame.
-            assert!(frame < 2 && !seen, "{frame}: no fill");
-            continue;
-        };
-        seen = true;
-        assert_eq!(above, [card], "{frame}: the layers above the fill");
-        assert!(
-            fill.contains_rect(screen),
-            "{frame}: the fill covers {fill:?}"
-        );
+        let fill = (h.output().shapes.iter()).any(|c| match &c.shape {
+            egui::Shape::Rect(r) => is_fill(r),
+            _ => false,
+        });
+        assert!(!fill, "{frame}: a dark fill");
+        let above = above_the_layer(&h);
+        assert!(above.is_empty() || above == [card], "{frame}: {above:?}");
     }
-    assert!(seen && h.state().export_form.is_some());
+    assert!(h.state().export_form.is_some());
 }
 
 #[test]
