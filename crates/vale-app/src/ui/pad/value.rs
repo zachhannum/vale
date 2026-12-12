@@ -18,7 +18,7 @@ use super::label_text::{
     field_chips, keep_above,
 };
 use super::theme;
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls};
 use crate::ui::expr_help::{ExprHelp, ExprKind, NO_VALUE, ValueRange, range_text};
 use crate::ui::token_field::formula::{self, Completion, OPERATORS, op_label};
 use crate::ui::token_field::paint::{BAD, FUNCTION_TEXT, VARIABLE_TEXT, paint_glyph};
@@ -111,9 +111,9 @@ pub fn editor(
     }
     let mut edit = Edit::default();
 
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let at = pos2(row.left(), row.center().y);
-    (ui.painter()).text(at, Align2::LEFT_CENTER, name, theme::body(), theme::MUTE);
+    (ui.painter()).text(at, Align2::LEFT_CENTER, name, theme::body(), theme::mute());
     let views = [BLOCKS, CODE];
     let names = view_names(name);
     let names = [names[0].as_str(), names[1].as_str()];
@@ -466,7 +466,7 @@ fn preview(ui: &mut egui::Ui, help: &ExprHelp, text: &str, range: Option<&ValueR
         Align2::LEFT_CENTER,
         &label,
         big,
-        theme::TEXT,
+        theme::text_color(),
     );
     let source = if help.sample_is_selected() {
         SELECTED_FEATURE
@@ -479,7 +479,13 @@ fn preview(ui: &mut egui::Ui, help: &ExprHelp, text: &str, range: Option<&ValueR
         None => source.to_owned(),
     };
     let at = pos2(left, rect.bottom() - 18.0);
-    painter.text(at, Align2::LEFT_CENTER, &note, theme::small(), theme::MUTE);
+    painter.text(
+        at,
+        Align2::LEFT_CENTER,
+        &note,
+        theme::small(),
+        theme::mute(),
+    );
     let resp = ui.interact(rect, ui.id().with("value-preview"), Sense::hover());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
     let Some(range) = range else {
@@ -504,7 +510,7 @@ fn preview(ui: &mut egui::Ui, help: &ExprHelp, text: &str, range: Option<&ValueR
                 chart.bottom(),
             ),
         );
-        painter.rect_filled(bar, 1.0, theme::MUTE.gamma_multiply(0.6));
+        painter.rect_filled(bar, 1.0, theme::mute().gamma_multiply(0.6));
     }
     if let Value::Number(v) = value
         && range.max > range.min
@@ -512,11 +518,11 @@ fn preview(ui: &mut egui::Ui, help: &ExprHelp, text: &str, range: Option<&ValueR
         let t = ((v - range.min) / (range.max - range.min)).clamp(0.0, 1.0) as f32;
         let x = chart.left() + t * chart.width();
         let line = [pos2(x, chart.top() - 4.0), pos2(x, chart.bottom() + 2.0)];
-        painter.line_segment(line, Stroke::new(2.0, theme::TEXT));
+        painter.line_segment(line, Stroke::new(2.0, theme::text_color()));
     }
     let text = egui::RichText::new(range_text(range))
         .font(theme::small())
-        .color(theme::MUTE);
+        .color(theme::mute());
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 22.0), layout, |ui| {
         ui.add(egui::Label::new(text).selectable(false));
@@ -592,7 +598,7 @@ fn bar(
                 for op in OPERATORS {
                     let label = op_label(op);
                     let name = bar_name(&insert_name(label));
-                    if bar_chip(ui, controls, &name, None, (label, theme::TEXT), "") {
+                    if bar_chip(ui, controls, &name, None, (label, theme::text_color()), "") {
                         formula::insert_op(&mut st.field, op, help);
                         out = Some(true);
                     }
@@ -647,7 +653,7 @@ fn tray(
     ui.add_space(10.0);
     let top = ui.cursor().top();
     let tabs = [FIELDS, FUNCTIONS_TAB, OPERATORS_TAB];
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let w = widgets::small_segments_width(ui, &tabs);
     let seg = Rect::from_min_size(pos2(row.left(), row.center().y - 19.0), vec2(w, 38.0));
     if let Some(i) = widgets::small_segments(ui, controls, seg, &tabs, st.tab) {
@@ -681,7 +687,7 @@ fn tray(
                     controls,
                     &insert_name(name),
                     glyph,
-                    (name, theme::TEXT),
+                    (name, theme::text_color()),
                     &sample,
                 ) {
                     let pick = Completion::Field(name.clone());
@@ -827,7 +833,7 @@ fn tray_row(
             Align2::LEFT_CENTER,
             note,
             theme::body(),
-            theme::MUTE,
+            theme::mute(),
         );
     }
     resp.clicked()
@@ -847,7 +853,7 @@ fn op_button(ui: &egui::Ui, controls: &mut Controls, rect: Rect, name: &str, lab
         Align2::CENTER_CENTER,
         label,
         theme::body(),
-        theme::TEXT,
+        theme::text_color(),
     );
     resp.clicked()
 }

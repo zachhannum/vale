@@ -1,0 +1,147 @@
+//! The content of the docks: the layer list at the left, and at the right
+//! the panel of the tool over the tabs Style, Layer, and Attributes.
+
+use eframe::egui::{self, Rect};
+use egui_kittest::kittest::Queryable;
+use vale_app::globe::Tool;
+use vale_app::globe::select::FeatureRef;
+use vale_app::ui::desk::docks::{self, PanelId};
+use vale_app::ui::desk::panels;
+use vale_app::ui::pad::LayerRef;
+use vale_store::LayerId;
+
+use crate::{Desk, WINDOW, desk, desk_with, painted_texts, state};
+
+fn control(h: &Desk, name: &str) -> Option<Rect> {
+    let controls = h.state().desk.panels.controls();
+    controls.iter().find(|c| c.name == name).map(|c| c.rect)
+}
+
+fn layer(h: &Desk, name: &str) -> LayerId {
+    let layers = h.state().doc.project.layers();
+    layers.iter().find(|l| l.name == name).unwrap().id
+}
+
+/// Selects the first feature of the first vector layer with features.
+fn select_feature(h: &mut Desk) {
+    let state = h.state_mut();
+    let layers = state.doc.project.layers();
+    let l = layers.iter().find(|l| !l.features.is_empty()).unwrap();
+    let found = FeatureRef {
+        layer: l.id,
+        uuid: l.features[0].uuid(),
+    };
+    state.select(Some(LayerRef::Vector(found.layer)));
+    state.feature_selection = vec![found];
+    h.run_steps(3);
+}
+
+#[test]
+fn the_lower_panel_folds_for_a_brush_and_opens_on_a_selection() {
+    let mut h = desk();
+    h.state_mut().add_height();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(3);
+    assert!(h.state().globe.brushing());
+    assert!(h.state().desk.panels.folded);
+    assert!(panels::lower_folded(h.state()));
+    let placed = &h.state().desk.docking.placed.stacks;
+    let room = |i| {
+        let found = placed
+            .iter()
+            .find(|p| p.0 == docks::Side::Right && p.1 == i);
+        found.expect("a stack").2
+    };
+    assert_eq!(
+        room(1).height(),
+        docks::TAB_STRIP,
+        "the lower panel is its tabs"
+    );
+    assert!(
+        room(0).height() > 2.0 * room(1).height(),
+        "the Tool panel gets the room"
+    );
+
+    h.state_mut().globe.tool = Tool::Select;
+    select_feature(&mut h);
+    assert!(!h.state().feature_selection.is_empty());
+    assert!(!h.state().desk.panels.folded);
+    let show = docks::show(h.state());
+    let lower = &h.state().desk.docks.model.right[1];
+    assert_eq!(lower.active(&show), Some(PanelId::Attributes));
+}
+
+#[test]
+fn the_lower_panel_is_open_for_a_tool_that_is_not_a_brush() {
+    let mut h = desk();
+    h.state_mut().globe.tool = Tool::Select;
+    h.run_steps(3);
+    assert!(!h.state().desk.panels.folded);
+    assert!(!panels::lower_folded(h.state()));
+}
+
+#[test]
+fn the_eye_shows_on_a_hidden_layer_the_active_layer_and_the_hovered_row() {
+    let mut st = state();
+    st.globe.tool = Tool::Select;
+    let mut h = desk_with(st, WINDOW);
+    let (land, rivers) = (layer(&h, "Land"), layer(&h, "Rivers"));
+    h.state_mut().select(Some(LayerRef::Vector(land)));
+    h.state_mut().set_layer_visible(rivers, false);
+    h.run_steps(3);
+    assert!(control(&h, "Hide Land").is_some(), "the active layer");
+    assert!(control(&h, "Show Rivers").is_some(), "a hidden layer");
+    assert!(control(&h, "Hide Places").is_none(), "another layer");
+
+    let row = control(&h, "Open Places").expect("the open arrow of the row");
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(row.center()));
+    h.run_steps(3);
+    assert!(
+        control(&h, "Hide Places").is_some(),
+        "the row under the pointer"
+    );
+}
+
+#[test]
+fn the_layer_list_has_no_feature_counts_and_no_search_field() {
+    let h = desk();
+    assert!(h.query_by_label_contains("Search").is_none());
+    let texts = painted_texts(&h);
+    let names: Vec<_> = (h.state().doc.project.layers().iter())
+        .map(|l| l.name.clone())
+        .collect();
+    for name in &names {
+        assert!(texts.contains(name), "{name} in {texts:?}");
+    }
+    // A count would be a number beside a name.
+    let left = h.state().desk.rects.unwrap().left_dock.unwrap();
+    assert!(left.width() > 0.0);
+    let counts = (h.state().doc.project.layers().iter())
+        .map(|l| l.features.len().to_string())
+        .filter(|n| n != "0");
+    for count in counts {
+        assert!(!texts.contains(&count), "the count {count} in {texts:?}");
+    }
+}
+
+#[test]
+fn the_table_opens_in_the_bottom_dock() {
+    let mut h = desk();
+    assert!(h.state().desk.rects.unwrap().bottom_dock.is_none());
+    let land = layer(&h, "Land");
+    vale_app::ui::desk::table_dock::open(h.state_mut(), land);
+    h.run_steps(3);
+    let rects = h.state().desk.rects.unwrap();
+    let bottom = rects.bottom_dock.expect("the bottom dock");
+    let (left, right) = (rects.left_dock.unwrap(), rects.right_dock.unwrap());
+    assert!(bottom.left() >= left.right() && bottom.right() <= right.left());
+    let table = h.state().table.as_ref().unwrap().rect.unwrap();
+    assert_eq!(table, bottom);
+    assert!(h.query_by_label("Filter").is_some());
+
+    h.state_mut().table = None;
+    h.run_steps(3);
+    assert!(h.state().desk.rects.unwrap().bottom_dock.is_none());
+}

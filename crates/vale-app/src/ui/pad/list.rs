@@ -18,7 +18,7 @@ use super::geometry::TOUCH;
 use super::icons::{self, Icon};
 use super::motion;
 use super::theme;
-use super::widgets::{self, Controls, DELETE_WIDTH, HIGHLIGHT_INSET, ICON, PANEL_ROW, RENAME};
+use super::widgets::{self, Controls, DELETE_WIDTH, HIGHLIGHT_INSET, ICON, RENAME};
 
 pub use super::selectable::{DESELECT_ALL, SELECT_ALL};
 
@@ -200,7 +200,7 @@ impl<K> Row<K> {
             enabled: true,
             trailing: 0.0,
             leading: 0.0,
-            height: PANEL_ROW,
+            height: widgets::list_row(),
         }
     }
 
@@ -343,7 +343,7 @@ where
     let size = vec2(ui.available_width(), rows.iter().map(|r| r.height).sum());
     let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     // The rows of a list that reorders have one height.
-    let pitch = rows.first().map_or(PANEL_ROW, |r| r.height);
+    let pitch = rows.first().map_or(widgets::list_row(), |r| r.height);
     let slot = |top: f32| Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), pitch));
     // Each row moves to its place on a spring, as after a reorder.
     let (list_id, ctx) = (ui.id(), ui.ctx().clone());
@@ -1005,9 +1005,9 @@ fn behind(
     let back = Rect::from_x_y_ranges(left + BUTTON_GAP..=right, highlight.y_range());
     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(back));
     let (color, on) = match text {
-        "Delete" | REMOVE => (theme::WARN, theme::CANVAS),
-        RENAME => (theme::MUTE, theme::CANVAS),
-        _ => (theme::pick(), theme::TEXT),
+        "Delete" | REMOVE => (theme::warn(), theme::canvas()),
+        RENAME => (theme::mute(), theme::canvas()),
+        _ => (theme::pick(), theme::text_color()),
     };
     let color = match enabled {
         true => color,
@@ -1042,6 +1042,11 @@ pub struct Look<'a> {
     pub check: Option<bool>,
     /// The eye that shows or hides the row, at the right.
     pub eye: Option<bool>,
+    /// The eye of a shown row shows only on the active row and while the
+    /// pointer is over the row.
+    pub eye_on_hover: bool,
+    /// The row is the active row, for `eye_on_hover`.
+    pub active: bool,
     /// The arrow that opens the row, at the far right.
     pub open: bool,
     /// The icon and the text are dim.
@@ -1071,7 +1076,7 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
                 mark,
                 Icon::Tick,
                 18.0,
-                widgets::fade(theme::ACCENT, !look.dim),
+                widgets::fade(theme::accent(), !look.dim),
             );
         }
         x += 38.0;
@@ -1083,14 +1088,14 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
             kind,
             icon,
             18.0,
-            widgets::fade(theme::MUTE, !look.dim),
+            widgets::fade(theme::mute(), !look.dim),
         );
         x += 28.0;
     }
     let shown = look.eye != Some(false);
     let color = match look.check {
-        Some(false) => widgets::fade(theme::MUTE, !look.dim),
-        _ => widgets::fade(theme::TEXT, shown && !look.dim),
+        Some(false) => widgets::fade(theme::mute(), !look.dim),
+        _ => widgets::fade(theme::text_color(), shown && !look.dim),
     };
     let trailing = cell.trailing.translate(moved);
     let mut name_right = if look.trailing() > 0.0 {
@@ -1099,7 +1104,11 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
         rect.right() + moved.x - 4.0
     };
     if let Some(note) = look.note {
-        let color = if look.warn { theme::WARN } else { theme::MUTE };
+        let color = if look.warn {
+            theme::warn()
+        } else {
+            theme::mute()
+        };
         let galley = painter.layout_no_wrap(note.to_owned(), theme::body(), color);
         let width = galley.size().x.ceil();
         let place = Rect::from_min_max(
@@ -1123,7 +1132,7 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
             let at = pos2(clip.left(), mid + 1.0);
             text_painter.text(at, Align2::LEFT_BOTTOM, look.text, theme::body(), color);
             let at = pos2(clip.left(), mid + 2.0);
-            let gray = widgets::fade(theme::MUTE, !look.dim);
+            let gray = widgets::fade(theme::mute(), !look.dim);
             text_painter.text(at, Align2::LEFT_TOP, detail, theme::hint(), gray);
         }
         None => {
@@ -1149,9 +1158,11 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
         false => open_rect,
     };
     let eye_icon = if shown { Icon::Eye } else { Icon::EyeOff };
+    let hover = !look.eye_on_hover || !shown || look.active || ui.rect_contains_pointer(rect);
+    let eye = look.eye.filter(|_| hover);
     let mut trail = None;
     if cell.live {
-        if look.eye.is_some() {
+        if eye.is_some() {
             let name = widgets::eye_name(look.text, shown);
             let eye = widgets::icon_button_at(ui, controls, eye_rect, &name, eye_icon, false, true);
             if eye.clicked() {
@@ -1167,11 +1178,11 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
             }
         }
     } else {
-        if look.eye.is_some() {
-            icons::paint(painter, eye_rect, eye_icon, ICON, theme::MUTE);
+        if eye.is_some() {
+            icons::paint(painter, eye_rect, eye_icon, ICON, theme::mute());
         }
         if look.open {
-            icons::paint(painter, open_rect, Icon::Open, ICON, theme::MUTE);
+            icons::paint(painter, open_rect, Icon::Open, ICON, theme::mute());
         }
     }
     trail

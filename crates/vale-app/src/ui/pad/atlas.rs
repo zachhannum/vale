@@ -17,7 +17,7 @@ use super::number::Number;
 use super::panes;
 use super::readout;
 use super::text_style;
-use super::widgets::{self, COPY, CUT, Controls, Keys, PANEL_ROW, PASTE, keypad_below};
+use super::widgets::{self, COPY, CUT, Controls, Keys, PASTE, keypad_below, panel_row};
 use super::{GRATICULE, Head, PageParts, Panel, WORKSPACES, WORLDS_ROW};
 use super::{NO_LAYERS, export_form_row, rule, theme, toggle_worlds, worlds_menu};
 use crate::atlas::{self as math, PAGE_PRESETS};
@@ -162,7 +162,8 @@ const TOOL_CELLS: usize = 7;
 pub const TAB_PAD: f32 = 12.0;
 
 fn text_width(ctx: &egui::Context, text: &str) -> f32 {
-    let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::body(), theme::TEXT));
+    let galley =
+        ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::body(), theme::text_color()));
     galley.size().x.ceil()
 }
 
@@ -376,7 +377,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     }
     ui.scope_builder(egui::UiBuilder::new().max_rect(screen), |ui| {
         ui.set_clip_rect(screen);
-        atlas::canvas(ui, state, screen, free, theme::CANVAS);
+        atlas::canvas(ui, state, screen, free, theme::canvas());
     });
 
     state.pad.controls = controls;
@@ -551,7 +552,11 @@ fn selectable_menu(
 /// frame, Selectable, Add, "Exit frame", and with selected features
 /// Deselect. With the Pan tool or the Move tool and a selection, Deselect. Returns the place
 /// of the Selectable cell.
-fn frame_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) -> Option<Rect> {
+pub(crate) fn frame_cells(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+) -> Option<Rect> {
     let tool = state.atlas.tool;
     let entered = state.atlas.entered.is_some();
     let mut selectable_cell = None;
@@ -704,7 +709,7 @@ fn strip_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls,
 
 /// The cells of the tools: Frame, Furniture, Select, Vertex, Pan, Move,
 /// and Measure.
-fn tool_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+pub(crate) fn tool_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     frame_cell(ui, state, controls);
     furniture_cell(ui, state, controls);
     for (name, label, icon, tool) in [
@@ -978,8 +983,13 @@ fn page_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
                 state.pad.open(Panel::Pages);
             }
             let at = middle.center();
-            ui.painter()
-                .text(at, Align2::CENTER_CENTER, &text, theme::body(), theme::TEXT);
+            ui.painter().text(
+                at,
+                Align2::CENTER_CENTER,
+                &text,
+                theme::body(),
+                theme::text_color(),
+            );
             if extra > 0.0 {
                 divider(
                     ui,
@@ -1019,7 +1029,7 @@ fn workspace_menu(
     let rules = if compact { 2.0 } else { 0.0 };
     let size = vec2(
         geometry::MENU_WIDTH,
-        2.0 * widgets::menu_inset().y + rows * PANEL_ROW + rules * 13.0,
+        2.0 * widgets::menu_inset().y + rows * panel_row() + rules * 13.0,
     );
     let rect = Rect::from_min_size(rects.menu, size);
     state.pad.menu_rect = Some(rect);
@@ -1076,7 +1086,7 @@ fn no_rows(_: &mut egui::Ui, _: &mut AppState, _: &mut Controls) {}
 
 fn muted(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
-    ui.label(egui::RichText::new(text).color(theme::MUTE));
+    ui.label(egui::RichText::new(text).color(theme::mute()));
 }
 
 /// The first page of a panel of a frame: the rows of `rows`.
@@ -1177,7 +1187,7 @@ pub(super) fn head(state: &mut AppState, panel: Panel) -> Option<Head> {
 
 /// `tabs` with a name for each tab that differs from its label. Each item is
 /// a name, a label, and the enabled state.
-pub(super) fn named_tabs(
+pub(crate) fn named_tabs(
     ui: &mut egui::Ui,
     controls: &mut Controls,
     items: &[(&str, &str, bool)],
@@ -1211,7 +1221,11 @@ pub(super) fn named_tabs(
             ui.painter()
                 .rect_filled(rect.shrink(2.0), thumb, theme::raise());
         }
-        let color = if on { theme::TEXT } else { theme::MUTE };
+        let color = if on {
+            theme::text_color()
+        } else {
+            theme::mute()
+        };
         let color = if enabled {
             color
         } else {
@@ -1358,7 +1372,7 @@ fn frame_tab(
 
 /// The Map style row of a map, which opens the Map style page, and the
 /// buttons of a map with local changes.
-fn map_style_rows(
+pub(crate) fn map_style_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -1517,7 +1531,7 @@ fn map_style_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contro
 /// width, and the edge labels. The interval stepper shows the interval
 /// that the frame draws, and its buttons set the interval by hand. A tap on the color opens a color
 /// picker below it.
-fn graticule_rows(
+pub(crate) fn graticule_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -1574,7 +1588,7 @@ fn graticule_rows(
 
 /// The rows of the neatline of a frame: the color and the width. A tap on the
 /// color opens its picker page.
-fn neatline_rows(
+pub(crate) fn neatline_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -1602,7 +1616,7 @@ fn neatline_rows(
 
 /// The rows of the world outline of a frame: the color and the width. A tap
 /// on the color opens its picker page.
-fn world_outline_rows(
+pub(crate) fn world_outline_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -1630,7 +1644,7 @@ fn world_outline_rows(
 
 /// The rows of the border of a frame: the style, the colors, the width,
 /// the distance, and the stroke.
-fn border_rows(
+pub(crate) fn border_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -1712,7 +1726,7 @@ fn border_rows(
 
 /// The collections of the map of a frame as cards, from the top of the
 /// stack of the map, with the layer switches of the map.
-fn layers_tab(
+pub(crate) fn layers_tab(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -1723,7 +1737,7 @@ fn layers_tab(
     };
     if state.doc.project.layers().is_empty() {
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(NO_LAYERS).color(theme::MUTE));
+        ui.label(egui::RichText::new(NO_LAYERS).color(theme::mute()));
         return;
     }
     let view = super::collection::View::Map(map);
@@ -2153,7 +2167,7 @@ fn look_head(
     Some(parts.head(Panel::Layers, back_to, no_rows, body))
 }
 
-fn projection_tab(
+pub(crate) fn projection_tab(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -2171,7 +2185,7 @@ fn projection_tab(
         state.atlas.kinds = !state.atlas.kinds;
     }
     if let Some(reason) = atlas::suggestion_reason(state, id) {
-        let text = egui::RichText::new(reason).color(theme::MUTE);
+        let text = egui::RichText::new(reason).color(theme::mute());
         ui.add(egui::Label::new(text).truncate());
         ui.add_space(4.0);
     }
@@ -2272,7 +2286,7 @@ fn projection_tab(
         .presets()
         .iter()
         .any(|p| p.name == state.atlas.preset_name);
-    if widgets::button_row_in(ui, controls, DELETE_PROJECTION, saved, theme::WARN).clicked() {
+    if widgets::button_row_in(ui, controls, DELETE_PROJECTION, saved, theme::warn()).clicked() {
         atlas::delete_preset(state);
     }
 }
@@ -2345,13 +2359,25 @@ fn distortion_table(ui: &mut egui::Ui, errors: &[Option<ScaleError>; 5]) {
             head.right() - COLUMN * (1 - i) as f32 - 4.0,
             head.center().y,
         );
-        painter.text(at, Align2::RIGHT_CENTER, title, theme::small(), theme::MUTE);
+        painter.text(
+            at,
+            Align2::RIGHT_CENTER,
+            title,
+            theme::small(),
+            theme::mute(),
+        );
     }
     for (place, error) in distortion::PLACES.iter().zip(errors) {
         let (row, _) = ui.allocate_exact_size(vec2(width, LINE), egui::Sense::hover());
         let painter = ui.painter();
         let at = pos2(row.left() + 4.0, row.center().y);
-        painter.text(at, Align2::LEFT_CENTER, *place, theme::body(), theme::TEXT);
+        painter.text(
+            at,
+            Align2::LEFT_CENTER,
+            *place,
+            theme::body(),
+            theme::text_color(),
+        );
         let values = match error {
             Some(e) => [
                 distortion::percent_text(e.scale),
@@ -2361,7 +2387,13 @@ fn distortion_table(ui: &mut egui::Ui, errors: &[Option<ScaleError>; 5]) {
         };
         for (i, value) in values.into_iter().enumerate() {
             let at = pos2(row.right() - COLUMN * (1 - i) as f32 - 4.0, row.center().y);
-            painter.text(at, Align2::RIGHT_CENTER, value, theme::mono(), theme::TEXT);
+            painter.text(
+                at,
+                Align2::RIGHT_CENTER,
+                value,
+                theme::mono(),
+                theme::text_color(),
+            );
         }
     }
     ui.add_space(4.0);
@@ -2494,7 +2526,7 @@ fn page_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         atlas::add_page(state);
     }
     let count = state.doc.project.atlas.pages.len();
-    let delete = widgets::button_row_in(ui, controls, DELETE_PAGE, count > 1, theme::WARN);
+    let delete = widgets::button_row_in(ui, controls, DELETE_PAGE, count > 1, theme::warn());
     if delete.clicked() {
         atlas::delete_page(state);
     }

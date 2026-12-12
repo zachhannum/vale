@@ -45,6 +45,7 @@ pub mod atlas;
 pub mod browser;
 pub mod budget;
 pub mod collection_choice;
+pub mod desk;
 pub mod dock;
 pub mod elevation;
 pub mod export_form;
@@ -394,8 +395,10 @@ pub enum Workspace {
 /// The arrangement of the controls on the screen.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Layout {
-    /// Docked panels, for a mouse.
+    /// The canvas fills the window, with docks and a tool rail over it.
     Desktop,
+    /// Panels of egui at the edges of the window.
+    Plain,
     /// A full-screen canvas with floating cards, for a finger and a pen.
     Pad,
 }
@@ -405,7 +408,7 @@ impl Default for Layout {
         if cfg!(target_os = "ios") {
             Layout::Pad
         } else {
-            Layout::Desktop
+            Layout::Plain
         }
     }
 }
@@ -643,6 +646,7 @@ pub struct AppState {
     pub workspace: Workspace,
     pub layout: Layout,
     pub pad: pad::PadState,
+    pub desk: desk::DeskState,
     pub globe: Globe,
     pub doc: Document,
     pub pipeline: Pipeline,
@@ -905,6 +909,7 @@ impl AppState {
             workspace: Workspace::default(),
             layout: Layout::default(),
             pad: pad::PadState::default(),
+            desk: desk::DeskState::default(),
             map_renderer: None,
             export_max_side: None,
             globe: Globe::default(),
@@ -3052,13 +3057,15 @@ impl AppState {
             .session
             .as_ref()
             .filter(|_| self.screen == Screen::Editor);
-        let Some(session) = session else {
-            return Resume::START_SCREEN;
-        };
-        let path = session.path();
         let globe = &self.globe;
+        // The start screen keeps the view for its theme. With no project,
+        // the next start does not show the view.
+        let project = session.map(|session| {
+            let path = session.path();
+            std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+        });
         Resume {
-            project: Some(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())),
+            project,
             view: Some(resume::View {
                 workspace: self.workspace,
                 world_view: globe.world_view,
@@ -3068,6 +3075,8 @@ impl AppState {
                 flat_zoom: globe.flat.zoom,
                 page: Some(self.atlas.page),
                 map: self.globe_map,
+                theme: self.desk.theme,
+                recent_modes: std::array::from_fn(|i| self.desk.modes.recent.get(i).copied()),
             }),
         }
     }
@@ -3144,6 +3153,17 @@ impl AppState {
             return;
         };
         self.resume = Some(resume.clone());
+        // A theme from the command line comes first.
+        if let Some(view) = resume.view
+            && self.desk.theme == desk::Theme::default()
+        {
+            self.desk.theme = view.theme;
+        }
+        if let Some(view) = resume.view
+            && self.desk.modes.recent.is_empty()
+        {
+            self.desk.modes.recent = view.recent_modes.iter().flatten().copied().collect();
+        }
         let Some(path) = resume.project.filter(|path| path.is_file()) else {
             return;
         };
@@ -5349,7 +5369,7 @@ fn draw_wait(
         ui.set_clip_rect(screen);
         let pad = state.layout == Layout::Pad;
         let (fill, color, font) = if pad {
-            (pad::theme::CANVAS, pad::theme::MUTE, pad::theme::body())
+            (pad::theme::canvas(), pad::theme::mute(), pad::theme::body())
         } else {
             let style = ui.style();
             (
@@ -5366,7 +5386,7 @@ fn draw_wait(
             center - egui::vec2(0.0, (size + gap) / 2.0),
             egui::vec2(size, size),
         );
-        let spinner_color = if pad { pad::theme::ACCENT } else { color };
+        let spinner_color = if pad { pad::theme::accent() } else { color };
         ui.put(
             spinner,
             egui::Spinner::new().size(size).color(spinner_color),
@@ -5384,7 +5404,7 @@ fn draw_wait(
             ui.put(below, egui::Label::new(hint).selectable(false));
         }
         let width = if pad { 280.0 } else { 200.0 };
-        let row = if pad { pad::widgets::PANEL_ROW } else { 24.0 };
+        let row = if pad { pad::widgets::panel_row() } else { 24.0 };
         let mut top = below.bottom() + gap;
         for (name, action) in buttons {
             let rect = egui::Rect::from_min_size(
@@ -5483,7 +5503,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     }
     if state.screen == Screen::Browser {
-        browser::draw(ui, state);
+        if state.layout == Layout::Desktop {
+            desk::start::draw(ui, state);
+        } else {
+            browser::draw(ui, state);
+        }
         state.frames += 1;
         return;
     }
@@ -5513,6 +5537,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         pad::browser::editor_dialog(ui.ctx(), state);
         font_dialog::show(ui.ctx(), state);
         pad::motion::paint_exits(ui.ctx());
+        state.frames += 1;
+        return;
+    }
+    if state.layout == Layout::Desktop {
+        desk::draw(ui, state);
         state.frames += 1;
         return;
     }

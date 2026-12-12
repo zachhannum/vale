@@ -63,6 +63,17 @@ fn run() -> anyhow::Result<u8> {
         }
         state.workspace = args.workspace;
         state.set_layout(args.layout);
+        if let Some(theme) = args.theme {
+            state.desk.theme = theme;
+        }
+        if args.desk_menu {
+            state.desk.menu.toggle();
+        }
+        state.desk.platform = args.platform;
+        state.desk.start.menu_of = args.world_menu.clone();
+        if let (Some(panel), Some(aim)) = (args.drag_panel, args.drag_to) {
+            state.desk.docking.hold(panel, aim);
+        }
         state.pad.workspace = args.workspace;
         for tabs in &args.tabs {
             state.pad.dock_mut().open_tabs(tabs);
@@ -77,6 +88,8 @@ fn run() -> anyhow::Result<u8> {
         state.pad.flyouts.open = args
             .brush_modes
             .then(|| Flyout::Brush(ModeGroup::of(state.globe.brush.mode)));
+        state.desk.modes.open = args.brush_modes;
+        state.desk.rail.edge = args.rail_edge;
         apply_measure(&args, &mut state)?;
         apply_frame(&args, &mut state)?;
         if args.dock_hidden {

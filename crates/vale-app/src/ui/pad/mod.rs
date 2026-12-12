@@ -86,7 +86,7 @@ use geometry::{
 };
 use icons::Icon;
 use number::{Number, Scale};
-use widgets::{BODY_PAD, Controls, PANEL_ROW};
+use widgets::{BODY_PAD, Controls, panel_row};
 
 /// The tool that moves and zooms the view, in both workspaces.
 pub const PAN: &str = "Pan";
@@ -782,7 +782,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     let bands = geometry::bands(&ctx);
     let canvas = ui.scope_builder(egui::UiBuilder::new().max_rect(screen), |ui| {
         ui.set_clip_rect(screen);
-        globe::canvas_input(ui, state, theme::CANVAS)
+        globe::canvas_input(ui, state, theme::canvas())
     });
 
     let class = WidthClass::of(screen.width());
@@ -909,7 +909,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     map_card::show(&ctx, state, &mut controls, &rects);
     dock_ui::handle(&ctx, state, &mut controls, &rects);
     if let Some(rect) = canvas.inner {
-        globe::paint_canvas(ui, state, rect, theme::CANVAS);
+        globe::paint_canvas(ui, state, rect, theme::canvas());
     }
 
     state.pad.controls = controls;
@@ -1035,13 +1035,13 @@ fn save_mark(ui: &mut egui::Ui, state: &AppState, button: Rect) {
         SaveMark::Saving if !state.headless => {
             let spin = egui::Spinner::new()
                 .size(SAVE_MARK - 4.0)
-                .color(theme::MUTE);
+                .color(theme::mute());
             ui.put(rect.shrink(2.0), spin);
             SAVING
         }
         SaveMark::Saving | SaveMark::Saved => SAVING,
         SaveMark::Failed => {
-            readout::paint_warning(painter, rect.shrink(1.0), theme::WARN);
+            readout::paint_warning(painter, rect.shrink(1.0), theme::warn());
             NOT_SAVED
         }
     };
@@ -1136,7 +1136,11 @@ pub(super) fn dock_button(
     if resp.is_pointer_button_down_on() {
         painter.rect_filled(inner, radius, theme::raise());
     }
-    let color = if shown { theme::TEXT } else { theme::MUTE };
+    let color = if shown {
+        theme::text_color()
+    } else {
+        theme::mute()
+    };
     let color = widgets::fade(color, enabled);
     icons::paint(painter, rect, Icon::Dock, widgets::ICON, color);
     widgets::press_end(ui, &resp, start);
@@ -1180,7 +1184,7 @@ pub fn toggle_measure(state: &mut AppState) {
 
 /// The tool has a context strip: the card below the tool strip with the
 /// controls of the tool. The Measure tool has its own card.
-fn has_strip(globe: &crate::globe::Globe) -> bool {
+pub(crate) fn has_strip(globe: &crate::globe::Globe) -> bool {
     globe.brushing() || globe.editing()
 }
 
@@ -1205,7 +1209,7 @@ fn extra_cells(state: &AppState) -> usize {
 }
 
 /// The cell that clears the selection.
-fn deselect_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+pub(crate) fn deselect_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     if state.feature_selection.is_empty() {
         return;
     }
@@ -1690,7 +1694,7 @@ fn brush_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls,
 /// The length of the sliders of the controls of the brush and of the
 /// vector tools.
 #[derive(Clone, Copy)]
-enum Slide {
+pub(crate) enum Slide {
     /// The row layout: each slider spans whole columns of this pitch, the
     /// first slider the first number of columns and each later slider the
     /// second number.
@@ -1705,7 +1709,12 @@ enum Slide {
 
 /// The controls of the brush and of the vector tools. Each control shows
 /// while the tool can use it.
-fn strip_controls(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, slide: Slide) {
+pub(crate) fn strip_controls(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    slide: Slide,
+) {
     // `slide` adds slider number `i` of the row.
     let slide =
         |number: Number<'_>, ui: &mut egui::Ui, controls: &mut Controls, i: usize| match slide {
@@ -1974,12 +1983,14 @@ fn merge_menu(
     let font = theme::body();
     let widest = (choices.iter().map(|c| c.1.as_str()))
         .chain([select::MERGE_TITLE])
-        .map(|t| ctx.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), theme::TEXT)))
+        .map(|t| {
+            ctx.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), theme::text_color()))
+        })
         .map(|g| g.size().x)
         .fold(0.0, f32::max);
     let screen = rects.screen.shrink(PAD);
     let width = (widest + 2.0 * widgets::BODY_PAD + 16.0).clamp(220.0, 360.0);
-    let height = 2.0 * widgets::menu_inset().y + (choices.len() + 1) as f32 * widgets::PANEL_ROW;
+    let height = 2.0 * widgets::menu_inset().y + (choices.len() + 1) as f32 * widgets::panel_row();
     // In the row layout, the list is above its cell.
     let rect = if rects.row {
         let height = height.min(cell.top() - 8.0 - rects.column_top);
@@ -2017,7 +2028,7 @@ fn merge_menu(
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             let (title, _) = ui.allocate_exact_size(
-                vec2(inner.width(), widgets::PANEL_ROW),
+                vec2(inner.width(), widgets::panel_row()),
                 egui::Sense::hover(),
             );
             ui.painter().text(
@@ -2025,7 +2036,7 @@ fn merge_menu(
                 egui::Align2::LEFT_CENTER,
                 select::MERGE_TITLE,
                 theme::body(),
-                theme::MUTE,
+                theme::mute(),
             );
             let rows: Vec<list::Row<usize>> = (choices.iter().enumerate())
                 .map(|(i, (_, name))| list::Row::new(i, name.clone()))
@@ -2060,7 +2071,7 @@ fn merge_menu(
 
 /// The cells of the card of the Vertex tool: Snap, the switch of the move
 /// of shared vertices, Delete vertex, Smooth vertices, and the Brush button.
-fn vertex_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+pub(crate) fn vertex_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     snap_cell(ui, state, controls);
     let shared = &mut state.globe.vertex.shared;
     if widgets::tool_cell(
@@ -2111,7 +2122,11 @@ fn vertex_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls
 /// The cells of the card of the Select tool after Selectable: Add, Delete
 /// selection, Merge, Subtract, and Deselect. Returns the place of the Merge
 /// cell.
-fn select_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) -> Option<Rect> {
+pub(crate) fn select_cells(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+) -> Option<Rect> {
     let add = state.select_add;
     let name = select::ADD_TO_SELECTION;
     if widgets::tool_cell(ui, controls, name, "Add", Icon::Plus, add, true).clicked() {
@@ -2140,7 +2155,7 @@ fn select_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls
 
 /// The cells of the card of the Measure tool: Snap, the Clear path cell,
 /// and the Brush button.
-pub(super) fn measure_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+pub(crate) fn measure_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     snap_cell(ui, state, controls);
     let path = &mut state.measure;
     let filled = !path.is_empty();
@@ -2876,7 +2891,7 @@ pub fn snap_target_name(label: &str, layer: &str) -> String {
 
 fn muted(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
-    ui.label(egui::RichText::new(text).color(theme::MUTE));
+    ui.label(egui::RichText::new(text).color(theme::mute()));
 }
 
 /// A visible layer that can be a snap target.
@@ -3061,10 +3076,10 @@ fn snap_row(
         let (left, _) = widgets::pill_toggle(ui, controls, right, &name, label, on, enabled);
         right.x = left - widgets::PILL_GAP;
     }
-    let color = theme::TEXT;
+    let color = theme::text_color();
     let painter = &cell.painter;
     let kind = Rect::from_center_size(pos2(rect.left() + 10.0, rect.center().y), vec2(18.0, 18.0));
-    let icon = theme::MUTE;
+    let icon = theme::mute();
     icons::paint(
         painter,
         kind,
@@ -3095,11 +3110,20 @@ pub(super) fn brush_settings(state: &AppState) -> bool {
     }
 }
 
+/// The tool has rows in the Brush panel: settings, or the switch of finger
+/// paint.
+pub fn tool_settings(state: &AppState) -> bool {
+    let globe = &state.globe;
+    let draws = globe.brushing() || globe.stroking() || globe.placing();
+    brush_settings(state) || (state.workspace == Workspace::Globe && draws)
+}
+
 fn brush_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     tool_rows(ui, state, controls);
     let globe = &state.globe;
     let draws = globe.brushing() || globe.stroking() || globe.placing();
     if state.workspace == Workspace::Globe && draws {
+        widgets::group_break(ui);
         let mut on = state.finger_paints();
         if widgets::switch_row(ui, controls, FINGER_PAINT, FINGER_PAINT, &mut on) {
             state.tools.finger_paints = Some(on);
@@ -3111,7 +3135,7 @@ fn brush_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) 
 fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     if !brush_settings(state) {
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(NO_SETTINGS).color(theme::MUTE));
+        ui.label(egui::RichText::new(NO_SETTINGS).color(theme::mute()));
         return;
     }
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -3191,6 +3215,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             row(ui, controls, state, slider);
         }
     }
+    widgets::group_break(ui);
     match mode {
         Mode::OceanRidge => {
             let brush = &mut state.globe.brush;
@@ -3523,6 +3548,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             .nice();
         apply(number.stepper(ui, controls), &mut brush.talus_deg);
     }
+    widgets::group_break(ui);
     let range = brush.value_range;
     for (label, name, on, value) in [
         (
@@ -4117,7 +4143,7 @@ fn flatten_rows(
 /// A row with a hint.
 fn hint_rows(ui: &mut egui::Ui, hint: &str) {
     ui.add_space(8.0);
-    let text = egui::RichText::new(hint).color(theme::MUTE);
+    let text = egui::RichText::new(hint).color(theme::mute());
     ui.add(egui::Label::new(text).selectable(false));
     ui.add_space(8.0);
 }
@@ -4188,7 +4214,7 @@ fn ridge_hint_rows(ui: &mut egui::Ui, globe: &crate::globe::Globe) {
         return;
     }
     ui.add_space(8.0);
-    let text = egui::RichText::new(panels::HELD_HINT).color(theme::MUTE);
+    let text = egui::RichText::new(panels::HELD_HINT).color(theme::mute());
     ui.add(egui::Label::new(text).selectable(false));
     ui.add_space(8.0);
 }
@@ -4253,7 +4279,7 @@ fn layer_list(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) 
     if state.doc.project.layers().is_empty() {
         state.pad.cards = collection::Cards::default();
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(NO_LAYERS).color(theme::MUTE));
+        ui.label(egui::RichText::new(NO_LAYERS).color(theme::mute()));
         return;
     }
     collection::cards(ui, state, controls, collection::View::Globe);
@@ -4301,7 +4327,7 @@ fn add_menu(
         vec2(PICK_WIDTH, height.min(room))
     } else {
         let rows = 4 + NEW_LAYERS.len() + usize::from(import);
-        let height = 2.0 * widgets::menu_inset().y + 2.0 * MENU_HEADING + rows as f32 * PANEL_ROW;
+        let height = 2.0 * widgets::menu_inset().y + 2.0 * MENU_HEADING + rows as f32 * panel_row();
         vec2(ADD_WIDTH, height)
     };
     let pane = state.pad.panels.iter().find(|(p, _)| *p == Panel::Layers);
@@ -4396,7 +4422,7 @@ fn add_menu_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Control
         pos2(raster.rect.right() - 10.0, raster.rect.center().y),
         vec2(18.0, 18.0),
     );
-    icons::paint(ui.painter(), arrow, Icon::Open, 18.0, theme::MUTE);
+    icons::paint(ui.painter(), arrow, Icon::Open, 18.0, theme::mute());
     if raster.clicked() {
         let mut form = RasterForm::open(state);
         form.collection = choice.clone();
@@ -4467,7 +4493,7 @@ fn menu_heading(ui: &mut egui::Ui, text: &str) {
         ui.set_min_size(size);
         let text = egui::RichText::new(text)
             .font(theme::small())
-            .color(theme::MUTE);
+            .color(theme::mute());
         ui.label(text);
     });
 }
@@ -4475,6 +4501,51 @@ fn menu_heading(ui: &mut egui::Ui, text: &str) {
 /// The panel of a vector layer: its name, its kind, the number of its
 /// features, its style, and its fields.
 fn vector_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: LayerId) {
+    vector_part(ui, state, controls, id, LayerPart::All);
+}
+
+/// A part of the panel of a layer. The desktop layout shows the style of a
+/// layer and its other rows in separate tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerPart {
+    All,
+    /// The rows of the layer other than its style.
+    Layer,
+    Style,
+}
+
+impl LayerPart {
+    fn layer(self) -> bool {
+        self != LayerPart::Style
+    }
+
+    fn style(self) -> bool {
+        self != LayerPart::Layer
+    }
+}
+
+/// The rows of `part` of the panel of a layer.
+pub(in crate::ui) fn layer_part(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    layer: LayerRef,
+    part: LayerPart,
+) {
+    match layer {
+        LayerRef::Vector(id) => vector_part(ui, state, controls, id, part),
+        LayerRef::Raster(id) => raster_part(ui, state, controls, id, part),
+        LayerRef::Image(id) => image_body(ui, state, controls, id),
+    }
+}
+
+fn vector_part(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: LayerId,
+    part: LayerPart,
+) {
     let Some(layer) = state.doc.layer(id) else {
         return;
     };
@@ -4487,58 +4558,63 @@ fn vector_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls,
     };
     let features = layer.features.len().to_string();
     ui.spacing_mut().item_spacing.y = 0.0;
-
-    let of = LayerRef::Vector(id);
-    let mut text = match state.pad.name.take() {
-        Some((layer, text)) if layer == of => text,
-        _ => name.clone(),
-    };
-    let valid = !text.trim().is_empty();
-    let field = widgets::text_field(ui, controls, LAYER_NAME, "Name", None, &mut text, valid);
-    if field.changed() {
-        state.doc.rename_layer(id, &text);
-    } else if !field.has_focus() {
-        // The field shows the name again after an undo and after a blank text.
-        text = name;
-    }
-    state.pad.name = Some((of, text));
-    widgets::value_row(ui, "Type", kind);
-    collection::open_row(ui, state, controls, id);
-    if crate::ui::budget::too_large(ui.ctx(), id) {
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new(crate::ui::budget::TOO_LARGE_ABOUT).color(theme::WARN));
-        ui.add_space(8.0);
-    }
-    if state.is_stale_output(id) {
-        use crate::ui::polygonize::{RUN_AGAIN, STALE_LAYER};
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new(STALE_LAYER).color(theme::MUTE));
-        ui.add_space(8.0);
-        if widgets::button_row(ui, controls, RUN_AGAIN, state.can_polygonize()).clicked() {
-            let old = state.doc.layer(id).map(|l| l.name.clone());
-            state.run_polygonize_again();
-            // The panel shows the new layer of the same name.
-            let outputs = state.polygonize_outputs();
-            let named = |o: &&LayerId| state.doc.layer(**o).map(|l| l.name.clone()) == old;
-            let same = outputs.iter().find(named);
-            if let Some(&new) = same.or(outputs.last()) {
-                state.pad.layer = Some(LayerRef::Vector(new));
-            }
+    if part.layer() {
+        let of = LayerRef::Vector(id);
+        let mut text = match state.pad.name.take() {
+            Some((layer, text)) if layer == of => text,
+            _ => name.clone(),
+        };
+        let valid = !text.trim().is_empty();
+        let field = widgets::text_field(ui, controls, LAYER_NAME, "Name", None, &mut text, valid);
+        if field.changed() {
+            state.doc.rename_layer(id, &text);
+        } else if !field.has_focus() {
+            // The field shows the name again after an undo and after a blank text.
+            text = name;
         }
-        ui.add_space(8.0);
+        state.pad.name = Some((of, text));
+        widgets::value_row(ui, "Type", kind);
+        collection::open_row(ui, state, controls, id);
+        if crate::ui::budget::too_large(ui.ctx(), id) {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(crate::ui::budget::TOO_LARGE_ABOUT).color(theme::warn()));
+            ui.add_space(8.0);
+        }
+        if state.is_stale_output(id) {
+            use crate::ui::polygonize::{RUN_AGAIN, STALE_LAYER};
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(STALE_LAYER).color(theme::mute()));
+            ui.add_space(8.0);
+            if widgets::button_row(ui, controls, RUN_AGAIN, state.can_polygonize()).clicked() {
+                let old = state.doc.layer(id).map(|l| l.name.clone());
+                state.run_polygonize_again();
+                // The panel shows the new layer of the same name.
+                let outputs = state.polygonize_outputs();
+                let named = |o: &&LayerId| state.doc.layer(**o).map(|l| l.name.clone()) == old;
+                let same = outputs.iter().find(named);
+                if let Some(&new) = same.or(outputs.last()) {
+                    state.pad.layer = Some(LayerRef::Vector(new));
+                }
+            }
+            ui.add_space(8.0);
+        }
+        if widgets::open_row(ui, controls, table::FEATURES, &features).clicked() {
+            state.open_table(id);
+        }
     }
-    if widgets::open_row(ui, controls, table::FEATURES, &features).clicked() {
-        state.open_table(id);
+    if part.style() {
+        let current = vale_style::scale_denominator(
+            state.doc.project.world.radius_km * 1000.0 / state.globe.radius(),
+        );
+        rules::section(ui, state, controls, id, current);
+        copy_style::open_row(ui, state, controls);
+        if kind != "Polygons" {
+            fonts::section(ui, state, controls, id);
+        }
     }
-    let current = vale_style::scale_denominator(
-        state.doc.project.world.radius_km * 1000.0 / state.globe.radius(),
-    );
-    rules::section(ui, state, controls, id, current);
-    copy_style::open_row(ui, state, controls);
-    if kind != "Polygons" {
-        fonts::section(ui, state, controls, id);
+    if part.layer() {
+        fields::list(ui, state, controls, id);
     }
-    fields::list(ui, state, controls, id);
 }
 
 /// A note with no warning goes away after this time, in seconds.
@@ -4572,9 +4648,9 @@ fn note_text(
         }
     }
     let (text, color) = match (progress, note.as_ref().filter(|n| ours(n))) {
-        (Some(progress), _) => (progress, theme::MUTE),
-        (None, Some(note)) if note.warning => (note.text.clone(), theme::WARN),
-        (None, Some(note)) => (note.text.clone(), theme::MUTE),
+        (Some(progress), _) => (progress, theme::mute()),
+        (None, Some(note)) if note.warning => (note.text.clone(), theme::warn()),
+        (None, Some(note)) => (note.text.clone(), theme::mute()),
         (None, None) => return,
     };
     ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
@@ -4635,6 +4711,16 @@ fn export_row(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, 
 /// opacity, the import into a height layer, the export, and the Style
 /// section.
 fn raster_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: RasterId) {
+    raster_part(ui, state, controls, id, LayerPart::All);
+}
+
+fn raster_part(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: RasterId,
+    part: LayerPart,
+) {
     let Some(raster) = state.doc.project.raster(id) else {
         return;
     };
@@ -4650,41 +4736,44 @@ fn raster_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls,
     );
     let pixel_size = raster_form::pixel_size_text(raster.face_size, &state.doc.project.world);
     ui.spacing_mut().item_spacing.y = 0.0;
-
-    let of = LayerRef::Raster(id);
-    let mut text = match state.pad.name.take() {
-        Some((layer, text)) if layer == of => text,
-        _ => name.clone(),
-    };
-    let valid = !text.trim().is_empty();
-    let field = widgets::text_field(ui, controls, LAYER_NAME, "Name", None, &mut text, valid);
-    if field.changed() {
-        state.rename_raster(id, &text);
-    } else if !field.has_focus() {
-        // The field shows the name again after an undo and after a blank text.
-        text = name;
+    if part.layer() {
+        let of = LayerRef::Raster(id);
+        let mut text = match state.pad.name.take() {
+            Some((layer, text)) if layer == of => text,
+            _ => name.clone(),
+        };
+        let valid = !text.trim().is_empty();
+        let field = widgets::text_field(ui, controls, LAYER_NAME, "Name", None, &mut text, valid);
+        if field.changed() {
+            state.rename_raster(id, &text);
+        } else if !field.has_focus() {
+            // The field shows the name again after an undo and after a blank text.
+            text = name;
+        }
+        state.pad.name = Some((of, text));
+        raster::unit_row(ui, state, controls, id);
+        if height {
+            height_range::open_row(ui, state, controls, id);
+        } else {
+            widgets::value_row(ui, "Values", &range);
+        }
+        widgets::value_row(ui, "Pixel size", &pixel_size);
+        if let Some(layer) = layer {
+            collection::open_row(ui, state, controls, layer);
+        }
+        let number = percent(OPACITY, f64::from(opacity)).label("Opacity");
+        if let Some(opacity) = number.slider(ui, controls) {
+            state.set_raster_opacity(id, opacity as f32);
+        }
+        if height {
+            import_row(ui, state, controls, Some(id));
+        }
+        export_row(ui, state, controls, id);
     }
-    state.pad.name = Some((of, text));
-    raster::unit_row(ui, state, controls, id);
-    if height {
-        height_range::open_row(ui, state, controls, id);
-    } else {
-        widgets::value_row(ui, "Values", &range);
+    if part.style() {
+        raster::style(ui, state, controls, id, None);
+        copy_style::open_row(ui, state, controls);
     }
-    widgets::value_row(ui, "Pixel size", &pixel_size);
-    if let Some(layer) = layer {
-        collection::open_row(ui, state, controls, layer);
-    }
-    let number = percent(OPACITY, f64::from(opacity)).label("Opacity");
-    if let Some(opacity) = number.slider(ui, controls) {
-        state.set_raster_opacity(id, opacity as f32);
-    }
-    if height {
-        import_row(ui, state, controls, Some(id));
-    }
-    export_row(ui, state, controls, id);
-    raster::style(ui, state, controls, id, None);
-    copy_style::open_row(ui, state, controls);
 }
 
 /// The panel of an image layer: its name, its size, its opacity, its blend
@@ -4749,11 +4838,11 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     // The stroke follows the settings.
     let spinner = globe.held_updating();
     let peak = globe.held_peak_m().map(panels::peak_text);
-    let mut buttons = vec![(panels::DISCARD, theme::WARN)];
+    let mut buttons = vec![(panels::DISCARD, theme::warn())];
     if globe.holding() == Some(Mode::Trench) {
         buttons.push((panels::FLIP_SIDE, theme::raise()));
     }
-    buttons.push((panels::APPLY, theme::ACCENT));
+    buttons.push((panels::APPLY, theme::accent()));
     let text = if spinner {
         panels::UPDATING
     } else {
@@ -4761,7 +4850,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     };
     let lead = if spinner { 24.0 } else { 0.0 };
     let text_width = ctx.fonts_mut(|fonts| {
-        let galley = fonts.layout_no_wrap(text.to_string(), theme::body(), theme::MUTE);
+        let galley = fonts.layout_no_wrap(text.to_string(), theme::body(), theme::mute());
         galley.size().x
     });
     let mut slot = HELD_STATE.max(lead + text_width.ceil() + 2.0 * BODY_PAD);
@@ -4774,7 +4863,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
         slot = if spinner { lead + BODY_PAD } else { 0.0 };
     }
     let button = HELD_BUTTON.min((room - width(slot, 0.0)) / count).floor();
-    let size = vec2(width(slot, button), PANEL_ROW + 2.0 * PAD);
+    let size = vec2(width(slot, button), panel_row() + 2.0 * PAD);
     let rect = canvas_card_rect(state, rects, size);
     let mut clicked = None;
     // The card grows from the place where the pen left the canvas.
@@ -4795,7 +4884,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
             // A spinner shows while the stroke follows the settings.
             if spinner {
                 let spin = Rect::from_center_size(pos2(left + 8.0, middle), vec2(16.0, 16.0));
-                ui.put(spin, egui::Spinner::new().size(16.0).color(theme::MUTE));
+                ui.put(spin, egui::Spinner::new().size(16.0).color(theme::mute()));
             }
             if let Some(text) = text {
                 ui.painter().text(
@@ -4803,12 +4892,13 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
                     egui::Align2::LEFT_CENTER,
                     text,
                     theme::body(),
-                    theme::MUTE,
+                    theme::mute(),
                 );
             }
             for (i, &(name, fill)) in buttons.iter().enumerate() {
                 let x = rect.left() + slot + PAD + i as f32 * (button + PAD);
-                let place = Rect::from_min_size(pos2(x, rect.top() + PAD), vec2(button, PANEL_ROW));
+                let place =
+                    Rect::from_min_size(pos2(x, rect.top() + PAD), vec2(button, panel_row()));
                 let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
                 if widgets::button_row_in(&mut ui, controls, name, true, fill).clicked() {
                     clicked = Some(name);
@@ -4820,7 +4910,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     if let Some(peak) = peak {
         let width = ctx.fonts_mut(|fonts| {
             fonts
-                .layout_no_wrap(peak.clone(), theme::body(), theme::TEXT)
+                .layout_no_wrap(peak.clone(), theme::body(), theme::text_color())
                 .size()
                 .x
         });
@@ -4837,7 +4927,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
             |ui| {
                 let text = egui::RichText::new(&peak)
                     .font(theme::body())
-                    .color(theme::TEXT);
+                    .color(theme::text_color());
                 ui.put(pill, egui::Label::new(text).selectable(false));
             },
         );
@@ -4892,7 +4982,7 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     };
     let lead = 24.0;
     let text_width = ctx.fonts_mut(|fonts| {
-        let galley = fonts.layout_no_wrap(text.to_string(), theme::body(), theme::MUTE);
+        let galley = fonts.layout_no_wrap(text.to_string(), theme::body(), theme::mute());
         galley.size().x.ceil()
     });
     let bar = if share.is_some() {
@@ -4902,7 +4992,7 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     };
     let size = vec2(
         lead + text_width + bar + 2.0 * BODY_PAD + button,
-        PANEL_ROW + 2.0 * PAD,
+        panel_row() + 2.0 * PAD,
     );
     let rect = canvas_card_rect(state, rects, size);
     let hold = ctx
@@ -4920,14 +5010,14 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
             let middle = rect.center().y;
             let left = rect.left() + BODY_PAD;
             let spin = Rect::from_center_size(pos2(left + 8.0, middle), vec2(16.0, 16.0));
-            ui.put(spin, egui::Spinner::new().size(16.0).color(theme::MUTE));
+            ui.put(spin, egui::Spinner::new().size(16.0).color(theme::mute()));
             let place = Rect::from_min_size(
                 pos2(left + lead, rect.top()),
                 vec2(text_width, rect.height()),
             );
             let label = egui::RichText::new(text)
                 .font(theme::body())
-                .color(theme::MUTE);
+                .color(theme::mute());
             let label = egui::Label::new(label).selectable(false);
             ui.put(place, label.wrap_mode(egui::TextWrapMode::Extend));
             if let Some(share) = share {
@@ -4944,11 +5034,11 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
             if cancel {
                 let x = rect.right() - PAD - HELD_BUTTON;
                 let place =
-                    Rect::from_min_size(pos2(x, rect.top() + PAD), vec2(HELD_BUTTON, PANEL_ROW));
+                    Rect::from_min_size(pos2(x, rect.top() + PAD), vec2(HELD_BUTTON, panel_row()));
                 let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
                 let name = panels::CANCEL_FINISH;
                 canceled =
-                    widgets::button_row_in(&mut ui, controls, name, true, theme::WARN).clicked();
+                    widgets::button_row_in(&mut ui, controls, name, true, theme::warn()).clicked();
             }
         },
     );
@@ -4960,7 +5050,7 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
 /// The workspace menu of the compact layout: the two workspaces, the Worlds
 /// row, and the Export row.
 fn menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
-    let height = 2.0 * widgets::menu_inset().y + 4.0 * PANEL_ROW + 3.0 * 13.0;
+    let height = 2.0 * widgets::menu_inset().y + 4.0 * panel_row() + 3.0 * 13.0;
     let size = vec2(geometry::MENU_WIDTH, height);
     let rect = Rect::from_min_size(rects.menu, size);
     state.pad.menu_rect = Some(rect);
@@ -5022,7 +5112,7 @@ pub(super) fn export_form_row(
         pos2(row.rect.right() - 12.0, row.rect.center().y),
         vec2(20.0, 20.0),
     );
-    icons::paint(ui.painter(), icon, Icon::Share, 20.0, theme::MUTE);
+    icons::paint(ui.painter(), icon, Icon::Share, 20.0, theme::mute());
     if row.clicked() {
         state.export_form = Some(export_form::ExportForm::new(state));
     }
@@ -5063,7 +5153,7 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     let Some(worlds) = state.pad.worlds.take() else {
         return;
     };
-    let shown = worlds.len().min(WORLD_ROWS) as f32 * PANEL_ROW;
+    let shown = worlds.len().min(WORLD_ROWS) as f32 * panel_row();
     let rule_height = if worlds.is_empty() { 0.0 } else { 13.0 };
     let width = geometry::WORLDS_WIDTH.min(rects.screen.width() - 2.0 * geometry::MARGIN);
     // The row of the start screen needs a folder of projects, and the Save
@@ -5078,7 +5168,7 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     };
     let size = vec2(
         width,
-        2.0 * widgets::menu_inset().y + shown + rule_height + rows * PANEL_ROW,
+        2.0 * widgets::menu_inset().y + shown + rule_height + rows * panel_row(),
     );
     let rect = Rect::from_min_size(rects.menu, size);
     let room = Rect::from_x_y_ranges(rects.screen.x_range(), rects.menu.y..=rects.panel_bottom);
@@ -5127,7 +5217,7 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
                                 pos2(cell.rect.right() - 14.0, cell.rect.center().y),
                                 vec2(18.0, 18.0),
                             );
-                            icons::paint(&cell.painter, tick, Icon::Tick, 18.0, theme::ACCENT);
+                            icons::paint(&cell.painter, tick, Icon::Tick, 18.0, theme::accent());
                         }
                         let look = list::Look {
                             text: &rows[i].name,

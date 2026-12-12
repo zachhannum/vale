@@ -8,7 +8,7 @@ use eframe::egui::{self, Align2, FontId, Order, Rect, pos2, vec2};
 
 use super::geometry::{self, Bands, GAP, Input, MARGIN, PAD, ROW, TOUCH};
 use super::icons::Icon;
-use super::widgets::{self, BODY_PAD, Controls, PANEL_ROW};
+use super::widgets::{self, BODY_PAD, Controls, panel_row};
 use super::{HOLD_SLOP, HOLD_TIME, rule, theme};
 use crate::files::Availability;
 use crate::projects::Entry;
@@ -103,7 +103,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     let builder = egui::UiBuilder::new().max_rect(content).layout(layout);
     ui.scope_builder(builder, |ui| {
         ui.set_clip_rect(screen);
-        ui.painter().rect_filled(screen, 0.0, theme::CANVAS);
+        ui.painter().rect_filled(screen, 0.0, theme::canvas());
         theme::apply(ui);
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         header(ui, state, &mut controls);
@@ -114,7 +114,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
             );
             let text = egui::RichText::new(text).font(theme::body());
             ui.add_space(GAP);
-            ui.add(egui::Label::new(text.color(theme::MUTE)).selectable(false));
+            ui.add(egui::Label::new(text.color(theme::mute())).selectable(false));
         } else {
             grid(ui, state, &mut controls, bands.bottom);
         }
@@ -154,15 +154,20 @@ fn header(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEADER), egui::Sense::hover());
     let at = pos2(rect.left(), rect.center().y);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, TITLE, title_font(), theme::TEXT);
+    ui.painter().text(
+        at,
+        Align2::LEFT_CENTER,
+        TITLE,
+        title_font(),
+        theme::text_color(),
+    );
     let right = pos2(rect.right(), rect.center().y);
     if widgets::accent_button(ui, controls, right, world_form::NEW_WORLD).clicked() {
         state.world_form = Some(WorldForm::new_world());
     }
     if !state.status.is_empty() {
         let text = egui::RichText::new(&state.status).font(theme::body());
-        ui.add(egui::Label::new(text.color(theme::MUTE)).wrap());
+        ui.add(egui::Label::new(text.color(theme::mute())).wrap());
         ui.add_space(GAP);
     }
 }
@@ -235,10 +240,24 @@ fn card(
         vec2(TOUCH, TOUCH),
     );
     let text_width = button.left() - info.left() - 4.0;
-    let name = one_line(ui, &entry.name, theme::title(), theme::TEXT, text_width);
-    painter.galley(pos2(info.left(), info.top() + 10.0), name, theme::TEXT);
+    let name = one_line(
+        ui,
+        &entry.name,
+        theme::title(),
+        theme::text_color(),
+        text_width,
+    );
+    painter.galley(
+        pos2(info.left(), info.top() + 10.0),
+        name,
+        theme::text_color(),
+    );
     let (line, warning) = info_line(entry, true, true);
-    let color = if warning { theme::WARN } else { theme::MUTE };
+    let color = if warning {
+        theme::warn()
+    } else {
+        theme::mute()
+    };
     let line = one_line(ui, &line, date_font(), color, text_width);
     painter.galley(pos2(info.left(), info.top() + 33.0), line, color);
 
@@ -364,7 +383,7 @@ fn actions_menu(
     let rule_height = if readable { 13.0 } else { 0.0 };
     let size = vec2(
         MENU_WIDTH,
-        2.0 * widgets::menu_inset().y + rows * PANEL_ROW + rule_height,
+        2.0 * widgets::menu_inset().y + rows * panel_row() + rule_height,
     );
     // The menu opens below the button or the card, or above it near the
     // bottom of the screen.
@@ -446,7 +465,7 @@ fn dialog(
             name,
             focused,
         } => {
-            let height = ROW + PANEL_ROW + 14.0 + PANEL_ROW + 16.0;
+            let height = ROW + panel_row() + 14.0 + panel_row() + 16.0;
             let top = screen.top() + bands.top + MARGIN + ROW + GAP;
             let rect = Rect::from_min_size(pos2(left, top), vec2(width, height));
             card_above(ctx, "pad-project-dialog", rect, None, |ui| {
@@ -474,9 +493,9 @@ fn dialog(
             let text = problem_text(path, error);
             let font = theme::body();
             let wrap = width - 2.0 * BODY_PAD;
-            let lines = ctx.fonts_mut(|f| f.layout(text.clone(), font, theme::MUTE, wrap));
+            let lines = ctx.fonts_mut(|f| f.layout(text.clone(), font, theme::mute(), wrap));
             let text_height = lines.size().y + 18.0;
-            let height = ROW + text_height + PANEL_ROW + 16.0;
+            let height = ROW + text_height + panel_row() + 16.0;
             let most = screen.height() - bands.top - bands.bottom - 2.0 * MARGIN;
             let height = height.min(most);
             let top = (screen.center().y - height / 2.0).max(screen.top() + bands.top);
@@ -488,14 +507,14 @@ fn dialog(
                 let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
                 let ui = &mut ui;
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                let room = height - ROW - PANEL_ROW - 16.0;
+                let room = height - ROW - panel_row() - 16.0;
                 egui::ScrollArea::vertical()
                     .max_height(room)
                     .min_scrolled_height(room)
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         let text = egui::RichText::new(text).font(theme::body());
-                        ui.add(egui::Label::new(text.color(theme::MUTE)).wrap());
+                        ui.add(egui::Label::new(text.color(theme::mute())).wrap());
                     });
                 if widgets::button_row(ui, controls, TRY_OPEN, true).clicked() {
                     action = Some(Action::OpenWorld(path.clone()));
@@ -510,7 +529,7 @@ fn dialog(
         } => {
             let buttons = version_buttons(*modified, others, true);
             let text_height = 66.0;
-            let rows = buttons.len() as f32 * (PANEL_ROW + VERSION_GAP);
+            let rows = buttons.len() as f32 * (panel_row() + VERSION_GAP);
             let height = ROW + text_height + rows + 16.0;
             let most = screen.height() - bands.top - bands.bottom - 2.0 * MARGIN;
             let height = height.min(most);
@@ -527,7 +546,7 @@ fn dialog(
                 ui.allocate_ui_with_layout(size, layout, |ui| {
                     ui.set_min_height(text_height);
                     let text = egui::RichText::new(VERSIONS_TEXT).font(theme::body());
-                    ui.add(egui::Label::new(text.color(theme::MUTE)).wrap());
+                    ui.add(egui::Label::new(text.color(theme::mute())).wrap());
                 });
                 let room = height - ROW - text_height - 16.0;
                 egui::ScrollArea::vertical()
@@ -547,14 +566,14 @@ fn dialog(
             // The changes wait for an answer, so the dialog has no close.
             close = false;
             let text_height = 66.0;
-            let height = ROW + text_height + 2.0 * (PANEL_ROW + VERSION_GAP) + 16.0;
+            let height = ROW + text_height + 2.0 * (panel_row() + VERSION_GAP) + 16.0;
             let top = (screen.center().y - height / 2.0).max(screen.top() + bands.top);
             let rect = Rect::from_min_size(pos2(left, top), vec2(width, height));
             card_above(ctx, "pad-project-dialog", rect, None, |ui| {
                 let (title, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), ROW), egui::Sense::hover());
                 let text = egui::RichText::new(CHANGED_TITLE).font(theme::title());
-                let label = egui::Label::new(text.color(theme::TEXT));
+                let label = egui::Label::new(text.color(theme::text_color()));
                 let layout = egui::Layout::left_to_right(egui::Align::Center);
                 let builder = egui::UiBuilder::new()
                     .max_rect(title.shrink2(vec2(BODY_PAD, 0.0)))
@@ -569,9 +588,9 @@ fn dialog(
                 ui.allocate_ui_with_layout(size, layout, |ui| {
                     ui.set_min_height(text_height);
                     let text = egui::RichText::new(CHANGED_TEXT).font(theme::body());
-                    ui.add(egui::Label::new(text.color(theme::MUTE)).wrap());
+                    ui.add(egui::Label::new(text.color(theme::mute())).wrap());
                 });
-                let other = widgets::button_row_in(ui, controls, USE_OTHER, true, theme::WARN);
+                let other = widgets::button_row_in(ui, controls, USE_OTHER, true, theme::warn());
                 if other.clicked() {
                     action = Some(Action::UseOtherVersion);
                 }
@@ -585,7 +604,7 @@ fn dialog(
             let text =
                 format!("\"{name}\" and its undo history will be deleted. This cannot be undone.");
             let text_height = 66.0;
-            let height = ROW + text_height + PANEL_ROW + 16.0;
+            let height = ROW + text_height + panel_row() + 16.0;
             let top = (screen.center().y - height / 2.0).max(screen.top() + bands.top);
             let rect = Rect::from_min_size(pos2(left, top), vec2(width, height));
             card_above(ctx, "pad-project-dialog", rect, None, |ui| {
@@ -599,9 +618,10 @@ fn dialog(
                 ui.allocate_ui_with_layout(size, layout, |ui| {
                     ui.set_min_height(text_height);
                     let text = egui::RichText::new(text).font(theme::body());
-                    ui.add(egui::Label::new(text.color(theme::MUTE)).wrap());
+                    ui.add(egui::Label::new(text.color(theme::mute())).wrap());
                 });
-                let delete = widgets::button_row_in(ui, controls, DELETE_TITLE, true, theme::WARN);
+                let delete =
+                    widgets::button_row_in(ui, controls, DELETE_TITLE, true, theme::warn());
                 if delete.clicked() {
                     action = Some(Action::DeleteProject(path.clone()));
                 }

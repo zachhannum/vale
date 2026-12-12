@@ -193,7 +193,7 @@ pub(super) fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contr
 
 fn hint(ui: &mut egui::Ui, text: &str) {
     ui.add_space(8.0);
-    ui.label(egui::RichText::new(text).color(theme::MUTE));
+    ui.label(egui::RichText::new(text).color(theme::mute()));
     ui.add_space(8.0);
 }
 
@@ -351,7 +351,7 @@ fn collection_body(
         state.pad.manage.open(ManagePage::AddLayers(id));
     }
     if !world
-        && widgets::button_row_in(ui, controls, DELETE_COLLECTION, true, theme::WARN).clicked()
+        && widgets::button_row_in(ui, controls, DELETE_COLLECTION, true, theme::warn()).clicked()
         && state.delete_collection(id)
     {
         state.pad.manage.page = Some(ManagePage::Manage);

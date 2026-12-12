@@ -12,7 +12,7 @@ use super::icons::{self, Icon};
 use super::motion;
 use super::number::speed;
 use super::theme;
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls, panel_row};
 use crate::ui::elevation::{self, SNAPS};
 use crate::ui::gradient::{self, band_row};
 use crate::world;
@@ -235,13 +235,13 @@ pub fn paint_histogram(
     if let Some(v) = marker {
         let x = x_of(v);
         let line = [pos2(x, bars.top()), pos2(x, bars.bottom() + 3.0)];
-        painter.line_segment(line, egui::Stroke::new(2.0, theme::ACCENT));
+        painter.line_segment(line, egui::Stroke::new(2.0, theme::accent()));
     }
     let span = max - min;
     let y = bars.bottom() + LABELS / 2.0 + 2.0;
     let font = theme::font(11.0);
     let text = |at: Pos2, align: Align2, s: String| {
-        painter.text(at, align, s, font.clone(), theme::MUTE);
+        painter.text(at, align, s, font.clone(), theme::mute());
     };
     text(
         pos2(rect.left(), y),
@@ -287,7 +287,7 @@ pub fn legend(
 ) -> Legend {
     let count = bands.colors().len();
     let shown = shown.start.min(count)..shown.end.min(count);
-    let size = vec2(ui.available_width(), PANEL_ROW * shown.len() as f32);
+    let size = vec2(ui.available_width(), panel_row() * shown.len() as f32);
     let (rows, _) = ui.allocate_exact_size(size, Sense::hover());
     if selected.is_some_and(|i| !shown.contains(&i)) {
         *selected = None;
@@ -297,8 +297,8 @@ pub fn legend(
         .filter(|_| selected.is_some())
         .map(|m| m & bits(&shown));
     let row_rect = |i: usize| {
-        let top = rows.top() + (shown.end - 1 - i) as f32 * PANEL_ROW;
-        Rect::from_min_size(pos2(rows.left(), top), vec2(rows.width(), PANEL_ROW))
+        let top = rows.top() + (shown.end - 1 - i) as f32 * panel_row();
+        Rect::from_min_size(pos2(rows.left(), top), vec2(rows.width(), panel_row()))
     };
     let row_of: Vec<Rect> = (0..count)
         .map(|i| match shown.contains(&i) {
@@ -370,7 +370,7 @@ pub fn legend(
         let text = world::value_text(value, span, unit);
         let galley = ui
             .painter()
-            .layout_no_wrap(text, pill_font.clone(), theme::TEXT);
+            .layout_no_wrap(text, pill_font.clone(), theme::text_color());
         let icon = if scrub { 18.0 } else { 0.0 };
         galley.size().x + 2.0 * PILL_PAD + icon
     };
@@ -543,12 +543,12 @@ pub fn legend(
             let mut job = egui::text::LayoutJob::simple_singleline(
                 name.to_string(),
                 theme::font(14.0),
-                theme::MUTE,
+                theme::mute(),
             );
             job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(0.0));
             let galley = painter.layout_job(job);
             let at = pos2(left, row.center().y - galley.size().y / 2.0);
-            painter.galley(at, galley, theme::MUTE);
+            painter.galley(at, galley, theme::mute());
         }
         if let Some(part) = areas.and_then(|a| a.get(i)) {
             painter.text(
@@ -556,7 +556,7 @@ pub fn legend(
                 Align2::RIGHT_CENTER,
                 crate::areas::share_text(*part, total),
                 theme::hint(),
-                theme::MUTE,
+                theme::mute(),
             );
         }
     }
@@ -567,7 +567,7 @@ pub fn legend(
         let on = scrub == Some(i);
         let cut = [pos2(rows.left(), y), pos2(rows.left() + CELL, y)];
         if on {
-            painter.line_segment(cut, egui::Stroke::new(3.0, theme::ACCENT));
+            painter.line_segment(cut, egui::Stroke::new(3.0, theme::accent()));
         } else if let Some(color) = bands.line_color(i).filter(|_| stop.line.on) {
             let width = stop.line.weight.clamp(1.0, 4.0);
             painter.line_segment(cut, egui::Stroke::new(width, color32(color)));
@@ -576,9 +576,9 @@ pub fn legend(
         let pill =
             Rect::from_min_size(pos2(pill_left, y - PILL_HEIGHT / 2.0), vec2(w, PILL_HEIGHT));
         let (fill, ink) = if on {
-            (theme::ACCENT, theme::ON_ACCENT)
+            (theme::accent(), theme::on_accent())
         } else {
-            (PILL, theme::TEXT)
+            (PILL, theme::text_color())
         };
         painter.rect_filled(pill, theme::capsule(pill), fill);
         let mut x = pill.left() + PILL_PAD;
@@ -602,7 +602,7 @@ pub fn legend(
                 Align2::LEFT_CENTER,
                 s,
                 theme::hint(),
-                theme::MUTE,
+                theme::mute(),
             );
         };
         if let Some(note) = note.filter(|_| on) {
@@ -613,7 +613,7 @@ pub fn legend(
             hint(x, format!("{lo} to {hi}"));
         } else if Some(i) == bands.sea() {
             let icon = Rect::from_min_size(pos2(x, y - 7.0), vec2(14.0, 14.0));
-            icons::paint(&painter, icon, Icon::Lock, 14.0, theme::MUTE);
+            icons::paint(&painter, icon, Icon::Lock, 14.0, theme::mute());
             hint(x + 18.0, "Sea level".to_string());
         } else if let Some(color) = bands.line_color(i).filter(|_| stop.line.on) {
             let sample = Rect::from_center_size(pos2(x + 8.0, y), vec2(16.0, 2.0));

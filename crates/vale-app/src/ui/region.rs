@@ -5,7 +5,7 @@ use eframe::egui::{self, Order, Pos2, Rect, pos2, vec2};
 
 use super::pad::geometry::{GAP, MARGIN, ROW, Rects};
 use super::pad::theme;
-use super::pad::widgets::{self, BODY_PAD, Controls, PANEL_ROW};
+use super::pad::widgets::{self, BODY_PAD, Controls, panel_row};
 use super::{AppState, Workspace, atlas};
 use crate::globe::Tool;
 use crate::globe::region::region_of_box;
@@ -142,7 +142,7 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
     let width = WIDTH.min(screen.width() - 2.0 * MARGIN);
     let rect = Rect::from_min_size(
         pos2(screen.center().x - width / 2.0, top),
-        vec2(width, ROW + PANEL_ROW),
+        vec2(width, ROW + panel_row()),
     );
     let mut close = false;
     let radius = theme::CARD_RADIUS.into();
@@ -153,7 +153,7 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
         let inner = ui.available_rect_before_wrap().shrink2(vec2(BODY_PAD, 0.0));
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
-        ui.add(egui::Label::new(egui::RichText::new(HINT).color(theme::MUTE)).truncate());
+        ui.add(egui::Label::new(egui::RichText::new(HINT).color(theme::mute())).truncate());
     });
     if close {
         cancel(state);

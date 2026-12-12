@@ -1,0 +1,224 @@
+name: Build
+
+# `ci.yml` calls this workflow on each pull request. It builds `vale-app` for
+# Linux, macOS, and Windows, and keeps each build as an artifact. The macOS
+# build is a disk image. If the secret MACOS_CERT_P12 is set, the job signs
+# the disk image with the Developer ID certificate, and Apple notarizes it. If
+# not, for example on a PR from a fork, the app has an ad-hoc signature. The
+# last job writes the links in a comment of the PR.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Vale for ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    outputs:
+      linux: ${{ steps.url.outputs.linux }}
+      macos: ${{ steps.url.outputs.macos }}
+      windows: ${{ steps.url.outputs.windows }}
+      notarized: ${{ steps.notary.outputs.notarized }}
+    env:
+      NOTARIZE: ${{ matrix.name == 'macos' && secrets.MACOS_CERT_P12 != '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-24.04
+            binary: vale-app
+          - name: macos
+            os: macos-15
+            binary: vale-app
+          - name: windows
+            os: windows-latest
+            binary: vale-app.exe
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Install the system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev pkg-config
+
+      # The PROJ build needs the SQLite library and the `sqlite3` program.
+      - name: Install SQLite
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          vcpkg install "sqlite3[tool]:x64-windows-static-md"
+          root="$(cygpath -u "$VCPKG_INSTALLATION_ROOT")/installed/x64-windows-static-md"
+          # CMake looks for programs in the `bin` folder of each prefix.
+          mkdir -p "$root/bin"
+          find "$root" -iname sqlite3.exe -exec cp {} "$root/bin/" \;
+          test -f "$root/bin/sqlite3.exe"
+          echo "CMAKE_PREFIX_PATH=$(cygpath -m "$root")" >> "$GITHUB_ENV"
+          cygpath -w "$root/bin" >> "$GITHUB_PATH"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: build-${{ matrix.name }}
+
+      - name: Build the app
+        run: cargo build --release -p vale-app
+
+      # The keychain is temporary, so the certificate leaves the runner with it.
+      - name: Import the Developer ID certificate
+        if: env.NOTARIZE == 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(openssl rand -base64 24)"
+          echo "::add-mask::$password"
+          printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$keychain"
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERT_PASSWORD" \
+            -T /usr/bin/codesign >/dev/null
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # The .p12 holds only the leaf certificate, so codesign needs the
+          # intermediate certificate of Apple to build the chain.
+          curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          if ! out="$(security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain" 2>&1)"; then
+            case "$out" in *"already exists"*) ;; *) echo "$out"; exit 1 ;; esac
+          fi
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" |
+            awk '/Developer ID Application/ { print $2; exit }')"
+          if [ -z "$identity" ]; then
+            echo "::error::The certificate in MACOS_CERT_P12 is not a valid Developer ID Application identity."
+            exit 1
+          fi
+          echo "MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - name: Make the disk image
+        if: runner.os == 'macOS'
+        run: scripts/ci/macos-dmg.sh target/dmg
+
+      - name: Notarize the disk image
+        id: notary
+        if: runner.os == 'macOS'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          dmg=target/dmg/Vale.dmg
+          if [ "$NOTARIZE" != true ]; then
+            echo "::notice::Vale.dmg is not notarized, because the secret MACOS_CERT_P12 is not set."
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          key="$RUNNER_TEMP/notary.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$key"
+          auth=(--key "$key" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+          xcrun notarytool submit "$dmg" "${auth[@]}" --wait --output-format json > "$RUNNER_TEMP/notary.json" || true
+          id="$(jq -r '.id // empty' "$RUNNER_TEMP/notary.json")"
+          status="$(jq -r '.status // empty' "$RUNNER_TEMP/notary.json")"
+          echo "Notarization $id: $status"
+          if [ "$status" != Accepted ]; then
+            cat "$RUNNER_TEMP/notary.json"
+            if [ -n "$id" ]; then xcrun notarytool log "$id" "${auth[@]}"; fi
+            exit 1
+          fi
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl -a -t open --context context:primary-signature -v "$dmg"
+          mount="$RUNNER_TEMP/vale-dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" >/dev/null
+          spctl -a -vv "$mount/Vale.app"
+          if [ -n "$APPLE_TEAM_ID" ]; then
+            codesign -dvv "$mount/Vale.app" 2>&1 | grep -q "^TeamIdentifier=$APPLE_TEAM_ID\$"
+          fi
+          hdiutil detach "$mount" >/dev/null
+          echo "notarized=true" >> "$GITHUB_OUTPUT"
+
+      - name: Remove the keychain and the key
+        if: always() && env.NOTARIZE == 'true'
+        run: |
+          if [ -n "${KEYCHAIN:-}" ]; then security delete-keychain "$KEYCHAIN"; fi
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8"
+
+      - name: Keep the build
+        id: binary
+        if: runner.os != 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: vale-app-${{ matrix.name }}
+          path: target/release/${{ matrix.binary }}
+          if-no-files-found: error
+          retention-days: 14
+
+      # The artifact is the file with no zip, so its name is `Vale.dmg`.
+      - name: Keep the disk image
+        id: dmg
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          path: target/dmg/Vale.dmg
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Give the link
+        id: url
+        shell: bash
+        run: echo "${{ matrix.name }}=${{ steps.binary.outputs.artifact-url || steps.dmg.outputs.artifact-url }}" >> "$GITHUB_OUTPUT"
+
+  # The token of a PR from a fork cannot write a comment.
+  comment:
+    name: Write the links in the PR
+    needs: build
+    if: >-
+      always() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      LINUX: ${{ needs.build.outputs.linux }}
+      MACOS: ${{ needs.build.outputs.macos }}
+      WINDOWS: ${{ needs.build.outputs.windows }}
+      NOTARIZED: ${{ needs.build.outputs.notarized }}
+    steps:
+      - name: Write the comment
+        run: |
+          marker='<!-- vale-desktop-builds -->'
+          if [ "$NOTARIZED" = true ]; then dmg='Vale.dmg, notarized'; else dmg='Vale.dmg, not notarized'; fi
+          link() { if [ -n "$2" ]; then echo "- [$1]($2)"; else echo "- $1: the build failed"; fi; }
+          body="$(printf '%s\n\n%s\n\n%s\n%s\n%s\n' "$marker" \
+            "Desktop builds of Vale for $SHA:" \
+            "$(link "macOS ($dmg)" "$MACOS")" \
+            "$(link 'Windows (vale-app.exe)' "$WINDOWS")" \
+            "$(link 'Linux (vale-app)' "$LINUX")")"
+          id="$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
+            --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n 1)"
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" -f body="$body" >/dev/null
+          else
+            gh api --method POST "repos/$REPO/issues/$PR/comments" -f body="$body" >/dev/null
+          fi

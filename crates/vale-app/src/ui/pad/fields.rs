@@ -139,7 +139,7 @@ pub fn list(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id
         pos2(add.rect.right() - ICON / 2.0, add.rect.center().y),
         vec2(ICON, ICON),
     );
-    icons::paint(ui.painter(), plus, Icon::Plus, ICON, theme::MUTE);
+    icons::paint(ui.painter(), plus, Icon::Plus, ICON, theme::mute());
     if add.clicked() {
         state.pad.page = Some(Page::NewField);
     }
@@ -352,7 +352,7 @@ pub fn field_body(
         draft.default = now.default.label().unwrap_or_default();
     }
     ui.add_space(12.0);
-    if widgets::button_row_in(ui, controls, DELETE_FIELD, true, theme::WARN).clicked() {
+    if widgets::button_row_in(ui, controls, DELETE_FIELD, true, theme::warn()).clicked() {
         state.edit_schema(id, |doc| doc.project.remove_field(id, &now.name));
         state.pad.page = None;
         return;

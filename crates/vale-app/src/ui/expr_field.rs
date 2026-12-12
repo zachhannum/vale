@@ -680,13 +680,13 @@ fn completion_list(
                 }
                 let painter = ui.painter();
                 if i == highlight {
-                    painter.rect_filled(row, 5.0, theme::ACCENT.gamma_multiply(0.55));
+                    painter.rect_filled(row, 5.0, theme::accent().gamma_multiply(0.55));
                 } else if resp.hovered() {
                     painter.rect_filled(row, 5.0, theme::raise());
                 }
                 let mid = row.center().y;
                 let (color, font) = match item {
-                    Item::Field(_) | Item::Page(..) => (theme::TEXT, theme::font(13.0)),
+                    Item::Field(_) | Item::Page(..) => (theme::text_color(), theme::font(13.0)),
                     Item::Measure(_) | Item::Raster(_) | Item::Var(_) => {
                         (VARIABLE_TEXT, theme::font(13.0))
                     }
@@ -725,10 +725,11 @@ fn completion_list(
                 let note_w = if note.is_empty() {
                     0.0
                 } else {
-                    let galley = painter.layout_no_wrap(note.clone(), theme::small(), theme::MUTE);
+                    let galley =
+                        painter.layout_no_wrap(note.clone(), theme::small(), theme::mute());
                     let w = galley.size().x;
                     let at = pos2(row.right() - 8.0 - w, mid - galley.size().y / 2.0);
-                    painter.galley(at, galley, theme::MUTE);
+                    painter.galley(at, galley, theme::mute());
                     w + 16.0
                 };
                 let clip = Rect::from_min_max(
@@ -757,7 +758,7 @@ fn completion_list(
                     Align2::LEFT_CENTER,
                     hint,
                     theme::small(),
-                    theme::MUTE,
+                    theme::mute(),
                 );
                 x = r.right() + 18.0;
             }
@@ -797,13 +798,13 @@ pub fn filter(
     if open || resp.hovered() {
         let stroke = Stroke::new(
             1.0,
-            theme::ACCENT.gamma_multiply(if open { 1.0 } else { 0.5 }),
+            theme::accent().gamma_multiply(if open { 1.0 } else { 0.5 }),
         );
         painter.rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
     }
     if text.trim().is_empty() {
         let at = pos2(rect.left() + m.pad.x, rect.center().y);
-        painter.text(at, Align2::LEFT_CENTER, none, m.font.clone(), theme::MUTE);
+        painter.text(at, Align2::LEFT_CENTER, none, m.font.clone(), theme::mute());
     } else {
         let mut shown = field.clone();
         shown.sel = token_field::Selection::at(Caret::new(Vec::new(), usize::MAX));

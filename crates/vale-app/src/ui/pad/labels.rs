@@ -18,7 +18,7 @@ use super::label_text;
 use super::list::{self, ListState};
 use super::number::Number;
 use super::text_style::{self, TextEdit, TextEvent, TextSpec};
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls, panel_row};
 use super::{Head, PageButtons, PageParts, Panel, theme};
 use crate::fonts;
 use crate::ui::atlas::{ClassColor, ClassPage, ClassSegment};
@@ -284,7 +284,7 @@ fn layer_name(state: &AppState, layer: LayerId) -> String {
 
 fn hint(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
-    ui.label(egui::RichText::new(text).color(theme::MUTE));
+    ui.label(egui::RichText::new(text).color(theme::mute()));
     ui.add_space(4.0);
 }
 
@@ -324,7 +324,7 @@ fn show_class(state: &mut AppState, frame: FrameId, layer: LayerId, i: usize) {
 
 /// The label classes of the map of frame `id` in priority order, and the
 /// button that adds a class. A tap on a class opens its panel.
-pub(super) fn tab(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: FrameId) {
+pub(crate) fn tab(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: FrameId) {
     let Some(map) = state.doc.project.atlas.frame(id).map(|f| f.map) else {
         return;
     };
@@ -1161,8 +1161,8 @@ fn zone_grid(
         }
         let pressed = resp.is_pointer_button_down_on();
         let (fill, text, color) = match rank {
-            0 => (theme::track(), ZONE_OFF.to_owned(), theme::MUTE),
-            n => (theme::raise(), n.to_string(), theme::TEXT),
+            0 => (theme::track(), ZONE_OFF.to_owned(), theme::mute()),
+            n => (theme::raise(), n.to_string(), theme::text_color()),
         };
         let fill = if pressed { theme::divider() } else { fill };
         let painter = ui.painter();
@@ -1797,10 +1797,18 @@ fn short_field_row(
     (name, label): (&str, &str),
     text: &mut String,
 ) -> egui::Response {
-    let (row, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), egui::Sense::hover());
+    let (row, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), panel_row()),
+        egui::Sense::hover(),
+    );
     let at = pos2(row.left(), row.center().y);
-    (ui.painter()).text(at, Align2::LEFT_CENTER, label, theme::body(), theme::TEXT);
+    (ui.painter()).text(
+        at,
+        Align2::LEFT_CENTER,
+        label,
+        theme::body(),
+        theme::text_color(),
+    );
     let field = Rect::from_min_size(
         pos2(row.right() - SHORT_FIELD, row.center().y - TOUCH / 2.0),
         vec2(SHORT_FIELD, TOUCH),
@@ -1817,10 +1825,18 @@ fn segment_row(
     choices: &[&str],
     active: usize,
 ) -> Option<usize> {
-    let (row, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), egui::Sense::hover());
+    let (row, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), panel_row()),
+        egui::Sense::hover(),
+    );
     let at = pos2(row.left(), row.center().y);
-    (ui.painter()).text(at, Align2::LEFT_CENTER, label, theme::body(), theme::TEXT);
+    (ui.painter()).text(
+        at,
+        Align2::LEFT_CENTER,
+        label,
+        theme::body(),
+        theme::text_color(),
+    );
     let w = widgets::small_segments_width(ui, choices);
     let seg = Rect::from_min_size(pos2(row.right() - w, row.center().y - 18.0), vec2(w, 36.0));
     widgets::small_segments(ui, controls, seg, choices, active)
@@ -1849,7 +1865,7 @@ fn abbreviations_page(
         for (column, text) in [(word, WORD), (short, SHORT_FORM)] {
             let at = pos2(column.left() + 12.0, column.center().y);
             ui.painter()
-                .text(at, Align2::LEFT_CENTER, text, theme::small(), theme::MUTE);
+                .text(at, Align2::LEFT_CENTER, text, theme::small(), theme::mute());
         }
     }
     let rows: Vec<list::Row<usize>> = (0..pairs.len())
@@ -1877,7 +1893,13 @@ fn abbreviations_page(
                     let back = rect.shrink(widgets::HIGHLIGHT_INSET);
                     (cell.painter).rect_filled(back, theme::capsule(back), theme::raise());
                     let at = pos2(rect.left() + 12.0, rect.center().y);
-                    (cell.painter).text(at, Align2::LEFT_CENTER, text, theme::body(), theme::TEXT);
+                    (cell.painter).text(
+                        at,
+                        Align2::LEFT_CENTER,
+                        text,
+                        theme::body(),
+                        theme::text_color(),
+                    );
                 }
                 return None;
             }
@@ -1952,7 +1974,7 @@ fn class_buttons(
     (_, map, layer, i): ClassAt,
 ) {
     ui.add_space(6.0);
-    let delete = widgets::button_row_in(ui, controls, DELETE_CLASS, true, theme::WARN);
+    let delete = widgets::button_row_in(ui, controls, DELETE_CLASS, true, theme::warn());
     if delete.clicked() {
         state.delete_label_class(map, layer, i);
         state.atlas.label = None;
@@ -2159,12 +2181,12 @@ fn diagram(ui: &mut egui::Ui, positions: &[vale_style::PositionRank]) {
         let min = grid.min + vec2(x * CELL, y * CELL);
         Rect::from_min_size(min, vec2(CELL, CELL)).shrink(2.0)
     };
-    painter.circle_filled(at((1.0, 1.0)).center(), 4.0, theme::TEXT);
+    painter.circle_filled(at((1.0, 1.0)).center(), 4.0, theme::text_color());
     for (r, rank) in positions.iter().zip(ranks(positions.iter().map(|r| r.on))) {
         let square = at(cell(r.position));
         let (fill, text, color) = match rank {
-            Some(n) => (theme::raise(), n.to_string(), theme::TEXT),
-            None => (theme::track(), "–".to_owned(), theme::MUTE),
+            Some(n) => (theme::raise(), n.to_string(), theme::text_color()),
+            None => (theme::track(), "–".to_owned(), theme::mute()),
         };
         painter.rect_filled(square, theme::SMALL_RADIUS, fill);
         painter.text(
@@ -2234,10 +2256,16 @@ where
         let y = rect.center().y;
         if let Some(n) = rank[k] {
             let at = pos2(rect.left(), y);
-            painter.text(at, Align2::LEFT_CENTER, n, theme::mono(), theme::MUTE);
+            painter.text(at, Align2::LEFT_CENTER, n, theme::mono(), theme::mute());
         }
         let at = pos2(rect.left() + 28.0, y);
-        painter.text(at, Align2::LEFT_CENTER, name, theme::body(), theme::TEXT);
+        painter.text(
+            at,
+            Align2::LEFT_CENTER,
+            name,
+            theme::body(),
+            theme::text_color(),
+        );
         let id = ui.id().with(("label-switch", name));
         widgets::paint_switch(ui, id, pos2(rect.right(), y), on);
         None

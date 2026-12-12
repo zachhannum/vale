@@ -9,7 +9,7 @@ use vale_store::LayerId;
 
 use super::icons::{self, Icon};
 use super::list;
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls, panel_row};
 use super::{PAD, theme};
 use crate::ui::AppState;
 
@@ -69,7 +69,7 @@ pub(super) fn menu(
     let active = active_name(state);
     let font = theme::body();
     let text_width = |t: &str| {
-        ctx.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), theme::TEXT))
+        ctx.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), theme::text_color()))
             .size()
             .x
     };
@@ -85,7 +85,7 @@ pub(super) fn menu(
         .clamp(220.0, 360.0)
         .min(right_edge - left_edge);
     let rows = 3 + layers.len();
-    let full = 2.0 * widgets::menu_inset().y + rows as f32 * PANEL_ROW;
+    let full = 2.0 * widgets::menu_inset().y + rows as f32 * panel_row();
     // In the row layout, the list is above its cell.
     let rect = if rects.row {
         let height = full.min(cell.top() - 8.0 - top);
@@ -150,7 +150,7 @@ pub(super) fn menu(
                         Align2::RIGHT_CENTER,
                         &active,
                         theme::body(),
-                        theme::MUTE,
+                        theme::mute(),
                     );
                     if in_active {
                         tick(ui.painter(), row.rect);
@@ -211,5 +211,5 @@ enum Action {
 fn tick(painter: &egui::Painter, row: Rect) {
     let at = pos2(row.right() - 14.0, row.center().y);
     let rect = Rect::from_center_size(at, vec2(18.0, 18.0));
-    icons::paint(painter, rect, Icon::Tick, 18.0, theme::ACCENT);
+    icons::paint(painter, rect, Icon::Tick, 18.0, theme::accent());
 }

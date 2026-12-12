@@ -402,7 +402,7 @@ fn on_ipad_the_table_is_a_wide_right_panel_beside_the_select_card() {
 
 #[test]
 fn on_the_desktop_the_table_is_in_a_dock_below_the_canvas() {
-    let mut h = harness((1440.0, 900.0), Layout::Desktop);
+    let mut h = harness((1440.0, 900.0), Layout::Plain);
     let (id, _) = towns(&mut h, 5, 0);
     h.state_mut().open_table(id);
     h.run_steps(3);

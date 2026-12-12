@@ -7,14 +7,14 @@ use eframe::egui::{self, Align2, Color32, Order, Pos2, Rect, Sense, pos2, vec2};
 
 use super::geometry::{CELL, PAD, TOUCH};
 use super::theme;
-use super::widgets::{self, Controls, KEYPAD, KeyEdit, Keys, PANEL_ROW, TICK_NAMES, fade, hit};
+use super::widgets::{self, Controls, KEYPAD, KeyEdit, Keys, TICK_NAMES, fade, hit, panel_row};
 
 /// The height of a value box and of a stepper.
 const HEIGHT: f32 = 36.0;
 /// The width of a vertical track.
 const COLUMN: f32 = 24.0;
-use vale_shell::pad::number::TRACK;
 pub use vale_shell::pad::number::TRACK_INSET;
+use vale_shell::pad::number::track_height;
 use vale_shell::pad::number::{paint_track as paint, track_inset};
 /// The space between a panel and the card of the keypad or the bubble.
 const GAP: f32 = 12.0;
@@ -25,6 +25,14 @@ const BUBBLE_WIDTH: f32 = 112.0;
 pub const LABEL_COLUMN: f32 = 96.0;
 /// The width of the value field at the right of a row.
 const VALUE_WIDTH: f32 = 84.0;
+
+/// The width and the height of the value box of a slider row at the density.
+fn value_box() -> (f32, f32) {
+    match vale_shell::pad::metrics::density() {
+        vale_shell::pad::metrics::Density::Pad => (VALUE_WIDTH, HEIGHT),
+        vale_shell::pad::metrics::Density::Desk => (72.0, 24.0),
+    }
+}
 /// The thickness of the track of a bare horizontal slider.
 const BARE_TRACK: f32 = 20.0;
 /// The distance from the track at which each slower speed starts, and the
@@ -381,18 +389,21 @@ impl<'a> Number<'a> {
         } else {
             TICK_NAMES
         };
-        let size = vec2(ui.available_width(), PANEL_ROW + names);
+        let size = vec2(ui.available_width(), widgets::slider_height() + names);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let row = rect.with_max_y(rect.top() + PANEL_ROW);
+        let row = rect.with_max_y(rect.top() + widgets::slider_height());
+        widgets::note_row(ui, row);
+        let (value_width, value_height) = value_box();
+        let cell_height = vale_shell::pad::metrics::touch();
         let y = row.center().y;
-        let text = fade(theme::TEXT, enabled);
+        let text = fade(widgets::row_label_color(), enabled);
         let label = ui
             .painter()
             .layout_no_wrap(self.label.to_owned(), theme::body(), text);
         let field = if self.field {
             Rect::from_min_max(
-                pos2(row.right() - VALUE_WIDTH, y - TOUCH / 2.0),
-                pos2(row.right(), y + TOUCH / 2.0),
+                pos2(row.right() - value_width, y - cell_height / 2.0),
+                pos2(row.right(), y + cell_height / 2.0),
             )
         } else {
             Rect::from_min_max(pos2(row.right(), y), pos2(row.right(), y))
@@ -425,9 +436,9 @@ impl<'a> Number<'a> {
             }
             let at = Rect::from_center_size(pos2(start - 8.0 - PIN / 2.0, y), vec2(PIN, PIN));
             let color = if on {
-                theme::ACCENT
+                theme::accent()
             } else {
-                theme::MUTE.gamma_multiply(0.45)
+                theme::mute().gamma_multiply(0.45)
             };
             super::icons::paint_pin(ui.painter(), at, PIN + 2.0, color, on);
         }
@@ -436,7 +447,10 @@ impl<'a> Number<'a> {
         } else {
             row.right()
         };
-        let track = Rect::from_min_max(pos2(start, y - TRACK / 2.0), pos2(end, y + TRACK / 2.0));
+        let track = Rect::from_min_max(
+            pos2(start, y - track_height() / 2.0),
+            pos2(end, y + track_height() / 2.0),
+        );
         let left = track.left() + track_inset(track);
         let right = track.right() - track_inset(track);
         let mut out = self.drag(ui, &resp, true, right - left, |p| (p.x, (p.y - y).abs()));
@@ -463,13 +477,20 @@ impl<'a> Number<'a> {
         painter.galley(at, label, text);
         for (tick, name) in self.ticks {
             let active = (tick - value).abs() <= tick.abs() * 1e-9;
-            let color = fade(if active { theme::TEXT } else { theme::MUTE }, enabled);
+            let color = fade(
+                if active {
+                    theme::text_color()
+                } else {
+                    theme::mute()
+                },
+                enabled,
+            );
             let at = pos2(x_of(*tick), row.bottom() - 4.0);
             painter.text(at, Align2::CENTER_TOP, *name, theme::small(), color);
         }
 
         if self.field {
-            let back = field.shrink2(vec2(0.0, (TOUCH - HEIGHT) / 2.0));
+            let back = field.shrink2(vec2(0.0, (cell_height - value_height) / 2.0));
             let typed = self.field(ui, controls, field, back, value, Look::Box);
             out = typed.or(out);
             self.keypad_beside(ui, controls, row);
@@ -538,7 +559,7 @@ impl<'a> Number<'a> {
         let held = resp.dragged() || resp.is_pointer_button_down_on();
         paint_track(ui, resp.id, track, y_of(value), &marks, true, enabled, held);
         if bare.is_none() {
-            let color = fade(theme::MUTE, enabled);
+            let color = fade(theme::mute(), enabled);
             let at = pos2(x, rect.bottom() - 4.0);
             let painter = ui.painter();
             painter.text(at, Align2::CENTER_BOTTOM, self.label, theme::small(), color);
@@ -569,7 +590,7 @@ impl<'a> Number<'a> {
         width: f32,
     ) -> Option<f64> {
         let enabled = self.enabled;
-        let cell = super::geometry::ROW_CELL;
+        let cell = vale_shell::pad::metrics::touch();
         let (rect, _) = ui.allocate_exact_size(vec2(width, cell), Sense::hover());
         // The track starts and ends on the edges of the highlights of the
         // cells of the row.
@@ -656,7 +677,7 @@ impl<'a> Number<'a> {
             enabled,
             held,
         );
-        let color = fade(theme::MUTE, enabled);
+        let color = fade(theme::mute(), enabled);
         let at = pos2(rect.left(), baseline);
         let painter = ui.painter();
         painter.text(at, Align2::LEFT_BOTTOM, self.label, theme::small(), color);
@@ -690,32 +711,43 @@ impl<'a> Number<'a> {
     /// the row grows to hold it.
     pub fn stepper(self, ui: &mut egui::Ui, controls: &mut Controls) -> Option<f64> {
         let enabled = self.enabled;
-        let text = fade(theme::TEXT, enabled);
+        let text = fade(widgets::row_label_color(), enabled);
+        // The half length and the width of the minus and the plus, and the
+        // space above and below each line between the parts.
+        let (arm, weight, inset) = match vale_shell::pad::metrics::density() {
+            vale_shell::pad::metrics::Density::Pad => (6.0, 2.0, 8.0),
+            vale_shell::pad::metrics::Density::Desk => (4.5, 1.5, 6.0),
+        };
         let width = ui.available_width();
-        let room = (width - 2.0 * TOUCH - VALUE_WIDTH - GAP).max(TOUCH);
+        let cell = vale_shell::pad::metrics::touch();
+        let (value_width, value_height) = value_box();
+        let room = (width - 2.0 * cell - value_width - GAP).max(cell);
         let label = ui.fonts_mut(|f| f.layout(self.label.to_owned(), theme::body(), text, room));
-        let height = PANEL_ROW.max(label.size().y + PANEL_ROW - HEIGHT);
-        let (row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let height = panel_row().max(label.size().y + panel_row() - value_height);
+        let (row, _) = widgets::row_rect_of(ui, height);
         let y = row.center().y;
         let painter = ui.painter();
         let at = pos2(row.left(), y - label.size().y / 2.0);
         painter.galley(at, label, text);
         let whole = Rect::from_min_max(
-            pos2(row.right() - 2.0 * TOUCH - VALUE_WIDTH, y - HEIGHT / 2.0),
-            pos2(row.right(), y + HEIGHT / 2.0),
+            pos2(
+                row.right() - 2.0 * cell - value_width,
+                y - value_height / 2.0,
+            ),
+            pos2(row.right(), y + value_height / 2.0),
         );
         let radius = theme::capsule(whole);
         painter.rect_filled(whole, radius, fade(theme::raise(), enabled));
         let touch = |left: f32, width: f32| {
-            Rect::from_min_size(pos2(left, y - TOUCH / 2.0), vec2(width, TOUCH))
+            Rect::from_min_size(pos2(left, y - cell / 2.0), vec2(width, cell))
         };
-        let minus = touch(whole.left(), TOUCH);
-        let field = touch(minus.right(), VALUE_WIDTH);
-        let plus = touch(field.right(), TOUCH);
+        let minus = touch(whole.left(), cell);
+        let field = touch(minus.right(), value_width);
+        let plus = touch(field.right(), cell);
         for x in [field.left(), field.right()] {
             let line = Rect::from_min_max(
-                pos2(x - 0.5, whole.top() + 8.0),
-                pos2(x + 0.5, whole.bottom() - 8.0),
+                pos2(x - 0.5, whole.top() + inset),
+                pos2(x + 0.5, whole.bottom() - inset),
             );
             painter.rect_filled(line, 0.0, theme::divider());
         }
@@ -754,12 +786,12 @@ impl<'a> Number<'a> {
             if resp.is_pointer_button_down_on() {
                 painter.rect_filled(back, corner, theme::raise());
             }
-            let color = fade(theme::TEXT, on);
+            let color = fade(theme::text_color(), on);
             let c = back.center();
-            let stroke = egui::Stroke::new(2.0, color);
-            painter.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], stroke);
+            let stroke = egui::Stroke::new(weight, color);
+            painter.line_segment([c - vec2(arm, 0.0), c + vec2(arm, 0.0)], stroke);
             if sign {
-                painter.line_segment([c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)], stroke);
+                painter.line_segment([c - vec2(0.0, arm), c + vec2(0.0, arm)], stroke);
             }
         }
         let value = out.unwrap_or(self.value);
@@ -975,14 +1007,14 @@ impl<'a> Number<'a> {
             _ => {}
         }
         if edit.is_some() {
-            let stroke = egui::Stroke::new(1.5, theme::ACCENT);
+            let stroke = egui::Stroke::new(1.5, theme::accent());
             let kind = egui::StrokeKind::Inside;
             let r = if look == Look::Segment { 0.0 } else { radius };
             painter.rect_stroke(back, r, stroke, kind);
         }
         let (font, color) = match look {
-            Look::Plain => (theme::small(), fade(theme::MUTE, self.enabled)),
-            _ => (theme::mono(), fade(theme::TEXT, self.enabled)),
+            Look::Plain => (theme::small(), fade(theme::mute(), self.enabled)),
+            _ => (theme::mono(), fade(theme::text_color(), self.enabled)),
         };
         let text = match &edit {
             Some(edit) => {
@@ -1001,7 +1033,7 @@ impl<'a> Number<'a> {
         {
             // The text that the next key replaces is selected.
             let shape = Rect::from_min_size(at, galley.size()).expand(2.0);
-            painter.rect_filled(shape, 3.0, theme::ACCENT.gamma_multiply(0.45));
+            painter.rect_filled(shape, 3.0, theme::accent().gamma_multiply(0.45));
         }
         painter.galley(at, galley, color);
         out
@@ -1070,11 +1102,15 @@ impl<'a> Number<'a> {
             let (center, r) = (screen.center(), radius(value).max(1.0));
             let dark = egui::Stroke::new(3.0, Color32::from_black_alpha(140));
             painter.circle_stroke(center, r, dark);
-            painter.circle_stroke(center, r, egui::Stroke::new(1.5, theme::TEXT));
+            painter.circle_stroke(center, r, egui::Stroke::new(1.5, theme::text_color()));
         }
-        let text =
-            painter.layout_no_wrap(self.bubble_text(value, name), theme::title(), theme::TEXT);
-        let note = note.map(|n| painter.layout_no_wrap(n.to_owned(), theme::small(), theme::MUTE));
+        let text = painter.layout_no_wrap(
+            self.bubble_text(value, name),
+            theme::title(),
+            theme::text_color(),
+        );
+        let note =
+            note.map(|n| painter.layout_no_wrap(n.to_owned(), theme::small(), theme::mute()));
         let note_size = note.as_ref().map_or(vec2(0.0, -2.0), |n| n.size());
         // A width that does not follow each digit, so the bubble stays put.
         let size = vec2(
@@ -1089,9 +1125,9 @@ impl<'a> Number<'a> {
         let x = rect.center().x;
         let y = rect.top() + 8.0;
         let below = y + text.size().y + 2.0;
-        painter.galley(pos2(x - text.size().x / 2.0, y), text, theme::TEXT);
+        painter.galley(pos2(x - text.size().x / 2.0, y), text, theme::text_color());
         if let Some(note) = note {
-            painter.galley(pos2(x - note.size().x / 2.0, below), note, theme::MUTE);
+            painter.galley(pos2(x - note.size().x / 2.0, below), note, theme::mute());
         }
     }
 }

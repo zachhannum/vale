@@ -698,10 +698,10 @@ mod tests {
 
     #[test]
     fn a_translucent_color_becomes_opaque_and_an_opaque_color_stays() {
-        let faded = opaque(theme::MUTE.gamma_multiply(theme::OFF));
+        let faded = opaque(theme::mute().gamma_multiply(theme::OFF));
         assert_eq!(faded.a(), 255);
-        assert!(faded.r() < theme::MUTE.r());
-        assert_eq!(opaque(theme::TEXT), theme::TEXT);
+        assert!(faded.r() < theme::mute().r());
+        assert_eq!(opaque(theme::text_color()), theme::text_color());
     }
 
     #[test]

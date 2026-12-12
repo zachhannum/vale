@@ -42,8 +42,25 @@ pub struct Args {
     #[arg(long, value_name = "LON,LAT", allow_hyphen_values = true)]
     pub flat_center: Option<String>,
     /// The arrangement of the controls. The iPad uses `pad`.
-    #[arg(long, value_enum, default_value_t)]
+    #[arg(long, value_enum, default_value_t = Layout::Desktop)]
     pub layout: Layout,
+    /// The theme of the desktop layout. The default is the theme of the
+    /// last run.
+    #[arg(long, value_enum)]
+    pub theme: Option<crate::ui::desk::Theme>,
+    /// With the desktop layout on Windows and Linux: open the menus of the
+    /// menu button.
+    #[arg(long)]
+    pub desk_menu: bool,
+    /// The platform of the window frame and the menus of the desktop layout.
+    #[arg(long, value_enum, default_value_t)]
+    pub platform: crate::ui::desk::Platform,
+    /// With the desktop layout: drag the tab of this panel, for a screenshot.
+    #[arg(long, value_enum, value_name = "PANEL", requires = "drag_to")]
+    pub drag_panel: Option<crate::ui::desk::docks::PanelId>,
+    /// With --drag-panel: hold the drag over this target.
+    #[arg(long, value_enum, value_name = "TARGET")]
+    pub drag_to: Option<crate::ui::desk::docking::Aim>,
     /// With --layout pad: open this panel in a pane of the dock.
     /// You can give more than one, and each one gets its own pane.
     #[arg(long, value_enum, value_name = "PANEL")]
@@ -69,9 +86,13 @@ pub struct Args {
     /// pane is 1.
     #[arg(long, value_name = "N")]
     pub fold_pane: Vec<usize>,
-    /// With --layout pad: open the flyout of the group of the brush mode.
+    /// Open the list of the brush modes: with --layout pad, the flyout of
+    /// the group of the mode.
     #[arg(long)]
     pub brush_modes: bool,
+    /// The edge of the canvas that holds the rail of the desktop layout.
+    #[arg(long, value_enum, default_value_t)]
+    pub rail_edge: crate::ui::desk::rail::Edge,
     /// Choose the brush mode with this name, for example "Hotspot track".
     #[arg(long, value_name = "NAME")]
     pub brush_mode: Option<String>,
@@ -91,6 +112,9 @@ pub struct Args {
     /// Open the attribute table of the vector layer with this name.
     #[arg(long, value_name = "LAYER")]
     pub table: Option<String>,
+    /// With --table: select the first feature of the layer.
+    #[arg(long, requires = "table")]
+    pub select_feature: bool,
     /// With --layout pad: open the menu of the worlds.
     #[arg(long)]
     pub worlds_menu: bool,
@@ -162,6 +186,10 @@ pub struct Args {
     /// there is no --project and no FILES.
     #[arg(long)]
     pub start_screen: bool,
+    /// With --layout desktop and the start screen: open the menu of the
+    /// world with this name.
+    #[arg(long, value_name = "NAME")]
+    pub world_menu: Option<String>,
     /// equirectangular, equal-earth, mercator, lambert-azimuthal, orthographic, or stereographic.
     #[arg(long, value_name = "ID", default_value = "equal-earth")]
     pub projection: String,
@@ -730,6 +758,12 @@ pub fn apply_import(args: &Args, state: &mut AppState, wait: bool) -> anyhow::Re
             .find(|l| &l.name == name && l.geometry().is_some())
             .map(|l| l.id)
             .ok_or_else(|| anyhow!("--table: no vector layer is named {name}"))?;
+        if args.select_feature
+            && let Some(f) = state.doc.project.layer(id).and_then(|l| l.features.first())
+        {
+            let uuid = f.uuid();
+            state.feature_selection = vec![crate::globe::select::FeatureRef { layer: id, uuid }];
+        }
         state.open_table(id);
     }
     Ok(())

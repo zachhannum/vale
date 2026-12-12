@@ -256,7 +256,7 @@ pub(super) fn head(state: &mut AppState, id: FurnitureId) -> Option<Head> {
 /// An empty state.
 fn hint(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
-    ui.label(egui::RichText::new(text).color(theme::MUTE));
+    ui.label(egui::RichText::new(text).color(theme::mute()));
     ui.add_space(4.0);
 }
 
@@ -372,7 +372,7 @@ fn fit(ui: &egui::Ui, name: &str, text: &str) -> String {
     let width = |t: &str| {
         let galley = ui
             .painter()
-            .layout_no_wrap(t.to_string(), theme::body(), theme::TEXT);
+            .layout_no_wrap(t.to_string(), theme::body(), theme::text_color());
         galley.size().x
     };
     let room = ui.available_width() - width(name) - widgets::ICON - 32.0;
@@ -655,7 +655,7 @@ fn eye_list(
             let painter = cell
                 .painter
                 .with_clip_rect(cell.painter.clip_rect().intersect(text));
-            let color = widgets::fade(theme::TEXT, !hidden);
+            let color = widgets::fade(theme::text_color(), !hidden);
             painter.text(
                 text.left_center(),
                 Align2::LEFT_CENTER,
@@ -666,7 +666,7 @@ fn eye_list(
             let eye = Rect::from_center_size(cell.trailing.center(), vec2(TOUCH, TOUCH));
             let icon = if hidden { Icon::EyeOff } else { Icon::Eye };
             if !cell.live {
-                icons::paint(&cell.painter, eye, icon, widgets::ICON, theme::MUTE);
+                icons::paint(&cell.painter, eye, icon, widgets::ICON, theme::mute());
                 return None;
             }
             let name = widgets::eye_name(&names[i], !hidden);
@@ -1232,9 +1232,13 @@ fn style_gallery(
         let title_y = rect.top() + 22.0;
         if on {
             let mark = Rect::from_center_size(pos2(rect.left() + 18.0, title_y), vec2(18.0, 18.0));
-            icons::paint(ui.painter(), mark, Icon::Tick, 18.0, theme::ACCENT);
+            icons::paint(ui.painter(), mark, Icon::Tick, 18.0, theme::accent());
         }
-        let color = if on { theme::TEXT } else { theme::MUTE };
+        let color = if on {
+            theme::text_color()
+        } else {
+            theme::mute()
+        };
         ui.painter().text(
             pos2(left, title_y),
             Align2::LEFT_CENTER,

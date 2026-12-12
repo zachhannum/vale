@@ -470,6 +470,32 @@ pub fn cell_text(value: Option<&Value>) -> String {
     value.and_then(|v| v.label()).unwrap_or_default()
 }
 
+/// A whole or decimal number with a comma between the groups of three
+/// digits of its whole part, if the whole part has five digits or more, so
+/// that a year has none. `None` if `text` is not such a number.
+pub fn group_digits(text: &str) -> Option<String> {
+    let (sign, digits) = text.strip_prefix('-').map_or(("", text), |d| ("-", d));
+    let (whole, fraction) = digits
+        .split_once('.')
+        .map_or((digits, None), |(w, f)| (w, Some(f)));
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !number(whole) || whole.len() < 5 || fraction.is_some_and(|f| !number(f)) {
+        return None;
+    }
+    let mut out = String::from(sign);
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if let Some(f) = fraction {
+        out.push('.');
+        out.push_str(f);
+    }
+    Some(out)
+}
+
 /// The dock of the table below the canvas, in the desktop layout.
 pub fn desktop(ui: &mut egui::Ui, state: &mut AppState) {
     state.sync_table();
@@ -479,13 +505,26 @@ pub fn desktop(ui: &mut egui::Ui, state: &mut AppState) {
     let panel = egui::Panel::bottom("attribute-table")
         .resizable(true)
         .default_size(260.0)
-        .show(ui, |ui| desktop_table(ui, state));
+        .show(ui, |ui| desktop_table(ui, state, None));
     if let Some(table) = &mut state.table {
         table.rect = Some(panel.response.rect);
     }
 }
 
-fn desktop_table(ui: &mut egui::Ui, state: &mut AppState) {
+/// The height of a row of the desktop table.
+const ROW: f32 = 28.0;
+/// The height of the head row of the desktop table.
+pub const HEAD: f32 = 36.0;
+/// The space at each side of the text of a cell.
+const CELL_PAD: f32 = 12.0;
+/// The name of the menu with the count, Insert, and Close.
+pub const MORE: &str = "More";
+pub const CLOSE_TABLE: &str = "Close table";
+
+/// The attribute table of the desktop. `head` is the row of the filter and
+/// the switch between All and Selected; without it, the table has its own.
+pub(crate) fn desktop_table(ui: &mut egui::Ui, state: &mut AppState, head: Option<egui::Rect>) {
+    use vale_shell::pad::theme;
     let Some(rows) = state.table_rows().map(<[usize]>::to_vec) else {
         return;
     };
@@ -505,57 +544,128 @@ fn desktop_table(ui: &mut egui::Ui, state: &mut AppState) {
     let mut header = None;
     let mut commit = false;
     let mut cancel = false;
-    ui.horizontal(|ui| {
-        ui.strong(&layer.name);
-        ui.weak(count_text(
-            rows.len(),
-            layer.features.len(),
-            selection.len(),
-        ));
-        ui.separator();
-        ui.label(FILTER);
-        let color = table.rows.error().map(|_| ui.visuals().warn_fg_color);
-        let id = egui::Id::new(("table", FILTER));
-        let edit = egui::TextEdit::singleline(&mut table.filter)
-            .id(id)
-            .font(egui::TextStyle::Monospace)
-            .hint_text("name = 'Ardent'")
-            .text_color_opt(color)
-            .desired_width(220.0);
-        ui.add(edit);
-        expr_help::insert_menu(ui, &help, id, &mut table.filter);
-        ui.selectable_value(&mut table.selected_only, false, ALL);
-        ui.selectable_value(&mut table.selected_only, true, SELECTED);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            close = ui.button("Close").clicked();
-        });
+    let head = head.unwrap_or_else(|| {
+        let size = egui::vec2(ui.available_width(), HEAD);
+        ui.allocate_exact_size(size, egui::Sense::hover()).0
     });
+    // The filter at the middle of the head row.
+    let id = egui::Id::new(("table", FILTER));
+    let filter = egui::Rect::from_center_size(head.center(), egui::vec2(240.0, 28.0));
+    let focused = ui.memory(|m| m.has_focus(id));
+    if focused || !table.filter.is_empty() {
+        let fill = if focused {
+            theme::raise()
+        } else {
+            theme::track()
+        };
+        ui.painter().rect_filled(filter, 8.0, fill);
+    }
+    let color = match table.rows.error() {
+        Some(_) => theme::warn(),
+        None => theme::text_color(),
+    };
+    let edit = egui::TextEdit::singleline(&mut table.filter)
+        .id(id)
+        .frame(egui::Frame::NONE)
+        .font(theme::body())
+        .hint_text(egui::RichText::new(FILTER).color(theme::mute()))
+        .text_color(color)
+        .horizontal_align(egui::Align::Center)
+        .vertical_align(egui::Align::Center);
+    let resp = ui.put(filter.shrink2(egui::vec2(10.0, 0.0)), edit);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, FILTER));
+    // The menu and the switch at the right end.
+    let more = egui::Rect::from_center_size(
+        egui::pos2(head.right() - 16.0, head.center().y),
+        egui::vec2(28.0, 28.0),
+    );
+    let mut ui_more = ui.new_child(egui::UiBuilder::new().max_rect(more));
+    let count = count_text(rows.len(), layer.features.len(), selection.len());
+    let button = egui::Button::new(egui::RichText::new("···").color(theme::mute())).frame(false);
+    egui::containers::menu::MenuButton::from_button(button).ui(&mut ui_more, |ui| {
+        ui.label(egui::RichText::new(count).color(theme::mute()));
+        expr_help::insert_menu(ui, &help, id, &mut table.filter);
+        ui.separator();
+        close = ui.button(CLOSE_TABLE).clicked();
+    });
+    let labels = [ALL, SELECTED];
+    let width = vale_shell::pad::widgets::segments_width(ui, &labels);
+    let switch = egui::Rect::from_min_max(
+        egui::pos2(more.left() - 8.0 - width, head.center().y - 16.0),
+        egui::pos2(more.left() - 8.0, head.center().y + 16.0),
+    );
+    let mut controls = vale_shell::pad::widgets::Controls::new();
+    let active = Some(usize::from(table.selected_only));
+    let picked =
+        super::pad::widgets::segmented_at(ui, &mut controls, switch, &labels, active, |_| true);
+    if let Some(i) = picked {
+        table.selected_only = i == 1;
+    }
     expr_help::desktop_line(ui, &help, &table.filter, ExprKind::Filter);
-    ui.separator();
-    let row_h = 22.0;
-    let widths: Vec<f32> = layer.fields.iter().map(|f| column_width(f.kind)).collect();
+
+    // The columns fill the width of the table.
+    let room = ui.available_width();
+    let mut widths: Vec<f32> = layer.fields.iter().map(|f| column_width(f.kind)).collect();
+    let sum: f32 = widths.iter().sum();
+    if sum > 0.0 && sum < room {
+        widths.iter_mut().for_each(|w| *w *= room / sum);
+    }
+    let right = |kind: FieldType| matches!(kind, FieldType::Integer | FieldType::Real);
+    let cell_at = |rect: egui::Rect, kind: FieldType| {
+        if right(kind) {
+            (
+                egui::pos2(rect.right() - CELL_PAD, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+            )
+        } else {
+            (
+                egui::pos2(rect.left() + CELL_PAD, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+            )
+        }
+    };
     egui::ScrollArea::horizontal()
         .id_salt("table-h")
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (field, &w) in layer.fields.iter().zip(&widths) {
-                    let text = egui::RichText::new(&field.name).strong();
-                    let button = egui::Button::new(text)
-                        .frame(false)
-                        .min_size(egui::vec2(w, row_h));
-                    let resp = ui.add_sized([w, row_h], button);
-                    if resp.clicked() {
-                        header = Some(field.name.clone());
-                    }
-                    if let Some(up) = table.sorted_up(&field.name) {
-                        let at = egui::pos2(resp.rect.right() - 10.0, resp.rect.center().y);
-                        let color = ui.visuals().strong_text_color();
-                        paint_arrow(ui.painter(), at, up, color);
-                    }
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            let total: f32 = widths.iter().sum();
+            let (line, _) = ui.allocate_exact_size(egui::vec2(total, ROW), egui::Sense::hover());
+            let mut left = line.left();
+            for (field, &w) in layer.fields.iter().zip(&widths) {
+                let rect =
+                    egui::Rect::from_min_size(egui::pos2(left, line.top()), egui::vec2(w, ROW));
+                left += w;
+                let resp = ui.interact(
+                    rect,
+                    ui.id().with(("head", &field.name)),
+                    egui::Sense::click(),
+                );
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        true,
+                        sort_name(&field.name),
+                    )
+                });
+                if resp.clicked() {
+                    header = Some(field.name.clone());
                 }
-            });
+                let (at, align) = cell_at(rect, field.kind);
+                let text = ui
+                    .painter()
+                    .text(at, align, &field.name, theme::small(), theme::mute());
+                if let Some(up) = table.sorted_up(&field.name) {
+                    let x = if right(field.kind) {
+                        text.left() - 8.0
+                    } else {
+                        text.right() + 8.0
+                    };
+                    let at = egui::pos2(x, rect.center().y);
+                    paint_arrow(ui.painter(), at, up, theme::mute());
+                }
+            }
             if let Some(message) = empty_text(layer.fields.is_empty(), rows.len(), table) {
-                ui.weak(message);
+                ui.label(egui::RichText::new(message).color(theme::mute()));
                 return;
             }
             let mut area = egui::ScrollArea::vertical()
@@ -563,55 +673,85 @@ fn desktop_table(ui: &mut egui::Ui, state: &mut AppState) {
                 .auto_shrink([false, false]);
             if let Some(i) = scroll_index(table, &rows, layer) {
                 let view = ui.available_height();
-                area = area.vertical_scroll_offset((i as f32 * row_h - view / 2.0).max(0.0));
+                area = area.vertical_scroll_offset((i as f32 * ROW - view / 2.0).max(0.0));
             }
-            area.show_rows(ui, row_h, rows.len(), |ui, range| {
+            area.show_rows(ui, ROW, rows.len(), |ui, range| {
                 for &i in &rows[range] {
                     let feature = &layer.features[i];
                     let uuid = feature.uuid();
                     let on = selection.contains(&uuid);
-                    ui.horizontal(|ui| {
-                        for (field, &w) in layer.fields.iter().zip(&widths) {
-                            let size = egui::vec2(w, row_h);
-                            let editing = table
-                                .edit
-                                .as_mut()
-                                .filter(|e| e.feature == uuid && e.field.name == field.name);
-                            if let Some(edit) = editing {
-                                let color =
-                                    (!edit.field.valid()).then(|| ui.visuals().warn_fg_color);
-                                let text = egui::TextEdit::singleline(&mut edit.field.text)
-                                    .id(egui::Id::new(("table-cell", &field.name)))
-                                    .text_color_opt(color);
-                                let resp = ui.add_sized(size, text);
-                                if std::mem::take(&mut edit.focus) {
-                                    focus_all(&resp, &edit.field.text);
-                                }
-                                if resp.lost_focus() {
-                                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                        cancel = true;
-                                    } else {
-                                        commit = true;
-                                    }
-                                }
-                                continue;
-                            }
-                            let text = cell_text(feature.attributes.get(&field.name));
-                            let label = egui::Button::selectable(on, text).min_size(size);
-                            let resp = ui.add_sized(size, label);
-                            if resp.clicked() {
-                                let m = ui.input(|i| i.modifiers);
-                                let kind = if m.command {
-                                    CellTap::Toggle
-                                } else if m.shift {
-                                    CellTap::Range
+                    let size = egui::vec2(total, ROW);
+                    let (line, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    if on {
+                        ui.painter().rect_filled(line, 8.0, theme::raise());
+                    } else if ui.rect_contains_pointer(line) {
+                        ui.painter().rect_filled(line, 8.0, theme::track());
+                    }
+                    let mut left = line.left();
+                    for (field, &w) in layer.fields.iter().zip(&widths) {
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(left, line.top()),
+                            egui::vec2(w, ROW),
+                        );
+                        left += w;
+                        let editing = table
+                            .edit
+                            .as_mut()
+                            .filter(|e| e.feature == uuid && e.field.name == field.name);
+                        if let Some(edit) = editing {
+                            let color = if edit.field.valid() {
+                                theme::text_color()
+                            } else {
+                                theme::warn()
+                            };
+                            ui.painter()
+                                .rect_filled(rect.shrink(2.0), 6.0, theme::track());
+                            let text = egui::TextEdit::singleline(&mut edit.field.text)
+                                .id(egui::Id::new(("table-cell", &field.name)))
+                                .frame(egui::Frame::NONE)
+                                .font(theme::body())
+                                .text_color(color)
+                                .vertical_align(egui::Align::Center)
+                                .horizontal_align(if right(field.kind) {
+                                    egui::Align::Max
                                 } else {
-                                    CellTap::Plain
-                                };
-                                tap = Some((uuid, field.name.clone(), kind));
+                                    egui::Align::Min
+                                });
+                            let resp = ui.put(rect.shrink2(egui::vec2(CELL_PAD, 0.0)), text);
+                            if std::mem::take(&mut edit.focus) {
+                                focus_all(&resp, &edit.field.text);
                             }
+                            if resp.lost_focus() {
+                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                    cancel = true;
+                                } else {
+                                    commit = true;
+                                }
+                            }
+                            continue;
                         }
-                    });
+                        let text = cell_text(feature.attributes.get(&field.name));
+                        let text = group_digits(&text).unwrap_or(text);
+                        let name = cell_name(&field.name, uuid);
+                        let resp = ui.interact(rect, ui.id().with(&name), egui::Sense::click());
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, &name)
+                        });
+                        let (at, align) = cell_at(rect, field.kind);
+                        let clip = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                        clip.text(at, align, text, theme::body(), theme::text_color());
+                        if resp.clicked() {
+                            let m = ui.input(|i| i.modifiers);
+                            let kind = if m.command {
+                                CellTap::Toggle
+                            } else if m.shift {
+                                CellTap::Range
+                            } else {
+                                CellTap::Plain
+                            };
+                            tap = Some((uuid, field.name.clone(), kind));
+                        }
+                    }
                 }
             });
         });
@@ -669,4 +809,18 @@ pub fn scroll_index(
 ) -> Option<usize> {
     let uuid = table.scroll_to?;
     rows.iter().position(|&i| layer.features[i].uuid() == uuid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_digits;
+
+    #[test]
+    fn a_number_of_five_digits_or_more_has_separators() {
+        assert_eq!(group_digits("1234567").as_deref(), Some("1,234,567"));
+        assert_eq!(group_digits("-98765.25").as_deref(), Some("-98,765.25"));
+        assert_eq!(group_digits("1044"), None);
+        assert_eq!(group_digits("Aldmere"), None);
+        assert_eq!(group_digits("12a45"), None);
+    }
 }

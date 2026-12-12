@@ -14,7 +14,7 @@ use super::icons::Icon;
 use super::number::Number;
 use super::stops;
 use super::theme;
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls, panel_row};
 use super::{Page, Panel};
 use super::{list, motion};
 use crate::areas::{FrameBins, FrameKey};
@@ -200,8 +200,13 @@ pub const STOP_CARD: &str = "pad-stop";
 pub fn heading(ui: &mut egui::Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADING), Sense::hover());
     let at = pos2(rect.left(), rect.bottom() - 8.0);
-    ui.painter()
-        .text(at, Align2::LEFT_BOTTOM, text, theme::title(), theme::TEXT);
+    ui.painter().text(
+        at,
+        Align2::LEFT_BOTTOM,
+        text,
+        theme::title(),
+        theme::text_color(),
+    );
 }
 
 /// The unit row. A height layer has no unit row, because its unit cannot
@@ -265,7 +270,7 @@ pub fn style(
     ui.add_space(8.0);
     let strip = ui
         .scope(|ui| {
-            ui.visuals_mut().override_text_color = Some(theme::MUTE);
+            ui.visuals_mut().override_text_color = Some(theme::mute());
             let m = &gradient::PAD;
             gradient::strip(ui, controls, COLOR_STOPS, m, bands, display, &unit, shown)
         })
@@ -973,7 +978,7 @@ pub fn note(ui: &mut egui::Ui, text: &str) {
     ui.add_space(6.0);
     let text = egui::RichText::new(text)
         .font(theme::small())
-        .color(theme::MUTE);
+        .color(theme::mute());
     ui.add(egui::Label::new(text).wrap());
     ui.add_space(6.0);
 }
@@ -1034,7 +1039,7 @@ pub fn band_card(
         (false, false, true) => 7.0,
         (false, false, false) => 8.0,
     };
-    let guess = PANEL_ROW * rows + 196.0 + 16.0;
+    let guess = panel_row() * rows + 196.0 + 16.0;
     let height = state.pad.style.height.unwrap_or(guess) + 2.0 * CARD_PAD;
     let spring = egui::Id::new("pad-stop-height");
     if new {
@@ -1156,7 +1161,7 @@ struct Card<'a> {
 /// A row with a back button named for `back` and the title `title`.
 /// Returns true if the user tapped the button.
 fn back_row(ui: &mut egui::Ui, controls: &mut Controls, back: &str, title: &str) -> bool {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let button = Rect::from_min_size(
         pos2(row.left() - 8.0, row.center().y - TOUCH / 2.0),
         vec2(TOUCH, TOUCH),
@@ -1164,8 +1169,13 @@ fn back_row(ui: &mut egui::Ui, controls: &mut Controls, back: &str, title: &str)
     let name = format!("Back to {back}");
     let tap = widgets::icon_button_at(ui, controls, button, &name, Icon::Back, false, true);
     let at = pos2(button.right() + 4.0, row.center().y);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, title, theme::title(), theme::TEXT);
+    ui.painter().text(
+        at,
+        Align2::LEFT_CENTER,
+        title,
+        theme::title(),
+        theme::text_color(),
+    );
     tap.clicked()
 }
 
@@ -1229,7 +1239,7 @@ fn groups(
 /// The row that removes the stops of the selected bands. Returns true if
 /// the user tapped it.
 fn remove_row(ui: &mut egui::Ui, controls: &mut Controls, name: &str) -> bool {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (row, _) = widgets::row_rect(ui);
     let resp = widgets::tap_area(ui, controls, row, name, true);
     if resp.is_pointer_button_down_on() {
         let back = row.shrink(widgets::HIGHLIGHT_INSET);
@@ -1238,7 +1248,7 @@ fn remove_row(ui: &mut egui::Ui, controls: &mut Controls, name: &str) -> bool {
     }
     let at = pos2(row.left(), row.center().y);
     ui.painter()
-        .text(at, Align2::LEFT_CENTER, name, theme::body(), theme::WARN);
+        .text(at, Align2::LEFT_CENTER, name, theme::body(), theme::warn());
     resp.clicked()
 }
 
@@ -1494,8 +1504,8 @@ pub fn reset_card(
         .is_some_and(crate::ui::is_height);
     let font = theme::body();
     let wrap = CARD_WIDTH - 2.0 * CARD_PAD;
-    let text = ctx.fonts_mut(|f| f.layout(RESET_TEXT.to_owned(), font, theme::MUTE, wrap));
-    let size = text.size().y + 12.0 + PANEL_ROW + 2.0 * CARD_PAD;
+    let text = ctx.fonts_mut(|f| f.layout(RESET_TEXT.to_owned(), font, theme::mute(), wrap));
+    let size = text.size().y + 12.0 + panel_row() + 2.0 * CARD_PAD;
     let at = pos2(row.left() + 40.0, row.center().y);
     let (rect, origin) = place(rects, panel, at, row, size);
     if pressed_outside(ctx, rect, row) {
@@ -1516,9 +1526,9 @@ pub fn reset_card(
         let ui = &mut ui;
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let (place, _) = ui.allocate_exact_size(text.size(), Sense::hover());
-        ui.painter().galley(place.min, text, theme::MUTE);
+        ui.painter().galley(place.min, text, theme::mute());
         ui.add_space(12.0);
-        reset = widgets::button_row_in(ui, controls, RESET, true, theme::WARN).clicked();
+        reset = widgets::button_row_in(ui, controls, RESET, true, theme::warn()).clicked();
     });
     if !reset {
         return;
@@ -1662,7 +1672,7 @@ pub fn ramp_card(
     };
     let name = &ramp.name;
     let text = format!("{name} · {colors} colors");
-    let row_height = PANEL_ROW + 8.0;
+    let row_height = panel_row() + 8.0;
     let choices = u8::from(split)
         + u8::from(scoped)
         + u8::from(raster)
@@ -1671,17 +1681,17 @@ pub fn ramp_card(
     let choice = f32::from(choices) * row_height;
     let font = theme::body();
     let wrap = CARD_WIDTH - 2.0 * CARD_PAD;
-    let text = ctx.fonts_mut(|f| f.layout(text, font, theme::MUTE, wrap));
+    let text = ctx.fonts_mut(|f| f.layout(text, font, theme::mute(), wrap));
     let rows = 1
         + usize::from(other.is_some())
         + usize::from(count.is_some())
         + usize::from(spacing.is_some());
     // The slider of the balance has the names of its ends below it.
     let balance = match spacing {
-        Some(_) => PANEL_ROW + widgets::TICK_NAMES,
+        Some(_) => panel_row() + widgets::TICK_NAMES,
         None => 0.0,
     };
-    let size = text.size().y + 12.0 + choice + rows as f32 * PANEL_ROW + balance + 2.0 * CARD_PAD;
+    let size = text.size().y + 12.0 + choice + rows as f32 * panel_row() + balance + 2.0 * CARD_PAD;
     let at = pos2(row.left() + 40.0, row.center().y);
     let (rect, origin) = place(rects, panel, at, row, size);
     let touched = ctx
@@ -1716,10 +1726,10 @@ pub fn ramp_card(
         let ui = &mut ui;
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let (place, _) = ui.allocate_exact_size(text.size(), Sense::hover());
-        ui.painter().galley(place.min, text, theme::MUTE);
+        ui.painter().galley(place.min, text, theme::mute());
         ui.add_space(12.0);
         if scoped {
-            let (row, _) = ui.allocate_exact_size(vec2(inner.width(), PANEL_ROW), Sense::hover());
+            let (row, _) = ui.allocate_exact_size(vec2(inner.width(), panel_row()), Sense::hover());
             let field = Rect::from_center_size(row.center(), vec2(row.width(), TOUCH));
             let active = Some(usize::from(all));
             let enabled = |i: usize| i == 1 || known.is_some();
@@ -1771,11 +1781,11 @@ pub fn ramp_card(
         }
         let (name, choice) = &button;
         let on = !(none && matches!(choice, RampChoice::Apply(_)));
-        if widgets::button_row_in(ui, controls, name, on, theme::ACCENT).clicked() {
+        if widgets::button_row_in(ui, controls, name, on, theme::accent()).clicked() {
             chosen = Some(*choice);
         }
         if let Some((name, choice)) = other
-            && widgets::button_row_in(ui, controls, name, true, theme::TEXT).clicked()
+            && widgets::button_row_in(ui, controls, name, true, theme::text_color()).clicked()
         {
             chosen = Some(choice);
         }
@@ -1883,7 +1893,7 @@ pub fn labels_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contr
             let label = &ramp.labels[i];
             if ramp.built_in {
                 let at = pos2(field.left() + 12.0, field.center().y);
-                let (font, color) = (theme::body(), theme::TEXT);
+                let (font, color) = (theme::body(), theme::text_color());
                 cell.painter
                     .text(at, Align2::LEFT_CENTER, label, font, color);
                 return None;

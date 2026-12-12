@@ -66,7 +66,7 @@ pub fn summary(state: &AppState, b: &FrameBreak) -> String {
 }
 
 /// The Frame break row of the Frame tab, which opens the Frame break page.
-pub(super) fn row(
+pub(crate) fn row(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -193,7 +193,7 @@ fn layer_rows(
 
 fn hint(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
-    ui.label(egui::RichText::new(text).color(theme::MUTE));
+    ui.label(egui::RichText::new(text).color(theme::mute()));
     ui.add_space(4.0);
 }
 

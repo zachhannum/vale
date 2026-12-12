@@ -7,7 +7,7 @@ use super::collection::SEARCH_COLLECTIONS;
 use super::geometry::TOUCH;
 use super::icons::{self, Icon};
 use super::theme;
-use super::widgets::{self, Controls, PANEL_ROW};
+use super::widgets::{self, Controls, panel_row};
 use crate::ui::AppState;
 use crate::ui::collection_choice::CollectionChoice;
 
@@ -35,7 +35,7 @@ pub fn picker_height(project: &Project) -> f32 {
     let rows = 1 + project.collections().len();
     // The search field has a space above it and below it, and the rows
     // have a space above them.
-    8.0 + TOUCH + 4.0 + 4.0 + rows as f32 * PANEL_ROW
+    8.0 + TOUCH + 4.0 + 4.0 + rows as f32 * panel_row()
 }
 
 /// The name of the row of a collection in the picker.
@@ -88,7 +88,7 @@ pub fn picker(
     ui.add_space(4.0);
 
     let new = matches!(choice, Some(CollectionChoice::New(_)));
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (rect, _) = widgets::row_rect(ui);
     let left = rect.left() + TEXT_X + widgets::text_width(ui, NEW_COLLECTION_ROW, theme::body());
     let field = Rect::from_min_max(pos2(left + 12.0, rect.top()), rect.max);
     let label = Rect::from_min_max(rect.min, pos2(field.left(), rect.bottom()));
@@ -104,10 +104,14 @@ pub fn picker(
     );
     let mark = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(18.0, 18.0));
     if new {
-        icons::paint(ui.painter(), mark, Icon::Tick, 18.0, theme::ACCENT);
+        icons::paint(ui.painter(), mark, Icon::Tick, 18.0, theme::accent());
     }
     let at = pos2(rect.left() + TEXT_X, rect.center().y);
-    let color = if new { theme::TEXT } else { theme::MUTE };
+    let color = if new {
+        theme::text_color()
+    } else {
+        theme::mute()
+    };
     (ui.painter()).text(
         at,
         Align2::LEFT_CENTER,

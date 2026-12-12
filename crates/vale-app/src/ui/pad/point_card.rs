@@ -6,7 +6,7 @@ use eframe::egui::{self, Align2, Order, Rect, Sense, pos2, vec2};
 
 use super::geometry::{GAP, MARGIN, PAD, ROW, Rects, TOUCH};
 use super::theme;
-use super::widgets::{self, BODY_PAD, Controls, PANEL_ROW};
+use super::widgets::{self, BODY_PAD, Controls, panel_row};
 use crate::ui::new_feature::keyboard_top;
 use crate::ui::{AppState, select};
 
@@ -54,7 +54,7 @@ pub fn show(
     // Before the first frame of the card, the height comes from the count
     // of the fields.
     let fields = state.selection_form.as_ref().map_or(0, |f| f.fields.len());
-    let guess = ROW + fields as f32 * (PANEL_ROW + 6.0) + 10.0;
+    let guess = ROW + fields as f32 * (panel_row() + 6.0) + 10.0;
     let bottom = rects
         .panel_bottom
         .min(keyboard_top(rects.screen) - POINT_ROOM);
@@ -78,7 +78,7 @@ pub fn show(
         let font = theme::body();
         let galley = ui
             .painter()
-            .layout_no_wrap(CANCEL.into(), font.clone(), theme::ACCENT);
+            .layout_no_wrap(CANCEL.into(), font.clone(), theme::accent());
         let width = (galley.size().x + 2.0 * GAP).max(TOUCH);
         let cancel_rect = Rect::from_min_max(
             pos2(add_resp.rect.left() - width, row.center().y - TOUCH / 2.0),
@@ -87,7 +87,7 @@ pub fn show(
         cancel = widgets::tap_area(ui, controls, cancel_rect, CANCEL, true).clicked();
         let at = cancel_rect.center();
         let painter = ui.painter();
-        painter.text(at, Align2::CENTER_CENTER, CANCEL, font, theme::ACCENT);
+        painter.text(at, Align2::CENTER_CENTER, CANCEL, font, theme::accent());
         let text_left = row.left() + BODY_PAD;
         let clip = Rect::from_min_max(
             pos2(text_left, row.top()),
@@ -99,7 +99,7 @@ pub fn show(
             Align2::LEFT_CENTER,
             &name,
             theme::title(),
-            theme::TEXT,
+            theme::text_color(),
         );
 
         let most = (rect.bottom() - ui.cursor().top()).max(0.0);

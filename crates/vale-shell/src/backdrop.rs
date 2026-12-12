@@ -5,7 +5,7 @@
 //! second copy a light blur. Then each card draws the blurred copy through
 //! its glass, and clear glass draws the sharp copy.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
@@ -17,6 +17,33 @@ use crate::compile::{Compiled, render_pipeline};
 pub const BLUR_POINTS: f32 = 3.0;
 /// The largest number of cards in one frame.
 const MAX_CARDS: usize = 64;
+
+/// The band of grey of the glass: its floor and its range. A dark theme
+/// uses it.
+pub const DARK_TONE: [f32; 2] = [0.16, 0.19];
+/// The band of grey of the glass in a light theme.
+pub const LIGHT_TONE: [f32; 2] = [0.82, 0.14];
+
+/// The band of the glass, as the bits of two `f32` values.
+static TONE: AtomicU64 = AtomicU64::new(tone_bits(DARK_TONE));
+
+const fn tone_bits(tone: [f32; 2]) -> u64 {
+    ((tone[0].to_bits() as u64) << 32) | tone[1].to_bits() as u64
+}
+
+/// Sets the band of grey that the glass maps the canvas into.
+pub fn set_tone(tone: [f32; 2]) {
+    TONE.store(tone_bits(tone), Ordering::Relaxed);
+}
+
+/// The band of grey that the glass maps the canvas into.
+pub fn tone() -> [f32; 2] {
+    let bits = TONE.load(Ordering::Relaxed);
+    [
+        f32::from_bits((bits >> 32) as u32),
+        f32::from_bits(bits as u32),
+    ]
+}
 
 /// The values that the shader reads. The layout matches `backdrop.wgsl`.
 #[repr(C)]
@@ -64,6 +91,7 @@ struct Pipelines {
 /// What the hook changes in a frame.
 struct State {
     pixels_per_point: f32,
+    tone: [f32; 2],
     targets: Option<Targets>,
     /// True when the copies hold this frame.
     captured: bool,
@@ -242,6 +270,7 @@ impl Backdrop {
             globals,
             state: Mutex::new(State {
                 pixels_per_point: 1.0,
+                tone: DARK_TONE,
                 targets: None,
                 captured: false,
             }),
@@ -347,10 +376,12 @@ impl Shared {
     ) {
         let size = size.map(|s| s.max(1));
         let same = state.targets.as_ref().is_some_and(|t| t.size == size);
-        if same && state.pixels_per_point == pixels_per_point {
+        let tone = tone();
+        if same && state.pixels_per_point == pixels_per_point && state.tone == tone {
             return;
         }
         state.pixels_per_point = pixels_per_point;
+        state.tone = tone;
         if !same {
             state.targets = Some(self.targets(device, size));
         }
@@ -364,7 +395,7 @@ impl Shared {
             let globals = Globals {
                 canvas: [0.0, 0.0, width, height],
                 copy: [width, height, direction[0], direction[1]],
-                blur: [sigma, 0.0, 0.0, 0.0],
+                blur: [sigma, tone[0], tone[1], 0.0],
             };
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&globals));
         }
@@ -574,5 +605,26 @@ impl egui_wgpu::CallbackTrait for CardCallback {
         pass.set_bind_group(0, &targets.from_blur, &[]);
         pass.set_vertex_buffer(0, backdrop.card_buffer.slice(..));
         pass.draw(0..3, index..index + 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_band_of_the_glass_keeps_its_values() {
+        assert_eq!(DARK_TONE, [0.16, 0.19]);
+        assert_eq!(LIGHT_TONE, [0.82, 0.14]);
+        let bits = tone_bits(LIGHT_TONE);
+        assert_eq!(f32::from_bits((bits >> 32) as u32), 0.82);
+        assert_eq!(f32::from_bits(bits as u32), 0.14);
+    }
+
+    #[test]
+    fn the_shader_reads_the_band_from_the_globals() {
+        let shader = include_str!("backdrop.wgsl");
+        assert!(shader.contains("g.blur.y + g.blur.z * color"));
+        assert!(!shader.contains("const FLOOR"));
     }
 }

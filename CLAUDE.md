@@ -15,7 +15,7 @@ The labeling prototype is done. The `vale-labeler` library labels points and lin
 cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/world.png
 ```
 
-An app prototype also exists. It is a vertical slice through phases 2, 4, 6, 8, and 9, ahead of the phase order. None of those phases is done. The first start opens on a start screen that lists the projects, and a later start opens the project of the last run. A project opens on the globe workspace, and the workspace switch opens the Atlas workspace, with the pages and the map frames. The globe workspace has a list of the layers, and the globe draws the vector layers. This command opens the window:
+An app prototype also exists. It is a vertical slice through phases 2, 4, 6, 8, and 9, ahead of the phase order. None of those phases is done. The first start opens on a start screen that lists the projects, and a later start opens the project of the last run. A project opens on the globe workspace, and the workspace switch opens the Atlas workspace, with the pages and the map frames. The globe workspace has a list of the layers, and the globe draws the vector layers. On the desktop, the app opens in the desktop layout of `docs/DESIGN.md`. The flag `--layout` chooses `desktop`, `plain`, or `pad`, `--theme` chooses `stone` or `fog`, and `--platform` chooses `mac`, `win`, or `linux`. This command opens the window:
 
 ```sh
 cargo run --release -p vale-app
@@ -25,6 +25,12 @@ This command renders the full UI to a PNG without a window:
 
 ```sh
 cargo run --release -p vale-app -- --screenshot target/app/ui.png --size 1440x900 --report
+```
+
+This command renders the desktop layout in the Stone theme:
+
+```sh
+cargo run --release -p vale-app -- --screenshot target/app/desk.png --size 1440x900 --theme stone
 ```
 
 This command renders the iPad layout of the globe workspace to a PNG:

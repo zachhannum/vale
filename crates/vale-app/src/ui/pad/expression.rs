@@ -67,8 +67,8 @@ pub fn chip_name(label: &str) -> String {
 /// message of the parser in the warning color. No line for blank text.
 pub fn line(ui: &mut egui::Ui, help: &ExprHelp, text: &str, kind: ExprKind) {
     let (text, color) = match help.line(text, kind) {
-        Some(Line::Preview(result)) => (result, theme::MUTE),
-        Some(Line::Error(message)) => (message, theme::WARN),
+        Some(Line::Preview(result)) => (result, theme::mute()),
+        Some(Line::Error(message)) => (message, theme::warn()),
         None => return,
     };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), LINE), Sense::hover());

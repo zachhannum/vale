@@ -5,7 +5,7 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Response, Se
 use eframe::egui_wgpu::wgpu;
 
 use super::icons::{self, Icon};
-use super::metrics::{PAD, TOUCH};
+use super::metrics::{self, Density, PAD, touch};
 use super::{motion, theme};
 use crate::backdrop::{card_shape, clear_shape, marker, paint_rect};
 
@@ -24,8 +24,127 @@ const SEGMENT_PAD: f32 = 14.0;
 
 pub const ICON: f32 = 22.0;
 
+/// The size of the icon of a tool cell at the density.
+pub fn icon_size() -> f32 {
+    match metrics::density() {
+        Density::Pad => ICON,
+        Density::Desk => 16.0,
+    }
+}
+
 /// The height of a row in a panel.
 pub const PANEL_ROW: f32 = 48.0;
+
+/// The height of a row in a panel at the density.
+pub fn panel_row() -> f32 {
+    match metrics::density() {
+        Density::Pad => PANEL_ROW,
+        Density::Desk => DESK_ROW,
+    }
+}
+
+/// The height of a row of a panel in the desktop layout.
+pub const DESK_ROW: f32 = 34.0;
+
+/// The height of a slider row in a panel at the density.
+pub fn slider_height() -> f32 {
+    match metrics::density() {
+        Density::Pad => PANEL_ROW,
+        Density::Desk => 36.0,
+    }
+}
+
+/// The color of the label of a row with a control: muted in the desktop
+/// layout, and the text color on the iPad.
+pub fn row_label_color() -> Color32 {
+    match metrics::density() {
+        Density::Pad => theme::text_color(),
+        Density::Desk => theme::mute(),
+    }
+}
+
+/// The space between two groups of rows in the desktop layout.
+pub const GROUP_GAP: f32 = 10.0;
+
+/// The rows of a panel since `begin_groups`, and the layer that draws them.
+#[derive(Clone, Default)]
+struct Groups {
+    layer: Option<egui::LayerId>,
+    rows: Vec<Rect>,
+}
+
+fn groups_id() -> egui::Id {
+    egui::Id::new("pad_groups")
+}
+
+/// Starts to collect the rows that the layer of `ui` draws, for the cards
+/// of `end_groups`.
+pub fn begin_groups(ui: &egui::Ui) {
+    let groups = Groups {
+        layer: Some(ui.layer_id()),
+        rows: Vec::new(),
+    };
+    ui.ctx().data_mut(|d| d.insert_temp(groups_id(), groups));
+}
+
+/// Adds a row to the groups, if `begin_groups` collects the rows of its
+/// layer.
+pub fn note_row(ui: &egui::Ui, rect: Rect) {
+    ui.ctx().data_mut(|d| {
+        let groups = d.get_temp_mut_or_default::<Groups>(groups_id());
+        if groups.layer == Some(ui.layer_id()) {
+            groups.rows.push(rect);
+        }
+    });
+}
+
+/// Stops to collect the rows, and returns each group: the rows that touch,
+/// one below the other.
+pub fn end_groups(ctx: &egui::Context) -> Vec<Vec<Rect>> {
+    let groups = ctx.data_mut(|d| d.remove_temp::<Groups>(groups_id()));
+    let mut out: Vec<Vec<Rect>> = Vec::new();
+    for row in groups.map(|g| g.rows).unwrap_or_default() {
+        match out.last_mut() {
+            Some(last)
+                if last
+                    .last()
+                    .is_some_and(|r| (row.top() - r.bottom()).abs() < 1.0) =>
+            {
+                last.push(row);
+            }
+            _ => out.push(vec![row]),
+        }
+    }
+    out
+}
+
+/// Ends a group of rows: a gap in the desktop layout, and nothing on the
+/// iPad.
+pub fn group_break(ui: &mut egui::Ui) {
+    if metrics::density() == Density::Desk {
+        ui.add_space(GROUP_GAP);
+    }
+}
+
+/// Allocates a row of a panel the width of `ui`, and adds it to the groups.
+pub fn row_rect(ui: &mut egui::Ui) -> (Rect, Response) {
+    row_rect_of(ui, panel_row())
+}
+
+/// Allocates a row `height` high, and adds it to the groups.
+pub fn row_rect_of(ui: &mut egui::Ui, height: f32) -> (Rect, Response) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    note_row(ui, rect);
+    (rect, resp)
+}
+
+/// The height of a row of a list, such as the layers, at the density.
+pub fn list_row() -> f32 {
+    match metrics::density() {
+        Density::Pad => PANEL_ROW,
+        Density::Desk => metrics::row(),
+    }
+}
 
 /// The size of the thumb of a switch and of a slider.
 pub const THUMB: f32 = 26.0;
@@ -36,7 +155,7 @@ pub const BODY_PAD: f32 = 16.0;
 pub fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_owned(), font, theme::TEXT);
+        .layout_no_wrap(text.to_owned(), font, theme::text_color());
     galley.size().x.ceil()
 }
 
@@ -78,7 +197,7 @@ pub fn hit(
 pub fn push(ui: &egui::Ui, controls: &mut Controls, rect: Rect, name: &str) {
     let whole = rect;
     let rect = rect.intersect(ui.clip_rect());
-    let cut = |whole: f32, part: f32| part < TOUCH.min(whole);
+    let cut = |whole: f32, part: f32| part < touch().min(whole);
     let cut = cut(whole.width(), rect.width()) || cut(whole.height(), rect.height());
     if rect.is_positive() && !cut {
         controls.push(Control {
@@ -287,7 +406,11 @@ pub fn icon_button_at(
     );
     let start = press_start(ui);
     fill(ui, rect, &resp, active);
-    let color = if active { theme::TEXT } else { theme::MUTE };
+    let color = if active {
+        theme::text_color()
+    } else {
+        theme::mute()
+    };
     icons::paint(ui.painter(), rect, icon, ICON, fade(color, enabled));
     press_end(ui, &resp, start);
     resp
@@ -297,7 +420,7 @@ pub fn icon_button_at(
 pub fn segments_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
     let widths = labels
         .iter()
-        .map(|label| (text_width(ui, label, theme::body()) + 2.0 * SEGMENT_PAD).max(TOUCH));
+        .map(|label| (text_width(ui, label, theme::body()) + 2.0 * SEGMENT_PAD).max(touch()));
     widths.sum::<f32>() + 2.0 * PAD
 }
 
@@ -314,8 +437,8 @@ pub fn segments(
     let rects: Vec<Rect> = items
         .iter()
         .map(|&(label, _)| {
-            let width = (text_width(ui, label, theme::body()) + 2.0 * SEGMENT_PAD).max(TOUCH);
-            let rect = Rect::from_min_size(pos2(left, card.top() + PAD), vec2(width, TOUCH));
+            let width = (text_width(ui, label, theme::body()) + 2.0 * SEGMENT_PAD).max(touch());
+            let rect = Rect::from_min_size(pos2(left, card.top() + PAD), vec2(width, touch()));
             left += width;
             rect
         })
@@ -517,7 +640,14 @@ pub fn segment_control(
         }
         // The label below the thumb is bright, also during a drag.
         let on = target == Some(i);
-        let mut color = fade(if on { theme::TEXT } else { theme::MUTE }, s.enabled);
+        let mut color = fade(
+            if on {
+                theme::text_color()
+            } else {
+                theme::mute()
+            },
+            s.enabled,
+        );
         if !on && resp.is_pointer_button_down_on() {
             color = color.gamma_multiply(0.5);
         }
@@ -534,7 +664,10 @@ pub fn segment_control(
 
 /// The font of a small segmented control.
 fn small_segment_font() -> egui::FontId {
-    theme::font(13.0)
+    match metrics::density() {
+        Density::Pad => theme::font(13.0),
+        Density::Desk => theme::font(12.0),
+    }
 }
 
 /// The padding of the track of a small segmented control.
@@ -570,11 +703,15 @@ pub fn segment_row(
     (label, labels, names): (&str, &[&str], &[&str]),
     active: usize,
 ) -> Option<usize> {
-    let size = vec2(ui.available_width(), PANEL_ROW);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, _) = row_rect(ui);
     let at = pos2(rect.left(), rect.center().y);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::TEXT);
+    ui.painter().text(
+        at,
+        Align2::LEFT_CENTER,
+        label,
+        theme::body(),
+        theme::text_color(),
+    );
     let w = small_segments_width(ui, labels);
     let seg = Rect::from_min_size(
         pos2(rect.right() - w, rect.center().y - 18.0),
@@ -616,7 +753,7 @@ pub fn small_segments_named(
             name: names.get(i).unwrap_or(label),
             touch: Rect::from_center_size(
                 item.center(),
-                vec2(item.width(), item.height().max(TOUCH)),
+                vec2(item.width(), item.height().max(touch())),
             ),
             thumb: item,
             enabled: true,
@@ -654,11 +791,16 @@ pub fn menu_button(
             .rect_filled(rect, theme::capsule(rect), theme::raise());
     }
     let at = pos2(rect.left() + 18.0, rect.center().y);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, text, theme::body(), theme::TEXT);
+    ui.painter().text(
+        at,
+        Align2::LEFT_CENTER,
+        text,
+        theme::body(),
+        theme::text_color(),
+    );
     let chevron =
         Rect::from_center_size(pos2(rect.right() - 21.0, rect.center().y), vec2(18.0, 18.0));
-    icons::paint(ui.painter(), chevron, Icon::Down, 18.0, theme::MUTE);
+    icons::paint(ui.painter(), chevron, Icon::Down, 18.0, theme::mute());
     resp
 }
 
@@ -685,7 +827,7 @@ pub fn text_row_as(
     selected: bool,
     enabled: bool,
 ) -> Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (rect, _) = row_rect(ui);
     let resp = hit(
         ui,
         controls,
@@ -703,7 +845,7 @@ pub fn text_row_as(
         );
     }
     let at = pos2(rect.left() + indent, rect.center().y);
-    let color = fade(theme::TEXT, enabled);
+    let color = fade(theme::text_color(), enabled);
     ui.painter()
         .text(at, Align2::LEFT_CENTER, text, theme::body(), color);
     resp
@@ -753,15 +895,15 @@ pub fn accent_button_in(
 ) -> Response {
     let width = text_width(ui, name, theme::body()) + 2.0 * 18.0;
     let rect = Rect::from_min_max(
-        pos2(right.x - width, right.y - TOUCH / 2.0),
-        pos2(right.x, right.y + TOUCH / 2.0),
+        pos2(right.x - width, right.y - touch() / 2.0),
+        pos2(right.x, right.y + touch() / 2.0),
     );
     let resp = hit(ui, controls, rect, name, Sense::click(), enabled, None);
     let start = press_start(ui);
     let (color, text) = match (enabled, resp.is_pointer_button_down_on()) {
-        (false, _) => (theme::raise(), fade(theme::MUTE, false)),
-        (true, true) => (theme::ACCENT, theme::ON_ACCENT),
-        (true, false) => (theme::ACCENT.gamma_multiply(0.8), theme::ON_ACCENT),
+        (false, _) => (theme::raise(), fade(theme::mute(), false)),
+        (true, true) => (theme::accent(), theme::on_accent()),
+        (true, false) => (theme::accent().gamma_multiply(0.8), theme::on_accent()),
     };
     let back = rect.shrink(HIGHLIGHT_INSET);
     ui.painter().rect_filled(back, theme::capsule(back), color);
@@ -790,17 +932,17 @@ pub fn accent_row(
     name: &str,
     enabled: bool,
 ) -> Response {
-    button_row_in(ui, controls, name, enabled, theme::ACCENT)
+    button_row_in(ui, controls, name, enabled, theme::accent())
 }
 
 /// The color of a text on `fill`.
 pub fn on_fill(fill: Color32) -> Color32 {
-    if fill == theme::ACCENT {
-        theme::ON_ACCENT
+    if fill == theme::accent() {
+        theme::on_accent()
     } else if fill == theme::raise() {
-        theme::TEXT
+        theme::text_color()
     } else {
-        theme::CANVAS
+        theme::canvas()
     }
 }
 
@@ -812,7 +954,7 @@ pub fn button_row_in(
     enabled: bool,
     fill: Color32,
 ) -> Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let (rect, _) = row_rect(ui);
     let resp = hit(ui, controls, rect, name, Sense::click(), enabled, None);
     let start = press_start(ui);
     let back = rect.shrink(HIGHLIGHT_INSET);
@@ -1217,8 +1359,7 @@ pub fn switch_row_enabled(
     on: &mut bool,
     enabled: bool,
 ) -> bool {
-    let size = vec2(ui.available_width(), PANEL_ROW);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, _) = row_rect(ui);
     let resp = hit(ui, controls, rect, name, Sense::click(), enabled, Some(*on));
     let changed = resp.clicked();
     if changed {
@@ -1231,23 +1372,38 @@ pub fn switch_row_enabled(
     }
     paint_switch(&track, resp.id, pos2(rect.right(), y), *on);
     let at = pos2(rect.left(), y);
-    let color = fade(theme::TEXT, enabled);
+    let color = fade(row_label_color(), enabled);
     ui.painter()
         .text(at, Align2::LEFT_CENTER, label, theme::body(), color);
     changed
 }
 
-/// The width of the track of a switch.
+/// The width of the track of a switch on the iPad.
 pub const SWITCH_WIDTH: f32 = SWITCH.x;
+
+/// The size of the track of a switch in the desktop layout.
+const DESK_SWITCH: egui::Vec2 = vec2(26.0, 15.0);
+
+/// The size of the track of a switch at the density.
+pub fn switch_size() -> egui::Vec2 {
+    match metrics::density() {
+        Density::Pad => SWITCH,
+        Density::Desk => DESK_SWITCH,
+    }
+}
 
 /// The track and the thumb of a switch, with the middle of its right edge
 /// at `right`. The thumb of the switch `id` slides on a spring.
 pub fn paint_switch(ui: &egui::Ui, id: egui::Id, right: Pos2, on: bool) {
     let y = right.y;
+    let t = motion::toggle(ui.ctx(), id.with("switch"), on);
+    if metrics::density() == Density::Desk {
+        paint_desk_switch(ui, right, t);
+        return;
+    }
     let track = Rect::from_min_size(pos2(right.x - SWITCH.x, y - SWITCH.y / 2.0), SWITCH);
     let reach = (SWITCH.x - SWITCH.y) / 2.0;
-    let t = motion::toggle(ui.ctx(), id.with("switch"), on);
-    let color = theme::raise().lerp_to_gamma(theme::ACCENT, t.clamp(0.0, 1.0));
+    let color = theme::raise().lerp_to_gamma(theme::accent(), t.clamp(0.0, 1.0));
     let x = track.center().x - reach + 2.0 * reach * t;
     let painter = ui.painter();
     painter.rect_filled(track, SWITCH.y / 2.0, theme::track());
@@ -1257,7 +1413,25 @@ pub fn paint_switch(ui: &egui::Ui, id: egui::Id, right: Pos2, on: bool) {
         THUMB / 2.0 + 1.0,
         Color32::from_black_alpha(70),
     );
-    painter.circle_filled(pos2(x, y), THUMB / 2.0, theme::TEXT);
+    painter.circle_filled(pos2(x, y), THUMB / 2.0, theme::text_color());
+}
+
+/// The small switch of the desktop layout: a muted thumb on the track
+/// while off, and a thumb in the color on the accent while on. `t` runs
+/// from 0 (off) to 1 (on).
+fn paint_desk_switch(ui: &egui::Ui, right: Pos2, t: f32) {
+    let size = DESK_SWITCH;
+    let track = Rect::from_min_size(pos2(right.x - size.x, right.y - size.y / 2.0), size);
+    let thumb = size.y - 4.0;
+    let reach = (size.x - size.y) / 2.0;
+    let t = t.clamp(0.0, 1.0);
+    let x = track.center().x - reach + 2.0 * reach * t;
+    let painter = ui.painter();
+    let radius = size.y / 2.0;
+    painter.rect_filled(track, radius, theme::track());
+    painter.rect_filled(track, radius, theme::accent().gamma_multiply(t));
+    let knob = theme::mute().lerp_to_gamma(theme::on_accent(), t);
+    painter.circle_filled(pos2(x, right.y), thumb / 2.0, knob);
 }
 
 #[cfg(test)]
