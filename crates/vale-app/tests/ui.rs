@@ -3809,6 +3809,22 @@ fn the_desktop_collection_menu_shows_a_map_on_the_globe() {
     assert_eq!(h.state().globe_map, None);
     assert_eq!(h.state().doc.project.globe_collections(), before);
     assert!(h.query_by_label(CLOSE_MAP).is_none());
+    // A click on the row of the map on the globe also closes it.
+    let click_map = |h: &mut Harness<'static, AppState>| {
+        for menu in [LAYERS_MENU, COLLECTION_MENU] {
+            if h.query_by_label(menu).is_some() && h.query_by_label(&map_row("Isles")).is_none() {
+                h.get_by_label(menu).click();
+                h.run_steps(2);
+            }
+        }
+        h.get_by_label(&map_row("Isles")).click();
+        h.run_steps(2);
+    };
+    click_map(&mut h);
+    assert_eq!(h.state().globe_map, Some(isles));
+    click_map(&mut h);
+    assert_eq!(h.state().globe_map, None);
+    assert_eq!(h.state().doc.project.globe_collections(), before);
 }
 
 #[test]

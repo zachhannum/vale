@@ -24475,6 +24475,7 @@ fn the_maps_side_lists_each_map_and_shows_a_map_on_the_globe() {
             );
         }
         assert!(control(&h, CLOSE_MAP).is_none(), "{what}");
+        let before = h.state().doc.project.globe_collections().to_vec();
 
         tap(&mut h, &map_row("Isles"));
         assert_eq!(h.state().globe_map, Some(isles), "{what}");
@@ -24489,6 +24490,12 @@ fn the_maps_side_lists_each_map_and_shows_a_map_on_the_globe() {
         tap(&mut h, &map_row(&names[0]));
         assert_eq!(h.state().globe_map, Some(first), "{what}");
         assert!(h.state().globe.extent.is_some(), "{what}");
+
+        // A tap on the map on the globe closes it and puts back the checks.
+        tap(&mut h, &map_row(&names[0]));
+        assert_eq!(h.state().globe_map, None, "{what}");
+        assert!(h.state().globe.extent.is_none(), "{what}");
+        assert_eq!(h.state().doc.project.globe_collections(), before, "{what}");
     }
 }
 
