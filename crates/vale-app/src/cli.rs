@@ -42,8 +42,14 @@ pub struct Args {
     #[arg(long, value_name = "LON,LAT", allow_hyphen_values = true)]
     pub flat_center: Option<String>,
     /// The arrangement of the controls. The iPad uses `pad`.
-    #[arg(long, value_enum, default_value_t)]
+    #[arg(long, value_enum, default_value_t = Layout::Desktop)]
     pub layout: Layout,
+    /// The theme of the desktop layout.
+    #[arg(long, value_enum, default_value_t)]
+    pub theme: crate::ui::desk::Theme,
+    /// The platform of the window frame and the menus of the desktop layout.
+    #[arg(long, value_enum, default_value_t)]
+    pub platform: crate::ui::desk::Platform,
     /// With --layout pad: open this panel in a pane of the dock.
     /// You can give more than one, and each one gets its own pane.
     #[arg(long, value_enum, value_name = "PANEL")]

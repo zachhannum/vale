@@ -2913,9 +2913,9 @@ fn manual_screenshots_with_rivers() {
     use vale_app::ui::Layout;
     let _gpu = one_gpu_test();
     for (layout, size, zoom, name) in [
-        (Layout::Desktop, (1440.0, 900.0), 1.0, "rivers-desktop"),
+        (Layout::Plain, (1440.0, 900.0), 1.0, "rivers-desktop"),
         (Layout::Pad, (1194.0, 834.0), 1.0, "rivers-pad"),
-        (Layout::Desktop, (1440.0, 900.0), 6.0, "rivers-zoom"),
+        (Layout::Plain, (1440.0, 900.0), 6.0, "rivers-zoom"),
     ] {
         let mut state = state();
         state.set_layout(layout);

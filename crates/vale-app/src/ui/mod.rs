@@ -45,6 +45,7 @@ pub mod atlas;
 pub mod browser;
 pub mod budget;
 pub mod collection_choice;
+pub mod desk;
 pub mod dock;
 pub mod elevation;
 pub mod export_form;
@@ -394,8 +395,10 @@ pub enum Workspace {
 /// The arrangement of the controls on the screen.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Layout {
-    /// Docked panels, for a mouse.
+    /// The canvas fills the window, with docks and a tool rail over it.
     Desktop,
+    /// Panels of egui at the edges of the window.
+    Plain,
     /// A full-screen canvas with floating cards, for a finger and a pen.
     Pad,
 }
@@ -405,7 +408,7 @@ impl Default for Layout {
         if cfg!(target_os = "ios") {
             Layout::Pad
         } else {
-            Layout::Desktop
+            Layout::Plain
         }
     }
 }
@@ -643,6 +646,7 @@ pub struct AppState {
     pub workspace: Workspace,
     pub layout: Layout,
     pub pad: pad::PadState,
+    pub desk: desk::DeskState,
     pub globe: Globe,
     pub doc: Document,
     pub pipeline: Pipeline,
@@ -905,6 +909,7 @@ impl AppState {
             workspace: Workspace::default(),
             layout: Layout::default(),
             pad: pad::PadState::default(),
+            desk: desk::DeskState::default(),
             map_renderer: None,
             export_max_side: None,
             globe: Globe::default(),
@@ -5483,7 +5488,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     }
     if state.screen == Screen::Browser {
-        browser::draw(ui, state);
+        if state.layout == Layout::Desktop {
+            desk::start::draw(ui, state);
+        } else {
+            browser::draw(ui, state);
+        }
         state.frames += 1;
         return;
     }
@@ -5513,6 +5522,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         pad::browser::editor_dialog(ui.ctx(), state);
         font_dialog::show(ui.ctx(), state);
         pad::motion::paint_exits(ui.ctx());
+        state.frames += 1;
+        return;
+    }
+    if state.layout == Layout::Desktop {
+        desk::draw(ui, state);
         state.frames += 1;
         return;
     }

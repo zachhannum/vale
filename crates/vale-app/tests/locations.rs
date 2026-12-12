@@ -161,7 +161,7 @@ fn open_path(h: &App) -> PathBuf {
 
 #[test]
 fn the_start_screen_lists_the_projects_of_both_folders() {
-    for layout in [Layout::Pad, Layout::Desktop] {
+    for layout in [Layout::Pad, Layout::Plain] {
         let dirs = Dirs::new();
         let local = create(&dirs.local, "Aurelia");
         let cloud = create(&dirs.cloud, "Borea");
@@ -191,7 +191,7 @@ fn the_start_screen_lists_the_projects_of_both_folders() {
 
 #[test]
 fn a_new_world_goes_to_the_location_of_the_form() {
-    for layout in [Layout::Pad, Layout::Desktop] {
+    for layout in [Layout::Pad, Layout::Plain] {
         let dirs = Dirs::new();
         let local = Location::Local.label(layout == Layout::Pad);
         let mut h = app(dirs.locations(true), FakeFiles::default(), layout);
@@ -244,7 +244,7 @@ fn with_no_icloud_the_app_has_the_local_folder_alone() {
 
 #[test]
 fn a_tap_downloads_a_project_and_then_opens_it() {
-    for layout in [Layout::Pad, Layout::Desktop] {
+    for layout in [Layout::Pad, Layout::Plain] {
         let dirs = Dirs::new();
         let path = create(&dirs.cloud, "Aurelia");
         let files = FakeFiles::default();
@@ -289,7 +289,7 @@ fn a_placeholder_of_icloud_drive_is_a_project_that_is_not_on_the_device() {
 
 #[test]
 fn you_pick_one_version_of_a_project_that_two_devices_changed() {
-    for layout in [Layout::Pad, Layout::Desktop] {
+    for layout in [Layout::Pad, Layout::Plain] {
         let dirs = Dirs::new();
         let path = create(&dirs.cloud, "Aurelia");
         let files = FakeFiles::default();
@@ -381,7 +381,7 @@ fn a_project_in_icloud_drive_is_a_whole_file_that_opens_in_another_folder() {
     let mut other = app(
         Locations::single(desktop.path()),
         FakeFiles::default(),
-        Layout::Desktop,
+        Layout::Plain,
     );
     click(&mut other, "Open Aurelia");
     assert_eq!(other.state().screen, Screen::Editor);
@@ -538,7 +538,7 @@ fn after(secs: u64) -> Instant {
 
 #[test]
 fn an_older_version_on_the_device_opens_after_the_download_of_the_current_version() {
-    for layout in [Layout::Pad, Layout::Desktop] {
+    for layout in [Layout::Pad, Layout::Plain] {
         let dirs = Dirs::new();
         let path = create(&dirs.cloud, "Aurelia");
         let files = FakeFiles::default();
@@ -616,7 +616,7 @@ fn the_project_of_the_last_run_waits_for_its_current_version() {
 
 #[test]
 fn with_no_connection_you_can_open_the_copy_on_the_device() {
-    for layout in [Layout::Pad, Layout::Desktop] {
+    for layout in [Layout::Pad, Layout::Plain] {
         let dirs = Dirs::new();
         let path = create(&dirs.cloud, "Aurelia");
         let files = FakeFiles::default();
@@ -694,7 +694,7 @@ fn changed_on_two_devices(dirs: &Dirs, layout: Layout) -> (App, PathBuf) {
 
 #[test]
 fn a_new_version_of_a_world_with_unsaved_changes_asks_which_version_stays() {
-    for layout in [Layout::Pad, Layout::Desktop] {
+    for layout in [Layout::Pad, Layout::Plain] {
         let dirs = Dirs::new();
         let (mut h, path) = changed_on_two_devices(&dirs, layout);
         h.get_by_label_contains(CHANGED_TITLE);

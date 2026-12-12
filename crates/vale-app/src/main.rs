@@ -63,6 +63,8 @@ fn run() -> anyhow::Result<u8> {
         }
         state.workspace = args.workspace;
         state.set_layout(args.layout);
+        state.desk.theme = args.theme;
+        state.desk.platform = args.platform;
         state.pad.workspace = args.workspace;
         for tabs in &args.tabs {
             state.pad.dock_mut().open_tabs(tabs);

@@ -2858,7 +2858,7 @@ fn idle_ui(state: AppState, layout: Layout) -> egui_kittest::Harness<'static, Ap
 
 #[test]
 fn a_frame_with_no_change_does_not_check_the_project() {
-    for layout in [Layout::Desktop, Layout::Pad] {
+    for layout in [Layout::Plain, Layout::Pad] {
         let dir = tempfile::tempdir().unwrap();
         let mut h = idle_ui(saved_sample(&dir.path().join("project.gpkg")), layout);
         let now = Instant::now() + SAVE_DELAY * 8;
@@ -2942,7 +2942,7 @@ fn manual_save_tick_times() {
 /// Prints the time of `save_tick` in frames of the UI with no change.
 #[test]
 fn manual_save_tick_times_of_the_ui() {
-    for layout in [Layout::Desktop, Layout::Pad] {
+    for layout in [Layout::Plain, Layout::Pad] {
         let dir = tempfile::tempdir().unwrap();
         let mut h = idle_ui(saved_sample(&dir.path().join("project.gpkg")), layout);
         let now = Instant::now() + SAVE_DELAY * 8;

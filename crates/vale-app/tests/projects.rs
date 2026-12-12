@@ -122,7 +122,7 @@ fn card_action(h: &mut App, world: &str, action: CardAction) {
         CardAction::Delete => ("Delete", pad_browser::DELETE),
     };
     match h.state().layout {
-        Layout::Desktop => {
+        Layout::Plain => {
             let entries = &h.state().browser.entries;
             let index = entries.iter().position(|e| e.name == world).unwrap();
             click_in_card(h, desktop, index);
@@ -139,7 +139,7 @@ fn card_action(h: &mut App, world: &str, action: CardAction) {
 /// Goes from the editor to the start screen with the control of the layout.
 fn all_worlds(h: &mut App) {
     match h.state().layout {
-        Layout::Desktop => click(h, FILE_MENU),
+        Layout::Plain => click(h, FILE_MENU),
         Layout::Pad => click(h, WORLDS),
     }
     click(h, ALL_WORLDS);
@@ -196,7 +196,7 @@ fn paint(map: &mut Heightmap) {
 #[test]
 fn the_start_screen_lists_each_project_with_its_picture_name_and_date() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = app(dir.path(), Layout::Desktop);
+    let mut h = app(dir.path(), Layout::Plain);
     h.get_by_label_contains("No worlds yet");
 
     for name in ["Aurelia", "Borea"] {
@@ -221,7 +221,7 @@ fn the_start_screen_lists_each_project_with_its_picture_name_and_date() {
 #[test]
 fn the_picture_shows_the_painted_world() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = app(dir.path(), Layout::Desktop);
+    let mut h = app(dir.path(), Layout::Plain);
     new_world(&mut h, "Aurelia");
     let path = open_path(&h);
     h.state_mut().show_projects();
@@ -251,7 +251,7 @@ fn the_picture_shows_the_visible_vector_layers() {
         [picture.rgba[at], picture.rgba[at + 1], picture.rgba[at + 2]]
     };
     let dir = tempfile::tempdir().unwrap();
-    let mut h = app(dir.path(), Layout::Desktop);
+    let mut h = app(dir.path(), Layout::Plain);
     new_world(&mut h, "Aurelia");
     let path = open_path(&h);
     let state = h.state_mut();
@@ -291,7 +291,7 @@ fn the_picture_shows_the_visible_vector_layers() {
 
 #[test]
 fn new_open_rename_copy_and_delete_work_in_both_layouts() {
-    for layout in [Layout::Desktop, Layout::Pad] {
+    for layout in [Layout::Plain, Layout::Pad] {
         let dir = tempfile::tempdir().unwrap();
         let mut h = app(dir.path(), layout);
 
@@ -341,14 +341,14 @@ fn new_open_rename_copy_and_delete_work_in_both_layouts() {
 
 #[test]
 fn delete_asks_before_it_removes_the_project() {
-    for layout in [Layout::Pad, Layout::Desktop] {
+    for layout in [Layout::Pad, Layout::Plain] {
         let dir = tempfile::tempdir().unwrap();
         let path = create(dir.path(), "Aurelia");
         let mut h = app(dir.path(), layout);
 
         card_action(&mut h, "Aurelia", CardAction::Delete);
         let (question, cancel) = match layout {
-            Layout::Desktop => ("Delete Aurelia?", "Cancel".to_string()),
+            Layout::Plain => ("Delete Aurelia?", "Cancel".to_string()),
             Layout::Pad => (
                 "\"Aurelia\" and its undo history",
                 pad_browser::close_name(pad_browser::DELETE_TITLE),
@@ -373,7 +373,7 @@ fn delete_asks_before_it_removes_the_project() {
 #[test]
 fn a_tap_on_a_file_with_an_error_shows_the_whole_error() {
     use vale_app::ui::browser::{TRY_OPEN, problem_text};
-    for layout in [Layout::Pad, Layout::Desktop] {
+    for layout in [Layout::Pad, Layout::Plain] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("broken.gpkg");
         std::fs::write(&path, "x").unwrap();
@@ -382,7 +382,7 @@ fn a_tap_on_a_file_with_an_error_shows_the_whole_error() {
 
         match layout {
             Layout::Pad => click(&mut h, &pad_browser::open_name("broken")),
-            Layout::Desktop => click(&mut h, "Cannot read file"),
+            Layout::Plain => click(&mut h, "Cannot read file"),
         }
         h.get_by_label(problem_text(&path, &error).as_str());
         click(&mut h, TRY_OPEN);
@@ -606,7 +606,7 @@ fn a_long_press_on_a_card_opens_its_menu_and_a_tap_opens_the_project() {
 fn the_file_menu_has_the_actions_and_the_recent_list() {
     let dir = tempfile::tempdir().unwrap();
     let other = create(dir.path(), "Borea");
-    let mut h = app(dir.path(), Layout::Desktop);
+    let mut h = app(dir.path(), Layout::Plain);
     click(&mut h, "Open Borea");
     all_worlds(&mut h);
     new_world(&mut h, "Aurelia");
@@ -722,7 +722,7 @@ fn the_app_opens_at_the_last_project_and_the_last_view() {
 
 #[test]
 fn a_thread_opens_the_project_while_the_loading_screen_shows_in_both_layouts() {
-    for layout in [Layout::Desktop, Layout::Pad] {
+    for layout in [Layout::Plain, Layout::Pad] {
         let dir = tempfile::tempdir().unwrap();
         create(dir.path(), "Aurelia");
         let path = create(dir.path(), "Borea");
@@ -808,7 +808,7 @@ fn a_change_that_waits_is_in_the_file_when_the_app_goes_to_the_background() {
 
 #[test]
 fn the_save_command_saves_a_change_that_waits_in_both_layouts() {
-    for layout in [Layout::Pad, Layout::Desktop] {
+    for layout in [Layout::Pad, Layout::Plain] {
         let dir = tempfile::tempdir().unwrap();
         let path = create(dir.path(), "Borea");
         let mut h = start(dir.path(), layout);
@@ -823,7 +823,7 @@ fn the_save_command_saves_a_change_that_waits_in_both_layouts() {
         assert_eq!(vale_store::summary(&path).unwrap().name, "Borea");
 
         match layout {
-            Layout::Desktop => click(&mut h, FILE_MENU),
+            Layout::Plain => click(&mut h, FILE_MENU),
             Layout::Pad => click(&mut h, WORLDS),
         }
         // The desktop row also has the text of its shortcut.
