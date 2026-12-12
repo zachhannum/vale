@@ -287,10 +287,11 @@ pub enum GridPage {
     Cases,
 }
 
-/// A line feature of a frame that has a page of its own under the Frame
-/// tab.
+/// A setting of a frame that has a page of its own under the Frame tab: the
+/// rotation, or a line feature.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FrameFeature {
+    Rotation,
     Graticule,
     Neatline,
     WorldOutline,

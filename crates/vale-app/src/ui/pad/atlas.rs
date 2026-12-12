@@ -1345,9 +1345,9 @@ fn position_rows(
         Some(2) => atlas::fit_frame(state, id),
         _ => {}
     }
-    let mut rotation = frame.rotation as f32;
-    if widgets::compass_row(ui, controls, ROTATION, ROTATION, &mut rotation) {
-        atlas::set_rotation(state, id, f64::from(rotation));
+    let rotation = format!("{:.0}°", frame.rotation);
+    if widgets::open_row(ui, controls, ROTATION, &rotation).clicked() {
+        state.atlas.feature = Some((id, FrameFeature::Rotation));
     }
 }
 
@@ -1363,6 +1363,7 @@ const FEATURES: [FrameFeature; 5] = [
 /// The name of the row and of the page of a feature.
 pub fn feature_name(feature: FrameFeature) -> &'static str {
     match feature {
+        FrameFeature::Rotation => ROTATION,
         FrameFeature::Graticule => GRATICULE,
         FrameFeature::Neatline => NEATLINE,
         FrameFeature::WorldOutline => WORLD_OUTLINE,
@@ -1373,6 +1374,7 @@ pub fn feature_name(feature: FrameFeature) -> &'static str {
 
 fn feature_on(frame: &vale_store::FrameRecord, feature: FrameFeature) -> bool {
     match feature {
+        FrameFeature::Rotation => true,
         FrameFeature::Graticule => frame.graticule.on,
         FrameFeature::Neatline => frame.neatline.on,
         FrameFeature::WorldOutline => frame.world_outline.on,
@@ -1381,8 +1383,9 @@ fn feature_on(frame: &vale_store::FrameRecord, feature: FrameFeature) -> bool {
     }
 }
 
-/// The page of a line feature of frame `id`: its switch, and its rows while
-/// it is on.
+/// The page of a setting of frame `id`. The page of the rotation has the
+/// dial. The page of a line feature has its switch, and its rows while it
+/// is on.
 fn feature_head(id: vale_store::FrameId, feature: FrameFeature) -> Head {
     let back_to = |state: &mut AppState| state.atlas.feature = None;
     let body = move |ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls| {
@@ -1408,9 +1411,17 @@ fn feature_rows(
 ) {
     let id = frame.id;
     let name = feature_name(feature);
+    if feature == FrameFeature::Rotation {
+        let mut rotation = frame.rotation as f32;
+        if widgets::compass_row(ui, controls, ROTATION, ROTATION, &mut rotation) {
+            atlas::set_rotation(state, id, f64::from(rotation));
+        }
+        return;
+    }
     let mut on = feature_on(frame, feature);
     if widgets::switch_row(ui, controls, name, name, &mut on) {
         match feature {
+            FrameFeature::Rotation => {}
             FrameFeature::Graticule => atlas::set_graticule(state, id, on),
             FrameFeature::Neatline => atlas::set_neatline(state, id, on),
             FrameFeature::WorldOutline => atlas::set_world_outline(state, id, on),
@@ -1422,6 +1433,7 @@ fn feature_rows(
         return;
     }
     match feature {
+        FrameFeature::Rotation => {}
         FrameFeature::Graticule => graticule_rows(ui, state, controls, frame),
         FrameFeature::Neatline => neatline_rows(ui, state, controls, frame),
         FrameFeature::WorldOutline => world_outline_rows(ui, state, controls, frame),

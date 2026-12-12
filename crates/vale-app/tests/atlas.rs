@@ -2929,6 +2929,47 @@ fn each_row_of_lines_and_grids_opens_the_page_of_its_feature() {
 }
 
 #[test]
+fn the_rotation_row_shows_the_angle_and_opens_the_page_of_the_dial() {
+    use vale_app::ui::atlas::FrameFeature;
+    use vale_app::ui::pad::atlas::ROTATION;
+    let back = format!("Back to {PROPERTIES}");
+    for size in [BOARDS[0], BOARDS[3]] {
+        let mut h = inset_pad(size);
+        let id = frame(&h, 1).id;
+        scroll_to(&mut h, ROTATION);
+        // The Properties tab has a row and no dial, so a drag that scrolls
+        // the tab does not turn the frame.
+        let row = control(&h, ROTATION).unwrap();
+        assert!(row.height() < 80.0, "{size:?}: {row:?}");
+        let angle = |h: &Pad| format!("{:.0}°", frame(h, 1).rotation);
+        let shows = |h: &Pad, text: &str| {
+            let row = control(h, ROTATION).unwrap();
+            frame_texts(h)
+                .iter()
+                .any(|(t, r)| t == text && row.contains(r.center()))
+        };
+        assert!(shows(&h, &angle(&h)), "{size:?}");
+        tap(&mut h, ROTATION);
+        assert_eq!(h.state().atlas.feature, Some((id, FrameFeature::Rotation)));
+        let dial = control(&h, ROTATION).unwrap();
+        assert!(dial.height() >= 100.0, "{size:?}: {dial:?}");
+        let before = frame(&h, 1).rotation;
+        let from = pos2(dial.center().x, dial.top() + 12.0);
+        drag(
+            &mut h,
+            from,
+            pos2(dial.right() - 12.0, dial.center().y),
+            Input::Finger,
+        );
+        assert_ne!(frame(&h, 1).rotation, before, "{size:?}");
+        tap(&mut h, &back);
+        assert_eq!(h.state().atlas.feature, None, "{size:?}");
+        scroll_to(&mut h, ROTATION);
+        assert!(shows(&h, &angle(&h)), "{size:?}");
+    }
+}
+
+#[test]
 fn the_graticule_controls_work_with_a_finger() {
     let hue = format!("{GRATICULE_COLOR} hue");
     let shade = format!("{GRATICULE_COLOR} shade");
