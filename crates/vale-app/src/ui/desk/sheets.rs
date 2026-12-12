@@ -3,11 +3,11 @@
 //! middle of the window. The banner of a failed save is below the title bar.
 
 use eframe::egui::{self, Rect, pos2, vec2};
-use vale_shell::pad::icons::{self, Icon};
 use vale_shell::pad::theme;
-use vale_shell::pad::widgets::{self, Controls, panel_row};
+use vale_shell::pad::widgets::{self, Controls};
 
 use super::geometry::{MARGIN, Rects};
+use super::menu;
 use crate::ui::pad::geometry::ROW;
 use crate::ui::pad::readout;
 use crate::ui::{Action, AppState, export_form, world_form};
@@ -54,10 +54,10 @@ fn open_world(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls
     let Some(worlds) = state.desk.menu.open_list.take() else {
         return;
     };
-    let row = panel_row();
-    let shown = worlds.len().clamp(1, LIST_ROWS) as f32 * row;
-    let rect = place(rects, LIST_WIDTH, ROW + shown + 2.0 * MARGIN);
+    let shown = worlds.len().clamp(1, LIST_ROWS) as f32 * menu::ITEM;
+    let rect = place(rects, LIST_WIDTH, ROW + shown + menu::MENU_PAD);
     let current = state.session.as_ref().map(|s| s.path().to_path_buf());
+    let platform = state.desk.platform;
     let mut open = true;
     let radius = theme::CARD_RADIUS.into();
     widgets::form_card(
@@ -74,14 +74,19 @@ fn open_world(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls
             if title.close {
                 open = false;
             }
-            let inner = ui
-                .available_rect_before_wrap()
-                .shrink2(vec2(widgets::BODY_PAD, 0.0));
+            let top = ui.available_rect_before_wrap().top();
+            let inner = Rect::from_min_max(
+                pos2(rect.left() + menu::MENU_PAD, top),
+                pos2(
+                    rect.right() - menu::MENU_PAD,
+                    rect.bottom() - menu::MENU_PAD,
+                ),
+            );
             let layout = egui::Layout::top_down(egui::Align::Min);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
             ui.spacing_mut().item_spacing.y = 0.0;
             if worlds.is_empty() {
-                widgets::text_row(&mut ui, controls, NO_WORLDS, 0.0, false, false);
+                menu::command_item(&mut ui, controls, platform, NO_WORLDS, None, false);
                 return;
             }
             egui::ScrollArea::vertical()
@@ -92,13 +97,10 @@ fn open_world(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for world in &worlds {
                         let here = current.as_ref() == Some(&world.path);
-                        let resp = widgets::text_row(ui, controls, &world.name, 0.0, here, true);
+                        let resp =
+                            menu::command_item(ui, controls, platform, &world.name, None, true);
                         if here {
-                            let tick = Rect::from_center_size(
-                                pos2(resp.rect.right() - 10.0, resp.rect.center().y),
-                                vec2(16.0, 16.0),
-                            );
-                            icons::paint(ui.painter(), tick, Icon::Tick, 16.0, theme::text_color());
+                            menu::tick(ui, resp.rect);
                         }
                         if resp.clicked() {
                             if !here {
