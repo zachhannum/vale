@@ -75,6 +75,7 @@ pub const LONGITUDE: &str = "Longitude";
 pub const LATITUDE: &str = "Latitude";
 pub const ROTATION: &str = "Rotation";
 pub const FRAME_SECTION: &str = "Frame";
+pub const PAPER: &str = "Paper";
 pub const POSITION: &str = "Position";
 pub const LINES_AND_GRIDS: &str = "Lines and grids";
 pub const CENTER_MAP: &str = "Center map";
@@ -2522,89 +2523,96 @@ fn grid_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, u
 fn page_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     let page = atlas::open_page(state).clone();
 
-    let mut name = page.name.clone();
-    if widgets::text_field(ui, controls, PAGE_NAME, "Name", None, &mut name, true).changed() {
-        atlas::edit_page(state, |p| p.name = name);
-    }
-
-    let preset = math::preset_of(page.width_mm, page.height_mm);
-    let landscape = page.width_mm > page.height_mm;
-    if widgets::open_row(ui, controls, SIZE, preset).clicked() {
-        state.atlas.sizes = !state.atlas.sizes;
-    }
-    if state.atlas.sizes {
-        for p in PAGE_PRESETS {
-            if widgets::option_row(ui, controls, p.name, p.name, &[], p.name == preset).clicked() {
-                atlas::set_page_preset(state, &p);
-                state.atlas.sizes = false;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let units = page.units;
+    let keys = Keys::Number;
+    widgets::section(ui, None, |ui| {
+        let mut name = page.name.clone();
+        if widgets::text_field(ui, controls, PAGE_NAME, "Name", None, &mut name, true).changed() {
+            atlas::edit_page(state, |p| p.name = name);
+        }
+        let preset = math::preset_of(page.width_mm, page.height_mm);
+        let landscape = page.width_mm > page.height_mm;
+        if widgets::open_row(ui, controls, SIZE, preset).clicked() {
+            state.atlas.sizes = !state.atlas.sizes;
+        }
+        if state.atlas.sizes {
+            for p in PAGE_PRESETS {
+                if widgets::option_row(ui, controls, p.name, p.name, &[], p.name == preset)
+                    .clicked()
+                {
+                    atlas::set_page_preset(state, &p);
+                    state.atlas.sizes = false;
+                }
             }
         }
-    }
-    let orientation = usize::from(landscape);
-    if widgets::choice_row(
-        ui,
-        controls,
-        "Orientation",
-        &ORIENTATIONS,
-        Some(orientation),
-    )
-    .is_some()
-    {
-        atlas::turn_page(state);
-    }
+        let orientation = usize::from(landscape);
+        if widgets::choice_row(
+            ui,
+            controls,
+            "Orientation",
+            &ORIENTATIONS,
+            Some(orientation),
+        )
+        .is_some()
+        {
+            atlas::turn_page(state);
+        }
 
-    let units = page.units;
-    let parse = move |text: &str| atlas::parse_length(text, units);
-    let keys = Keys::Number;
-    let suffix = unit_name(units);
-    let shown = length_text(page.width_mm, units);
-    let typed = widgets::key_field(ui, controls, WIDTH, WIDTH, suffix, &shown, keys, |t| {
-        parse(t).is_some()
+        let parse = move |text: &str| atlas::parse_length(text, units);
+        let suffix = unit_name(units);
+        let shown = length_text(page.width_mm, units);
+        let typed = widgets::key_field(ui, controls, WIDTH, WIDTH, suffix, &shown, keys, |t| {
+            parse(t).is_some()
+        });
+        if let Some(mm) = typed.as_deref().and_then(parse) {
+            atlas::edit_page(state, |p| p.width_mm = mm);
+        }
+        keypad_below(ui, controls, WIDTH);
+        let shown = length_text(page.height_mm, units);
+        let typed = widgets::key_field(ui, controls, HEIGHT, HEIGHT, suffix, &shown, keys, |t| {
+            parse(t).is_some()
+        });
+        if let Some(mm) = typed.as_deref().and_then(parse) {
+            atlas::edit_page(state, |p| p.height_mm = mm);
+        }
+        keypad_below(ui, controls, HEIGHT);
+        let active = PageUnits::ALL.iter().position(|u| *u == units);
+        if let Some(chosen) = widgets::choice_row(ui, controls, "Units", &UNIT_NAMES, active) {
+            let units = PageUnits::ALL[chosen];
+            atlas::edit_page(state, |p| p.units = units);
+        }
     });
-    if let Some(mm) = typed.as_deref().and_then(parse) {
-        atlas::edit_page(state, |p| p.width_mm = mm);
-    }
-    keypad_below(ui, controls, WIDTH);
-    let shown = length_text(page.height_mm, units);
-    let typed = widgets::key_field(ui, controls, HEIGHT, HEIGHT, suffix, &shown, keys, |t| {
-        parse(t).is_some()
+    widgets::section(ui, Some(PAPER), |ui| {
+        let paper = atlas::open_page(state).paper;
+        let which = ClassColor::Paper;
+        if let Some(c) = text_style::rgb_rows(ui, state, controls, PAPER_COLOR, which, paper) {
+            atlas::set_paper(state, c);
+        }
+        let shown = page.dpi.to_string();
+        let typed = widgets::key_field(
+            ui,
+            controls,
+            RESOLUTION,
+            RESOLUTION,
+            "dpi",
+            &shown,
+            keys,
+            |t| atlas::parse_dpi(t).is_some(),
+        );
+        if let Some(dpi) = typed.as_deref().and_then(atlas::parse_dpi) {
+            atlas::edit_page(state, |p| p.dpi = dpi);
+        }
+        keypad_below(ui, controls, RESOLUTION);
+        let mut preview = state.atlas.pixel_preview;
+        if widgets::switch_row(ui, controls, PIXEL_PREVIEW, PIXEL_PREVIEW, &mut preview) {
+            state.atlas.pixel_preview = preview;
+        }
     });
-    if let Some(mm) = typed.as_deref().and_then(parse) {
-        atlas::edit_page(state, |p| p.height_mm = mm);
-    }
-    keypad_below(ui, controls, HEIGHT);
-    let active = PageUnits::ALL.iter().position(|u| *u == units);
-    if let Some(chosen) = widgets::choice_row(ui, controls, "Units", &UNIT_NAMES, active) {
-        let units = PageUnits::ALL[chosen];
-        atlas::edit_page(state, |p| p.units = units);
-    }
-    let paper = atlas::open_page(state).paper;
-    let which = ClassColor::Paper;
-    if let Some(c) = text_style::rgb_rows(ui, state, controls, PAPER_COLOR, which, paper) {
-        atlas::set_paper(state, c);
-    }
-    let shown = page.dpi.to_string();
-    let typed = widgets::key_field(
-        ui,
-        controls,
-        RESOLUTION,
-        RESOLUTION,
-        "dpi",
-        &shown,
-        keys,
-        |t| atlas::parse_dpi(t).is_some(),
-    );
-    if let Some(dpi) = typed.as_deref().and_then(atlas::parse_dpi) {
-        atlas::edit_page(state, |p| p.dpi = dpi);
-    }
-    keypad_below(ui, controls, RESOLUTION);
-    let mut preview = state.atlas.pixel_preview;
-    if widgets::switch_row(ui, controls, PIXEL_PREVIEW, PIXEL_PREVIEW, &mut preview) {
-        state.atlas.pixel_preview = preview;
-    }
-    grid_rows(ui, state, controls, units);
-
-    ui.add_space(6.0);
+    widgets::section(ui, None, |ui| {
+        grid_rows(ui, state, controls, units);
+    });
+    ui.add_space(12.0);
     if widgets::button_row(ui, controls, ADD_PAGE, true).clicked() {
         atlas::add_page(state);
     }
