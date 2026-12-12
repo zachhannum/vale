@@ -1187,7 +1187,7 @@ pub(super) fn head(state: &mut AppState, panel: Panel) -> Option<Head> {
 
 /// `tabs` with a name for each tab that differs from its label. Each item is
 /// a name, a label, and the enabled state.
-pub(super) fn named_tabs(
+pub(crate) fn named_tabs(
     ui: &mut egui::Ui,
     controls: &mut Controls,
     items: &[(&str, &str, bool)],
@@ -1372,7 +1372,7 @@ fn frame_tab(
 
 /// The Map style row of a map, which opens the Map style page, and the
 /// buttons of a map with local changes.
-fn map_style_rows(
+pub(crate) fn map_style_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -1531,7 +1531,7 @@ fn map_style_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contro
 /// width, and the edge labels. The interval stepper shows the interval
 /// that the frame draws, and its buttons set the interval by hand. A tap on the color opens a color
 /// picker below it.
-fn graticule_rows(
+pub(crate) fn graticule_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -1588,7 +1588,7 @@ fn graticule_rows(
 
 /// The rows of the neatline of a frame: the color and the width. A tap on the
 /// color opens its picker page.
-fn neatline_rows(
+pub(crate) fn neatline_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -1616,7 +1616,7 @@ fn neatline_rows(
 
 /// The rows of the world outline of a frame: the color and the width. A tap
 /// on the color opens its picker page.
-fn world_outline_rows(
+pub(crate) fn world_outline_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -1644,7 +1644,7 @@ fn world_outline_rows(
 
 /// The rows of the border of a frame: the style, the colors, the width,
 /// the distance, and the stroke.
-fn border_rows(
+pub(crate) fn border_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -1726,7 +1726,7 @@ fn border_rows(
 
 /// The collections of the map of a frame as cards, from the top of the
 /// stack of the map, with the layer switches of the map.
-fn layers_tab(
+pub(crate) fn layers_tab(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -2167,7 +2167,7 @@ fn look_head(
     Some(parts.head(Panel::Layers, back_to, no_rows, body))
 }
 
-fn projection_tab(
+pub(crate) fn projection_tab(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,

@@ -324,7 +324,7 @@ fn show_class(state: &mut AppState, frame: FrameId, layer: LayerId, i: usize) {
 
 /// The label classes of the map of frame `id` in priority order, and the
 /// button that adds a class. A tap on a class opens its panel.
-pub(super) fn tab(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: FrameId) {
+pub(crate) fn tab(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: FrameId) {
     let Some(map) = state.doc.project.atlas.frame(id).map(|f| f.map) else {
         return;
     };
