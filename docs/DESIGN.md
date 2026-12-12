@@ -886,35 +886,61 @@ The parts of the layout keep out of the folding region, so a fold changes the la
 
 ### Desktop layout
 
-The desktop layout has the workspaces, switches, tools, and panels of the iPad layout. The panels are docked, and the controls are for a mouse and a keyboard. macOS is the primary desktop platform, and the app uses its materials and conventions. The app prototype does not have this layout yet.
+The desktop layout has the workspaces, the tools, and the panels of the iPad layout, with controls for a mouse, a pen tablet, and a keyboard. The app draws all of its UI on macOS, Windows, and Linux. Only the window buttons and the place of the menus change with the platform. The mockups in `docs/mockups/desktop` show the layout. The app does not have this layout yet.
 
-The window has five places, from top to bottom:
+The canvas fills the window, and the rest of the UI is above it:
 
-- The title bar and the tool bar are one bar. At the left, it holds the window buttons, the name of the world, the name of the file with the save mark, and the workspace switch. At the center, it holds the view switch in the World workspace, and the page controls and "Add" in the Atlas workspace. At the right, it holds undo, redo, and the button that shows or hides the dock. These actions are the same in each workspace.
-- The options bar holds the settings of the active tool. For a brush mode, these are the Size slider, the Flow slider, the Hardness slider, a pressure switch, and the button "Brush…". That button opens the Brush panel as a popover.
-- The tool rail at the left edge holds the tools and the More button.
-- The canvas is between the tool rail and the dock.
-- The status bar holds the position readout, the scale, and the zoom.
+- The title bar is clear. It holds the window buttons, the button of the left dock, the world menu, the switch between World and Atlas, and the button of the right dock. The world menu shows the name of the world and holds the commands of the world, for example "Export…" (⌘E).
+- The left dock holds the Layers panel. In the Atlas workspace, it holds the Pages panel.
+- The right dock holds the panel of the active tool at the top. Below it is one panel with the tabs Style, Layer, and Attributes. Style is the panel of the style of the active layer. The lower panel folds while a brush is the tool, and it opens when you select a feature.
+- The attribute table opens in a bottom dock between the side docks. It has a tab for each vector layer, a filter field, and the switch between All and Selected.
+- The rail at the left edge of the canvas holds the tools.
+- The view control at the lower right of the canvas holds Globe or Flat, zoom out, and zoom in. In the Atlas workspace, it holds zoom out and zoom in.
 
-Each workspace has a tool rail and an options bar, so the canvas keeps its place when the mode changes. The menus are in the menu bar of the system. File › Export… (⌘E) opens the Export sheet.
+The rail works as the tool column of the iPad. From the top, it holds the tool cells, a divider, the control cells of the active tool, the pinned sliders, a divider, undo, and redo. Undo and redo are on the rail because a pen user often has no keyboard. You can drag the rail by its edge to another edge of the canvas. At the top edge or the bottom edge, the pinned sliders lie flat.
 
-The dock is a column at the right edge. Its tabs keep the same order in a workspace. The World workspace has the tabs Layers, Toolbox, and Attributes. The Attributes tab holds the inspector of the feature selection, and ⌘I shows and hides it. In the Atlas workspace, the dock holds the panel of the selection, and the tabs are the tabs of that panel. The inspector of the feature selection is a panel at the right, as in the World workspace, and ⌘I and the View menu show and hide it. With no selection, the dock does not show. Below the tabs is the list, and below the list is the inspector. The inspector is the panel of the active layer or tool. The inspector of a vector layer lists its fields. With no selection, it holds the properties of the world. The list and the inspector show at the same time, so a panel has no back button. In both workspaces, the attribute table of a layer is in a dock below the canvas.
+- The brush cell shows the profile of the current mode. A click on the cell opens the mode list at the right of the rail. The list shows the recent modes, a search field, and the groups Sculpt, Land, and Sea floor. Each mode has a profile icon.
+- The control cells are the controls of the tool column of the iPad. For example, the Mountains mode has the area cell, and the Select tool has Add, "Delete selection", "Merge…", and "Subtract". A map frame of the Atlas workspace has Fit map.
+- A cell that cannot act now is dim. A cell shows its name and its key in a tooltip.
+- The panel of a tool holds all of its settings. A pin after the label of a slider puts the slider on the rail, as on the iPad. The map and the scale of a map frame are at the top of its Frame panel.
 
-The title bar, the tool rail, the dock, the popovers, and the menus are translucent, with the blur of the macOS materials. The background of the canvas is the same material with a darker tint. The globe, the flat map, and the map pages are opaque, so their colors stay true.
+You can drag the tab of a panel to another dock, into the tabs of another panel, to a split of a dock, or over the canvas, where the panel floats. During the drag, each target shows, and the target under the pointer is lit.
 
-These rules apply to the layout:
+The layout shows only the information that you need at the moment:
 
-- A row is 26 pixels high, and a tool button is 28 by 28 pixels.
-- The sliders and the steppers are the same settings as on iPad. A slider takes a typed value after a click on its value. A stepper is a number field with a minus button and a plus button.
-- The eye of a layer always shows. A hidden layer shows a crossed eye.
-- Selected tools, segments, tabs, and rows have the same tint of the accent color.
+- The eye of a layer shows on a hidden layer as a crossed eye, on the active layer, and on the row under the pointer.
+- The layer list has no feature counts and no search field.
+- The canvas has no readout of the position, no zoom percentage, and no scale bar.
+- The window shows no file size and no save state. Export is in the world menu.
+
+The look of the layout follows these rules:
+
+- The app has two themes. Stone is dark: a warm gray, with a sage accent. Fog is light: a warm off-white, with an ink accent.
+- The UI font is Instrument Sans, and numbers use its tabular figures. The names of realms and seas on the maps use Instrument Serif italic.
+- The controls are neutral. The accent marks only the active tool, a selection, and a switch that is on.
+- The docks are frosted glass with a dense tone, so they read as calm surfaces. The controls over the canvas are Liquid Glass, from the glass shader of `vale-shell`: the rail, the view control, the menus, and the popovers. In the Fog theme, the band of tone of the shader is about 0.82 + 0.14v, in place of 0.16 + 0.19v.
+- The globe, the flat map, and the pages are opaque, so their colors stay true. The canvas runs under the docks and the title bar.
+- A slider is the slider of the iPad: a capsule track filled up to the value, with a round knob inside the track. The value is in a field at the right, and a click on the value lets you type. On the desktop, the track is 22 px high. On the rail, a slider stands up, with its value above the track and its name below it.
+
+The corners are concentric, from the corner of the window inward. A surface inside another surface has the outer radius less its inset:
+
+- On macOS 26, a window with a toolbar has corners of about 26 points, so the app window has a toolbar. On Linux, the app draws its window with corners of 26 px. Windows rounds a window by about 8 px, so there the docks are rounder than the window.
+- The docks, the rail, the view control, the mode list, and the menus are 6 px from the window edges and from each other. Their radius is 20 px. The rail is 40 px wide and the view control is 40 px high, so their ends are half circles.
+- The groups in a dock are 8 px in, with a radius of 12 px.
+- Each control and each highlight is a capsule: tabs, rows of lists and tables, cells, fields, buttons, and menu items.
+- A container has the same inset on each side, so that the cells at its ends are concentric with it.
+- Only the paper and the thumbnails of pages have small corners.
+
+These rules apply to the input and the commands:
+
 - Each tool and each action shows its name and its key in a tooltip, and the menus show the keys too.
-- The keys of the World tools are R for Raise, F for Lower, S for Smooth, E for Flatten, L for Line, P for Point, V for Select, A for Vertex, and H for Pan. B opens the Brush panel. The keys of the Atlas tools are F for Frame, V for Select, A for Vertex, H for Pan, and T for Label. In both workspaces, M selects Measure. While Measure is on, Return closes the path, and Esc clears the path. While Select is on in the World workspace, Delete and Backspace delete the selection, and Esc clears it. While Select is on in the Atlas workspace and no frame is entered, Delete and Backspace delete the selected frame or item, and Esc clears the selected frame or item, and then the selected features. While a frame is entered, Esc exits the frame, and Delete and Backspace do nothing. While Vertex is on, Delete and Backspace delete the selected vertices, and Esc clears them. In a map frame of the Atlas workspace, ] and [ go to the next and the previous label, Return pins a label, and Delete hides it.
-- A form, for example "New world" or "Export", is a sheet of the window. A new feature shows in the inspector of the Attributes tab, and the canvas takes the next click.
-- The start screen has a sidebar with the places and the recent worlds, and a grid of cards. The tool bar has a search field, the sort order, a switch between a grid and a list, and "New world…". The menu of a card holds "Open", "Rename…", "Duplicate", "Show in Finder", and "Delete…".
-- The left mouse button and the pen paint. The middle button, or Space with the left button, turns the globe, and the wheel zooms. The brush outline follows the pointer and a hovering pen.
+- The keys of the World tools are R for Raise, F for Lower, S for Smooth, E for Flatten, L for Line, P for Point, V for Select, A for Vertex, and H for Pan. B opens the panel of the brush. The keys of the Atlas tools are F for Frame, V for Select, A for Vertex, H for Pan, and T for Label. In both workspaces, M selects Measure. While Measure is on, Return closes the path, and Esc clears the path. While Select is on in the World workspace, Delete and Backspace delete the selection, and Esc clears it. While Select is on in the Atlas workspace and no frame is entered, Delete and Backspace delete the selected frame or item, and Esc clears the selected frame or item, and then the selected features. While a frame is entered, Esc exits the frame, and Delete and Backspace do nothing. While Vertex is on, Delete and Backspace delete the selected vertices, and Esc clears them. In a map frame of the Atlas workspace, ] and [ go to the next and the previous label, Return pins a label, and Delete hides it.
+- A form, for example "New world" or "Export", is a sheet of the window. A new feature shows in the Attributes tab, and the canvas takes the next click.
+- The left mouse button and the pen paint. The middle button, the right button, or Space with the left button turns the globe, and the wheel zooms. The brush outline follows the pointer and a hovering pen.
+- On macOS, the menus are also in the menu bar of the system. On Windows and Linux, the menu button at the left of the title bar opens them, and the window buttons are at the right. The shortcuts use Ctrl in place of Command.
+- Other sections of this document name a tool bar, an options bar, or an inspector of the desktop. In the desktop layout, the controls of a tool are on the rail and in the panel of the tool, and the inspector is the Attributes tab.
 
-On Windows and Linux, the menus are a row at the top of the window, and the window has no translucency. The shortcuts use Ctrl in place of Command.
+The start screen has an inset sidebar and a grid of the worlds. The sidebar holds Recent, "On this Mac" or "On this computer", iCloud Drive on macOS, and "Open file…". The grid shows the globe of each world with its name. Above the grid are a search field and "New world…". The menu of a world holds "Open", "Rename…", "Duplicate", "Show in Finder", and "Delete…".
 
 ## Styling model
 

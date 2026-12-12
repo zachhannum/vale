@@ -8,6 +8,7 @@ View the mockups at https://claude.ai/artifact/K7SGPcJf76r1k1HhgvQi8T. The link 
 
 | Path | Content |
 | --- | --- |
+| `desktop/` | The desktop layout of Vale on macOS, Windows, and Linux, in HTML. The desktop screens of `project/` do not show this layout. Its README lists the screens. |
 | `gen/gen.py` | Draws the sample regional map, Vesperan, and the atlas page parts. |
 | `gen/world.py` | Draws the sample world as an equirectangular map. |
 | `gen/globe.py` | Draws the sample world on a globe. |
