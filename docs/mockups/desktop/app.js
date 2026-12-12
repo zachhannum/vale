@@ -1,4 +1,4 @@
-/* The parts that each screen shares: the themes, the title bar, the amount bar, the limits strip, the layers, and the map labels. */
+/* The parts that each screen shares: the themes, the window, the title bar, the rail, the sliders, the layers, the flat view, the realm table, and the map labels. */
 const Q = new URLSearchParams(location.search);
 const THEME = Q.get("theme") || "stone", OS = Q.get("os") || "mac";
 document.body.className = "t-" + THEME + " os-" + OS;
@@ -58,16 +58,6 @@ const LAYERS = [
 ];
 
 
-// The amount control of the toolkit: a bar filled to the value, with a scale along its foot and a notch at the value.
-// Drag anywhere on it to change the value, relative to where it was. Click the value to type.
-// With a pressure band, the pale part is the span that pen pressure covers, from its least to the value.
-function bar(label, v, val, opts = {}) {
-  const ticks = Array.from({ length: 21 }, (_, i) => `<i style="left:${i * 5}%"${i % 5 ? "" : ' class="M"'}></i>`).join("");
-  return `<div class="bar${opts.small ? " sm" : ""}" style="${opts.w ? `width:${opts.w}px` : ""}">
-    ${opts.pmin != null ? `<span class="fill" style="width:${opts.pmin}%"></span><span class="band" style="left:${opts.pmin}%;width:${v - opts.pmin}%"></span>` : `<span class="fill" style="width:${v}%"></span>`}
-    <span class="scale">${ticks}</span><span class="notch" style="left:${v}%"></span>
-    <span class="bl">${opts.pen ? ic("pen", "sm") : ""}${label}</span><span class="bv">${val}</span></div>`;
-}
 const glyphUD = up => `<svg width="20" height="14" viewBox="0 0 20 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M1 13l5-7 3 3 4-7 6 11"/>${up ? '<path d="M16 6V1M14 3l2-2 2 2"/>' : '<path d="M16 1v5M14 4l2 2 2-2"/>'}</svg>`;
 
 function titlebar(space) {
@@ -82,14 +72,6 @@ function titlebar(space) {
   </div>`;
 }
 
-const RAMP = "linear-gradient(90deg, #1e3244 0%, #3a5e74 25%, #7ea8b6 39%, #96babe 42.8%, #68845c 42.9%, #a4aa76 48%, #b2966e 58%, #927660 68%, #a49890 78%, #e8e6e2 90%, #f4f3f0 100%)";
-function limits() {
-  // The heights of the world, −6,000 to 8,000 m. The floor is off, and the ceiling is at 4,500 m.
-  const ceil = (4500 + 6000) / 14000 * 100;
-  return `<div class="limits"><div class="lr2" style="background:${RAMP}"><span class="out" style="left:${ceil}%;right:0"></span>
-      <span class="brk l off" style="left:0"></span><span class="brk r" style="left:${ceil}%"></span></div>
-    <div class="ll"><span style="left:0" class="t3">No floor</span><span style="left:${ceil}%">4,500 m</span></div></div>`;
-}
 
 
 // The rows of the layer list. A hidden layer shows a crossed eye, and the active layer shows its eye as a target for the pen.
@@ -99,15 +81,6 @@ function layerRows(active = "Height", shown = []) {
     const sel = n === active;
     return `<div class="lyr${off ? " off" : ""}${sel ? " sel" : ""}">${s}<span class="nm">${n}</span>${off ? `<span class="ey">${ic("eyeoff", "sm")}</span>` : sel ? `<span class="ey">${ic("eye", "sm")}</span>` : ""}</div>`;
   }).join("");
-}
-
-/* The hairline slider: a row with the label and the value, and a thin track with a small thumb along its foot. */
-function hs(label, v, val) {
-  return `<div class="hs"><div class="hst"><span>${label}</span><b>${val}</b></div><div class="hsk"><span style="width:${v}%"></span><i style="left:${v}%"></i></div></div>`;
-}
-// The same slider in a capsule, for the settings of the active tool.
-function hchip(label, v, val, w) {
-  return `<div class="hchip" style="width:${w}px"><div class="hst"><span>${label}</span><b>${val}</b></div><div class="hsk"><span style="width:${v}%"></span><i style="left:${v}%"></i></div></div>`;
 }
 
 /* The window: the canvas fills it, the docks are inset panels, and the tools are a rail at the left edge of the canvas.
@@ -121,15 +94,11 @@ function shell(o) {
   W.innerHTML = `
     <div class="cvs" style="left:0;top:0;right:0;bottom:0">${o.canvas(vis)}</div>
     <div class="glass rail2" style="left:${vis.x}px;top:${TB}px">${o.tools.map(btn).join("")}${o.controls ? `<span class="sep2"></span>${o.controls}` : ""}${o.pinned ? `<span class="sep2"></span>${o.pinned}` : ""}<span class="sep2"></span>${["undo", "redo"].map(btn).join("")}</div>
-    ${o.settings ? `<div class="glass flex set2" style="left:${vis.x + 62}px;top:${TB + 10}px">${o.settings}</div>` : ""}
     ${o.view ? `<div class="glass flex viewc" style="left:${vis.r}px;transform:translateX(-100%);top:${vis.b - (o.bottom ? 0 : M) - 40}px;height:40px;padding:0 4px;gap:0">${o.view}</div>` : ""}
     ${titlebar(o.space).replace('class="tbar"', 'class="tbar clear"')}
     <div class="slab dock2" style="left:${M}px;top:${TB}px;bottom:${M}px;width:${LW}px">${o.left}</div>
     <div class="slab dock2" style="left:${1440 - M - RW}px;top:${TB}px;bottom:${M}px;width:${RW}px">${o.right}</div>
     ${o.bottom ? `<div class="slab dock2" style="left:${vis.x}px;width:${vis.w}px;bottom:${M}px;height:${o.bottomH}px">${o.bottom}</div>` : ""}`;
-  // The settings capsule sits level with the active tool.
-  const on = W.querySelector(".rail2 .ib.on"), set = W.querySelector(".set2");
-  if (on && set) { const b = on.getBoundingClientRect(); set.style.top = `${b.top + b.height / 2 - set.offsetHeight / 2}px`; }
   return vis;
 }
 const WORLD_TOOLS = ["hand", "|", "sculpt*", "|", "line", "polygon*", "point", "|", "select", "vertex", "split", "|", "measure"];
@@ -165,8 +134,6 @@ const MODE_CELL = mode => `<span class="ib on flyout mcell" title="${mode}">${gl
 // The area cell of Mountains, Island, and Basin: Add or Subtract, in a list.
 const AREA_CELL = add => cell(glyphUD(add), add ? "Add" : "Subtract", "flyout");
 const SELECT_CELLS = any => cell(ic("selAdd"), "Add") + cell(ic("trash"), "Delete selection", any ? "" : "dim") + cell(ic("merge"), "Merge…", "dim") + cell(ic("subtract"), "Subtract", "dim");
-const SELECT_SETTINGS = any => `<span class="ud"><span class="on" style="width:auto;padding:0 12px">Replace</span><span style="width:auto;padding:0 12px">Add</span></span>
-  <span class="sep2 h"></span><span class="gbtn dim">Merge…</span><span class="gbtn dim">Subtract</span><span class="gbtn${any ? "" : " dim"}">Delete</span>`;
 const TABLE_TOOLS = `<div class="fld" style="flex:none;width:260px;height:28px;border-radius:999px"><span class="p">${ic("filter", "sm")}</span><span style="color:var(--t1)">founded &gt; 500</span></div>
   <div class="seg sm" style="margin:0 6px 0 8px;border-radius:999px"><span class="on" style="border-radius:999px">All</span><span>Selected</span></div>
   <span class="ib sm">${ic("more")}</span>`;
