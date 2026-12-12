@@ -161,7 +161,8 @@ pub fn heading(ui: &mut egui::Ui, text: &str) {
             theme::text_color(),
         ),
     };
-    ui.painter().text(at, Align2::LEFT_BOTTOM, text, font, color);
+    ui.painter()
+        .text(at, Align2::LEFT_BOTTOM, text, font, color);
 }
 
 /// The fill of a section card.
@@ -509,9 +510,7 @@ pub fn label_segment_width(ui: &egui::Ui, label: &str) -> f32 {
 
 /// The width of a segmented list with these labels.
 pub fn segments_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
-    let widths = labels
-        .iter()
-        .map(|label| label_segment_width(ui, label));
+    let widths = labels.iter().map(|label| label_segment_width(ui, label));
     widths.sum::<f32>() + 2.0 * PAD
 }
 

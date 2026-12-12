@@ -64,11 +64,7 @@ pub(super) fn head(state: &mut AppState, id: FrameId) -> Option<Head> {
     let (key, title, back) = if styles {
         ("pad-atlas-edge-styles", STYLES_TITLE, EDGE_LABELS)
     } else {
-        (
-            "pad-atlas-edge-labels",
-            EDGE_LABELS,
-            super::atlas::PROPERTIES,
-        )
+        ("pad-atlas-edge-labels", EDGE_LABELS, super::GRATICULE)
     };
     let back_to = |state: &mut AppState| {
         if state.atlas.edge_styles {

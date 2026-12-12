@@ -26,7 +26,7 @@ pub(super) fn head(state: &mut AppState, id: FrameId) -> Option<Head> {
         None => (
             "pad-atlas-grid-labels",
             GRID_LABELS,
-            super::atlas::PROPERTIES,
+            super::atlas::REFERENCE_GRID,
         ),
         Some(GridPage::Faces) => ("pad-atlas-grid-faces", "Style", GRID_LABELS),
         Some(GridPage::Cases) => ("pad-atlas-grid-cases", "Case", GRID_LABELS),
