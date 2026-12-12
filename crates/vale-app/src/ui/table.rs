@@ -485,7 +485,7 @@ pub fn desktop(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
-fn desktop_table(ui: &mut egui::Ui, state: &mut AppState) {
+pub(crate) fn desktop_table(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(rows) = state.table_rows().map(<[usize]>::to_vec) else {
         return;
     };
