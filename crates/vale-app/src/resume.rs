@@ -8,6 +8,7 @@ use crate::globe::math::Mat3;
 use crate::globe::view::GlobeView;
 use crate::globe::{WorldView, flat, view};
 use crate::ui::Workspace;
+use crate::ui::desk::Theme;
 
 /// The view of the open world.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,6 +25,9 @@ pub struct View {
     pub page: Option<PageId>,
     /// The map on the globe.
     pub map: Option<MapId>,
+    /// The theme of the desktop layout. It has no effect on the place of the
+    /// view, so a file with no theme or a bad theme gives Stone.
+    pub theme: Theme,
 }
 
 /// The state of Vale for its next start.
@@ -56,6 +60,11 @@ impl ResumeView for View {
         if let Some(map) = view.map {
             lines.push(format!("map {}", map.0));
         }
+        let theme = match view.theme {
+            Theme::Stone => "stone",
+            Theme::Fog => "fog",
+        };
+        lines.push(format!("theme {theme}"));
     }
 
     fn parse(lines: &Lines) -> Option<View> {
@@ -88,6 +97,10 @@ impl ResumeView for View {
             flat_zoom: flat_zoom.clamp(flat::ZOOM_MIN, flat::ZOOM_MAX),
             page: value("page").and_then(|v| v.parse().ok()).map(PageId),
             map: value("map").and_then(|v| v.parse().ok()).map(MapId),
+            theme: match value("theme") {
+                Some("fog") => Theme::Fog,
+                _ => Theme::Stone,
+            },
         })
     }
 }
@@ -131,6 +144,7 @@ mod tests {
             flat_zoom: 2.25,
             page: Some(PageId(3)),
             map: Some(MapId(2)),
+            theme: Theme::Fog,
         }
     }
 

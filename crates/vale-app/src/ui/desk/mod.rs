@@ -114,6 +114,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     let screen = ctx.viewport_rect();
     let rects = geometry::layout(&state.desk.layout_input(screen));
     apply(state);
+    native_menu::poll(&ctx, state);
     keys::handle(&ctx, state);
     let canvas = match state.workspace {
         Workspace::Globe => {

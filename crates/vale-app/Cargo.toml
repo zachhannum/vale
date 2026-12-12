@@ -42,6 +42,9 @@ libc = "0.2.190"
 egui_kittest.workspace = true
 rfd.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.17", default-features = false }
+
 [dev-dependencies]
 tiff.workspace = true
 flate2.workspace = true
