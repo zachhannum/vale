@@ -1866,8 +1866,9 @@ pub fn keypad_below(ui: &mut egui::Ui, controls: &mut Controls, name: &str) {
 
 /// A row of a form with a segmented control: choices of equal width on one
 /// track. `active` is the choice that is on. Returns the choice that the
-/// user made. If the choices beside the label would be narrower than a
-/// touch target, the label goes on its own line above the track.
+/// user made. If the choices beside the label are too narrow for the
+/// longest choice and its padding, the label goes on its own line above the
+/// track.
 pub fn choice_row(
     ui: &mut egui::Ui,
     controls: &mut Controls,
@@ -1888,7 +1889,8 @@ pub fn choice_row_named(
     active: Option<usize>,
 ) -> Option<usize> {
     let beside = (ui.available_width() - FORM_LABEL) / choices.len().max(1) as f32;
-    let field = if beside >= TOUCH {
+    let need = (choices.iter()).fold(TOUCH, |w, c| w.max(label_segment_width(ui, c)));
+    let field = if beside >= need {
         form_row(ui, label)
     } else {
         let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());

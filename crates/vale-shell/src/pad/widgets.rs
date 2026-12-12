@@ -501,11 +501,17 @@ pub fn icon_button_at(
     resp
 }
 
+/// The least width of a segment with this label: the label with its padding
+/// at each side, and at least a touch target.
+pub fn label_segment_width(ui: &egui::Ui, label: &str) -> f32 {
+    (text_width(ui, label, theme::body()) + 2.0 * SEGMENT_PAD).max(touch())
+}
+
 /// The width of a segmented list with these labels.
 pub fn segments_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
     let widths = labels
         .iter()
-        .map(|label| (text_width(ui, label, theme::body()) + 2.0 * SEGMENT_PAD).max(touch()));
+        .map(|label| label_segment_width(ui, label));
     widths.sum::<f32>() + 2.0 * PAD
 }
 
