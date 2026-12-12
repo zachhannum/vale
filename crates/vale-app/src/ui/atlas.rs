@@ -1828,7 +1828,7 @@ fn pan_page(state: &mut AppState, d: egui::Vec2) {
 }
 
 /// Zooms the page about a screen position.
-fn zoom_page(state: &mut AppState, at: Pos2, factor: f64) {
+pub(crate) fn zoom_page(state: &mut AppState, at: Pos2, factor: f64) {
     let Some((fit, _)) = state.atlas.fit else {
         return;
     };

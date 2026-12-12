@@ -552,7 +552,11 @@ fn selectable_menu(
 /// frame, Selectable, Add, "Exit frame", and with selected features
 /// Deselect. With the Pan tool or the Move tool and a selection, Deselect. Returns the place
 /// of the Selectable cell.
-fn frame_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) -> Option<Rect> {
+pub(crate) fn frame_cells(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+) -> Option<Rect> {
     let tool = state.atlas.tool;
     let entered = state.atlas.entered.is_some();
     let mut selectable_cell = None;
@@ -705,7 +709,7 @@ fn strip_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls,
 
 /// The cells of the tools: Frame, Furniture, Select, Vertex, Pan, Move,
 /// and Measure.
-fn tool_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+pub(crate) fn tool_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     frame_cell(ui, state, controls);
     furniture_cell(ui, state, controls);
     for (name, label, icon, tool) in [

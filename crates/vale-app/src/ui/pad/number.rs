@@ -576,7 +576,7 @@ impl<'a> Number<'a> {
         width: f32,
     ) -> Option<f64> {
         let enabled = self.enabled;
-        let cell = super::geometry::ROW_CELL;
+        let cell = vale_shell::pad::metrics::touch();
         let (rect, _) = ui.allocate_exact_size(vec2(width, cell), Sense::hover());
         // The track starts and ends on the edges of the highlights of the
         // cells of the row.
