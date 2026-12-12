@@ -934,8 +934,12 @@ fn collection_menu(ui: &mut egui::Ui, state: &mut AppState) {
                 shown == Some(map),
                 map_row(&name),
             );
-            if row.clicked() && shown != Some(map) {
-                state.show_map_on_globe(map);
+            if row.clicked() {
+                if shown == Some(map) {
+                    state.close_map_on_globe();
+                } else {
+                    state.show_map_on_globe(map);
+                }
             }
         }
         ui.separator();

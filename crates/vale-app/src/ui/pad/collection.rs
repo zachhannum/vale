@@ -345,10 +345,12 @@ fn maps_side(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         },
     );
     for event in events {
-        if let list::Event::Tap(map) = event
-            && shown != Some(map)
-        {
-            state.show_map_on_globe(map);
+        if let list::Event::Tap(map) = event {
+            if shown == Some(map) {
+                state.close_map_on_globe();
+            } else {
+                state.show_map_on_globe(map);
+            }
         }
     }
 }

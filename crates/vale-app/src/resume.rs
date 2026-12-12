@@ -2,7 +2,7 @@
 
 use vale_shell::resume::{Lines, ResumeView, floats, numbers};
 use vale_sphere::{Point, ProjectionKind, ProjectionSpec};
-use vale_store::{MapId, PageId};
+use vale_store::{CollectionId, MapId, PageId};
 
 use crate::globe::math::Mat3;
 use crate::globe::view::GlobeView;
@@ -14,7 +14,7 @@ use crate::ui::pad::{SCULPT_MODES, TERRAIN_MODES};
 use vale_terrain::Mode;
 
 /// The view of the open world.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct View {
     pub workspace: Workspace,
     pub world_view: WorldView,
@@ -33,6 +33,9 @@ pub struct View {
     pub theme: Theme,
     /// The recent modes of the mode list, the last first.
     pub recent_modes: [Option<Mode>; RECENT],
+    /// The checks of the globe before the map came on the globe, from the
+    /// top of the stack. Closing the map puts them back.
+    pub checks_before: Option<Vec<CollectionId>>,
 }
 
 /// The state of Vale for its next start.
@@ -79,6 +82,15 @@ impl ResumeView for View {
         if !recent.is_empty() {
             lines.push(format!("recent_modes {}", recent.join(" ")));
         }
+        if let Some(checks) = &view.checks_before {
+            let ids: Vec<String> = checks.iter().map(|id| id.0.to_string()).collect();
+            let ids = if ids.is_empty() {
+                "-".to_string()
+            } else {
+                ids.join(" ")
+            };
+            lines.push(format!("checks_before {ids}"));
+        }
     }
 
     fn parse(lines: &Lines) -> Option<View> {
@@ -116,6 +128,7 @@ impl ResumeView for View {
                 _ => Theme::Stone,
             },
             recent_modes: recent_modes(value("recent_modes").unwrap_or("")),
+            checks_before: checks_before(lines),
         })
     }
 }
@@ -131,6 +144,18 @@ fn recent_modes(text: &str) -> [Option<Mode>; RECENT] {
         *slot = Some(mode);
     }
     recent
+}
+
+/// The checks of before. The value "-" is no checks.
+fn checks_before(lines: &Lines) -> Option<Vec<CollectionId>> {
+    let text = lines.value("checks_before")?;
+    if text == "-" {
+        return Some(Vec::new());
+    }
+    let ids = text
+        .split_whitespace()
+        .map(|v| v.parse().ok().map(CollectionId));
+    ids.collect()
 }
 
 /// True if the rows of the matrix have the length 1 and are at right angles.
@@ -174,6 +199,7 @@ mod tests {
             map: Some(MapId(2)),
             theme: Theme::Fog,
             recent_modes: [Some(Mode::Smooth), Some(Mode::Raise), None, None],
+            checks_before: Some(vec![CollectionId(0), CollectionId(4)]),
         }
     }
 
@@ -230,5 +256,8 @@ mod tests {
         let no_page = text.replace("\npage 3", "");
         let parsed = Resume::parse(&no_page).view.unwrap();
         assert_eq!(parsed.page, None);
+        let mut no_checks = resume.clone();
+        no_checks.view.as_mut().unwrap().checks_before = Some(Vec::new());
+        assert_eq!(Resume::parse(&no_checks.text()), no_checks);
     }
 }
