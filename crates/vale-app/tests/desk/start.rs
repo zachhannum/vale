@@ -84,7 +84,7 @@ fn the_sidebar_has_a_row_for_each_place() {
     let dir = tempfile::tempdir().unwrap();
     let cloud = tempfile::tempdir().unwrap();
     let h = screen(dir.path(), Some(cloud.path()));
-    for label in [RECENT, "On this computer", "iCloud Drive", OPEN_FILE] {
+    for label in [RECENT, "On this Mac", "iCloud Drive", OPEN_FILE] {
         assert!(h.query_by_label(label).is_some(), "no row {label}");
     }
 
