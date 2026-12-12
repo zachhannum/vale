@@ -234,7 +234,7 @@ pub(super) fn tool_cell_with(
         enabled,
     );
     if style != CellStyle::Labeled {
-        icons::paint(ui.painter(), rect, icon, ICON, color);
+        icons::paint(ui.painter(), rect, icon, icon_size(), color);
         if hold {
             hold_name(ui, &resp, label);
         }
@@ -1193,7 +1193,18 @@ pub fn field_at(
     } else {
         theme::warn()
     };
-    let edit = egui::TextEdit::singleline(text)
+    // A plain field shows a number with the separators of thousands until
+    // it has the focus.
+    let grouped = (plain && !ui.memory(|m| m.has_focus(id)))
+        .then(|| crate::ui::table::group_digits(text))
+        .flatten();
+    let mut shown_text = grouped.clone().unwrap_or_default();
+    let target = if grouped.is_some() {
+        &mut shown_text
+    } else {
+        &mut *text
+    };
+    let edit = egui::TextEdit::singleline(target)
         .id(id)
         .frame(egui::Frame::NONE)
         .font(font)
@@ -1205,6 +1216,9 @@ pub fn field_at(
             egui::Align::Min
         });
     let mut resp = ui.put(inner, edit);
+    if grouped.is_some() && resp.changed() {
+        *text = shown_text.replace(',', "");
+    }
     let shown = text.clone();
     resp.widget_info(|| {
         let mut info = egui::WidgetInfo::text_edit(true, &shown, &shown, "");

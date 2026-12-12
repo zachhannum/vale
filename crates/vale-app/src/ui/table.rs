@@ -470,6 +470,32 @@ pub fn cell_text(value: Option<&Value>) -> String {
     value.and_then(|v| v.label()).unwrap_or_default()
 }
 
+/// A whole or decimal number with a comma between the groups of three
+/// digits of its whole part, if the whole part has five digits or more, so
+/// that a year has none. `None` if `text` is not such a number.
+pub fn group_digits(text: &str) -> Option<String> {
+    let (sign, digits) = text.strip_prefix('-').map_or(("", text), |d| ("-", d));
+    let (whole, fraction) = digits
+        .split_once('.')
+        .map_or((digits, None), |(w, f)| (w, Some(f)));
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !number(whole) || whole.len() < 5 || fraction.is_some_and(|f| !number(f)) {
+        return None;
+    }
+    let mut out = String::from(sign);
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if let Some(f) = fraction {
+        out.push('.');
+        out.push_str(f);
+    }
+    Some(out)
+}
+
 /// The dock of the table below the canvas, in the desktop layout.
 pub fn desktop(ui: &mut egui::Ui, state: &mut AppState) {
     state.sync_table();
@@ -705,6 +731,7 @@ pub(crate) fn desktop_table(ui: &mut egui::Ui, state: &mut AppState, head: Optio
                             continue;
                         }
                         let text = cell_text(feature.attributes.get(&field.name));
+                        let text = group_digits(&text).unwrap_or(text);
                         let name = cell_name(&field.name, uuid);
                         let resp = ui.interact(rect, ui.id().with(&name), egui::Sense::click());
                         resp.widget_info(|| {
@@ -782,4 +809,18 @@ pub fn scroll_index(
 ) -> Option<usize> {
     let uuid = table.scroll_to?;
     rows.iter().position(|&i| layer.features[i].uuid() == uuid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_digits;
+
+    #[test]
+    fn a_number_of_five_digits_or_more_has_separators() {
+        assert_eq!(group_digits("1234567").as_deref(), Some("1,234,567"));
+        assert_eq!(group_digits("-98765.25").as_deref(), Some("-98,765.25"));
+        assert_eq!(group_digits("1044"), None);
+        assert_eq!(group_digits("Aldmere"), None);
+        assert_eq!(group_digits("12a45"), None);
+    }
 }

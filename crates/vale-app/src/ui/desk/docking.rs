@@ -10,7 +10,6 @@ use eframe::egui::{self, Align2, Pos2, Rect, pos2, vec2};
 use super::docks::{self, FLOAT_SIZE, PanelId, Placed, Side, TAB_STRIP, TARGET_RADIUS};
 use super::geometry::{GROUP_INSET, MARGIN, Rects, SURFACE_RADIUS};
 use crate::ui::AppState;
-use vale_shell::pad::icons::Icon;
 use vale_shell::pad::theme;
 
 /// A place where a dragged panel can go. The indices are those of the model
@@ -237,12 +236,9 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
                     docks::paint_tab(&painter, tab, drag.panel.name(), true);
                 }
             }
-            Drop::Dock(side) => {
+            Drop::Dock(_) => {
                 docks::paint_target(&painter, *rect, theme::capsule(*rect), on);
-                let icon = match side {
-                    Side::Bottom => Icon::Panels,
-                    _ => Icon::Layers,
-                };
+                let icon = drag.panel.icon();
                 let color = if on { theme::accent() } else { theme::mute() };
                 docks::paint_icon(&painter, *rect, icon, color);
             }

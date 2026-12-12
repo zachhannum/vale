@@ -24,6 +24,14 @@ const SEGMENT_PAD: f32 = 14.0;
 
 pub const ICON: f32 = 22.0;
 
+/// The size of the icon of a tool cell at the density.
+pub fn icon_size() -> f32 {
+    match metrics::density() {
+        Density::Pad => ICON,
+        Density::Desk => 16.0,
+    }
+}
+
 /// The height of a row in a panel.
 pub const PANEL_ROW: f32 = 48.0;
 
@@ -647,7 +655,10 @@ pub fn segment_control(
 
 /// The font of a small segmented control.
 fn small_segment_font() -> egui::FontId {
-    theme::font(13.0)
+    match metrics::density() {
+        Density::Pad => theme::font(13.0),
+        Density::Desk => theme::font(12.0),
+    }
 }
 
 /// The padding of the track of a small segmented control.

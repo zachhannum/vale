@@ -38,6 +38,20 @@ impl PanelId {
             PanelId::Frame => "Frame",
         }
     }
+
+    /// The icon of the panel on a drop target.
+    pub fn icon(self) -> Icon {
+        match self {
+            PanelId::Layers => Icon::Layers,
+            PanelId::Pages => Icon::Pages,
+            PanelId::Tool => Icon::Brush,
+            PanelId::Style => Icon::Paint,
+            PanelId::Layer => Icon::Properties,
+            PanelId::Attributes => Icon::Attributes,
+            PanelId::Table => Icon::Grid,
+            PanelId::Frame => Icon::Frame,
+        }
+    }
 }
 
 /// A dock at an edge of the window.
