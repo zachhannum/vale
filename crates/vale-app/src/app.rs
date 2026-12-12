@@ -11,7 +11,7 @@ use crate::projects::Location;
 #[cfg(not(target_os = "ios"))]
 use crate::session::EXTENSION;
 use crate::session::Session;
-use crate::ui::{self, Action, AppState};
+use crate::ui::{self, Action, AppState, desk};
 
 /// What a file from the file picker of the system is for.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -395,10 +395,11 @@ pub fn run_window(
     session: Option<Session>,
     restore: bool,
 ) -> anyhow::Result<()> {
+    let viewport = egui::ViewportBuilder::default()
+        .with_inner_size([size.0 as f32, size.1 as f32])
+        .with_title("Vale");
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([size.0 as f32, size.1 as f32])
-            .with_title("Vale"),
+        viewport: desk::frame::setup_viewport(viewport, state.layout, state.desk.platform),
         ..Default::default()
     };
     let mut state = state;
@@ -451,6 +452,10 @@ pub fn run_window(
                 }
                 if cfg!(target_os = "ios") {
                     apply_touch_style(&cc.egui_ctx);
+                }
+                if state.layout == crate::ui::Layout::Desktop {
+                    desk::frame::install(&cc.egui_ctx, state);
+                    desk::native_menu::install(&cc.egui_ctx, state);
                 }
             }
             let ctx = cc.egui_ctx.clone();
