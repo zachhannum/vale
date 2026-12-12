@@ -3057,13 +3057,15 @@ impl AppState {
             .session
             .as_ref()
             .filter(|_| self.screen == Screen::Editor);
-        let Some(session) = session else {
-            return Resume::START_SCREEN;
-        };
-        let path = session.path();
         let globe = &self.globe;
+        // The start screen keeps the view for its theme. With no project,
+        // the next start does not show the view.
+        let project = session.map(|session| {
+            let path = session.path();
+            std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+        });
         Resume {
-            project: Some(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())),
+            project,
             view: Some(resume::View {
                 workspace: self.workspace,
                 world_view: globe.world_view,
@@ -3073,6 +3075,7 @@ impl AppState {
                 flat_zoom: globe.flat.zoom,
                 page: Some(self.atlas.page),
                 map: self.globe_map,
+                theme: self.desk.theme,
             }),
         }
     }
@@ -3149,6 +3152,12 @@ impl AppState {
             return;
         };
         self.resume = Some(resume.clone());
+        // A theme from the command line comes first.
+        if let Some(view) = resume.view
+            && self.desk.theme == desk::Theme::default()
+        {
+            self.desk.theme = view.theme;
+        }
         let Some(path) = resume.project.filter(|path| path.is_file()) else {
             return;
         };

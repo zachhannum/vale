@@ -130,6 +130,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
             .layout_input(screen, state.workspace == Workspace::Atlas),
     );
     apply(state);
+    native_menu::poll(&ctx, state);
     keys::handle(&ctx, state);
     let canvas = match state.workspace {
         Workspace::Globe => {

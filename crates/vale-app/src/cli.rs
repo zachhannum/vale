@@ -44,9 +44,14 @@ pub struct Args {
     /// The arrangement of the controls. The iPad uses `pad`.
     #[arg(long, value_enum, default_value_t = Layout::Desktop)]
     pub layout: Layout,
-    /// The theme of the desktop layout.
-    #[arg(long, value_enum, default_value_t)]
-    pub theme: crate::ui::desk::Theme,
+    /// The theme of the desktop layout. The default is the theme of the
+    /// last run.
+    #[arg(long, value_enum)]
+    pub theme: Option<crate::ui::desk::Theme>,
+    /// With the desktop layout on Windows and Linux: open the menus of the
+    /// menu button.
+    #[arg(long)]
+    pub desk_menu: bool,
     /// The platform of the window frame and the menus of the desktop layout.
     #[arg(long, value_enum, default_value_t)]
     pub platform: crate::ui::desk::Platform,

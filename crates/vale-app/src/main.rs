@@ -63,7 +63,12 @@ fn run() -> anyhow::Result<u8> {
         }
         state.workspace = args.workspace;
         state.set_layout(args.layout);
-        state.desk.theme = args.theme;
+        if let Some(theme) = args.theme {
+            state.desk.theme = theme;
+        }
+        if args.desk_menu {
+            state.desk.menu.toggle();
+        }
         state.desk.platform = args.platform;
         state.desk.start.menu_of = args.world_menu.clone();
         if let (Some(panel), Some(aim)) = (args.drag_panel, args.drag_to) {
