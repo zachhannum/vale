@@ -10,3 +10,5 @@ gen/info.json
 !duo-inner/assets/height.png
 !pad-ramps/assets/ramps.png
 !pad-export/assets/pages.png
+desktop/assets/
+desktop/screens/

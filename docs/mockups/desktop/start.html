@@ -1,0 +1,65 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Vale desktop: start screen</title>
+<link rel="stylesheet" href="kit.css">
+<script src="icons.js"></script>
+<style>
+.places { padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.place { height: 30px; display: flex; align-items: center; gap: 10px; padding: 0 10px; border-radius: 8px; color: var(--t2); }
+.place.on { background: var(--accent-soft); color: var(--t1); font-weight: 500; }
+.grid { position: absolute; display: grid; grid-template-columns: repeat(4, 164px); justify-content: space-between; gap: 34px 0; }
+.world { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.world .g { width: 164px; height: 164px; border-radius: 50%; position: relative; }
+.world .g img { width: 100%; height: 100%; border-radius: 50%; box-shadow: 0 14px 40px rgba(0,0,0,.45); }
+.t-fog .world .g img { box-shadow: 0 14px 40px rgba(0,0,0,.14); }
+.world.sel .g::after { content: ""; position: absolute; inset: -7px; border-radius: 50%; box-shadow: 0 0 0 2px var(--t1); }
+.world .cl { position: absolute; right: 4px; bottom: 4px; width: 28px; height: 28px; border-radius: 50%; background: var(--panel-solid); color: var(--t2); display: flex; align-items: center; justify-content: center; box-shadow: 0 0 0 1px var(--edge-2); }
+.world b { font-weight: 600; font-size: 13px; }
+.world .w { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+</style>
+</head><body><div class="win" id="w"></div><script src="app.js"></script>
+<script>
+const TB = 40, LW = 220;
+const WORLDS = [
+  ["Aldmere", "assets/world-globe.png", "Edited 12 minutes ago"],
+  ["Corrin Deep", "assets/thumb-11.png", "Edited yesterday"],
+  ["The Sundering", "assets/thumb-23.png", "Edited 3 Dec"],
+  ["Hesper", "assets/thumb-31.png", "Edited 28 Nov"],
+  ["Varn", "assets/thumb-44.png", "Edited 14 Nov"],
+  ["Low Tethys", "assets/thumb-58.png", "Edited 2 Nov"],
+  ["Saltreach", "assets/thumb-31.png", "Edited 9 Oct", 1],
+];
+const shown = WORLDS.filter(w => OS === "mac" || !w[3]);
+const mod = OS === "mac" ? "⌘" : "Ctrl+";
+const gx = LW + 48, gy = TB + 96, gw = 1440 - LW - 96;
+W.innerHTML = `
+  <div style="position:absolute;left:${LW}px;top:${TB}px;right:0;height:64px;display:flex;align-items:center;gap:10px;padding:0 48px">
+    <b style="font-size:18px;font-weight:600">Recent</b><span class="grow"></span>
+    <div class="fld" style="flex:none;width:220px"><span class="p">${ic("search", "sm")}</span><span class="t3">Search</span></div>
+    <span class="btn primary">${ic("plus", "sm")}New world…</span>
+  </div>
+  <div class="grid" style="left:${gx}px;top:${gy}px;width:${gw}px">${shown.map((w, i) => `<div class="world${i === 2 ? " sel" : ""}${w[3] ? " cloud" : ""}">
+    <div class="g"><img src="${w[1]}">${w[3] ? `<span class="cl">${ic("cloud")}</span>` : ""}</div>
+    <div class="w"><b>${w[0]}</b></div></div>`).join("")}</div>
+  <div class="glass card menu2" style="left:${gx + 2 * (gw - 164) / 3 + 176}px;top:${gy + 46}px">
+    <div class="mi">Open</div>
+    <div class="mi on">Rename…</div>
+    <div class="mi">Duplicate<span class="k">${mod}D</span></div>
+    <div class="mi">${OS === "mac" ? "Show in Finder" : OS === "win" ? "Show in Explorer" : "Show in Files"}</div>
+    <div class="ms"></div>
+    <div class="mi">Delete…</div>
+  </div>
+  <div class="tbar clear">
+    ${OS === "mac" ? `<div class="flex" style="gap:8px;padding:0 10px 0 14px">${["#ff5f57", "#febc2e", "#28c840"].map(c => `<i style="width:12px;height:12px;border-radius:50%;background:${c}"></i>`).join("")}</div>` : `<span style="width:14px"></span>`}
+    <span class="grow"></span>
+    ${OS !== "mac" ? `<div class="flex" style="height:40px">${["min", "max", "close"].map(n => `<span style="width:44px;height:40px;display:flex;align-items:center;justify-content:center;color:var(--t2)">${ic(n)}</span>`).join("")}</div>` : ""}
+  </div>
+  <div class="slab" style="left:6px;top:${TB}px;bottom:6px;width:${LW - 8}px">
+    <div class="places" style="padding-top:12px">
+      <div class="place on">${ic("clock")}Recent</div>
+      <div class="place">${ic("folder")}On this ${OS === "mac" ? "Mac" : "computer"}</div>
+      ${OS === "mac" ? `<div class="place">${ic("cloud")}iCloud Drive</div>` : ""}
+    </div>
+    <div class="grow"></div>
+    <div class="places" style="padding-bottom:12px"><div class="place">Open file…</div></div>
+  </div>`;
+</script></body></html>

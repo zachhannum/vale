@@ -1,0 +1,225 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Vale desktop UI mockups</title>
+<style>
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+body { margin: 0; background: #0f1113; color: #e7e9ec; font: 16px/1.45 -apple-system, system-ui, sans-serif; }
+button, textarea, input { font: inherit; color: inherit; }
+button { background: #2a2e34; border: 0; border-radius: 10px; padding: 8px 14px; cursor: pointer; min-height: 44px; }
+button.primary { background: #45c4a8; color: #0f1113; font-weight: 600; }
+button.text { background: none; color: #d8dce2; }
+nav { position: sticky; top: 0; background: rgba(15,17,19,.94); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  padding: 6px max(16px, env(safe-area-inset-left)); z-index: 2; display: flex; gap: 4px 16px; align-items: center; flex-wrap: wrap; }
+nav a { color: #45c4a8; text-decoration: none; padding: 10px 0; }
+nav .sp { flex: 1; }
+nav label { color: #d8dce2; display: flex; gap: 8px; align-items: center; min-height: 44px; }
+nav input[type=checkbox] { width: 20px; height: 20px; }
+header { padding: 20px 16px 4px; max-width: 960px; }
+h1 { margin: 0 0 6px; font-weight: 600; font-size: 24px; }
+header p { margin: 6px 0; color: #aeb5be; }
+h2 { margin: 28px 16px 12px; font-weight: 600; font-size: 20px; scroll-margin-top: 64px; }
+.grid { display: grid; gap: 20px; padding: 0 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--w)), 1fr)); align-items: start; }
+figure { margin: 0; background: #1a1d21; border-radius: 16px; overflow: hidden; scroll-margin-top: 64px; }
+.shot { position: relative; cursor: crosshair; touch-action: manipulation; }
+.shot .gone { aspect-ratio: 3 / 2; background: repeating-linear-gradient(135deg, #22262b 0 8px, #1a1d21 8px 16px); }
+.shot img { width: 100%; height: auto; display: block; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+figcaption { padding: 10px 14px 4px; color: #d8dce2; }
+figcaption b { display: block; font-weight: 600; color: #e7e9ec; font-family: ui-monospace, monospace; font-size: 13px; }
+figcaption .count { float: right; color: #fad898; font-size: 13px; }
+.threads { padding: 4px 10px 12px; }
+.threads:empty { padding: 0 0 6px; }
+.pin { position: absolute; width: 28px; height: 28px; margin: -28px 0 0 -14px; border-radius: 14px 14px 14px 2px; transform: rotate(-45deg);
+  background: #fad898; color: #0f1113; display: flex; align-items: center; justify-content: center; font: 600 12px system-ui;
+  box-shadow: 0 2px 8px rgba(0,0,0,.6); border: 2px solid #0f1113; cursor: pointer; }
+.pin::after { content: ""; position: absolute; inset: -9px; }
+.pin span { transform: rotate(45deg); }
+.pin.resolved { background: #6b7280; color: #e7e9ec; }
+.pin.draft { background: #45c4a8; }
+.pin.on { outline: 3px solid #fff; }
+.thread { background: #23272c; border-radius: 12px; padding: 10px 12px; margin-top: 8px; cursor: pointer; border: 2px solid transparent; }
+.thread.on { border-color: #fad898; cursor: default; }
+.thread.draftbox { border-color: #45c4a8; cursor: default; }
+.thread.resolved { opacity: .6; }
+.num { display: inline-block; min-width: 20px; height: 20px; border-radius: 10px; background: #fad898; color: #0f1113; text-align: center; font: 600 12px/20px system-ui; margin-right: 6px; }
+.thread.resolved .num { background: #6b7280; color: #e7e9ec; }
+.msg { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.meta { color: #aeb5be; font-size: 13px; }
+.reply { border-left: 2px solid rgba(255,255,255,.12); padding-left: 10px; margin: 8px 0 0 4px; }
+.actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+textarea, input.name { width: 100%; background: #0f1113; border: 1px solid rgba(255,255,255,.15); border-radius: 10px; padding: 10px; font-size: 16px; }
+textarea { min-height: 76px; resize: vertical; margin-top: 6px; }
+input.name { margin-top: 6px; }
+#offline { display: none; color: #fad898; font-size: 13px; }
+@media (max-width: 520px) { #total { display: none; } nav { gap: 4px 14px; } }
+</style></head><body>
+<nav>
+  <a href="#world">World</a><a href="#atlas">Atlas</a><a href="#start">Start</a><a href="#platforms">Platforms</a>
+  <span class="sp"></span>
+  <span id="offline">Comments need serve.py.</span>
+  <span id="total" class="meta"></span>
+  <label><input type="checkbox" id="showResolved"> Resolved</label>
+</nav>
+<header>
+  <h1>Vale desktop UI mockups</h1>
+  <p>The desktop layout of Vale on macOS, Windows, and Linux. The app draws its own UI, so only the window controls and the place of the menus change with the platform.</p>
+  <p>Click a place on a screen to comment on it. The comments of a screen are below it. The world Aldmere and its names are invented for the mockups.</p>
+</header>
+<div id="groups"></div>
+<div style="height:48px"></div>
+<script>
+const SCREENS = [["world-world-stone", "The World workspace with the Mountains brush on the Height layer. Stone."], ["world-modes-stone", "The list of the brush modes. Stone."], ["world-dock-stone", "A drag of the Layers panel to a split in the right dock. Stone."], ["world-select-stone", "The flat view with a realm selected, its attributes, and the attribute table. Stone."], ["atlas-page-stone", "A page of the atlas with the map frame selected. Stone."], ["start-recent-stone", "The start screen with the menu of a world. Stone."], ["world-world-fog", "The World workspace with the Mountains brush on the Height layer. Fog."], ["world-modes-fog", "The list of the brush modes. Fog."], ["world-dock-fog", "A drag of the Layers panel to a split in the right dock. Fog."], ["world-select-fog", "The flat view with a realm selected, its attributes, and the attribute table. Fog."], ["atlas-page-fog", "A page of the atlas with the map frame selected. Fog."], ["start-recent-fog", "The start screen with the menu of a world. Fog."], ["world-world-win-stone", "Windows: the window controls in the title bar"], ["start-recent-win-stone", "Windows: the start screen"], ["world-world-linux-fog", "Linux: the window controls in the title bar"]];
+const REMOVED = [];
+const LIVE = s => !REMOVED.includes(s);
+const PLAT = s => /-(win|linux)-/.test(s);
+const GROUPS = [["World", "world", s => s.startsWith("world-") && !PLAT(s), "640px"],
+                ["Atlas", "atlas", s => s.startsWith("atlas-"), "640px"],
+                ["Start", "start", s => s.startsWith("start-") && !PLAT(s), "640px"],
+                ["Platforms", "platforms", PLAT, "640px"]];
+const ORDER = SCREENS.map(s => s[0]);
+const DESC = Object.fromEntries(SCREENS);
+// The size of each picture, so the page keeps its layout while the pictures load.
+const SIZE = s => 'width="2880" height="1800"';
+let comments = [], online = true, focus = null, draft = null, lastData = null;
+const $ = id => document.getElementById(id);
+const card = s => document.querySelector(`figure[data-s="${s}"]`);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const showResolved = () => $("showResolved").checked;
+const author = () => localStorage.getItem("vale-desk-author") || "";
+
+function forScreen(s) { return comments.filter(c => c.screen === s).map((c, i) => ({...c, n: i + 1})); }
+function visible(list) { return list.filter(c => showResolved() || !c.resolved || c.id === focus); }
+function pinHTML(c, extra = "") {
+  return `<div class="pin ${c.resolved ? "resolved" : ""} ${extra}" data-id="${c.id}" style="left:${c.x * 100}%;top:${c.y * 100}%"><span>${c.n}</span></div>`;
+}
+
+// The page is built once. A change renders only the pins and the comments of one card.
+function build() {
+  $("groups").innerHTML = GROUPS.map(([name, id, test, w]) => `<h2 id="${id}">${name}</h2><div class="grid" style="--w:${w}">` +
+    ORDER.filter(test).map(s => `<figure id="s-${s}" data-s="${s}"><div class="shot">${LIVE(s) ? `<img loading="lazy" src="screens/${s}.png" alt="${s}" ${SIZE(s)}>` : '<div class="gone"></div>'}</div>
+      <figcaption><span class="count"></span><b>${s}</b>${esc(DESC[s])}</figcaption><div class="threads"></div></figure>`).join("") + "</div>").join("");
+  document.querySelectorAll("figure .shot img").forEach(img => img.addEventListener("click", e => {
+    if (!online) return;
+    const r = img.getBoundingClientRect(), s = img.closest("figure").dataset.s;
+    const old = draft && draft.screen;
+    draft = {screen: s, x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height};
+    focus = null;
+    if (old && old !== s) renderCard(old);
+    renderCard(s);
+    const t = card(s).querySelector(".draftbox textarea");
+    t.focus({preventScroll: true});
+    t.closest(".thread").scrollIntoView({block: "nearest", behavior: "smooth"});
+  }));
+}
+
+function renderAll() { ORDER.forEach(renderCard); renderTotal(); }
+function renderTotal() {
+  const open = comments.filter(c => !c.resolved).length;
+  $("total").textContent = comments.length ? `${open} open · ${comments.length - open} resolved` : "";
+}
+
+function renderCard(s) {
+  const fig = card(s), list = forScreen(s), shown = visible(list), shot = fig.querySelector(".shot");
+  shot.querySelectorAll(".pin").forEach(p => p.remove());
+  shot.insertAdjacentHTML("beforeend", shown.map(c => pinHTML(c, c.id === focus ? "on" : "")).join("") +
+    (draft && draft.screen === s ? pinHTML({...draft, n: "+", id: "draft"}, "draft") : ""));
+  shot.querySelectorAll(".pin").forEach(p => p.addEventListener("click", e => {
+    e.stopPropagation();
+    if (p.dataset.id === "draft") return;
+    setFocus(s, p.dataset.id, true);
+  }));
+  const open = list.filter(c => !c.resolved).length;
+  fig.querySelector(".count").textContent = open ? `${open} open` : "";
+  let h = "";
+  if (draft && draft.screen === s) h += `<div class="thread draftbox"><div class="meta">New comment</div>
+      <textarea class="draftText" placeholder="What should change here?"></textarea>
+      ${author() ? "" : `<input class="name" placeholder="Your name">`}
+      <div class="actions"><button class="primary" data-act="save">Add comment</button><button class="text" data-act="cancel">Cancel</button></div></div>`;
+  for (const c of shown) {
+    h += `<div class="thread ${c.resolved ? "resolved" : ""} ${c.id === focus ? "on" : ""}" data-id="${c.id}">
+      <span class="num">${c.n}</span><span class="meta">${esc(c.author)} · ${esc(c.created)}${c.resolved ? " · Resolved" : ""}</span>
+      <div class="msg">${esc(c.text)}</div>
+      ${c.replies.map(r => `<div class="reply"><div class="meta">${esc(r.author)} · ${esc(r.created)}</div><div class="msg">${esc(r.text)}</div></div>`).join("")}
+      ${c.id === focus ? `<textarea class="replyText" placeholder="Reply"></textarea>
+        <div class="actions"><button class="primary" data-act="reply">Reply</button>
+        <button data-act="resolve">${c.resolved ? "Reopen" : "Resolve"}</button><button class="text" data-act="delete">Delete</button><button class="text" data-act="close">Close</button></div>` : ""}
+    </div>`;
+  }
+  const box = fig.querySelector(".threads");
+  box.innerHTML = h;
+  box.querySelectorAll(".thread[data-id]").forEach(t => t.addEventListener("click", e => {
+    if (e.target.closest("textarea, button") || focus === t.dataset.id) return;
+    setFocus(s, t.dataset.id, false);
+  }));
+  box.querySelectorAll("button[data-act]").forEach(b => b.addEventListener("click", () => act(s, b.dataset.act, b.closest(".thread"))));
+}
+
+function setFocus(s, id, scroll) {
+  const old = focus && comments.find(c => c.id === focus);
+  const oldDraft = draft && draft.screen;
+  focus = id; draft = null;
+  if (old && old.screen !== s) renderCard(old.screen);
+  if (oldDraft && oldDraft !== s) renderCard(oldDraft);
+  renderCard(s);
+  if (scroll) card(s).querySelector(".thread.on").scrollIntoView({block: "nearest", behavior: "smooth"});
+}
+
+async function api(path, body) {
+  const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {cache: "no-store"});
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+// A card with text in progress keeps its comments as they are until the text is sent.
+function busy(s) { return [...card(s).querySelectorAll(".threads textarea, .threads input")].some(t => t.value.trim() || t === document.activeElement); }
+
+async function refresh(force = false) {
+  let data = null;
+  try { data = await api("/api/comments"); online = true; } catch { online = false; }
+  $("offline").style.display = online ? "none" : "inline";
+  const key = JSON.stringify(data);
+  if (!force && key === lastData) return;
+  lastData = key;
+  if (data) comments = data;
+  ORDER.forEach(s => { if (force || !busy(s)) renderCard(s); });
+  renderTotal();
+}
+
+async function act(s, kind, thread) {
+  if (kind === "cancel") { draft = null; return renderCard(s); }
+  if (kind === "close") { focus = null; return renderCard(s); }
+  if (kind === "save") {
+    const t = thread.querySelector(".draftText"), text = t.value.trim();
+    if (!text) return t.focus({preventScroll: true});
+    const name = thread.querySelector("input.name");
+    if (name && name.value.trim()) localStorage.setItem("vale-desk-author", name.value.trim());
+    const c = await api("/api/comments", {screen: s, x: draft.x, y: draft.y, text, author: author() || "Anonymous"});
+    draft = null; focus = c.id;
+    return refresh(true);
+  }
+  const id = thread.dataset.id, c = comments.find(c => c.id === id);
+  if (kind === "reply") {
+    const text = thread.querySelector(".replyText").value.trim();
+    if (!text) return;
+    await api(`/api/comments/${id}`, {reply: text, author: author() || "Anonymous"});
+  } else if (kind === "resolve") {
+    await api(`/api/comments/${id}`, {resolved: !c.resolved});
+    if (!c.resolved) focus = null;
+  } else if (kind === "delete") {
+    if (!confirm("Delete this comment and its replies?")) return;
+    await api(`/api/comments/${id}`, {delete: true}); focus = null;
+  }
+  refresh(true);
+}
+
+$("showResolved").addEventListener("change", renderAll);
+document.addEventListener("keydown", e => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && e.target.matches("textarea")) {
+    const b = e.target.closest(".thread").querySelector('button[data-act="save"], button[data-act="reply"]');
+    if (b) b.click();
+  }
+});
+setInterval(() => refresh(), 15000);
+build();
+refresh(true).then(() => { const m = location.hash.match(/^#s-([\w-]+)/); if (m && card(m[1])) card(m[1]).scrollIntoView(); });
+</script>
+</body></html>

@@ -1,0 +1,77 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Vale desktop: World workspace</title>
+<link rel="stylesheet" href="kit.css">
+<script src="icons.js"></script><script src="assets/places.js"></script><script src="assets/labels.js"></script>
+</head><body><div class="win" id="w"></div><script src="app.js"></script>
+<script>
+const brushPinned = () => vsl("Size", 38, "420 km") + vsl("Relief", 62, "3,800");
+const brushPanel = () => `<div class="dh"><span class="dt on">Mountains</span></div>
+  <div class="group">${aps("Size", 38, "420 km", 1)}${aps("Hardness", 30, "30%", 0)}${aps("Flow", 55, "55%", 0)}</div>
+  <div class="group">${aps("Relief", 62, "3,800 m", 1)}${aps("Plateau", 20, "20%", 0)}${aps("Basins", 35, "35%", 0)}${aps("Valleys", 58, "58%", 0)}${aps("Variance", 44, "44%", 0)}</div>
+  <div class="group">${vrow("Floor", "Off")}${aps("Ceiling", 75, "4,500 m", 0)}</div>
+  <div class="group">${vrow("Pen pressure", "Size", 1)}${vrow("Climate", "W 52°")}</div>
+  <div class="grow"></div>
+  <div class="dh foot"><span class="dt on">Style</span><span class="dt">Layer</span><span class="dt">Attributes</span><span class="grow"></span><span class="t3" style="padding-right:8px">${ic("up", "sm")}</span></div>`;
+
+function globe(vis) {
+  const cx = vis.x + vis.w / 2 + 26, cy = vis.y + vis.h / 2 + 4, r = 372;
+  const brush = { x: cx - 92, y: cy - 166, r: 54 };
+  return `<img src="assets/world-globe.png" style="position:absolute;left:${cx - r}px;top:${cy - r}px;width:${2 * r}px;height:${2 * r}px;border-radius:50%;box-shadow:0 30px 90px rgba(0,0,0,${THEME === "fog" ? .16 : .5})">
+    <div class="labels">${mapLabels(cx, cy, r, [{ x: brush.x - brush.r, y: brush.y - brush.r, w: brush.r * 2, h: brush.r * 2 }])}</div>
+    <div class="cursor" style="left:${brush.x - brush.r}px;top:${brush.y - brush.r}px;width:${brush.r * 2}px;height:${brush.r * 2}px"><div class="in" style="inset:${brush.r * .3}px"></div><div class="x"></div></div>`;
+}
+const brushTools = () => WORLD_TOOLS.map(t => t === "sculpt*" ? MODE_CELL("Mountains") : t);
+
+function screen() {
+  shell({ space: "world", tools: brushTools(), controls: AREA_CELL(1), pinned: brushPinned(), view: VIEW(0), canvas: globe, left: LAYERS_PANEL(), right: brushPanel() });
+}
+
+/* A drag of the Layers panel by its tab. Every drop target shows, and the one under the pointer is lit: a split below the Mountains panel. */
+function dockDrag() {
+  screen();
+  const [left, right] = W.querySelectorAll(".slab");
+  left.style.display = "none";
+  const groups = right.querySelectorAll(".group");
+  groups[3].remove(); groups[2].remove();
+  right.querySelector(".dh").insertAdjacentHTML("beforeend", `<span class="tabslot">Tab</span>`);
+  right.querySelector(".grow").outerHTML = `<div class="split2"><div class="dh"><span class="dt on">${ic("layers", "sm")}&nbsp;Layers</span></div></div>`;
+  const rb = right.getBoundingClientRect();
+  W.insertAdjacentHTML("beforeend", `
+    <div class="zone2" style="left:6px;top:46px;bottom:6px;width:40px">${ic("panelL")}</div>
+    <div class="zone2" style="left:60px;right:${1440 - rb.left + 12}px;bottom:6px;height:40px">${ic("panelB")}</div>
+    <div class="zone2 float" style="left:520px;top:520px;width:300px;height:180px">Float</div>
+    <div class="glass ghost flex" style="left:${rb.left + 40}px;top:640px;height:30px;padding:0 12px 0 10px;gap:7px">${ic("layers", "sm")}<b style="font-weight:600">Layers</b></div>
+    <svg style="position:absolute;left:${rb.left + 28}px;top:620px;z-index:30" width="18" height="22" viewBox="0 0 18 22"><path d="M2 2l12 9-5.5 1.2L6 18z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>`);
+}
+
+/* The list of the brush modes, open from the brush cell of the rail, at its right. Recent modes come first. */
+function modes() {
+  screen();
+  const set = W.querySelector(".mcell").getBoundingClientRect(), rail = W.querySelector(".rail2").getBoundingClientRect();
+  const row = n => `<div class="mrow${n === "Mountains" ? " on" : ""}">${gl(n)}<span>${n}</span></div>`;
+  const [sc, land, sea] = MODE_GROUPS;
+  W.insertAdjacentHTML("beforeend", `<div class="glass card modes2" style="left:${rail.right + 8}px;width:640px;top:${set.top - 10}px">
+    <div class="recent">${["Coastline", "Smooth", "Basin", "Ocean ridge"].map(n => `<span class="chip">${gl(n)}${n}</span>`).join("")}</div>
+    <div class="msearch">${ic("search", "sm")}<span>Search</span></div>
+    <div class="mcols">
+      <div><div class="mh">Sculpt</div>${sc[2].map(row).join("")}</div>
+      <div class="land"><div class="mh">Land</div><div class="two"><div>${land[2].slice(0, 8).map(row).join("")}</div><div>${land[2].slice(8).map(row).join("")}</div></div></div>
+      <div><div class="mh">Sea floor</div>${sea[2].map(row).join("")}</div>
+    </div></div>`);
+}
+
+/* The flat view with the Select tool: a realm selected, its attributes in the right dock, and the attribute table in the bottom dock. */
+function selectScreen() {
+  shell({
+    space: "world", tools: WORLD_TOOLS.map(t => t === "select" ? "select!" : t), view: VIEW(1),
+    controls: SELECT_CELLS(true),
+    canvas: vis => flatView(vis, { sel: true }),
+    left: LAYERS_PANEL("Realms", ["Realms"]),
+    bottom: `<div class="dh"><span class="dt on">Realms</span><span class="dt">Cities</span><span class="grow"></span>${TABLE_TOOLS}</div>${realmTable(9, 5)}`,
+    bottomH: 236,
+    right: `<div class="dh"><span class="dt on">Select</span><span class="grow"></span><span class="t3" style="padding-right:8px">${ic("down", "sm")}</span></div>
+      <div class="dh"><span class="dt">Style</span><span class="dt">Layer</span><span class="dt on">Attributes</span></div>${realmAttrs(9)}`,
+  });
+}
+document.fonts.load("italic 15px InstSerif").then(() => document.fonts.load("600 12px Inst")).then(() => ({ "#dock": dockDrag, "#modes": modes, "#select": selectScreen }[location.hash] || screen)());
+</script></body></html>

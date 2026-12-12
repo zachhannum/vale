@@ -1,0 +1,297 @@
+/* Vale desktop toolkit. The canvas fills the window, and the UI floats over it in panels.
+   Three themes share one set of components: night, brass, and day. */
+@font-face { font-family: "Inst"; src: url(fonts/InstrumentSans.ttf); font-weight: 400 700; font-stretch: 75% 100%; }
+@font-face { font-family: "InstSerif"; src: url(fonts/InstrumentSerif-Regular.ttf); }
+@font-face { font-family: "InstSerif"; src: url(fonts/InstrumentSerif-Italic.ttf); font-style: italic; }
+@font-face { font-family: "Mono"; src: url(fonts/IBMPlexMono-Regular.woff2); }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #000; }
+body { font: 400 12px/16px "Inst", system-ui, sans-serif; font-stretch: 96%; color: var(--t1); -webkit-font-smoothing: antialiased; overflow: hidden; }
+.win { position: absolute; inset: 0; overflow: hidden; background: radial-gradient(120% 90% at 50% 40%, var(--canvas-2) 0%, var(--canvas) 62%); }
+.flex { display: flex; align-items: center; }
+.grow { flex: 1; min-width: 0; }
+.t2 { color: var(--t2); } .t3 { color: var(--t3); }
+
+svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round; flex: none; display: block; }
+svg.i.sm { width: 12px; height: 12px; stroke-width: 1.6; }
+svg.g { width: 28px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; display: block; }
+svg.g .sea { stroke: #4f9bd6; stroke-dasharray: 2 2; stroke-width: 1; }
+svg.g .land { fill: currentColor; fill-opacity: .16; }
+
+/* Icon button. */
+.ib { width: 30px; height: 30px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--t2); flex: none; position: relative; }
+.ib.sm { width: 24px; height: 24px; border-radius: 6px; }
+.ib.on { background: var(--accent-soft); color: var(--accent-2); }
+.ib.flyout::after { content: ""; position: absolute; right: 4px; bottom: 4px; border: 2.5px solid transparent; border-right-color: currentColor; border-bottom-color: currentColor; opacity: .6; }
+
+/* Buttons. */
+.btn { height: 28px; padding: 0 12px; border-radius: 8px; background: var(--field); color: var(--t1); display: inline-flex; align-items: center; gap: 7px; font-weight: 500; flex: none; white-space: nowrap; }
+.btn.primary { background: var(--accent); color: var(--on-accent); }
+
+/* Number field: a prefix, a value in the mono face, and a unit. Drag the prefix to scrub. */
+.fld { height: 28px; border-radius: 8px; background: var(--field); display: flex; align-items: center; gap: 8px; padding: 0 9px; min-width: 0; flex: 1; }
+.fld .p { color: var(--t3); display: flex; align-items: center; font-size: 11px; }
+
+/* Segmented control. */
+.seg { display: flex; height: 28px; padding: 2px; border-radius: 8px; background: var(--field); gap: 2px; }
+.seg span { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; border-radius: 6px; color: var(--t2); font-weight: 500; white-space: nowrap; padding: 0 10px; }
+.seg span.on { background: var(--raised); color: var(--t1); box-shadow: 0 1px 2px rgba(0,0,0,.25), inset 0 0 0 .5px var(--edge-2); }
+
+/* Switch. */
+.sw { width: 26px; height: 15px; border-radius: 8px; background: var(--track); position: relative; flex: none; }
+.sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--t2); }
+.sw.on { background: var(--accent); } .sw.on::after { left: 13px; background: var(--on-accent); }
+
+.swatch { width: 18px; height: 18px; border-radius: 5px; flex: none; box-shadow: inset 0 0 0 1px rgba(255,255,255,.18), 0 0 0 1px rgba(0,0,0,.35); }
+
+/* Panel parts. */
+
+.card { padding: 12px 14px 12px; }
+
+/* Layer rows. */
+.lyr { height: 30px; display: flex; align-items: center; gap: 9px; padding: 0 8px 0 8px; border-radius: 8px; margin: 0 6px; }
+.lyr .th { width: 24px; height: 18px; border-radius: 4px; flex: none; background-size: 420%; box-shadow: inset 0 0 0 1px var(--edge-2); }
+.lyr .sy { width: 24px; height: 18px; flex: none; display: flex; align-items: center; justify-content: center; }
+.lyr .nm { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.lyr .ey { color: var(--t3); }
+.lyr.off .nm, .lyr.off .th, .lyr.off .sy { opacity: .45; }
+.lyr.sel { background: var(--accent-soft); }
+.lyr.sel .nm { color: var(--t1); font-weight: 600; }
+.lyr.sel .ey { color: var(--accent-2); }
+
+/* Map overlays. */
+.labels { position: absolute; inset: 0; pointer-events: none; }
+.city { position: absolute; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%; background: #f6f1e4; box-shadow: 0 0 0 1.3px #17171a; }
+.city.capital { width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; background: radial-gradient(circle, #17171a 0 1.6px, #f6f1e4 2px); }
+.plabel { position: absolute; font-size: 11px; font-weight: 500; color: #f7f3ea; white-space: nowrap; text-shadow: 0 0 2px #15171b, 0 0 3px #15171b, 0 0 4px rgba(21,23,27,.7); }
+.plabel.capital { font-weight: 650; font-size: 12px; }
+.rlabel { position: absolute; transform: translate(-50%, -50%); font-family: "InstSerif", serif; font-style: italic; font-size: 15px; letter-spacing: .14em; color: rgba(44, 32, 22, .82); white-space: nowrap; text-shadow: 0 0 4px rgba(246, 239, 222, .5); }
+.cursor { position: absolute; border-radius: 50%; border: 1.25px solid rgba(255,255,255,.95); box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
+.cursor .in { position: absolute; border-radius: 50%; border: 1px dashed rgba(255,255,255,.65); }
+.cursor .x { position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.5); }
+
+/* The two themes of the app: Stone (dark) and Fog (light). The controls are neutral, and the accent marks only the active tool and the selection. */
+.t-stone {
+  --canvas: #121210; --canvas-2: #191917;
+  --panel: #1d1d1a; --panel-solid: #1d1d1a; --raised: #2a2a26; --hover: #262622;
+  --field: #272723; --field-hi: #302f2b; --track: #3a3934;
+  --edge: rgba(255, 255, 240, .06); --edge-2: rgba(255, 255, 240, .1); --div: rgba(255, 255, 240, .07); --line-hard: #0c0c0b;
+  --t1: #e8e7e2; --t2: #9d9c94; --t3: #6b6a63; --t4: #4a4944;
+  --accent: #a3b59c; --accent-2: #b6c6af; --accent-soft: rgba(163, 181, 156, .15); --on-accent: #121610;
+  --sw-on: #d6d5cf; --sw-knob: #1d1d1a; --fill: #bdbcb5; --prim-bg: #e8e7e2; --prim-fg: #161614;
+  --shadow: 0 0 0 .5px rgba(0, 0, 0, .6), 0 10px 30px rgba(0, 0, 0, .4);
+  --knob: #efeee9;
+  --glass-tint: rgba(28, 28, 25, .42); --glass-rim: rgba(255, 255, 245, .22); --glass-bright: .62;
+}
+.t-fog {
+  --canvas: #d9d8d4; --canvas-2: #e2e1dd;
+  --panel: #f5f4f1; --panel-solid: #f5f4f1; --raised: #ffffff; --hover: #ecebe8;
+  --field: #eae9e5; --field-hi: #e1e0dc; --track: #d4d3ce;
+  --edge: rgba(0, 0, 0, .06); --edge-2: rgba(0, 0, 0, .1); --div: rgba(0, 0, 0, .07); --line-hard: #cfcec9;
+  --t1: #1a1a1a; --t2: #6e6c68; --t3: #a3a19c; --t4: #c6c4bf;
+  --accent: #2a2a2a; --accent-2: #1a1a1a; --accent-soft: rgba(0, 0, 0, .07); --on-accent: #ffffff;
+  --sw-on: #2a2a2a; --sw-knob: #ffffff; --fill: #3a3a3a; --prim-bg: #1d1d1f; --prim-fg: #ffffff;
+  --shadow: 0 0 0 .5px rgba(0, 0, 0, .08), 0 8px 26px rgba(0, 0, 0, .1);
+  --knob: #ffffff;
+  --glass-tint: rgba(250, 250, 247, .5); --glass-rim: rgba(255, 255, 255, .85); --glass-bright: 1.12;
+}
+.t-stone .sw.on, .t-fog .sw.on { background: var(--sw-on); }
+.t-stone .sw.on::after, .t-fog .sw.on::after { background: var(--sw-knob); }
+
+.t-stone .btn.primary, .t-fog .btn.primary { background: var(--prim-bg); color: var(--prim-fg); }
+.t-fog .ib.on { color: var(--t1); }
+
+/* Liquid Glass, as the shader of the app draws it: the canvas below with a blur and a band of tone,
+   a rim that bends the light at the edge, and a faint light along the edge. Only for controls over the canvas. */
+.glass { position: absolute; border-radius: 999px; overflow: hidden; isolation: isolate;
+  backdrop-filter: blur(6px) saturate(1.25) brightness(var(--glass-bright)); -webkit-backdrop-filter: blur(6px) saturate(1.25) brightness(var(--glass-bright));
+  background: var(--glass-tint);
+  box-shadow: inset 0 0 0 .75px var(--glass-rim), inset 0 1.5px 1px -1px rgba(255,255,255,.55), inset 0 -8px 14px -10px rgba(255,255,255,.18), 0 8px 24px rgba(0,0,0,.28); }
+.glass::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: radial-gradient(120% 140% at 50% -20%, rgba(255,255,255,.16), transparent 45%), radial-gradient(120% 140% at 50% 130%, rgba(255,255,255,.07), transparent 50%); }
+.glass > * { position: relative; }
+.glass.card { border-radius: 18px; }
+.t-fog .glass { box-shadow: inset 0 0 0 .75px var(--glass-rim), inset 0 1.5px 1px -1px #fff, 0 8px 24px rgba(0,0,0,.12), 0 0 0 .5px rgba(0,0,0,.08); }
+.glass .ib { border-radius: 999px; }
+.glass .ib.on { background: rgba(255,255,255,.14); color: var(--accent-2); }
+.t-fog .glass .ib.on { background: rgba(0,0,0,.08); color: var(--t1); }
+.t-stone .glass { color: var(--t1); }
+
+/* Dock: a column at an edge of the window. Each panel in it has a header with tabs and a grip, and you can drag the header to another edge, into another panel as a tab, or out over the canvas. */
+
+.dh { height: 34px; display: flex; align-items: center; gap: 2px; padding: 0 6px 0 4px; flex: none; }
+
+.dh .dt { padding: 0 8px; height: 24px; display: flex; align-items: center; border-radius: 6px; color: var(--t3); font-weight: 500; }
+.dh .dt.on { color: var(--t1); font-weight: 600; }
+
+/* Docking: drop zones and the dragged panel. */
+
+.ghost { z-index: 20; transform: rotate(-1.2deg); opacity: .96; }
+
+/* Brush footprint. */
+.foot { display: flex; gap: 14px; align-items: center; }
+
+/* Numbers use the tabular figures of the UI face. */
+body { font-variant-numeric: tabular-nums; }
+
+/* Unified title bar. */
+.tbar { position: absolute; left: 0; right: 0; top: 0; height: 40px; display: flex; align-items: center; gap: 4px; background: var(--panel-solid); border-bottom: 1px solid var(--line-hard); z-index: 8; }
+.tbar .world { display: flex; align-items: center; gap: 4px; font-weight: 600; font-size: 13px; padding: 0 8px 0 6px; }
+.seg.sm { height: 26px; } .seg.sm span { padding: 0 12px; }
+
+/* Dock headers without a grip: the tab itself is the handle. */
+.dh { padding-left: 6px; }
+.coll { display: flex; align-items: center; gap: 4px; color: var(--t2); padding-right: 8px; }
+.lyr { gap: 10px; }
+
+/* Fog glass keeps a light floor, so the text over it stays readable. */
+.t-fog { --glass-tint: rgba(250, 250, 247, .74); }
+
+/* Docking targets while a panel is dragged. */
+.zone2 { position: absolute; border-radius: 10px; border: 1.5px dashed var(--t3); color: var(--t3); display: flex; align-items: center; justify-content: center; z-index: 9; font-weight: 500; }
+.zone2.float { border-radius: 14px; }
+.tabslot { margin-left: 6px; height: 22px; padding: 0 10px; border-radius: 6px; border: 1.5px dashed var(--t3); color: var(--t3); display: flex; align-items: center; }
+.split2 { flex: 1; margin: 0 6px 6px; border-radius: 10px; background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.split2 .dt { display: flex; align-items: center; }
+.split2 { margin-top: 6px; }
+.zone2.float { border-color: rgba(255,255,255,.7); color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.7); background: rgba(0,0,0,.12); }
+
+/* The list of the brush modes. */
+.modes2 { width: 652px; padding: 10px; z-index: 30; }
+.msearch { height: 30px; border-radius: 999px; background: rgba(255,255,255,.08); display: flex; align-items: center; gap: 8px; padding: 0 12px; color: var(--t2); }
+.t-fog .msearch { background: rgba(0,0,0,.05); }
+.recent { display: flex; gap: 6px; padding: 10px 0 6px; }
+.chip { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px 0 8px; border-radius: 999px; background: rgba(255,255,255,.07); }
+.t-fog .chip { background: rgba(0,0,0,.045); }
+.chip svg.g { width: 24px; height: 16px; }
+.mrow.on { background: rgba(255,255,255,.18); }
+.t-fog .mrow.on { background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.1); }
+.mcols { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; border-top: 1px solid rgba(255,255,255,.1); margin-top: 4px; padding-top: 4px; }
+.t-fog .mcols { border-top-color: rgba(0,0,0,.07); }
+.mcols .mh { padding: 8px 8px 4px; color: var(--t2); font-size: 11px; font-weight: 500; }
+.mrow { height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 6px; border-radius: 9px; white-space: nowrap; }
+.mrow svg.g { width: 24px; height: 16px; color: var(--t2); }
+.mrow.on svg.g { color: var(--t1); }
+/* A large glass card holds dense text, so its band of tone is narrower than that of a small capsule. */
+.glass.card.modes2 { backdrop-filter: blur(22px) saturate(1.2) brightness(.42); -webkit-backdrop-filter: blur(22px) saturate(1.2) brightness(.42); background: rgba(26, 26, 23, .55); }
+.t-fog .glass.card.modes2 { backdrop-filter: blur(22px) saturate(1.1) brightness(1.25); -webkit-backdrop-filter: blur(22px) saturate(1.1) brightness(1.25); background: rgba(250, 250, 247, .8); }
+
+/* Attributes and the table. */
+
+.tr2 { display: grid; height: 28px; align-items: center; padding: 0 6px; margin: 0 6px; border-radius: 7px; }
+.tr2 > span { padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 4px; }
+.tr2 .n { justify-content: flex-end; }
+.th2 { color: var(--t3); font-weight: 500; height: 26px; }
+.tr2.sel { background: var(--accent-soft); }
+
+/* One accent for each selection and each "on" state, in both themes. */
+.t-stone { --sel: #b4c7ab; --sel-soft: rgba(163, 181, 156, .26); --sel-halo: rgba(0, 0, 0, .55); }
+.t-fog { --sel: #1f2a1c; --sel-soft: rgba(40, 60, 35, .1); --sel-halo: rgba(255, 255, 255, .8); }
+.t-stone .sw.on, .t-fog .sw.on { background: var(--sel); }
+.t-stone .sw.on::after { background: #1d1d1a; } .t-fog .sw.on::after { background: #fff; }
+.lyr.sel, .tr2.sel, .place.on { background: var(--sel-soft); }
+.lyr.sel .ey { color: var(--sel); }
+.pg.on .sheet { box-shadow: 0 0 0 2px var(--sel) !important; }
+.selbox { box-shadow: 0 0 0 1px var(--sel-halo), 0 0 0 2px var(--sel) !important; }
+.selbox i { background: var(--sel) !important; box-shadow: 0 0 0 1px var(--sel-halo) !important; border-radius: 2px; }
+.world.sel .g::after { box-shadow: 0 0 0 2px var(--sel) !important; }
+.mrow.on { background: var(--sel-soft) !important; box-shadow: none !important; font-weight: 600; }
+.swatch { box-shadow: inset 0 0 0 1px rgba(255,255,255,.25), 0 0 0 1px rgba(0,0,0,.4) !important; }
+.t-fog .swatch { box-shadow: inset 0 0 0 1px rgba(0,0,0,.15) !important; }
+
+/* The tool card has one width, so the tools never move when the tool changes. */
+
+.modes2 .recent { padding: 0 0 8px; flex-wrap: wrap; }
+.modes2 .mcols { grid-template-columns: 1fr 2fr 1fr; gap: 14px; margin-top: 8px; }
+.modes2 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
+.modes2 .mrow { padding-right: 4px; }
+
+/* One material for the whole UI. A slab is the frosted glass of the docks: the canvas runs under it, and it
+   keeps the rim light of the glass, but its tone is so dense that it reads as a calm surface for dense settings. */
+.tbar.clear { background: transparent; border: 0; }
+.slab { position: absolute; border-radius: 26px; background: var(--slab); backdrop-filter: blur(40px) saturate(1.2); -webkit-backdrop-filter: blur(40px) saturate(1.2);
+  box-shadow: inset 0 0 0 .75px var(--glass-rim), inset 0 1px 0 rgba(255,255,255,.07), 0 10px 30px rgba(0,0,0,.28); display: flex; flex-direction: column; overflow: hidden; z-index: 5; }
+.t-stone { --slab: rgba(30, 30, 27, .92); }
+.t-fog { --slab: rgba(246, 245, 242, .92); }
+.t-fog .slab { box-shadow: inset 0 0 0 .75px rgba(0,0,0,.06), inset 0 1px 0 #fff, 0 8px 26px rgba(0,0,0,.08); }
+.slab .dh { height: 40px; padding: 0 8px; }
+.slab .dh.foot { border-top: 1px solid var(--div); }
+.slab .dt { height: 26px; border-radius: 999px; padding: 0 11px; }
+.slab .dt.on { background: var(--field); }
+.group { margin: 0 8px 10px; border-radius: 18px; background: var(--field); overflow: visible; }
+.vrow { position: relative; height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 12px; }
+.vrow + .vrow { box-shadow: inset 0 1px 0 var(--div); }
+.vrow .vl { color: var(--t2); display: flex; align-items: center; gap: 6px; }
+.vrow .vv { margin-left: auto; color: var(--t1); font-weight: 500; display: flex; align-items: center; }
+
+.sep2 { width: 20px; height: 1px; background: var(--glass-rim); opacity: .5; margin: 4px auto; flex: none; }
+.sep2.h { width: 1px; height: 20px; margin: 0 4px; }
+.rail2 { width: 46px; padding: 5px 0; border-radius: 23px; display: flex; flex-direction: column; align-items: center; gap: 1px; }
+
+.cvs { position: absolute; overflow: hidden; }
+
+/* The slider of the app. */
+.aps { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; }
+.aps + .aps, .vrow + .aps, .aps + .vrow { box-shadow: inset 0 1px 0 var(--div); }
+.aps .al { width: 66px; color: var(--t2); flex: none; white-space: nowrap; }
+.aps .apin { color: var(--t4); flex: none; display: flex; } .aps .apin.on { color: var(--sel); }
+.atr { position: relative; flex: 1; height: 22px; border-radius: 11px; background: var(--track); }
+.afl { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 11px; background: var(--sel); opacity: .85; }
+.atr i, .vtr i { position: absolute; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.35); }
+.atr i { top: 4px; margin-left: -7px; }
+.avl { width: 72px; height: 24px; border-radius: 12px; background: var(--hover); display: flex; align-items: center; justify-content: center; font-weight: 500; flex: none; white-space: nowrap; }
+.t-fog .avl { background: #fff; box-shadow: 0 0 0 .5px rgba(0,0,0,.08); }
+.vsl { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 6px 0 4px; }
+.vsl .vv2 { font-size: 10.5px; font-weight: 600; white-space: nowrap; }
+.vsl .vl2 { font-size: 10px; color: var(--t2); }
+.vtr { position: relative; width: 22px; height: 104px; border-radius: 11px; background: rgba(255,255,255,.1); }
+.t-fog .vtr { background: rgba(0,0,0,.08); }
+.vfl { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 11px; background: var(--sel); opacity: .85; }
+.vtr i { left: 4px; margin-bottom: -7px; }
+.rail2 { width: 52px; border-radius: 26px; }
+
+/* A menu on glass. */
+.menu2 { position: absolute; padding: 6px; z-index: 30; width: 196px; }
+.menu2 .mi { height: 28px; display: flex; align-items: center; padding: 0 10px; border-radius: 8px; }
+.menu2 .mi.on { background: rgba(255,255,255,.16); }
+.t-fog .menu2 .mi.on { background: rgba(0,0,0,.07); }
+.menu2 .mi .k { margin-left: auto; color: var(--t2); }
+.menu2 .ms { height: 1px; margin: 4px 8px; background: rgba(255,255,255,.12); }
+.t-fog .menu2 .ms { background: rgba(0,0,0,.08); }
+.glass.card.menu2 { backdrop-filter: blur(22px) saturate(1.2) brightness(.42); -webkit-backdrop-filter: blur(22px) saturate(1.2) brightness(.42); background: rgba(26,26,23,.6); border-radius: 14px; }
+.t-fog .glass.card.menu2 { backdrop-filter: blur(22px) brightness(1.2); -webkit-backdrop-filter: blur(22px) brightness(1.2); background: rgba(250,250,247,.84); }
+
+/* The brush cell shows the profile of its mode. A control cell that cannot act now is dim. */
+.rail2 .mcell svg.g { width: 26px; height: 17px; fill: none; }
+.rail2 .ib.dim { opacity: .4; }
+/* The corners of the docks match the ends of the rail. Each surface inside a dock follows the curve of its corner. */
+.slab .lyr { border-radius: 999px; }
+/* The regional map of the flat view fades into the world map below it. */
+.feather { -webkit-mask-image: linear-gradient(90deg, transparent, #000 60px, #000 calc(100% - 60px), transparent), linear-gradient(transparent, #000 60px, #000 calc(100% - 60px), transparent);
+  -webkit-mask-composite: source-in; mask-composite: intersect; }
+
+/* The radii of the UI. They nest inside the corner of the window. On macOS 26, a window with a toolbar has corners of
+   26 pt, and the app draws its own window with the same corners on Linux. A surface inside another takes the outer
+   radius less its inset, so that the curves are concentric. A control or a highlight is a capsule.
+   Window 26 > dock and floating glass 20 (6 in) > group 12 (8 in) > rows and fields, capsules.
+   Rail 40 wide > cell 15 (5 in). View control 40 high > cell 12 (8 in). Mode list 20 > chip 15 (5 in).
+   Menu 20 > item 14 (6 in). Only the paper and the thumbnails of pages keep small corners.
+   Windows rounds its windows by 8 px, so there the docks are rounder than the window: the gap at a corner widens,
+   and it never pinches. */
+:root { --r-win: 26px; --r-dock: 20px; --r-group: 12px; }
+.os-win { --r-win: 8px; }
+body:has(> .win) { background: #59636d; }
+.win { border-radius: var(--r-win); }
+.slab, .glass.card, .glass.card.menu2, .zone2, .zone2.float, .rail2 { border-radius: var(--r-dock); }
+.group { border-radius: var(--r-group); }
+.split2 { border-radius: calc(var(--r-dock) - 6px); }
+.lyr, .tr2, .place, .mrow, .menu2 .mi, .tabslot, .ib, .btn, .fld, .seg, .seg span { border-radius: 999px; }
+.rail2 { width: 40px; padding: 5px 0; }
+.viewc { padding: 0 8px !important; }
+.modes2 { padding: 5px; } .menu2 { padding: 6px; }
+.vsl .vv2 { font-size: 10px; }
+/* A cell of the glass is round, so its content and the triangle of its list stay inside the circle. */
+.rail2 .mcell svg.g { width: 20px; height: 13px; }
+.glass .ib.flyout::after { right: 6px; bottom: 6px; border-width: 2px; opacity: .55; }
