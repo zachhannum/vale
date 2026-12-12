@@ -24,7 +24,7 @@ Three rounds of adversarial UX review then shaped the layout. Each round had one
 ### Material
 
 - The canvas fills the window, under all of the UI.
-- The docks are inset panels, 8 px from the window edges, with corners of 16 px. They are of a dense frosted glass (the class `.slab`), so they read as calm surfaces of the same material as the glass controls.
+- The docks are inset panels, 8 px from the window edges, with corners of 26 px, which match the round ends of the rail. The groups in a dock have corners of 18 px, and the rows of the layer list are capsules, so each surface follows the curve of its corner. The rail and the view control are 8 px from the docks and the window edge, as the docks are from each other. The owner chose this over corners of 16 px for all surfaces. They are of a dense frosted glass (the class `.slab`), so they read as calm surfaces of the same material as the glass controls.
 - Controls over the canvas are Liquid Glass (the class `.glass`): the tool rail, the view control, menus, and popovers. The app already has the shader of the glass (`crates/vale-shell/src/backdrop.wgsl`). The Fog theme needs a light band of tone in that shader, about 0.82 + 0.14v, in place of 0.16 + 0.19v.
 - The title bar is clear. It holds the window controls, the left dock toggle, the world menu ("Aldmere ⌄"), the World and Atlas switch, and the right dock toggle.
 
@@ -81,7 +81,7 @@ Add `?theme=stone` or `?theme=fog`, and `&os=win` or `&os=linux`, to the URL.
 
 The owner asked for a prototype in a browser that the owner can click through. `proto.html` is that prototype. The section "Prototype" of `README.md` tells how to open it and lists its controls. It draws the parts of the static screens from one state, with the same `kit.css`, `app.js`, and `icons.js`. `atlas.js` and `atlas.css` hold the Atlas page, so that the static screen and the prototype draw the same page. These parts work:
 
-- The tools of the rail. The pinned sliders and the panel of the tool change with the tool. The prototype still has the settings capsule, and it must move the controls into the rail as the static screens do.
+- The tools of the rail. The pinned sliders and the panel of the tool change with the tool. The prototype still has the settings capsule, the old corners, and the old place of the rail and the view control. It must follow the static screens.
 - The sliders in the dock and on the rail, typed values, and the pins.
 - The mode list, with the recent modes and the search.
 - The layers: the active layer, and hide and show. The Rivers, Borders, Cities, and Realms layers change the globe.

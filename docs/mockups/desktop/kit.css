@@ -429,7 +429,7 @@ body { font-variant-numeric: tabular-nums; }
 /* One material for the whole UI. A slab is the frosted glass of the docks and strips: the canvas runs under it, and it
    keeps the rim light of the glass, but its tone is so dense that it reads as a calm surface for dense settings. */
 .tbar.clear { background: transparent; border: 0; }
-.slab { position: absolute; border-radius: 16px; background: var(--slab); backdrop-filter: blur(40px) saturate(1.2); -webkit-backdrop-filter: blur(40px) saturate(1.2);
+.slab { position: absolute; border-radius: 26px; background: var(--slab); backdrop-filter: blur(40px) saturate(1.2); -webkit-backdrop-filter: blur(40px) saturate(1.2);
   box-shadow: inset 0 0 0 .75px var(--glass-rim), inset 0 1px 0 rgba(255,255,255,.07), 0 10px 30px rgba(0,0,0,.28); display: flex; flex-direction: column; overflow: hidden; z-index: 5; }
 .t-stone { --slab: rgba(30, 30, 27, .92); }
 .t-fog { --slab: rgba(246, 245, 242, .92); }
@@ -438,7 +438,7 @@ body { font-variant-numeric: tabular-nums; }
 .slab .dh.foot { border-top: 1px solid var(--div); }
 .slab .dt { height: 26px; border-radius: 999px; padding: 0 11px; }
 .slab .dt.on { background: var(--field); }
-.group { margin: 0 8px 10px; border-radius: 12px; background: var(--field); overflow: visible; }
+.group { margin: 0 8px 10px; border-radius: 18px; background: var(--field); overflow: visible; }
 .vrow { position: relative; height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 12px; }
 .vrow + .vrow { box-shadow: inset 0 1px 0 var(--div); }
 .vrow .vl { color: var(--t2); display: flex; align-items: center; gap: 6px; }
@@ -515,3 +515,8 @@ body { font-variant-numeric: tabular-nums; }
 /* The brush cell shows the profile of its mode. A control cell that cannot act now is dim. */
 .rail2 .mcell svg.g { width: 26px; height: 17px; fill: none; }
 .rail2 .ib.dim { opacity: .4; }
+/* The corners of the docks match the ends of the rail. Each surface inside a dock follows the curve of its corner. */
+.slab .lyr { border-radius: 999px; }
+/* The regional map of the flat view fades into the world map below it. */
+.feather { -webkit-mask-image: linear-gradient(90deg, transparent, #000 60px, #000 calc(100% - 60px), transparent), linear-gradient(transparent, #000 60px, #000 calc(100% - 60px), transparent);
+  -webkit-mask-composite: source-in; mask-composite: intersect; }

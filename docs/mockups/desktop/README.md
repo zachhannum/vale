@@ -19,7 +19,6 @@ The canvas fills the window. The docks are inset panels of a dense frosted glass
 | `start.html` | The start screen |
 | `palettes.html` | The boards of palettes: bold, and with `?set=subtle`, subtle |
 | `values.html` | The six value controls that were compared |
-| `options.html` | The options of the corners of the docks and the glass, side by side |
 | `index.html`, `serve.py` | The gallery of the screens, with comments on pins |
 | `gen/terrain.py` | Makes the height field, the flat map, and the globe of the sample world |
 | `gen/vectors.py` | Draws the rivers, the borders, and the cities, and writes `assets/places.js` and `assets/rivers.json` |

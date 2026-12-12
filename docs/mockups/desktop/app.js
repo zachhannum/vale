@@ -120,9 +120,9 @@ function shell(o) {
   const btn = t => t.startsWith("<") ? t : t === "|" ? '<span class="sep2"></span>' : `<span class="ib${t.includes("!") ? " on" : ""}${t.includes("*") ? " flyout" : ""}">${ic(t.replace(/[*!]/g, ""))}</span>`;
   W.innerHTML = `
     <div class="cvs" style="left:0;top:0;right:0;bottom:0">${o.canvas(vis)}</div>
-    <div class="glass rail2" style="left:${vis.x + 4}px;top:${TB + 10}px">${o.tools.map(btn).join("")}${o.controls ? `<span class="sep2"></span>${o.controls}` : ""}${o.pinned ? `<span class="sep2"></span>${o.pinned}` : ""}<span class="sep2"></span>${["undo", "redo"].map(btn).join("")}</div>
+    <div class="glass rail2" style="left:${vis.x}px;top:${TB}px">${o.tools.map(btn).join("")}${o.controls ? `<span class="sep2"></span>${o.controls}` : ""}${o.pinned ? `<span class="sep2"></span>${o.pinned}` : ""}<span class="sep2"></span>${["undo", "redo"].map(btn).join("")}</div>
     ${o.settings ? `<div class="glass flex set2" style="left:${vis.x + 62}px;top:${TB + 10}px">${o.settings}</div>` : ""}
-    ${o.view ? `<div class="glass flex" style="left:${vis.r - 4}px;transform:translateX(-100%);top:${vis.b - 48}px;height:36px;padding:0 4px;gap:0">${o.view}</div>` : ""}
+    ${o.view ? `<div class="glass flex" style="left:${vis.r}px;transform:translateX(-100%);top:${vis.b - (o.bottom ? 0 : M) - 36}px;height:36px;padding:0 4px;gap:0">${o.view}</div>` : ""}
     ${titlebar(o.space).replace('class="tbar"', 'class="tbar clear"')}
     <div class="slab dock2" style="left:${M}px;top:${TB}px;bottom:${M}px;width:${LW}px">${o.left}</div>
     <div class="slab dock2" style="left:${1440 - M - RW}px;top:${TB}px;bottom:${M}px;width:${RW}px">${o.right}</div>
@@ -132,12 +132,6 @@ function shell(o) {
   if (on && set) { const b = on.getBoundingClientRect(); set.style.top = `${b.top + b.height / 2 - set.offsetHeight / 2}px`; }
   return vis;
 }
-/* Option of the corner sheet (options.html): the corners of the docks and the glass. */
-const RAD = Q.get("rad") || "now";
-if (RAD !== "now") document.head.insertAdjacentHTML("beforeend", `<style>${{
-  r16: ".glass:not(.card), .rail2 { border-radius: 16px !important; } .glass .ib, .ud, .ud span { border-radius: 10px !important; }",
-  r24: ".slab { border-radius: 26px !important; } .group { border-radius: 16px !important; }",
-}[RAD]}</style>`);
 const WORLD_TOOLS = ["hand", "|", "sculpt*", "|", "line", "polygon*", "point", "|", "select", "vertex", "split", "|", "measure"];
 const VIEW = flat => `<span class="ib sm${flat ? "" : " on"}">${ic("globe")}</span><span class="ib sm${flat ? " on" : ""}">${ic("flat")}</span><span class="sep2 h"></span><span class="ib sm">${ic("minus")}</span><span class="ib sm">${ic("plus")}</span>`;
 const LAYERS_PANEL = (active, shown) => `<div class="dh"><span class="dt on">Layers</span><span class="grow"></span><span class="coll">All layers${ic("down", "sm")}</span></div><div style="padding:2px 0">${layerRows(active, shown)}</div>`;
@@ -212,7 +206,10 @@ function flatView(vis, o = {}) {
     }
   }
   const theme = document.body.className.includes("fog") ? "fog" : "stone";
-  return `<img src="assets/flat-select.png" style="position:absolute;left:${ox}px;top:${oy}px;width:${iw}px;height:${ih}px">
+  // The whole world at the same scale, so that the map runs under the docks and the title bar.
+  const d = iw / (FX[1] - FX[0]);
+  return `<img src="assets/world-flat.png" style="position:absolute;left:${ox + (-180 - FX[0]) * d}px;top:${oy + (FX[3] - 90) * d}px;width:${360 * d}px;height:${180 * d}px">
+    <img src="assets/flat-select.png" class="feather" style="position:absolute;left:${ox}px;top:${oy}px;width:${iw}px;height:${ih}px">
     ${o.sel ? `<img src="assets/flat-select-sel-${theme}.png" style="position:absolute;left:${ox}px;top:${oy}px;width:${iw}px;height:${ih}px">` : ""}
     <div class="labels">${out.join("")}</div>`;
 }
