@@ -91,16 +91,24 @@ jobs:
           security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERT_PASSWORD" \
             -T /usr/bin/codesign >/dev/null
           rm -f "$RUNNER_TEMP/cert.p12"
+          # The .p12 holds only the leaf certificate, so codesign needs the
+          # intermediate certificate of Apple to build the chain.
+          curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain" >/dev/null
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
           # shellcheck disable=SC2046
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          security find-identity -v -p codesigning "$keychain" | grep -q 'Developer ID Application'
+          identity="$(security find-identity -v -p codesigning "$keychain" |
+            awk '/Developer ID Application/ { print $2; exit }')"
+          if [ -z "$identity" ]; then
+            echo "::error::The certificate in MACOS_CERT_P12 is not a valid Developer ID Application identity."
+            exit 1
+          fi
           echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          echo "MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
 
       - name: Make the disk image
         if: runner.os == 'macOS'
-        env:
-          MACOS_SIGN_IDENTITY: ${{ env.NOTARIZE == 'true' && 'Developer ID Application' || '' }}
         run: scripts/ci/macos-dmg.sh target/dmg
 
       - name: Notarize the disk image
