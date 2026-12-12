@@ -399,7 +399,7 @@ fn page_space(rects: &Rects) -> Rect {
         // The page leaves room for the dock and its width handle.
         _ => {
             let dock = panes::WIDTH + super::dock_ui::HANDLE.0;
-            rects.screen.right() - rects.bands.right - dock - GAP
+            geometry::edge_content(rects.dock, rects.screen, rects.bands).right() - dock - GAP
         }
     };
     let bottom = rects

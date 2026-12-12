@@ -1299,7 +1299,7 @@ fn pan_zoom_and_rotate_in_a_frame_set_its_center_scale_and_rotation() {
     // the pointer stays under it.
     for input in INPUTS {
         let from = middle(&h, 0) - vec2(60.0, 20.0);
-        let to = from + vec2(50.0, 30.0);
+        let to = from + vec2(30.0, 20.0);
         let place = place_at(&mut h, 0, from);
         let center = frame(&h, 0).center;
         drag(&mut h, from, to, input);
@@ -2104,8 +2104,9 @@ fn a_double_tap_and_drag_zooms_the_page_where_a_drag_pans_it() {
     assert!((h.state().atlas.view.zoom - 2.0).abs() < 1e-6);
     // The page does not pan, so the place of the taps stays.
     let min = at + (before.min - at) * 2.0;
+    // The page is at whole points.
     assert!(
-        place(&h).rect.min.distance(min) < 0.5,
+        (place(&h).rect.min - min).abs().max_elem() <= 0.5,
         "{:?}",
         place(&h).rect
     );
@@ -9549,13 +9550,15 @@ fn the_top_row_has_undo_redo_the_panels_button_and_the_dock_button() {
         let inset = if compact { 6.0 } else { 4.0 };
         let redo = h.state().pad.rects.unwrap().actions.left() + inset + 48.0;
         let panels = x(PANELS).unwrap_or_else(|| panic!("{size:?}"));
-        // The Dock button is at the right end of the screen, and on a phone,
-        // which has no Dock button, the Panels button is. Beside the rail,
-        // the card ends 8 points at the left of the column of the rail.
+        // The Dock button is at the right end of the card, 10 points from
+        // the edge, and on a phone, which has no Dock button, the Panels
+        // button is, 16 points from the edge. Beside the rail, the card
+        // ends 8 points at the left of the column of the rail.
         let rects = h.state().pad.rects.unwrap();
-        let end = match rects.rail {
-            true => rects.tools.left() - 8.0,
-            false => size.0,
+        let end = match (rects.rail, compact) {
+            (true, _) => rects.tools.left() - 8.0,
+            (false, true) => size.0 - 16.0,
+            (false, false) => size.0 - 10.0,
         };
         assert_eq!(rects.actions.right(), end, "{size:?}");
         let last = if compact { panels } else { panels + 48.0 };

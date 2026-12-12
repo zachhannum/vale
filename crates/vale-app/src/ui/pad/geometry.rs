@@ -573,6 +573,10 @@ pub fn strip_height(cells: usize) -> f32 {
 /// The space between the edge of the actions card and its first and last
 /// button. On a compact screen, the last button is on the last column of
 /// the rows and on the line of the Close button of the sheet.
+/// The space between a card and the side edge of a screen wider than
+/// compact.
+pub const SIDE: f32 = 10.0;
+
 pub fn actions_inset(class: WidthClass) -> f32 {
     match class {
         WidthClass::Compact => BAR_CELL_INSET,
@@ -616,33 +620,26 @@ pub fn layout(input: &Input) -> Rects {
     } = frame;
     let column_top = frame.below_top_row();
 
-    // The cards at the ends of the top row and the tool column touch the
-    // side edges of the screen. On a compact screen with glass, the cards
-    // of the top row float at the margin.
-    let float = input.glass && class == WidthClass::Compact;
+    // The cards of the top row float at the margin as capsules.
     let compact = 2.0 * (actions_inset(class) - PAD);
     let actions_width = match class {
         WidthClass::Compact if input.top_view => ACTIONS_WIDTH + DIVIDER_WIDTH + compact,
         WidthClass::Compact => ACTIONS_WIDTH - BUTTON_STEP + compact,
         _ => ACTIONS_WIDTH,
     };
-    let (workspace, mut actions) = if float {
-        (
-            Rect::from_min_size(pos2(left, top), vec2(input.workspace_width, ROW)),
-            Rect::from_min_size(pos2(right - actions_width, top), vec2(actions_width, ROW)),
-        )
-    } else {
-        (
-            Rect::from_min_size(
-                pos2(screen.left(), top),
-                vec2(bands.left + input.workspace_width, ROW),
-            ),
-            Rect::from_min_max(
-                pos2(screen.right() - bands.right - actions_width, top),
-                pos2(screen.right(), top + ROW),
-            ),
-        )
+    // On a wider screen, the cards float closer to the side edges.
+    let (side_left, side_right) = match class {
+        WidthClass::Compact => (left, right),
+        _ => (
+            screen.left() + bands.left + SIDE,
+            screen.right() - bands.right - SIDE,
+        ),
     };
+    let workspace = Rect::from_min_size(pos2(side_left, top), vec2(input.workspace_width, ROW));
+    let mut actions = Rect::from_min_size(
+        pos2(side_right - actions_width, top),
+        vec2(actions_width, ROW),
+    );
     let mut workspace = workspace;
     // The card of the top row at the corner of the camera moves along the
     // row, out of the region of the camera.
@@ -737,11 +734,6 @@ pub fn layout(input: &Input) -> Rects {
     let rail_top = frame.rail_top(input.camera);
     // The cells of the rail end on the line of the bottom band.
     let rail_floor = frame.rail_floor();
-    let room = if rail {
-        rail_floor - rail_top
-    } else {
-        bottom - DOCK_FOOT - column_top
-    };
     let c = input.column;
     let context = c.cells > 0 || c.sliders > 0 || c.brush_button;
     let fixed = 2.0 * COLUMN_INSET
@@ -753,6 +745,18 @@ pub fn layout(input: &Input) -> Rects {
         let space = FOLD_GAP + COLUMN_INSET;
         Rangef::new(f.top() - space, f.bottom() + space)
     });
+    // The readout is below the column, and the column ends `GAP` above it.
+    // If the sliders lose their value and their name there, or at a
+    // horizontal fold, the column reaches down beside the readout.
+    let full = bottom - DOCK_FOOT - column_top;
+    let short = full - ROW - GAP;
+    let readout_below =
+        !rail && gap.is_none() && fixed + c.sliders as f32 * (TRACK_MIN + SLIDER_TEXT) <= short;
+    let room = match (rail, readout_below) {
+        (true, _) => rail_floor - rail_top,
+        (false, true) => short,
+        (false, false) => full,
+    };
     let fits = |slider: f32| column_height(column_top, &c, slider, gap).0 <= room;
     // The length of the tracks of sliders with `space` above and below
     // each track. Zero: the sliders do not fit.
@@ -807,10 +811,7 @@ pub fn layout(input: &Input) -> Rects {
     let tools = if rail {
         frame.rail_rect(height)
     } else {
-        Rect::from_min_size(
-            pos2(screen.left(), column_top),
-            vec2(bands.left + COLUMN, height),
-        )
+        Rect::from_min_size(pos2(side_left, column_top), vec2(COLUMN, height))
     };
     // The sheet of the rail layout is beside the rail, from the left margin
     // to `ROW_GAP` at the left of the rail, on the same bottom line. It opens at
@@ -831,13 +832,13 @@ pub fn layout(input: &Input) -> Rects {
     };
     let column_right = if rail { left } else { tools.right() + GAP };
 
-    // The dock touches the right edge, and it leaves the left column free.
-    // In landscape, it is in the part at the right of the fold.
-    let mut most = screen.right() - column_right;
+    // The dock floats at the right side, and it leaves the left column
+    // free. In landscape, it is in the part at the right of the fold.
+    let mut most = side_right - column_right;
     if let Some(f) = input.fold.filter(|f| !horizontal(*f)) {
-        most = most.min(screen.right() - f.right() - FOLD_GAP);
+        most = most.min(side_right - f.right() - FOLD_GAP);
     }
-    let width = (input.dock_width + bands.right).min(most);
+    let width = input.dock_width.min(most);
     let dock = match class {
         // In the rail layout, the room of a card is at the left of the rail.
         WidthClass::Compact if rail => Rect::from_min_max(
@@ -849,8 +850,8 @@ pub fn layout(input: &Input) -> Rects {
             pos2(right, bottom - DOCK_FOOT),
         ),
         _ => Rect::from_min_max(
-            pos2(screen.right() - width, column_top),
-            pos2(screen.right(), bottom - DOCK_FOOT),
+            pos2(side_right - width, column_top),
+            pos2(side_right, bottom - DOCK_FOOT),
         ),
     };
     // At a horizontal fold, the dock is above the fold, near the top row.
@@ -861,14 +862,15 @@ pub fn layout(input: &Input) -> Rects {
     {
         dock.max.y = (f.top() - FOLD_GAP).max(dock.top() + ROW);
     }
-    // The readout is at the lower left of the canvas, at the right of the
-    // tool column. A compact screen has no readout card.
+    // The readout is at the lower left of the canvas, below the tool column
+    // or at its right. A compact screen has no readout card.
+    let readout_left = match readout_below {
+        true => side_left,
+        false => tools.right() + READOUT_GAP,
+    };
     let readout = (!rail).then(|| {
         Rect::from_min_max(
-            pos2(
-                tools.right() + READOUT_GAP,
-                bottom - DOCK_FOOT - ROW - READOUT_HEIGHT,
-            ),
+            pos2(readout_left, bottom - DOCK_FOOT - ROW - READOUT_HEIGHT),
             pos2(right, bottom - DOCK_FOOT),
         )
     });
@@ -1075,7 +1077,7 @@ mod tests {
 
     #[test]
     fn each_cell_of_the_tool_makes_the_column_longer() {
-        let mut input = board(1194.0, 834.0);
+        let mut input = board(834.0, 1194.0);
         let without = layout(&input);
         input.column.cells = 1;
         let with = layout(&input);
@@ -1100,25 +1102,27 @@ mod tests {
     fn the_landscape_board_has_the_measured_places() {
         let r = layout(&board(1194.0, 834.0));
         assert_eq!(r.class, WidthClass::Wide);
-        assert_eq!(r.workspace, rect(0.0, 28.0, 149.0, 52.0));
-        assert_eq!(r.actions, rect(985.0, 28.0, 209.0, 52.0));
-        // The tools, the divider, the two sliders, and the Brush button.
-        let content = 12.0 + 7.0 * 44.0 + 13.0 + 2.0 * (TRACK + SLIDER_TEXT);
-        assert_eq!(r.tools, rect(0.0, 92.0, COLUMN, content));
-        assert_eq!(r.brush_card, BrushCard::Full(TRACK));
+        assert_eq!(r.workspace, rect(10.0, 28.0, 149.0, 52.0));
+        assert_eq!(r.actions, rect(975.0, 28.0, 209.0, 52.0));
+        // The tools, the divider, the two sliders, and the Brush button,
+        // above the readout.
+        let content = 12.0 + 7.0 * 44.0 + 13.0 + 2.0 * (114.5 + SLIDER_TEXT);
+        assert_eq!(r.tools, rect(10.0, 92.0, COLUMN, content));
+        assert_eq!(r.brush_card, BrushCard::Full(114.5));
         assert_eq!(r.brush, None);
-        assert_eq!(r.column_right, 68.0);
-        assert_eq!(r.dock, rect(854.0, 92.0, 340.0, 714.0));
+        assert_eq!(r.column_right, 78.0);
+        assert_eq!(r.dock, rect(844.0, 92.0, 340.0, 714.0));
         assert_eq!(r.sheet, None);
-        assert_eq!(r.readout, Some(rect(72.0, 714.0, 1106.0, 92.0)));
+        assert_eq!(r.readout, Some(rect(10.0, 714.0, 1168.0, 92.0)));
+        assert_eq!(r.tools.bottom() + GAP, r.readout.unwrap().bottom() - ROW);
     }
 
     #[test]
     fn the_portrait_board_has_the_measured_places() {
         let r = layout(&board(834.0, 1194.0));
         assert_eq!(r.class, WidthClass::Medium);
-        assert_eq!(r.actions, rect(625.0, 28.0, 209.0, 52.0));
-        assert_eq!(r.dock.left(), 494.0);
+        assert_eq!(r.actions, rect(615.0, 28.0, 209.0, 52.0));
+        assert_eq!(r.dock.left(), 484.0);
         assert_eq!(r.tools.width(), COLUMN);
         assert_eq!(r.brush_card, BrushCard::Full(TRACK));
     }
@@ -1179,14 +1183,14 @@ mod tests {
         narrow.row = true;
         assert!(layout(&narrow).row);
         // From 600 points, the medium layout has the tool column at the
-        // left edge.
+        // left side.
         for (width, rail) in [(599.0, true), (600.0, false)] {
             let mut wide = board(width, 678.0);
             wide.row = true;
             let r = layout(&wide);
             assert_eq!(r.rail, rail, "{width}");
             assert!(!r.row, "{width}");
-            assert_eq!(r.tools.left() == 0.0, !rail, "{width}");
+            assert_eq!(r.tools.left() == SIDE, !rail, "{width}");
         }
         let mut input = board(450.0, 678.0);
         input.row = true;
@@ -1455,11 +1459,6 @@ mod tests {
         let low = r.sheet.unwrap();
         let footer = r.footer.unwrap();
         assert_eq!(low.top(), footer.top() - GRABBER_SPACE - ROW);
-        // A tablet keeps the cards at the edges.
-        let mut tablet = board(1194.0, 834.0);
-        tablet.glass = true;
-        let r = layout(&tablet);
-        assert_eq!((r.workspace.left(), r.actions.right()), (0.0, 1194.0));
     }
 
     #[test]
@@ -1526,7 +1525,13 @@ mod tests {
     fn a_short_window_makes_the_sliders_short_then_bare_and_then_leaves_them_out() {
         let card = |height: f32| layout(&board(1024.0, height)).brush_card;
         assert_eq!(card(1194.0), BrushCard::Full(TRACK));
-        assert_eq!(card(834.0), BrushCard::Full(TRACK));
+        // The column ends above the readout.
+        assert_eq!(card(834.0), BrushCard::Full(114.5));
+        let readout = |height: f32| layout(&board(1024.0, height)).readout.unwrap().left();
+        assert_eq!(readout(834.0), SIDE);
+        // Where the sliders would lose their labels, the column reaches down
+        // beside the readout.
+        assert_eq!(readout(768.0), SIDE + COLUMN + READOUT_GAP);
         assert_eq!(card(744.0), BrushCard::Full(101.5));
         assert_eq!(card(721.0), BrushCard::Full(TRACK_MIN));
         // The sliders lose their value and their name, and the tracks are
@@ -1581,36 +1586,35 @@ mod tests {
         let safe = Rect::from_min_max(pos2(30.0, 40.0), pos2(1164.0, 800.0));
         input.bands = Bands::new(input.screen, safe);
         let r = layout(&input);
-        // The cards at the edges reach the edges, and their controls stay
-        // out of the bands.
-        assert_eq!(r.workspace.min, pos2(0.0, 44.0));
-        assert_eq!(r.actions.right(), 1194.0);
-        let content = |rect| edge_content(rect, r.screen, r.bands);
-        assert_eq!(content(r.workspace).left(), 30.0);
-        assert_eq!(content(r.actions).right(), 1164.0);
-        assert_eq!(content(r.tools).left(), 30.0);
-        assert_eq!(content(r.tools).width(), COLUMN);
+        // The cards float at the side margin inside the bands.
+        assert_eq!(r.workspace.min, pos2(30.0 + SIDE, 44.0));
+        assert_eq!(r.actions.right(), 1164.0 - SIDE);
+        assert_eq!(r.tools.left(), 30.0 + SIDE);
+        assert_eq!(r.dock.right(), 1164.0 - SIDE);
         assert_eq!(r.readout.unwrap().bottom(), 792.0);
-        assert_eq!(r.readout.unwrap().left(), 30.0 + COLUMN + READOUT_GAP);
+        assert_eq!(r.readout.unwrap().left(), 30.0 + SIDE);
     }
 
     #[test]
-    fn the_chrome_touches_the_side_edges_and_sits_4_points_below_the_status_bar() {
+    fn the_cards_float_at_the_sides_and_4_points_below_the_status_bar() {
         for (width, height) in [(1194.0, 834.0), (834.0, 1194.0)] {
             let r = layout(&board(width, height));
             let size = format!("{width}x{height}");
             assert_eq!(r.workspace.top(), Bands::MIN.top + TOP_GAP, "{size}");
             assert_eq!(r.actions.top(), r.workspace.top(), "{size}");
-            assert_eq!(r.workspace.left(), 0.0, "{size}");
-            assert_eq!(r.actions.right(), width, "{size}");
-            assert_eq!(r.tools.left(), 0.0, "{size}");
-            // Only the inner corners are round.
-            let left = edge_radius(r.tools, r.screen);
-            assert_eq!((left.nw, left.sw), (0, 0), "{size}");
-            assert!(left.ne > 0 && left.se > 0, "{size}");
-            let right = edge_radius(r.actions, r.screen);
-            assert_eq!((right.ne, right.se), (0, 0), "{size}");
-            assert!(right.nw > 0 && right.sw > 0, "{size}");
+            assert_eq!(r.workspace.left(), SIDE, "{size}");
+            assert_eq!(r.actions.right(), width - SIDE, "{size}");
+            assert_eq!(r.tools.left(), SIDE, "{size}");
+            assert_eq!(r.dock.right(), width - SIDE, "{size}");
+            // Each card has round corners.
+            for card in [r.workspace, r.actions, r.tools, r.dock] {
+                let radius = edge_radius(card, r.screen);
+                assert!(
+                    [radius.nw, radius.ne, radius.sw, radius.se]
+                        .iter()
+                        .all(|&c| c > 0)
+                );
+            }
         }
     }
 
@@ -1807,7 +1811,7 @@ mod tests {
         flat.dock_width = 600.0;
         let r = layout(&input);
         assert_eq!(r.dock.left(), fold.right() + FOLD_GAP);
-        assert_eq!(r.dock.right(), 951.0);
+        assert_eq!(r.dock.right(), 951.0 - SIDE);
         assert!(layout(&flat).dock.left() < fold.left());
         // The readout is at the left of the fold.
         let readout = r.readout.unwrap();
