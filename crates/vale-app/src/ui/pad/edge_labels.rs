@@ -8,7 +8,6 @@ use vale_store::{CoordFormat, EdgeLabels, EdgeOrientation, FrameId, Graticule, R
 use super::atlas::{LABEL_FORMAT, LABEL_FORMATS, named_tabs};
 use super::labels::color_rows;
 use super::number::Number;
-use super::widgets::heading;
 use super::widgets::{self, Controls};
 use super::{Head, PageParts, Panel};
 use crate::fonts::DEFAULT_FAMILY;
@@ -119,15 +118,45 @@ fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: Fr
         atlas::edit_edge_labels(state, id, which, change);
     };
 
-    let mut on = set.on;
-    if widgets::switch_row(ui, controls, SHOW_LABELS, SHOW_LABELS, &mut on) {
-        edit(state, &|e| e.on = on);
-    }
+    ui.spacing_mut().item_spacing.y = 0.0;
+    widgets::section(ui, None, |ui| {
+        let mut on = set.on;
+        if widgets::switch_row(ui, controls, SHOW_LABELS, SHOW_LABELS, &mut on) {
+            edit(state, &|e| e.on = on);
+        }
+    });
     if !set.on {
         return;
     }
+    widgets::section(ui, Some(TEXT), |ui| {
+        text_rows(ui, state, controls, id, &set)
+    });
+    widgets::section(ui, Some(PLACEMENT), |ui| {
+        placement_rows(ui, state, controls, id, &set);
+    });
+    widgets::section(ui, Some(EDGES), |ui| {
+        edge_rows(ui, state, controls, id, &set)
+    });
+}
 
-    heading(ui, TEXT);
+/// Changes the open set of the labels of frame `id`.
+fn edit_set(state: &mut AppState, id: FrameId, change: &dyn Fn(&mut EdgeLabels)) {
+    let which = state.atlas.edge_set;
+    atlas::edit_edge_labels(state, id, which, change);
+}
+
+/// The font, the size, the color, and the halo of the labels.
+fn text_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: FrameId,
+    set: &EdgeLabels,
+) {
+    let which = state.atlas.edge_set;
+    let edit = |state: &mut AppState, change: &dyn Fn(&mut EdgeLabels)| {
+        edit_set(state, id, change);
+    };
     let family = set.font.as_deref().unwrap_or(DEFAULT_FAMILY);
     if widgets::open_row(ui, controls, FONT, family).clicked() {
         state
@@ -169,8 +198,19 @@ fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: Fr
             edit(state, &|e| e.halo_width = width);
         }
     }
+}
 
-    heading(ui, PLACEMENT);
+/// The position, the orientation, and the offset of the labels.
+fn placement_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: FrameId,
+    set: &EdgeLabels,
+) {
+    let edit = |state: &mut AppState, change: &dyn Fn(&mut EdgeLabels)| {
+        edit_set(state, id, change);
+    };
     let active = Some(usize::from(set.outside));
     if let Some(i) = widgets::choice_row(ui, controls, POSITION, &PLACES, active) {
         edit(state, &|e| e.outside = i == 1);
@@ -188,8 +228,19 @@ fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: Fr
     if let Some(offset) = offset {
         edit(state, &|e| e.offset = offset);
     }
+}
 
-    heading(ui, EDGES);
+/// The switches of the four sides.
+fn edge_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: FrameId,
+    set: &EdgeLabels,
+) {
+    let edit = |state: &mut AppState, change: &dyn Fn(&mut EdgeLabels)| {
+        edit_set(state, id, change);
+    };
     let edges = set.edges;
     let values = [edges.top, edges.bottom, edges.left, edges.right];
     for (i, ((name, label), value)) in SIDES.into_iter().zip(values).enumerate() {

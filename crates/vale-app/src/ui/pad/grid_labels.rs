@@ -5,7 +5,7 @@ use eframe::egui;
 use vale_store::{FrameId, FurnitureText};
 
 use super::text_style::{self, TextEvent, TextSpec};
-use super::widgets::Controls;
+use super::widgets::{self, Controls};
 use super::{Head, PageParts, Panel};
 use crate::ui::atlas::{self, ClassColor, GridPage};
 use crate::ui::{Action, AppState, FontTarget};
@@ -82,7 +82,11 @@ fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: Fr
                 halo_widths: range(FurnitureText::HALO_WIDTHS),
                 colors: (ClassColor::GridText, ClassColor::GridHalo),
             };
-            match text_style::section(ui, state, controls, &style, spec) {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let event = widgets::section(ui, None, |ui| {
+                text_style::section(ui, state, controls, &style, spec)
+            });
+            match event {
                 Some(TextEvent::PickFont) => {
                     let target = FontTarget::Grid(id);
                     state.actions.push(Action::PickFont(target));

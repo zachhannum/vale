@@ -5,8 +5,8 @@ use eframe::egui::{self, Align2, Rect, Sense, pos2, vec2};
 use vale_labeler::Face;
 use vale_store::{
     ColorKeyItem, DivisionSpacing, FillKind, FillPattern, Furniture, FurnitureId, FurnitureRecord,
-    FurnitureText, KeyLayout, LayerId, ScaleBarItem, ScaleBarKind, ScaleFit, ScalePosition,
-    ScaleUnit, SecondUnit, TextAlign, TickFrequency, UnitLabelStyle, UnitPosition,
+    FurnitureText, KeyLayout, LayerId, NorthArrowItem, ScaleBarItem, ScaleBarKind, ScaleFit,
+    ScalePosition, ScaleUnit, SecondUnit, TextAlign, TickFrequency, UnitLabelStyle, UnitPosition,
 };
 
 use super::geometry::TOUCH;
@@ -15,7 +15,6 @@ use super::label_text;
 use super::list;
 use super::number::Number;
 use super::text_style::{self, TextEvent, TextSpec, rgba_rows};
-use super::widgets::heading;
 use super::widgets::keypad_below;
 use super::widgets::{self, Controls, HIGHLIGHT_INSET, Keys};
 use super::{Head, PageParts, Panel, theme};
@@ -282,22 +281,23 @@ fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, rec: &
                 && let Furniture::Text(t) = &now.item
                 && crate::furniture::uses_frame(&t.template)
             {
-                frame_row(ui, state, controls, &now);
+                widgets::section(ui, None, |ui| frame_row(ui, state, controls, &now));
             }
-            ui.add_space(6.0);
-            text_rows(ui, state, controls, id, TextPart::Text, &item.style);
-            let active = ALIGNS.iter().position(|a| *a == item.align);
-            if let Some(i) = widgets::choice_row(ui, controls, ALIGNMENT, &ALIGNMENTS, active) {
-                atlas::item_step(state, id, |r| match &mut r.item {
-                    Furniture::Text(t) => {
-                        t.align = ALIGNS[i];
-                        true
-                    }
-                    _ => false,
-                });
-            }
+            widgets::section(ui, None, |ui| {
+                text_rows(ui, state, controls, id, TextPart::Text, &item.style);
+                let active = ALIGNS.iter().position(|a| *a == item.align);
+                if let Some(i) = widgets::choice_row(ui, controls, ALIGNMENT, &ALIGNMENTS, active) {
+                    atlas::item_step(state, id, |r| match &mut r.item {
+                        Furniture::Text(t) => {
+                            t.align = ALIGNS[i];
+                            true
+                        }
+                        _ => false,
+                    });
+                }
+            });
         }
-        Furniture::Legend(item) => {
+        Furniture::Legend(item) => widgets::section(ui, None, |ui| {
             frame_row(ui, state, controls, rec);
             let title = fit(ui, TITLE, &item.title);
             if widgets::open_row(ui, controls, TITLE, &title).clicked() {
@@ -306,64 +306,75 @@ fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, rec: &
             if widgets::open_row(ui, controls, ENTRIES, "").clicked() {
                 go(ui, state, Some(ItemPage::Text(TextPart::Entries)));
             }
-        }
+        }),
         Furniture::ScaleBar(bar) => {
-            let style = BarPage::Style.name();
-            if widgets::open_row(ui, controls, style, bar.kind.label()).clicked() {
-                go(ui, state, Some(ItemPage::Bar(BarPage::Style)));
-            }
-            frame_row(ui, state, controls, rec);
-            for page in &BarPage::ALL[1..] {
-                let value = match page {
-                    BarPage::Units => units_text(bar),
-                    BarPage::Divisions => bar.divisions.to_string(),
-                    _ => String::new(),
-                };
-                if widgets::open_row(ui, controls, page.name(), &value).clicked() {
-                    go(ui, state, Some(ItemPage::Bar(*page)));
+            widgets::section(ui, None, |ui| {
+                let style = BarPage::Style.name();
+                if widgets::open_row(ui, controls, style, bar.kind.label()).clicked() {
+                    go(ui, state, Some(ItemPage::Bar(BarPage::Style)));
                 }
-            }
+                frame_row(ui, state, controls, rec);
+            });
+            widgets::section(ui, None, |ui| {
+                for page in &BarPage::ALL[1..] {
+                    let value = match page {
+                        BarPage::Units => units_text(bar),
+                        BarPage::Divisions => bar.divisions.to_string(),
+                        _ => String::new(),
+                    };
+                    if widgets::open_row(ui, controls, page.name(), &value).clicked() {
+                        go(ui, state, Some(ItemPage::Bar(*page)));
+                    }
+                }
+            });
         }
         Furniture::ColorKey(key) => key_body(ui, state, controls, rec, key),
         Furniture::NorthArrow(item) => {
-            frame_row(ui, state, controls, rec);
-            let c = rgba_rows(
-                ui,
-                state,
-                controls,
-                ARROW_COLOR,
-                ClassColor::Arrow,
-                item.color,
-            );
-            if let Some(c) = c {
-                atlas::edit_item(state, id, |r| match &mut r.item {
-                    Furniture::NorthArrow(n) => {
-                        n.color = c;
-                        true
-                    }
-                    _ => false,
-                });
-            }
-            let mut hide = item.hide_if_varies;
-            if widgets::switch_row(ui, controls, HIDE_VARIES, HIDE_VARIES, &mut hide) {
-                atlas::item_step(state, id, |r| match &mut r.item {
-                    Furniture::NorthArrow(n) => {
-                        n.hide_if_varies = hide;
-                        true
-                    }
-                    _ => false,
-                });
-            }
-            heading(ui, LETTER);
-            text_rows(
-                ui,
-                state,
-                controls,
-                id,
-                TextPart::Letter,
-                &item.letter_style,
-            );
+            widgets::section(ui, None, |ui| north_rows(ui, state, controls, rec, item));
+            widgets::section(ui, Some(LETTER), |ui| {
+                let style = &item.letter_style;
+                text_rows(ui, state, controls, id, TextPart::Letter, style);
+            });
         }
+    }
+}
+
+/// The frame, the color, and the switch of a north arrow.
+fn north_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    rec: &FurnitureRecord,
+    item: &NorthArrowItem,
+) {
+    let id = rec.id;
+    frame_row(ui, state, controls, rec);
+    let c = rgba_rows(
+        ui,
+        state,
+        controls,
+        ARROW_COLOR,
+        ClassColor::Arrow,
+        item.color,
+    );
+    if let Some(c) = c {
+        atlas::edit_item(state, id, |r| match &mut r.item {
+            Furniture::NorthArrow(n) => {
+                n.color = c;
+                true
+            }
+            _ => false,
+        });
+    }
+    let mut hide = item.hide_if_varies;
+    if widgets::switch_row(ui, controls, HIDE_VARIES, HIDE_VARIES, &mut hide) {
+        atlas::item_step(state, id, |r| match &mut r.item {
+            Furniture::NorthArrow(n) => {
+                n.hide_if_varies = hide;
+                true
+            }
+            _ => false,
+        });
     }
 }
 
@@ -543,22 +554,25 @@ fn legend_page(
     };
     let id = rec.id;
     if part == TextPart::Title {
-        let mut title = item.title.clone();
-        if widgets::text_field(ui, controls, TITLE, TITLE, None, &mut title, true).changed() {
-            atlas::edit_item(state, id, |r| match &mut r.item {
-                Furniture::Legend(l) => {
-                    l.title = title;
-                    true
-                }
-                _ => false,
-            });
-        }
-        ui.add_space(6.0);
-        text_rows(ui, state, controls, id, part, &item.title_style);
+        widgets::section(ui, None, |ui| {
+            let mut title = item.title.clone();
+            if widgets::text_field(ui, controls, TITLE, TITLE, None, &mut title, true).changed() {
+                atlas::edit_item(state, id, |r| match &mut r.item {
+                    Furniture::Legend(l) => {
+                        l.title = title;
+                        true
+                    }
+                    _ => false,
+                });
+            }
+        });
+        widgets::section(ui, Some(TEXT), |ui| {
+            text_rows(ui, state, controls, id, part, &item.title_style);
+        });
         return;
     }
     entry_rows(ui, state, controls, rec);
-    ui.add_space(6.0);
+    ui.add_space(12.0);
     let reset = widgets::button_row(ui, controls, RESET_ENTRIES, !item.entries.is_empty());
     if reset.clicked() {
         atlas::item_step(state, id, |r| match &mut r.item {
@@ -569,8 +583,9 @@ fn legend_page(
             _ => false,
         });
     }
-    heading(ui, TEXT);
-    text_rows(ui, state, controls, id, part, &item.entry_style);
+    widgets::section(ui, Some(TEXT), |ui| {
+        text_rows(ui, state, controls, id, part, &item.entry_style);
+    });
 }
 
 /// The names of the rows of a legend: the text of each row, with a number
@@ -703,7 +718,9 @@ fn entry_page(
     let default = rows.iter().find(|r| (r.layer, &r.rule) == (key.0, &key.1));
     let default = default.map(|r| r.label.clone()).unwrap_or_default();
     let mut text = std::mem::take(&mut state.atlas.entry_name);
-    let changed = widgets::text_field(ui, controls, ENTRY_NAME, "Name", None, &mut text, true);
+    let changed = widgets::section(ui, None, |ui| {
+        widgets::text_field(ui, controls, ENTRY_NAME, "Name", None, &mut text, true)
+    });
     if changed.changed() {
         let typed = text.trim();
         let name = (!typed.is_empty() && typed != default).then(|| typed.to_string());
@@ -743,15 +760,45 @@ fn key_body(
     rec: &FurnitureRecord,
     key: &ColorKeyItem,
 ) {
-    let id = rec.id;
-    frame_row(ui, state, controls, rec);
-    let layer = fit(ui, KEY_LAYER, &layer_name(state, key.layer));
-    if widgets::open_row(ui, controls, KEY_LAYER, &layer).clicked() {
-        go(ui, state, Some(ItemPage::KeyLayer));
-    }
+    widgets::section(ui, None, |ui| {
+        frame_row(ui, state, controls, rec);
+        let layer = fit(ui, KEY_LAYER, &layer_name(state, key.layer));
+        if widgets::open_row(ui, controls, KEY_LAYER, &layer).clicked() {
+            go(ui, state, Some(ItemPage::KeyLayer));
+        }
+    });
     if key.frame.is_some() && atlas::key_data(state, key).is_none() {
         hint(ui, LAYER_HIDDEN);
     }
+    widgets::section(ui, None, |ui| key_rows(ui, state, controls, rec.id, key));
+    widgets::section(ui, Some(TEXT), |ui| {
+        let title = fit(ui, TITLE, &key.title);
+        if widgets::open_row(ui, controls, TITLE, &title).clicked() {
+            go(ui, state, Some(ItemPage::Text(TextPart::Title)));
+        }
+        let mut parts = vec![(VALUES, TextPart::Values)];
+        if key.layout == KeyLayout::Strip && key.second_unit.is_some() {
+            parts.push((SECOND_UNIT_VALUES, TextPart::SecondUnit));
+        }
+        if key.layout == KeyLayout::List && key.names_in_boxes {
+            parts.push((BOX_NAMES, TextPart::BoxNames));
+        }
+        for (name, part) in parts {
+            if widgets::open_row(ui, controls, name, "").clicked() {
+                go(ui, state, Some(ItemPage::Text(part)));
+            }
+        }
+    });
+}
+
+/// The extent, the layout, the boxes, the border, and the bands of a key.
+fn key_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: FurnitureId,
+    key: &ColorKeyItem,
+) {
     let active = Some(usize::from(key.all_bands));
     if let Some(i) = widgets::choice_row(ui, controls, KEY_EXTENT, &KEY_BAND_CHOICES, active) {
         atlas::edit_key(state, id, true, |k| k.all_bands = i == 1);
@@ -800,23 +847,6 @@ fn key_body(
     if widgets::open_row(ui, controls, BANDS, "").clicked() {
         go(ui, state, Some(ItemPage::Text(TextPart::Entries)));
     }
-    heading(ui, TEXT);
-    let title = fit(ui, TITLE, &key.title);
-    if widgets::open_row(ui, controls, TITLE, &title).clicked() {
-        go(ui, state, Some(ItemPage::Text(TextPart::Title)));
-    }
-    let mut parts = vec![(VALUES, TextPart::Values)];
-    if key.layout == KeyLayout::Strip && key.second_unit.is_some() {
-        parts.push((SECOND_UNIT_VALUES, TextPart::SecondUnit));
-    }
-    if key.layout == KeyLayout::List && key.names_in_boxes {
-        parts.push((BOX_NAMES, TextPart::BoxNames));
-    }
-    for (name, part) in parts {
-        if widgets::open_row(ui, controls, name, "").clicked() {
-            go(ui, state, Some(ItemPage::Text(part)));
-        }
-    }
 }
 
 /// The color and the width of the lines around the boxes of a key. A width
@@ -828,17 +858,19 @@ fn key_border_page(
     id: FurnitureId,
     key: &ColorKeyItem,
 ) {
-    let which = ClassColor::KeyBorder;
-    if let Some(c) = rgba_rows(ui, state, controls, BORDER_COLOR, which, key.border_color) {
-        atlas::edit_key(state, id, false, |k| k.border_color = c);
-    }
-    if let Some(v) = Number::new(BORDER_WIDTH, key.border_width, 0.0..=4.0)
-        .step(0.05)
-        .unit("pt")
-        .stepper(ui, controls)
-    {
-        atlas::edit_key(state, id, false, |k| k.border_width = v.max(0.0));
-    }
+    widgets::section(ui, None, |ui| {
+        let which = ClassColor::KeyBorder;
+        if let Some(c) = rgba_rows(ui, state, controls, BORDER_COLOR, which, key.border_color) {
+            atlas::edit_key(state, id, false, |k| k.border_color = c);
+        }
+        if let Some(v) = Number::new(BORDER_WIDTH, key.border_width, 0.0..=4.0)
+            .step(0.05)
+            .unit("pt")
+            .stepper(ui, controls)
+        {
+            atlas::edit_key(state, id, false, |k| k.border_width = v.max(0.0));
+        }
+    });
 }
 
 /// The width and the height of the boxes of a key. An empty field is
@@ -955,7 +987,19 @@ fn key_unit_page(
     let Some(unit) = custom else {
         return;
     };
-    ui.add_space(6.0);
+    widgets::section(ui, None, |ui| {
+        custom_unit_rows(ui, state, controls, id, unit)
+    });
+}
+
+/// The name, the factor, and the offset of a custom second unit.
+fn custom_unit_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: FurnitureId,
+    unit: &SecondUnit,
+) {
     let mut name = unit.name.clone();
     if widgets::text_field(ui, controls, UNIT_NAME, "Name", None, &mut name, true).changed() {
         atlas::edit_key(state, id, false, |k| {
@@ -1003,12 +1047,15 @@ fn key_text_page(
     part: TextPart,
 ) {
     if part == TextPart::Title {
-        let mut title = key.title.clone();
-        if widgets::text_field(ui, controls, TITLE, TITLE, None, &mut title, true).changed() {
-            atlas::edit_key(state, id, false, |k| k.title = title);
-        }
-        ui.add_space(6.0);
-        text_rows(ui, state, controls, id, part, &key.title_style);
+        widgets::section(ui, None, |ui| {
+            let mut title = key.title.clone();
+            if widgets::text_field(ui, controls, TITLE, TITLE, None, &mut title, true).changed() {
+                atlas::edit_key(state, id, false, |k| k.title = title);
+            }
+        });
+        widgets::section(ui, Some(TEXT), |ui| {
+            text_rows(ui, state, controls, id, part, &key.title_style);
+        });
         return;
     }
     let style = match part {
@@ -1017,7 +1064,7 @@ fn key_text_page(
         TextPart::BoxNames => &key.box_text_style,
         _ => {
             band_rows(ui, state, controls, id, key);
-            ui.add_space(6.0);
+            ui.add_space(12.0);
             let reset = widgets::button_row(ui, controls, RESET_BANDS, !key.bands.is_empty());
             if reset.clicked() {
                 atlas::edit_key(state, id, true, |k| k.bands.clear());
@@ -1025,7 +1072,9 @@ fn key_text_page(
             return;
         }
     };
-    text_rows(ui, state, controls, id, part, style);
+    widgets::section(ui, None, |ui| {
+        text_rows(ui, state, controls, id, part, style)
+    });
 }
 
 /// One row for each band of a key, from the top band down: a tap on the
@@ -1079,7 +1128,9 @@ fn band_page(
     let default = rows.and_then(|rows| rows.into_iter().find(|r| r.key == band));
     let default = default.map(|r| r.label).unwrap_or_default();
     let mut text = std::mem::take(&mut state.atlas.entry_name);
-    let changed = widgets::text_field(ui, controls, KEY_BAND_NAME, "Name", None, &mut text, true);
+    let changed = widgets::section(ui, None, |ui| {
+        widgets::text_field(ui, controls, KEY_BAND_NAME, "Name", None, &mut text, true)
+    });
     if changed.changed() {
         let typed = text.trim();
         let name = (!typed.is_empty() && typed != default).then(|| typed.to_string());
@@ -1176,8 +1227,8 @@ fn bar_page(
         BarPage::Style => style_gallery(ui, state, controls, id, bar),
         BarPage::Units => units_page(ui, state, controls, id, bar),
         BarPage::Divisions => divisions_page(ui, state, controls, id, bar),
-        BarPage::Bar => bar_rows(ui, state, controls, id, bar),
-        BarPage::Marks => {
+        BarPage::Bar => widgets::section(ui, None, |ui| bar_rows(ui, state, controls, id, bar)),
+        BarPage::Marks => widgets::section(ui, None, |ui| {
             pick_row(
                 ui,
                 state,
@@ -1197,7 +1248,7 @@ fn bar_page(
             if let Some(v) = mm_stepper(ui, controls, SUBDIVISION_HEIGHT, h, range) {
                 atlas::edit_bar(state, id, false, |b| b.subdivision_mark_height = v);
             }
-        }
+        }),
         BarPage::Numbers => numbers_page(ui, state, controls, id, bar),
     }
 }
@@ -1270,6 +1321,20 @@ fn units_page(
     id: FurnitureId,
     bar: &ScaleBarItem,
 ) {
+    widgets::section(ui, None, |ui| unit_rows(ui, state, controls, id, bar));
+    widgets::section(ui, Some(TEXT), |ui| {
+        text_rows(ui, state, controls, id, TextPart::Units, &bar.unit_style);
+    });
+}
+
+/// The units of a scale bar, their labels, and the place of the labels.
+fn unit_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: FurnitureId,
+    bar: &ScaleBarItem,
+) {
     pick_row(ui, state, controls, BarPick::Unit, bar.unit.label());
     let second = bar.second_unit.map_or(NONE, ScaleUnit::label);
     pick_row(ui, state, controls, BarPick::SecondUnit, second);
@@ -1304,11 +1369,21 @@ fn units_page(
     if let Some(v) = mm_stepper(ui, controls, GAP, bar.unit_gap, ScaleBarItem::GAPS) {
         atlas::edit_bar(state, id, false, |b| b.unit_gap = v);
     }
-    heading(ui, TEXT);
-    text_rows(ui, state, controls, id, TextPart::Units, &bar.unit_style);
 }
 
 fn divisions_page(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: FurnitureId,
+    bar: &ScaleBarItem,
+) {
+    widgets::section(ui, None, |ui| division_rows(ui, state, controls, id, bar));
+    widgets::section(ui, None, |ui| value_rows(ui, state, controls, id, bar));
+}
+
+/// The count, the spacing, and the subdivisions of the divisions.
+fn division_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -1345,6 +1420,16 @@ fn divisions_page(
     if widgets::switch_row(ui, controls, BEFORE_ZERO, BEFORE_ZERO, &mut before) {
         atlas::edit_bar(state, id, true, |b| b.before_zero = before);
     }
+}
+
+/// The fit of a scale bar, and the value of a division.
+fn value_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: FurnitureId,
+    bar: &ScaleBarItem,
+) {
     pick_row(ui, state, controls, BarPick::Fit, bar.fit.label());
     // The fit that adjusts the value always picks the value.
     if bar.fit == ScaleFit::AdjustDivisionValue {
@@ -1496,7 +1581,22 @@ fn fill_page(
     if fill.kind == FillKind::None {
         return;
     }
-    ui.add_space(6.0);
+    widgets::section(ui, None, |ui| {
+        fill_rows(ui, state, controls, id, bar, second)
+    });
+}
+
+/// The color of a fill, and for a hatch the background, the angle, the
+/// spacing, and the line width.
+fn fill_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: FurnitureId,
+    bar: &ScaleBarItem,
+    second: bool,
+) {
+    let fill = if second { &bar.fill2 } else { &bar.fill1 };
     let which = if second {
         ClassColor::Fill2
     } else {
@@ -1552,6 +1652,21 @@ fn numbers_page(
     id: FurnitureId,
     bar: &ScaleBarItem,
 ) {
+    widgets::section(ui, None, |ui| number_rows(ui, state, controls, id, bar));
+    widgets::section(ui, Some(TEXT), |ui| {
+        let style = &bar.number_style;
+        text_rows(ui, state, controls, id, TextPart::Numbers, style);
+    });
+}
+
+/// The frequency, the place, and the format of the numbers.
+fn number_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: FurnitureId,
+    bar: &ScaleBarItem,
+) {
     pick_row(
         ui,
         state,
@@ -1577,15 +1692,6 @@ fn numbers_page(
     if widgets::switch_row(ui, controls, SHOW_ZERO, SHOW_ZERO, &mut on) {
         atlas::edit_bar(state, id, true, |b| b.zero_label = on);
     }
-    heading(ui, TEXT);
-    text_rows(
-        ui,
-        state,
-        controls,
-        id,
-        TextPart::Numbers,
-        &bar.number_style,
-    );
 }
 
 /// The names of the choices of a page of choices, and the one that is on.

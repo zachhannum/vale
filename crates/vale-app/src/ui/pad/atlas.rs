@@ -1982,6 +1982,9 @@ fn layer_head(state: &mut AppState, id: vale_store::FrameId) -> Option<Head> {
         if table {
             return;
         }
+        if page.is_none() {
+            ui.spacing_mut().item_spacing.y = 0.0;
+        }
         state.edit_map_style(map, layer, |state| match page {
             Some(Page::Rule(i)) => super::rules::rule_body(ui, state, controls, layer, i),
             Some(Page::Rules) => super::rules::selection_body(ui, state, controls, layer),
@@ -2008,11 +2011,12 @@ fn layer_head(state: &mut AppState, id: vale_store::FrameId) -> Option<Head> {
             _ => super::rules::section(ui, state, controls, layer, scale),
         });
         if page.is_none() {
+            widgets::section(ui, None, |ui| {
+                if widgets::open_row(ui, controls, super::table::FEATURES, &features).clicked() {
+                    state.open_table(layer);
+                }
+            });
             style_source_rows(ui, state, controls, map, layer);
-            ui.add_space(8.0);
-            if widgets::open_row(ui, controls, super::table::FEATURES, &features).clicked() {
-                state.open_table(layer);
-            }
         }
     };
     let mut head = parts.head(Panel::Layers, back_to, top, body);
@@ -2050,7 +2054,7 @@ fn style_source_rows(
     map: MapId,
     layer: LayerId,
 ) {
-    ui.add_space(8.0);
+    ui.add_space(12.0);
     if state.doc.local_changes(map).contains(&layer)
         && widgets::button_row(ui, controls, RESET_TO_MAP_STYLE, true).clicked()
     {
@@ -2272,19 +2276,27 @@ pub(crate) fn projection_tab(
     let Some(map) = state.doc.project.atlas.frame(id).map(|f| f.map) else {
         return;
     };
+    ui.spacing_mut().item_spacing.y = 0.0;
     let spec = state.doc.projection(map);
     let current = atlas::current_preset(state, id);
     let shown = current
         .clone()
         .unwrap_or_else(|| spec.kind.name().to_string());
-    if widgets::open_row(ui, controls, PROJECTION, &shown).clicked() {
-        state.atlas.kinds = !state.atlas.kinds;
-    }
-    if let Some(reason) = atlas::suggestion_reason(state, id) {
-        let text = egui::RichText::new(reason).color(theme::mute());
-        ui.add(egui::Label::new(text).truncate());
-        ui.add_space(4.0);
-    }
+    // The list of the projections opens below the Map projection row, out of
+    // the card.
+    widgets::section(ui, None, |ui| {
+        if widgets::open_row(ui, controls, PROJECTION, &shown).clicked() {
+            state.atlas.kinds = !state.atlas.kinds;
+        }
+        if let Some(reason) = atlas::suggestion_reason(state, id) {
+            let text = egui::RichText::new(reason).color(theme::mute());
+            ui.add(egui::Label::new(text).truncate());
+            ui.add_space(4.0);
+        }
+        if !state.atlas.kinds {
+            center_rows(ui, state, controls, id, map);
+        }
+    });
     if state.atlas.kinds {
         for kind in ProjectionKind::ALL {
             let on = spec.kind == kind && current.is_none();
@@ -2295,9 +2307,48 @@ pub(crate) fn projection_tab(
             }
         }
         preset_rows(ui, state, controls, id, current.as_deref());
+        widgets::section(ui, None, |ui| center_rows(ui, state, controls, id, map));
     }
-    ui.add_space(6.0);
+    widgets::section(ui, Some(DISTORTION), |ui| {
+        distortion_table(ui, &atlas::frame_errors(state, id));
+        let mut tissot = state.atlas.tissot;
+        if widgets::switch_row(ui, controls, TISSOT_CIRCLES, TISSOT_CIRCLES, &mut tissot) {
+            state.atlas.tissot = tissot;
+        }
+    });
+    widgets::section(ui, None, |ui| {
+        let mut name = state.atlas.preset_name.clone();
+        let hint = Some("Name");
+        if widgets::text_field(ui, controls, PROJECTION_NAME, "Name", hint, &mut name, true)
+            .changed()
+        {
+            state.atlas.preset_name = name;
+        }
+    });
+    ui.add_space(12.0);
+    let named = !state.atlas.preset_name.trim().is_empty();
+    if widgets::button_row(ui, controls, SAVE_PROJECTION, named).clicked() {
+        atlas::save_preset(state, id);
+    }
+    let saved = state
+        .doc
+        .presets()
+        .iter()
+        .any(|p| p.name == state.atlas.preset_name);
+    if widgets::button_row_in(ui, controls, DELETE_PROJECTION, saved, theme::warn()).clicked() {
+        atlas::delete_preset(state);
+    }
+}
 
+/// The center, the parallels, the oblique switch, and the azimuth of the
+/// projection of a map, and the Center on frame button.
+fn center_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: vale_store::FrameId,
+    map: MapId,
+) {
     // Each slider changes the map while it moves, so each frame of the map
     // redraws during the drag.
     let spec = state.doc.projection(map);
@@ -2356,34 +2407,8 @@ pub(crate) fn projection_tab(
             }
         }
     }
-    ui.add_space(6.0);
     if widgets::button_row(ui, controls, CENTER_ON_FRAME, true).clicked() {
         atlas::center_projection(state, id);
-    }
-    widgets::heading(ui, DISTORTION);
-    distortion_table(ui, &atlas::frame_errors(state, id));
-    let mut tissot = state.atlas.tissot;
-    if widgets::switch_row(ui, controls, TISSOT_CIRCLES, TISSOT_CIRCLES, &mut tissot) {
-        state.atlas.tissot = tissot;
-    }
-
-    ui.add_space(6.0);
-    let mut name = state.atlas.preset_name.clone();
-    let hint = Some("Name");
-    if widgets::text_field(ui, controls, PROJECTION_NAME, "Name", hint, &mut name, true).changed() {
-        state.atlas.preset_name = name;
-    }
-    let named = !state.atlas.preset_name.trim().is_empty();
-    if widgets::button_row(ui, controls, SAVE_PROJECTION, named).clicked() {
-        atlas::save_preset(state, id);
-    }
-    let saved = state
-        .doc
-        .presets()
-        .iter()
-        .any(|p| p.name == state.atlas.preset_name);
-    if widgets::button_row_in(ui, controls, DELETE_PROJECTION, saved, theme::warn()).clicked() {
-        atlas::delete_preset(state);
     }
 }
 
@@ -2447,12 +2472,17 @@ fn preset_rows(
 fn distortion_table(ui: &mut egui::Ui, errors: &[Option<ScaleError>; 5]) {
     const LINE: f32 = 28.0;
     const COLUMN: f32 = 72.0;
+    // On the iPad, the table lines up with the rows of its card.
+    let inset = match vale_shell::pad::metrics::density() {
+        vale_shell::pad::metrics::Density::Pad => 0.0,
+        vale_shell::pad::metrics::Density::Desk => 4.0,
+    };
     let width = ui.available_width();
     let (head, _) = ui.allocate_exact_size(vec2(width, LINE), egui::Sense::hover());
     let painter = ui.painter();
     for (i, title) in ["Scale", "Area"].into_iter().enumerate() {
         let at = pos2(
-            head.right() - COLUMN * (1 - i) as f32 - 4.0,
+            head.right() - COLUMN * (1 - i) as f32 - inset,
             head.center().y,
         );
         painter.text(
@@ -2466,7 +2496,7 @@ fn distortion_table(ui: &mut egui::Ui, errors: &[Option<ScaleError>; 5]) {
     for (place, error) in distortion::PLACES.iter().zip(errors) {
         let (row, _) = ui.allocate_exact_size(vec2(width, LINE), egui::Sense::hover());
         let painter = ui.painter();
-        let at = pos2(row.left() + 4.0, row.center().y);
+        let at = pos2(row.left() + inset, row.center().y);
         painter.text(
             at,
             Align2::LEFT_CENTER,
@@ -2482,7 +2512,10 @@ fn distortion_table(ui: &mut egui::Ui, errors: &[Option<ScaleError>; 5]) {
             None => ["\u{2014}".to_string(), "\u{2014}".to_string()],
         };
         for (i, value) in values.into_iter().enumerate() {
-            let at = pos2(row.right() - COLUMN * (1 - i) as f32 - 4.0, row.center().y);
+            let at = pos2(
+                row.right() - COLUMN * (1 - i) as f32 - inset,
+                row.center().y,
+            );
             painter.text(
                 at,
                 Align2::RIGHT_CENTER,
