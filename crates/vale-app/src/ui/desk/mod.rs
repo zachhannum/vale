@@ -144,8 +144,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         }
     };
     docks::draw(&ctx, state, &rects);
-    part(&ctx, "desk_rail", rects.rail, |ui| {
-        rail::draw(ui, state, rects.rail)
+    let rail_room = rail::room(state.desk.rail.edge, &rects);
+    part(&ctx, "desk_rail", rail_room, |ui| {
+        rail::draw(ui, state, rail_room)
     });
     part(&ctx, "desk_view", rects.view_control, |ui| {
         view_control::draw(ui, state, rects.view_control)

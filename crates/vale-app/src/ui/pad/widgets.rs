@@ -7,6 +7,7 @@ use eframe::egui_wgpu::wgpu;
 use super::geometry::{self, CELL, PAD, ROW, Rects, TOUCH};
 use super::icons::{self, Icon};
 use super::theme;
+use vale_shell::pad::metrics::touch;
 
 pub use vale_shell::pad::widgets::*;
 /// The color of the icon of a tool cell: `color`, or its `CELL_OFF` part
@@ -151,8 +152,9 @@ pub fn cell_style(ctx: &egui::Context) -> CellStyle {
 fn cell_size(ctx: &egui::Context) -> egui::Vec2 {
     match cell_style(ctx) {
         CellStyle::Labeled => vec2(CELL.0, CELL.1),
-        CellStyle::Icon => vec2(geometry::COLUMN_CELL, geometry::COLUMN_CELL),
-        CellStyle::Segment => vec2(segment_width(ctx), geometry::COLUMN_CELL),
+        // The desktop layout has smaller cells.
+        CellStyle::Icon => vec2(touch(), touch()),
+        CellStyle::Segment => vec2(segment_width(ctx), touch()),
     }
 }
 

@@ -69,8 +69,17 @@ mod title_bar {
     fn the_title_bar_holds_the_dock_buttons_the_world_menu_and_the_switch() {
         for platform in [Platform::Mac, Platform::Win, Platform::Linux] {
             let h = on(platform);
-            for name in [LEFT_DOCK, RIGHT_DOCK, WORLD_MENU, WORKSPACES[0], WORKSPACES[1]] {
-                assert!(h.query_by_label(name).is_some(), "{platform:?} has no {name}");
+            for name in [
+                LEFT_DOCK,
+                RIGHT_DOCK,
+                WORLD_MENU,
+                WORKSPACES[0],
+                WORKSPACES[1],
+            ] {
+                assert!(
+                    h.query_by_label(name).is_some(),
+                    "{platform:?} has no {name}"
+                );
             }
         }
     }
@@ -84,7 +93,11 @@ mod title_bar {
         ] {
             let h = on(platform);
             for name in [MENU, MINIMIZE, MAXIMIZE, CLOSE] {
-                assert_eq!(h.query_by_label(name).is_some(), drawn, "{platform:?} {name}");
+                assert_eq!(
+                    h.query_by_label(name).is_some(),
+                    drawn,
+                    "{platform:?} {name}"
+                );
             }
         }
     }

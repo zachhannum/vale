@@ -1184,7 +1184,7 @@ pub fn toggle_measure(state: &mut AppState) {
 
 /// The tool has a context strip: the card below the tool strip with the
 /// controls of the tool. The Measure tool has its own card.
-fn has_strip(globe: &crate::globe::Globe) -> bool {
+pub(crate) fn has_strip(globe: &crate::globe::Globe) -> bool {
     globe.brushing() || globe.editing()
 }
 
@@ -1209,7 +1209,7 @@ fn extra_cells(state: &AppState) -> usize {
 }
 
 /// The cell that clears the selection.
-fn deselect_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+pub(crate) fn deselect_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     if state.feature_selection.is_empty() {
         return;
     }
@@ -1694,7 +1694,7 @@ fn brush_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls,
 /// The length of the sliders of the controls of the brush and of the
 /// vector tools.
 #[derive(Clone, Copy)]
-enum Slide {
+pub(crate) enum Slide {
     /// The row layout: each slider spans whole columns of this pitch, the
     /// first slider the first number of columns and each later slider the
     /// second number.
@@ -1709,7 +1709,12 @@ enum Slide {
 
 /// The controls of the brush and of the vector tools. Each control shows
 /// while the tool can use it.
-fn strip_controls(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, slide: Slide) {
+pub(crate) fn strip_controls(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    slide: Slide,
+) {
     // `slide` adds slider number `i` of the row.
     let slide =
         |number: Number<'_>, ui: &mut egui::Ui, controls: &mut Controls, i: usize| match slide {
@@ -2066,7 +2071,7 @@ fn merge_menu(
 
 /// The cells of the card of the Vertex tool: Snap, the switch of the move
 /// of shared vertices, Delete vertex, Smooth vertices, and the Brush button.
-fn vertex_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+pub(crate) fn vertex_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     snap_cell(ui, state, controls);
     let shared = &mut state.globe.vertex.shared;
     if widgets::tool_cell(
@@ -2117,7 +2122,11 @@ fn vertex_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls
 /// The cells of the card of the Select tool after Selectable: Add, Delete
 /// selection, Merge, Subtract, and Deselect. Returns the place of the Merge
 /// cell.
-fn select_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) -> Option<Rect> {
+pub(crate) fn select_cells(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+) -> Option<Rect> {
     let add = state.select_add;
     let name = select::ADD_TO_SELECTION;
     if widgets::tool_cell(ui, controls, name, "Add", Icon::Plus, add, true).clicked() {
@@ -2146,7 +2155,7 @@ fn select_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls
 
 /// The cells of the card of the Measure tool: Snap, the Clear path cell,
 /// and the Brush button.
-pub(super) fn measure_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+pub(crate) fn measure_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     snap_cell(ui, state, controls);
     let path = &mut state.measure;
     let filled = !path.is_empty();

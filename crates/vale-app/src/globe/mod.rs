@@ -4330,14 +4330,14 @@ impl Globe {
     }
 
     /// The zoom of the current view.
-    fn zoom(&self) -> f64 {
+    pub fn zoom(&self) -> f64 {
         match self.world_view {
             WorldView::Globe => self.view.zoom,
             WorldView::Flat => self.flat.zoom,
         }
     }
 
-    fn set_zoom(&mut self, zoom: f64) {
+    pub fn set_zoom(&mut self, zoom: f64) {
         match self.world_view {
             WorldView::Globe => self.view.zoom = zoom.clamp(view::ZOOM_MIN, view::ZOOM_MAX),
             WorldView::Flat => self.flat.zoom = zoom.clamp(flat::ZOOM_MIN, flat::ZOOM_MAX),

@@ -83,6 +83,8 @@ fn run() -> anyhow::Result<u8> {
         state.pad.flyouts.open = args
             .brush_modes
             .then(|| Flyout::Brush(ModeGroup::of(state.globe.brush.mode)));
+        state.desk.modes.open = args.brush_modes;
+        state.desk.rail.edge = args.rail_edge;
         apply_measure(&args, &mut state)?;
         apply_frame(&args, &mut state)?;
         if args.dock_hidden {
