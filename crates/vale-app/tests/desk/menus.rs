@@ -386,6 +386,11 @@ fn manual_the_menus_in_both_themes() {
             Command::OpenWorld.name(),
             "world-menu",
         );
+        shot(
+            &|s| s.desk.menu.toggle_world(),
+            Command::Export.name(),
+            "world-menu-last",
+        );
         for menu in Menu::ALL {
             let hover = match menu {
                 Menu::World => Command::NewWorld.name(),
@@ -520,4 +525,55 @@ fn no_control_of_a_sheet_a_menu_or_a_popover_touches_the_edge_of_its_card() {
         };
         controls_are_inside(&h, card, names, &format!("View popover {view:?}"));
     }
+}
+
+#[test]
+fn the_highlight_of_an_item_is_concentric_with_the_menu() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = world_menu(&dir);
+    let card = h.state().desk.menu.rects[0];
+    let row = h.get_by_label(Command::Export.name()).rect();
+    h.event(egui::Event::PointerMoved(row.center()));
+    h.run_steps(2);
+    let shapes = highlights(&h);
+    let radius = |rect: Rect| shapes.iter().find(|(r, _)| *r == rect).map(|s| s.1);
+    let outer = radius(card).expect("the fill of the menu");
+    let inner = radius(row).expect("the highlight of the item");
+    assert_eq!(outer, vale_app::ui::desk::geometry::SURFACE_RADIUS);
+    assert_eq!(outer - MENU_PAD, inner);
+}
+
+#[test]
+fn a_sheet_does_not_dim_the_window() {
+    let mut h = desk();
+    assert!(Command::WorldProperties.run(h.state_mut()));
+    h.run_steps(8);
+    // The dark fill of a sheet on the iPad.
+    let dark = egui::Color32::from_black_alpha(120);
+    let dim = h.output().shapes.iter().any(|c| match &c.shape {
+        egui::Shape::Rect(r) => r.fill == dark,
+        _ => false,
+    });
+    assert!(!dim, "the dark fill of a sheet");
+    // A click outside the sheet does not reach the canvas.
+    let view = h.state().globe.view;
+    let at = egui::pos2(700.0, 700.0);
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.event(egui::Event::PointerMoved(at + egui::vec2(120.0, 40.0)));
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: at + egui::vec2(120.0, 40.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    assert_eq!(h.state().globe.view, view);
+    assert!(h.state().world_form.is_some());
 }

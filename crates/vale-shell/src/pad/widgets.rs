@@ -853,14 +853,16 @@ pub fn text_row_as(
     resp
 }
 
-/// The corners of a card in `rect`. Each round corner of `radius` gets
-/// `theme::CARD_RADIUS`, or the largest corner of `radius` if that is more,
-/// up to half the short side, as the corners of Liquid Glass.
+/// The corners of a card in `rect`. Each round corner of `radius` gets the
+/// largest corner of `radius`, up to half the short side, as the corners of
+/// Liquid Glass. On the iPad, it gets at least `theme::CARD_RADIUS`.
 pub fn card_radius(rect: Rect, radius: CornerRadius) -> CornerRadius {
     let most = f32::from(radius.nw.max(radius.ne).max(radius.sw).max(radius.se));
-    let round = theme::CARD_RADIUS
-        .max(most)
-        .min(rect.width().min(rect.height()) / 2.0) as u8;
+    let least = match metrics::density() {
+        Density::Pad => theme::CARD_RADIUS,
+        Density::Desk => 0.0,
+    };
+    let round = least.max(most).min(rect.width().min(rect.height()) / 2.0) as u8;
     // A corner that is smaller than the largest corner keeps its radius.
     let pick = |corner: u8| match corner {
         0 => 0,
@@ -1048,7 +1050,8 @@ pub fn grow(ctx: &egui::Context, layer: egui::LayerId, origin: Pos2) -> Grow {
     }
 }
 
-/// A form card over a dark fill that takes each touch, in the foreground.
+/// A form card over a dark fill that takes each touch, in the foreground. On
+/// the desktop, the fill is clear.
 /// The card grows from its middle and fades in, and a `sheet` slides up
 /// from the bottom edge of `screen`. The fill fades in. After the form
 /// closes, the card shrinks and fades out, or the sheet slides down, and
@@ -1079,9 +1082,12 @@ pub fn form_card(
         .fade_in(false)
         .show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(whole.size(), Sense::click_and_drag());
-            ui.multiply_opacity(shade);
-            ui.painter()
-                .rect_filled(rect, 0.0, Color32::from_black_alpha(120));
+            // On the desktop, a sheet does not dim the window.
+            if metrics::density() == Density::Pad {
+                ui.multiply_opacity(shade);
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(120));
+            }
         });
     let layer = egui::LayerId::new(order, egui::Id::new(id));
     let grow = if sheet {
