@@ -107,7 +107,8 @@ impl DeskState {
             atlas,
             table: self.table.open,
         };
-        let model = self.docks.shown_model(self.docking.panel());
+        // The docks keep their places while a panel is dragged.
+        let model = &self.docks.model;
         let has = |side| !model.shown(side, &show).is_empty();
         geometry::Input {
             screen,

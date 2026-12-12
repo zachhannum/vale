@@ -90,9 +90,9 @@ pub struct Float {
 /// The size of a floating stack.
 pub const FLOAT_SIZE: egui::Vec2 = vec2(300.0, 360.0);
 /// The height of the tab strip of a stack.
-pub const TAB_STRIP: f32 = 34.0;
+pub const TAB_STRIP: f32 = 40.0;
 /// The height of a tab.
-pub const TAB: f32 = 24.0;
+pub const TAB: f32 = 26.0;
 
 /// The panels that can show now.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -297,11 +297,11 @@ pub fn show(state: &AppState) -> Show {
 
 /// The places of the stacks of a dock in its rectangle. A folded stack is
 /// as long as its tab strip, and the other stacks share the rest. During a
-/// drag, `split` keeps a room at the end of the dock for a new stack.
+/// drag, `split` keeps a room for a new stack at [`split_at`].
 pub fn stack_rects(side: Side, rect: Rect, folded: &[bool], split: bool) -> Vec<Rect> {
     let mut folded = folded.to_vec();
     if split {
-        folded.push(false);
+        folded.insert(split_at(&folded), false);
     }
     let n = folded.len();
     if n == 0 {
@@ -333,15 +333,21 @@ pub fn stack_rects(side: Side, rect: Rect, folded: &[bool], split: bool) -> Vec<
         .collect()
 }
 
+/// The place of the room for a new stack among the stacks of a dock: after
+/// the last stack that does not fold, so the folded stacks stay at the end.
+pub fn split_at(folded: &[bool]) -> usize {
+    folded.iter().rposition(|f| !f).map_or(0, |i| i + 1)
+}
+
 /// The rectangles of the tabs of a stack in its strip, and the place after
 /// the last tab.
-pub fn tab_rects(ui: &egui::Ui, strip: Rect, tabs: &[PanelId]) -> (Vec<Rect>, Pos2) {
-    let mut x = strip.left() + GROUP_INSET - 2.0;
+pub fn tab_rects(ui: &egui::Ui, strip: Rect, names: &[&str]) -> (Vec<Rect>, Pos2) {
+    let mut x = strip.left() + GROUP_INSET;
     let y = strip.center().y;
-    let rects = tabs
+    let rects = names
         .iter()
-        .map(|p| {
-            let w = text_width(ui, p.name(), true) + 20.0;
+        .map(|name| {
+            let w = text_width(ui, name) + 2.0 * TAB_PAD;
             let r = Rect::from_min_size(pos2(x, y - TAB / 2.0), vec2(w, TAB));
             x += w + 2.0;
             r
@@ -350,36 +356,43 @@ pub fn tab_rects(ui: &egui::Ui, strip: Rect, tabs: &[PanelId]) -> (Vec<Rect>, Po
     (rects, pos2(x, y))
 }
 
-fn text_width(ui: &egui::Ui, text: &str, strong: bool) -> f32 {
-    let font = theme::font(13.0);
-    let color = if strong {
-        theme::text_color()
-    } else {
-        theme::mute()
-    };
+/// The space at each side of the name of a tab.
+const TAB_PAD: f32 = 11.0;
+
+/// The font of a tab. Each tab has the semibold weight, so a tab keeps its
+/// width when it becomes active.
+fn tab_font(ctx: &egui::Context) -> egui::FontId {
+    theme::semibold(ctx, 12.0)
+}
+
+fn text_width(ui: &egui::Ui, text: &str) -> f32 {
     ui.painter()
-        .layout_no_wrap(text.to_owned(), font, color)
+        .layout_no_wrap(text.to_owned(), tab_font(ui.ctx()), theme::text_color())
         .size()
         .x
 }
 
-/// Paints a tab. The active tab has the pick fill.
-pub fn paint_tab(painter: &egui::Painter, rect: Rect, panel: PanelId, on: bool) {
-    if on {
-        painter.rect_filled(rect, theme::capsule(rect), theme::pick());
+/// The name of the tab of a panel. The Tool panel has the name of the
+/// brush mode while the brush is on.
+pub fn tab_name(state: &AppState, panel: PanelId) -> &'static str {
+    match panel {
+        PanelId::Tool if state.globe.brushing() => {
+            crate::ui::pad::mode_face(state.globe.brush.mode).0
+        }
+        _ => panel.name(),
     }
+}
+
+/// Paints a tab. The active tab has the fill of a field.
+pub fn paint_tab(painter: &egui::Painter, rect: Rect, name: &str, on: bool) {
     let color = if on {
+        painter.rect_filled(rect, theme::capsule(rect), theme::field());
         theme::text_color()
     } else {
-        theme::mute()
+        theme::faint()
     };
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        panel.name(),
-        theme::font(13.0),
-        color,
-    );
+    let font = tab_font(painter.ctx());
+    painter.text(rect.center(), Align2::CENTER_CENTER, name, font, color);
 }
 
 /// The places of the stacks of the docks in the last frame, for the targets
@@ -410,6 +423,10 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
     for (side, rect, id) in sides {
         let Some(rect) = rect else { continue };
         let stacks = model.shown(side, &show);
+        // A dock that the drag empties keeps its room until the drop.
+        if stacks.is_empty() {
+            continue;
+        }
         part(ctx, id, rect, |ui| {
             // A bottom dock that holds only the table is the table dock.
             let table_only = side == Side::Bottom
@@ -424,15 +441,21 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
                 .iter()
                 .map(|&i| folds(state, &model.side(side)[i], &show))
                 .collect();
-            let room = stack_rects(side, rect, &folded, dragged.is_some());
+            let split = dragged.map(|_| split_at(&folded));
+            let room = stack_rects(side, rect, &folded, split.is_some());
             for (k, r) in room.iter().enumerate() {
-                match stacks.get(k) {
-                    Some(&i) => {
-                        let after = draw_stack(ui, state, &model.side(side)[i], *r, &show);
-                        placed.stacks.push((side, i, *r, after));
+                let k = match split {
+                    Some(at) if k == at => {
+                        let i = stacks.get(at).map_or(model.side(side).len(), |&i| i);
+                        placed.splits.push((side, i, *r));
+                        continue;
                     }
-                    None => placed.splits.push((side, model.side(side).len(), *r)),
-                }
+                    Some(at) if k > at => k - 1,
+                    _ => k,
+                };
+                let i = stacks[k];
+                let after = draw_stack(ui, state, &model.side(side)[i], *r, &show);
+                placed.stacks.push((side, i, *r, after));
             }
         });
     }
@@ -446,10 +469,7 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
             .constrain(false)
             .show(ctx, |ui| {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    ui.painter()
-                        .add(theme::shadow().as_shape(rect, SURFACE_RADIUS));
-                    ui.painter()
-                        .rect_filled(rect, SURFACE_RADIUS, theme::card());
+                    paint_surface(ui.painter(), rect);
                     ui.allocate_rect(rect, Sense::click_and_drag());
                     after = draw_stack(ui, state, &float.stack, rect, &show);
                 });
@@ -478,14 +498,15 @@ fn draw_stack(
     let tabs = stack.shown(show);
     let active = stack.active(show);
     let strip = Rect::from_min_size(rect.min, vec2(rect.width(), TAB_STRIP));
-    let (tab_rects, after) = tab_rects(ui, strip, &tabs);
-    for (panel, r) in tabs.iter().zip(&tab_rects) {
+    let names: Vec<&str> = tabs.iter().map(|&p| tab_name(state, p)).collect();
+    let (tab_rects, after) = tab_rects(ui, strip, &names);
+    for ((panel, r), name) in tabs.iter().zip(&tab_rects).zip(&names) {
         let response = ui.interact(
             *r,
             egui::Id::new(("desk_tab", *panel)),
             Sense::click_and_drag(),
         );
-        paint_tab(ui.painter(), *r, *panel, Some(*panel) == active);
+        paint_tab(ui.painter(), *r, name, Some(*panel) == active);
         if response.clicked() {
             state.desk.docks.model.activate(*panel);
         }
@@ -508,9 +529,20 @@ fn draw_stack(
 
 /// Paints the surface of a dock, and keeps the pointer off the canvas below.
 pub fn surface(ui: &mut egui::Ui, _state: &AppState, rect: Rect) {
-    ui.painter()
-        .rect_filled(rect, SURFACE_RADIUS, theme::card());
+    paint_surface(ui.painter(), rect);
     ui.allocate_rect(rect, Sense::click_and_drag());
+}
+
+/// Paints a dock or a floating stack: its shadow, its fill, and its rim.
+pub fn paint_surface(painter: &egui::Painter, rect: Rect) {
+    painter.add(theme::shadow().as_shape(rect, SURFACE_RADIUS));
+    painter.rect(
+        rect,
+        SURFACE_RADIUS,
+        theme::card(),
+        Stroke::new(0.75, theme::rim()),
+        StrokeKind::Inside,
+    );
 }
 
 /// Paints a target of a drag: a dashed outline, or the accent when the

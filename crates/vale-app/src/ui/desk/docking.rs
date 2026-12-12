@@ -123,25 +123,24 @@ pub fn targets(placed: &Placed, rects: &Rects) -> Vec<(Drop, Rect)> {
     let s = rects.canvas;
     let top = rects.title_bar.bottom();
     let bottom = s.bottom() - MARGIN;
-    if rects.left_dock.is_none() {
+    // A dock that the drag empties keeps its room, and it is a target as a
+    // closed dock is.
+    let holds = |side| placed.stacks.iter().any(|s| s.0 == side);
+    let left_dock = rects.left_dock.filter(|_| holds(Side::Left));
+    let right_dock = rects.right_dock.filter(|_| holds(Side::Right));
+    if left_dock.is_none() {
         let x = s.left() + MARGIN;
         let r = Rect::from_min_max(pos2(x, top), pos2(x + DOCK_TARGET, bottom));
         out.push((Drop::Dock(Side::Left), r));
     }
-    if rects.right_dock.is_none() {
+    if right_dock.is_none() {
         let x = s.right() - MARGIN;
         let r = Rect::from_min_max(pos2(x - DOCK_TARGET, top), pos2(x, bottom));
         out.push((Drop::Dock(Side::Right), r));
     }
-    if rects.bottom_dock.is_none() {
-        let left = rects
-            .left_dock
-            .map_or(s.left() + MARGIN + DOCK_TARGET, |r| r.right())
-            + MARGIN;
-        let right = rects
-            .right_dock
-            .map_or(s.right() - MARGIN - DOCK_TARGET, |r| r.left())
-            - MARGIN;
+    if rects.bottom_dock.filter(|_| holds(Side::Bottom)).is_none() {
+        let left = left_dock.map_or(s.left() + MARGIN + DOCK_TARGET, |r| r.right()) + MARGIN;
+        let right = right_dock.map_or(s.right() - MARGIN - DOCK_TARGET, |r| r.left()) - MARGIN;
         let r = Rect::from_min_max(pos2(left, bottom - DOCK_TARGET), pos2(right, bottom));
         out.push((Drop::Dock(Side::Bottom), r));
     }
@@ -235,7 +234,7 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
                         pos2(strip.left() + 4.0, strip.center().y - 12.0),
                         vec2(90.0, docks::TAB),
                     );
-                    docks::paint_tab(&painter, tab, drag.panel, true);
+                    docks::paint_tab(&painter, tab, drag.panel.name(), true);
                 }
             }
             Drop::Dock(side) => {

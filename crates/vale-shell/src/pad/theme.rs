@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Color32, FontId};
 
-use super::metrics::touch;
+use super::metrics::{Density, density, touch};
 
 pub const CANVAS: Color32 = Color32::from_rgb(15, 17, 19);
 /// The globe below the raster layers of the world.
@@ -214,6 +214,26 @@ pub fn raise() -> Color32 {
     )
 }
 
+/// The fill of a field and of a group in a dock of the desktop layout, and
+/// of its active tab.
+pub fn field() -> Color32 {
+    pick3(raise(), rgb(0x272723), rgb(0xeae9e5))
+}
+
+/// The thin edge of a dock and of the glass of the desktop layout.
+pub fn rim() -> Color32 {
+    pick3(
+        Color32::from_white_alpha(41),
+        Color32::from_rgba_unmultiplied(255, 255, 245, 56),
+        Color32::from_black_alpha(15),
+    )
+}
+
+/// The color of a text that is not active, such as a tab in the back.
+pub fn faint() -> Color32 {
+    pick3(MUTE, rgb(0x6b6a63), rgb(0xa3a19c))
+}
+
 /// The fill of a picked row and of a control that is on.
 pub fn pick() -> Color32 {
     pick3(
@@ -295,16 +315,29 @@ pub fn font(size: f32) -> FontId {
 }
 
 /// A monospace font of `size` points at the text size setting.
+/// The desktop layout has no monospace font: its numbers are in the font
+/// of the UI.
 pub fn mono_font(size: f32) -> FontId {
-    FontId::monospace(text(size))
+    match density() {
+        Density::Pad => FontId::monospace(text(size)),
+        Density::Desk => font(size),
+    }
+}
+
+/// A size of the iPad layout, or of the desktop layout.
+fn sized(pad: f32, desk: f32) -> f32 {
+    match density() {
+        Density::Pad => pad,
+        Density::Desk => desk,
+    }
 }
 
 pub fn body() -> FontId {
-    font(15.0)
+    font(sized(15.0, 12.5))
 }
 
 pub fn title() -> FontId {
-    font(16.0)
+    font(sized(16.0, 13.0))
 }
 
 /// The family of the medium weight of the font of the UI.
@@ -314,29 +347,85 @@ const MEDIUM: &str = "Ubuntu-Medium";
 /// the next pass.
 pub fn add_fonts(ctx: &egui::Context) {
     let data = include_bytes!("../../../../assets/fonts/Ubuntu-Medium.ttf");
+    insert_font(ctx, MEDIUM, data, egui::FontFamily::Name(MEDIUM.into()));
+    if density() == Density::Desk {
+        add_desk_fonts(ctx);
+    }
+}
+
+/// The font of the desktop layout, Instrument Sans: the regular weight is
+/// the first proportional font, and the medium and the semibold weights
+/// are named families.
+fn add_desk_fonts(ctx: &egui::Context) {
+    let regular = include_bytes!("../../../../assets/fonts/InstrumentSans-Regular.ttf");
+    let medium = include_bytes!("../../../../assets/fonts/InstrumentSans-Medium.ttf");
+    let semibold = include_bytes!("../../../../assets/fonts/InstrumentSans-SemiBold.ttf");
+    insert_font(ctx, DESK, regular, egui::FontFamily::Proportional);
+    insert_font(
+        ctx,
+        DESK_MEDIUM,
+        medium,
+        egui::FontFamily::Name(DESK_MEDIUM.into()),
+    );
+    insert_font(
+        ctx,
+        DESK_SEMIBOLD,
+        semibold,
+        egui::FontFamily::Name(DESK_SEMIBOLD.into()),
+    );
+}
+
+fn insert_font(ctx: &egui::Context, name: &str, data: &'static [u8], family: egui::FontFamily) {
     ctx.add_font(egui::epaint::text::FontInsert {
-        name: MEDIUM.to_owned(),
+        name: name.to_owned(),
         data: egui::FontData::from_static(data),
         families: vec![egui::epaint::text::InsertFontFamily {
-            family: egui::FontFamily::Name(MEDIUM.into()),
+            family,
             priority: egui::epaint::text::FontPriority::Highest,
         }],
     });
 }
 
+const DESK: &str = "InstrumentSans";
+const DESK_MEDIUM: &str = "InstrumentSans-Medium";
+const DESK_SEMIBOLD: &str = "InstrumentSans-SemiBold";
+
+/// A font of `size` points in the named family, or in the proportional
+/// family before the named family is ready.
+fn named(ctx: &egui::Context, name: &str, size: f32) -> FontId {
+    let family = egui::FontFamily::Name(name.into());
+    match ctx.fonts(|f| f.families().contains(&family)) {
+        true => FontId::new(text(size), family),
+        false => font(size),
+    }
+}
+
+/// A font of `size` points in the medium weight.
+pub fn medium(ctx: &egui::Context, size: f32) -> FontId {
+    match density() {
+        Density::Pad => named(ctx, MEDIUM, size),
+        Density::Desk => named(ctx, DESK_MEDIUM, size),
+    }
+}
+
+/// A font of `size` points in the semibold weight. The iPad layout has the
+/// medium weight.
+pub fn semibold(ctx: &egui::Context, size: f32) -> FontId {
+    match density() {
+        Density::Pad => named(ctx, MEDIUM, size),
+        Density::Desk => named(ctx, DESK_SEMIBOLD, size),
+    }
+}
+
 /// The font of a heading in a panel: the title size in the medium weight,
 /// or in the light weight before the medium weight is ready.
 pub fn heading(ctx: &egui::Context) -> FontId {
-    let family = egui::FontFamily::Name(MEDIUM.into());
-    match ctx.fonts(|f| f.families().contains(&family)) {
-        true => FontId::new(text(16.0), family),
-        false => title(),
-    }
+    semibold(ctx, sized(16.0, 13.0))
 }
 
 /// The font of a hint next to a name.
 pub fn hint() -> FontId {
-    font(13.0)
+    font(sized(13.0, 11.0))
 }
 
 pub fn small() -> FontId {
