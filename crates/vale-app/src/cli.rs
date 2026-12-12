@@ -72,6 +72,9 @@ pub struct Args {
     /// With --layout pad: open the flyout of the group of the brush mode.
     #[arg(long)]
     pub brush_modes: bool,
+    /// Choose the brush mode with this name, for example "Hotspot track".
+    #[arg(long, value_name = "NAME")]
+    pub brush_mode: Option<String>,
     /// Choose this tool. A vector tool selects the first visible layer of
     /// its kind, and the brush selects the first raster layer. The Atlas
     /// workspace has the tools pan, select, and measure.
@@ -391,6 +394,20 @@ pub fn apply_tool(args: &Args, state: &mut AppState) -> anyhow::Result<()> {
         state.select(layer);
     }
     state.globe.tool = tool;
+    Ok(())
+}
+
+/// Applies `--brush-mode`.
+pub fn apply_brush_mode(args: &Args, state: &mut AppState) -> anyhow::Result<()> {
+    use crate::ui::pad::{SCULPT_MODES, TERRAIN_MODES};
+    let Some(name) = &args.brush_mode else {
+        return Ok(());
+    };
+    let mut modes = SCULPT_MODES.iter().chain(&TERRAIN_MODES);
+    let (.., mode) = modes
+        .find(|(n, ..)| n.eq_ignore_ascii_case(name))
+        .ok_or_else(|| anyhow!("--brush-mode: no mode has the name {name}"))?;
+    state.globe.brush.mode = *mode;
     Ok(())
 }
 
