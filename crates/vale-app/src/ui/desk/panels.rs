@@ -9,9 +9,12 @@ use vale_shell::dock::DockHost;
 use vale_shell::pad::theme;
 use vale_shell::pad::widgets::Controls;
 
-use super::docks::PanelId;
+use super::docks::{PanelId, Side};
 use crate::ui::AppState;
-use crate::ui::pad::{self, LayerPart, Panel};
+use crate::ui::pad::{self, LayerPart, Panel, widgets};
+
+/// The corner radius of the card of the attributes.
+const CARD_RADIUS: f32 = 8.0;
 
 /// The tabs of the lower panel of the right dock.
 pub const LOWER_TABS: [PanelId; 3] = [PanelId::Style, PanelId::Layer, PanelId::Attributes];
@@ -70,13 +73,24 @@ fn begin(ui: &egui::Ui, state: &mut AppState) {
     if opened {
         state.desk.docks.model.activate(PanelId::Attributes);
     }
+    let show = super::docks::show(state);
+    let model = &state.desk.docks.model;
+    let stacks = [Side::Left, Side::Right, Side::Bottom]
+        .iter()
+        .flat_map(|side| model.side(*side))
+        .chain(model.floats.iter().map(|f| &f.stack));
+    let shown = !folded
+        && stacks
+            .into_iter()
+            .any(|s| s.active(&show) == Some(PanelId::Attributes));
+    state.sync_selection_form(shown);
 }
 
 /// Draws the body of `panel` in `rect`, below its tab. The tabs of the
 /// lower panel draw nothing while it folds.
 pub fn body(ui: &mut egui::Ui, state: &mut AppState, panel: PanelId, rect: Rect) {
     begin(ui, state);
-    if LOWER_TABS.contains(&panel) && state.desk.panels.folded {
+    if folds(state, panel) {
         return;
     }
     let inner = rect.shrink2(egui::vec2(8.0, 4.0));
@@ -92,10 +106,32 @@ fn draw(ui: &mut egui::Ui, state: &mut AppState, panel: PanelId) {
         PanelId::Pages => super::atlas::pages_panel(ui, state),
         PanelId::Frame => super::atlas::frame_panel(ui, state),
         PanelId::Tool => pad_panel(ui, state, Panel::Brush),
+        PanelId::Attributes => attributes(ui, state),
         PanelId::Style => layer_tab(ui, state, LayerPart::Style),
         PanelId::Layer => layer_tab(ui, state, LayerPart::Layer),
-        PanelId::Attributes => pad_panel(ui, state, Panel::Attributes),
         PanelId::Table => super::table_dock::body(ui, state),
+    }
+}
+
+/// The Attributes tab: the fields of the selection as plain rows on a card.
+fn attributes(ui: &mut egui::Ui, state: &mut AppState) {
+    let card = ui.painter().add(egui::Shape::Noop);
+    widgets::set_plain_fields(ui.ctx(), true);
+    pad_panel(ui, state, Panel::Attributes);
+    widgets::set_plain_fields(ui.ctx(), false);
+    let Some(rect) = widgets::plain_rows(ui.ctx()) else {
+        return;
+    };
+    let shape = egui::Shape::rect_filled(rect, CARD_RADIUS, theme::raise());
+    ui.painter().set(card, shape);
+}
+
+/// True if the panel folds to its tab strip: the Tool panel while the tool
+/// has no settings, and the tabs of the lower panel while it folds.
+pub fn folds(state: &AppState, panel: PanelId) -> bool {
+    match panel {
+        PanelId::Tool => !pad::tool_settings(state),
+        p => LOWER_TABS.contains(&p) && lower_folded(state),
     }
 }
 
