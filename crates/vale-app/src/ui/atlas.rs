@@ -287,6 +287,17 @@ pub enum GridPage {
     Cases,
 }
 
+/// A line feature of a frame that has a page of its own under the Frame
+/// tab.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FrameFeature {
+    Graticule,
+    Neatline,
+    WorldOutline,
+    Border,
+    ReferenceGrid,
+}
+
 /// A page of the frame break of a frame, under the Frame tab.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FrameBreakPage {
@@ -694,6 +705,8 @@ pub struct AtlasState {
     pub edge_styles: bool,
     /// The frame whose Grid labels page the Frame tab shows.
     pub grid: Option<FrameId>,
+    /// The frame and the feature whose page the Frame tab shows.
+    pub feature: Option<(FrameId, FrameFeature)>,
     /// The page of the faces or of the cases of the grid labels, in place of
     /// the Grid labels page.
     pub grid_page: Option<GridPage>,
@@ -793,6 +806,14 @@ impl AtlasState {
     pub fn open_grid(&self) -> Option<FrameId> {
         match (self.selection, self.on(FrameTab::Frame), self.grid) {
             (AtlasSelection::Frame(f), true, Some(of)) if f == of => Some(f),
+            _ => None,
+        }
+    }
+
+    /// The feature whose page the Frame tab shows.
+    pub fn open_feature(&self) -> Option<FrameFeature> {
+        match (self.selection, self.on(FrameTab::Frame), self.feature) {
+            (AtlasSelection::Frame(f), true, Some((of, feature))) if f == of => Some(feature),
             _ => None,
         }
     }
@@ -925,6 +946,7 @@ impl Default for AtlasState {
             edge_set: EdgeSet::Meridians,
             edge_styles: false,
             grid: None,
+            feature: None,
             grid_page: None,
             border_sides: false,
             frame_break: None,

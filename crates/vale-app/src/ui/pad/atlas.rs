@@ -22,7 +22,7 @@ use super::{GRATICULE, Head, PageParts, Panel, WORKSPACES, WORLDS_ROW};
 use super::{NO_LAYERS, export_form_row, rule, theme, toggle_worlds, worlds_menu};
 use crate::atlas::{self as math, PAGE_PRESETS};
 use crate::distortion::{self, ScaleError};
-use crate::ui::atlas::{self, AtlasSelection, AtlasTool, ClassColor, clip};
+use crate::ui::atlas::{self, AtlasSelection, AtlasTool, ClassColor, FrameFeature, clip};
 use crate::ui::{AppState, Workspace};
 use crate::ui::{region, select};
 
@@ -74,6 +74,9 @@ pub const SCALE: &str = "Scale";
 pub const LONGITUDE: &str = "Longitude";
 pub const LATITUDE: &str = "Latitude";
 pub const ROTATION: &str = "Rotation";
+pub const FRAME_SECTION: &str = "Frame";
+pub const POSITION: &str = "Position";
+pub const LINES_AND_GRIDS: &str = "Lines and grids";
 pub const CENTER_MAP: &str = "Center map";
 pub const FIT_MAP_TO_FRAME: &str = "Fit map";
 pub const FIT_FRAME_TO_MAP: &str = "Fit frame";
@@ -1125,6 +1128,8 @@ pub(super) fn head(state: &mut AppState, panel: Panel) -> Option<Head> {
                 super::edge_labels::head(state, id)
             } else if let Some((_, page)) = state.atlas.open_frame_break() {
                 super::frame_break::head(state, id, page)
+            } else if let Some(feature) = state.atlas.open_feature() {
+                Some(feature_head(id, feature))
             } else {
                 Some(tab_head(panel, "pad-atlas-frame", id, frame_tab))
             }
@@ -1254,28 +1259,52 @@ fn frame_tab(
     let Some(frame) = state.doc.project.atlas.frame(id).cloned() else {
         return;
     };
-    let map = state.doc.project.atlas.map(frame.map);
-    let mut name = map.map_or_else(String::new, |m| m.name.clone());
-    if widgets::text_field(ui, controls, MAP_NAME, "Name", None, &mut name, true).changed() {
-        atlas::rename_map(state, id, &name);
-    }
-    map_style_rows(ui, state, controls, id, frame.map);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    widgets::section(ui, None, |ui| {
+        let map = state.doc.project.atlas.map(frame.map);
+        let mut name = map.map_or_else(String::new, |m| m.name.clone());
+        if widgets::text_field(ui, controls, MAP_NAME, "Name", None, &mut name, true).changed() {
+            atlas::rename_map(state, id, &name);
+        }
+        map_style_rows(ui, state, controls, id, frame.map);
+    });
+    widgets::section(ui, Some(FRAME_SECTION), |ui| {
+        let polygon = matches!(frame.shape, FrameShape::Polygon(_));
+        let shapes = [RECTANGLE, POLYGON];
+        if let Some(chosen) =
+            widgets::choice_row(ui, controls, SHAPE, &shapes, Some(usize::from(polygon)))
+        {
+            atlas::set_polygon(state, id, chosen == 1);
+        }
+        if polygon && widgets::button_row(ui, controls, ADD_HOLE, true).clicked() {
+            atlas::add_hole(state, id);
+        }
+        super::frame_break::row(ui, state, controls, &frame);
+        if widgets::text_row(ui, controls, EDIT_ON_GLOBE, 0.0, false, true).clicked() {
+            state.show_map_on_globe(frame.map);
+        }
+    });
+    widgets::section(ui, Some(POSITION), |ui| {
+        position_rows(ui, state, controls, &frame);
+    });
+    widgets::section(ui, Some(LINES_AND_GRIDS), |ui| {
+        for feature in FEATURES {
+            let value = if feature_on(&frame, feature) { "On" } else { "Off" };
+            if widgets::open_row(ui, controls, feature_name(feature), value).clicked() {
+                state.atlas.feature = Some((id, feature));
+            }
+        }
+    });
+}
 
-    let polygon = matches!(frame.shape, FrameShape::Polygon(_));
-    let shapes = [RECTANGLE, POLYGON];
-    if let Some(chosen) =
-        widgets::choice_row(ui, controls, SHAPE, &shapes, Some(usize::from(polygon)))
-    {
-        atlas::set_polygon(state, id, chosen == 1);
-    }
-    if polygon && widgets::button_row(ui, controls, ADD_HOLE, true).clicked() {
-        atlas::add_hole(state, id);
-    }
-    super::frame_break::row(ui, state, controls, &frame);
-    if widgets::text_row(ui, controls, EDIT_ON_GLOBE, 0.0, false, true).clicked() {
-        state.show_map_on_globe(frame.map);
-    }
-
+/// The scale, the center, the fit buttons, and the rotation of a frame.
+fn position_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    frame: &vale_store::FrameRecord,
+) {
+    let id = frame.id;
     let keys = Keys::Number;
     let shown = math::scale_text(frame.scale);
     let valid = |text: &str| math::parse_scale(text).is_some();
@@ -1311,61 +1340,102 @@ fn frame_tab(
         Some(2) => atlas::fit_frame(state, id),
         _ => {}
     }
-
     let mut rotation = frame.rotation as f32;
     if widgets::compass_row(ui, controls, ROTATION, ROTATION, &mut rotation) {
         atlas::set_rotation(state, id, f64::from(rotation));
     }
-    let mut graticule = frame.graticule.on;
-    if widgets::switch_row(ui, controls, GRATICULE, GRATICULE, &mut graticule) {
-        atlas::set_graticule(state, id, graticule);
+}
+
+/// The line features of a frame, in the order of their rows.
+const FEATURES: [FrameFeature; 5] = [
+    FrameFeature::Graticule,
+    FrameFeature::Neatline,
+    FrameFeature::WorldOutline,
+    FrameFeature::Border,
+    FrameFeature::ReferenceGrid,
+];
+
+/// The name of the row and of the page of a feature.
+pub fn feature_name(feature: FrameFeature) -> &'static str {
+    match feature {
+        FrameFeature::Graticule => GRATICULE,
+        FrameFeature::Neatline => NEATLINE,
+        FrameFeature::WorldOutline => WORLD_OUTLINE,
+        FrameFeature::Border => BORDER,
+        FrameFeature::ReferenceGrid => REFERENCE_GRID,
     }
-    if frame.graticule.on {
-        graticule_rows(ui, state, controls, &frame);
+}
+
+fn feature_on(frame: &vale_store::FrameRecord, feature: FrameFeature) -> bool {
+    match feature {
+        FrameFeature::Graticule => frame.graticule.on,
+        FrameFeature::Neatline => frame.neatline.on,
+        FrameFeature::WorldOutline => frame.world_outline.on,
+        FrameFeature::Border => frame.border.on,
+        FrameFeature::ReferenceGrid => frame.border.grid,
     }
-    let mut neatline = frame.neatline.on;
-    if widgets::switch_row(ui, controls, NEATLINE, NEATLINE, &mut neatline) {
-        atlas::set_neatline(state, id, neatline);
-    }
-    if frame.neatline.on {
-        neatline_rows(ui, state, controls, &frame);
-    }
-    let mut world_outline = frame.world_outline.on;
-    if widgets::switch_row(
-        ui,
-        controls,
-        WORLD_OUTLINE,
-        WORLD_OUTLINE,
-        &mut world_outline,
-    ) {
-        atlas::set_world_outline(state, id, world_outline);
-    }
-    if frame.world_outline.on {
-        world_outline_rows(ui, state, controls, &frame);
-    }
-    let mut border = frame.border.on;
-    if widgets::switch_row(ui, controls, BORDER, BORDER, &mut border) {
-        atlas::set_border(state, id, border);
-    }
-    if frame.border.on {
-        border_rows(ui, state, controls, &frame);
-    }
-    let mut grid = frame.border.grid;
-    if widgets::switch_row(ui, controls, REFERENCE_GRID, REFERENCE_GRID, &mut grid) {
-        atlas::set_border_grid(state, id, grid);
-    }
-    if frame.border.grid {
-        let active = GridColumns::ALL
-            .iter()
-            .position(|c| *c == frame.border.grid_columns);
-        if let Some(i) = widgets::choice_row(ui, controls, GRID_COLUMNS, &GRID_COLUMN_NAMES, active)
-        {
-            atlas::set_grid_columns(state, id, GridColumns::ALL[i]);
+}
+
+/// The page of a line feature of frame `id`: its switch, and its rows while
+/// it is on.
+fn feature_head(id: vale_store::FrameId, feature: FrameFeature) -> Head {
+    let back_to = |state: &mut AppState| state.atlas.feature = None;
+    let body = move |ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls| {
+        let Some(frame) = state.doc.project.atlas.frame(id).cloned() else {
+            return;
+        };
+        ui.spacing_mut().item_spacing.y = 0.0;
+        widgets::section(ui, None, |ui| {
+            feature_rows(ui, state, controls, &frame, feature);
+        });
+    };
+    let name = feature_name(feature);
+    let parts = PageParts::new("pad-atlas-frame-feature", name, Some(PROPERTIES));
+    parts.head(Panel::Properties, back_to, no_rows, body)
+}
+
+fn feature_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    frame: &vale_store::FrameRecord,
+    feature: FrameFeature,
+) {
+    let id = frame.id;
+    let name = feature_name(feature);
+    let mut on = feature_on(frame, feature);
+    if widgets::switch_row(ui, controls, name, name, &mut on) {
+        match feature {
+            FrameFeature::Graticule => atlas::set_graticule(state, id, on),
+            FrameFeature::Neatline => atlas::set_neatline(state, id, on),
+            FrameFeature::WorldOutline => atlas::set_world_outline(state, id, on),
+            FrameFeature::Border => atlas::set_border(state, id, on),
+            FrameFeature::ReferenceGrid => atlas::set_border_grid(state, id, on),
         }
-        let summary = super::grid_labels::summary(&frame.border.grid_text);
-        if widgets::open_row(ui, controls, super::grid_labels::GRID_LABELS, &summary).clicked() {
-            state.atlas.grid = Some(id);
-            state.atlas.grid_page = None;
+    }
+    if !feature_on(frame, feature) {
+        return;
+    }
+    match feature {
+        FrameFeature::Graticule => graticule_rows(ui, state, controls, frame),
+        FrameFeature::Neatline => neatline_rows(ui, state, controls, frame),
+        FrameFeature::WorldOutline => world_outline_rows(ui, state, controls, frame),
+        FrameFeature::Border => border_rows(ui, state, controls, frame),
+        FrameFeature::ReferenceGrid => {
+            let active = GridColumns::ALL
+                .iter()
+                .position(|c| *c == frame.border.grid_columns);
+            if let Some(i) =
+                widgets::choice_row(ui, controls, GRID_COLUMNS, &GRID_COLUMN_NAMES, active)
+            {
+                atlas::set_grid_columns(state, id, GridColumns::ALL[i]);
+            }
+            let summary = super::grid_labels::summary(&frame.border.grid_text);
+            if widgets::open_row(ui, controls, super::grid_labels::GRID_LABELS, &summary).clicked()
+            {
+                state.atlas.grid = Some(id);
+                state.atlas.grid_page = None;
+            }
         }
     }
 }
