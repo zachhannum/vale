@@ -79,19 +79,21 @@ pub enum Place {
 }
 
 impl Place {
-    pub fn label(self) -> &'static str {
-        match self {
-            Place::Recent => RECENT,
-            Place::Folder(location) => location.label(false),
+    pub fn label(self, platform: Platform) -> &'static str {
+        match (self, platform) {
+            (Place::Recent, _) => RECENT,
+            (Place::Folder(Location::Local), Platform::Mac) => "On this Mac",
+            (Place::Folder(location), _) => location.label(false),
         }
     }
 
-    fn icon(self) -> Icon {
-        match self {
-            Place::Recent => Icon::Squares,
+    fn paint_icon(self, painter: &egui::Painter, rect: Rect, color: Color32) {
+        let icon = match self {
+            Place::Recent => return paint_clock(painter, rect, color),
             Place::Folder(Location::Local) => Icon::Folder,
             Place::Folder(Location::Cloud) => Icon::Cloud,
-        }
+        };
+        icons::paint(painter, rect, icon, rect.width(), color);
     }
 }
 
@@ -146,6 +148,43 @@ pub fn shown(state: &AppState) -> Vec<Entry> {
         .collect();
     entries.sort_by_key(|e| std::cmp::Reverse(e.modified));
     entries
+}
+
+/// A clock in a box of 16 points: a circle and two hands.
+fn paint_clock(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let unit = rect.width() / 16.0;
+    let at = |x: f32, y: f32| rect.min + vec2(x, y) * unit;
+    let stroke = egui::Stroke::new(1.3 * unit, color);
+    painter.circle_stroke(rect.center(), 6.2 * unit, stroke);
+    painter.add(egui::Shape::line(
+        vec![at(8.0, 4.5), at(8.0, 8.0), at(10.5, 9.5)],
+        stroke,
+    ));
+}
+
+/// The fill of a field.
+fn field() -> Color32 {
+    match theme::palette().is_dark() {
+        true => Color32::from_rgb(0x27, 0x27, 0x23),
+        false => Color32::from_rgb(0xea, 0xe9, 0xe5),
+    }
+}
+
+/// The fill of the menu of a world.
+fn menu_fill() -> Color32 {
+    match theme::palette().is_dark() {
+        true => Color32::from_rgb(0x21, 0x22, 0x1f),
+        false => Color32::from_rgb(0xec, 0xed, 0xe8),
+    }
+}
+
+/// The thin edge of the sidebar and of the menu.
+fn rim() -> egui::Stroke {
+    let color = match theme::palette().is_dark() {
+        true => Color32::from_rgba_unmultiplied(255, 255, 245, 42),
+        false => Color32::from_rgba_unmultiplied(0, 0, 0, 14),
+    };
+    egui::Stroke::new(1.0, color)
 }
 
 /// The medium weight of the font of the UI at `size`, or the regular weight
@@ -225,17 +264,19 @@ fn sidebar(ui: &mut egui::Ui, state: &mut AppState, rect: Rect) {
     let radius = CornerRadius::from(SURFACE_RADIUS);
     painter.add(theme::shadow().as_shape(rect, radius));
     painter.rect_filled(rect, radius, theme::card());
+    painter.rect_stroke(rect, radius, rim(), egui::StrokeKind::Inside);
     let width = rect.width() - 2.0 * PAD;
     let mut y = rect.top() + 12.0;
     for place in places(state) {
         let row_rect = Rect::from_min_size(pos2(rect.left() + PAD, y), vec2(width, ROW));
         let on = state.desk.start.place == place;
-        let resp = row(ui, row_rect, place.label(), true, Some(on));
+        let label = place.label(state.desk.platform);
+        let resp = row(ui, row_rect, label, true, Some(on));
         if resp.clicked() {
             state.desk.start.place = place;
             state.desk.start.menu = None;
         }
-        place_row(ui, row_rect, Some(place.icon()), place.label(), on, &resp);
+        place_row(ui, row_rect, Some(place), label, on, &resp);
         y += ROW + 2.0;
     }
     if state.file_buttons {
@@ -254,13 +295,13 @@ fn sidebar(ui: &mut egui::Ui, state: &mut AppState, rect: Rect) {
 fn place_row(
     ui: &egui::Ui,
     rect: Rect,
-    icon: Option<Icon>,
+    icon: Option<Place>,
     label: &str,
     on: bool,
     resp: &egui::Response,
 ) {
     let painter = ui.painter();
-    let radius = rect.height() / 2.0;
+    let radius = 8.0;
     if on {
         painter.rect_filled(rect, radius, theme::pick());
     } else if resp.hovered() {
@@ -272,15 +313,15 @@ fn place_row(
         theme::mute()
     };
     let mut x = rect.left() + 10.0;
-    if let Some(icon) = icon {
+    if let Some(place) = icon {
         let icon_rect = Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0));
-        icons::paint(painter, icon_rect, icon, 16.0, color);
+        place.paint_icon(painter, icon_rect, color);
         x += 26.0;
     }
     let font = if on {
-        medium(ui.ctx(), 12.5)
+        medium(ui.ctx(), 12.0)
     } else {
-        theme::font(12.5)
+        theme::font(12.0)
     };
     painter.text(
         pos2(x, rect.center().y),
@@ -297,18 +338,17 @@ fn header_row(ui: &mut egui::Ui, state: &mut AppState, rect: Rect) {
     ui.painter().text(
         pos2(rect.left(), mid),
         egui::Align2::LEFT_CENTER,
-        state.desk.start.place.label(),
+        state.desk.start.place.label(state.desk.platform),
         medium(ui.ctx(), 18.0),
         theme::text_color(),
     );
-    let font = theme::font(12.5);
+    let font = theme::font(12.0);
     let new_width = ui
         .painter()
-        .layout_no_wrap(NEW_WORLD.to_owned(), font.clone(), Color32::WHITE)
+        .layout_no_wrap(NEW_WORLD.to_owned(), medium(ui.ctx(), 12.0), Color32::WHITE)
         .size()
         .x
-        + 24.0
-        + 23.0;
+        + 43.0;
     let button = Rect::from_min_size(
         pos2(rect.right() - new_width, mid - CONTROL / 2.0),
         vec2(new_width, CONTROL),
@@ -322,28 +362,29 @@ fn header_row(ui: &mut egui::Ui, state: &mut AppState, rect: Rect) {
     };
     let painter = ui.painter();
     painter.rect_filled(button, CONTROL / 2.0, fill);
-    let icon = Rect::from_center_size(pos2(button.left() + 19.0, mid), vec2(14.0, 14.0));
-    icons::paint(painter, icon, Icon::Plus, 14.0, text);
+    let icon = Rect::from_center_size(pos2(button.left() + 18.0, mid), vec2(12.0, 12.0));
+    icons::paint(painter, icon, Icon::Plus, 12.0, text);
     painter.text(
         pos2(button.left() + 31.0, mid),
         egui::Align2::LEFT_CENTER,
         NEW_WORLD,
-        font.clone(),
+        medium(ui.ctx(), 12.0),
         text,
     );
     if resp.clicked() {
         state.world_form = Some(WorldForm::new_world());
     }
 
+    let field_fill = field();
     let field = Rect::from_min_size(
         pos2(button.left() - 10.0 - SEARCH_WIDTH, mid - CONTROL / 2.0),
         vec2(SEARCH_WIDTH, CONTROL),
     );
-    painter.rect_filled(field, CONTROL / 2.0, theme::raise());
-    let icon = Rect::from_center_size(pos2(field.left() + 16.0, mid), vec2(13.0, 13.0));
-    icons::paint(painter, icon, Icon::Search, 13.0, theme::mute());
+    painter.rect_filled(field, CONTROL / 2.0, field_fill);
+    let icon = Rect::from_center_size(pos2(field.left() + 15.0, mid), vec2(12.0, 12.0));
+    icons::paint(painter, icon, Icon::Search, 12.0, theme::mute());
     let text_rect =
-        Rect::from_min_max(pos2(field.left() + 30.0, field.top()), field.right_bottom());
+        Rect::from_min_max(pos2(field.left() + 28.0, field.top()), field.right_bottom());
     let hint = egui::RichText::new(SEARCH).color(theme::mute());
     let edit = egui::TextEdit::singleline(&mut state.desk.start.search)
         .frame(egui::Frame::NONE)
@@ -402,16 +443,19 @@ fn worlds(ui: &mut egui::Ui, state: &mut AppState, rect: Rect) {
     let name_height = 16.0;
     let step_y = GLOBE + NAME_GAP + name_height + ROW_GAP;
     let rows = entries.len().div_ceil(columns);
-    let height = rows as f32 * step_y;
-    let mut scroll_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    // The room of the ring of a picked world around the grid.
+    let ring = RING_GAP + 2.0;
+    let height = rows as f32 * step_y + ring;
+    let outer = Rect::from_min_max(rect.min - vec2(ring, ring), rect.max + vec2(ring, 0.0));
+    let mut scroll_ui = ui.new_child(egui::UiBuilder::new().max_rect(outer));
     egui::ScrollArea::vertical()
         .id_salt("desk_start_grid")
         .auto_shrink(false)
         .show(&mut scroll_ui, |ui| {
-            let (area, _) = ui.allocate_exact_size(vec2(rect.width(), height), Sense::hover());
+            let (area, _) = ui.allocate_exact_size(vec2(outer.width(), height), Sense::hover());
             for (index, entry) in entries.iter().enumerate() {
                 let (col, line) = (index % columns, index / columns);
-                let min = area.min + vec2(col as f32 * step_x, line as f32 * step_y);
+                let min = area.min + vec2(ring + col as f32 * step_x, ring + line as f32 * step_y);
                 let globe = Rect::from_min_size(min, egui::Vec2::splat(GLOBE));
                 let menu = menu_for.as_ref() == Some(&entry.path);
                 world(ui, state, entry, globe, menu);
@@ -588,7 +632,10 @@ fn menu(ctx: &egui::Context, state: &mut AppState) {
         .show(ctx, |ui| {
             let radius = CornerRadius::from(SURFACE_RADIUS);
             ui.painter().add(theme::shadow().as_shape(rect, radius));
-            ui.painter().rect_filled(rect, radius, theme::menu());
+            ui.painter().rect_filled(rect, radius, menu_fill());
+            let rim = rim();
+            ui.painter()
+                .rect_stroke(rect, radius, rim, egui::StrokeKind::Inside);
             let mut y = rect.top() + PAD;
             for item in items {
                 let Some((label, keys)) = item else {
@@ -612,7 +659,7 @@ fn menu(ctx: &egui::Context, state: &mut AppState) {
                 let resp = row(ui, item_rect, label, enabled, None);
                 let painter = ui.painter();
                 if enabled && resp.hovered() {
-                    painter.rect_filled(item_rect, MENU_ROW / 2.0, theme::raise());
+                    painter.rect_filled(item_rect, 8.0, theme::raise());
                 }
                 let color = if enabled {
                     theme::text_color()
@@ -624,7 +671,7 @@ fn menu(ctx: &egui::Context, state: &mut AppState) {
                     pos2(item_rect.left() + 10.0, mid),
                     egui::Align2::LEFT_CENTER,
                     label,
-                    theme::font(12.5),
+                    theme::font(12.0),
                     color,
                 );
                 if let Some(keys) = keys {
@@ -632,7 +679,7 @@ fn menu(ctx: &egui::Context, state: &mut AppState) {
                         pos2(item_rect.right() - 10.0, mid),
                         egui::Align2::RIGHT_CENTER,
                         keys,
-                        theme::font(12.5),
+                        theme::font(12.0),
                         theme::mute(),
                     );
                 }

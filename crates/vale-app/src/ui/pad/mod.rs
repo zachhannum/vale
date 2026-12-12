@@ -3110,6 +3110,14 @@ pub(super) fn brush_settings(state: &AppState) -> bool {
     }
 }
 
+/// The tool has rows in the Brush panel: settings, or the switch of finger
+/// paint.
+pub fn tool_settings(state: &AppState) -> bool {
+    let globe = &state.globe;
+    let draws = globe.brushing() || globe.stroking() || globe.placing();
+    brush_settings(state) || (state.workspace == Workspace::Globe && draws)
+}
+
 fn brush_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     tool_rows(ui, state, controls);
     let globe = &state.globe;

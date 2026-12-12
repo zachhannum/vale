@@ -47,24 +47,57 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState, rect: Rect) {
     }
 }
 
-/// The tabs of the vector layers over the table.
+/// The tabs of the vector layers at the left of the head row of the table.
 pub fn body(ui: &mut egui::Ui, state: &mut AppState) {
+    use vale_shell::pad::theme;
     let open = state.table.as_ref().map(|t| t.layer);
     let layers: Vec<_> = (state.doc.project.layers().iter())
         .filter(|l| l.geometry().is_some())
         .map(|l| (l.id, l.name.clone()))
         .collect();
+    let size = egui::vec2(ui.available_width(), crate::ui::table::HEAD);
+    let (head, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let mut picked = None;
-    ui.horizontal(|ui| {
-        for (id, name) in &layers {
-            if ui.selectable_label(open == Some(*id), name).clicked() {
-                picked = Some(*id);
-            }
+    let mut left = head.left();
+    for (id, name) in &layers {
+        let on = open == Some(*id);
+        let font = theme::body();
+        let galley = ui
+            .painter()
+            .layout_no_wrap(name.clone(), font, theme::text_color());
+        let tab = Rect::from_min_size(
+            egui::pos2(left, head.center().y - 14.0),
+            egui::vec2(galley.size().x + 24.0, 28.0),
+        );
+        left = tab.right() + 2.0;
+        let resp = ui.interact(tab, ui.id().with(("table_tab", id)), egui::Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, name));
+        if on {
+            ui.painter().rect_filled(tab, 8.0, theme::raise());
+        } else if resp.hovered() {
+            ui.painter().rect_filled(tab, 8.0, theme::track());
         }
-    });
+        let color = if on {
+            theme::text_color()
+        } else {
+            theme::mute()
+        };
+        let text = egui::RichText::new(name).color(color);
+        let text = if on { text.strong() } else { text };
+        let mut child =
+            ui.new_child(egui::UiBuilder::new().max_rect(tab.shrink2(egui::vec2(12.0, 0.0))));
+        child.add(
+            egui::Label::new(text)
+                .selectable(false)
+                .sense(egui::Sense::hover()),
+        );
+        if resp.clicked() {
+            picked = Some(*id);
+        }
+    }
     if let Some(id) = picked.filter(|id| open != Some(*id)) {
         state.commit_cell();
         state.open_table(id);
     }
-    crate::ui::table::desktop_table(ui, state);
+    crate::ui::table::desktop_table(ui, state, Some(head));
 }

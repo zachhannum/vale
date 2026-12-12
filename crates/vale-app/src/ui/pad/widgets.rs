@@ -822,9 +822,67 @@ pub fn option_row(
 /// The width of the label at the left of a row of a form.
 pub const FORM_LABEL: f32 = 92.0;
 
+/// The height of a row of a form with plain fields.
+pub const PLAIN_ROW: f32 = 34.0;
+
+/// The id of the switch of `set_plain_fields`.
+fn plain_id() -> egui::Id {
+    egui::Id::new("pad_plain_fields")
+}
+
+/// Turns plain fields on or off for the rows that follow. A plain field
+/// has no fill until it has the focus, its text is at the right, and its
+/// row is short. `inset` is the space at the left of the label; with an
+/// inset, the rows have a line between them, as on a card.
+pub fn set_plain_fields(ctx: &egui::Context, on: bool, inset: f32) {
+    ctx.data_mut(|d| {
+        d.insert_temp(plain_id(), on);
+        d.insert_temp(plain_id().with("inset"), inset);
+        if on {
+            d.remove::<Rect>(plain_rows_id());
+        }
+    });
+}
+
+/// The space at the left of the label of a plain field.
+fn plain_inset(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp(plain_id().with("inset")))
+        .unwrap_or(0.0)
+}
+
+fn plain_rows_id() -> egui::Id {
+    egui::Id::new("pad_plain_rows")
+}
+
+/// The rectangle of the plain rows since `set_plain_fields` turned them on.
+pub fn plain_rows(ctx: &egui::Context) -> Option<Rect> {
+    ctx.data(|d| d.get_temp(plain_rows_id()))
+}
+
+/// True if the fields are plain.
+pub fn plain_fields(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(plain_id())).unwrap_or(false)
+}
+
 /// One row of a form: the label at the left, and the place of the control
 /// at the right. The controls of all rows have the same left edge.
 fn form_row(ui: &mut egui::Ui, label: &str) -> Rect {
+    if plain_fields(ui.ctx()) {
+        let size = vec2(ui.available_width(), PLAIN_ROW);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let at = pos2(rect.left() + plain_inset(ui.ctx()), rect.center().y);
+        let painter = ui.painter();
+        painter.text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
+        let rows = plain_rows(ui.ctx());
+        if rows.is_some() && plain_inset(ui.ctx()) > 0.0 {
+            let y = rect.top();
+            let line = [pos2(rect.left() + 12.0, y), pos2(rect.right() - 12.0, y)];
+            painter.line_segment(line, egui::Stroke::new(1.0, theme::divider()));
+        }
+        let rows = rows.map_or(rect, |r| r.union(rect));
+        ui.ctx().data_mut(|d| d.insert_temp(plain_rows_id(), rows));
+        return Rect::from_min_max(pos2(rect.left() + FORM_LABEL, rect.top()), rect.max);
+    }
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
     let at = pos2(rect.left(), rect.center().y);
     ui.painter()
@@ -925,9 +983,12 @@ pub fn choice_field(
     choices: &[String],
     open: &mut bool,
 ) -> (Response, Option<usize>) {
+    let plain = plain_fields(ui.ctx());
     let row = form_row(ui, name);
-    let button = Rect::from_min_size(pos2(row.right() - TOUCH, row.top()), vec2(TOUCH, TOUCH));
-    let field = Rect::from_min_max(row.min, pos2(button.left() - 6.0, row.bottom()));
+    let side = if plain { row.height() } else { TOUCH };
+    let button = Rect::from_min_size(pos2(row.right() - side, row.top()), vec2(side, side));
+    let gap = if plain { 0.0 } else { 6.0 };
+    let field = Rect::from_min_max(row.min, pos2(button.left() - gap, row.bottom()));
     let resp = field_at(ui, controls, field, name, None, text, valid, theme::body());
     let tap = hit(
         ui,
@@ -938,9 +999,13 @@ pub fn choice_field(
         true,
         Some(*open),
     );
-    fill(ui, button, &tap, *open);
-    let chevron = Rect::from_center_size(button.center(), vec2(18.0, 18.0));
-    icons::paint(ui.painter(), chevron, Icon::Down, 18.0, theme::mute());
+    let hovered = ui.rect_contains_pointer(row.union(field));
+    if !plain || hovered || *open {
+        fill(ui, button, &tap, *open);
+        let size = if plain { 14.0 } else { 18.0 };
+        let chevron = Rect::from_center_size(button.center(), vec2(size, size));
+        icons::paint(ui.painter(), chevron, Icon::Down, size, theme::mute());
+    }
     if tap.clicked() {
         *open = !*open;
     }
@@ -1105,9 +1170,13 @@ pub fn field_at(
     valid: bool,
     font: egui::FontId,
 ) -> Response {
+    let plain = plain_fields(ui.ctx());
+    let id = ui.id().with(name);
     let back = field.shrink(HIGHLIGHT_INSET);
-    ui.painter()
-        .rect_filled(back, theme::capsule(back), theme::raise());
+    if !plain || ui.memory(|m| m.has_focus(id)) {
+        ui.painter()
+            .rect_filled(back, theme::capsule(back), theme::raise());
+    }
     let mut inner = field.shrink2(vec2(12.0, 0.0));
     if let Some(suffix) = suffix {
         let at = pos2(inner.right(), inner.center().y);
@@ -1126,11 +1195,16 @@ pub fn field_at(
         theme::warn()
     };
     let edit = egui::TextEdit::singleline(text)
-        .id(ui.id().with(name))
+        .id(id)
         .frame(egui::Frame::NONE)
         .font(font)
         .text_color(color)
-        .vertical_align(egui::Align::Center);
+        .vertical_align(egui::Align::Center)
+        .horizontal_align(if plain {
+            egui::Align::Max
+        } else {
+            egui::Align::Min
+        });
     let mut resp = ui.put(inner, edit);
     let shown = text.clone();
     resp.widget_info(|| {

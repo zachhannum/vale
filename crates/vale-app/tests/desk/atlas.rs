@@ -3,7 +3,7 @@
 
 use egui_kittest::kittest::Queryable;
 use vale_app::ui::desk::atlas::{self, POSITION};
-use vale_app::ui::pad::atlas::{FIT_MAP_TO_FRAME, MAP_NAME, NEATLINE, SCALE, page_title};
+use vale_app::ui::pad::atlas::{FIT_MAP_TO_FRAME, NEATLINE, SCALE, page_title};
 use vale_app::ui::{AppState, Workspace};
 
 use crate::{Desk, WINDOW, desk_with, state};
@@ -53,7 +53,7 @@ fn the_pages_panel_lists_the_pages() {
 #[test]
 fn the_frame_panel_has_the_map_and_the_scale_first() {
     let h = with_frame();
-    let map = top(&h, MAP_NAME);
+    let map = top(&h, atlas::MAP);
     let scale = top(&h, SCALE);
     assert!(map < scale, "the map is above the scale");
     for later in [NEATLINE, POSITION] {
