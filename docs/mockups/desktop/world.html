@@ -37,8 +37,8 @@ function dockDrag() {
   right.querySelector(".grow").outerHTML = `<div class="split2"><div class="dh"><span class="dt on">${ic("layers", "sm")}&nbsp;Layers</span></div></div>`;
   const rb = right.getBoundingClientRect();
   W.insertAdjacentHTML("beforeend", `
-    <div class="zone2" style="left:8px;top:48px;bottom:8px;width:40px">${ic("panelL")}</div>
-    <div class="zone2" style="left:60px;right:${1440 - rb.left + 12}px;bottom:8px;height:40px">${ic("panelB")}</div>
+    <div class="zone2" style="left:6px;top:46px;bottom:6px;width:40px">${ic("panelL")}</div>
+    <div class="zone2" style="left:60px;right:${1440 - rb.left + 12}px;bottom:6px;height:40px">${ic("panelB")}</div>
     <div class="zone2 float" style="left:520px;top:520px;width:300px;height:180px">Float</div>
     <div class="glass ghost flex" style="left:${rb.left + 40}px;top:640px;height:30px;padding:0 12px 0 10px;gap:7px">${ic("layers", "sm")}<b style="font-weight:600">Layers</b></div>
     <svg style="position:absolute;left:${rb.left + 28}px;top:620px;z-index:30" width="18" height="22" viewBox="0 0 18 22"><path d="M2 2l12 9-5.5 1.2L6 18z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>`);
