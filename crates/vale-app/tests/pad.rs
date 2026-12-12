@@ -3988,7 +3988,8 @@ fn the_brush_panel_has_the_floor_and_the_ceiling() {
             }
             let brush = h.state().globe.brush;
             let slider = SLIDERS.iter().find_map(|name| control(&h, name));
-            let from = slider.unwrap().center();
+            // The thumbs are near the left end, far from this place.
+            let from = slider.unwrap().right_center() - vec2(8.0, 0.0);
             drag(&mut h, from, from - vec2(4.0, 260.0), None);
             assert_eq!(h.state().globe.brush, brush, "{size:?}");
             check_controls(&h, &format!("{size:?} after the scroll"));
@@ -4081,6 +4082,31 @@ fn a_drag_far_from_the_track_moves_the_size_8_times_less() {
     let (near, far) = (moved(0.0), moved(200.0));
     assert!((near - 24.0).abs() < 1.0, "{near}");
     assert!((far - 3.0).abs() < 0.5, "{far}");
+}
+
+#[test]
+fn a_drag_that_starts_down_on_the_thumb_moves_it_slower() {
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    h.run_steps(2);
+    // A drag to the left puts the thumb at the left end of the track.
+    let body = control(&h, "Brush size").unwrap();
+    let c = body.center();
+    sizes_along(&mut h, &[c, c - vec2(20.0, 0.0), body.left_center()]);
+    let thumb = body.left_center() + vec2(4.0 + TRACK_INSET, 0.0);
+    // The finger goes straight down from the thumb, then to the right.
+    let down = thumb + vec2(0.0, 200.0);
+    let path = [
+        thumb,
+        thumb + vec2(0.0, 10.0),
+        down,
+        down + vec2(12.0, 0.0),
+        down + vec2(24.0, 0.0),
+    ];
+    let sizes = sizes_along(&mut h, &path);
+    assert_eq!(sizes[0], sizes[2]);
+    let moved = size_distance(&h, sizes[2], sizes[4]);
+    assert!((moved - 3.0).abs() < 0.5, "{moved}");
 }
 
 #[test]
@@ -4475,7 +4501,7 @@ fn the_ocean_ridge_mode_fits_on_the_smallest_ipad() {
     }
     check_controls(&h, "744 high with the Ocean ridge panel");
     screenshot::save(&mut h, "pad-ocean-ridge-744");
-    let from = control(&h, "Brush magma").unwrap().center();
+    let from = control(&h, "Brush magma value").unwrap().center();
     drag(&mut h, from, from - vec2(4.0, 200.0), None);
     let lower = [
         "Brush length",
@@ -4915,12 +4941,17 @@ fn one_gpu_test() -> std::sync::MutexGuard<'static, ()> {
 
 /// The layout on the wgpu renderer, with a height layer that the pen paints.
 fn gpu_pad(size: (f32, f32)) -> Pad {
+    gpu_pad_at(size, 1.0)
+}
+
+/// `gpu_pad` with `scale` pixels per point.
+fn gpu_pad_at(size: (f32, f32), scale: f64) -> Pad {
     let mut state = state();
     state.globe.set_face_size(256);
     state.add_height();
     let setup = egui_kittest::wgpu::default_wgpu_setup();
     let size = (f64::from(size.0), f64::from(size.1));
-    let mut h = headless::ui_harness(state, size, 1.0, setup);
+    let mut h = headless::ui_harness(state, size, scale, setup);
     h.set_render_every_step(true);
     h.run_steps(3);
     h
@@ -17090,27 +17121,30 @@ fn manual_the_number_controls_of_the_brush_panel() {
 #[test]
 #[ignore = "gpu"]
 fn manual_the_glass_knob_of_a_held_slider() {
-    let mut h = gpu_pad(BOARDS[0]);
-    tap(&mut h, "Brush settings");
-    h.run_steps(3);
-    screenshot::save(&mut h, "slider-rest");
-    for (name, step) in [
-        ("Brush size", vec2(-30.0, 0.0)),
-        (STRIP_SIZE, vec2(0.0, 30.0)),
-    ] {
-        let from = control(&h, name).unwrap().center();
-        touch(&mut h, egui::TouchPhase::Start, from, None);
-        h.step();
-        touch(&mut h, egui::TouchPhase::Move, from + step, None);
-        h.run_steps(12);
-        let file = if name == STRIP_SIZE {
-            "slider-held-card"
-        } else {
-            "slider-held"
-        };
-        screenshot::save(&mut h, file);
-        touch(&mut h, egui::TouchPhase::End, from + step, None);
-        h.run_steps(12);
+    // A phone has 3 pixels per point.
+    for (board, scale, tag) in [(BOARDS[0], 1.0, ""), (BOARDS[3], 3.0, "-phone")] {
+        let mut h = gpu_pad_at(board, scale);
+        tap(&mut h, "Brush settings");
+        h.run_steps(3);
+        screenshot::save(&mut h, &format!("slider-rest{tag}"));
+        for (name, step) in [
+            ("Brush size", vec2(-30.0, 0.0)),
+            (STRIP_SIZE, vec2(0.0, 30.0)),
+        ] {
+            let from = control(&h, name).unwrap().center();
+            touch(&mut h, egui::TouchPhase::Start, from, None);
+            h.step();
+            touch(&mut h, egui::TouchPhase::Move, from + step, None);
+            h.run_steps(12);
+            let file = if name == STRIP_SIZE {
+                "slider-held-card"
+            } else {
+                "slider-held"
+            };
+            screenshot::save(&mut h, &format!("{file}{tag}"));
+            touch(&mut h, egui::TouchPhase::End, from + step, None);
+            h.run_steps(12);
+        }
     }
 }
 

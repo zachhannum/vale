@@ -455,10 +455,12 @@ pub struct CardCallback {
     index: AtomicU32,
 }
 
-/// The radius of the curve of the rim of clear glass, as a part of the
-/// radius of its corners. The middle of clear glass is flat, so the content
-/// below it stays easy to read.
-const CLEAR_RIM: f32 = 0.4;
+/// The radius of the curve of the rim of clear glass with a flat middle, as
+/// a part of the radius of its corners. The content below the middle stays
+/// easy to read.
+pub const FLAT_RIM: f32 = 0.4;
+/// The rim of clear glass that is curved across its whole face.
+pub const DOME_RIM: f32 = 1.0;
 
 /// The distance in points over which a card and its capsule join.
 /// It is `JOIN` in `backdrop.wgsl`.
@@ -473,18 +475,21 @@ pub fn card_shape(
     pixels_per_point: f32,
     blob: Option<egui::Rect>,
 ) -> egui::PaintCallback {
-    glass_shape(format, rect, radius, pixels_per_point, blob, false)
+    glass_shape(format, rect, radius, pixels_per_point, blob, None)
 }
 
 /// The shape that draws clear glass in the rounded rectangle of a small
 /// control, such as the knob of a slider. It keeps the colors below it.
+/// `rim` is the radius of the curve of its rim, as a part of the radius of
+/// its corners: `FLAT_RIM` or `DOME_RIM`.
 pub fn clear_shape(
     format: wgpu::TextureFormat,
     rect: egui::Rect,
     radius: egui::CornerRadius,
     pixels_per_point: f32,
+    rim: f32,
 ) -> egui::PaintCallback {
-    glass_shape(format, rect, radius, pixels_per_point, None, true)
+    glass_shape(format, rect, radius, pixels_per_point, None, Some(rim))
 }
 
 fn glass_shape(
@@ -493,11 +498,13 @@ fn glass_shape(
     radius: egui::CornerRadius,
     pixels_per_point: f32,
     blob: Option<egui::Rect>,
-    clear: bool,
+    // The rim of clear glass, or none for the glass of a card.
+    rim: Option<f32>,
 ) -> egui::PaintCallback {
     let center = rect.center() * pixels_per_point;
     let half = rect.size() * 0.5 * pixels_per_point;
-    let rim = if clear { CLEAR_RIM } else { 1.0 };
+    let clear = rim.is_some();
+    let rim = rim.unwrap_or(1.0);
     let radii = [radius.nw, radius.ne, radius.sw, radius.se];
     let callback = CardCallback {
         format,

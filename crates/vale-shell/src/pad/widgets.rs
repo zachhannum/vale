@@ -7,7 +7,7 @@ use eframe::egui_wgpu::wgpu;
 use super::icons::{self, Icon};
 use super::metrics::{self, Density, PAD, touch};
 use super::{motion, theme};
-use crate::backdrop::{card_shape, clear_shape, marker, paint_rect};
+use crate::backdrop::{FLAT_RIM, card_shape, clear_shape, marker, paint_rect};
 
 /// A control that a finger can hit, as the last frame drew it.
 #[derive(Clone, Debug, PartialEq)]
@@ -472,7 +472,7 @@ pub const GLASS_TIME: f32 = 0.16;
 
 /// A held knob or thumb at `rect` as clear Liquid Glass, over the panel of
 /// `ui`, with the fill `rest` of the control at rest faded in by `1 - t` on
-/// top.
+/// top. `rim` is the rim of the glass, as for `clear_shape`.
 pub fn glass_knob(
     ui: &egui::Ui,
     id: egui::Id,
@@ -480,6 +480,7 @@ pub fn glass_knob(
     rect: Rect,
     rest: Color32,
     t: f32,
+    rim: f32,
 ) {
     let ctx = ui.ctx();
     let to_screen = ctx
@@ -491,7 +492,8 @@ pub fn glass_knob(
     let radius = CornerRadius::same(theme::capsule(rect).round() as u8);
     painter.add(marker(egui::Order::Tooltip, rect));
     painter.add(theme::shadow().as_shape(rect, radius));
-    painter.add(clear_shape(format, rect, radius, ctx.pixels_per_point()));
+    let pixels = ctx.pixels_per_point();
+    painter.add(clear_shape(format, rect, radius, pixels, rim));
     if t < 1.0 {
         painter.rect_filled(rect, radius, rest.gamma_multiply(1.0 - t));
     }
@@ -626,7 +628,7 @@ pub fn segment_control(
             .animate_bool_with_time(id.with("glass"), held, GLASS_TIME);
         let rect = thumb.expand2(THUMB_GROW * thumb.height() * t / 2.0);
         match backdrop(ui.ctx()).filter(|_| t > 0.0) {
-            Some(format) => glass_knob(ui, id, format, rect, theme::raise(), t),
+            Some(format) => glass_knob(ui, id, format, rect, theme::raise(), t, FLAT_RIM),
             None => {
                 ui.painter()
                     .rect_filled(rect, theme::capsule(rect), theme::raise());
