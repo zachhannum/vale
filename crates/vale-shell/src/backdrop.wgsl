@@ -76,10 +76,7 @@ struct CardVertex {
     // The corner radii in pixels: top left, top right, bottom left, bottom right.
     @location(1) @interpolate(flat) radii: vec4<f32>,
     // The pixels per point, the radius of the curve of the rim in pixels,
-    // 1 for clear glass, 2 for a blur of the frame with no glass, or 0 for
-    // the glass of a card, and the fade: 0 for none, the row in pixels where
-    // the shape is whole and fades down below it, or minus the row where it
-    // is whole and fades up above it.
+    // and 1 for clear glass or 0 for the glass of a card.
     @location(2) @interpolate(flat) glass: vec4<f32>,
     // A capsule that joins the card with a smooth outline, such as the
     // handle of the dock: its center, then half of its width and height,
@@ -147,8 +144,6 @@ fn shape(q: vec2<f32>, half: vec2<f32>, radii: vec4<f32>, b: vec2<f32>, blob: ve
 
 // The distance in points over which a card and its capsule join.
 const JOIN: f32 = 10.0;
-// The height in points of a fade. It is `FADE` in `backdrop.rs`.
-const FADE: f32 = 24.0;
 
 fn hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
@@ -257,28 +252,6 @@ const RIM_GRID = array<vec2<f32>, 8>(
     vec2<f32>(0.4375, -0.3125),
 );
 
-// The largest radius in points of the blur at a scroll edge.
-const EDGE_BLUR: f32 = 8.0;
-// The taps of the blur at a scroll edge.
-const EDGE_TAPS: i32 = 32;
-
-// The mean of the sharp copy in a disc of `radius` pixels around `pos`, on
-// a Vogel spiral of taps.
-fn edge_blur(pos: vec2<f32>, radius: f32) -> vec3<f32> {
-    let scale = 1.0 / g.copy.xy;
-    if radius < 0.5 {
-        return textureSampleLevel(sharp, bilinear, (pos - g.canvas.xy) * scale, 0.0).rgb;
-    }
-    var sum = vec3<f32>(0.0);
-    for (var i = 0; i < EDGE_TAPS; i++) {
-        let r = radius * sqrt((f32(i) + 0.5) / f32(EDGE_TAPS));
-        let a = f32(i) * 2.39996;
-        let o = vec2<f32>(cos(a), sin(a)) * r;
-        sum += textureSampleLevel(sharp, bilinear, (pos + o - g.canvas.xy) * scale, 0.0).rgb;
-    }
-    return sum / f32(EDGE_TAPS);
-}
-
 // The glass inside the outline of a card.
 @fragment
 fn fs_card(in: CardVertex) -> @location(0) vec4<f32> {
@@ -290,14 +263,7 @@ fn fs_card(in: CardVertex) -> @location(0) vec4<f32> {
     // pixel to the next, so the edge takes the mean of 8 samples in the
     // pixel, on a rotated grid.
     var color = vec3<f32>(0.0);
-    if in.glass.z > 1.5 {
-        // A blur whose radius grows to the edge, with no fade: at the clear
-        // side it draws the pixels below it.
-        let edge = abs(in.glass.w);
-        let past = select(edge - in.position.y, in.position.y - edge, in.glass.w > 0.0);
-        let t = clamp(1.0 - past / (FADE * in.glass.x), 0.0, 1.0);
-        return vec4<f32>(edge_blur(in.position.xy, t * t * EDGE_BLUR * in.glass.x) * cover, cover);
-    } else if -distance < RIM_SAMPLES_BAND * in.glass.x {
+    if -distance < RIM_SAMPLES_BAND * in.glass.x {
         var grid = RIM_GRID;
         for (var i = 0; i < 8; i++) {
             let o = grid[i];
@@ -307,10 +273,5 @@ fn fs_card(in: CardVertex) -> @location(0) vec4<f32> {
     } else {
         color = glass(in.position.xy, p, in.rect.zw, in.radii, in.glass.x, in.glass.y, in.blob, in.glass.z);
     }
-    var fade = 1.0;
-    if in.glass.w != 0.0 {
-        let past = select(-in.glass.w - in.position.y, in.position.y - in.glass.w, in.glass.w > 0.0);
-        fade = clamp(1.0 - past / (FADE * in.glass.x), 0.0, 1.0);
-    }
-    return vec4<f32>(color * cover * fade, cover * fade);
+    return vec4<f32>(color * cover, cover);
 }

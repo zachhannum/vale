@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use eframe::egui::{self, Align2, Order, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use eframe::egui_wgpu::wgpu;
 
-use crate::backdrop::{FADE, blur_fade_shape, card_shape, marker, paint_rect};
+use crate::backdrop::{card_shape, marker};
 use crate::pad::icons::{self, Icon};
 use crate::pad::metrics::{HOLD_SLOP, HOLD_TIME, PAD, ROW, TOUCH};
 use crate::pad::widgets::{self, BODY_PAD, Controls, ICON};
@@ -1252,80 +1252,9 @@ pub fn contents<H: DockHost>(
                 host.body(ui, controls, head);
             });
         });
-    blur_edges(
-        ui,
-        head.key,
-        out.inner_rect,
-        out.state.offset.y,
-        out.content_size.y,
-    );
     let back = top_start - start;
     let height = ROW + back + fixed + out.content_size.y;
     host.dock_ui_mut().heights.insert(head.key, height);
-}
-
-/// Blurs the rows of the body of a pane at each edge with more rows past
-/// it, so that a row goes out of view softly. A shape in the layer above
-/// the card blurs the frame below it, with a radius that grows from none at
-/// `FADE` points in to the most at the edge. `view` is the visible part of the body, and `content` is the
-/// height of the whole body. A card with no glass has no blur.
-fn blur_edges(ui: &egui::Ui, key: &str, view: Rect, offset: f32, content: f32) {
-    let Some(look) = widgets::card_look(ui, view.center()) else {
-        return;
-    };
-    let (Some(format), Some(order)) = (look.glass, order_above(look.order)) else {
-        return;
-    };
-    let above = (offset / FADE).clamp(0.0, 1.0);
-    let below = ((content - offset - view.height()) / FADE).clamp(0.0, 1.0);
-    // A blur that has just started is whole a little outside the view.
-    let edges = [
-        (above, view.top() - (1.0 - above) * FADE, true),
-        (below, view.bottom() + (1.0 - below) * FADE, false),
-    ];
-    let layer = egui::LayerId::new(order, egui::Id::new(("pane-blur", key)));
-    let painter = ui.ctx().layer_painter(layer);
-    let mut marked = false;
-    for (amount, edge, down) in edges {
-        if amount <= 0.0 {
-            continue;
-        }
-        let strip = match down {
-            true => Rect::from_x_y_ranges(view.x_range(), view.top()..=edge + FADE),
-            false => Rect::from_x_y_ranges(view.x_range(), edge - FADE..=view.bottom()),
-        };
-        let clip = strip.intersect(ui.clip_rect()).intersect(look.part);
-        if !clip.is_positive() {
-            continue;
-        }
-        if !marked {
-            painter.add(marker(order, look.part));
-            marked = true;
-        }
-        let pixels = ui.ctx().pixels_per_point();
-        let mut blur = blur_fade_shape(
-            format,
-            look.place,
-            look.radius,
-            pixels,
-            look.blob,
-            edge,
-            down,
-        );
-        blur.rect = paint_rect(look.part, look.blob);
-        painter.with_clip_rect(clip).add(blur);
-    }
-}
-
-/// The order of the layer that draws above a card of `order` and sees it
-/// through a marker.
-fn order_above(order: Order) -> Option<Order> {
-    match order {
-        Order::Background => Some(Order::Middle),
-        Order::Middle => Some(Order::Foreground),
-        Order::Foreground => Some(Order::Tooltip),
-        Order::Tooltip | Order::Debug => None,
-    }
 }
 
 /// The width of a tab, with or without its name.

@@ -1328,53 +1328,12 @@ fn any_card(
                 ui.painter()
                     .rect_filled(part, shape(part), card_fill(backdrop.is_some()));
             }
-            let looks: Vec<CardLook> = (parts.iter())
-                .map(|&part| CardLook {
-                    glass: backdrop,
-                    place: grow.map_or(part, |g| g.transform * part),
-                    part,
-                    radius: shape(part),
-                    blob,
-                    fill: card_fill(backdrop.is_some()),
-                    order,
-                })
-                .collect();
-            ctx.data_mut(|d| d.insert_temp(card_looks_id(ui.layer_id()), looks));
             let layout = egui::Layout::top_down(egui::Align::Min);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
             ui.set_clip_rect(rect);
             theme::apply(&mut ui);
             add_contents(&mut ui);
         });
-}
-
-/// How a part of a card drew its background, so that a fade over its rows
-/// can draw the same background.
-#[derive(Clone, Copy, Debug)]
-pub struct CardLook {
-    /// The format of the glass, or none if the card has no glass.
-    pub glass: Option<wgpu::TextureFormat>,
-    /// The place of the glass on the screen.
-    pub place: Rect,
-    /// The part of the card.
-    pub part: Rect,
-    pub radius: CornerRadius,
-    pub blob: Option<Rect>,
-    /// The fill above the glass.
-    pub fill: Color32,
-    /// The order of the layer of the card.
-    pub order: egui::Order,
-}
-
-fn card_looks_id(layer: egui::LayerId) -> egui::Id {
-    egui::Id::new("card-looks").with(layer)
-}
-
-/// The part of the card of the layer of `ui` that holds `at`, in this
-/// frame.
-pub fn card_look(ui: &egui::Ui, at: Pos2) -> Option<CardLook> {
-    let looks: Option<Vec<CardLook>> = ui.ctx().data(|d| d.get_temp(card_looks_id(ui.layer_id())));
-    looks?.into_iter().find(|l| l.part.contains(at))
 }
 
 /// A card for a menu, with rows from the top, that grows from `origin`.

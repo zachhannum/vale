@@ -475,44 +475,7 @@ pub fn card_shape(
     pixels_per_point: f32,
     blob: Option<egui::Rect>,
 ) -> egui::PaintCallback {
-    glass_shape(
-        format,
-        rect,
-        radius,
-        pixels_per_point,
-        blob,
-        Kind::Card,
-        0.0,
-    )
-}
-
-/// The height in points of a fade. It is `FADE` in `backdrop.wgsl`.
-pub const FADE: f32 = 24.0;
-
-/// The shape that blurs the frame below it in the outline of a card, with
-/// no glass. The blur is the most at the row `edge`, in points, and goes to
-/// none over `FADE` points below it (`down`) or above it. The frame is the
-/// frame up to the marker of the order of the shape.
-pub fn blur_fade_shape(
-    format: wgpu::TextureFormat,
-    rect: egui::Rect,
-    radius: egui::CornerRadius,
-    pixels_per_point: f32,
-    blob: Option<egui::Rect>,
-    edge: f32,
-    down: bool,
-) -> egui::PaintCallback {
-    let row = (edge * pixels_per_point).max(1.0);
-    let fade = if down { row } else { -row };
-    glass_shape(
-        format,
-        rect,
-        radius,
-        pixels_per_point,
-        blob,
-        Kind::Blur,
-        fade,
-    )
+    glass_shape(format, rect, radius, pixels_per_point, blob, None)
 }
 
 /// The shape that draws clear glass in the rounded rectangle of a small
@@ -526,25 +489,7 @@ pub fn clear_shape(
     pixels_per_point: f32,
     rim: f32,
 ) -> egui::PaintCallback {
-    glass_shape(
-        format,
-        rect,
-        radius,
-        pixels_per_point,
-        None,
-        Kind::Clear(rim),
-        0.0,
-    )
-}
-
-/// What a shape of `glass_shape` draws.
-enum Kind {
-    /// The glass of a card.
-    Card,
-    /// Clear glass with this rim.
-    Clear(f32),
-    /// The blurred frame, with no glass.
-    Blur,
+    glass_shape(format, rect, radius, pixels_per_point, None, Some(rim))
 }
 
 fn glass_shape(
@@ -553,17 +498,13 @@ fn glass_shape(
     radius: egui::CornerRadius,
     pixels_per_point: f32,
     blob: Option<egui::Rect>,
-    kind: Kind,
-    // The fade of `backdrop.wgsl`, or 0 for none.
-    fade: f32,
+    // The rim of clear glass, or none for the glass of a card.
+    rim: Option<f32>,
 ) -> egui::PaintCallback {
     let center = rect.center() * pixels_per_point;
     let half = rect.size() * 0.5 * pixels_per_point;
-    let (mode, rim) = match kind {
-        Kind::Card => (0.0, 1.0),
-        Kind::Clear(rim) => (1.0, rim),
-        Kind::Blur => (2.0, 1.0),
-    };
+    let clear = rim.is_some();
+    let rim = rim.unwrap_or(1.0);
     let radii = [radius.nw, radius.ne, radius.sw, radius.se];
     let callback = CardCallback {
         format,
@@ -573,8 +514,8 @@ fn glass_shape(
             glass: [
                 pixels_per_point,
                 f32::from(radii.into_iter().max().unwrap_or(0)) * pixels_per_point * rim,
-                mode,
-                fade,
+                f32::from(u8::from(clear)),
+                0.0,
             ],
             blob: blob.map_or([0.0; 4], |b| {
                 let center = b.center() * pixels_per_point;
