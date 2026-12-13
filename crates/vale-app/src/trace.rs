@@ -74,6 +74,9 @@ pub fn start(dir: &Path) -> Result<PathBuf, String> {
         .reload(Some(targets().and_then(layer)))
         .map_err(|e| e.to_string())?;
     crate::log_file::write(&format!("trace start {}", path.display()));
+    if let Some(state) = crate::log_file::thermal_state() {
+        tracing::info!(state, "thermal");
+    }
     *running = Some(Running {
         path: path.clone(),
         start: Instant::now(),
