@@ -2036,22 +2036,23 @@ fn open_raster(state: &AppState) -> Option<(MapId, LayerId, RasterId)> {
 /// reset, the ramp, and the shade color. For a vector layer, the card of a
 /// ramp of the Classify form.
 fn raster_cards(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
+    let room = &super::raster::CardRoom::pad(rects);
     let Some((map, layer, raster)) = open_raster(state) else {
         let open = open_layer(state).zip(state.atlas.frame());
         if let Some((layer, frame)) = open
             && let Some(map) = state.doc.project.atlas.frame(frame).map(|f| f.map)
         {
             state.edit_map_style(map, layer, |state| {
-                super::raster::ramp_card(ctx, state, controls, rects, None);
+                super::raster::ramp_card(ctx, state, controls, room, None);
             });
         }
         return;
     };
     let frame = state.atlas.frame();
     state.edit_map_raster(map, layer, raster, |state| {
-        super::raster::band_card(ctx, state, controls, rects);
-        super::raster::reset_card(ctx, state, controls, rects);
-        super::raster::ramp_card(ctx, state, controls, rects, frame);
+        super::raster::band_card(ctx, state, controls, room);
+        super::raster::reset_card(ctx, state, controls, room);
+        super::raster::ramp_card(ctx, state, controls, room, frame);
     });
 }
 

@@ -906,8 +906,18 @@ fn layer_rows(
         (!shown[i].dim).then_some((shown[i].layer, shown[i].visible))
     };
     let len = list_rows.len();
+    // On the desktop, a click with the Command key picks a row, as a swipe
+    // does on the iPad.
+    let pick = desk && ui.input(|i| i.modifiers.command);
     for event in events {
         match event {
+            list::Event::Tap(key) if pick && of(key).is_some() => {
+                let picked = &mut state.pad.cards.lists.entry(id).or_default().picked;
+                match picked.iter().position(|k| *k == key) {
+                    Some(i) => _ = picked.remove(i),
+                    None => picked.push(key),
+                }
+            }
             list::Event::Tap(key) | list::Event::Lift(key) => {
                 if let Some((layer, _)) = of(key) {
                     state.select(Some(layer));

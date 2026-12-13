@@ -1,4 +1,5 @@
-//! The sheets of the window: the world form, the export form, and the list
+//! The sheets of the window: the world form, the export form, the raster
+//! form, and the list
 //! of the worlds of "Open world…". A sheet hangs from the title bar in the
 //! middle of the window. The banner of a failed save is below the title bar.
 
@@ -10,7 +11,7 @@ use super::geometry::{MARGIN, Rects};
 use super::menu;
 use crate::ui::pad::geometry::ROW;
 use crate::ui::pad::readout;
-use crate::ui::{Action, AppState, export_form, world_form};
+use crate::ui::{Action, AppState, export_form, raster_form, world_form};
 
 /// The title of the list of the worlds.
 pub const OPEN_WORLD_TITLE: &str = "Open world";
@@ -43,6 +44,9 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
     export_form::sheet(ctx, state, &mut controls, screen, false, 0.0, |body| {
         let rect = place(rects, export_form::WIDTH, ROW + body);
         (rect, theme::CARD_RADIUS.into())
+    });
+    raster_form::sheet(ctx, state, &mut controls, screen, |body| {
+        place(rects, raster_form::WIDTH, ROW + body)
     });
     open_world(ctx, state, &mut controls, rects);
     let room = rects.free.shrink(MARGIN);

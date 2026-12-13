@@ -17,8 +17,6 @@ pub enum PanelId {
     Layers,
     Pages,
     Tool,
-    Style,
-    Layer,
     Attributes,
     Table,
     Frame,
@@ -31,8 +29,6 @@ impl PanelId {
             PanelId::Layers => "Layers",
             PanelId::Pages => "Pages",
             PanelId::Tool => "Tool",
-            PanelId::Style => "Style",
-            PanelId::Layer => "Layer",
             PanelId::Attributes => "Attributes",
             PanelId::Table => "Table",
             PanelId::Frame => "Frame",
@@ -45,8 +41,6 @@ impl PanelId {
             PanelId::Layers => Icon::Layers,
             PanelId::Pages => Icon::Pages,
             PanelId::Tool => Icon::Brush,
-            PanelId::Style => Icon::Paint,
-            PanelId::Layer => Icon::Properties,
             PanelId::Attributes => Icon::Attributes,
             PanelId::Table => Icon::Grid,
             PanelId::Frame => Icon::Frame,
@@ -112,7 +106,7 @@ pub const TAB: f32 = 26.0;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Show {
     /// The Atlas workspace is open. Pages and Frame show only there, and
-    /// Layers, the Tool panel, Style, and Layer only in the World workspace.
+    /// Layers and the Tool panel only in the World workspace.
     pub atlas: bool,
     /// The attribute table is open.
     pub table: bool,
@@ -125,7 +119,7 @@ impl Show {
     pub fn panel(&self, panel: PanelId) -> bool {
         match panel {
             PanelId::Pages | PanelId::Frame => self.atlas,
-            PanelId::Layers | PanelId::Tool | PanelId::Style | PanelId::Layer => !self.atlas,
+            PanelId::Layers | PanelId::Tool => !self.atlas,
             PanelId::Attributes => !self.atlas || self.selection,
             PanelId::Table => self.table,
         }
@@ -146,10 +140,7 @@ impl Default for DockModel {
         use PanelId::*;
         DockModel {
             left: vec![Stack::new(&[Layers, Pages])],
-            right: vec![
-                Stack::new(&[Tool]),
-                Stack::new(&[Style, Layer, Attributes, Frame]),
-            ],
+            right: vec![Stack::new(&[Tool]), Stack::new(&[Attributes, Frame])],
             bottom: vec![Stack::new(&[Table])],
             floats: Vec::new(),
         }
@@ -285,7 +276,7 @@ impl Default for DocksState {
 
 impl DocksState {
     /// Shows Pages and Frame when the Atlas workspace opens. In the World
-    /// workspace, their stacks show their first tab, Layers and Style.
+    /// workspace, their stacks show their first tab, Layers and Attributes.
     pub fn sync_workspace(&mut self, atlas: bool) {
         if self.atlas != Some(atlas) && atlas {
             self.model.activate(PanelId::Pages);
@@ -311,6 +302,23 @@ pub fn show(state: &AppState) -> Show {
         table: state.desk.table.open,
         selection: !state.feature_selection.is_empty(),
     }
+}
+
+/// True if `panel` is the active tab of a stack that shows now.
+pub fn visible(state: &AppState, panel: PanelId) -> bool {
+    let show = show(state);
+    let docks = &state.desk.docks;
+    let open = |side| match side {
+        Side::Left => docks.left_open,
+        Side::Right => docks.right_open,
+        Side::Bottom => true,
+    };
+    let docked = [Side::Left, Side::Right, Side::Bottom]
+        .into_iter()
+        .filter(|side| open(*side))
+        .flat_map(|side| docks.model.side(side));
+    let floats = docks.model.floats.iter().map(|f| &f.stack);
+    docked.chain(floats).any(|s| s.active(&show) == Some(panel))
 }
 
 /// The places of the stacks of a dock in its rectangle. A folded stack is
@@ -499,8 +507,7 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
     state.desk.docking.placed = placed;
 }
 
-/// True if `stack` folds to its tab strip: its active panel is a tab of the
-/// lower panel, and the lower panel folds.
+/// True if `stack` folds to its tab strip: its active panel folds.
 fn folds(state: &AppState, stack: &Stack, show: &Show) -> bool {
     stack.active(show).is_some_and(|p| panels::folds(state, p))
 }
@@ -560,7 +567,7 @@ fn draw_body(
         if panel == PanelId::Table {
             table_dock::draw(&mut child, state, body);
         } else {
-            panels::body(&mut child, state, panel, body);
+            panels::body(&mut child, state, panel, body, strip);
         }
     }
 }
@@ -648,7 +655,7 @@ mod tests {
         assert_eq!(m.left[0].shown(&atlas), [Pages]);
         assert_eq!(m.right[0].tabs, [Tool]);
         assert!(m.right[0].shown(&atlas).is_empty());
-        assert_eq!(m.right[1].shown(&world), [Style, Layer, Attributes]);
+        assert_eq!(m.right[1].shown(&world), [Attributes]);
         assert_eq!(m.right[1].shown(&atlas), [Frame]);
         assert!(m.shown(Side::Bottom, &world).is_empty());
         let open = Show {
@@ -664,7 +671,7 @@ mod tests {
         let m = DockModel::default().without(Tool);
         assert_eq!(m.right.len(), 1);
         assert_eq!(m.find(Tool), None);
-        assert_eq!(m.find(Style), Some((Side::Right, 0)));
+        assert_eq!(m.find(Attributes), Some((Side::Right, 0)));
     }
 
     #[test]
