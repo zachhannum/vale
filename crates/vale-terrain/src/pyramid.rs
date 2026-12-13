@@ -193,6 +193,7 @@ impl PyramidPipelines {
 /// The texture starts with all faces dirty. `update` makes the dirty parts
 /// from the tiles of the map.
 pub struct GpuPyramid {
+    device: wgpu::Device,
     face_size: u32,
     levels: u32,
     texture: wgpu::Texture,
@@ -319,6 +320,7 @@ impl GpuPyramid {
         });
 
         let pyramid = GpuPyramid {
+            device: device.clone(),
             face_size,
             levels,
             texture,
@@ -389,6 +391,7 @@ impl GpuPyramid {
                 b: 0.0,
                 a: 0.0,
             };
+            let time = vale_gpu_time::pass(&self.device, "pyramid clear");
             enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("pyramid clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -401,7 +404,7 @@ impl GpuPyramid {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: time.as_ref().map(|t| t.render()),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -428,6 +431,7 @@ impl GpuPyramid {
                     continue;
                 }
                 let index = pass_index(k, face as u32);
+                let time = vale_gpu_time::pass(&self.device, "pyramid");
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("pyramid"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -440,7 +444,7 @@ impl GpuPyramid {
                         },
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: None,
+                    timestamp_writes: time.as_ref().map(|t| t.render()),
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });

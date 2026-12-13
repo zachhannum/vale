@@ -1550,9 +1550,9 @@ impl GpuHeightmap {
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
             if copy_last {
-                self.draw(enc, state, i, rect, [offset, 0, 0]);
+                self.draw("stamp", enc, state, i, rect, [offset, 0, 0]);
             } else {
-                self.pass(queue, enc, state, face, rect, [offset, 0, 0]);
+                self.pass("stamp", queue, enc, state, face, rect, [offset, 0, 0]);
             }
         }
         if copy_last {
@@ -1566,8 +1566,10 @@ impl GpuHeightmap {
     /// Adds one pass to `enc` for a rectangle of one face, and the copies of
     /// its result to the tiles. `offsets` are the places of the uniforms of
     /// the pass, of the ridge plan, and of the volcanoes.
+    #[allow(clippy::too_many_arguments)]
     fn pass(
         &self,
+        name: &'static str,
         queue: &wgpu::Queue,
         enc: &mut wgpu::CommandEncoder,
         state: &mut State,
@@ -1576,7 +1578,7 @@ impl GpuHeightmap {
         offsets: [u32; 3],
     ) {
         self.ensure(queue, state, face, rect);
-        self.draw(enc, state, 0, rect, offsets);
+        self.draw(name, enc, state, 0, rect, offsets);
         self.copy(enc, state, 0, face, rect);
     }
 
@@ -1657,6 +1659,7 @@ impl GpuHeightmap {
     /// the pass, of the ridge plan, and of the volcanoes.
     fn draw(
         &self,
+        name: &'static str,
         enc: &mut wgpu::CommandEncoder,
         state: &mut State,
         target: usize,
@@ -1665,6 +1668,7 @@ impl GpuHeightmap {
     ) {
         let size = extent(rect);
         let scratch = self.scratch(&mut state.scratch[target], rect);
+        let time = vale_gpu_time::pass(&self.device, name);
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("stamp"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1677,7 +1681,7 @@ impl GpuHeightmap {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: time.as_ref().map(|t| t.render()),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -1867,7 +1871,7 @@ impl GpuHeightmap {
                 u64::from(offset),
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
-            self.pass(queue, enc, state, face, rect, [offset, 0, 0]);
+            self.pass("erode", queue, enc, state, face, rect, [offset, 0, 0]);
         }
         true
     }
@@ -1956,6 +1960,7 @@ impl GpuHeightmap {
             *to = j;
         }
         self.line_pass(
+            "ridge",
             queue,
             enc,
             &plan.line,
@@ -1996,6 +2001,7 @@ impl GpuHeightmap {
             ..bytemuck::Zeroable::zeroed()
         };
         self.line_pass(
+            "range",
             queue,
             enc,
             &plan.line,
@@ -2081,6 +2087,7 @@ impl GpuHeightmap {
             }
         }
         self.line_pass(
+            "trench",
             queue,
             enc,
             &plan.line,
@@ -2102,6 +2109,7 @@ impl GpuHeightmap {
     #[allow(clippy::too_many_arguments)]
     fn line_pass(
         &self,
+        name: &'static str,
         queue: &wgpu::Queue,
         enc: &mut wgpu::CommandEncoder,
         plan: &LinePlan,
@@ -2188,7 +2196,7 @@ impl GpuHeightmap {
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
             let offsets = [offset, ridge_offset, volcano_offset];
-            self.pass(queue, enc, state, face, rect, offsets);
+            self.pass(name, queue, enc, state, face, rect, offsets);
         }
         true
     }
@@ -2233,7 +2241,7 @@ impl GpuHeightmap {
         let elevation = elevation_values(plan.elevation());
         let volcanoes = Some(floats.as_slice());
         self.line_pass(
-            queue, enc, line, cell, 20, limits, header, volcanoes, elevation,
+            "hotspot", queue, enc, line, cell, 20, limits, header, volcanoes, elevation,
         )
     }
 
@@ -2304,7 +2312,15 @@ impl GpuHeightmap {
                 u64::from(offset),
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
-            self.pass(queue, enc, state, face, rect, [offset, 0, volcano_offset]);
+            self.pass(
+                "seamounts",
+                queue,
+                enc,
+                state,
+                face,
+                rect,
+                [offset, 0, volcano_offset],
+            );
         }
         true
     }
@@ -2368,7 +2384,15 @@ impl GpuHeightmap {
                 u64::from(offset),
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
-            self.pass(queue, enc, state, face, rect, [offset, 0, volcano_offset]);
+            self.pass(
+                "plateau",
+                queue,
+                enc,
+                state,
+                face,
+                rect,
+                [offset, 0, volcano_offset],
+            );
         }
         true
     }
@@ -2429,6 +2453,7 @@ impl GpuHeightmap {
             }
         }
         self.line_pass(
+            "abyssal",
             queue,
             enc,
             &plan.line,
@@ -2488,6 +2513,7 @@ impl GpuHeightmap {
         let sides: Vec<f32> = plan.sides.iter().flatten().copied().collect();
         let limits = plan.spec.limits;
         self.line_pass(
+            "scarp",
             queue,
             enc,
             &plan.line,
@@ -2608,7 +2634,15 @@ impl GpuHeightmap {
                 u64::from(offset),
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
-            self.pass(queue, enc, state, face, rect, [offset, ridge_offset, 0]);
+            self.pass(
+                "margin",
+                queue,
+                enc,
+                state,
+                face,
+                rect,
+                [offset, ridge_offset, 0],
+            );
         }
         true
     }
