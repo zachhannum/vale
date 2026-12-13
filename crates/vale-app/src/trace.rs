@@ -3,7 +3,8 @@
 //! On iOS, the file is in the Documents folder, next to the log file.
 //!
 //! The spans of the Vale crates, of eframe, and of egui-wgpu go to the
-//! file. The finer spans of egui and wgpu stay out, because they make the
+//! file, and so does the GPU time of each render pass, if the GPU has
+//! timestamp queries. The finer spans of egui and wgpu stay out, because they make the
 //! file too large.
 
 use std::path::{Path, PathBuf};
@@ -35,6 +36,7 @@ fn targets() -> Targets {
         .with_target("vale_store", LevelFilter::INFO)
         .with_target("vale_shell", LevelFilter::INFO)
         .with_target("vale_terrain", LevelFilter::INFO)
+        .with_target("vale_gpu_time", LevelFilter::INFO)
         .with_target("eframe", LevelFilter::INFO)
         .with_target("egui_wgpu", LevelFilter::INFO)
 }
@@ -77,6 +79,7 @@ pub fn start(dir: &Path) -> Result<PathBuf, String> {
     if let Some(state) = crate::log_file::thermal_state() {
         tracing::info!(state, "thermal");
     }
+    tracing::info!(supported = vale_gpu_time::supported(), "gpu.timer");
     *running = Some(Running {
         path: path.clone(),
         start: Instant::now(),
@@ -102,6 +105,52 @@ pub fn stop() -> Option<PathBuf> {
 pub fn running_seconds() -> Option<f64> {
     let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     running.as_ref().map(|r| r.start.elapsed().as_secs_f64())
+}
+
+/// The wgpu configuration of the window. The device gets timestamp queries
+/// if the adapter has them, so that a trace can hold the GPU time of each
+/// pass.
+pub fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    let mut options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_setup {
+        let base = create.device_descriptor.clone();
+        create.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut descriptor = base(adapter);
+            descriptor.required_features |=
+                adapter.features() & eframe::egui_wgpu::wgpu::Features::TIMESTAMP_QUERY;
+            descriptor
+        });
+    }
+    options
+}
+
+/// Gives the device of the window to the pass timer, and lets the timer
+/// time the passes of egui.
+pub fn attach_gpu(render_state: &eframe::egui_wgpu::RenderState) {
+    vale_gpu_time::install(&render_state.device, &render_state.queue);
+    tracing::info!(supported = vale_gpu_time::supported(), "gpu.timer");
+    render_state
+        .renderer
+        .write()
+        .callback_resources
+        .insert(eframe::egui_wgpu::PassTimers(Box::new(GpuTimes)));
+}
+
+/// The pass timer of egui.
+struct GpuTimes;
+
+impl eframe::egui_wgpu::PassTimer for GpuTimes {
+    fn pass(
+        &self,
+        device: &eframe::egui_wgpu::wgpu::Device,
+        name: &'static str,
+    ) -> Option<(eframe::egui_wgpu::wgpu::QuerySet, u32)> {
+        vale_gpu_time::pass(device, name).map(|time| time.parts())
+    }
+
+    fn end_frame(&self, encoder: &mut eframe::egui_wgpu::wgpu::CommandEncoder) {
+        vale_gpu_time::end_frame(encoder);
+    }
 }
 
 /// The folder of the trace files.

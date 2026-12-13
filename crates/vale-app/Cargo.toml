@@ -12,6 +12,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 vale-store.workspace = true
+vale-gpu-time.workspace = true
 vale-style.workspace = true
 vale-render = { workspace = true, features = ["gpu"] }
 vale-sphere.workspace = true

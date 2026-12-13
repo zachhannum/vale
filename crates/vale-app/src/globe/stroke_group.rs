@@ -398,6 +398,7 @@ impl egui_wgpu::CallbackTrait for GroupCallback {
         );
         queue.write_buffer(&vertices, 0, vertex_bytes);
         queue.write_buffer(&indices, 0, index_bytes);
+        let time = vale_gpu_time::pass(device, "stroke group");
         let mut pass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("stroke group"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -409,6 +410,7 @@ impl egui_wgpu::CallbackTrait for GroupCallback {
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            timestamp_writes: time.as_ref().map(|t| t.render()),
             ..Default::default()
         });
         pass.set_viewport(0.0, 0.0, size[0] as f32, size[1] as f32, 0.0, 1.0);
