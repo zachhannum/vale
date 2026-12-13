@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Prints a summary of a trace file of Vale: the spans with the most time,
-the longest frames and their parts, and the times of the GPU work.
+the longest frames and their parts, the times of the GPU work, and the
+changes of the thermal state. With --split N, it also prints the frame
+times and the span times for N equal parts of the trace, side by side.
 
-Usage: scripts/trace-summary.py vale-trace-1764000000.json [--top 40]
+Usage: scripts/trace-summary.py vale-trace-1764000000.json [--top 40] [--split 4]
 """
 
 import argparse
@@ -161,11 +163,67 @@ def strokes(instants, start):
         )
 
 
+def thermal(instants, start):
+    changes = [e for e in instants if event_name(e) == "thermal"]
+    if not changes:
+        print("No thermal state.")
+    for e in changes:
+        print(f"{ms(e['ts'] - start) / 1000:8.2f} s  {(e.get('args') or {}).get('state', '?')}")
+
+
+def parts(spans, instants, count, top):
+    """The frame times and the span times of `count` equal parts of the
+    trace. A span belongs to the part of its start. The span times are in
+    ms per second, so that parts with fewer frames compare."""
+    start = min(s["ts"] for s in spans)
+    end = max(s["ts"] + s["dur"] for s in spans)
+    step = (end - start) / count
+    part_of = lambda ts: min(count - 1, int((ts - start) / step)) if step > 0 else 0
+    seconds = step / 1e6
+
+    state = ["-"] * count
+    for e in sorted((e for e in instants if event_name(e) == "thermal"), key=lambda e: e["ts"]):
+        name = (e.get("args") or {}).get("state", "?")
+        for i in range(part_of(e["ts"]), count):
+            state[i] = name
+
+    frames = [[] for _ in range(count)]
+    totals = defaultdict(lambda: [0.0] * count)
+    for s in spans:
+        i = part_of(s["ts"])
+        if s["name"] == "frame":
+            frames[i].append(ms(s["dur"]))
+        key = s["name"]
+        if key == "gpu.op":
+            key = f"gpu.op {s['args'].get('kind', '?')}"
+        totals[key][i] += ms(s["dur"] - s["child"])
+
+    def median(values):
+        return f"{statistics.median(values):.1f}" if values else "-"
+
+    def p95(values):
+        return f"{sorted(values)[int(0.95 * (len(values) - 1))]:.1f}" if values else "-"
+
+    width = 10
+    row = lambda name, cells: print(f"{name:<28}" + "".join(f"{c:>{width}}" for c in cells))
+    row("part", [f"{i * seconds:.0f}-{(i + 1) * seconds:.0f} s" for i in range(count)])
+    row("thermal", state)
+    row("frames", [str(len(f)) for f in frames])
+    row("frame median ms", [median(f) for f in frames])
+    row("frame p95 ms", [p95(f) for f in frames])
+    row("frames over 33 ms", [str(sum(d > 33.4 for d in f)) for f in frames])
+    print(f"\nSelf time of each span, in ms per second of the part:\n")
+    ranked = sorted(totals.items(), key=lambda kv: -sum(kv[1]))[:top]
+    for name, cells in ranked:
+        row(name[:27], [f"{c / seconds:.1f}" if c else "-" for c in cells])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("trace")
     parser.add_argument("--top", type=int, default=40)
     parser.add_argument("--frames", type=int, default=8, help="the count of the longest frames")
+    parser.add_argument("--split", type=int, default=0, help="the count of equal parts to compare")
     args = parser.parse_args()
     events = load(args.trace)
     spans, instants, threads = spans_of(events)
@@ -175,10 +233,15 @@ def main():
     table(spans, threads, args.top)
     print("\n== Strokes\n")
     strokes(instants, min(s["ts"] for s in spans))
+    print("\n== Thermal state\n")
+    thermal(instants, min(s["ts"] for s in spans))
     print("\n== GPU\n")
     gpu(instants)
     print("\n== Longest frames\n")
     frames(spans, args.frames)
+    if args.split > 1:
+        print(f"\n== {args.split} parts\n")
+        parts(spans, instants, args.split, args.top)
 
 
 if __name__ == "__main__":

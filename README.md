@@ -207,12 +207,18 @@ A PR from a fork gets no secrets. CI then makes the archive with no signature an
 
 All builds have the same bundle ID, so a new build installs over the old one and keeps the app data. A TestFlight build stops after 90 days.
 
-The app writes a log to `vale-log.txt` in its Documents folder. The Files app shows the file under "On My iPad > Vale" or "On My iPhone > Vale". The log holds the warnings and the errors, the panics, the normal exit, the memory use, and the changes between the foreground and the background. If the app closes with no crash notice, send this file.
+The app writes a log to `vale-log.txt` in its Documents folder. The Files app shows the file under "On My iPad > Vale" or "On My iPhone > Vale". The log holds the warnings and the errors, the panics, the normal exit, the memory use, the changes of the thermal state, and the changes between the foreground and the background. If the app closes with no crash notice, send this file.
 
-To record a performance trace on the iPad, turn on "Debug" at the bottom of the toolbox, and tap "Start trace". Do the slow action, and then tap "Stop trace". The app writes the trace to `vale-trace-<time>.json` in the same folder as the log. The trace holds the time of each frame, of the brush work, of the saves and the undo steps, and of the GPU work. On the desktop, set `VALE_TRACE_DIR` to a folder to record a trace of the whole run. This command prints a summary of a trace:
+To record a performance trace on the iPad, turn on "Debug" at the bottom of the toolbox, and tap "Start trace". Do the slow action, and then tap "Stop trace". The app writes the trace to `vale-trace-<time>.json` in the same folder as the log. The trace holds the time of each frame, of the brush work, of the saves and the undo steps, and of the GPU work. It also holds the thermal state of the device. When the thermal state rises, iOS slows the device. On the desktop, set `VALE_TRACE_DIR` to a folder to record a trace of the whole run. This command prints a summary of a trace:
 
 ```sh
 scripts/trace-summary.py vale-trace-1764000000.json
+```
+
+To find out if the work grows during a long trace, or if the device slows because of heat, compare the parts of the trace. This command prints the frame times and the span times of four equal parts, side by side:
+
+```sh
+scripts/trace-summary.py vale-trace-1764000000.json --split 4
 ```
 
 You can also open the file in Perfetto, at ui.perfetto.dev.
