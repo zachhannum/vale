@@ -27,6 +27,11 @@ mod setup;
 mod backdrop;
 
 pub use backdrop::{BackdropHook, BackdropHooks, BackdropLevel, BackdropTarget};
+
+/// A hook that times the render passes of egui.
+mod pass_timer;
+
+pub use pass_timer::{PassTimer, PassTimers};
 pub use renderer::*;
 pub use setup::{
     EguiDisplayHandle, NativeAdapterSelectorMethod, WgpuSetup, WgpuSetupCreateNew,

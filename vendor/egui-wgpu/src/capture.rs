@@ -118,7 +118,7 @@ impl CaptureState {
         encoder: &mut wgpu::CommandEncoder,
     ) -> wgpu::Buffer {
         let buffer = self.copy_to_buffer(device, encoder);
-        self.blit_to_surface(output_frame, encoder);
+        self.blit_to_surface(output_frame, encoder, None);
         buffer
     }
 
@@ -161,10 +161,12 @@ impl CaptureState {
     }
 
     /// Draws the [`CaptureState`] texture onto the surface texture.
+    /// `timestamp_writes` times the render pass.
     pub fn blit_to_surface(
         &self,
         output_frame: &wgpu::SurfaceTexture,
         encoder: &mut wgpu::CommandEncoder,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         debug_assert_eq!(
             self.texture.size(),
@@ -185,7 +187,7 @@ impl CaptureState {
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
-            timestamp_writes: None,
+            timestamp_writes,
             multiview_mask: None,
         });
 

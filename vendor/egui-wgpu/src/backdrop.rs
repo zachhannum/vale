@@ -84,6 +84,7 @@ impl Renderer {
         profiling::function_scope!();
 
         let hook = self.callback_resources.get::<BackdropHooks>();
+        let timers = self.callback_resources.get::<crate::PassTimers>();
         let splits = if hook.is_some() {
             backdrop_splits(paint_jobs)
         } else {
@@ -97,7 +98,8 @@ impl Renderer {
             let end = splits.get(pass).copied().unwrap_or(paint_jobs.len());
             let first = pass == 0;
             let last = pass == splits.len();
-            let render_pass = begin_pass(encoder, target, first, last);
+            let timed = timers.and_then(|timers| timers.pass(device, "egui"));
+            let render_pass = begin_pass(encoder, target, first, last, timed.as_ref());
             self.render_jobs(
                 &mut render_pass.forget_lifetime(),
                 &paint_jobs[start..end],
@@ -151,6 +153,7 @@ fn begin_pass<'e>(
     target: &BackdropTarget<'_>,
     first: bool,
     last: bool,
+    timed: Option<&crate::pass_timer::TimedPass>,
 ) -> wgpu::RenderPass<'e> {
     let color_load = if first {
         target.load
@@ -196,7 +199,7 @@ fn begin_pass<'e>(
                 }),
             }
         }),
-        timestamp_writes: None,
+        timestamp_writes: timed.map(crate::pass_timer::TimedPass::writes),
         occlusion_query_set: None,
         multiview_mask: None,
     })
