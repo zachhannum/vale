@@ -887,7 +887,7 @@ fn selected_stop(ui: &mut egui::Ui, bands: &mut Bands, selected: &mut Option<usi
         let mut changed = ui.checkbox(&mut line.on, pad::raster::LINE).changed();
         let weight = number::stepper(pad::raster::LINE_WEIGHT, &mut line.weight)
             .range(StopLine::WEIGHTS)
-            .step(0.25)
+            .step(0.05)
             .suffix(" pt")
             .show(ui);
         changed |= weight.changed();

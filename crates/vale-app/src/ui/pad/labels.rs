@@ -236,11 +236,11 @@ pub const MIN_LENGTHS: (f64, f64) = (0.0, 1000.0);
 /// The smallest and the largest minimum area, in square points.
 pub const MIN_AREAS: (f64, f64) = (0.0, 10000.0);
 /// The thinnest and the widest leader line, in points.
-pub const LINE_WIDTHS: (f64, f64) = (0.25, 5.0);
+pub const LINE_WIDTHS: (f64, f64) = (0.1, 5.0);
 /// The shortest and the longest dash and gap of a leader line, in points.
 pub const DASHES: (f64, f64) = (0.5, 20.0);
 /// The thinnest and the widest halo of a leader line, in points on each side.
-pub const LINE_HALO_WIDTHS: (f64, f64) = (0.25, 5.0);
+pub const LINE_HALO_WIDTHS: (f64, f64) = (0.1, 5.0);
 /// The smallest and the largest end mark, in points.
 pub const END_SIZES: (f64, f64) = (1.0, 12.0);
 /// The smallest and the largest gap at each end of a leader line, in points.
@@ -1258,7 +1258,7 @@ fn leader_page(
             }
         }
         let width = Number::new(LINE_WIDTH, style.width, LINE_WIDTHS.0..=LINE_WIDTHS.1)
-            .step(0.25)
+            .step(0.05)
             .unit("pt")
             .stepper(ui, controls);
         if let Some(width) = width {
@@ -1309,7 +1309,7 @@ fn leader_page(
         }
         let (lo, hi) = LINE_HALO_WIDTHS;
         let width = Number::new(HALO_WIDTH, style.halo_width, lo..=hi)
-            .step(0.25)
+            .step(0.05)
             .unit("pt")
             .stepper(ui, controls);
         if let Some(width) = width {

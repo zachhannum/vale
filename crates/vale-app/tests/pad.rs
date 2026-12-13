@@ -8439,8 +8439,8 @@ fn the_card_of_several_bands_sets_each_band() {
 
     // The weight of the band of the card goes to each line.
     step(&mut h, LINE_WEIGHT, true);
-    assert_eq!(line(&h, index).weight, 2.25);
-    assert_eq!(line(&h, index + 1).weight, 2.25);
+    assert_eq!(line(&h, index).weight, 2.05);
+    assert_eq!(line(&h, index + 1).weight, 2.05);
     assert_eq!(line(&h, index).color, [200, 0, 0]);
 
     // The button removes the stop of each band.
@@ -8500,24 +8500,23 @@ fn the_card_of_a_stop_sets_its_line() {
     assert!(stop(&h).line.on);
     assert!(switch_is_on(&h, LINE));
 
-    // The weight goes in steps of a quarter point from a quarter point to
-    // 8 points.
+    // The weight goes in steps of 0.05 points from 0.1 points to 8 points.
     // A button is off at the end of the range.
-    for (up, end) in [(true, 8.0), (false, 0.25)] {
+    for (up, end) in [(true, 8.0), (false, 0.1)] {
         let button = format!("{} {LINE_WEIGHT}", if up { "Increase" } else { "Decrease" });
-        for _ in 0..40 {
+        for _ in 0..200 {
             if control(&h, &button).is_none() {
                 break;
             }
             let weight = stop(&h).line.weight;
             step(&mut h, LINE_WEIGHT, up);
-            assert_eq!((stop(&h).line.weight - weight).abs(), 0.25);
+            assert!(((stop(&h).line.weight - weight).abs() - 0.05).abs() < 1e-4);
         }
-        assert_eq!(stop(&h).line.weight, end);
+        assert!((stop(&h).line.weight - end).abs() < 1e-4);
     }
     // A typed weight takes the nearest step.
-    type_value(&mut h, LINE_WEIGHT, "2.4");
-    assert_eq!(stop(&h).line.weight, 2.5);
+    type_value(&mut h, LINE_WEIGHT, "2.43");
+    assert!((stop(&h).line.weight - 2.45).abs() < 1e-4);
     type_value(&mut h, LINE_WEIGHT, "0.25");
 
     // The row of the custom color opens its picker page. The page sets the

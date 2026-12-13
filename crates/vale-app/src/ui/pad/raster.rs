@@ -41,8 +41,8 @@ pub const LINE_SOURCE: &str = "Color";
 pub const FROM_FILL: &str = "From fill";
 pub const CUSTOM: &str = "Custom";
 pub const DARKEN: &str = "Line darken";
-/// The step of the weight slider, in points.
-const WEIGHT_STEP: f32 = 0.25;
+/// The step of the smoothing sizes, in points.
+const SIZE_STEP: f32 = 0.25;
 pub const REMOVE_STOP: &str = "Remove stop";
 /// The button of the card of more than one band that removes the lower
 /// stop of each band.
@@ -717,7 +717,7 @@ fn smoothing(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, i
     let size = |name: &'static str, label: &'static str, value: f32| {
         Number::new(name, f64::from(value), 0.0..=max)
             .label(label)
-            .step(f64::from(WEIGHT_STEP))
+            .step(f64::from(SIZE_STEP))
             .unit("pt")
     };
     if !height {
@@ -1396,7 +1396,7 @@ fn line_group(
     let range = f64::from(*range.start())..=f64::from(*range.end());
     let weight = Number::new(LINE_WEIGHT, f64::from(line.weight), range)
         .label("Weight")
-        .step(f64::from(WEIGHT_STEP))
+        .step(0.05)
         .unit("pt")
         .keypad_elsewhere()
         .stepper(ui, controls);

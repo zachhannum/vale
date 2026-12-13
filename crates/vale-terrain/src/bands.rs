@@ -54,7 +54,7 @@ pub struct StopLine {
 
 impl StopLine {
     /// The least and the largest weight, in points.
-    pub const WEIGHTS: std::ops::RangeInclusive<f32> = 0.25..=8.0;
+    pub const WEIGHTS: std::ops::RangeInclusive<f32> = 0.1..=8.0;
 }
 
 impl Default for StopLine {
