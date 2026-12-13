@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prints a summary of a trace file of Vale: the spans with the most time,
-the longest frames and their parts, the times of the GPU work, and the
-changes of the thermal state. With --split N, it also prints the frame
+the longest frames and their parts, the times of the GPU work, the GPU
+time of each pass, and the changes of the thermal state. With --split N, it also prints the frame
 times and the span times for N equal parts of the trace, side by side.
 
 Usage: scripts/trace-summary.py vale-trace-1764000000.json [--top 40] [--split 4]
@@ -72,6 +72,11 @@ def spans_of(events):
         elif ph == "i":
             instants.append(e)
     return spans, instants, threads
+
+
+def text(value):
+    """A text field of the trace, which can hold the quotes of its debug form."""
+    return str(value).strip('"') if value is not None else "?"
 
 
 def ms(us):
@@ -168,7 +173,42 @@ def thermal(instants, start):
     if not changes:
         print("No thermal state.")
     for e in changes:
-        print(f"{ms(e['ts'] - start) / 1000:8.2f} s  {(e.get('args') or {}).get('state', '?')}")
+        print(f"{ms(e['ts'] - start) / 1000:8.2f} s  {text((e.get('args') or {}).get('state'))}")
+
+
+def gpu_passes(instants, top):
+    """The GPU time of each pass, from the timestamp queries. A pass can
+    run more than one time in a frame, and its time is the sum."""
+    frames = [e.get("args") or {} for e in instants if event_name(e) == "gpu.frame"]
+    if not frames:
+        print("No GPU pass times. The GPU or the build has no timestamp queries.")
+        return
+    spans = [number(f.get("gpu_ms")) or 0.0 for f in frames]
+    sums = [number(f.get("sum_ms")) or 0.0 for f in frames]
+    bad = sum(int(number(f.get("bad")) or 0) for f in frames)
+    dropped = max(int(number(f.get("dropped")) or 0) for f in frames)
+    p = lambda v, q: sorted(v)[int(q * (len(v) - 1))]
+    print(
+        f"{len(frames)} frames: first to last pass median {p(spans, 0.5):.1f} ms, p95 {p(spans, 0.95):.1f} ms; "
+        f"sum of passes median {p(sums, 0.5):.1f} ms, p95 {p(sums, 0.95):.1f} ms; "
+        f"{bad} passes with no time, {dropped} passes not timed"
+    )
+    per = defaultdict(list)
+    counts = defaultdict(int)
+    for e in instants:
+        if event_name(e) != "gpu.pass":
+            continue
+        args = e.get("args") or {}
+        name = text(args.get("pass"))
+        per[name].append(number(args.get("gpu_ms")) or 0.0)
+        counts[name] += int(number(args.get("count")) or 1)
+    total = sum(sum(v) for v in per.values()) or 1.0
+    print(f"\n{'total ms':>10} {'share':>6} {'frames':>7} {'runs':>7} {'median':>8} {'p95':>8}  pass (ms per frame)")
+    for name, values in sorted(per.items(), key=lambda kv: -sum(kv[1]))[:top]:
+        print(
+            f"{sum(values):10.1f} {100 * sum(values) / total:5.1f}% {len(values):7d} {counts[name]:7d} "
+            f"{p(values, 0.5):8.2f} {p(values, 0.95):8.2f}  {name}"
+        )
 
 
 def parts(spans, instants, count, top):
@@ -181,11 +221,16 @@ def parts(spans, instants, count, top):
     part_of = lambda ts: min(count - 1, int((ts - start) / step)) if step > 0 else 0
     seconds = step / 1e6
 
-    state = ["-"] * count
+    # The states of each part, in order, as "nominal>fair" when the state
+    # changes in the part.
+    states = [[] for _ in range(count)]
     for e in sorted((e for e in instants if event_name(e) == "thermal"), key=lambda e: e["ts"]):
-        name = (e.get("args") or {}).get("state", "?")
-        for i in range(part_of(e["ts"]), count):
-            state[i] = name
+        name = text((e.get("args") or {}).get("state"))
+        first = part_of(e["ts"])
+        states[first].append(name)
+        for i in range(first + 1, count):
+            states[i] = [name]
+    state = [">".join(dict.fromkeys(s)) or "-" for s in states]
 
     frames = [[] for _ in range(count)]
     totals = defaultdict(lambda: [0.0] * count)
@@ -204,7 +249,7 @@ def parts(spans, instants, count, top):
     def p95(values):
         return f"{sorted(values)[int(0.95 * (len(values) - 1))]:.1f}" if values else "-"
 
-    width = 10
+    width = max([10] + [len(s) + 2 for s in state])
     row = lambda name, cells: print(f"{name:<28}" + "".join(f"{c:>{width}}" for c in cells))
     row("part", [f"{i * seconds:.0f}-{(i + 1) * seconds:.0f} s" for i in range(count)])
     row("thermal", state)
@@ -212,6 +257,21 @@ def parts(spans, instants, count, top):
     row("frame median ms", [median(f) for f in frames])
     row("frame p95 ms", [p95(f) for f in frames])
     row("frames over 33 ms", [str(sum(d > 33.4 for d in f)) for f in frames])
+    gpu_frames = [[] for _ in range(count)]
+    passes = defaultdict(lambda: [0.0] * count)
+    for e in instants:
+        args = e.get("args") or {}
+        if event_name(e) == "gpu.frame":
+            gpu_frames[part_of(e["ts"])].append(number(args.get("gpu_ms")) or 0.0)
+        elif event_name(e) == "gpu.pass":
+            passes[text(args.get("pass"))][part_of(e["ts"])] += number(args.get("gpu_ms")) or 0.0
+    if any(gpu_frames):
+        row("GPU frame median ms", [median(f) for f in gpu_frames])
+        row("GPU frame p95 ms", [p95(f) for f in gpu_frames])
+    if passes:
+        print(f"\nGPU time of each pass, in ms per second of the part:\n")
+        for name, cells in sorted(passes.items(), key=lambda kv: -sum(kv[1]))[:top]:
+            row(name[:27], [f"{c / seconds:.1f}" if c else "-" for c in cells])
     print(f"\nSelf time of each span, in ms per second of the part:\n")
     ranked = sorted(totals.items(), key=lambda kv: -sum(kv[1]))[:top]
     for name, cells in ranked:
@@ -237,6 +297,8 @@ def main():
     thermal(instants, min(s["ts"] for s in spans))
     print("\n== GPU\n")
     gpu(instants)
+    print("\n== GPU passes\n")
+    gpu_passes(instants, args.top)
     print("\n== Longest frames\n")
     frames(spans, args.frames)
     if args.split > 1:
