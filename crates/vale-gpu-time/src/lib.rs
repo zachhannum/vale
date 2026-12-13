@@ -4,6 +4,13 @@
 //! `Features::TIMESTAMP_QUERY`. It emits the events `gpu.pass` and `gpu.frame`
 //! at the INFO level. When the subscriber does not enable the target
 //! `vale_gpu_time`, a call costs one check.
+//!
+//! On a tiled GPU, a pass can begin before the pass before it ends, and then
+//! wait for it. The time of a pass is thus the time that it adds to the
+//! frame: from the end of the pass that ended before it, or from its begin
+//! if that is later, to its end. The times of a frame add up to the time
+//! that the GPU worked on the frame. The whole time from the begin to the
+//! end is `whole_ms`.
 
 use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -245,6 +252,7 @@ fn emit(summary: &Summary, frame: u64, dropped: u32) {
         tracing::info!(
             pass = pass.name,
             gpu_ms = pass.gpu_ms,
+            whole_ms = pass.whole_ms,
             count = pass.count,
             frame,
             "gpu.pass"
@@ -264,7 +272,10 @@ fn emit(summary: &Summary, frame: u64, dropped: u32) {
 #[derive(Debug, PartialEq)]
 struct PassSum {
     name: &'static str,
+    /// The time that the passes of the name add to the frame.
     gpu_ms: f64,
+    /// The time from the begin to the end of the passes of the name.
+    whole_ms: f64,
     count: u32,
 }
 
@@ -274,6 +285,8 @@ struct Summary {
     passes: Vec<PassSum>,
     /// From the first begin to the last end.
     span_ms: f64,
+    /// The sum of the times that the passes add. Less than `span_ms` when
+    /// the GPU waits between the passes.
     sum_ms: f64,
     passes_recorded: u32,
     /// Passes with no begin timestamp or an end before the begin.
@@ -284,36 +297,48 @@ struct Summary {
 /// Sums the time of each name. `stamps` has a begin and an end for each name.
 fn summarize(names: &[&'static str], stamps: &[u64], period: f32) -> Summary {
     let ms = |ticks: u64| ticks as f64 * f64::from(period) / 1e6;
-    let mut passes: Vec<PassSum> = Vec::new();
+    let mut good: Vec<(&'static str, u64, u64)> = Vec::new();
     let mut bad = 0;
-    let mut first = u64::MAX;
-    let mut last = 0;
-    let mut sum_ms = 0.0;
     for (&name, pair) in names.iter().zip(stamps.as_chunks::<2>().0) {
         let [begin, end] = *pair;
         if begin == 0 || end < begin {
             bad += 1;
-            continue;
+        } else {
+            good.push((name, begin, end));
         }
-        first = first.min(begin);
-        last = last.max(end);
-        let time = ms(end - begin);
-        sum_ms += time;
+    }
+    // In the order of the ends, each pass adds the time after the end of
+    // the pass before it.
+    good.sort_by_key(|&(_, begin, end)| (end, begin));
+    let mut passes: Vec<PassSum> = Vec::new();
+    let mut sum_ms = 0.0;
+    let mut previous = 0;
+    for &(name, begin, end) in &good {
+        let added = ms(end - begin.max(previous).min(end));
+        previous = end;
+        sum_ms += added;
         match passes.iter_mut().find(|p| p.name == name) {
             Some(p) => {
-                p.gpu_ms += time;
+                p.gpu_ms += added;
+                p.whole_ms += ms(end - begin);
                 p.count += 1;
             }
             None => passes.push(PassSum {
                 name,
-                gpu_ms: time,
+                gpu_ms: added,
+                whole_ms: ms(end - begin),
                 count: 1,
             }),
         }
     }
+    let first = good.iter().map(|g| g.1).min();
+    let last = good.iter().map(|g| g.2).max();
     Summary {
         passes,
-        span_ms: if last > first { ms(last - first) } else { 0.0 },
+        span_ms: match (first, last) {
+            (Some(first), Some(last)) => ms(last - first),
+            _ => 0.0,
+        },
         sum_ms,
         passes_recorded: names.len() as u32,
         bad,
@@ -330,7 +355,7 @@ mod tests {
         let stamps = [
             1000, 3000, // globe: 2000 ticks
             3000, 4000, // labels: 1000 ticks
-            5000, 9000, // globe: 4000 ticks
+            5000, 9000, // globe: 4000 ticks, after a gap of 1000
             0, 0, // clear: no timestamps
             9500, 9400, // late: end is before begin
         ];
@@ -344,6 +369,21 @@ mod tests {
         assert!(near(summary.sum_ms, 0.014));
         assert_eq!(summary.passes_recorded, 5);
         assert_eq!(summary.bad, 2);
+    }
+
+    #[test]
+    fn a_pass_that_waits_adds_only_the_time_after_the_pass_before_it() {
+        // The copy begins at once but waits for the frame until 8000.
+        let names = ["frame", "copy", "blur"];
+        let stamps = [1000, 8000, 1500, 9000, 8500, 9500];
+        let summary = summarize(&names, &stamps, 1.0);
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        let added: Vec<_> = summary.passes.iter().map(|p| p.gpu_ms).collect();
+        assert!(near(added[0], 0.007), "{added:?}");
+        assert!(near(added[1], 0.001), "{added:?}");
+        assert!(near(added[2], 0.0005), "{added:?}");
+        assert!(near(summary.passes[1].whole_ms, 0.0075));
+        assert!(near(summary.sum_ms, summary.span_ms));
     }
 
     #[test]

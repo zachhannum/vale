@@ -177,8 +177,9 @@ def thermal(instants, start):
 
 
 def gpu_passes(instants, top):
-    """The GPU time of each pass, from the timestamp queries. A pass can
-    run more than one time in a frame, and its time is the sum."""
+    """The GPU time of each pass, from the timestamp queries: the time that
+    the pass adds to the frame after the pass before it. A pass can run more
+    than one time in a frame, and its time is the sum."""
     frames = [e.get("args") or {} for e in instants if event_name(e) == "gpu.frame"]
     if not frames:
         print("No GPU pass times. The GPU or the build has no timestamp queries.")
@@ -190,7 +191,7 @@ def gpu_passes(instants, top):
     p = lambda v, q: sorted(v)[int(q * (len(v) - 1))]
     print(
         f"{len(frames)} frames: first to last pass median {p(spans, 0.5):.1f} ms, p95 {p(spans, 0.95):.1f} ms; "
-        f"sum of passes median {p(sums, 0.5):.1f} ms, p95 {p(sums, 0.95):.1f} ms; "
+        f"GPU work median {p(sums, 0.5):.1f} ms, p95 {p(sums, 0.95):.1f} ms; "
         f"{bad} passes with no time, {dropped} passes not timed"
     )
     per = defaultdict(list)
