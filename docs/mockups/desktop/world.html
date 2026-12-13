@@ -75,7 +75,7 @@ function selectScreen() {
 }
 /* The page of the Realms layer in the Layers panel: the back row, the rows of the layer, its style rules, and its fields. */
 function layerPage() {
-  const rule = (name, color) => `<div class="vrow"><span class="vl" style="display:flex;align-items:center;gap:8px"><i style="width:14px;height:14px;border-radius:3px;background:${color}"></i>${name}</span><span class="t3">${ic("right", "sm")}</span></div>`;
+  const rule = (name, color) => `<div class="vrow"><span class="vl" style="display:flex;align-items:center;gap:8px"><i style="width:14px;height:14px;border-radius:3px;background:${color}"></i>${name}</span><span class="vv t3">${ic("right", "sm")}</span></div>`;
   const left = `${LAYERS_STRIP.replace(/<span class="ib sm">.*<\/span><\/div>$/, "</div>")}
     <div class="dh"><span class="ib sm" style="transform:scaleX(-1)">${ic("right")}</span><b style="font-weight:600;padding-left:4px">Realms</b></div>
     <div class="group">${vrow("Name", "Realms")}${vrow("Type", "Polygons")}${vrow("Collections", "Political")}${vrow("Features", "9")}</div>
