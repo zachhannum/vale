@@ -1905,10 +1905,12 @@ const EGUI_BLEND: wgpu::BlendState = wgpu::BlendState {
 
 /// A pass of the vector shapes on `view`.
 fn vector_pass<'a>(
+    device: &wgpu::Device,
     encoder: &'a mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     load: wgpu::LoadOp<wgpu::Color>,
 ) -> wgpu::RenderPass<'a> {
+    let time = vale_gpu_time::pass(device, "vector");
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("vector"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1920,6 +1922,7 @@ fn vector_pass<'a>(
                 store: wgpu::StoreOp::Store,
             },
         })],
+        timestamp_writes: time.as_ref().map(|t| t.render()),
         ..Default::default()
     })
 }
@@ -2499,6 +2502,7 @@ impl Resources {
         let format = target.format;
         let mut load = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         // A group with no pass leaves an empty target.
+        let time = vale_gpu_time::pass(device, "group clear");
         drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("group"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2510,6 +2514,7 @@ impl Resources {
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            timestamp_writes: time.as_ref().map(|t| t.render()),
             ..Default::default()
         }));
         load = wgpu::LoadOp::Load;
@@ -2540,6 +2545,7 @@ impl Resources {
                     extent,
                 );
             }
+            let time = vale_gpu_time::pass(device, "group");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("group"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2551,6 +2557,7 @@ impl Resources {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: time.as_ref().map(|t| t.render()),
                 ..Default::default()
             });
             self.draw(&mut pass, &draw, group.target, &view, size);
@@ -2563,6 +2570,7 @@ impl Resources {
             if let Some(cover) = cover {
                 // The cover is 1 outside the holes.
                 drop(vector_pass(
+                    device,
                     encoder,
                     &cover,
                     wgpu::LoadOp::Clear(wgpu::Color::WHITE),
@@ -2712,7 +2720,7 @@ impl Resources {
             let (first, count, [x, y, w, h], alpha) = runs[i];
             if alpha >= 1.0 {
                 // The run of opaque meshes up to the next group.
-                let mut pass = vector_pass(encoder, layers, wgpu::LoadOp::Load);
+                let mut pass = vector_pass(device, encoder, layers, wgpu::LoadOp::Load);
                 pass.set_pipeline(&vector);
                 pass.set_bind_group(0, &bind, &[]);
                 pass.set_vertex_buffer(0, vertex_buffer.slice(..));
@@ -2731,7 +2739,7 @@ impl Resources {
                 continue;
             };
             let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-            let mut pass = vector_pass(encoder, scratch, clear);
+            let mut pass = vector_pass(device, encoder, scratch, clear);
             pass.set_pipeline(&vector);
             pass.set_bind_group(0, &bind, &[]);
             pass.set_vertex_buffer(0, vertex_buffer.slice(..));
@@ -2758,7 +2766,7 @@ impl Resources {
                     },
                 ],
             });
-            let mut pass = vector_pass(encoder, layers, wgpu::LoadOp::Load);
+            let mut pass = vector_pass(device, encoder, layers, wgpu::LoadOp::Load);
             pass.set_pipeline(&vector_group);
             pass.set_bind_group(0, &group_bind, &[]);
             pass.set_scissor_rect(x, y, w, h);
@@ -2845,7 +2853,16 @@ impl Resources {
         });
         let raw = raw.flatten();
         let into = raw.as_ref().unwrap_or(&out);
-        self.draw_cover(encoder, &draw, target, size, view, into, raw.is_some());
+        self.draw_cover(
+            device,
+            encoder,
+            &draw,
+            target,
+            size,
+            view,
+            into,
+            raw.is_some(),
+        );
         let (Some(_), Some(o)) = (
             &raw,
             self.targets
@@ -2855,6 +2872,7 @@ impl Resources {
             return;
         };
         for (i, into) in [&o.rows, &out].into_iter().enumerate() {
+            let time = vale_gpu_time::pass(device, "cover offset");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cover offset"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2866,6 +2884,7 @@ impl Resources {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: time.as_ref().map(|t| t.render()),
                 ..Default::default()
             });
             pass.set_viewport(0.0, 0.0, size[0] as f32, size[1] as f32, 0.0, 1.0);
@@ -2880,6 +2899,7 @@ impl Resources {
     #[allow(clippy::too_many_arguments)]
     fn draw_cover(
         &self,
+        device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         draw: &Draw,
         target: TargetId,
@@ -2889,6 +2909,7 @@ impl Resources {
         raw: bool,
     ) {
         let raw = usize::from(raw);
+        let time = vale_gpu_time::pass(device, "range cover");
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("range cover"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2900,6 +2921,7 @@ impl Resources {
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            timestamp_writes: time.as_ref().map(|t| t.render()),
             ..Default::default()
         });
         let Pass::Layer(layer) = draw.pass else {
