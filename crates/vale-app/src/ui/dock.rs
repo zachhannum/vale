@@ -3024,7 +3024,7 @@ fn leader_controls(ui: &mut egui::Ui, class: &mut vale_style::LabelClass) {
     }
     number::stepper(LINE_WIDTH, &mut l.width)
         .range(LINE_WIDTHS.0..=LINE_WIDTHS.1)
-        .step(0.25)
+        .step(0.05)
         .suffix(" pt")
         .show(ui);
     ui.horizontal(|ui| {
@@ -3050,7 +3050,7 @@ fn leader_controls(ui: &mut egui::Ui, class: &mut vale_style::LabelClass) {
         }
         number::stepper(HALO_WIDTH, &mut l.halo_width)
             .range(LINE_HALO_WIDTHS.0..=LINE_HALO_WIDTHS.1)
-            .step(0.25)
+            .step(0.05)
             .suffix(" pt")
             .show(ui);
     }
