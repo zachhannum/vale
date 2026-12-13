@@ -4288,6 +4288,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vale-gpu-time"
+version = "0.1.0"
+dependencies = [
+ "pollster 0.4.0",
+ "tracing",
+ "tracing-subscriber",
+ "wgpu",
+]
+
+[[package]]
 name = "vale-import"
 version = "0.1.0"
 dependencies = [
