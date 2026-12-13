@@ -67,7 +67,6 @@ enum Did {
     Nothing,
     Close,
     Create,
-    OpenNew,
 }
 
 impl WorldForm {
@@ -186,11 +185,10 @@ impl WorldForm {
 }
 
 /// Acts on what the user did, and keeps or closes the form.
-fn finish(state: &mut AppState, mut form: WorldForm, did: Did) {
+fn finish(state: &mut AppState, form: WorldForm, did: Did) {
     match did {
         Did::Close if form.required => {}
         Did::Close => return,
-        Did::OpenNew => form = WorldForm::new_world(),
         Did::Create => {
             let Some(world) = form.world() else {
                 state.world_form = Some(form);
@@ -207,113 +205,48 @@ fn finish(state: &mut AppState, mut form: WorldForm, did: Did) {
     state.world_form = Some(form);
 }
 
-/// The form in the desktop layout.
-pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
-    let Some(mut form) = state.world_form.take() else {
-        return;
-    };
-    let mut did = Did::Nothing;
-    let busy = state.globe.busy();
-    let modal = egui::Modal::new(egui::Id::new("world-form")).show(ctx, |ui| {
-        ui.set_width(300.0);
-        let new = form.mode == FormMode::New;
-        ui.heading(if new { NEW_TITLE } else { PROPERTIES_TITLE });
-        ui.add_space(6.0);
-        egui::Grid::new("world-form-grid")
-            .num_columns(2)
-            .spacing([10.0, 8.0])
-            .show(ui, |ui| {
-                ui.label(NAME);
-                ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(f32::INFINITY));
-                ui.end_row();
-
-                ui.label("Preset");
-                ui.horizontal(|ui| {
-                    let active = form.preset();
-                    for (index, (name, km)) in world::PRESETS.into_iter().enumerate() {
-                        if ui.selectable_label(active == Some(index), name).clicked() {
-                            form.set_radius_km(km);
-                        }
-                    }
-                });
-                ui.end_row();
-
-                ui.label(RADIUS);
-                ui.horizontal(|ui| {
-                    let edit = egui::TextEdit::singleline(&mut form.radius).desired_width(90.0);
-                    let edit = if form.radius_ok {
-                        edit
-                    } else {
-                        edit.text_color(ui.visuals().warn_fg_color)
-                    };
-                    if ui.add(edit).changed() {
-                        form.radius_changed();
-                    }
-                    ui.label(form.radius_unit());
-                });
-                ui.end_row();
-
-                ui.label("Units");
-                ui.horizontal(|ui| {
-                    for units in Units::ALL {
-                        let name = world::units_name(units);
-                        if ui.selectable_label(form.units == units, name).clicked() {
-                            form.set_units(units);
-                        }
-                    }
-                });
-                ui.end_row();
-                let locations = state.projects.available();
-                if new && locations.len() > 1 {
-                    ui.label(LOCATION);
-                    ui.horizontal(|ui| {
-                        let active = state.projects.choice();
-                        for location in locations {
-                            let name = location.label(false);
-                            if ui.selectable_label(active == location, name).clicked() {
-                                state.projects.set_choice(location);
-                            }
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
-        if let Some(note) = form.radius_note() {
-            ui.colored_label(ui.visuals().warn_fg_color, note);
-        }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if new {
-                let create = egui::Button::new(CREATE);
-                if ui
-                    .add_enabled(form.world().is_some() && !busy, create)
-                    .clicked()
-                {
-                    did = Did::Create;
-                }
-                if !form.required && ui.button("Cancel").clicked() {
-                    did = Did::Close;
-                }
-            } else {
-                if ui.button("Close").clicked() {
-                    did = Did::Close;
-                }
-                if ui.button(NEW_WORLD).clicked() {
-                    did = Did::OpenNew;
-                }
-            }
-        });
+/// The form as a sheet in the middle of the window, with its top at `top`.
+/// The desktop layout and the plain layout show it.
+pub fn window(ctx: &egui::Context, state: &mut AppState, top: f32) {
+    let screen = ctx.content_rect();
+    let mut controls = Controls::default();
+    sheet(ctx, state, &mut controls, screen, |width, height| {
+        let width = width.min(screen.width() - 2.0 * MARGIN);
+        let height = height.min(screen.bottom() - MARGIN - top);
+        Rect::from_min_size(
+            pos2(screen.center().x - width / 2.0, top),
+            vec2(width, height),
+        )
     });
-    if modal.should_close() && did == Did::Nothing {
-        did = Did::Close;
-    }
-    finish(state, form, did);
 }
 
 /// The form in the iPad layout: a card near the top of the screen, over a
-/// dark fill that takes each touch. The keyboard of the system then does
+/// clear layer that takes each touch. The keyboard of the system then does
 /// not cover the card.
 pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
+    sheet(ctx, state, controls, rects.screen, |width, height| {
+        // On a partially folded device, the form is in one part of the canvas.
+        let part = super::pad::geometry::canvas_part(rects.screen, rects.fold);
+        let bottom = rects.panel_bottom.min(part.bottom());
+        let width = width.min(part.width() - 2.0 * MARGIN);
+        let height = height.min(bottom - rects.bands.top - GAP);
+        let top = (rects.workspace.bottom() + GAP).min(bottom - height);
+        Rect::from_min_size(
+            pos2(part.center().x - width / 2.0, top),
+            vec2(width, height),
+        )
+    });
+}
+
+/// The form as a card over a clear layer that takes each touch on `screen`. `place` gives the
+/// place of the card from the width and the height that the card wants.
+pub fn sheet(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    controls: &mut Controls,
+    screen: Rect,
+    place: impl FnOnce(f32, f32) -> Rect,
+) {
     let Some(mut form) = state.world_form.take() else {
         return;
     };
@@ -331,20 +264,15 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
     // The row of the location is a fourth group.
     let locations = state.projects.available();
     let locations = if new { locations } else { Vec::new() };
+    let pad = state.layout == super::Layout::Pad;
     if !locations.is_empty() {
         height += GROUP_GAP + panel_row();
     }
-    let screen = rects.screen;
-    // On a partially folded device, the form is in one part of the canvas.
-    let part = super::pad::geometry::canvas_part(screen, rects.fold);
-    let bottom = rects.panel_bottom.min(part.bottom());
-    let width = WIDTH.min(part.width() - 2.0 * MARGIN);
-    let height = height.min(bottom - rects.bands.top - GAP);
-    let top = (rects.workspace.bottom() + GAP).min(bottom - height);
-    let rect = Rect::from_min_size(
-        pos2(part.center().x - width / 2.0, top),
-        vec2(width, height),
-    );
+    // The rows of the last frame give the height, because a control can be
+    // higher than a row at the density of the desktop.
+    let height_id = egui::Id::new(CARD).with("height");
+    let height = ctx.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(height);
+    let rect = place(WIDTH, height);
 
     // The form covers each other control.
     controls.clear();
@@ -398,7 +326,7 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
         }
         if !locations.is_empty() {
             ui.add_space(GROUP_GAP);
-            let names: Vec<&str> = locations.iter().map(|l| l.label(true)).collect();
+            let names: Vec<&str> = locations.iter().map(|l| l.label(pad)).collect();
             let active = locations.iter().position(|l| *l == state.projects.choice());
             if let Some(index) = widgets::choice_row(ui, controls, LOCATION, &names, active) {
                 state.projects.set_choice(locations[index]);
@@ -411,6 +339,10 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
                 did = Did::Create;
             }
         }
+        // A control can reach below the rect of its row.
+        let bottom = (controls.iter()).fold(ui.min_rect().bottom(), |b, c| b.max(c.rect.bottom()));
+        let used = bottom - rect.top() + BOTTOM;
+        ctx.data_mut(|d| d.insert_temp(height_id, used));
     });
     finish(state, form, did);
 }

@@ -115,7 +115,9 @@ fn run() -> anyhow::Result<u8> {
         }
         let world = &state.doc.project.world;
         state.world_form = args.world_form.map(|mode| WorldForm::open(mode, world));
-        if args.worlds_menu {
+        if args.worlds_menu && args.layout == vale_app::ui::Layout::Desktop {
+            state.desk.menu.toggle_world();
+        } else if args.worlds_menu {
             vale_app::ui::pad::toggle_worlds(&mut state);
         }
         state.pad.panels_menu = args.panels_menu;

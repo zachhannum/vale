@@ -276,9 +276,8 @@ fn fill_id() -> Id {
     Id::new("pad-motion-fill")
 }
 
-/// Tells `paint_exits` that a form shows over a dark fill in this frame.
-/// The pictures of the cards that close then paint in the middle order,
-/// below the fill.
+/// Tells `paint_exits` that a form shows in this frame. The pictures of the
+/// cards that close then paint in the middle order, below the form.
 pub fn under_fill(ctx: &egui::Context) {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| d.insert_temp(fill_id(), pass));

@@ -17,6 +17,8 @@ use crate::projects::{self, Entry, Locations};
 const PICTURE: f32 = 200.0;
 /// The space between two cards, in points.
 const GAP: f32 = 24.0;
+/// The top of the world form in the plain layout, below its tool bar.
+pub const PLAIN_TOP: f32 = 48.0;
 /// The space between the window and the list, in points.
 const MARGIN: i8 = 32;
 
@@ -273,7 +275,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         });
     });
     dialogs(ui, state);
-    world_form::desktop(ui.ctx(), state);
+    world_form::window(ui.ctx(), state, ui.ctx().content_rect().top() + PLAIN_TOP);
 }
 
 /// One project: the picture, the name, the date, and the buttons.

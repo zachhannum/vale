@@ -834,7 +834,7 @@ The chrome moves on springs, as iPadOS moves its controls. A spring moves a valu
 - The panes of the dock move to their new places and heights when a panel opens, closes, or folds. A new pane grows from a height of zero.
 - The sheet moves to its detent at the speed of the finger.
 - A menu, a flyout, or a popover grows from 90 percent of its size at its control, and it fades in. When it closes, it shrinks back to its control and fades out in about 0.2 seconds, with no bounce. The closing card is a picture of its last frame, and it takes no touch.
-- A form grows and fades in as a menu does, from the middle of its card, and it closes as a menu does. On a compact screen, the sheet of a form slides up from the bottom edge and slides down when it closes. The dark fill below a form fades in and out.
+- A form grows and fades in as a menu does, from the middle of its card, and it closes as a menu does. On a compact screen, the sheet of a form slides up from the bottom edge and slides down when it closes. A form does not dim the screen, and a touch outside it does nothing.
 - A button, a chip, a pill, or a tile shrinks to 96 percent of its size under a finger. A wide control shrinks by the same distance as a control of 160 points.
 - The thumb of a segmented control or a switch slides to the new choice.
 - While a finger holds the thumb of a segmented control, the thumb grows into a pill of clear glass. A drag to the side that starts on the thumb moves it, and at the end of the drag the choice below it becomes the choice. Clear glass, as on the knob of a held slider, keeps the colors of the canvas and has no blur. On the thumb, its rim is 0.4 times the radius of its corners, so its middle is flat and the labels below it stay easy to read. The track of a segmented control is glass too, with a light fill.
@@ -892,13 +892,13 @@ The desktop layout has the workspaces, the tools, and the panels of the iPad lay
 
 The canvas fills the window, and the rest of the UI is above it:
 
-- The title bar is clear. It holds the window buttons, the button of the left dock, the world menu, the switch between World and Atlas, and the button of the right dock. The world menu shows the name of the world and holds the commands of the world, for example "Export…" (⌘E).
+- The title bar is clear. It holds the window buttons, the button of the left dock, the world menu, the switch between World and Atlas, and the button of the right dock. The world menu shows the name of the world. It holds the commands of the worlds menu of the iPad, each with its key: the list of the worlds, "New world…" (⌘N), "World properties…" (⌘I), Save (⌘S), "All worlds" (⇧⌘O), "Open world…" (⌘O), and "Export…" (⌘E). "Open world…" opens a sheet with the list of the worlds.
 - The left dock holds the Layers panel. In the Atlas workspace, it holds the Pages panel.
 - In the Atlas workspace, the right dock holds the Frame panel. While the Frame panel is alone in its stack, its tabs Frame, Projection, Layers, and Labels are the tabs of the stack.
 - The right dock holds the panel of the active tool at the top. Below it is one panel with the tabs Style, Layer, and Attributes. Style is the panel of the style of the active layer. The lower panel folds while a brush is the tool, and it opens when you select a feature.
 - The attribute table opens in a bottom dock between the side docks. It has a tab for each vector layer, a filter field, and the switch between All and Selected.
 - The rail at the left edge of the canvas holds the tools.
-- The view control at the lower right of the canvas holds Globe or Flat, zoom out, and zoom in. In the Atlas workspace, it holds zoom out and zoom in.
+- The view control at the lower right of the canvas holds Globe or Flat, View, zoom out, and zoom in. View opens the View popover with the Graticule switch. In the flat view, the popover also holds Projection, Recenter, and "Reset view", as on the iPad. In the Atlas workspace, the view control holds zoom out and zoom in.
 
 The rail works as the tool column of the iPad. From the top, it holds the tool cells, a divider, the control cells of the active tool, the pinned sliders, a divider, undo, and redo. Undo and redo are on the rail because a pen user often has no keyboard. You can drag the rail by its edge to another edge of the canvas. At the top edge or the bottom edge, the pinned sliders lie flat.
 
@@ -914,14 +914,14 @@ The layout shows only the information that you need at the moment:
 - The eye of a layer shows on a hidden layer as a crossed eye, on the active layer, and on the row under the pointer.
 - The layer list has no feature counts and no search field.
 - The canvas has no readout of the position, no zoom percentage, and no scale bar.
-- The window shows no file size and no save state. Export is in the world menu.
+- The window shows no file size and no save state. Export is in the world menu. A save that fails shows a banner below the title bar.
 
 The look of the layout follows these rules:
 
 - The app has two themes. Stone is dark: a warm gray, with a sage accent. Fog is light: a warm off-white, with an ink accent.
 - The UI font is Instrument Sans, and numbers use its tabular figures. The names of realms and seas on the maps use Instrument Serif italic.
 - The controls are neutral. The accent marks only the active tool, a selection, and a switch that is on.
-- The docks are frosted glass with a dense tone, so they read as calm surfaces. The controls over the canvas are Liquid Glass, from the glass shader of `vale-shell`: the rail, the view control, the menus, and the popovers. In the Fog theme, the band of tone of the shader is about 0.82 + 0.14v, in place of 0.16 + 0.19v.
+- All the UI floats over the canvas, so all of it is Liquid Glass, from the glass shader of `vale-shell`, as on the iPad: the docks, the controls of the title bar, the rail, the view control, the menus, and the popovers. The controls at the left of the title bar share one capsule of glass, and the button of the right dock has its own. In the Fog theme, the band of tone of the shader is about 0.82 + 0.14v, in place of 0.16 + 0.19v.
 - The globe, the flat map, and the pages are opaque, so their colors stay true. The canvas runs under the docks and the title bar.
 - A slider is the slider of the iPad: a capsule track filled up to the value, with a round knob inside the track. The value is in a field at the right, and a click on the value lets you type. On the desktop, the track is 22 px high. On the rail, a slider stands up, with its value above the track and its name below it.
 
@@ -930,7 +930,7 @@ The corners are concentric, from the corner of the window inward. A surface insi
 - On macOS 26, a window with a toolbar has corners of about 26 points, so the app window has a toolbar. On Linux, the app draws its window with corners of 26 px. Windows rounds a window by about 8 px, so there the docks are rounder than the window.
 - The docks, the rail, the view control, the mode list, and the menus are 6 px from the window edges and from each other. Their radius is 20 px. The rail is 40 px wide and the view control is 40 px high, so their ends are half circles.
 - The groups in a dock are 8 px in, with a radius of 12 px.
-- Each control and each highlight is a capsule: tabs, rows of lists and tables, cells, fields, buttons, and menu items.
+- Each control and each highlight is a capsule: tabs, rows of lists and tables, cells, fields, buttons, and menu items. A menu has 6 px of padding, and its items are 28 px high, with 10 px of padding at the sides. The item under the pointer has a capsule highlight.
 - A container has the same inset on each side, so that the cells at its ends are concentric with it.
 - Only the paper and the thumbnails of pages have small corners.
 
@@ -938,7 +938,7 @@ These rules apply to the input and the commands:
 
 - Each tool and each action shows its name and its key in a tooltip, and the menus show the keys too.
 - The keys of the World tools are R for Raise, F for Lower, S for Smooth, E for Flatten, L for Line, P for Point, V for Select, A for Vertex, and H for Pan. B opens the panel of the brush. The keys of the Atlas tools are F for Frame, V for Select, A for Vertex, H for Pan, and T for Label. In both workspaces, M selects Measure. While Measure is on, Return closes the path, and Esc clears the path. While Select is on in the World workspace, Delete and Backspace delete the selection, and Esc clears it. While Select is on in the Atlas workspace and no frame is entered, Delete and Backspace delete the selected frame or item, and Esc clears the selected frame or item, and then the selected features. While a frame is entered, Esc exits the frame, and Delete and Backspace do nothing. While Vertex is on, Delete and Backspace delete the selected vertices, and Esc clears them. In a map frame of the Atlas workspace, ] and [ go to the next and the previous label, Return pins a label, and Delete hides it.
-- A form, for example "New world" or "Export", is a sheet of the window. A new feature shows in the Attributes tab, and the canvas takes the next click.
+- A form, for example "New world" or "Export", is a sheet of the window. As on the iPad, the sheet does not dim the window, and a click outside it does nothing. A new feature shows in the Attributes tab, and the canvas takes the next click.
 - The left mouse button and the pen paint. The middle button, the right button, or Space with the left button turns the globe, and the wheel zooms. The brush outline follows the pointer and a hovering pen.
 - On macOS, the menus are also in the menu bar of the system. On Windows and Linux, the menu button at the left of the title bar opens them, and the window buttons are at the right. The shortcuts use Ctrl in place of Command.
 

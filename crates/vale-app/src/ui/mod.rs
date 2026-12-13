@@ -2998,6 +2998,12 @@ impl AppState {
         self.open_world_now(&path, view);
     }
 
+    /// Marks the last save as failed, as a failed write does.
+    #[doc(hidden)]
+    pub fn fail_save(&mut self) {
+        self.save_failed = true;
+    }
+
     /// The state of the save, for the save mark. `None`: no project file is
     /// open.
     pub fn save_mark(&self, now: Instant) -> Option<SaveMark> {
@@ -5580,7 +5586,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
             }
         }
     });
-    world_form::desktop(ui.ctx(), state);
+    world_form::window(
+        ui.ctx(),
+        state,
+        ui.ctx().content_rect().top() + browser::PLAIN_TOP,
+    );
     raster_form::desktop(ui.ctx(), state);
     export_form::desktop(ui.ctx(), state);
     ramp_editor::window(ui.ctx(), state);

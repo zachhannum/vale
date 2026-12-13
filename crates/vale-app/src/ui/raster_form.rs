@@ -643,7 +643,7 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
 }
 
 /// The form in the iPad layout: a card near the top of the screen, over a
-/// dark fill that takes each touch. The keyboard of the system then does
+/// clear layer that takes each touch. The keyboard of the system then does
 /// not cover the card.
 pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
     let Some(mut form) = state.raster_form.take() else {

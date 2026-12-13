@@ -1112,7 +1112,12 @@ fn the_new_world_form_makes_a_world_from_a_preset() {
     );
     assert_eq!(form.preset(), Some(0));
 
-    h.get_by_label("Mars").click();
+    // The presets are marks on the slider of the radius.
+    h.state_mut()
+        .world_form
+        .as_mut()
+        .unwrap()
+        .set_radius_km(3389.5);
     h.run_steps(2);
     h.get_by_label("Miles").click();
     h.run_steps(2);
@@ -1165,7 +1170,7 @@ fn the_form_does_not_make_a_world_from_a_wrong_radius_or_an_empty_name() {
     h.get_by_label(CREATE).click();
     h.run_steps(2);
     assert!(h.state().actions.is_empty() && h.state().world_form.is_some());
-    h.get_by_label("Cancel").click();
+    h.get_by_label("Close New world").click();
     h.run_steps(2);
     assert!(h.state().world_form.is_none());
 }
@@ -1183,7 +1188,11 @@ fn the_properties_form_changes_the_radius_and_keeps_each_feature() {
         FormMode::Properties
     );
 
-    h.get_by_label("Moon").click();
+    h.state_mut()
+        .world_form
+        .as_mut()
+        .unwrap()
+        .set_radius_km(1737.4);
     h.run_steps(2);
     h.get_by_label("Miles").click();
     h.run_steps(3);
@@ -1202,7 +1211,7 @@ fn the_properties_form_changes_the_radius_and_keeps_each_feature() {
     form.name = "Luna".to_string();
     h.run_steps(2);
     assert_eq!(h.state().doc.project.world.name, "Luna");
-    h.get_by_label("Close").click();
+    h.get_by_label("Close World").click();
     h.run_steps(2);
     assert!(h.state().world_form.is_none());
     assert_eq!(h.state().doc.project.world.radius_km, 1737.4);

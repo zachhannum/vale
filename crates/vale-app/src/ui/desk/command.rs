@@ -7,7 +7,13 @@ use vale_terrain::Mode;
 use super::{Platform, Theme};
 use crate::globe::Tool as GlobeTool;
 use crate::ui::atlas::{self, AtlasTool, ItemKind};
-use crate::ui::{AppState, Workspace, export_form, pad};
+use crate::ui::world_form::{self, WorldForm};
+use crate::ui::{Action, AppState, Workspace, export_form, pad, panels};
+
+/// The name of the command that opens the list of the worlds.
+pub const OPEN_WORLD: &str = "Open world…";
+/// The name of the command that opens the properties of the world.
+pub const WORLD_PROPERTIES: &str = "World properties…";
 
 /// A tool that has a key.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -241,7 +247,12 @@ impl Shortcut {
 /// A command of the desktop layout.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    NewWorld,
+    WorldProperties,
+    Save,
     /// Shows the worlds on the start screen.
+    AllWorlds,
+    /// Opens the list of the worlds.
     OpenWorld,
     Export,
     Undo,
@@ -265,6 +276,8 @@ pub enum Command {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Item {
     Command(Command),
+    /// The worlds of the folder of the projects. The open world has a tick.
+    Worlds,
     Divider,
 }
 
@@ -294,7 +307,18 @@ impl Menu {
         use Command as C;
         let c = Item::Command;
         match self {
-            Menu::World => vec![c(C::OpenWorld), Item::Divider, c(C::Export)],
+            Menu::World => vec![
+                Item::Worlds,
+                c(C::NewWorld),
+                c(C::WorldProperties),
+                Item::Divider,
+                c(C::Save),
+                Item::Divider,
+                c(C::AllWorlds),
+                c(C::OpenWorld),
+                Item::Divider,
+                c(C::Export),
+            ],
             Menu::Edit => vec![
                 c(C::Undo),
                 c(C::Redo),
@@ -330,6 +354,10 @@ impl Menu {
 /// both workspaces are in it.
 pub fn all() -> Vec<Command> {
     let mut commands = vec![
+        Command::NewWorld,
+        Command::WorldProperties,
+        Command::Save,
+        Command::AllWorlds,
         Command::OpenWorld,
         Command::Export,
         Command::Undo,
@@ -355,7 +383,11 @@ impl Command {
     /// The name of the command in a menu or a tooltip.
     pub fn name(self) -> &'static str {
         match self {
-            Command::OpenWorld => "Open world…",
+            Command::NewWorld => world_form::NEW_WORLD,
+            Command::WorldProperties => WORLD_PROPERTIES,
+            Command::Save => pad::SAVE,
+            Command::AllWorlds => panels::ALL_WORLDS,
+            Command::OpenWorld => OPEN_WORLD,
             Command::Export => export_form::EXPORT,
             Command::Undo => "Undo",
             Command::Redo => "Redo",
@@ -387,6 +419,10 @@ impl Command {
     pub fn key(self) -> Option<Shortcut> {
         let s = Shortcut::command;
         Some(match self {
+            Command::NewWorld => s(Key::N),
+            Command::WorldProperties => s(Key::I),
+            Command::Save => s(Key::S),
+            Command::AllWorlds => s(Key::O).shift(),
             Command::OpenWorld => s(Key::O),
             Command::Export => s(Key::E),
             Command::Undo => s(Key::Z),
@@ -419,6 +455,8 @@ impl Command {
         let globe = &state.globe;
         let world = state.workspace == Workspace::Globe;
         match self {
+            Command::Save => state.session.is_some(),
+            Command::AllWorlds => state.projects.any(),
             Command::Undo => state.can_undo(),
             Command::Redo => state.can_redo(),
             Command::Delete => can_delete(state),
@@ -442,8 +480,23 @@ impl Command {
             return false;
         }
         match self {
+            Command::NewWorld => {
+                state.world_form = Some(WorldForm::new_world());
+            }
+            Command::WorldProperties => {
+                state.world_form = Some(WorldForm::properties(&state.doc.project.world));
+            }
+            Command::Save => {
+                state.actions.push(Action::Save);
+            }
+            Command::AllWorlds => {
+                state.actions.push(Action::ShowProjects);
+            }
             Command::OpenWorld => {
-                pad::toggle_worlds(state);
+                state
+                    .desk
+                    .menu
+                    .open_worlds(state.projects.paths(state.files.as_ref()));
             }
             Command::Export => {
                 state.export_form = Some(export_form::ExportForm::new(state));

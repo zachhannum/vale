@@ -943,14 +943,16 @@ pub fn text_row_as(
     resp
 }
 
-/// The corners of a card in `rect`. Each round corner of `radius` gets
-/// `theme::CARD_RADIUS`, or the largest corner of `radius` if that is more,
-/// up to half the short side, as the corners of Liquid Glass.
+/// The corners of a card in `rect`. Each round corner of `radius` gets the
+/// largest corner of `radius`, up to half the short side, as the corners of
+/// Liquid Glass. On the iPad, it gets at least `theme::CARD_RADIUS`.
 pub fn card_radius(rect: Rect, radius: CornerRadius) -> CornerRadius {
     let most = f32::from(radius.nw.max(radius.ne).max(radius.sw).max(radius.se));
-    let round = theme::CARD_RADIUS
-        .max(most)
-        .min(rect.width().min(rect.height()) / 2.0) as u8;
+    let least = match metrics::density() {
+        Density::Pad => theme::CARD_RADIUS,
+        Density::Desk => 0.0,
+    };
+    let round = least.max(most).min(rect.width().min(rect.height()) / 2.0) as u8;
     // A corner that is smaller than the largest corner keeps its radius.
     let pick = |corner: u8| match corner {
         0 => 0,
@@ -1138,11 +1140,10 @@ pub fn grow(ctx: &egui::Context, layer: egui::LayerId, origin: Pos2) -> Grow {
     }
 }
 
-/// A form card over a dark fill that takes each touch, in the foreground.
-/// The card grows from its middle and fades in, and a `sheet` slides up
-/// from the bottom edge of `screen`. The fill fades in. After the form
-/// closes, the card shrinks and fades out, or the sheet slides down, and
-/// the fill fades out.
+/// A form card in the foreground, over a clear layer that takes each touch
+/// outside the card. The card grows from its middle and fades in, and a
+/// `sheet` slides up from the bottom edge of `screen`. After the form
+/// closes, the card shrinks and fades out, or the sheet slides down.
 #[allow(clippy::too_many_arguments)]
 pub fn form_card(
     ctx: &egui::Context,
@@ -1156,11 +1157,9 @@ pub fn form_card(
     let order = egui::Order::Foreground;
     let scrim_id = egui::Id::new(id).with("scrim");
     let scrim = egui::LayerId::new(order, scrim_id);
-    let shade = motion::appear_on(ctx, scrim_id.with("appear"), motion::SNAPPY).clamp(0.0, 1.0);
     motion::under_fill(ctx);
-    // The fill covers the whole screen, also the safe area.
+    // The layer covers the whole screen, also the safe area.
     let whole = ctx.viewport_rect().union(screen);
-    motion::keep_with(ctx, scrim, whole.min, motion::Exit::Fade);
     egui::Area::new(scrim_id)
         .order(order)
         .fixed_pos(whole.min)
@@ -1168,10 +1167,7 @@ pub fn form_card(
         .constrain(false)
         .fade_in(false)
         .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(whole.size(), Sense::click_and_drag());
-            ui.multiply_opacity(shade);
-            ui.painter()
-                .rect_filled(rect, 0.0, Color32::from_black_alpha(120));
+            ui.allocate_exact_size(whole.size(), Sense::click_and_drag());
         });
     let layer = egui::LayerId::new(order, egui::Id::new(id));
     let grow = if sheet {
@@ -1199,9 +1195,11 @@ pub fn form_card(
         None,
         add_contents,
     );
-    // The dark fill is above the chrome, and the card is above the fill.
+    // The layer that takes the touches is above the chrome. The card is its
+    // sublayer, so the card is just above it, also if a layer with the name
+    // of the card showed before.
     ctx.move_to_top(scrim);
-    ctx.move_to_top(layer);
+    ctx.set_sublayer(scrim, layer);
 }
 
 /// A `card` that a capsule joins with a smooth outline when the cards are

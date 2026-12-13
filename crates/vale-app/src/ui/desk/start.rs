@@ -241,7 +241,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     keys(&ctx, state);
     menu(&ctx, state);
     browser::dialogs(ui, state);
-    world_form::desktop(&ctx, state);
+    world_form::window(&ctx, state, ctx.content_rect().top() + TITLE_BAR + MARGIN);
 }
 
 /// A row that the pointer can click, with its name for the tests.
