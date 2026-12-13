@@ -421,11 +421,27 @@ impl egui_wgpu::BackdropHook for Hook {
         let targets = state.targets.as_ref().expect("set above");
         let from_frame = shared.bind(device, 0, frame, frame);
         let steps = [
-            (&pipelines.copy, &from_frame, &targets.sharp),
-            (&pipelines.blur, &targets.passes[0], &targets.copy[1]),
-            (&pipelines.blur, &targets.passes[1], &targets.copy[0]),
+            (
+                "backdrop copy",
+                &pipelines.copy,
+                &from_frame,
+                &targets.sharp,
+            ),
+            (
+                "backdrop blur",
+                &pipelines.blur,
+                &targets.passes[0],
+                &targets.copy[1],
+            ),
+            (
+                "backdrop blur",
+                &pipelines.blur,
+                &targets.passes[1],
+                &targets.copy[0],
+            ),
         ];
-        for (pipeline, bind_group, view) in steps {
+        for (name, pipeline, bind_group, view) in steps {
+            let time = vale_gpu_time::pass(device, name);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("backdrop"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -437,6 +453,7 @@ impl egui_wgpu::BackdropHook for Hook {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: time.as_ref().map(|t| t.render()),
                 ..Default::default()
             });
             pass.set_pipeline(pipeline);
