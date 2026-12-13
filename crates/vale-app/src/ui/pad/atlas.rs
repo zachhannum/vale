@@ -1191,64 +1191,21 @@ pub(super) fn head(state: &mut AppState, panel: Panel) -> Option<Head> {
     Some(head)
 }
 
-/// `tabs` with a name for each tab that differs from its label. Each item is
-/// a name, a label, and the enabled state.
+/// A segmented control that fills the width of the panel, with a name for
+/// each choice that differs from its label. Each item is a name, a label,
+/// and the enabled state.
 pub(crate) fn named_tabs(
     ui: &mut egui::Ui,
     controls: &mut Controls,
     items: &[(&str, &str, bool)],
     active: usize,
 ) -> Option<usize> {
-    let (row, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), TOUCH + 2.0 * PAD),
-        egui::Sense::hover(),
-    );
-    let (track, thumb) = widgets::menu_track_radius(row, PAD + 2.0);
-    ui.painter().rect_filled(row, track, theme::track());
-    let ctx = ui.ctx().clone();
-    let widths: Vec<f32> = items
-        .iter()
-        .map(|(_, label, _)| text_width(&ctx, label) + 2.0 * TAB_PAD)
-        .collect();
-    let room = row.width() - 2.0 * PAD;
-    let rest = room - widths.iter().sum::<f32>();
-    let n = items.len() as f32;
-    // In a row that is too narrow, the tabs shrink in proportion.
-    let shrink = (room / (room - rest)).min(1.0);
-    let mut left = row.left() + PAD;
-    let mut chosen = None;
-    for (index, &(name, label, enabled)) in items.iter().enumerate() {
-        let width = widths[index] * shrink + rest.max(0.0) / n;
-        let rect = Rect::from_min_size(pos2(left, row.top() + PAD), vec2(width, TOUCH));
-        left += width;
-        let resp = widgets::tap_area(ui, controls, rect, name, enabled);
-        let on = index == active;
-        if on || resp.is_pointer_button_down_on() {
-            ui.painter()
-                .rect_filled(rect.shrink(2.0), thumb, theme::raise());
-        }
-        let color = if on {
-            theme::text_color()
-        } else {
-            theme::mute()
-        };
-        let color = if enabled {
-            color
-        } else {
-            color.gamma_multiply(theme::OFF)
-        };
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            theme::body(),
-            color,
-        );
-        if resp.clicked() && !on {
-            chosen = Some(index);
-        }
-    }
-    chosen
+    let names: Vec<&str> = items.iter().map(|&(name, _, _)| name).collect();
+    let labels: Vec<&str> = items.iter().map(|&(_, label, _)| label).collect();
+    let (field, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), TOUCH), egui::Sense::hover());
+    let enabled = |i: usize| items[i].2;
+    widgets::segmented_named_at(ui, controls, field, &labels, &names, Some(active), enabled)
 }
 
 fn frame_tab(
