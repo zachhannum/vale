@@ -166,22 +166,26 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id
         return;
     };
     ui.spacing_mut().item_spacing.y = 0.0;
-    let valid = edit.range().is_some();
-    let unit = Some(HEIGHT_UNIT);
-    for (name, label, text) in [
-        (LOWEST_FIELD, LOWEST, &mut edit.min),
-        (HIGHEST_FIELD, HIGHEST, &mut edit.max),
-    ] {
-        widgets::text_field(ui, controls, name, label, unit, text, valid);
-    }
-    let range = edit.range();
-    let step = range.map_or_else(|| "–".to_string(), level_step_text);
-    widgets::value_row(ui, LEVEL_STEP, &step);
-    ui.add_space(10.0);
-    let active = usize::from(edit.mode == RangeMode::Stretch);
-    if let Some(index) = widgets::segmented(ui, controls, &MODES, Some(active), true) {
-        edit.mode = [RangeMode::Keep, RangeMode::Stretch][index];
-    }
+    widgets::section(ui, None, |ui| {
+        let valid = edit.range().is_some();
+        let unit = Some(HEIGHT_UNIT);
+        for (name, label, text) in [
+            (LOWEST_FIELD, LOWEST, &mut edit.min),
+            (HIGHEST_FIELD, HIGHEST, &mut edit.max),
+        ] {
+            widgets::text_field(ui, controls, name, label, unit, text, valid);
+        }
+        let range = edit.range();
+        let step = range.map_or_else(|| "–".to_string(), level_step_text);
+        widgets::value_row(ui, LEVEL_STEP, &step);
+        ui.add_space(10.0);
+        let active = usize::from(edit.mode == RangeMode::Stretch);
+        if let Some(index) = widgets::segmented(ui, controls, &MODES, Some(active), true) {
+            edit.mode = [RangeMode::Keep, RangeMode::Stretch][index];
+        }
+        ui.add_space(8.0);
+    });
+    ui.add_space(12.0);
     let view = view(state, &mut edit);
     if view.range.is_some() && view.too_large && !view.same {
         warning(ui, TOO_LARGE);

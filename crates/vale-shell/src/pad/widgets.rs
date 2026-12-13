@@ -126,6 +126,92 @@ pub fn group_break(ui: &mut egui::Ui) {
     }
 }
 
+/// The height of the heading of a section.
+pub const HEADING: f32 = 40.0;
+
+/// The width that a section card adds at each side of the rows, into the
+/// margin of the panel.
+pub const SECTION_OUT: f32 = 10.0;
+
+/// The inset of the rows from the side of the rows of a panel, in a
+/// section card.
+pub const SECTION_IN: f32 = 2.0;
+
+/// The inset of the rows from the top and the bottom of a section card.
+const SECTION_PAD: f32 = 4.0;
+
+/// The space above a section with no heading.
+const SECTION_GAP: f32 = 12.0;
+
+/// The heading of a section of a panel. On the iPad, it is short muted
+/// capitals, in line with the labels of the rows of the card below it.
+pub fn heading(ui: &mut egui::Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADING), Sense::hover());
+    let (at, text, font, color) = match metrics::density() {
+        Density::Pad => (
+            pos2(rect.left() + SECTION_IN, rect.bottom() - 8.0),
+            text.to_uppercase(),
+            theme::semibold(ui.ctx(), 13.0),
+            theme::mute(),
+        ),
+        Density::Desk => (
+            pos2(rect.left(), rect.bottom() - 8.0),
+            text.to_owned(),
+            theme::title(),
+            theme::text_color(),
+        ),
+    };
+    ui.painter()
+        .text(at, Align2::LEFT_BOTTOM, text, font, color);
+}
+
+/// The fill of a section card.
+pub fn section_fill() -> Color32 {
+    match theme::palette().is_dark() {
+        true => Color32::from_white_alpha(9),
+        false => Color32::from_black_alpha(9),
+    }
+}
+
+/// A section of a panel: a heading, if it has a `title`, and the rows that
+/// `add` draws. On the iPad, the rows are on a card that extends into the
+/// margin of the panel. The desktop layout groups the rows in its own cards.
+pub fn section<R>(
+    ui: &mut egui::Ui,
+    title: Option<&str>,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    if metrics::density() == Density::Desk {
+        group_break(ui);
+        if let Some(title) = title {
+            heading(ui, title);
+        }
+        return add(ui);
+    }
+    match title {
+        Some(title) => heading(ui, title),
+        None => ui.add_space(SECTION_GAP),
+    }
+    let card_slot = ui.painter().add(egui::Shape::Noop);
+    let top = ui.cursor().min;
+    let width = ui.available_width();
+    let size = vec2(width - 2.0 * SECTION_IN, f32::INFINITY);
+    let max = Rect::from_min_size(top + vec2(SECTION_IN, SECTION_PAD), size);
+    let inner = ui.scope_builder(egui::UiBuilder::new().max_rect(max), |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        add(ui)
+    });
+    let bottom = inner.response.rect.bottom() + SECTION_PAD;
+    let card = Rect::from_min_max(
+        pos2(top.x - SECTION_OUT, top.y),
+        pos2(top.x + width + SECTION_OUT, bottom),
+    );
+    let fill = egui::Shape::rect_filled(card, CornerRadius::same(14), section_fill());
+    ui.painter().set(card_slot, fill);
+    ui.advance_cursor_after_rect(Rect::from_min_max(top, pos2(top.x + width, bottom)));
+    inner.inner
+}
+
 /// Allocates a row of a panel the width of `ui`, and adds it to the groups.
 pub fn row_rect(ui: &mut egui::Ui) -> (Rect, Response) {
     row_rect_of(ui, panel_row())
@@ -416,11 +502,15 @@ pub fn icon_button_at(
     resp
 }
 
+/// The least width of a segment with this label: the label with its padding
+/// at each side, and at least a touch target.
+pub fn label_segment_width(ui: &egui::Ui, label: &str) -> f32 {
+    (text_width(ui, label, theme::body()) + 2.0 * SEGMENT_PAD).max(touch())
+}
+
 /// The width of a segmented list with these labels.
 pub fn segments_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
-    let widths = labels
-        .iter()
-        .map(|label| (text_width(ui, label, theme::body()) + 2.0 * SEGMENT_PAD).max(touch()));
+    let widths = labels.iter().map(|label| label_segment_width(ui, label));
     widths.sum::<f32>() + 2.0 * PAD
 }
 

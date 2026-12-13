@@ -396,6 +396,9 @@ pub const NEW_SECTION: &str = "New";
 pub const IMPORT_SECTION: &str = "Import";
 /// The height of a heading of the menu of the new layers.
 const MENU_HEADING: f32 = 28.0;
+
+/// The section of the import and the export of a raster layer.
+pub const FILE: &str = "File";
 /// The rows of the menu of the new vector layers.
 const NEW_LAYERS: [(&str, GeometryKind); 3] = [
     ("Lines", GeometryKind::Line),
@@ -476,6 +479,10 @@ pub enum Page {
     Ramps,
     Stops,
     Hillshade,
+    /// The smoothing of a raster layer.
+    Smoothing,
+    /// The rivers of a height layer.
+    Rivers,
     Blend,
     /// The elevation range of a height layer.
     Range,
@@ -2377,6 +2384,8 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
                 Page::Ramps
                 | Page::Stops
                 | Page::Hillshade
+                | Page::Smoothing
+                | Page::Rivers
                 | Page::Blend
                 | Page::Range
                 | Page::RampLabels(_),
@@ -2461,6 +2470,12 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         }
         (Panel::Layers, Some(LayerRef::Raster(_))) if page == Some(Page::Hillshade) => {
             ("pad-hillshade", raster::HILLSHADE, Some(name))
+        }
+        (Panel::Layers, Some(LayerRef::Raster(_))) if page == Some(Page::Smoothing) => {
+            ("pad-smoothing", raster::SMOOTHING, Some(name))
+        }
+        (Panel::Layers, Some(LayerRef::Raster(_))) if page == Some(Page::Rivers) => {
+            ("pad-rivers", raster::RIVERS, Some(name))
         }
         (Panel::Layers, Some(LayerRef::Raster(_))) if page == Some(Page::Blend) => {
             ("pad-blend", raster::BLEND, Some(name))
@@ -2814,6 +2829,8 @@ pub(super) fn panel_body(
             Some(Page::Hillshade) => {
                 raster::hillshade_body(ui, state, controls, id);
             }
+            Some(Page::Smoothing) => raster::smoothing_body(ui, state, controls, id),
+            Some(Page::Rivers) => raster::rivers_body(ui, state, controls, id),
             Some(Page::Blend) => raster::blend_body(ui, state, controls, id),
             Some(Page::Range) => height_range::body(ui, state, controls, id),
             _ => raster_body(ui, state, controls, id),
@@ -4559,54 +4576,60 @@ fn vector_part(
     let features = layer.features.len().to_string();
     ui.spacing_mut().item_spacing.y = 0.0;
     if part.layer() {
-        let of = LayerRef::Vector(id);
-        let mut text = match state.pad.name.take() {
-            Some((layer, text)) if layer == of => text,
-            _ => name.clone(),
-        };
-        let valid = !text.trim().is_empty();
-        let field = widgets::text_field(ui, controls, LAYER_NAME, "Name", None, &mut text, valid);
-        if field.changed() {
-            state.doc.rename_layer(id, &text);
-        } else if !field.has_focus() {
-            // The field shows the name again after an undo and after a blank text.
-            text = name;
-        }
-        state.pad.name = Some((of, text));
-        widgets::value_row(ui, "Type", kind);
-        collection::open_row(ui, state, controls, id);
-        if crate::ui::budget::too_large(ui.ctx(), id) {
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(crate::ui::budget::TOO_LARGE_ABOUT).color(theme::warn()));
-            ui.add_space(8.0);
-        }
-        if state.is_stale_output(id) {
-            use crate::ui::polygonize::{RUN_AGAIN, STALE_LAYER};
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(STALE_LAYER).color(theme::mute()));
-            ui.add_space(8.0);
-            if widgets::button_row(ui, controls, RUN_AGAIN, state.can_polygonize()).clicked() {
-                let old = state.doc.layer(id).map(|l| l.name.clone());
-                state.run_polygonize_again();
-                // The panel shows the new layer of the same name.
-                let outputs = state.polygonize_outputs();
-                let named = |o: &&LayerId| state.doc.layer(**o).map(|l| l.name.clone()) == old;
-                let same = outputs.iter().find(named);
-                if let Some(&new) = same.or(outputs.last()) {
-                    state.pad.layer = Some(LayerRef::Vector(new));
-                }
+        widgets::section(ui, None, |ui| {
+            let of = LayerRef::Vector(id);
+            let mut text = match state.pad.name.take() {
+                Some((layer, text)) if layer == of => text,
+                _ => name.clone(),
+            };
+            let valid = !text.trim().is_empty();
+            let field =
+                widgets::text_field(ui, controls, LAYER_NAME, "Name", None, &mut text, valid);
+            if field.changed() {
+                state.doc.rename_layer(id, &text);
+            } else if !field.has_focus() {
+                // The field shows the name again after an undo and after a blank text.
+                text = name;
             }
-            ui.add_space(8.0);
-        }
-        if widgets::open_row(ui, controls, table::FEATURES, &features).clicked() {
-            state.open_table(id);
-        }
+            state.pad.name = Some((of, text));
+            widgets::value_row(ui, "Type", kind);
+            collection::open_row(ui, state, controls, id);
+            if crate::ui::budget::too_large(ui.ctx(), id) {
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(crate::ui::budget::TOO_LARGE_ABOUT).color(theme::warn()),
+                );
+                ui.add_space(8.0);
+            }
+            if state.is_stale_output(id) {
+                use crate::ui::polygonize::{RUN_AGAIN, STALE_LAYER};
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(STALE_LAYER).color(theme::mute()));
+                ui.add_space(8.0);
+                if widgets::button_row(ui, controls, RUN_AGAIN, state.can_polygonize()).clicked() {
+                    let old = state.doc.layer(id).map(|l| l.name.clone());
+                    state.run_polygonize_again();
+                    // The panel shows the new layer of the same name.
+                    let outputs = state.polygonize_outputs();
+                    let named = |o: &&LayerId| state.doc.layer(**o).map(|l| l.name.clone()) == old;
+                    let same = outputs.iter().find(named);
+                    if let Some(&new) = same.or(outputs.last()) {
+                        state.pad.layer = Some(LayerRef::Vector(new));
+                    }
+                }
+                ui.add_space(8.0);
+            }
+            if widgets::open_row(ui, controls, table::FEATURES, &features).clicked() {
+                state.open_table(id);
+            }
+        });
     }
     if part.style() {
         let current = vale_style::scale_denominator(
             state.doc.project.world.radius_km * 1000.0 / state.globe.radius(),
         );
         rules::section(ui, state, controls, id, current);
+        ui.add_space(12.0);
         copy_style::open_row(ui, state, controls);
         if kind != "Polygons" {
             fonts::section(ui, state, controls, id);
@@ -4738,40 +4761,50 @@ fn raster_part(
     ui.spacing_mut().item_spacing.y = 0.0;
     if part.layer() {
         let of = LayerRef::Raster(id);
-        let mut text = match state.pad.name.take() {
-            Some((layer, text)) if layer == of => text,
-            _ => name.clone(),
-        };
-        let valid = !text.trim().is_empty();
-        let field = widgets::text_field(ui, controls, LAYER_NAME, "Name", None, &mut text, valid);
-        if field.changed() {
-            state.rename_raster(id, &text);
-        } else if !field.has_focus() {
-            // The field shows the name again after an undo and after a blank text.
-            text = name;
-        }
-        state.pad.name = Some((of, text));
-        raster::unit_row(ui, state, controls, id);
-        if height {
-            height_range::open_row(ui, state, controls, id);
-        } else {
-            widgets::value_row(ui, "Values", &range);
-        }
-        widgets::value_row(ui, "Pixel size", &pixel_size);
-        if let Some(layer) = layer {
-            collection::open_row(ui, state, controls, layer);
-        }
-        let number = percent(OPACITY, f64::from(opacity)).label("Opacity");
-        if let Some(opacity) = number.slider(ui, controls) {
-            state.set_raster_opacity(id, opacity as f32);
-        }
-        if height {
-            import_row(ui, state, controls, Some(id));
-        }
-        export_row(ui, state, controls, id);
+        widgets::section(ui, None, |ui| {
+            let mut text = match state.pad.name.take() {
+                Some((layer, text)) if layer == of => text,
+                _ => name.clone(),
+            };
+            let valid = !text.trim().is_empty();
+            let field =
+                widgets::text_field(ui, controls, LAYER_NAME, "Name", None, &mut text, valid);
+            if field.changed() {
+                state.rename_raster(id, &text);
+            } else if !field.has_focus() {
+                // The field shows the name again after an undo and after a blank text.
+                text = name.clone();
+            }
+            state.pad.name = Some((of, text));
+            raster::unit_row(ui, state, controls, id);
+            if height {
+                height_range::open_row(ui, state, controls, id);
+            } else {
+                widgets::value_row(ui, "Values", &range);
+            }
+            widgets::value_row(ui, "Pixel size", &pixel_size);
+            if let Some(layer) = layer {
+                collection::open_row(ui, state, controls, layer);
+            }
+            let number = percent(OPACITY, f64::from(opacity)).label("Opacity");
+            if let Some(opacity) = number.slider(ui, controls) {
+                state.set_raster_opacity(id, opacity as f32);
+            }
+        });
     }
     if part.style() {
         raster::style(ui, state, controls, id, None);
+    }
+    if part.layer() {
+        widgets::section(ui, Some(FILE), |ui| {
+            if height {
+                import_row(ui, state, controls, Some(id));
+            }
+            export_row(ui, state, controls, id);
+        });
+    }
+    if part.style() {
+        ui.add_space(12.0);
         copy_style::open_row(ui, state, controls);
     }
 }
@@ -4790,30 +4823,33 @@ fn image_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, 
     };
     ui.spacing_mut().item_spacing.y = 0.0;
 
-    let of = LayerRef::Image(id);
-    let mut text = match state.pad.name.take() {
-        Some((layer, text)) if layer == of => text,
-        _ => name.clone(),
-    };
-    let valid = !text.trim().is_empty();
-    let field = widgets::text_field(ui, controls, LAYER_NAME, "Name", None, &mut text, valid);
-    if field.changed() {
-        state.doc.rename_layer(layer, &text);
-    } else if !field.has_focus() {
-        // The field shows the name again after an undo and after a blank text.
-        text = name;
-    }
-    state.pad.name = Some((of, text));
-    widgets::value_row(ui, "Size", &size);
-    collection::open_row(ui, state, controls, layer);
-    let number = percent(OPACITY, f64::from(opacity)).label("Opacity");
-    if let Some(opacity) = number.slider(ui, controls) {
-        state.set_image_opacity(id, opacity as f32);
-    }
-    let label = super::elevation::blend_label(blend);
-    if widgets::open_row(ui, controls, raster::BLEND, label).clicked() {
-        state.pad.page = Some(Page::Blend);
-    }
+    widgets::section(ui, None, |ui| {
+        let of = LayerRef::Image(id);
+        let mut text = match state.pad.name.take() {
+            Some((layer, text)) if layer == of => text,
+            _ => name.clone(),
+        };
+        let valid = !text.trim().is_empty();
+        let field = widgets::text_field(ui, controls, LAYER_NAME, "Name", None, &mut text, valid);
+        if field.changed() {
+            state.doc.rename_layer(layer, &text);
+        } else if !field.has_focus() {
+            // The field shows the name again after an undo and after a blank text.
+            text = name;
+        }
+        state.pad.name = Some((of, text));
+        widgets::value_row(ui, "Size", &size);
+        collection::open_row(ui, state, controls, layer);
+        let number = percent(OPACITY, f64::from(opacity)).label("Opacity");
+        if let Some(opacity) = number.slider(ui, controls) {
+            state.set_image_opacity(id, opacity as f32);
+        }
+        let label = super::elevation::blend_label(blend);
+        if widgets::open_row(ui, controls, raster::BLEND, label).clicked() {
+            state.pad.page = Some(Page::Blend);
+        }
+    });
+    ui.add_space(12.0);
     copy_style::open_row(ui, state, controls);
     image_note(ui, state, Some(id));
 }

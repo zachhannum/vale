@@ -8,9 +8,10 @@ use vale_style::expr::{Expr, field_ref};
 
 use super::Page;
 use super::number::Number;
-use super::raster::{heading, note, ramp_row};
+use super::raster::{note, ramp_row};
 use super::rules::{CIRCLE_SIZES, WIDTHS};
 use super::value;
+use super::widgets::heading;
 use super::widgets::{self, Controls};
 use crate::classify::{self, Method, Step};
 use crate::ramps::Ramp;
@@ -118,14 +119,24 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id
 
     let differ = kind == GeometryKind::Polygon;
     if differ {
-        ui.add_space(8.0);
-        widgets::switch_row(
-            ui,
-            controls,
-            NEIGHBORS_DIFFER,
-            NEIGHBORS_DIFFER,
-            &mut draft.neighbors,
-        );
+        widgets::section(ui, None, |ui| {
+            widgets::switch_row(
+                ui,
+                controls,
+                NEIGHBORS_DIFFER,
+                NEIGHBORS_DIFFER,
+                &mut draft.neighbors,
+            );
+            if draft.neighbors {
+                let (min, max) = classify::COLORS;
+                let count = Number::new(COLOR_COUNT, draft.colors as f64, min as f64..=max as f64)
+                    .step(1.0)
+                    .stepper(ui, controls);
+                if let Some(count) = count {
+                    draft.colors = (count.round() as usize).clamp(min, max);
+                }
+            }
+        });
     }
     let neighbors = draft.neighbors && differ;
     if neighbors {
@@ -186,21 +197,23 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id
     let number = matches!(values, Some(Values::Numbers(..)));
 
     if number {
-        heading(ui, METHOD);
-        let labels: Vec<&str> = Method::ALL.iter().map(|m| m.label()).collect();
-        let method = draft.method.unwrap_or(Method::Quantiles);
-        let at = Method::ALL.iter().position(|m| *m == method).unwrap_or(0);
-        if let Some(chosen) = widgets::chips(ui, controls, &labels, at) {
-            draft.method = Some(Method::ALL[chosen]);
-        }
-        ui.add_space(8.0);
-        let (min, max) = classify::CLASSES;
-        let count = Number::new(CLASS_COUNT, draft.classes as f64, min as f64..=max as f64)
-            .step(1.0)
-            .stepper(ui, controls);
-        if let Some(count) = count {
-            draft.classes = (count.round() as usize).clamp(min, max);
-        }
+        widgets::section(ui, Some(METHOD), |ui| {
+            let labels: Vec<&str> = Method::ALL.iter().map(|m| m.label()).collect();
+            let method = draft.method.unwrap_or(Method::Quantiles);
+            let at = Method::ALL.iter().position(|m| *m == method).unwrap_or(0);
+            ui.add_space(6.0);
+            if let Some(chosen) = widgets::chips(ui, controls, &labels, at) {
+                draft.method = Some(Method::ALL[chosen]);
+            }
+            ui.add_space(8.0);
+            let (min, max) = classify::CLASSES;
+            let count = Number::new(CLASS_COUNT, draft.classes as f64, min as f64..=max as f64)
+                .step(1.0)
+                .stepper(ui, controls);
+            if let Some(count) = count {
+                draft.classes = (count.round() as usize).clamp(min, max);
+            }
+        });
     }
 
     let list = state.ramps.list();
@@ -209,33 +222,28 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id
         .filter(|r| *r < list.len())
         .unwrap_or_else(|| default_ramp(list, !number));
     draft.shown = ramp;
-    heading(ui, COLOR_RAMP);
-    if let Some(r) = list.get(ramp)
-        && ramp_row(ui, controls, &r.name, &r.colors, false).clicked()
-    {
-        state.pad.page = Some(Page::Ramps);
-    }
-    ui.add_space(8.0);
-    widgets::switch_row(ui, controls, REVERSE, REVERSE, &mut draft.reverse);
+    ramp_section(ui, state, controls, ramp, &mut draft.reverse);
 
     if number {
         let (switch, names, range) = match kind {
             GeometryKind::Point => (VARY_SIZE, [FROM, TO], CIRCLE_SIZES),
             _ => (VARY_WIDTH, [FROM, TO], WIDTHS),
         };
-        widgets::switch_row(ui, controls, switch, switch, &mut draft.step);
-        if draft.step {
-            for (name, value) in names.into_iter().zip([&mut draft.first, &mut draft.last]) {
-                let changed = Number::new(name, *value, range.0..=range.1)
-                    .nice()
-                    .step(0.05)
-                    .unit("pt")
-                    .stepper(ui, controls);
-                if let Some(v) = changed {
-                    *value = v;
+        widgets::section(ui, None, |ui| {
+            widgets::switch_row(ui, controls, switch, switch, &mut draft.step);
+            if draft.step {
+                for (name, value) in names.into_iter().zip([&mut draft.first, &mut draft.last]) {
+                    let changed = Number::new(name, *value, range.0..=range.1)
+                        .nice()
+                        .step(0.05)
+                        .unit("pt")
+                        .stepper(ui, controls);
+                    if let Some(v) = changed {
+                        *value = v;
+                    }
                 }
             }
-        }
+        });
     }
 
     // The classes of the values.
@@ -266,7 +274,7 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id
             .filter(|c| c.value.as_deref().is_some_and(|v| r.labeled(v).is_some()))
             .count()
     });
-    ui.add_space(8.0);
+    ui.add_space(12.0);
     match &values {
         Some(Values::Bad) | None => {}
         Some(_) if classes.is_empty() => note(ui, NO_VALUES),
@@ -304,29 +312,14 @@ fn neighbors_body(
     id: LayerId,
     mut draft: Draft,
 ) {
-    ui.add_space(8.0);
-    let (min, max) = classify::COLORS;
-    let count = Number::new(COLOR_COUNT, draft.colors as f64, min as f64..=max as f64)
-        .step(1.0)
-        .stepper(ui, controls);
-    if let Some(count) = count {
-        draft.colors = (count.round() as usize).clamp(min, max);
-    }
     let list = state.ramps.list();
     let ramp = draft
         .ramp
         .filter(|r| *r < list.len())
         .unwrap_or_else(|| default_ramp(list, true));
     draft.shown = ramp;
-    heading(ui, COLOR_RAMP);
-    if let Some(r) = list.get(ramp)
-        && ramp_row(ui, controls, &r.name, &r.colors, false).clicked()
-    {
-        state.pad.page = Some(Page::Ramps);
-    }
-    ui.add_space(8.0);
-    widgets::switch_row(ui, controls, REVERSE, REVERSE, &mut draft.reverse);
-    ui.add_space(8.0);
+    ramp_section(ui, state, controls, ramp, &mut draft.reverse);
+    ui.add_space(12.0);
     let field = state
         .doc
         .layer(id)
@@ -348,6 +341,26 @@ fn neighbors_body(
         }
     }
     state.pad.rules.classify = draft;
+}
+
+/// The Color ramp section: the row of ramp `ramp` of the library, which
+/// opens the page of the ramps, and the Reverse colors switch.
+fn ramp_section(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    ramp: usize,
+    reverse: &mut bool,
+) {
+    widgets::section(ui, Some(COLOR_RAMP), |ui| {
+        if let Some(r) = state.ramps.list().get(ramp)
+            && ramp_row(ui, controls, &r.name, &r.colors, false).clicked()
+        {
+            state.pad.page = Some(Page::Ramps);
+        }
+        ui.add_space(8.0);
+        widgets::switch_row(ui, controls, REVERSE, REVERSE, reverse);
+    });
 }
 
 /// The note above the button when neighbors differ.

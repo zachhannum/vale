@@ -577,6 +577,22 @@ fn inset_pad_with(state: AppState, size: (f32, f32)) -> Pad {
     h
 }
 
+/// Opens the page of a line feature of the selected frame with a tap on
+/// its row in the Lines and grids section. The switch of the page has the
+/// name of the row.
+fn open_feature(h: &mut Pad, name: &str) {
+    scroll_to(h, name);
+    tap(h, name);
+    assert!(h.state().atlas.feature.is_some(), "{name}");
+}
+
+/// An inset pad with the page of a line feature of the inset open.
+fn feature_pad(size: (f32, f32), name: &str) -> Pad {
+    let mut h = inset_pad(size);
+    open_feature(&mut h, name);
+    h
+}
+
 fn handle(h: &Pad, which: Handle) -> Pos2 {
     let handles = &h.state().atlas.handles;
     let found = handles.iter().find(|(handle, _)| *handle == which);
@@ -2736,7 +2752,7 @@ fn strokes(h: &mut Pad, index: usize, rgba: [u8; 4], line: f64) -> usize {
 
 #[test]
 fn a_hand_set_interval_stays_through_a_zoom() {
-    let mut h = inset_pad(BOARDS[0]);
+    let mut h = feature_pad(BOARDS[0], GRATICULE);
     assert_eq!(frame(&h, 1).graticule.interval, None);
     scroll_to(&mut h, &field(INTERVAL));
     step(&mut h, INTERVAL, false);
@@ -2772,6 +2788,7 @@ fn the_interval_stepper_goes_to_the_previous_interval_and_back() {
         .position(|v| *v >= drawn * (1.0 - 1e-9))
         .unwrap();
     assert!(i > 0, "{drawn}");
+    open_feature(&mut h, GRATICULE);
     scroll_to(&mut h, &field(INTERVAL));
     step(&mut h, INTERVAL, false);
     assert_eq!(frame(&h, 1).graticule.interval, Some(INTERVALS[i - 1]));
@@ -2795,6 +2812,7 @@ fn two_frames_of_one_map_have_their_own_graticule() {
         .map = main;
     h.run_steps(2);
     let first = frame(&h, 0).graticule;
+    open_feature(&mut h, GRATICULE);
     scroll_to(&mut h, GRATICULE_COLOR);
     tap(&mut h, GRATICULE_COLOR);
     let shade = format!("{GRATICULE_COLOR} shade");
@@ -2837,7 +2855,7 @@ fn no_color_row_opens_a_picker_between_its_rows() {
         assert!(control(h, color).is_some(), "{color}");
     };
     for size in [BOARDS[0], BOARDS[3]] {
-        let mut h = inset_pad(size);
+        let mut h = feature_pad(size, GRATICULE);
         scroll_to(&mut h, GRATICULE_COLOR);
         let width = field(GRATICULE_WIDTH);
         check(
@@ -2856,13 +2874,107 @@ fn no_color_row_opens_a_picker_between_its_rows() {
     }
 }
 
+/// The value that an open row shows at its right, "On" or "Off".
+fn on_off(h: &Pad, name: &str) -> Option<String> {
+    let row = control(h, name)?;
+    let texts = frame_texts(h).into_iter();
+    texts
+        .filter(|(t, r)| (t == "On" || t == "Off") && row.contains(r.center()))
+        .map(|(t, _)| t)
+        .next()
+}
+
+#[test]
+fn each_row_of_lines_and_grids_opens_the_page_of_its_feature() {
+    use vale_app::ui::atlas::FrameFeature;
+    // The name of the row, the feature, and whether the feature is on.
+    type Feature = (&'static str, FrameFeature, fn(&FrameRecord) -> bool);
+    let features: [Feature; 5] = [
+        (GRATICULE, FrameFeature::Graticule, |f| f.graticule.on),
+        (NEATLINE, FrameFeature::Neatline, |f| f.neatline.on),
+        (WORLD_OUTLINE, FrameFeature::WorldOutline, |f| {
+            f.world_outline.on
+        }),
+        (BORDER, FrameFeature::Border, |f| f.border.on),
+        (REFERENCE_GRID, FrameFeature::ReferenceGrid, |f| {
+            f.border.grid
+        }),
+    ];
+    let back = format!("Back to {PROPERTIES}");
+    for size in [BOARDS[0], BOARDS[3]] {
+        let mut h = inset_pad(size);
+        let id = frame(&h, 1).id;
+        for (name, feature, on) in features {
+            let what = format!("{size:?}: {name}");
+            let text = |on: bool| Some(if on { "On" } else { "Off" }.to_owned());
+            scroll_to(&mut h, name);
+            let before = on(&frame(&h, 1));
+            assert_eq!(on_off(&h, name), text(before), "{what}");
+            tap(&mut h, name);
+            assert_eq!(h.state().atlas.feature, Some((id, feature)), "{what}");
+            assert!(control(&h, &back).is_some(), "{what}");
+            // The switch of the page has the name of the row.
+            tap(&mut h, name);
+            assert_eq!(on(&frame(&h, 1)), !before, "{what}");
+            tap(&mut h, name);
+            assert_eq!(on(&frame(&h, 1)), before, "{what}");
+            tap(&mut h, name);
+            assert_eq!(on(&frame(&h, 1)), !before, "{what}");
+            tap(&mut h, &back);
+            assert_eq!(h.state().atlas.feature, None, "{what}");
+            scroll_to(&mut h, name);
+            assert_eq!(on_off(&h, name), text(!before), "{what}");
+        }
+    }
+}
+
+#[test]
+fn the_rotation_row_shows_the_angle_and_opens_the_page_of_the_dial() {
+    use vale_app::ui::atlas::FrameFeature;
+    use vale_app::ui::pad::atlas::ROTATION;
+    let back = format!("Back to {PROPERTIES}");
+    for size in [BOARDS[0], BOARDS[3]] {
+        let mut h = inset_pad(size);
+        let id = frame(&h, 1).id;
+        scroll_to(&mut h, ROTATION);
+        // The Properties tab has a row and no dial, so a drag that scrolls
+        // the tab does not turn the frame.
+        let row = control(&h, ROTATION).unwrap();
+        assert!(row.height() < 80.0, "{size:?}: {row:?}");
+        let angle = |h: &Pad| format!("{:.0}°", frame(h, 1).rotation);
+        let shows = |h: &Pad, text: &str| {
+            let row = control(h, ROTATION).unwrap();
+            frame_texts(h)
+                .iter()
+                .any(|(t, r)| t == text && row.contains(r.center()))
+        };
+        assert!(shows(&h, &angle(&h)), "{size:?}");
+        tap(&mut h, ROTATION);
+        assert_eq!(h.state().atlas.feature, Some((id, FrameFeature::Rotation)));
+        let dial = control(&h, ROTATION).unwrap();
+        assert!(dial.height() >= 100.0, "{size:?}: {dial:?}");
+        let before = frame(&h, 1).rotation;
+        let from = pos2(dial.center().x, dial.top() + 12.0);
+        drag(
+            &mut h,
+            from,
+            pos2(dial.right() - 12.0, dial.center().y),
+            Input::Finger,
+        );
+        assert_ne!(frame(&h, 1).rotation, before, "{size:?}");
+        tap(&mut h, &back);
+        assert_eq!(h.state().atlas.feature, None, "{size:?}");
+        scroll_to(&mut h, ROTATION);
+        assert!(shows(&h, &angle(&h)), "{size:?}");
+    }
+}
+
 #[test]
 fn the_graticule_controls_work_with_a_finger() {
     let hue = format!("{GRATICULE_COLOR} hue");
     let shade = format!("{GRATICULE_COLOR} shade");
     for size in BOARDS {
-        let mut h = inset_pad(size);
-        scroll_to(&mut h, GRATICULE);
+        let mut h = feature_pad(size, GRATICULE);
         tap(&mut h, GRATICULE);
         assert!(!frame(&h, 1).graticule.on, "{size:?}");
         assert!(control(&h, &field(INTERVAL)).is_none(), "{size:?}");
@@ -2939,7 +3051,7 @@ fn the_graticule_controls_work_with_a_finger() {
         tap(&mut h, SHOW_LABELS);
         assert!(!frame(&h, 1).graticule.parallels.on, "{size:?}");
         assert!(control(&h, &value_of(EDGE_OFFSET)).is_none(), "{size:?}");
-        tap(&mut h, &format!("Back to {PROPERTIES}"));
+        tap(&mut h, &format!("Back to {GRATICULE}"));
         assert!(control(&h, SETS[0].0).is_none(), "{size:?}");
         scroll_to(&mut h, EDGE_LABELS);
     }
@@ -3009,6 +3121,7 @@ fn two_frames_of_one_map_have_their_own_neatline() {
     h.run_steps(2);
     let first = frame(&h, 0).neatline;
     let shade = format!("{NEATLINE_COLOR} shade");
+    open_feature(&mut h, NEATLINE);
     scroll_to(&mut h, NEATLINE_COLOR);
     tap(&mut h, NEATLINE_COLOR);
     scroll_to(&mut h, &shade);
@@ -3035,8 +3148,7 @@ fn the_neatline_controls_work_with_a_finger() {
     let hue = format!("{NEATLINE_COLOR} hue");
     let shade = format!("{NEATLINE_COLOR} shade");
     for size in BOARDS {
-        let mut h = inset_pad(size);
-        scroll_to(&mut h, NEATLINE);
+        let mut h = feature_pad(size, NEATLINE);
         assert!(frame(&h, 1).neatline.on, "{size:?}");
         check_controls(&h, "neatline");
         tap(&mut h, NEATLINE);
@@ -3077,7 +3189,7 @@ fn the_world_outline_controls_turn_it_off_and_set_its_width() {
     let first = frame(&h, 1).world_outline;
     assert!(first.on);
     assert!(strokes(&mut h, 1, first.color, first.width) > 0);
-    scroll_to(&mut h, WORLD_OUTLINE);
+    open_feature(&mut h, WORLD_OUTLINE);
     check_controls(&h, "world outline");
     tap(&mut h, WORLD_OUTLINE);
     assert!(!frame(&h, 1).world_outline.on);
@@ -3157,8 +3269,7 @@ fn the_panel_of_the_page_sets_the_paper_color_with_a_finger() {
 
 #[test]
 fn a_typed_border_distance_is_set_and_clamped() {
-    let mut h = inset_pad(BOARDS[0]);
-    scroll_to(&mut h, BORDER);
+    let mut h = feature_pad(BOARDS[0], BORDER);
     tap(&mut h, BORDER);
     scroll_to(&mut h, &field(BORDER_DISTANCE));
     type_value(&mut h, BORDER_DISTANCE, "12.4");
@@ -3174,8 +3285,7 @@ fn the_border_and_grid_controls_work_with_a_finger() {
     use vale_app::ui::pad::grid_labels::{GRID_LABELS, SIZE as GRID_SIZE};
     use vale_store::BorderStyle;
     for size in BOARDS {
-        let mut h = inset_pad(size);
-        scroll_to(&mut h, BORDER);
+        let mut h = feature_pad(size, BORDER);
         assert!(!frame(&h, 1).border.on, "{size:?}");
         assert!(control(&h, &field(BORDER_WIDTH)).is_none(), "{size:?}");
         tap(&mut h, BORDER);
@@ -3257,7 +3367,8 @@ fn the_border_and_grid_controls_work_with_a_finger() {
         check_controls(&h, "border stroke");
         close_picker(&mut h);
 
-        scroll_to(&mut h, REFERENCE_GRID);
+        tap(&mut h, &format!("Back to {PROPERTIES}"));
+        open_feature(&mut h, REFERENCE_GRID);
         assert!(control(&h, GRID_LABELS).is_none(), "{size:?}");
         tap(&mut h, REFERENCE_GRID);
         assert!(frame(&h, 1).border.grid, "{size:?}");
@@ -3279,12 +3390,15 @@ fn the_border_and_grid_controls_work_with_a_finger() {
 
         // The grid turns off with the border, and the border turns on with
         // the grid.
+        tap(&mut h, &format!("Back to {REFERENCE_GRID}"));
+        assert_eq!(h.state().atlas.grid, None, "{size:?}");
         tap(&mut h, &format!("Back to {PROPERTIES}"));
-        scroll_up_to(&mut h, BORDER);
+        open_feature(&mut h, BORDER);
         tap(&mut h, BORDER);
         let b = &frame(&h, 1).border;
         assert!(!b.on && !b.grid, "{size:?}");
-        scroll_to(&mut h, REFERENCE_GRID);
+        tap(&mut h, &format!("Back to {PROPERTIES}"));
+        open_feature(&mut h, REFERENCE_GRID);
         tap(&mut h, REFERENCE_GRID);
         let b = &frame(&h, 1).border;
         assert!(b.on && b.grid, "{size:?}");

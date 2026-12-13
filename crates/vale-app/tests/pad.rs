@@ -2084,6 +2084,7 @@ fn the_height_panel_asks_for_a_heightmap_file() {
         tap(&mut h, "Open Height");
         check_controls(&h, &format!("{size:?}"));
         assert!(h.state().actions.is_empty());
+        scroll_to(&mut h, IMPORT_HEIGHTMAP);
         tap(&mut h, IMPORT_HEIGHTMAP);
         let actions = &h.state().actions;
         assert_eq!(actions, &[Action::ImportHeightmapDialog], "{size:?}");
@@ -2124,6 +2125,7 @@ fn the_import_row_is_off_while_an_import_runs() {
     let mut h = painted_pad(BOARDS[0]);
     open_panel(&mut h, "Layers");
     tap(&mut h, "Open Height");
+    scroll_to(&mut h, IMPORT_HEIGHTMAP);
     assert!(control(&h, IMPORT_HEIGHTMAP).is_some());
     // The worker gives one face in each frame.
     h.state_mut().globe.start_import(path);
@@ -2140,6 +2142,7 @@ fn the_import_row_is_off_while_an_import_runs() {
         h.step();
     }
     h.run_steps(2);
+    scroll_to(&mut h, IMPORT_HEIGHTMAP);
     assert!(control(&h, IMPORT_HEIGHTMAP).is_some());
     assert!(h.query_by_label_contains("Imported pad-busy.png").is_some());
     assert!(!h.state().import_note.as_ref().unwrap().warning);
@@ -7358,6 +7361,14 @@ fn open_height(h: &mut Pad) -> RasterId {
     h.state().doc.project.rasters()[0].id
 }
 
+/// Opens the page of an effect of the open raster layer with a tap on its
+/// row in the Effects section.
+fn open_effect(h: &mut Pad, name: &str, page: Page) {
+    scroll_to(h, name);
+    tap(h, name);
+    assert_eq!(h.state().pad.page, Some(page), "{name}");
+}
+
 #[test]
 fn the_panel_of_a_raster_layer_fits_the_ipad_layout() {
     use vale_app::ui::pad::raster::{
@@ -10068,7 +10079,7 @@ fn a_polygon_stroke_is_one_feature_that_undo_removes() {
 }
 
 #[test]
-fn the_style_section_has_the_smoothing_and_the_minimum_feature_size() {
+fn the_smoothing_page_has_the_switch_and_the_minimum_feature_sizes() {
     use vale_app::ui::pad::raster::{BLEND_DEPTH, FEATURE_SIZE, LAND_SIZE, SEA_SIZE, SMOOTHING};
     for size in BOARDS {
         let what = format!("{size:?}");
@@ -10076,6 +10087,7 @@ fn the_style_section_has_the_smoothing_and_the_minimum_feature_size() {
         let height = open_height(&mut h);
         let smoothing = |h: &Pad| h.state().doc.project.raster(height).unwrap().smoothing;
         assert!(smoothing(&h).on, "{what}");
+        open_effect(&mut h, SMOOTHING, Page::Smoothing);
         let stepper = format!("Increase {BLEND_DEPTH}");
         for name in [SMOOTHING, LAND_SIZE, SEA_SIZE, &stepper] {
             scroll_to(&mut h, name);
@@ -10109,8 +10121,8 @@ fn the_style_section_has_the_smoothing_and_the_minimum_feature_size() {
 }
 
 #[test]
-fn the_style_section_of_another_raster_layer_has_one_feature_size() {
-    use vale_app::ui::pad::raster::{BLEND_DEPTH, FEATURE_SIZE, LAND_SIZE, SEA_SIZE};
+fn the_smoothing_page_of_another_raster_layer_has_one_feature_size() {
+    use vale_app::ui::pad::raster::{BLEND_DEPTH, FEATURE_SIZE, LAND_SIZE, SEA_SIZE, SMOOTHING};
     for size in BOARDS {
         let what = format!("{size:?}");
         let mut h = painted_pad(size);
@@ -10125,6 +10137,7 @@ fn the_style_section_of_another_raster_layer_has_one_feature_size() {
         h.run_steps(2);
         open_panel(&mut h, "Layers");
         tap(&mut h, "Open Rain");
+        open_effect(&mut h, SMOOTHING, Page::Smoothing);
         scroll_to(&mut h, FEATURE_SIZE);
         let card = panel(&h, Panel::Layers).unwrap();
         let rect = control(&h, FEATURE_SIZE).unwrap_or_else(|| panic!("{what}: no slider"));
@@ -10137,6 +10150,104 @@ fn the_style_section_of_another_raster_layer_has_one_feature_size() {
         let smoothing = h.state().doc.project.raster(rain).unwrap().smoothing;
         assert_eq!(smoothing.feature_size, 3.0, "{what}");
     }
+}
+
+#[test]
+fn the_effects_of_a_height_layer_open_the_smoothing_the_hillshade_and_the_rivers() {
+    use vale_app::ui::pad::raster::{HILLSHADE, RIVERS, SMOOTHING};
+    let pages = [
+        (SMOOTHING, Page::Smoothing),
+        (HILLSHADE, Page::Hillshade),
+        (RIVERS, Page::Rivers),
+    ];
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let mut h = painted_pad(size);
+        open_height(&mut h);
+        for (name, page) in pages {
+            open_effect(&mut h, name, page);
+            tap(&mut h, "Back to Height");
+            assert_eq!(h.state().pad.page, None, "{what}: {name}");
+        }
+    }
+}
+
+#[test]
+fn the_effects_of_another_raster_layer_have_the_smoothing_alone() {
+    use vale_app::ui::pad::raster::{HILLSHADE, RIVERS, SMOOTHING};
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let mut h = painted_pad(size);
+        let spec = vale_app::ui::RasterSpec {
+            name: "Rain".to_string(),
+            unit: "mm".to_string(),
+            min: 0.0,
+            max: 4000.0,
+            face_size: 64,
+        };
+        h.state_mut().add_raster(spec).unwrap();
+        h.run_steps(2);
+        open_panel(&mut h, "Layers");
+        tap(&mut h, "Open Rain");
+        // The Effects section ends above the File section, so a row between
+        // the Smoothing row and the export row would show.
+        scroll_to(&mut h, SMOOTHING);
+        scroll_to(&mut h, EXPORT_GEOTIFF);
+        assert!(control(&h, SMOOTHING).is_some(), "{what}");
+        for name in [HILLSHADE, RIVERS] {
+            assert!(control(&h, name).is_none(), "{what}: {name}");
+        }
+        open_effect(&mut h, SMOOTHING, Page::Smoothing);
+    }
+}
+
+#[test]
+fn the_rows_of_a_section_card_are_at_most_4_points_narrower_than_the_panel() {
+    use vale_app::ui::pad::copy_style::COPY_STYLE_FROM;
+    use vale_app::ui::pad::raster::BLEND;
+    use vale_shell::dock::model::{MIN_WIDTH, WIDTH};
+    // The Blend mode row is on the card of the Style section, and the Copy
+    // style row is on no card.
+    let check = |h: &mut Pad, what: &str| {
+        scroll_to(h, BLEND);
+        let row = control(h, BLEND).unwrap_or_else(|| panic!("{what}: no {BLEND}"));
+        scroll_to_control(h, COPY_STYLE_FROM);
+        let full = control(h, COPY_STYLE_FROM).unwrap_or_else(|| panic!("{what}: no copy row"));
+        let card = panel(h, Panel::Layers).unwrap();
+        assert!(
+            card.left() <= full.left() && full.right() <= card.right(),
+            "{what}"
+        );
+        let narrower = full.width() - row.width();
+        assert!((0.0..=4.0).contains(&narrower), "{what}: {row:?} {full:?}");
+        assert!(
+            row.left() >= full.left() && row.right() <= full.right(),
+            "{what}"
+        );
+    };
+    for width in [WIDTH, MIN_WIDTH] {
+        let mut h = painted_pad(BOARDS[0]);
+        h.state_mut().pad.docks.world.width = width;
+        h.run_steps(2);
+        open_height(&mut h);
+        assert_eq!(panel(&h, Panel::Layers).unwrap().width(), width);
+        check(&mut h, &format!("dock of {width}"));
+    }
+    let mut h = phone_pad();
+    open_height(&mut h);
+    check(&mut h, "phone");
+}
+
+#[test]
+fn a_section_heading_is_in_capitals() {
+    use vale_app::ui::pad::raster::EFFECTS;
+    let mut h = painted_pad(BOARDS[0]);
+    open_height(&mut h);
+    scroll_to(&mut h, raster::SMOOTHING);
+    let texts = painted_texts(&h);
+    let upper = EFFECTS.to_uppercase();
+    assert!(texts.iter().any(|(t, _)| *t == upper), "{texts:?}");
+    assert!(!texts.iter().any(|(t, _)| t == EFFECTS), "{texts:?}");
 }
 
 #[test]
@@ -18060,6 +18171,7 @@ fn the_smallest_lake_slider_sets_the_size_of_the_smallest_lake() {
     for size in BOARDS {
         let mut h = painted_pad(size);
         open_height(&mut h);
+        open_effect(&mut h, raster::RIVERS, Page::Rivers);
         scroll_to_control(&mut h, raster::SMALLEST_LAKE);
         slide_to_end(&mut h, raster::SMALLEST_LAKE, true);
         assert_eq!(h.state().globe.preview.lake_km2, 1_000_000.0, "{size:?}");
@@ -18073,6 +18185,7 @@ fn the_river_sliders_set_a_thin_width_and_the_opacity() {
     for size in BOARDS {
         let mut h = painted_pad(size);
         open_height(&mut h);
+        open_effect(&mut h, raster::RIVERS, Page::Rivers);
         scroll_to_control(&mut h, raster::RIVER_OPACITY);
         slide_to_end(&mut h, raster::RIVER_WIDTH, false);
         assert_eq!(h.state().globe.preview.river_width, 0.05, "{size:?}");

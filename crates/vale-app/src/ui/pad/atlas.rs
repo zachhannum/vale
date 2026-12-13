@@ -22,7 +22,7 @@ use super::{GRATICULE, Head, PageParts, Panel, WORKSPACES, WORLDS_ROW};
 use super::{NO_LAYERS, export_form_row, rule, theme, toggle_worlds, worlds_menu};
 use crate::atlas::{self as math, PAGE_PRESETS};
 use crate::distortion::{self, ScaleError};
-use crate::ui::atlas::{self, AtlasSelection, AtlasTool, ClassColor, clip};
+use crate::ui::atlas::{self, AtlasSelection, AtlasTool, ClassColor, FrameFeature, clip};
 use crate::ui::{AppState, Workspace};
 use crate::ui::{region, select};
 
@@ -74,6 +74,10 @@ pub const SCALE: &str = "Scale";
 pub const LONGITUDE: &str = "Longitude";
 pub const LATITUDE: &str = "Latitude";
 pub const ROTATION: &str = "Rotation";
+pub const FRAME_SECTION: &str = "Frame";
+pub const PAPER: &str = "Paper";
+pub const POSITION: &str = "Position";
+pub const LINES_AND_GRIDS: &str = "Lines and grids";
 pub const CENTER_MAP: &str = "Center map";
 pub const FIT_MAP_TO_FRAME: &str = "Fit map";
 pub const FIT_FRAME_TO_MAP: &str = "Fit frame";
@@ -1125,6 +1129,8 @@ pub(super) fn head(state: &mut AppState, panel: Panel) -> Option<Head> {
                 super::edge_labels::head(state, id)
             } else if let Some((_, page)) = state.atlas.open_frame_break() {
                 super::frame_break::head(state, id, page)
+            } else if let Some(feature) = state.atlas.open_feature() {
+                Some(feature_head(id, feature))
             } else {
                 Some(tab_head(panel, "pad-atlas-frame", id, frame_tab))
             }
@@ -1254,28 +1260,56 @@ fn frame_tab(
     let Some(frame) = state.doc.project.atlas.frame(id).cloned() else {
         return;
     };
-    let map = state.doc.project.atlas.map(frame.map);
-    let mut name = map.map_or_else(String::new, |m| m.name.clone());
-    if widgets::text_field(ui, controls, MAP_NAME, "Name", None, &mut name, true).changed() {
-        atlas::rename_map(state, id, &name);
-    }
-    map_style_rows(ui, state, controls, id, frame.map);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    widgets::section(ui, None, |ui| {
+        let map = state.doc.project.atlas.map(frame.map);
+        let mut name = map.map_or_else(String::new, |m| m.name.clone());
+        if widgets::text_field(ui, controls, MAP_NAME, "Name", None, &mut name, true).changed() {
+            atlas::rename_map(state, id, &name);
+        }
+        map_style_rows(ui, state, controls, id, frame.map);
+    });
+    widgets::section(ui, Some(FRAME_SECTION), |ui| {
+        let polygon = matches!(frame.shape, FrameShape::Polygon(_));
+        let shapes = [RECTANGLE, POLYGON];
+        if let Some(chosen) =
+            widgets::choice_row(ui, controls, SHAPE, &shapes, Some(usize::from(polygon)))
+        {
+            atlas::set_polygon(state, id, chosen == 1);
+        }
+        if polygon && widgets::button_row(ui, controls, ADD_HOLE, true).clicked() {
+            atlas::add_hole(state, id);
+        }
+        super::frame_break::row(ui, state, controls, &frame);
+        if widgets::text_row(ui, controls, EDIT_ON_GLOBE, 0.0, false, true).clicked() {
+            state.show_map_on_globe(frame.map);
+        }
+    });
+    widgets::section(ui, Some(POSITION), |ui| {
+        position_rows(ui, state, controls, &frame);
+    });
+    widgets::section(ui, Some(LINES_AND_GRIDS), |ui| {
+        for feature in FEATURES {
+            let value = if feature_on(&frame, feature) {
+                "On"
+            } else {
+                "Off"
+            };
+            if widgets::open_row(ui, controls, feature_name(feature), value).clicked() {
+                state.atlas.feature = Some((id, feature));
+            }
+        }
+    });
+}
 
-    let polygon = matches!(frame.shape, FrameShape::Polygon(_));
-    let shapes = [RECTANGLE, POLYGON];
-    if let Some(chosen) =
-        widgets::choice_row(ui, controls, SHAPE, &shapes, Some(usize::from(polygon)))
-    {
-        atlas::set_polygon(state, id, chosen == 1);
-    }
-    if polygon && widgets::button_row(ui, controls, ADD_HOLE, true).clicked() {
-        atlas::add_hole(state, id);
-    }
-    super::frame_break::row(ui, state, controls, &frame);
-    if widgets::text_row(ui, controls, EDIT_ON_GLOBE, 0.0, false, true).clicked() {
-        state.show_map_on_globe(frame.map);
-    }
-
+/// The scale, the center, the fit buttons, and the rotation of a frame.
+fn position_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    frame: &vale_store::FrameRecord,
+) {
+    let id = frame.id;
     let keys = Keys::Number;
     let shown = math::scale_text(frame.scale);
     let valid = |text: &str| math::parse_scale(text).is_some();
@@ -1311,61 +1345,114 @@ fn frame_tab(
         Some(2) => atlas::fit_frame(state, id),
         _ => {}
     }
+    let rotation = format!("{:.0}°", frame.rotation);
+    if widgets::open_row(ui, controls, ROTATION, &rotation).clicked() {
+        state.atlas.feature = Some((id, FrameFeature::Rotation));
+    }
+}
 
-    let mut rotation = frame.rotation as f32;
-    if widgets::compass_row(ui, controls, ROTATION, ROTATION, &mut rotation) {
-        atlas::set_rotation(state, id, f64::from(rotation));
+/// The line features of a frame, in the order of their rows.
+const FEATURES: [FrameFeature; 5] = [
+    FrameFeature::Graticule,
+    FrameFeature::Neatline,
+    FrameFeature::WorldOutline,
+    FrameFeature::Border,
+    FrameFeature::ReferenceGrid,
+];
+
+/// The name of the row and of the page of a feature.
+pub fn feature_name(feature: FrameFeature) -> &'static str {
+    match feature {
+        FrameFeature::Rotation => ROTATION,
+        FrameFeature::Graticule => GRATICULE,
+        FrameFeature::Neatline => NEATLINE,
+        FrameFeature::WorldOutline => WORLD_OUTLINE,
+        FrameFeature::Border => BORDER,
+        FrameFeature::ReferenceGrid => REFERENCE_GRID,
     }
-    let mut graticule = frame.graticule.on;
-    if widgets::switch_row(ui, controls, GRATICULE, GRATICULE, &mut graticule) {
-        atlas::set_graticule(state, id, graticule);
+}
+
+fn feature_on(frame: &vale_store::FrameRecord, feature: FrameFeature) -> bool {
+    match feature {
+        FrameFeature::Rotation => true,
+        FrameFeature::Graticule => frame.graticule.on,
+        FrameFeature::Neatline => frame.neatline.on,
+        FrameFeature::WorldOutline => frame.world_outline.on,
+        FrameFeature::Border => frame.border.on,
+        FrameFeature::ReferenceGrid => frame.border.grid,
     }
-    if frame.graticule.on {
-        graticule_rows(ui, state, controls, &frame);
-    }
-    let mut neatline = frame.neatline.on;
-    if widgets::switch_row(ui, controls, NEATLINE, NEATLINE, &mut neatline) {
-        atlas::set_neatline(state, id, neatline);
-    }
-    if frame.neatline.on {
-        neatline_rows(ui, state, controls, &frame);
-    }
-    let mut world_outline = frame.world_outline.on;
-    if widgets::switch_row(
-        ui,
-        controls,
-        WORLD_OUTLINE,
-        WORLD_OUTLINE,
-        &mut world_outline,
-    ) {
-        atlas::set_world_outline(state, id, world_outline);
-    }
-    if frame.world_outline.on {
-        world_outline_rows(ui, state, controls, &frame);
-    }
-    let mut border = frame.border.on;
-    if widgets::switch_row(ui, controls, BORDER, BORDER, &mut border) {
-        atlas::set_border(state, id, border);
-    }
-    if frame.border.on {
-        border_rows(ui, state, controls, &frame);
-    }
-    let mut grid = frame.border.grid;
-    if widgets::switch_row(ui, controls, REFERENCE_GRID, REFERENCE_GRID, &mut grid) {
-        atlas::set_border_grid(state, id, grid);
-    }
-    if frame.border.grid {
-        let active = GridColumns::ALL
-            .iter()
-            .position(|c| *c == frame.border.grid_columns);
-        if let Some(i) = widgets::choice_row(ui, controls, GRID_COLUMNS, &GRID_COLUMN_NAMES, active)
-        {
-            atlas::set_grid_columns(state, id, GridColumns::ALL[i]);
+}
+
+/// The page of a setting of frame `id`. The page of the rotation has the
+/// dial. The page of a line feature has its switch, and its rows while it
+/// is on.
+fn feature_head(id: vale_store::FrameId, feature: FrameFeature) -> Head {
+    let back_to = |state: &mut AppState| state.atlas.feature = None;
+    let body = move |ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls| {
+        let Some(frame) = state.doc.project.atlas.frame(id).cloned() else {
+            return;
+        };
+        ui.spacing_mut().item_spacing.y = 0.0;
+        widgets::section(ui, None, |ui| {
+            feature_rows(ui, state, controls, &frame, feature);
+        });
+    };
+    let name = feature_name(feature);
+    let parts = PageParts::new("pad-atlas-frame-feature", name, Some(PROPERTIES));
+    parts.head(Panel::Properties, back_to, no_rows, body)
+}
+
+fn feature_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    frame: &vale_store::FrameRecord,
+    feature: FrameFeature,
+) {
+    let id = frame.id;
+    let name = feature_name(feature);
+    if feature == FrameFeature::Rotation {
+        let mut rotation = frame.rotation as f32;
+        if widgets::compass_row(ui, controls, ROTATION, ROTATION, &mut rotation) {
+            atlas::set_rotation(state, id, f64::from(rotation));
         }
-        let summary = super::grid_labels::summary(&frame.border.grid_text);
-        if widgets::open_row(ui, controls, super::grid_labels::GRID_LABELS, &summary).clicked() {
-            state.atlas.grid = Some(id);
-            state.atlas.grid_page = None;
+        return;
+    }
+    let mut on = feature_on(frame, feature);
+    if widgets::switch_row(ui, controls, name, name, &mut on) {
+        match feature {
+            FrameFeature::Rotation => {}
+            FrameFeature::Graticule => atlas::set_graticule(state, id, on),
+            FrameFeature::Neatline => atlas::set_neatline(state, id, on),
+            FrameFeature::WorldOutline => atlas::set_world_outline(state, id, on),
+            FrameFeature::Border => atlas::set_border(state, id, on),
+            FrameFeature::ReferenceGrid => atlas::set_border_grid(state, id, on),
+        }
+    }
+    if !feature_on(frame, feature) {
+        return;
+    }
+    match feature {
+        FrameFeature::Rotation => {}
+        FrameFeature::Graticule => graticule_rows(ui, state, controls, frame),
+        FrameFeature::Neatline => neatline_rows(ui, state, controls, frame),
+        FrameFeature::WorldOutline => world_outline_rows(ui, state, controls, frame),
+        FrameFeature::Border => border_rows(ui, state, controls, frame),
+        FrameFeature::ReferenceGrid => {
+            let active = GridColumns::ALL
+                .iter()
+                .position(|c| *c == frame.border.grid_columns);
+            if let Some(i) =
+                widgets::choice_row(ui, controls, GRID_COLUMNS, &GRID_COLUMN_NAMES, active)
+            {
+                atlas::set_grid_columns(state, id, GridColumns::ALL[i]);
+            }
+            let summary = super::grid_labels::summary(&frame.border.grid_text);
+            if widgets::open_row(ui, controls, super::grid_labels::GRID_LABELS, &summary).clicked()
+            {
+                state.atlas.grid = Some(id);
+                state.atlas.grid_page = None;
+            }
         }
     }
 }
@@ -1895,6 +1982,9 @@ fn layer_head(state: &mut AppState, id: vale_store::FrameId) -> Option<Head> {
         if table {
             return;
         }
+        if page.is_none() {
+            ui.spacing_mut().item_spacing.y = 0.0;
+        }
         state.edit_map_style(map, layer, |state| match page {
             Some(Page::Rule(i)) => super::rules::rule_body(ui, state, controls, layer, i),
             Some(Page::Rules) => super::rules::selection_body(ui, state, controls, layer),
@@ -1921,11 +2011,12 @@ fn layer_head(state: &mut AppState, id: vale_store::FrameId) -> Option<Head> {
             _ => super::rules::section(ui, state, controls, layer, scale),
         });
         if page.is_none() {
+            widgets::section(ui, None, |ui| {
+                if widgets::open_row(ui, controls, super::table::FEATURES, &features).clicked() {
+                    state.open_table(layer);
+                }
+            });
             style_source_rows(ui, state, controls, map, layer);
-            ui.add_space(8.0);
-            if widgets::open_row(ui, controls, super::table::FEATURES, &features).clicked() {
-                state.open_table(layer);
-            }
         }
     };
     let mut head = parts.head(Panel::Layers, back_to, top, body);
@@ -1963,7 +2054,7 @@ fn style_source_rows(
     map: MapId,
     layer: LayerId,
 ) {
-    ui.add_space(8.0);
+    ui.add_space(12.0);
     if state.doc.local_changes(map).contains(&layer)
         && widgets::button_row(ui, controls, RESET_TO_MAP_STYLE, true).clicked()
     {
@@ -2017,13 +2108,18 @@ fn raster_head(
     raster: RasterId,
 ) -> Option<Head> {
     use super::Page;
-    use super::raster::{BLEND, COLOR_RAMPS, COLOR_STOPS, HILLSHADE, LABELS};
+    use super::raster::{BLEND, COLOR_RAMPS, COLOR_STOPS, HILLSHADE, LABELS, SMOOTHING};
     let map = state.doc.project.atlas.frame(id)?.map;
     let name = state.doc.layer(layer)?.name.clone();
     let page = state.atlas.layer_page.filter(|p| {
         matches!(
             p,
-            Page::Stops | Page::Ramps | Page::RampLabels(_) | Page::Hillshade | Page::Blend
+            Page::Stops
+                | Page::Ramps
+                | Page::RampLabels(_)
+                | Page::Hillshade
+                | Page::Smoothing
+                | Page::Blend
         ) || *p == Page::RampEditor && state.ramp_draft.is_some()
     });
     state.atlas.layer_page = page;
@@ -2038,6 +2134,7 @@ fn raster_head(
         ),
         Some(Page::Stops) => ("pad-atlas-stops", COLOR_STOPS, name.as_str()),
         Some(Page::Hillshade) => ("pad-atlas-hillshade", HILLSHADE, name.as_str()),
+        Some(Page::Smoothing) => ("pad-atlas-smoothing", SMOOTHING, name.as_str()),
         Some(_) => ("pad-atlas-blend", BLEND, name.as_str()),
         None => ("pad-atlas-raster", name.as_str(), FRAME_TABS[2]),
     };
@@ -2074,18 +2171,21 @@ fn raster_head(
             Some(Page::Hillshade) => {
                 super::raster::hillshade_body(ui, state, controls, raster);
             }
+            Some(Page::Smoothing) => super::raster::smoothing_body(ui, state, controls, raster),
             Some(Page::Blend) => super::raster::blend_body(ui, state, controls, raster),
             _ => {
                 let Some(opacity) = state.doc.project.raster(raster).map(|r| r.opacity) else {
                     return;
                 };
-                if let Some(v) = Number::new(super::OPACITY, f64::from(opacity), 0.0..=1.0)
-                    .label("Opacity")
-                    .percent()
-                    .slider(ui, controls)
-                {
-                    state.set_raster_opacity(raster, v as f32);
-                }
+                widgets::section(ui, None, |ui| {
+                    if let Some(v) = Number::new(super::OPACITY, f64::from(opacity), 0.0..=1.0)
+                        .label("Opacity")
+                        .percent()
+                        .slider(ui, controls)
+                    {
+                        state.set_raster_opacity(raster, v as f32);
+                    }
+                });
                 super::raster::style(ui, state, controls, raster, Some(id));
             }
         });
@@ -2176,19 +2276,27 @@ pub(crate) fn projection_tab(
     let Some(map) = state.doc.project.atlas.frame(id).map(|f| f.map) else {
         return;
     };
+    ui.spacing_mut().item_spacing.y = 0.0;
     let spec = state.doc.projection(map);
     let current = atlas::current_preset(state, id);
     let shown = current
         .clone()
         .unwrap_or_else(|| spec.kind.name().to_string());
-    if widgets::open_row(ui, controls, PROJECTION, &shown).clicked() {
-        state.atlas.kinds = !state.atlas.kinds;
-    }
-    if let Some(reason) = atlas::suggestion_reason(state, id) {
-        let text = egui::RichText::new(reason).color(theme::mute());
-        ui.add(egui::Label::new(text).truncate());
-        ui.add_space(4.0);
-    }
+    // The list of the projections opens below the Map projection row, out of
+    // the card.
+    widgets::section(ui, None, |ui| {
+        if widgets::open_row(ui, controls, PROJECTION, &shown).clicked() {
+            state.atlas.kinds = !state.atlas.kinds;
+        }
+        if let Some(reason) = atlas::suggestion_reason(state, id) {
+            let text = egui::RichText::new(reason).color(theme::mute());
+            ui.add(egui::Label::new(text).truncate());
+            ui.add_space(4.0);
+        }
+        if !state.atlas.kinds {
+            center_rows(ui, state, controls, id, map);
+        }
+    });
     if state.atlas.kinds {
         for kind in ProjectionKind::ALL {
             let on = spec.kind == kind && current.is_none();
@@ -2199,9 +2307,48 @@ pub(crate) fn projection_tab(
             }
         }
         preset_rows(ui, state, controls, id, current.as_deref());
+        widgets::section(ui, None, |ui| center_rows(ui, state, controls, id, map));
     }
-    ui.add_space(6.0);
+    widgets::section(ui, Some(DISTORTION), |ui| {
+        distortion_table(ui, &atlas::frame_errors(state, id));
+        let mut tissot = state.atlas.tissot;
+        if widgets::switch_row(ui, controls, TISSOT_CIRCLES, TISSOT_CIRCLES, &mut tissot) {
+            state.atlas.tissot = tissot;
+        }
+    });
+    widgets::section(ui, None, |ui| {
+        let mut name = state.atlas.preset_name.clone();
+        let hint = Some("Name");
+        if widgets::text_field(ui, controls, PROJECTION_NAME, "Name", hint, &mut name, true)
+            .changed()
+        {
+            state.atlas.preset_name = name;
+        }
+    });
+    ui.add_space(12.0);
+    let named = !state.atlas.preset_name.trim().is_empty();
+    if widgets::button_row(ui, controls, SAVE_PROJECTION, named).clicked() {
+        atlas::save_preset(state, id);
+    }
+    let saved = state
+        .doc
+        .presets()
+        .iter()
+        .any(|p| p.name == state.atlas.preset_name);
+    if widgets::button_row_in(ui, controls, DELETE_PROJECTION, saved, theme::warn()).clicked() {
+        atlas::delete_preset(state);
+    }
+}
 
+/// The center, the parallels, the oblique switch, and the azimuth of the
+/// projection of a map, and the Center on frame button.
+fn center_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: vale_store::FrameId,
+    map: MapId,
+) {
     // Each slider changes the map while it moves, so each frame of the map
     // redraws during the drag.
     let spec = state.doc.projection(map);
@@ -2260,34 +2407,8 @@ pub(crate) fn projection_tab(
             }
         }
     }
-    ui.add_space(6.0);
     if widgets::button_row(ui, controls, CENTER_ON_FRAME, true).clicked() {
         atlas::center_projection(state, id);
-    }
-    widgets::list_heading(ui, DISTORTION);
-    distortion_table(ui, &atlas::frame_errors(state, id));
-    let mut tissot = state.atlas.tissot;
-    if widgets::switch_row(ui, controls, TISSOT_CIRCLES, TISSOT_CIRCLES, &mut tissot) {
-        state.atlas.tissot = tissot;
-    }
-
-    ui.add_space(6.0);
-    let mut name = state.atlas.preset_name.clone();
-    let hint = Some("Name");
-    if widgets::text_field(ui, controls, PROJECTION_NAME, "Name", hint, &mut name, true).changed() {
-        state.atlas.preset_name = name;
-    }
-    let named = !state.atlas.preset_name.trim().is_empty();
-    if widgets::button_row(ui, controls, SAVE_PROJECTION, named).clicked() {
-        atlas::save_preset(state, id);
-    }
-    let saved = state
-        .doc
-        .presets()
-        .iter()
-        .any(|p| p.name == state.atlas.preset_name);
-    if widgets::button_row_in(ui, controls, DELETE_PROJECTION, saved, theme::warn()).clicked() {
-        atlas::delete_preset(state);
     }
 }
 
@@ -2351,12 +2472,17 @@ fn preset_rows(
 fn distortion_table(ui: &mut egui::Ui, errors: &[Option<ScaleError>; 5]) {
     const LINE: f32 = 28.0;
     const COLUMN: f32 = 72.0;
+    // On the iPad, the table lines up with the rows of its card.
+    let inset = match vale_shell::pad::metrics::density() {
+        vale_shell::pad::metrics::Density::Pad => 0.0,
+        vale_shell::pad::metrics::Density::Desk => 4.0,
+    };
     let width = ui.available_width();
     let (head, _) = ui.allocate_exact_size(vec2(width, LINE), egui::Sense::hover());
     let painter = ui.painter();
     for (i, title) in ["Scale", "Area"].into_iter().enumerate() {
         let at = pos2(
-            head.right() - COLUMN * (1 - i) as f32 - 4.0,
+            head.right() - COLUMN * (1 - i) as f32 - inset,
             head.center().y,
         );
         painter.text(
@@ -2370,7 +2496,7 @@ fn distortion_table(ui: &mut egui::Ui, errors: &[Option<ScaleError>; 5]) {
     for (place, error) in distortion::PLACES.iter().zip(errors) {
         let (row, _) = ui.allocate_exact_size(vec2(width, LINE), egui::Sense::hover());
         let painter = ui.painter();
-        let at = pos2(row.left() + 4.0, row.center().y);
+        let at = pos2(row.left() + inset, row.center().y);
         painter.text(
             at,
             Align2::LEFT_CENTER,
@@ -2386,7 +2512,10 @@ fn distortion_table(ui: &mut egui::Ui, errors: &[Option<ScaleError>; 5]) {
             None => ["\u{2014}".to_string(), "\u{2014}".to_string()],
         };
         for (i, value) in values.into_iter().enumerate() {
-            let at = pos2(row.right() - COLUMN * (1 - i) as f32 - 4.0, row.center().y);
+            let at = pos2(
+                row.right() - COLUMN * (1 - i) as f32 - inset,
+                row.center().y,
+            );
             painter.text(
                 at,
                 Align2::RIGHT_CENTER,
@@ -2439,89 +2568,96 @@ fn grid_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, u
 fn page_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     let page = atlas::open_page(state).clone();
 
-    let mut name = page.name.clone();
-    if widgets::text_field(ui, controls, PAGE_NAME, "Name", None, &mut name, true).changed() {
-        atlas::edit_page(state, |p| p.name = name);
-    }
-
-    let preset = math::preset_of(page.width_mm, page.height_mm);
-    let landscape = page.width_mm > page.height_mm;
-    if widgets::open_row(ui, controls, SIZE, preset).clicked() {
-        state.atlas.sizes = !state.atlas.sizes;
-    }
-    if state.atlas.sizes {
-        for p in PAGE_PRESETS {
-            if widgets::option_row(ui, controls, p.name, p.name, &[], p.name == preset).clicked() {
-                atlas::set_page_preset(state, &p);
-                state.atlas.sizes = false;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let units = page.units;
+    let keys = Keys::Number;
+    widgets::section(ui, None, |ui| {
+        let mut name = page.name.clone();
+        if widgets::text_field(ui, controls, PAGE_NAME, "Name", None, &mut name, true).changed() {
+            atlas::edit_page(state, |p| p.name = name);
+        }
+        let preset = math::preset_of(page.width_mm, page.height_mm);
+        let landscape = page.width_mm > page.height_mm;
+        if widgets::open_row(ui, controls, SIZE, preset).clicked() {
+            state.atlas.sizes = !state.atlas.sizes;
+        }
+        if state.atlas.sizes {
+            for p in PAGE_PRESETS {
+                if widgets::option_row(ui, controls, p.name, p.name, &[], p.name == preset)
+                    .clicked()
+                {
+                    atlas::set_page_preset(state, &p);
+                    state.atlas.sizes = false;
+                }
             }
         }
-    }
-    let orientation = usize::from(landscape);
-    if widgets::choice_row(
-        ui,
-        controls,
-        "Orientation",
-        &ORIENTATIONS,
-        Some(orientation),
-    )
-    .is_some()
-    {
-        atlas::turn_page(state);
-    }
+        let orientation = usize::from(landscape);
+        if widgets::choice_row(
+            ui,
+            controls,
+            "Orientation",
+            &ORIENTATIONS,
+            Some(orientation),
+        )
+        .is_some()
+        {
+            atlas::turn_page(state);
+        }
 
-    let units = page.units;
-    let parse = move |text: &str| atlas::parse_length(text, units);
-    let keys = Keys::Number;
-    let suffix = unit_name(units);
-    let shown = length_text(page.width_mm, units);
-    let typed = widgets::key_field(ui, controls, WIDTH, WIDTH, suffix, &shown, keys, |t| {
-        parse(t).is_some()
+        let parse = move |text: &str| atlas::parse_length(text, units);
+        let suffix = unit_name(units);
+        let shown = length_text(page.width_mm, units);
+        let typed = widgets::key_field(ui, controls, WIDTH, WIDTH, suffix, &shown, keys, |t| {
+            parse(t).is_some()
+        });
+        if let Some(mm) = typed.as_deref().and_then(parse) {
+            atlas::edit_page(state, |p| p.width_mm = mm);
+        }
+        keypad_below(ui, controls, WIDTH);
+        let shown = length_text(page.height_mm, units);
+        let typed = widgets::key_field(ui, controls, HEIGHT, HEIGHT, suffix, &shown, keys, |t| {
+            parse(t).is_some()
+        });
+        if let Some(mm) = typed.as_deref().and_then(parse) {
+            atlas::edit_page(state, |p| p.height_mm = mm);
+        }
+        keypad_below(ui, controls, HEIGHT);
+        let active = PageUnits::ALL.iter().position(|u| *u == units);
+        if let Some(chosen) = widgets::choice_row(ui, controls, "Units", &UNIT_NAMES, active) {
+            let units = PageUnits::ALL[chosen];
+            atlas::edit_page(state, |p| p.units = units);
+        }
     });
-    if let Some(mm) = typed.as_deref().and_then(parse) {
-        atlas::edit_page(state, |p| p.width_mm = mm);
-    }
-    keypad_below(ui, controls, WIDTH);
-    let shown = length_text(page.height_mm, units);
-    let typed = widgets::key_field(ui, controls, HEIGHT, HEIGHT, suffix, &shown, keys, |t| {
-        parse(t).is_some()
+    widgets::section(ui, Some(PAPER), |ui| {
+        let paper = atlas::open_page(state).paper;
+        let which = ClassColor::Paper;
+        if let Some(c) = text_style::rgb_rows(ui, state, controls, PAPER_COLOR, which, paper) {
+            atlas::set_paper(state, c);
+        }
+        let shown = page.dpi.to_string();
+        let typed = widgets::key_field(
+            ui,
+            controls,
+            RESOLUTION,
+            RESOLUTION,
+            "dpi",
+            &shown,
+            keys,
+            |t| atlas::parse_dpi(t).is_some(),
+        );
+        if let Some(dpi) = typed.as_deref().and_then(atlas::parse_dpi) {
+            atlas::edit_page(state, |p| p.dpi = dpi);
+        }
+        keypad_below(ui, controls, RESOLUTION);
+        let mut preview = state.atlas.pixel_preview;
+        if widgets::switch_row(ui, controls, PIXEL_PREVIEW, PIXEL_PREVIEW, &mut preview) {
+            state.atlas.pixel_preview = preview;
+        }
     });
-    if let Some(mm) = typed.as_deref().and_then(parse) {
-        atlas::edit_page(state, |p| p.height_mm = mm);
-    }
-    keypad_below(ui, controls, HEIGHT);
-    let active = PageUnits::ALL.iter().position(|u| *u == units);
-    if let Some(chosen) = widgets::choice_row(ui, controls, "Units", &UNIT_NAMES, active) {
-        let units = PageUnits::ALL[chosen];
-        atlas::edit_page(state, |p| p.units = units);
-    }
-    let paper = atlas::open_page(state).paper;
-    let which = ClassColor::Paper;
-    if let Some(c) = text_style::rgb_rows(ui, state, controls, PAPER_COLOR, which, paper) {
-        atlas::set_paper(state, c);
-    }
-    let shown = page.dpi.to_string();
-    let typed = widgets::key_field(
-        ui,
-        controls,
-        RESOLUTION,
-        RESOLUTION,
-        "dpi",
-        &shown,
-        keys,
-        |t| atlas::parse_dpi(t).is_some(),
-    );
-    if let Some(dpi) = typed.as_deref().and_then(atlas::parse_dpi) {
-        atlas::edit_page(state, |p| p.dpi = dpi);
-    }
-    keypad_below(ui, controls, RESOLUTION);
-    let mut preview = state.atlas.pixel_preview;
-    if widgets::switch_row(ui, controls, PIXEL_PREVIEW, PIXEL_PREVIEW, &mut preview) {
-        state.atlas.pixel_preview = preview;
-    }
-    grid_rows(ui, state, controls, units);
-
-    ui.add_space(6.0);
+    widgets::section(ui, None, |ui| {
+        grid_rows(ui, state, controls, units);
+    });
+    ui.add_space(12.0);
     if widgets::button_row(ui, controls, ADD_PAGE, true).clicked() {
         atlas::add_page(state);
     }

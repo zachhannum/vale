@@ -113,28 +113,52 @@ fn main_page(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, i
     let Some(b) = (state.doc.project.atlas.frame(id)).map(|f| f.frame_break.clone()) else {
         return;
     };
-    let mut on = b.on;
-    if widgets::switch_row(ui, controls, FRAME_BREAK, FRAME_BREAK, &mut on) {
-        atlas::set_frame_break(state, id, on);
-    }
+    widgets::section(ui, None, |ui| {
+        let mut on = b.on;
+        if widgets::switch_row(ui, controls, FRAME_BREAK, FRAME_BREAK, &mut on) {
+            atlas::set_frame_break(state, id, on);
+        }
+    });
     if !b.on {
         return;
     }
-    if let Some(v) = Number::new(DISTANCE, b.distance_mm, FrameBreak::DISTANCES)
-        .step(0.5)
-        .unit("mm")
-        .stepper(ui, controls)
-    {
-        atlas::set_frame_break_distance(state, id, v);
-    }
-    if let Some(v) = Number::new(GAP, b.gap_mm, FrameBreak::GAPS)
-        .step(FrameBreak::GAP_STEP)
-        .unit("mm")
-        .stepper(ui, controls)
-    {
-        atlas::set_frame_break_gap(state, id, v);
-    }
+    widgets::section(ui, None, |ui| {
+        if let Some(v) = Number::new(DISTANCE, b.distance_mm, FrameBreak::DISTANCES)
+            .step(0.5)
+            .unit("mm")
+            .stepper(ui, controls)
+        {
+            atlas::set_frame_break_distance(state, id, v);
+        }
+        if let Some(v) = Number::new(GAP, b.gap_mm, FrameBreak::GAPS)
+            .step(FrameBreak::GAP_STEP)
+            .unit("mm")
+            .stepper(ui, controls)
+        {
+            atlas::set_frame_break_gap(state, id, v);
+        }
+    });
+    widgets::section(ui, None, |ui| area_rows(ui, state, controls, id, &b));
+    widgets::section(ui, None, |ui| {
+        let mut whole = b.whole_features;
+        if widgets::switch_row(ui, controls, WHOLE_FEATURES, WHOLE_FEATURES, &mut whole) {
+            atlas::set_frame_break_whole_features(state, id, whole);
+        }
+        let mut graticule = b.graticule;
+        if widgets::switch_row(ui, controls, GRATICULE, GRATICULE, &mut graticule) {
+            atlas::set_frame_break_graticule(state, id, graticule);
+        }
+    });
+}
 
+/// The Area choice, and the rows of its layer.
+fn area_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    id: FrameId,
+    b: &FrameBreak,
+) {
     let land = b.area == FrameBreakArea::Land;
     let active = Some(usize::from(!land));
     if let Some(i) = widgets::choice_row_named(ui, controls, AREA, &AREAS, &AREA_NAMES, active) {
@@ -150,16 +174,7 @@ fn main_page(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, i
         widgets::form_note(ui, NO_HEIGHT_LAYER, 20.0);
     }
     if !land {
-        layer_rows(ui, state, controls, id, &b);
-    }
-
-    let mut whole = b.whole_features;
-    if widgets::switch_row(ui, controls, WHOLE_FEATURES, WHOLE_FEATURES, &mut whole) {
-        atlas::set_frame_break_whole_features(state, id, whole);
-    }
-    let mut graticule = b.graticule;
-    if widgets::switch_row(ui, controls, GRATICULE, GRATICULE, &mut graticule) {
-        atlas::set_frame_break_graticule(state, id, graticule);
+        layer_rows(ui, state, controls, id, b);
     }
 }
 

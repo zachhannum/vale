@@ -54,7 +54,7 @@ pub(super) fn page_body(
         if rows.is_empty() {
             continue;
         }
-        widgets::list_heading(ui, heading);
+        widgets::heading(ui, heading);
         for (target, name, title) in rows {
             let same = !state.differs_from_globe(target, layer);
             if widgets::option_row(ui, controls, &name, &title, &[], same).clicked() && !same {
