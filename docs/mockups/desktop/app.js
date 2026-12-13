@@ -103,7 +103,9 @@ function shell(o) {
 }
 const WORLD_TOOLS = ["hand", "|", "sculpt*", "|", "line", "polygon*", "point", "|", "select", "vertex", "split", "|", "measure"];
 const VIEW = flat => `<span class="ib sm${flat ? "" : " on"}">${ic("globe")}</span><span class="ib sm${flat ? " on" : ""}">${ic("flat")}</span><span class="sep2 h"></span><span class="ib sm">${ic("minus")}</span><span class="ib sm">${ic("plus")}</span>`;
-const LAYERS_PANEL = (active, shown) => `<div class="dh"><span class="dt on">Layers</span><span class="grow"></span><span class="coll">All layers${ic("down", "sm")}</span></div><div style="padding:2px 0">${layerRows(active, shown)}</div>`;
+// The tab strip of the Layers panel, with the collections button and the add button at its right end.
+const LAYERS_STRIP = `<div class="dh"><span class="dt on">Layers</span><span class="grow"></span><span class="ib sm">${ic("coll")}</span><span class="ib sm">${ic("plus")}</span></div>`;
+const LAYERS_PANEL = (active, shown) => `${LAYERS_STRIP}<div style="padding:2px 0">${layerRows(active, shown)}</div>`;
 
 // A row with a label and a value, in a group of a dock panel.
 const vrow = (label, val, menu) => `<div class="vrow"><span class="vl">${label}</span><span class="vv">${val}</span>${menu ? `<span class="t3">${ic("down", "sm")}</span>` : ""}</div>`;

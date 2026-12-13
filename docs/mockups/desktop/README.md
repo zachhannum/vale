@@ -29,6 +29,7 @@ The part of the URL after `#` chooses the screen. The query chooses the theme an
 | `world#modes` | The list of the brush modes |
 | `world#dock` | A drag of the Layers panel to a split in the right dock |
 | `world#select` | The flat view with a realm selected, its attributes, and the attribute table |
+| `world#layer` | The page of the Realms layer in the Layers panel, and the right dock with the Select panel over Attributes |
 | `atlas#page` | A page of the atlas with the map frame selected |
 | `start#recent` | The start screen with the menu of a world |
 
