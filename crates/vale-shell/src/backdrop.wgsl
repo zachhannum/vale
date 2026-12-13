@@ -257,6 +257,28 @@ const RIM_GRID = array<vec2<f32>, 8>(
     vec2<f32>(0.4375, -0.3125),
 );
 
+// The largest radius in points of the blur at a scroll edge.
+const EDGE_BLUR: f32 = 8.0;
+// The taps of the blur at a scroll edge.
+const EDGE_TAPS: i32 = 32;
+
+// The mean of the sharp copy in a disc of `radius` pixels around `pos`, on
+// a Vogel spiral of taps.
+fn edge_blur(pos: vec2<f32>, radius: f32) -> vec3<f32> {
+    let scale = 1.0 / g.copy.xy;
+    if radius < 0.5 {
+        return textureSampleLevel(sharp, bilinear, (pos - g.canvas.xy) * scale, 0.0).rgb;
+    }
+    var sum = vec3<f32>(0.0);
+    for (var i = 0; i < EDGE_TAPS; i++) {
+        let r = radius * sqrt((f32(i) + 0.5) / f32(EDGE_TAPS));
+        let a = f32(i) * 2.39996;
+        let o = vec2<f32>(cos(a), sin(a)) * r;
+        sum += textureSampleLevel(sharp, bilinear, (pos + o - g.canvas.xy) * scale, 0.0).rgb;
+    }
+    return sum / f32(EDGE_TAPS);
+}
+
 // The glass inside the outline of a card.
 @fragment
 fn fs_card(in: CardVertex) -> @location(0) vec4<f32> {
@@ -269,7 +291,12 @@ fn fs_card(in: CardVertex) -> @location(0) vec4<f32> {
     // pixel, on a rotated grid.
     var color = vec3<f32>(0.0);
     if in.glass.z > 1.5 {
-        color = textureSampleLevel(source, bilinear, (in.position.xy - g.canvas.xy) / g.copy.xy, 0.0).rgb;
+        // A blur whose radius grows to the edge, with no fade: at the clear
+        // side it draws the pixels below it.
+        let edge = abs(in.glass.w);
+        let past = select(edge - in.position.y, in.position.y - edge, in.glass.w > 0.0);
+        let t = clamp(1.0 - past / (FADE * in.glass.x), 0.0, 1.0);
+        return vec4<f32>(edge_blur(in.position.xy, t * t * EDGE_BLUR * in.glass.x) * cover, cover);
     } else if -distance < RIM_SAMPLES_BAND * in.glass.x {
         var grid = RIM_GRID;
         for (var i = 0; i < 8; i++) {

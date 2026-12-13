@@ -489,10 +489,10 @@ pub fn card_shape(
 /// The height in points of a fade. It is `FADE` in `backdrop.wgsl`.
 pub const FADE: f32 = 24.0;
 
-/// The shape that draws the blurred frame below it in the outline of a card,
-/// with no glass. It is whole at the row `edge`, in points, and fades away
-/// over `FADE` points below it (`down`) or above it. The frame is the frame
-/// up to the marker of the order of the shape.
+/// The shape that blurs the frame below it in the outline of a card, with
+/// no glass. The blur is the most at the row `edge`, in points, and goes to
+/// none over `FADE` points below it (`down`) or above it. The frame is the
+/// frame up to the marker of the order of the shape.
 pub fn blur_fade_shape(
     format: wgpu::TextureFormat,
     rect: egui::Rect,

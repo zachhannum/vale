@@ -1266,8 +1266,8 @@ pub fn contents<H: DockHost>(
 
 /// Blurs the rows of the body of a pane at each edge with more rows past
 /// it, so that a row goes out of view softly. A shape in the layer above
-/// the card draws the blurred frame, whole at the edge and clear `FADE`
-/// points in. `view` is the visible part of the body, and `content` is the
+/// the card blurs the frame below it, with a radius that grows from none at
+/// `FADE` points in to the most at the edge. `view` is the visible part of the body, and `content` is the
 /// height of the whole body. A card with no glass has no blur.
 fn blur_edges(ui: &egui::Ui, key: &str, view: Rect, offset: f32, content: f32) {
     let Some(look) = widgets::card_look(ui, view.center()) else {
