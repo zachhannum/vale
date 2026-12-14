@@ -3836,6 +3836,28 @@ fn selected_rules_of_a_frame_change_in_the_map_only() {
     }
 }
 
+#[test]
+fn the_eye_of_a_rule_of_a_frame_hides_it_in_the_map_only() {
+    let mut h = inset_pad(BOARDS[1]);
+    let inset = frame(&h, 1).map;
+    let rivers = layer_id(&h, "Rivers");
+    let shown = |h: &Pad, map: Option<MapId>| -> bool {
+        let doc = &h.state().doc;
+        let style = match map {
+            Some(map) => doc.map_style(map, rivers).unwrap(),
+            None => doc.entry(rivers).unwrap().style.clone(),
+        };
+        style.style.rules[0].enabled
+    };
+    show_tab(&mut h, FRAME_TABS[2]);
+    scroll_to(&mut h, "Open Rivers");
+    tap(&mut h, "Open Rivers");
+    scroll_to(&mut h, "Hide Default");
+    tap(&mut h, "Hide Default");
+    assert!(!shown(&h, Some(inset)));
+    assert!(shown(&h, None));
+}
+
 /// The width of the stroke of the first rule of Rivers: in the style of the
 /// layer, or in the style of a map.
 fn rivers_width(h: &Pad, map: Option<MapId>) -> f64 {

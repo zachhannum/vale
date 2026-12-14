@@ -12370,6 +12370,59 @@ fn three_rules(size: (f32, f32), dir: &std::path::Path) -> (Pad, vale_store::Lay
 }
 
 #[test]
+fn the_eye_of_a_rule_hides_it_in_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, land) = three_rules(BOARDS[0], dir.path());
+    let enabled = |h: &Pad| -> Vec<bool> {
+        let entry = h.state().doc.entry(land).unwrap();
+        entry.style.style.rules.iter().map(|r| r.enabled).collect()
+    };
+    tap(&mut h, "Hide Rule 1");
+    save_frames(&mut h);
+    assert_eq!(enabled(&h), [true, false, true]);
+    assert!(control(&h, "Show Rule 1").is_some());
+    assert!(h.state().pad.rules.list.picked.is_empty());
+    assert!(h.state().pad.page.is_none());
+    h.state_mut().undo();
+    h.run_steps(2);
+    assert_eq!(enabled(&h), [true, true, true]);
+
+    // A new rule is shown, even after a hidden rule.
+    tap(&mut h, "Hide Rule 2");
+    save_frames(&mut h);
+    tap(&mut h, vale_app::ui::pad::rules::ADD_RULE);
+    save_frames(&mut h);
+    assert_eq!(enabled(&h), [true, true, false, true]);
+}
+
+#[test]
+fn selected_rules_hide_and_show_together() {
+    use vale_app::ui::pad::rules::{HIDE_RULES, SHOW_RULES};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, land) = three_rules(BOARDS[0], dir.path());
+    let enabled = |h: &Pad| -> Vec<bool> {
+        let entry = h.state().doc.entry(land).unwrap();
+        entry.style.style.rules.iter().map(|r| r.enabled).collect()
+    };
+    swipe_right(&mut h, "Rule 1");
+    swipe_right(&mut h, "Default");
+    tap(&mut h, HIDE_RULES);
+    save_frames(&mut h);
+    assert_eq!(enabled(&h), [false, false, true]);
+    assert_eq!(h.state().pad.rules.picked(land), [0, 1]);
+    assert!(control(&h, HIDE_RULES).is_none());
+    tap(&mut h, SHOW_RULES);
+    save_frames(&mut h);
+    assert_eq!(enabled(&h), [true, true, true]);
+    h.state_mut().undo();
+    h.run_steps(2);
+    assert_eq!(enabled(&h), [false, false, true]);
+    h.state_mut().undo();
+    h.run_steps(2);
+    assert_eq!(enabled(&h), [true, true, true]);
+}
+
+#[test]
 fn a_group_delete_of_rules_is_one_undo_step() {
     use vale_app::ui::pad::rules::DELETE_RULES;
     let dir = tempfile::tempdir().unwrap();
