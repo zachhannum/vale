@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Prints a summary of a trace file of Vale: the spans with the most time,
 the longest frames and their parts, the times of the GPU work, the GPU
-time of each pass, and the changes of the thermal state. With --split N, it also prints the frame
+time of each pass, and the changes of the thermal state. On the frames
+that split the main pass of egui, it prints the GPU time of each paint
+callback, with the names of the layers. With --split N, it also prints the frame
 times and the span times for N equal parts of the trace, side by side.
 
 Usage: scripts/trace-summary.py vale-trace-1764000000.json [--top 40] [--split 4]
@@ -176,6 +178,66 @@ def thermal(instants, start):
         print(f"{ms(e['ts'] - start) / 1000:8.2f} s  {text((e.get('args') or {}).get('state'))}")
 
 
+def layer_names(instants):
+    """The names of the layers, by the ID that the names of the passes use."""
+    names = {}
+    for e in instants:
+        if event_name(e) == "layer.name":
+            args = e.get("args") or {}
+            names[text(args.get("id"))] = text(args.get("name"))
+    return names
+
+
+def with_names(name, names):
+    """The name of a pass with the name of its layer after its ID."""
+    words = name.split(" ")
+    return " ".join(f"{w} '{names[w]}'" if w in names else w for w in words)
+
+
+def split_passes(instants, top):
+    """The passes of the frames that split the main pass of egui at each
+    paint callback, and the cost of the splits."""
+    frames = {}
+    for e in instants:
+        if event_name(e) == "gpu.frame":
+            args = e.get("args") or {}
+            frames[int(number(args.get("frame")) or 0)] = (
+                text(args.get("split")).lower() == "true",
+                number(args.get("sum_ms")) or 0.0,
+            )
+    split = [ms for s, ms in frames.values() if s]
+    whole = [ms for s, ms in frames.values() if not s]
+    if not split:
+        print("No split frames. The build or the GPU does not split the main pass.")
+        return
+    names = layer_names(instants)
+    per = defaultdict(list)
+    for e in instants:
+        if event_name(e) != "gpu.pass":
+            continue
+        args = e.get("args") or {}
+        frame = int(number(args.get("frame")) or 0)
+        if frames.get(frame, (False,))[0]:
+            per[text(args.get("pass"))].append(number(args.get("gpu_ms")) or 0.0)
+    median = statistics.median
+    print(
+        f"{len(split)} split frames, GPU work median {median(split):.1f} ms; "
+        f"{len(whole)} whole frames, GPU work median {median(whole):.1f} ms. "
+        f"The splits add about {median(split) - median(whole):.1f} ms to a frame."
+    )
+    print('"egui ui" is the meshes between two callbacks: the vector layers, the text, and the controls.')
+    total = sum(sum(v) for v in per.values()) or 1.0
+    print(f"\n{'share':>6} {'in frames':>9} {'mean':>8} {'median':>8} {'p95':>8}  pass (ms per split frame)")
+    count = len(split)
+    for name, values in sorted(per.items(), key=lambda kv: -sum(kv[1]))[:top]:
+        values = sorted(values)
+        p95 = values[round(0.95 * (len(values) - 1))]
+        print(
+            f"{100 * sum(values) / total:5.1f}% {len(values):9d} {sum(values) / count:8.2f} "
+            f"{median(values):8.2f} {p95:8.2f}  {with_names(name, names)}"
+        )
+
+
 def gpu_passes(instants, top):
     """The GPU time of each pass, from the timestamp queries: the time that
     the pass adds to the frame after the pass before it. A pass can run more
@@ -188,7 +250,7 @@ def gpu_passes(instants, top):
     sums = [number(f.get("sum_ms")) or 0.0 for f in frames]
     bad = sum(int(number(f.get("bad")) or 0) for f in frames)
     dropped = max(int(number(f.get("dropped")) or 0) for f in frames)
-    p = lambda v, q: sorted(v)[int(q * (len(v) - 1))]
+    p = lambda v, q: sorted(v)[round(q * (len(v) - 1))]
     print(
         f"{len(frames)} frames: first to last pass median {p(spans, 0.5):.1f} ms, p95 {p(spans, 0.95):.1f} ms; "
         f"GPU work median {p(sums, 0.5):.1f} ms, p95 {p(sums, 0.95):.1f} ms; "
@@ -204,11 +266,12 @@ def gpu_passes(instants, top):
         per[name].append(number(args.get("gpu_ms")) or 0.0)
         counts[name] += int(number(args.get("count")) or 1)
     total = sum(sum(v) for v in per.values()) or 1.0
+    names = layer_names(instants)
     print(f"\n{'total ms':>10} {'share':>6} {'frames':>7} {'runs':>7} {'median':>8} {'p95':>8}  pass (ms per frame)")
     for name, values in sorted(per.items(), key=lambda kv: -sum(kv[1]))[:top]:
         print(
             f"{sum(values):10.1f} {100 * sum(values) / total:5.1f}% {len(values):7d} {counts[name]:7d} "
-            f"{p(values, 0.5):8.2f} {p(values, 0.95):8.2f}  {name}"
+            f"{p(values, 0.5):8.2f} {p(values, 0.95):8.2f}  {with_names(name, names)}"
         )
 
 
@@ -300,6 +363,8 @@ def main():
     gpu(instants)
     print("\n== GPU passes\n")
     gpu_passes(instants, args.top)
+    print("\n== Main pass, split at each callback\n")
+    split_passes(instants, args.top)
     print("\n== Longest frames\n")
     frames(spans, args.frames)
     if args.split > 1:
