@@ -25784,3 +25784,53 @@ fn manual_screenshots_of_the_floating_chrome() {
         screenshot::save(&mut h, &format!("float-hidden-dock-{name}"));
     }
 }
+
+#[test]
+fn the_export_settings_page_sets_the_size_and_the_range_of_the_export() {
+    use vale_app::globe::export::RasterExport;
+    use vale_app::ui::pad::raster_export::{
+        HEIGHT_FIELD, HIGHEST_FIELD, LOWEST_FIELD, RESET, SETTINGS, WIDTH_FIELD,
+    };
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let mut h = painted_pad(size);
+        let height = open_height(&mut h);
+        scroll_to(&mut h, SETTINGS);
+        tap(&mut h, SETTINGS);
+        assert_eq!(h.state().pad.page, Some(Page::ExportSettings), "{what}");
+        for name in [WIDTH_FIELD, HEIGHT_FIELD, LOWEST_FIELD, HIGHEST_FIELD] {
+            scroll_to(&mut h, name);
+            let card = panel(&h, Panel::Layers).unwrap();
+            let rect = control(&h, name).unwrap_or_else(|| panic!("{what}: no {name}"));
+            assert!(card.contains_rect(rect), "{what}: {name} is {rect:?}");
+            assert!(rect.height() >= 44.0, "{what}: {name} is {rect:?}");
+        }
+        check_controls(&h, &format!("{what} with the export settings page"));
+        // The fields start with the size and the range of the layer.
+        assert!(disabled(&h, RESET), "{what}");
+        assert_eq!(h.state().raster_export(height), RasterExport::default());
+
+        type_text(&mut h, WIDTH_FIELD, "2000");
+        type_text(&mut h, HEIGHT_FIELD, "4000");
+        type_text(&mut h, LOWEST_FIELD, "-10");
+        type_text(&mut h, HIGHEST_FIELD, "8000");
+        let expected = RasterExport {
+            size: Some((2000, 4000)),
+            range: Some((-10.0, 8000.0)),
+        };
+        assert_eq!(h.state().raster_export(height), expected, "{what}");
+
+        // A range that is upside down does not change the settings.
+        type_text(&mut h, LOWEST_FIELD, "9000");
+        assert_eq!(h.state().raster_export(height), expected, "{what}");
+        h.get_by_label_contains("must be below");
+        type_text(&mut h, LOWEST_FIELD, "-10");
+
+        scroll_to(&mut h, RESET);
+        let rect = control(&h, RESET).unwrap_or_else(|| panic!("{what}: no {RESET}"));
+        assert!(rect.height() >= 44.0, "{what}: {RESET} is {rect:?}");
+        tap(&mut h, RESET);
+        assert_eq!(h.state().raster_export(height), RasterExport::default());
+        assert!(disabled(&h, RESET), "{what}");
+    }
+}

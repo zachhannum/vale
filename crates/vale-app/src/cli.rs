@@ -164,6 +164,10 @@ pub struct Args {
     /// range of the selected height layer.
     #[arg(long)]
     pub range_page: bool,
+    /// With --layout pad and --panel layers: open the page of the export
+    /// settings of the selected raster layer.
+    #[arg(long)]
+    pub export_settings_page: bool,
     /// Open the form of a new world or of the world of the project.
     #[arg(long, value_enum, value_name = "FORM")]
     pub world_form: Option<FormMode>,
@@ -767,6 +771,12 @@ pub fn apply_import(args: &Args, state: &mut AppState, wait: bool) -> anyhow::Re
     {
         state.pad.layer = Some(crate::ui::LayerRef::Raster(id));
         state.pad.page = Some(crate::ui::pad::Page::Range);
+    }
+    if args.export_settings_page
+        && let Some(id) = state.selected_raster()
+    {
+        state.pad.layer = Some(crate::ui::LayerRef::Raster(id));
+        state.pad.page = Some(crate::ui::pad::Page::ExportSettings);
     }
     if let Some(name) = &args.table {
         let layers = state.doc.project.layers();
