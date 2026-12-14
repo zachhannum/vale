@@ -3864,7 +3864,83 @@ fn run_ops(device: &wgpu::Device, queue: &wgpu::Queue, res: &mut Resources, fram
     *link.copy_bytes.lock().expect("no panic holds the lock") = bytes;
 }
 
+impl GlobeCallback {
+    /// The name of the draw in a performance trace.
+    pub fn name(&self) -> String {
+        let view = if self.frame.flat.is_some() {
+            "flat"
+        } else {
+            "globe"
+        };
+        match &self.job {
+            Job::Draw(draw) => format!("{view} {}", draw_name(draw)),
+            Job::Group(group) => {
+                let mut name = format!("{view} group of {} passes", group.draws.len());
+                for (on, part) in [
+                    (group.mask.is_some(), "mask"),
+                    (group.cover.is_some(), "cover"),
+                    (group.vector.is_some(), "vector"),
+                    (group.holes.is_some(), "holes"),
+                    (group.capture.is_some(), "capture"),
+                ] {
+                    if on {
+                        name.push_str(", ");
+                        name.push_str(part);
+                    }
+                }
+                name
+            }
+        }
+    }
+}
+
+/// The name of a pass in a performance trace: its kind, and the work of a
+/// layer pass.
+fn draw_name(draw: &Draw) -> String {
+    match draw.pass {
+        Pass::Ground => "ground".into(),
+        Pass::Layer(layer) => {
+            let id = match layer {
+                LayerKey::Solo => "solo".to_owned(),
+                LayerKey::Raster(raster) => format!("r{}", raster.0),
+            };
+            let source = match draw.source.map(|key| (key.kind, key.face_size)) {
+                Some((MapKind::Full, size)) => format!("full {size}"),
+                Some((MapKind::Copy, size)) => format!("copy {size}"),
+                Some((MapKind::Detail { .. }, size)) => format!("detail {size}"),
+                None => "no source".into(),
+            };
+            let u = &draw.uniforms;
+            let mut name = format!("layer {id} ({source}");
+            for (on, part) in [
+                (u.shade[0] > 0.0, "hillshade"),
+                (u.detail[3] >= 0.0, "sea"),
+                (draw.rivers, "rivers"),
+                (draw.lines, "lines"),
+                (u.layer[0] < 1.0, "opacity"),
+                (u.turn[2] >= 1.0, "blend"),
+            ] {
+                if on {
+                    name.push_str(", ");
+                    name.push_str(part);
+                }
+            }
+            name.push(')');
+            name
+        }
+        Pass::Image(image) => format!("image i{}", image.0),
+        Pass::VectorTiles(layer) => format!("vector tiles l{}", layer.0),
+        Pass::Graticule => "graticule".into(),
+        Pass::Rim => "rim".into(),
+        Pass::Extent => "extent".into(),
+    }
+}
+
 impl egui_wgpu::CallbackTrait for GlobeCallback {
+    fn timing_name(&self) -> std::borrow::Cow<'static, str> {
+        self.name().into()
+    }
+
     #[tracing::instrument(name = "gpu.prepare", skip_all)]
     fn prepare(
         &self,
@@ -3986,6 +4062,34 @@ pub fn nearest_places(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_name_of_a_layer_pass_lists_its_work() {
+        let mut uniforms: Uniforms = bytemuck::Zeroable::zeroed();
+        uniforms.shade[0] = 0.5;
+        uniforms.detail[3] = -1.0;
+        uniforms.layer[0] = 1.0;
+        let draw = Draw {
+            pass: Pass::Layer(LayerKey::Raster(RasterId(3))),
+            source: Some(MapKey {
+                layer: LayerKey::Raster(RasterId(3)),
+                generation: 0,
+                kind: MapKind::Copy,
+                face_size: 1024,
+            }),
+            image: None,
+            rivers: true,
+            lines: false,
+            clip: [0.0; 4],
+            uniforms,
+        };
+        assert_eq!(draw_name(&draw), "layer r3 (copy 1024, hillshade, rivers)");
+        let ground = Draw {
+            pass: Pass::Ground,
+            ..draw
+        };
+        assert_eq!(draw_name(&ground), "ground");
+    }
 
     #[test]
     fn the_changes_of_restored_tiles_are_the_tiles() {
