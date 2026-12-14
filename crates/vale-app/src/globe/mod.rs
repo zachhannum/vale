@@ -6363,6 +6363,7 @@ impl Globe {
                     cover_offset: 0.0,
                     holes: None,
                     pixel_grid,
+                    cache: false,
                 })
             });
             draws.push((frame.id, groups.collect::<Vec<_>>()));
@@ -6412,6 +6413,7 @@ impl Globe {
                 cover_offset: 0.0,
                 holes: None,
                 pixel_grid: [0.0; 3],
+                cache: false,
             };
             let callback = GlobeCallback {
                 frame: gpu.clone(),
@@ -6509,6 +6511,7 @@ impl Globe {
             cover_offset: mask.offset * point_scale(canvas.pixels_per_point, Some(&frame.place)),
             holes: None,
             pixel_grid: [0.0; 3],
+            cache: false,
         };
         let gpu = self.gpu_frame(format, smooth_full, &river_layers, None);
         let callback = GlobeCallback {
@@ -6996,15 +6999,14 @@ impl Globe {
             passes.map(|draw| callback(draw_job(draw)))
         };
         // The passes of the raster layers between two vector layers. A run
-        // with a blend mode draws into a target of its own, because a blend
-        // reads the pixels below the layer.
+        // draws into a target of its own, which keeps the picture between
+        // frames, and a blend reads the pixels below the layer there.
         let mut run: Vec<Draw> = Vec::new();
         let mut groups = 0;
         let mut masked = 0;
         let mut flush = |run: &mut Vec<Draw>, out: &mut Vec<Paint>| {
             let draws = std::mem::take(run);
-            if draws.iter().all(|draw| draw.uniforms.turn[2] < 1.0) {
-                out.extend(draws.into_iter().map(|draw| callback(draw_job(draw))));
+            if draws.is_empty() {
                 return;
             }
             groups += 1;
@@ -7020,6 +7022,7 @@ impl Globe {
                 cover_offset: 0.0,
                 holes: None,
                 pixel_grid: [0.0; 3],
+                cache: true,
             };
             out.push(callback(GpuJob::Group(Box::new(group))));
         };
@@ -7057,6 +7060,7 @@ impl Globe {
                         cover_offset: mask.offset * canvas.pixels_per_point,
                         holes: None,
                         pixel_grid: [0.0; 3],
+                        cache: false,
                     };
                     let frame = frame.clone();
                     out.push(Paint::Masked(
@@ -7085,6 +7089,7 @@ impl Globe {
                             meshes: Vec::new(),
                         }),
                         pixel_grid: [0.0; 3],
+                        cache: false,
                     };
                     let frame = frame.clone();
                     out.push(Paint::Masked(
