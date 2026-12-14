@@ -11,6 +11,11 @@
 //! if that is later, to its end. The times of a frame add up to the time
 //! that the GPU worked on the frame. The whole time from the begin to the
 //! end is `whole_ms`.
+//!
+//! While a trace runs, `split_frame` is true on every other frame. On such
+//! a frame, egui splits its main pass at each paint callback, so that each
+//! callback has a time. The frames between them keep one main pass, so the
+//! trace also shows the cost of the splits.
 
 use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -33,6 +38,19 @@ const MAPPING: u8 = 3;
 static TIMER: Mutex<Option<Timer>> = Mutex::new(None);
 /// True when the timer has its query set. Until then, `end_frame` has no work.
 static CREATED: AtomicBool = AtomicBool::new(false);
+/// The names of the passes. A name stays for the life of the process.
+static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// The name as a `&'static str`, which a frame can keep without a copy.
+fn intern(name: &str) -> &'static str {
+    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(&known) = names.iter().find(|&&known| known == name) {
+        return known;
+    }
+    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    names.push(leaked);
+    leaked
+}
 
 struct Timer {
     device: wgpu::Device,
@@ -60,6 +78,8 @@ struct Slot {
     state: Arc<AtomicU8>,
     frame: u64,
     dropped: u32,
+    /// True when egui split its main pass in the frame of the slot.
+    split: bool,
 }
 
 fn timer() -> MutexGuard<'static, Option<Timer>> {
@@ -111,7 +131,7 @@ impl PassTime {
 /// Gives the query indices for one pass, or `None` when no trace runs, when
 /// the installed device is a different device, or when the frame has no free
 /// indices.
-pub fn pass(device: &wgpu::Device, name: &'static str) -> Option<PassTime> {
+pub fn pass(device: &wgpu::Device, name: &str) -> Option<PassTime> {
     if !tracing::enabled!(tracing::Level::INFO) {
         return None;
     }
@@ -133,11 +153,32 @@ pub fn pass(device: &wgpu::Device, name: &'static str) -> Option<PassTime> {
     }
     slot.state.store(RECORDING, Ordering::Release);
     let begin = (current * QUERIES_PER_SLOT + slot.names.len() * 2) as u32;
-    slot.names.push(name);
+    slot.names.push(intern(name));
     Some(PassTime {
         set: gpu.set.clone(),
         begin,
     })
+}
+
+/// True when the frame splits the main pass of egui at each paint callback:
+/// on every other frame while a trace runs. Call it one time in a frame,
+/// before the main pass.
+pub fn split_frame() -> bool {
+    if !tracing::enabled!(tracing::Level::INFO) {
+        return false;
+    }
+    let mut guard = timer();
+    let Some(gpu) = guard.as_mut().and_then(|timer| timer.gpu.as_mut()) else {
+        return false;
+    };
+    let split = splits(gpu.frame);
+    gpu.slots[gpu.current].split = split;
+    split
+}
+
+/// True for the frames that split the main pass.
+fn splits(frame: u64) -> bool {
+    frame % 2 == 1
 }
 
 /// Ends a frame. Call it after the last timed pass of the frame, on the
@@ -202,6 +243,7 @@ impl Gpu {
                 state: Arc::new(AtomicU8::new(FREE)),
                 frame: 0,
                 dropped: 0,
+                split: false,
             })
             .collect();
         Self {
@@ -227,6 +269,7 @@ impl Slot {
         let state = self.state.clone();
         let frame = self.frame;
         let dropped = self.dropped;
+        let split = mem::take(&mut self.split);
         self.readback
             .map_async(wgpu::MapMode::Read, 0..bytes, move |result| {
                 if result.is_ok() {
@@ -239,7 +282,7 @@ impl Slot {
                     });
                     buffer.unmap();
                     if let Ok(stamps) = stamps {
-                        emit(&summarize(&names, &stamps, period), frame, dropped);
+                        emit(&summarize(&names, &stamps, period), frame, dropped, split);
                     }
                 }
                 state.store(FREE, Ordering::Release);
@@ -247,7 +290,7 @@ impl Slot {
     }
 }
 
-fn emit(summary: &Summary, frame: u64, dropped: u32) {
+fn emit(summary: &Summary, frame: u64, dropped: u32, split: bool) {
     for pass in &summary.passes {
         tracing::info!(
             pass = pass.name,
@@ -265,6 +308,7 @@ fn emit(summary: &Summary, frame: u64, dropped: u32) {
         passes = summary.passes_recorded,
         bad = summary.bad,
         dropped,
+        split,
         "gpu.frame"
     );
 }
@@ -369,6 +413,20 @@ mod tests {
         assert!(near(summary.sum_ms, 0.014));
         assert_eq!(summary.passes_recorded, 5);
         assert_eq!(summary.bad, 2);
+    }
+
+    #[test]
+    fn every_other_frame_splits() {
+        let split: Vec<_> = (0..4).map(splits).collect();
+        assert_eq!(split, [false, true, false, true]);
+    }
+
+    #[test]
+    fn a_name_is_kept_once() {
+        let first = intern(&format!("globe layer {}", 3));
+        let second = intern("globe layer 3");
+        assert!(std::ptr::eq(first, second));
+        assert_ne!(intern("globe layer 4"), first);
     }
 
     #[test]

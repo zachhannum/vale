@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex};
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::SubscriberExt;
 
-type Log = Vec<(String, Option<String>)>;
+type Log = Vec<(String, Option<String>, Option<bool>)>;
 
-/// The message and the `pass` field of each event.
+/// The message and the fields `pass` and `split` of each event.
 #[derive(Clone, Default)]
 struct Events(Arc<Mutex<Log>>);
 
@@ -15,9 +15,16 @@ struct Events(Arc<Mutex<Log>>);
 struct Fields {
     message: String,
     pass: Option<String>,
+    split: Option<bool>,
 }
 
 impl Visit for Fields {
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        if field.name() == "split" {
+            self.split = Some(value);
+        }
+    }
+
     fn record_str(&mut self, field: &Field, value: &str) {
         match field.name() {
             "message" => self.message = value.to_owned(),
@@ -39,7 +46,10 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         let mut fields = Fields::default();
         event.record(&mut fields);
-        self.0.lock().unwrap().push((fields.message, fields.pass));
+        self.0
+            .lock()
+            .unwrap()
+            .push((fields.message, fields.pass, fields.split));
     }
 }
 
@@ -63,7 +73,9 @@ fn device() -> (wgpu::Device, wgpu::Queue) {
 
 fn frame(device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView) {
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    for name in ["first", "second"] {
+    let split = vale_gpu_time::split_frame();
+    let names = ["first", if split { "split" } else { "second" }];
+    for name in names {
         let time = vale_gpu_time::pass(device, name).expect("a trace runs");
         let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(name),
@@ -110,19 +122,25 @@ fn passes_give_events() {
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    frame(&device, &queue, &view);
-    // The second frame maps the timestamps of the first frame.
-    frame(&device, &queue, &view);
+    // Each frame maps the timestamps of the frame before it.
+    for _ in 0..3 {
+        frame(&device, &queue, &view);
+    }
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
 
     let events = events.0.lock().unwrap();
-    for name in ["first", "second"] {
+    for name in ["first", "second", "split"] {
         assert!(
             events
                 .iter()
-                .any(|(message, pass)| message == "gpu.pass" && pass.as_deref() == Some(name)),
+                .any(|(message, pass, _)| message == "gpu.pass" && pass.as_deref() == Some(name)),
             "no gpu.pass event for {name}: {events:?}"
         );
     }
-    assert!(events.iter().any(|(message, _)| message == "gpu.frame"));
+    let splits: Vec<_> = events
+        .iter()
+        .filter(|(message, ..)| message == "gpu.frame")
+        .map(|(.., split)| *split)
+        .collect();
+    assert_eq!(splits, [Some(false), Some(true)], "{events:?}");
 }
