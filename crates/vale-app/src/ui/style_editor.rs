@@ -89,12 +89,21 @@ pub fn rules(
     let mut at = picked.first().copied().unwrap_or(0);
     let mut changed = false;
 
-    for (i, rule) in style.style.rules.iter().enumerate() {
+    for (i, rule) in style.style.rules.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            if ui
-                .selectable_label(picked.contains(&i), &rule.name)
-                .clicked()
-            {
+            let name = super::pad::widgets::eye_name(&rule.name, rule.enabled);
+            let mut on = rule.enabled;
+            let check = ui.add(egui::Checkbox::without_text(&mut on));
+            check.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, &name)
+            });
+            if check.changed() {
+                rule.enabled = on;
+                changed = true;
+            }
+            let text = egui::RichText::new(&rule.name);
+            let text = if rule.enabled { text } else { text.weak() };
+            if ui.selectable_label(picked.contains(&i), text).clicked() {
                 let keys = ui.input(|input| input.modifiers);
                 if keys.command {
                     if !picked.contains(&i) {

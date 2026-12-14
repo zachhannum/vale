@@ -257,6 +257,25 @@ fn the_dock_edits_the_rules_of_a_layer() {
 }
 
 #[test]
+fn the_dock_hides_and_shows_a_rule() {
+    let mut h = harness();
+    let land = id_of(&h, "Land");
+    h.state_mut().selected_layer = Some(LayerRef::Vector(land));
+    h.run_steps(2);
+    let shown = |h: &Harness<'static, AppState>| -> bool {
+        h.state().doc.entry(land).unwrap().style.style.rules[0].enabled
+    };
+    let generation = h.state().map_generation;
+    h.get_by_label("Hide Default").click();
+    h.run_steps(2);
+    assert!(!shown(&h));
+    assert!(h.state().map_generation > generation);
+    h.get_by_label("Show Default").click();
+    h.run_steps(2);
+    assert!(shown(&h));
+}
+
+#[test]
 fn the_dock_edits_more_than_one_rule() {
     use vale_app::ui::pad::rules::{ADD_RULE, DELETE_RULES};
     let mut h = harness();
