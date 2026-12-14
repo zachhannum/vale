@@ -32,6 +32,8 @@ pub enum Change {
     FillAppliesMask(bool),
     /// The size of a marker or of a point symbol, in points.
     Size(f64),
+    /// Whether each rule draws.
+    Enabled(bool),
 }
 
 /// Applies `change` to the rules of `picked`. A rule keeps its value where
@@ -61,6 +63,7 @@ fn apply_one(rule: &mut Rule, kind: GeometryKind, change: Change) {
     match change {
         Change::MinScale(v) => rule.min_scale = v,
         Change::MaxScale(v) => rule.max_scale = v,
+        Change::Enabled(v) => rule.enabled = v,
         // An SVG symbol has no stroke and no fill.
         _ if rule.symbol().is_some() && !matches!(change, Change::Size(_)) => {}
         Change::Stroke(Some(s)) => {

@@ -2544,6 +2544,95 @@ fn the_legend_lists_the_visible_rules_with_their_symbols() {
 }
 
 #[test]
+fn a_hidden_rule_leaves_the_map_and_the_legend() {
+    let (mut doc, ids) = furniture_doc(&[("Land", POLYGON), ("Rivers", LINE)]);
+    let [land, rivers] = ids[..] else {
+        panic!("{ids:?}")
+    };
+    let (green, tan) = (Color::rgb(20, 160, 40), Color::rgb(210, 180, 120));
+    let fill = |name: &str, color: Color| {
+        Rule::new(
+            name,
+            vec![Symbolizer::Fill {
+                color: Property::constant(color),
+                apply_mask: true,
+            }],
+        )
+    };
+    doc.entry_mut(land).unwrap().style.style = Style {
+        mask: None,
+        rules: vec![fill("Forest", green), fill("Desert", tan)],
+    };
+    let mut flow = Rule::new(
+        "Flow",
+        vec![Symbolizer::Stroke(StrokeSymbolizer {
+            kind: StrokeKind::Flow { min: 0.2 },
+            ..StrokeSymbolizer::constant(Stroke::solid(Color::rgb(0, 0, 200), 2.0))
+        })],
+    );
+    assert!(vale_app::pipeline::has_flow(&Style {
+        mask: None,
+        rules: vec![flow.clone()],
+    }));
+    flow.enabled = false;
+    let rivers_style = Style {
+        mask: None,
+        rules: vec![flow],
+    };
+    assert!(!vale_app::pipeline::has_flow(&rivers_style));
+    doc.entry_mut(rivers).unwrap().style.style = rivers_style;
+    let mut pipeline = Pipeline::new();
+    let frame = first_frame(&mut doc, &mut pipeline);
+    let map = doc.first_map();
+    let mut legend = LegendItem {
+        frame: Some(frame),
+        title: "Legend".to_string(),
+        ..LegendItem::default()
+    };
+    let rename = LegendEntry {
+        name: Some("Sand".to_string()),
+        hidden: false,
+    };
+    legend.entries.insert((land, "Desert".to_string()), rename);
+    let id = add_item(
+        &mut doc,
+        [20.0, 20.0, 120.0, 120.0],
+        Furniture::Legend(legend.clone()),
+    );
+    let set_desert = |doc: &mut Document, enabled: bool| {
+        let mut style = doc.map_style(map, land).unwrap();
+        style.style.rules[1].enabled = enabled;
+        assert!(doc.set_map_style(map, land, &style));
+    };
+    let labels = |doc: &Document, pipeline: &mut Pipeline| {
+        let record = doc.project.atlas.frame(frame).unwrap().clone();
+        let projection = pipeline.projection(doc, map).unwrap();
+        (furniture::legend_rows(doc, projection, &record, &legend).iter())
+            .map(|r| r.label.clone())
+            .collect::<Vec<_>>()
+    };
+
+    // The hidden rule has no entry, and the one rule left takes the name of
+    // the layer. The map draws no feature with the hidden rule.
+    set_desert(&mut doc, false);
+    assert_eq!(labels(&doc, &mut pipeline), ["Land"]);
+    assert!(doc.entry(land).unwrap().style.style.rules[1].enabled);
+    let items = furniture_items(&doc, &mut pipeline, id, Purpose::Export);
+    assert_eq!(texts(&items), ["Legend", "Land"]);
+    let fills = |color: Color, pipeline: &mut Pipeline, doc: &Document| {
+        (compose_frame(doc, pipeline, frame).iter())
+            .any(|i| matches!(i, Item::Fill { color: c, .. } if *c == color))
+    };
+    assert!(fills(green, &mut pipeline, &doc));
+    assert!(!fills(tan, &mut pipeline, &doc));
+
+    // Shown again, the rule has its changed name.
+    set_desert(&mut doc, true);
+    assert_eq!(labels(&doc, &mut pipeline), ["Forest", "Sand"]);
+    assert!(fills(tan, &mut pipeline, &doc));
+}
+
+#[test]
 fn the_scale_bar_is_true_for_any_radius() {
     for radius in [1737.4, 6371.0, 100_000.0] {
         let (mut doc, _) = furniture_doc(&[]);

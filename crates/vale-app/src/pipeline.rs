@@ -324,7 +324,7 @@ fn area_mask(doc: &Document, frame: &FrameRecord) -> Option<Mask> {
     let style = &entry.style.style;
     let mask = style.mask.filter(|m| !matches!(m, Mask::Markers { .. }))?;
     let paints = |fill: bool| {
-        (style.rules.iter())
+        (style.shown())
             .flat_map(|r| &r.symbolizers)
             .filter(move |s| match s {
                 vale_style::Symbolizer::Fill { .. } => fill,
@@ -580,7 +580,7 @@ fn build_page_layers<'a>(
 
 /// True if a rule of the style has a Flow stroke.
 pub fn has_flow(style: &vale_style::Style) -> bool {
-    (style.rules.iter().flat_map(|r| &r.symbolizers)).any(|s| {
+    (style.shown().flat_map(|r| &r.symbolizers)).any(|s| {
         matches!(s, vale_style::Symbolizer::Stroke(s) if matches!(s.kind, StrokeKind::Flow { .. }))
     })
 }
@@ -734,7 +734,7 @@ pub(crate) fn style_batches<'a>(
         .rules
         .iter()
         .enumerate()
-        .filter(|(_, r)| r.in_scale(scale))
+        .filter(|(_, r)| r.draws_at(scale))
         .collect();
     for i in 0..count {
         let ctx = context(i);
@@ -1987,7 +1987,7 @@ impl Pipeline {
                 let Some(style) = style else {
                     return 0.0;
                 };
-                let widest = (style.style.rules.iter())
+                let widest = (style.style.shown())
                     .flat_map(|r| &r.symbolizers)
                     .filter_map(|s| match s {
                         vale_style::Symbolizer::Stroke(s) => Some(s.width.fallback),
@@ -2194,7 +2194,7 @@ impl Pipeline {
             let mask = style.and_then(|s| s.mask);
             // A paint that does not apply the mask draws the whole geometry.
             let keep_whole = style.is_some_and(|s| {
-                (s.rules.iter())
+                (s.shown())
                     .flat_map(|r| &r.symbolizers)
                     .any(|s| !s.cut_by_mask())
             });

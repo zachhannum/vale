@@ -123,6 +123,8 @@ pub const MOVE_DOWN: &str = "Move rule down";
 pub const DELETE_RULE: &str = "Delete rule";
 pub const EDIT_RULES: &str = "Edit rules";
 pub const DELETE_RULES: &str = "Delete rules";
+pub const HIDE_RULES: &str = "Hide rules";
+pub const SHOW_RULES: &str = "Show rules";
 /// The name field of a rule that the user renames in the list.
 pub const RULE_NAME: &str = "Rule name";
 /// The row of the mask of a layer, and the title of its page.
@@ -255,11 +257,14 @@ fn section_rows(
     let filters: Vec<String> = (entry.style.style.rules.iter())
         .map(|r| row_filter(&r.filter))
         .collect();
+    let enabled: Vec<bool> = (entry.style.style.rules.iter())
+        .map(|r| r.enabled)
+        .collect();
     let rows: Vec<list::Row<(LayerId, usize)>> = (names.iter().enumerate())
         .map(|(i, name)| list::Row {
             rename: true,
             delete: true,
-            trailing: TOUCH,
+            trailing: 2.0 * TOUCH,
             ..list::Row::new((id, i), name.clone())
         })
         .collect();
@@ -278,6 +283,7 @@ fn section_rows(
     let look = |i: usize| list::Look {
         text: &names[i],
         note: Some(&filters[i]),
+        eye: Some(enabled[i]),
         open: true,
         ..list::Look::default()
     };
@@ -303,6 +309,9 @@ fn section_rows(
                     entry.style.style.move_rule_to(from, to);
                     state.touch();
                 }
+            }
+            list::Event::Control((_, i), list::EYE) => {
+                edit_rule(state, id, i, |r| r.enabled = !r.enabled);
             }
             list::Event::Control(..) | list::Event::Lift(_) | list::Event::Action(..) => {}
         }
@@ -393,16 +402,23 @@ fn remove_rules(state: &mut AppState, id: LayerId, picked: &[usize]) {
 
 /// The buttons of the selected rules of layer `id`, which has `count`
 /// rules, in the back row of the panel of the layer: "Select all" while a
-/// rule is not selected, "Edit rules", "Delete rules", and "Deselect all".
-/// `None`: no rule is selected.
+/// rule is not selected, "Edit rules", "Hide rules" while a selected rule is
+/// shown or else "Show rules", "Delete rules", and "Deselect all". `None`: no
+/// rule is selected.
 pub fn selection_buttons(
     state: &AppState,
     id: LayerId,
     count: usize,
 ) -> Option<Vec<(&'static str, Icon)>> {
-    let picked = state.pad.rules.picked(id).len();
-    let extras = [(EDIT_RULES, Icon::Brush)];
-    list::group_buttons(picked, count, &extras, Some(DELETE_RULES))
+    let picked = state.pad.rules.picked(id);
+    let rules = state.doc.entry(id).map(|e| &e.style.style.rules);
+    let shown = (picked.iter()).any(|&i| rules.and_then(|r| r.get(i)).is_some_and(|r| r.enabled));
+    let eye = match shown {
+        true => (HIDE_RULES, Icon::EyeOff),
+        false => (SHOW_RULES, Icon::Eye),
+    };
+    let extras = [(EDIT_RULES, Icon::Brush), eye];
+    list::group_buttons(picked.len(), count, &extras, Some(DELETE_RULES))
 }
 
 /// Does the action of the button `name` of [`selection_buttons`].
@@ -416,6 +432,16 @@ pub fn selection_action(state: &mut AppState, id: LayerId, name: &'static str) {
             remove_rules(state, id, &picked);
         }
         Some(list::Group::Extra(EDIT_RULES)) => state.pad.page = Some(Page::Rules),
+        Some(list::Group::Extra(name @ (HIDE_RULES | SHOW_RULES))) => {
+            let picked = state.pad.rules.picked(id);
+            let kind = state.doc.layer(id).and_then(|l| l.geometry());
+            let change = Change::Enabled(name == SHOW_RULES);
+            if let (Some(kind), Some(entry)) = (kind, state.doc.entry_mut(id))
+                && rule_edit::apply(&mut entry.style.style.rules, &picked, kind, change)
+            {
+                state.touch();
+            }
+        }
         _ => {}
     }
 }

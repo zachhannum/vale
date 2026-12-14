@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// The version of the style JSON that this build writes. It reads this version and each earlier version.
-pub const STYLE_VERSION: u64 = 10;
+pub const STYLE_VERSION: u64 = 11;
 
 /// Why a style JSON did not load.
 #[derive(Clone, Debug, PartialEq)]
@@ -191,6 +191,9 @@ fn rule_json(r: &Rule) -> Json {
     }
     let symbolizers: Vec<Json> = r.symbolizers.iter().map(symbolizer_json).collect();
     m.insert("symbolizers".into(), Json::Array(symbolizers));
+    if !r.enabled {
+        m.insert("enabled".into(), json!(false));
+    }
     Json::Object(m)
 }
 
@@ -327,6 +330,8 @@ fn read_rule(j: &Json) -> Result<Rule, StyleError> {
         min_scale: m.get("min_scale").and_then(Json::as_f64),
         max_scale: m.get("max_scale").and_then(Json::as_f64),
         symbolizers,
+        // A rule of style version 10 or earlier has no `enabled`.
+        enabled: m.get("enabled").and_then(Json::as_bool).unwrap_or(true),
     })
 }
 

@@ -102,6 +102,8 @@ pub struct Rule {
     /// The scale denominator from which the rule no longer draws. `None` has no limit.
     pub max_scale: Option<f64>,
     pub symbolizers: Vec<Symbolizer>,
+    /// False: the rule draws nothing and has no legend entry. A new rule is enabled.
+    pub enabled: bool,
 }
 
 /// A stroke with properties that can be expressions. The width is in points.
@@ -653,6 +655,7 @@ impl Rule {
             min_scale: None,
             max_scale: None,
             symbolizers,
+            enabled: true,
         }
     }
 
@@ -670,9 +673,14 @@ impl Rule {
             && self.max_scale.is_none_or(|max| scale < max)
     }
 
-    /// True if the rule draws the feature of `ctx`. This includes the scale range.
+    /// True if the rule is enabled and draws at the scale denominator `scale`.
+    pub fn draws_at(&self, scale: f64) -> bool {
+        self.enabled && self.in_scale(scale)
+    }
+
+    /// True if the rule draws the feature of `ctx`. This includes the flag and the scale range.
     pub fn matches(&self, ctx: &Context) -> bool {
-        self.in_scale(ctx.scale) && self.filter.matches(ctx)
+        self.draws_at(ctx.scale) && self.filter.matches(ctx)
     }
 
     /// The fill of the rule, or the fill of its marker.
@@ -1007,7 +1015,12 @@ impl Style {
 
     /// The rules that draw at the scale denominator `scale`.
     pub fn visible(&self, scale: f64) -> impl Iterator<Item = &Rule> {
-        self.rules.iter().filter(move |r| r.in_scale(scale))
+        self.rules.iter().filter(move |r| r.draws_at(scale))
+    }
+
+    /// The enabled rules, at each scale.
+    pub fn shown(&self) -> impl Iterator<Item = &Rule> {
+        self.rules.iter().filter(|r| r.enabled)
     }
 
     /// Appends the paints of the feature of `ctx` to `out`, from bottom to top.

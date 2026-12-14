@@ -97,6 +97,47 @@ fn each_matching_rule_draws_in_list_order() {
 }
 
 #[test]
+fn a_hidden_rule_draws_nothing() {
+    assert!(Rule::new("New", vec![]).enabled);
+    let mut style = Style {
+        mask: None,
+        rules: vec![
+            Rule::new("Casing", vec![stroke(RED, 3.0)]),
+            Rule::new("Core", vec![stroke(BLUE, 1.0)]),
+        ],
+    };
+    style.rules[0].enabled = false;
+    assert_eq!(
+        paints(&style, &river("major", 1.0), 1.0),
+        vec![Paint::Stroke(Stroke::solid(BLUE, 1.0))]
+    );
+    assert_eq!(style.visible(1.0).count(), 1);
+    assert_eq!(style.shown().count(), 1);
+    let constant = style.constant_paints(1.0).unwrap();
+    assert_eq!(constant.len(), 1);
+    style.rules[1].enabled = false;
+    assert!(paints(&style, &river("major", 1.0), 1.0).is_empty());
+}
+
+#[test]
+fn a_hidden_rule_keeps_its_flag_in_json() {
+    let mut style = LayerStyle::default_for(GeometryKind::Line, 0, &[]);
+    style.style.rules.extend(two_rules().rules);
+    style.style.rules[1].enabled = false;
+    let json = style.to_json();
+    assert_eq!(json.matches(r#""enabled":false,"filter""#).count(), 1);
+    let back = LayerStyle::from_json(&json).unwrap();
+    assert_eq!(back, style);
+    let mut root: serde_json::Value =
+        serde_json::from_str(&LayerStyle::default_for(GeometryKind::Line, 0, &[]).to_json())
+            .unwrap();
+    root["version"] = 10.into();
+    assert!(root["rules"][0].get("enabled").is_none());
+    let old = LayerStyle::from_json(&root.to_string()).unwrap();
+    assert!(old.style.rules.iter().all(|r| r.enabled));
+}
+
+#[test]
 fn a_line_width_comes_from_the_flow_attribute() {
     let style = width_from_flow();
     let width = |flow| match paints(&style.style, &river("major", flow), 1.0).remove(0) {
@@ -172,7 +213,7 @@ fn the_json_has_a_version() {
     let json = LayerStyle::default_for(GeometryKind::Line, 0, &[]).to_json();
     let root: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(root["version"], STYLE_VERSION);
-    assert_eq!(STYLE_VERSION, 10);
+    assert_eq!(STYLE_VERSION, 11);
 }
 
 #[test]
@@ -303,11 +344,11 @@ fn json_errors() {
         root.to_string()
     };
     let newer = edit(&|m| {
-        m.insert("version".into(), 11.into());
+        m.insert("version".into(), 12.into());
     });
     assert_eq!(
         LayerStyle::from_json(&newer),
-        Err(StyleError::Version(Some(11)))
+        Err(StyleError::Version(Some(12)))
     );
     let none = edit(&|m| {
         m.remove("version");
@@ -606,7 +647,7 @@ fn solid_json_is_unchanged() {
     let json = line_with(StrokeKind::Solid).to_json();
     let expected = concat!(
         r##"{"label":{"color":"#2864a0","enabled":false,"font":null,"italic":true,"priority_field":null,"size":11.0,"text":""},"##,
-        r##""rules":[{"filter":"","name":"Default","symbolizers":[{"color":"#0000ff","type":"stroke","width":2.0}]}],"version":10}"##,
+        r##""rules":[{"filter":"","name":"Default","symbolizers":[{"color":"#0000ff","type":"stroke","width":2.0}]}],"version":11}"##,
     );
     assert_eq!(json, expected);
 }
@@ -1136,7 +1177,7 @@ fn label_text_round_trips() {
     let mut s = LayerStyle::default_for(GeometryKind::Point, 0, &[]);
     s.label.text = "concat(name, ' (' || round(elevation) || ' m)')".to_owned();
     let json = s.to_json();
-    assert!(json.contains("\"version\":10"));
+    assert!(json.contains("\"version\":11"));
     assert_eq!(LayerStyle::from_json(&json).unwrap(), s);
 }
 
