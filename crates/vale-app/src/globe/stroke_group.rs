@@ -335,6 +335,10 @@ fn ensure_buffer(
 }
 
 impl egui_wgpu::CallbackTrait for GroupCallback {
+    fn timing_name(&self) -> std::borrow::Cow<'static, str> {
+        "stroke group".into()
+    }
+
     fn prepare(
         &self,
         device: &wgpu::Device,

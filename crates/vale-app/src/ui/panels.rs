@@ -1437,6 +1437,9 @@ fn trace_controls(ui: &mut egui::Ui, state: &mut AppState) {
         None => {
             if ui.button("Start trace").clicked() {
                 let result = crate::trace::start(&crate::trace::dir()).err();
+                if result.is_none() {
+                    crate::trace::name_layers(&state.doc.project);
+                }
                 ui.data_mut(|d| d.insert_temp(id, result));
             }
             if let Some(Some(text)) = ui.data(|d| d.get_temp::<Option<String>>(id)) {

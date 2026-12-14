@@ -107,6 +107,20 @@ pub fn running_seconds() -> Option<f64> {
     running.as_ref().map(|r| r.start.elapsed().as_secs_f64())
 }
 
+/// Writes the name of each layer of the project to the trace, with the ID
+/// that the names of the GPU passes use: `r` and the raster ID, `i` and the
+/// image ID, or `l` and the layer ID.
+pub fn name_layers(project: &vale_store::Project) {
+    for layer in project.layers() {
+        let id = match layer.kind {
+            vale_store::LayerKind::Raster(raster) => format!("r{}", raster.0),
+            vale_store::LayerKind::Image(image) => format!("i{}", image.0),
+            vale_store::LayerKind::Vector(_) => format!("l{}", layer.id.0),
+        };
+        tracing::info!(id, name = layer.name.as_str(), "layer.name");
+    }
+}
+
 /// The wgpu configuration of the window. The device gets timestamp queries
 /// if the adapter has them, so that a trace can hold the GPU time of each
 /// pass.
@@ -143,9 +157,13 @@ impl eframe::egui_wgpu::PassTimer for GpuTimes {
     fn pass(
         &self,
         device: &eframe::egui_wgpu::wgpu::Device,
-        name: &'static str,
+        name: &str,
     ) -> Option<(eframe::egui_wgpu::wgpu::QuerySet, u32)> {
         vale_gpu_time::pass(device, name).map(|time| time.parts())
+    }
+
+    fn split_frame(&self) -> bool {
+        vale_gpu_time::split_frame()
     }
 
     fn end_frame(&self, encoder: &mut eframe::egui_wgpu::wgpu::CommandEncoder) {
