@@ -90,23 +90,23 @@ impl Renderer {
         } else {
             Vec::new()
         };
+        let split = timers.is_some_and(|timers| timers.0.split_frame());
+        let parts = parts(paint_jobs, &splits, split);
 
         let frame = target.resolve_target.unwrap_or(target.view);
         let mut cursor = self.buffer_cursor();
-        let mut start = 0;
-        for pass in 0..=splits.len() {
-            let end = splits.get(pass).copied().unwrap_or(paint_jobs.len());
-            let first = pass == 0;
-            let last = pass == splits.len();
-            let timed = timers.and_then(|timers| timers.pass(device, "egui"));
+        for (i, part) in parts.iter().enumerate() {
+            let first = i == 0;
+            let last = i + 1 == parts.len();
+            let timed = timers.and_then(|timers| timers.pass(device, &part.name));
             let render_pass = begin_pass(encoder, target, first, last, timed.as_ref());
             self.render_jobs(
                 &mut render_pass.forget_lifetime(),
-                &paint_jobs[start..end],
+                &paint_jobs[part.start..part.end],
                 screen_descriptor,
                 &mut cursor,
             );
-            if let (false, Some(hook)) = (last, hook) {
+            if let (true, Some(hook)) = (part.capture, hook) {
                 hook.0.capture(
                     device,
                     queue,
@@ -115,10 +115,79 @@ impl Renderer {
                     screen_descriptor.size_in_pixels,
                 );
             }
-            // Skip the marker.
-            start = end + 1;
         }
     }
+}
+
+/// One render pass of a frame: the paint jobs `start..end`, its name in a trace, and whether
+/// the hook captures the frame after it.
+#[derive(Debug, PartialEq)]
+struct Part {
+    start: usize,
+    end: usize,
+    name: std::borrow::Cow<'static, str>,
+    capture: bool,
+}
+
+/// The render passes of a frame. The passes end at the markers in `splits`, which they skip.
+/// With `split`, each paint callback is also a pass of its own, with the name of the
+/// callback, and each run of other jobs between them is a pass named "egui ui".
+fn parts(paint_jobs: &[epaint::ClippedPrimitive], splits: &[usize], split: bool) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for pass in 0..=splits.len() {
+        let end = splits.get(pass).copied().unwrap_or(paint_jobs.len());
+        let capture = pass < splits.len();
+        let first = parts.len();
+        if split {
+            let mut run = start;
+            for i in start..end {
+                let epaint::Primitive::Callback(callback) = &paint_jobs[i].primitive else {
+                    continue;
+                };
+                let Some(callback) = callback.callback.downcast_ref::<crate::Callback>() else {
+                    continue;
+                };
+                if run < i {
+                    parts.push(Part {
+                        start: run,
+                        end: i,
+                        name: "egui ui".into(),
+                        capture: false,
+                    });
+                }
+                parts.push(Part {
+                    start: i,
+                    end: i + 1,
+                    name: callback.timing_name(),
+                    capture: false,
+                });
+                run = i + 1;
+            }
+            if run < end {
+                parts.push(Part {
+                    start: run,
+                    end,
+                    name: "egui ui".into(),
+                    capture: false,
+                });
+            }
+        }
+        if parts.len() == first {
+            parts.push(Part {
+                start,
+                end,
+                name: "egui".into(),
+                capture: false,
+            });
+        }
+        if let Some(part) = parts.last_mut() {
+            part.capture = capture;
+        }
+        // Skip the marker.
+        start = end + 1;
+    }
+    parts
 }
 
 /// Whether the paint jobs hold a [`BackdropLevel`] marker.
@@ -203,4 +272,99 @@ fn begin_pass<'e>(
         occlusion_query_set: None,
         multiview_mask: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Named(&'static str);
+
+    impl crate::CallbackTrait for Named {
+        fn timing_name(&self) -> std::borrow::Cow<'static, str> {
+            self.0.into()
+        }
+
+        fn paint(
+            &self,
+            _info: epaint::PaintCallbackInfo,
+            _render_pass: &mut wgpu::RenderPass<'static>,
+            _callback_resources: &crate::CallbackResources,
+        ) {
+        }
+    }
+
+    fn job(primitive: epaint::Primitive) -> epaint::ClippedPrimitive {
+        epaint::ClippedPrimitive {
+            clip_rect: epaint::Rect::EVERYTHING,
+            primitive,
+        }
+    }
+
+    fn mesh() -> epaint::ClippedPrimitive {
+        job(epaint::Primitive::Mesh(epaint::Mesh::default()))
+    }
+
+    fn callback(name: &'static str) -> epaint::ClippedPrimitive {
+        let rect = epaint::Rect::EVERYTHING;
+        job(epaint::Primitive::Callback(
+            crate::Callback::new_paint_callback(rect, Named(name)),
+        ))
+    }
+
+    fn marker() -> epaint::ClippedPrimitive {
+        job(epaint::Primitive::Callback(
+            BackdropLevel(1).paint_callback(epaint::Rect::EVERYTHING),
+        ))
+    }
+
+    fn summary(parts: &[Part]) -> Vec<(usize, usize, &str, bool)> {
+        parts
+            .iter()
+            .map(|p| (p.start, p.end, p.name.as_ref(), p.capture))
+            .collect()
+    }
+
+    #[test]
+    fn a_frame_that_does_not_split_has_one_pass_for_each_marker() {
+        let jobs = [mesh(), callback("globe"), marker(), mesh()];
+        let parts = parts(&jobs, &backdrop_splits(&jobs), false);
+        assert_eq!(
+            summary(&parts),
+            [(0, 2, "egui", true), (3, 4, "egui", false)]
+        );
+    }
+
+    #[test]
+    fn a_split_frame_has_one_pass_for_each_callback_and_each_run_between() {
+        let jobs = [
+            mesh(),
+            callback("ground"),
+            callback("layer"),
+            mesh(),
+            marker(),
+            callback("card"),
+        ];
+        let parts = parts(&jobs, &backdrop_splits(&jobs), true);
+        assert_eq!(
+            summary(&parts),
+            [
+                (0, 1, "egui ui", false),
+                (1, 2, "ground", false),
+                (2, 3, "layer", false),
+                (3, 4, "egui ui", true),
+                (5, 6, "card", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_part_before_a_marker_keeps_its_capture() {
+        let jobs = [marker(), mesh()];
+        let parts = parts(&jobs, &backdrop_splits(&jobs), true);
+        assert_eq!(
+            summary(&parts),
+            [(0, 0, "egui", true), (1, 2, "egui ui", false)]
+        );
+    }
 }

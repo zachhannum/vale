@@ -29,6 +29,11 @@ pub type CallbackResources = type_map::TypeMap;
 pub struct Callback(Box<dyn CallbackTrait>);
 
 impl Callback {
+    /// The name of the callback in a performance trace.
+    pub(crate) fn timing_name(&self) -> std::borrow::Cow<'static, str> {
+        self.0.timing_name()
+    }
+
     /// Creates a new [`epaint::PaintCallback`] from a callback trait instance.
     pub fn new_paint_callback(
         rect: epaint::emath::Rect,
@@ -106,6 +111,12 @@ pub trait CallbackTrait: Send + Sync {
         _callback_resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         Vec::new()
+    }
+
+    /// The name of the callback in a performance trace. When a [`crate::PassTimer`] splits the
+    /// main pass at each callback, the pass of this callback has this name.
+    fn timing_name(&self) -> std::borrow::Cow<'static, str> {
+        "callback".into()
     }
 
     /// Called after all [`CallbackTrait::finish_prepare`] calls are done.

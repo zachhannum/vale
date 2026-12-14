@@ -22,3 +22,4 @@ To upgrade egui, apply these changes to the new version of `egui-wgpu`:
    - `render_with_backdrops` asks the timer for each pass with the name "egui", and sets the `timestamp_writes` of the pass.
    - `blit_to_surface` gets a `timestamp_writes` argument. `Painter::paint_and_update_textures` asks the timer for it with the name "egui blit".
    - `Painter::paint_and_update_textures` calls `end_frame` after the last pass of each frame, before it finishes the encoder. That encoder is submitted after the command buffers of the paint callbacks.
+   - `PassTimer` has a third method, `split_frame`, which is false by default. When it is true, `render_with_backdrops` splits the main pass at each paint callback. Each callback is a pass of its own, with the name that `CallbackTrait::timing_name` gives. Each run of other jobs between the callbacks is a pass named "egui ui". `CallbackTrait::timing_name` is a new method, and its default is "callback".
