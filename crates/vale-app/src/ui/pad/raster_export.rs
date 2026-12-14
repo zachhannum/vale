@@ -38,13 +38,16 @@ pub struct ExportEdit {
     pub max: String,
     /// The settings when the edit started. After a change of the layer or of
     /// the settings, the fields start again from the settings.
-    from: (RasterExport, (usize, usize), (f64, f64)),
+    from: Current,
     /// The error text of the fields.
     pub error: Option<String>,
 }
 
+/// The settings of a layer, the size of its image, and its value range.
+type Current = (RasterExport, (usize, usize), (f64, f64));
+
 /// The settings of the layer: the size and the range of the image.
-fn current(state: &AppState, id: RasterId) -> Option<(RasterExport, (usize, usize), (f64, f64))> {
+fn current(state: &AppState, id: RasterId) -> Option<Current> {
     let raster = state.doc.project.raster(id)?;
     let options = state.raster_export(id);
     let size = options.size_for(raster.face_size as usize);
