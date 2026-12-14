@@ -1,7 +1,7 @@
 // The glass of the cards of the iPad layout. The frame drawn so far is
-// copied to a texture, and two passes give a second copy a light blur. Each
-// card draws the blurred copy through its glass, and clear glass draws the
-// sharp copy.
+// copied to a texture at half the size, and two passes give it a light
+// blur. Each card draws the blurred copy through its glass, and clear glass
+// draws a sharp copy at the full size.
 
 struct Globals {
     // The left and the top of the canvas on the screen, then its width and
@@ -62,11 +62,11 @@ fn fs_blur(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     return sum / total;
 }
 
-// A copy of the frame at the full size.
+// A copy of the frame at the size of the copy. At half the size, each
+// sample falls between four pixels and gives their mean.
 @fragment
 fn fs_copy(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    let size = vec2<f32>(textureDimensions(source));
-    return textureSampleLevel(source, bilinear, frag.xy / size, 0.0);
+    return textureSampleLevel(source, bilinear, frag.xy / g.copy.xy, 0.0);
 }
 
 struct CardVertex {

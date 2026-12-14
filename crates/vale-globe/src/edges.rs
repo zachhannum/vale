@@ -538,7 +538,12 @@ impl Edges {
             None => false,
         };
         {
-            let mut pass = begin(encoder, "edge heights", &[attachment(&target.raw, -1.0)]);
+            let mut pass = begin(
+                device,
+                encoder,
+                "edge heights",
+                &[attachment(&target.raw, -1.0)],
+            );
             if !clip(&mut pass, heights) {
                 return;
             }
@@ -559,7 +564,12 @@ impl Edges {
             }
         }
         {
-            let mut pass = begin(encoder, "edge clean", &[attachment(&target.clean, -1.0)]);
+            let mut pass = begin(
+                device,
+                encoder,
+                "edge clean",
+                &[attachment(&target.clean, -1.0)],
+            );
             clip(&mut pass, clean);
             pass.set_pipeline(&groups.pipelines.clean);
             pass.set_bind_group(0, groups.uniforms, &[]);
@@ -570,7 +580,12 @@ impl Edges {
             return;
         }
         {
-            let mut pass = begin(encoder, "edge seeds", &[attachment(&scratch.seeds, empty)]);
+            let mut pass = begin(
+                device,
+                encoder,
+                "edge seeds",
+                &[attachment(&scratch.seeds, empty)],
+            );
             clip(&mut pass, places);
             pass.set_pipeline(&groups.pipelines.seeds);
             pass.set_bind_group(0, groups.uniforms, &[]);
@@ -578,7 +593,12 @@ impl Edges {
             pass.draw(0..3, 0..1);
         }
         if let Some(places) = places {
-            let mut pass = begin(encoder, "edge blocks", &[attachment(&scratch.blocks, 0.0)]);
+            let mut pass = begin(
+                device,
+                encoder,
+                "edge blocks",
+                &[attachment(&scratch.blocks, 0.0)],
+            );
             clip(&mut pass, Some(block_scissor(places, blocks)));
             pass.set_pipeline(&groups.pipelines.blocks);
             pass.set_bind_group(0, groups.uniforms, &[]);
@@ -587,6 +607,7 @@ impl Edges {
         }
         {
             let mut pass = begin(
+                device,
                 encoder,
                 "edge nearest",
                 &[attachment(&target.nearest_view, empty)],
@@ -655,15 +676,17 @@ fn read_places(device: &wgpu::Device, queue: &wgpu::Queue, target: &Target) -> O
 }
 
 fn begin<'a>(
+    device: &wgpu::Device,
     encoder: &'a mut wgpu::CommandEncoder,
-    label: &str,
+    label: &'static str,
     targets: &[Option<wgpu::RenderPassColorAttachment<'_>>],
 ) -> wgpu::RenderPass<'a> {
+    let time = vale_gpu_time::pass(device, label);
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: targets,
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes: time.as_ref().map(|t| t.render()),
         occlusion_query_set: None,
         multiview_mask: None,
     })

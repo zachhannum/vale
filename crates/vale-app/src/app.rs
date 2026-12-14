@@ -400,6 +400,7 @@ pub fn run_window(
         .with_title("Vale");
     let options = eframe::NativeOptions {
         viewport: desk::frame::setup_viewport(viewport, state.layout, state.desk.platform),
+        wgpu_options: crate::trace::wgpu_options(),
         ..Default::default()
     };
     let mut state = state;
@@ -439,6 +440,11 @@ pub fn run_window(
                 let state = &mut *app.state.borrow_mut();
                 if let Some(render_state) = &cc.wgpu_render_state {
                     state.globe.attach(render_state);
+                    crate::trace::attach_gpu(render_state);
+                    // A trace of the whole run started before the project.
+                    if crate::trace::running_seconds().is_some() {
+                        crate::trace::name_layers(&state.doc.project);
+                    }
                     state.map_renderer = crate::ui::map_texture::MapRenderer::new(render_state);
                 }
                 // The renderer gives the largest face size, so it comes first.

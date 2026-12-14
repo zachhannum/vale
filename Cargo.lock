@@ -4252,6 +4252,7 @@ dependencies = [
  "tracing-chrome",
  "tracing-subscriber",
  "vale-globe",
+ "vale-gpu-time",
  "vale-import",
  "vale-labeler",
  "vale-render",
@@ -4270,6 +4271,7 @@ dependencies = [
  "bytemuck",
  "eframe",
  "tracing",
+ "vale-gpu-time",
  "vale-shell",
  "vale-sphere",
  "vale-store",
@@ -4285,6 +4287,16 @@ dependencies = [
  "egui_kittest",
  "image",
  "vale-terrain",
+]
+
+[[package]]
+name = "vale-gpu-time"
+version = "0.1.0"
+dependencies = [
+ "pollster 0.4.0",
+ "tracing",
+ "tracing-subscriber",
+ "wgpu",
 ]
 
 [[package]]
@@ -4353,6 +4365,7 @@ dependencies = [
  "rfd",
  "tempfile",
  "tracing",
+ "vale-gpu-time",
 ]
 
 [[package]]
@@ -4395,6 +4408,7 @@ dependencies = [
  "image",
  "pollster 0.4.0",
  "tracing",
+ "vale-gpu-time",
  "wgpu",
 ]
 

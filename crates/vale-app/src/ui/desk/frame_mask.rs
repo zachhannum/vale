@@ -108,6 +108,10 @@ struct MaskCallback {
 }
 
 impl egui_wgpu::CallbackTrait for MaskCallback {
+    fn timing_name(&self) -> std::borrow::Cow<'static, str> {
+        "frame mask".into()
+    }
+
     fn prepare(
         &self,
         _device: &wgpu::Device,

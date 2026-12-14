@@ -161,6 +161,29 @@ fn memory_limit() -> Option<u64> {
     None
 }
 
+/// The name of a raw value of `NSProcessInfoThermalState`.
+pub fn thermal_name(raw: isize) -> &'static str {
+    match raw {
+        0 => "nominal",
+        1 => "fair",
+        2 => "serious",
+        3 => "critical",
+        _ => "unknown",
+    }
+}
+
+/// The thermal state of the device. `None` off iOS.
+pub fn thermal_state() -> Option<&'static str> {
+    #[cfg(target_os = "ios")]
+    {
+        Some(thermal_name(ios::thermal()))
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        None
+    }
+}
+
 static LOG: OnceLock<LogFile> = OnceLock::new();
 
 /// Writes one line to the log file of the app, if the app has one.
@@ -404,7 +427,9 @@ mod ios {
     use objc2::runtime::AnyObject;
     use objc2_foundation::{NSBundle, NSString, ns_string};
 
-    use super::{caches, memory, write};
+    use objc2_foundation::NSProcessInfo;
+
+    use super::{caches, memory, thermal_name, write};
 
     pub fn version() -> Option<String> {
         let bundle = NSBundle::mainBundle();
@@ -491,12 +516,25 @@ mod ios {
         (result == 0).then_some(info.phys_footprint)
     }
 
+    /// The raw value of the thermal state of the device.
+    pub fn thermal() -> isize {
+        NSProcessInfo::processInfo().thermalState().0
+    }
+
     pub fn install() {
         std::thread::Builder::new()
             .name("log-memory".into())
             .spawn(|| {
                 let mut last: Option<(u64, Instant)> = None;
+                let mut heat = None;
                 loop {
+                    let now = thermal();
+                    if heat != Some(now) {
+                        let state = thermal_name(now);
+                        write(&format!("thermal {state}"));
+                        tracing::info!(state, "thermal");
+                        heat = Some(now);
+                    }
                     if let Some(bytes) = footprint() {
                         let due = last.is_none_or(|(before, at)| {
                             bytes.abs_diff(before) >= STEP
@@ -547,6 +585,12 @@ mod tests {
     fn lines(path: &Path) -> Vec<String> {
         let text = std::fs::read_to_string(path).unwrap();
         text.lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn each_thermal_state_has_a_name() {
+        let names: Vec<_> = (0..5).map(thermal_name).collect();
+        assert_eq!(names, ["nominal", "fair", "serious", "critical", "unknown"]);
     }
 
     #[test]

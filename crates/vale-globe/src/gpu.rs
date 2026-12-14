@@ -1905,10 +1905,12 @@ const EGUI_BLEND: wgpu::BlendState = wgpu::BlendState {
 
 /// A pass of the vector shapes on `view`.
 fn vector_pass<'a>(
+    device: &wgpu::Device,
     encoder: &'a mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     load: wgpu::LoadOp<wgpu::Color>,
 ) -> wgpu::RenderPass<'a> {
+    let time = vale_gpu_time::pass(device, "vector");
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("vector"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1920,6 +1922,7 @@ fn vector_pass<'a>(
                 store: wgpu::StoreOp::Store,
             },
         })],
+        timestamp_writes: time.as_ref().map(|t| t.render()),
         ..Default::default()
     })
 }
@@ -2499,6 +2502,7 @@ impl Resources {
         let format = target.format;
         let mut load = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         // A group with no pass leaves an empty target.
+        let time = vale_gpu_time::pass(device, "group clear");
         drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("group"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2510,6 +2514,7 @@ impl Resources {
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            timestamp_writes: time.as_ref().map(|t| t.render()),
             ..Default::default()
         }));
         load = wgpu::LoadOp::Load;
@@ -2540,6 +2545,7 @@ impl Resources {
                     extent,
                 );
             }
+            let time = vale_gpu_time::pass(device, "group");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("group"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2551,6 +2557,7 @@ impl Resources {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: time.as_ref().map(|t| t.render()),
                 ..Default::default()
             });
             self.draw(&mut pass, &draw, group.target, &view, size);
@@ -2563,6 +2570,7 @@ impl Resources {
             if let Some(cover) = cover {
                 // The cover is 1 outside the holes.
                 drop(vector_pass(
+                    device,
                     encoder,
                     &cover,
                     wgpu::LoadOp::Clear(wgpu::Color::WHITE),
@@ -2712,7 +2720,7 @@ impl Resources {
             let (first, count, [x, y, w, h], alpha) = runs[i];
             if alpha >= 1.0 {
                 // The run of opaque meshes up to the next group.
-                let mut pass = vector_pass(encoder, layers, wgpu::LoadOp::Load);
+                let mut pass = vector_pass(device, encoder, layers, wgpu::LoadOp::Load);
                 pass.set_pipeline(&vector);
                 pass.set_bind_group(0, &bind, &[]);
                 pass.set_vertex_buffer(0, vertex_buffer.slice(..));
@@ -2731,7 +2739,7 @@ impl Resources {
                 continue;
             };
             let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-            let mut pass = vector_pass(encoder, scratch, clear);
+            let mut pass = vector_pass(device, encoder, scratch, clear);
             pass.set_pipeline(&vector);
             pass.set_bind_group(0, &bind, &[]);
             pass.set_vertex_buffer(0, vertex_buffer.slice(..));
@@ -2758,7 +2766,7 @@ impl Resources {
                     },
                 ],
             });
-            let mut pass = vector_pass(encoder, layers, wgpu::LoadOp::Load);
+            let mut pass = vector_pass(device, encoder, layers, wgpu::LoadOp::Load);
             pass.set_pipeline(&vector_group);
             pass.set_bind_group(0, &group_bind, &[]);
             pass.set_scissor_rect(x, y, w, h);
@@ -2845,7 +2853,16 @@ impl Resources {
         });
         let raw = raw.flatten();
         let into = raw.as_ref().unwrap_or(&out);
-        self.draw_cover(encoder, &draw, target, size, view, into, raw.is_some());
+        self.draw_cover(
+            device,
+            encoder,
+            &draw,
+            target,
+            size,
+            view,
+            into,
+            raw.is_some(),
+        );
         let (Some(_), Some(o)) = (
             &raw,
             self.targets
@@ -2855,6 +2872,7 @@ impl Resources {
             return;
         };
         for (i, into) in [&o.rows, &out].into_iter().enumerate() {
+            let time = vale_gpu_time::pass(device, "cover offset");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cover offset"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2866,6 +2884,7 @@ impl Resources {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: time.as_ref().map(|t| t.render()),
                 ..Default::default()
             });
             pass.set_viewport(0.0, 0.0, size[0] as f32, size[1] as f32, 0.0, 1.0);
@@ -2880,6 +2899,7 @@ impl Resources {
     #[allow(clippy::too_many_arguments)]
     fn draw_cover(
         &self,
+        device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         draw: &Draw,
         target: TargetId,
@@ -2889,6 +2909,7 @@ impl Resources {
         raw: bool,
     ) {
         let raw = usize::from(raw);
+        let time = vale_gpu_time::pass(device, "range cover");
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("range cover"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2900,6 +2921,7 @@ impl Resources {
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            timestamp_writes: time.as_ref().map(|t| t.render()),
             ..Default::default()
         });
         let Pass::Layer(layer) = draw.pass else {
@@ -3842,7 +3864,83 @@ fn run_ops(device: &wgpu::Device, queue: &wgpu::Queue, res: &mut Resources, fram
     *link.copy_bytes.lock().expect("no panic holds the lock") = bytes;
 }
 
+impl GlobeCallback {
+    /// The name of the draw in a performance trace.
+    pub fn name(&self) -> String {
+        let view = if self.frame.flat.is_some() {
+            "flat"
+        } else {
+            "globe"
+        };
+        match &self.job {
+            Job::Draw(draw) => format!("{view} {}", draw_name(draw)),
+            Job::Group(group) => {
+                let mut name = format!("{view} group of {} passes", group.draws.len());
+                for (on, part) in [
+                    (group.mask.is_some(), "mask"),
+                    (group.cover.is_some(), "cover"),
+                    (group.vector.is_some(), "vector"),
+                    (group.holes.is_some(), "holes"),
+                    (group.capture.is_some(), "capture"),
+                ] {
+                    if on {
+                        name.push_str(", ");
+                        name.push_str(part);
+                    }
+                }
+                name
+            }
+        }
+    }
+}
+
+/// The name of a pass in a performance trace: its kind, and the work of a
+/// layer pass.
+fn draw_name(draw: &Draw) -> String {
+    match draw.pass {
+        Pass::Ground => "ground".into(),
+        Pass::Layer(layer) => {
+            let id = match layer {
+                LayerKey::Solo => "solo".to_owned(),
+                LayerKey::Raster(raster) => format!("r{}", raster.0),
+            };
+            let source = match draw.source.map(|key| (key.kind, key.face_size)) {
+                Some((MapKind::Full, size)) => format!("full {size}"),
+                Some((MapKind::Copy, size)) => format!("copy {size}"),
+                Some((MapKind::Detail { .. }, size)) => format!("detail {size}"),
+                None => "no source".into(),
+            };
+            let u = &draw.uniforms;
+            let mut name = format!("layer {id} ({source}");
+            for (on, part) in [
+                (u.shade[0] > 0.0, "hillshade"),
+                (u.detail[3] >= 0.0, "sea"),
+                (draw.rivers, "rivers"),
+                (draw.lines, "lines"),
+                (u.layer[0] < 1.0, "opacity"),
+                (u.turn[2] >= 1.0, "blend"),
+            ] {
+                if on {
+                    name.push_str(", ");
+                    name.push_str(part);
+                }
+            }
+            name.push(')');
+            name
+        }
+        Pass::Image(image) => format!("image i{}", image.0),
+        Pass::VectorTiles(layer) => format!("vector tiles l{}", layer.0),
+        Pass::Graticule => "graticule".into(),
+        Pass::Rim => "rim".into(),
+        Pass::Extent => "extent".into(),
+    }
+}
+
 impl egui_wgpu::CallbackTrait for GlobeCallback {
+    fn timing_name(&self) -> std::borrow::Cow<'static, str> {
+        self.name().into()
+    }
+
     #[tracing::instrument(name = "gpu.prepare", skip_all)]
     fn prepare(
         &self,
@@ -3964,6 +4062,34 @@ pub fn nearest_places(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_name_of_a_layer_pass_lists_its_work() {
+        let mut uniforms: Uniforms = bytemuck::Zeroable::zeroed();
+        uniforms.shade[0] = 0.5;
+        uniforms.detail[3] = -1.0;
+        uniforms.layer[0] = 1.0;
+        let draw = Draw {
+            pass: Pass::Layer(LayerKey::Raster(RasterId(3))),
+            source: Some(MapKey {
+                layer: LayerKey::Raster(RasterId(3)),
+                generation: 0,
+                kind: MapKind::Copy,
+                face_size: 1024,
+            }),
+            image: None,
+            rivers: true,
+            lines: false,
+            clip: [0.0; 4],
+            uniforms,
+        };
+        assert_eq!(draw_name(&draw), "layer r3 (copy 1024, hillshade, rivers)");
+        let ground = Draw {
+            pass: Pass::Ground,
+            ..draw
+        };
+        assert_eq!(draw_name(&ground), "ground");
+    }
 
     #[test]
     fn the_changes_of_restored_tiles_are_the_tiles() {

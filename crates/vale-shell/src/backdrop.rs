@@ -1,9 +1,10 @@
 //! The glass of the cards of the iPad layout.
 //!
 //! A card puts a marker in the paint jobs. At the marker, egui ends its
-//! render pass, and the hook copies the frame drawn so far and gives a
-//! second copy a light blur. Then each card draws the blurred copy through
-//! its glass, and clear glass draws the sharp copy.
+//! render pass, and the hook makes a copy of the frame drawn so far at half
+//! the size, and gives it a light blur. Then each card draws the blurred
+//! copy through its glass. If the frame has clear glass, the hook also
+//! copies the frame at the full size, and clear glass draws that sharp copy.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -73,9 +74,10 @@ struct Targets {
     size: [u32; 2],
     /// The sharp copy of the frame.
     sharp: wgpu::TextureView,
-    /// The blurred copy, and the target of the first blur pass.
+    /// The copies at half the size: the small copy and then the blurred
+    /// copy, and the target of the first blur pass.
     copy: [wgpu::TextureView; 2],
-    /// The two blur passes. The first reads `sharp`.
+    /// The two blur passes. The first reads the small copy.
     passes: [wgpu::BindGroup; 2],
     /// Reads the blurred copy and the sharp copy.
     from_blur: wgpu::BindGroup,
@@ -95,6 +97,15 @@ struct State {
     targets: Option<Targets>,
     /// True when the copies hold this frame.
     captured: bool,
+    /// True when a card of this frame is clear glass, which reads the
+    /// sharp copy.
+    clear: bool,
+}
+
+/// The size of the copies that the blur passes work on: half the size of
+/// the frame, rounded up.
+fn half(size: [u32; 2]) -> [u32; 2] {
+    size.map(|s| s.div_ceil(2).max(1))
 }
 
 /// The part of the backdrop that the hook and the cards share.
@@ -273,6 +284,7 @@ impl Backdrop {
                 tone: DARK_TONE,
                 targets: None,
                 captured: false,
+                clear: false,
             }),
         };
         Backdrop {
@@ -351,11 +363,11 @@ impl Shared {
             texture.create_view(&wgpu::TextureViewDescriptor::default())
         };
         let sharp = view(size);
-        let copy = [view(size), view(size)];
+        let copy = [view(half(size)), view(half(size))];
         Targets {
             size,
             passes: [
-                self.bind(device, 1, &sharp, &sharp),
+                self.bind(device, 1, &copy[0], &sharp),
                 self.bind(device, 2, &copy[1], &sharp),
             ],
             from_blur: self.bind(device, 0, &copy[0], &sharp),
@@ -385,16 +397,24 @@ impl Shared {
         if !same {
             state.targets = Some(self.targets(device, size));
         }
+        // The blur passes work on the copies at half the size.
         let sigma = BLUR_POINTS * state.pixels_per_point;
         let [width, height] = size.map(|s| s as f32);
-        for (buffer, direction) in self
+        let [small_width, small_height] = half(size).map(|s| s as f32);
+        for (i, (buffer, direction)) in self
             .globals
             .iter()
             .zip([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+            .enumerate()
         {
+            let (copy, sigma) = if i == 0 {
+                ([width, height], sigma)
+            } else {
+                ([small_width, small_height], sigma * 0.5)
+            };
             let globals = Globals {
                 canvas: [0.0, 0.0, width, height],
-                copy: [width, height, direction[0], direction[1]],
+                copy: [copy[0], copy[1], direction[0], direction[1]],
                 blur: [sigma, tone[0], tone[1], 0.0],
             };
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&globals));
@@ -420,12 +440,37 @@ impl egui_wgpu::BackdropHook for Hook {
         shared.resize(device, queue, &mut state, size, pixels_per_point);
         let targets = state.targets.as_ref().expect("set above");
         let from_frame = shared.bind(device, 0, frame, frame);
+        // The values of the first blur pass give the size of the small copy.
+        let small_from_frame = shared.bind(device, 1, frame, frame);
+        let sharp = (
+            "backdrop copy",
+            &pipelines.copy,
+            &from_frame,
+            &targets.sharp,
+        );
         let steps = [
-            (&pipelines.copy, &from_frame, &targets.sharp),
-            (&pipelines.blur, &targets.passes[0], &targets.copy[1]),
-            (&pipelines.blur, &targets.passes[1], &targets.copy[0]),
+            (
+                "backdrop small copy",
+                &pipelines.copy,
+                &small_from_frame,
+                &targets.copy[0],
+            ),
+            (
+                "backdrop blur",
+                &pipelines.blur,
+                &targets.passes[0],
+                &targets.copy[1],
+            ),
+            (
+                "backdrop blur",
+                &pipelines.blur,
+                &targets.passes[1],
+                &targets.copy[0],
+            ),
         ];
-        for (pipeline, bind_group, view) in steps {
+        let sharp = state.clear.then_some(sharp);
+        for (name, pipeline, bind_group, view) in sharp.into_iter().chain(steps) {
+            let time = vale_gpu_time::pass(device, name);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("backdrop"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -437,6 +482,7 @@ impl egui_wgpu::BackdropHook for Hook {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: time.as_ref().map(|t| t.render()),
                 ..Default::default()
             });
             pass.set_pipeline(pipeline);
@@ -534,6 +580,14 @@ pub fn paint_rect(rect: egui::Rect, blob: Option<egui::Rect>) -> egui::Rect {
 }
 
 impl egui_wgpu::CallbackTrait for CardCallback {
+    fn timing_name(&self) -> std::borrow::Cow<'static, str> {
+        if self.place.glass[2] > 0.5 {
+            "glass clear".into()
+        } else {
+            "glass card".into()
+        }
+    }
+
     /// The first card of a frame sets up the backdrop and its hook, and
     /// makes the textures for the size of the screen.
     fn prepare(
@@ -562,6 +616,10 @@ impl egui_wgpu::CallbackTrait for CardCallback {
             );
             shared.resize(device, queue, &mut state, size, pixels_per_point);
             state.captured = false;
+            state.clear = false;
+        }
+        if self.place.glass[2] > 0.5 {
+            backdrop.shared.state().clear = true;
         }
         let index = backdrop.cards.len();
         if index < MAX_CARDS {
@@ -618,6 +676,13 @@ impl egui_wgpu::CallbackTrait for CardCallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_blur_copies_have_half_the_size() {
+        assert_eq!(half([2732, 2048]), [1366, 1024]);
+        assert_eq!(half([1179, 2556]), [590, 1278]);
+        assert_eq!(half([1, 1]), [1, 1]);
+    }
 
     #[test]
     fn the_band_of_the_glass_keeps_its_values() {

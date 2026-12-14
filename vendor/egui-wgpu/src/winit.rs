@@ -630,6 +630,7 @@ impl Painter {
         let mut capture_buffer = None;
         {
             let renderer = render_state.renderer.read();
+            let timers = renderer.callback_resources.get::<crate::PassTimers>();
 
             // Backdrop hooks read the frame, and screenshots copy it, so in both cases the
             // frame is drawn into an offscreen texture and then drawn onto the surface.
@@ -687,7 +688,17 @@ impl Painter {
                     capture_buffer =
                         Some(capture_state.copy_to_buffer(&render_state.device, &mut encoder));
                 }
-                capture_state.blit_to_surface(&output_frame, &mut encoder);
+                let timed =
+                    timers.and_then(|timers| timers.pass(&render_state.device, "egui blit"));
+                capture_state.blit_to_surface(
+                    &output_frame,
+                    &mut encoder,
+                    timed.as_ref().map(crate::pass_timer::TimedPass::writes),
+                );
+            }
+
+            if let Some(timers) = timers {
+                timers.0.end_frame(&mut encoder);
             }
         }
 
