@@ -11,7 +11,7 @@ const brushPanel = () => `<div class="dh"><span class="dt on">Mountains</span></
   <div class="group">${vrow("Floor", "Off")}${aps("Ceiling", 75, "4,500 m", 0)}</div>
   <div class="group">${vrow("Pen pressure", "Size", 1)}${vrow("Climate", "W 52°")}</div>
   <div class="grow"></div>
-  <div class="dh foot"><span class="dt on">Style</span><span class="dt">Layer</span><span class="dt">Attributes</span><span class="grow"></span><span class="t3" style="padding-right:8px">${ic("up", "sm")}</span></div>`;
+  <div class="dh foot"><span class="dt on">Attributes</span><span class="grow"></span><span class="t3" style="padding-right:8px">${ic("up", "sm")}</span></div>`;
 
 function globe(vis) {
   const cx = vis.x + vis.w / 2 + 26, cy = vis.y + vis.h / 2 + 4, r = 372;
@@ -70,8 +70,26 @@ function selectScreen() {
     bottom: `<div class="dh"><span class="dt on">Realms</span><span class="dt">Cities</span><span class="grow"></span>${TABLE_TOOLS}</div>${realmTable(9, 5)}`,
     bottomH: 236,
     right: `<div class="dh"><span class="dt on">Select</span><span class="grow"></span><span class="t3" style="padding-right:8px">${ic("down", "sm")}</span></div>
-      <div class="dh"><span class="dt">Style</span><span class="dt">Layer</span><span class="dt on">Attributes</span></div>${realmAttrs(9)}`,
+      <div class="dh"><span class="dt on">Attributes</span><span class="grow"></span><span class="ib sm">${ic("text")}</span></div>${realmAttrs(9)}`,
   });
 }
-document.fonts.load("italic 15px InstSerif").then(() => document.fonts.load("600 12px Inst")).then(() => ({ "#dock": dockDrag, "#modes": modes, "#select": selectScreen }[location.hash] || screen)());
+/* The page of the Realms layer in the Layers panel: the back row, the rows of the layer, its style rules, and its fields. */
+function layerPage() {
+  const rule = (name, color) => `<div class="vrow"><span class="vl" style="display:flex;align-items:center;gap:8px"><i style="width:14px;height:14px;border-radius:3px;background:${color}"></i>${name}</span><span class="vv t3">${ic("right", "sm")}</span></div>`;
+  const left = `${LAYERS_STRIP.replace(/<span class="ib sm">.*<\/span><\/div>$/, "</div>")}
+    <div class="dh"><span class="ib sm" style="transform:scaleX(-1)">${ic("right")}</span><b style="font-weight:600;padding-left:4px">Realms</b></div>
+    <div class="group">${vrow("Name", "Realms")}${vrow("Type", "Polygons")}${vrow("Collections", "Political")}${vrow("Features", "9")}</div>
+    <div class="group">${rule("Default", "#c9b48a")}${rule("Empire", "#b7695c")}${rule("Free cities", "#7d9a7a")}${vrow("Add rule", "")}</div>
+    <div class="group">${vrow("Copy style", "")}${vrow("Labels", "Name")}</div>
+    <div class="group">${vrow("name", "Text")}${vrow("ruler", "Text")}${vrow("founded", "Integer")}</div>`;
+  shell({
+    space: "world", tools: WORLD_TOOLS.map(t => t === "select" ? "select!" : t), view: VIEW(1),
+    controls: SELECT_CELLS(false),
+    canvas: vis => flatView(vis, {}),
+    left,
+    right: `<div class="dh"><span class="dt on">Select</span><span class="grow"></span><span class="t3" style="padding-right:8px">${ic("down", "sm")}</span></div>
+      <div class="dh"><span class="dt on">Attributes</span><span class="grow"></span><span class="ib sm">${ic("text")}</span></div><div class="t3" style="padding:8px 14px">Select a feature to see its attributes.</div>`,
+  });
+}
+document.fonts.load("italic 15px InstSerif").then(() => document.fonts.load("600 12px Inst")).then(() => ({ "#dock": dockDrag, "#modes": modes, "#select": selectScreen, "#layer": layerPage }[location.hash] || screen)());
 </script></body></html>

@@ -329,7 +329,7 @@ mod tests {
         // The index is that of the model without the panel.
         let mut m = DockModel::default();
         m.drop(Tool, Drop::Split(Side::Right, 1));
-        assert_eq!(m.right[0].tabs, [Style, Layer, Attributes, Frame]);
+        assert_eq!(m.right[0].tabs, [Attributes, Frame]);
         assert_eq!(m.right[1].tabs, [Tool]);
     }
 
@@ -337,19 +337,19 @@ mod tests {
     fn drop_over_the_canvas() {
         let mut m = DockModel::default();
         let rect = Rect::from_min_size(pos2(400.0, 300.0), FLOAT_SIZE);
-        m.drop(Style, Drop::Float(rect));
+        m.drop(Attributes, Drop::Float(rect));
         let float = Float {
-            stack: Stack::new(&[Style]),
+            stack: Stack::new(&[Attributes]),
             rect,
         };
         assert_eq!(m.floats, [float]);
-        m.drop(Layer, Drop::FloatTabs(0));
-        assert_eq!(m.floats[0].stack.tabs, [Style, Layer]);
+        m.drop(Frame, Drop::FloatTabs(0));
+        assert_eq!(m.floats[0].stack.tabs, [Attributes, Frame]);
         // The float goes away with its last panel.
-        m.drop(Style, Drop::Tabs(Side::Left, 0));
-        m.drop(Layer, Drop::Tabs(Side::Left, 0));
+        m.drop(Attributes, Drop::Tabs(Side::Left, 0));
+        m.drop(Frame, Drop::Tabs(Side::Left, 0));
         assert!(m.floats.is_empty());
-        assert_eq!(m.left[0].tabs, [Layers, Pages, Style, Layer]);
+        assert_eq!(m.left[0].tabs, [Layers, Pages, Attributes, Frame]);
     }
 
     #[test]

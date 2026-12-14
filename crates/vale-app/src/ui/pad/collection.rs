@@ -233,7 +233,8 @@ pub(super) fn popover(
 fn menu(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, view: View) {
     ui.spacing_mut().item_spacing.y = 0.0;
     if view == View::Globe {
-        let (field, _) = ui.allocate_exact_size(vec2(ui.available_width(), TOUCH), Sense::hover());
+        let size = vec2(ui.available_width(), vale_shell::pad::metrics::touch());
+        let (field, _) = ui.allocate_exact_size(size, Sense::hover());
         let sides = [COLLECTIONS_SIDE, MAPS_SIDE];
         let active = Some(usize::from(state.pad.maps_side));
         if let Some(side) = widgets::segmented_at(ui, controls, field, &sides, active, |_| true) {
@@ -299,7 +300,13 @@ fn menu(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, view: 
         }
     }
 
-    if view == View::Globe && widgets::button_row(ui, controls, NEW_COLLECTION, true).clicked() {
+    // On the desktop, the button is a row of the menu.
+    let desk = vale_shell::pad::metrics::density() == vale_shell::pad::metrics::Density::Desk;
+    let new = |ui: &mut egui::Ui, controls: &mut Controls| match desk {
+        true => widgets::text_row(ui, controls, NEW_COLLECTION, 0.0, false, true),
+        false => widgets::button_row(ui, controls, NEW_COLLECTION, true),
+    };
+    if view == View::Globe && new(ui, controls).clicked() {
         // The row of the new collection is its name field.
         let name = state.doc.project.free_collection_name();
         if let Some(id) = state.add_collection(&name) {
@@ -906,8 +913,18 @@ fn layer_rows(
         (!shown[i].dim).then_some((shown[i].layer, shown[i].visible))
     };
     let len = list_rows.len();
+    // On the desktop, a click with the Command key picks a row, as a swipe
+    // does on the iPad.
+    let pick = desk && ui.input(|i| i.modifiers.command);
     for event in events {
         match event {
+            list::Event::Tap(key) if pick && of(key).is_some() => {
+                let picked = &mut state.pad.cards.lists.entry(id).or_default().picked;
+                match picked.iter().position(|k| *k == key) {
+                    Some(i) => _ = picked.remove(i),
+                    None => picked.push(key),
+                }
+            }
             list::Event::Tap(key) | list::Event::Lift(key) => {
                 if let Some((layer, _)) = of(key) {
                     state.select(Some(layer));

@@ -1,30 +1,35 @@
 //! The bodies of the panels in the docks. The left dock holds Layers or
-//! Pages, and the right dock holds the panel of the active tool over the
-//! tabs Style, Layer, and Attributes.
+//! Pages, and the right dock holds the panel of the active tool over
+//! Attributes. A row of the list of the layers opens the page of its layer
+//! in the Layers panel.
 //!
-//! The bodies reuse the panels of the iPad layout.
+//! The bodies reuse the panels of the iPad layout. The buttons of the
+//! header of an iPad panel are at the right end of the tab strip.
 
-use eframe::egui::{self, Rect};
+use eframe::egui::{self, Rect, Sense, pos2, vec2};
 use vale_shell::dock::DockHost;
+use vale_shell::pad::icons::Icon;
 use vale_shell::pad::theme;
 use vale_shell::pad::widgets::Controls;
 
 use super::docks::{PanelId, Side};
+use super::geometry::{MARGIN, Rects};
 use crate::ui::AppState;
-use crate::ui::pad::{self, LayerPart, Panel, widgets};
+use crate::ui::pad::raster::{self, CardRoom};
+use crate::ui::pad::{self, Head, Panel, color_page, widgets};
 
 /// The corner radius of the card of the attributes.
 const CARD_RADIUS: f32 = 8.0;
-
-/// The tabs of the lower panel of the right dock.
-pub const LOWER_TABS: [PanelId; 3] = [PanelId::Style, PanelId::Layer, PanelId::Attributes];
-
-/// The empty state of the Style and Layer tabs.
-pub const NO_LAYER: &str = "No layer selected.";
+/// The size of a button in the tab strip and in the back row.
+const BUTTON: f32 = 28.0;
+/// The height of the back row of a page.
+const BACK_ROW: f32 = 36.0;
+/// The space between a panel and a menu or a card beside it.
+const GAP: f32 = 8.0;
 
 /// The state of the panels.
 pub struct PanelsState {
-    /// The lower panel was folded in the last frame.
+    /// The Attributes panel was folded in the last frame.
     pub folded: bool,
     had_selection: bool,
     controls: Controls,
@@ -49,9 +54,9 @@ impl PanelsState {
     }
 }
 
-/// True if the lower panel of the right dock folds: while a brush is the
-/// tool and no feature is selected.
-pub fn lower_folded(state: &AppState) -> bool {
+/// True if the Attributes panel folds: while a brush is the tool and no
+/// feature is selected.
+pub fn attributes_folded(state: &AppState) -> bool {
     state.globe.brushing() && state.feature_selection.is_empty()
 }
 
@@ -63,7 +68,7 @@ fn begin(ui: &egui::Ui, state: &mut AppState) {
         return;
     }
     let has = !state.feature_selection.is_empty();
-    let folded = lower_folded(state);
+    let folded = attributes_folded(state);
     let panels = &mut state.desk.panels;
     panels.pass = pass;
     panels.controls.clear();
@@ -86,41 +91,72 @@ fn begin(ui: &egui::Ui, state: &mut AppState) {
     state.sync_selection_form(shown);
 }
 
-/// Draws the body of `panel` in `rect`, below its tab. The tabs of the
-/// lower panel draw nothing while it folds.
-pub fn body(ui: &mut egui::Ui, state: &mut AppState, panel: PanelId, rect: Rect) {
+/// Draws the body of `panel` in `rect`, below the tab strip `strip`. The
+/// Attributes panel draws nothing while it folds.
+pub fn body(ui: &mut egui::Ui, state: &mut AppState, panel: PanelId, rect: Rect, strip: Rect) {
     begin(ui, state);
     if folds(state, panel) {
         return;
     }
-    let on = grouped(panel);
+    let on = grouped(state, panel);
     ui.ctx().data_mut(|d| d.insert_temp(grouped_id(), on));
     let clip = rect.shrink2(egui::vec2(8.0, 4.0));
     let inner = clip.shrink2(egui::vec2(if on { GROUP_PAD } else { 0.0 }, 0.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     child.set_clip_rect(clip.intersect(ui.clip_rect()));
-    draw(&mut child, state, panel);
-}
-
-/// Draws the body of `panel` in the space of `ui`.
-fn draw(ui: &mut egui::Ui, state: &mut AppState, panel: PanelId) {
+    child.spacing_mut().scroll = scroll_style();
     match panel {
-        PanelId::Layers => layer_list(ui, state),
-        PanelId::Pages => super::atlas::pages_panel(ui, state),
-        PanelId::Frame => super::atlas::frame_panel(ui, state),
-        PanelId::Tool => pad_panel(ui, state, Panel::Brush),
-        PanelId::Attributes => attributes(ui, state),
-        PanelId::Style => layer_tab(ui, state, LayerPart::Style),
-        PanelId::Layer => layer_tab(ui, state, LayerPart::Layer),
-        PanelId::Table => super::table_dock::body(ui, state),
+        PanelId::Layers => {
+            // The cards of a raster style are beside the panel.
+            state
+                .pad
+                .panels
+                .push((Panel::Layers, with_rail(state, rect)));
+            pad_panel(&mut child, state, Panel::Layers, strip);
+        }
+        PanelId::Pages => super::atlas::pages_panel(&mut child, state),
+        PanelId::Frame => super::atlas::frame_panel(&mut child, state),
+        PanelId::Tool => pad_panel(&mut child, state, Panel::Brush, strip),
+        PanelId::Attributes => attributes(&mut child, state, strip),
+        PanelId::Table => super::table_dock::body(&mut child, state),
     }
 }
 
-/// The Attributes tab: the fields of the selection as plain rows on a card.
-fn attributes(ui: &mut egui::Ui, state: &mut AppState) {
+/// The scroll bar of a panel: a thin handle over the rows, which shows
+/// only while the pointer is over the panel.
+fn scroll_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        bar_width: 6.0,
+        floating_width: 3.0,
+        floating_allocated_width: 0.0,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        dormant_handle_opacity: 0.0,
+        active_handle_opacity: 0.25,
+        interact_handle_opacity: 0.45,
+        ..egui::style::ScrollStyle::floating()
+    }
+}
+
+/// The room of the panel in `rect` with the rail, if the rail is upright
+/// next to it, so a menu or a card beside the panel does not cover the
+/// rail.
+fn with_rail(state: &AppState, rect: Rect) -> Rect {
+    let Some(rail) = state.desk.rail.rect.filter(|r| r.height() > r.width()) else {
+        return rect;
+    };
+    let near = (rail.left() - rect.right()).abs() < 2.0 * GAP
+        || (rect.left() - rail.right()).abs() < 2.0 * GAP;
+    if near { rect.union(rail) } else { rect }
+}
+
+/// The Attributes panel: the fields of the selection as plain rows on a
+/// card.
+fn attributes(ui: &mut egui::Ui, state: &mut AppState, strip: Rect) {
     let card = ui.painter().add(egui::Shape::Noop);
     widgets::set_plain_fields(ui.ctx(), true, 12.0);
-    pad_panel(ui, state, Panel::Attributes);
+    pad_panel(ui, state, Panel::Attributes, strip);
     widgets::set_plain_fields(ui.ctx(), false, 0.0);
     let Some(rect) = widgets::plain_rows(ui.ctx()) else {
         return;
@@ -130,66 +166,23 @@ fn attributes(ui: &mut egui::Ui, state: &mut AppState) {
 }
 
 /// True if the panel folds to its tab strip: the Tool panel while the tool
-/// has no settings, and the tabs of the lower panel while it folds.
+/// has no settings, and the Attributes panel while it folds.
 pub fn folds(state: &AppState, panel: PanelId) -> bool {
     match panel {
         PanelId::Tool => !pad::tool_settings(state),
-        p => LOWER_TABS.contains(&p) && lower_folded(state),
+        PanelId::Attributes => attributes_folded(state),
+        _ => false,
     }
 }
 
-/// The list of the layers. Its open arrow shows the layer in the Style tab.
-fn layer_list(ui: &mut egui::Ui, state: &mut AppState) {
-    let kept = (state.pad.layer.take(), state.pad.page.take());
-    pad_panel(ui, state, Panel::Layers);
-    match state.pad.layer {
-        Some(layer) => {
-            state.select(Some(layer));
-            state.desk.docks.model.activate(PanelId::Style);
-            state.pad.page = None;
-        }
-        None => (state.pad.layer, state.pad.page) = kept,
-    }
-}
-
-/// The Style tab or the Layer tab of the selected layer. A page that a row
-/// opens, such as a rule, takes the place of the tab until its back button.
-fn layer_tab(ui: &mut egui::Ui, state: &mut AppState, part: LayerPart) {
-    let layer = state.selected_layer;
-    if state.pad.layer != layer {
-        state.pad.layer = layer;
-        state.pad.page = None;
-    }
-    let Some(layer) = layer else {
-        ui.label(egui::RichText::new(NO_LAYER).color(theme::mute()));
-        return;
-    };
-    if state.pad.page.is_some() {
-        pad_panel(ui, state, Panel::Layers);
-        return;
-    }
-    let mut controls = take_controls(ui, state);
-    egui::ScrollArea::vertical()
-        .id_salt(("desk_layer_tab", part == LayerPart::Style))
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            cards(ui, |ui| {
-                pad::layer_part(ui, state, &mut controls, layer, part)
-            });
-        });
-    state.desk.panels.controls = controls;
-}
-
-/// A panel of the iPad layout: the back row of a page, the rows that do
-/// not scroll, and the body.
-fn pad_panel(ui: &mut egui::Ui, state: &mut AppState, panel: Panel) {
+/// A panel of the iPad layout: the buttons of its header in the tab strip,
+/// the back row of a page, the rows that do not scroll, and the body.
+fn pad_panel(ui: &mut egui::Ui, state: &mut AppState, panel: Panel, strip: Rect) {
     let mut controls = take_controls(ui, state);
     let mut head = state.head(panel);
-    if let Some(back) = head.back.clone() {
-        let text = egui::RichText::new(format!("‹ {back}")).color(theme::accent());
-        if ui.add(egui::Button::new(text).frame(false)).clicked() {
-            state.back(&mut head);
-        }
+    strip_buttons(ui, state, &mut controls, &mut head, strip);
+    if head.back.is_some() {
+        back_row(ui, state, &mut controls, &mut head);
     }
     state.top(ui, &mut controls, &mut head);
     egui::ScrollArea::vertical()
@@ -201,6 +194,136 @@ fn pad_panel(ui: &mut egui::Ui, state: &mut AppState, panel: Panel) {
     state.desk.panels.controls = controls;
 }
 
+/// The buttons of the header of an iPad panel, from the right end of the
+/// tab strip: the action, such as the add button, the collections button,
+/// and the group buttons of a page with no back row.
+fn strip_buttons(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    head: &mut Head,
+    strip: Rect,
+) {
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(strip));
+    ui.set_clip_rect(strip);
+    let ui = &mut ui;
+    let mut left_of = strip.right() - 6.0;
+    let mut slot = || {
+        let at = Rect::from_center_size(
+            pos2(left_of - BUTTON / 2.0, strip.center().y),
+            vec2(BUTTON, BUTTON),
+        );
+        left_of = at.left();
+        at
+    };
+    if let Some((name, icon, active)) = head.action {
+        let resp = widgets::icon_button_at(ui, controls, slot(), name, icon, active, true);
+        state.action(head, &resp);
+    }
+    state.header_buttons(ui, controls, head, &mut slot);
+    if head.back.is_none() {
+        group_buttons(ui, state, controls, head, &mut slot);
+    }
+}
+
+/// The group buttons of the page of `head`, at the places that `slot` gives.
+fn group_buttons(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    head: &mut Head,
+    slot: &mut dyn FnMut() -> Rect,
+) {
+    let Some(page) = head.buttons.take() else {
+        return;
+    };
+    let mut tapped = None;
+    for (name, icon) in page.buttons.iter().rev() {
+        if widgets::icon_button_at(ui, controls, slot(), name, *icon, false, true).clicked() {
+            tapped = Some(*name);
+        }
+    }
+    if let Some(name) = tapped {
+        (page.act)(state, name);
+    }
+}
+
+/// The back row of a page: the back button, the title of the page, and its
+/// group buttons at the right.
+fn back_row(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, head: &mut Head) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), BACK_ROW), Sense::hover());
+    let y = row.center().y;
+    let button = Rect::from_center_size(pos2(row.left() + BUTTON / 2.0, y), vec2(BUTTON, BUTTON));
+    let name = format!("Back to {}", head.back.as_deref().unwrap_or_default());
+    let tap = widgets::icon_button_at(ui, controls, button, &name, Icon::Back, false, true);
+    let mut right = row.right();
+    let mut slot = || {
+        let at = Rect::from_center_size(pos2(right - BUTTON / 2.0, y), vec2(BUTTON, BUTTON));
+        right = at.left();
+        at
+    };
+    group_buttons(ui, state, controls, head, &mut slot);
+    let clip = Rect::from_min_max(
+        pos2(button.right() + 4.0, row.top()),
+        pos2(right, row.bottom()),
+    );
+    ui.painter()
+        .with_clip_rect(clip.intersect(ui.clip_rect()))
+        .text(
+            pos2(clip.left(), y),
+            egui::Align2::LEFT_CENTER,
+            &head.title,
+            theme::semibold(ui.ctx(), 13.0),
+            theme::text_color(),
+        );
+    if tap.clicked() {
+        state.back(head);
+    }
+}
+
+/// Draws the menus and the cards of the panels over the canvas: the menu of
+/// the new layers, and the cards of a raster style.
+pub fn overlays(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
+    let mut controls = Controls::new();
+    let room = CardRoom {
+        area: rects.free.shrink(MARGIN),
+        fold: None,
+        beside: true,
+    };
+    raster::band_card(ctx, state, &mut controls, &room);
+    color_page::frame(ctx, state);
+    raster::reset_card(ctx, state, &mut controls, &room);
+    raster::ramp_card(ctx, state, &mut controls, &room, None);
+    state.pad.add_rect = None;
+    match state.pad.add_button {
+        Some(button) if state.pad.add => add_menu(ctx, state, &mut controls, rects, button),
+        _ => state.pad.add = false,
+    }
+}
+
+/// The menu of the new layers beside the Layers panel, at the height of its
+/// button.
+fn add_menu(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    controls: &mut Controls,
+    rects: &Rects,
+    button: Rect,
+) {
+    let area = rects.canvas.shrink(MARGIN);
+    let size = pad::add_menu_size(state, area.height());
+    let panel = state.pad.panels.iter().find(|(p, _)| *p == Panel::Layers);
+    let panel = panel.map_or(button, |(_, rect)| *rect);
+    let x = match panel.center().x < area.center().x {
+        true => panel.right() + GAP,
+        false => panel.left() - GAP - size.x,
+    };
+    let y = button.top().min(area.bottom() - size.y).max(area.top());
+    let size = vec2(size.x, size.y.min(area.height()));
+    let rect = Rect::from_min_size(pos2(x, y), size);
+    pad::add_menu_card(ctx, state, controls, rect, button);
+}
+
 /// The list of the controls of this frame.
 fn take_controls(ui: &egui::Ui, state: &mut AppState) -> Controls {
     begin(ui, state);
@@ -210,12 +333,15 @@ fn take_controls(ui: &egui::Ui, state: &mut AppState) -> Controls {
 /// The space between the edge of the card of a group and its rows.
 const GROUP_PAD: f32 = 12.0;
 
-/// True if the rows of the panel sit on the cards of their groups.
-fn grouped(panel: PanelId) -> bool {
-    !matches!(
-        panel,
-        PanelId::Layers | PanelId::Pages | PanelId::Attributes | PanelId::Table
-    )
+/// True if the rows of the panel sit on the cards of their groups. The
+/// Layers panel groups the rows of the page of a layer and of a page of the
+/// collections.
+fn grouped(state: &AppState, panel: PanelId) -> bool {
+    match panel {
+        PanelId::Layers => state.pad.layer.is_some() || state.pad.manage.page.is_some(),
+        PanelId::Pages | PanelId::Attributes | PanelId::Table => false,
+        _ => true,
+    }
 }
 
 fn grouped_id() -> egui::Id {

@@ -1,0 +1,370 @@
+//! The Layers panel of the desktop layout: its buttons in the tab strip,
+//! the page of a layer with its back row, and the cards of a raster style.
+
+use eframe::egui::{self, Rect};
+use egui_kittest::kittest::Queryable;
+use vale_app::globe::Tool;
+use vale_app::ui::desk::docks::{DockModel, PanelId};
+use vale_app::ui::pad::collection::{COLLECTION_MENU, NEW_COLLECTION};
+use vale_app::ui::pad::list::DESELECT_ALL;
+use vale_app::ui::pad::manage::MANAGE_COLLECTIONS;
+use vale_app::ui::pad::{
+    ADD_LAYER, DELETE_LAYERS, LAYER_NAME, LayerRef, NEW_GEOJSON, NEW_HEIGHTMAP, NEW_IMAGE,
+    NEW_RASTER, Page,
+};
+use vale_app::ui::select::{FOCUS_NEW, NO_SELECTION};
+use vale_app::ui::{Action, raster_form};
+use vale_store::{LayerId, RasterId};
+
+use crate::{Desk, WINDOW, desk, desk_with, painted_texts, state};
+
+fn control(h: &Desk, name: &str) -> Option<Rect> {
+    let controls = h.state().desk.panels.controls();
+    controls.iter().find(|c| c.name == name).map(|c| c.rect)
+}
+
+fn layer(h: &Desk, name: &str) -> LayerId {
+    let layers = h.state().doc.project.layers();
+    layers.iter().find(|l| l.name == name).unwrap().id
+}
+
+/// A click on the middle of `rect`.
+fn click_at(h: &mut Desk, rect: Rect, modifiers: egui::Modifiers) {
+    let pos = rect.center();
+    let events = &mut h.input_mut().events;
+    events.push(egui::Event::ModifiersChanged(modifiers));
+    events.push(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        });
+    }
+    h.run_steps(3);
+    let none = egui::Event::ModifiersChanged(egui::Modifiers::NONE);
+    h.input_mut().events.push(none);
+    h.run_steps(1);
+}
+
+/// A click on the control `name` of the panels.
+fn click(h: &mut Desk, name: &str) {
+    let rect = control(h, name).unwrap_or_else(|| panic!("no control `{name}`"));
+    click_at(h, rect, egui::Modifiers::NONE);
+}
+
+/// A click on the widget with the label `name`, such as a row of a menu.
+fn click_label(h: &mut Desk, name: &str) {
+    h.get_by_label(name).click();
+    h.run_steps(3);
+}
+
+/// A desk with the Select tool, so the Attributes panel is open.
+fn select_desk() -> Desk {
+    let mut st = state();
+    st.globe.tool = Tool::Select;
+    desk_with(st, WINDOW)
+}
+
+/// The desk with the page of the height layer open in the Layers panel.
+fn height_page() -> (Desk, RasterId) {
+    let mut h = select_desk();
+    let height = h.state_mut().add_height();
+    h.run_steps(2);
+    click(&mut h, "Open Height");
+    assert_eq!(h.state().pad.layer, Some(LayerRef::Raster(height)));
+    (h, height)
+}
+
+#[test]
+fn the_add_button_opens_the_menu_of_the_new_layers() {
+    let mut h = desk();
+    let button = control(&h, ADD_LAYER).expect("the add button");
+    let left = h.state().desk.rects.unwrap().left_dock.unwrap();
+    assert!(left.contains_rect(button), "{button:?} in {left:?}");
+    click(&mut h, ADD_LAYER);
+    assert!(h.state().pad.add);
+    for name in [
+        "Lines",
+        "Points",
+        "Polygons",
+        NEW_RASTER,
+        NEW_IMAGE,
+        NEW_GEOJSON,
+    ] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
+    let menu = h.state().pad.add_rect.expect("the menu");
+    assert!(menu.left() >= left.right(), "beside the panel: {menu:?}");
+    crate::screenshot::save(&mut h, "desk-add-menu");
+    // A world with no height layer imports one.
+    assert!(h.query_by_label(NEW_HEIGHTMAP).is_some());
+
+    let count = h.state().doc.project.layers().len();
+    click_label(&mut h, "Lines");
+    assert_eq!(h.state().doc.project.layers().len(), count + 1);
+    assert!(!h.state().pad.add);
+}
+
+#[test]
+fn new_raster_opens_the_raster_form_as_a_sheet_of_the_window() {
+    let mut h = desk();
+    click(&mut h, ADD_LAYER);
+    click_label(&mut h, NEW_RASTER);
+    assert!(h.state().raster_form.is_some());
+    assert!(painted_texts(&h).iter().any(|t| t == raster_form::TITLE));
+}
+
+#[test]
+fn the_collections_button_opens_its_popover() {
+    let mut h = desk();
+    click(&mut h, COLLECTION_MENU);
+    assert!(h.state().pad.collections_menu);
+    h.run_steps(3);
+    assert!(h.state().pad.collections_menu, "the popover stays open");
+    crate::screenshot::save(&mut h, "desk-collections");
+    for name in [NEW_COLLECTION, MANAGE_COLLECTIONS] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
+}
+
+#[test]
+fn a_command_click_picks_layers_and_the_delete_button_removes_them() {
+    let mut h = select_desk();
+    let (land, rivers) = (layer(&h, "Land"), layer(&h, "Rivers"));
+    let command = egui::Modifiers::COMMAND;
+    for name in ["Land", "Rivers"] {
+        // The row, at the left of its arrow.
+        let arrow = control(&h, &format!("Open {name}")).unwrap();
+        let row = Rect::from_center_size(
+            egui::pos2(arrow.left() - 80.0, arrow.center().y),
+            egui::vec2(20.0, 20.0),
+        );
+        click_at(&mut h, row, command);
+    }
+    let mut picked = h.state().pad.cards.picked();
+    picked.sort();
+    let mut both = vec![land, rivers];
+    both.sort();
+    assert_eq!(picked, both);
+    click(&mut h, DELETE_LAYERS);
+    let layers = h.state().doc.project.layers();
+    assert!(layers.iter().all(|l| l.id != land && l.id != rivers));
+}
+
+#[test]
+fn the_arrow_of_a_row_opens_the_page_of_the_layer_in_the_layers_panel() {
+    let mut h = select_desk();
+    let land = layer(&h, "Land");
+    click(&mut h, "Open Land");
+    assert_eq!(h.state().pad.layer, Some(LayerRef::Vector(land)));
+    let left = h.state().desk.rects.unwrap().left_dock.unwrap();
+    let back = control(&h, "Back to Layers").expect("the back row");
+    assert!(left.contains_rect(back), "{back:?}");
+    let name = control(&h, LAYER_NAME).expect("the name of the layer");
+    assert!(left.contains_rect(name), "{name:?}");
+    assert!(name.top() > back.bottom());
+    crate::screenshot::save(&mut h, "desk-layer-page");
+
+    click(&mut h, "Back to Layers");
+    assert_eq!(h.state().pad.layer, None);
+    assert!(control(&h, "Open Land").is_some());
+}
+
+#[test]
+fn the_right_dock_holds_the_tool_panel_over_attributes() {
+    let m = DockModel::default();
+    assert_eq!(m.right[0].tabs, [PanelId::Tool]);
+    assert_eq!(m.right[1].tabs, [PanelId::Attributes, PanelId::Frame]);
+    let h = select_desk();
+    assert!(h.query_by_label("Style").is_none());
+    assert!(!painted_texts(&h).iter().any(|t| t == "Style"));
+}
+
+#[test]
+fn attributes_with_no_selection_shows_the_empty_state() {
+    let h = select_desk();
+    assert!(h.state().feature_selection.is_empty());
+    assert!(painted_texts(&h).iter().any(|t| t == NO_SELECTION));
+}
+
+#[test]
+fn attributes_has_focus_new() {
+    let mut h = select_desk();
+    let right = h.state().desk.rects.unwrap().right_dock.unwrap();
+    let button = control(&h, FOCUS_NEW).expect("Focus new");
+    assert!(right.contains_rect(button), "{button:?}");
+    let before = h.state().tools.focus_new;
+    click(&mut h, FOCUS_NEW);
+    assert_eq!(h.state().tools.focus_new, !before);
+}
+
+#[test]
+fn the_pages_of_the_rules_the_fields_and_the_ramps_have_their_group_buttons() {
+    let mut h = select_desk();
+    let land = layer(&h, "Land");
+    click(&mut h, "Open Land");
+    assert!(control(&h, DESELECT_ALL).is_none());
+    h.state_mut().pad.rules.pick(land, &[0]);
+    h.run_steps(3);
+    assert!(control(&h, DESELECT_ALL).is_some(), "the rules");
+
+    h.state_mut().pad.rules.pick(land, &[]);
+    let field = vale_store::Field {
+        name: "note".into(),
+        kind: vale_store::FieldType::Text,
+        default: vale_store::Value::Text(String::new()),
+    };
+    assert!(h.state_mut().doc.project.add_field(land, field));
+    h.state_mut().pad.field_list.picked = vec![(land, 0)];
+    h.run_steps(3);
+    assert!(control(&h, DESELECT_ALL).is_some(), "the fields");
+
+    let (mut h, _) = height_page();
+    h.state_mut()
+        .ramps
+        .add("Sand", vec![[1, 2, 3], [4, 5, 6]])
+        .unwrap();
+    h.state_mut().pad.page = Some(Page::Ramps);
+    h.run_steps(3);
+    assert!(control(&h, DESELECT_ALL).is_none());
+    h.state_mut().pad.style.ramp_list.picked = vec![0];
+    h.run_steps(3);
+    assert!(control(&h, DESELECT_ALL).is_some(), "the ramps");
+}
+
+#[test]
+fn a_color_row_of_the_page_of_a_layer_opens_the_color_picker() {
+    use vale_app::ui::pad::rules::FILL_COLOR;
+    let mut h = select_desk();
+    click(&mut h, "Open Land");
+    h.state_mut().pad.page = Some(Page::Rule(0));
+    h.run_steps(3);
+    click(&mut h, FILL_COLOR);
+    assert!(h.state().pad.color_page.open.is_some());
+}
+
+#[test]
+fn the_page_of_an_image_layer_shows_its_body_one_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = crate::images::half_red(64, 32);
+    let png = crate::images::write_png(&dir.path().join("plates.png"), &picture);
+    let mut h = select_desk();
+    h.state_mut().run_action(Action::ImportImageLayer(png));
+    h.run_steps(2);
+    let image = h.state().doc.project.images()[0].id;
+    h.state_mut().pad.layer = Some(LayerRef::Image(image));
+    h.run_steps(3);
+    let controls = h.state().desk.panels.controls();
+    let names = controls.iter().filter(|c| c.name == LAYER_NAME).count();
+    assert_eq!(names, 1);
+}
+
+#[test]
+fn the_band_card_the_reset_card_and_the_ramp_card_open() {
+    use vale_app::ui::pad::raster::RESET_STOPS;
+    let (mut h, height) = height_page();
+    let left = h.state().desk.rects.unwrap().left_dock.unwrap();
+    h.state_mut().pad.page = Some(Page::Stops);
+    h.run_steps(1);
+    h.state_mut().areas.poll(true);
+    h.run_steps(3);
+    let band = vale_app::ui::gradient::band_row(1);
+    click(&mut h, &band);
+    assert!(
+        h.state()
+            .globe
+            .preview
+            .selected
+            .is_some_and(|s| s.0 == height)
+    );
+    let card = h.state().pad.style.card.expect("the band card");
+    assert!(card.left() >= left.right(), "{card:?}");
+    crate::screenshot::save(&mut h, "desk-band-card");
+
+    let bands = &mut h.state_mut().globe.map.bands;
+    let value = (bands.stops()[1].value + bands.stops()[2].value) / 2.0;
+    bands.add(value).unwrap();
+    h.run_steps(3);
+    click(&mut h, RESET_STOPS);
+    assert!(h.state().pad.style.reset_card.is_some(), "the reset card");
+
+    h.state_mut().pad.page = Some(Page::Ramps);
+    h.run_steps(3);
+    let ramp = h.state().ramps.list()[0].name.clone();
+    click(&mut h, &ramp);
+    assert!(h.state().pad.style.ramp_card.is_some(), "the ramp card");
+}
+
+/// Saves the pages of the Layers panel and its menus, for a person to look
+/// at.
+#[test]
+fn manual_pictures_of_the_layers_panel() {
+    let (mut h, _) = height_page();
+    crate::screenshot::save(&mut h, "desk-page-height");
+    click(&mut h, "Back to Layers");
+    click(&mut h, "Open Land");
+    crate::screenshot::save(&mut h, "desk-page-land");
+    click(&mut h, "Back to Layers");
+    click(&mut h, COLLECTION_MENU);
+    // The row of the World collection, above "New collection…".
+    let item = h
+        .get_by_label(NEW_COLLECTION)
+        .rect()
+        .translate(egui::vec2(0.0, -34.0));
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(item.center()));
+    h.run_steps(3);
+    crate::screenshot::save(&mut h, "desk-collections-hover");
+    let item = h.get_by_label(NEW_COLLECTION).rect();
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(item.center()));
+    h.run_steps(3);
+    crate::screenshot::save(&mut h, "desk-collections-hover-new");
+    click(&mut h, COLLECTION_MENU);
+    click(&mut h, ADD_LAYER);
+    let item = h.get_by_label("Points").rect();
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(item.center()));
+    h.run_steps(3);
+    crate::screenshot::save(&mut h, "desk-add-hover");
+}
+
+/// True if the last frame painted the highlight of a row at `pos`.
+fn lit_at(h: &Desk, pos: egui::Pos2) -> bool {
+    fn visit(shape: &egui::Shape, pos: egui::Pos2, fill: egui::Color32) -> bool {
+        match shape {
+            egui::Shape::Rect(r) => r.fill == fill && r.rect.contains(pos),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|s| visit(s, pos, fill)),
+            _ => false,
+        }
+    }
+    let fill = vale_shell::pad::theme::raise();
+    (h.output().shapes.iter()).any(|c| visit(&c.shape, pos, fill))
+}
+
+#[test]
+fn a_row_of_a_menu_shows_its_highlight_under_the_pointer() {
+    let mut h = desk();
+    click(&mut h, ADD_LAYER);
+    let row = h.get_by_label("Points").rect();
+    assert!(!lit_at(&h, row.center()));
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(row.center()));
+    h.run_steps(3);
+    assert!(lit_at(&h, row.center()), "the add menu");
+
+    click(&mut h, ADD_LAYER);
+    click(&mut h, COLLECTION_MENU);
+    let row = h.get_by_label(NEW_COLLECTION).rect();
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(row.center()));
+    h.run_steps(3);
+    assert!(lit_at(&h, row.center()), "the collection popover");
+}

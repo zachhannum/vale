@@ -18,7 +18,8 @@ use super::geometry::TOUCH;
 use super::icons::{self, Icon};
 use super::motion;
 use super::theme;
-use super::widgets::{self, Controls, DELETE_WIDTH, HIGHLIGHT_INSET, ICON, RENAME};
+use super::widgets::{self, Controls, DELETE_WIDTH, HIGHLIGHT_INSET, RENAME};
+use vale_shell::pad::metrics::touch;
 
 pub use super::selectable::{DESELECT_ALL, SELECT_ALL};
 
@@ -933,7 +934,7 @@ fn paint_row<K>(
     let left = highlight.left();
     let clip = Rect::from_x_y_ranges(left..=edge + shift.min(0.0), rect.y_range());
     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(clip));
-    let pressed = body.is_pointer_button_down_on();
+    let pressed = widgets::hot(&body);
     // A swipe to the left moves the right edge of the highlight, so that
     // its corners stay round.
     let highlight = match shift < 0.0 {
@@ -1056,7 +1057,7 @@ pub struct Look<'a> {
 impl Look<'_> {
     /// The width of the controls at the right, for [`Row::trailing`].
     pub fn trailing(&self) -> f32 {
-        (usize::from(self.eye.is_some()) + usize::from(self.open)) as f32 * TOUCH
+        (usize::from(self.eye.is_some()) + usize::from(self.open)) as f32 * touch()
     }
 }
 
@@ -1150,11 +1151,11 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
     }
     let edge = trailing.right();
     let open_rect = Rect::from_center_size(
-        pos2(edge - TOUCH / 2.0, rect.center().y),
-        vec2(TOUCH, TOUCH),
+        pos2(edge - touch() / 2.0, rect.center().y),
+        vec2(touch(), touch()),
     );
     let eye_rect = match look.open {
-        true => open_rect.translate(vec2(-TOUCH, 0.0)),
+        true => open_rect.translate(vec2(-touch(), 0.0)),
         false => open_rect,
     };
     let eye_icon = if shown { Icon::Eye } else { Icon::EyeOff };
@@ -1179,10 +1180,22 @@ pub fn draw(ui: &mut egui::Ui, controls: &mut Controls, cell: &Cell, look: &Look
         }
     } else {
         if eye.is_some() {
-            icons::paint(painter, eye_rect, eye_icon, ICON, theme::mute());
+            icons::paint(
+                painter,
+                eye_rect,
+                eye_icon,
+                widgets::icon_size(),
+                theme::mute(),
+            );
         }
         if look.open {
-            icons::paint(painter, open_rect, Icon::Open, ICON, theme::mute());
+            icons::paint(
+                painter,
+                open_rect,
+                Icon::Open,
+                widgets::icon_size(),
+                theme::mute(),
+            );
         }
     }
     trail

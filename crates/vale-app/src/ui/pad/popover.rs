@@ -201,7 +201,16 @@ pub fn show_beside(
     card(ctx, id, anchor, rect, tip, add_contents)
 }
 
-/// The height of the contents of the popover `id` in the last frame.
+/// The space between the edge of a popover and its rows. The rows of a
+/// desktop popover have the inset of a menu.
+fn inset() -> egui::Vec2 {
+    match vale_shell::pad::metrics::density() {
+        vale_shell::pad::metrics::Density::Pad => vec2(PAD, 0.0),
+        vale_shell::pad::metrics::Density::Desk => widgets::menu_inset(),
+    }
+}
+
+/// The height of the popover `id` in the last frame.
 fn height(ctx: &egui::Context, id: egui::Id) -> f32 {
     ctx.data(|d| d.get_temp(id.with("height"))).unwrap_or(240.0)
 }
@@ -245,7 +254,7 @@ fn card(
             let order = egui::Order::Tooltip;
             widgets::paint_card(painter, order, card, radius, grow.transform);
             let layout = egui::Layout::top_down(egui::Align::Min);
-            let rows = card.shrink2(vec2(PAD, 0.0));
+            let rows = card.shrink2(inset());
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rows).layout(layout));
             theme::apply(&mut inner);
             inner.spacing_mut().item_spacing.y = 0.0;
@@ -258,7 +267,7 @@ fn card(
                     add_contents(ui);
                     used = ui.min_rect().height();
                 });
-            let used = used.max(48.0);
+            let used = (used + 2.0 * inset().y).max(48.0);
             if (used - height).abs() > 0.5 {
                 ctx.data_mut(|d| d.insert_temp(id.with("height"), used));
                 ctx.request_repaint();

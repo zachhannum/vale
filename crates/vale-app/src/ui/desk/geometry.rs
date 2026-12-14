@@ -12,7 +12,7 @@ pub const TITLE_BAR: f32 = 40.0;
 /// or another of them.
 pub const MARGIN: f32 = 6.0;
 /// The width of the left dock.
-pub const LEFT_DOCK: f32 = 248.0;
+pub const LEFT_DOCK: f32 = 280.0;
 /// The width of the right dock.
 pub const RIGHT_DOCK: f32 = 300.0;
 /// The width of the rail.

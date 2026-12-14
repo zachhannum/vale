@@ -1011,7 +1011,7 @@ pub fn band_card(
     ctx: &egui::Context,
     state: &mut AppState,
     controls: &mut Controls,
-    rects: &Rects,
+    room: &CardRoom,
 ) {
     state.pad.style.card = None;
     if super::eyedropper::active(ctx) {
@@ -1060,13 +1060,13 @@ pub fn band_card(
     }
     let shown = motion::points(ctx, spring, height, motion::SNAPPY);
 
-    let (rect, origin) = place(rects, panel, at, gradient, shown);
+    let (rect, origin) = place(room, panel, at, gradient, shown);
     // The card scrolls only if what it shows does not fit on the screen.
     let fits = state
         .pad
         .style
         .height
-        .map(|_| place(rects, panel, at, gradient, height).0.height() >= height - 0.5);
+        .map(|_| place(room, panel, at, gradient, height).0.height() >= height - 0.5);
     state.pad.style.card = Some(rect);
 
     let menu = widgets::edit_menu_rect(ctx).unwrap_or(Rect::NOTHING);
@@ -1432,36 +1432,75 @@ fn line_group(
     }
     changed
 }
-/// The place of a card next to the panel, and the place on its edge that
-/// it grows from. The card is at the left of the panel, next to `at`. Above
-/// a sheet, or with no room at the left, the card is above `avoid`, or
-/// below it if no room is above.
-fn place(rects: &Rects, panel: Rect, at: Pos2, avoid: Rect, height: f32) -> (Rect, Pos2) {
-    let screen = rects.screen;
-    // On a partially folded device, the card is in the part of its row.
-    let part = super::geometry::fold_part(Rect::from_pos(at), rects.fold, screen);
-    let top = (screen.top() + rects.bands.top + PAD).max(part.top());
-    let mut bottom = (screen.bottom() - rects.bands.bottom - PAD).min(part.bottom());
-    // The card stays above the rows of the tools.
-    if rects.row && rects.tool_cells > 0 {
-        bottom = bottom.min(rects.bar.unwrap_or(rects.tools).top() - PAD);
+/// The room of the cards of a style: the part of the screen that they can
+/// take.
+#[derive(Clone, Copy, Debug)]
+pub struct CardRoom {
+    pub area: Rect,
+    /// The folding region of a partially folded device.
+    pub fold: Option<Rect>,
+    /// A card can be beside the panel. Above a sheet, it cannot.
+    pub beside: bool,
+}
+
+impl CardRoom {
+    /// The room of the cards in the iPad layout.
+    pub fn pad(rects: &Rects) -> CardRoom {
+        let (screen, bands) = (rects.screen, rects.bands);
+        let mut area = Rect::from_min_max(
+            pos2(
+                screen.left() + bands.left + PAD,
+                screen.top() + bands.top + PAD,
+            ),
+            pos2(
+                screen.right() - bands.right - PAD,
+                screen.bottom() - bands.bottom - PAD,
+            ),
+        );
+        // The card stays above the rows of the tools.
+        if rects.row && rects.tool_cells > 0 {
+            area.max.y = area.max.y.min(rects.bar.unwrap_or(rects.tools).top() - PAD);
+        }
+        CardRoom {
+            area,
+            fold: rects.fold,
+            beside: rects.sheet.is_none(),
+        }
     }
-    let room = panel.left() - GAP - CARD_WIDTH - PAD;
+}
+
+/// The place of a card next to the panel, and the place on its edge that
+/// it grows from. The card is beside the panel, on the side of the middle
+/// of the screen, next to `at`. Above a sheet, or with no room beside the
+/// panel, the card is above `avoid`, or below it if no room is above.
+fn place(room: &CardRoom, panel: Rect, at: Pos2, avoid: Rect, height: f32) -> (Rect, Pos2) {
+    // On a partially folded device, the card is in the part of its row.
+    let part = super::geometry::fold_part(Rect::from_pos(at), room.fold, room.area);
+    let (top, bottom) = (part.top(), part.bottom());
+    let right = panel.center().x < room.area.center().x;
+    let x = match right {
+        true => panel.right() + GAP,
+        false => panel.left() - GAP - CARD_WIDTH,
+    };
+    let fits = match right {
+        true => x + CARD_WIDTH <= room.area.right(),
+        false => x >= room.area.left(),
+    };
     let side = |height: f32| {
         let height = height.min(bottom - top);
         let size = vec2(CARD_WIDTH, height);
         let y = (at.y - height / 2.0).clamp(top, (bottom - height).max(top));
-        Rect::from_min_size(pos2(panel.left() - GAP - CARD_WIDTH, y), size)
+        Rect::from_min_size(pos2(x, y), size)
     };
-    let crosses = |rect: Rect| rects.fold.is_some_and(|f| f.intersects(rect));
-    if rects.sheet.is_none() && room >= screen.left() && !crosses(side(height)) {
+    let crosses = |rect: Rect| room.fold.is_some_and(|f| f.intersects(rect));
+    if room.beside && fits && !crosses(side(height)) {
         let rect = side(height);
         let y =
             at.y.clamp(rect.top() + ORIGIN_INSET, rect.bottom() - ORIGIN_INSET);
-        return (rect, pos2(rect.right(), y));
+        let edge = if right { rect.left() } else { rect.right() };
+        return (rect, pos2(edge, y));
     }
-    let left = (screen.left() + rects.bands.left + PAD).max(part.left());
-    let right = (screen.right() - rects.bands.right - PAD).min(part.right());
+    let (left, right) = (part.left(), part.right());
     let x = (at.x - CARD_WIDTH / 2.0).clamp(left, (right - CARD_WIDTH).max(left));
     // A card that fits nowhere goes where it has the most room, and it
     // scrolls.
@@ -1499,7 +1538,7 @@ pub fn reset_card(
     ctx: &egui::Context,
     state: &mut AppState,
     controls: &mut Controls,
-    rects: &Rects,
+    room: &CardRoom,
 ) {
     state.pad.style.reset_card = None;
     let Some((id, row)) = state.pad.style.reset_anchor.take() else {
@@ -1520,7 +1559,7 @@ pub fn reset_card(
     let text = ctx.fonts_mut(|f| f.layout(RESET_TEXT.to_owned(), font, theme::mute(), wrap));
     let size = text.size().y + 12.0 + panel_row() + 2.0 * CARD_PAD;
     let at = pos2(row.left() + 40.0, row.center().y);
-    let (rect, origin) = place(rects, panel, at, row, size);
+    let (rect, origin) = place(room, panel, at, row, size);
     if pressed_outside(ctx, rect, row) {
         state.pad.style.reset = None;
         return;
@@ -1567,7 +1606,7 @@ pub fn ramp_card(
     ctx: &egui::Context,
     state: &mut AppState,
     controls: &mut Controls,
-    rects: &Rects,
+    room: &CardRoom,
     frame: Option<FrameId>,
 ) {
     state.pad.style.ramp_card = None;
@@ -1706,7 +1745,7 @@ pub fn ramp_card(
     };
     let size = text.size().y + 12.0 + choice + rows as f32 * panel_row() + balance + 2.0 * CARD_PAD;
     let at = pos2(row.left() + 40.0, row.center().y);
-    let (rect, origin) = place(rects, panel, at, row, size);
+    let (rect, origin) = place(room, panel, at, row, size);
     let touched = ctx
         .input(|i| i.pointer.interact_pos())
         .and_then(|pos| ctx.layer_id_at(pos));

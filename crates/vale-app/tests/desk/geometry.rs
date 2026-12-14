@@ -20,7 +20,7 @@ fn input(bottom: Option<f32>) -> Input {
 fn the_sizes_are_those_of_the_mockup() {
     assert_eq!(TITLE_BAR, 40.0);
     assert_eq!(MARGIN, 6.0);
-    assert_eq!(LEFT_DOCK, 248.0);
+    assert_eq!(LEFT_DOCK, 280.0);
     assert_eq!(RIGHT_DOCK, 300.0);
     assert_eq!(RAIL, 40.0);
     assert_eq!(VIEW_CONTROL, 40.0);
@@ -51,7 +51,7 @@ fn the_docks_are_inset_from_the_window() {
     let left = r.left_dock.unwrap();
     assert_eq!(
         left,
-        Rect::from_min_max(pos2(6.0, 40.0), pos2(254.0, 894.0))
+        Rect::from_min_max(pos2(6.0, 40.0), pos2(286.0, 894.0))
     );
     let right = r.right_dock.unwrap();
     assert_eq!(
@@ -61,14 +61,14 @@ fn the_docks_are_inset_from_the_window() {
     assert!(r.bottom_dock.is_none());
     assert_eq!(
         r.free,
-        Rect::from_min_max(pos2(260.0, 40.0), pos2(1128.0, 900.0))
+        Rect::from_min_max(pos2(292.0, 40.0), pos2(1128.0, 900.0))
     );
 }
 
 #[test]
 fn the_rail_and_the_view_control_are_on_the_free_canvas() {
     let r = layout(&input(None));
-    assert_eq!(r.rail.min, pos2(260.0, 40.0));
+    assert_eq!(r.rail.min, pos2(292.0, 40.0));
     assert_eq!(r.rail.width(), RAIL);
     assert_eq!(r.view_control.right(), 1128.0);
     assert_eq!(r.view_control.bottom(), 894.0);
@@ -81,7 +81,7 @@ fn the_bottom_dock_lies_between_the_side_docks() {
     let bottom = r.bottom_dock.unwrap();
     assert_eq!(
         bottom,
-        Rect::from_min_max(pos2(260.0, 634.0), pos2(1128.0, 894.0))
+        Rect::from_min_max(pos2(292.0, 634.0), pos2(1128.0, 894.0))
     );
     assert_eq!(r.free.bottom(), 628.0);
     assert_eq!(r.view_control.bottom(), 628.0);

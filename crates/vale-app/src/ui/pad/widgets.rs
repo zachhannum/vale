@@ -613,11 +613,20 @@ fn paint_checker_in(painter: &egui::Painter, rect: Rect, cell: f32, radius: Corn
 
 /// Paints the arrow of a row that opens a page, at the right of the row.
 pub fn paint_open(ui: &egui::Ui, row: Rect) {
+    let size = open_size();
     let rect = Rect::from_center_size(
-        pos2(row.right() - ICON / 2.0, row.center().y),
-        vec2(ICON, ICON),
+        pos2(row.right() - size / 2.0, row.center().y),
+        vec2(size, size),
     );
-    icons::paint(ui.painter(), rect, Icon::Open, ICON, theme::mute());
+    icons::paint(ui.painter(), rect, Icon::Open, size, theme::mute());
+}
+
+/// The size of the arrow of a row that opens a page, at the density.
+fn open_size() -> f32 {
+    match vale_shell::pad::metrics::density() {
+        vale_shell::pad::metrics::Density::Pad => ICON,
+        vale_shell::pad::metrics::Density::Desk => 16.0,
+    }
 }
 
 /// A row that opens a page: the name at the left, and `value` and an arrow
@@ -638,7 +647,7 @@ pub fn open_row_enabled(
     let row = resp.rect;
     if !value.is_empty() {
         // The value ends with "…" where it would reach the name.
-        let right = row.right() - ICON - 8.0;
+        let right = row.right() - open_size() - 8.0;
         let left = row.left() + text_width(ui, name, theme::body()) + 16.0;
         let color = fade(theme::mute(), enabled);
         let mut job =
@@ -910,22 +919,27 @@ fn form_row(ui: &mut egui::Ui, label: &str) -> Rect {
     ui.painter()
         .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
     Rect::from_min_max(
-        pos2(rect.left() + FORM_LABEL, rect.center().y - TOUCH / 2.0),
-        pos2(rect.right(), rect.center().y + TOUCH / 2.0),
+        pos2(rect.left() + FORM_LABEL, rect.center().y - touch() / 2.0),
+        pos2(rect.right(), rect.center().y + touch() / 2.0),
     )
 }
 
 /// A row of a form with a value that the user cannot change.
 pub fn value_row(ui: &mut egui::Ui, label: &str, value: &str) {
     let field = form_row(ui, label);
-    let at = pos2(field.left() + 12.0, field.center().y);
-    ui.painter().text(
-        at,
-        Align2::LEFT_CENTER,
-        value,
-        theme::body(),
-        theme::text_color(),
-    );
+    // On the desktop, the value is at the right, as the values of the other
+    // rows.
+    let (at, align) = match vale_shell::pad::metrics::density() {
+        vale_shell::pad::metrics::Density::Pad => (
+            pos2(field.left() + 12.0, field.center().y),
+            Align2::LEFT_CENTER,
+        ),
+        vale_shell::pad::metrics::Density::Desk => {
+            (pos2(field.right(), field.center().y), Align2::RIGHT_CENTER)
+        }
+    };
+    ui.painter()
+        .text(at, align, value, theme::body(), theme::text_color());
 }
 
 /// A row with a fact that the user cannot change: the label at the left
@@ -1006,7 +1020,7 @@ pub fn choice_field(
 ) -> (Response, Option<usize>) {
     let plain = plain_fields(ui.ctx());
     let row = form_row(ui, name);
-    let side = if plain { row.height() } else { TOUCH };
+    let side = if plain { row.height() } else { touch() };
     let button = Rect::from_min_size(pos2(row.right() - side, row.top()), vec2(side, side));
     let gap = if plain { 0.0 } else { 6.0 };
     let field = Rect::from_min_max(row.min, pos2(button.left() - gap, row.bottom()));
@@ -1613,8 +1627,8 @@ pub fn key_field(
             ui.painter()
                 .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
             let field = Rect::from_min_max(
-                pos2(rect.right() - FORM_VALUE, rect.center().y - TOUCH / 2.0),
-                pos2(rect.right(), rect.center().y + TOUCH / 2.0),
+                pos2(rect.right() - FORM_VALUE, rect.center().y - touch() / 2.0),
+                pos2(rect.right(), rect.center().y + touch() / 2.0),
             );
             (field, true)
         }
@@ -1889,7 +1903,7 @@ pub fn choice_row_named(
     active: Option<usize>,
 ) -> Option<usize> {
     let beside = (ui.available_width() - FORM_LABEL) / choices.len().max(1) as f32;
-    let need = (choices.iter()).fold(TOUCH, |w, c| w.max(label_segment_width(ui, c)));
+    let need = (choices.iter()).fold(touch(), |w, c| w.max(label_segment_width(ui, c)));
     let field = if beside >= need {
         form_row(ui, label)
     } else {
@@ -1898,7 +1912,7 @@ pub fn choice_row_named(
         ui.painter()
             .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
         let (row, _) = row_rect(ui);
-        Rect::from_center_size(row.center(), vec2(row.width(), TOUCH))
+        Rect::from_center_size(row.center(), vec2(row.width(), touch()))
     };
     segmented_named_at(ui, controls, field, choices, names, active, |_| true)
 }
@@ -1912,7 +1926,7 @@ pub fn segmented(
     active: Option<usize>,
     enabled: bool,
 ) -> Option<usize> {
-    let (field, _) = ui.allocate_exact_size(vec2(ui.available_width(), TOUCH), Sense::hover());
+    let (field, _) = ui.allocate_exact_size(vec2(ui.available_width(), touch()), Sense::hover());
     segmented_at(ui, controls, field, choices, active, |_| enabled)
 }
 
@@ -1946,7 +1960,7 @@ pub fn segmented_named_at(
         .enumerate()
         .map(|(index, choice)| {
             let min = pos2(field.left() + index as f32 * width, field.top());
-            let rect = Rect::from_min_size(min, vec2(width, TOUCH));
+            let rect = Rect::from_min_size(min, vec2(width, touch()));
             Segment {
                 label: choice,
                 name: names[index],

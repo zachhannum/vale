@@ -102,7 +102,7 @@ pub const CUSTOM: usize = 4;
 pub const CUSTOM_NAME: &str = "Raster";
 /// The face sizes that the form offers on each device that can show them.
 pub const FACE_SIZES: [usize; 4] = [1024, 2048, 4096, 8192];
-const WIDTH: f32 = 400.0;
+pub const WIDTH: f32 = 400.0;
 /// The space between two groups of rows of the form in the iPad layout.
 const GROUP_GAP: f32 = 10.0;
 /// The space above the button that adds the layer.
@@ -646,6 +646,31 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
 /// clear layer that takes each touch. The keyboard of the system then does
 /// not cover the card.
 pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
+    let screen = rects.screen;
+    sheet(ctx, state, controls, screen, |body| {
+        // On a partially folded device, the form is in one part of the canvas.
+        let part = super::pad::geometry::canvas_part(screen, rects.fold);
+        let bottom = rects.panel_bottom.min(part.bottom());
+        let width = WIDTH.min(part.width() - 2.0 * MARGIN);
+        let most = bottom - rects.bands.top - GAP;
+        let height = (ROW + body).min(most);
+        let top = (rects.workspace.bottom() + GAP).min(bottom - height);
+        Rect::from_min_size(
+            pos2(part.center().x - width / 2.0, top),
+            vec2(width, height),
+        )
+    });
+}
+
+/// The form as a card over `screen`. `place` gives the place of the card
+/// from the height of its body.
+pub fn sheet(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    controls: &mut Controls,
+    screen: Rect,
+    place: impl FnOnce(f32) -> Rect,
+) {
     let Some(mut form) = state.raster_form.take() else {
         return;
     };
@@ -677,18 +702,8 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
     if form.picking {
         body = collection_choice::picker_height(&state.doc.project) + BOTTOM;
     }
-    let screen = rects.screen;
-    // On a partially folded device, the form is in one part of the canvas.
-    let part = super::pad::geometry::canvas_part(screen, rects.fold);
-    let bottom = rects.panel_bottom.min(part.bottom());
-    let width = WIDTH.min(part.width() - 2.0 * MARGIN);
-    let most = bottom - rects.bands.top - GAP;
-    let height = (ROW + body).min(most);
-    let top = (rects.workspace.bottom() + GAP).min(bottom - height);
-    let rect = Rect::from_min_size(
-        pos2(part.center().x - width / 2.0, top),
-        vec2(width, height),
-    );
+    let rect = place(body);
+    let height = rect.height();
 
     // The form covers each other control.
     controls.clear();

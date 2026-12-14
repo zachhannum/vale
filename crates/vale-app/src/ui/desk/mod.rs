@@ -130,6 +130,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     vale_shell::pad::widgets::set_backdrop(&ctx, state.globe.backdrop());
     native_menu::poll(&ctx, state);
     keys::handle(&ctx, state);
+    state.pad.panels.clear();
+    state.pad.add_button = None;
+    state.pad.collections_button = None;
     let canvas = match state.workspace {
         Workspace::Globe => {
             ui.scope_builder(egui::UiBuilder::new().max_rect(rects.canvas), |ui| {
@@ -144,6 +147,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         }
     };
     docks::draw(&ctx, state, &rects);
+    panels::overlays(&ctx, state, &rects);
     let rail_room = rail::room(state.desk.rail.edge, &rects);
     part(&ctx, "desk_rail", rail_room, |ui| {
         rail::draw(ui, state, rail_room)

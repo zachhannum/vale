@@ -1,5 +1,5 @@
 //! The content of the docks: the layer list at the left, and at the right
-//! the panel of the tool over the tabs Style, Layer, and Attributes.
+//! the panel of the tool over Attributes.
 
 use eframe::egui::{self, Rect};
 use egui_kittest::kittest::Queryable;
@@ -37,14 +37,14 @@ fn select_feature(h: &mut Desk) {
 }
 
 #[test]
-fn the_lower_panel_folds_for_a_brush_and_opens_on_a_selection() {
+fn attributes_folds_for_a_brush_and_opens_on_a_selection() {
     let mut h = desk();
     h.state_mut().add_height();
     h.state_mut().globe.tool = Tool::Brush;
     h.run_steps(3);
     assert!(h.state().globe.brushing());
     assert!(h.state().desk.panels.folded);
-    assert!(panels::lower_folded(h.state()));
+    assert!(panels::attributes_folded(h.state()));
     let placed = &h.state().desk.docking.placed.stacks;
     let room = |i| {
         let found = placed
@@ -52,11 +52,7 @@ fn the_lower_panel_folds_for_a_brush_and_opens_on_a_selection() {
             .find(|p| p.0 == docks::Side::Right && p.1 == i);
         found.expect("a stack").2
     };
-    assert_eq!(
-        room(1).height(),
-        docks::TAB_STRIP,
-        "the lower panel is its tabs"
-    );
+    assert_eq!(room(1).height(), docks::TAB_STRIP, "Attributes is its tabs");
     assert!(
         room(0).height() > 2.0 * room(1).height(),
         "the Tool panel gets the room"
@@ -72,12 +68,12 @@ fn the_lower_panel_folds_for_a_brush_and_opens_on_a_selection() {
 }
 
 #[test]
-fn the_lower_panel_is_open_for_a_tool_that_is_not_a_brush() {
+fn attributes_is_open_for_a_tool_that_is_not_a_brush() {
     let mut h = desk();
     h.state_mut().globe.tool = Tool::Select;
     h.run_steps(3);
     assert!(!h.state().desk.panels.folded);
-    assert!(!panels::lower_folded(h.state()));
+    assert!(!panels::attributes_folded(h.state()));
 }
 
 #[test]
