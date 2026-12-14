@@ -12381,6 +12381,7 @@ fn the_eye_of_a_rule_hides_it_in_one_undo_step() {
     save_frames(&mut h);
     assert_eq!(enabled(&h), [true, false, true]);
     assert!(control(&h, "Show Rule 1").is_some());
+    screenshot::save(&mut h, "pad-hidden-rule");
     assert!(h.state().pad.rules.list.picked.is_empty());
     assert!(h.state().pad.page.is_none());
     h.state_mut().undo();
@@ -12399,7 +12400,7 @@ fn the_eye_of_a_rule_hides_it_in_one_undo_step() {
 fn selected_rules_hide_and_show_together() {
     use vale_app::ui::pad::rules::{HIDE_RULES, SHOW_RULES};
     let dir = tempfile::tempdir().unwrap();
-    let (mut h, land) = three_rules(BOARDS[0], dir.path());
+    let (mut h, land) = three_rules(BOARDS[3], dir.path());
     let enabled = |h: &Pad| -> Vec<bool> {
         let entry = h.state().doc.entry(land).unwrap();
         entry.style.style.rules.iter().map(|r| r.enabled).collect()
@@ -12408,6 +12409,8 @@ fn selected_rules_hide_and_show_together() {
     swipe_right(&mut h, "Default");
     tap(&mut h, HIDE_RULES);
     save_frames(&mut h);
+    check_controls(&h, "hidden rules");
+    screenshot::save(&mut h, "pad-hidden-rules-phone");
     assert_eq!(enabled(&h), [false, false, true]);
     assert_eq!(h.state().pad.rules.picked(land), [0, 1]);
     assert!(control(&h, HIDE_RULES).is_none());
