@@ -307,6 +307,9 @@ pub(crate) trait Levels {
         }
         let t = lod - f64::from(k);
         let a = self.level_spline(k, d);
+        if t == 0.0 {
+            return a;
+        }
         let b = self.level_spline(k + 1, d);
         std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
     }

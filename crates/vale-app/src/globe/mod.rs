@@ -3688,14 +3688,19 @@ impl Globe {
     /// from 0 to 1 as a level of the heightmap over 65,535. It is the field
     /// of `smoothing_level`, with the blend to the field of
     /// `sea_smoothing_level` below sea level, from the same heightmap as the
-    /// GPU. `None`: the globe does not draw the layer.
+    /// GPU. Where a texel of a level is smaller than a pixel, the field is
+    /// at the level of `pixel_level`. `None`: the globe does not draw the
+    /// layer.
     pub fn shown_field(&self, id: RasterId, dir: V3) -> Option<f64> {
         let key = self.source(id)?;
         let map = match self.draws_full(id) {
             true => &self.map,
             false => self.display_map(id)?,
         };
-        let lod = self.lod_of(self.smoothing(id), &map.bands, key.face_size);
+        let mut lod = self.lod_of(self.smoothing(id), &map.bands, key.face_size);
+        let fine = self.pixel_level(dir, key.face_size);
+        lod.land = lod.land.max(fine);
+        lod.sea_lod = lod.sea_lod.max(fine);
         let mut fields = self.fields.lock().expect("no panic holds the lock");
         let found = fields
             .iter()
@@ -3709,6 +3714,21 @@ impl Globe {
         });
         let shown = pyramid.shown_slope(dir, lod.land, lod.sea_lod, lod.sea, lod.depth);
         Some(shown[0])
+    }
+
+    /// The level of a source of `face_size` texels where one texel at `dir`
+    /// covers one to two pixels of the last frame, as the GPU finds it. On
+    /// the flat map, a pixel covers its size at the true scale.
+    pub fn pixel_level(&self, dir: V3, face_size: u32) -> f64 {
+        let ppp = self
+            .view_grid
+            .as_ref()
+            .map_or(1.0, |(place, _)| f64::from(place.pixels_per_point));
+        let mut pixel = 1.0 / (self.radius() * ppp);
+        if self.world_view == WorldView::Globe {
+            pixel /= self.view.rot.mul_vec(dir)[2].max(0.05);
+        }
+        (pixel * f64::from(face_size) / FRAC_PI_2).log2().ceil()
     }
 
     fn forget_fields(&mut self) {

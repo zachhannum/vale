@@ -261,6 +261,10 @@ fn field(d: vec3<f32>, n: u32, lod: f32, max_level: u32) -> vec3<f32> {
     if k >= max_level {
         return level_height(d, n, max_level);
     }
+    // A whole level is that level alone.
+    if l == f32(k) {
+        return level_height(d, n, k);
+    }
     let a = level_height(d, n, k);
     let b = level_height(d, n, k + 1u);
     return mix(a, b, l - f32(k));

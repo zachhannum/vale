@@ -9268,6 +9268,10 @@ fn the_display_shows_the_smooth_field_and_the_switch_shows_the_full_detail() {
     let _gpu = one_gpu_test();
     let mut h = smooth_harness(512);
     let id = brush_layer(&h);
+    // A texel of level 0 is larger than a pixel at the middle, so the full
+    // detail is level 0 there.
+    h.state_mut().globe.view.zoom = 2.0;
+    set_smoothing(&mut h, id, true, 8.0);
     let level = h.state().globe.smoothing_level(id);
     assert!(level >= 1.0, "{level}");
     let smooth = canvas_image(&mut h);
@@ -9284,6 +9288,26 @@ fn the_display_shows_the_smooth_field_and_the_switch_shows_the_full_detail() {
         .sum();
     let mean = differ as f64 / pixels.len() as f64;
     assert!(mean > 20.0, "{mean}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_full_detail_is_the_level_of_one_pixel_at_a_far_view() {
+    let _gpu = one_gpu_test();
+    let mut h = smooth_harness(512);
+    let id = brush_layer(&h);
+    set_smoothing(&mut h, id, false, 2.0);
+    let img = canvas_image(&mut h);
+    let (x, y) = (img.width() / 2, img.height() / 2);
+    let level = h.state().globe.pixel_level(pixel_dir(&h, x, y), 512);
+    assert!(level >= 1.0, "{level}");
+    assert_shows_field(&h, &img, id);
+
+    h.state_mut().globe.view.zoom = 4.0;
+    let img = canvas_image(&mut h);
+    let level = h.state().globe.pixel_level(pixel_dir(&h, x, y), 512);
+    assert!(level <= 0.0, "{level}");
+    assert_shows_field(&h, &img, id);
 }
 
 #[test]
