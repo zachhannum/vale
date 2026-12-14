@@ -9,7 +9,7 @@ use vale_sphere::{ProjectionKind, ProjectionSpec};
 use crate::document::Document;
 use crate::globe::Globe;
 use crate::globe::WorldView;
-use crate::globe::export::{Exported, write_heightmap};
+use crate::globe::export::{Exported, RasterExport, write_heightmap};
 use crate::globe::flat::{self, FlatView};
 use crate::globe::view::{GlobeView, ZOOM_MAX, ZOOM_MIN};
 use crate::measure::Measure;
@@ -286,6 +286,21 @@ pub struct Args {
     /// file, or to a 16-bit PNG file if the name ends in `.png`, and exit.
     #[arg(long, value_name = "FILE", requires = "project")]
     pub export_heightmap: Option<PathBuf>,
+    /// The width and the height of the image of `--export-heightmap`, for
+    /// example `4000x2000`. The default is 4 times the face size by 2 times
+    /// the face size.
+    #[arg(long, value_name = "WxH", requires = "export_heightmap")]
+    pub export_size: Option<String>,
+    /// The values of the lowest and the highest level of the image of
+    /// `--export-heightmap`, for example `-10,8000`. The default is the
+    /// range of the layer.
+    #[arg(
+        long,
+        value_name = "MIN,MAX",
+        requires = "export_heightmap",
+        allow_hyphen_values = true
+    )]
+    pub export_values: Option<String>,
     /// Headless: paint a fixed stroke on the globe, print the stroke delay,
     /// and exit.
     #[arg(long)]
@@ -848,8 +863,35 @@ pub fn export_heightmap(args: &Args) -> anyhow::Result<Option<Exported>> {
     let map = session
         .load_map(raster)
         .with_context(|| format!("{}", path.display()))?;
-    let done = write_heightmap(&map, &project.world, Some(raster), out, &|_| {});
+    let options = export_options(args)?;
+    let world = &project.world;
+    let done = write_heightmap(&map, world, Some(raster), &options, out, &|_| {});
     done.map(Some).map_err(|text| anyhow!("{text}"))
+}
+
+/// The options of `--export-size` and `--export-values`.
+fn export_options(args: &Args) -> anyhow::Result<RasterExport> {
+    let size = match &args.export_size {
+        Some(text) => {
+            let (w, h) = text
+                .split_once(['x', 'X'])
+                .ok_or_else(|| anyhow!("the export size {text} is not WxH"))?;
+            let side = |s: &str| s.trim().parse::<usize>();
+            let size = side(w).and_then(|w| Ok((w, side(h)?)));
+            Some(size.with_context(|| format!("the export size {text} is not WxH"))?)
+        }
+        None => None,
+    };
+    let range = match &args.export_values {
+        Some(text) => {
+            let [min, max] = parse_pair(text)?;
+            Some((min, max))
+        }
+        None => None,
+    };
+    let options = RasterExport { size, range };
+    options.check().map_err(|why| anyhow!("{why}"))?;
+    Ok(options)
 }
 
 /// Applies `--zoom` and `--look-at` to the view of the document.

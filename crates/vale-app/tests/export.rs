@@ -845,3 +845,87 @@ fn a_pdf_export_fails_when_egui_drops_each_capture() {
     }
     panic!("the export goes on");
 }
+
+#[test]
+fn the_command_line_exports_the_heightmap_at_a_size_and_a_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let (file, out) = (dir.path().join("w.gpkg"), dir.path().join("w.tif"));
+    project(&file, 3000.0, true);
+    let (project, path) = (file.to_str().unwrap(), out.to_str().unwrap());
+    let list = [
+        "vale-app",
+        "--project",
+        project,
+        "--export-heightmap",
+        path,
+        "--export-size",
+        "100x30",
+        "--export-values",
+        "-2600,0",
+    ];
+    let done = export_heightmap(&Args::try_parse_from(list).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!((done.width, done.height), (100, 30));
+    let (size, levels) = read_tiff(&out);
+    assert_eq!(size, (100, 30));
+    // The places that are not painted have the base level.
+    let base = -6000.0 + f64::from(BASE) / 65535.0 * 12000.0;
+    let base = ((base + 2600.0) / 2600.0 * 65535.0).round() as u16;
+    assert!(levels.contains(&base), "{base}");
+    assert!(levels.iter().any(|&level| level > base + 1000));
+    let mut decoder = Decoder::new(std::fs::File::open(&out).unwrap()).unwrap();
+    let metadata = decoder.get_tag_ascii_string(Tag::Unknown(42112)).unwrap();
+    assert!(
+        metadata.contains("role=\"offset\">-2600</Item>"),
+        "{metadata}"
+    );
+    let scale = 2600.0 / 65535.0;
+    assert!(
+        metadata.contains(&format!("role=\"scale\">{scale}</Item>")),
+        "{metadata}"
+    );
+
+    let bad = |flag: &str, value: &str| {
+        let list = ["vale-app", "--project", project, "--export-heightmap", path];
+        let args = Args::try_parse_from(list.into_iter().chain([flag, value])).unwrap();
+        export_heightmap(&args).unwrap_err().to_string()
+    };
+    assert!(bad("--export-size", "100").contains("not WxH"));
+    assert!(bad("--export-size", "0x10").contains("from 1 to"));
+    assert!(bad("--export-values", "8000,-10").contains("below the highest"));
+}
+
+#[test]
+fn the_export_options_of_a_layer_set_the_size_and_the_range_of_the_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state();
+    let id = state.selected_raster().unwrap();
+    let mut export = |name: &str, range| {
+        let out = dir.path().join(name);
+        let options = vale_app::globe::export::RasterExport {
+            size: Some((40, 20)),
+            range,
+        };
+        state.raster_exports.insert(id, options);
+        state.run_action(Action::ExportHeightmap(out.clone()));
+        state.globe.wait_export();
+        state.poll_export();
+        let note = state.export_note.clone().unwrap();
+        assert_eq!(note.text, format!("Exported {name} (40 × 20)"));
+        let image = image::open(&out).unwrap().into_luma16();
+        assert_eq!(image.dimensions(), (40, 20));
+        image.pixels().map(|p| p.0[0]).collect::<Vec<u16>>()
+    };
+    let full = export("Full.png", None);
+    let ranged = export("Range.png", Some((-3000.0, 0.0)));
+    // A level of -6000 to 6000 m is 4 levels of -3000 to 0 m.
+    let mut clamped = 0;
+    for (&full, &ranged) in full.iter().zip(&ranged) {
+        let value = -6000.0 + f64::from(full) / 65535.0 * 12000.0;
+        let level = ((value + 3000.0) / 3000.0 * 65535.0).clamp(0.0, 65535.0);
+        assert!((level - f64::from(ranged)).abs() <= 3.0, "{full} {ranged}");
+        clamped += usize::from(ranged == 0 || ranged == 65535);
+    }
+    assert!(clamped < full.len());
+}

@@ -71,7 +71,7 @@ use brush::{
 use combine::PolygonMode;
 pub use detail::DetailRequest;
 use erode::{Eroder, Ground, Lift, brush_window, erode_window, near_side, range_window};
-use export::ExportResult;
+use export::{ExportResult, RasterExport};
 use flat::FlatView;
 use gpu::{
     Capture, Captured, Changes, Draw, Event, Frame, GlobeCallback, Group, ImageKey, Job as GpuJob,
@@ -4254,7 +4254,7 @@ impl Globe {
         world: &vale_store::World,
         raster: Option<&vale_store::Raster>,
     ) -> bool {
-        self.start_export_of(path, world, raster, None)
+        self.start_export_of(path, world, raster, RasterExport::default(), None)
     }
 
     /// The same as `start_export`. `loaded` is the whole heightmap of the
@@ -4265,6 +4265,7 @@ impl Globe {
         path: PathBuf,
         world: &vale_store::World,
         raster: Option<&vale_store::Raster>,
+        options: RasterExport,
         loaded: Option<Heightmap>,
     ) -> bool {
         let name = import::file_name(&path);
@@ -4285,7 +4286,7 @@ impl Globe {
             (None, Some(loaded)) => loaded,
             (None, None) => self.map.snapshot(),
         };
-        let job = export::Job::start(map, world.clone(), raster.cloned(), path);
+        let job = export::Job::start(map, world.clone(), raster.cloned(), options, path);
         self.export = Some(job);
         true
     }
