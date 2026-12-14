@@ -14,7 +14,7 @@
 //   texel of that level. The value is the uniform cubic B-spline of 4 by 4
 //   texels, so a band edge is a smooth curve across the texels.
 // - `edge_rows(face, i, m, level)`: the 4 by 4 texels of a read near a face
-//   edge or across a tile edge. A texel one or two steps past the face comes from the next face.
+//   edge. A texel one or two steps past the face comes from the next face.
 // - `place(d)`: the face of a direction, and the place on that face.
 
 // The levels from 1 up. Mip level `k - 1` holds level `k`.
@@ -76,33 +76,43 @@ fn across(face: i32, x: i32, y: i32, m: i32) -> vec3<i32> {
     return vec3<i32>(to, c);
 }
 
-// The 4 by 4 texels of a face at a level from `i` on, as rows, or `false`
-// if the texels are in more than one tile. All 16 texels are on the face.
-struct Block {
-    found: bool,
-    rows: array<vec4<f32>, 4>,
+// 4 rows of 4 values, as `TileRows`.
+struct Rows {
+    r0: vec4<f32>,
+    r1: vec4<f32>,
+    r2: vec4<f32>,
+    r3: vec4<f32>,
 }
 
-fn face_block(face: i32, i: vec2<i32>, level: u32) -> Block {
-    var rows: array<vec4<f32>, 4>;
+// The 4 texels of a pyramid level from `q` on along a row.
+fn pyramid_row(face: i32, q: vec2<i32>, layer: i32) -> vec4<f32> {
+    return vec4<f32>(vec4<u32>(
+        textureLoad(pyramid, q, face, layer).r,
+        textureLoad(pyramid, q + vec2<i32>(1, 0), face, layer).r,
+        textureLoad(pyramid, q + vec2<i32>(2, 0), face, layer).r,
+        textureLoad(pyramid, q + vec2<i32>(3, 0), face, layer).r,
+    )) / 65535.0;
+}
+
+// The 4 by 4 texels of a face at a level from `i` on. All 16 texels are on
+// the face.
+fn face_rows(face: i32, i: vec2<i32>, level: u32) -> Rows {
     if level >= tiles.levels {
         let layer = i32(level) - 1;
-        for (var r = 0; r < 4; r++) {
-            let q = i + vec2<i32>(0, r);
-            rows[r] = vec4<f32>(vec4<u32>(
-                textureLoad(pyramid, q, face, layer).r,
-                textureLoad(pyramid, q + vec2<i32>(1, 0), face, layer).r,
-                textureLoad(pyramid, q + vec2<i32>(2, 0), face, layer).r,
-                textureLoad(pyramid, q + vec2<i32>(3, 0), face, layer).r,
-            )) / 65535.0;
-        }
-        return Block(true, rows);
+        return Rows(
+            pyramid_row(face, i, layer),
+            pyramid_row(face, i + vec2<i32>(0, 1), layer),
+            pyramid_row(face, i + vec2<i32>(0, 2), layer),
+            pyramid_row(face, i + vec2<i32>(0, 3), layer),
+        );
     }
     let block = tile_block_of(face, i, level);
-    for (var r = 0; r < 4; r++) {
-        rows[r] = vec4<f32>(block[r]) / 65535.0;
-    }
-    return Block(true, rows);
+    return Rows(
+        vec4<f32>(block.r0) / 65535.0,
+        vec4<f32>(block.r1) / 65535.0,
+        vec4<f32>(block.r2) / 65535.0,
+        vec4<f32>(block.r3) / 65535.0,
+    );
 }
 
 // The texel to read for a texel past a face, as the face and the texel on
@@ -135,31 +145,35 @@ fn edge_texel(face: i32, x: i32, y: i32, m: i32, part: i32) -> vec3<i32> {
     return across(face, past_x, turn_y, m);
 }
 
-// The 4 by 4 texels at a level from `i` on, as rows, one texel at a time.
-// This is the read near a face edge and across the edge of a tile. A texel
-// one or two steps past the face comes from the next face, so the filter has
-// no seam.
-fn edge_rows(face: i32, i: vec2<i32>, m: i32, level: u32) -> array<vec4<f32>, 4> {
+// The 4 by 4 texels at a level from `i` on, where some texels are past the
+// face. A texel one or two steps past the face comes from the next face, so
+// the filter has no seam.
+fn edge_rows(face: i32, i: vec2<i32>, m: i32, level: u32) -> Rows {
     let last = m - 1;
-    var rows: array<vec4<f32>, 4>;
-    for (var r = 0; r < 4; r++) {
-        for (var c = 0; c < 4; c++) {
-            let x = i.x + c;
-            let y = i.y + r;
-            let on = x == clamp(x, 0, last) && y == clamp(y, 0, last);
-            let corner = x != clamp(x, 0, last) && y != clamp(y, 0, last);
-            let parts = select(1, 3, corner);
-            // One read in a loop, so the shader holds few copies of it.
-            var sum = 0.0;
-            for (var part = 0; part < parts; part++) {
-                var at = vec3<i32>(face, x, y);
-                if !on {
-                    at = edge_texel(face, x, y, m, part);
-                }
-                sum += level_load(at.x, at.y, at.z, level);
+    let lanes = vec4<i32>(0, 1, 2, 3);
+    var rows: Rows;
+    for (var k = 0; k < 16; k++) {
+        let x = i.x + k % 4;
+        let y = i.y + k / 4;
+        let on = x == clamp(x, 0, last) && y == clamp(y, 0, last);
+        let corner = x != clamp(x, 0, last) && y != clamp(y, 0, last);
+        let parts = select(1, 3, corner);
+        // One read in a loop, so the shader holds few copies of it.
+        var sum = 0.0;
+        for (var part = 0; part < parts; part++) {
+            var at = vec3<i32>(face, x, y);
+            if !on {
+                at = edge_texel(face, x, y, m, part);
             }
-            rows[r][c] = sum / f32(parts);
+            sum += level_load(at.x, at.y, at.z, level);
         }
+        let value = vec4<f32>(sum / f32(parts));
+        let column = lanes == vec4<i32>(k % 4);
+        let row = k / 4;
+        rows.r0 = select(rows.r0, value, column & vec4<bool>(row == 0));
+        rows.r1 = select(rows.r1, value, column & vec4<bool>(row == 1));
+        rows.r2 = select(rows.r2, value, column & vec4<bool>(row == 2));
+        rows.r3 = select(rows.r3, value, column & vec4<bool>(row == 3));
     }
     return rows;
 }
@@ -220,25 +234,22 @@ fn height(d: vec3<f32>, n: u32, level: u32) -> vec3<f32> {
     let sy = spline_slopes(t.y);
     // Most reads have all 16 texels on the face.
     let inside = all(i >= vec2<i32>(0)) && all(i + 3 < vec2<i32>(m));
-    var rows: array<vec4<f32>, 4>;
+    var rows: Rows;
     if inside {
-        let block = face_block(face, i, level);
-        rows = block.rows;
-        if !block.found {
-            rows = edge_rows(face, i, m, level);
-        }
+        rows = face_rows(face, i, level);
     } else {
         rows = edge_rows(face, i, m, level);
     }
     // The sum is of the differences from one texel, so flat ground keeps
     // its exact value.
-    let base = rows[1].y;
-    var h = vec3<f32>(0.0);
-    for (var r = 0; r < 4; r++) {
-        let row = rows[r] - base;
-        let v = dot(wx, row);
-        h += vec3<f32>(wy[r] * v, wy[r] * dot(sx, row), sy[r] * v);
-    }
+    let base = rows.r1.y;
+    let d0 = rows.r0 - base;
+    let d1 = rows.r1 - base;
+    let d2 = rows.r2 - base;
+    let d3 = rows.r3 - base;
+    let v = vec4<f32>(dot(wx, d0), dot(wx, d1), dot(wx, d2), dot(wx, d3));
+    let s = vec4<f32>(dot(sx, d0), dot(sx, d1), dot(sx, d2), dot(sx, d3));
+    let h = vec3<f32>(dot(wy, v), dot(wy, s), dot(sy, v));
     return vec3<f32>(base + h.x, h.yz);
 }
 
