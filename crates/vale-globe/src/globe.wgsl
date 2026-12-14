@@ -296,12 +296,28 @@ fn over_limit(h: f32, width: f32, at: f32) -> f32 {
 }
 
 // The color of a height. `width` is the change of the height across one
-// pixel.
+// pixel. The limits go up, so a search finds the last limit that the pixel
+// is fully above. The color starts as the color of its band, and only the
+// soft limits after it blend in.
 fn tint(h: f32, width: f32, mode: i32) -> vec3<f32> {
-    var color = band_color(0, h, mode);
     let count = i32(u.params.w);
-    for (var i = 1; i < count; i++) {
-        color = mix(color, band_color(i, h, mode), over_limit(h, width, u.bands[i].bottom.a));
+    var low = 0;
+    var high = count;
+    while high - low > 1 {
+        let mid = (low + high) / 2;
+        if over_limit(h, width, u.bands[mid].bottom.a) >= 1.0 {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    var color = band_color(low, h, mode);
+    for (var i = low + 1; i < count; i++) {
+        let over = over_limit(h, width, u.bands[i].bottom.a);
+        if over <= 0.0 {
+            break;
+        }
+        color = mix(color, band_color(i, h, mode), over);
     }
     return color;
 }

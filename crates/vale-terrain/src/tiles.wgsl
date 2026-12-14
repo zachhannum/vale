@@ -74,3 +74,61 @@ fn tile_level_of(face: i32, at: vec2<i32>, k: u32) -> u32 {
         }
     }
 }
+
+// The 4 by 4 texels of a chunk from `p` on, as rows of 4 texels.
+fn chunk_block(chunk: texture_2d_array<u32>, p: vec2<i32>, layer: i32) -> array<vec4<u32>, 4> {
+    var rows: array<vec4<u32>, 4>;
+    for (var r = 0; r < 4; r++) {
+        let q = p + vec2<i32>(0, r);
+        rows[r] = vec4<u32>(
+            textureLoad(chunk, q, layer, 0).r,
+            textureLoad(chunk, q + vec2<i32>(1, 0), layer, 0).r,
+            textureLoad(chunk, q + vec2<i32>(2, 0), layer, 0).r,
+            textureLoad(chunk, q + vec2<i32>(3, 0), layer, 0).r,
+        );
+    }
+    return rows;
+}
+
+// The levels of the 4 by 4 texels of a face at pyramid level `k` from `at`
+// on, as rows of 4 texels. All 16 texels are in one tile, so one read of the
+// tile table serves them. `k` is below `tiles.levels`.
+fn tile_block_of(face: i32, at: vec2<i32>, k: u32) -> array<vec4<u32>, 4> {
+    let side = i32(tiles.tile);
+    let entry = textureLoad(tile_table, at / side, i32(k) * 6 + face, 0).r;
+    if entry == 0u {
+        let b = vec4<u32>(tiles.base);
+        return array<vec4<u32>, 4>(b, b, b, b);
+    }
+    let place = entry - 1u;
+    let column = i32(place & 0xffu);
+    let row = i32((place >> 8u) & 0xffu);
+    let layer = i32((place >> 16u) & 0xffu);
+    let p = vec2<i32>(column, row) * side + at % side;
+    switch place >> 24u {
+        case 0u {
+            return chunk_block(tile_chunk_0, p, layer);
+        }
+        case 1u {
+            return chunk_block(tile_chunk_1, p, layer);
+        }
+        case 2u {
+            return chunk_block(tile_chunk_2, p, layer);
+        }
+        case 3u {
+            return chunk_block(tile_chunk_3, p, layer);
+        }
+        case 4u {
+            return chunk_block(tile_chunk_4, p, layer);
+        }
+        case 5u {
+            return chunk_block(tile_chunk_5, p, layer);
+        }
+        case 6u {
+            return chunk_block(tile_chunk_6, p, layer);
+        }
+        default {
+            return chunk_block(tile_chunk_7, p, layer);
+        }
+    }
+}

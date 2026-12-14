@@ -105,6 +105,59 @@ fn texel(face: i32, x: i32, y: i32, m: i32, level: u32) -> f32 {
     return across(face, x, y, m, level);
 }
 
+// The 4 by 4 texels of a face at a level from `i` on, as rows. All 16
+// texels are on the face.
+fn face_rows(face: i32, i: vec2<i32>, level: u32) -> array<vec4<f32>, 4> {
+    var rows: array<vec4<f32>, 4>;
+    if level >= tiles.levels {
+        let layer = i32(level) - 1;
+        for (var r = 0; r < 4; r++) {
+            let q = i + vec2<i32>(0, r);
+            rows[r] = vec4<f32>(vec4<u32>(
+                textureLoad(pyramid, q, face, layer).r,
+                textureLoad(pyramid, q + vec2<i32>(1, 0), face, layer).r,
+                textureLoad(pyramid, q + vec2<i32>(2, 0), face, layer).r,
+                textureLoad(pyramid, q + vec2<i32>(3, 0), face, layer).r,
+            )) / 65535.0;
+        }
+        return rows;
+    }
+    let side = i32(tiles.tile);
+    if all(i / side == (i + 3) / side) {
+        let block = tile_block_of(face, i, level);
+        for (var r = 0; r < 4; r++) {
+            rows[r] = vec4<f32>(block[r]) / 65535.0;
+        }
+        return rows;
+    }
+    for (var r = 0; r < 4; r++) {
+        let y = i.y + r;
+        rows[r] = vec4<f32>(
+            level_load(face, i.x, y, level),
+            level_load(face, i.x + 1, y, level),
+            level_load(face, i.x + 2, y, level),
+            level_load(face, i.x + 3, y, level),
+        );
+    }
+    return rows;
+}
+
+// The 4 by 4 texels at a level from `i` on, as rows, where some texels are
+// past the face. Those come from the next faces.
+fn edge_rows(face: i32, i: vec2<i32>, m: i32, level: u32) -> array<vec4<f32>, 4> {
+    var rows: array<vec4<f32>, 4>;
+    for (var r = 0; r < 4; r++) {
+        let y = i.y + r;
+        rows[r] = vec4<f32>(
+            texel(face, i.x, y, m, level),
+            texel(face, i.x + 1, y, m, level),
+            texel(face, i.x + 2, y, m, level),
+            texel(face, i.x + 3, y, m, level),
+        );
+    }
+    return rows;
+}
+
 struct Place {
     face: i32,
     // The place on the face, from 0 to 1 along each axis.
@@ -162,23 +215,10 @@ fn height(d: vec3<f32>, n: u32, level: u32) -> vec3<f32> {
     // Most reads have all 16 texels on the face.
     let inside = all(i >= vec2<i32>(0)) && all(i + 3 < vec2<i32>(m));
     var rows: array<vec4<f32>, 4>;
-    for (var r = 0; r < 4; r++) {
-        let y = i.y + r;
-        if inside {
-            rows[r] = vec4<f32>(
-                level_load(face, i.x, y, level),
-                level_load(face, i.x + 1, y, level),
-                level_load(face, i.x + 2, y, level),
-                level_load(face, i.x + 3, y, level),
-            );
-        } else {
-            rows[r] = vec4<f32>(
-                texel(face, i.x, y, m, level),
-                texel(face, i.x + 1, y, m, level),
-                texel(face, i.x + 2, y, m, level),
-                texel(face, i.x + 3, y, m, level),
-            );
-        }
+    if inside {
+        rows = face_rows(face, i, level);
+    } else {
+        rows = edge_rows(face, i, m, level);
     }
     // The sum is of the differences from one texel, so flat ground keeps
     // its exact value.
