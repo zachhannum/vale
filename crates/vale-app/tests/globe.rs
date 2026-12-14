@@ -765,6 +765,98 @@ fn the_first_frame_of_the_globe_creates_no_pipeline_on_its_thread() {
     assert_ne!(image.get_pixel(w / 2, hh / 2), image.get_pixel(2, 2));
 }
 
+/// A frame where the globe does not change copies the kept picture of the
+/// globe, and draws none of its passes.
+#[test]
+#[ignore = "gpu"]
+fn a_frame_where_the_globe_does_not_change_copies_the_globe_picture() {
+    let _gpu = one_gpu_test();
+    let render_state = render_state();
+    let mut h = gpu_harness_on(render_state.clone());
+    settle(&mut h);
+    let image = canvas_image(&mut h);
+    let before = gpu::kept_stats(&render_state);
+    assert!(before.full > 0, "{before:?}");
+    // The pointer moves over the canvas, and only the UI changes.
+    let c = h.state().globe.rect.center();
+    h.event(egui::Event::PointerMoved(c + Vec2::new(5.0, 5.0)));
+    h.run_steps(3);
+    let after = gpu::kept_stats(&render_state);
+    assert_eq!((after.full, after.partial), (before.full, before.partial));
+    assert!(after.skipped >= before.skipped + 3, "{before:?} {after:?}");
+    assert!(canvas_image(&mut h) == image);
+}
+
+/// Paints a stroke across the middle of the globe while the view is still.
+/// Each frame of the stroke draws again only a rectangle around the change,
+/// and the kept picture is then equal to a full draw.
+fn assert_stroke_draws_its_rectangle(
+    h: &mut Harness<'static, AppState>,
+    render_state: &egui_wgpu::RenderState,
+) {
+    h.get_by_label("Brush").click();
+    h.run_steps(2);
+    settle(h);
+    let start = gpu::kept_stats(render_state);
+    let canvas = h.state().globe.rect;
+    let c = canvas.center();
+    let (from, to) = (c - Vec2::new(40.0, 0.0), c + Vec2::new(40.0, 0.0));
+    button(h, egui::PointerButton::Primary, from, true);
+    h.step();
+    let mut rects = Vec::new();
+    for i in 1..=8 {
+        h.event(egui::Event::PointerMoved(from.lerp(to, i as f32 / 8.0)));
+        h.step();
+        let stats = gpu::kept_stats(render_state);
+        rects.extend(stats.last_rect);
+    }
+    let stroke = gpu::kept_stats(render_state);
+    assert_eq!(stroke.full, start.full, "{start:?} {stroke:?}");
+    assert!(stroke.partial > start.partial, "{start:?} {stroke:?}");
+    let area = |r: &[u32; 4]| (r[2] - r[0]) * (r[3] - r[1]);
+    let whole = (canvas.width() * canvas.height()) as u32;
+    assert!(rects.iter().all(|r| area(r) < whole / 4), "{rects:?}");
+    button(h, egui::PointerButton::Primary, to, false);
+    h.step();
+    settle(h);
+    let kept = canvas_image(h);
+    gpu::drop_kept(render_state);
+    let full = canvas_image(h);
+    let differ = (kept.pixels().zip(full.pixels()))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(differ, 0, "{differ} pixels differ from a full draw");
+    let painted = gpu::kept_stats(render_state);
+    assert!(painted.full > stroke.full, "{painted:?}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_stroke_draws_again_only_its_rectangle_and_the_kept_picture_equals_a_full_draw() {
+    let _gpu = one_gpu_test();
+    let render_state = render_state();
+    let mut h = gpu_harness_on(render_state.clone());
+    assert_stroke_draws_its_rectangle(&mut h, &render_state);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_stroke_across_a_stop_line_with_hillshade_and_smoothing_keeps_a_picture_equal_to_a_full_draw() {
+    let _gpu = one_gpu_test();
+    let render_state = render_state();
+    let mut h = gpu_harness_on(render_state.clone());
+    h.state_mut().globe.view = GlobeView::centered(0.0, 0.0);
+    // The coast runs across the middle of the stroke.
+    let globe = &mut h.state_mut().globe;
+    set_heights(&mut globe.map, |d| 400.0 * d[2] - 20.0);
+    set_coast_line(&mut h, true);
+    let id = brush_layer(&h);
+    assert!(h.state_mut().set_raster_hillshade(id, true));
+    set_smoothing(&mut h, id, true, 4.0);
+    h.run_steps(3);
+    assert_stroke_draws_its_rectangle(&mut h, &render_state);
+}
+
 #[test]
 #[ignore = "gpu"]
 fn painting_changes_the_globe() {
@@ -9268,6 +9360,10 @@ fn the_display_shows_the_smooth_field_and_the_switch_shows_the_full_detail() {
     let _gpu = one_gpu_test();
     let mut h = smooth_harness(512);
     let id = brush_layer(&h);
+    // A texel of level 0 is larger than a pixel at the middle, so the full
+    // detail is level 0 there.
+    h.state_mut().globe.view.zoom = 2.0;
+    set_smoothing(&mut h, id, true, 8.0);
     let level = h.state().globe.smoothing_level(id);
     assert!(level >= 1.0, "{level}");
     let smooth = canvas_image(&mut h);
@@ -9284,6 +9380,27 @@ fn the_display_shows_the_smooth_field_and_the_switch_shows_the_full_detail() {
         .sum();
     let mean = differ as f64 / pixels.len() as f64;
     assert!(mean > 20.0, "{mean}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_full_detail_is_the_level_of_one_pixel_at_a_far_view() {
+    let _gpu = one_gpu_test();
+    let mut h = smooth_harness(512);
+    let id = brush_layer(&h);
+    set_smoothing(&mut h, id, false, 2.0);
+    h.state_mut().globe.view.zoom = 0.5;
+    let img = canvas_image(&mut h);
+    let (x, y) = (img.width() / 2, img.height() / 2);
+    let level = h.state().globe.pixel_level(pixel_dir(&h, x, y), 512);
+    assert!(level >= 1.0, "{level}");
+    assert_shows_field(&h, &img, id);
+
+    h.state_mut().globe.view.zoom = 4.0;
+    let img = canvas_image(&mut h);
+    let level = h.state().globe.pixel_level(pixel_dir(&h, x, y), 512);
+    assert!(level <= 0.0, "{level}");
+    assert_shows_field(&h, &img, id);
 }
 
 #[test]

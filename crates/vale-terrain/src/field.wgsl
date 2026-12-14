@@ -13,8 +13,8 @@
 // - `height(d, n, level)`: the value at one level, and its slope across one
 //   texel of that level. The value is the uniform cubic B-spline of 4 by 4
 //   texels, so a band edge is a smooth curve across the texels.
-// - `texel(face, x, y, m, level)`: one texel. A texel one or two steps past
-//   the face comes from the next face.
+// - `edge_rows(face, i, m, level)`: the 4 by 4 texels of a read near a face
+//   edge. A texel one or two steps past the face comes from the next face.
 // - `place(d)`: the face of a direction, and the place on that face.
 
 // The levels from 1 up. Mip level `k - 1` holds level `k`.
@@ -38,14 +38,15 @@ fn flat_at(i: i32, m: f32) -> f32 {
     return tan(clamp(s, -1.0, 1.0) * FIELD_QUARTER_PI);
 }
 
-// The texel of the next face at a texel past a face edge. `x` or `y` is one
-// or two texels past the face. The texel one step past the face is the
-// texel of the next face that touches the edge there, and the texel two
-// steps past is the texel after it, away from the edge.
-fn across(face: i32, x: i32, y: i32, m: i32, level: u32) -> f32 {
+// The texel of the next face at a texel past a face edge, as the face and
+// the texel on it. `x` or `y` is one or two texels past the face. The texel
+// one step past the face is the texel of the next face that touches the
+// edge there, and the texel two steps past is the texel after it, away from
+// the edge.
+fn across(face: i32, x: i32, y: i32, m: i32) -> vec3<i32> {
     let axis = face / 2;
     // The point on the edge, next to the two texels.
-    var p: array<f32, 3>;
+    var p: vec3<f32>;
     p[axis] = 1.0 - 2.0 * f32(face % 2);
     p[(axis + 1) % 3] = flat_at(x, f32(m));
     p[(axis + 2) % 3] = flat_at(y, f32(m));
@@ -72,37 +73,109 @@ fn across(face: i32, x: i32, y: i32, m: i32, level: u32) -> f32 {
     } else {
         c.y = clamp(c.y - step, 0, m - 1);
     }
-    return level_load(to, c.x, c.y, level);
+    return vec3<i32>(to, c);
 }
 
-// The value of a texel on a face of `m` texels. A texel one or two steps
-// past the face comes from the next face, so the filter has no seam.
-fn texel(face: i32, x: i32, y: i32, m: i32, level: u32) -> f32 {
+// 4 rows of 4 values, as `TileRows`.
+struct Rows {
+    r0: vec4<f32>,
+    r1: vec4<f32>,
+    r2: vec4<f32>,
+    r3: vec4<f32>,
+}
+
+// The 4 texels of a pyramid level from `q` on along a row.
+fn pyramid_row(face: i32, q: vec2<i32>, layer: i32) -> vec4<f32> {
+    return vec4<f32>(vec4<u32>(
+        textureLoad(pyramid, q, face, layer).r,
+        textureLoad(pyramid, q + vec2<i32>(1, 0), face, layer).r,
+        textureLoad(pyramid, q + vec2<i32>(2, 0), face, layer).r,
+        textureLoad(pyramid, q + vec2<i32>(3, 0), face, layer).r,
+    )) / 65535.0;
+}
+
+// The 4 by 4 texels of a face at a level from `i` on. All 16 texels are on
+// the face.
+fn face_rows(face: i32, i: vec2<i32>, level: u32) -> Rows {
+    if level >= tiles.levels {
+        let layer = i32(level) - 1;
+        return Rows(
+            pyramid_row(face, i, layer),
+            pyramid_row(face, i + vec2<i32>(0, 1), layer),
+            pyramid_row(face, i + vec2<i32>(0, 2), layer),
+            pyramid_row(face, i + vec2<i32>(0, 3), layer),
+        );
+    }
+    let block = tile_block_of(face, i, level);
+    return Rows(
+        vec4<f32>(block.r0) / 65535.0,
+        vec4<f32>(block.r1) / 65535.0,
+        vec4<f32>(block.r2) / 65535.0,
+        vec4<f32>(block.r3) / 65535.0,
+    );
+}
+
+// The texel to read for a texel past a face, as the face and the texel on
+// it. Past a cube corner, three faces meet, so no texel is there. A texel
+// `kx` and `ky` steps past the corner is the mean of three texels: `part` 0
+// is the texel `kx` and `ky` steps in from the corner, and `part` 1 and 2
+// are that texel turned a quarter turn each way. So each face finds the same
+// values near the corner. Past one face edge, `part` is 0.
+fn edge_texel(face: i32, x: i32, y: i32, m: i32, part: i32) -> vec3<i32> {
     let last = m - 1;
     let cx = clamp(x, 0, last);
     let cy = clamp(y, 0, last);
-    if x == cx && y == cy {
-        return level_load(face, x, y, level);
+    if x == cx || y == cy {
+        return across(face, x, y, m);
     }
-    if x != cx && y != cy {
-        // Three faces meet at a cube corner, so no texel is there. A texel
-        // `kx` and `ky` steps past the corner is the mean of the texel `kx`
-        // and `ky` steps in from the corner and of that texel turned a
-        // quarter turn each way, so each face finds the same values near
-        // the corner.
-        let kx = select(x - last, -x, x < 0);
-        let ky = select(y - last, -y, y < 0);
+    let kx = select(x - last, -x, x < 0);
+    let ky = select(y - last, -y, y < 0);
+    if part == 0 {
         let in_x = clamp(select(m - kx, kx - 1, x < 0), 0, last);
         let in_y = clamp(select(m - ky, ky - 1, y < 0), 0, last);
-        let turn_x = clamp(select(m - ky, ky - 1, x < 0), 0, last);
-        let turn_y = clamp(select(m - kx, kx - 1, y < 0), 0, last);
-        let past_x = select(last + ky, -ky, x < 0);
-        let past_y = select(last + kx, -kx, y < 0);
-        let sum = level_load(face, in_x, in_y, level) + across(face, turn_x, past_y, m, level)
-            + across(face, past_x, turn_y, m, level);
-        return sum / 3.0;
+        return vec3<i32>(face, in_x, in_y);
     }
-    return across(face, x, y, m, level);
+    if part == 1 {
+        let turn_x = clamp(select(m - ky, ky - 1, x < 0), 0, last);
+        let past_y = select(last + kx, -kx, y < 0);
+        return across(face, turn_x, past_y, m);
+    }
+    let past_x = select(last + ky, -ky, x < 0);
+    let turn_y = clamp(select(m - kx, kx - 1, y < 0), 0, last);
+    return across(face, past_x, turn_y, m);
+}
+
+// The 4 by 4 texels at a level from `i` on, where some texels are past the
+// face. A texel one or two steps past the face comes from the next face, so
+// the filter has no seam.
+fn edge_rows(face: i32, i: vec2<i32>, m: i32, level: u32) -> Rows {
+    let last = m - 1;
+    let lanes = vec4<i32>(0, 1, 2, 3);
+    var rows: Rows;
+    for (var k = 0; k < 16; k++) {
+        let x = i.x + k % 4;
+        let y = i.y + k / 4;
+        let on = x == clamp(x, 0, last) && y == clamp(y, 0, last);
+        let corner = x != clamp(x, 0, last) && y != clamp(y, 0, last);
+        let parts = select(1, 3, corner);
+        // One read in a loop, so the shader holds few copies of it.
+        var sum = 0.0;
+        for (var part = 0; part < parts; part++) {
+            var at = vec3<i32>(face, x, y);
+            if !on {
+                at = edge_texel(face, x, y, m, part);
+            }
+            sum += level_load(at.x, at.y, at.z, level);
+        }
+        let value = vec4<f32>(sum / f32(parts));
+        let column = lanes == vec4<i32>(k % 4);
+        let row = k / 4;
+        rows.r0 = select(rows.r0, value, column & vec4<bool>(row == 0));
+        rows.r1 = select(rows.r1, value, column & vec4<bool>(row == 1));
+        rows.r2 = select(rows.r2, value, column & vec4<bool>(row == 2));
+        rows.r3 = select(rows.r3, value, column & vec4<bool>(row == 3));
+    }
+    return rows;
 }
 
 struct Place {
@@ -161,34 +234,22 @@ fn height(d: vec3<f32>, n: u32, level: u32) -> vec3<f32> {
     let sy = spline_slopes(t.y);
     // Most reads have all 16 texels on the face.
     let inside = all(i >= vec2<i32>(0)) && all(i + 3 < vec2<i32>(m));
-    var rows: array<vec4<f32>, 4>;
-    for (var r = 0; r < 4; r++) {
-        let y = i.y + r;
-        if inside {
-            rows[r] = vec4<f32>(
-                level_load(face, i.x, y, level),
-                level_load(face, i.x + 1, y, level),
-                level_load(face, i.x + 2, y, level),
-                level_load(face, i.x + 3, y, level),
-            );
-        } else {
-            rows[r] = vec4<f32>(
-                texel(face, i.x, y, m, level),
-                texel(face, i.x + 1, y, m, level),
-                texel(face, i.x + 2, y, m, level),
-                texel(face, i.x + 3, y, m, level),
-            );
-        }
+    var rows: Rows;
+    if inside {
+        rows = face_rows(face, i, level);
+    } else {
+        rows = edge_rows(face, i, m, level);
     }
     // The sum is of the differences from one texel, so flat ground keeps
     // its exact value.
-    let base = rows[1].y;
-    var h = vec3<f32>(0.0);
-    for (var r = 0; r < 4; r++) {
-        let row = rows[r] - base;
-        let v = dot(wx, row);
-        h += vec3<f32>(wy[r] * v, wy[r] * dot(sx, row), sy[r] * v);
-    }
+    let base = rows.r1.y;
+    let d0 = rows.r0 - base;
+    let d1 = rows.r1 - base;
+    let d2 = rows.r2 - base;
+    let d3 = rows.r3 - base;
+    let v = vec4<f32>(dot(wx, d0), dot(wx, d1), dot(wx, d2), dot(wx, d3));
+    let s = vec4<f32>(dot(sx, d0), dot(sx, d1), dot(sx, d2), dot(sx, d3));
+    let h = vec3<f32>(dot(wy, v), dot(wy, s), dot(sy, v));
     return vec3<f32>(base + h.x, h.yz);
 }
 
@@ -210,6 +271,10 @@ fn field(d: vec3<f32>, n: u32, lod: f32, max_level: u32) -> vec3<f32> {
     let k = u32(floor(l));
     if k >= max_level {
         return level_height(d, n, max_level);
+    }
+    // A whole level is that level alone.
+    if l == f32(k) {
+        return level_height(d, n, k);
     }
     let a = level_height(d, n, k);
     let b = level_height(d, n, k + 1u);

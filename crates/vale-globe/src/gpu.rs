@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -271,6 +271,8 @@ struct Core {
     flat_pipeline: wgpu::RenderPipeline,
     /// Puts an offscreen target on the screen.
     composite: wgpu::RenderPipeline,
+    /// Writes transparent pixels, in the scissor of its pass.
+    clear: wgpu::RenderPipeline,
     /// The passes that read no heightmap: the ground and the graticule, on
     /// the globe and in the flat view, and the edge of the globe.
     plain: [wgpu::RenderPipeline; 5],
@@ -317,6 +319,19 @@ struct Masks {
     /// Draws the meshes of the holes of a markers mask into the cover.
     holes: wgpu::RenderPipeline,
 }
+
+/// A triangle over the whole target with transparent pixels.
+const CLEAR_WGSL: &str = "
+@vertex
+fn vs_clear(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), 0.0, 1.0);
+}
+
+@fragment
+fn fs_clear() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+";
 
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
     wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3];
@@ -406,6 +421,7 @@ impl Layouts {
             pipeline: pipeline("globe", with_tiles, "vs_main", "fs_main", false),
             flat_pipeline: pipeline("flat", with_tiles, "vs_flat", "fs_flat", true),
             composite: self.composite(),
+            clear: self.clear(),
             plain: [
                 pipeline("ground", no_tiles, "vs_main", "fs_ground", false),
                 pipeline("graticule", no_tiles, "vs_main", "fs_graticule", false),
@@ -463,6 +479,50 @@ impl Layouts {
                     topology: wgpu::PrimitiveTopology::TriangleStrip,
                     ..Default::default()
                 },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            },
+        )
+    }
+
+    fn clear(&self) -> wgpu::RenderPipeline {
+        let shader = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("group clear"),
+                source: wgpu::ShaderSource::Wgsl(CLEAR_WGSL.into()),
+            });
+        let layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("group clear"),
+                bind_group_layouts: &[],
+                immediate_size: 0,
+            });
+        render_pipeline(
+            &self.device,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some("group clear"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_clear"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_clear"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
@@ -792,7 +852,86 @@ struct Resources {
     /// The count of the changes of the heightmaps on the GPU and of the
     /// mesh of the flat view.
     version: u64,
+    /// The recent changes of the data, each with its number, for the
+    /// targets that keep a picture. A target keeps the number of the last
+    /// change that its picture shows.
+    damage: VecDeque<(u64, Damage)>,
+    /// The number of the last change.
+    damage_seq: u64,
+    /// The number of the last change that left the log.
+    damage_trimmed: u64,
+    kept_stats: KeptStats,
     _poller: Poller,
+}
+
+/// A change of the data that the pictures show.
+#[derive(Clone, Copy, Debug)]
+enum Damage {
+    /// A change that can touch each picture.
+    All,
+    /// A change of each texel of a heightmap.
+    Map(MapKey),
+    /// A change of texels of level 0 of one face of a heightmap.
+    Texels(MapKey, u32, TexelRect),
+}
+
+/// The most changes in the log. A target with an older picture draws the
+/// whole picture again.
+const DAMAGE_LOG: usize = 4096;
+
+/// The picture that the target of a group keeps.
+#[derive(Clone, Copy)]
+struct Kept {
+    /// The hash of the passes, their uniforms, and the size of the target.
+    key: u64,
+    /// The number of the last change that the picture shows.
+    seq: u64,
+}
+
+/// What a group with a cache draws in a frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Redraw {
+    None,
+    /// The pixels from the left and the top to the right and the bottom.
+    Rect([u32; 4]),
+    Whole,
+}
+
+// The counts of `KeptStats` over all renderers, the passes of the groups
+// that did not draw because a pipeline or its data was missing, and the
+// copies of a group to the screen that did not draw.
+static KEPT_FULL: AtomicU64 = AtomicU64::new(0);
+static KEPT_PARTIAL: AtomicU64 = AtomicU64::new(0);
+static KEPT_SKIPPED: AtomicU64 = AtomicU64::new(0);
+static GROUP_MISSES: AtomicU64 = AtomicU64::new(0);
+static COMPOSITE_MISSES: AtomicU64 = AtomicU64::new(0);
+
+/// The frames of the kept pictures that drew the whole picture, a part, and
+/// nothing, the passes of the groups that did not draw, and the copies of a
+/// group to the screen that did not draw.
+pub fn kept_counts() -> [u64; 5] {
+    [
+        &KEPT_FULL,
+        &KEPT_PARTIAL,
+        &KEPT_SKIPPED,
+        &GROUP_MISSES,
+        &COMPOSITE_MISSES,
+    ]
+    .map(|c| c.load(Ordering::Relaxed))
+}
+
+/// The counts of the frames of the groups with a cache, for the tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct KeptStats {
+    /// The frames that drew the whole picture.
+    pub full: u64,
+    /// The frames that drew a part of the picture.
+    pub partial: u64,
+    /// The frames that drew nothing and put the kept picture on the screen.
+    pub skipped: u64,
+    /// The pixels that the last frame with a draw drew again: the left, the
+    /// top, the right, and the bottom.
+    pub last_rect: Option<[u32; 4]>,
 }
 
 const GROUND: usize = 0;
@@ -1082,6 +1221,10 @@ impl Resources {
             channel_count: 0,
             edges,
             version: 0,
+            damage: VecDeque::new(),
+            damage_seq: 0,
+            damage_trimmed: 0,
+            kept_stats: KeptStats::default(),
             _poller: Poller::new(device.clone(), link.busy.clone()),
         }
     }
@@ -1139,15 +1282,19 @@ impl Resources {
                 GpuPyramid::with_pipelines(device, key.face_size, &pyramid)
             });
         }
-        if changed {
-            self.version += 1;
-        }
+        let images = self.images.len();
         self.images.retain(|key, _| frame.images.contains(key));
+        changed |= self.images.len() != images;
         for key in &frame.images {
             if !self.images.contains_key(key) {
+                changed = true;
                 let image = self.new_image(device, key);
                 self.images.insert(*key, image);
             }
+        }
+        if changed {
+            self.version += 1;
+            self.damage(Damage::All);
         }
         let live = |pass: &Pass| match pass {
             Pass::Layer(layer) => {
@@ -1449,6 +1596,7 @@ impl Resources {
         layer: LayerKey,
         map: &ChannelMap,
     ) {
+        self.damage(Damage::All);
         let size = map.size() as u32;
         // The layers after the faces hold the lakes.
         let layers = (FACES + map.lake_layers()) as u32;
@@ -1688,6 +1836,8 @@ impl Resources {
 
     /// Draws one pass on the globe, or on the mesh of the flat view, into the
     /// target `target`. `screen` is the size of the render target in pixels.
+    /// Returns false when the pass draws nothing because the GPU does not
+    /// have its pipeline or its data yet.
     fn draw(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -1695,13 +1845,13 @@ impl Resources {
         target: TargetId,
         view: &View,
         screen: [u32; 2],
-    ) {
+    ) -> bool {
         let flat = !matches!(view, View::Globe);
         let Some(slot) = self.slots.get(&(target, draw.pass)) else {
-            return;
+            return false;
         };
         let Some(core) = self.core.get() else {
-            return;
+            return false;
         };
         let blend = draw.uniforms.turn[2] >= 1.0;
         let kind = match draw.pass {
@@ -1712,7 +1862,7 @@ impl Resources {
         };
         // The flat view has no edge of a globe.
         if flat && kind == Some(RIM) {
-            return;
+            return true;
         }
         let blends = || self.blends.get().map(|[globe, flat]| (globe, flat));
         let pipeline = match kind {
@@ -1720,7 +1870,7 @@ impl Resources {
             Some(kind) => &core.plain[kind + if flat { FLAT } else { 0 }],
             None if blend && matches!(draw.pass, Pass::Layer(_)) => {
                 let Some((globe, flat_blend)) = blends() else {
-                    return;
+                    return false;
                 };
                 if flat { flat_blend } else { globe }
             }
@@ -1730,7 +1880,7 @@ impl Resources {
         let mut pipeline = pipeline;
         if let Pass::Layer(layer) = draw.pass {
             let Some((tiles, levels)) = self.layer_groups(draw) else {
-                return;
+                return false;
             };
             pass.set_bind_group(1, &tiles, &[]);
             pass.set_bind_group(2, &levels, &[]);
@@ -1738,30 +1888,30 @@ impl Resources {
         }
         if let Pass::Image(_) = draw.pass {
             let Some(image) = draw.image.and_then(|key| self.images.get(&key)) else {
-                return;
+                return false;
             };
             pass.set_bind_group(1, &image.bind_group, &[]);
             let Some(pipelines) = self.image_pipelines.get() else {
-                return;
+                return false;
             };
             pipeline = &pipelines[usize::from(flat) * 2 + usize::from(blend)];
         }
         if let Pass::Extent = draw.pass {
             let Some(extent) = &self.extent else {
-                return;
+                return false;
             };
             let Some(pipelines) = self.extent_pipelines.get() else {
-                return;
+                return false;
             };
             pass.set_bind_group(1, &extent.bind_group, &[]);
             pipeline = &pipelines[usize::from(flat)];
         }
         if let Pass::VectorTiles(id) = draw.pass {
             let Some((_, group)) = self.vtile_pages.get(&id) else {
-                return;
+                return false;
             };
             let Some(pipelines) = self.vtile_pipelines.get() else {
-                return;
+                return false;
             };
             pass.set_bind_group(1, group, &[]);
             pipeline = &pipelines[usize::from(flat)];
@@ -1776,7 +1926,10 @@ impl Resources {
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.count, 0, 0..1);
+        } else {
+            return false;
         }
+        true
     }
 }
 
@@ -2083,6 +2236,12 @@ pub struct Group {
     /// A one-time copy of the target. A captured group does not paint on the
     /// screen.
     pub capture: Option<Arc<Capture>>,
+    /// The target keeps its picture between frames. A frame draws again only
+    /// the pixels that a change of the data covers, or the whole picture
+    /// after a change of the passes or of the size. A group with a mask,
+    /// vector shapes, a cover, holes, or a capture draws the whole picture
+    /// in each frame.
+    pub cache: bool,
 }
 
 /// The meshes of egui shapes in draw order, each with its clip rectangle in
@@ -2187,6 +2346,10 @@ fn unpad_rows(bytes: &[u8], row: u32, size: [u32; 2], pixel: u32) -> Vec<u8> {
 /// that drew it.
 const TARGET_LIFE: Duration = Duration::from_secs(2);
 
+/// The longest time that the target of a group with a cache stays after the
+/// last frame that used it.
+const KEPT_LIFE: Duration = Duration::from_secs(120);
+
 /// The textures and the groups of the offset passes of a cover.
 struct CoverOffset {
     /// The cover before its offset.
@@ -2263,8 +2426,11 @@ struct Offscreen {
     format: wgpu::TextureFormat,
     layers: wgpu::Texture,
     layers_view: wgpu::TextureView,
-    below: wgpu::Texture,
-    below_view: wgpu::TextureView,
+    /// The layers below a pass that blends. Only a group with such a pass
+    /// has it.
+    below: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// The picture that the target keeps, for a group with a cache.
+    kept: Option<Kept>,
     place: wgpu::Buffer,
     /// The number of the mask on the GPU, and its view.
     mask: Option<(u64, wgpu::TextureView)>,
@@ -2293,6 +2459,7 @@ impl Resources {
         }
         self.meshes.push(GpuMesh::new(device, mesh));
         self.version += 1;
+        self.damage(Damage::All);
     }
 
     /// The view of a pass that draws `flat`.
@@ -2303,13 +2470,30 @@ impl Resources {
         }
     }
 
-    fn ensure_offscreen(&mut self, device: &wgpu::Device, id: TargetId, size: [u32; 2]) {
+    /// Keeps a target of `size` pixels for the group `id`. `below`: the
+    /// group has a pass that blends.
+    fn ensure_offscreen(
+        &mut self,
+        device: &wgpu::Device,
+        id: TargetId,
+        size: [u32; 2],
+        below: bool,
+    ) {
         let now = Instant::now();
-        self.targets
-            .retain(|key, t| *key == id || now.duration_since(t.used) < TARGET_LIFE);
+        // A target that keeps a picture waits longer, because the app draws
+        // no frame while nothing changes.
+        self.targets.retain(|key, t| {
+            let life = if t.kept.is_some() {
+                KEPT_LIFE
+            } else {
+                TARGET_LIFE
+            };
+            *key == id || now.duration_since(t.used) < life
+        });
         if let Some(target) = self.targets.get_mut(&id)
             && target.size == size
             && target.format == self.format
+            && target.below.is_some() == below
         {
             target.used = now;
             return;
@@ -2333,7 +2517,12 @@ impl Resources {
                 view_formats: &[],
             })
         };
-        let (layers, below) = (texture("group layers"), texture("group below"));
+        let layers = texture("group layers");
+        let below = below.then(|| {
+            let texture = texture("group below");
+            let view = texture.create_view(&Default::default());
+            (texture, view)
+        });
         self.target_count += 1;
         let place = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("group place"),
@@ -2346,9 +2535,9 @@ impl Resources {
             size,
             format: self.format,
             layers_view: layers.create_view(&Default::default()),
-            below_view: below.create_view(&Default::default()),
             layers,
             below,
+            kept: None,
             place,
             mask: None,
             cover: None,
@@ -2471,7 +2660,8 @@ impl Resources {
             }
             None => View::Globe,
         };
-        self.ensure_offscreen(device, group.target, size);
+        let blends = group.draws.iter().any(|draw| draw.uniforms.turn[2] >= 1.0);
+        self.ensure_offscreen(device, group.target, size, blends);
         let cover = group.cover.is_some() || group.holes.is_some();
         self.set_mask(device, queue, group.target, group.mask.as_deref(), cover);
         let target = &self.targets[&group.target];
@@ -2490,20 +2680,66 @@ impl Resources {
             0.0,
         ];
         queue.write_buffer(&target.place, 0, bytemuck::bytes_of(&place));
-        let (layers, below) = (target.layers_view.clone(), target.below_view.clone());
-        let backdrop = (target.number, below);
-        let extent = wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
+        let draws: Vec<Draw> = (group.draws.iter())
+            .map(|draw| {
+                let mut draw = *draw;
+                draw.uniforms.screen = [size[0] as f32, size[1] as f32, 0.0, 0.0];
+                draw
+            })
+            .collect();
+        let kept = group.cache
+            && group.mask.is_none()
+            && group.vector.is_none()
+            && group.cover.is_none()
+            && group.holes.is_none()
+            && group.capture.is_none();
+        let key = kept.then(|| kept_key(group, &draws, size, self.format));
+        let redraw = match key {
+            Some(key) => self.redraw(target.kept, key, &draws, &view, size),
+            None => Redraw::Whole,
         };
+        let part = match redraw {
+            Redraw::None => {
+                self.kept_stats.skipped += 1;
+                KEPT_SKIPPED.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            Redraw::Rect(rect) => {
+                self.kept_stats.partial += 1;
+                KEPT_PARTIAL.fetch_add(1, Ordering::Relaxed);
+                self.kept_stats.last_rect = Some(rect);
+                Some(rect)
+            }
+            Redraw::Whole => {
+                if kept {
+                    self.kept_stats.full += 1;
+                    KEPT_FULL.fetch_add(1, Ordering::Relaxed);
+                    self.kept_stats.last_rect = Some([0, 0, size[0], size[1]]);
+                }
+                None
+            }
+        };
+        let layers = target.layers_view.clone();
+        let backdrop = (target.below.as_ref()).map(|(_, view)| (target.number, view.clone()));
         let copy = (target.layers.clone(), target.below.clone());
         let cover_texture = target.cover.as_ref().map(|(texture, _)| texture.clone());
         let format = target.format;
-        let mut load = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-        // A group with no pass leaves an empty target.
+        // The pixels that the passes draw: the rectangle of a part, or all.
+        let [x0, y0, x1, y1] = part.unwrap_or([0, 0, size[0], size[1]]);
+        let scissor = |pass: &mut wgpu::RenderPass<'_>| {
+            if part.is_some() {
+                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+            }
+        };
+        // A group with no pass leaves an empty target. The clear of a load
+        // op takes no scissor, so a part is cleared by a pass.
+        let mut drew_all = true;
+        let load = match part {
+            Some(_) => wgpu::LoadOp::Load,
+            None => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+        };
         let time = vale_gpu_time::pass(device, "group clear");
-        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("group"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &layers,
@@ -2516,19 +2752,29 @@ impl Resources {
             })],
             timestamp_writes: time.as_ref().map(|t| t.render()),
             ..Default::default()
-        }));
-        load = wgpu::LoadOp::Load;
+        });
+        if part.is_some() {
+            let core = self.core.get().expect("the caller waits for the core");
+            scissor(&mut pass);
+            pass.set_pipeline(&core.clear);
+            pass.draw(0..3, 0..1);
+        }
+        drop(pass);
+        let load = wgpu::LoadOp::Load;
         // A masked group draws nothing until the passes of the masks are
         // ready.
         let masked = group.vector.is_some() || group.cover.is_some() || group.holes.is_some();
         if masked && self.masks.get().is_none() {
             return None;
         }
-        for draw in &group.draws {
-            let mut draw = *draw;
-            draw.uniforms.screen = [size[0] as f32, size[1] as f32, 0.0, 0.0];
+        let view_name = if group.mesh.is_some() {
+            "flat"
+        } else {
+            "globe"
+        };
+        for mut draw in draws {
             let blend = draw.uniforms.turn[2] >= 1.0;
-            let below = || blend.then(|| backdrop.clone());
+            let below = || backdrop.clone().filter(|_| blend);
             // A write to the queue lands before the passes of the frame, so
             // the passes of the lines and the layer pass read the second
             // write, with the radius.
@@ -2538,14 +2784,27 @@ impl Resources {
                 draw.uniforms.edges = [1.0, radius as f32, 0.0, 0.0];
                 self.write(device, queue, &draw, group.target, below());
             }
-            if blend {
-                encoder.copy_texture_to_texture(
-                    copy.0.as_image_copy(),
-                    copy.1.as_image_copy(),
-                    extent,
-                );
+            if let (true, Some((below, _))) = (blend, &copy.1) {
+                let origin = wgpu::Origin3d { x: x0, y: y0, z: 0 };
+                let at = |texture| wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin,
+                    aspect: wgpu::TextureAspect::All,
+                };
+                let extent = wgpu::Extent3d {
+                    width: x1 - x0,
+                    height: y1 - y0,
+                    depth_or_array_layers: 1,
+                };
+                encoder.copy_texture_to_texture(at(&copy.0), at(below), extent);
             }
-            let time = vale_gpu_time::pass(device, "group");
+            let name = match (kept, part) {
+                (false, _) => "group".to_owned(),
+                (true, None) => format!("{view_name} {}", draw_name(&draw)),
+                (true, Some(_)) => format!("{view_name} {} part", draw_name(&draw)),
+            };
+            let time = vale_gpu_time::pass(device, &name);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("group"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2560,7 +2819,20 @@ impl Resources {
                 timestamp_writes: time.as_ref().map(|t| t.render()),
                 ..Default::default()
             });
-            self.draw(&mut pass, &draw, group.target, &view, size);
+            scissor(&mut pass);
+            let drew = self.draw(&mut pass, &draw, group.target, &view, size);
+            if !drew {
+                GROUP_MISSES.fetch_add(1, Ordering::Relaxed);
+            }
+            drew_all &= drew;
+        }
+        if let Some(target) = self.targets.get_mut(&group.target) {
+            // A pass that did not draw, for example while its pipeline
+            // compiles, makes the next frame draw the whole picture.
+            target.kept = key.filter(|_| drew_all).map(|key| Kept {
+                key,
+                seq: self.damage_seq,
+            });
         }
         if let Some(shapes) = &group.vector {
             self.draw_vector(device, encoder, &layers, size, shapes, false);
@@ -2601,6 +2873,11 @@ impl Resources {
             let (source, pixel) = match &cover_texture {
                 Some(texture) => (texture, 1),
                 None => (&copy.0, 4),
+            };
+            let extent = wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
             };
             let row = (size[0] * pixel).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
             let buffer = Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
@@ -2959,9 +3236,11 @@ impl Resources {
     /// Puts the target of a group on the screen.
     fn composite(&self, pass: &mut wgpu::RenderPass<'_>, id: TargetId, screen: [u32; 2]) {
         let Some(bind) = self.targets.get(&id).and_then(|t| t.bind.as_ref()) else {
+            COMPOSITE_MISSES.fetch_add(1, Ordering::Relaxed);
             return;
         };
         let Some(core) = self.core.get() else {
+            COMPOSITE_MISSES.fetch_add(1, Ordering::Relaxed);
             return;
         };
         pass.set_viewport(0.0, 0.0, screen[0] as f32, screen[1] as f32, 0.0, 1.0);
@@ -2969,6 +3248,200 @@ impl Resources {
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..4, 0..1);
     }
+
+    /// Adds a change of the data to the log.
+    fn damage(&mut self, damage: Damage) {
+        self.damage_seq += 1;
+        self.damage.push_back((self.damage_seq, damage));
+        if self.damage.len() > DAMAGE_LOG
+            && let Some((seq, _)) = self.damage.pop_front()
+        {
+            self.damage_trimmed = seq;
+        }
+    }
+
+    /// What a group with a cache draws: nothing, the pixels of the changes
+    /// since its picture, or the whole picture. `kept` is its picture,
+    /// `key` the key of its passes in this frame, and `size` the size of
+    /// its target.
+    fn redraw(
+        &self,
+        kept: Option<Kept>,
+        key: u64,
+        draws: &[Draw],
+        view: &View,
+        size: [u32; 2],
+    ) -> Redraw {
+        let Some(kept) = kept.filter(|kept| kept.key == key) else {
+            return Redraw::Whole;
+        };
+        if kept.seq < self.damage_trimmed {
+            return Redraw::Whole;
+        }
+        let flat = !matches!(view, View::Globe);
+        let mut out: Option<[u32; 4]> = None;
+        let news = self
+            .damage
+            .iter()
+            .rev()
+            .take_while(|(seq, _)| *seq > kept.seq);
+        for (_, damage) in news {
+            let map = match damage {
+                Damage::All => return Redraw::Whole,
+                Damage::Map(map) | Damage::Texels(map, ..) => *map,
+            };
+            for draw in draws.iter().filter(|draw| draw.source == Some(map)) {
+                let Damage::Texels(_, face, texels) = *damage else {
+                    return Redraw::Whole;
+                };
+                // A change of the data redraws the whole flat view.
+                if flat {
+                    return Redraw::Whole;
+                }
+                let Some(rect) = damage_rect(draw, face, texels, size) else {
+                    return Redraw::Whole;
+                };
+                if rect[0] < rect[2] && rect[1] < rect[3] {
+                    out = Some(out.map_or(rect, |o| {
+                        [
+                            o[0].min(rect[0]),
+                            o[1].min(rect[1]),
+                            o[2].max(rect[2]),
+                            o[3].max(rect[3]),
+                        ]
+                    }));
+                }
+            }
+        }
+        out.map_or(Redraw::None, Redraw::Rect)
+    }
+}
+
+/// The key of the picture of a group with a cache: its passes with their
+/// uniforms, its place and mesh, and the size and the format of its target.
+/// `draws` have the size of the target in their uniforms.
+fn kept_key(group: &Group, draws: &[Draw], size: [u32; 2], format: wgpu::TextureFormat) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for draw in draws {
+        let flags = (draw.pass, draw.source, draw.image, draw.rivers, draw.lines);
+        (flags, draw.clip.map(f32::to_bits)).hash(&mut hasher);
+        bytemuck::bytes_of(&draw.uniforms).hash(&mut hasher);
+    }
+    let mesh = group.mesh.as_ref().map(|mesh| format!("{:?}", mesh.spec));
+    (group.place, mesh, size, format).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The pixels that a change of texels of level 0 of one face of the source
+/// of a layer pass on the globe can change, from the left and the top to
+/// the right and the bottom, on a target of `size` pixels. The rectangle
+/// can be empty. `None`: the whole picture.
+///
+/// The margin covers the B-spline of the level that the pass reads, with
+/// the blend to the next level, and the search of the lines of the stops.
+fn damage_rect(draw: &Draw, face: u32, texels: TexelRect, size: [u32; 2]) -> Option<[u32; 4]> {
+    let u = &draw.uniforms;
+    let n = f64::from(
+        draw.source
+            .map_or(u.params[0] as u32, |key| key.face_size)
+            .max(1),
+    );
+    let [gx, gy, r, _] = u.globe.map(f64::from);
+    let rot = u.rot.map(|row| [row[0], row[1], row[2]].map(f64::from));
+    // The place of a point of the face, in texels of level 0, in the view:
+    // x to the right, y up, and z toward the eye.
+    let view = |x: f64, y: f64| {
+        let flat = |t: f64| vale_terrain::unwarp((2.0 * t / n - 1.0).clamp(-1.9, 1.9));
+        let d = vale_terrain::face_dir(face as usize, flat(x), flat(y));
+        rot.map(|row| row[0] * d[0] + row[1] * d[1] + row[2] * d[2])
+    };
+    // Points on the edge of a rectangle of texels.
+    const STEPS: usize = 64;
+    let edge = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        (0..STEPS).flat_map(move |i| {
+            let t = i as f64 / STEPS as f64;
+            [
+                (x0 + (x1 - x0) * t, y0),
+                (x1, y0 + (y1 - y0) * t),
+                (x1 - (x1 - x0) * t, y1),
+                (x0, y1 - (y1 - y0) * t),
+            ]
+        })
+    };
+    let disk = [gx - r - 2.0, gy - r - 2.0, gx + r + 2.0, gy + r + 2.0];
+    let clamp = |b: [f64; 4]| {
+        let x0 = b[0].max(f64::from(draw.clip[0])).max(0.0);
+        let y0 = b[1].max(f64::from(draw.clip[1])).max(0.0);
+        let x1 = b[2].min(f64::from(draw.clip[2])).min(f64::from(size[0]));
+        let y1 = b[3].min(f64::from(draw.clip[3])).min(f64::from(size[1]));
+        let pixel = |v: f64, floor: bool| {
+            let v = if floor { v.floor() } else { v.ceil() };
+            v.max(0.0) as u32
+        };
+        [
+            pixel(x0, true),
+            pixel(y0, true),
+            pixel(x1, false),
+            pixel(y1, false),
+        ]
+    };
+    let (x0, y0) = (texels.x0 as f64, texels.y0 as f64);
+    let (x1, y1) = (texels.x1 as f64, texels.y1 as f64);
+    // Near the limb, the pixels are long and the levels are coarse.
+    const LIMB: f64 = 0.2;
+    let near = edge(x0, y0, x1, y1).map(|(x, y)| view(x, y)[2]);
+    let z = near.fold(f64::INFINITY, f64::min);
+    if z < LIMB {
+        return Some(clamp(disk));
+    }
+    // The coarsest level that a pixel there reads, as in `shown` and
+    // `hillshade` of `globe.wgsl`, and the next level of a blend.
+    let pixel = 1.0 / (r * z);
+    let fine = (pixel * n / std::f64::consts::FRAC_PI_2).log2();
+    let level = (fine.max(f64::from(u.detail[0])).max(f64::from(u.detail[2])))
+        .ceil()
+        .clamp(0.0, 30.0)
+        + 1.0;
+    // Each pixel reads 4 by 4 texels of its level around its place.
+    let margin = 4.0 * level.exp2();
+    let (x0, y0, x1, y1) = (x0 - margin, y0 - margin, x1 + margin, y1 + margin);
+    let side = (x1 - x0).max(y1 - y0);
+    if side > n {
+        return Some(clamp(disk));
+    }
+    let mut b = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut z = 1.0_f64;
+    for (x, y) in edge(x0, y0, x1, y1) {
+        let v = view(x, y);
+        if v[2] < LIMB {
+            return Some(clamp(disk));
+        }
+        z = z.min(v[2]);
+        let p = [gx + v[0] * r, gy - v[1] * r];
+        b = [
+            b[0].min(p[0]),
+            b[1].min(p[1]),
+            b[2].max(p[0]),
+            b[3].max(p[1]),
+        ];
+    }
+    // The edge of the rectangle bends away from the line between two of
+    // the points by at most about this distance in pixels.
+    let step = side / n * std::f64::consts::FRAC_PI_2 / STEPS as f64;
+    let bend = r * step * step / (8.0 * z * z);
+    // The search of the lines of the stops with a block of its passes, and
+    // the pixels of the soft edges and of the rounding.
+    let lines = (draw.lines)
+        .then(|| edges::radius(edges::max_half(&u.lines)))
+        .flatten()
+        .map_or(0, |radius| radius + 8);
+    let pad = f64::from(lines) + bend.ceil() + 4.0;
+    Some(clamp([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]))
 }
 
 /// The most meshes of projections on the GPU.
@@ -3780,6 +4253,46 @@ impl Batch<'_> {
     }
 }
 
+/// Gives each change of the data that `op` makes on the heightmap `map`.
+fn op_damage(map: MapKey, op: &Op, mut damage: impl FnMut(Damage)) {
+    let mut rects = |rects: &[Option<TexelRect>; FACES]| {
+        for (face, rect) in rects.iter().enumerate() {
+            if let Some(rect) = rect {
+                damage(Damage::Texels(map, face as u32, *rect));
+            }
+        }
+    };
+    match op {
+        Op::Reset(_) | Op::ReleaseTile { .. } | Op::Channels(_) | Op::Window(_) => {
+            damage(Damage::Map(map))
+        }
+        Op::Upload { face, rect, .. } => damage(Damage::Texels(map, *face, *rect)),
+        Op::UploadLevel {
+            level, face, rect, ..
+        } => {
+            let scale = |v: usize| v << level;
+            let rect = TexelRect {
+                x0: scale(rect.x0),
+                y0: scale(rect.y0),
+                x1: scale(rect.x1),
+                y1: scale(rect.y1),
+            };
+            damage(Damage::Texels(map, *face, rect));
+        }
+        Op::Stamp { plan, .. } => rects(&plan.rects),
+        Op::Sea { plan, .. } => rects(plan.rects()),
+        Op::Erode { step, .. } => rects(&step.rects()),
+        Op::Line { plan, ground, .. } => {
+            rects(plan.rects());
+            for (face, rect, _) in ground {
+                damage(Damage::Texels(map, *face, *rect));
+            }
+        }
+        // `upload_channels` gives the change of the channels of a layer.
+        Op::LayerChannels(_) | Op::Readback { .. } | Op::BeginStroke => {}
+    }
+}
+
 /// Runs the changes that wait in the queue, on the heightmaps of the frame.
 /// The first callback of a frame finds the changes, and each other one finds
 /// an empty queue.
@@ -3789,12 +4302,21 @@ fn run_ops(device: &wgpu::Device, queue: &wgpu::Queue, res: &mut Resources, fram
     res.sync_extent(device, queue, frame.extent.as_ref());
     let link = &frame.link;
     let images = std::mem::take(&mut *link.images.lock().expect("no panic holds the lock"));
+    if !images.is_empty() {
+        res.damage(Damage::All);
+    }
     res.upload_images(queue, images);
     let (tiles, pages) = std::mem::take(&mut *link.vtiles.lock().expect("no panic holds the lock"));
+    if !tiles.is_empty() || !pages.is_empty() {
+        res.damage(Damage::All);
+    }
     res.upload_vtiles(queue, tiles, pages);
     let mut ops = std::mem::take(&mut *link.ops.lock().expect("no panic holds the lock"));
     if !ops.is_empty() {
         res.version += 1;
+    }
+    for (map, op) in &ops {
+        op_damage(*map, op, |damage| res.damage(damage));
     }
     // The channel maps of the layers are for the picture only, so their
     // order in the queue has no effect.
@@ -4045,6 +4567,24 @@ pub fn line_runs(render_state: &egui_wgpu::RenderState) -> u64 {
     res.map_or(0, |res| res.edges.runs())
 }
 
+/// The counts of the frames of the groups that keep their picture.
+pub fn kept_stats(render_state: &egui_wgpu::RenderState) -> KeptStats {
+    let renderer = render_state.renderer.read();
+    let res = renderer.callback_resources.get::<Resources>();
+    res.map_or_else(KeptStats::default, |res| res.kept_stats)
+}
+
+/// Drops the pictures that the groups keep, so the next frame of each group
+/// draws its whole picture.
+pub fn drop_kept(render_state: &egui_wgpu::RenderState) {
+    let mut renderer = render_state.renderer.write();
+    if let Some(res) = renderer.callback_resources.get_mut::<Resources>() {
+        for target in res.targets.values_mut() {
+            target.kept = None;
+        }
+    }
+}
+
 /// The nearest places of the lines of the stops of each layer, from the
 /// last frame that drew them: the size of the render target and a payload
 /// for each pixel, row by row. It waits for the GPU.
@@ -4062,6 +4602,84 @@ pub fn nearest_places(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A layer pass on a globe at (400, 300) with a radius of 250 pixels,
+    /// with face 0 toward the eye, on a target of 800 by 600 pixels.
+    fn facing_draw() -> Draw {
+        let mut uniforms: Uniforms = bytemuck::Zeroable::zeroed();
+        uniforms.rot = [
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+        ];
+        uniforms.globe = [400.0, 300.0, 250.0, 0.0];
+        uniforms.params[0] = 1024.0;
+        uniforms.detail[3] = -1.0;
+        Draw {
+            pass: Pass::Layer(LayerKey::Solo),
+            source: Some(MapKey {
+                layer: LayerKey::Solo,
+                generation: 0,
+                kind: MapKind::Full,
+                face_size: 1024,
+            }),
+            image: None,
+            rivers: false,
+            lines: false,
+            clip: [0.0, 0.0, 800.0, 600.0],
+            uniforms,
+        }
+    }
+
+    const MIDDLE: TexelRect = TexelRect {
+        x0: 500,
+        y0: 500,
+        x1: 524,
+        y1: 524,
+    };
+
+    #[test]
+    fn the_rectangle_of_a_change_covers_its_pixels_with_a_margin() {
+        let draw = facing_draw();
+        let [x0, y0, x1, y1] = damage_rect(&draw, 0, MIDDLE, [800, 600]).unwrap();
+        // The 24 texels are about 9 pixels wide in the middle of the disk.
+        assert!(x0 < 400 - 4 - 10 && x1 > 400 + 4 + 10, "{x0} {x1}");
+        assert!(y0 < 300 - 4 - 10 && y1 > 300 + 4 + 10, "{y0} {y1}");
+        assert!(x1 - x0 < 100 && y1 - y0 < 100, "{x0} {y0} {x1} {y1}");
+        // A coarser level of the smoothing reads more texels around each
+        // pixel.
+        let mut smooth = draw;
+        smooth.uniforms.detail[0] = 5.0;
+        let wide = damage_rect(&smooth, 0, MIDDLE, [800, 600]).unwrap();
+        assert!(wide[0] < x0 && wide[2] > x1, "{wide:?}");
+        // The lines of the stops search farther.
+        let mut lines = draw;
+        lines.lines = true;
+        lines.uniforms.lines[0][0][3] = 3.0;
+        let radius = edges::radius(3.0).unwrap() + 8;
+        let lined = damage_rect(&lines, 0, MIDDLE, [800, 600]).unwrap();
+        assert_eq!(lined, [x0 - radius, y0 - radius, x1 + radius, y1 + radius]);
+    }
+
+    #[test]
+    fn a_change_near_the_limb_or_on_the_far_side_redraws_the_disk() {
+        let draw = facing_draw();
+        let disk = [148, 48, 652, 552];
+        // Face 1 is on the far side, and face 2 is on the limb.
+        assert_eq!(damage_rect(&draw, 1, MIDDLE, [800, 600]), Some(disk));
+        assert_eq!(damage_rect(&draw, 2, MIDDLE, [800, 600]), Some(disk));
+    }
+
+    #[test]
+    fn the_rectangle_of_a_change_stays_on_the_target_and_in_the_clip() {
+        let mut draw = facing_draw();
+        draw.uniforms.globe = [10.0, 300.0, 250.0, 0.0];
+        draw.clip = [0.0, 100.0, 800.0, 500.0];
+        let rect = damage_rect(&draw, 1, MIDDLE, [800, 600]).unwrap();
+        assert_eq!(rect, [0, 100, 262, 500]);
+        let rect = damage_rect(&draw, 0, MIDDLE, [800, 600]).unwrap();
+        assert!(rect[0] == 0 && rect[2] > 10 && rect[2] < 60, "{rect:?}");
+    }
 
     #[test]
     fn the_name_of_a_layer_pass_lists_its_work() {

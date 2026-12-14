@@ -12,6 +12,26 @@ use eframe::egui_wgpu::wgpu;
 /// The count of the compiles that run.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
+/// The messages of the workers that panicked, for example at a shader that
+/// the device does not take.
+static FAILURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The messages of the workers that panicked, oldest first.
+pub fn failures() -> Vec<String> {
+    FAILURES.lock().expect("no panic holds the lock").clone()
+}
+
+/// The text of a panic.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        return (*text).to_string();
+    }
+    if let Some(text) = payload.downcast_ref::<String>() {
+        return text.clone();
+    }
+    "a panic with no text".to_string()
+}
+
 /// True: `Compiled::get` waits for the worker. Only offscreen renders set
 /// it, so that each of their frames draws all passes.
 static WAIT: AtomicBool = AtomicBool::new(false);
@@ -80,7 +100,15 @@ impl<T: Send + Sync + 'static> Compiled<T> {
         let cell = self.cell.clone();
         RUNNING.fetch_add(1, Ordering::Relaxed);
         let run = move || {
-            let value = catch_unwind(AssertUnwindSafe(make)).ok();
+            let value = match catch_unwind(AssertUnwindSafe(make)) {
+                Ok(value) => Some(value),
+                Err(payload) => {
+                    let text = panic_text(payload.as_ref());
+                    let mut failures = FAILURES.lock().expect("no panic holds the lock");
+                    failures.push(text);
+                    None
+                }
+            };
             let _ = cell.set(value);
             RUNNING.fetch_sub(1, Ordering::Relaxed);
         };
@@ -130,5 +158,12 @@ mod tests {
         let compiled: Compiled<u32> = Compiled::start(|| panic!("no compile"));
         assert_eq!(compiled.wait(), None);
         assert!(compiled.done());
+    }
+
+    #[test]
+    fn a_panic_of_the_worker_keeps_its_message() {
+        let compiled: Compiled<u32> = Compiled::start(|| panic!("no compile of {}", "globe"));
+        assert_eq!(compiled.wait(), None);
+        assert!(failures().iter().any(|f| f == "no compile of globe"));
     }
 }

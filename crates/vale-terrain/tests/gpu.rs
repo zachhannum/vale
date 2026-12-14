@@ -3657,6 +3657,24 @@ fn the_shader_field_matches_the_cpu_field() {
     assert_fields_match(&points, &values, &Pyramid::new(&cpu));
 }
 
+#[test]
+#[ignore = "gpu"]
+fn the_shader_field_matches_the_cpu_field_across_the_tile_edges() {
+    // With tiles of 4 texels, most blocks of 4 by 4 texels are in 2 or 4
+    // tiles.
+    let gpu = gpu();
+    let cpu = hills(64);
+    let (tiles, pyramid) = tiles_and_pyramid(gpu, &cpu, 4);
+    let mut points = Vec::new();
+    for d in test_directions() {
+        for lod in [0.0, 1.0, 2.0] {
+            points.push([d[0] as f32, d[1] as f32, d[2] as f32, lod]);
+        }
+    }
+    let values = shader_field(gpu, &tiles, &pyramid, &points);
+    assert_fields_match(&points, &values, &Pyramid::new(&cpu));
+}
+
 /// Checks that the shader field and its slope at each point are within 1e-3
 /// of the range of the map from the CPU field.
 fn assert_fields_match(points: &[[f32; 4]], values: &[[f32; 3]], field: &Pyramid) {
