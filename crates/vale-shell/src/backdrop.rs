@@ -580,6 +580,14 @@ pub fn paint_rect(rect: egui::Rect, blob: Option<egui::Rect>) -> egui::Rect {
 }
 
 impl egui_wgpu::CallbackTrait for CardCallback {
+    fn timing_name(&self) -> std::borrow::Cow<'static, str> {
+        if self.place.glass[2] > 0.5 {
+            "glass clear".into()
+        } else {
+            "glass card".into()
+        }
+    }
+
     /// The first card of a frame sets up the backdrop and its hook, and
     /// makes the textures for the size of the screen.
     fn prepare(
