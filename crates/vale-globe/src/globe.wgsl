@@ -146,12 +146,12 @@ fn pixel_slope(d: vec3<f32>, slope: vec2<f32>, dx: vec3<f32>, dy: vec3<f32>) -> 
 // The value of the layer at a world direction, from 0 to 1, at the levels
 // of the smoothing: the land level above sea level, with a blend to the sea
 // level below it. Where a texel of such a level is smaller than a pixel, the
-// value is from the one level where a texel is one to two pixels. `pixel` is
+// value is from the one level where a texel is half a pixel to one pixel. `pixel` is
 // the angle that one pixel covers there. The y and z parts are the change
 // of the value across one texel.
 fn shown(d: vec3<f32>, pixel: f32) -> vec3<f32> {
     let n = u32(u.params.x);
-    let fine = ceil(log2(pixel * u.params.x / (PI * 0.5)));
+    let fine = floor(log2(pixel * u.params.x / (PI * 0.5)));
     let land = max(u.detail.x, fine);
     let sea = max(u.detail.z, fine);
     return shown_field(d, n, land, sea, u32(u.detail.y), u.flat.x, u.detail.w);

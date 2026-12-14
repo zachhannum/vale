@@ -3717,7 +3717,7 @@ impl Globe {
     }
 
     /// The level of a source of `face_size` texels where one texel at `dir`
-    /// covers one to two pixels of the last frame, as the GPU finds it. On
+    /// covers half a pixel to one pixel of the last frame, as the GPU finds it. On
     /// the flat map, a pixel covers its size at the true scale.
     pub fn pixel_level(&self, dir: V3, face_size: u32) -> f64 {
         let ppp = self
@@ -3728,7 +3728,7 @@ impl Globe {
         if self.world_view == WorldView::Globe {
             pixel /= self.view.rot.mul_vec(dir)[2].max(0.05);
         }
-        (pixel * f64::from(face_size) / FRAC_PI_2).log2().ceil()
+        (pixel * f64::from(face_size) / FRAC_PI_2).log2().floor()
     }
 
     fn forget_fields(&mut self) {

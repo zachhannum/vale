@@ -9297,6 +9297,7 @@ fn the_full_detail_is_the_level_of_one_pixel_at_a_far_view() {
     let mut h = smooth_harness(512);
     let id = brush_layer(&h);
     set_smoothing(&mut h, id, false, 2.0);
+    h.state_mut().globe.view.zoom = 0.5;
     let img = canvas_image(&mut h);
     let (x, y) = (img.width() / 2, img.height() / 2);
     let level = h.state().globe.pixel_level(pixel_dir(&h, x, y), 512);
