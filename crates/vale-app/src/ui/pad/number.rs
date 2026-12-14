@@ -25,6 +25,13 @@ const BUBBLE_WIDTH: f32 = 112.0;
 pub const LABEL_COLUMN: f32 = 96.0;
 /// The width of the value field at the right of a row.
 const VALUE_WIDTH: f32 = 84.0;
+/// A desktop slider row narrower than this has the narrow label column and
+/// value field.
+const NARROW_ROW: f32 = 280.0;
+/// The width of the value field of a narrow desktop slider row.
+const NARROW_VALUE: f32 = 56.0;
+/// The smallest width of the label of a narrow desktop slider row.
+const NARROW_LABEL: f32 = 64.0;
 
 /// The width and the height of the value box of a slider row at the density.
 fn value_box() -> (f32, f32) {
@@ -395,6 +402,14 @@ impl<'a> Number<'a> {
         let row = rect.with_max_y(rect.top() + widgets::slider_height());
         widgets::note_row(ui, row);
         let (value_width, value_height) = value_box();
+        // A narrow desktop panel, such as the left dock, gives the track
+        // more of the row.
+        let narrow = vale_shell::pad::metrics::density() == vale_shell::pad::metrics::Density::Desk
+            && row.width() < NARROW_ROW;
+        let (value_width, label_column) = match narrow {
+            true => (NARROW_VALUE, NARROW_LABEL),
+            false => (value_width, LABEL_COLUMN),
+        };
         let cell_height = vale_shell::pad::metrics::touch();
         let y = row.center().y;
         let text = fade(widgets::row_label_color(), enabled);
@@ -413,7 +428,7 @@ impl<'a> Number<'a> {
         let start = if self.label.is_empty() {
             row.left()
         } else {
-            row.left() + (label.size().x + room).max(LABEL_COLUMN)
+            row.left() + (label.size().x + room).max(label_column)
         };
         // The label of a slider with a pin is the button of the pin.
         let cell = row.with_max_x(start - 4.0);

@@ -98,6 +98,16 @@ pub fn note_row(ui: &egui::Ui, rect: Rect) {
     });
 }
 
+/// True if `begin_groups` collects the rows of the layer of `ui`: the rows
+/// are on the cards of a desktop panel.
+pub fn in_groups(ui: &egui::Ui) -> bool {
+    let layer = ui
+        .ctx()
+        .data(|d| d.get_temp::<Groups>(groups_id()))
+        .and_then(|g| g.layer);
+    layer == Some(ui.layer_id())
+}
+
 /// Stops to collect the rows, and returns each group: the rows that touch,
 /// one below the other.
 pub fn end_groups(ctx: &egui::Context) -> Vec<Vec<Rect>> {
@@ -298,8 +308,15 @@ pub fn push(ui: &egui::Ui, controls: &mut Controls, rect: Rect, name: &str) {
 /// this space.
 pub const HIGHLIGHT_INSET: f32 = 2.0;
 
+/// True if `resp` shows its highlight for the pointer: while a press is on
+/// it, and in the desktop layout while the pointer is over it.
+pub fn hot(resp: &Response) -> bool {
+    let hover = metrics::density() == Density::Desk && resp.sense.senses_click() && resp.hovered();
+    hover || resp.is_pointer_button_down_on()
+}
+
 pub fn fill(ui: &egui::Ui, rect: Rect, resp: &Response, active: bool) {
-    if active || resp.is_pointer_button_down_on() {
+    if active || hot(resp) {
         let rect = rect.shrink(HIGHLIGHT_INSET);
         ui.painter()
             .rect_filled(rect, control_radius(rect), theme::raise());
@@ -497,7 +514,7 @@ pub fn icon_button_at(
     } else {
         theme::mute()
     };
-    icons::paint(ui.painter(), rect, icon, ICON, fade(color, enabled));
+    icons::paint(ui.painter(), rect, icon, icon_size(), fade(color, enabled));
     press_end(ui, &resp, start);
     resp
 }
@@ -878,7 +895,7 @@ pub fn menu_button(
 ) -> Response {
     let rect = ui.max_rect();
     let resp = hit(ui, controls, rect, name, Sense::click(), true, Some(open));
-    if open || resp.is_pointer_button_down_on() {
+    if open || hot(&resp) {
         ui.painter()
             .rect_filled(rect, theme::capsule(rect), theme::raise());
     }
@@ -929,7 +946,7 @@ pub fn text_row_as(
         enabled,
         Some(selected),
     );
-    if selected || resp.is_pointer_button_down_on() {
+    if selected || hot(&resp) {
         ui.painter().rect_filled(
             rect.expand2(vec2(8.0, -HIGHLIGHT_INSET)),
             theme::row_radius(rect.shrink2(vec2(0.0, HIGHLIGHT_INSET))),
@@ -994,7 +1011,7 @@ pub fn accent_button_in(
     );
     let resp = hit(ui, controls, rect, name, Sense::click(), enabled, None);
     let start = press_start(ui);
-    let (color, text) = match (enabled, resp.is_pointer_button_down_on()) {
+    let (color, text) = match (enabled, hot(&resp)) {
         (false, _) => (theme::raise(), fade(theme::mute(), false)),
         (true, true) => (theme::accent(), theme::on_accent()),
         (true, false) => (theme::accent().gamma_multiply(0.8), theme::on_accent()),
@@ -1048,11 +1065,16 @@ pub fn button_row_in(
     enabled: bool,
     fill: Color32,
 ) -> Response {
+    // On the card of a desktop panel, a plain button is a row with the name
+    // in the accent color.
+    if fill == theme::raise() && metrics::density() == Density::Desk && in_groups(ui) {
+        return action_row(ui, controls, name, enabled);
+    }
     let (rect, _) = row_rect(ui);
     let resp = hit(ui, controls, rect, name, Sense::click(), enabled, None);
     let start = press_start(ui);
     let back = rect.shrink(HIGHLIGHT_INSET);
-    let color = if resp.is_pointer_button_down_on() {
+    let color = if hot(&resp) {
         fill
     } else {
         fill.gamma_multiply(0.8)
@@ -1070,6 +1092,25 @@ pub fn button_row_in(
     press_end(ui, &resp, start);
     resp
 }
+/// A row of a desktop panel that does an action: the name in the accent
+/// color at the left, and the highlight of a row under the pointer.
+fn action_row(ui: &mut egui::Ui, controls: &mut Controls, name: &str, enabled: bool) -> Response {
+    let (rect, _) = row_rect(ui);
+    let resp = hit(ui, controls, rect, name, Sense::click(), enabled, None);
+    if hot(&resp) {
+        ui.painter().rect_filled(
+            rect.expand2(vec2(8.0, -HIGHLIGHT_INSET)),
+            theme::row_radius(rect.shrink2(vec2(0.0, HIGHLIGHT_INSET))),
+            theme::raise(),
+        );
+    }
+    let at = pos2(rect.left(), rect.center().y);
+    let color = fade(theme::accent(), enabled);
+    ui.painter()
+        .text(at, Align2::LEFT_CENTER, name, theme::body(), color);
+    resp
+}
+
 /// A floating card. A touch on the card does not go to the canvas below it.
 /// `backdrop`: the card is glass, with a copy of the canvas in a texture of
 /// this format.

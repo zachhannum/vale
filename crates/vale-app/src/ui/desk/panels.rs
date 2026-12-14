@@ -104,6 +104,7 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, panel: PanelId, rect: Rect,
     let inner = clip.shrink2(egui::vec2(if on { GROUP_PAD } else { 0.0 }, 0.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     child.set_clip_rect(clip.intersect(ui.clip_rect()));
+    child.spacing_mut().scroll = scroll_style();
     match panel {
         PanelId::Layers => {
             // The cards of a raster style are beside the panel.
@@ -118,6 +119,23 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, panel: PanelId, rect: Rect,
         PanelId::Tool => pad_panel(&mut child, state, Panel::Brush, strip),
         PanelId::Attributes => attributes(&mut child, state, strip),
         PanelId::Table => super::table_dock::body(&mut child, state),
+    }
+}
+
+/// The scroll bar of a panel: a thin handle over the rows, which shows
+/// only while the pointer is over the panel.
+fn scroll_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        bar_width: 6.0,
+        floating_width: 3.0,
+        floating_allocated_width: 0.0,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        dormant_handle_opacity: 0.0,
+        active_handle_opacity: 0.25,
+        interact_handle_opacity: 0.45,
+        ..egui::style::ScrollStyle::floating()
     }
 }
 

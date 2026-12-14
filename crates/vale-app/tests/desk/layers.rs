@@ -296,3 +296,75 @@ fn the_band_card_the_reset_card_and_the_ramp_card_open() {
     click(&mut h, &ramp);
     assert!(h.state().pad.style.ramp_card.is_some(), "the ramp card");
 }
+
+/// Saves the pages of the Layers panel and its menus, for a person to look
+/// at.
+#[test]
+fn manual_pictures_of_the_layers_panel() {
+    let (mut h, _) = height_page();
+    crate::screenshot::save(&mut h, "desk-page-height");
+    click(&mut h, "Back to Layers");
+    click(&mut h, "Open Land");
+    crate::screenshot::save(&mut h, "desk-page-land");
+    click(&mut h, "Back to Layers");
+    click(&mut h, COLLECTION_MENU);
+    // The row of the World collection, above "New collection…".
+    let item = h
+        .get_by_label(NEW_COLLECTION)
+        .rect()
+        .translate(egui::vec2(0.0, -34.0));
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(item.center()));
+    h.run_steps(3);
+    crate::screenshot::save(&mut h, "desk-collections-hover");
+    let item = h.get_by_label(NEW_COLLECTION).rect();
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(item.center()));
+    h.run_steps(3);
+    crate::screenshot::save(&mut h, "desk-collections-hover-new");
+    click(&mut h, COLLECTION_MENU);
+    click(&mut h, ADD_LAYER);
+    let item = h.get_by_label("Points").rect();
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(item.center()));
+    h.run_steps(3);
+    crate::screenshot::save(&mut h, "desk-add-hover");
+}
+
+/// True if the last frame painted the highlight of a row at `pos`.
+fn lit_at(h: &Desk, pos: egui::Pos2) -> bool {
+    fn visit(shape: &egui::Shape, pos: egui::Pos2, fill: egui::Color32) -> bool {
+        match shape {
+            egui::Shape::Rect(r) => r.fill == fill && r.rect.contains(pos),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|s| visit(s, pos, fill)),
+            _ => false,
+        }
+    }
+    let fill = vale_shell::pad::theme::raise();
+    (h.output().shapes.iter()).any(|c| visit(&c.shape, pos, fill))
+}
+
+#[test]
+fn a_row_of_a_menu_shows_its_highlight_under_the_pointer() {
+    let mut h = desk();
+    click(&mut h, ADD_LAYER);
+    let row = h.get_by_label("Points").rect();
+    assert!(!lit_at(&h, row.center()));
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(row.center()));
+    h.run_steps(3);
+    assert!(lit_at(&h, row.center()), "the add menu");
+
+    click(&mut h, ADD_LAYER);
+    click(&mut h, COLLECTION_MENU);
+    let row = h.get_by_label(NEW_COLLECTION).rect();
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(row.center()));
+    h.run_steps(3);
+    assert!(lit_at(&h, row.center()), "the collection popover");
+}

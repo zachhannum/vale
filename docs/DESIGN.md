@@ -932,6 +932,8 @@ The corners are concentric, from the corner of the window inward. A surface insi
 - On macOS 26, a window with a toolbar has corners of about 26 points, so the app window has a toolbar. On Linux, the app draws its window with corners of 26 px. Windows rounds a window by about 8 px, so there the docks are rounder than the window.
 - The docks, the rail, the view control, the mode list, and the menus are 6 px from the window edges and from each other. Their radius is 20 px. The rail is 40 px wide and the view control is 40 px high, so their ends are half circles.
 - The groups in a dock are 8 px in, with a radius of 12 px.
+- The left dock is 280 px wide, and the right dock is 300 px wide.
+- A row, a menu item, and a button show their highlight while the pointer is over them. An action of a panel, such as "Add rule", is a row with its name in the accent color.
 - Each control and each highlight is a capsule: tabs, rows of lists and tables, cells, fields, buttons, and menu items. A menu has 6 px of padding, and its items are 28 px high, with 10 px of padding at the sides. The item under the pointer has a capsule highlight.
 - A container has the same inset on each side, so that the cells at its ends are concentric with it.
 - Only the paper and the thumbnails of pages have small corners.

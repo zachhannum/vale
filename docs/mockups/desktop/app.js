@@ -85,7 +85,7 @@ function layerRows(active = "Height", shown = []) {
 
 /* The window: the canvas fills it, the docks are inset panels, and the tools are a rail at the left edge of the canvas.
    As in the tool column of the iPad, the rail holds the tools, then the controls of the active tool, then undo and redo. */
-const L = { TB: 40, M: 6, LW: 248, RW: 300 };
+const L = { TB: 40, M: 6, LW: 280, RW: 300 };
 function shell(o) {
   const { TB, M, LW, RW } = L;
   const vis = { x: M + LW + M, y: TB, r: 1440 - M - RW - M, b: 900 - (o.bottom ? M + o.bottomH + M : 0) };
