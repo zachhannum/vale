@@ -8,7 +8,7 @@ use std::thread;
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use tiff::encoder::TiffEncoder;
+use tiff::encoder::{TiffEncoder, TiffKind};
 use tiff::tags::Tag;
 
 /// The number of rows in one strip of the file.
@@ -23,10 +23,17 @@ const FALLBACK_NAME: &str = "World";
 /// A GeoTIFF export failure.
 #[derive(Debug)]
 pub enum GeoTiffError {
-    Io { path: PathBuf, message: String },
-    Write { message: String },
+    Io {
+        path: PathBuf,
+        message: String,
+    },
+    Write {
+        message: String,
+    },
     Empty,
     TooLarge,
+    /// The progress callback stopped the write.
+    Stopped,
 }
 
 impl fmt::Display for GeoTiffError {
@@ -40,6 +47,7 @@ impl fmt::Display for GeoTiffError {
             GeoTiffError::TooLarge => {
                 write!(f, "the file is larger than 4 GB, the limit of a TIFF file")
             }
+            GeoTiffError::Stopped => write!(f, "the export stopped"),
         }
     }
 }
@@ -62,11 +70,51 @@ impl From<std::io::Error> for GeoTiffError {
     }
 }
 
-/// The size and the tags of an equirectangular image of the full world.
+/// The type of the samples of a GeoTIFF.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sample {
+    /// 16-bit levels, with an offset and a scale to the values.
+    #[default]
+    Level16,
+    /// 32-bit floating-point values.
+    Float32,
+}
+
+/// The source of the rows of a GeoTIFF. The variant must match [`GeoTiff::sample`].
+///
+/// `f(j, out)` fills row j. Row 0 is the north edge.
+#[derive(Clone, Copy)]
+pub enum Rows<'a> {
+    Levels(&'a (dyn Fn(usize, &mut [u16]) + Sync)),
+    Values(&'a (dyn Fn(usize, &mut [f32]) + Sync)),
+}
+
+impl Rows<'_> {
+    fn sample(&self) -> Sample {
+        match self {
+            Rows::Levels(_) => Sample::Level16,
+            Rows::Values(_) => Sample::Float32,
+        }
+    }
+}
+
+impl Sample {
+    fn bytes(self) -> u64 {
+        match self {
+            Sample::Level16 => 2,
+            Sample::Float32 => 4,
+        }
+    }
+}
+
+/// The size and the tags of an equirectangular image.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeoTiff {
     pub width: u32,
     pub height: u32,
+    /// West, east, south, and north edges, in degrees. East can be past 180.
+    pub bounds: [f64; 4],
+    pub sample: Sample,
     /// The name of the CRS, the datum, and the sphere.
     pub crs_name: String,
     /// The radius of the sphere, in meters.
@@ -80,7 +128,7 @@ pub struct GeoTiff {
 }
 
 impl GeoTiff {
-    /// With no raster record: -6000, 6000, "m".
+    /// The full world, with 16-bit levels. With no raster record: -6000, 6000, "m".
     pub fn new(
         world: &vale_store::World,
         raster: Option<&vale_store::Raster>,
@@ -94,6 +142,8 @@ impl GeoTiff {
         GeoTiff {
             width,
             height,
+            bounds: [-180.0, 180.0, -90.0, 90.0],
+            sample: Sample::Level16,
             crs_name: world.name.clone(),
             radius_m: world.radius_km * 1000.0,
             value_min,
@@ -146,15 +196,17 @@ impl GeoTiff {
         (citation + &geog, keys)
     }
 
-    /// The GDAL metadata: a level times the scale plus the offset is a value.
+    /// The GDAL metadata. For levels, a level times the scale plus the offset is a value.
     fn metadata(&self) -> String {
-        let scale = (self.value_max - self.value_min) / 65535.0;
         let mut xml = String::from("<GDALMetadata>\n");
-        xml += &format!(
-            "  <Item name=\"OFFSET\" sample=\"0\" role=\"offset\">{}</Item>\n",
-            self.value_min
-        );
-        xml += &format!("  <Item name=\"SCALE\" sample=\"0\" role=\"scale\">{scale}</Item>\n");
+        if self.sample == Sample::Level16 {
+            let scale = (self.value_max - self.value_min) / 65535.0;
+            xml += &format!(
+                "  <Item name=\"OFFSET\" sample=\"0\" role=\"offset\">{}</Item>\n",
+                self.value_min
+            );
+            xml += &format!("  <Item name=\"SCALE\" sample=\"0\" role=\"scale\">{scale}</Item>\n");
+        }
         if !self.unit.is_empty() {
             xml += &format!(
                 "  <Item name=\"UNITTYPE\" sample=\"0\" role=\"unittype\">{}</Item>\n",
@@ -189,50 +241,107 @@ fn offset_32(offset: u64) -> Result<u32, GeoTiffError> {
     u32::try_from(offset).map_err(|_| GeoTiffError::TooLarge)
 }
 
-/// Fills the rows of one strip, applies the horizontal predictor, and compresses them.
-fn pack_strip(
-    strip: u32,
-    tags: &GeoTiff,
-    rows: &(dyn Fn(usize, &mut [u16]) + Sync),
-) -> std::io::Result<Vec<u8>> {
+/// The largest count of sample bytes in a classic TIFF. A larger image is a BigTIFF.
+const CLASSIC_LIMIT: u64 = u32::MAX as u64;
+
+/// Fills the rows of one strip, applies the predictor, and compresses them.
+///
+/// Levels use the horizontal predictor. Values use the floating-point
+/// predictor: the bytes of a row in planes, most significant first, then the
+/// horizontal predictor on the bytes.
+fn pack_strip(strip: u32, tags: &GeoTiff, rows: Rows) -> std::io::Result<Vec<u8>> {
     let first = strip * ROWS_PER_STRIP;
     let last = (first + ROWS_PER_STRIP).min(tags.height);
-    let mut row = vec![0u16; tags.width as usize];
-    let mut bytes = vec![0u8; row.len() * 2];
+    let width = tags.width as usize;
+    let mut bytes = vec![0u8; width * tags.sample.bytes() as usize];
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(6));
-    for j in first..last {
-        rows(j as usize, &mut row);
-        for i in (1..row.len()).rev() {
-            row[i] = row[i].wrapping_sub(row[i - 1]);
+    match rows {
+        Rows::Levels(fill) => {
+            let mut row = vec![0u16; width];
+            for j in first..last {
+                fill(j as usize, &mut row);
+                for i in (1..row.len()).rev() {
+                    row[i] = row[i].wrapping_sub(row[i - 1]);
+                }
+                // The encoder writes the header in the byte order of the machine.
+                for (i, v) in row.iter().enumerate() {
+                    bytes[2 * i..2 * i + 2].copy_from_slice(&v.to_ne_bytes());
+                }
+                encoder.write_all(&bytes)?;
+            }
         }
-        // The encoder writes the header in the byte order of the machine.
-        for (i, v) in row.iter().enumerate() {
-            bytes[2 * i..2 * i + 2].copy_from_slice(&v.to_ne_bytes());
+        Rows::Values(fill) => {
+            let mut row = vec![0f32; width];
+            for j in first..last {
+                fill(j as usize, &mut row);
+                for (i, v) in row.iter().enumerate() {
+                    for (k, b) in v.to_be_bytes().into_iter().enumerate() {
+                        bytes[k * width + i] = b;
+                    }
+                }
+                for i in (1..bytes.len()).rev() {
+                    bytes[i] = bytes[i].wrapping_sub(bytes[i - 1]);
+                }
+                encoder.write_all(&bytes)?;
+            }
         }
-        encoder.write_all(&bytes)?;
     }
     encoder.finish()
 }
 
-/// Writes a GeoTIFF with one band of 16-bit levels.
+/// Writes a GeoTIFF with one band. An image with more than 4 GB of samples
+/// is a BigTIFF.
 ///
-/// `rows(j, out)` fills row j (row 0 is the north edge). `progress(rows_done)` runs after each batch.
+/// `progress(rows_done)` runs after each batch. If it returns false, the
+/// write stops with [`GeoTiffError::Stopped`].
 pub fn write<W: Write + Seek>(
+    out: W,
+    tags: &GeoTiff,
+    rows: Rows,
+    progress: &(dyn Fn(u32) -> bool + Sync),
+) -> Result<(), GeoTiffError> {
+    write_with_limit(out, tags, rows, progress, CLASSIC_LIMIT)
+}
+
+/// Writes a BigTIFF if the sample bytes are more than `limit`.
+fn write_with_limit<W: Write + Seek>(
     mut out: W,
     tags: &GeoTiff,
-    rows: &(dyn Fn(usize, &mut [u16]) + Sync),
-    progress: &(dyn Fn(u32) + Sync),
+    rows: Rows,
+    progress: &(dyn Fn(u32) -> bool + Sync),
+    limit: u64,
 ) -> Result<(), GeoTiffError> {
     if tags.width == 0 || tags.height == 0 {
         return Err(GeoTiffError::Empty);
     }
+    if rows.sample() != tags.sample {
+        return Err(GeoTiffError::Write {
+            message: "the rows do not match the sample type".to_string(),
+        });
+    }
+    let size = tags.width as u64 * tags.height as u64 * tags.sample.bytes();
+    if size > limit {
+        write_kind(TiffEncoder::new_big(&mut out)?, true, tags, rows, progress)?;
+    } else {
+        write_kind(TiffEncoder::new(&mut out)?, false, tags, rows, progress)?;
+    }
+    out.flush()?;
+    Ok(())
+}
+
+fn write_kind<W: Write + Seek, K: TiffKind>(
+    mut encoder: TiffEncoder<W, K>,
+    big: bool,
+    tags: &GeoTiff,
+    rows: Rows,
+    progress: &(dyn Fn(u32) -> bool + Sync),
+) -> Result<(), GeoTiffError> {
     let strips = tags.height.div_ceil(ROWS_PER_STRIP);
     let threads = thread::available_parallelism().map_or(1, |n| n.get() as u32);
 
-    let mut encoder = TiffEncoder::new(&mut out)?;
     let mut dir = encoder.image_directory()?;
-    let mut offsets = Vec::with_capacity(strips as usize);
-    let mut counts = Vec::with_capacity(strips as usize);
+    let mut offsets: Vec<u64> = Vec::with_capacity(strips as usize);
+    let mut counts: Vec<u64> = Vec::with_capacity(strips as usize);
     let mut first = 0;
     while first < strips {
         let end = strips.min(first.saturating_add(threads));
@@ -249,43 +358,61 @@ pub fn write<W: Write + Seek>(
         for packed in batch {
             let packed = packed?;
             let offset = dir.write_data(&packed[..])?;
-            offset_32(offset + packed.len() as u64)?;
-            offsets.push(offset_32(offset)?);
-            counts.push(packed.len() as u32);
+            if !big {
+                offset_32(offset + packed.len() as u64)?;
+            }
+            offsets.push(offset);
+            counts.push(packed.len() as u64);
         }
         first = end;
-        progress((first * ROWS_PER_STRIP).min(tags.height));
+        if !progress((first * ROWS_PER_STRIP).min(tags.height)) {
+            return Err(GeoTiffError::Stopped);
+        }
     }
 
     let (ascii, keys) = tags.geo_keys();
     let metadata = tags.metadata();
-    // The tag values and the directory come after the strips.
-    let tail = 8 * strips as u64 + (ascii.len() + metadata.len() + keys.len() * 2) as u64 + 1024;
-    let data_end = offsets.last().zip(counts.last());
-    if let Some((&offset, &count)) = data_end {
-        offset_32(offset as u64 + count as u64 + tail)?;
+    if big {
+        dir.write_tag(Tag::StripOffsets, &offsets[..])?;
+        dir.write_tag(Tag::StripByteCounts, &counts[..])?;
+    } else {
+        // The tag values and the directory come after the strips.
+        let tail =
+            8 * strips as u64 + (ascii.len() + metadata.len() + keys.len() * 2) as u64 + 1024;
+        if let Some((&offset, &count)) = offsets.last().zip(counts.last()) {
+            offset_32(offset + count + tail)?;
+        }
+        let narrow = |v: &[u64]| {
+            v.iter()
+                .map(|&x| offset_32(x))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        dir.write_tag(Tag::StripOffsets, &narrow(&offsets)?[..])?;
+        dir.write_tag(Tag::StripByteCounts, &narrow(&counts)?[..])?;
     }
-
+    let (bits, format, predictor) = match tags.sample {
+        Sample::Level16 => (16u16, 1u16, 2u16),
+        Sample::Float32 => (32, 3, 3),
+    };
     dir.write_tag(Tag::ImageWidth, tags.width)?;
     dir.write_tag(Tag::ImageLength, tags.height)?;
-    dir.write_tag(Tag::BitsPerSample, &[16u16][..])?;
+    dir.write_tag(Tag::BitsPerSample, &[bits][..])?;
     dir.write_tag(Tag::Compression, 8u16)?;
     dir.write_tag(Tag::PhotometricInterpretation, 1u16)?;
-    dir.write_tag(Tag::StripOffsets, &offsets[..])?;
     dir.write_tag(Tag::SamplesPerPixel, 1u16)?;
     dir.write_tag(Tag::RowsPerStrip, ROWS_PER_STRIP)?;
-    dir.write_tag(Tag::StripByteCounts, &counts[..])?;
     dir.write_tag(Tag::PlanarConfiguration, 1u16)?;
-    dir.write_tag(Tag::Predictor, 2u16)?;
-    dir.write_tag(Tag::SampleFormat, &[1u16][..])?;
+    dir.write_tag(Tag::Predictor, predictor)?;
+    dir.write_tag(Tag::SampleFormat, &[format][..])?;
+    let [west, east, south, north] = tags.bounds;
     let scale = [
-        360.0 / tags.width as f64,
-        180.0 / tags.height as f64,
+        (east - west) / tags.width as f64,
+        (north - south) / tags.height as f64,
         0.0f64,
     ];
     dir.write_tag(Tag::ModelPixelScaleTag, &scale[..])?;
-    // Pixel corner (0, 0) is at longitude -180 and latitude 90.
-    let tiepoint = [0.0f64, 0.0, 0.0, -180.0, 90.0, 0.0];
+    // Pixel corner (0, 0) is at the north-west corner.
+    let tiepoint = [0.0f64, 0.0, 0.0, west, north, 0.0];
     dir.write_tag(Tag::ModelTiepointTag, &tiepoint[..])?;
     dir.write_tag(Tag::GeoKeyDirectoryTag, &keys[..])?;
     let doubles = [tags.radius_m, tags.radius_m, 0.0f64];
@@ -293,18 +420,17 @@ pub fn write<W: Write + Seek>(
     dir.write_tag(Tag::GeoAsciiParamsTag, ascii.as_str())?;
     dir.write_tag(GDAL_METADATA, metadata.as_str())?;
     dir.finish()?;
-    out.flush()?;
     Ok(())
 }
 
 /// Writes a GeoTIFF file. See [`write`].
 ///
-/// Makes the parent folders, and removes the file if the write fails.
+/// Makes the parent folders, and removes the file if the write fails or stops.
 pub fn write_file(
     path: &Path,
     tags: &GeoTiff,
-    rows: &(dyn Fn(usize, &mut [u16]) + Sync),
-    progress: &(dyn Fn(u32) + Sync),
+    rows: Rows,
+    progress: &(dyn Fn(u32) -> bool + Sync),
 ) -> Result<(), GeoTiffError> {
     let io = |e: std::io::Error| GeoTiffError::Io {
         path: path.to_path_buf(),
@@ -362,7 +488,7 @@ mod tests {
 
     fn bytes(tags: &GeoTiff) -> Vec<u8> {
         let mut out = Cursor::new(Vec::new());
-        write(&mut out, tags, &pattern, &|_| {}).unwrap();
+        write(&mut out, tags, Rows::Levels(&pattern), &|_| true).unwrap();
         out.into_inner()
     }
 
@@ -486,7 +612,7 @@ mod tests {
     fn import_reads_the_levels_of_its_own_export() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("deep/folder/world.tif");
-        write_file(&path, &tags(37, 53), &pattern, &|_| {}).unwrap();
+        write_file(&path, &tags(37, 53), Rows::Levels(&pattern), &|_| true).unwrap();
         let g = crate::raster::read_file(&path).unwrap();
         assert_eq!((g.width, g.height), (37, 53));
         assert_eq!(g.levels, expected(37, 53));
@@ -521,7 +647,7 @@ mod tests {
     fn failed_write_removes_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("world.tif");
-        let result = write_file(&path, &tags(4, 0), &pattern, &|_| {});
+        let result = write_file(&path, &tags(4, 0), Rows::Levels(&pattern), &|_| true);
         assert!(matches!(result, Err(GeoTiffError::Empty)));
         assert!(!path.exists());
     }
@@ -542,11 +668,12 @@ mod tests {
         let progress = |rows: u32| {
             assert!(rows > last.swap(rows, Ordering::Relaxed));
             calls.fetch_add(1, Ordering::Relaxed);
+            true
         };
         write(
             Cursor::new(Vec::new()),
             &tags(5, height),
-            &pattern,
+            Rows::Levels(&pattern),
             &progress,
         )
         .unwrap();
@@ -558,7 +685,7 @@ mod tests {
     fn gdalinfo_reads_the_place_and_the_value_range() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("world.tif");
-        write_file(&path, &tags(64, 32), &pattern, &|_| {}).unwrap();
+        write_file(&path, &tags(64, 32), Rows::Levels(&pattern), &|_| true).unwrap();
         // A machine without GDAL skips the test.
         let Ok(output) = Command::new("gdalinfo").arg(&path).output() else {
             return;
@@ -574,5 +701,143 @@ mod tests {
         ] {
             assert!(text.contains(part), "no {part:?} in:\n{text}");
         }
+    }
+
+    #[test]
+    fn gdalinfo_reads_the_place_of_a_float_region() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("region.tif");
+        write_file(&path, &region(64, 32), Rows::Values(&values), &|_| true).unwrap();
+        // A machine without GDAL skips the test.
+        let Ok(output) = Command::new("gdalinfo").arg(&path).output() else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        for part in [
+            "Origin = (100",
+            "Pixel Size = (2.5",
+            "Type=Float32",
+            "Unit Type: m",
+        ] {
+            assert!(text.contains(part), "no {part:?} in:\n{text}");
+        }
+        assert!(!text.contains("Offset:"), "{text}");
+    }
+
+    /// A value with a fraction and a sign that change along the row and from row to row.
+    fn value(i: usize, j: usize) -> f32 {
+        ((i * 31 + j * 17) % 997) as f32 * 1.37 - 600.25 + (i as f32 * 0.1).sin()
+    }
+
+    fn values(j: usize, out: &mut [f32]) {
+        for (i, v) in out.iter_mut().enumerate() {
+            *v = value(i, j);
+        }
+    }
+
+    fn expected_values(width: u32, height: u32) -> Vec<f32> {
+        (0..height as usize)
+            .flat_map(|j| (0..width as usize).map(move |i| value(i, j)))
+            .collect()
+    }
+
+    /// Float values in a region that crosses the antimeridian.
+    fn region(width: u32, height: u32) -> GeoTiff {
+        GeoTiff {
+            bounds: [100.0, 260.0, -30.0, 50.0],
+            sample: Sample::Float32,
+            ..tags(width, height)
+        }
+    }
+
+    #[test]
+    fn float_file_reads_back_with_the_same_values_and_no_scale() {
+        for (width, height) in [(37, 53), (5, tall()), (1, 1)] {
+            let mut out = Cursor::new(Vec::new());
+            let tags = region(width, height);
+            write(&mut out, &tags, Rows::Values(&values), &|_| true).unwrap();
+            let mut d = Decoder::new(Cursor::new(out.into_inner())).unwrap();
+            assert_eq!(d.dimensions().unwrap(), (width, height));
+            assert_eq!(d.colortype().unwrap(), ColorType::Gray(32));
+            assert_eq!(d.get_tag_u32(Tag::Compression).unwrap(), 8);
+            assert_eq!(d.get_tag_u32(Tag::Predictor).unwrap(), 3);
+            assert_eq!(d.get_tag_u32(Tag::SampleFormat).unwrap(), 3);
+            assert_eq!(
+                d.get_tag_ascii_string(GDAL_METADATA).unwrap(),
+                "<GDALMetadata>\n  \
+                 <Item name=\"UNITTYPE\" sample=\"0\" role=\"unittype\">m</Item>\n\
+                 </GDALMetadata>\n"
+            );
+            match d.read_image().unwrap() {
+                DecodingResult::F32(v) => assert_eq!(v, expected_values(width, height)),
+                _ => panic!("the samples are not 32-bit floats"),
+            }
+        }
+    }
+
+    #[test]
+    fn region_has_the_tiepoint_and_the_pixel_scale_of_its_bounds() {
+        let mut out = Cursor::new(Vec::new());
+        write(&mut out, &region(64, 32), Rows::Values(&values), &|_| true).unwrap();
+        let mut d = Decoder::new(Cursor::new(out.into_inner())).unwrap();
+        assert_eq!(
+            d.get_tag_f64_vec(Tag::ModelPixelScaleTag).unwrap(),
+            [2.5, 2.5, 0.0]
+        );
+        assert_eq!(
+            d.get_tag_f64_vec(Tag::ModelTiepointTag).unwrap(),
+            [0.0, 0.0, 0.0, 100.0, 50.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn rows_that_do_not_match_the_sample_are_an_error() {
+        let result = write(
+            Cursor::new(Vec::new()),
+            &region(4, 2),
+            Rows::Levels(&pattern),
+            &|_| true,
+        );
+        assert!(matches!(result, Err(GeoTiffError::Write { .. })));
+    }
+
+    #[test]
+    fn stopped_write_removes_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("world.tif");
+        let calls = AtomicU32::new(0);
+        let progress = |_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            false
+        };
+        let result = write_file(&path, &tags(5, tall()), Rows::Levels(&pattern), &progress);
+        assert!(matches!(result, Err(GeoTiffError::Stopped)));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn large_image_is_a_bigtiff() {
+        let (width, height) = (37, tall());
+        let limit = width as u64 * height as u64 * 2 - 1;
+        let mut out = Cursor::new(Vec::new());
+        let tags = tags(width, height);
+        let rows = Rows::Levels(&pattern);
+        write_with_limit(&mut out, &tags, rows, &|_| true, limit).unwrap();
+        let bytes = out.into_inner();
+        assert_eq!(u16::from_ne_bytes([bytes[2], bytes[3]]), 43);
+        let mut d = Decoder::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(d.get_tag_f64_vec(Tag::ModelTiepointTag).unwrap()[3], -180.0);
+        match d.read_image().unwrap() {
+            DecodingResult::U16(levels) => assert_eq!(levels, expected(width, height)),
+            _ => panic!("the samples are not 16-bit"),
+        }
+
+        // At the limit, the file is a classic TIFF.
+        let mut out = Cursor::new(Vec::new());
+        write_with_limit(&mut out, &tags, rows, &|_| true, limit + 1).unwrap();
+        let bytes = out.into_inner();
+        assert_eq!(u16::from_ne_bytes([bytes[2], bytes[3]]), 42);
     }
 }

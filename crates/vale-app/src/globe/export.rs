@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 
-use vale_import::geotiff::{self, GeoTiff};
+use vale_import::geotiff::{self, GeoTiff, Rows};
+use vale_import::levels::{self, PngDepth};
 use vale_store::{Raster, World};
 use vale_terrain::{EquirectGrid, Heightmap};
 
@@ -176,10 +177,16 @@ pub fn write_heightmap(
     let to = options.range.unwrap_or(from);
     (tags.value_min, tags.value_max) = to;
     let rows = image_rows(map, (width, height), from, to);
+    let progress = |done: u32| {
+        progress(done);
+        true
+    };
     if is_png(path) {
-        write_png(path, width, height, &rows, progress)?;
+        levels::write_png(path, width, height, PngDepth::Sixteen, &rows, &progress)
+            .map_err(|e| e.to_string())?;
     } else {
-        geotiff::write_file(path, &tags, &rows, progress).map_err(|e| e.to_string())?;
+        geotiff::write_file(path, &tags, Rows::Levels(&rows), &progress)
+            .map_err(|e| e.to_string())?;
     }
     Ok(Exported {
         name,
@@ -193,35 +200,6 @@ pub fn write_heightmap(
 pub fn is_png(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("png"))
-}
-
-/// Writes 16-bit grayscale PNG rows. Makes the parent folders, and removes
-/// the file if the write fails.
-fn write_png(
-    path: &Path,
-    width: usize,
-    height: usize,
-    rows: &(dyn Fn(usize, &mut [u16]) + Sync),
-    progress: &(dyn Fn(u32) + Sync),
-) -> Result<(), String> {
-    let mut levels = vec![0u16; width * height];
-    for (row, out) in levels.chunks_mut(width).enumerate() {
-        rows(row, out);
-        progress(row as u32 + 1);
-    }
-    let image =
-        image::ImageBuffer::<image::Luma<u16>, _>::from_raw(width as u32, height as u32, levels)
-            .ok_or("bad image size")?;
-    let io = |e: &dyn std::fmt::Display| format!("Cannot write {}: {e}", path.display());
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| io(&e))?;
-    }
-    image
-        .save_with_format(path, image::ImageFormat::Png)
-        .map_err(|e| {
-            let _ = std::fs::remove_file(path);
-            io(&e)
-        })
 }
 
 /// An export that runs on a worker thread. A dropped job writes its file to
