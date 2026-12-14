@@ -900,7 +900,7 @@ pub fn legend_rows(
         };
         let rules = &entry.style.style.rules;
         let rules: Vec<_> = (rules.iter().enumerate())
-            .filter(|(_, r)| r.in_scale(scale))
+            .filter(|(_, r)| r.draws_at(scale))
             .collect();
         let one = rules.len() == 1;
         for (index, rule) in rules {
