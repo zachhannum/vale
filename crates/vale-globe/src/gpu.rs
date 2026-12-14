@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -895,6 +895,29 @@ enum Redraw {
     /// The pixels from the left and the top to the right and the bottom.
     Rect([u32; 4]),
     Whole,
+}
+
+// The counts of `KeptStats` over all renderers, the passes of the groups
+// that did not draw because a pipeline or its data was missing, and the
+// copies of a group to the screen that did not draw.
+static KEPT_FULL: AtomicU64 = AtomicU64::new(0);
+static KEPT_PARTIAL: AtomicU64 = AtomicU64::new(0);
+static KEPT_SKIPPED: AtomicU64 = AtomicU64::new(0);
+static GROUP_MISSES: AtomicU64 = AtomicU64::new(0);
+static COMPOSITE_MISSES: AtomicU64 = AtomicU64::new(0);
+
+/// The frames of the kept pictures that drew the whole picture, a part, and
+/// nothing, the passes of the groups that did not draw, and the copies of a
+/// group to the screen that did not draw.
+pub fn kept_counts() -> [u64; 5] {
+    [
+        &KEPT_FULL,
+        &KEPT_PARTIAL,
+        &KEPT_SKIPPED,
+        &GROUP_MISSES,
+        &COMPOSITE_MISSES,
+    ]
+    .map(|c| c.load(Ordering::Relaxed))
 }
 
 /// The counts of the frames of the groups with a cache, for the tests.
@@ -2678,16 +2701,19 @@ impl Resources {
         let part = match redraw {
             Redraw::None => {
                 self.kept_stats.skipped += 1;
+                KEPT_SKIPPED.fetch_add(1, Ordering::Relaxed);
                 return None;
             }
             Redraw::Rect(rect) => {
                 self.kept_stats.partial += 1;
+                KEPT_PARTIAL.fetch_add(1, Ordering::Relaxed);
                 self.kept_stats.last_rect = Some(rect);
                 Some(rect)
             }
             Redraw::Whole => {
                 if kept {
                     self.kept_stats.full += 1;
+                    KEPT_FULL.fetch_add(1, Ordering::Relaxed);
                     self.kept_stats.last_rect = Some([0, 0, size[0], size[1]]);
                 }
                 None
@@ -2794,7 +2820,11 @@ impl Resources {
                 ..Default::default()
             });
             scissor(&mut pass);
-            drew_all &= self.draw(&mut pass, &draw, group.target, &view, size);
+            let drew = self.draw(&mut pass, &draw, group.target, &view, size);
+            if !drew {
+                GROUP_MISSES.fetch_add(1, Ordering::Relaxed);
+            }
+            drew_all &= drew;
         }
         if let Some(target) = self.targets.get_mut(&group.target) {
             // A pass that did not draw, for example while its pipeline
@@ -3206,9 +3236,11 @@ impl Resources {
     /// Puts the target of a group on the screen.
     fn composite(&self, pass: &mut wgpu::RenderPass<'_>, id: TargetId, screen: [u32; 2]) {
         let Some(bind) = self.targets.get(&id).and_then(|t| t.bind.as_ref()) else {
+            COMPOSITE_MISSES.fetch_add(1, Ordering::Relaxed);
             return;
         };
         let Some(core) = self.core.get() else {
+            COMPOSITE_MISSES.fetch_add(1, Ordering::Relaxed);
             return;
         };
         pass.set_viewport(0.0, 0.0, screen[0] as f32, screen[1] as f32, 0.0, 1.0);

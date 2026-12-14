@@ -1457,6 +1457,17 @@ fn file_label(path: &std::path::Path) -> String {
 
 pub(super) fn debug_controls(ui: &mut egui::Ui, state: &mut AppState) {
     trace_controls(ui, state);
+    let failures = vale_shell::compile::failures();
+    if failures.is_empty() {
+        ui.label("Shader errors: none");
+    }
+    for failure in failures {
+        ui.label(format!("Shader error: {failure}"));
+    }
+    let [full, part, kept, missed, unshown] = vale_globe::gpu::kept_counts();
+    ui.label(format!(
+        "Globe picture: {full} full, {part} part, {kept} kept, {missed} passes missed, {unshown} copies missed"
+    ));
     let ctx = ui.ctx().clone();
     for line in screen_lines(
         ctx.viewport_rect(),
