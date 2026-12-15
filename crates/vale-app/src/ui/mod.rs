@@ -31,6 +31,7 @@ use crate::globe::split::SplitStroke;
 use crate::globe::{Globe, Look, StackItem, Tool, brush};
 use crate::globe::{LineStroke, PictureLayer, polygon, reshape, sweep, thumbnail};
 use crate::image_layer::{ImageImport, ImageTiles, ImportStep};
+use crate::mask::MaskedLayer;
 use crate::measure::{self, Measure};
 use crate::memory;
 use crate::pipeline::{Composed, Pipeline};
@@ -896,6 +897,21 @@ pub struct AppState {
     tools_saved: Option<String>,
     /// The text of the docks of the iPad layout in the projects folder.
     panels_saved: Option<String>,
+    /// Cuts the polygons of a Subtract stroke of the Polygon brush while
+    /// the pen is down.
+    pub eraser: sweep::Eraser,
+    erasing: Option<Erasing>,
+}
+
+/// A Subtract stroke of the Polygon brush while the pen is down.
+struct Erasing {
+    layer: LayerId,
+    /// The index and the geometry of each polygon feature of the layer at
+    /// the start of the stroke.
+    features: Arc<Vec<(usize, vale_store::Geometry)>>,
+    first: crate::globe::math::V3,
+    /// The number of samples of the last request.
+    asked: usize,
 }
 
 /// What the snap targets of the globe come from.
@@ -1034,6 +1050,8 @@ impl AppState {
             tools: Tools::default(),
             tools_saved: None,
             panels_saved: None,
+            eraser: sweep::Eraser::default(),
+            erasing: None,
         };
         state.font_families = state.fonts.families();
         state.set_layout(Layout::default());
@@ -4011,6 +4029,7 @@ impl AppState {
         let Some(stroke) = self.globe.take_line() else {
             return;
         };
+        self.stop_erase();
         self.commit_new_feature();
         let Some(id) = self.selected_vector() else {
             return;
@@ -4196,6 +4215,67 @@ impl AppState {
             return;
         };
         self.combine_area(id, &area, stroke.mode, stroke.scale);
+    }
+
+    /// Cuts the polygons of the selected layer by a Subtract stroke of the
+    /// Polygon brush while the pen is down, so the stroke erases them. The
+    /// cut goes to the pipeline, and the document does not change until
+    /// `poll_line`.
+    pub fn poll_erase(&mut self) {
+        let id = self.selected_vector();
+        let (Some(id), Some((dirs, pressure, scale))) = (id, self.globe.erase_stroke()) else {
+            self.stop_erase();
+            return;
+        };
+        let Some(layer) = self.doc.project.layer(id) else {
+            return;
+        };
+        let Some(&first) = dirs.first() else {
+            return;
+        };
+        let same = (self.erasing.as_ref())
+            .is_some_and(|e| e.layer == id && e.first == first && e.asked <= dirs.len());
+        if !same {
+            self.eraser.cancel();
+            self.pipeline.set_erase(None);
+            let features = (layer.features.iter().enumerate())
+                .filter(|(_, f)| matches!(f.geometry, vale_store::Geometry::Polygons(_)))
+                .map(|(i, f)| (i, f.geometry.clone()))
+                .collect();
+            self.erasing = Some(Erasing {
+                layer: id,
+                features: Arc::new(features),
+                first,
+                asked: 0,
+            });
+        }
+        let Some(erasing) = self.erasing.as_mut() else {
+            return;
+        };
+        if !self.eraser.pending() && dirs.len() > erasing.asked {
+            erasing.asked = dirs.len();
+            let settings = &self.globe.line;
+            self.eraser.request(sweep::Erase {
+                samples: dirs.to_vec(),
+                pressure: pressure.to_vec(),
+                size: settings.brush_size,
+                scale,
+                smoothing: settings.smoothing,
+                features: erasing.features.clone(),
+            });
+        }
+        if let Some(cut) = self.eraser.poll() {
+            let erase = MaskedLayer::erased(layer.features.len(), cut);
+            self.pipeline.set_erase(Some((id, Arc::new(erase))));
+        }
+    }
+
+    /// Ends the cut of a Subtract stroke of the Polygon brush.
+    fn stop_erase(&mut self) {
+        if self.erasing.take().is_some() {
+            self.eraser.cancel();
+            self.pipeline.set_erase(None);
+        }
     }
 
     /// Joins an area to a polygon of a layer, or cuts it out of polygons,

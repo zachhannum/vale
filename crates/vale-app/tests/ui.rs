@@ -3413,6 +3413,73 @@ fn the_tool_bar_has_the_polygon_brush_and_the_keys_choose_its_mode() {
 }
 
 #[test]
+fn a_subtract_stroke_of_the_polygon_brush_erases_the_polygons_while_the_pen_is_down() {
+    use vale_app::globe::Tool;
+    use vale_app::globe::combine::PolygonMode;
+    use vale_app::globe::math::lonlat_to_dir;
+    use vale_app::globe::view::GlobeView;
+    let mut doc = Document::sample();
+    let id = doc.add_layer(GeometryKind::Polygon);
+    let square = |lon: f64| {
+        let ring = vec![
+            [lon - 10.0, -10.0],
+            [lon + 10.0, -10.0],
+            [lon + 10.0, 10.0],
+            [lon - 10.0, 10.0],
+            [lon - 10.0, -10.0],
+        ];
+        Feature::new(Geometry::Polygons(vec![vec![ring]]), Default::default())
+    };
+    let (cut, far) = (square(0.0), square(60.0));
+    let uuid = cut.uuid();
+    assert!(doc.project.add_feature(id, cut));
+    assert!(doc.project.add_feature(id, far));
+    let mut state = AppState::new(doc).unwrap();
+    state.headless = true;
+    state.eraser.sync = true;
+    state.select(Some(LayerRef::Vector(id)));
+    let globe = &mut state.globe;
+    globe.rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(600.0));
+    globe.view = GlobeView::centered(0.0, 0.0);
+    globe.tool = Tool::PolygonBrush;
+    globe.draw_layer = Some(id);
+    globe.fillable = true;
+    globe.line.polygon_mode = PolygonMode::Subtract;
+    let before = state.doc.project.layer(id).unwrap().features.clone();
+    globe.line_down();
+    for i in 0..=280 {
+        let lat = -14.0 + 0.1 * f64::from(i);
+        let pos = egui::pos2(300.0, 300.0 - lat as f32);
+        state
+            .globe
+            .line_sample(pos, Some(lonlat_to_dir(0.0, lat)), 1.0);
+        if i % 70 == 0 {
+            state.poll_erase();
+        }
+    }
+    state.poll_erase();
+    assert!(state.globe.sweep_preview().is_none());
+    // The document does not change while the pen is down.
+    assert_eq!(state.doc.project.layer(id).unwrap().features, before);
+    let erase = state
+        .pipeline
+        .masked(&state.doc, id, None)
+        .expect("an erase");
+    assert!(erase.erase);
+    assert!(erase.features[1].is_none());
+    let part = erase.features[0].clone().expect("a cut");
+    assert_eq!(part.polygons.len(), 2);
+    assert!(!part.lines.is_empty());
+    state.globe.line_up();
+    state.poll_line();
+    state.poll_erase();
+    assert!(state.pipeline.erase().is_none());
+    let layer = state.doc.project.layer(id).unwrap();
+    let feature = layer.features.iter().find(|f| f.uuid() == uuid).unwrap();
+    assert_eq!(feature.geometry, Geometry::Polygons(part.polygons));
+}
+
+#[test]
 fn the_desktop_style_editor_sets_the_flow_line_type() {
     use vale_app::ui::pad::rules::{FLOW, FLOW_MIN, LINE};
     use vale_style::StrokeKind;

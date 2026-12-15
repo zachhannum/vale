@@ -289,6 +289,9 @@ pub struct Pipeline {
     frame_breaks: HashMap<FrameId, (FrameBreakKey, Option<Arc<Region>>)>,
     /// The polygons of the frame break layers in projected meters.
     frame_break_layers: HashMap<LayerId, FrameBreakLayer>,
+    /// The polygons that a Subtract stroke of the Polygon brush cuts while
+    /// the pen is down, and their layer.
+    erase: Option<(LayerId, Arc<MaskedLayer>)>,
 }
 
 /// The layer of the page mask of the land of a frame break, in
@@ -2104,7 +2107,8 @@ impl Pipeline {
     }
 
     /// The parts of the features of layer `id` at `detail` inside the mask
-    /// of its style. `None`: the layer draws whole.
+    /// of its style, or the polygons that the erase cuts. `None`: the layer
+    /// draws whole.
     pub fn masked(
         &mut self,
         doc: &Document,
@@ -2112,7 +2116,28 @@ impl Pipeline {
         detail: Option<&Arc<lod::Detail>>,
     ) -> Option<Arc<MaskedLayer>> {
         let mask = doc.entry(id).and_then(|e| e.style.style.mask);
-        self.masks.layer(doc, id, mask, detail)
+        // A layer with a mask shows the cut of a stroke at pen up.
+        let count = doc.layer(id).map(|l| l.features.len());
+        match &self.erase {
+            Some((of, erase))
+                if *of == id && mask.is_none() && count == Some(erase.features.len()) =>
+            {
+                Some(erase.clone())
+            }
+            _ => self.masks.layer(doc, id, mask, detail),
+        }
+    }
+
+    /// Sets the polygons that a Subtract stroke of the Polygon brush cuts
+    /// while the pen is down. `None` when the pen is up.
+    pub fn set_erase(&mut self, erase: Option<(LayerId, Arc<MaskedLayer>)>) {
+        self.erase = erase;
+    }
+
+    /// The polygons that a Subtract stroke of the Polygon brush cuts, and
+    /// their layer.
+    pub fn erase(&self) -> Option<&(LayerId, Arc<MaskedLayer>)> {
+        self.erase.as_ref()
     }
 
     /// The scatters that the pipeline keeps.

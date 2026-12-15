@@ -6674,7 +6674,7 @@ fn an_area_stroke_makes_a_held_basin_with_a_main_river() {
     pen_line_of(&mut h, basin_area_samples(), |h| {
         std::thread::sleep(std::time::Duration::from_millis(5));
         let preview = h.state().globe.area_preview().expect("the band");
-        band |= !preview.band.is_empty() && !preview.subtract;
+        band |= !preview.band.is_empty();
     });
     assert!(band);
     wait_held(&mut h);
@@ -6751,7 +6751,19 @@ fn a_subtract_stroke_cuts_the_basin_area_and_an_empty_area_puts_back_the_ground(
     let before = all_levels(&h);
     let cut = basin_samples(65.0, 95.0, 0.0, BASIN_RADIUS);
     basin_area(&mut h);
-    basin_stroke(&mut h, AreaPaint::Subtract, cut.clone());
+    // While the pen is down, the cut shows in the outline of the area, and
+    // the band does not show.
+    let held = h.state().globe.area_preview().expect("the area").outline;
+    let mut cut_shown = false;
+    h.state_mut().globe.brush.area_paint = AreaPaint::Subtract;
+    pen_line_of(&mut h, cut.clone(), |h| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let preview = h.state().globe.area_preview().expect("the area");
+        assert!(preview.band.is_empty());
+        cut_shown |= preview.outline != held;
+    });
+    assert!(cut_shown);
+    wait_held(&mut h);
     assert_eq!(h.state().globe.holding(), Some(Mode::Basin));
     h.state_mut().globe.apply_held();
     run_until_idle(&mut h);
@@ -12104,8 +12116,13 @@ fn a_held_mountains_area_goes_into_the_heightmap_at_apply_as_one_undo_step() {
     pen_line_of(&mut h, mountains_samples(0.0, 20.0), |h| {
         let globe = &h.state().globe;
         built = built.max(globe.stats.last().unwrap().stamps.count);
-        let preview = globe.area_preview().expect("the outline of the area");
-        assert!(!preview.subtract);
+        assert!(
+            !globe
+                .area_preview()
+                .expect("the outline of the area")
+                .band
+                .is_empty()
+        );
     });
     assert!(built > 0);
     wait_held(&mut h);
@@ -12697,8 +12714,13 @@ fn a_held_island_area_erodes_at_apply_and_goes_in_as_one_undo_step() {
     pen_line_of(&mut h, mountains_samples(0.0, 20.0), |h| {
         let globe = &h.state().globe;
         laid = laid.max(globe.stats.last().unwrap().stamps.count);
-        let preview = globe.area_preview().expect("the outline of the area");
-        assert!(!preview.subtract);
+        assert!(
+            !globe
+                .area_preview()
+                .expect("the outline of the area")
+                .band
+                .is_empty()
+        );
     });
     assert!(laid > 0);
     wait_held(&mut h);
@@ -13118,5 +13140,91 @@ fn manual_frame_times_of_an_area_stroke() {
         );
         h.state_mut().globe.discard_held();
         h.run_steps(5);
+    }
+}
+
+/// Saves a picture of an Add stroke and a Subtract stroke on a held area of
+/// the Basin mode and the Mountains mode, while the pen is down.
+#[test]
+#[ignore = "gpu"]
+fn manual_area_band_while_the_pen_is_down() {
+    let _gpu = one_gpu_test();
+    let sample = |lon: f64, lat: f64| vale_app::globe::brush::Sample {
+        dir: Some(lonlat_to_dir(lon, lat)),
+        flow: 0.5,
+        radius: BASIN_RADIUS,
+    };
+    for mode in [Mode::Basin, Mode::Mountains] {
+        for paint in [AreaPaint::Add, AreaPaint::Subtract] {
+            let mut h = basin_harness(7);
+            h.state_mut().globe.brush.mode = mode;
+            h.run_steps(2);
+            basin_stroke(&mut h, AreaPaint::Add, basin_area_samples());
+            h.state_mut().globe.brush.area_paint = paint;
+            h.state_mut().globe.pen_down();
+            for j in 0..=40 {
+                let s = sample(40.0, -50.0 + 1.5 * j as f64);
+                h.state_mut().globe.pen_sample(s, std::time::Instant::now());
+                h.step();
+            }
+            for _ in 0..50 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                h.step();
+            }
+            screenshot::save(&mut h, &format!("area-down-{mode:?}-{paint:?}"));
+            h.state_mut().globe.pen_up();
+        }
+    }
+}
+
+/// Saves a picture of an Add stroke and a Subtract stroke of the Polygon
+/// brush on a polygon layer, while the pen is down.
+#[test]
+#[ignore = "gpu"]
+fn manual_polygon_brush_band_while_the_pen_is_down() {
+    use vale_app::globe::combine::PolygonMode;
+    use vale_store::{Feature, Geometry, GeometryKind};
+    let _gpu = one_gpu_test();
+    for mode in [PolygonMode::Add, PolygonMode::Subtract] {
+        let mut doc = Document::sample();
+        let id = doc.add_layer(GeometryKind::Polygon);
+        for lon in [0.0, 45.0] {
+            let ring = vec![
+                [lon - 15.0, -15.0],
+                [lon + 15.0, -15.0],
+                [lon + 15.0, 15.0],
+                [lon - 15.0, 15.0],
+                [lon - 15.0, -15.0],
+            ];
+            let feature = Feature::new(Geometry::Polygons(vec![vec![ring]]), Default::default());
+            assert!(doc.project.add_feature(id, feature));
+        }
+        let mut state = AppState::new(doc).unwrap();
+        state.headless = true;
+        state.select(Some(LayerRef::Vector(id)));
+        let mut h = headless::ui_harness_on(state, (640.0, 480.0), 1.0, render_state());
+        h.set_render_every_step(true);
+        h.run_steps(3);
+        let globe = &mut h.state_mut().globe;
+        globe.view = GlobeView::centered(15.0, 0.0);
+        globe.tool = Tool::PolygonBrush;
+        h.run_steps(3);
+        h.get_by_label(&format!("{mode:?}")).click();
+        h.run_steps(3);
+        assert_eq!(h.state().globe.line.polygon_mode, mode);
+        h.state_mut().globe.line_down();
+        for i in 0..=60 {
+            let dir = lonlat_to_dir(5.0, -30.0 + f64::from(i) * 0.75);
+            let globe = &mut h.state_mut().globe;
+            let pos = globe.project(dir).unwrap();
+            globe.line_sample(pos, Some(dir), 1.0);
+            h.step();
+        }
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            h.step();
+        }
+        screenshot::save(&mut h, &format!("polygon-brush-down-{mode:?}"));
+        h.state_mut().globe.line_up();
     }
 }

@@ -14,7 +14,6 @@ use vale_terrain::{ISLANDS_REACH, Mode};
 use crate::document::Document;
 use crate::globe::Canvas;
 use crate::globe::brush::{AreaPaint, FIXED_FLOW, Sample, pen_flow, slerp};
-use crate::globe::combine::PolygonMode;
 use crate::globe::flat::FlatView;
 use crate::globe::math::V3;
 use crate::globe::math::{angle, dir_to_lonlat, lonlat_to_dir};
@@ -1390,7 +1389,8 @@ pub fn vector_layer_cut(
         Err(crate::lod::Wait) => return None,
     };
     let masked = pipeline.masked(doc, id, detail.as_ref());
-    let whole = masked.is_some()
+    // Each paint draws the parts of an erase.
+    let whole = masked.as_ref().is_some_and(|m| !m.erase)
         && (key.batches.iter().flatten())
             .any(|b| !b.masked && matches!(b.paint, StylePaint::Fill(_) | StylePaint::Stroke(_)));
     let (scatter, cache) = pipeline.globe_caches_mut();
@@ -1814,9 +1814,10 @@ pub fn flat_vector_layer_cut(
         None => None,
     };
     let masked = pipeline.masked(doc, id, detail.as_ref());
+    let erase = masked.as_ref().is_some_and(|m| m.erase);
     // A masked layer draws the paints that the mask does not cut from the
-    // whole geometry.
-    let on_whole = |batch: &pipeline::Batch| masked.is_some() && !batch.masked;
+    // whole geometry. Each paint draws the parts of an erase.
+    let on_whole = |batch: &pipeline::Batch| masked.is_some() && !erase && !batch.masked;
     let to_screen = |p: &vale_sphere::Point| flat.screen(rect, *p);
     let measured = |lines: Vec<Vec<vale_sphere::Point>>| -> Vec<Vec<(kurbo::Point, f64)>> {
         (lines.into_iter())
@@ -1878,7 +1879,7 @@ pub fn flat_vector_layer_cut(
         sink.set_cut(cut.is_some() && batch.masked);
         let whole = on_whole(batch);
         // A cut has the geometry of the mask, not of the level of detail.
-        let (detail, screens) = match (whole, masked.is_some()) {
+        let (detail, screens) = match (whole, masked.is_some() && !erase) {
             (true, _) => {
                 whole_screens.resize_with(features.len(), || None);
                 (detail.as_deref(), &mut whole_screens)
@@ -2137,6 +2138,10 @@ pub(super) fn canvas_input(
     let hover = globe.pen.hover.filter(|pos| on_canvas(ui, rect, *pos));
     state.pad.pen_hover = hover.is_some();
     state.poll_line();
+    state.poll_erase();
+    if state.eraser.pending() {
+        ui.ctx().request_repaint();
+    }
     state.poll_point();
     state.poll_measure();
     state.poll_region();
@@ -2521,11 +2526,12 @@ pub(super) fn paint_canvas(
         }
     }
     // The Polygon brush has a radius in points, on the globe and on the flat
-    // map.
+    // map. A Subtract stroke shows the circle while the pen is down.
     if let Some(pos) = globe
         .input
         .pos
-        .filter(|_| globe.sweeping() && globe.line_preview().is_none())
+        .filter(|_| globe.sweeping())
+        .filter(|_| globe.line_preview().is_none() || globe.erase_stroke().is_some())
     {
         let stroke = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(170));
         painter.circle_stroke(pos, globe.line.brush_size, stroke);
@@ -2583,8 +2589,11 @@ pub(super) fn paint_canvas(
         &state.doc.project.world,
     );
     if let Some(band) = globe.sweep_preview() {
-        sweep_preview(&painter, globe, &band, stroke.color);
-    } else if let Some(line) = globe.line_preview() {
+        sweep_preview(&painter, &band, stroke.color);
+    } else if let Some(line) = globe
+        .line_preview()
+        .filter(|_| globe.erase_stroke().is_none())
+    {
         let mut line = line.to_vec();
         let reshape = globe.reshape_preview();
         // The stroke of the polygon tool closes, and a stroke that reshapes
@@ -2623,9 +2632,8 @@ pub(super) fn paint_canvas(
     }
 }
 
-/// The outline of the area of the Mountains mode or the Basin mode, the
-/// outline of the band of the stroke, and the rivers of a basin. The band is
-/// gray in Subtract.
+/// The outline of the area of an area mode, the band of the stroke, and the
+/// rivers of a basin.
 fn area_preview(painter: &egui::Painter, preview: &crate::globe::AreaPreview) {
     let shade = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(90));
     let line = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(220));
@@ -2637,35 +2645,17 @@ fn area_preview(painter: &egui::Painter, preview: &crate::globe::AreaPreview) {
         painter.line(river.clone(), shade);
         painter.line(river.clone(), line);
     }
-    let color = if preview.subtract {
-        egui::Color32::from_gray(150)
-    } else {
-        egui::Color32::from_white_alpha(220)
-    };
     for ring in preview.band.iter().filter(|r| r.len() > 2) {
         painter.add(egui::Shape::closed_line(ring.clone(), shade));
-        painter.add(egui::Shape::closed_line(
-            ring.clone(),
-            egui::Stroke::new(1.5, color),
-        ));
+        painter.add(egui::Shape::closed_line(ring.clone(), line));
     }
 }
 
 /// The band of a stroke of the Polygon brush: a disk at each sample, and a
 /// wide segment between two samples. The color is opaque, so the overlaps
-/// do not get darker. A cut is not layer data, so it draws as a sketch.
-fn sweep_preview(
-    painter: &egui::Painter,
-    globe: &Globe,
-    band: &[(egui::Pos2, f32)],
-    color: egui::Color32,
-) {
-    let subtract = globe.stroke_mode() == Some(PolygonMode::Subtract);
-    let color = if subtract {
-        egui::Color32::from_gray(220)
-    } else {
-        color.to_opaque()
-    };
+/// do not get darker.
+fn sweep_preview(painter: &egui::Painter, band: &[(egui::Pos2, f32)], color: egui::Color32) {
+    let color = color.to_opaque();
     for w in band.windows(2) {
         let ((a, ra), (b, rb)) = (w[0], w[1]);
         painter.line_segment([a, b], egui::Stroke::new(ra + rb, color));
