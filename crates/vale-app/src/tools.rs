@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use vale_terrain::{FarSide, InletKind, Mode, TrenchMargin, TrenchSide};
+use vale_terrain::{DunePattern, FarSide, InletKind, Mode, TrenchMargin, TrenchSide};
 
 use crate::globe::Tool;
 use crate::globe::brush::{AreaPaint, BrushSettings, FLOW, SAVED_STRENGTH_M, SIZE_POINTS};
@@ -20,7 +20,7 @@ use crate::strip::{self, Pins};
 const TOOLS_FILE: &str = "tools.txt";
 
 /// The brush modes, with their names in the file.
-const MODES: [(Mode, &str); 31] = [
+const MODES: [(Mode, &str); 32] = [
     (Mode::Raise, "raise"),
     (Mode::Lower, "lower"),
     (Mode::Smooth, "smooth"),
@@ -51,6 +51,7 @@ const MODES: [(Mode, &str); 31] = [
     (Mode::Mountains, "mountains"),
     (Mode::Island, "island"),
     (Mode::Compress, "compress"),
+    (Mode::Desert, "desert"),
     (Mode::Coastline, "coastline"),
 ];
 
@@ -86,6 +87,14 @@ const TRENCH_FAR_SIDES: [(FarSide, &str); 2] = [
     (FarSide::Continent, "continent"),
 ];
 
+/// The patterns of the dunes of the Desert mode, with their names in the
+/// file.
+const DUNE_PATTERNS: [(DunePattern, &str); 3] = [
+    (DunePattern::Linear, "linear"),
+    (DunePattern::Transverse, "transverse"),
+    (DunePattern::Star, "star"),
+];
+
 /// The tools, with their names in the file.
 const TOOLS: [(Tool, &str); 10] = [
     (Tool::Pan, "navigate"),
@@ -110,7 +119,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 73] = [
+const FLOATS: [Field<f64>; 78] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -167,6 +176,11 @@ const FLOATS: [Field<f64>; 73] = [
     ("compress_target_m", |b| &mut b.compress_target_m),
     ("compress_curve", |b| &mut b.compress_curve),
     ("compress_feather_km", |b| &mut b.compress_feather_km),
+    ("desert_height_m", |b| &mut b.desert_height_m),
+    ("desert_spacing_km", |b| &mut b.desert_spacing_km),
+    ("desert_wind_deg", |b| &mut b.desert_wind_deg),
+    ("desert_bury", |b| &mut b.desert_bury),
+    ("desert_feather_km", |b| &mut b.desert_feather_km),
     ("plateau_height_m", |b| &mut b.plateau_height_m),
     ("plateau_age_myr", |b| &mut b.plateau_age_myr),
     ("trench_depth_m", |b| &mut b.trench_depth_m),
@@ -415,7 +429,9 @@ impl Tools {
             }
             (
                 PenSwitch::Eraser,
-                Choice::Brush(Mode::Mountains | Mode::Basin | Mode::Island | Mode::Compress),
+                Choice::Brush(
+                    Mode::Mountains | Mode::Basin | Mode::Island | Mode::Compress | Mode::Desert,
+                ),
             ) => {
                 brush.area_paint = match brush.area_paint {
                     AreaPaint::Subtract => AreaPaint::Add,
@@ -495,6 +511,9 @@ impl Tools {
         }
         if let Some(far_side) = name(&TRENCH_FAR_SIDES, brush.trench_far_side) {
             lines.push(format!("trench_far_side {far_side}"));
+        }
+        if let Some(pattern) = name(&DUNE_PATTERNS, brush.desert_pattern) {
+            lines.push(format!("desert_pattern {pattern}"));
         }
         lines.push(format!("scarp_steps {}", brush.scarp_steps));
         if let Some(kind) = name(&INLET_KINDS, brush.inlet_kind) {
@@ -585,6 +604,10 @@ impl Tools {
             value("trench_far_side").and_then(|n| TRENCH_FAR_SIDES.iter().find(|f| f.1 == n));
         if let Some(&(far_side, _)) = far_side {
             brush.trench_far_side = far_side;
+        }
+        let pattern = value("desert_pattern").and_then(|n| DUNE_PATTERNS.iter().find(|p| p.1 == n));
+        if let Some(&(pattern, _)) = pattern {
+            brush.desert_pattern = pattern;
         }
         match value("flatten_level") {
             Some("none") => brush.flatten_level = None,
@@ -848,9 +871,16 @@ mod tests {
         assert_eq!(globe.brush.coast_land_m, 100.0);
         assert_eq!(globe.brush.coast_sea_m, 400.0);
 
-        // The Mountains, Basin, Island, and Compress modes go between Add
-        // and Subtract, and River goes to Subtract.
-        for mode in [Mode::Mountains, Mode::Basin, Mode::Island, Mode::Compress] {
+        // The Mountains, Basin, Island, Compress, and Desert modes go between
+        // Add and Subtract, and River goes to Subtract.
+        let modes = [
+            Mode::Mountains,
+            Mode::Basin,
+            Mode::Island,
+            Mode::Compress,
+            Mode::Desert,
+        ];
+        for mode in modes {
             globe.choose(Choice::Brush(mode));
             globe.brush.area_paint = AreaPaint::Add;
             assert!(globe.switch(PenSwitch::Eraser));
@@ -939,6 +969,12 @@ mod tests {
         globe.brush.compress_target_m = 1500.0;
         globe.brush.compress_curve = 0.2;
         globe.brush.compress_feather_km = 80.0;
+        globe.brush.desert_pattern = DunePattern::Star;
+        globe.brush.desert_height_m = 300.0;
+        globe.brush.desert_spacing_km = 7.5;
+        globe.brush.desert_wind_deg = 90.0;
+        globe.brush.desert_bury = 0.25;
+        globe.brush.desert_feather_km = 60.0;
         globe.brush.mountains_height_m = 4500.0;
         globe.brush.mountains_plateau = 0.4;
         globe.brush.mountains_basins = 0.6;
@@ -1016,6 +1052,12 @@ mod tests {
         assert_eq!(next.brush.compress_target_m, 1500.0);
         assert_eq!(next.brush.compress_curve, 0.2);
         assert_eq!(next.brush.compress_feather_km, 80.0);
+        assert_eq!(next.brush.desert_pattern, DunePattern::Star);
+        assert_eq!(next.brush.desert_height_m, 300.0);
+        assert_eq!(next.brush.desert_spacing_km, 7.5);
+        assert_eq!(next.brush.desert_wind_deg, 90.0);
+        assert_eq!(next.brush.desert_bury, 0.25);
+        assert_eq!(next.brush.desert_feather_km, 60.0);
         assert_eq!(next.brush.mountains_height_m, 4500.0);
         assert_eq!(next.brush.mountains_plateau, 0.4);
         assert_eq!(next.brush.mountains_basins, 0.6);

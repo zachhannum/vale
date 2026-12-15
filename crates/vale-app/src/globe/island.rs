@@ -3,8 +3,8 @@
 //! no erosion while the pen paints. The island erodes when it is applied.
 
 use vale_terrain::{
-    Compress, CompressArea, FACES, Heightmap, Island, IslandArea, MountainArea, Mountains,
-    TexelRect,
+    Compress, CompressArea, Desert, DesertArea, FACES, Heightmap, Island, IslandArea, MountainArea,
+    Mountains, TexelRect,
 };
 
 use super::area::{AreaBrush, AreaWorker};
@@ -88,12 +88,62 @@ impl AreaBrush for Compress {
     }
 }
 
+impl AreaBrush for Desert {
+    type Area = DesertArea;
+
+    fn grow(area: DesertArea, ground: &Heightmap, _base: Option<&Desert>) -> Desert {
+        Desert::new(area, ground)
+    }
+
+    fn same_settings(a: &DesertArea, b: &DesertArea) -> bool {
+        let values = |d: &DesertArea| {
+            [
+                d.height_m,
+                d.spacing_km,
+                d.wind_deg,
+                d.bury,
+                d.feather_km,
+                d.world_km,
+            ]
+        };
+        values(a) == values(b) && (a.pattern, a.seed, a.limits) == (b.pattern, b.seed, b.limits)
+    }
+
+    fn with_rings(settings: &DesertArea, rings: &DesertArea) -> DesertArea {
+        DesertArea {
+            rings: rings.rings.clone(),
+            anchor: rings.anchor,
+            ..settings.clone()
+        }
+    }
+
+    /// Puts back the ground under the old area, and lays the sand sea.
+    fn lay(
+        &self,
+        work: &mut Heightmap,
+        old: Option<&Desert>,
+        _fresh: bool,
+        ground: &Heightmap,
+    ) -> [Option<TexelRect>; FACES] {
+        let mut rects = [None; FACES];
+        if let Some(old) = old {
+            rects = old.rects(work);
+            for (face, rect, data) in texels_of(ground, rects) {
+                work.store_rect(face, rect, &data);
+            }
+        }
+        joined(rects, work.desert(self, Some(ground)))
+    }
+}
+
 /// The relief of a painted area: the mountains of the Mountains mode, the
-/// island of the Island mode, or the lowered ground of the Compress mode.
+/// island of the Island mode, the lowered ground of the Compress mode, or
+/// the sand sea of the Desert mode.
 pub enum Relief {
     Mountains(Box<Mountains>),
     Island(Box<Island>),
     Compress(Box<Compress>),
+    Desert(Box<Desert>),
 }
 
 /// The area of a `Relief`, with the settings of its mode.
@@ -102,6 +152,7 @@ pub enum ReliefArea {
     Mountains(MountainArea),
     Island(IslandArea),
     Compress(CompressArea),
+    Desert(DesertArea),
 }
 
 impl AreaBrush for Relief {
@@ -118,6 +169,7 @@ impl AreaBrush for Relief {
             }
             ReliefArea::Island(area) => Relief::Island(Box::new(Island::new(area, ground))),
             ReliefArea::Compress(area) => Relief::Compress(Box::new(Compress::new(area, ground))),
+            ReliefArea::Desert(area) => Relief::Desert(Box::new(Desert::new(area, ground))),
         }
     }
 
@@ -131,6 +183,9 @@ impl AreaBrush for Relief {
             }
             (ReliefArea::Compress(a), ReliefArea::Compress(b)) => {
                 <Compress as AreaBrush>::same_settings(a, b)
+            }
+            (ReliefArea::Desert(a), ReliefArea::Desert(b)) => {
+                <Desert as AreaBrush>::same_settings(a, b)
             }
             _ => false,
         }
@@ -146,6 +201,9 @@ impl AreaBrush for Relief {
             }
             (ReliefArea::Compress(s), ReliefArea::Compress(r)) => {
                 ReliefArea::Compress(<Compress as AreaBrush>::with_rings(s, r))
+            }
+            (ReliefArea::Desert(s), ReliefArea::Desert(r)) => {
+                ReliefArea::Desert(<Desert as AreaBrush>::with_rings(s, r))
             }
             _ => rings.clone(),
         }
@@ -179,6 +237,13 @@ impl AreaBrush for Relief {
                     _ => None,
                 };
                 c.lay(work, old, fresh, ground)
+            }
+            Relief::Desert(d) => {
+                let old = match old {
+                    Some(Relief::Desert(o)) => Some(&**o),
+                    _ => None,
+                };
+                d.lay(work, old, fresh, ground)
             }
         }
     }

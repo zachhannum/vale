@@ -34,8 +34,8 @@ use vale_import::geojson;
 use vale_store::{RasterDisplay, RasterId};
 use vale_style::{Color, Stroke, StrokeKind};
 use vale_terrain::{
-    Bands, ChannelCut, ChannelMap, CoarseHeights, Elevation, FarSide, FlowMap, Limits, Mode, Rain,
-    StopLine, TrenchMargin, TrenchSide, WindowHeights, channel_map, window_channels,
+    Bands, ChannelCut, ChannelMap, CoarseHeights, DunePattern, Elevation, FarSide, FlowMap, Limits,
+    Mode, Rain, StopLine, TrenchMargin, TrenchSide, WindowHeights, channel_map, window_channels,
 };
 
 /// The sample world with its vector layers hidden, so that each place of the
@@ -7094,6 +7094,47 @@ fn the_brush_panel_has_the_compress_mode_and_its_sliders() {
     assert_eq!(h.state().globe.brush.compress_feather_km, 120.0);
 }
 
+#[test]
+fn the_brush_panel_has_the_desert_mode_and_its_settings() {
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Bury").next().is_none());
+    h.get_by_label("Desert").click();
+    h.run_steps(2);
+    assert_eq!(h.state().globe.brush.mode, Mode::Desert);
+    for name in [
+        "Radius",
+        "Height",
+        "Pattern",
+        "Linear",
+        "Transverse",
+        "Star",
+        "Spacing",
+        "Wind",
+        "Bury",
+        "Feather",
+        "Seed",
+        "Add",
+        "Subtract",
+        "Floor",
+        "Ceiling",
+    ] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
+    // The pressure sets the radius of the band, so the mode has no flow.
+    for name in ["Hardness", "Flow", "Strength", "Erosion", "Apply"] {
+        assert!(h.query_all_by_label(name).next().is_none(), "{name}");
+    }
+    h.get_by_label("Star").click();
+    h.run_steps(2);
+    assert_eq!(h.state().globe.brush.desert_pattern, DunePattern::Star);
+    set_slider(&mut h, "Bury", 25.0);
+    assert_eq!(h.state().globe.brush.desert_bury, 0.25);
+    set_slider(&mut h, "Feather", 120.0);
+    assert_eq!(h.state().globe.brush.desert_feather_km, 120.0);
+}
+
 /// A harness with an ocean ridge on the empty world, for the screenshots.
 /// The stroke is 8,000 km long with a bend, and the brush radius is 1,000
 /// km. `edit` changes the default brush.
@@ -12279,6 +12320,135 @@ fn a_change_of_the_settings_builds_the_held_compress_area_again() {
     let (mut h, _) = compress_harness();
     compress_stroke(&mut h, 2.0, 12.0);
     assert!(apply_mountains(&mut h) != direct);
+}
+
+/// A harness in the Desert mode over flat land at 300 m, with the levels of
+/// the land.
+fn desert_harness() -> (Harness<'static, AppState>, Vec<u16>) {
+    let mut state = state();
+    state.globe.set_face_size(BRUSH_FACE_SIZE);
+    state.add_height();
+    state.doc.project.world.seed = 7;
+    let globe = &mut state.globe;
+    let n = globe.map.face_size();
+    let land = Elevation::default().level(300.0);
+    for face in 0..6 {
+        for y in 0..n {
+            for x in 0..n {
+                globe.map.set(face, x, y, land);
+            }
+        }
+    }
+    globe.view = GlobeView::centered(0.0, 0.0);
+    globe.preview.graticule = false;
+    globe.tool = Tool::Brush;
+    globe.brush.mode = Mode::Desert;
+    let mut h = headless::ui_harness_on(state, (640.0, 480.0), 1.0, render_state());
+    h.set_render_every_step(true);
+    h.run_steps(3);
+    let land = all_levels(&h);
+    (h, land)
+}
+
+/// Paints a desert stroke from `from` to `to` degrees of longitude, and
+/// waits until its area is held with its last build.
+fn desert_stroke(h: &mut Harness<'static, AppState>, from: f64, to: f64) {
+    pen_line_of(h, mountains_samples(from, to), |_| {});
+    wait_held(h);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Desert));
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_held_desert_area_goes_into_the_heightmap_at_apply_as_one_undo_step() {
+    let _gpu = one_gpu_test();
+    let (mut h, raised) = desert_harness();
+    let image = canvas_image(&mut h);
+    desert_stroke(&mut h, 2.0, 12.0);
+    // The held area shows on the GPU only, with its outline.
+    let preview = h.state().globe.area_preview().expect("the area");
+    assert!(!preview.outline.is_empty() && preview.band.is_empty());
+    assert!(all_levels(&h) == raised);
+    assert!(canvas_image(&mut h).as_raw() != image.as_raw());
+    // A second stroke changes the held area.
+    desert_stroke(&mut h, 10.0, 18.0);
+    assert!(all_levels(&h) == raised);
+    let after = apply_mountains(&mut h);
+    assert!(after != raised);
+    assert!(h.state().globe.area_preview().is_none());
+
+    // One undo puts back the land.
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == raised);
+    assert!(canvas_image(&mut h).as_raw() == image.as_raw());
+    assert!(h.state_mut().globe.redo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == after);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn discard_puts_back_the_ground_of_a_held_desert_area_with_no_undo_step() {
+    let _gpu = one_gpu_test();
+    let (mut h, raised) = desert_harness();
+    let image = canvas_image(&mut h);
+    desert_stroke(&mut h, 2.0, 12.0);
+    desert_stroke(&mut h, 10.0, 18.0);
+    h.state_mut().globe.discard_held();
+    run_until_idle(&mut h);
+    assert!(h.state().globe.holding().is_none());
+    assert!(h.state().globe.area_preview().is_none());
+    assert!(all_levels(&h) == raised);
+    assert!(canvas_image(&mut h).as_raw() == image.as_raw());
+    assert!(!h.state().globe.can_undo());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_change_of_the_settings_builds_the_held_desert_area_again() {
+    let _gpu = one_gpu_test();
+    let change = |h: &mut Harness<'static, AppState>| {
+        let brush = &mut h.state_mut().globe.brush;
+        brush.desert_pattern = DunePattern::Transverse;
+        brush.desert_height_m = 300.0;
+        brush.desert_spacing_km = 8.0;
+        brush.desert_wind_deg = 90.0;
+        brush.desert_bury = 0.2;
+        brush.desert_feather_km = 60.0;
+    };
+    let (mut h, raised) = desert_harness();
+    desert_stroke(&mut h, 2.0, 12.0);
+    change(&mut h);
+    h.step();
+    assert!(h.state().globe.held_updating());
+    wait_held(&mut h);
+    assert!(all_levels(&h) == raised);
+    let rebuilt = apply_mountains(&mut h);
+    // One build with the new settings gives the same result.
+    drop(h);
+    let (mut h, _) = desert_harness();
+    change(&mut h);
+    desert_stroke(&mut h, 2.0, 12.0);
+    let direct = apply_mountains(&mut h);
+    assert!(rebuilt == direct);
+    drop(h);
+    let (mut h, _) = desert_harness();
+    desert_stroke(&mut h, 2.0, 12.0);
+    assert!(apply_mountains(&mut h) != direct);
+    // A change of the pattern alone builds the area again.
+    drop(h);
+    let (mut h, _) = desert_harness();
+    desert_stroke(&mut h, 2.0, 12.0);
+    h.state_mut().globe.brush.desert_pattern = DunePattern::Star;
+    h.step();
+    assert!(h.state().globe.held_updating());
+    wait_held(&mut h);
+    let star = apply_mountains(&mut h);
+    drop(h);
+    let (mut h, _) = desert_harness();
+    desert_stroke(&mut h, 2.0, 12.0);
+    assert!(apply_mountains(&mut h) != star);
 }
 
 /// Prints the times of a large held Compress area: the frames while the

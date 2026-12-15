@@ -15,7 +15,8 @@ use super::world_form::{self, WorldForm};
 use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panels};
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BASIN_RIVER_CUT, BRANCHING, CHANNEL_KM,
-    COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, EROSION, FLATTEN_RATE,
+    COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, DESERT_FEATHER_LIMITS,
+    DESERT_HEIGHT_LIMITS, DESERT_SPACING_LIMITS, DESERT_WIND_LIMITS, EROSION, FLATTEN_RATE,
     FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
     HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN,
     RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
@@ -244,13 +245,14 @@ pub const SCULPT_MODES: [(&str, Icon, Mode); 8] = [
     ("Noise", Icon::Noise, Mode::Noise),
 ];
 /// The modes of the Terrain cell, by section: land, erosion, and sea floor.
-pub const TERRAIN_MODES: [(&str, Icon, Mode); 23] = [
+pub const TERRAIN_MODES: [(&str, Icon, Mode); 24] = [
     (panels::MOUNTAINS, Icon::Mountains, Mode::Mountains),
     (panels::RANGE, Icon::Range, Mode::Range),
     ("Uplift", Icon::Uplift, Mode::Uplift),
     (panels::BASIN, Icon::Basin, Mode::Basin),
     (panels::ISLAND, Icon::Island, Mode::Island),
     (panels::COMPRESS, Icon::Compress, Mode::Compress),
+    (panels::DESERT, Icon::Desert, Mode::Desert),
     (panels::ISLAND_CHAIN, Icon::IslandChain, Mode::IslandChain),
     (panels::COASTLINE, Icon::Coastline, Mode::Coastline),
     (panels::SCARP, Icon::Scarp, Mode::Scarp),
@@ -277,9 +279,9 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 23] = [
 /// tooltip shows, the name of the control, the icon, and the modes in
 /// `TERRAIN_MODES`. Each section opens a submenu.
 pub const TERRAIN_SECTIONS: [Section; 3] = [
-    ("Land", "Land modes", Icon::Land, 0..9),
-    ("Erosion", "Erosion modes", Icon::Erosion, 9..16),
-    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 16..23),
+    ("Land", "Land modes", Icon::Land, 0..10),
+    ("Erosion", "Erosion modes", Icon::Erosion, 10..17),
+    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 17..24),
 ];
 /// A section of the flyout of a brush cell.
 pub type Section = (&'static str, &'static str, Icon, std::ops::Range<usize>);
@@ -1849,7 +1851,7 @@ pub(crate) fn strip_controls(
 fn area_paints(globe: &crate::globe::Globe) -> Option<&'static [(&'static str, Icon, AreaPaint)]> {
     match globe.brush.mode {
         _ if !globe.brushing() => None,
-        Mode::Mountains | Mode::Island | Mode::Compress => Some(&AREA_PAINTS[..2]),
+        Mode::Mountains | Mode::Island | Mode::Compress | Mode::Desert => Some(&AREA_PAINTS[..2]),
         Mode::Basin => Some(&AREA_PAINTS[..]),
         _ => None,
     }
@@ -3487,6 +3489,44 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             .default(defaults.compress_feather_km);
         apply(number.slider(ui, controls), &mut brush.compress_feather_km);
     }
+    if mode == Mode::Desert {
+        let brush = &mut state.globe.brush;
+        let defaults = BrushSettings::default();
+        let patterns = panels::DESERT_PATTERNS.iter();
+        let active = patterns.clone().position(|p| p.0 == brush.desert_pattern);
+        let choices = (
+            panels::DESERT_PATTERN,
+            &DESERT_PATTERN_LABELS[..],
+            &DESERT_PATTERN_NAMES[..],
+        );
+        if let Some(i) = widgets::segment_row(ui, controls, choices, active.unwrap_or(0)) {
+            brush.desert_pattern = panels::DESERT_PATTERNS[i].0;
+        }
+        let spacing = brush.desert_spacing_km;
+        let number = Number::new(DESERT_SPACING, spacing, DESERT_SPACING_LIMITS)
+            .label(panels::DESERT_SPACING)
+            .step(0.5)
+            .unit("km")
+            .default(defaults.desert_spacing_km);
+        apply(number.slider(ui, controls), &mut brush.desert_spacing_km);
+        let number = Number::new(DESERT_WIND, brush.desert_wind_deg, DESERT_WIND_LIMITS)
+            .label(panels::DESERT_WIND)
+            .step(5.0)
+            .unit("°")
+            .default(defaults.desert_wind_deg);
+        apply(number.slider(ui, controls), &mut brush.desert_wind_deg);
+        let number = percent(DESERT_BURY, brush.desert_bury)
+            .label(panels::DESERT_BURY)
+            .default(defaults.desert_bury);
+        apply(number.slider(ui, controls), &mut brush.desert_bury);
+        let feather = brush.desert_feather_km;
+        let number = Number::new(DESERT_FEATHER, feather, DESERT_FEATHER_LIMITS)
+            .label(panels::DESERT_FEATHER)
+            .unit("km")
+            .default(defaults.desert_feather_km);
+        apply(number.slider(ui, controls), &mut brush.desert_feather_km);
+        seed_stepper(ui, controls, &mut state.doc.project.world.seed);
+    }
     if mode == Mode::Island {
         let brush = &mut state.globe.brush;
         let number = percent(ISLAND_FIDELITY, brush.island_follow)
@@ -3827,6 +3867,12 @@ pub(super) fn brush_slider(
                     .step(50.0)
                     .default(defaults.compress_target_m);
                 set(number, &mut brush.compress_target_m);
+            }
+            Slider::Strength if mode == Mode::Desert => {
+                let number = meters(brush.desert_height_m, DESERT_HEIGHT_LIMITS)
+                    .step(10.0)
+                    .default(defaults.desert_height_m);
+                set(number, &mut brush.desert_height_m);
             }
             Slider::Strength if mode == Mode::Plateau => {
                 let number = meters(brush.plateau_height_m, brush.plateau_height_limits())
@@ -4241,6 +4287,23 @@ pub const ISLAND_FIDELITY: &str = "Brush island fidelity";
 /// target is the strength slider.
 pub const COMPRESS_CURVE: &str = "Brush compress curve";
 pub const COMPRESS_FEATHER: &str = "Brush compress feather";
+/// The choices of the pattern of the Desert mode, the names of their
+/// controls, and the names of its sliders. Its height is the strength
+/// slider.
+const DESERT_PATTERN_LABELS: [&str; 3] = [
+    panels::DESERT_PATTERNS[0].1,
+    panels::DESERT_PATTERNS[1].1,
+    panels::DESERT_PATTERNS[2].1,
+];
+pub const DESERT_PATTERN_NAMES: [&str; 3] = [
+    "Brush desert linear",
+    "Brush desert transverse",
+    "Brush desert star",
+];
+pub const DESERT_SPACING: &str = "Brush desert spacing";
+pub const DESERT_WIND: &str = "Brush desert wind";
+pub const DESERT_BURY: &str = "Brush desert bury";
+pub const DESERT_FEATHER: &str = "Brush desert feather";
 /// The names of the arc switch, the dip stepper, and the back-arc switch of
 /// the trench mode.
 pub const TRENCH_ARC: &str = "Brush arc";

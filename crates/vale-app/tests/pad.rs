@@ -44,7 +44,7 @@ use vale_app::ui::world_form::{CREATE, FormMode, NAME, NEW_WORLD, RADIUS_SLIDER,
 use vale_app::ui::{Action, AppState, FontTarget, Layout, RampApply, Workspace, draw, panels};
 use vale_app::world::{radius_fraction, three_significant};
 use vale_store::{GeometryKind, Hillshade, LayerKind, RasterDisplay, RasterId, Units, World};
-use vale_terrain::{Elevation, FarSide, Mode, Rain, TrenchMargin, TrenchSide};
+use vale_terrain::{DunePattern, Elevation, FarSide, Mode, Rain, TrenchMargin, TrenchSide};
 
 type Pad = Harness<'static, AppState>;
 
@@ -25933,6 +25933,95 @@ fn the_terrain_cell_has_the_compress_mode_and_its_target_curve_and_feather_slide
 }
 
 #[test]
+fn the_terrain_cell_has_the_desert_mode_and_its_pattern_and_sliders() {
+    use vale_app::strip::Slider;
+    use vale_app::ui::pad::icons::Icon;
+    use vale_app::ui::pad::{
+        DESERT_BURY, DESERT_FEATHER, DESERT_PATTERN_NAMES, DESERT_SPACING, DESERT_WIND,
+        slider_label,
+    };
+    let desert = (panels::DESERT, Icon::Desert, Mode::Desert);
+    assert!(ModeGroup::Terrain.modes().contains(&desert));
+    let land = ModeGroup::Terrain.sections()[0].3.clone();
+    assert!(ModeGroup::Terrain.modes()[land].contains(&desert));
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    assert!(row_of(&h, DESERT_SPACING).is_none());
+    choose_mode(&mut h, panels::DESERT);
+    let s = h.state();
+    assert_eq!(
+        (s.globe.tool, s.globe.brush.mode),
+        (Tool::Brush, Mode::Desert)
+    );
+    assert_eq!(s.pad.brush_faces[1], Some(("Desert", Icon::Desert)));
+    for row in [
+        "Brush size",
+        "Brush strength",
+        DESERT_SPACING,
+        DESERT_WIND,
+        DESERT_BURY,
+        DESERT_FEATHER,
+        "Brush seed",
+    ] {
+        assert!(row_of(&h, row).is_some(), "{row}");
+    }
+    for name in DESERT_PATTERN_NAMES {
+        assert!(control(&h, name).is_some(), "{name}");
+    }
+    for row in [
+        "Brush hardness",
+        "Brush flow",
+        "Brush erosion",
+        ISLAND_FIDELITY,
+        MOUNTAINS_PLATEAU,
+    ] {
+        assert!(row_of(&h, row).is_none(), "{row}");
+    }
+    assert_eq!(slider_label(Mode::Desert, Slider::Strength), "Height");
+    // Each segment chooses its pattern.
+    for (name, pattern) in DESERT_PATTERN_NAMES.into_iter().zip([
+        DunePattern::Linear,
+        DunePattern::Transverse,
+        DunePattern::Star,
+    ]) {
+        tap(&mut h, name);
+        assert_eq!(h.state().globe.brush.desert_pattern, pattern, "{name}");
+    }
+    // Each slider sets its setting, from the default to each end of its
+    // range.
+    let brush = |h: &Pad| {
+        let b = &h.state().globe.brush;
+        [
+            b.desert_height_m,
+            b.desert_spacing_km,
+            b.desert_wind_deg,
+            b.desert_bury,
+            b.desert_feather_km,
+        ]
+    };
+    assert_eq!(brush(&h), [150.0, 4.0, 225.0, 0.6, 30.0]);
+    let sliders = [
+        "Brush strength",
+        DESERT_SPACING,
+        DESERT_WIND,
+        DESERT_BURY,
+        DESERT_FEATHER,
+    ];
+    for name in sliders {
+        slide_to_end(&mut h, name, true);
+    }
+    assert_eq!(brush(&h), [500.0, 20.0, 359.0, 1.0, 500.0]);
+    for name in sliders {
+        slide_to_end(&mut h, name, false);
+    }
+    assert_eq!(brush(&h), [20.0, 1.0, 0.0, 0.0, 0.0]);
+    // Add and Subtract are in the area cell of the tool column.
+    assert!(control(&h, vale_app::ui::pad::AREA_PAINT).is_some());
+    check_controls(&h, "the Desert mode");
+    screenshot::save(&mut h, "pad-desert");
+}
+
+#[test]
 fn the_terrain_cell_has_the_coastline_mode_and_its_settings() {
     use vale_app::ui::pad::icons::Icon;
     use vale_app::ui::pad::{INLET_DEPTH, INLET_KIND_NAMES, INLET_REACH, INLET_WIDTH};
@@ -26069,6 +26158,7 @@ fn the_area_cell_chooses_the_area_paint_of_the_mountains_the_island_and_the_basi
             (Mode::Island, 2),
             (Mode::Mountains, 2),
             (Mode::Compress, 2),
+            (Mode::Desert, 2),
         ] {
             let what = format!("{size:?} {mode:?}");
             h.state_mut().globe.brush.mode = mode;

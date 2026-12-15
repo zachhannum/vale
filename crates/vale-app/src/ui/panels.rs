@@ -18,17 +18,18 @@ use super::{
     Action, AppState, LayerRef, SaveMark, Workspace, atlas, elevation, orient, pad, polygonize,
     select,
 };
-use vale_terrain::{FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin};
+use vale_terrain::{DunePattern, FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin};
 
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BASIN_RIVER_CUT, BRANCHING,
     CHANNEL_HELP, CHANNEL_KM, COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS,
-    COMPRESS_TARGET_LIMITS, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW,
-    HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
-    INLET_WIDTH_KM, NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM, RIDGE_HILLS,
-    RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP,
-    SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M,
-    TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
+    COMPRESS_TARGET_LIMITS, DESERT_BURY_LIMITS, DESERT_FEATHER_LIMITS, DESERT_HEIGHT_LIMITS,
+    DESERT_SPACING_LIMITS, DESERT_WIND_LIMITS, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM,
+    FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE,
+    HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN, OPACITY as BRUSH_OPACITY,
+    RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
+    SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
+    TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::sweep;
@@ -98,6 +99,20 @@ pub const COMPRESS: &str = "Compress";
 pub const COMPRESS_TARGET: &str = "Target";
 pub const COMPRESS_CURVE: &str = "Curve";
 pub const COMPRESS_FEATHER: &str = "Feather";
+/// The name of the desert mode of the brush, and of its settings, with the
+/// names of the patterns of the dunes.
+pub const DESERT: &str = "Desert";
+pub const DESERT_HEIGHT: &str = "Height";
+pub const DESERT_PATTERN: &str = "Pattern";
+pub const DESERT_PATTERNS: [(DunePattern, &str); 3] = [
+    (DunePattern::Linear, "Linear"),
+    (DunePattern::Transverse, "Transverse"),
+    (DunePattern::Star, "Star"),
+];
+pub const DESERT_SPACING: &str = "Spacing";
+pub const DESERT_WIND: &str = "Wind";
+pub const DESERT_BURY: &str = "Bury";
+pub const DESERT_FEATHER: &str = "Feather";
 /// The name of the coastline mode of the brush, and of its inlets.
 pub const COASTLINE: &str = "Coastline";
 pub const INLETS: &str = "Inlets";
@@ -178,7 +193,7 @@ pub const SNAP_DISTANCE: &str = "Snap distance";
 fn area_buttons(ui: &mut egui::Ui, globe: &mut Globe) {
     let paints = match globe.brush.mode {
         _ if !globe.brushing() => return,
-        Mode::Mountains | Mode::Island | Mode::Compress => &AREA_PAINTS[..2],
+        Mode::Mountains | Mode::Island | Mode::Compress | Mode::Desert => &AREA_PAINTS[..2],
         Mode::Basin => &AREA_PAINTS[..],
         _ => return,
     };
@@ -1599,6 +1614,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::Basin, BASIN),
             (Mode::Island, ISLAND),
             (Mode::Compress, COMPRESS),
+            (Mode::Desert, DESERT),
             (Mode::IslandChain, ISLAND_CHAIN),
             (Mode::Coastline, COASTLINE),
             (Mode::Scarp, SCARP),
@@ -1740,6 +1756,7 @@ pub(super) fn strength_name(mode: Mode) -> &'static str {
         | Mode::Island => "Height",
         Mode::Mountains => "Relief",
         Mode::Compress => COMPRESS_TARGET,
+        Mode::Desert => DESERT_HEIGHT,
         Mode::Trench => "Depth",
         Mode::Scarp => "Drop",
         _ => "Strength",
@@ -1792,12 +1809,13 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             | Mode::Mountains
             | Mode::Island
             | Mode::Compress
+            | Mode::Desert
     ) {
         number::slider("Hardness", &mut globe.brush.hardness, 0.0..=1.0).show(ui);
     }
     if !matches!(
         globe.brush.mode,
-        Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress
+        Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress | Mode::Desert
     ) {
         number::slider("Flow", &mut globe.brush.flow, FLOW).show(ui);
     }
@@ -2096,6 +2114,16 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                 .factor(scale)
                 .format(text)
                 .show(ui);
+        } else if brush.mode == Mode::Desert {
+            number::slider(
+                DESERT_HEIGHT,
+                &mut brush.desert_height_m,
+                DESERT_HEIGHT_LIMITS,
+            )
+            .step(10.0)
+            .factor(scale)
+            .format(text)
+            .show(ui);
         } else if brush.mode == Mode::Plateau {
             let limits = brush.plateau_height_limits();
             number::slider("Height", &mut brush.plateau_height_m, limits)
@@ -2207,6 +2235,33 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .suffix(" km")
             .show(ui);
     }
+    if globe.brush.mode == Mode::Desert {
+        let brush = &mut globe.brush;
+        ui.horizontal(|ui| {
+            ui.label(DESERT_PATTERN);
+            for (pattern, name) in DESERT_PATTERNS {
+                ui.selectable_value(&mut brush.desert_pattern, pattern, name);
+            }
+        });
+        let spacing = &mut brush.desert_spacing_km;
+        number::slider(DESERT_SPACING, spacing, DESERT_SPACING_LIMITS)
+            .step(0.5)
+            .decimals(1)
+            .suffix(" km")
+            .show(ui);
+        number::slider(DESERT_WIND, &mut brush.desert_wind_deg, DESERT_WIND_LIMITS)
+            .step(5.0)
+            .decimals(0)
+            .suffix("°")
+            .show(ui);
+        number::slider(DESERT_BURY, &mut brush.desert_bury, DESERT_BURY_LIMITS)
+            .percent()
+            .show(ui);
+        let feather = &mut brush.desert_feather_km;
+        number::slider(DESERT_FEATHER, feather, DESERT_FEATHER_LIMITS)
+            .suffix(" km")
+            .show(ui);
+    }
     if globe.brush.mode == Mode::Island {
         number::slider(ISLAND_FIDELITY, &mut globe.brush.island_follow, 0.0..=1.0)
             .percent()
@@ -2214,7 +2269,12 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     }
     if matches!(
         state.globe.brush.mode,
-        Mode::Seamounts | Mode::Plateau | Mode::Scarp | Mode::Mountains | Mode::Island
+        Mode::Seamounts
+            | Mode::Plateau
+            | Mode::Scarp
+            | Mode::Mountains
+            | Mode::Island
+            | Mode::Desert
     ) {
         seed(ui, state);
     }

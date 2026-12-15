@@ -15,6 +15,7 @@ mod basin_evolve;
 mod channel;
 mod compress;
 mod cube;
+mod desert;
 mod equirect;
 mod erode;
 mod flow;
@@ -68,6 +69,11 @@ pub use compress::{
 pub use cube::{
     DEFAULT_ELEV_MAX, DEFAULT_ELEV_MIN, ELEV_LIMIT, ELEV_MAX_LOWEST, ELEV_MIN_HIGHEST, Elevation,
     FACES, FaceSizeValues, face_dir, face_of, face_size_values, unwarp, warp,
+};
+pub use desert::{
+    DESERT_BURY, DESERT_BURY_RANGE, DESERT_FEATHER_KM, DESERT_FEATHER_KM_RANGE, DESERT_HEIGHT_M,
+    DESERT_HEIGHT_RANGE, DESERT_SPACING_KM, DESERT_SPACING_KM_RANGE, DESERT_WIND_DEG,
+    DESERT_WIND_RANGE, Desert, DesertArea, DunePattern,
 };
 pub use equirect::{Equirect, EquirectGrid, LonLatBounds};
 pub use erode::{ErodeBrush, ErodeGrid, ErodeStep, Erosion, OuterFlow};
