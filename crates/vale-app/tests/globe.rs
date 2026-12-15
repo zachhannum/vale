@@ -13176,3 +13176,55 @@ fn manual_area_band_while_the_pen_is_down() {
         }
     }
 }
+
+/// Saves a picture of an Add stroke and a Subtract stroke of the Polygon
+/// brush on a polygon layer, while the pen is down.
+#[test]
+#[ignore = "gpu"]
+fn manual_polygon_brush_band_while_the_pen_is_down() {
+    use vale_app::globe::combine::PolygonMode;
+    use vale_store::{Feature, Geometry, GeometryKind};
+    let _gpu = one_gpu_test();
+    for mode in [PolygonMode::Add, PolygonMode::Subtract] {
+        let mut doc = Document::sample();
+        let id = doc.add_layer(GeometryKind::Polygon);
+        for lon in [0.0, 45.0] {
+            let ring = vec![
+                [lon - 15.0, -15.0],
+                [lon + 15.0, -15.0],
+                [lon + 15.0, 15.0],
+                [lon - 15.0, 15.0],
+                [lon - 15.0, -15.0],
+            ];
+            let feature = Feature::new(Geometry::Polygons(vec![vec![ring]]), Default::default());
+            assert!(doc.project.add_feature(id, feature));
+        }
+        let mut state = AppState::new(doc).unwrap();
+        state.headless = true;
+        state.select(Some(LayerRef::Vector(id)));
+        let mut h = headless::ui_harness_on(state, (640.0, 480.0), 1.0, render_state());
+        h.set_render_every_step(true);
+        h.run_steps(3);
+        let globe = &mut h.state_mut().globe;
+        globe.view = GlobeView::centered(15.0, 0.0);
+        globe.tool = Tool::PolygonBrush;
+        h.run_steps(3);
+        h.get_by_label(&format!("{mode:?}")).click();
+        h.run_steps(3);
+        assert_eq!(h.state().globe.line.polygon_mode, mode);
+        h.state_mut().globe.line_down();
+        for i in 0..=60 {
+            let dir = lonlat_to_dir(5.0, -30.0 + f64::from(i) * 0.75);
+            let globe = &mut h.state_mut().globe;
+            let pos = globe.project(dir).unwrap();
+            globe.line_sample(pos, Some(dir), 1.0);
+            h.step();
+        }
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            h.step();
+        }
+        screenshot::save(&mut h, &format!("polygon-brush-down-{mode:?}"));
+        h.state_mut().globe.line_up();
+    }
+}

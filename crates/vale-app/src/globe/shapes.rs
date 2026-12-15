@@ -225,6 +225,8 @@ struct Source {
     address: usize,
     mask: Option<u64>,
     detail: usize,
+    /// The mask is an erase.
+    erase: bool,
 }
 
 impl Source {
@@ -234,7 +236,13 @@ impl Source {
             address: layer.features.as_ptr() as usize,
             mask: masked.map(|m| m.generation),
             detail: lod::key(detail),
+            erase: masked.is_some_and(|m| m.erase),
         }
+    }
+
+    /// The source with no mask, or with an erase.
+    fn erasable(self) -> bool {
+        self.mask.is_none() || self.erase
     }
 }
 
@@ -247,6 +255,8 @@ pub struct LayerShapes {
     views: Vec<(ViewKey, Vec<Option<OnScreen>>)>,
     /// The latest draw first.
     draws: Vec<(DrawKey, Vec<Out>)>,
+    /// The features with a part of the erase.
+    erased: Vec<usize>,
 }
 
 impl LayerShapes {
@@ -317,6 +327,7 @@ impl LayerShapes {
             features: Vec::new(),
             views: Vec::new(),
             draws: Vec::new(),
+            erased: Vec::new(),
         }
     }
 
@@ -334,16 +345,40 @@ impl LayerShapes {
             return false;
         }
         work.directions += 1;
-        self.source = source;
-        self.features = (layer.features.iter().enumerate())
-            .map(|(i, f)| {
-                let part = masked.and_then(|m| m.features.get(i)?.as_ref());
-                let geometry = lod::geometry(detail.map(Arc::as_ref), i, &f.geometry);
-                Feature::new(geometry, part)
-            })
+        let feature = |i: usize| {
+            let part = masked.and_then(|m| m.features.get(i)?.as_ref());
+            let geometry = lod::geometry(detail.map(Arc::as_ref), i, &layer.features[i].geometry);
+            Feature::new(geometry, part)
+        };
+        let erased: Vec<usize> = (masked.filter(|m| m.erase).into_iter())
+            .flat_map(|m| m.features.iter().enumerate())
+            .filter_map(|(i, f)| f.as_ref().map(|_| i))
             .collect();
-        self.views.clear();
+        let unmasked = |s: Source| Source {
+            mask: None,
+            erase: false,
+            ..s
+        };
+        // An erase changes only the features that it cuts, before and
+        // after.
+        let erase_only = self.features.len() == layer.features.len()
+            && unmasked(self.source) == unmasked(source)
+            && self.source.erasable()
+            && source.erasable();
+        self.source = source;
         self.draws.clear();
+        if erase_only {
+            for &i in self.erased.iter().chain(&erased) {
+                self.features[i] = feature(i);
+                for (_, screens) in &mut self.views {
+                    screens[i] = None;
+                }
+            }
+        } else {
+            self.features = (0..layer.features.len()).map(feature).collect();
+            self.views.clear();
+        }
+        self.erased = erased;
         true
     }
 }
@@ -361,7 +396,9 @@ impl ShapeCache {
         detail: Option<&Arc<Detail>>,
         whole: bool,
     ) -> (&mut LayerShapes, Option<&mut LayerShapes>, &mut Work) {
-        let cut_detail = detail.filter(|_| masked.is_none());
+        // The cut of a mask comes from the level of detail. An erase cuts
+        // only some features, and the others keep their level of detail.
+        let cut_detail = detail.filter(|_| masked.is_none_or(|m| m.erase));
         let source = Source::of(layer, masked.map(Arc::as_ref), cut_detail);
         let work = self.work.entry(layer.id).or_default();
         let kept = self.layers.entry(layer.id).or_insert_with(|| Kept {
@@ -369,7 +406,7 @@ impl ShapeCache {
             whole: None,
         });
         kept.shapes.update(layer, masked, cut_detail, work);
-        if whole && masked.is_some() {
+        if whole && masked.is_some_and(|m| !m.erase) {
             let whole = (kept.whole)
                 .get_or_insert_with(|| LayerShapes::new(Source::of(layer, None, detail)));
             if whole.update(layer, None, detail, work) {

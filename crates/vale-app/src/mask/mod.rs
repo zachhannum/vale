@@ -45,6 +45,28 @@ pub struct MaskedLayer {
     pub features: Vec<Option<MaskedFeature>>,
     /// A new number for each new cut.
     pub generation: u64,
+    /// The parts are the polygons that a Subtract stroke of the Polygon
+    /// brush cuts while the pen is down. A `None` feature draws whole, at
+    /// its level of detail.
+    pub erase: bool,
+}
+
+impl MaskedLayer {
+    /// The parts of the features of a layer of `count` features that an
+    /// erase cuts. The other features draw whole.
+    pub fn erased(count: usize, parts: Vec<(usize, MaskedFeature)>) -> MaskedLayer {
+        let mut features = vec![None; count];
+        for (i, part) in parts {
+            if let Some(f) = features.get_mut(i) {
+                *f = Some(part);
+            }
+        }
+        MaskedLayer {
+            features,
+            generation: next_generation(),
+            erase: true,
+        }
+    }
 }
 
 /// What a cut comes from.
@@ -106,6 +128,7 @@ impl MaskCache {
         let masked = Arc::new(MaskedLayer {
             features,
             generation: next_generation(),
+            erase: false,
         });
         let cuts = self.entries.entry(id).or_default();
         cuts.insert(0, (key, masked.clone()));

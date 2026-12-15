@@ -13,10 +13,15 @@
 
 use std::f64::consts::{FRAC_PI_4, PI, TAU};
 use std::ops::RangeInclusive;
+use std::sync::{Arc, mpsc};
 
 use vale_store::{Geometry, LonLat};
 
+use crate::mask::MaskedFeature;
+
+use super::combine::StrokeArea;
 use super::line::smooth;
+use super::mask::polygon_outlines;
 use super::math::{Mat3, V3, add, angle, cross, dot, length, normalize, scale};
 use super::polygon::{MIN_AREA, SAME, densify, dirs, overlay, signed_area, to_polygons_many};
 use super::snap::{PathVertex, distance_to_arc, project};
@@ -369,6 +374,129 @@ fn winding(ring: &[V3], p: V3, reference: V3) -> i32 {
     w
 }
 
+/// A Subtract stroke of the Polygon brush while the pen is down, with the
+/// polygons of its layer.
+pub struct Erase {
+    pub samples: Vec<V3>,
+    pub pressure: Vec<f32>,
+    /// The brush radius in points.
+    pub size: f32,
+    pub scale: f64,
+    pub smoothing: f64,
+    /// The index and the geometry of each polygon feature of the layer.
+    pub features: Arc<Vec<(usize, Geometry)>>,
+}
+
+impl Erase {
+    /// The index and the rest of each feature that the stroke cuts, as
+    /// `poll_line` cuts it at pen up. A feature that the stroke covers has
+    /// no polygons.
+    pub fn cut(&self) -> Vec<(usize, MaskedFeature)> {
+        let area = sweep(
+            &self.samples,
+            &self.pressure,
+            self.size,
+            self.scale,
+            self.smoothing,
+        )
+        .and_then(|sweep| StrokeArea::of_sweep(&sweep, self.scale));
+        let Some(area) = area else {
+            return Vec::new();
+        };
+        (self.features.iter())
+            .filter(|(_, g)| area.near(g))
+            .filter_map(|(i, g)| {
+                let polygons = match area.subtract(g)? {
+                    Some(Geometry::Polygons(polygons)) => polygons,
+                    _ => Vec::new(),
+                };
+                let lines = polygon_outlines(&polygons);
+                Some((*i, MaskedFeature { polygons, lines }))
+            })
+            .collect()
+    }
+}
+
+/// A result of the eraser: the number of its request and the cut features.
+type Erased = (u64, Vec<(usize, MaskedFeature)>);
+
+/// Cuts the polygons of a Subtract stroke on a thread, so a frame does not
+/// wait for them. One request at a time is out.
+pub struct Eraser {
+    jobs: Option<mpsc::Sender<(u64, Erase)>>,
+    done: mpsc::Sender<Erased>,
+    results: mpsc::Receiver<Erased>,
+    /// The number of the last request, and of the last result that arrived.
+    request: u64,
+    arrived: u64,
+    /// A request computes its result on the thread that asks.
+    pub sync: bool,
+}
+
+impl Default for Eraser {
+    fn default() -> Eraser {
+        let (done, results) = mpsc::channel();
+        Eraser {
+            jobs: None,
+            done,
+            results,
+            request: 0,
+            arrived: 0,
+            sync: false,
+        }
+    }
+}
+
+impl Eraser {
+    /// Asks for the cut of `erase`.
+    pub fn request(&mut self, erase: Erase) {
+        self.request += 1;
+        let id = self.request;
+        if self.sync {
+            let _ = self.done.send((id, erase.cut()));
+            return;
+        }
+        let jobs = self.jobs.get_or_insert_with(|| {
+            let (jobs, queue) = mpsc::channel::<(u64, Erase)>();
+            let done = self.done.clone();
+            std::thread::Builder::new()
+                .name("vale-erase".to_string())
+                .spawn(move || {
+                    while let Ok((id, erase)) = queue.recv() {
+                        let cut = tracing::info_span!("sweep.erase").in_scope(|| erase.cut());
+                        let _ = done.send((id, cut));
+                    }
+                })
+                .expect("the system can start a thread");
+            jobs
+        });
+        let _ = jobs.send((id, erase));
+    }
+
+    /// The cut of the last request, if it arrived after the last poll.
+    pub fn poll(&mut self) -> Option<Vec<(usize, MaskedFeature)>> {
+        let mut out = None;
+        while let Ok((id, cut)) = self.results.try_recv() {
+            if id == self.request {
+                self.arrived = id;
+                out = Some(cut);
+            }
+        }
+        out
+    }
+
+    /// True while the result of the last request has not arrived.
+    pub fn pending(&self) -> bool {
+        self.arrived != self.request
+    }
+
+    /// Drops the request that is out. Its result does not arrive.
+    pub fn cancel(&mut self) {
+        self.request += 1;
+        self.arrived = self.request;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +535,55 @@ mod tests {
         let p = sweep.polygons();
         assert_valid(&p);
         p
+    }
+
+    #[test]
+    fn the_eraser_cuts_the_band_out_of_the_polygons_that_it_crosses() {
+        let square = |lon: f64, half: f64| {
+            let (a, b) = (lon - half, lon + half);
+            Geometry::Polygons(vec![vec![vec![
+                [a, -half],
+                [b, -half],
+                [b, half],
+                [a, half],
+                [a, -half],
+            ]]])
+        };
+        let features = Arc::new(vec![(0, square(0.0, 5.0)), (2, square(30.0, 5.0))]);
+        let erase = |way: &[LonLat], size: f32| Erase {
+            samples: samples(way),
+            pressure: Vec::new(),
+            size,
+            scale: SCALE,
+            smoothing: SMOOTHING,
+            features: features.clone(),
+        };
+        let mut eraser = Eraser {
+            sync: true,
+            ..Eraser::default()
+        };
+        eraser.request(erase(&[[0.0, -8.0], [0.0, 8.0]], DEFAULT_SIZE));
+        let cut = eraser.poll().expect("a cut");
+        assert!(!eraser.pending());
+        assert!(eraser.poll().is_none());
+        assert_eq!(cut.len(), 1);
+        let (i, part) = &cut[0];
+        assert_eq!(*i, 0);
+        assert_valid(&part.polygons);
+        assert_eq!(part.polygons.len(), 2);
+        assert!(inside(&part.polygons, [-3.0, 0.0]));
+        assert!(inside(&part.polygons, [3.0, 0.0]));
+        assert!(!inside(&part.polygons, [0.0, 0.0]));
+        // The outlines go around the cut, and no part is in the band.
+        assert_eq!(part.lines.len(), 2);
+        let r = radius();
+        let points = part.lines.iter().flatten();
+        assert!(points.clone().all(|p| p[0].abs() > 0.9 * r));
+        assert!(points.clone().any(|p| p[0].abs() < 1.1 * r));
+        // A stroke that covers a polygon leaves nothing of it.
+        eraser.request(erase(&[[25.0, 0.0], [35.0, 0.0]], 60.0));
+        let cut = eraser.poll().expect("a cut");
+        assert_eq!(cut, vec![(2, MaskedFeature::default())]);
     }
 
     #[test]

@@ -3447,10 +3447,12 @@ impl Globe {
         })
     }
 
-    /// The stroke of the Polygon brush while the pen is down: each sample in
-    /// screen points, with the brush radius there in points.
+    /// The stroke of the Polygon brush in New or Add while the pen is down:
+    /// each sample in screen points, with the brush radius there in points.
+    /// A Subtract stroke shows only as the cut in the polygons.
     pub fn sweep_preview(&self) -> Option<Vec<(Pos2, f32)>> {
-        let stroke = self.line_stroke.as_ref().filter(|s| s.sweep)?;
+        let stroke =
+            (self.line_stroke.as_ref()).filter(|s| s.sweep && s.mode != PolygonMode::Subtract)?;
         let size = self.line.brush_size;
         Some(
             stroke
@@ -3460,6 +3462,14 @@ impl Globe {
                 .map(|(&p, &f)| (p, size * f))
                 .collect(),
         )
+    }
+
+    /// The samples, the pressure, and the scale of a Subtract stroke of the
+    /// Polygon brush while the pen is down.
+    pub fn erase_stroke(&self) -> Option<(&[V3], &[f32], f64)> {
+        let stroke =
+            (self.line_stroke.as_ref()).filter(|s| s.sweep && s.mode == PolygonMode::Subtract)?;
+        Some((&stroke.dirs, &stroke.pressure, stroke.scale))
     }
 
     /// The mode of the stroke while the pen is down.
@@ -7435,6 +7445,31 @@ mod tests {
         assert!(stroke.sweep);
         assert_eq!(stroke.pressure, vec![1.0, 0.5]);
         assert_eq!(stroke.mode, PolygonMode::Add);
+    }
+
+    #[test]
+    fn a_subtract_stroke_of_the_polygon_brush_shows_no_band() {
+        let mut globe = Globe {
+            rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0 / 0.45)),
+            view: GlobeView::centered(5.0, 0.0),
+            draw_layer: Some(LayerId(9)),
+            fillable: true,
+            tool: Tool::PolygonBrush,
+            ..Globe::default()
+        };
+        for (option, band) in [(false, true), (true, false)] {
+            globe.line_down();
+            globe.line_keys(false, option);
+            globe.line_sample(Pos2::new(10.0, 10.0), Some(lonlat_to_dir(5.0, 0.0)), 1.0);
+            globe.line_sample(Pos2::new(20.0, 10.0), Some(lonlat_to_dir(6.0, 0.0)), 0.5);
+            assert_eq!(globe.sweep_preview().is_some(), band);
+            assert_eq!(globe.erase_stroke().is_some(), !band);
+            if let Some((dirs, pressure, _)) = globe.erase_stroke() {
+                assert_eq!((dirs.len(), pressure), (2, &[1.0, 0.5][..]));
+            }
+            globe.line_up();
+            assert!(globe.erase_stroke().is_none());
+        }
     }
 
     #[test]
