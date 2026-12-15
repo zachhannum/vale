@@ -119,6 +119,8 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, panel: PanelId, rect: Rect,
         PanelId::Tool => pad_panel(&mut child, state, Panel::Brush, strip),
         PanelId::Attributes => attributes(&mut child, state, strip),
         PanelId::Table => super::table_dock::body(&mut child, state),
+        PanelId::Toolbox => pad_panel(&mut child, state, Panel::Toolbox, strip),
+        PanelId::Snap => pad_panel(&mut child, state, Panel::Snap, strip),
     }
 }
 
@@ -339,6 +341,7 @@ const GROUP_PAD: f32 = 12.0;
 fn grouped(state: &AppState, panel: PanelId) -> bool {
     match panel {
         PanelId::Layers => state.pad.layer.is_some() || state.pad.manage.page.is_some(),
+        PanelId::Toolbox => state.pad.toolbox.page.is_some(),
         PanelId::Pages | PanelId::Attributes | PanelId::Table => false,
         _ => true,
     }

@@ -1973,11 +1973,11 @@ fn cell_menus(
 /// The list of Merge, at the right of its cell: one row for each selected
 /// feature, the largest first. A tap on a row merges the selection into
 /// that feature. A touch outside the list closes it.
-fn merge_menu(
+pub(crate) fn merge_menu<'a>(
     ctx: &egui::Context,
     state: &mut AppState,
     controls: &mut Controls,
-    rects: &Rects,
+    room: impl Into<flyout::Room<'a>>,
     cell: Rect,
 ) {
     let choices = state.merge_choices();
@@ -1995,9 +1995,16 @@ fn merge_menu(
         })
         .map(|g| g.size().x)
         .fold(0.0, f32::max);
-    let screen = rects.screen.shrink(PAD);
     let width = (widest + 2.0 * widgets::BODY_PAD + 16.0).clamp(220.0, 360.0);
     let height = 2.0 * widgets::menu_inset().y + (choices.len() + 1) as f32 * widgets::panel_row();
+    let rects = match room.into() {
+        flyout::Room::Pad(rects) => rects,
+        flyout::Room::Desk(room) => {
+            let rect = room.beside(cell, vec2(width, height));
+            return merge_list(ctx, state, controls, rect, cell, choices, pressed);
+        }
+    };
+    let screen = rects.screen.shrink(PAD);
     // In the row layout, the list is above its cell.
     let rect = if rects.row {
         let height = height.min(cell.top() - 8.0 - rects.column_top);
@@ -2014,6 +2021,20 @@ fn merge_menu(
         Rect::from_min_size(pos2(x, top), vec2(width, height))
     };
     let rect = geometry::off_fold(rect, cell, rects.fold, screen);
+    merge_list(ctx, state, controls, rect, cell, choices, pressed);
+}
+
+/// The list of Merge at `rect`. A press outside the list and its cell
+/// closes it.
+fn merge_list(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    controls: &mut Controls,
+    rect: Rect,
+    cell: Rect,
+    choices: Vec<(vale_store::Uuid, String)>,
+    pressed: Option<egui::Pos2>,
+) {
     if choices.is_empty() || pressed.is_some_and(|p| !rect.contains(p) && !cell.contains(p)) {
         state.merging = false;
         return;
@@ -2190,14 +2211,45 @@ fn snap_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     let cell = widgets::tool_cell_with(ui, controls, SNAP, SNAP, Icon::Magnet, on, true, false);
     match flyout::press(ui, &mut state.pad.flyouts, &cell, SNAP) {
         flyout::Press::Tap => state.globe.snap.on = !on,
-        flyout::Press::Long => state.pad.open(Panel::Snap),
+        flyout::Press::Long => open_panel(state, Panel::Snap),
         flyout::Press::None => {}
+    }
+    if cell.secondary_clicked() {
+        open_panel(state, Panel::Snap);
     }
 }
 
-/// The Brush button of a card of cells, which opens the Brush panel.
+/// The panel of the desktop layout that shows `panel` of the iPad layout.
+fn desk_panel(panel: Panel) -> Option<crate::ui::desk::docks::PanelId> {
+    use crate::ui::desk::docks::PanelId;
+    match panel {
+        Panel::Brush => Some(PanelId::Tool),
+        Panel::Snap => Some(PanelId::Snap),
+        Panel::Toolbox => Some(PanelId::Toolbox),
+        _ => None,
+    }
+}
+
+/// Opens `panel` in the dock of the layout.
+fn open_panel(state: &mut AppState, panel: Panel) {
+    match (state.layout, desk_panel(panel)) {
+        (crate::ui::Layout::Desktop, Some(id)) => crate::ui::desk::docks::open(state, id),
+        _ => state.pad.open(panel),
+    }
+}
+
+/// True if the dock of the layout shows `panel`.
+fn panel_shown(state: &AppState, panel: Panel) -> bool {
+    match (state.layout, desk_panel(panel)) {
+        (crate::ui::Layout::Desktop, Some(id)) => crate::ui::desk::docks::visible(state, id),
+        _ => state.pad.is_open(panel),
+    }
+}
+
+/// The Brush button of a card of cells, which opens the Brush panel. On
+/// the desktop, it opens the Tool panel.
 fn brush_button(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
-    let open = state.pad.is_open(Panel::Brush);
+    let open = panel_shown(state, Panel::Brush);
     let button = widgets::tool_cell(
         ui,
         controls,
@@ -2208,7 +2260,10 @@ fn brush_button(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls
         true,
     );
     if button.clicked() {
-        state.pad.toggle(Panel::Brush);
+        match state.layout {
+            crate::ui::Layout::Desktop => open_panel(state, Panel::Brush),
+            _ => state.pad.toggle(Panel::Brush),
+        }
     }
 }
 
@@ -2892,6 +2947,8 @@ pub const NO_SETTINGS: &str = "This tool has no settings.";
 /// The hint of the Brush panel for a tool whose only settings are in the
 /// Snap panel.
 pub const SNAP_HINT: &str = "Touch and hold Snap to change snap settings.";
+/// The hint of the Tool panel of the desktop layout for the same tools.
+pub const SNAP_HINT_DESK: &str = "Right-click Snap to change snap settings.";
 /// The hint of the Snap panel with no active layer, or with an image layer.
 pub const NO_SNAP_LAYER: &str = "Select a layer to choose snap targets.";
 /// The hint of the Snap panel in the Atlas workspace.
@@ -3181,7 +3238,11 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             return;
         }
         if !(stroke || vertexing) {
-            muted(ui, SNAP_HINT);
+            let hint = match state.layout {
+                crate::ui::Layout::Desktop => SNAP_HINT_DESK,
+                _ => SNAP_HINT,
+            };
+            muted(ui, hint);
         }
         if line {
             let on = &mut state.globe.line.reshape;
@@ -4838,10 +4899,16 @@ const PEAK_PILL: f32 = 40.0;
 /// trench also has the Flip side button. An open panel pushes
 /// the card to its right. On a narrow screen, the card leaves out the text
 /// of the state, and the buttons get narrower.
-fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
+pub(crate) fn held_card<'a>(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    controls: &mut Controls,
+    room: impl Into<flyout::Room<'a>>,
+) {
+    let room = room.into();
     let globe = &state.globe;
     if globe.holding().is_none() {
-        return finish_card(ctx, state, controls, rects);
+        return finish_card(ctx, state, controls, room);
     }
     // The stroke follows the settings.
     let spinner = globe.held_updating();
@@ -4863,16 +4930,21 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     });
     let mut slot = HELD_STATE.max(lead + text_width.ceil() + 2.0 * BODY_PAD);
     let count = buttons.len() as f32;
-    let room = rects.screen.width() - 2.0 * geometry::GAP;
+    let room_width = match room {
+        flyout::Room::Pad(rects) => rects.screen.width() - 2.0 * geometry::GAP,
+        flyout::Room::Desk(room) => room.area.width(),
+    };
     let width = |slot: f32, button: f32| slot + count * button + (count + 1.0) * PAD;
     let mut text = Some(text);
-    if width(slot, HELD_BUTTON) > room {
+    if width(slot, HELD_BUTTON) > room_width {
         text = None;
         slot = if spinner { lead + BODY_PAD } else { 0.0 };
     }
-    let button = HELD_BUTTON.min((room - width(slot, 0.0)) / count).floor();
+    let button = HELD_BUTTON
+        .min((room_width - width(slot, 0.0)) / count)
+        .floor();
     let size = vec2(width(slot, button), panel_row() + 2.0 * PAD);
-    let rect = canvas_card_rect(state, rects, size);
+    let rect = canvas_card_rect(state, room, size);
     let mut clicked = None;
     // The card grows from the place where the pen left the canvas.
     let hold = ctx
@@ -4951,7 +5023,11 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
 
 /// The place of a card of size `size` at the bottom of the canvas, above the
 /// readout. An open panel pushes the card to its right.
-fn canvas_card_rect(state: &AppState, rects: &Rects, size: Vec2) -> Rect {
+fn canvas_card_rect(state: &AppState, room: flyout::Room, size: Vec2) -> Rect {
+    let rects = match room {
+        flyout::Room::Pad(rects) => rects,
+        flyout::Room::Desk(room) => return room.card(size),
+    };
     let mut bottom = rects.screen.bottom() - rects.bands.bottom - geometry::GAP;
     for top in [rects.readout, rects.sheet, rects.bar]
         .into_iter()
@@ -4976,7 +5052,12 @@ const FINISH_BAR: f32 = 96.0;
 /// the card of a held stroke: a spinner and the state, the progress bar of
 /// a line that goes to the GPU, and the Cancel button of a stroke that can
 /// stop.
-fn finish_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
+fn finish_card(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    controls: &mut Controls,
+    room: flyout::Room,
+) {
     let Some(finish) = state.globe.finishing() else {
         return;
     };
@@ -5002,7 +5083,7 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
         lead + text_width + bar + 2.0 * BODY_PAD + button,
         panel_row() + 2.0 * PAD,
     );
-    let rect = canvas_card_rect(state, rects, size);
+    let rect = canvas_card_rect(state, room, size);
     let hold = ctx
         .input(|i| i.pointer.latest_pos())
         .unwrap_or(rect.center_top());
@@ -5363,7 +5444,12 @@ fn vector_flyout(
 }
 
 /// The flyout of the area paint of the brush.
-fn area_flyout(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
+pub(crate) fn area_flyout<'a>(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    controls: &mut Controls,
+    rects: impl Into<flyout::Room<'a>>,
+) {
     let Some(paints) = area_paints(&state.globe) else {
         state.pad.flyouts.open = None;
         return;
@@ -5381,11 +5467,11 @@ fn area_flyout(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
 }
 
 /// The flyout of the modes of the polygon tool.
-fn polygon_flyout(
+pub(crate) fn polygon_flyout<'a>(
     ctx: &egui::Context,
     state: &mut AppState,
     controls: &mut Controls,
-    rects: &Rects,
+    rects: impl Into<flyout::Room<'a>>,
 ) {
     let choices = POLYGON_MODES.map(|(name, icon, _)| Choice::new(name, icon, true));
     let current = POLYGON_MODES
