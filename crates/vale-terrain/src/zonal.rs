@@ -7,8 +7,9 @@
 use std::f64::consts::FRAC_PI_2;
 
 use crate::cube::{FACES, face_dir, face_of, unwarp, warp};
+use crate::equirect::{LonLatBounds, lon_margin, wrap_lon};
 use crate::heightmap::{Heightmap, TILE_SIZE, TexelRect};
-use crate::math::{V3, add, angle, dot, lonlat_to_dir, normalize, scale};
+use crate::math::{V3, add, angle, dir_to_lonlat, dot, lonlat_to_dir, normalize, scale};
 
 /// The values of a heightmap under a feature.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -321,6 +322,178 @@ pub fn level_areas(map: &Heightmap, bins: usize, most_face: usize) -> Vec<f64> {
     areas
 }
 
+impl Heightmap {
+    /// The lowest and the highest level of an equirectangular export of the
+    /// bounds. The range holds each texel that a bilinear sample of a pixel
+    /// in the bounds can read, so it can be a little wider than the export.
+    pub fn level_range_in(&self, bounds: &LonLatBounds) -> (u16, u16) {
+        let n = self.face_size();
+        let tile = self.tile_size();
+        let per_side = n.div_ceil(tile);
+        let world = bounds.is_world();
+        // The largest angle between two texel centers side by side, in
+        // degrees. The 4 texels of a bilinear sample are at most one texel
+        // diagonal from it.
+        let texel = 90.0 / n as f64;
+        let margin = 1.5 * texel;
+        // The step between the border texels that make the box of a tile.
+        let stride = (tile / 16).max(1);
+        let (mut lo, mut hi) = (u16::MAX, u16::MIN);
+        let mut has_base = false;
+        for index in 0..FACES * per_side * per_side {
+            let data = self.tile(index);
+            if data.is_none() && has_base {
+                continue;
+            }
+            let (face, column, row) = self.tile_key(index);
+            let rect = TexelRect {
+                x0: column * tile,
+                y0: row * tile,
+                x1: ((column + 1) * tile).min(n),
+                y1: ((row + 1) * tile).min(n),
+            };
+            let overlap = if world {
+                Overlap::All
+            } else {
+                self.tile_box(face, rect, stride)
+                    .widened(margin + stride as f64 * texel)
+                    .overlap(bounds)
+            };
+            let Some(levels) = data else {
+                has_base |= overlap != Overlap::Out;
+                continue;
+            };
+            if overlap == Overlap::Out {
+                continue;
+            }
+            for y in rect.y0..rect.y1 {
+                for x in rect.x0..rect.x1 {
+                    if overlap == Overlap::Part {
+                        let (lon, lat) = dir_to_lonlat(self.texel_dir(face, x, y));
+                        if !bounds.contains(lon, lat, margin) {
+                            continue;
+                        }
+                    }
+                    let level = levels[(y - rect.y0) * tile + x - rect.x0];
+                    lo = lo.min(level);
+                    hi = hi.max(level);
+                }
+            }
+        }
+        if has_base || lo > hi {
+            lo = lo.min(self.base());
+            hi = hi.max(self.base());
+        }
+        (lo, hi)
+    }
+
+    /// The longitudes and the latitudes of the border texels of a tile.
+    fn tile_box(&self, face: usize, rect: TexelRect, stride: usize) -> LonLatBox {
+        // The indices from `a` to `b` by `stride`, with `b` last.
+        let steps = |a: usize, b: usize| (a..b).step_by(stride).chain([b]).collect::<Vec<_>>();
+        let (xs, ys) = (steps(rect.x0, rect.x1 - 1), steps(rect.y0, rect.y1 - 1));
+        // The border as one loop.
+        let mut border: Vec<(usize, usize)> = Vec::new();
+        border.extend(xs.iter().map(|&x| (x, rect.y0)));
+        border.extend(ys.iter().map(|&y| (rect.x1 - 1, y)));
+        border.extend(xs.iter().rev().map(|&x| (x, rect.y1 - 1)));
+        border.extend(ys.iter().rev().map(|&y| (rect.x0, y)));
+        let points: Vec<(f64, f64)> = border
+            .into_iter()
+            .map(|(x, y)| dir_to_lonlat(self.texel_dir(face, x, y)))
+            .collect();
+        let start = points[0].0;
+        let (mut lat0, mut lat1) = (f64::MAX, f64::MIN);
+        let (mut lon0, mut lon1, mut last) = (0.0f64, 0.0f64, 0.0);
+        for (lon, lat) in points {
+            lat0 = lat0.min(lat);
+            lat1 = lat1.max(lat);
+            // The longitude from the first point, unwrapped along the loop.
+            last += wrap_lon(lon - start - last);
+            lon0 = lon0.min(last);
+            lon1 = lon1.max(last);
+        }
+        // A tile that holds a pole has each longitude.
+        let half = self.face_size() as f64 / 2.0;
+        let holds = |a: usize, b: usize| (a as f64..=b as f64).contains(&half);
+        let pole = face >= 4 && holds(rect.x0, rect.x1) && holds(rect.y0, rect.y1);
+        if pole {
+            if face == 4 {
+                lat1 = 90.0;
+            } else {
+                lat0 = -90.0;
+            }
+        }
+        LonLatBox {
+            lat0,
+            lat1,
+            lon: (!pole).then_some((start + lon0, start + lon1)),
+        }
+    }
+}
+
+/// How a box meets a `LonLatBounds`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Overlap {
+    Out,
+    Part,
+    All,
+}
+
+/// A box of longitude and latitude in degrees.
+struct LonLatBox {
+    lat0: f64,
+    lat1: f64,
+    /// The west and the east longitude, with the east past the west. `None`:
+    /// each longitude.
+    lon: Option<(f64, f64)>,
+}
+
+impl LonLatBox {
+    /// The box with each side moved out by `margin` degrees on the sphere.
+    fn widened(self, margin: f64) -> LonLatBox {
+        let edge = self.lat0.abs().max(self.lat1.abs());
+        let lon = self.lon.and_then(|(west, east)| {
+            let more = lon_margin(edge, margin)?;
+            (east - west + 2.0 * more < 360.0).then_some((west - more, east + more))
+        });
+        LonLatBox {
+            lat0: self.lat0 - margin,
+            lat1: self.lat1 + margin,
+            lon,
+        }
+    }
+
+    fn overlap(&self, b: &LonLatBounds) -> Overlap {
+        if self.lat1 < b.south || self.lat0 > b.north {
+            return Overlap::Out;
+        }
+        let lat_inside = self.lat0 >= b.south && self.lat1 <= b.north;
+        let Some((west, east)) = self.lon else {
+            let all = lat_inside && b.lon_span() >= 360.0;
+            return if all { Overlap::All } else { Overlap::Part };
+        };
+        let shift = wrap_lon(west) - west;
+        let (west, east) = (west + shift, east + shift);
+        let turns = [-360.0, 0.0, 360.0];
+        if !turns
+            .iter()
+            .any(|t| west + t <= b.east && east + t >= b.west)
+        {
+            return Overlap::Out;
+        }
+        let lon_inside = b.lon_span() >= 360.0
+            || turns
+                .iter()
+                .any(|t| west + t >= b.west && east + t <= b.east);
+        if lat_inside && lon_inside {
+            Overlap::All
+        } else {
+            Overlap::Part
+        }
+    }
+}
+
 /// The solid angle of the rectangle from `u0` to `u1` and from `v0` to `v1`
 /// in flat coordinates on a cube face.
 fn rect_solid_angle(u0: f64, u1: f64, v0: f64, v1: f64) -> f64 {
@@ -452,6 +625,7 @@ mod tests {
     use std::f64::consts::PI;
 
     use super::*;
+    use crate::equirect::EquirectGrid;
 
     /// The sum of the areas of the bins from `bin` on.
     fn from(areas: &[f64], bin: usize) -> f64 {
@@ -509,5 +683,91 @@ mod tests {
         assert!((reduced.iter().sum::<f64>() / (4.0 * PI) - 1.0).abs() < 1e-9);
         assert!((from(&full, 2048) / PI - 1.0).abs() < 0.01);
         assert!((from(&reduced, 2048) / from(&full, 2048) - 1.0).abs() < 0.03);
+    }
+
+    /// Sets the texel at a point.
+    fn set_at(map: &mut Heightmap, lon: f64, lat: f64, level: u16) {
+        let n = map.face_size() as f64;
+        let (face, a, b) = face_of(lonlat_to_dir(lon, lat));
+        let index = |a: f64| (((warp(a) + 1.0) * 0.5 * n) as usize).min(n as usize - 1);
+        map.set(face, index(a), index(b), level);
+    }
+
+    fn region(west: f64, east: f64, south: f64, north: f64) -> LonLatBounds {
+        LonLatBounds {
+            west,
+            east,
+            south,
+            north,
+        }
+    }
+
+    #[test]
+    fn the_level_range_of_the_world_has_the_base_of_empty_tiles() {
+        let mut map = Heightmap::with_tile_size(64, 16, 1000);
+        set_at(&mut map, 30.0, 20.0, 5000);
+        set_at(&mut map, -120.0, -60.0, 3000);
+        assert_eq!(map.level_range_in(&LonLatBounds::WORLD), (1000, 5000));
+
+        // With memory in each tile, the base is not in the range.
+        for face in 0..FACES {
+            map.store_face(face, &vec![3000; 64 * 64]);
+        }
+        set_at(&mut map, 30.0, 20.0, 5000);
+        assert_eq!(map.level_range_in(&LonLatBounds::WORLD), (3000, 5000));
+
+        let flat = Heightmap::with_tile_size(64, 16, 777);
+        assert_eq!(flat.level_range_in(&LonLatBounds::WORLD), (777, 777));
+    }
+
+    #[test]
+    fn the_level_range_of_a_region_leaves_out_a_peak_outside_it() {
+        let mut map = Heightmap::with_tile_size(64, 16, 1000);
+        set_at(&mut map, 0.0, 0.0, 60000);
+        set_at(&mut map, 90.0, 0.0, 2000);
+        let east = region(80.0, 100.0, -10.0, 10.0);
+        assert_eq!(map.level_range_in(&east), (1000, 2000));
+        // The texel of the peak is in the same tile as texels of the region.
+        assert_eq!(
+            map.level_range_in(&region(5.0, 30.0, -10.0, 10.0)),
+            (1000, 1000)
+        );
+        assert_eq!(
+            map.level_range_in(&region(-10.0, 100.0, -10.0, 10.0)),
+            (1000, 60000)
+        );
+        // Across longitude 180.
+        set_at(&mut map, 179.0, 0.0, 7000);
+        let across = LonLatBounds::from_degrees(175.0, -175.0, -5.0, 5.0);
+        assert_eq!(map.level_range_in(&across), (1000, 7000));
+
+        // The range holds each level of the export.
+        for face in 0..FACES {
+            let levels: Vec<u16> = (0..64 * 64).map(|i| (i * 7 % 9000) as u16).collect();
+            map.store_face(face, &levels);
+        }
+        for bounds in [east, across, region(-60.0, -20.0, 30.0, 85.0)] {
+            let (lo, hi) = map.level_range_in(&bounds);
+            let (width, height) = EquirectGrid::native_size(64, bounds);
+            let grid = EquirectGrid::of_bounds(width, height, bounds);
+            let mut out = vec![0; width];
+            for row in 0..height {
+                map.equirect_row(&grid, row, &mut out);
+                assert!(out.iter().all(|l| (lo..=hi).contains(l)), "{bounds:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_level_range_of_a_polar_region_has_each_longitude() {
+        let mut map = Heightmap::with_tile_size(64, 16, 1000);
+        set_at(&mut map, 137.0, 85.0, 4000);
+        set_at(&mut map, -40.0, 88.0, 500);
+        set_at(&mut map, 0.0, 60.0, 9000);
+        set_at(&mut map, 0.0, -85.0, 8000);
+        let arctic = region(-180.0, 180.0, 80.0, 90.0);
+        assert_eq!(map.level_range_in(&arctic), (500, 4000));
+        let antarctic = region(-180.0, 180.0, -90.0, -80.0);
+        assert_eq!(map.level_range_in(&antarctic), (1000, 8000));
     }
 }
