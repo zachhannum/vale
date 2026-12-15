@@ -4685,15 +4685,13 @@ fn import_row(
     note_text(ui, progress, &mut state.import_note, layer);
 }
 
-/// The row that exports the raster layer `layer` of the panel, and the text
-/// of the export below it.
+/// The row that opens the export form of the raster layer `layer` of the
+/// panel. The form shows the progress, and the status shows the result.
 fn export_row(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, layer: RasterId) {
     let enabled = state.can_export();
     if widgets::text_row(ui, controls, EXPORT_LAYER, 0.0, false, enabled).clicked() {
         state.open_raster_export(layer);
     }
-    let progress = state.globe.export_progress();
-    note_text(ui, progress, &mut state.export_note, Some(layer));
 }
 
 /// The panel of a raster layer: its name, the unit of a layer that is not a

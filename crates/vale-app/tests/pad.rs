@@ -2490,38 +2490,30 @@ fn the_layer_export_form_remembers_the_settings_of_each_layer() {
 }
 
 #[test]
-fn the_height_panel_shows_the_note_of_an_export_below_the_row() {
+fn the_height_panel_shows_no_text_of_an_export() {
     let dir = tempfile::tempdir().unwrap();
     for size in BOARDS {
         let mut h = height_pad(size);
         let path = dir.path().join("Terra.tif");
         h.state_mut().run_action(Action::ExportHeightmap(path));
         h.run_steps(3);
-        assert!(!h.state().export_note.as_ref().unwrap().warning);
-        let note = h.get_by_label("Exported Terra.tif (256 × 128)").rect();
-        let row = control(&h, EXPORT_LAYER).unwrap();
-        assert!(note.top() >= row.bottom() - 0.5, "{size:?}: {note:?}");
-        assert!(note.left() >= row.left() && note.right() <= row.right() + 0.5);
-        check_controls(&h, &format!("{size:?} with the note"));
+        assert_eq!(h.state().status, "Exported Terra.tif (256 × 128)");
+        assert!(h.query_by_label_contains("Exported").is_none(), "{size:?}");
+        check_controls(&h, &format!("{size:?} after an export"));
 
         // A folder is in the place of the file.
         let path = dir.path().to_path_buf();
         h.state_mut().run_action(Action::ExportHeightmap(path));
         h.run_steps(3);
-        assert!(h.state().export_note.as_ref().unwrap().warning);
-        assert!(h.query_by_label_contains("Exported").is_none());
-        assert!(h.query_by_label_contains("cannot write").is_some());
-        // The panel grows with the text, or it scrolls.
-        let card = panel(&h, Panel::Layers).unwrap();
-        let screen = h.state().pad.rects.unwrap().screen;
-        assert!(screen.contains_rect(card), "{size:?}: {card:?}");
+        assert!(h.state().status.contains("cannot write"), "{size:?}");
+        assert!(h.query_by_label_contains("cannot write").is_none());
     }
 }
 
 /// A named pipe holds the worker until the test opens the pipe.
 #[cfg(unix)]
 #[test]
-fn the_export_row_is_off_and_shows_the_progress_while_an_export_runs() {
+fn the_export_row_is_off_while_an_export_runs() {
     let dir = tempfile::tempdir().unwrap();
     let pipe = dir.path().join("Terra.tif");
     let made = std::process::Command::new("mkfifo").arg(&pipe).status();
@@ -2536,9 +2528,8 @@ fn the_export_row_is_off_and_shows_the_progress_while_an_export_runs() {
     assert!(control(&h, EXPORT_LAYER).is_none());
     // The brush and the import stay on.
     assert!(control(&h, IMPORT_HEIGHTMAP).is_some());
-    let progress = h.get_by_label("Exporting Terra.tif: 0%").rect();
-    let import = control(&h, IMPORT_HEIGHTMAP).unwrap();
-    assert!(progress.top() >= import.bottom() + 40.0, "{progress:?}");
+    // The form shows the progress, and the panel does not.
+    assert!(h.query_by_label_contains("Exporting").is_none());
 
     // The worker cannot write a GeoTIFF to a pipe, so the export fails.
     drop(std::fs::File::open(&pipe).unwrap());
@@ -2549,7 +2540,6 @@ fn the_export_row_is_off_and_shows_the_progress_while_an_export_runs() {
     }
     h.run_steps(2);
     assert!(control(&h, EXPORT_LAYER).is_some());
-    assert!(h.query_by_label_contains("Exporting").is_none());
     assert!(h.state().export_note.is_some());
 }
 
