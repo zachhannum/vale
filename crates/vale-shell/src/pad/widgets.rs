@@ -291,15 +291,44 @@ pub fn hit(
 /// Adds a control to the list, unless a scroll area cuts it to less than
 /// the touch size.
 pub fn push(ui: &egui::Ui, controls: &mut Controls, rect: Rect, name: &str) {
-    let whole = rect;
-    let rect = rect.intersect(ui.clip_rect());
-    let cut = |whole: f32, part: f32| part < touch().min(whole);
-    let cut = cut(whole.width(), rect.width()) || cut(whole.height(), rect.height());
-    if rect.is_positive() && !cut {
+    if let Some(rect) = touch_part(rect, touch_clip(ui)) {
         controls.push(Control {
             name: name.to_owned(),
             rect,
         });
+    }
+}
+
+/// The part of the control `whole` inside `clip`, unless `clip` cuts it to
+/// less than the touch size.
+fn touch_part(whole: Rect, clip: Rect) -> Option<Rect> {
+    let rect = whole.intersect(clip);
+    let cut = |whole: f32, part: f32| part < touch().min(whole);
+    let cut = cut(whole.width(), rect.width()) || cut(whole.height(), rect.height());
+    (rect.is_positive() && !cut).then_some(rect)
+}
+
+/// Sets the rows `cover` over a body in the layer `layer` that scrolls under
+/// them. The rows take each touch there, so a control of the body below
+/// them is only its part below the rows. None: no rows cover a body.
+pub fn set_cover(ctx: &egui::Context, cover: Option<(egui::LayerId, Rect)>) {
+    ctx.data_mut(|d| d.insert_temp(cover_id(), cover));
+}
+
+fn cover_id() -> egui::Id {
+    egui::Id::new("pad-cover")
+}
+
+/// The part of `ui` where a control can take a touch.
+fn touch_clip(ui: &egui::Ui) -> Rect {
+    let clip = ui.clip_rect();
+    let cover = ui.data(|d| d.get_temp::<Option<(egui::LayerId, Rect)>>(cover_id()));
+    match cover.flatten() {
+        Some((layer, cover)) if layer == ui.layer_id() && clip.intersects(cover) => {
+            let top = clip.top().max(cover.bottom());
+            Rect::from_x_y_ranges(clip.x_range(), top..=clip.bottom().max(top))
+        }
+        _ => clip,
     }
 }
 

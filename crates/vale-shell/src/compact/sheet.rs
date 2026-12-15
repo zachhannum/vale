@@ -367,8 +367,18 @@ fn pane<H: SheetHost>(
 ) -> HeaderOut<H::Panel> {
     let d = layout.detents;
     ui.spacing_mut().item_spacing.y = 0.0;
-    let out = dock::pane_header(ui, host, controls, i, head, header, PaneMode::Sheet, true);
-    ui.advance_cursor_after_rect(header);
+    let mut over = dock::Over::new(ui, head.key);
+    let out = dock::pane_header(
+        &mut over.ui,
+        host,
+        controls,
+        i,
+        head,
+        header,
+        PaneMode::Sheet,
+        true,
+    );
+    over.ui.advance_cursor_after_rect(header);
     let low = host.sheet_state().offset > -d.rise + 0.5;
     ui.ctx().data_mut(|data| data.insert_temp(low_id(), low));
     if take_raise(ui.ctx()) {
@@ -387,7 +397,7 @@ fn pane<H: SheetHost>(
     if host.sheet_state().offset >= d.travel {
         return out;
     }
-    dock::contents(ui, host, controls, head, body.bottom());
+    dock::contents(ui, &mut over, host, controls, head, body.bottom());
     out
 }
 

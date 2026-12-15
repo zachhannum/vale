@@ -5205,6 +5205,118 @@ fn a_glass_card_shows_the_canvas_with_a_light_blur() {
     assert!(sharp * 2 > glass.len(), "{sharp} of {}", glass.len());
 }
 
+/// The layout on the GPU with 16 more line layers and the Layers panel
+/// open, after a drag of `dy` points on the list, on a screen of `size`.
+/// `glass`: the cards are glass.
+fn scrolled_layers(size: (f32, f32), glass: bool, dy: f32) -> Pad {
+    let mut h = gpu_pad(size);
+    h.state_mut().globe.glass = glass;
+    for _ in 0..16 {
+        h.state_mut().doc.add_layer(vale_store::GeometryKind::Line);
+    }
+    h.run_steps(2);
+    open_panel(&mut h, "Layers");
+    if dy != 0.0 {
+        let card = panel(&h, Panel::Layers).unwrap();
+        let from = pos2(card.center().x, card.bottom() - 60.0);
+        drag(&mut h, from, from - vec2(0.0, dy), None);
+    }
+    for _ in 0..30 {
+        h.step();
+    }
+    h
+}
+
+/// The row of the layer `name` in the Layers panel, in a collection or not.
+fn layer_row(h: &Pad, name: &str) -> Option<Rect> {
+    let (top, inside) = (format!("Layer {name}"), format!("Layer {name} in "));
+    let controls = &h.state().pad.controls;
+    let found = controls
+        .iter()
+        .find(|c| c.name == top || c.name.starts_with(&inside));
+    found.map(|c| c.rect)
+}
+
+/// The largest step between two pixels side by side in the row of the
+/// layer `name`, over the middle of its height. The pixels are between the
+/// title of the header and its buttons, from 100 to 200 points from the
+/// left of the card, where the name of the layer is.
+fn row_step(h: &Pad, image: &image::RgbaImage, name: &str) -> i32 {
+    let row = layer_row(h, name).unwrap();
+    let card = panel(h, Panel::Layers).unwrap();
+    let y = row.center().y as u32;
+    let x = (card.left() + 100.0) as u32..(card.left() + 200.0) as u32;
+    let red = |x: u32| i32::from(image.get_pixel(x, y).0[0]);
+    x.clone()
+        .zip(x.skip(1))
+        .map(|(a, b)| (red(a) - red(b)).abs())
+        .max()
+        .unwrap()
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_scrolled_pane_blurs_and_fades_its_content_under_the_header() {
+    let _gpu = one_gpu_test();
+    let mut h = scrolled_layers(BOARDS[0], true, 0.0);
+    let still = h.render().unwrap();
+    let card = panel(&h, Panel::Layers).unwrap();
+    // Without a scroll, the first rows are sharp below the header.
+    assert!(row_step(&h, &still, "Lines 16") > 60);
+
+    let mut h = scrolled_layers(BOARDS[0], true, 140.0);
+    let image = h.render().unwrap();
+    std::fs::create_dir_all("../../target/app").unwrap();
+    image.save("../../target/app/test-pad-veil.png").unwrap();
+    // The rows that went up under the header are blurred and faded, and
+    // the rows lower in the pane stay sharp.
+    let names: Vec<String> = layer_names(&h);
+    let under = names
+        .iter()
+        .filter(|name| {
+            layer_row(&h, name).is_some_and(|r| {
+                r.center().y > card.top() + 8.0 && r.center().y < card.top() + 40.0
+            })
+        })
+        .collect::<Vec<_>>();
+    assert!(!under.is_empty(), "no row under the header");
+    for name in under {
+        let step = row_step(&h, &image, name);
+        assert!(step < 25, "{name}: {step}");
+    }
+    let low = names
+        .iter()
+        .find(|name| {
+            layer_row(&h, name)
+                .is_some_and(|r| r.center().y > card.top() + 160.0 && r.bottom() < card.bottom())
+        })
+        .unwrap();
+    assert!(row_step(&h, &image, low) > 60);
+}
+
+/// Pictures of the veil in the dock and in the sheet, on glass and on a
+/// plain fill, in `target/app`.
+#[test]
+#[ignore = "gpu"]
+fn manual_the_veil_of_a_scrolled_pane() {
+    let _gpu = one_gpu_test();
+    std::fs::create_dir_all("../../target/app").unwrap();
+    for size in [BOARDS[0], BOARDS[3]] {
+        for glass in [true, false] {
+            for dy in [70.0, 140.0] {
+                let mut h = scrolled_layers(size, glass, dy);
+                let image = h.render().unwrap();
+                let name = format!(
+                    "veil-{}-{}-{dy}",
+                    size.0,
+                    ["plain", "glass"][usize::from(glass)]
+                );
+                image.save(format!("../../target/app/{name}.png")).unwrap();
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "gpu"]
 fn the_glass_of_a_card_shows_the_visible_vector_layers_in_the_draw_order() {

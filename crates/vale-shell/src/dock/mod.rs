@@ -1154,23 +1154,148 @@ fn pane<H: DockHost>(
 ) -> HeaderOut<H::Panel> {
     ui.spacing_mut().item_spacing.y = 0.0;
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), ROW));
-    let out = pane_header(ui, host, controls, i, head, header, PaneMode::Dock, names);
-    ui.advance_cursor_after_rect(header);
+    let mut over = Over::new(ui, head.key);
+    let out = pane_header(
+        &mut over.ui,
+        host,
+        controls,
+        i,
+        head,
+        header,
+        PaneMode::Dock,
+        names,
+    );
+    over.ui.advance_cursor_after_rect(header);
     if !host.dock().panes[i].folded {
-        contents(ui, host, controls, head, rect.bottom());
+        contents(ui, &mut over, host, controls, head, rect.bottom());
     }
     out
 }
 
+/// The height of the band below the rows above the body of a pane, where
+/// the veil fades out.
+pub const VEIL_BAND: f32 = 20.0;
+/// The scroll offset at which the veil shows in full.
+const VEIL_FADE_IN: f32 = 12.0;
+/// How much of the content the veil hides at the top of the pane.
+const VEIL_DIM: f32 = 0.85;
+
+/// The fade of the veil at the scroll offset `offset`: 0 at the top of the
+/// body, and 1 from `VEIL_FADE_IN`.
+pub fn veil_fade(offset: f32) -> f32 {
+    (offset / VEIL_FADE_IN).clamp(0.0, 1.0)
+}
+
+/// The layer above the body of a pane. It holds the header, the back row,
+/// and the rows that do not scroll. The body scrolls up under them, and the
+/// veil below them blurs and fades it.
+pub struct Over {
+    pub ui: egui::Ui,
+    /// The places of the shapes of the veil, below the rows.
+    veil: [egui::layers::ShapeIdx; 2],
+    /// The top of the pane.
+    top: f32,
+}
+
+impl Over {
+    /// The layer above the body of the pane `key`, in `ui`.
+    pub fn new(ui: &mut egui::Ui, key: &'static str) -> Over {
+        let ctx = ui.ctx().clone();
+        let layer = egui::LayerId::new(ui.layer_id().order, egui::Id::new(("pane-over", key)));
+        ctx.set_sublayer(ui.layer_id(), layer);
+        if let Some(transform) = ctx.layer_transform_to_global(ui.layer_id()) {
+            ctx.set_transform_layer(layer, transform);
+        }
+        let mut over = ui.new_child(
+            egui::UiBuilder::new()
+                .layer_id(layer)
+                .max_rect(ui.max_rect())
+                .layout(egui::Layout::top_down(egui::Align::Min))
+                .id_salt(("pane-over", key)),
+        );
+        over.set_clip_rect(ui.clip_rect());
+        over.spacing_mut().item_spacing.y = 0.0;
+        let veil = [0; 2].map(|_| over.painter().add(egui::Shape::Noop));
+        // The rows take each touch in their place, before the body below
+        // them. The place is from the last frame.
+        let rows = rows_id(key);
+        if let Some(rect) = ctx.data(|d| d.get_temp::<Rect>(rows)) {
+            over.interact(rect, rows, Sense::click_and_drag());
+        }
+        Over {
+            top: ui.max_rect().top(),
+            ui: over,
+            veil,
+        }
+    }
+
+    /// Paints the veil over the body below the rows that end at `rows`, at
+    /// the scroll offset `offset`, down to `bottom` at most.
+    fn paint_veil(&self, rows: f32, offset: f32, bottom: f32) {
+        let fade = veil_fade(offset);
+        if fade <= 0.0 {
+            return;
+        }
+        let max = self.ui.max_rect();
+        let band = Rect::from_min_max(
+            pos2(max.left(), self.top),
+            pos2(max.right(), (rows + VEIL_BAND).min(bottom)),
+        );
+        let painter = self.ui.painter();
+        let ctx = self.ui.ctx();
+        if let Some(format) = widgets::backdrop(ctx) {
+            let ppp = ctx.pixels_per_point();
+            let shapes = crate::backdrop::veil_shapes(format, band, ppp, fade, VEIL_DIM);
+            for (idx, shape) in self.veil.into_iter().zip(shapes) {
+                painter.set(idx, shape);
+            }
+        } else {
+            // Without glass, the body ends at the rows, and fades in below
+            // them.
+            let band = Rect::from_x_y_ranges(band.x_range(), rows..=band.bottom().max(rows));
+            painter.set(self.veil[0], veil_gradient(band, fade, theme::card()));
+        }
+    }
+}
+
+fn rows_id(key: &'static str) -> egui::Id {
+    egui::Id::new(("pane-rows", key))
+}
+
+/// The fade of the veil without the glass: `fill` from the top of `band` to
+/// none at its bottom.
+fn veil_gradient(band: Rect, fade: f32, fill: egui::Color32) -> egui::Shape {
+    const STEPS: usize = 12;
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=STEPS {
+        let t = i as f32 / STEPS as f32;
+        let y = egui::lerp(band.top()..=band.bottom(), t);
+        let s = 1.0 - t;
+        let alpha = fade * s * s * (3.0 - 2.0 * s);
+        let color = fill.gamma_multiply(alpha);
+        mesh.colored_vertex(pos2(band.left(), y), color);
+        mesh.colored_vertex(pos2(band.right(), y), color);
+        if i > 0 {
+            let n = (2 * i) as u32;
+            mesh.add_triangle(n - 2, n - 1, n);
+            mesh.add_triangle(n - 1, n + 1, n);
+        }
+    }
+    egui::Shape::mesh(mesh)
+}
+
 /// The back row, the rows that do not scroll, and the body of a pane, down
-/// to `bottom`. Keeps the height of the content.
+/// to `bottom`. The rows go in `over`, and the body scrolls up under them.
+/// Keeps the height of the content.
 pub fn contents<H: DockHost>(
-    ui: &mut egui::Ui,
+    body_ui: &mut egui::Ui,
+    over: &mut Over,
     host: &mut H,
     controls: &mut Controls,
     head: &mut Head<H>,
     bottom: f32,
 ) {
+    let ui = &mut over.ui;
     let start = ui.cursor().top();
     if head.back.is_some() || head.buttons.is_some() {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
@@ -1224,7 +1349,14 @@ pub fn contents<H: DockHost>(
         host.top(ui, controls, head);
     });
     let fixed = ui.cursor().top() - top_start;
-    let most = (bottom - ui.cursor().top()).max(0.0);
+    let rows = ui.cursor().top();
+    let rows_rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), over.top..=rows);
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(rows_id(head.key), rows_rect));
+    let ui = body_ui;
+    let space = rows - over.top;
+    let body = Rect::from_x_y_ranges(ui.max_rect().x_range(), over.top..=bottom.max(over.top));
+    let most = body.height();
     let scroll = match host.dock_ui().drag {
         Some(_) => egui::scroll_area::ScrollSource::NONE,
         None if host.scroll_locked(ui.ctx()) => egui::scroll_area::ScrollSource::NONE,
@@ -1235,12 +1367,29 @@ pub fn contents<H: DockHost>(
         host.dock_ui_mut().scroll_top = None;
         area = area.vertical_scroll_offset(0.0);
     }
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(body)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    if widgets::backdrop(ui.ctx()).is_none() {
+        // Without glass, no blur hides the body below the rows.
+        let clip = ui.clip_rect();
+        let top = clip.top().max(rows);
+        ui.set_clip_rect(Rect::from_x_y_ranges(
+            clip.x_range(),
+            top..=clip.bottom().max(top),
+        ));
+    }
+    widgets::set_cover(ui.ctx(), Some((ui.layer_id(), rows_rect)));
     let out = area
         .id_salt(("pad-pane", head.key))
+        .scroll_bar_rect(Rect::from_x_y_ranges(body.x_range(), rows..=body.bottom()))
         .scroll_source(scroll)
         .max_height(most)
         .auto_shrink([false, true])
-        .show(ui, |ui| {
+        .show(&mut ui, |ui| {
+            ui.add_space(space);
             let margin = egui::Margin {
                 left: BODY_PAD as i8,
                 right: BODY_PAD as i8,
@@ -1252,8 +1401,10 @@ pub fn contents<H: DockHost>(
                 host.body(ui, controls, head);
             });
         });
+    widgets::set_cover(ui.ctx(), None);
+    over.paint_veil(rows, out.state.offset.y, bottom);
     let back = top_start - start;
-    let height = ROW + back + fixed + out.content_size.y;
+    let height = ROW + back + fixed + (out.content_size.y - space).max(0.0);
     host.dock_ui_mut().heights.insert(head.key, height);
 }
 
@@ -1613,6 +1764,33 @@ fn swipe_hides(dx: f32, speed: f32, width: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_veil_shows_as_the_body_scrolls() {
+        assert_eq!(veil_fade(0.0), 0.0);
+        assert_eq!(veil_fade(-5.0), 0.0);
+        assert_eq!(veil_fade(VEIL_FADE_IN * 0.5), 0.5);
+        assert_eq!(veil_fade(VEIL_FADE_IN * 4.0), 1.0);
+    }
+
+    #[test]
+    fn the_veil_without_glass_fades_from_the_top_of_its_band() {
+        let band = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 60.0));
+        let egui::Shape::Mesh(mesh) = veil_gradient(band, 1.0, egui::Color32::WHITE) else {
+            panic!("not a mesh");
+        };
+        let top = mesh.vertices.first().unwrap();
+        let bottom = mesh.vertices.last().unwrap();
+        assert_eq!(top.pos.y, 0.0);
+        assert_eq!(bottom.pos.y, 60.0);
+        assert_eq!(top.color.a(), 255);
+        assert_eq!(bottom.color.a(), 0);
+        let half = veil_gradient(band, 0.5, egui::Color32::WHITE);
+        let egui::Shape::Mesh(half) = half else {
+            panic!("not a mesh");
+        };
+        assert!(half.vertices[0].color.a() < top.color.a());
+    }
 
     #[test]
     fn the_speed_comes_from_the_last_places_of_the_finger() {
