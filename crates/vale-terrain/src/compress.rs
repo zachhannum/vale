@@ -202,6 +202,10 @@ impl Compress {
         let (x1, y1) = (x0 + g.size.0 as f64 * g.cell, y0 + g.size.1 as f64 * g.cell);
         let texel = std::f64::consts::FRAC_PI_2 / face_size as f64;
         let steps = (((x1 - x0).max(y1 - y0) / (64.0 * texel)).ceil() as usize).clamp(12, 256);
+        // A texel near a face edge can be up to two steps from the nearest
+        // sample on its face, as the cube stretches the texels.
+        let step = (x1 - x0).max(y1 - y0) / steps as f64;
+        let reach = (2.0 * step / texel).ceil() as usize + 2;
         let mut rects: [Option<TexelRect>; FACES] = [None; FACES];
         for i in 0..=steps {
             for j in 0..=steps {
@@ -209,10 +213,10 @@ impl Compress {
                 let b = y0 + (y1 - y0) * j as f64 / steps as f64;
                 let (face, x, y) = map.texel_of(g.plane.dir_at(a, b));
                 let t = TexelRect {
-                    x0: x.saturating_sub(2),
-                    y0: y.saturating_sub(2),
-                    x1: (x + 3).min(face_size),
-                    y1: (y + 3).min(face_size),
+                    x0: x.saturating_sub(reach),
+                    y0: y.saturating_sub(reach),
+                    x1: (x + reach + 1).min(face_size),
+                    y1: (y + reach + 1).min(face_size),
                 };
                 rects[face] = Some(match rects[face] {
                     Some(old) => TexelRect::union(old, t),
@@ -331,6 +335,59 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn each_texel_inside_an_area_across_a_face_edge_goes_down() {
+        let n = 1024;
+        let mut map = Heightmap::new(n, 0);
+        let e = map.elevation();
+        let level = e.level(2000.0);
+        for face in 0..FACES {
+            for y in 0..n {
+                for x in 0..n {
+                    map.set(face, x, y, level);
+                }
+            }
+        }
+        // One low texel inside the area sets the base at sea level.
+        let (face, x, y) = map.texel_of(lonlat_to_dir(45.0, 10.0));
+        map.set(face, x, y, e.level(0.0));
+        let ring: Vec<V3> = (0..48)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / 48.0;
+                lonlat_to_dir(45.0 + 12.0 * a.cos(), 12.0 * a.sin())
+            })
+            .collect();
+        let c = Compress::new(
+            CompressArea {
+                anchor: ring[0],
+                rings: vec![ring],
+                target_m: 500.0,
+                world_km: KM,
+                limits: Limits::default(),
+                curve: 0.0,
+                feather_km: 0.0,
+            },
+            &map,
+        );
+        map.begin_stroke();
+        map.compress(&c, None);
+        map.end_stroke();
+        let texel = std::f64::consts::FRAC_PI_2 / n as f64;
+        let mut inside = 0;
+        for face in 0..FACES {
+            for y in 0..n {
+                for x in 0..n {
+                    let low = map.get(face, x as i64, y as i64) == e.level(0.0);
+                    if c.grid.signed_at(map.texel_dir(face, x, y)) > 2.0 * texel && !low {
+                        inside += 1;
+                        assert!(map.get(face, x as i64, y as i64) < level, "{face} {x} {y}");
+                    }
+                }
+            }
+        }
+        assert!(inside > 0);
     }
 
     #[test]
