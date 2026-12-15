@@ -7060,6 +7060,28 @@ fn the_brush_panel_has_the_basin_mode_and_its_sliders() {
     assert_eq!(s.doc.project.world.seed, 42);
 }
 
+#[test]
+fn the_brush_panel_has_the_compress_mode_and_its_sliders() {
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Feather").next().is_none());
+    h.get_by_label("Compress").click();
+    h.run_steps(2);
+    assert_eq!(h.state().globe.brush.mode, Mode::Compress);
+    for name in [
+        "Radius", "Target", "Curve", "Feather", "Add", "Subtract", "Floor", "Ceiling",
+    ] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
+    // The pressure sets the radius of the band, so the mode has no flow.
+    for name in ["Hardness", "Flow", "Strength", "Seed", "Erosion", "Apply"] {
+        assert!(h.query_all_by_label(name).next().is_none(), "{name}");
+    }
+    set_slider(&mut h, "Feather", 120.0);
+    assert_eq!(h.state().globe.brush.compress_feather_km, 120.0);
+}
+
 /// A harness with an ocean ridge on the empty world, for the screenshots.
 /// The stroke is 8,000 km long with a bend, and the brush radius is 1,000
 /// km. `edit` changes the default brush.
@@ -12137,6 +12159,78 @@ fn discard_or_undo_puts_back_the_ground_of_a_held_mountains_area_with_no_undo_st
     assert!(all_levels(&h) == before.0);
     assert!(!h.state().globe.can_undo());
     assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
+}
+
+/// A harness in the Compress mode over applied mountains, with the levels
+/// after the mountains.
+fn compress_harness() -> (Harness<'static, AppState>, Vec<u16>) {
+    let mut h = mountains_harness(7);
+    let raised = applied_mountains(&mut h, 0.0, 20.0);
+    let brush = &mut h.state_mut().globe.brush;
+    brush.mode = Mode::Compress;
+    brush.compress_target_m = 300.0;
+    h.run_steps(2);
+    (h, raised)
+}
+
+/// Paints a compress stroke from `from` to `to` degrees of longitude, and
+/// waits until its area is held with its last build.
+fn compress_stroke(h: &mut Harness<'static, AppState>, from: f64, to: f64) {
+    pen_line_of(h, mountains_samples(from, to), |_| {});
+    wait_held(h);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Compress));
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_held_compress_area_goes_into_the_heightmap_at_apply_as_one_undo_step() {
+    let _gpu = one_gpu_test();
+    let (mut h, raised) = compress_harness();
+    let image = canvas_image(&mut h);
+    compress_stroke(&mut h, 2.0, 12.0);
+    // The held area shows on the GPU only, with its outline.
+    let preview = h.state().globe.area_preview().expect("the area");
+    assert!(!preview.outline.is_empty() && preview.band.is_empty());
+    assert!(all_levels(&h) == raised);
+    assert!(canvas_image(&mut h).as_raw() != image.as_raw());
+    // A second stroke changes the held area.
+    compress_stroke(&mut h, 10.0, 18.0);
+    assert!(all_levels(&h) == raised);
+    let after = apply_mountains(&mut h);
+    // The ground inside goes down, and no texel goes up.
+    assert!(lowered(&raised, &after) > 0);
+    let changed = after.iter().zip(&raised).filter(|(a, b)| a != b);
+    assert!(changed.count() > 100);
+    assert!(h.state().globe.area_preview().is_none());
+
+    // One undo puts back the mountains.
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == raised);
+    assert!(canvas_image(&mut h).as_raw() == image.as_raw());
+    assert!(h.state_mut().globe.redo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == after);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn discard_puts_back_the_ground_of_a_held_compress_area_with_no_undo_step() {
+    let _gpu = one_gpu_test();
+    let (mut h, raised) = compress_harness();
+    let image = canvas_image(&mut h);
+    compress_stroke(&mut h, 2.0, 12.0);
+    compress_stroke(&mut h, 10.0, 18.0);
+    h.state_mut().globe.discard_held();
+    run_until_idle(&mut h);
+    assert!(h.state().globe.holding().is_none());
+    assert!(h.state().globe.area_preview().is_none());
+    assert!(all_levels(&h) == raised);
+    assert!(canvas_image(&mut h).as_raw() == image.as_raw());
+    // The mountains are the one undo step.
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(!h.state().globe.can_undo());
 }
 
 #[test]

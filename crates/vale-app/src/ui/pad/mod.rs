@@ -15,12 +15,12 @@ use super::world_form::{self, WorldForm};
 use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panels};
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BASIN_RIVER_CUT, BRANCHING, CHANNEL_KM,
-    EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH,
-    HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM,
-    NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
-    RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED,
-    SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM,
-    needs_height, shape_text,
+    COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, EROSION, FLATTEN_RATE,
+    FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
+    HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN,
+    RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
+    SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
+    TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -244,12 +244,13 @@ pub const SCULPT_MODES: [(&str, Icon, Mode); 8] = [
     ("Noise", Icon::Noise, Mode::Noise),
 ];
 /// The modes of the Terrain cell, by section: land, erosion, and sea floor.
-pub const TERRAIN_MODES: [(&str, Icon, Mode); 22] = [
+pub const TERRAIN_MODES: [(&str, Icon, Mode); 23] = [
     (panels::MOUNTAINS, Icon::Mountains, Mode::Mountains),
     (panels::RANGE, Icon::Range, Mode::Range),
     ("Uplift", Icon::Uplift, Mode::Uplift),
     (panels::BASIN, Icon::Basin, Mode::Basin),
     (panels::ISLAND, Icon::Island, Mode::Island),
+    (panels::COMPRESS, Icon::Compress, Mode::Compress),
     (panels::ISLAND_CHAIN, Icon::IslandChain, Mode::IslandChain),
     (panels::COASTLINE, Icon::Coastline, Mode::Coastline),
     (panels::SCARP, Icon::Scarp, Mode::Scarp),
@@ -276,9 +277,9 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 22] = [
 /// tooltip shows, the name of the control, the icon, and the modes in
 /// `TERRAIN_MODES`. Each section opens a submenu.
 pub const TERRAIN_SECTIONS: [Section; 3] = [
-    ("Land", "Land modes", Icon::Land, 0..8),
-    ("Erosion", "Erosion modes", Icon::Erosion, 8..15),
-    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 15..22),
+    ("Land", "Land modes", Icon::Land, 0..9),
+    ("Erosion", "Erosion modes", Icon::Erosion, 9..16),
+    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 16..23),
 ];
 /// A section of the flyout of a brush cell.
 pub type Section = (&'static str, &'static str, Icon, std::ops::Range<usize>);
@@ -1843,12 +1844,12 @@ pub(crate) fn strip_controls(
 }
 
 /// The choices of the area paint of the brush: the first two of
-/// `AREA_PAINTS` in the Mountains mode and the Island mode, all three in the
+/// `AREA_PAINTS` in the Mountains, Island, and Compress modes, all three in the
 /// Basin mode, and none in the other modes and the other tools.
 fn area_paints(globe: &crate::globe::Globe) -> Option<&'static [(&'static str, Icon, AreaPaint)]> {
     match globe.brush.mode {
         _ if !globe.brushing() => None,
-        Mode::Mountains | Mode::Island => Some(&AREA_PAINTS[..2]),
+        Mode::Mountains | Mode::Island | Mode::Compress => Some(&AREA_PAINTS[..2]),
         Mode::Basin => Some(&AREA_PAINTS[..]),
         _ => None,
     }
@@ -3471,6 +3472,21 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         }
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
+    if mode == Mode::Compress {
+        let brush = &mut state.globe.brush;
+        let defaults = BrushSettings::default();
+        let number = Number::new(COMPRESS_CURVE, brush.compress_curve, COMPRESS_CURVE_LIMITS)
+            .label(panels::COMPRESS_CURVE)
+            .percent()
+            .default(defaults.compress_curve);
+        apply(number.slider(ui, controls), &mut brush.compress_curve);
+        let feather = brush.compress_feather_km;
+        let number = Number::new(COMPRESS_FEATHER, feather, COMPRESS_FEATHER_LIMITS)
+            .label(panels::COMPRESS_FEATHER)
+            .unit("km")
+            .default(defaults.compress_feather_km);
+        apply(number.slider(ui, controls), &mut brush.compress_feather_km);
+    }
     if mode == Mode::Island {
         let brush = &mut state.globe.brush;
         let number = percent(ISLAND_FIDELITY, brush.island_follow)
@@ -3805,6 +3821,12 @@ pub(super) fn brush_slider(
                     .log()
                     .default(defaults.mountains_height_m);
                 set(number, &mut brush.mountains_height_m);
+            }
+            Slider::Strength if mode == Mode::Compress => {
+                let number = meters(brush.compress_target_m, COMPRESS_TARGET_LIMITS)
+                    .step(50.0)
+                    .default(defaults.compress_target_m);
+                set(number, &mut brush.compress_target_m);
             }
             Slider::Strength if mode == Mode::Plateau => {
                 let number = meters(brush.plateau_height_m, brush.plateau_height_limits())
@@ -4215,6 +4237,10 @@ pub const MOUNTAINS_VALLEYS: &str = "Brush mountains valleys";
 pub const MOUNTAINS_VARIANCE: &str = "Brush mountains variance";
 /// The name of the fidelity slider of the Island mode.
 pub const ISLAND_FIDELITY: &str = "Brush island fidelity";
+/// The names of the curve and feather sliders of the Compress mode. Its
+/// target is the strength slider.
+pub const COMPRESS_CURVE: &str = "Brush compress curve";
+pub const COMPRESS_FEATHER: &str = "Brush compress feather";
 /// The names of the arc switch, the dip stepper, and the back-arc switch of
 /// the trench mode.
 pub const TRENCH_ARC: &str = "Brush arc";

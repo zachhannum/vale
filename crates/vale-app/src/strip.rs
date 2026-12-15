@@ -111,12 +111,15 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
             | Mode::Trench
             | Mode::Mountains
             | Mode::Island
+            | Mode::Compress
     ) {
         out.push(Hardness);
     }
-    // The pressure sets the radius of the band of the Mountains mode, the
-    // Basin mode, and the Island mode.
-    if !matches!(mode, Mode::Basin | Mode::Mountains | Mode::Island) {
+    // The pressure sets the radius of the band of an area.
+    if !matches!(
+        mode,
+        Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress
+    ) {
         out.push(Flow);
     }
     match mode {
@@ -308,6 +311,7 @@ mod tests {
             (Mode::Scarp, [Size, Strength]),
             (Mode::Mountains, [Size, Strength]),
             (Mode::Island, [Size, Strength]),
+            (Mode::Compress, [Size, Strength]),
             (Mode::Coastline, [Size, Scale]),
         ] {
             assert_eq!(pins.strip(mode, true), pair, "{mode:?}");
