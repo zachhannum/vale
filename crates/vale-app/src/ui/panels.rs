@@ -1601,7 +1601,6 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::Compress, COMPRESS),
             (Mode::IslandChain, ISLAND_CHAIN),
             (Mode::Coastline, COASTLINE),
-            (Mode::Scarp, SCARP),
             (Mode::Erode, "Erode"),
             (Mode::Carve, "Carve"),
             (Mode::Ridge, "Ridge"),
@@ -1614,6 +1613,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::AbyssalHills, ABYSSAL_HILLS),
             (Mode::Trench, TRENCH),
             (Mode::Plateau, PLATEAU),
+            (Mode::Scarp, SCARP),
             (Mode::Seamounts, SEAMOUNTS),
             (Mode::Hotspot, HOTSPOT),
         ] {

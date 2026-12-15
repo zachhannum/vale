@@ -3033,6 +3033,20 @@ fn the_terrain_flyout_opens_a_submenu_for_each_section() {
 }
 
 #[test]
+fn scarp_is_a_sea_floor_mode_and_each_section_has_at_most_8_modes() {
+    let sections = ModeGroup::Terrain.sections();
+    let modes = ModeGroup::Terrain.modes();
+    let section = |mode: Mode| {
+        let i = modes.iter().position(|m| m.2 == mode).unwrap();
+        sections.iter().find(|s| s.3.contains(&i)).unwrap().0
+    };
+    assert_eq!(section(Mode::Scarp), "Sea floor");
+    for (name, _, _, range) in sections {
+        assert!(range.len() <= 8, "{name}: {}", range.len());
+    }
+}
+
+#[test]
 fn on_a_phone_the_submenu_of_a_section_is_above_the_sections() {
     let mut h = safe_pad((393.0, 852.0), [59.0, 0.0, 34.0, 0.0]);
     let screen = h.state().pad.rects.unwrap().screen;

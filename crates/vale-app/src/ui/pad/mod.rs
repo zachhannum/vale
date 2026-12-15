@@ -253,7 +253,6 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 23] = [
     (panels::COMPRESS, Icon::Compress, Mode::Compress),
     (panels::ISLAND_CHAIN, Icon::IslandChain, Mode::IslandChain),
     (panels::COASTLINE, Icon::Coastline, Mode::Coastline),
-    (panels::SCARP, Icon::Scarp, Mode::Scarp),
     ("Erode", Icon::Erode, Mode::Erode),
     ("Carve", Icon::Carve, Mode::Carve),
     ("Ridge", Icon::Ridge, Mode::Ridge),
@@ -270,6 +269,7 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 23] = [
     ),
     (panels::TRENCH, Icon::Trench, Mode::Trench),
     (panels::PLATEAU, Icon::Plateau, Mode::Plateau),
+    (panels::SCARP, Icon::Scarp, Mode::Scarp),
     (panels::SEAMOUNTS, Icon::Seamounts, Mode::Seamounts),
     (panels::HOTSPOT, Icon::Hotspot, Mode::Hotspot),
 ];
@@ -277,9 +277,9 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 23] = [
 /// tooltip shows, the name of the control, the icon, and the modes in
 /// `TERRAIN_MODES`. Each section opens a submenu.
 pub const TERRAIN_SECTIONS: [Section; 3] = [
-    ("Land", "Land modes", Icon::Land, 0..9),
-    ("Erosion", "Erosion modes", Icon::Erosion, 9..16),
-    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 16..23),
+    ("Land", "Land modes", Icon::Land, 0..8),
+    ("Erosion", "Erosion modes", Icon::Erosion, 8..15),
+    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 15..23),
 ];
 /// A section of the flyout of a brush cell.
 pub type Section = (&'static str, &'static str, Icon, std::ops::Range<usize>);
