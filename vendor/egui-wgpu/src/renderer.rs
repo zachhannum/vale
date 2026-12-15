@@ -990,7 +990,7 @@ impl Renderer {
                         if let Some(c) = callback.callback.downcast_ref::<Callback>() {
                             callbacks.push(c.0.as_ref());
                         } else if !callback.callback.is::<crate::BackdropLevel>()
-                            && !callback.callback.is::<crate::BackdropRegion>()
+                            && !callback.callback.is::<crate::BackdropLayer>()
                         {
                             log::warn!("Unknown paint callback: expected `egui_wgpu::Callback`");
                         }

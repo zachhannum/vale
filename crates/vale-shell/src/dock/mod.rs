@@ -1188,8 +1188,13 @@ pub fn veil_fade(offset: f32) -> f32 {
 /// veil below them blurs and fades it.
 pub struct Over {
     pub ui: egui::Ui,
-    /// The places of the shapes of the veil, below the rows.
-    veil: [egui::layers::ShapeIdx; 2],
+    /// The place of the fade below the rows without glass.
+    gradient: egui::layers::ShapeIdx,
+    /// The painter of the layer of the body, and the place of the marker
+    /// that starts the layer of the body, before the body.
+    body: (egui::Painter, egui::layers::ShapeIdx),
+    /// The tag of the layer of the body.
+    tag: u32,
     /// The top of the pane.
     top: f32,
     /// The rounded rectangle of the card of the pane.
@@ -1214,7 +1219,9 @@ impl Over {
         );
         over.set_clip_rect(ui.clip_rect());
         over.spacing_mut().item_spacing.y = 0.0;
-        let veil = [0; 2].map(|_| over.painter().add(egui::Shape::Noop));
+        let gradient = over.painter().add(egui::Shape::Noop);
+        let body = ui.painter().clone();
+        let start = body.add(egui::Shape::Noop);
         // The rows take each touch in their place, before the body below
         // them. The place is from the last frame.
         let rows = rows_id(key);
@@ -1226,12 +1233,15 @@ impl Over {
             card,
             top: ui.max_rect().top(),
             ui: over,
-            veil,
+            gradient,
+            body: (body, start),
+            tag: crate::backdrop::layer_tag(key),
         }
     }
 
-    /// Paints the veil over the body below the rows that end at `rows`, at
-    /// the scroll offset `offset`, down to `bottom` at most.
+    /// Paints the veil of the body below the rows that end at `rows`, at the
+    /// scroll offset `offset`, down to `bottom`. On glass, the body is a
+    /// layer, and the veil draws it.
     fn paint_veil(&self, rows: f32, offset: f32, bottom: f32) {
         let fade = veil_fade(offset);
         if fade <= 0.0 {
@@ -1242,19 +1252,25 @@ impl Over {
             pos2(max.left(), self.top),
             pos2(max.right(), (rows + VEIL_BAND).min(bottom)),
         );
-        let painter = self.ui.painter();
         let ctx = self.ui.ctx();
         if let Some(format) = widgets::backdrop(ctx) {
+            let (painter, start) = &self.body;
+            let body = Rect::from_x_y_ranges(max.x_range(), self.top..=bottom.max(self.top));
+            let body = body.intersect(painter.clip_rect());
             let ppp = ctx.pixels_per_point();
-            let shapes = crate::backdrop::veil_shapes(format, band, ppp, fade, VEIL_DIM, self.card);
-            for (idx, shape) in self.veil.into_iter().zip(shapes) {
-                painter.set(idx, shape);
+            painter.set(*start, crate::backdrop::layer_start_shape(self.tag, body));
+            let shapes = crate::backdrop::veil_shapes(
+                format, self.tag, body, band, ppp, fade, VEIL_DIM, self.card,
+            );
+            for shape in shapes {
+                painter.add(shape);
             }
         } else {
             // Without glass, the body ends at the rows, and fades in below
             // them.
             let band = Rect::from_x_y_ranges(band.x_range(), rows..=band.bottom().max(rows));
-            painter.set(self.veil[0], veil_gradient(band, fade, theme::card()));
+            let gradient = veil_gradient(band, fade, theme::card());
+            self.ui.painter().set(self.gradient, gradient);
         }
     }
 }

@@ -26,7 +26,7 @@ mod setup;
 /// Splits of the render pass of a frame at markers, for a hook that reads the frame.
 mod backdrop;
 
-pub use backdrop::{BackdropHook, BackdropHooks, BackdropLevel, BackdropRegion, BackdropTarget};
+pub use backdrop::{BackdropHook, BackdropHooks, BackdropLayer, BackdropLevel, BackdropTarget};
 
 /// A hook that times the render passes of egui.
 mod pass_timer;
