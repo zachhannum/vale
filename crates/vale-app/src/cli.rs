@@ -165,10 +165,43 @@ pub struct Args {
     /// range of the selected height layer.
     #[arg(long)]
     pub range_page: bool,
-    /// With --layout pad and --panel layers: open the page of the export
-    /// settings of the selected raster layer.
+    /// Open the export form of the selected raster layer.
     #[arg(long)]
-    pub export_settings_page: bool,
+    pub layer_export_form: bool,
+    /// With --layer-export-form: the region of the form.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "REGION",
+        requires = "layer_export_form"
+    )]
+    pub layer_export_region: Option<LayerExportRegion>,
+    /// With --layer-export-form: the format of the form.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "FORMAT",
+        requires = "layer_export_form"
+    )]
+    pub layer_export_format: Option<LayerExportFormat>,
+    /// With --layer-export-form: the values of the form: `layer`, `data`,
+    /// or `MIN,MAX`.
+    #[arg(
+        long,
+        value_name = "VALUES",
+        allow_hyphen_values = true,
+        requires = "layer_export_form"
+    )]
+    pub layer_export_values: Option<String>,
+    /// With --layer-export-form: the custom region of the form, in degrees:
+    /// `W,E,S,N`.
+    #[arg(
+        long,
+        value_name = "W,E,S,N",
+        allow_hyphen_values = true,
+        requires = "layer_export_form"
+    )]
+    pub layer_export_bounds: Option<String>,
     /// Open the form of a new world or of the world of the project.
     #[arg(long, value_enum, value_name = "FORM")]
     pub world_form: Option<FormMode>,
@@ -794,12 +827,7 @@ pub fn apply_import(args: &Args, state: &mut AppState, wait: bool) -> anyhow::Re
         state.pad.layer = Some(crate::ui::LayerRef::Raster(id));
         state.pad.page = Some(crate::ui::pad::Page::Range);
     }
-    if args.export_settings_page
-        && let Some(id) = state.selected_raster()
-    {
-        state.pad.layer = Some(crate::ui::LayerRef::Raster(id));
-        state.pad.page = Some(crate::ui::pad::Page::ExportSettings);
-    }
+    apply_layer_export_form(args, state)?;
     if let Some(name) = &args.table {
         let layers = state.doc.project.layers();
         let id = layers
@@ -870,6 +898,78 @@ fn apply_heightmap(args: &Args, state: &mut AppState, wait: bool) -> anyhow::Res
         Some(Err(text)) => bail!("{text}"),
         Some(result) => state.note_import(result),
         None => bail!("the import of {} did not end", path.display()),
+    }
+    Ok(())
+}
+
+/// The region of `--layer-export-region`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum LayerExportRegion {
+    World,
+    View,
+    Custom,
+}
+
+/// The format of `--layer-export-format`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum LayerExportFormat {
+    Geotiff16,
+    Geotiff32,
+    Png16,
+    Png8,
+    R16,
+}
+
+/// Opens the export form of `--layer-export-form` for the selected raster
+/// layer, with the region, the format, and the values of the flags.
+fn apply_layer_export_form(args: &Args, state: &mut AppState) -> anyhow::Result<()> {
+    use crate::ui::raster_export_form::RegionMode;
+    if !args.layer_export_form {
+        return Ok(());
+    }
+    let Some(id) = state.selected_raster() else {
+        return Ok(());
+    };
+    state.pad.layer = Some(crate::ui::LayerRef::Raster(id));
+    state.open_raster_export(id);
+    let Some(form) = &mut state.raster_export_form else {
+        return Ok(());
+    };
+    if let Some(region) = args.layer_export_region {
+        form.set_region(match region {
+            LayerExportRegion::World => RegionMode::World,
+            LayerExportRegion::View => RegionMode::View,
+            LayerExportRegion::Custom => RegionMode::Custom,
+        });
+    }
+    if let Some(text) = &args.layer_export_bounds {
+        form.set_region(RegionMode::Custom);
+        let sides: Vec<&str> = text.split(',').map(str::trim).collect();
+        if sides.len() != 4 {
+            bail!("the bounds {text} are not W,E,S,N");
+        }
+        for (index, side) in sides.into_iter().enumerate() {
+            form.set_side(index, side);
+        }
+    }
+    if let Some(format) = args.layer_export_format {
+        form.set_format(match format {
+            LayerExportFormat::Geotiff16 => RasterFormat::GeoTiff16,
+            LayerExportFormat::Geotiff32 => RasterFormat::GeoTiff32,
+            LayerExportFormat::Png16 => RasterFormat::Png16,
+            LayerExportFormat::Png8 => RasterFormat::Png8,
+            LayerExportFormat::R16 => RasterFormat::Raw16,
+        });
+    }
+    match args.layer_export_values.as_deref().map(str::trim) {
+        None | Some("layer") => {}
+        Some("data") => form.set_range_mode(1),
+        Some(text) => {
+            let [min, max] = parse_pair(text)?;
+            form.set_lowest(&min.to_string());
+            form.set_highest(&max.to_string());
+            form.set_range_mode(2);
+        }
     }
     Ok(())
 }

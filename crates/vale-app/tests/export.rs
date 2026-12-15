@@ -10,7 +10,8 @@ use vale_app::files::ExportEvent;
 use vale_app::globe::export::{RasterExport, RasterFormat, ValueRange, data_values};
 use vale_app::session::Session;
 use vale_app::ui::export_form::{self, ExportForm};
-use vale_app::ui::panels::EXPORT_GEOTIFF;
+use vale_app::ui::panels::EXPORT_LAYER;
+use vale_app::ui::raster_export_form::{self, LayerExportSettings, RasterExportForm};
 use vale_app::ui::{Action, AppState, ExportFormat, ExportSpec, LayerRef, Workspace, draw};
 use vale_store::PageId;
 use vale_terrain::math::lonlat_to_dir;
@@ -419,22 +420,82 @@ fn desktop(mut state: AppState) -> egui_kittest::Harness<'static, AppState> {
 }
 
 #[test]
-fn the_tool_bar_has_a_button_that_exports_the_heightmap() {
+fn the_tool_bar_has_a_button_that_opens_the_layer_export_form() {
     use egui_kittest::kittest::{NodeT, Queryable};
     for file_buttons in [true, false] {
         let mut state = state();
         state.file_buttons = file_buttons;
         let mut h = desktop(state);
-        let button = h.get_by_label(EXPORT_GEOTIFF);
+        let button = h.get_by_label(EXPORT_LAYER);
         assert!(!button.accesskit_node().is_disabled());
         // The button is after the import button.
         let import = h.get_by_label("Import heightmap…").rect();
         assert!(button.rect().left() > import.right());
         button.click();
-        h.run_steps(1);
-        let actions = &h.state().actions;
-        assert_eq!(actions, &[Action::ExportHeightmapDialog], "{file_buttons}");
+        h.run_steps(2);
+        let form = h.state().raster_export_form.as_ref();
+        let id = h.state().selected_raster();
+        assert_eq!(form.map(|f| f.id), id, "{file_buttons}");
+        assert!(h.query_by_label(raster_export_form::PREVIEW).is_some());
+        assert!(h.state().actions.is_empty());
     }
+}
+
+#[test]
+fn the_modal_export_asks_for_the_file() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = desktop(state());
+    h.state_mut().doc.project.world.name = "Terra".to_string();
+    let id = h.state().selected_raster().unwrap();
+    h.state_mut().open_raster_export(id);
+    h.run_steps(2);
+    let png = raster_export_form::choice_name(raster_export_form::FORMAT, "PNG");
+    h.get_by_label(&png).click();
+    h.run_steps(2);
+    let eight = raster_export_form::choice_name(raster_export_form::DEPTH, "8-bit");
+    h.get_by_label(&eight).click();
+    h.run_steps(2);
+    h.get_by_label(raster_export_form::EXPORT).click();
+    h.run_steps(2);
+    let spec = match h.state().actions.as_slice() {
+        [Action::ExportRasterDialog(spec)] => spec.clone(),
+        actions => panic!("{actions:?}"),
+    };
+    assert_eq!(spec.id, id);
+    assert_eq!(spec.name, "Terra Height.png");
+    assert_eq!(spec.export.format, RasterFormat::Png8);
+    // The form stays open while the host asks for the file.
+    assert!(h.state().raster_export_form.is_some());
+}
+
+#[test]
+fn the_export_of_a_spec_writes_the_file_with_its_options_and_closes_the_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state();
+    let id = state.selected_raster().unwrap();
+    state.open_raster_export(id);
+    let mut form = state.raster_export_form.take().unwrap();
+    form.set_format(RasterFormat::Png8);
+    form.set_width("40");
+    let spec = form.spec();
+    state.raster_export_form = Some(form);
+    let out = dir.path().join(&spec.name);
+    state.run_action(Action::ExportRaster(spec, out.clone()));
+    let note = state.export_note.clone().unwrap();
+    assert!(!note.warning, "{}", note.text);
+    assert!(state.raster_export_form.is_none());
+    let image = image::open(&out).unwrap();
+    assert_eq!(image.color(), image::ColorType::L8);
+    assert_eq!((image.width(), image.height()), (40, 20));
+
+    // A failed export keeps the form open with the error.
+    let form = RasterExportForm::open(&state, id).unwrap();
+    let spec = form.spec();
+    state.raster_export_form = Some(form);
+    state.run_action(Action::ExportRaster(spec, dir.path().to_path_buf()));
+    let error = state.raster_export_form.as_ref().unwrap().error.clone();
+    assert!(error.is_some_and(|e| e.contains("cannot write")));
+    assert!(state.export_note.as_ref().unwrap().warning);
 }
 
 #[test]
@@ -443,11 +504,11 @@ fn the_export_button_is_off_for_a_world_with_no_raster_layer() {
     let mut state = AppState::new(Document::sample()).unwrap();
     state.headless = true;
     let mut h = desktop(state);
-    let button = h.get_by_label(EXPORT_GEOTIFF);
+    let button = h.get_by_label(EXPORT_LAYER);
     assert!(button.accesskit_node().is_disabled());
     button.click();
     h.run_steps(1);
-    assert!(h.state().actions.is_empty());
+    assert!(h.state().raster_export_form.is_none());
     assert!(
         !h.get_by_label("Import heightmap…")
             .accesskit_node()
@@ -909,7 +970,9 @@ fn the_export_options_of_a_layer_set_the_size_and_the_range_of_the_png() {
             range,
             ..RasterExport::default()
         };
-        state.raster_exports.insert(id, options);
+        state
+            .layer_exports
+            .insert(id, LayerExportSettings::of(options));
         state.run_action(Action::ExportHeightmap(out.clone()));
         state.globe.wait_export();
         state.poll_export();
@@ -953,7 +1016,9 @@ fn tiff_tags(path: &Path) -> (Vec<f64>, String) {
 /// Exports the selected layer of `state` to `out` with `options`.
 fn export_with(state: &mut AppState, options: RasterExport, out: &Path) {
     let id = state.selected_raster().unwrap();
-    state.raster_exports.insert(id, options);
+    state
+        .layer_exports
+        .insert(id, LayerExportSettings::of(options));
     state.run_action(Action::ExportHeightmap(out.to_path_buf()));
     state.globe.wait_export();
     state.poll_export();
@@ -1153,4 +1218,35 @@ fn the_command_line_refuses_8_bits_for_a_geotiff() {
         let args = with(&["--export-values", word]).unwrap();
         assert!(export_heightmap(&args).unwrap().is_some(), "{word}");
     }
+}
+
+/// A named pipe holds the worker until the test opens the pipe, so the
+/// cancel comes before the first row.
+#[cfg(unix)]
+#[test]
+fn cancel_export_removes_the_file_and_keeps_the_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state();
+    state.headless = false;
+    let id = state.selected_raster().unwrap();
+    state.open_raster_export(id);
+    let form = state.raster_export_form.as_mut().unwrap();
+    form.set_format(RasterFormat::Raw16);
+    form.name = "Terra".to_string();
+    let spec = form.spec();
+    let pipe = dir.path().join(&spec.name);
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    state.run_action(Action::ExportRaster(spec, pipe.clone()));
+    assert!(state.globe.exporting());
+    state.run_action(Action::CancelRasterExport);
+    let reader = std::fs::File::open(&pipe).unwrap();
+    state.globe.wait_export();
+    state.poll_export();
+    drop(reader);
+    let note = state.export_note.clone().unwrap();
+    assert_eq!(note.text, "Canceled export of Terra.r16");
+    assert!(!note.warning);
+    assert!(!pipe.exists());
+    assert!(state.raster_export_form.is_some());
 }

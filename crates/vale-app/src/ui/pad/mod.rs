@@ -366,10 +366,7 @@ const WORLDS_LEAD: f32 = TOUCH + 9.0;
 const WORLD_ROWS: usize = 6;
 /// The name of the row that imports a heightmap into a height layer.
 pub const IMPORT_HEIGHTMAP: &str = "Import heightmap…";
-/// The name of the row that exports the heightmap.
-pub const EXPORT_GEOTIFF: &str = "Export GeoTIFF…";
-/// The row that exports the heightmap as a PNG.
-pub const EXPORT_PNG: &str = "Export PNG…";
+pub use crate::ui::raster_export_form::EXPORT_LAYER;
 
 /// The button of the Layers panel that opens the menu of the new layers.
 pub const ADD_LAYER: &str = "Add layer";
@@ -912,6 +909,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     world_form::pad(&ctx, state, &mut controls, &rects);
     raster_form::pad(&ctx, state, &mut controls, &rects);
     crate::ui::export_form::pad(&ctx, state, &mut controls, &rects);
+    crate::ui::raster_export_form::pad(&ctx, state, &mut controls, &rects);
     super::region::pad(&ctx, state, &mut controls, &rects);
     readout::banner(&ctx, state, &rects);
     map_card::show(&ctx, state, &mut controls, &rects);
@@ -4691,11 +4689,8 @@ fn import_row(
 /// of the export below it.
 fn export_row(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, layer: RasterId) {
     let enabled = state.can_export();
-    if widgets::text_row(ui, controls, EXPORT_GEOTIFF, 0.0, false, enabled).clicked() {
-        state.actions.push(Action::ExportHeightmapDialog);
-    }
-    if widgets::text_row(ui, controls, EXPORT_PNG, 0.0, false, enabled).clicked() {
-        state.actions.push(Action::ExportHeightmapPngDialog);
+    if widgets::text_row(ui, controls, EXPORT_LAYER, 0.0, false, enabled).clicked() {
+        state.open_raster_export(layer);
     }
     let progress = state.globe.export_progress();
     note_text(ui, progress, &mut state.export_note, Some(layer));

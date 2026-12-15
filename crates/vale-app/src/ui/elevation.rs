@@ -280,7 +280,6 @@ fn body(ui: &mut egui::Ui, state: &mut AppState) {
         pad::height_range::desktop(ui, state, id);
         rivers(ui, state, &raster);
     }
-    pad::raster_export::desktop(ui, state, id);
     ui.separator();
     ui.label("Style");
     let mut display = raster.display;
