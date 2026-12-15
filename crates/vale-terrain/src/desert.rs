@@ -208,12 +208,7 @@ impl Desert {
         let u = (x * sin + y * cos) / self.spacing_km;
         let v = (y * sin - x * cos) / self.spacing_km;
         let s = self.seed;
-        // A field of star dunes has fewer gaps.
-        let (thin, full) = match self.area.pattern {
-            DunePattern::Star => (0.0, 0.35),
-            _ => (0.2, 0.6),
-        };
-        let supply = smoothstep(thin, full, 0.5 + 0.5 * fbm(u / 7.0, v / 7.0, s ^ 0x51));
+        let supply = smoothstep(0.2, 0.6, 0.5 + 0.5 * fbm(u / 7.0, v / 7.0, s ^ 0x51));
         if supply <= 0.0 {
             return 0.0;
         }
@@ -373,47 +368,68 @@ fn dislocations(a: f64, b: f64, along: Along, cell: f64, length: (f64, f64), see
     }
 }
 
-/// Star dunes at `(u, v)` in spacings, from 0 to 1. The peaks are on a
-/// jittered hexagonal lattice of one spacing, and each peak has three to
-/// five arms. A peak fills most of its cell, so two neighbors join at a
-/// saddle, and a hollow stays where three cells meet.
+/// Star dunes at `(u, v)` in spacings, from 0 to 1. At the scale of a
+/// texel, a star megadune shows as its main arm: a short crest across the
+/// wind, curved with its ends downwind, with a gentle side toward the wind
+/// and a steep side away from it. Each cell of one spacing holds one dune,
+/// with a shorter side arm at an angle to the main arm. The arms of
+/// neighbors join into a network.
 fn stars(u: f64, v: f64, seed: u32) -> f64 {
-    let row = 0.75f64.sqrt();
-    let cj = (v / row).floor() as i32;
+    let (ci, cj) = (u.floor() as i32, v.floor() as i32);
     let (mut top, mut sum): (f64, f64) = (0.0, 0.0);
-    for j in cj - 2..=cj + 2 {
-        let shift = if j.rem_euclid(2) == 1 { 0.5 } else { 0.0 };
-        let ci = (u - shift).floor() as i32;
-        for i in ci - 2..=ci + 2 {
+    for i in ci - 2..=ci + 2 {
+        for j in cj - 2..=cj + 2 {
             let h = |k: u32| unit(hash(i as u32, j as u32, k, seed));
-            if h(0) > 0.95 {
-                continue;
-            }
-            let size = 0.7 + 0.3 * h(1);
-            let du = u - (f64::from(i) + shift + 0.5 + 0.35 * (h(2) - 0.5));
-            let dv = v - ((f64::from(j) + 0.5) * row + 0.35 * (h(3) - 0.5));
-            let r = du.hypot(dv) / size;
-            let theta = dv.atan2(du);
-            let arms = 3 + (hash(i as u32, j as u32, 9, seed) % 3);
-            let first = TAU * h(4);
-            let arm = (0..arms)
-                .map(|k| {
-                    let jitter = 0.4 * (2.0 * unit(hash(i as u32, j as u32, 10 + k, seed)) - 1.0);
-                    let at = first + TAU * f64::from(k) / f64::from(arms) + jitter;
-                    (theta - at).cos().max(0.0).powi(6)
-                })
-                .fold(0.0, f64::max);
-            let reach = 0.62 + 0.15 * arm;
-            let g = (1.0 - r / reach).clamp(0.0, 1.0);
-            // A round body with a smooth foot and a sharp peak.
-            let body = size * 0.5 * (g + smoothstep(0.0, 1.0, g));
+            let size = 0.6 + 0.4 * h(1);
+            let du = u - (f64::from(i) + 0.5 + 0.4 * (h(2) - 0.5));
+            let dv = v - (f64::from(j) + 0.5 + 0.4 * (h(3) - 0.5));
+            // The main arm runs along `v`, across the wind, turned by up
+            // to 15 degrees.
+            let turn = (h(4) - 0.5) * 30f64.to_radians();
+            let length = 0.8 + 1.2 * h(5);
+            let main = crest(du, dv, turn, length, 0.55, 0.2, 0.35);
+            // The side arm leaves the middle at 50 to 90 degrees to the
+            // main arm, on either side.
+            let side = if h(6) < 0.5 { 1.0 } else { -1.0 };
+            let angle = turn + side * (50.0 + 40.0 * h(7)).to_radians();
+            let (sin, cos) = angle.sin_cos();
+            let half = 0.15 + 0.2 * h(8);
+            let arm = 0.4
+                * crest(
+                    du - half * sin,
+                    dv - half * cos,
+                    angle,
+                    2.0 * half,
+                    0.3,
+                    0.3,
+                    0.0,
+                );
+            let body = size * main.max(arm);
             top = top.max(body);
             sum += body;
         }
     }
-    // The peaks keep their height, and the slopes of two neighbors add up
-    // to a saddle.
     (top + 0.3 * (sum - top)).min(1.0)
+}
+
+/// The height of a short crest at `(du, dv)` from its middle, in spacings,
+/// from 0 to 1. The crest runs along `v` turned by `turn`, and it is
+/// `length` long. The side toward the wind, `-u`, is `stoss` wide, and the
+/// side away from it is `lee` wide. The ends of the crest bend downwind by
+/// `bend` at the ends, and the crest gets lower toward its ends.
+fn crest(du: f64, dv: f64, turn: f64, length: f64, stoss: f64, lee: f64, bend: f64) -> f64 {
+    let (sin, cos) = turn.sin_cos();
+    let along = dv * cos + du * sin;
+    let half = 0.5 * length;
+    let t = (along / half).clamp(-1.0, 1.0);
+    let across = du * cos - dv * sin - bend * t * t;
+    let g = if across < 0.0 {
+        1.0 + across / stoss
+    } else {
+        1.0 - across / lee
+    };
+    let ends = (1.0 - (along / (half + stoss)).powi(2)).max(0.0);
+    g.clamp(0.0, 1.0).powf(1.3) * ends
 }
 
 impl Heightmap {
