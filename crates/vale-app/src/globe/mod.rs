@@ -5165,9 +5165,12 @@ impl Globe {
         if !held.apply && !settled {
             return;
         }
-        // A Mountains area or an island builds again with the new settings.
-        if let (HeldSpec::Mountains(..) | HeldSpec::Island(..), Some(paint)) =
-            (spec, &mut active.mountains)
+        // A Mountains, Island, or Compress area builds again with the new
+        // settings.
+        if let (
+            HeldSpec::Mountains(..) | HeldSpec::Island(..) | HeldSpec::Compress(..),
+            Some(paint),
+        ) = (spec, &mut active.mountains)
         {
             if paint.done {
                 (held.spec, held.flow) = wanted;

@@ -12235,6 +12235,118 @@ fn discard_puts_back_the_ground_of_a_held_compress_area_with_no_undo_step() {
 
 #[test]
 #[ignore = "gpu"]
+fn a_change_of_the_settings_builds_the_held_compress_area_again() {
+    let _gpu = one_gpu_test();
+    let lower = |h: &mut Harness<'static, AppState>| {
+        let brush = &mut h.state_mut().globe.brush;
+        brush.compress_target_m = 100.0;
+        brush.compress_curve = 0.9;
+        brush.compress_feather_km = 120.0;
+    };
+    let (mut h, raised) = compress_harness();
+    compress_stroke(&mut h, 2.0, 12.0);
+    lower(&mut h);
+    h.step();
+    assert!(h.state().globe.held_updating());
+    wait_held(&mut h);
+    assert!(all_levels(&h) == raised);
+    let rebuilt = apply_mountains(&mut h);
+    // One build with the new settings gives the same result.
+    drop(h);
+    let (mut h, _) = compress_harness();
+    lower(&mut h);
+    compress_stroke(&mut h, 2.0, 12.0);
+    let direct = apply_mountains(&mut h);
+    assert!(rebuilt == direct);
+    drop(h);
+    let (mut h, _) = compress_harness();
+    compress_stroke(&mut h, 2.0, 12.0);
+    assert!(apply_mountains(&mut h) != direct);
+}
+
+/// Prints the times of a large held Compress area: the frames while the
+/// pen paints, the last build of each stroke, a change of the settings,
+/// and Apply. `VALE_FACE` sets the face size, 8192 by default.
+#[test]
+#[ignore = "gpu"]
+fn manual_times_of_a_large_compress_area() {
+    let _gpu = one_gpu_test();
+    let mode = Mode::Compress;
+    let n: usize = std::env::var("VALE_FACE").map_or(8192, |v| v.parse().unwrap());
+    let mut state = state();
+    state.globe.set_face_size(n);
+    state.add_height();
+    let globe = &mut state.globe;
+    globe.preview.graticule = false;
+    globe.view = GlobeView::centered(0.0, 0.0);
+    globe.tool = Tool::Brush;
+    globe.brush.mode = mode;
+    globe.brush.compress_target_m = 300.0;
+    // Rolling ground with relief on face 0, from about -25 to 25 degrees.
+    let half = (n as f64 * 0.3) as usize;
+    let start = std::time::Instant::now();
+    for y in n / 2 - half..n / 2 + half {
+        for x in n / 2 - half..n / 2 + half {
+            let d = globe.map.texel_dir(0, x, y);
+            let meters = 1200.0 + 1000.0 * hills(d, 12.0);
+            globe.map.set(0, x, y, Elevation::default().level(meters));
+        }
+    }
+    eprintln!("ground {:?}", start.elapsed());
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state, (1194.0, 834.0), 1.0, setup);
+    h.set_render_every_step(true);
+    h.run_steps(3);
+    let samples = |lat: f64| -> Vec<vale_app::globe::brush::Sample> {
+        (0..=60)
+            .map(|k| vale_app::globe::brush::Sample {
+                dir: Some(lonlat_to_dir(-15.0 + 0.5 * k as f64, lat)),
+                flow: 0.5,
+                radius: MOUNTAINS_RADIUS,
+            })
+            .collect()
+    };
+    for lat in [-6.0, -3.0, 0.0, 3.0, 6.0] {
+        eprintln!("--- stroke at {lat}");
+        let start = std::time::Instant::now();
+        let mut frames = Vec::new();
+        h.state_mut().globe.pen_down();
+        for sample in samples(lat) {
+            let t = std::time::Instant::now();
+            h.state_mut()
+                .globe
+                .pen_sample(sample, std::time::Instant::now());
+            h.step();
+            frames.push(t.elapsed().as_secs_f64() * 1e3);
+            // The pen gives a sample each 1/120 s.
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        h.state_mut().globe.pen_up();
+        h.step();
+        let painted = start.elapsed();
+        let t = std::time::Instant::now();
+        wait_held(&mut h);
+        frames.sort_by(f64::total_cmp);
+        eprintln!(
+            "STROKE {mode:?} paint {painted:?} frames median {:.1} ms max {:.1} ms, last build {:?}",
+            frames[frames.len() / 2],
+            frames[frames.len() - 1],
+            t.elapsed()
+        );
+    }
+    let t = std::time::Instant::now();
+    h.state_mut().globe.brush.compress_target_m = 600.0;
+    h.step();
+    wait_held(&mut h);
+    eprintln!("SETTINGS {mode:?} {:?}", t.elapsed());
+    let t = std::time::Instant::now();
+    h.state_mut().globe.apply_held();
+    settle(&mut h);
+    eprintln!("APPLY {mode:?} {:?}", t.elapsed());
+}
+
+#[test]
+#[ignore = "gpu"]
 fn a_change_of_the_settings_builds_the_held_mountains_area_again() {
     let _gpu = one_gpu_test();
     let mut h = mountains_harness(7);
