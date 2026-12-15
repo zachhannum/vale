@@ -1353,10 +1353,17 @@ pub fn contents<H: DockHost>(
     let rows_rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), over.top..=rows);
     ui.ctx()
         .data_mut(|d| d.insert_temp(rows_id(head.key), rows_rect));
-    let ui = body_ui;
-    let space = rows - over.top;
-    let body = Rect::from_x_y_ranges(ui.max_rect().x_range(), over.top..=bottom.max(over.top));
+    // The body starts below the rows, which are in the layer `over`.
+    let body = Rect::from_x_y_ranges(body_ui.max_rect().x_range(), rows..=bottom.max(rows));
+    let ui = &mut body_ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(body)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
     let most = body.height();
+    // On glass, the body paints up under the rows, to the top of the pane.
+    let glass = widgets::backdrop(ui.ctx()).is_some();
+    let under = ui.clip_rect();
     let scroll = match host.dock_ui().drag {
         Some(_) => egui::scroll_area::ScrollSource::NONE,
         None if host.scroll_locked(ui.ctx()) => egui::scroll_area::ScrollSource::NONE,
@@ -1367,29 +1374,20 @@ pub fn contents<H: DockHost>(
         host.dock_ui_mut().scroll_top = None;
         area = area.vertical_scroll_offset(0.0);
     }
-    let mut ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(body)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    if widgets::backdrop(ui.ctx()).is_none() {
-        // Without glass, no blur hides the body below the rows.
-        let clip = ui.clip_rect();
-        let top = clip.top().max(rows);
-        ui.set_clip_rect(Rect::from_x_y_ranges(
-            clip.x_range(),
-            top..=clip.bottom().max(top),
-        ));
-    }
     widgets::set_cover(ui.ctx(), Some((ui.layer_id(), rows_rect)));
     let out = area
         .id_salt(("pad-pane", head.key))
-        .scroll_bar_rect(Rect::from_x_y_ranges(body.x_range(), rows..=body.bottom()))
         .scroll_source(scroll)
         .max_height(most)
         .auto_shrink([false, true])
-        .show(&mut ui, |ui| {
-            ui.add_space(space);
+        .show(ui, |ui| {
+            // The scroll area reads the clip of the body at its end, to
+            // scroll a control into the part below the rows.
+            let clip = ui.clip_rect();
+            if glass {
+                let top = under.top().min(clip.top());
+                ui.set_clip_rect(Rect::from_x_y_ranges(clip.x_range(), top..=clip.bottom()));
+            }
             let margin = egui::Margin {
                 left: BODY_PAD as i8,
                 right: BODY_PAD as i8,
@@ -1400,11 +1398,12 @@ pub fn contents<H: DockHost>(
                 ui.spacing_mut().item_spacing.y = 6.0;
                 host.body(ui, controls, head);
             });
+            ui.set_clip_rect(clip);
         });
     widgets::set_cover(ui.ctx(), None);
     over.paint_veil(rows, out.state.offset.y, bottom);
     let back = top_start - start;
-    let height = ROW + back + fixed + (out.content_size.y - space).max(0.0);
+    let height = ROW + back + fixed + out.content_size.y;
     host.dock_ui_mut().heights.insert(head.key, height);
 }
 

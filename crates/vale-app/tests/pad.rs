@@ -5268,22 +5268,27 @@ fn a_scrolled_pane_blurs_and_fades_its_content_under_the_header() {
     let image = h.render().unwrap();
     std::fs::create_dir_all("../../target/app").unwrap();
     image.save("../../target/app/test-pad-veil.png").unwrap();
-    // The rows that went up under the header are blurred and faded, and
-    // the rows lower in the pane stay sharp.
+    // Between the title of the header and its buttons, the row below the
+    // header shows faintly, with no sharp edge.
+    let card = panel(&h, Panel::Layers).unwrap();
+    let strip = |image: &image::RgbaImage| {
+        let y = (card.top() + 26.0) as u32;
+        let x = (card.left() + 100.0) as u32..(card.left() + 200.0) as u32;
+        let red: Vec<i32> = x.map(|x| i32::from(image.get_pixel(x, y).0[0])).collect();
+        let step = red.windows(2).map(|w| (w[0] - w[1]).abs()).max().unwrap();
+        let range = red.iter().max().unwrap() - red.iter().min().unwrap();
+        (step, range)
+    };
+    let (still_step, still_range) = strip(&still);
+    assert!(
+        still_step < 4 && still_range < 6,
+        "{still_step} {still_range}"
+    );
+    let (step, range) = strip(&image);
+    assert!(range > 6, "{range}");
+    assert!(step < 25, "{step}");
+    // The rows lower in the pane stay sharp.
     let names: Vec<String> = layer_names(&h);
-    let under = names
-        .iter()
-        .filter(|name| {
-            layer_row(&h, name).is_some_and(|r| {
-                r.center().y > card.top() + 8.0 && r.center().y < card.top() + 40.0
-            })
-        })
-        .collect::<Vec<_>>();
-    assert!(!under.is_empty(), "no row under the header");
-    for name in under {
-        let step = row_step(&h, &image, name);
-        assert!(step < 25, "{name}: {step}");
-    }
     let low = names
         .iter()
         .find(|name| {
