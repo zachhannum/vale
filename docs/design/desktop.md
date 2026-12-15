@@ -17,6 +17,10 @@ The rail works as the tool column of the iPad. From the top, it holds the tool c
 
 - The brush cell opens the mode list, with recent modes, a search field, and the groups Sculpt, Land, and Sea floor.
 - The panel of a tool holds all of its settings, and a pin on a slider puts it on the rail.
+- "Brush settings" and B open the Tool panel. Measure of the Atlas workspace has a Tool panel too.
+- A cell that opens a list opens it beside the rail, for example "Merge…", Selectable, and the polygon mode. The card of a held stroke is at the bottom of the canvas.
+- A right click on Snap opens the Snap panel beside the Tool panel.
+- "Toolbox" in the Tools menu opens the Toolbox panel beside Layers.
 
 You can drag the tab of a panel to another dock, into another panel, to a split, or over the canvas, where it floats.
 
@@ -37,7 +41,7 @@ The look of the layout follows these rules:
 These rules apply to the input and the commands:
 
 - Each tool and each action shows its name and its key in a tooltip.
-- World tool keys: R Raise, F Lower, S Smooth, E Flatten, L Line, P Point, V Select, A Vertex, H Pan, M Measure, and B for the brush panel. Atlas tool keys: F Frame, V Select, A Vertex, H Pan, T Label, and M Measure.
+- World tool keys: R Raise, F Lower, S Smooth, E Flatten, L Line, P Point, V Select, A Vertex, H Pan, M Measure, and B for the Tool panel. Atlas tool keys: F Frame, V Select, A Vertex, H Pan, T Label, and M Measure.
 - Delete deletes the selection of the current tool, and Esc clears it or exits an entered frame. In Measure, Return closes the path. In a map frame, ] and [ step through the labels, Return pins a label, and Delete hides it.
 - A form is a sheet of the window, as on the iPad.
 - The left mouse button and the pen paint. The middle button, the right button, or Space with the left button turns the globe, and the wheel zooms. The brush outline follows the pointer and a hovering pen.
