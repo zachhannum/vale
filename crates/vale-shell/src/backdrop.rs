@@ -5,6 +5,11 @@
 //! the size, and gives it a light blur. Then each card draws the blurred
 //! copy through its glass. If the frame has clear glass, the hook also
 //! copies the frame at the full size, and clear glass draws that sharp copy.
+//!
+//! A veil blurs and fades the content of a pane where it goes under the
+//! header. It puts a region marker in the paint jobs. At the marker, the hook
+//! copies only that region at half the size, and blurs it more toward its
+//! top. Then the veil draws the blurred region and fades it to the glass.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,6 +23,10 @@ use crate::compile::{Compiled, render_pipeline};
 pub const BLUR_POINTS: f32 = 3.0;
 /// The largest number of cards in one frame.
 const MAX_CARDS: usize = 64;
+/// The largest number of veils in one frame.
+const MAX_VEILS: usize = 16;
+/// The standard deviation of the blur at the top of a veil, in points.
+pub const VEIL_BLUR_POINTS: f32 = 8.0;
 
 /// The band of grey of the glass: its floor and its range. A dark theme
 /// uses it.
@@ -53,6 +62,9 @@ struct Globals {
     canvas: [f32; 4],
     copy: [f32; 4],
     blur: [f32; 4],
+    region: [f32; 4],
+    band: [f32; 4],
+    limit: [f32; 4],
 }
 
 /// The place of one card. The layout matches `backdrop.wgsl`.
@@ -83,11 +95,21 @@ struct Targets {
     from_blur: wgpu::BindGroup,
 }
 
+/// The two textures that a veil blurs its region in, at half the size of
+/// the region or larger.
+struct RegionTargets {
+    size: [u32; 2],
+    views: [wgpu::TextureView; 2],
+}
+
 /// The pipelines of the backdrop.
 struct Pipelines {
     copy: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     card: wgpu::RenderPipeline,
+    region_copy: wgpu::RenderPipeline,
+    region_blur: wgpu::RenderPipeline,
+    veil: wgpu::RenderPipeline,
 }
 
 /// What the hook changes in a frame.
@@ -100,6 +122,11 @@ struct State {
     /// True when a card of this frame is clear glass, which reads the
     /// sharp copy.
     clear: bool,
+    region: Option<RegionTargets>,
+    /// The number of regions that the hook captured in this frame.
+    regions: usize,
+    /// The bind group of the veil after the last region capture.
+    veil: Option<wgpu::BindGroup>,
 }
 
 /// The size of the copies that the blur passes work on: half the size of
@@ -119,6 +146,9 @@ struct Shared {
     /// The values for the cards and the copy, and for each of the two blur
     /// passes.
     globals: [wgpu::Buffer; 3],
+    /// The values of each region of a frame: for the copy and the veil, and
+    /// for each of the two blur passes.
+    region_globals: Vec<[wgpu::Buffer; 3]>,
     state: Mutex<State>,
 }
 
@@ -210,6 +240,27 @@ impl Pipelines {
                 "vs_card",
                 "fs_card",
                 over,
+                &[Some(instance.clone())],
+            ),
+            region_copy: pipeline(
+                "backdrop region copy",
+                "vs_full",
+                "fs_region_copy",
+                None,
+                &[],
+            ),
+            region_blur: pipeline(
+                "backdrop region blur",
+                "vs_full",
+                "fs_region_blur",
+                None,
+                &[],
+            ),
+            veil: pipeline(
+                "backdrop veil",
+                "vs_card",
+                "fs_veil",
+                over,
                 &[Some(instance)],
             ),
         }
@@ -257,14 +308,16 @@ impl Backdrop {
                 ),
             ],
         });
-        let globals = [0; 3].map(|_| {
+        let buffer = |_| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("backdrop globals"),
                 size: size_of::<Globals>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
-        });
+        };
+        let globals = [0; 3].map(buffer);
+        let region_globals = (0..MAX_VEILS).map(|_| [0; 3].map(buffer)).collect();
         let (worker_device, worker_layout) = (device.clone(), layout.clone());
         let pipelines =
             Compiled::lazy(move || Pipelines::new(&worker_device, &worker_layout, format));
@@ -279,12 +332,16 @@ impl Backdrop {
             }),
             pipelines,
             globals,
+            region_globals,
             state: Mutex::new(State {
                 pixels_per_point: 1.0,
                 tone: DARK_TONE,
                 targets: None,
                 captured: false,
                 clear: false,
+                region: None,
+                regions: 0,
+                veil: None,
             }),
         };
         Backdrop {
@@ -343,25 +400,59 @@ impl Shared {
         })
     }
 
-    fn targets(&self, device: &wgpu::Device, size: [u32; 2]) -> Targets {
-        let view = |[width, height]: [u32; 2]| {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("backdrop blur"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
+    fn texture(&self, device: &wgpu::Device, [width, height]: [u32; 2]) -> wgpu::TextureView {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("backdrop blur"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        texture.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    /// The bind group of the values `globals`, the texture `view`, and the
+    /// texture `second`.
+    fn bind_region(
+        &self,
+        device: &wgpu::Device,
+        globals: &wgpu::Buffer,
+        view: &wgpu::TextureView,
+        second: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("backdrop veil"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals.as_entire_binding(),
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            texture.create_view(&wgpu::TextureViewDescriptor::default())
-        };
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(second),
+                },
+            ],
+        })
+    }
+
+    fn targets(&self, device: &wgpu::Device, size: [u32; 2]) -> Targets {
+        let view = |size| self.texture(device, size);
         let sharp = view(size);
         let copy = [view(half(size)), view(half(size))];
         Targets {
@@ -416,6 +507,7 @@ impl Shared {
                 canvas: [0.0, 0.0, width, height],
                 copy: [copy[0], copy[1], direction[0], direction[1]],
                 blur: [sigma, tone[0], tone[1], 0.0],
+                ..bytemuck::Zeroable::zeroed()
             };
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&globals));
         }
@@ -491,12 +583,162 @@ impl egui_wgpu::BackdropHook for Hook {
         }
         state.captured = true;
     }
+
+    fn capture_region(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &wgpu::TextureView,
+        size: [u32; 2],
+        rect: [f32; 4],
+    ) {
+        let shared = &*self.0;
+        let Some(pipelines) = shared.pipelines.get() else {
+            return;
+        };
+        let mut state = shared.state();
+        state.veil = None;
+        let index = state.regions;
+        if !state.captured || index >= MAX_VEILS {
+            return;
+        }
+        state.regions += 1;
+        let Some(place) = region_place(rect, size) else {
+            return;
+        };
+        let grow = state
+            .region
+            .as_ref()
+            .is_none_or(|r| r.size[0] < place.size[0] || r.size[1] < place.size[1]);
+        if grow {
+            // The textures grow in steps, so that a pane that changes its
+            // size does not make new textures in each frame.
+            let old = state.region.as_ref().map_or([0, 0], |r| r.size);
+            let size = [0, 1].map(|i| place.size[i].max(old[i]).next_multiple_of(64));
+            state.region = Some(RegionTargets {
+                size,
+                views: [shared.texture(device, size), shared.texture(device, size)],
+            });
+        }
+        let region = state.region.as_ref().expect("set above");
+        let tone = state.tone;
+        let sigma = VEIL_BLUR_POINTS * state.pixels_per_point * 0.5;
+        let buffers = &shared.region_globals[index];
+        for (buffer, direction) in buffers.iter().zip([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]) {
+            let globals = Globals {
+                canvas: [0.0, 0.0, size[0] as f32, size[1] as f32],
+                copy: [
+                    region.size[0] as f32,
+                    region.size[1] as f32,
+                    direction[0],
+                    direction[1],
+                ],
+                blur: [0.0, tone[0], tone[1], 0.0],
+                region: [
+                    place.origin[0],
+                    place.origin[1],
+                    half(size)[0] as f32,
+                    half(size)[1] as f32,
+                ],
+                band: [place.limit[1], place.limit[3], sigma, 0.0],
+                limit: place.limit,
+            };
+            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&globals));
+        }
+        let Some(targets) = state.targets.as_ref() else {
+            return;
+        };
+        let [a, b] = &region.views;
+        let steps = [
+            (
+                "veil copy",
+                &pipelines.region_copy,
+                shared.bind_region(device, &buffers[0], frame, frame),
+                a,
+            ),
+            (
+                "veil blur",
+                &pipelines.region_blur,
+                shared.bind_region(device, &buffers[1], a, a),
+                b,
+            ),
+            (
+                "veil blur",
+                &pipelines.region_blur,
+                shared.bind_region(device, &buffers[2], b, b),
+                a,
+            ),
+        ];
+        for (name, pipeline, bind_group, view) in &steps {
+            let time = vale_gpu_time::pass(device, name);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("backdrop veil"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                timestamp_writes: time.as_ref().map(|t| t.render()),
+                ..Default::default()
+            });
+            let [width, height] = place.size;
+            pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+            pass.set_scissor_rect(0, 0, width, height);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        state.veil = Some(shared.bind_region(device, &buffers[0], a, &targets.copy[0]));
+    }
+}
+
+/// Where a region of the frame goes in the textures of a veil, in the
+/// pixels of the copy at half the size.
+#[derive(Debug, PartialEq)]
+struct RegionPlace {
+    /// The place in the copy of the top left pixel of the textures.
+    origin: [f32; 2],
+    /// The part of the textures that the region covers, in pixels.
+    size: [u32; 2],
+    /// The region in the textures: left, top, right, bottom.
+    limit: [f32; 4],
+}
+
+/// The place of the region `rect` of a frame of the size `size`, both in
+/// pixels. None if the region is empty.
+fn region_place(rect: [f32; 4], size: [u32; 2]) -> Option<RegionPlace> {
+    let small = half(size).map(|s| s as f32);
+    let low = [rect[0], rect[1]].map(|v| (v * 0.5).floor().max(0.0));
+    let high = [
+        (rect[2] * 0.5).ceil().min(small[0]),
+        (rect[3] * 0.5).ceil().min(small[1]),
+    ];
+    if high[0] <= low[0] || high[1] <= low[1] {
+        return None;
+    }
+    Some(RegionPlace {
+        origin: low,
+        size: [(high[0] - low[0]) as u32, (high[1] - low[1]) as u32],
+        limit: [
+            rect[0] * 0.5 - low[0],
+            rect[1] * 0.5 - low[1],
+            rect[2].min(size[0] as f32) * 0.5 - low[0],
+            rect[3].min(size[1] as f32) * 0.5 - low[1],
+        ],
+    })
 }
 
 /// The glass of one card. egui calls it inside its own render pass.
 pub struct CardCallback {
     format: wgpu::TextureFormat,
     place: Instance,
+    /// True for a veil, which draws the region of the last region marker.
+    veil: bool,
     /// The index of the card in the buffer of this frame.
     index: AtomicU32,
 }
@@ -570,8 +812,40 @@ fn glass_shape(
             }),
         },
         index: AtomicU32::new(u32::MAX),
+        veil: false,
     };
     egui_wgpu::Callback::new_paint_callback(paint_rect(rect, blob), callback)
+}
+
+/// The shapes of a veil over the band `rect` at the top of a pane: the
+/// region marker and the veil. The content below the band blurs and fades
+/// more toward the top of the band. `fade` from 0 to 1 shows the veil, and
+/// `dim` is how much of the content is left at the top: 0 for all of it,
+/// 1 for none.
+pub fn veil_shapes(
+    format: wgpu::TextureFormat,
+    rect: egui::Rect,
+    pixels_per_point: f32,
+    fade: f32,
+    dim: f32,
+) -> [egui::Shape; 2] {
+    let center = rect.center() * pixels_per_point;
+    let half = rect.size() * 0.5 * pixels_per_point;
+    let callback = CardCallback {
+        format,
+        place: Instance {
+            rect: [center.x, center.y, half.x, half.y],
+            radii: [0.0; 4],
+            glass: [pixels_per_point, fade, dim, 0.0],
+            blob: [0.0; 4],
+        },
+        index: AtomicU32::new(u32::MAX),
+        veil: true,
+    };
+    [
+        egui_wgpu::BackdropRegion::shape(rect),
+        egui::Shape::Callback(egui_wgpu::Callback::new_paint_callback(rect, callback)),
+    ]
 }
 
 /// The rect that the shape of a card and its capsule covers.
@@ -581,7 +855,9 @@ pub fn paint_rect(rect: egui::Rect, blob: Option<egui::Rect>) -> egui::Rect {
 
 impl egui_wgpu::CallbackTrait for CardCallback {
     fn timing_name(&self) -> std::borrow::Cow<'static, str> {
-        if self.place.glass[2] > 0.5 {
+        if self.veil {
+            "veil".into()
+        } else if self.place.glass[2] > 0.5 {
             "glass clear".into()
         } else {
             "glass card".into()
@@ -617,8 +893,10 @@ impl egui_wgpu::CallbackTrait for CardCallback {
             shared.resize(device, queue, &mut state, size, pixels_per_point);
             state.captured = false;
             state.clear = false;
+            state.regions = 0;
+            state.veil = None;
         }
-        if self.place.glass[2] > 0.5 {
+        if !self.veil && self.place.glass[2] > 0.5 {
             backdrop.shared.state().clear = true;
         }
         let index = backdrop.cards.len();
@@ -666,8 +944,16 @@ impl egui_wgpu::CallbackTrait for CardCallback {
         let Some(targets) = state.targets.as_ref().filter(|_| state.captured) else {
             return;
         };
-        pass.set_pipeline(&pipelines.card);
-        pass.set_bind_group(0, &targets.from_blur, &[]);
+        if self.veil {
+            let Some(veil) = state.veil.as_ref() else {
+                return;
+            };
+            pass.set_pipeline(&pipelines.veil);
+            pass.set_bind_group(0, veil, &[]);
+        } else {
+            pass.set_pipeline(&pipelines.card);
+            pass.set_bind_group(0, &targets.from_blur, &[]);
+        }
         pass.set_vertex_buffer(0, backdrop.card_buffer.slice(..));
         pass.draw(0..3, index..index + 1);
     }
@@ -682,6 +968,16 @@ mod tests {
         assert_eq!(half([2732, 2048]), [1366, 1024]);
         assert_eq!(half([1179, 2556]), [590, 1278]);
         assert_eq!(half([1, 1]), [1, 1]);
+    }
+
+    #[test]
+    fn a_region_takes_the_pixels_of_the_copy_that_it_touches() {
+        let place = region_place([11.0, 20.0, 31.0, 60.0], [100, 50]).unwrap();
+        assert_eq!(place.origin, [5.0, 10.0]);
+        // The bottom is cut at the bottom of the frame.
+        assert_eq!(place.size, [11, 15]);
+        assert_eq!(place.limit, [0.5, 0.0, 10.5, 15.0]);
+        assert_eq!(region_place([10.0, 10.0, 10.0, 20.0], [100, 50]), None);
     }
 
     #[test]
