@@ -7,7 +7,7 @@ use vale_store::RasterId;
 
 use super::Page;
 use super::widgets::{self, Controls};
-use crate::globe::export::RasterExport;
+use crate::globe::export::{RasterExport, ValueRange};
 use crate::ui::AppState;
 use crate::ui::pad::height_range::range_text;
 
@@ -51,9 +51,10 @@ fn current(state: &AppState, id: RasterId) -> Option<Current> {
     let raster = state.doc.project.raster(id)?;
     let options = state.raster_export(id);
     let size = options.size_for(raster.face_size as usize);
-    let range = options
-        .range
-        .unwrap_or((raster.value_min, raster.value_max));
+    let range = match options.range {
+        ValueRange::Custom(min, max) => (min, max),
+        _ => (raster.value_min, raster.value_max),
+    };
     Some((options, size, range))
 }
 
@@ -109,7 +110,11 @@ fn store(state: &mut AppState, edit: &mut ExportEdit) {
     };
     let options = RasterExport {
         size: Some(size).filter(|&size| size != (4 * face_size, 2 * face_size)),
-        range: Some(range).filter(|&range| range != layer),
+        range: match range == layer {
+            true => ValueRange::Layer,
+            false => ValueRange::Custom(range.0, range.1),
+        },
+        ..state.raster_export(edit.id)
     };
     if let Err(why) = options.check() {
         edit.error = Some(capitalize(&why));

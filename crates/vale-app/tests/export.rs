@@ -7,13 +7,14 @@ use vale_app::atlas_export::{ExportStep, PdfExport};
 use vale_app::cli::{Args, export_heightmap};
 use vale_app::document::Document;
 use vale_app::files::ExportEvent;
+use vale_app::globe::export::{RasterExport, RasterFormat, ValueRange, data_values};
 use vale_app::session::Session;
 use vale_app::ui::export_form::{self, ExportForm};
 use vale_app::ui::panels::EXPORT_GEOTIFF;
 use vale_app::ui::{Action, AppState, ExportFormat, ExportSpec, LayerRef, Workspace, draw};
 use vale_store::PageId;
 use vale_terrain::math::lonlat_to_dir;
-use vale_terrain::{EquirectGrid, Heightmap, Limits, Mode, Stamp};
+use vale_terrain::{EquirectGrid, Heightmap, Limits, LonLatBounds, Mode, Stamp};
 
 const FACE_SIZE: usize = 64;
 const BASE: u16 = 19114;
@@ -903,9 +904,10 @@ fn the_export_options_of_a_layer_set_the_size_and_the_range_of_the_png() {
     let id = state.selected_raster().unwrap();
     let mut export = |name: &str, range| {
         let out = dir.path().join(name);
-        let options = vale_app::globe::export::RasterExport {
+        let options = RasterExport {
             size: Some((40, 20)),
             range,
+            ..RasterExport::default()
         };
         state.raster_exports.insert(id, options);
         state.run_action(Action::ExportHeightmap(out.clone()));
@@ -917,8 +919,8 @@ fn the_export_options_of_a_layer_set_the_size_and_the_range_of_the_png() {
         assert_eq!(image.dimensions(), (40, 20));
         image.pixels().map(|p| p.0[0]).collect::<Vec<u16>>()
     };
-    let full = export("Full.png", None);
-    let ranged = export("Range.png", Some((-3000.0, 0.0)));
+    let full = export("Full.png", ValueRange::Layer);
+    let ranged = export("Range.png", ValueRange::Custom(-3000.0, 0.0));
     // A level of -6000 to 6000 m is 4 levels of -3000 to 0 m.
     let mut clamped = 0;
     for (&full, &ranged) in full.iter().zip(&ranged) {
@@ -928,4 +930,227 @@ fn the_export_options_of_a_layer_set_the_size_and_the_range_of_the_png() {
         clamped += usize::from(ranged == 0 || ranged == 65535);
     }
     assert!(clamped < full.len());
+}
+
+/// The values of a TIFF file of 32-bit floats.
+fn read_float_tiff(path: &Path) -> ((u32, u32), Vec<f32>) {
+    let mut decoder = Decoder::new(std::fs::File::open(path).unwrap()).unwrap();
+    let size = decoder.dimensions().unwrap();
+    match decoder.read_image().unwrap() {
+        DecodingResult::F32(values) => (size, values),
+        _ => panic!("the samples of {} are not 32-bit floats", path.display()),
+    }
+}
+
+/// The tiepoint and the GDAL metadata of a TIFF file.
+fn tiff_tags(path: &Path) -> (Vec<f64>, String) {
+    let mut decoder = Decoder::new(std::fs::File::open(path).unwrap()).unwrap();
+    let tiepoint = decoder.get_tag_f64_vec(Tag::ModelTiepointTag).unwrap();
+    let metadata = decoder.get_tag_ascii_string(Tag::Unknown(42112)).unwrap();
+    (tiepoint, metadata)
+}
+
+/// Exports the selected layer of `state` to `out` with `options`.
+fn export_with(state: &mut AppState, options: RasterExport, out: &Path) {
+    let id = state.selected_raster().unwrap();
+    state.raster_exports.insert(id, options);
+    state.run_action(Action::ExportHeightmap(out.to_path_buf()));
+    state.globe.wait_export();
+    state.poll_export();
+    let note = state.export_note.clone().unwrap();
+    assert!(!note.warning, "{}", note.text);
+}
+
+/// The value of a map level in -6000 to 6000 m.
+fn value(level: u16) -> f64 {
+    -6000.0 + f64::from(level) / 65535.0 * 12000.0
+}
+
+#[test]
+fn a_region_geotiff_is_a_crop_of_the_world_geotiff_with_its_tiepoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state();
+    let (world, region) = (dir.path().join("world.tif"), dir.path().join("region.tif"));
+    export_with(&mut state, RasterExport::default(), &world);
+    let options = RasterExport {
+        bounds: LonLatBounds::from_degrees(0.0, 90.0, -45.0, 45.0),
+        ..RasterExport::default()
+    };
+    export_with(&mut state, options, &region);
+
+    let ((width, _), full) = read_tiff(&world);
+    let (size, crop) = read_tiff(&region);
+    // A pixel is 360 / 256 degrees: the region is columns 128 to 191 and
+    // rows 32 to 95 of the world.
+    assert_eq!(size, (64, 64));
+    for (j, row) in crop.chunks(64).enumerate() {
+        let start = (32 + j) * width as usize + 128;
+        for (i, &level) in row.iter().enumerate() {
+            let expected = full[start + i];
+            assert!(level.abs_diff(expected) <= 1, "{i} {j}: {level} {expected}");
+        }
+    }
+    assert!(crop.iter().any(|&level| level > BASE + 5000));
+    let (tiepoint, _) = tiff_tags(&region);
+    assert_eq!(tiepoint, [0.0, 0.0, 0.0, 0.0, 45.0, 0.0]);
+}
+
+#[test]
+fn a_float_geotiff_has_the_values_of_the_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("float.tif");
+    let mut state = state();
+    let options = RasterExport {
+        format: RasterFormat::GeoTiff32,
+        ..RasterExport::default()
+    };
+    export_with(&mut state, options, &out);
+    let (size, values) = read_float_tiff(&out);
+    assert_eq!(size, (4 * FACE_SIZE as u32, 2 * FACE_SIZE as u32));
+    let levels = equirect(&state.globe.map);
+    for (&got, &level) in values.iter().zip(&levels) {
+        assert!(
+            (f64::from(got) - value(level)).abs() < 1e-3,
+            "{got} {level}"
+        );
+    }
+    assert!(values.iter().any(|&v| f64::from(v) > value(BASE) + 1000.0));
+    let (_, metadata) = tiff_tags(&out);
+    assert!(!metadata.contains("role=\"offset\""), "{metadata}");
+}
+
+#[test]
+fn an_8_bit_png_and_a_raw_file_have_the_levels_of_the_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state();
+    let levels = equirect(&state.globe.map);
+    let range = (-3000.0, 3000.0);
+    let expected = |max: f64| {
+        let level = move |l: u16| (value(l) - range.0) / (range.1 - range.0) * max;
+        levels
+            .iter()
+            .map(move |&l| level(l).round().clamp(0.0, max))
+    };
+
+    let png = dir.path().join("eight.png");
+    let options = RasterExport {
+        format: RasterFormat::Png8,
+        range: ValueRange::Custom(range.0, range.1),
+        ..RasterExport::default()
+    };
+    export_with(&mut state, options, &png);
+    let image = image::open(&png).unwrap();
+    assert_eq!(image.color(), image::ColorType::L8);
+    let image = image.into_luma8();
+    assert_eq!(image.dimensions(), (256, 128));
+    let got: Vec<u8> = image.pixels().map(|p| p.0[0]).collect();
+    for (&got, want) in got.iter().zip(expected(255.0)) {
+        assert!((f64::from(got) - want).abs() <= 1.0, "{got} {want}");
+    }
+    assert!(got.iter().max() > got.iter().min());
+
+    let raw = dir.path().join("raw.r16");
+    let options = RasterExport {
+        format: RasterFormat::Raw16,
+        ..options
+    };
+    export_with(&mut state, options, &raw);
+    let bytes = std::fs::read(&raw).unwrap();
+    assert_eq!(bytes.len(), 256 * 128 * 2);
+    let got = bytes.chunks(2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    for (got, want) in got.zip(expected(65535.0)) {
+        assert!((f64::from(got) - want).abs() <= 1.0, "{got} {want}");
+    }
+}
+
+#[test]
+fn the_data_range_gives_the_offset_and_the_scale_of_the_painted_map() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("data.tif");
+    let mut state = state();
+    let options = RasterExport {
+        range: ValueRange::Data,
+        ..RasterExport::default()
+    };
+    export_with(&mut state, options, &out);
+    let (lo, hi) = state.globe.map.level_range_in(&LonLatBounds::WORLD);
+    assert!(lo <= BASE && hi > BASE + 5000);
+    let (min, max) = data_values((lo, hi), (-6000.0, 6000.0));
+    let (_, metadata) = tiff_tags(&out);
+    assert!(
+        metadata.contains(&format!("role=\"offset\">{min}</Item>")),
+        "{metadata}"
+    );
+    let scale = (max - min) / 65535.0;
+    assert!(
+        metadata.contains(&format!("role=\"scale\">{scale}</Item>")),
+        "{metadata}"
+    );
+    let (_, levels) = read_tiff(&out);
+    let low = ((value(BASE) - min) / (max - min) * 65535.0).round() as u16;
+    assert!(levels.contains(&low), "{low}");
+    assert!(levels.iter().any(|&l| l > 50_000));
+}
+
+#[test]
+fn the_command_line_exports_a_region_at_32_bits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (file, out) = (dir.path().join("w.gpkg"), dir.path().join("w.tif"));
+    project(&file, 3000.0, true);
+    let (project, path) = (file.to_str().unwrap(), out.to_str().unwrap());
+    let list = [
+        "vale-app",
+        "--project",
+        project,
+        "--export-heightmap",
+        path,
+        "--export-bits",
+        "32",
+        "--export-bounds",
+        "-120,-80,-10,20",
+    ];
+    let done = export_heightmap(&Args::try_parse_from(list).unwrap())
+        .unwrap()
+        .unwrap();
+    // 40 by 30 degrees at 256 by 128 pixels for 360 by 180 degrees.
+    assert_eq!((done.width, done.height), (28, 21));
+    let (size, values) = read_float_tiff(&out);
+    assert_eq!(size, (28, 21));
+    // The place painted at -100, 5 is in the region.
+    assert!(values.iter().any(|&v| f64::from(v) > value(BASE) + 500.0));
+    assert!(
+        values
+            .iter()
+            .any(|&v| (f64::from(v) - value(BASE)).abs() < 0.1)
+    );
+    let (tiepoint, _) = tiff_tags(&out);
+    assert_eq!(tiepoint, [0.0, 0.0, 0.0, -120.0, 20.0, 0.0]);
+
+    let bad = |flag: &str, value: &str| {
+        let list = ["vale-app", "--project", project, "--export-heightmap", path];
+        let args = Args::try_parse_from(list.into_iter().chain([flag, value])).unwrap();
+        export_heightmap(&args).unwrap_err().to_string()
+    };
+    assert!(bad("--export-bounds", "1,2,3").contains("not W,E,S,N"));
+    assert!(bad("--export-bounds", "0,10,20,10").contains("south must be below north"));
+}
+
+#[test]
+fn the_command_line_refuses_8_bits_for_a_geotiff() {
+    let dir = tempfile::tempdir().unwrap();
+    let (file, out) = (dir.path().join("w.gpkg"), dir.path().join("w.tif"));
+    project(&file, 3000.0, true);
+    let (project, path) = (file.to_str().unwrap(), out.to_str().unwrap());
+    let list = ["vale-app", "--project", project, "--export-heightmap", path];
+    let with = |extra: &[&str]| Args::try_parse_from(list.iter().chain(extra));
+    let error = export_heightmap(&with(&["--export-bits", "8"]).unwrap()).unwrap_err();
+    assert_eq!(error.to_string(), "8-bit export needs a .png file");
+    assert!(!out.exists());
+    assert!(with(&["--export-bits", "12"]).is_err());
+
+    // The data range and the range of the layer are words.
+    for word in ["data", "layer"] {
+        let args = with(&["--export-values", word]).unwrap();
+        assert!(export_heightmap(&args).unwrap().is_some(), "{word}");
+    }
 }

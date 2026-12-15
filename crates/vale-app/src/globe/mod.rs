@@ -71,7 +71,7 @@ use brush::{
 use combine::PolygonMode;
 pub use detail::DetailRequest;
 use erode::{Eroder, Ground, Lift, brush_window, erode_window, near_side, range_window};
-use export::{ExportResult, RasterExport};
+use export::{ExportError, ExportResult, RasterExport};
 use flat::FlatView;
 use gpu::{
     Capture, Captured, Changes, Draw, Event, Frame, GlobeCallback, Group, ImageKey, Job as GpuJob,
@@ -4276,7 +4276,8 @@ impl Globe {
             None => None,
         };
         if let Some(why) = refusal {
-            self.export_result = Some(Err(format!("Cannot export {name}: {why}")));
+            let text = format!("Cannot export {name}: {why}");
+            self.export_result = Some(Err(ExportError::Failed(text)));
             return false;
         }
         self.export_result = None;
@@ -4300,6 +4301,19 @@ impl Globe {
         self.export.as_ref().map(export::Job::progress)
     }
 
+    /// The share of the export that is done, from 0 to 1, or `None` with no
+    /// export.
+    pub fn export_fraction(&self) -> Option<f32> {
+        self.export.as_ref().map(export::Job::fraction)
+    }
+
+    /// Stops the export. The result is a cancel after the worker stops.
+    pub fn cancel_export(&mut self) {
+        if let Some(job) = &self.export {
+            job.cancel();
+        }
+    }
+
     /// Waits for the end of the export.
     pub fn wait_export(&mut self) {
         self.pump_export(true);
@@ -4312,7 +4326,7 @@ impl Globe {
 
     /// Gives the export that did not start its error text.
     pub fn fail_export(&mut self, text: String) {
-        self.export_result = Some(Err(text));
+        self.export_result = Some(Err(ExportError::Failed(text)));
     }
 
     /// Moves the result of the worker to `export_result`.

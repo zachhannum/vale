@@ -25816,7 +25816,8 @@ fn the_export_settings_page_sets_the_size_and_the_range_of_the_export() {
         type_text(&mut h, HIGHEST_FIELD, "8000");
         let expected = RasterExport {
             size: Some((2000, 4000)),
-            range: Some((-10.0, 8000.0)),
+            range: vale_app::globe::export::ValueRange::Custom(-10.0, 8000.0),
+            ..RasterExport::default()
         };
         assert_eq!(h.state().raster_export(height), expected, "{what}");
 

@@ -28,9 +28,9 @@ const MOST_FACE: usize = 1024;
 const FRAME_CELLS: usize = 256;
 
 /// The result of a job, and the running job.
-struct Slot<T> {
-    done: Option<Arc<T>>,
-    job: Option<mpsc::Receiver<T>>,
+pub(crate) struct Slot<T> {
+    pub done: Option<Arc<T>>,
+    pub job: Option<mpsc::Receiver<T>>,
 }
 
 impl<T> Default for Slot<T> {
@@ -45,7 +45,7 @@ impl<T> Default for Slot<T> {
 impl<T> Slot<T> {
     /// Takes the result of a finished job. `block`: waits for it. True while
     /// the job runs.
-    fn poll(&mut self, block: bool) -> bool {
+    pub fn poll(&mut self, block: bool) -> bool {
         let Some(rx) = &self.job else {
             return false;
         };
@@ -229,7 +229,7 @@ impl Areas {
 }
 
 /// Starts a job on a worker thread.
-fn start<T: Send + 'static>(
+pub(crate) fn start<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<mpsc::Receiver<T>> {
     let (tx, rx) = mpsc::channel();

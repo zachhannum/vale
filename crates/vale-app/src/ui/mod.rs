@@ -21,7 +21,7 @@ use crate::atlas_export::{ExportOptions, ExportStep, PdfExport};
 use crate::document::{Document, Target, Tracked};
 use crate::files::{Availability, ExportEvent, Files, PlainFiles, SystemEvents};
 use crate::globe::combine::{PolygonMode, StrokeArea};
-use crate::globe::export::RasterExport;
+use crate::globe::export::{ExportError, RasterExport, RasterFormat};
 use crate::globe::fit;
 use crate::globe::import::{ImportResult, ProbeJob, Source, file_name};
 use crate::globe::line::{self, LineEdit};
@@ -737,6 +737,8 @@ pub struct AppState {
     /// The size and the value range of the next export of each raster
     /// layer. The project file does not keep them.
     pub raster_exports: HashMap<RasterId, RasterExport>,
+    /// The levels of the region of each raster export.
+    pub export_stats: crate::export_stats::ExportStats,
     /// True: a complete export goes to `share`.
     pub share_exports: bool,
     /// The files of a complete export that the host gives to the Files app.
@@ -960,6 +962,7 @@ impl AppState {
             image_tiles: ImageTiles::new(),
             export_layer: None,
             raster_exports: HashMap::new(),
+            export_stats: Default::default(),
             share_exports: false,
             share: Vec::new(),
             world_form: None,
@@ -4853,7 +4856,12 @@ impl AppState {
                 }
                 Note::new(text, false, self.export_layer)
             }
-            Err(text) => Note::new(text, true, self.export_layer),
+            Err(ExportError::Canceled(name)) => Note::new(
+                format!("Canceled export of {name}"),
+                false,
+                self.export_layer,
+            ),
+            Err(ExportError::Failed(text)) => Note::new(text, true, self.export_layer),
         };
         self.status = note.text.clone();
         self.export_note = Some(note);
@@ -5103,7 +5111,12 @@ impl AppState {
         match loaded {
             Ok(loaded) => {
                 let world = &project.world;
-                let options = self.raster_export(id);
+                let mut options = self.raster_export(id);
+                // A remembered format in the family of the extension stays.
+                // A path with no known extension keeps the remembered format.
+                let format = RasterFormat::from_path(&path, Some(options.format.bits()))
+                    .or_else(|_| RasterFormat::from_path(&path, None));
+                options.format = format.unwrap_or(options.format);
                 self.globe
                     .start_export_of(path, world, Some(raster), options, loaded);
             }
@@ -5118,7 +5131,7 @@ impl AppState {
         self.poll_export();
     }
 
-    /// The size and the value range of the next export of the raster layer.
+    /// The settings of the next export of the raster layer.
     pub fn raster_export(&self, id: RasterId) -> RasterExport {
         self.raster_exports.get(&id).copied().unwrap_or_default()
     }

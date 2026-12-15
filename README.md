@@ -151,9 +151,11 @@ cargo run --release -p vale-app -- --project path/to/world.gpkg --export-heightm
 | `--export-settings-page` | With `--panel layers`, open the page of the export settings of the active raster layer |
 | `--ramp-editor` | Open the editor of a new ramp. With `--layout pad`, it opens on the page of the color ramps of the active raster layer |
 | `--import-heightmap <FILE>` | Import this equirectangular PNG or TIFF heightmap into the globe |
-| `--export-heightmap <FILE>` | Export the first height layer of the project file of `--project` to this GeoTIFF file, or to a 16-bit PNG file if the name ends in `.png`, and exit |
+| `--export-heightmap <FILE>` | Export the first height layer of the project file of `--project` to this file, and exit. The extension picks the format: `.tif` or `.tiff` for a GeoTIFF, `.png` for a grayscale PNG, and `.r16` or `.raw` for raw 16-bit levels |
+| `--export-bits <BITS>` | With `--export-heightmap`, the bits of a sample: `8` for a PNG, `16`, or `32` for a GeoTIFF of values. The default is `16` |
 | `--export-size <WxH>` | With `--export-heightmap`, the width and the height of the image, for example `2000x1000` |
-| `--export-values <MIN,MAX>` | With `--export-heightmap`, the values of level 0 and level 65,535, for example `-10,8000` |
+| `--export-values <MIN,MAX\|layer\|data>` | With `--export-heightmap`, the values of the lowest and the highest level, for example `-10,8000`, or `layer` for the range of the layer, or `data` for the range of the texels in the bounds |
+| `--export-bounds <W,E,S,N>` | With `--export-heightmap`, the region of the image in degrees, for example `-20,40,-10,30`. An east below the west is across longitude 180 |
 | `--export-atlas <FILE>` | Export all pages of the project file to one PDF file, and exit |
 | `--export-page <N> <FILE>` | Export page N of the project file to a PNG or PDF file, and exit |
 | `--size <WxH>` | Size in points. The default is 1280x800. |
