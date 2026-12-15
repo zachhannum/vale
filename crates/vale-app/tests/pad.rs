@@ -26016,3 +26016,22 @@ fn manual_screenshots_of_the_floating_chrome() {
         screenshot::save(&mut h, &format!("float-hidden-dock-{name}"));
     }
 }
+
+#[test]
+fn the_export_forms_on_the_outer_screen_of_iphone_duo_keep_out_of_the_camera() {
+    use vale_app::ui::export_form::ExportForm;
+    for (pose, size, safe, camera) in DUO_OUTER {
+        let mut h = duo_outer(size, safe, camera, false);
+        let id = h.state_mut().add_height();
+        h.state_mut().open_raster_export(id);
+        h.run_steps(3);
+        assert!(h.state().raster_export_form.is_some(), "{pose}");
+        check_duo_controls(&h, safe, Some(camera), &format!("{pose} layer export"));
+
+        let mut h = duo_outer(size, safe, camera, true);
+        let form = ExportForm::new(h.state());
+        h.state_mut().export_form = Some(form);
+        h.run_steps(3);
+        check_duo_controls(&h, safe, Some(camera), &format!("{pose} export"));
+    }
+}

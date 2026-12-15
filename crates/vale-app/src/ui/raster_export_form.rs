@@ -8,11 +8,11 @@ use eframe::egui::{self, Align2, Rect, Sense, pos2, vec2};
 use vale_store::{RasterId, World};
 use vale_terrain::{EquirectGrid, LonLatBounds};
 
-use super::pad::geometry::{GAP, MARGIN, ROW, Rects, TOUCH, WidthClass};
+use super::pad::geometry::{ROW, Rects, TOUCH, WidthClass};
 use super::pad::height_range::range_text;
 use super::pad::theme;
 use super::pad::widgets::{self, BODY_PAD, Controls};
-use super::{Action, AppState, NOT_A_NUMBER};
+use super::{Action, AppState, NOT_A_NUMBER, export_form};
 use crate::export_stats::LevelStats;
 use crate::globe::export::{MAX_SIDE, RasterExport, RasterFormat, ValueRange, data_values};
 use crate::world;
@@ -944,6 +944,7 @@ fn take_view(state: &AppState, form: &mut RasterExportForm) {
 pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
     let compact = rects.class == WidthClass::Compact;
     let bottom = if compact { rects.bands.bottom } else { 0.0 };
+    let camera = state.pad.camera;
     sheet(
         ctx,
         state,
@@ -951,38 +952,8 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
         rects.screen,
         compact,
         bottom,
-        |body| place(rects, body),
+        |body| export_form::place(rects, camera, WIDTH, body),
     );
-}
-
-/// The place and the corners of the form in the iPad layout, for a body of
-/// the height `body`.
-fn place(rects: &Rects, body: f32) -> (Rect, egui::CornerRadius) {
-    let screen = rects.screen;
-    if rects.class == WidthClass::Compact {
-        let rect = Rect::from_min_max(pos2(screen.left(), rects.bands.top), screen.max);
-        let r = theme::CARD_RADIUS as u8;
-        let radius = egui::CornerRadius {
-            nw: r,
-            ne: r,
-            sw: 0,
-            se: 0,
-        };
-        (rect, radius)
-    } else {
-        // On a partially folded device, the form is in one part of the
-        // canvas.
-        let part = super::pad::geometry::canvas_part(screen, rects.fold);
-        let bottom = part.bottom() - rects.bands.bottom;
-        let width = WIDTH.min(part.width() - 2.0 * MARGIN);
-        let top = rects.workspace.bottom() + GAP;
-        let height = (ROW + body).min(bottom - top - GAP).max(ROW);
-        let rect = Rect::from_min_size(
-            pos2(part.center().x - width / 2.0, top),
-            vec2(width, height),
-        );
-        (rect, theme::CARD_RADIUS.into())
-    }
 }
 
 /// The form as a card over a clear layer that takes each touch on `screen`.
