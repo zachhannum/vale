@@ -208,7 +208,12 @@ impl Desert {
         let u = (x * sin + y * cos) / self.spacing_km;
         let v = (y * sin - x * cos) / self.spacing_km;
         let s = self.seed;
-        let supply = smoothstep(0.2, 0.6, 0.5 + 0.5 * fbm(u / 7.0, v / 7.0, s ^ 0x51));
+        // A field of star dunes has fewer gaps.
+        let (thin, full) = match self.area.pattern {
+            DunePattern::Star => (0.0, 0.35),
+            _ => (0.2, 0.6),
+        };
+        let supply = smoothstep(thin, full, 0.5 + 0.5 * fbm(u / 7.0, v / 7.0, s ^ 0x51));
         if supply <= 0.0 {
             return 0.0;
         }
@@ -368,21 +373,25 @@ fn dislocations(a: f64, b: f64, along: Along, cell: f64, length: (f64, f64), see
     }
 }
 
-/// Star dunes at `(u, v)` in spacings, from 0 to 1. Each cell of one
-/// spacing can hold a peak, and each peak has three to five arms. A low
-/// sheet of sand joins the peaks.
+/// Star dunes at `(u, v)` in spacings, from 0 to 1. The peaks are on a
+/// jittered hexagonal lattice of one spacing, and each peak has three to
+/// five arms. A peak fills most of its cell, so two neighbors join at a
+/// saddle, and a hollow stays where three cells meet.
 fn stars(u: f64, v: f64, seed: u32) -> f64 {
-    let (ci, cj) = (u.floor() as i32, v.floor() as i32);
-    let mut top: f64 = 0.0;
-    for i in ci - 1..=ci + 1 {
-        for j in cj - 1..=cj + 1 {
+    let row = 0.75f64.sqrt();
+    let cj = (v / row).floor() as i32;
+    let (mut top, mut sum): (f64, f64) = (0.0, 0.0);
+    for j in cj - 2..=cj + 2 {
+        let shift = if j.rem_euclid(2) == 1 { 0.5 } else { 0.0 };
+        let ci = (u - shift).floor() as i32;
+        for i in ci - 2..=ci + 2 {
             let h = |k: u32| unit(hash(i as u32, j as u32, k, seed));
-            if h(0) > 0.85 {
+            if h(0) > 0.95 {
                 continue;
             }
             let size = 0.7 + 0.3 * h(1);
-            let du = u - (f64::from(i) + 0.15 + 0.7 * h(2));
-            let dv = v - (f64::from(j) + 0.15 + 0.7 * h(3));
+            let du = u - (f64::from(i) + shift + 0.5 + 0.35 * (h(2) - 0.5));
+            let dv = v - ((f64::from(j) + 0.5) * row + 0.35 * (h(3) - 0.5));
             let r = du.hypot(dv) / size;
             let theta = dv.atan2(du);
             let arms = 3 + (hash(i as u32, j as u32, 9, seed) % 3);
@@ -394,13 +403,17 @@ fn stars(u: f64, v: f64, seed: u32) -> f64 {
                     (theta - at).cos().max(0.0).powi(6)
                 })
                 .fold(0.0, f64::max);
-            let reach = 0.6 + 0.45 * arm;
+            let reach = 0.62 + 0.15 * arm;
             let g = (1.0 - r / reach).clamp(0.0, 1.0);
-            top = top.max(size * g.powf(1.3));
+            // A round body with a smooth foot and a sharp peak.
+            let body = size * 0.5 * (g + smoothstep(0.0, 1.0, g));
+            top = top.max(body);
+            sum += body;
         }
     }
-    let sheet = 0.2 * (0.5 + 0.5 * noise2(1.3 * u, 1.3 * v, 0, seed ^ 0x7));
-    top.max(sheet)
+    // The peaks keep their height, and the slopes of two neighbors add up
+    // to a saddle.
+    (top + 0.3 * (sum - top)).min(1.0)
 }
 
 impl Heightmap {
