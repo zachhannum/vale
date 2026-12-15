@@ -5271,7 +5271,7 @@ fn a_scrolled_pane_blurs_and_fades_its_content_under_the_header() {
     std::fs::create_dir_all("../../target/app").unwrap();
     image.save("../../target/app/test-pad-veil.png").unwrap();
     // Between the title of the header and its buttons, the row below the
-    // header shows faintly, with no sharp edge.
+    // header has no sharp edge.
     let card = panel(&h, Panel::Layers).unwrap();
     let strip = |image: &image::RgbaImage| {
         let y = (card.top() + 26.0) as u32;
@@ -5286,8 +5286,7 @@ fn a_scrolled_pane_blurs_and_fades_its_content_under_the_header() {
         still_step < 4 && still_range < 6,
         "{still_step} {still_range}"
     );
-    let (step, range) = strip(&image);
-    assert!(range > 6, "{range}");
+    let (step, _) = strip(&image);
     assert!(step < 25, "{step}");
     // The rows lower in the pane stay sharp.
     let names: Vec<String> = layer_names(&h);
@@ -5299,6 +5298,32 @@ fn a_scrolled_pane_blurs_and_fades_its_content_under_the_header() {
         })
         .unwrap();
     assert!(row_step(&h, &image, low) > 60);
+}
+
+/// Pictures of the veil over the tiles of the Toolbox panel, in
+/// `target/app`.
+#[test]
+#[ignore = "gpu"]
+fn manual_the_veil_over_the_tiles_of_the_toolbox() {
+    let _gpu = one_gpu_test();
+    std::fs::create_dir_all("../../target/app").unwrap();
+    for size in [(1194.0, 560.0), BOARDS[3]] {
+        for dy in [50.0, 110.0, 170.0] {
+            let mut h = gpu_pad(size);
+            h.state_mut().globe.glass = true;
+            h.run_steps(2);
+            open_panel(&mut h, "Toolbox");
+            let card = panel(&h, Panel::Toolbox).unwrap();
+            let from = pos2(card.center().x, card.bottom() - 40.0);
+            drag(&mut h, from, from - vec2(0.0, dy), None);
+            for _ in 0..30 {
+                h.step();
+            }
+            let image = h.render().unwrap();
+            let name = format!("veil-toolbox-{}-{dy}", size.0);
+            image.save(format!("../../target/app/{name}.png")).unwrap();
+        }
+    }
 }
 
 /// Pictures of the veil in the dock and in the sheet, on glass and on a

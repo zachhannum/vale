@@ -25,8 +25,12 @@ pub const BLUR_POINTS: f32 = 3.0;
 const MAX_CARDS: usize = 64;
 /// The largest number of veils in one frame.
 const MAX_VEILS: usize = 16;
-/// The standard deviation of the blur at the top of a veil, in points.
+/// The standard deviation of the blur of a veil over the rows of a pane, in
+/// points.
 pub const VEIL_BLUR_POINTS: f32 = 8.0;
+/// The height of the band below the rows of a pane, where the veil fades
+/// out, in points.
+pub const VEIL_BAND: f32 = 20.0;
 
 /// The band of grey of the glass: its floor and its range. A dark theme
 /// uses it.
@@ -624,6 +628,9 @@ impl egui_wgpu::BackdropHook for Hook {
         let region = state.region.as_ref().expect("set above");
         let tone = state.tone;
         let sigma = VEIL_BLUR_POINTS * state.pixels_per_point * 0.5;
+        // The blur is full down to the rows, and it fades out below them.
+        let fade_top =
+            place.limit[1].max(place.limit[3] - VEIL_BAND * state.pixels_per_point * 0.5);
         let buffers = &shared.region_globals[index];
         for (buffer, direction) in buffers.iter().zip([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]) {
             let globals = Globals {
@@ -641,7 +648,7 @@ impl egui_wgpu::BackdropHook for Hook {
                     half(size)[0] as f32,
                     half(size)[1] as f32,
                 ],
-                band: [place.limit[1], place.limit[3], sigma, 0.0],
+                band: [fade_top, place.limit[3], sigma, 0.0],
                 limit: place.limit,
             };
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&globals));
@@ -818,8 +825,8 @@ fn glass_shape(
 }
 
 /// The shapes of a veil over the band `rect` at the top of a pane: the
-/// region marker and the veil. The content below the band blurs and fades
-/// more toward the top of the band. `fade` from 0 to 1 shows the veil, and
+/// region marker and the veil. The content blurs and fades in full over
+/// the rows of the pane, and less over the `VEIL_BAND` at the bottom. `fade` from 0 to 1 shows the veil, and
 /// `dim` is how much of the content goes at the top: 0 for none of it, 1
 /// for all of it. `card`: the rounded rectangle of the card of the pane,
 /// outside which the veil draws nothing.
@@ -847,7 +854,7 @@ pub fn veil_shapes(
         place: Instance {
             rect: [center.x, center.y, half.x, half.y],
             radii,
-            glass: [pixels_per_point, fade, dim, 0.0],
+            glass: [pixels_per_point, fade, dim, VEIL_BAND * pixels_per_point],
             blob,
         },
         index: AtomicU32::new(u32::MAX),

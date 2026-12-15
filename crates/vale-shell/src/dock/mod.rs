@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use eframe::egui::{self, Align2, Order, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use eframe::egui_wgpu::wgpu;
 
-use crate::backdrop::{card_shape, marker};
+use crate::backdrop::{VEIL_BAND, card_shape, marker};
 use crate::pad::icons::{self, Icon};
 use crate::pad::metrics::{HOLD_SLOP, HOLD_TIME, PAD, ROW, TOUCH};
 use crate::pad::widgets::{self, BODY_PAD, Controls, ICON};
@@ -1172,9 +1172,6 @@ fn pane<H: DockHost>(
     out
 }
 
-/// The height of the band below the rows above the body of a pane, where
-/// the veil fades out.
-pub const VEIL_BAND: f32 = 20.0;
 /// The scroll offset at which the veil shows in full.
 const VEIL_FADE_IN: f32 = 12.0;
 /// How much of the content the veil hides at the top of the pane.
