@@ -95,6 +95,7 @@ fn mode_name(mode: Mode) -> &'static str {
         Mode::Hotspot => "hotspot track",
         Mode::IslandChain => "island chain",
         Mode::Island => "island",
+        Mode::Compress => "compress",
         Mode::Plateau => "plateau",
         Mode::Trench => "trench",
         Mode::Scarp => "scarp",

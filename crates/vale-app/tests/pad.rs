@@ -3043,7 +3043,8 @@ fn on_a_phone_the_submenu_of_a_section_is_above_the_sections() {
     let sub = h.state().pad.flyouts.sub_rect.unwrap();
     assert!(screen.contains_rect(sub), "{sub:?}");
     assert!(sub.bottom() <= flyout.top(), "{sub:?}");
-    for (mode, ..) in &ModeGroup::Terrain.modes()[15..] {
+    let sea_floor = ModeGroup::Terrain.sections()[2].3.clone();
+    for (mode, ..) in &ModeGroup::Terrain.modes()[sea_floor] {
         assert!(
             control(&h, mode).is_some_and(|r| sub.contains_rect(r)),
             "{mode}"
@@ -25875,6 +25876,63 @@ fn the_terrain_cell_has_the_island_mode_and_its_settings() {
 }
 
 #[test]
+fn the_terrain_cell_has_the_compress_mode_and_its_target_curve_and_feather_sliders() {
+    use vale_app::strip::Slider;
+    use vale_app::ui::pad::icons::Icon;
+    use vale_app::ui::pad::{COMPRESS_CURVE, COMPRESS_FEATHER, slider_label};
+    let compress = (panels::COMPRESS, Icon::Compress, Mode::Compress);
+    assert!(ModeGroup::Terrain.modes().contains(&compress));
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    assert!(row_of(&h, COMPRESS_CURVE).is_none());
+    choose_mode(&mut h, panels::COMPRESS);
+    let s = h.state();
+    assert_eq!(
+        (s.globe.tool, s.globe.brush.mode),
+        (Tool::Brush, Mode::Compress)
+    );
+    assert_eq!(s.pad.brush_faces[1], Some(("Compress", Icon::Compress)));
+    for row in [
+        "Brush size",
+        "Brush strength",
+        COMPRESS_CURVE,
+        COMPRESS_FEATHER,
+    ] {
+        assert!(row_of(&h, row).is_some(), "{row}");
+    }
+    for row in [
+        "Brush hardness",
+        "Brush flow",
+        "Brush seed",
+        "Brush erosion",
+        ISLAND_FIDELITY,
+        MOUNTAINS_PLATEAU,
+    ] {
+        assert!(row_of(&h, row).is_none(), "{row}");
+    }
+    assert_eq!(slider_label(Mode::Compress, Slider::Strength), "Target");
+    // Each slider sets its setting, from the default to each end of its
+    // range.
+    let brush = |h: &Pad| {
+        let b = &h.state().globe.brush;
+        [b.compress_target_m, b.compress_curve, b.compress_feather_km]
+    };
+    assert_eq!(brush(&h), [2000.0, 0.5, 50.0]);
+    slide_to_end(&mut h, "Brush strength", true);
+    slide_to_end(&mut h, COMPRESS_CURVE, true);
+    slide_to_end(&mut h, COMPRESS_FEATHER, true);
+    assert_eq!(brush(&h), [7000.0, 1.0, 500.0]);
+    slide_to_end(&mut h, "Brush strength", false);
+    slide_to_end(&mut h, COMPRESS_CURVE, false);
+    slide_to_end(&mut h, COMPRESS_FEATHER, false);
+    assert_eq!(brush(&h), [0.0, 0.0, 0.0]);
+    // Add and Subtract are in the area cell of the tool column.
+    assert!(control(&h, vale_app::ui::pad::AREA_PAINT).is_some());
+    check_controls(&h, "the Compress mode");
+    screenshot::save(&mut h, "pad-compress");
+}
+
+#[test]
 fn the_terrain_cell_has_the_coastline_mode_and_its_settings() {
     use vale_app::ui::pad::icons::Icon;
     use vale_app::ui::pad::{INLET_DEPTH, INLET_KIND_NAMES, INLET_REACH, INLET_WIDTH};
@@ -26006,7 +26064,12 @@ fn the_area_cell_chooses_the_area_paint_of_the_mountains_the_island_and_the_basi
         // The other modes have no area cell.
         assert_eq!(h.state().globe.brush.mode, Mode::Raise);
         assert!(control(&h, AREA_PAINT).is_none(), "{size:?}");
-        for (mode, rows) in [(Mode::Basin, 3), (Mode::Island, 2), (Mode::Mountains, 2)] {
+        for (mode, rows) in [
+            (Mode::Basin, 3),
+            (Mode::Island, 2),
+            (Mode::Mountains, 2),
+            (Mode::Compress, 2),
+        ] {
             let what = format!("{size:?} {mode:?}");
             h.state_mut().globe.brush.mode = mode;
             h.state_mut().globe.brush.area_paint = AreaPaint::Add;

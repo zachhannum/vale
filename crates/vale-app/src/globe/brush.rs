@@ -5,18 +5,19 @@ use std::f64::consts::FRAC_PI_2;
 use std::time::Instant;
 
 use vale_terrain::{
-    AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, ChannelShape,
-    ELEV_LIMIT, Elevation, FLOODPLAIN_KM, FLOODPLAINS_KM, FarSide, GROUP_STAMPS,
-    HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_CHAIN_AGE_RANGE, HOTSPOT_HEIGHT_M, HOTSPOT_HEIGHT_RANGE,
-    HOTSPOT_RADIUS_KM, HOTSPOT_SPACING, HOTSPOT_SPACING_RANGE, HOTSPOT_SPEED_MM,
-    HOTSPOT_SPEED_RANGE, Hotspot, ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M,
-    ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet, InletKind,
-    IslandArea, Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS,
-    MAX_TRENCH_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, MountainArea,
-    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge,
-    SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE,
-    SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench,
-    TrenchMargin, TrenchSide, talus_levels,
+    AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, COMPRESS_CURVE,
+    COMPRESS_CURVE_RANGE, COMPRESS_FEATHER_KM, COMPRESS_FEATHER_KM_RANGE, COMPRESS_TARGET_M,
+    COMPRESS_TARGET_RANGE, ChannelShape, CompressArea, ELEV_LIMIT, Elevation, FLOODPLAIN_KM,
+    FLOODPLAINS_KM, FarSide, GROUP_STAMPS, HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_CHAIN_AGE_RANGE,
+    HOTSPOT_HEIGHT_M, HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING,
+    HOTSPOT_SPACING_RANGE, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot, ISLAND_FOLLOW,
+    ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM,
+    ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS,
+    MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode,
+    MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain,
+    RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
+    SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
+    TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -122,6 +123,14 @@ pub const ISLANDS_HEIGHT: std::ops::RangeInclusive<f64> =
 /// meters.
 pub const MOUNTAINS_HEIGHT: std::ops::RangeInclusive<f64> =
     MOUNTAINS_HEIGHT_RANGE.0..=MOUNTAINS_HEIGHT_RANGE.1;
+/// The limits of the target of the Compress mode in meters, of its curve,
+/// and of its feather in kilometers.
+pub const COMPRESS_TARGET_LIMITS: std::ops::RangeInclusive<f64> =
+    COMPRESS_TARGET_RANGE.0..=COMPRESS_TARGET_RANGE.1;
+pub const COMPRESS_CURVE_LIMITS: std::ops::RangeInclusive<f64> =
+    COMPRESS_CURVE_RANGE.0..=COMPRESS_CURVE_RANGE.1;
+pub const COMPRESS_FEATHER_LIMITS: std::ops::RangeInclusive<f64> =
+    COMPRESS_FEATHER_KM_RANGE.0..=COMPRESS_FEATHER_KM_RANGE.1;
 /// The limits of the height of the plateau mode, in meters.
 pub const PLATEAU_HEIGHT: std::ops::RangeInclusive<f64> = PLATEAU_HEIGHT_RANGE;
 /// The limits of the depth of the trench mode, in meters.
@@ -369,6 +378,12 @@ pub struct BrushSettings {
     /// how closely its coast follows the paint, from 0 to 1.
     pub island_height_m: f64,
     pub island_follow: f64,
+    /// The height of the highest ground of the Compress mode after the
+    /// change, in meters, its curve from 0 to 1, and the width of its blend
+    /// inside the edge, in kilometers.
+    pub compress_target_m: f64,
+    pub compress_curve: f64,
+    pub compress_feather_km: f64,
     /// The height of the top of the plateau mode above the floor when the
     /// plateau forms, in meters.
     pub plateau_height_m: f64,
@@ -508,6 +523,9 @@ impl Default for BrushSettings {
             islands_land: ISLANDS_LAND,
             island_height_m: ISLANDS_HEIGHT_M,
             island_follow: ISLAND_FOLLOW,
+            compress_target_m: COMPRESS_TARGET_M,
+            compress_curve: COMPRESS_CURVE,
+            compress_feather_km: COMPRESS_FEATHER_KM,
             plateau_height_m: PLATEAU_HEIGHT_M,
             plateau_age_myr: PLATEAU_AGE_MYR,
             trench_depth_m: 2000.0,
@@ -577,6 +595,7 @@ pub fn needs_height(mode: Mode) -> bool {
             | Scarp
             | Mountains
             | Island
+            | Compress
             | Coastline
     )
 }
@@ -595,11 +614,11 @@ impl BrushSettings {
         self.area_paint == AreaPaint::Subtract
     }
 
-    /// The stroke paints a band of an area: a stroke of the Mountains mode or
-    /// of the Island mode, or of the Basin mode with no river.
+    /// The stroke paints a band of an area: a stroke of the Mountains,
+    /// Island, or Compress mode, or of the Basin mode with no river.
     pub fn paints_area(&self) -> bool {
         match self.mode {
-            Mode::Mountains | Mode::Island => true,
+            Mode::Mountains | Mode::Island | Mode::Compress => true,
             Mode::Basin => self.area_paint != AreaPaint::River,
             _ => false,
         }
@@ -1046,6 +1065,20 @@ impl BrushSettings {
         }
     }
 
+    /// The settings of the area of the Compress mode. `world_km` is the
+    /// radius of the world.
+    pub fn compress_area(&self, rings: Vec<Vec<V3>>, anchor: V3, world_km: f64) -> CompressArea {
+        CompressArea {
+            rings,
+            anchor,
+            target_m: clamped(self.compress_target_m, COMPRESS_TARGET_LIMITS),
+            world_km,
+            limits: self.limits(),
+            curve: clamped(self.compress_curve, COMPRESS_CURVE_LIMITS),
+            feather_km: clamped(self.compress_feather_km, COMPRESS_FEATHER_LIMITS),
+        }
+    }
+
     /// The settings of a basin. `world_km` is the radius of the world. The
     /// height is the strength. The channels have the default width.
     pub fn basin_spec(&self, world_km: f64, seed: u32, rain: Rain) -> BasinSpec {
@@ -1333,7 +1366,7 @@ impl Tip<'_> {
                 | Mode::Hotspot
                 | Mode::IslandChain
                 | Mode::Trench => (input / FIXED_FLOW).min(1.0) * self.brush.flow,
-                Mode::Mountains | Mode::Island => (input / FIXED_FLOW).min(1.0),
+                Mode::Mountains | Mode::Island | Mode::Compress => (input / FIXED_FLOW).min(1.0),
                 // These modes move toward a target, so each stamp does less.
                 Mode::Flatten => flow * self.brush.flatten_rate,
                 Mode::Smooth | Mode::Terrace | Mode::Deposit | Mode::Coastline => flow * 0.3,
@@ -1598,7 +1631,8 @@ fn stamp_cost(plan: &StampPlan) -> usize {
         | Mode::Noise
         | Mode::Coastline
         | Mode::Mountains
-        | Mode::Island => 1,
+        | Mode::Island
+        | Mode::Compress => 1,
     }
 }
 
@@ -2433,6 +2467,43 @@ mod tests {
         (brush.island_height_m, brush.island_follow) = (0.0, -1.0);
         let a = area(&brush);
         assert_eq!((a.height_m, a.follow), (ISLANDS_HEIGHT_RANGE.0, 0.0));
+    }
+
+    #[test]
+    fn the_compress_area_has_its_settings_in_their_limits() {
+        let mut brush = BrushSettings {
+            mode: Mode::Compress,
+            ..BrushSettings::default()
+        };
+        assert!(!brush.size_is_fixed());
+        assert!(brush.paints_area());
+        assert!(needs_height(Mode::Compress));
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let area = |b: &BrushSettings| b.compress_area(Vec::new(), anchor, 6371.0);
+        let a = area(&brush);
+        let values = |a: &CompressArea| [a.target_m, a.curve, a.feather_km];
+        assert_eq!(
+            values(&a),
+            [COMPRESS_TARGET_M, COMPRESS_CURVE, COMPRESS_FEATHER_KM]
+        );
+        assert_eq!((a.anchor, a.world_km), (anchor, 6371.0));
+        assert_eq!(a.limits, brush.limits());
+        (brush.compress_target_m, brush.compress_curve) = (1e6, 2.0);
+        brush.compress_feather_km = 1e6;
+        let high = [
+            COMPRESS_TARGET_RANGE.1,
+            COMPRESS_CURVE_RANGE.1,
+            COMPRESS_FEATHER_KM_RANGE.1,
+        ];
+        assert_eq!(values(&area(&brush)), high);
+        (brush.compress_target_m, brush.compress_curve) = (-1e6, -1.0);
+        brush.compress_feather_km = -1.0;
+        let low = [
+            COMPRESS_TARGET_RANGE.0,
+            COMPRESS_CURVE_RANGE.0,
+            COMPRESS_FEATHER_KM_RANGE.0,
+        ];
+        assert_eq!(values(&area(&brush)), low);
     }
 
     #[test]

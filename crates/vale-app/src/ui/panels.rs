@@ -22,7 +22,8 @@ use vale_terrain::{FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin};
 
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BASIN_RIVER_CUT, BRANCHING,
-    CHANNEL_HELP, CHANNEL_KM, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW,
+    CHANNEL_HELP, CHANNEL_KM, COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS,
+    COMPRESS_TARGET_LIMITS, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW,
     HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
     INLET_WIDTH_KM, NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM, RIDGE_HILLS,
     RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP,
@@ -81,8 +82,8 @@ pub const SCARP: &str = "Scarp";
 /// The name of the mountains mode of the brush.
 pub const MOUNTAINS: &str = "Mountains";
 /// The buttons of the tool bar that choose the area paint of the Mountains
-/// mode, the Island mode, and the Basin mode. The Mountains mode and the
-/// Island mode have the first two.
+/// mode, the Island mode, the Compress mode, and the Basin mode. The
+/// Mountains, Island, and Compress modes have the first two.
 pub const AREA_PAINTS: [(AreaPaint, &str); 3] = [
     (AreaPaint::Add, "Add"),
     (AreaPaint::Subtract, "Subtract"),
@@ -92,6 +93,11 @@ pub const AREA_PAINTS: [(AreaPaint, &str); 3] = [
 /// closely the coast follows the paint.
 pub const ISLAND: &str = "Island";
 pub const ISLAND_FIDELITY: &str = "Fidelity";
+/// The name of the compress mode of the brush, and of its settings.
+pub const COMPRESS: &str = "Compress";
+pub const COMPRESS_TARGET: &str = "Target";
+pub const COMPRESS_CURVE: &str = "Curve";
+pub const COMPRESS_FEATHER: &str = "Feather";
 /// The name of the coastline mode of the brush, and of its inlets.
 pub const COASTLINE: &str = "Coastline";
 pub const INLETS: &str = "Inlets";
@@ -172,7 +178,7 @@ pub const SNAP_DISTANCE: &str = "Snap distance";
 fn area_buttons(ui: &mut egui::Ui, globe: &mut Globe) {
     let paints = match globe.brush.mode {
         _ if !globe.brushing() => return,
-        Mode::Mountains | Mode::Island => &AREA_PAINTS[..2],
+        Mode::Mountains | Mode::Island | Mode::Compress => &AREA_PAINTS[..2],
         Mode::Basin => &AREA_PAINTS[..],
         _ => return,
     };
@@ -1592,6 +1598,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::Uplift, "Uplift"),
             (Mode::Basin, BASIN),
             (Mode::Island, ISLAND),
+            (Mode::Compress, COMPRESS),
             (Mode::IslandChain, ISLAND_CHAIN),
             (Mode::Coastline, COASTLINE),
             (Mode::Scarp, SCARP),
@@ -1732,6 +1739,7 @@ pub(super) fn strength_name(mode: Mode) -> &'static str {
         | Mode::Plateau
         | Mode::Island => "Height",
         Mode::Mountains => "Relief",
+        Mode::Compress => COMPRESS_TARGET,
         Mode::Trench => "Depth",
         Mode::Scarp => "Drop",
         _ => "Strength",
@@ -1783,12 +1791,13 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             | Mode::Trench
             | Mode::Mountains
             | Mode::Island
+            | Mode::Compress
     ) {
         number::slider("Hardness", &mut globe.brush.hardness, 0.0..=1.0).show(ui);
     }
     if !matches!(
         globe.brush.mode,
-        Mode::Basin | Mode::Mountains | Mode::Island
+        Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress
     ) {
         number::slider("Flow", &mut globe.brush.flow, FLOW).show(ui);
     }
@@ -2081,6 +2090,12 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                 .factor(scale)
                 .format(text)
                 .show(ui);
+        } else if brush.mode == Mode::Compress {
+            let target = &mut brush.compress_target_m;
+            number::slider(COMPRESS_TARGET, target, COMPRESS_TARGET_LIMITS)
+                .factor(scale)
+                .format(text)
+                .show(ui);
         } else if brush.mode == Mode::Plateau {
             let limits = brush.plateau_height_limits();
             number::slider("Height", &mut brush.plateau_height_m, limits)
@@ -2180,6 +2195,17 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         ] {
             number::slider(label, value, 0.0..=1.0).percent().show(ui);
         }
+    }
+    if globe.brush.mode == Mode::Compress {
+        let brush = &mut globe.brush;
+        let curve = &mut brush.compress_curve;
+        number::slider(COMPRESS_CURVE, curve, COMPRESS_CURVE_LIMITS)
+            .percent()
+            .show(ui);
+        let feather = &mut brush.compress_feather_km;
+        number::slider(COMPRESS_FEATHER, feather, COMPRESS_FEATHER_LIMITS)
+            .suffix(" km")
+            .show(ui);
     }
     if globe.brush.mode == Mode::Island {
         number::slider(ISLAND_FIDELITY, &mut globe.brush.island_follow, 0.0..=1.0)

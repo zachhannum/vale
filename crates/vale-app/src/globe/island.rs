@@ -2,7 +2,10 @@
 //! island, and the worker of `area` lays the island of the newest area with
 //! no erosion while the pen paints. The island erodes when it is applied.
 
-use vale_terrain::{FACES, Heightmap, Island, IslandArea, MountainArea, Mountains, TexelRect};
+use vale_terrain::{
+    Compress, CompressArea, FACES, Heightmap, Island, IslandArea, MountainArea, Mountains,
+    TexelRect,
+};
 
 use super::area::{AreaBrush, AreaWorker};
 use super::islands::{joined, texels_of};
@@ -46,11 +49,51 @@ impl AreaBrush for Island {
     }
 }
 
-/// The relief of a painted area: the mountains of the Mountains mode, or
-/// the island of the Island mode.
+impl AreaBrush for Compress {
+    type Area = CompressArea;
+
+    fn grow(area: CompressArea, ground: &Heightmap, _base: Option<&Compress>) -> Compress {
+        Compress::new(area, ground)
+    }
+
+    fn same_settings(a: &CompressArea, b: &CompressArea) -> bool {
+        let values = |c: &CompressArea| [c.target_m, c.curve, c.feather_km, c.world_km];
+        values(a) == values(b) && a.limits == b.limits
+    }
+
+    fn with_rings(settings: &CompressArea, rings: &CompressArea) -> CompressArea {
+        CompressArea {
+            rings: rings.rings.clone(),
+            anchor: rings.anchor,
+            ..settings.clone()
+        }
+    }
+
+    /// Puts back the ground under the old area, and lowers the ground.
+    fn lay(
+        &self,
+        work: &mut Heightmap,
+        old: Option<&Compress>,
+        _fresh: bool,
+        ground: &Heightmap,
+    ) -> [Option<TexelRect>; FACES] {
+        let mut rects = [None; FACES];
+        if let Some(old) = old {
+            rects = old.rects(work);
+            for (face, rect, data) in texels_of(ground, rects) {
+                work.store_rect(face, rect, &data);
+            }
+        }
+        joined(rects, work.compress(self, Some(ground)))
+    }
+}
+
+/// The relief of a painted area: the mountains of the Mountains mode, the
+/// island of the Island mode, or the lowered ground of the Compress mode.
 pub enum Relief {
     Mountains(Box<Mountains>),
     Island(Box<Island>),
+    Compress(Box<Compress>),
 }
 
 /// The area of a `Relief`, with the settings of its mode.
@@ -58,6 +101,7 @@ pub enum Relief {
 pub enum ReliefArea {
     Mountains(MountainArea),
     Island(IslandArea),
+    Compress(CompressArea),
 }
 
 impl AreaBrush for Relief {
@@ -73,6 +117,7 @@ impl AreaBrush for Relief {
                 Relief::Mountains(Box::new(Mountains::grow(area, ground, base)))
             }
             ReliefArea::Island(area) => Relief::Island(Box::new(Island::new(area, ground))),
+            ReliefArea::Compress(area) => Relief::Compress(Box::new(Compress::new(area, ground))),
         }
     }
 
@@ -83,6 +128,9 @@ impl AreaBrush for Relief {
             }
             (ReliefArea::Island(a), ReliefArea::Island(b)) => {
                 <Island as AreaBrush>::same_settings(a, b)
+            }
+            (ReliefArea::Compress(a), ReliefArea::Compress(b)) => {
+                <Compress as AreaBrush>::same_settings(a, b)
             }
             _ => false,
         }
@@ -95,6 +143,9 @@ impl AreaBrush for Relief {
             }
             (ReliefArea::Island(s), ReliefArea::Island(r)) => {
                 ReliefArea::Island(<Island as AreaBrush>::with_rings(s, r))
+            }
+            (ReliefArea::Compress(s), ReliefArea::Compress(r)) => {
+                ReliefArea::Compress(<Compress as AreaBrush>::with_rings(s, r))
             }
             _ => rings.clone(),
         }
@@ -121,6 +172,13 @@ impl AreaBrush for Relief {
                     _ => None,
                 };
                 i.lay(work, old, fresh, ground)
+            }
+            Relief::Compress(c) => {
+                let old = match old {
+                    Some(Relief::Compress(o)) => Some(&**o),
+                    _ => None,
+                };
+                c.lay(work, old, fresh, ground)
             }
         }
     }
