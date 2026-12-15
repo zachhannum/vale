@@ -6,19 +6,22 @@
 //! ```
 //!
 //! PATTERN is `linear`, `transverse`, or `star`, and all three if none is
-//! given. The picture is `target/desert-look/PATTERN.png`. The left column
-//! shows 445 km at cells of 1.39 km, and the right column shows 148 km at
-//! cells of 463 m. The top row is the real sand sea, the next row is the
-//! ground before, and each further row is one seed. The scale is a world
+//! given. The picture is `target/desert-look/PATTERN.png`. The top row
+//! shows 445 km at cells of 1.39 km, and the bottom row shows 148 km at
+//! cells of 463 m. The columns are the real sand sea, the ground before,
+//! and one column for each seed. Each panel has a label, a scale bar, and a
+//! color bar with its range of elevation. The scale is a world
 //! radius of 6,371 km and a face of 8,192 texels, which are 1.22 km. The
 //! settings are the defaults of the app. The variables `HEIGHT`, `SPACING`,
-//! `WIND`, `BURY`, `FEATHER`, and `SEEDS` (a count) change them. The GEBCO
+//! `WIND`, `BURY`, `FEATHER`, and `SEEDS` (a count, 2 by default) change
+//! them. The GEBCO
 //! regions go to `target/gebco/desert`, and `curl` fetches each region that
 //! is not there yet.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 use image::{Rgb, RgbImage};
 use vale_terrain::math::{V3, lonlat_to_dir};
 use vale_terrain::{
@@ -186,12 +189,122 @@ fn view(map: &Heightmap, (cell_m, _): (f64, usize), east_km: f64) -> Vec<f32> {
     out
 }
 
-/// Draws heights with a sand tint over the range of the picture and a
-/// hillshade from the northwest, with the heights `EXAGGERATION` times.
-fn draw(img: &mut RgbImage, h: &[f32], cell_m: f64, ox: u32, oy: u32) {
-    let (lo, hi) = h
-        .iter()
+/// The colors of the elevation ramp, from the lowest to the highest ground
+/// of a panel.
+const RAMP: [[f64; 3]; 6] = [
+    [40.0, 92.0, 80.0],
+    [118.0, 152.0, 84.0],
+    [222.0, 204.0, 128.0],
+    [208.0, 146.0, 74.0],
+    [142.0, 86.0, 56.0],
+    [246.0, 242.0, 236.0],
+];
+
+fn ramp(t: f64) -> [f64; 3] {
+    let t = t.clamp(0.0, 1.0) * (RAMP.len() - 1) as f64;
+    let i = (t.floor() as usize).min(RAMP.len() - 2);
+    let f = t - i as f64;
+    [0, 1, 2].map(|c| RAMP[i][c] + (RAMP[i + 1][c] - RAMP[i][c]) * f)
+}
+
+/// The space around the panels, in pixels.
+const MARGIN: u32 = 20;
+const TITLE_H: u32 = 64;
+const ROW_HEAD_H: u32 = 30;
+const LABEL_H: u32 = 24;
+const BAR_H: u32 = 40;
+const GAP: u32 = 16;
+const INK: [u8; 3] = [28, 30, 34];
+const MUTED: [u8; 3] = [96, 100, 108];
+
+/// Draws `s` with its top left at `(x, y)` and returns its width.
+fn text(
+    img: &mut RgbImage,
+    font: &FontRef,
+    px: f32,
+    x: i32,
+    y: i32,
+    s: &str,
+    color: [u8; 3],
+) -> f32 {
+    let scale = PxScale::from(px);
+    let scaled = font.as_scaled(scale);
+    let base = y as f32 + scaled.ascent();
+    let mut cx = x as f32;
+    let mut prev = None;
+    for ch in s.chars() {
+        let id = font.glyph_id(ch);
+        if let Some(p) = prev {
+            cx += scaled.kern(p, id);
+        }
+        let glyph = id.with_scale_and_position(scale, point(cx, base));
+        cx += scaled.h_advance(id);
+        prev = Some(id);
+        let Some(outline) = font.outline_glyph(glyph) else {
+            continue;
+        };
+        let bounds = outline.px_bounds();
+        outline.draw(|gx, gy, cover| {
+            let (px, py) = (
+                bounds.min.x as i32 + gx as i32,
+                bounds.min.y as i32 + gy as i32,
+            );
+            if px < 0 || py < 0 || px >= img.width() as i32 || py >= img.height() as i32 {
+                return;
+            }
+            let old = img.get_pixel(px as u32, py as u32).0;
+            let mix = |o: u8, c: u8| (f32::from(o) + (f32::from(c) - f32::from(o)) * cover) as u8;
+            img.put_pixel(
+                px as u32,
+                py as u32,
+                Rgb([0, 1, 2].map(|k| mix(old[k], color[k]))),
+            );
+        });
+    }
+    cx - x as f32
+}
+
+fn text_width(font: &FontRef, px: f32, s: &str) -> f32 {
+    let scaled = font.as_scaled(PxScale::from(px));
+    s.chars()
+        .map(|ch| scaled.h_advance(font.glyph_id(ch)))
+        .sum()
+}
+
+fn rect(img: &mut RgbImage, x: u32, y: u32, w: u32, h: u32, color: [u8; 3]) {
+    for py in y..y + h {
+        for px in x..x + w {
+            img.put_pixel(px, py, Rgb(color));
+        }
+    }
+}
+
+/// Draws one panel at `(ox, oy)`: its label, the heights with the elevation
+/// ramp over the range of the land of the panel and a hillshade from the northwest with
+/// the heights `EXAGGERATION` times, a scale bar, and a color bar with the
+/// range in meters.
+#[allow(clippy::too_many_arguments)]
+fn panel(
+    img: &mut RgbImage,
+    font: &FontRef,
+    label: &str,
+    h: &[f32],
+    cell_m: f64,
+    scale_km: f64,
+    ox: u32,
+    oy: u32,
+) {
+    text(img, font, 17.0, ox as i32, oy as i32 + 2, label, INK);
+    let top = oy + LABEL_H;
+    // The ramp runs over the land. The sea is blue.
+    let (lo, hi) = (h.iter().filter(|&&v| v >= 0.0))
         .fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+    let (lo, hi) = if lo > hi {
+        (0.0, 1.0)
+    } else {
+        (f64::from(lo), f64::from(hi))
+    };
+    let hi = hi.max(lo + 1.0);
     let get = |i: i64, j: i64| {
         let (i, j) = (i.clamp(0, SIZE as i64 - 1), j.clamp(0, SIZE as i64 - 1));
         f64::from(h[j as usize * SIZE + i as usize])
@@ -206,14 +319,52 @@ fn draw(img: &mut RgbImage, h: &[f32], cell_m: f64, ox: u32, oy: u32) {
             let dy = (get(i, j + 1) - get(i, j - 1)) * EXAGGERATION / (2.0 * cell_m);
             let l = (1.0 + dx * dx + dy * dy).sqrt();
             let shade = ((-dx * sun[0] - dy * sun[1] + sun[2]) / l).max(0.0);
-            let t = ((get(i, j) - f64::from(lo)) / f64::from((hi - lo).max(1.0))).clamp(0.0, 1.0);
-            let base = [205.0 + 40.0 * t, 160.0 + 50.0 * t, 110.0 + 50.0 * t];
-            let k = 0.35 + 0.75 * shade;
-            let px = base.map(|c| (c * k).clamp(0.0, 255.0) as u8);
+            let k = 0.45 + 0.65 * shade;
+            let m = get(i, j);
+            let color = if m < 0.0 {
+                [96.0, 140.0, 186.0]
+            } else {
+                ramp((m - lo) / (hi - lo))
+            };
+            let px = color.map(|c| (c * k).clamp(0.0, 255.0) as u8);
             // Row 0 is at the south, so it goes at the bottom.
-            img.put_pixel(ox + i as u32, oy + (SIZE as i64 - 1 - j) as u32, Rgb(px));
+            img.put_pixel(ox + i as u32, top + (SIZE as i64 - 1 - j) as u32, Rgb(px));
         }
     }
+    // The scale bar, at the bottom left of the panel.
+    let bar = (scale_km * 1000.0 / cell_m).round() as u32;
+    let (bx, by) = (ox + 12, top + SIZE as u32 - 16);
+    rect(img, bx - 1, by - 1, bar + 2, 7, INK);
+    rect(img, bx, by, bar, 5, [255, 255, 255]);
+    let km = format!("{scale_km} km");
+    text(img, font, 14.0, bx as i32 + 1, by as i32 - 19, &km, INK);
+    text(
+        img,
+        font,
+        14.0,
+        bx as i32,
+        by as i32 - 20,
+        &km,
+        [255, 255, 255],
+    );
+    // The color bar.
+    let cy = top + SIZE as u32 + 6;
+    for x in 0..SIZE as u32 {
+        let c = ramp(f64::from(x) / (SIZE - 1) as f64).map(|c| c as u8);
+        rect(img, ox + x, cy, 1, 10, c);
+    }
+    let (low, high) = (format!("{lo:.0} m"), format!("{hi:.0} m"));
+    text(img, font, 14.0, ox as i32, cy as i32 + 13, &low, MUTED);
+    let w = text_width(font, 14.0, &high);
+    text(
+        img,
+        font,
+        14.0,
+        (ox + SIZE as u32) as i32 - w as i32,
+        cy as i32 + 13,
+        &high,
+        MUTED,
+    );
 }
 
 fn main() {
@@ -226,7 +377,10 @@ fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
     let out_dir = root.join("desert-look");
     std::fs::create_dir_all(&out_dir).unwrap();
-    let seeds = var("SEEDS", 3.0) as u32;
+    let font =
+        FontRef::try_from_slice(include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf"))
+            .unwrap();
+    let seeds = var("SEEDS", 2.0) as u32;
     let ground = before();
     let ring: Vec<V3> = (0..96)
         .map(|k| {
@@ -235,54 +389,143 @@ fn main() {
             dir(CENTER, r * a.cos(), 0.8 * r * a.sin())
         })
         .collect();
+    let settings = [
+        var("HEIGHT", DESERT_HEIGHT_M),
+        var("SPACING", DESERT_SPACING_KM),
+        var("WIND", DESERT_WIND_DEG),
+        var("BURY", DESERT_BURY),
+        var("FEATHER", DESERT_FEATHER_KM),
+    ];
     for name in patterns {
-        let (pattern, region) = match name {
-            "linear" => (DunePattern::Linear, Region("namib", 15.3, -24.6)),
-            "transverse" => (DunePattern::Transverse, Region("taklamakan", 83.5, 39.0)),
-            "star" => (DunePattern::Star, Region("badain-jaran", 102.4, 39.8)),
+        let (pattern, title, region, place) = match name {
+            "linear" => (
+                DunePattern::Linear,
+                "Linear",
+                Region("namib", 15.3, -24.6),
+                "Namib",
+            ),
+            "transverse" => (
+                DunePattern::Transverse,
+                "Transverse",
+                Region("taklamakan", 83.5, 39.0),
+                "Taklamakan",
+            ),
+            "star" => (
+                DunePattern::Star,
+                "Star",
+                Region("badain-jaran", 102.4, 39.8),
+                "Badain Jaran",
+            ),
             _ => panic!("unknown pattern {name}"),
         };
-        let gap = 8;
-        let rows = 2 + seeds;
-        let mut img = RgbImage::from_pixel(
-            2 * SIZE as u32 + gap,
-            rows * SIZE as u32 + (rows - 1) * gap,
-            Rgb([255, 255, 255]),
+        let maps: Vec<Heightmap> = (0..seeds)
+            .map(|s| {
+                let [height_m, spacing_km, wind_deg, bury, feather_km] = settings;
+                let area = DesertArea {
+                    rings: vec![ring.clone()],
+                    anchor: ring[0],
+                    world_km: KM,
+                    seed: s + 1,
+                    limits: Limits::default(),
+                    pattern,
+                    height_m,
+                    spacing_km,
+                    wind_deg,
+                    bury,
+                    feather_km,
+                };
+                let mut map = ground.snapshot();
+                let start = std::time::Instant::now();
+                let desert = Desert::new(area, &map);
+                map.begin_stroke();
+                map.desert(&desert, None);
+                map.end_stroke();
+                eprintln!("{name} seed {}: {:.2?}", s + 1, start.elapsed());
+                map
+            })
+            .collect();
+        let columns = 2 + seeds;
+        let panel_h = LABEL_H + SIZE as u32 + BAR_H;
+        let width = 2 * MARGIN + columns * SIZE as u32 + (columns - 1) * GAP;
+        let height = TITLE_H + 2 * (ROW_HEAD_H + panel_h) + GAP + MARGIN;
+        let mut img = RgbImage::from_pixel(width, height, Rgb([250, 249, 246]));
+        let heading = format!("Desert brush, {title} pattern, next to the {place} sand sea");
+        text(&mut img, &font, 24.0, MARGIN as i32, 14, &heading, INK);
+        let [height_m, spacing_km, wind_deg, bury, feather_km] = settings;
+        let line = format!(
+            "Height {height_m:.0} m, spacing {spacing_km} km, wind to {wind_deg:.0}°, bury {:.0}%, feather {feather_km:.0} km. \
+             Face of 8,192 texels on a world of 6,371 km: 1.22 km per texel. Relief shaded at {EXAGGERATION:.0} times. \
+             Each panel has its own elevation range.",
+            100.0 * bury
         );
-        let row_y = |r: u32| r * (SIZE as u32 + gap);
-        for (c, &v) in VIEWS.iter().enumerate() {
-            let ox = c as u32 * (SIZE as u32 + gap);
-            if let Some(real) = gebco(&root.join("gebco/desert"), &region, v.1) {
-                draw(&mut img, &real, v.0, ox, row_y(0));
-            }
-            let east = if c == 0 { 0.0 } else { NEAR_EAST_KM };
-            draw(&mut img, &view(&ground, v, east), v.0, ox, row_y(1));
-        }
-        for s in 0..seeds {
-            let area = DesertArea {
-                rings: vec![ring.clone()],
-                anchor: ring[0],
-                world_km: KM,
-                seed: s + 1,
-                limits: Limits::default(),
-                pattern,
-                height_m: var("HEIGHT", DESERT_HEIGHT_M),
-                spacing_km: var("SPACING", DESERT_SPACING_KM),
-                wind_deg: var("WIND", DESERT_WIND_DEG),
-                bury: var("BURY", DESERT_BURY),
-                feather_km: var("FEATHER", DESERT_FEATHER_KM),
+        text(&mut img, &font, 14.0, MARGIN as i32, 44, &line, MUTED);
+        for (r, &v) in VIEWS.iter().enumerate() {
+            let oy = TITLE_H + r as u32 * (ROW_HEAD_H + panel_h + GAP);
+            let (head, east, scale_km) = if r == 0 {
+                ("Whole area: 445 km across, cells of 1.39 km", 0.0, 100.0)
+            } else {
+                (
+                    "Near view at the east edge of the area: 148 km across, cells of 463 m",
+                    NEAR_EAST_KM,
+                    20.0,
+                )
             };
-            let mut map = ground.snapshot();
-            let start = std::time::Instant::now();
-            let desert = Desert::new(area, &map);
-            map.begin_stroke();
-            map.desert(&desert, None);
-            map.end_stroke();
-            eprintln!("{name} seed {}: {:.2?}", s + 1, start.elapsed());
-            for (c, &v) in VIEWS.iter().enumerate() {
-                let ox = c as u32 * (SIZE as u32 + gap);
-                let east = if c == 0 { 0.0 } else { NEAR_EAST_KM };
-                draw(&mut img, &view(&map, v, east), v.0, ox, row_y(2 + s));
+            text(
+                &mut img,
+                &font,
+                18.0,
+                MARGIN as i32,
+                oy as i32 + 4,
+                head,
+                INK,
+            );
+            let oy = oy + ROW_HEAD_H;
+            let x = |c: u32| MARGIN + c * (SIZE as u32 + GAP);
+            match gebco(&root.join("gebco/desert"), &region, v.1) {
+                Some(real) => panel(
+                    &mut img,
+                    &font,
+                    &format!("{place}, real (GEBCO 2020)"),
+                    &real,
+                    v.0,
+                    scale_km,
+                    x(0),
+                    oy,
+                ),
+                None => {
+                    text(
+                        &mut img,
+                        &font,
+                        17.0,
+                        x(0) as i32,
+                        oy as i32 + 2,
+                        "GEBCO fetch failed",
+                        INK,
+                    );
+                }
+            }
+            panel(
+                &mut img,
+                &font,
+                "Before the brush",
+                &view(&ground, v, east),
+                v.0,
+                scale_km,
+                x(1),
+                oy,
+            );
+            for (s, map) in maps.iter().enumerate() {
+                let label = format!("Desert brush, seed {}", s + 1);
+                panel(
+                    &mut img,
+                    &font,
+                    &label,
+                    &view(map, v, east),
+                    v.0,
+                    scale_km,
+                    x(2 + s as u32),
+                    oy,
+                );
             }
         }
         let path = out_dir.join(format!("{name}.png"));

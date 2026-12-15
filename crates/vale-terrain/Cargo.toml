@@ -16,6 +16,7 @@ bytemuck = { workspace = true, optional = true }
 vale-gpu-time = { workspace = true, optional = true }
 
 [dev-dependencies]
+ab_glyph = "0.2"
 image.workspace = true
 pollster.workspace = true
 wgpu = { workspace = true, features = ["vulkan", "metal", "gles"] }
