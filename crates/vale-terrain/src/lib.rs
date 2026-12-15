@@ -13,6 +13,7 @@ mod bands;
 mod basin;
 mod basin_evolve;
 mod channel;
+mod compress;
 mod cube;
 mod equirect;
 mod erode;
@@ -59,6 +60,10 @@ pub use channel::{
     CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, CURVE_FLOATS, ChannelBuffers, ChannelCurve, ChannelCut,
     ChannelLines, ChannelPlace, ChannelShape, FJORD_STRAIGHT_KM, FLOODPLAIN_KM, FLOODPLAINS_KM,
     PLAIN_AREAS_KM2, PLAIN_SLOPES, REFERENCE_AREA_KM2, WINDOW_BIN_CELLS, channel_size,
+};
+pub use compress::{
+    COMPRESS_CURVE, COMPRESS_CURVE_RANGE, COMPRESS_FEATHER_KM, COMPRESS_FEATHER_KM_RANGE,
+    COMPRESS_TARGET_M, COMPRESS_TARGET_RANGE, Compress, CompressArea,
 };
 pub use cube::{
     DEFAULT_ELEV_MAX, DEFAULT_ELEV_MIN, ELEV_LIMIT, ELEV_MAX_LOWEST, ELEV_MIN_HIGHEST, Elevation,
