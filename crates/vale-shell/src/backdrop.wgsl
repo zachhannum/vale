@@ -20,9 +20,8 @@ struct Globals {
     // For a veil: the place in the small copy of the frame of the top left
     // pixel of its textures, then the size of the small copy.
     region: vec4<f32>,
-    // For a veil: the top and the bottom of the band where the blur fades
-    // out in its textures, then the standard deviation of the blur above
-    // that band, in pixels.
+    // For a veil: the top and the bottom of the band in its textures, then
+    // the standard deviation of the blur at the top, in pixels.
     band: vec4<f32>,
     // For a veil: the left, the top, the right, and the bottom of the region
     // in its textures. The blur reads no pixel outside it.
@@ -77,7 +76,7 @@ fn fs_blur(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 // The standard deviation of the blur of a veil at the row `y`: all of it
-// above the band, and none at the bottom of the band.
+// at the top of the band, and none at its bottom.
 fn band_sigma(y: f32) -> f32 {
     let s = clamp((g.band.y - y) / max(g.band.y - g.band.x, 1.0), 0.0, 1.0);
     return smoothstep(0.0, 1.0, s) * g.band.z;
@@ -332,9 +331,9 @@ fn fs_card(in: CardVertex) -> @location(0) vec4<f32> {
 }
 
 // The veil over the top of a pane. `rect` is the region, and `glass` holds
-// the pixels per point, the fade of the veil, how much of the content goes
-// at the top edge of the pane, and the height of the band at the bottom,
-// where the blur fades out. The content dims more toward the top edge. `blob` and `radii` are the rounded rectangle
+// the pixels per point, the fade of the veil, and how much of the content
+// goes at the top edge of the pane. The content blurs and dims more toward
+// the top edge. `blob` and `radii` are the rounded rectangle
 // of the card of the pane, and a width of 0 is no card. The content blurs
 // and fades toward the top, to the glass of the card below it.
 @fragment
@@ -342,17 +341,16 @@ fn fs_veil(in: CardVertex) -> @location(0) vec4<f32> {
     let pos = in.position.xy;
     let top = in.rect.y - in.rect.w;
     let bottom = in.rect.y + in.rect.w;
-    let s = clamp((bottom - pos.y) / max(min(in.glass.w, bottom - top), 1.0), 0.0, 1.0);
+    let s = clamp((bottom - pos.y) / max(bottom - top, 1.0), 0.0, 1.0);
     let content = textureSampleLevel(source, bilinear, (pos * 0.5 - g.region.xy) / g.copy.xy, 0.0).rgb;
     // The glass of the card with no content: the blurred copy of the canvas
     // below the card, in the band of grey of the glass.
     let below = textureSampleLevel(sharp, bilinear, pos / g.canvas.zw, 0.0).rgb;
     let empty = (g.blur.y + g.blur.z * below) * 1.06;
-    let t = clamp((bottom - pos.y) / max(bottom - top, 1.0), 0.0, 1.0);
-    let color = mix(content, empty, in.glass.z * t * t);
+    let color = mix(content, empty, in.glass.z * s * s);
     // At the bottom of the band, the blur is small, and the veil shows the
     // sharp content of the frame.
-    var alpha = in.glass.y * smoothstep(0.0, 0.25, s);
+    var alpha = in.glass.y * smoothstep(0.0, 0.15, s);
     if in.blob.z > 0.0 {
         alpha *= clamp(0.5 - rounded(pos - in.blob.xy, in.blob.zw, in.radii), 0.0, 1.0);
     }
