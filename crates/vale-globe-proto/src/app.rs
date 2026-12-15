@@ -308,6 +308,7 @@ impl ProtoApp {
                 | Mode::Mountains
                 | Mode::Island
                 | Mode::Compress
+                | Mode::Desert
                 | Mode::Plateau
                 | Mode::Trench
                 | Mode::Scarp => flow,
