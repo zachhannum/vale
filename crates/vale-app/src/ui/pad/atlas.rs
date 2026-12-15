@@ -303,7 +303,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         state.atlas.shown = shown;
         state.atlas.item_page = None;
         state.pad.color_page.close();
-        state.pad.sheet.offset = 0.0;
+        if !sheet_lowered(state) {
+            state.pad.sheet.offset = 0.0;
+        }
     }
     state.atlas.every_tab = true;
     super::dock_ui::show(&ctx, state, &mut controls, &rects, &mut footer);
@@ -437,6 +439,13 @@ fn column_input(state: &AppState, measuring: bool) -> geometry::ColumnInput {
     }
 }
 
+/// The sheet of the last frame is at its title row. A new selection keeps
+/// it there, as it keeps a collapsed dock collapsed.
+fn sheet_lowered(state: &AppState) -> bool {
+    (state.pad.rects)
+        .is_some_and(|r| r.sheet.is_some() && state.pad.sheet.offset >= r.sheet_travel - 0.5)
+}
+
 /// A new selection opens at most one pane and closes none: a frame opens the
 /// Frame panel if no panel of a frame is open, the page opens the Pages
 /// panel, and an item opens the Item panel. A panel that the user closed
@@ -460,7 +469,9 @@ fn follow_selection(state: &mut AppState) {
             AtlasSelection::Item(_) => dock.follow(Panel::Properties),
             AtlasSelection::None => {}
         }
-        state.pad.sheet.offset = 0.0;
+        if !sheet_lowered(state) {
+            state.pad.sheet.offset = 0.0;
+        }
     } else if new_tab {
         dock.follow(Panel::from(tab));
     }

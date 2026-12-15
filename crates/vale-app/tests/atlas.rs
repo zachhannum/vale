@@ -12488,6 +12488,38 @@ fn iphone_pad() -> Pad {
 }
 
 #[test]
+fn a_new_selection_keeps_a_sheet_at_its_title_row() {
+    let mut h = iphone_pad();
+    add_frame(&mut h);
+    add_frame(&mut h);
+    let travel = h.state().pad.rects.unwrap().sheet_travel;
+    h.state_mut().pad.sheet.offset = travel;
+    h.run_steps(3);
+    let selections = [
+        AtlasSelection::Frame(frame(&h, 0).id),
+        AtlasSelection::Frame(frame(&h, 1).id),
+        AtlasSelection::Page,
+    ];
+    for selection in selections {
+        h.state_mut().atlas.selection = selection;
+        h.run_steps(3);
+        let rects = h.state().pad.rects.unwrap();
+        assert!(rects.sheet.is_some(), "{selection:?}");
+        assert_eq!(
+            h.state().pad.sheet.offset,
+            rects.sheet_travel,
+            "{selection:?}"
+        );
+    }
+    // A sheet above its title row goes to its half height.
+    h.state_mut().pad.sheet.offset = -10_000.0;
+    h.run_steps(3);
+    h.state_mut().atlas.selection = AtlasSelection::Frame(frame(&h, 1).id);
+    h.run_steps(3);
+    assert_eq!(h.state().pad.sheet.offset, 0.0);
+}
+
+#[test]
 fn in_split_view_the_page_and_its_card_are_at_the_left_of_the_rail() {
     // Split View on the inner screen of iPhone Duo in landscape.
     let mut h = pad_with(state(), (475.0, 669.0));
