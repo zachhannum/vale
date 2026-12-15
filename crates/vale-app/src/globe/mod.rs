@@ -1279,16 +1279,14 @@ const TOOTH_SPACING: f32 = 28.0;
 const TOOTH_WIDTH: f32 = 11.0;
 const TOOTH_HEIGHT: f32 = 8.0;
 
-/// The held area of the Mountains mode or the Basin mode in screen points,
-/// the band of the stroke while the pen is down, and the rivers of a basin.
+/// The held area of an area mode in screen points, the band of an Add
+/// stroke while the pen is down, and the rivers of a basin.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AreaPreview {
     /// The rings of the area. Each ring closes.
     pub outline: Vec<Vec<Pos2>>,
-    /// The rings of the band of the stroke. Each ring closes.
+    /// The rings of the band of an Add stroke. Each ring closes.
     pub band: Vec<Vec<Pos2>>,
-    /// The band leaves the area.
-    pub subtract: bool,
     /// The rivers of a basin, with the river that the pen draws.
     pub rivers: Vec<Vec<Pos2>>,
 }
@@ -3395,8 +3393,9 @@ impl Globe {
     }
 
     /// The held area of the Mountains, Basin, Island, or Compress mode, the
-    /// band of the stroke while the pen is down, and the rivers of
-    /// a basin with the river that the pen draws.
+    /// band of an Add stroke while the pen is down, and the rivers of a
+    /// basin with the river that the pen draws. A Subtract stroke shows only
+    /// as the cut in the outline of the area.
     pub fn area_preview(&self) -> Option<AreaPreview> {
         let modes = matches!(
             self.brush.mode,
@@ -3436,7 +3435,7 @@ impl Globe {
             }
             (None, None) => return None,
         };
-        let band = if active.ended {
+        let band = if active.ended || paint.subtract {
             Vec::new()
         } else {
             rings(&paint.band)
@@ -3444,7 +3443,6 @@ impl Globe {
         Some(AreaPreview {
             outline: rings(&paint.area),
             band,
-            subtract: paint.subtract,
             rivers,
         })
     }

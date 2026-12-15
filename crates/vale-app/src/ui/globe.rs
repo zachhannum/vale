@@ -2623,9 +2623,8 @@ pub(super) fn paint_canvas(
     }
 }
 
-/// The outline of the area of the Mountains mode or the Basin mode, the
-/// outline of the band of the stroke, and the rivers of a basin. The band is
-/// gray in Subtract.
+/// The outline of the area of an area mode, the band of the stroke, and the
+/// rivers of a basin.
 fn area_preview(painter: &egui::Painter, preview: &crate::globe::AreaPreview) {
     let shade = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(90));
     let line = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(220));
@@ -2637,17 +2636,9 @@ fn area_preview(painter: &egui::Painter, preview: &crate::globe::AreaPreview) {
         painter.line(river.clone(), shade);
         painter.line(river.clone(), line);
     }
-    let color = if preview.subtract {
-        egui::Color32::from_gray(150)
-    } else {
-        egui::Color32::from_white_alpha(220)
-    };
     for ring in preview.band.iter().filter(|r| r.len() > 2) {
         painter.add(egui::Shape::closed_line(ring.clone(), shade));
-        painter.add(egui::Shape::closed_line(
-            ring.clone(),
-            egui::Stroke::new(1.5, color),
-        ));
+        painter.add(egui::Shape::closed_line(ring.clone(), line));
     }
 }
 
