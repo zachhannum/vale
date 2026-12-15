@@ -5300,6 +5300,38 @@ fn a_scrolled_pane_blurs_and_fades_its_content_under_the_header() {
     assert!(row_step(&h, &image, low) > 60);
 }
 
+/// Pictures of the veil over the panel of the layer Places, in
+/// `target/app`.
+#[test]
+#[ignore = "gpu"]
+fn manual_the_veil_over_the_panel_of_a_layer() {
+    let _gpu = one_gpu_test();
+    std::fs::create_dir_all("../../target/app").unwrap();
+    for size in [BOARDS[0], BOARDS[3]] {
+        for dy in [0.0f32, 120.0, 240.0, 360.0] {
+            let mut h = gpu_pad(size);
+            h.state_mut().globe.glass = true;
+            h.run_steps(2);
+            open_panel(&mut h, "Layers");
+            tap(&mut h, "Open Places");
+            let mut left = dy;
+            while left > 0.0 {
+                let card = panel(&h, Panel::Layers).unwrap();
+                let step = left.min(card.height() * 0.4);
+                let from = pos2(card.left() + 20.0, card.bottom() - 60.0);
+                drag(&mut h, from, from - vec2(0.0, step), None);
+                left -= step;
+            }
+            for _ in 0..30 {
+                h.step();
+            }
+            let image = h.render().unwrap();
+            let name = format!("veil-layer-{}-{dy}", size.0);
+            image.save(format!("../../target/app/{name}.png")).unwrap();
+        }
+    }
+}
+
 /// Pictures of the veil over the tiles of the Toolbox panel, in
 /// `target/app`.
 #[test]

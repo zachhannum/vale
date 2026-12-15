@@ -1364,7 +1364,7 @@ pub fn contents<H: DockHost>(
     let most = body.height();
     // On glass, the body paints up under the rows, to the top of the pane.
     let glass = widgets::backdrop(ui.ctx()).is_some();
-    let under = ui.clip_rect();
+    let under = over.top.max(ui.clip_rect().top());
     let scroll = match host.dock_ui().drag {
         Some(_) => egui::scroll_area::ScrollSource::NONE,
         None if host.scroll_locked(ui.ctx()) => egui::scroll_area::ScrollSource::NONE,
@@ -1386,7 +1386,7 @@ pub fn contents<H: DockHost>(
             // scroll a control into the part below the rows.
             let clip = ui.clip_rect();
             if glass {
-                let top = under.top().min(clip.top());
+                let top = under.min(clip.top());
                 ui.set_clip_rect(Rect::from_x_y_ranges(clip.x_range(), top..=clip.bottom()));
             }
             let margin = egui::Margin {
