@@ -209,17 +209,10 @@ impl eframe::App for ValeApp {
                 // The export goes to a temporary file. The Files app moves it
                 // after the export is complete.
                 #[cfg(target_os = "ios")]
-                Action::ExportHeightmapDialog | Action::ExportHeightmapPngDialog
-                    if self.sharing.is_none() =>
-                {
+                Action::ExportRasterDialog(spec) if self.sharing.is_none() => {
                     crate::files::clear_exports();
-                    let ext = if action == Action::ExportHeightmapDialog {
-                        "tif"
-                    } else {
-                        "png"
-                    };
-                    let path = crate::files::export_dir().join(state.export_name(ext));
-                    state.run_action(Action::ExportHeightmap(path));
+                    let path = crate::files::export_dir().join(&spec.name);
+                    state.run_action(Action::ExportRaster(spec, path));
                 }
                 #[cfg(target_os = "ios")]
                 Action::ExportDialog(spec) if self.sharing.is_none() => {
@@ -232,21 +225,13 @@ impl eframe::App for ValeApp {
                     state.run_action(Action::ExportPages(spec, path));
                 }
                 #[cfg(not(target_os = "ios"))]
-                Action::ExportHeightmapDialog | Action::ExportHeightmapPngDialog => {
-                    let png = action == Action::ExportHeightmapPngDialog;
-                    let dialog = rfd::FileDialog::new().set_file_name(state.export_name(if png {
-                        "png"
-                    } else {
-                        "tif"
-                    }));
-                    let picked = if png {
-                        dialog.add_filter("PNG", &["png"])
-                    } else {
-                        dialog.add_filter("GeoTIFF", &["tif", "tiff"])
-                    }
-                    .save_file();
+                Action::ExportRasterDialog(spec) => {
+                    let (filter, exts) = spec.export.format.filter();
+                    let picked = (rfd::FileDialog::new().set_file_name(&spec.name))
+                        .add_filter(filter, exts)
+                        .save_file();
                     if let Some(path) = picked {
-                        state.run_action(Action::ExportHeightmap(path));
+                        state.run_action(Action::ExportRaster(spec, path));
                     }
                 }
                 #[cfg(not(target_os = "ios"))]

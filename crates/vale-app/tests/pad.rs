@@ -28,7 +28,7 @@ use vale_app::ui::pad::raster;
 use vale_app::ui::pad::stops::{ADD_STOP, HISTOGRAM, cell_name, stop_name};
 use vale_app::ui::pad::widgets::PANEL_ROW;
 use vale_app::ui::pad::{
-    ADD_LAYER, CLEAR_PATH, DESELECT, EXPORT_GEOTIFF, GRATICULE, IMPORT_HEIGHTMAP, ISLAND_FIDELITY,
+    ADD_LAYER, CLEAR_PATH, DESELECT, EXPORT_LAYER, GRATICULE, IMPORT_HEIGHTMAP, ISLAND_FIDELITY,
     LAYER_NAME, LINE, LayerRef, MEASURE, MOUNTAINS_BASINS, MOUNTAINS_PLATEAU, MOUNTAINS_VALLEYS,
     MOUNTAINS_VARIANCE, ModeGroup, NEW_GEOJSON, NEW_HEIGHTMAP, NEW_IMAGE, NEW_RASTER, OPACITY,
     PANELS, POLYGON, PROJECTION, Page, Panel, RECENTER, RESET, SCULPT, SMOOTHING, SNAP,
@@ -36,6 +36,7 @@ use vale_app::ui::pad::{
     VECTOR, VIEW, VIEWS, WORLD_PROPERTIES, WORLDS, WORLDS_ROW, brush_size_text,
     collection::collection_row, panels_menu, readout_line, readout_text, theme,
 };
+use vale_app::ui::raster_export_form;
 use vale_app::ui::raster_form::{self, PRESETS, RasterForm, face_size_name};
 use vale_app::ui::select;
 use vale_app::ui::table::SHOW_IN_TABLE;
@@ -2214,25 +2215,107 @@ fn height_pad(size: (f32, f32)) -> Pad {
     h.run_steps(2);
     open_panel(&mut h, "Layers");
     tap(&mut h, "Open Height");
-    scroll_to_control(&mut h, EXPORT_GEOTIFF);
+    scroll_to_control(&mut h, EXPORT_LAYER);
+    h
+}
+
+/// The card of the layer export form.
+fn layer_export_card(h: &Pad) -> Rect {
+    let id = egui::Id::new(raster_export_form::CARD);
+    h.ctx
+        .memory(|m| m.area_rect(id))
+        .expect("the card of the form")
+}
+
+/// Scrolls the layer export form until the control `name` is in its card.
+fn scroll_form_to(h: &mut Pad, name: &str) {
+    for down in [true, false] {
+        for _ in 0..12 {
+            let card = layer_export_card(h);
+            let body = card.shrink2(vec2(0.0, 10.0));
+            let body = Rect::from_min_max(pos2(body.left(), body.top() + 60.0), body.max);
+            // The controls of the bar do not scroll.
+            let bar = |r: Rect| card.contains_rect(r) && r.bottom() <= body.top();
+            if control(h, name).is_some_and(|r| body.contains_rect(r) || bar(r)) {
+                return;
+            }
+            let x = card.left() + 6.0;
+            let (from, to) = match down {
+                true => (body.bottom() - 20.0, body.bottom() - 220.0),
+                false => (body.top() + 20.0, body.top() + 220.0),
+            };
+            drag(h, pos2(x, from), pos2(x, to), None);
+        }
+    }
+    panic!("no control `{name}` in the form");
+}
+
+/// Taps the control `name` of the layer export form.
+fn tap_form(h: &mut Pad, name: &str) {
+    scroll_form_to(h, name);
+    tap(h, name);
+}
+
+/// The height pad with the layer export form open, in a world named Terra.
+fn layer_export_pad(size: (f32, f32)) -> Pad {
+    let mut h = height_pad(size);
+    h.state_mut().doc.project.world.name = "Terra".to_string();
+    tap(&mut h, EXPORT_LAYER);
+    assert!(h.state().raster_export_form.is_some(), "{size:?}");
+    h.run_steps(2);
     h
 }
 
 #[test]
-fn the_height_panel_asks_for_the_file_of_an_export() {
+fn the_height_panel_opens_the_layer_export_form() {
+    use raster_export_form::{
+        CANCEL, EXPORT, FORMAT, HEIGHT_FIELD, KEEP_PROPORTIONS, NAME, PRESETS, REGION, SCALE,
+        VALUES, WIDTH_FIELD, choice_name,
+    };
     for size in BOARDS {
+        let what = format!("{size:?}");
         let mut h = height_pad(size);
-        check_controls(&h, &format!("{size:?}"));
+        check_controls(&h, &what);
         // The row is below the import row, and the two rows are in the panel.
         let import = control(&h, IMPORT_HEIGHTMAP).unwrap();
-        let export = control(&h, EXPORT_GEOTIFF).unwrap();
-        assert!(export.top() >= import.bottom(), "{size:?}");
+        let export = control(&h, EXPORT_LAYER).unwrap();
+        assert!(export.top() >= import.bottom(), "{what}");
         let card = panel(&h, Panel::Layers).unwrap();
-        assert!(card.contains_rect(export), "{size:?}: {export:?}");
+        assert!(card.contains_rect(export), "{what}: {export:?}");
+        tap(&mut h, EXPORT_LAYER);
         assert!(h.state().actions.is_empty());
-        tap(&mut h, EXPORT_GEOTIFF);
-        let actions = &h.state().actions;
-        assert_eq!(actions, &[Action::ExportHeightmapDialog], "{size:?}");
+        let form = h.state().raster_export_form.as_ref().map(|f| f.id);
+        assert_eq!(form, h.state().selected_raster(), "{what}");
+        h.run_steps(2);
+        let card = layer_export_card(&h);
+        let screen = h.state().pad.rects.unwrap().screen;
+        assert!(screen.contains_rect(card), "{what}: {card:?}");
+        // The form covers each other control.
+        assert!(control(&h, EXPORT_LAYER).is_none(), "{what}");
+        let names = [
+            CANCEL.to_string(),
+            EXPORT.to_string(),
+            choice_name(FORMAT, "PNG"),
+            choice_name(REGION, "Custom"),
+            WIDTH_FIELD.to_string(),
+            HEIGHT_FIELD.to_string(),
+            KEEP_PROPORTIONS.to_string(),
+            SCALE.to_string(),
+            PRESETS[7].to_string(),
+            choice_name(VALUES, "Data range"),
+            NAME.to_string(),
+        ];
+        for name in &names {
+            scroll_form_to(&mut h, name);
+            let rect = control(&h, name).unwrap();
+            let card = layer_export_card(&h);
+            assert!(card.contains_rect(rect), "{what}: {name} {rect:?} {card:?}");
+            assert!(rect.height() >= 44.0, "{what}: {name} {rect:?}");
+            check_controls(&h, &format!("{what} at {name}"));
+        }
+        tap_form(&mut h, CANCEL);
+        assert!(h.state().raster_export_form.is_none(), "{what}");
+        assert!(h.state().actions.is_empty(), "{what}");
     }
 }
 
@@ -2242,44 +2325,195 @@ fn a_world_with_no_raster_layer_has_no_export_row() {
         let mut h = empty_pad(size);
         open_panel(&mut h, "Layers");
         assert!(control(&h, IMPORT_HEIGHTMAP).is_none(), "{size:?}");
-        assert!(control(&h, EXPORT_GEOTIFF).is_none(), "{size:?}");
-        assert!(h.query_by_label(EXPORT_GEOTIFF).is_none(), "{size:?}");
+        assert!(control(&h, EXPORT_LAYER).is_none(), "{size:?}");
+        assert!(h.query_by_label(EXPORT_LAYER).is_none(), "{size:?}");
     }
 }
 
 #[test]
-fn the_height_panel_shows_the_note_of_an_export_below_the_row() {
+fn the_layer_export_form_asks_for_the_file_with_the_format_of_the_form() {
+    use raster_export_form::{DEPTH, EXPORT, FORMAT, choice_name};
+    use vale_app::globe::export::RasterFormat;
+    for size in [BOARDS[0], BOARDS[3]] {
+        let mut h = layer_export_pad(size);
+        tap_form(&mut h, &choice_name(FORMAT, "PNG"));
+        tap_form(&mut h, &choice_name(DEPTH, "8-bit"));
+        tap_form(&mut h, EXPORT);
+        let spec = match h.state().actions.as_slice() {
+            [Action::ExportRasterDialog(spec)] => spec.clone(),
+            actions => panic!("{size:?}: {actions:?}"),
+        };
+        assert_eq!(spec.name, "Terra Height.png", "{size:?}");
+        assert_eq!(spec.export.format, RasterFormat::Png8, "{size:?}");
+        assert_eq!(Some(spec.id), h.state().selected_raster());
+    }
+}
+
+#[test]
+fn keep_proportions_and_the_presets_change_the_size_fields() {
+    use raster_export_form::{HEIGHT_FIELD, KEEP_PROPORTIONS, PRESETS, SCALE, WIDTH_FIELD};
+    for size in [BOARDS[0], BOARDS[3]] {
+        let mut h = layer_export_pad(size);
+        let fields = |h: &Pad| {
+            let form = h.state().raster_export_form.as_ref().unwrap();
+            (form.width.clone(), form.height.clone(), form.scale.clone())
+        };
+        assert_eq!(fields(&h), ("256".into(), "128".into(), "100".into()));
+        tap_form(&mut h, PRESETS[3]);
+        assert_eq!(fields(&h), ("1024".into(), "512".into(), "400".into()));
+        tap_form(&mut h, PRESETS[1]);
+        assert_eq!(fields(&h), ("128".into(), "64".into(), "50".into()));
+        scroll_form_to(&mut h, WIDTH_FIELD);
+        type_text(&mut h, WIDTH_FIELD, "300");
+        assert_eq!(fields(&h).1, "150", "{size:?}");
+        tap_form(&mut h, KEEP_PROPORTIONS);
+        scroll_form_to(&mut h, HEIGHT_FIELD);
+        type_text(&mut h, HEIGHT_FIELD, "40");
+        assert_eq!(fields(&h).0, "300", "{size:?}");
+        scroll_form_to(&mut h, SCALE);
+        type_text(&mut h, SCALE, "25");
+        assert_eq!(fields(&h), ("64".into(), "32".into(), "25".into()));
+    }
+}
+
+#[test]
+fn custom_values_show_the_lowest_and_the_highest_and_a_float_hides_the_values() {
+    use raster_export_form::{DEPTH, HIGHEST, LOWEST, VALUES, choice_name};
+    for size in [BOARDS[0], BOARDS[3]] {
+        let mut h = layer_export_pad(size);
+        assert!(control(&h, LOWEST).is_none());
+        tap_form(&mut h, &choice_name(VALUES, "Custom"));
+        for name in [LOWEST, HIGHEST] {
+            scroll_form_to(&mut h, name);
+            assert!(control(&h, name).unwrap().height() >= 44.0, "{size:?}");
+        }
+        tap_form(&mut h, &choice_name(DEPTH, "32-bit float"));
+        h.run_steps(2);
+        for name in [LOWEST, HIGHEST, &choice_name(VALUES, "Custom")] {
+            assert!(control(&h, name).is_none(), "{size:?}: {name}");
+        }
+        // The form keeps the choice of the values.
+        let form = h.state().raster_export_form.as_ref().unwrap();
+        assert!(matches!(
+            form.settings.range,
+            vale_app::globe::export::ValueRange::Custom(..)
+        ));
+    }
+}
+
+#[test]
+fn a_custom_region_shows_four_fields_and_an_error_turns_the_export_off() {
+    use raster_export_form::{EAST, EXPORT, NORTH, REGION, SOUTH, WEST, choice_name};
+    for size in [BOARDS[0], BOARDS[3]] {
+        let mut h = layer_export_pad(size);
+        assert!(control(&h, WEST).is_none());
+        tap_form(&mut h, &choice_name(REGION, "Custom"));
+        for name in [WEST, EAST, SOUTH, NORTH] {
+            scroll_form_to(&mut h, name);
+            assert!(control(&h, name).unwrap().height() >= 44.0, "{size:?}");
+        }
+        assert!(!disabled(&h, EXPORT), "{size:?}");
+        scroll_form_to(&mut h, SOUTH);
+        type_text(&mut h, SOUTH, "95");
+        let error = "Latitudes must be from \u{2212}90 to 90.";
+        assert!(h.query_by_label(error).is_some(), "{size:?}");
+        assert!(disabled(&h, EXPORT), "{size:?}");
+        scroll_form_to(&mut h, SOUTH);
+        type_text(&mut h, SOUTH, "10");
+        assert!(h.query_by_label(error).is_none(), "{size:?}");
+        assert!(!disabled(&h, EXPORT), "{size:?}");
+        let form = h.state().raster_export_form.as_ref().unwrap();
+        assert_eq!(form.export().bounds.south, 10.0);
+        assert_eq!(form.height, "57", "{size:?}");
+    }
+}
+
+#[test]
+fn the_layer_export_form_shows_the_preview_and_the_details() {
+    use raster_export_form::{NONE, PREVIEW, VALUES, choice_name};
+    let mut h = layer_export_pad(BOARDS[0]);
+    let state = h.state_mut();
+    let form = state.raster_export_form.as_ref().unwrap();
+    let (id, bounds) = (form.id, form.settings.bounds());
+    let stats = state
+        .export_stats
+        .get_now(id, bounds, &state.globe)
+        .unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label(PREVIEW).is_some());
+    let world = h.state().doc.project.world.clone();
+    let form = h.state().raster_export_form.as_ref().unwrap();
+    let details = form.details(&world, Some(&stats));
+    assert_eq!(details.image_size, "256 × 128 px");
+    assert_eq!(details.clipped.as_deref(), Some(NONE));
+    assert_eq!(form.details(&world, None).clipped.as_deref(), Some("–"));
+
+    tap_form(&mut h, &choice_name(VALUES, "Custom"));
+    let form = h.state_mut().raster_export_form.as_mut().unwrap();
+    form.set_lowest("0");
+    form.set_highest("50");
+    let details = form.details(&world, Some(&stats));
+    let clipped = details.clipped.unwrap();
+    assert!(clipped.contains("below"), "{clipped}");
+    h.run_steps(2);
+    assert!(h.query_by_label(PREVIEW).is_some());
+}
+
+#[test]
+fn the_layer_export_form_remembers_the_settings_of_each_layer() {
+    use raster_export_form::{CANCEL, EXPORT, FORMAT, RasterExportForm, choice_name};
+    use vale_app::globe::export::RasterFormat;
+    let mut h = layer_export_pad(BOARDS[0]);
+    tap_form(&mut h, &choice_name(FORMAT, "RAW"));
+    tap_form(&mut h, EXPORT);
+    h.state_mut().actions.clear();
+    tap_form(&mut h, CANCEL);
+    assert!(h.state().raster_export_form.is_none());
+    let height = h.state().selected_raster().unwrap();
+    tap(&mut h, EXPORT_LAYER);
+    let form = h.state().raster_export_form.as_ref().unwrap();
+    assert_eq!(form.settings.format, RasterFormat::Raw16);
+    assert_eq!(h.state().raster_export(height).format, RasterFormat::Raw16);
+
+    // Another layer has its own settings.
+    let spec = vale_app::ui::RasterSpec {
+        name: "Rain".to_string(),
+        unit: "mm".to_string(),
+        min: 0.0,
+        max: 4000.0,
+        face_size: 64,
+    };
+    let rain = h.state_mut().add_raster(spec).unwrap();
+    let form = RasterExportForm::open(h.state(), rain).unwrap();
+    assert_eq!(form.settings.format, RasterFormat::GeoTiff16);
+    assert_eq!(form.name, "Terra Rain");
+}
+
+#[test]
+fn the_height_panel_shows_no_text_of_an_export() {
     let dir = tempfile::tempdir().unwrap();
     for size in BOARDS {
         let mut h = height_pad(size);
         let path = dir.path().join("Terra.tif");
         h.state_mut().run_action(Action::ExportHeightmap(path));
         h.run_steps(3);
-        assert!(!h.state().export_note.as_ref().unwrap().warning);
-        let note = h.get_by_label("Exported Terra.tif (256 × 128)").rect();
-        let row = control(&h, EXPORT_GEOTIFF).unwrap();
-        assert!(note.top() >= row.bottom() - 0.5, "{size:?}: {note:?}");
-        assert!(note.left() >= row.left() && note.right() <= row.right() + 0.5);
-        check_controls(&h, &format!("{size:?} with the note"));
+        assert_eq!(h.state().status, "Exported Terra.tif (256 × 128)");
+        assert!(h.query_by_label_contains("Exported").is_none(), "{size:?}");
+        check_controls(&h, &format!("{size:?} after an export"));
 
         // A folder is in the place of the file.
         let path = dir.path().to_path_buf();
         h.state_mut().run_action(Action::ExportHeightmap(path));
         h.run_steps(3);
-        assert!(h.state().export_note.as_ref().unwrap().warning);
-        assert!(h.query_by_label_contains("Exported").is_none());
-        assert!(h.query_by_label_contains("cannot write").is_some());
-        // The panel grows with the text, or it scrolls.
-        let card = panel(&h, Panel::Layers).unwrap();
-        let screen = h.state().pad.rects.unwrap().screen;
-        assert!(screen.contains_rect(card), "{size:?}: {card:?}");
+        assert!(h.state().status.contains("cannot write"), "{size:?}");
+        assert!(h.query_by_label_contains("cannot write").is_none());
     }
 }
 
 /// A named pipe holds the worker until the test opens the pipe.
 #[cfg(unix)]
 #[test]
-fn the_export_row_is_off_and_shows_the_progress_while_an_export_runs() {
+fn the_export_row_is_off_while_an_export_runs() {
     let dir = tempfile::tempdir().unwrap();
     let pipe = dir.path().join("Terra.tif");
     let made = std::process::Command::new("mkfifo").arg(&pipe).status();
@@ -2291,12 +2525,11 @@ fn the_export_row_is_off_and_shows_the_progress_while_an_export_runs() {
         .run_action(Action::ExportHeightmap(pipe.clone()));
     h.run_steps(2);
     assert!(h.state().globe.exporting());
-    assert!(control(&h, EXPORT_GEOTIFF).is_none());
+    assert!(control(&h, EXPORT_LAYER).is_none());
     // The brush and the import stay on.
     assert!(control(&h, IMPORT_HEIGHTMAP).is_some());
-    let progress = h.get_by_label("Exporting Terra.tif: 0%").rect();
-    let import = control(&h, IMPORT_HEIGHTMAP).unwrap();
-    assert!(progress.top() >= import.bottom() + 40.0, "{progress:?}");
+    // The form shows the progress, and the panel does not.
+    assert!(h.query_by_label_contains("Exporting").is_none());
 
     // The worker cannot write a GeoTIFF to a pipe, so the export fails.
     drop(std::fs::File::open(&pipe).unwrap());
@@ -2306,8 +2539,7 @@ fn the_export_row_is_off_and_shows_the_progress_while_an_export_runs() {
         h.step();
     }
     h.run_steps(2);
-    assert!(control(&h, EXPORT_GEOTIFF).is_some());
-    assert!(h.query_by_label_contains("Exporting").is_none());
+    assert!(control(&h, EXPORT_LAYER).is_some());
     assert!(h.state().export_note.is_some());
 }
 
@@ -5983,7 +6215,7 @@ fn the_view_popover_has_the_views_and_the_graticule_switch() {
             let card = scroll_part(&h, panel(&h, Panel::Layers).unwrap());
             // A drag up on a row or on the gradient scrolls.
             let inside = |p: &Pos2| p.y > card.top() + 60.0 && p.y < card.bottom() - 10.0;
-            let rows = [IMPORT_HEIGHTMAP, EXPORT_GEOTIFF, raster::COLOR_STOPS];
+            let rows = [IMPORT_HEIGHTMAP, EXPORT_LAYER, raster::COLOR_STOPS];
             let points: Vec<Pos2> = rows
                 .into_iter()
                 .filter_map(|name| control(&h, name))
@@ -6925,7 +7157,7 @@ fn the_screenshots_show_the_export_row() {
         let note = state.export_note.unwrap();
         assert!(note.text.starts_with("Exported Terra.tif"), "{}", note.text);
         let rows = &state.pad.controls;
-        assert!(rows.iter().any(|c| c.name == EXPORT_GEOTIFF), "{name}");
+        assert!(rows.iter().any(|c| c.name == EXPORT_LAYER), "{name}");
     }
 }
 
@@ -10356,7 +10588,7 @@ fn the_effects_of_another_raster_layer_have_the_smoothing_alone() {
         // The Effects section ends above the File section, so a row between
         // the Smoothing row and the export row would show.
         scroll_to(&mut h, SMOOTHING);
-        scroll_to(&mut h, EXPORT_GEOTIFF);
+        scroll_to(&mut h, EXPORT_LAYER);
         assert!(control(&h, SMOOTHING).is_some(), "{what}");
         for name in [HILLSHADE, RIVERS] {
             assert!(control(&h, name).is_none(), "{what}: {name}");
@@ -25960,5 +26192,24 @@ fn manual_screenshots_of_the_floating_chrome() {
         h.state_mut().pad.docks.world.collapsed = true;
         h.run_steps(60);
         screenshot::save(&mut h, &format!("float-hidden-dock-{name}"));
+    }
+}
+
+#[test]
+fn the_export_forms_on_the_outer_screen_of_iphone_duo_keep_out_of_the_camera() {
+    use vale_app::ui::export_form::ExportForm;
+    for (pose, size, safe, camera) in DUO_OUTER {
+        let mut h = duo_outer(size, safe, camera, false);
+        let id = h.state_mut().add_height();
+        h.state_mut().open_raster_export(id);
+        h.run_steps(3);
+        assert!(h.state().raster_export_form.is_some(), "{pose}");
+        check_duo_controls(&h, safe, Some(camera), &format!("{pose} layer export"));
+
+        let mut h = duo_outer(size, safe, camera, true);
+        let form = ExportForm::new(h.state());
+        h.state_mut().export_form = Some(form);
+        h.run_steps(3);
+        check_duo_controls(&h, safe, Some(camera), &format!("{pose} export"));
     }
 }

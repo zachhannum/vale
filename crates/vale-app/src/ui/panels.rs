@@ -133,10 +133,7 @@ pub const CANCEL_FINISH: &str = "Cancel";
 
 /// The button of the tool bar that opens the properties of the world.
 pub const WORLD_BUTTON: &str = "World…";
-/// The button of the tool bar that exports the heightmap.
-pub const EXPORT_GEOTIFF: &str = "Export GeoTIFF…";
-/// The button of the tool bar that exports the heightmap as a PNG.
-pub const EXPORT_PNG: &str = "Export PNG…";
+pub use super::raster_export_form::EXPORT_LAYER;
 /// The button of the line tool.
 pub const LINE_TOOL: &str = "Line";
 /// The button of the polygon tool.
@@ -405,13 +402,11 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
                 if ui.add_enabled(!state.globe.busy(), import).clicked() {
                     state.actions.push(Action::ImportHeightmapDialog);
                 }
-                let export = egui::Button::new(EXPORT_GEOTIFF);
-                if ui.add_enabled(state.can_export(), export).clicked() {
-                    state.actions.push(Action::ExportHeightmapDialog);
-                }
-                let export_png = egui::Button::new(EXPORT_PNG);
-                if ui.add_enabled(state.can_export(), export_png).clicked() {
-                    state.actions.push(Action::ExportHeightmapPngDialog);
+                let export = egui::Button::new(EXPORT_LAYER);
+                if ui.add_enabled(state.can_export(), export).clicked()
+                    && let Some(id) = state.selected_raster()
+                {
+                    state.open_raster_export(id);
                 }
             }
             // Cmd+E opens the export form in both workspaces.

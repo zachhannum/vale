@@ -2,6 +2,7 @@
 
 pub mod geojson;
 pub mod geotiff;
+pub mod levels;
 pub mod psd;
 pub mod pyramid;
 pub mod raster;
@@ -62,5 +63,6 @@ impl fmt::Display for ImportError {
 impl std::error::Error for ImportError {}
 
 pub use geojson::{Imported, ImportedLayer};
-pub use geotiff::{GeoTiff, GeoTiffError};
+pub use geotiff::{GeoTiff, GeoTiffError, Rows, Sample};
+pub use levels::{PngDepth, WriteError};
 pub use raster::Greyscale;

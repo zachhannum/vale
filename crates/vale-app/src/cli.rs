@@ -5,11 +5,12 @@ use std::path::PathBuf;
 use anyhow::{Context, anyhow, bail};
 use clap::Parser;
 use vale_sphere::{ProjectionKind, ProjectionSpec};
+use vale_terrain::LonLatBounds;
 
 use crate::document::Document;
 use crate::globe::Globe;
 use crate::globe::WorldView;
-use crate::globe::export::{Exported, write_heightmap};
+use crate::globe::export::{Exported, RasterExport, RasterFormat, ValueRange, write_heightmap};
 use crate::globe::flat::{self, FlatView};
 use crate::globe::view::{GlobeView, ZOOM_MAX, ZOOM_MIN};
 use crate::measure::Measure;
@@ -164,6 +165,43 @@ pub struct Args {
     /// range of the selected height layer.
     #[arg(long)]
     pub range_page: bool,
+    /// Open the export form of the selected raster layer.
+    #[arg(long)]
+    pub layer_export_form: bool,
+    /// With --layer-export-form: the region of the form.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "REGION",
+        requires = "layer_export_form"
+    )]
+    pub layer_export_region: Option<LayerExportRegion>,
+    /// With --layer-export-form: the format of the form.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "FORMAT",
+        requires = "layer_export_form"
+    )]
+    pub layer_export_format: Option<LayerExportFormat>,
+    /// With --layer-export-form: the values of the form: `layer`, `data`,
+    /// or `MIN,MAX`.
+    #[arg(
+        long,
+        value_name = "VALUES",
+        allow_hyphen_values = true,
+        requires = "layer_export_form"
+    )]
+    pub layer_export_values: Option<String>,
+    /// With --layer-export-form: the custom region of the form, in degrees:
+    /// `W,E,S,N`.
+    #[arg(
+        long,
+        value_name = "W,E,S,N",
+        allow_hyphen_values = true,
+        requires = "layer_export_form"
+    )]
+    pub layer_export_bounds: Option<String>,
     /// Open the form of a new world or of the world of the project.
     #[arg(long, value_enum, value_name = "FORM")]
     pub world_form: Option<FormMode>,
@@ -282,10 +320,46 @@ pub struct Args {
     /// and give the selected raster layer one band for each block.
     #[arg(long, value_name = "FILE")]
     pub import_ramp: Option<PathBuf>,
-    /// Headless: export the first height layer of the project to a GeoTIFF
-    /// file, or to a 16-bit PNG file if the name ends in `.png`, and exit.
+    /// Headless: export the first height layer of the project and exit. The
+    /// extension picks the format: `.tif` or `.tiff` for a GeoTIFF, `.png`
+    /// for a grayscale PNG, and `.r16` or `.raw` for raw 16-bit levels.
     #[arg(long, value_name = "FILE", requires = "project")]
     pub export_heightmap: Option<PathBuf>,
+    /// The bits of a sample of `--export-heightmap`: 8 for a PNG, 16, or 32
+    /// for a GeoTIFF of values. The default is 16.
+    #[arg(
+        long,
+        value_name = "BITS",
+        requires = "export_heightmap",
+        value_parser = ["8", "16", "32"]
+    )]
+    pub export_bits: Option<String>,
+    /// The width and the height of the image of `--export-heightmap`, for
+    /// example `4000x2000`. The default is the size at which one pixel at
+    /// the equator is one texel.
+    #[arg(long, value_name = "WxH", requires = "export_heightmap")]
+    pub export_size: Option<String>,
+    /// The values of the lowest and the highest level of the image of
+    /// `--export-heightmap`: `MIN,MAX`, for example `-10,8000`, `layer` for
+    /// the range of the layer, or `data` for the range of the texels in the
+    /// bounds. The default is `layer`.
+    #[arg(
+        long,
+        value_name = "MIN,MAX|layer|data",
+        requires = "export_heightmap",
+        allow_hyphen_values = true
+    )]
+    pub export_values: Option<String>,
+    /// The region of the image of `--export-heightmap`, in degrees: west,
+    /// east, south, and north, for example `-20,40,-10,30`. An east below
+    /// the west is across longitude 180. The default is the whole globe.
+    #[arg(
+        long,
+        value_name = "W,E,S,N",
+        requires = "export_heightmap",
+        allow_hyphen_values = true
+    )]
+    pub export_bounds: Option<String>,
     /// Headless: paint a fixed stroke on the globe, print the stroke delay,
     /// and exit.
     #[arg(long)]
@@ -753,6 +827,7 @@ pub fn apply_import(args: &Args, state: &mut AppState, wait: bool) -> anyhow::Re
         state.pad.layer = Some(crate::ui::LayerRef::Raster(id));
         state.pad.page = Some(crate::ui::pad::Page::Range);
     }
+    apply_layer_export_form(args, state)?;
     if let Some(name) = &args.table {
         let layers = state.doc.project.layers();
         let id = layers
@@ -827,6 +902,78 @@ fn apply_heightmap(args: &Args, state: &mut AppState, wait: bool) -> anyhow::Res
     Ok(())
 }
 
+/// The region of `--layer-export-region`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum LayerExportRegion {
+    World,
+    View,
+    Custom,
+}
+
+/// The format of `--layer-export-format`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum LayerExportFormat {
+    Geotiff16,
+    Geotiff32,
+    Png16,
+    Png8,
+    R16,
+}
+
+/// Opens the export form of `--layer-export-form` for the selected raster
+/// layer, with the region, the format, and the values of the flags.
+fn apply_layer_export_form(args: &Args, state: &mut AppState) -> anyhow::Result<()> {
+    use crate::ui::raster_export_form::RegionMode;
+    if !args.layer_export_form {
+        return Ok(());
+    }
+    let Some(id) = state.selected_raster() else {
+        return Ok(());
+    };
+    state.pad.layer = Some(crate::ui::LayerRef::Raster(id));
+    state.open_raster_export(id);
+    let Some(form) = &mut state.raster_export_form else {
+        return Ok(());
+    };
+    if let Some(region) = args.layer_export_region {
+        form.set_region(match region {
+            LayerExportRegion::World => RegionMode::World,
+            LayerExportRegion::View => RegionMode::View,
+            LayerExportRegion::Custom => RegionMode::Custom,
+        });
+    }
+    if let Some(text) = &args.layer_export_bounds {
+        form.set_region(RegionMode::Custom);
+        let sides: Vec<&str> = text.split(',').map(str::trim).collect();
+        if sides.len() != 4 {
+            bail!("the bounds {text} are not W,E,S,N");
+        }
+        for (index, side) in sides.into_iter().enumerate() {
+            form.set_side(index, side);
+        }
+    }
+    if let Some(format) = args.layer_export_format {
+        form.set_format(match format {
+            LayerExportFormat::Geotiff16 => RasterFormat::GeoTiff16,
+            LayerExportFormat::Geotiff32 => RasterFormat::GeoTiff32,
+            LayerExportFormat::Png16 => RasterFormat::Png16,
+            LayerExportFormat::Png8 => RasterFormat::Png8,
+            LayerExportFormat::R16 => RasterFormat::Raw16,
+        });
+    }
+    match args.layer_export_values.as_deref().map(str::trim) {
+        None | Some("layer") => {}
+        Some("data") => form.set_range_mode(1),
+        Some(text) => {
+            let [min, max] = parse_pair(text)?;
+            form.set_lowest(&min.to_string());
+            form.set_highest(&max.to_string());
+            form.set_range_mode(2);
+        }
+    }
+    Ok(())
+}
+
 /// Runs `--export-heightmap`. The call needs no window and no GPU. `None`:
 /// the run has no such flag.
 pub fn export_heightmap(args: &Args) -> anyhow::Result<Option<Exported>> {
@@ -848,8 +995,63 @@ pub fn export_heightmap(args: &Args) -> anyhow::Result<Option<Exported>> {
     let map = session
         .load_map(raster)
         .with_context(|| format!("{}", path.display()))?;
-    let done = write_heightmap(&map, &project.world, Some(raster), out, &|_| {});
-    done.map(Some).map_err(|text| anyhow!("{text}"))
+    let options = export_options(args)?;
+    let world = &project.world;
+    let done = write_heightmap(&map, world, Some(raster), &options, out, &|_| true);
+    done.map(Some).map_err(|e| anyhow!("{e}"))
+}
+
+/// The options of `--export-heightmap`, `--export-bits`, `--export-size`,
+/// `--export-values`, and `--export-bounds`.
+fn export_options(args: &Args) -> anyhow::Result<RasterExport> {
+    let bits = match &args.export_bits {
+        Some(text) => Some(text.parse::<u8>()?),
+        None => None,
+    };
+    let format = match &args.export_heightmap {
+        Some(path) => RasterFormat::from_path(path, bits).map_err(|why| anyhow!("{why}"))?,
+        None => RasterFormat::default(),
+    };
+    let size = match &args.export_size {
+        Some(text) => {
+            let (w, h) = text
+                .split_once(['x', 'X'])
+                .ok_or_else(|| anyhow!("the export size {text} is not WxH"))?;
+            let side = |s: &str| s.trim().parse::<usize>();
+            let size = side(w).and_then(|w| Ok((w, side(h)?)));
+            Some(size.with_context(|| format!("the export size {text} is not WxH"))?)
+        }
+        None => None,
+    };
+    let range = match args.export_values.as_deref().map(str::trim) {
+        None | Some("layer") => ValueRange::Layer,
+        Some("data") => ValueRange::Data,
+        Some(text) => {
+            let [min, max] = parse_pair(text)?;
+            ValueRange::Custom(min, max)
+        }
+    };
+    let bounds = match &args.export_bounds {
+        Some(text) => {
+            let sides: Vec<f64> = text
+                .split(',')
+                .map(|side| side.trim().parse::<f64>())
+                .collect::<Result<_, _>>()
+                .ok()
+                .filter(|sides: &Vec<f64>| sides.len() == 4)
+                .ok_or_else(|| anyhow!("the export bounds {text} are not W,E,S,N"))?;
+            LonLatBounds::from_degrees(sides[0], sides[1], sides[2], sides[3])
+        }
+        None => LonLatBounds::WORLD,
+    };
+    let options = RasterExport {
+        format,
+        size,
+        range,
+        bounds,
+    };
+    options.check().map_err(|why| anyhow!("{why}"))?;
+    Ok(options)
 }
 
 /// Applies `--zoom` and `--look-at` to the view of the document.

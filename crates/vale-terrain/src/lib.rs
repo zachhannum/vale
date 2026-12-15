@@ -64,7 +64,7 @@ pub use cube::{
     DEFAULT_ELEV_MAX, DEFAULT_ELEV_MIN, ELEV_LIMIT, ELEV_MAX_LOWEST, ELEV_MIN_HIGHEST, Elevation,
     FACES, FaceSizeValues, face_dir, face_of, face_size_values, unwarp, warp,
 };
-pub use equirect::{Equirect, EquirectGrid};
+pub use equirect::{Equirect, EquirectGrid, LonLatBounds};
 pub use erode::{ErodeBrush, ErodeGrid, ErodeStep, Erosion, OuterFlow};
 pub use flow::{
     CHANNEL_SCALE, ChannelMap, ChannelWindow, CoarseHeights, FLOW_REACH, FLOW_SIZE, FlowMap,

@@ -45,6 +45,8 @@ pub const NO_VALUE: &str = "–";
 pub const WIDTH: f32 = 540.0;
 /// The ID of the card of the form.
 pub const CARD: &str = "export-form";
+/// The space between the camera region and a sheet below it.
+const CAMERA_GAP: f32 = 4.0;
 /// The ID of the strip of the pages.
 const STRIP: &str = "export-strip";
 /// The space above the pictures of the strip.
@@ -539,18 +541,31 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
     let compact = rects.class == WidthClass::Compact;
     let screen = rects.screen;
     let bottom = if compact { rects.bands.bottom } else { 0.0 };
+    let camera = state.pad.camera;
     sheet(ctx, state, controls, screen, compact, bottom, |body| {
-        place(rects, body)
+        place(rects, camera, WIDTH, body)
     });
 }
 
-/// The place and the corners of the form in the iPad layout, for a body of
-/// the height `body`.
-fn place(rects: &Rects, body: f32) -> (Rect, egui::CornerRadius) {
+/// The place and the corners of a form of the width `width` in the iPad
+/// layout, for a body of the height `body`. On a compact screen, the form
+/// is a sheet below the status bar, and below the camera region `camera`
+/// where the camera reaches into the title row.
+pub(crate) fn place(
+    rects: &Rects,
+    camera: Option<Rect>,
+    width: f32,
+    body: f32,
+) -> (Rect, egui::CornerRadius) {
     let compact = rects.class == WidthClass::Compact;
     let screen = rects.screen;
     if compact {
-        let rect = Rect::from_min_max(pos2(screen.left(), rects.bands.top), screen.max);
+        let mut top = screen.top() + rects.bands.top;
+        let bar = Rect::from_min_size(pos2(screen.left(), top), vec2(screen.width(), ROW));
+        if let Some(camera) = camera.filter(|c| c.intersects(bar)) {
+            top = camera.bottom() + CAMERA_GAP;
+        }
+        let rect = Rect::from_min_max(pos2(screen.left(), top), screen.max);
         let r = theme::CARD_RADIUS as u8;
         let radius = egui::CornerRadius {
             nw: r,
@@ -564,7 +579,7 @@ fn place(rects: &Rects, body: f32) -> (Rect, egui::CornerRadius) {
         // canvas.
         let part = super::pad::geometry::canvas_part(screen, rects.fold);
         let bottom = part.bottom() - rects.bands.bottom;
-        let width = WIDTH.min(part.width() - 2.0 * MARGIN);
+        let width = width.min(part.width() - 2.0 * MARGIN);
         let top = rects.workspace.bottom() + GAP;
         let height = (ROW + body).min(bottom - top - GAP).max(ROW);
         let rect = Rect::from_min_size(

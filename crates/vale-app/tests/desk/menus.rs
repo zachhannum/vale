@@ -604,3 +604,38 @@ fn a_sheet_takes_clicks_after_a_layer_of_its_name_showed_before() {
     let units = h.state().world_form.as_ref().map(|f| f.units);
     assert_eq!(units, Some(vale_store::Units::Imperial));
 }
+
+#[test]
+fn export_layer_opens_the_layer_export_form_as_a_sheet() {
+    use vale_app::ui::pad::{EXPORT_LAYER, LayerRef};
+    use vale_app::ui::raster_export_form::{self as form, choice_name};
+    let mut h = desk_with(state(), WINDOW);
+    let id = h.state_mut().add_height();
+    h.run_steps(2);
+    h.get_by_label("Open Height").click();
+    h.run_steps(3);
+    assert_eq!(h.state().pad.layer, Some(LayerRef::Raster(id)));
+    h.get_by_label(EXPORT_LAYER).click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().raster_export_form.as_ref().map(|f| f.id),
+        Some(id)
+    );
+    let card = h.ctx.memory(|m| m.area_rect(egui::Id::new(form::CARD)));
+    let card = card.expect("the sheet of the form");
+    let rects = h.state().desk.rects.unwrap();
+    assert!(card.top() > rects.title_bar.bottom(), "{card:?}");
+    assert!(card.bottom() <= WINDOW.1, "{card:?}");
+    assert_eq!(card.center().x, rects.canvas.center().x);
+    let names = [
+        form::CANCEL.to_string(),
+        form::EXPORT.to_string(),
+        choice_name(form::FORMAT, "GeoTIFF"),
+        choice_name(form::FORMAT, "RAW"),
+    ];
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    controls_are_inside(&h, card, &names, "layer export");
+    h.get_by_label(form::CANCEL).click();
+    h.run_steps(3);
+    assert!(h.state().raster_export_form.is_none());
+}

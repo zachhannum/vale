@@ -21,6 +21,7 @@ use crate::atlas_export::{ExportOptions, ExportStep, PdfExport};
 use crate::document::{Document, Target, Tracked};
 use crate::files::{Availability, ExportEvent, Files, PlainFiles, SystemEvents};
 use crate::globe::combine::{PolygonMode, StrokeArea};
+use crate::globe::export::{ExportError, RasterExport, RasterFormat};
 use crate::globe::fit;
 use crate::globe::import::{ImportResult, ProbeJob, Source, file_name};
 use crate::globe::line::{self, LineEdit};
@@ -68,7 +69,9 @@ pub mod pad;
 pub mod panels;
 pub mod polygonize;
 pub mod ramp_editor;
+pub mod raster_export_form;
 pub mod raster_form;
+pub use raster_export_form::RasterExportSpec;
 pub mod region;
 pub mod select;
 pub mod style_editor;
@@ -149,11 +152,14 @@ pub enum Action {
     PickFont(FontTarget),
     /// Sets the font family of these labels.
     SetFont(FontTarget, String),
-    /// Asks for the file of an export of the selected raster layer.
-    ExportHeightmapDialog,
-    /// Asks for a PNG file, and exports the selected raster layer to it.
-    ExportHeightmapPngDialog,
-    /// Exports the selected raster layer to this GeoTIFF or PNG file.
+    /// Asks for the file of the export of a raster layer.
+    ExportRasterDialog(RasterExportSpec),
+    /// Exports a raster layer to this file.
+    ExportRaster(RasterExportSpec, PathBuf),
+    /// Stops the export of a raster layer.
+    CancelRasterExport,
+    /// Exports the selected raster layer to this GeoTIFF, PNG, or RAW file,
+    /// with the settings of the layer. The extension picks the format.
     ExportHeightmap(PathBuf),
     /// Makes a project of this world and opens it. With a folder of
     /// projects, the project is a new file there.
@@ -733,6 +739,13 @@ pub struct AppState {
     /// The tiles of the images of a project with no file.
     pub image_tiles: ImageTiles,
     pub export_layer: Option<RasterId>,
+    /// The export settings of each raster layer for the session. The
+    /// project file does not keep them.
+    pub layer_exports: HashMap<RasterId, raster_export_form::LayerExportSettings>,
+    /// The open export form of a raster layer.
+    pub raster_export_form: Option<raster_export_form::RasterExportForm>,
+    /// The levels of the region of each raster export.
+    pub export_stats: crate::export_stats::ExportStats,
     /// True: a complete export goes to `share`.
     pub share_exports: bool,
     /// The files of a complete export that the host gives to the Files app.
@@ -955,6 +968,9 @@ impl AppState {
             polygonize: polygonize::PolygonizeState::default(),
             image_tiles: ImageTiles::new(),
             export_layer: None,
+            layer_exports: HashMap::new(),
+            raster_export_form: None,
+            export_stats: Default::default(),
             share_exports: false,
             share: Vec::new(),
             world_form: None,
@@ -4846,9 +4862,20 @@ impl AppState {
                 if self.share_exports {
                     self.share = vec![info.path];
                 }
+                self.raster_export_form = None;
                 Note::new(text, false, self.export_layer)
             }
-            Err(text) => Note::new(text, true, self.export_layer),
+            Err(ExportError::Canceled(name)) => Note::new(
+                format!("Canceled export of {name}"),
+                false,
+                self.export_layer,
+            ),
+            Err(ExportError::Failed(text)) => {
+                if let Some(form) = &mut self.raster_export_form {
+                    form.error = Some(text.clone());
+                }
+                Note::new(text, true, self.export_layer)
+            }
         };
         self.status = note.text.clone();
         self.export_note = Some(note);
@@ -5084,6 +5111,18 @@ impl AppState {
     /// has only its reduced heightmap in the main memory gets its whole
     /// heightmap from the project file, so the file has the full detail.
     pub fn export_raster(&mut self, id: RasterId, path: PathBuf) {
+        self.export_raster_with(id, None, path);
+    }
+
+    /// Starts the export of a raster layer with `options`. With no options,
+    /// the export has the settings of the layer, and the extension of the
+    /// path picks the format.
+    pub fn export_raster_with(
+        &mut self,
+        id: RasterId,
+        options: Option<RasterExport>,
+        path: PathBuf,
+    ) {
         self.export_layer = Some(id);
         let project = &self.doc.project;
         let Some(raster) = project.raster(id) else {
@@ -5098,8 +5137,18 @@ impl AppState {
         match loaded {
             Ok(loaded) => {
                 let world = &project.world;
+                let options = options.unwrap_or_else(|| {
+                    let mut options = self.raster_export(id);
+                    // A remembered format in the family of the extension
+                    // stays. A path with no known extension keeps the
+                    // remembered format.
+                    let format = RasterFormat::from_path(&path, Some(options.format.bits()))
+                        .or_else(|_| RasterFormat::from_path(&path, None));
+                    options.format = format.unwrap_or(options.format);
+                    options
+                });
                 self.globe
-                    .start_export_of(path, world, Some(raster), loaded);
+                    .start_export_of(path, world, Some(raster), options, loaded);
             }
             Err(e) => {
                 let text = format!("Cannot export {}: {e}", file_name(&path));
@@ -5110,6 +5159,22 @@ impl AppState {
             self.globe.wait_export();
         }
         self.poll_export();
+    }
+
+    /// The settings of the next export of the raster layer.
+    pub fn raster_export(&self, id: RasterId) -> RasterExport {
+        let face_size = self
+            .doc
+            .project
+            .raster(id)
+            .map_or(1, |r| r.face_size as usize);
+        let settings = self.layer_exports.get(&id).cloned().unwrap_or_default();
+        settings.resolve(face_size)
+    }
+
+    /// Opens the export form of the raster layer `id`.
+    pub fn open_raster_export(&mut self, id: RasterId) {
+        self.raster_export_form = raster_export_form::RasterExportForm::open(self, id);
     }
 
     /// True if the selected raster layer can go to a file now.
@@ -5280,6 +5345,14 @@ impl AppState {
                 self.status = note.text.clone();
                 self.symbol_note = Some(note);
             }
+            Action::ExportRaster(spec, path) => {
+                self.export_note = None;
+                if let Some(form) = &mut self.raster_export_form {
+                    form.error = None;
+                }
+                self.export_raster_with(spec.id, Some(spec.export), path);
+            }
+            Action::CancelRasterExport => self.globe.cancel_export(),
             Action::ExportHeightmap(path) => {
                 self.export_note = None;
                 let project = &self.doc.project;
@@ -5340,8 +5413,7 @@ impl AppState {
             | Action::ImportRampDialog(_)
             | Action::AddSymbolDialog
             | Action::PickFont(_)
-            | Action::ExportHeightmapDialog
-            | Action::ExportHeightmapPngDialog
+            | Action::ExportRasterDialog(_)
             | Action::OpenProjectDialog => {}
         }
     }
@@ -5593,6 +5665,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     );
     raster_form::desktop(ui.ctx(), state);
     export_form::desktop(ui.ctx(), state);
+    raster_export_form::desktop(ui.ctx(), state);
     ramp_editor::window(ui.ctx(), state);
     if state.workspace == Workspace::Globe {
         region::desktop(ui.ctx(), state);

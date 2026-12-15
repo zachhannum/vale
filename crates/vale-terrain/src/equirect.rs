@@ -199,21 +199,134 @@ struct Column {
     factor: f64,
 }
 
-/// The pixel grid of an equirectangular image that covers the full globe.
-/// Row 0 is the north edge, and column 0 starts at longitude -180. Pixel
-/// centers are at longitude `-180 + (i + 0.5) * 360 / width` and at latitude
-/// `90 - (j + 0.5) * 180 / height`.
+/// A region of longitude and latitude, in degrees. `west` is from -180 to
+/// 180, not 180 itself. `east` is past `west` by at most 360, and it is past
+/// 180 for a region across longitude 180. `south` is below `north`, and both
+/// are from -90 to 90.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LonLatBounds {
+    pub west: f64,
+    pub east: f64,
+    pub south: f64,
+    pub north: f64,
+}
+
+impl LonLatBounds {
+    pub const WORLD: LonLatBounds = LonLatBounds {
+        west: -180.0,
+        east: 180.0,
+        south: -90.0,
+        north: 90.0,
+    };
+
+    /// The bounds of the sides as a user types them. `west` can be any
+    /// longitude, and an `east` below `west` is across longitude 180.
+    pub fn from_degrees(west: f64, east: f64, south: f64, north: f64) -> LonLatBounds {
+        let wrapped = wrap_lon(west);
+        let span = east - west;
+        let span = if span < 0.0 { span + 360.0 } else { span };
+        LonLatBounds {
+            west: wrapped,
+            east: wrapped + span,
+            south,
+            north,
+        }
+    }
+
+    /// True if the bounds cover the full globe.
+    pub fn is_world(&self) -> bool {
+        self.lon_span() >= 360.0 && self.south <= -90.0 && self.north >= 90.0
+    }
+
+    /// An error text if the bounds break a rule of the type.
+    pub fn check(&self) -> Result<(), &'static str> {
+        let LonLatBounds {
+            west,
+            east,
+            south,
+            north,
+        } = *self;
+        if !(-90.0..=90.0).contains(&south) || !(-90.0..=90.0).contains(&north) {
+            return Err("Latitudes must be from \u{2212}90 to 90.");
+        }
+        if south >= north {
+            return Err("South must be below north.");
+        }
+        if !(-180.0..180.0).contains(&west) || !east.is_finite() || east > west + 360.0 {
+            return Err("Longitudes must be from \u{2212}180 to 180.");
+        }
+        if east <= west {
+            return Err("West and east must differ.");
+        }
+        Ok(())
+    }
+
+    /// The width in degrees of longitude.
+    pub fn lon_span(&self) -> f64 {
+        self.east - self.west
+    }
+
+    /// The height in degrees of latitude.
+    pub fn lat_span(&self) -> f64 {
+        self.north - self.south
+    }
+
+    /// True if the point is in the bounds, or less than `margin_deg` from
+    /// them. The margin is an angle on the sphere, so it is more degrees of
+    /// longitude away from the equator. Any longitude is a valid input.
+    pub fn contains(&self, lon: f64, lat: f64, margin_deg: f64) -> bool {
+        if lat < self.south - margin_deg || lat > self.north + margin_deg {
+            return false;
+        }
+        let Some(lon_margin) = lon_margin(lat.abs(), margin_deg) else {
+            return true;
+        };
+        let offset = (lon - self.west).rem_euclid(360.0);
+        offset <= self.lon_span() + lon_margin || offset >= 360.0 - lon_margin
+    }
+}
+
+/// The longitude in the range from -180 to 180, not 180 itself.
+pub(crate) fn wrap_lon(lon: f64) -> f64 {
+    if (-180.0..180.0).contains(&lon) {
+        return lon;
+    }
+    let lon = (lon + 180.0).rem_euclid(360.0) - 180.0;
+    if lon >= 180.0 { lon - 360.0 } else { lon }
+}
+
+/// The largest difference of longitude between two points at most `margin`
+/// degrees apart, where one point is at latitude `lat_abs` or nearer the
+/// equator. `None`: any longitude, near a pole.
+pub(crate) fn lon_margin(lat_abs: f64, margin: f64) -> Option<f64> {
+    if margin <= 0.0 {
+        return Some(0.0);
+    }
+    let ratio = margin.to_radians().sin() / (lat_abs + margin).min(90.0).to_radians().cos();
+    (ratio < 1.0).then(|| ratio.asin().to_degrees())
+}
+
+/// The pixel grid of an equirectangular image of a region. Row 0 is the
+/// north edge, and column 0 starts at the west edge. Pixel centers are at
+/// longitude `west + (i + 0.5) * (east - west) / width` and at latitude
+/// `north - (j + 0.5) * (north - south) / height`.
 pub struct EquirectGrid {
     height: usize,
+    bounds: LonLatBounds,
     columns: Vec<Column>,
 }
 
 impl EquirectGrid {
+    /// The grid of the full globe.
     pub fn new(width: usize, height: usize) -> EquirectGrid {
+        EquirectGrid::of_bounds(width, height, LonLatBounds::WORLD)
+    }
+
+    pub fn of_bounds(width: usize, height: usize, bounds: LonLatBounds) -> EquirectGrid {
         assert!(width > 0 && height > 0, "the sizes must not be zero");
         let columns = (0..width).map(|i| {
-            let lon = -180.0 + (i as f64 + 0.5) * 360.0 / width as f64;
-            let [cos, sin, _] = lonlat_to_dir(lon, 0.0);
+            let lon = bounds.west + (i as f64 + 0.5) * bounds.lon_span() / width as f64;
+            let [cos, sin, _] = lonlat_to_dir(wrap_lon(lon), 0.0);
             // The same choice of the face as in `face_of`.
             let (face, along, depth) = if cos.abs() >= sin.abs() {
                 (usize::from(cos < 0.0), sin, cos.abs())
@@ -230,6 +343,7 @@ impl EquirectGrid {
         });
         EquirectGrid {
             height,
+            bounds,
             columns: columns.collect(),
         }
     }
@@ -241,12 +355,25 @@ impl EquirectGrid {
         EquirectGrid::new(4 * n, 2 * n)
     }
 
+    /// The size of a grid of the bounds with pixels of the size of
+    /// `for_face_size`.
+    pub fn native_size(face_size: usize, bounds: LonLatBounds) -> (usize, usize) {
+        let n = face_size as f64;
+        let width = (4.0 * n * bounds.lon_span() / 360.0).round() as usize;
+        let height = (2.0 * n * bounds.lat_span() / 180.0).round() as usize;
+        (width.max(1), height.max(1))
+    }
+
     pub fn width(&self) -> usize {
         self.columns.len()
     }
 
     pub fn height(&self) -> usize {
         self.height
+    }
+
+    pub fn bounds(&self) -> LonLatBounds {
+        self.bounds
     }
 }
 
@@ -258,7 +385,8 @@ impl Heightmap {
     pub fn equirect_row(&self, grid: &EquirectGrid, row: usize, out: &mut [u16]) {
         assert!(row < grid.height, "the row");
         assert_eq!(out.len(), grid.width(), "the row length");
-        let lat = 90.0 - (row as f64 + 0.5) * 180.0 / grid.height as f64;
+        let LonLatBounds { south, north, .. } = grid.bounds;
+        let lat = north - (row as f64 + 0.5) * (north - south) / grid.height as f64;
         let [r, _, z] = lonlat_to_dir(0.0, lat);
         let n = self.face_size() as f64;
         // Equal-angle coordinate to texels.
@@ -714,5 +842,126 @@ mod tests {
             // The measured difference is 8 levels at most.
             assert!(worst <= 10, "{worst}");
         }
+    }
+
+    /// The rows of a grid.
+    fn rows(map: &Heightmap, grid: &EquirectGrid) -> Vec<u16> {
+        let mut levels = vec![0; grid.width() * grid.height()];
+        for (row, out) in levels.chunks_exact_mut(grid.width()).enumerate() {
+            map.equirect_row(grid, row, out);
+        }
+        levels
+    }
+
+    /// The pixels of the full grid of `exported` from column `i0` and row
+    /// `j0`, `width` by `height`. Columns wrap at longitude 180.
+    fn crop(full: &Equirect, i0: usize, j0: usize, width: usize, height: usize) -> Vec<u16> {
+        let mut out = Vec::with_capacity(width * height);
+        for j in j0..j0 + height {
+            for i in i0..i0 + width {
+                out.push(full.levels[j * full.width + i % full.width]);
+            }
+        }
+        out
+    }
+
+    /// The side of one pixel of the full grid, in degrees.
+    const PIXEL: f64 = 90.0 / N as f64;
+
+    #[test]
+    fn a_grid_of_the_world_bounds_gives_the_rows_of_the_full_grid() {
+        let map = painted(tilt);
+        let grid = EquirectGrid::of_bounds(4 * N, 2 * N, LonLatBounds::WORLD);
+        assert_eq!(grid.bounds(), LonLatBounds::WORLD);
+        assert_eq!(rows(&map, &grid), exported(&map).levels);
+        let size = EquirectGrid::native_size(N, LonLatBounds::WORLD);
+        assert_eq!(size, (4 * N, 2 * N));
+    }
+
+    #[test]
+    fn a_region_grid_on_pixel_edges_gives_a_crop_of_the_full_grid() {
+        let map = painted(hills);
+        let full = exported(&map);
+        let bounds = LonLatBounds {
+            west: -180.0 + 20.0 * PIXEL,
+            east: -180.0 + 50.0 * PIXEL,
+            south: 90.0 - 70.0 * PIXEL,
+            north: 90.0 - 10.0 * PIXEL,
+        };
+        assert_eq!(bounds.check(), Ok(()));
+        let (width, height) = EquirectGrid::native_size(N, bounds);
+        assert_eq!((width, height), (30, 60));
+        let grid = EquirectGrid::of_bounds(width, height, bounds);
+        assert_eq!(rows(&map, &grid), crop(&full, 20, 10, 30, 60));
+    }
+
+    #[test]
+    fn a_region_across_180_gives_the_two_crops_side_by_side() {
+        let map = painted(tilt);
+        let full = exported(&map);
+        let w = 4 * N;
+        let bounds = LonLatBounds::from_degrees(
+            -180.0 + (w - 16) as f64 * PIXEL,
+            -180.0 + 10.0 * PIXEL,
+            90.0 - 2.0 * N as f64 * PIXEL,
+            90.0,
+        );
+        assert_eq!(bounds.check(), Ok(()));
+        assert!(bounds.east > 180.0);
+        let (width, height) = EquirectGrid::native_size(N, bounds);
+        assert_eq!((width, height), (26, 2 * N));
+        let grid = EquirectGrid::of_bounds(width, height, bounds);
+        assert_eq!(rows(&map, &grid), crop(&full, w - 16, 0, 26, 2 * N));
+    }
+
+    #[test]
+    fn bounds_outside_the_limits_give_an_error() {
+        let b = |west, east, south, north| LonLatBounds {
+            west,
+            east,
+            south,
+            north,
+        };
+        assert_eq!(LonLatBounds::WORLD.check(), Ok(()));
+        assert!(LonLatBounds::WORLD.is_world());
+        assert!(!b(-180.0, 180.0, -90.0, 80.0).is_world());
+        assert_eq!(b(170.0, 200.0, -10.0, 10.0).check(), Ok(()));
+        let latitudes = Err("Latitudes must be from \u{2212}90 to 90.");
+        assert_eq!(b(0.0, 10.0, -91.0, 10.0).check(), latitudes);
+        assert_eq!(b(0.0, 10.0, 0.0, 90.5).check(), latitudes);
+        assert_eq!(
+            b(0.0, 10.0, 10.0, 10.0).check(),
+            Err("South must be below north.")
+        );
+        assert_eq!(
+            b(10.0, 10.0, 0.0, 10.0).check(),
+            Err("West and east must differ.")
+        );
+        let longitudes = Err("Longitudes must be from \u{2212}180 to 180.");
+        assert_eq!(b(180.0, 190.0, 0.0, 10.0).check(), longitudes);
+        assert_eq!(b(-190.0, 0.0, 0.0, 10.0).check(), longitudes);
+        assert_eq!(b(0.0, 361.0, 0.0, 10.0).check(), longitudes);
+        assert_eq!(b(0.0, f64::NAN, 0.0, 10.0).check(), longitudes);
+    }
+
+    #[test]
+    fn from_degrees_turns_a_region_across_180_into_one_span() {
+        let b = LonLatBounds::from_degrees(170.0, -170.0, -5.0, 5.0);
+        assert_eq!((b.west, b.east), (170.0, 190.0));
+        assert_eq!((b.lon_span(), b.lat_span()), (20.0, 10.0));
+        assert!(b.contains(-175.0, 0.0, 0.0));
+        assert!(b.contains(175.0, 0.0, 0.0));
+        assert!(!b.contains(0.0, 0.0, 0.0));
+        assert!(!b.contains(-165.0, 0.0, 0.0));
+        assert!(b.contains(-165.0, 0.0, 6.0));
+
+        let b = LonLatBounds::from_degrees(190.0, 200.0, -5.0, 5.0);
+        assert_eq!((b.west, b.east), (-170.0, -160.0));
+        let b = LonLatBounds::from_degrees(-180.0, 180.0, -90.0, 90.0);
+        assert_eq!(b, LonLatBounds::WORLD);
+        assert_eq!(
+            LonLatBounds::from_degrees(10.0, 10.0, 0.0, 1.0).lon_span(),
+            0.0
+        );
     }
 }
