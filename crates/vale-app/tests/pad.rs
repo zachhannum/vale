@@ -5260,7 +5260,6 @@ fn a_scrolled_pane_blurs_and_fades_its_content_under_the_header() {
     let _gpu = one_gpu_test();
     let mut h = scrolled_layers(BOARDS[0], true, 0.0);
     let still = h.render().unwrap();
-    let card = panel(&h, Panel::Layers).unwrap();
     // Without a scroll, the first rows are sharp below the header.
     assert!(row_step(&h, &still, "Lines 16") > 60);
 
