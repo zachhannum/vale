@@ -26,6 +26,25 @@ impl BackdropLevel {
     }
 }
 
+/// A marker in the paint jobs for a capture of one region. Use it as the callback of an
+/// [`epaint::PaintCallback`], whose rect is the region.
+///
+/// [`Renderer::render_with_backdrops`] always ends the render pass at this marker, calls
+/// [`BackdropHook::capture_region`], and starts a new pass. The marker does not change the
+/// level of the last capture. A marker draws nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackdropRegion;
+
+impl BackdropRegion {
+    /// A shape that holds this marker for the region `rect`.
+    pub fn shape(rect: epaint::Rect) -> epaint::Shape {
+        epaint::Shape::Callback(epaint::PaintCallback {
+            rect,
+            callback: std::sync::Arc::new(Self),
+        })
+    }
+}
+
 /// Reads the image that the frame drew up to a [`BackdropLevel`] marker.
 pub trait BackdropHook: Send + Sync {
     /// Records commands that read `frame`. `frame` has the usage `TEXTURE_BINDING`, and
@@ -38,6 +57,22 @@ pub trait BackdropHook: Send + Sync {
         frame: &wgpu::TextureView,
         size: [u32; 2],
     );
+
+    /// Records commands that read the region `rect` of `frame`, at a [`BackdropRegion`]
+    /// marker. `rect` is the left, the top, the right, and the bottom of the region in
+    /// pixels, inside the clip rect of the marker.
+    #[allow(clippy::too_many_arguments)]
+    fn capture_region(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &wgpu::TextureView,
+        size: [u32; 2],
+        rect: [f32; 4],
+    ) {
+        let _ = (device, queue, encoder, frame, size, rect);
+    }
 }
 
 /// The hook of the markers, in [`Renderer::callback_resources`]. Without it, markers are
@@ -106,38 +141,55 @@ impl Renderer {
                 screen_descriptor,
                 &mut cursor,
             );
-            if let (true, Some(hook)) = (part.capture, hook) {
-                hook.0.capture(
-                    device,
-                    queue,
-                    encoder,
-                    frame,
-                    screen_descriptor.size_in_pixels,
-                );
+            let size = screen_descriptor.size_in_pixels;
+            match (part.capture, hook) {
+                (Some(Capture::Level), Some(hook)) => {
+                    hook.0.capture(device, queue, encoder, frame, size);
+                }
+                (Some(Capture::Region(rect)), Some(hook)) => {
+                    let ppp = screen_descriptor.pixels_per_point;
+                    let rect = [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(|v| v * ppp);
+                    hook.0
+                        .capture_region(device, queue, encoder, frame, size, rect);
+                }
+                _ => {}
             }
         }
     }
 }
 
-/// One render pass of a frame: the paint jobs `start..end`, its name in a trace, and whether
-/// the hook captures the frame after it.
+/// What the hook captures after a pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Capture {
+    /// The whole frame, at a [`BackdropLevel`] marker.
+    Level,
+    /// One region in points, at a [`BackdropRegion`] marker.
+    Region(epaint::Rect),
+}
+
+/// One render pass of a frame: the paint jobs `start..end`, its name in a trace, and what the
+/// hook captures after it.
 #[derive(Debug, PartialEq)]
 struct Part {
     start: usize,
     end: usize,
     name: std::borrow::Cow<'static, str>,
-    capture: bool,
+    capture: Option<Capture>,
 }
 
 /// The render passes of a frame. The passes end at the markers in `splits`, which they skip.
 /// With `split`, each paint callback is also a pass of its own, with the name of the
 /// callback, and each run of other jobs between them is a pass named "egui ui".
-fn parts(paint_jobs: &[epaint::ClippedPrimitive], splits: &[usize], split: bool) -> Vec<Part> {
+fn parts(
+    paint_jobs: &[epaint::ClippedPrimitive],
+    splits: &[(usize, Capture)],
+    split: bool,
+) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut start = 0;
     for pass in 0..=splits.len() {
-        let end = splits.get(pass).copied().unwrap_or(paint_jobs.len());
-        let capture = pass < splits.len();
+        let end = splits.get(pass).map_or(paint_jobs.len(), |s| s.0);
+        let capture = splits.get(pass).map(|s| s.1);
         let first = parts.len();
         if split {
             let mut run = start;
@@ -153,14 +205,14 @@ fn parts(paint_jobs: &[epaint::ClippedPrimitive], splits: &[usize], split: bool)
                         start: run,
                         end: i,
                         name: "egui ui".into(),
-                        capture: false,
+                        capture: None,
                     });
                 }
                 parts.push(Part {
                     start: i,
                     end: i + 1,
                     name: callback.timing_name(),
-                    capture: false,
+                    capture: None,
                 });
                 run = i + 1;
             }
@@ -169,7 +221,7 @@ fn parts(paint_jobs: &[epaint::ClippedPrimitive], splits: &[usize], split: bool)
                     start: run,
                     end,
                     name: "egui ui".into(),
-                    capture: false,
+                    capture: None,
                 });
             }
         }
@@ -178,7 +230,7 @@ fn parts(paint_jobs: &[epaint::ClippedPrimitive], splits: &[usize], split: bool)
                 start,
                 end,
                 name: "egui".into(),
-                capture: false,
+                capture: None,
             });
         }
         if let Some(part) = parts.last_mut() {
@@ -194,24 +246,31 @@ fn parts(paint_jobs: &[epaint::ClippedPrimitive], splits: &[usize], split: bool)
 pub(crate) fn has_marker(paint_jobs: &[epaint::ClippedPrimitive]) -> bool {
     paint_jobs.iter().any(|job| {
         matches!(&job.primitive, epaint::Primitive::Callback(callback)
-            if callback.callback.is::<BackdropLevel>())
+            if callback.callback.is::<BackdropLevel>() || callback.callback.is::<BackdropRegion>())
     })
 }
 
-/// The indices of the markers that split the passes.
-fn backdrop_splits(paint_jobs: &[epaint::ClippedPrimitive]) -> Vec<usize> {
+/// The indices of the markers that split the passes, and what the hook captures at each.
+fn backdrop_splits(paint_jobs: &[epaint::ClippedPrimitive]) -> Vec<(usize, Capture)> {
     let mut splits = Vec::new();
     let mut captured: Option<u32> = None;
     for (i, job) in paint_jobs.iter().enumerate() {
         let epaint::Primitive::Callback(callback) = &job.primitive else {
             continue;
         };
+        if callback.callback.is::<BackdropRegion>() {
+            let rect = callback.rect.intersect(job.clip_rect);
+            if rect.is_positive() {
+                splits.push((i, Capture::Region(rect)));
+            }
+            continue;
+        }
         let Some(BackdropLevel(level)) = callback.callback.downcast_ref::<BackdropLevel>() else {
             continue;
         };
         if captured.is_none_or(|c| *level > c) {
             captured = Some(*level);
-            splits.push(i);
+            splits.push((i, Capture::Level));
         }
     }
     splits
@@ -318,11 +377,40 @@ mod tests {
         ))
     }
 
+    fn region(rect: epaint::Rect) -> epaint::ClippedPrimitive {
+        job(epaint::Primitive::Callback(epaint::PaintCallback {
+            rect,
+            callback: std::sync::Arc::new(BackdropRegion),
+        }))
+    }
+
     fn summary(parts: &[Part]) -> Vec<(usize, usize, &str, bool)> {
         parts
             .iter()
-            .map(|p| (p.start, p.end, p.name.as_ref(), p.capture))
+            .map(|p| (p.start, p.end, p.name.as_ref(), p.capture.is_some()))
             .collect()
+    }
+
+    #[test]
+    fn a_region_marker_splits_at_any_level_and_keeps_the_level() {
+        let rect = epaint::Rect::from_min_max(epaint::pos2(1.0, 2.0), epaint::pos2(3.0, 4.0));
+        let jobs = [
+            marker(),
+            mesh(),
+            region(rect),
+            region(rect),
+            marker(),
+            mesh(),
+        ];
+        let splits = backdrop_splits(&jobs);
+        assert_eq!(
+            splits,
+            [
+                (0, Capture::Level),
+                (2, Capture::Region(rect)),
+                (3, Capture::Region(rect)),
+            ]
+        );
     }
 
     #[test]
