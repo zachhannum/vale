@@ -5,6 +5,12 @@
 //! the size, and gives it a light blur. Then each card draws the blurred
 //! copy through its glass. If the frame has clear glass, the hook also
 //! copies the frame at the full size, and clear glass draws that sharp copy.
+//!
+//! The body of a scrolled pane is a layer: it draws into a texture of its
+//! own. At the end of the layer, the hook blurs the band of the layer at
+//! the top of the pane across, more toward the top. Then the veil draws the
+//! layer into the pane. In the band, it blurs the layer down, and fades it
+//! out toward the top edge, so the glass of the card shows through.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,6 +24,18 @@ use crate::compile::{Compiled, render_pipeline};
 pub const BLUR_POINTS: f32 = 3.0;
 /// The largest number of cards in one frame.
 const MAX_CARDS: usize = 64;
+/// The largest number of veils in one frame.
+const MAX_VEILS: usize = 16;
+/// The tag of the layer of the body of the pane `key`.
+pub fn layer_tag(key: &str) -> u32 {
+    egui::Id::new(("pane-layer", key)).value() as u32
+}
+/// The standard deviation of the blur of a veil at the top edge of a pane,
+/// in points.
+pub const VEIL_BLUR_POINTS: f32 = 4.0;
+/// The height of the band below the rows of a pane where the blur and the
+/// fade start, in points.
+pub const VEIL_BAND: f32 = 32.0;
 
 /// The band of grey of the glass: its floor and its range. A dark theme
 /// uses it.
@@ -53,6 +71,7 @@ struct Globals {
     canvas: [f32; 4],
     copy: [f32; 4],
     blur: [f32; 4],
+    band: [f32; 4],
 }
 
 /// The place of one card. The layout matches `backdrop.wgsl`.
@@ -83,11 +102,21 @@ struct Targets {
     from_blur: wgpu::BindGroup,
 }
 
+/// The textures of the layers, at the size of the frame: the layer, and
+/// its band blurred across. The layers of a frame use them in turn.
+struct LayerTargets {
+    size: [u32; 2],
+    layer: wgpu::TextureView,
+    across: wgpu::TextureView,
+}
+
 /// The pipelines of the backdrop.
 struct Pipelines {
     copy: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     card: wgpu::RenderPipeline,
+    layer_blur: wgpu::RenderPipeline,
+    veil: wgpu::RenderPipeline,
 }
 
 /// What the hook changes in a frame.
@@ -100,6 +129,11 @@ struct State {
     /// True when a card of this frame is clear glass, which reads the
     /// sharp copy.
     clear: bool,
+    layers: Option<LayerTargets>,
+    /// The number of layers that ended in this frame.
+    layer_count: usize,
+    /// The bind group of the veil after the last layer.
+    veil: Option<wgpu::BindGroup>,
 }
 
 /// The size of the copies that the blur passes work on: half the size of
@@ -119,6 +153,8 @@ struct Shared {
     /// The values for the cards and the copy, and for each of the two blur
     /// passes.
     globals: [wgpu::Buffer; 3],
+    /// The values of each layer of a frame.
+    layer_globals: Vec<wgpu::Buffer>,
     state: Mutex<State>,
 }
 
@@ -210,6 +246,14 @@ impl Pipelines {
                 "vs_card",
                 "fs_card",
                 over,
+                &[Some(instance.clone())],
+            ),
+            layer_blur: pipeline("backdrop layer blur", "vs_full", "fs_layer_blur", None, &[]),
+            veil: pipeline(
+                "backdrop veil",
+                "vs_card",
+                "fs_veil",
+                over,
                 &[Some(instance)],
             ),
         }
@@ -257,14 +301,16 @@ impl Backdrop {
                 ),
             ],
         });
-        let globals = [0; 3].map(|_| {
+        let buffer = |_| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("backdrop globals"),
                 size: size_of::<Globals>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
-        });
+        };
+        let globals = [0; 3].map(buffer);
+        let layer_globals = (0..MAX_VEILS).map(buffer).collect();
         let (worker_device, worker_layout) = (device.clone(), layout.clone());
         let pipelines =
             Compiled::lazy(move || Pipelines::new(&worker_device, &worker_layout, format));
@@ -279,12 +325,16 @@ impl Backdrop {
             }),
             pipelines,
             globals,
+            layer_globals,
             state: Mutex::new(State {
                 pixels_per_point: 1.0,
                 tone: DARK_TONE,
                 targets: None,
                 captured: false,
                 clear: false,
+                layers: None,
+                layer_count: 0,
+                veil: None,
             }),
         };
         Backdrop {
@@ -343,25 +393,59 @@ impl Shared {
         })
     }
 
-    fn targets(&self, device: &wgpu::Device, size: [u32; 2]) -> Targets {
-        let view = |[width, height]: [u32; 2]| {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("backdrop blur"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
+    fn texture(&self, device: &wgpu::Device, [width, height]: [u32; 2]) -> wgpu::TextureView {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("backdrop blur"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        texture.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    /// The bind group of the values `globals`, the texture `view`, and the
+    /// texture `second`.
+    fn bind_layer(
+        &self,
+        device: &wgpu::Device,
+        globals: &wgpu::Buffer,
+        view: &wgpu::TextureView,
+        second: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("backdrop veil"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals.as_entire_binding(),
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            texture.create_view(&wgpu::TextureViewDescriptor::default())
-        };
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(second),
+                },
+            ],
+        })
+    }
+
+    fn targets(&self, device: &wgpu::Device, size: [u32; 2]) -> Targets {
+        let view = |size| self.texture(device, size);
         let sharp = view(size);
         let copy = [view(half(size)), view(half(size))];
         Targets {
@@ -416,6 +500,7 @@ impl Shared {
                 canvas: [0.0, 0.0, width, height],
                 copy: [copy[0], copy[1], direction[0], direction[1]],
                 blur: [sigma, tone[0], tone[1], 0.0],
+                ..bytemuck::Zeroable::zeroed()
             };
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&globals));
         }
@@ -491,12 +576,100 @@ impl egui_wgpu::BackdropHook for Hook {
         }
         state.captured = true;
     }
+
+    fn layer_target(
+        &self,
+        device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        size: [u32; 2],
+        _tag: u32,
+    ) -> Option<wgpu::TextureView> {
+        let shared = &*self.0;
+        // Without the pipelines, no veil draws the layer, so the layer
+        // draws into the frame.
+        shared.pipelines.get()?;
+        let mut state = shared.state();
+        if state.layer_count >= MAX_VEILS {
+            return None;
+        }
+        if state.layers.as_ref().is_none_or(|l| l.size != size) {
+            state.layers = Some(LayerTargets {
+                size,
+                layer: shared.texture(device, size),
+                across: shared.texture(device, size),
+            });
+        }
+        state.layers.as_ref().map(|l| l.layer.clone())
+    }
+
+    fn layer_done(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        size: [u32; 2],
+        _tag: u32,
+        rect: [f32; 4],
+    ) {
+        let shared = &*self.0;
+        let Some(pipelines) = shared.pipelines.get() else {
+            return;
+        };
+        let mut state = shared.state();
+        state.veil = None;
+        let index = state.layer_count;
+        state.layer_count += 1;
+        let Some(layers) = state.layers.as_ref().filter(|_| index < MAX_VEILS) else {
+            return;
+        };
+        let buffer = &shared.layer_globals[index];
+        let globals = Globals {
+            canvas: [0.0, 0.0, size[0] as f32, size[1] as f32],
+            copy: [size[0] as f32, size[1] as f32, 1.0, 0.0],
+            blur: [0.0; 4],
+            band: [
+                rect[1],
+                rect[3],
+                VEIL_BLUR_POINTS * state.pixels_per_point,
+                0.0,
+            ],
+        };
+        queue.write_buffer(buffer, 0, bytemuck::bytes_of(&globals));
+        // The blur across, in the band only.
+        let top = rect[1].max(0.0).floor() as u32;
+        let bottom = (rect[3].ceil() as u32).min(size[1]);
+        if bottom > top {
+            let time = vale_gpu_time::pass(device, "veil blur");
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("backdrop veil"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &layers.across,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                timestamp_writes: time.as_ref().map(|t| t.render()),
+                ..Default::default()
+            });
+            pass.set_scissor_rect(0, top, size[0], bottom - top);
+            pass.set_pipeline(&pipelines.layer_blur);
+            let blur = shared.bind_layer(device, buffer, &layers.layer, &layers.layer);
+            pass.set_bind_group(0, &blur, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        state.veil = Some(shared.bind_layer(device, buffer, &layers.layer, &layers.across));
+    }
 }
 
 /// The glass of one card. egui calls it inside its own render pass.
 pub struct CardCallback {
     format: wgpu::TextureFormat,
     place: Instance,
+    /// True for a veil, which draws the layer that ended last.
+    veil: bool,
     /// The index of the card in the buffer of this frame.
     index: AtomicU32,
 }
@@ -570,8 +743,60 @@ fn glass_shape(
             }),
         },
         index: AtomicU32::new(u32::MAX),
+        veil: false,
     };
     egui_wgpu::Callback::new_paint_callback(paint_rect(rect, blob), callback)
+}
+
+/// The marker that starts the layer `tag` of the body of a pane at `rect`,
+/// before the body.
+pub fn layer_start_shape(tag: u32, rect: egui::Rect) -> egui::Shape {
+    egui_wgpu::BackdropLayer::start(tag).shape(rect)
+}
+
+/// The shapes that end the layer `tag` of the body of a pane at `rect`, and
+/// draw it with its veil: the marker and the veil. In `band`, at the top of
+/// the pane, the body blurs and fades out more toward the top. `fade` from 0
+/// to 1 shows the veil, and `dim` is how much of the body goes at the top
+/// edge: 0 for none of it, 1 for all of it. `card`: the rounded rectangle
+/// of the card of the pane, outside which the body does not show.
+#[allow(clippy::too_many_arguments)]
+pub fn veil_shapes(
+    format: wgpu::TextureFormat,
+    tag: u32,
+    rect: egui::Rect,
+    band: egui::Rect,
+    pixels_per_point: f32,
+    fade: f32,
+    dim: f32,
+    card: Option<(egui::Rect, egui::CornerRadius)>,
+) -> [egui::Shape; 2] {
+    let center = rect.center() * pixels_per_point;
+    let half = rect.size() * 0.5 * pixels_per_point;
+    let (radii, blob) = card.map_or(([0.0; 4], [0.0; 4]), |(card, radius)| {
+        let center = card.center() * pixels_per_point;
+        let half = card.size() * 0.5 * pixels_per_point;
+        let radii = [radius.nw, radius.ne, radius.sw, radius.se];
+        (
+            radii.map(|r| f32::from(r) * pixels_per_point),
+            [center.x, center.y, half.x, half.y],
+        )
+    });
+    let callback = CardCallback {
+        format,
+        place: Instance {
+            rect: [center.x, center.y, half.x, half.y],
+            radii,
+            glass: [pixels_per_point, fade, dim, 0.0],
+            blob,
+        },
+        index: AtomicU32::new(u32::MAX),
+        veil: true,
+    };
+    [
+        egui_wgpu::BackdropLayer::end(tag).shape(band),
+        egui::Shape::Callback(egui_wgpu::Callback::new_paint_callback(rect, callback)),
+    ]
 }
 
 /// The rect that the shape of a card and its capsule covers.
@@ -581,7 +806,9 @@ pub fn paint_rect(rect: egui::Rect, blob: Option<egui::Rect>) -> egui::Rect {
 
 impl egui_wgpu::CallbackTrait for CardCallback {
     fn timing_name(&self) -> std::borrow::Cow<'static, str> {
-        if self.place.glass[2] > 0.5 {
+        if self.veil {
+            "veil".into()
+        } else if self.place.glass[2] > 0.5 {
             "glass clear".into()
         } else {
             "glass card".into()
@@ -617,8 +844,10 @@ impl egui_wgpu::CallbackTrait for CardCallback {
             shared.resize(device, queue, &mut state, size, pixels_per_point);
             state.captured = false;
             state.clear = false;
+            state.layer_count = 0;
+            state.veil = None;
         }
-        if self.place.glass[2] > 0.5 {
+        if !self.veil && self.place.glass[2] > 0.5 {
             backdrop.shared.state().clear = true;
         }
         let index = backdrop.cards.len();
@@ -666,8 +895,16 @@ impl egui_wgpu::CallbackTrait for CardCallback {
         let Some(targets) = state.targets.as_ref().filter(|_| state.captured) else {
             return;
         };
-        pass.set_pipeline(&pipelines.card);
-        pass.set_bind_group(0, &targets.from_blur, &[]);
+        if self.veil {
+            let Some(veil) = state.veil.as_ref() else {
+                return;
+            };
+            pass.set_pipeline(&pipelines.veil);
+            pass.set_bind_group(0, veil, &[]);
+        } else {
+            pass.set_pipeline(&pipelines.card);
+            pass.set_bind_group(0, &targets.from_blur, &[]);
+        }
         pass.set_vertex_buffer(0, backdrop.card_buffer.slice(..));
         pass.draw(0..3, index..index + 1);
     }
