@@ -1174,8 +1174,8 @@ fn pane<H: DockHost>(
 
 /// The scroll offset at which the veil shows in full.
 const VEIL_FADE_IN: f32 = 12.0;
-/// How much of the content the veil hides at the top of the pane.
-const VEIL_DIM: f32 = 0.85;
+/// How much of the content the veil hides at the top edge of the pane.
+const VEIL_DIM: f32 = 1.0;
 
 /// The fade of the veil at the scroll offset `offset`: 0 at the top of the
 /// body, and 1 from `VEIL_FADE_IN`.
