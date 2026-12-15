@@ -820,24 +820,35 @@ fn glass_shape(
 /// The shapes of a veil over the band `rect` at the top of a pane: the
 /// region marker and the veil. The content below the band blurs and fades
 /// more toward the top of the band. `fade` from 0 to 1 shows the veil, and
-/// `dim` is how much of the content is left at the top: 0 for all of it,
-/// 1 for none.
+/// `dim` is how much of the content goes at the top: 0 for none of it, 1
+/// for all of it. `card`: the rounded rectangle of the card of the pane,
+/// outside which the veil draws nothing.
 pub fn veil_shapes(
     format: wgpu::TextureFormat,
     rect: egui::Rect,
     pixels_per_point: f32,
     fade: f32,
     dim: f32,
+    card: Option<(egui::Rect, egui::CornerRadius)>,
 ) -> [egui::Shape; 2] {
     let center = rect.center() * pixels_per_point;
     let half = rect.size() * 0.5 * pixels_per_point;
+    let (radii, blob) = card.map_or(([0.0; 4], [0.0; 4]), |(card, radius)| {
+        let center = card.center() * pixels_per_point;
+        let half = card.size() * 0.5 * pixels_per_point;
+        let radii = [radius.nw, radius.ne, radius.sw, radius.se];
+        (
+            radii.map(|r| f32::from(r) * pixels_per_point),
+            [center.x, center.y, half.x, half.y],
+        )
+    });
     let callback = CardCallback {
         format,
         place: Instance {
             rect: [center.x, center.y, half.x, half.y],
-            radii: [0.0; 4],
+            radii,
             glass: [pixels_per_point, fade, dim, 0.0],
-            blob: [0.0; 4],
+            blob,
         },
         index: AtomicU32::new(u32::MAX),
         veil: true,

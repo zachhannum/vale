@@ -332,8 +332,9 @@ fn fs_card(in: CardVertex) -> @location(0) vec4<f32> {
 
 // The veil over the band at the top of a pane. `rect` is the band, and
 // `glass` holds the pixels per point, the fade of the veil, and how much of
-// the content goes at the top. The content blurs and fades toward the top,
-// to the glass of the card below it.
+// the content goes at the top. `blob` and `radii` are the rounded rectangle
+// of the card of the pane, and a width of 0 is no card. The content blurs
+// and fades toward the top, to the glass of the card below it.
 @fragment
 fn fs_veil(in: CardVertex) -> @location(0) vec4<f32> {
     let pos = in.position.xy;
@@ -348,6 +349,9 @@ fn fs_veil(in: CardVertex) -> @location(0) vec4<f32> {
     let color = mix(content, empty, in.glass.z * smoothstep(0.0, 1.0, s));
     // At the bottom of the band, the blur is small, and the veil shows the
     // sharp content of the frame.
-    let alpha = in.glass.y * smoothstep(0.0, 0.25, s);
+    var alpha = in.glass.y * smoothstep(0.0, 0.25, s);
+    if in.blob.z > 0.0 {
+        alpha *= clamp(0.5 - rounded(pos - in.blob.xy, in.blob.zw, in.radii), 0.0, 1.0);
+    }
     return vec4<f32>(color * alpha, alpha);
 }

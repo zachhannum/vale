@@ -1375,6 +1375,8 @@ fn any_card(
                 ],
                 None => vec![rect],
             };
+            let shapes: Vec<(Rect, CornerRadius)> = parts.iter().map(|&p| (p, shape(p))).collect();
+            ctx.data_mut(|d| d.insert_temp(card_shapes_id(ui.layer_id()), shapes));
             for (i, &part) in parts.iter().enumerate() {
                 if gap.is_some() {
                     ui.interact(part, ui.id().with(("part", i)), Sense::click_and_drag());
@@ -1441,6 +1443,21 @@ pub fn set_backdrop(ctx: &egui::Context, format: Option<wgpu::TextureFormat>) {
 }
 
 /// The fill of a card. `backdrop`: the card is glass.
+fn card_shapes_id(layer: egui::LayerId) -> egui::Id {
+    egui::Id::new(("card-shapes", layer))
+}
+
+/// The rect and the corner radii of the part of the card of the layer
+/// `layer` at `pos`, if the layer is a card.
+pub fn card_at(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    pos: egui::Pos2,
+) -> Option<(Rect, CornerRadius)> {
+    let shapes = ctx.data(|d| d.get_temp::<Vec<(Rect, CornerRadius)>>(card_shapes_id(layer)))?;
+    shapes.into_iter().find(|(rect, _)| rect.contains(pos))
+}
+
 pub fn card_fill(backdrop: bool) -> Color32 {
     match backdrop {
         true => theme::glass(),

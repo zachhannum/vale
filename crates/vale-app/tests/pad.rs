@@ -5216,10 +5216,13 @@ fn scrolled_layers(size: (f32, f32), glass: bool, dy: f32) -> Pad {
     }
     h.run_steps(2);
     open_panel(&mut h, "Layers");
-    if dy != 0.0 {
+    let mut left = dy;
+    while left > 0.0 {
         let card = panel(&h, Panel::Layers).unwrap();
+        let step = left.min(card.height() * 0.5);
         let from = pos2(card.center().x, card.bottom() - 60.0);
-        drag(&mut h, from, from - vec2(0.0, dy), None);
+        drag(&mut h, from, from - vec2(0.0, step), None);
+        left -= step;
     }
     for _ in 0..30 {
         h.step();
@@ -5307,7 +5310,9 @@ fn manual_the_veil_of_a_scrolled_pane() {
     std::fs::create_dir_all("../../target/app").unwrap();
     for size in [BOARDS[0], BOARDS[3]] {
         for glass in [true, false] {
-            for dy in [70.0, 140.0] {
+            // The last scroll puts the card of the collection World under
+            // the header.
+            for dy in [70.0, 140.0, 780.0] {
                 let mut h = scrolled_layers(size, glass, dy);
                 let image = h.render().unwrap();
                 let name = format!(

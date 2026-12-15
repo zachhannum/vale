@@ -1195,6 +1195,8 @@ pub struct Over {
     veil: [egui::layers::ShapeIdx; 2],
     /// The top of the pane.
     top: f32,
+    /// The rounded rectangle of the card of the pane.
+    card: Option<(Rect, egui::CornerRadius)>,
 }
 
 impl Over {
@@ -1222,7 +1224,9 @@ impl Over {
         if let Some(rect) = ctx.data(|d| d.get_temp::<Rect>(rows)) {
             over.interact(rect, rows, Sense::click_and_drag());
         }
+        let card = widgets::card_at(&ctx, ui.layer_id(), ui.max_rect().center_top());
         Over {
+            card,
             top: ui.max_rect().top(),
             ui: over,
             veil,
@@ -1245,7 +1249,7 @@ impl Over {
         let ctx = self.ui.ctx();
         if let Some(format) = widgets::backdrop(ctx) {
             let ppp = ctx.pixels_per_point();
-            let shapes = crate::backdrop::veil_shapes(format, band, ppp, fade, VEIL_DIM);
+            let shapes = crate::backdrop::veil_shapes(format, band, ppp, fade, VEIL_DIM, self.card);
             for (idx, shape) in self.veil.into_iter().zip(shapes) {
                 painter.set(idx, shape);
             }
