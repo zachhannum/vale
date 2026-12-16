@@ -12,7 +12,7 @@ The labeling prototype is done. The `vale-labeler` library labels points and lin
 cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/world.png
 ```
 
-The app also exists. It is a vertical slice through phases 2, 4, 6, 8, and 9, ahead of the phase order. None of those phases is done. The first start opens on a start screen that lists the projects, and a later start opens the project of the last run. A project opens on the globe workspace, and the workspace switch opens the Atlas workspace, with the pages and the map frames. The globe workspace has a list of the layers, and the globe draws the vector layers. On the desktop, the app opens in the desktop layout of `docs/DESIGN.md`. The flag `--layout` chooses `desktop`, `plain`, or `pad`, `--theme` chooses `stone` or `fog`, and `--platform` chooses `mac`, `win`, or `linux`. This command opens the window:
+The app, `vale-app`, has parts of phases 1 to 9, ahead of the phase order. None of those phases is done. `docs/USER-GUIDE.md` describes what the app does and what it leaves out, and `docs/DEVELOPMENT.md` lists its flags. On the desktop, the app opens in the desktop layout of `docs/DESIGN.md`. The flag `--layout` chooses `desktop`, `plain`, or `pad`, `--theme` chooses `stone` or `fog`, and `--platform` chooses `mac`, `win`, or `linux`. This command opens the window:
 
 ```sh
 cargo run --release -p vale-app
@@ -48,14 +48,14 @@ This command builds the app and starts it on a connected iPad:
 scripts/app-ipad.sh
 ```
 
-A globe prototype also exists, in `vale-globe-proto`. It tests pen drawing on a globe and Apple Pencil input through egui, ahead of phase 1. A first test on an iPad showed smooth painting, pressure, and palm rejection. The app gets 120 pen samples per second and no hover events, as the winit source predicted. `crates/vale-globe-proto/README.md` has the test list. The first command opens the window on the desktop. The second command builds the app and starts it on a connected iPad:
+A globe prototype, `vale-globe-proto`, tests pen drawing on a globe and Apple Pencil input through egui, ahead of phase 1. `crates/vale-globe-proto/README.md` has the test list and the results. The first command opens the window on the desktop. The second command builds the app and starts it on a connected iPad:
 
 ```sh
 cargo run --release -p vale-globe-proto
 scripts/globe-proto-ipad.sh
 ```
 
-The app saves the world, the vector layers, and the raster layers to a GeoPackage project file. The file also holds the undo log and a small picture of the globe for the start screen. The file also holds the style of each layer, the snap targets of each layer, the collections of layers, the SVG symbols that the user adds, and the maps, the map styles, the pages, and the map frames of the atlas. The style of a raster layer holds its colors: the color stops with their lines, the band colors, the display, the opacity, and the blend mode. A raster layer is a layer in the one draw order, and the globe, the flat view, and the map frames blend the visible raster layers by their opacity and blend mode. An image layer keeps the colors and the transparency of a PNG, TIFF, or PSD file, and it is in the same draw order. The flag `--export-heightmap` exports the first height layer of a project file as a GeoTIFF, PNG, or RAW file. On iPad, the projects are in a local folder and in an iCloud Drive folder, and the Files app shows both. The app leaves out the overview of the pages. It also leaves out editing tools other than the line tool, the polygon tool, the Polygon brush, the point tool, the Select tool, reshape, split, Subtract, merge, and Vertex. `docs/USER-GUIDE.md` has the full list.
+The app saves each world, with its layers, their styles, the atlas, and the undo log, to a GeoPackage project file.
 
 The current phase is phase 0, the iPad test loop and CI. When each PR arrives on the iPad through TestFlight, and CI builds all four platforms, the phase is done.
 

@@ -9,7 +9,7 @@ Vale is in active development. The app works, and most of the core workflow is i
 - Paints terrain on a globe with a pen, a touch screen, or a mouse. The brushes raise and lower land, cut valleys, and make mountain ranges, sea floors, and island chains. Rivers and lakes come from the painted land.
 - Draws and edits vector layers of lines, polygons, and points, with attributes.
 - Keeps raster layers, for example height, temperature, or precipitation, and styles them with color stops, bands, and hillshade.
-- Shows the world as a globe or as a flat map in six projections.
+- Shows the world as a globe or as a flat map in ten projections.
 - Lays out an atlas of pages with map frames, legends, scale bars, and labels, and exports the pages to PDF or PNG.
 - Saves each world to one GeoPackage file, which QGIS can also open. It imports GeoJSON and heightmaps, and it exports heightmaps to GeoTIFF, PNG, or RAW.
 
