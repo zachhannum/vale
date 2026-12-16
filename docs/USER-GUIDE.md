@@ -1,6 +1,6 @@
 # Vale user guide
 
-This guide describes the app prototype. The prototype is a thin slice of the design in `DESIGN.md`, and some parts are not finished.
+This guide describes the Vale app. Some parts of the design in `DESIGN.md` are not in the app yet.
 
 ## The desktop app
 
@@ -103,7 +103,7 @@ The project file is a GeoPackage, and QGIS opens its layers. If the file is not 
 
 The start screen keeps each world in a project file in the data folder of the system. On Linux, the folder is `~/.local/share/vale`. On macOS, it is `~/Library/Application Support/Vale`. On Windows, it is `%APPDATA%\Vale`. The flag `--projects-dir` sets another folder. The flag `--cloud-dir` gives a second folder, which the app shows as the iCloud Drive folder. With `--project`, the app opens that file with no start screen, and "All worlds" shows the project files of its folder.
 
-## What the prototype leaves out
+## What the app leaves out
 
 - With GeoJSON files and no `--project`, undo and redo are for brush strokes only, and the session ends when the window closes.
 - Rasters and blend modes in the PNG and PDF export, regional source extents over a world source, SVG and Shapefile import, and the command Replace from file.
