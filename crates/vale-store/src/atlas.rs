@@ -335,6 +335,10 @@ pub struct FrameBreak {
     pub features: BTreeSet<Uuid>,
     /// Each feature in the frame break draws whole, past the distance.
     pub whole_features: bool,
+    /// Outside the shape, each piece of the area that meets the shape draws
+    /// whole when it is fully within the distance, and not at all when it
+    /// reaches past the distance.
+    pub whole_parts: bool,
     /// The graticule draws in the frame break.
     pub graticule: bool,
     /// The width of the band of paper around the frame break, across the
@@ -393,6 +397,7 @@ impl FrameBreak {
             "layer": self.layer.map(|l| l.0),
             "features": features,
             "whole_features": self.whole_features,
+            "whole_parts": self.whole_parts,
             "graticule": self.graticule,
             "gap": self.gap_mm,
         })
@@ -418,6 +423,7 @@ impl FrameBreak {
             }
         }
         read_flag(&map, "whole_features", &mut b.whole_features)?;
+        read_flag(&map, "whole_parts", &mut b.whole_parts)?;
         read_flag(&map, "graticule", &mut b.graticule)?;
         read_number(&map, "gap", &mut b.gap_mm)?;
         (b.distance_mm > 0.0 && b.gap_mm >= 0.0).then_some(b)
@@ -433,6 +439,7 @@ impl Default for FrameBreak {
             layer: None,
             features: BTreeSet::new(),
             whole_features: false,
+            whole_parts: false,
             graticule: true,
             gap_mm: 0.5,
         }
@@ -2102,6 +2109,7 @@ mod tests {
         assert_eq!(b.layer, None);
         assert!(b.features.is_empty());
         assert!(!b.whole_features);
+        assert!(!b.whole_parts);
         assert!(b.graticule);
         assert_eq!(b.gap_mm, 0.5);
         assert_eq!(FrameBreak::from_json("{}"), Some(b));
@@ -2116,6 +2124,7 @@ mod tests {
             layer: Some(LayerId(7)),
             features: [Uuid::from_u128(1), Uuid::from_u128(2)].into(),
             whole_features: true,
+            whole_parts: true,
             graticule: false,
             gap_mm: 1.25,
         };

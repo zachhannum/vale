@@ -1811,6 +1811,7 @@ mod tests {
                 layer: Some(LayerId(3)),
                 features: [crate::Uuid::from_u128(9)].into(),
                 whole_features: true,
+                whole_parts: true,
                 graticule: false,
                 gap_mm: 2.25,
             },
