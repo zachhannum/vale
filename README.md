@@ -2,7 +2,7 @@
 
 Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. A GIS (geographic information system) is an app that makes, stores, and maps geographic data. In Vale, you draw an invented planet on a globe: its terrain, its coastlines, its rivers, and its places. Vale then makes maps of that world, with correct projections and with labels that it places automatically.
 
-Vale is in early development. The app is a working prototype, but it is not ready for use.
+Vale is in active development. The app works, and most of the core workflow is in place. Some features are not finished, and the documentation is incomplete.
 
 ## What the prototype does
 
