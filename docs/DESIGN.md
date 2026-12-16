@@ -1161,9 +1161,9 @@ The labeling prototype came first, and it is done. The work after it has eleven 
 | 0 | iPad test loop and CI | Each PR arrives on the iPad through TestFlight, and CI builds all four platforms. |
 | 1 | Globe and heightmap painting | You paint a heightmap on the globe with Apple Pencil or a pen tablet, in the real app. |
 | 2 | Projects and storage | The world that you paint is a project file that you can close, open again, and move between devices. |
-| 3 | Toolbox and freehand lines | The toolbox turns the heightmap into topography polygons, and you draw rivers and borders as lines. |
+| 3 | Toolbox and vector drawing | The toolbox turns the heightmap into topography polygons. You place points and draw lines and polygons on the globe, and a stroke traces features, color stops, ridges, and valleys. |
 | 4 | Maps, frames, and projections | You make a map in a projection that fits its region, and you place it in frames on a page. |
-| 5 | Vector data editing | You place cities and other points, edit attributes, and edit lines and polygons by vertex. |
+| 5 | Vector data editing | You edit attributes, and you edit lines and polygons by vertex and with strokes. |
 | 6 | Styling | Rule-based styles draw all symbolizers of version 1 on screen and in PDF. |
 | 7 | Labeling in the app | Labels come from attributes, polygon labels and fallbacks work, and manual changes stay. |
 | 8 | Atlas and export | An atlas of pages exports as a multi-page PDF, SVG files, and raster files. |
