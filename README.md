@@ -4,7 +4,7 @@ Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. A GIS (geogra
 
 Vale is in active development. The app works, and most of the core workflow is in place. Some features are not finished, and the documentation is incomplete.
 
-## What the prototype does
+## What the app does
 
 - Paints terrain on a globe with a pen, a touch screen, or a mouse. The brushes raise and lower land, cut valleys, and make mountain ranges, sea floors, and island chains. Rivers and lakes come from the painted land.
 - Draws and edits vector layers of lines, polygons, and points, with attributes.
@@ -13,15 +13,11 @@ Vale is in active development. The app works, and most of the core workflow is i
 - Lays out an atlas of pages with map frames, legends, scale bars, and labels, and exports the pages to PDF or PNG.
 - Saves each world to one GeoPackage file, which QGIS can also open. It imports GeoJSON and heightmaps, and it exports heightmaps to GeoTIFF, PNG, or RAW.
 
-The `vale-labeler` library places labels on points and lines. It does not depend on the rest of Vale.
-
 ## Requirements
 
 - Rust 1.95 or later.
 - `cmake` and a C++ compiler.
 - A GPU that wgpu supports.
-
-The first build compiles PROJ from source. It takes about one minute.
 
 ## Run the app
 
@@ -30,12 +26,6 @@ cargo run --release -p vale-app
 ```
 
 The first time, the app opens on a start screen. Click "New world…" to make a world.
-
-To make a PNG with the labeler demo, which uses Natural Earth data, run this command:
-
-```sh
-cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/world.png
-```
 
 ## Documents
 
