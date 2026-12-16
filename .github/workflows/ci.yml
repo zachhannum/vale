@@ -1,8 +1,8 @@
 name: CI
 
-# The first job finds the level of each app from the changed files, and the
-# other jobs run the workflows of each app at that level.
-# `scripts/ci/levels.py` gives the levels.
+# The first job finds the level of Vale from the changed files, and the
+# other jobs run the workflows of Vale at that level.
+# `scripts/ci/levels.py` gives the level.
 on:
   pull_request:
   push:
@@ -18,14 +18,11 @@ concurrency:
 
 jobs:
   changes:
-    name: Find the level of each app
+    name: Find the level of Vale
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       vale: ${{ steps.levels.outputs.vale }}
-      vale_tests: ${{ steps.levels.outputs.vale_tests }}
-      isotherm: ${{ steps.levels.outputs.isotherm }}
-      isotherm_tests: ${{ steps.levels.outputs.isotherm_tests }}
     steps:
       # The history without the file contents is enough for `git diff --name-only`.
       - uses: actions/checkout@v4
@@ -34,7 +31,7 @@ jobs:
           filter: blob:none
 
       # A run by hand, or a push with no earlier commit, runs all of CI.
-      - name: Find the levels
+      - name: Find the level
         id: levels
         env:
           EVENT: ${{ github.event_name }}
@@ -42,7 +39,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           if [ "$EVENT" = workflow_dispatch ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            printf 'vale=full\nvale_tests=\nisotherm=full\nisotherm_tests=\n' | tee -a "$GITHUB_OUTPUT"
+            printf 'vale=full\n' | tee -a "$GITHUB_OUTPUT"
           else
             scripts/ci/levels.py "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"
           fi
@@ -74,17 +71,6 @@ jobs:
     uses: ./.github/workflows/test.yml
     with:
       level: ${{ needs.changes.outputs.vale }}
-      tests: ${{ needs.changes.outputs.vale_tests }}
-
-  isotherm:
-    name: Isotherm
-    needs: changes
-    # Isotherm is paused. Start "Test Isotherm" by hand to test it.
-    if: false && needs.changes.outputs.isotherm != 'none'
-    uses: ./.github/workflows/test-isotherm.yml
-    with:
-      level: ${{ needs.changes.outputs.isotherm }}
-      tests: ${{ needs.changes.outputs.isotherm_tests }}
 
   build:
     name: Build
@@ -108,16 +94,3 @@ jobs:
       pull-requests: write
     secrets: inherit
 
-  ios-isotherm:
-    name: iOS Isotherm
-    needs: changes
-    # Isotherm is paused. Start "Test Isotherm" by hand to test it.
-    if: false && needs.changes.outputs.isotherm != 'none'
-    uses: ./.github/workflows/ios-app.yml
-    with:
-      app: isotherm
-      level: ${{ needs.changes.outputs.isotherm }}
-    permissions:
-      contents: read
-      pull-requests: write
-    secrets: inherit

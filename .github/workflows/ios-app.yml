@@ -1,12 +1,12 @@
 name: iOS app
 
-# `ci.yml` calls this workflow for each app. The smoke level builds only for
+# `ci.yml` calls this workflow for Vale. The smoke level builds only for
 # the iPad simulator.
 on:
   workflow_call:
     inputs:
       app:
-        description: vale or isotherm
+        description: vale
         type: string
         required: true
       level:

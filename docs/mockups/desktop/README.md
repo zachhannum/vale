@@ -47,4 +47,4 @@ for s in 11 23 31 44 58; do TW=1024 TSEED=$s THUMB=40,20 python3 gen/terrain.py 
 
 The first command takes about five minutes. The loop makes the small globes of the start screen. The pictures go to `assets/` and `screens/`, and they are not in git.
 
-To see the screens and comment on them, run `python3 serve.py 8792` and open `http://localhost:8792/`. Port 8765 can be in use by the gallery of Isotherm.
+To see the screens and comment on them, run `python3 serve.py 8792` and open `http://localhost:8792/`.

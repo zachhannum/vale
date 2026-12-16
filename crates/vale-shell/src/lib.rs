@@ -1,4 +1,4 @@
-//! The parts of an app that Vale and Isotherm share: the theme, the touch
+//! The shell of the app: the theme, the touch
 //! widgets, and the glass cards of the pad layout, the compact layout of a
 //! phone with its sheet, the dock and the Panels menu, the file picker, the
 //! shader compiles on worker threads, the screenshots without a window, the

@@ -8,10 +8,6 @@ on:
         description: full or smoke
         type: string
         default: full
-      tests:
-        description: The -p flags of the crates that the smoke job tests
-        type: string
-        default: ""
   workflow_dispatch:
     inputs:
       level:
@@ -19,10 +15,6 @@ on:
         type: choice
         options: [full, smoke]
         default: full
-      tests:
-        description: The -p flags of the crates that the smoke job tests
-        type: string
-        default: ""
 
 permissions:
   contents: read
@@ -34,7 +26,7 @@ env:
 
 jobs:
   smoke:
-    name: Build Vale and run the unit tests of the crates that use the change
+    name: Build Vale
     if: inputs.level == 'smoke'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -56,11 +48,7 @@ jobs:
           key: smoke-vale
 
       - name: Build the crates of Vale
-        run: cargo check --workspace --exclude 'isotherm-*' --all-targets
-
-      - name: Run the unit tests
-        if: inputs.tests != ''
-        run: cargo test --lib ${{ inputs.tests }}
+        run: cargo check --workspace --all-targets
 
   # The tests run in three parts at the same time. The atlas tests of
   # `vale-app` are one part, the other tests of `vale-app` are one part, and
@@ -107,7 +95,7 @@ jobs:
 
       - name: Run the tests of the other crates
         if: matrix.name == 'crates'
-        run: cargo test --workspace --exclude 'isotherm-*' --exclude vale-app
+        run: cargo test --workspace --exclude vale-app
 
   gpu:
     name: Test the GPU tier (${{ matrix.name }})

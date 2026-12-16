@@ -1,7 +1,7 @@
 //! The greyscale raster reader.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Cursor, Seek};
+use std::io::{BufRead, BufReader, Seek};
 use std::path::Path;
 
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
@@ -33,16 +33,12 @@ impl Greyscale {
     }
 }
 
-/// Reads a PNG or TIFF image. The format comes from the content, not from the file name.
+/// Reads a PNG or TIFF file. The format comes from the content, not from the
+/// file name. The name in an error is the file stem.
 ///
 /// A 16-bit grey level stays as it is. An 8-bit level scales to the full range.
 /// A color image becomes its luma, and alpha is ignored. A float sample maps
 /// 0.0 to 0 and 1.0 to 65,535.
-pub fn read_bytes(name: &str, bytes: &[u8]) -> Result<Greyscale, ImportError> {
-    read(name, Cursor::new(bytes))
-}
-
-/// Reads a PNG or TIFF file. The name in an error is the file stem.
 pub fn read_file(path: &Path) -> Result<Greyscale, ImportError> {
     let file = File::open(path).map_err(|e| ImportError::Io {
         path: path.to_path_buf(),
@@ -137,9 +133,14 @@ fn float_color(samples: &[f32], channels: usize) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     use image::{ImageBuffer, Luma, LumaA, Rgb, Rgba};
     use tiff::encoder::{Compression, DeflateLevel, TiffEncoder, colortype};
+
+    fn read_bytes(name: &str, bytes: &[u8]) -> Result<Greyscale, ImportError> {
+        read(name, Cursor::new(bytes))
+    }
 
     /// Levels that are not multiples of 256 or 257, in a 3 x 2 image.
     const LEVELS: [u16; 6] = [0, 1, 12345, 65534, 65535, 40001];

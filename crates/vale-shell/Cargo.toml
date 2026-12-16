@@ -1,6 +1,6 @@
 [package]
 name = "vale-shell"
-description = "Pad theme, touch widgets, and iOS lifecycle shared by Vale and Isotherm"
+description = "Pad theme, touch widgets, and iOS lifecycle of Vale"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

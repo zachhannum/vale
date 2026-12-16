@@ -32,7 +32,7 @@ RETRY_WAITS = (5, 15, 30, 60)
 # The limit of the "What to Test" text.
 NOTES_LIMIT = 4000
 # The apps of the repository, in the order of the comment, with the name that the comment shows.
-APPS = {"vale": "Vale", "isotherm": "Isotherm"}
+APPS = {"vale": "Vale"}
 STATES = {
     "uploading": "CI uploads it to TestFlight now.",
     "processing": "The upload is complete. Apple processes the build now.",
