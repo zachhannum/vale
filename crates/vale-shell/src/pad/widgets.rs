@@ -1,4 +1,4 @@
-//! The controls of the pad layout that each app uses. Each one is at least
+//! The controls of the pad layout. Each one is at least
 //! 44 points on each side.
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Response, Sense, pos2, vec2};

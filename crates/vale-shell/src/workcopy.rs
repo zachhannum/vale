@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::files::Files;
 
-/// What the working copy needs to know about the project files of an app.
+/// What the working copy needs to know about the project files of the app.
 pub trait Project {
     /// Makes the file at `work` whole after a stop of the app, for example
     /// by the end of a transaction that the app left open.

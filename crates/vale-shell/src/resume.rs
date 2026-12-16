@@ -1,4 +1,4 @@
-//! The state that the next start of an app puts back: the open project and
+//! The state that the next start of the app puts back: the open project and
 //! its view. The state is a text file in the projects folder, with one key
 //! and its values on each line.
 
