@@ -245,7 +245,7 @@ pub const SCULPT_MODES: [(&str, Icon, Mode); 8] = [
     ("Noise", Icon::Noise, Mode::Noise),
 ];
 /// The modes of the Terrain cell, by section: land, erosion, and sea floor.
-pub const TERRAIN_MODES: [(&str, Icon, Mode); 23] = [
+pub const TERRAIN_MODES: [(&str, Icon, Mode); 24] = [
     (panels::MOUNTAINS, Icon::Mountains, Mode::Mountains),
     (panels::RANGE, Icon::Range, Mode::Range),
     ("Uplift", Icon::Uplift, Mode::Uplift),
@@ -258,6 +258,7 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 23] = [
     ("Carve", Icon::Carve, Mode::Carve),
     ("Ridge", Icon::Ridge, Mode::Ridge),
     ("Deposit", Icon::Deposit, Mode::Deposit),
+    (panels::FILL_BASINS, Icon::FillBasins, Mode::FillBasins),
     ("Weather", Icon::Weather, Mode::Weather),
     ("Shape", Icon::Shape, Mode::Shape),
     ("Terrace", Icon::Terrace, Mode::Terrace),
@@ -279,8 +280,8 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 23] = [
 /// `TERRAIN_MODES`. Each section opens a submenu.
 pub const TERRAIN_SECTIONS: [Section; 3] = [
     ("Land", "Land modes", Icon::Land, 0..8),
-    ("Erosion", "Erosion modes", Icon::Erosion, 8..15),
-    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 15..23),
+    ("Erosion", "Erosion modes", Icon::Erosion, 8..16),
+    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 16..24),
 ];
 /// A section of the flyout of a brush cell.
 pub type Section = (&'static str, &'static str, Icon, std::ops::Range<usize>);
@@ -1845,12 +1846,15 @@ pub(crate) fn strip_controls(
 }
 
 /// The choices of the area paint of the brush: the first two of
-/// `AREA_PAINTS` in the Mountains, Island, and Compress modes, all three in the
-/// Basin mode, and none in the other modes and the other tools.
+/// `AREA_PAINTS` in the Mountains, Island, Compress, and Fill basins modes,
+/// all three in the Basin mode, and none in the other modes and the other
+/// tools.
 fn area_paints(globe: &crate::globe::Globe) -> Option<&'static [(&'static str, Icon, AreaPaint)]> {
     match globe.brush.mode {
         _ if !globe.brushing() => None,
-        Mode::Mountains | Mode::Island | Mode::Compress => Some(&AREA_PAINTS[..2]),
+        Mode::Mountains | Mode::Island | Mode::Compress | Mode::FillBasins => {
+            Some(&AREA_PAINTS[..2])
+        }
         Mode::Basin => Some(&AREA_PAINTS[..]),
         _ => None,
     }
@@ -3565,6 +3569,10 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             .default(defaults.compress_feather_km);
         apply(number.slider(ui, controls), &mut brush.compress_feather_km);
     }
+    if mode == Mode::FillBasins {
+        let drain = &mut state.globe.brush.fill_drain;
+        widgets::switch_row(ui, controls, FILL_DRAIN, panels::DRAIN, drain);
+    }
     if mode == Mode::Island {
         let brush = &mut state.globe.brush;
         let number = percent(ISLAND_FIDELITY, brush.island_follow)
@@ -4347,6 +4355,8 @@ pub const ISLAND_FIDELITY: &str = "Brush island fidelity";
 /// target is the strength slider.
 pub const COMPRESS_CURVE: &str = "Brush compress curve";
 pub const COMPRESS_FEATHER: &str = "Brush compress feather";
+/// The name of the drain switch of the Fill basins mode.
+pub const FILL_DRAIN: &str = "Brush drain";
 /// The names of the arc switch, the dip stepper, and the back-arc switch of
 /// the trench mode.
 pub const TRENCH_ARC: &str = "Brush arc";

@@ -20,7 +20,7 @@ use crate::strip::{self, Pins};
 const TOOLS_FILE: &str = "tools.txt";
 
 /// The brush modes, with their names in the file.
-const MODES: [(Mode, &str); 31] = [
+const MODES: [(Mode, &str); 32] = [
     (Mode::Raise, "raise"),
     (Mode::Lower, "lower"),
     (Mode::Smooth, "smooth"),
@@ -51,6 +51,7 @@ const MODES: [(Mode, &str); 31] = [
     (Mode::Mountains, "mountains"),
     (Mode::Island, "island"),
     (Mode::Compress, "compress"),
+    (Mode::FillBasins, "fill_basins"),
     (Mode::Coastline, "coastline"),
 ];
 
@@ -189,7 +190,7 @@ const FLOATS: [Field<f64>; 76] = [
     ("paint_opacity", |b| &mut b.opacity),
 ];
 
-const BOOLS: [Field<bool>; 12] = [
+const BOOLS: [Field<bool>; 13] = [
     ("noise_ridged", |b| &mut b.noise_ridged),
     ("noise_inverted", |b| &mut b.noise_inverted),
     ("floor_on", |b| &mut b.floor_on),
@@ -204,6 +205,7 @@ const BOOLS: [Field<bool>; 12] = [
     ("trench_arc", |b| &mut b.trench_arc),
     ("trench_back_arc", |b| &mut b.trench_back_arc),
     ("basin_uplift", |b| &mut b.basin_uplift),
+    ("fill_drain", |b| &mut b.fill_drain),
 ];
 
 /// A tool of the tool strip. Each brush mode is a tool.
@@ -418,7 +420,13 @@ impl Tools {
             }
             (
                 PenSwitch::Eraser,
-                Choice::Brush(Mode::Mountains | Mode::Basin | Mode::Island | Mode::Compress),
+                Choice::Brush(
+                    Mode::Mountains
+                    | Mode::Basin
+                    | Mode::Island
+                    | Mode::Compress
+                    | Mode::FillBasins,
+                ),
             ) => {
                 brush.area_paint = match brush.area_paint {
                     AreaPaint::Subtract => AreaPaint::Add,
@@ -851,9 +859,16 @@ mod tests {
         assert_eq!(globe.brush.coast_land_m, 100.0);
         assert_eq!(globe.brush.coast_sea_m, 400.0);
 
-        // The Mountains, Basin, Island, and Compress modes go between Add
-        // and Subtract, and River goes to Subtract.
-        for mode in [Mode::Mountains, Mode::Basin, Mode::Island, Mode::Compress] {
+        // The Mountains, Basin, Island, Compress, and Fill basins modes go
+        // between Add and Subtract, and River goes to Subtract.
+        let areas = [
+            Mode::Mountains,
+            Mode::Basin,
+            Mode::Island,
+            Mode::Compress,
+            Mode::FillBasins,
+        ];
+        for mode in areas {
             globe.choose(Choice::Brush(mode));
             globe.brush.area_paint = AreaPaint::Add;
             assert!(globe.switch(PenSwitch::Eraser));
@@ -962,6 +977,7 @@ mod tests {
         globe.brush.trench_side = TrenchSide::Right;
         globe.brush.trench_margin = TrenchMargin::Eroding;
         globe.brush.trench_arc = true;
+        globe.brush.fill_drain = false;
         globe.brush.trench_dip_deg = 45.0;
         globe.brush.trench_back_arc = true;
         globe.brush.trench_far_side = FarSide::Continent;
@@ -1037,6 +1053,7 @@ mod tests {
         assert_eq!(next.brush.trench_side, TrenchSide::Right);
         assert_eq!(next.brush.trench_margin, TrenchMargin::Eroding);
         assert!(next.brush.trench_arc);
+        assert!(!next.brush.fill_drain);
         assert_eq!(next.brush.trench_dip_deg, 45.0);
         assert!(next.brush.trench_back_arc);
         assert_eq!(next.brush.trench_far_side, FarSide::Continent);

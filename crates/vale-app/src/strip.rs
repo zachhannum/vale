@@ -94,6 +94,7 @@ fn has_strength(mode: Mode) -> bool {
             | Mode::OceanRidge
             | Mode::AbyssalHills
             | Mode::Margin
+            | Mode::FillBasins
     )
 }
 
@@ -114,13 +115,14 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
             | Mode::Mountains
             | Mode::Island
             | Mode::Compress
+            | Mode::FillBasins
     ) {
         out.push(Hardness);
     }
     // The pressure sets the radius of the band of an area.
     if !matches!(
         mode,
-        Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress
+        Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress | Mode::FillBasins
     ) {
         out.push(Flow);
     }
@@ -178,9 +180,11 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
 }
 
 /// The strip sliders of a mode that has no pins, in the order of the pins.
-pub fn default_pins(mode: Mode) -> [Slider; 2] {
+/// The Fill basins mode has only the Size slider.
+pub fn default_pins(mode: Mode) -> Vec<Slider> {
     use Slider::*;
     let second = match mode {
+        Mode::FillBasins => return vec![Size],
         Mode::Smooth | Mode::Push | Mode::Deposit | Mode::Weather | Mode::Margin => Flow,
         Mode::Flatten => Rate,
         Mode::Paint => Value,
@@ -192,7 +196,7 @@ pub fn default_pins(mode: Mode) -> [Slider; 2] {
         Mode::AbyssalHills => Hills,
         _ => Strength,
     };
-    [Size, second]
+    vec![Size, second]
 }
 
 /// The pins of each brush mode that you changed. A mode that is not here
@@ -208,7 +212,7 @@ impl Pins {
     pub fn of(&self, mode: Mode) -> Vec<Slider> {
         match self.modes.iter().find(|(m, _)| *m == mode) {
             Some((_, pins)) => pins.clone(),
-            None => default_pins(mode).to_vec(),
+            None => default_pins(mode),
         }
     }
 
@@ -321,6 +325,7 @@ mod tests {
         ] {
             assert_eq!(pins.strip(mode, true), pair, "{mode:?}");
         }
+        assert_eq!(pins.strip(Mode::FillBasins, true), [Size]);
     }
 
     #[test]

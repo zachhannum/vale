@@ -7115,6 +7115,28 @@ fn the_brush_panel_has_the_compress_mode_and_its_sliders() {
     assert_eq!(h.state().globe.brush.compress_feather_km, 120.0);
 }
 
+#[test]
+fn the_brush_panel_has_the_fill_basins_mode_and_its_drain_switch() {
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Drain").next().is_none());
+    h.get_by_label("Fill basins").click();
+    h.run_steps(2);
+    assert_eq!(h.state().globe.brush.mode, Mode::FillBasins);
+    for name in ["Radius", "Drain", "Add", "Subtract", "Floor", "Ceiling"] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
+    // The pressure sets the radius of the band, so the mode has no flow.
+    for name in ["Hardness", "Flow", "Strength", "Seed", "Erosion", "Apply"] {
+        assert!(h.query_all_by_label(name).next().is_none(), "{name}");
+    }
+    assert!(h.state().globe.brush.fill_drain);
+    h.get_by_label("Drain").click();
+    h.run_steps(2);
+    assert!(!h.state().globe.brush.fill_drain);
+}
+
 /// A harness with an ocean ridge on the empty world, for the screenshots.
 /// The stroke is 8,000 km long with a bend, and the brush radius is 1,000
 /// km. `edit` changes the default brush.
@@ -12324,6 +12346,121 @@ fn a_change_of_the_settings_builds_the_held_compress_area_again() {
     drop(h);
     let (mut h, _) = compress_harness();
     compress_stroke(&mut h, 2.0, 12.0);
+    assert!(apply_mountains(&mut h) != direct);
+}
+
+/// A harness in the Fill basins mode over a plain at 1,000 m with a pit at
+/// 7 degrees of longitude on the equator, with the levels of the ground.
+fn fill_harness() -> (Harness<'static, AppState>, Vec<u16>) {
+    const PIT_DEG: f64 = 1.75;
+    let mut h = uplift_harness();
+    let globe = &mut h.state_mut().globe;
+    globe.set_face_size(BRUSH_FACE_SIZE);
+    globe.brush.mode = Mode::FillBasins;
+    let e = globe.map.elevation();
+    let center = lonlat_to_dir(7.0, 0.0);
+    for y in 0..BRUSH_FACE_SIZE {
+        for x in 0..BRUSH_FACE_SIZE {
+            let d = angle(globe.map.texel_dir(0, x, y), center).to_degrees();
+            let meters = 1000.0 - 400.0 * (1.0 - d / PIT_DEG).max(0.0);
+            globe.map.set(0, x, y, e.level(meters));
+        }
+    }
+    h.run_steps(3);
+    let ground = all_levels(&h);
+    (h, ground)
+}
+
+/// Paints a fill basins stroke from `from` to `to` degrees of longitude,
+/// and waits until its area is held with its last build.
+fn fill_stroke(h: &mut Harness<'static, AppState>, from: f64, to: f64) {
+    pen_line_of(h, mountains_samples(from, to), |_| {});
+    wait_held(h);
+    assert_eq!(h.state().globe.holding(), Some(Mode::FillBasins));
+}
+
+/// The sum of the levels that the ground went up.
+fn raised(before: &[u16], after: &[u16]) -> u64 {
+    let rises = before.iter().zip(after).map(|(&old, &new)| {
+        assert!(new >= old, "{new} under {old}");
+        u64::from(new - old)
+    });
+    rises.sum()
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_held_fill_area_goes_into_the_heightmap_at_apply_as_one_undo_step() {
+    let _gpu = one_gpu_test();
+    let (mut h, ground) = fill_harness();
+    let image = canvas_image(&mut h);
+    fill_stroke(&mut h, 2.0, 12.0);
+    // The held area shows on the GPU only, with its outline.
+    let preview = h.state().globe.area_preview().expect("the area");
+    assert!(!preview.outline.is_empty() && preview.band.is_empty());
+    assert!(all_levels(&h) == ground);
+    assert!(canvas_image(&mut h).as_raw() != image.as_raw());
+    // A second stroke changes the held area.
+    fill_stroke(&mut h, 10.0, 18.0);
+    assert!(all_levels(&h) == ground);
+    let after = apply_mountains(&mut h);
+    // The pit fills, and no texel goes down.
+    assert!(raised(&ground, &after) > 0);
+    let changed = after.iter().zip(&ground).filter(|(a, b)| a != b);
+    assert!(changed.count() > 30);
+    assert!(h.state().globe.area_preview().is_none());
+
+    // One undo puts back the pit.
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == ground);
+    assert!(canvas_image(&mut h).as_raw() == image.as_raw());
+    assert!(h.state_mut().globe.redo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == after);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn discard_puts_back_the_ground_of_a_held_fill_area_with_no_undo_step() {
+    let _gpu = one_gpu_test();
+    let (mut h, ground) = fill_harness();
+    let image = canvas_image(&mut h);
+    fill_stroke(&mut h, 2.0, 12.0);
+    fill_stroke(&mut h, 10.0, 18.0);
+    h.state_mut().globe.discard_held();
+    run_until_idle(&mut h);
+    assert!(h.state().globe.holding().is_none());
+    assert!(h.state().globe.area_preview().is_none());
+    assert!(all_levels(&h) == ground);
+    assert!(canvas_image(&mut h).as_raw() == image.as_raw());
+    assert!(!h.state().globe.can_undo());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_change_of_drain_builds_the_held_fill_area_again() {
+    let _gpu = one_gpu_test();
+    let flat = |h: &mut Harness<'static, AppState>| h.state_mut().globe.brush.fill_drain = false;
+    let (mut h, ground) = fill_harness();
+    fill_stroke(&mut h, 2.0, 12.0);
+    flat(&mut h);
+    h.step();
+    assert!(h.state().globe.held_updating());
+    wait_held(&mut h);
+    assert!(all_levels(&h) == ground);
+    let rebuilt = apply_mountains(&mut h);
+    assert!(raised(&ground, &rebuilt) > 0);
+    // One build with Drain off gives the same result.
+    drop(h);
+    let (mut h, _) = fill_harness();
+    flat(&mut h);
+    fill_stroke(&mut h, 2.0, 12.0);
+    let direct = apply_mountains(&mut h);
+    assert!(rebuilt == direct);
+    drop(h);
+    let (mut h, _) = fill_harness();
+    fill_stroke(&mut h, 2.0, 12.0);
     assert!(apply_mountains(&mut h) != direct);
 }
 

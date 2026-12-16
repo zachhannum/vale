@@ -194,9 +194,12 @@ const FRACTURE_REACH: f64 = 1.5;
 const AREA_GAP: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// True if the brush mode paints a held area that the worker of `area`
-/// builds: Mountains, Island, or Compress.
+/// builds: Mountains, Island, Compress, or Fill basins.
 fn builds_area(mode: Mode) -> bool {
-    matches!(mode, Mode::Mountains | Mode::Island | Mode::Compress)
+    matches!(
+        mode,
+        Mode::Mountains | Mode::Island | Mode::Compress | Mode::FillBasins
+    )
 }
 
 /// The settings of the area of `mode` with this brush.
@@ -211,6 +214,7 @@ fn relief_area(
     match mode {
         Mode::Island => ReliefArea::Island(brush.island_area(rings, anchor, km, seed)),
         Mode::Compress => ReliefArea::Compress(brush.compress_area(rings, anchor, km)),
+        Mode::FillBasins => ReliefArea::FillBasins(brush.fill_area(rings, anchor)),
         _ => ReliefArea::Mountains(brush.mountains_area(rings, anchor, km, seed)),
     }
 }
@@ -708,12 +712,13 @@ impl AreaStroke {
     }
 }
 
-/// The held area of the Mountains, Island, or Compress mode. While the pen
-/// paints, the area with the band of the stroke so far goes to the worker,
+/// The held area of the Mountains, Island, Compress, or Fill basins mode.
+/// While the pen paints, the area with the band of the stroke so far goes to the worker,
 /// and the texels of each build go to the GPU. Each later stroke changes the
 /// same area, until it is applied or discarded. An applied island erodes.
 struct Mountaining {
-    /// `Mode::Mountains`, `Mode::Island`, or `Mode::Compress`.
+    /// `Mode::Mountains`, `Mode::Island`, `Mode::Compress`, or
+    /// `Mode::FillBasins`.
     mode: Mode,
     paint: AreaStroke,
     /// The last area of the stroke went to the worker.
@@ -1198,6 +1203,8 @@ enum HeldSpec {
     Island([f64; 2], u32),
     /// The target, the curve, and the feather of the Compress mode.
     Compress([f64; 3]),
+    /// The drain switch of the Fill basins mode.
+    FillBasins(bool),
 }
 
 impl HeldSpec {
@@ -1226,6 +1233,7 @@ impl HeldSpec {
                 let a = brush.compress_area(Vec::new(), [0.0, 0.0, 1.0], km);
                 HeldSpec::Compress([a.target_m, a.curve, a.feather_km])
             }
+            Mode::FillBasins => HeldSpec::FillBasins(brush.fill_drain),
             _ => HeldSpec::mountains(brush, km, seed),
         }
     }
@@ -1238,7 +1246,8 @@ impl HeldSpec {
             HeldSpec::Basin(_)
             | HeldSpec::Mountains(..)
             | HeldSpec::Island(..)
-            | HeldSpec::Compress(..) => None,
+            | HeldSpec::Compress(..)
+            | HeldSpec::FillBasins(..) => None,
         }
     }
 }
@@ -3392,14 +3401,14 @@ impl Globe {
         self.line_stroke.as_ref().map(|s| s.screen.as_slice())
     }
 
-    /// The held area of the Mountains, Basin, Island, or Compress mode, the
-    /// band of an Add stroke while the pen is down, and the rivers of a
+    /// The held area of the Mountains, Basin, Island, Compress, or Fill
+    /// basins mode, the band of an Add stroke while the pen is down, and the rivers of a
     /// basin with the river that the pen draws. A Subtract stroke shows only
     /// as the cut in the outline of the area.
     pub fn area_preview(&self) -> Option<AreaPreview> {
         let modes = matches!(
             self.brush.mode,
-            Mode::Mountains | Mode::Basin | Mode::Island | Mode::Compress
+            Mode::Mountains | Mode::Basin | Mode::Island | Mode::Compress | Mode::FillBasins
         );
         if self.tool != Tool::Brush || !modes {
             return None;
@@ -3796,13 +3805,13 @@ impl Globe {
         self.holding().is_some() || (!self.busy() && self.map.can_undo())
     }
 
-    /// Whether the held area of the Mountains, Island, or Compress mode, or
-    /// the held basin, can take back a stroke, whether it can paint one again, and its number of
+    /// Whether the held area of the Mountains, Island, Compress, or Fill
+    /// basins mode, or the held basin, can take back a stroke, whether it can paint one again, and its number of
     /// strokes. `None` if no area is held.
     fn area_steps(&self) -> Option<(bool, bool, usize)> {
         let active = self.stroke.as_ref()?;
         match self.holding()? {
-            Mode::Mountains | Mode::Island | Mode::Compress => {
+            Mode::Mountains | Mode::Island | Mode::Compress | Mode::FillBasins => {
                 let mountains = active.mountains.as_ref()?;
                 let idle = mountains.done && !mountains.rebuild;
                 let strokes = mountains.history.len();
@@ -5162,6 +5171,7 @@ impl Globe {
             HeldSpec::Mountains(..) => HeldSpec::mountains(&self.brush, km, seed),
             HeldSpec::Island(..) => HeldSpec::area(Mode::Island, &self.brush, km, seed),
             HeldSpec::Compress(..) => HeldSpec::area(Mode::Compress, &self.brush, km, seed),
+            HeldSpec::FillBasins(..) => HeldSpec::area(Mode::FillBasins, &self.brush, km, seed),
             HeldSpec::Ridge(_) => HeldSpec::Ridge(self.brush.ridge_spec(held.radius, km, seed)),
             HeldSpec::Basin(_) => HeldSpec::Basin(self.brush.basin_spec(km, seed, self.world_rain)),
             HeldSpec::Trench(_) => HeldSpec::Trench(self.brush.trench_spec(held.radius, km, seed)),
@@ -5180,10 +5190,13 @@ impl Globe {
         if !held.apply && !settled {
             return;
         }
-        // A Mountains, Island, or Compress area builds again with the new
-        // settings.
+        // A Mountains, Island, Compress, or Fill basins area builds again
+        // with the new settings.
         if let (
-            HeldSpec::Mountains(..) | HeldSpec::Island(..) | HeldSpec::Compress(..),
+            HeldSpec::Mountains(..)
+            | HeldSpec::Island(..)
+            | HeldSpec::Compress(..)
+            | HeldSpec::FillBasins(..),
             Some(paint),
         ) = (spec, &mut active.mountains)
         {

@@ -46,7 +46,7 @@ The tool column:
 The brush modes are in two cells. The Sculpt cell holds the modes that shape the ground directly: Raise, Lower, Smooth, Flatten, Paint, Warp, Push, and Noise. The Terrain cell holds the modes that need heights in meters, in three sections:
 
 - Land: Mountains, Range, Uplift, Basin, Island, Compress, Island chain, and Coastline.
-- Erosion: Erode, Carve, Ridge, Deposit, Weather, Shape, and Terrace.
+- Erosion: Erode, Carve, Ridge, Deposit, Fill basins, Weather, Shape, and Terrace.
 - Sea floor: Margin, Ocean ridge, Abyssal hills, Trench, Plateau, Scarp, Seamounts, and Hotspot track.
 
 A cell with modes shows the icon of its current or last mode. A tap chooses that mode, and a hold opens the list of modes.
@@ -56,7 +56,7 @@ The Vector cell holds the tools of the active vector layer and works like the br
 Each control shows only while the tool can use it:
 
 - The brush has the two strip sliders of its mode. Each mode has a default pair, for example Size and Strength for Raise.
-- Mountains, Island, Compress, and Basin have the area cell above the strip sliders, with Add and Subtract, and in Basin also River.
+- Mountains, Island, Compress, Fill basins, and Basin have the area cell above the strip sliders, with Add and Subtract, and in Basin also River.
 - Line: Smoothing, Snap, Reshape, and Fit. Polygon: the mode cell, Smoothing, Snap, and Reshape. Polygon brush: the mode cell, Smoothing, and Size. Split: Smoothing and Snap. Point: Snap.
 - Vertex: Snap, "Move shared vertices", "Delete vertex", and "Smooth vertices".
 - Select: Selectable, Add, "Delete selection", "Merge…", and "Subtract".

@@ -3,8 +3,8 @@
 //! no erosion while the pen paints. The island erodes when it is applied.
 
 use vale_terrain::{
-    Compress, CompressArea, FACES, Heightmap, Island, IslandArea, MountainArea, Mountains,
-    TexelRect,
+    Compress, CompressArea, FACES, FillArea, FillBasins, Heightmap, Island, IslandArea,
+    MountainArea, Mountains, TexelRect,
 };
 
 use super::area::{AreaBrush, AreaWorker};
@@ -88,12 +88,52 @@ impl AreaBrush for Compress {
     }
 }
 
+impl AreaBrush for FillBasins {
+    type Area = FillArea;
+
+    fn grow(area: FillArea, ground: &Heightmap, _base: Option<&FillBasins>) -> FillBasins {
+        FillBasins::new(area, ground)
+    }
+
+    fn same_settings(a: &FillArea, b: &FillArea) -> bool {
+        a.drain == b.drain && a.limits == b.limits
+    }
+
+    fn with_rings(settings: &FillArea, rings: &FillArea) -> FillArea {
+        FillArea {
+            rings: rings.rings.clone(),
+            anchor: rings.anchor,
+            ..settings.clone()
+        }
+    }
+
+    /// Puts back the ground under the old area, and fills the pits.
+    fn lay(
+        &self,
+        work: &mut Heightmap,
+        old: Option<&FillBasins>,
+        _fresh: bool,
+        ground: &Heightmap,
+    ) -> [Option<TexelRect>; FACES] {
+        let mut rects = [None; FACES];
+        if let Some(old) = old {
+            rects = old.rects(work);
+            for (face, rect, data) in texels_of(ground, rects) {
+                work.store_rect(face, rect, &data);
+            }
+        }
+        joined(rects, work.fill_basins(self, Some(ground)))
+    }
+}
+
 /// The relief of a painted area: the mountains of the Mountains mode, the
-/// island of the Island mode, or the lowered ground of the Compress mode.
+/// island of the Island mode, the lowered ground of the Compress mode, or
+/// the filled pits of the Fill basins mode.
 pub enum Relief {
     Mountains(Box<Mountains>),
     Island(Box<Island>),
     Compress(Box<Compress>),
+    FillBasins(Box<FillBasins>),
 }
 
 /// The area of a `Relief`, with the settings of its mode.
@@ -102,6 +142,7 @@ pub enum ReliefArea {
     Mountains(MountainArea),
     Island(IslandArea),
     Compress(CompressArea),
+    FillBasins(FillArea),
 }
 
 impl AreaBrush for Relief {
@@ -118,6 +159,9 @@ impl AreaBrush for Relief {
             }
             ReliefArea::Island(area) => Relief::Island(Box::new(Island::new(area, ground))),
             ReliefArea::Compress(area) => Relief::Compress(Box::new(Compress::new(area, ground))),
+            ReliefArea::FillBasins(area) => {
+                Relief::FillBasins(Box::new(FillBasins::new(area, ground)))
+            }
         }
     }
 
@@ -131,6 +175,9 @@ impl AreaBrush for Relief {
             }
             (ReliefArea::Compress(a), ReliefArea::Compress(b)) => {
                 <Compress as AreaBrush>::same_settings(a, b)
+            }
+            (ReliefArea::FillBasins(a), ReliefArea::FillBasins(b)) => {
+                <FillBasins as AreaBrush>::same_settings(a, b)
             }
             _ => false,
         }
@@ -146,6 +193,9 @@ impl AreaBrush for Relief {
             }
             (ReliefArea::Compress(s), ReliefArea::Compress(r)) => {
                 ReliefArea::Compress(<Compress as AreaBrush>::with_rings(s, r))
+            }
+            (ReliefArea::FillBasins(s), ReliefArea::FillBasins(r)) => {
+                ReliefArea::FillBasins(<FillBasins as AreaBrush>::with_rings(s, r))
             }
             _ => rings.clone(),
         }
@@ -179,6 +229,13 @@ impl AreaBrush for Relief {
                     _ => None,
                 };
                 c.lay(work, old, fresh, ground)
+            }
+            Relief::FillBasins(f) => {
+                let old = match old {
+                    Some(Relief::FillBasins(o)) => Some(&**o),
+                    _ => None,
+                };
+                f.lay(work, old, fresh, ground)
             }
         }
     }

@@ -83,8 +83,9 @@ pub const SCARP: &str = "Scarp";
 /// The name of the mountains mode of the brush.
 pub const MOUNTAINS: &str = "Mountains";
 /// The buttons of the tool bar that choose the area paint of the Mountains
-/// mode, the Island mode, the Compress mode, and the Basin mode. The
-/// Mountains, Island, and Compress modes have the first two.
+/// mode, the Island mode, the Compress mode, the Fill basins mode, and the
+/// Basin mode. The Mountains, Island, Compress, and Fill basins modes have
+/// the first two.
 pub const AREA_PAINTS: [(AreaPaint, &str); 3] = [
     (AreaPaint::Add, "Add"),
     (AreaPaint::Subtract, "Subtract"),
@@ -99,6 +100,9 @@ pub const COMPRESS: &str = "Compress";
 pub const COMPRESS_TARGET: &str = "Target";
 pub const COMPRESS_CURVE: &str = "Curve";
 pub const COMPRESS_FEATHER: &str = "Feather";
+/// The name of the fill basins mode of the brush, and of its drain switch.
+pub const FILL_BASINS: &str = "Fill basins";
+pub const DRAIN: &str = "Drain";
 /// The name of the coastline mode of the brush, and of its inlets.
 pub const COASTLINE: &str = "Coastline";
 pub const INLETS: &str = "Inlets";
@@ -179,7 +183,7 @@ pub const SNAP_DISTANCE: &str = "Snap distance";
 fn area_buttons(ui: &mut egui::Ui, globe: &mut Globe) {
     let paints = match globe.brush.mode {
         _ if !globe.brushing() => return,
-        Mode::Mountains | Mode::Island | Mode::Compress => &AREA_PAINTS[..2],
+        Mode::Mountains | Mode::Island | Mode::Compress | Mode::FillBasins => &AREA_PAINTS[..2],
         Mode::Basin => &AREA_PAINTS[..],
         _ => return,
     };
@@ -1606,6 +1610,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::Carve, "Carve"),
             (Mode::Ridge, "Ridge"),
             (Mode::Deposit, "Deposit"),
+            (Mode::FillBasins, FILL_BASINS),
             (Mode::Weather, "Weather"),
             (Mode::Shape, "Shape"),
             (Mode::Terrace, "Terrace"),
@@ -1793,12 +1798,13 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             | Mode::Mountains
             | Mode::Island
             | Mode::Compress
+            | Mode::FillBasins
     ) {
         number::slider("Hardness", &mut globe.brush.hardness, 0.0..=1.0).show(ui);
     }
     if !matches!(
         globe.brush.mode,
-        Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress
+        Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress | Mode::FillBasins
     ) {
         number::slider("Flow", &mut globe.brush.flow, FLOW).show(ui);
     }
@@ -2207,6 +2213,9 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         number::slider(COMPRESS_FEATHER, feather, COMPRESS_FEATHER_LIMITS)
             .suffix(" km")
             .show(ui);
+    }
+    if globe.brush.mode == Mode::FillBasins {
+        ui.checkbox(&mut globe.brush.fill_drain, DRAIN);
     }
     if globe.brush.mode == Mode::Island {
         number::slider(ISLAND_FIDELITY, &mut globe.brush.island_follow, 0.0..=1.0)
