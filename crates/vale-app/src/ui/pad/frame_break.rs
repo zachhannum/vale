@@ -27,6 +27,7 @@ pub const FEATURES: &str = "Features";
 pub const FEATURE_CHOICES: [&str; 2] = ["All", "Chosen"];
 pub const SELECT_FEATURES: &str = "Select features…";
 pub const WHOLE_FEATURES: &str = "Whole features";
+pub const WHOLE_PARTS: &str = "Whole parts";
 pub const GRATICULE: &str = "Graticule";
 pub const NO_HEIGHT_LAYER: &str = "The map shows no height layer.";
 pub const NO_POLYGON_LAYERS: &str = "No polygon layers.";
@@ -143,6 +144,10 @@ fn main_page(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, i
         let mut whole = b.whole_features;
         if widgets::switch_row(ui, controls, WHOLE_FEATURES, WHOLE_FEATURES, &mut whole) {
             atlas::set_frame_break_whole_features(state, id, whole);
+        }
+        let mut parts = b.whole_parts;
+        if widgets::switch_row(ui, controls, WHOLE_PARTS, WHOLE_PARTS, &mut parts) {
+            atlas::set_frame_break_whole_parts(state, id, parts);
         }
         let mut graticule = b.graticule;
         if widgets::switch_row(ui, controls, GRATICULE, GRATICULE, &mut graticule) {

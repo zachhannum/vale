@@ -15108,7 +15108,7 @@ fn the_frame_break_row_is_between_the_shape_and_edit_on_globe() {
 fn the_frame_break_controls_work_with_a_finger() {
     use vale_app::ui::pad::frame_break::{
         AREA_NAMES, DISTANCE, FEATURE_CHOICES, FRAME_BREAK, GAP, GRATICULE, LAYER, NO_HEIGHT_LAYER,
-        SELECT_FEATURES, WHOLE_FEATURES,
+        SELECT_FEATURES, WHOLE_FEATURES, WHOLE_PARTS,
     };
     use vale_store::FrameBreakArea;
     for size in BOARDS {
@@ -15172,6 +15172,8 @@ fn the_frame_break_controls_work_with_a_finger() {
 
         tap_row(&mut h, WHOLE_FEATURES);
         assert!(frame(&h, 1).frame_break.whole_features, "{what}");
+        tap_row(&mut h, WHOLE_PARTS);
+        assert!(frame(&h, 1).frame_break.whole_parts, "{what}");
         tap_row(&mut h, GRATICULE);
         assert!(!frame(&h, 1).frame_break.graticule, "{what}");
         check_controls(&h, "frame break");
