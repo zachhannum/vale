@@ -1945,8 +1945,12 @@ impl Pipeline {
                     gap_mm: b.gap_mm,
                     coast_mm,
                 };
-                let (distance, whole) = (b.distance_mm, b.whole_features);
-                frame_break::region_in(&shape, distance, &parts, whole, spacing, keep.as_deref())
+                let rule = frame_break::Rule {
+                    whole_features: b.whole_features,
+                    whole_parts: b.whole_parts,
+                };
+                let distance = b.distance_mm;
+                frame_break::region_in(&shape, distance, &parts, rule, spacing, keep.as_deref())
             })
             .filter(|r| !r.outside.is_empty())
             .map(Arc::new);

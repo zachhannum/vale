@@ -3692,7 +3692,7 @@ fn frame_break_key(frame: &FrameRecord, region: Option<&FrameBreakRegion>) -> u6
     let b = &frame.frame_break;
     let mut hasher = DefaultHasher::new();
     (b.on, b.distance_mm.to_bits(), b.area, b.layer).hash(&mut hasher);
-    (&b.features, b.whole_features, b.graticule).hash(&mut hasher);
+    (&b.features, b.whole_features, b.whole_parts, b.graticule).hash(&mut hasher);
     for ring in region.iter().flat_map(|r| &r.region) {
         ring.len().hash(&mut hasher);
         for p in ring {
@@ -4720,6 +4720,10 @@ pub fn set_frame_break_features(
 
 pub fn set_frame_break_whole_features(state: &mut AppState, id: FrameId, on: bool) {
     edit_frame_break(state, id, |b| b.whole_features = on);
+}
+
+pub fn set_frame_break_whole_parts(state: &mut AppState, id: FrameId, on: bool) {
+    edit_frame_break(state, id, |b| b.whole_parts = on);
 }
 
 pub fn set_frame_break_graticule(state: &mut AppState, id: FrameId, on: bool) {

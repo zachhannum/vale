@@ -1722,6 +1722,24 @@ fn a_land_frame_break_draws_the_land_outside_the_frame_on_the_screen_and_in_the_
     assert!(land > 100 && sea > 100 && far > 100, "{land} {sea} {far}");
 }
 
+/// Saves the PNG export of `land_frame_break` with "Whole parts" off, as
+/// `frame-break-whole-parts-plain.png`, and on, as `frame-break-whole-parts.png`.
+#[test]
+#[ignore = "gpu"]
+fn manual_land_frame_break_with_whole_parts() {
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _, _, _) = land_frame_break(dir.path());
+    let cut = export_png(&mut h, &dir.path().join("cut.png"));
+    let id = open_frame(&h).id;
+    let record = h.state_mut().doc.project.atlas.frame_mut(id).unwrap();
+    record.frame_break.whole_parts = true;
+    h.state_mut().touch();
+    settled_mask(&mut h, vale_app::pipeline::FRAME_BREAK_KEY);
+    let whole = export_png(&mut h, &dir.path().join("whole.png"));
+    masked::save_images("frame-break-whole-parts", &cut, &whole);
+}
+
 /// True if a pixel shows the fill of the masked layer.
 fn mask_fill(p: &image::Rgba<u8>) -> bool {
     let [r, g, b, _] = p.0;

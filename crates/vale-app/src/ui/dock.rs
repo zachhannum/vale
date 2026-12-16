@@ -328,6 +328,10 @@ fn frame_break_body(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord
     if ui.checkbox(&mut whole, names::WHOLE_FEATURES).changed() {
         atlas::set_frame_break_whole_features(state, id, whole);
     }
+    let mut parts = b.whole_parts;
+    if ui.checkbox(&mut parts, names::WHOLE_PARTS).changed() {
+        atlas::set_frame_break_whole_parts(state, id, parts);
+    }
     let mut graticule = b.graticule;
     if ui.checkbox(&mut graticule, names::GRATICULE).changed() {
         atlas::set_frame_break_graticule(state, id, graticule);

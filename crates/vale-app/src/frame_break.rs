@@ -56,10 +56,22 @@ pub fn region(
     shape: &[Vec<Point>],
     distance: f64,
     parts: &[Vec<Vec<Point>>],
-    whole_features: bool,
+    rule: Rule,
     spacing: Spacing,
 ) -> Region {
-    region_in(shape, distance, parts, whole_features, spacing, None)
+    region_in(shape, distance, parts, rule, spacing, None)
+}
+
+/// Which parts of the area draw outside the shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rule {
+    /// A part that does not meet the shape draws whole when it is fully
+    /// within the distance.
+    pub whole_features: bool,
+    /// Outside the shape, each piece of a part that meets the shape draws
+    /// whole when it is fully within the distance, and not at all when it
+    /// reaches past the distance.
+    pub whole_parts: bool,
 }
 
 /// As `region`, with only the part of each part inside `keep`. The coast
@@ -68,7 +80,7 @@ pub fn region_in(
     shape: &[Vec<Point>],
     distance: f64,
     parts: &[Vec<Vec<Point>>],
-    whole_features: bool,
+    rule: Rule,
     spacing: Spacing,
     keep: Option<&PageMask>,
 ) -> Region {
@@ -101,7 +113,7 @@ pub fn region_in(
         let touches = meets(b, shape_box)
             && area(&p.overlay(&shape_flat, OverlayRule::Intersect, FillRule::EvenOdd)) > EMPTY_MM2;
         let whole = !touches
-            && whole_features
+            && rule.whole_features
             && area(&p.overlay(&reach_flat, OverlayRule::Difference, FillRule::EvenOdd))
                 <= EMPTY_MM2;
         if !touches && !whole {
@@ -112,6 +124,17 @@ pub fn region_in(
             false => flat(&union(&p)),
         };
         match touches {
+            true if rule.whole_parts => {
+                let out = p.overlay(&shape_flat, OverlayRule::Difference, FillRule::EvenOdd);
+                for piece in out {
+                    let past =
+                        piece.overlay(&reach_flat, OverlayRule::Difference, FillRule::EvenOdd);
+                    if area(&past) <= EMPTY_MM2 {
+                        cover.extend(piece.iter().cloned());
+                        kept.extend(piece);
+                    }
+                }
+            }
             true => {
                 let cut = flat(&p.overlay(&reach_flat, OverlayRule::Intersect, FillRule::EvenOdd));
                 let out = cut.overlay(&shape_flat, OverlayRule::Difference, FillRule::EvenOdd);
@@ -279,6 +302,21 @@ mod tests {
         coast_mm: 0.0,
     };
 
+    const NONE: Rule = Rule {
+        whole_features: false,
+        whole_parts: false,
+    };
+
+    const WHOLE: Rule = Rule {
+        whole_features: true,
+        whole_parts: false,
+    };
+
+    const PARTS: Rule = Rule {
+        whole_features: false,
+        whole_parts: true,
+    };
+
     fn reach(r: &Region) -> f64 {
         r.bbox.x1
     }
@@ -286,7 +324,7 @@ mod tests {
     #[test]
     fn a_part_across_the_edge_is_cut_at_the_distance() {
         let part = vec![rect(50.0, 40.0, 200.0, 60.0)];
-        let r = region(&shape(), 10.0, &[part], false, SPACING);
+        let r = region(&shape(), 10.0, &[part], NONE, SPACING);
         assert!((reach(&r) - 110.0).abs() < 0.01, "{}", reach(&r));
         assert!(contains(&r.region, Point::new(105.0, 50.0)));
         assert!(!contains(&r.region, Point::new(105.0, 30.0)));
@@ -301,16 +339,10 @@ mod tests {
     #[test]
     fn an_island_within_the_distance_draws_only_with_whole_features() {
         let island = vec![rect(103.0, 40.0, 108.0, 60.0)];
-        let r = region(
-            &shape(),
-            10.0,
-            std::slice::from_ref(&island),
-            false,
-            SPACING,
-        );
+        let r = region(&shape(), 10.0, std::slice::from_ref(&island), NONE, SPACING);
         assert!(r.outside.is_empty());
         assert!(!contains(&r.region, Point::new(105.0, 50.0)));
-        let r = region(&shape(), 10.0, &[island], true, SPACING);
+        let r = region(&shape(), 10.0, &[island], WHOLE, SPACING);
         assert!(contains(&r.region, Point::new(105.0, 50.0)));
         assert!(contains(&r.outside, Point::new(105.0, 50.0)));
     }
@@ -318,16 +350,16 @@ mod tests {
     #[test]
     fn a_whole_feature_that_meets_the_shape_draws_whole_within_the_distance() {
         let part = vec![rect(50.0, 40.0, 105.0, 60.0)];
-        let r = region(&shape(), 10.0, &[part], true, SPACING);
+        let r = region(&shape(), 10.0, &[part], WHOLE, SPACING);
         assert!((reach(&r) - 105.0).abs() < 0.01, "{}", reach(&r));
     }
 
     #[test]
     fn a_part_away_from_the_shape_and_past_the_distance_is_dropped() {
         let part = vec![rect(105.0, 40.0, 130.0, 60.0)];
-        let r = region(&shape(), 10.0, std::slice::from_ref(&part), false, SPACING);
+        let r = region(&shape(), 10.0, std::slice::from_ref(&part), NONE, SPACING);
         assert!(r.outside.is_empty());
-        let r = region(&shape(), 10.0, &[part], true, SPACING);
+        let r = region(&shape(), 10.0, &[part], WHOLE, SPACING);
         assert!(r.outside.is_empty());
         assert!(!contains(&r.region, Point::new(107.0, 50.0)));
     }
@@ -335,7 +367,7 @@ mod tests {
     #[test]
     fn the_region_holds_the_shape() {
         let part = vec![rect(-50.0, -50.0, 20.0, 20.0)];
-        let r = region(&shape(), 5.0, &[part], false, SPACING);
+        let r = region(&shape(), 5.0, &[part], NONE, SPACING);
         for p in [(1.0, 1.0), (50.0, 50.0), (99.0, 99.0), (99.0, 1.0)] {
             assert!(contains(&r.region, Point::new(p.0, p.1)), "{p:?}");
         }
@@ -350,14 +382,14 @@ mod tests {
             gap_mm: 0.0,
             ..SPACING
         };
-        let r = region(&shape(), 10.0, std::slice::from_ref(&part), false, flush);
+        let r = region(&shape(), 10.0, std::slice::from_ref(&part), NONE, flush);
         assert!(contains(&r.cover, Point::new(100.0, 40.1)));
         assert!(!contains(&r.cover, Point::new(100.0, 39.9)));
         let wide = Spacing {
             gap_mm: 2.0,
             ..SPACING
         };
-        let r = region(&shape(), 10.0, &[part], false, wide);
+        let r = region(&shape(), 10.0, &[part], NONE, wide);
         assert!(contains(&r.cover, Point::new(100.0, 38.1)));
         assert!(!contains(&r.cover, Point::new(100.0, 37.9)));
     }
@@ -368,7 +400,7 @@ mod tests {
             vec![rect(50.0, 40.0, 200.0, 60.0)],
             vec![rect(50.0, 80.0, 99.9, 90.0)],
         ];
-        let r = region(&shape(), 10.0, &parts, false, SPACING);
+        let r = region(&shape(), 10.0, &parts, NONE, SPACING);
         assert!(contains(&r.cover, Point::new(99.0, 50.0)));
         assert!(!contains(&r.cover, Point::new(99.0, 85.0)));
     }
@@ -378,14 +410,14 @@ mod tests {
         let part = vec![rect(50.0, 40.0, 200.0, 60.0)];
         let island = vec![rect(103.0, 70.0, 108.0, 80.0)];
         let parts = [part, island];
-        let r = region(&shape(), 10.0, &parts, true, SPACING);
+        let r = region(&shape(), 10.0, &parts, WHOLE, SPACING);
         assert!(!contains(&r.region, Point::new(105.0, 60.3)));
         assert!(!contains(&r.region, Point::new(105.0, 80.3)));
         let coast = Spacing {
             coast_mm: 0.5,
             ..SPACING
         };
-        let r = region(&shape(), 10.0, &parts, true, coast);
+        let r = region(&shape(), 10.0, &parts, WHOLE, coast);
         assert!(contains(&r.region, Point::new(105.0, 60.3)));
         assert!(contains(&r.region, Point::new(105.0, 80.3)));
         // The cut stays at the distance.
@@ -398,8 +430,71 @@ mod tests {
             rect(90.0, 20.0, 120.0, 80.0),
             rect(102.0, 40.0, 106.0, 60.0),
         ];
-        let r = region(&shape(), 10.0, &[part], false, SPACING);
+        let r = region(&shape(), 10.0, &[part], NONE, SPACING);
         assert!(contains(&r.region, Point::new(101.0, 50.0)));
         assert!(!contains(&r.region, Point::new(104.0, 50.0)));
+    }
+
+    #[test]
+    fn with_whole_parts_a_piece_past_the_distance_does_not_draw() {
+        // A land that leaves the right edge and goes on past the distance,
+        // with a peninsula out of the top edge that ends within it.
+        let part = vec![vec![
+            Point::new(50.0, 40.0),
+            Point::new(200.0, 40.0),
+            Point::new(200.0, 60.0),
+            Point::new(70.0, 60.0),
+            Point::new(70.0, 106.0),
+            Point::new(60.0, 106.0),
+            Point::new(60.0, 60.0),
+            Point::new(50.0, 60.0),
+        ]];
+        let r = region(&shape(), 10.0, std::slice::from_ref(&part), PARTS, SPACING);
+        assert!(!contains(&r.region, Point::new(105.0, 50.0)));
+        assert!(contains(&r.outside, Point::new(65.0, 105.0)));
+        // The neatline draws where the dropped piece crosses it.
+        assert!(!contains(&r.cover, Point::new(100.0, 50.0)));
+        assert!(contains(&r.cover, Point::new(65.0, 100.0)));
+        // Without the rule, the piece is cut at the distance.
+        let r = region(&shape(), 10.0, &[part], NONE, SPACING);
+        assert!(contains(&r.region, Point::new(105.0, 50.0)));
+    }
+
+    #[test]
+    fn with_whole_parts_a_cape_that_comes_back_draws_whole() {
+        // A cape that leaves the right edge and comes back in.
+        let part = vec![vec![
+            Point::new(80.0, 20.0),
+            Point::new(108.0, 20.0),
+            Point::new(108.0, 80.0),
+            Point::new(80.0, 80.0),
+            Point::new(80.0, 70.0),
+            Point::new(104.0, 70.0),
+            Point::new(104.0, 30.0),
+            Point::new(80.0, 30.0),
+        ]];
+        let r = region(&shape(), 10.0, &[part], PARTS, SPACING);
+        assert!(contains(&r.outside, Point::new(106.0, 50.0)));
+        assert!(!contains(&r.region, Point::new(102.0, 50.0)));
+        assert!((reach(&r) - 108.0).abs() < 0.01, "{}", reach(&r));
+    }
+
+    #[test]
+    fn whole_parts_keep_islands_with_whole_features() {
+        let island = vec![rect(103.0, 40.0, 108.0, 60.0)];
+        let both = Rule {
+            whole_features: true,
+            whole_parts: true,
+        };
+        let r = region(
+            &shape(),
+            10.0,
+            std::slice::from_ref(&island),
+            PARTS,
+            SPACING,
+        );
+        assert!(r.outside.is_empty());
+        let r = region(&shape(), 10.0, &[island], both, SPACING);
+        assert!(contains(&r.outside, Point::new(105.0, 50.0)));
     }
 }
