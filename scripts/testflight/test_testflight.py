@@ -61,17 +61,10 @@ class Comment(unittest.TestCase):
         body = testflight.comment_body("", "vale", "failed", "0.1.12", "57.1", "abc1234", "https://example.org/run")
         self.assertIn("(https://example.org/run)", body)
 
-    def test_keeps_the_line_of_the_other_app(self):
-        vale = testflight.comment_body("", "vale", "ready", "0.1.12", "57.1", "abc1234")
-        both = testflight.comment_body(vale, "isotherm", "uploading", "0.1.12", "58.1", "abc1234")
-        self.assertIn("Vale: TestFlight build 57.1", both)
-        self.assertIn("Isotherm: TestFlight build 58.1", both)
-        self.assertLess(both.index("Vale:"), both.index("Isotherm:"))
-
     def test_replaces_the_line_of_the_same_app(self):
-        first = testflight.comment_body("", "isotherm", "uploading", "0.1.12", "58.1", "abc1234")
-        second = testflight.comment_body(first, "isotherm", "ready", "0.1.12", "58.1", "abc1234")
-        self.assertEqual(second.count("Isotherm:"), 1)
+        first = testflight.comment_body("", "vale", "uploading", "0.1.12", "58.1", "abc1234")
+        second = testflight.comment_body(first, "vale", "ready", "0.1.12", "58.1", "abc1234")
+        self.assertEqual(second.count("Vale:"), 1)
         self.assertIn(testflight.STATES["ready"], second)
 
 

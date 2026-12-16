@@ -1,11 +1,8 @@
-# Vale and Isotherm
+# Vale
 
-This repository holds two apps in one Rust workspace.
+Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. You draw the world in the app, on a globe. The design is in `docs/DESIGN.md`.
 
-- Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. You draw the world in the app, on a globe. The design is in `docs/DESIGN.md`.
-- Isotherm is a climate simulator for invented planets, for the same platforms. The design is in `docs/isotherm/DESIGN.md`, and the sources of its climate model are in `docs/isotherm/SCIENCE.md`.
-
-Read the design of the app that a task changes before you plan or write code. The rules below apply to both apps, unless a rule names one app.
+Read the design before you plan or write code.
 
 ## Current phase of Vale
 
@@ -64,72 +61,25 @@ The current phase is phase 0, the iPad test loop and CI. When each PR arrives on
 
 The phase table in `docs/DESIGN.md` gives the order of the work after that. When a phase is done, update this section.
 
-## Current phase of Isotherm
-
-Isotherm is in its phase 0, the specification and the skeleton. The work on Isotherm is paused, and CI does not run the jobs of Isotherm. To test Isotherm on a branch, start the workflow "Test Isotherm" from the Actions tab. The phase table in `docs/isotherm/DESIGN.md` gives the order of the work. The GitHub issues of Isotherm have the label `isotherm`. When a phase is done, update this section.
-
-The app `isotherm-app` opens the world of the last run, at its last view. On the first start, it opens the start screen, which lists the world files with a picture of each globe. On the start screen, "New world…" makes a world from a heightmap image, a Vale project, or the sample world. The Worlds button of a world opens the start screen. On iOS, the worlds are in a local folder and in iCloud Drive. A world opens in one workspace: the section rail and its cards at the left, the globe and the month bar at the center, and the dock with the panels Legend, Layers, Point, and Run at the right. The run capsule at the top starts, pauses, and restarts the run. This command opens the window:
-
-```sh
-cargo run --release -p isotherm-app
-```
-
-This command renders the iPad layout with the Air card and the Run panel open:
-
-```sh
-cargo run --release -p isotherm-app -- --layout pad --section air --panel run --screenshot target/isotherm/pad.png --size 1194x834
-```
-
-This command renders the UI of an iPhone 16 in portrait to a PNG, with its safe area:
-
-```sh
-cargo run --release -p isotherm-app -- --layout pad --screenshot target/isotherm/phone.png --size 393x852 --safe-area 59,0,34,0
-```
-
-This command builds the app and starts it on a connected iPad or iPhone:
-
-```sh
-scripts/isotherm-ipad.sh
-```
-
-A run uses the energy balance of tier 1, and the air, the water cycle, and the clouds of tier 2. The grids from 64 have a free primitive-equation core with column physics. The grid 32 has the preview, a statistical-dynamical air model. The app runs it on the GPU at each grid where the GPU step is faster than the CPU step, and on the CPU elsewhere. A run stops when the climate is stable. This command runs the model for 10 years on the CPU with no window, saves the run to the world file, and prints the yearly means. Add `--engine gpu` to run it on the GPU:
-
-```sh
-cargo run --release -p isotherm-app -- --project world.gpkg --run-years 10
-```
-
-This command runs the Earth preset at the coarse grid of 32, with the preview air model. It prints the checks against observations and the Köppen score. The grids 64, 128, and 256 run the primitive-equation core, which is too slow for CI. Their checks run locally on the GPU before a PR that changes the model. `scripts/isotherm-data/` has the scripts that make the terrain of the preset and the reference values. The section "Testing a change of the model" of `docs/isotherm/DESIGN.md` gives the local runs at 64, 128, and 256 on the GPU, and the warm start:
-
-```sh
-cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-observations --score-koppen
-```
-
-This command runs the checks of the core on the GPU. Run it at 64, 128, and 256 before a PR that changes the model:
-
-```sh
-DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid 128 --engine gpu --run-years 30 --score-observations --score-koppen
-```
-
 ## Rules
 
-- The project is one Rust workspace. Put each crate in `crates/`. Give each crate of Vale and each crate that both apps share a `vale-` prefix, and give each crate of Isotherm an `isotherm-` prefix. A `vale-` crate must not depend on an `isotherm-` crate, except that `isotherm-export` can use `vale-store`. A patched copy of a third-party crate keeps its name and goes in `vendor/`, with a README that lists the change.
+- The project is one Rust workspace. Put each crate in `crates/`. Give each crate a `vale-` prefix. A patched copy of a third-party crate keeps its name and goes in `vendor/`, with a README that lists the change.
 - `vale-labeler` must not depend on any other Vale crate. It takes page-space geometry and returns placed text.
 - The labeling engine is a clean-room design. Use published research and the public Esri documentation only. Do not read or decompile Esri code.
 - You can use public information about other apps, for example a store page or a manual. Do not copy the code, the text, the names, or the art of another app.
-- The climate model of Isotherm comes from published papers and textbooks. Add the equations and the sources of each part to `docs/isotherm/SCIENCE.md`. Do not copy or closely translate code under a license that does not allow `MIT OR Apache-2.0`, for example the GPL code of PlaSim, ExoPlaSim, and Isca. You can use code under a compatible license, such as MIT, BSD, or Apache-2.0, and you must keep its notice. Give each constant a cited source. A paper is the first choice. If the only source is the code of a model, name the model and its version, and mark the constant as tuned in that model.
 - The license is `MIT OR Apache-2.0` for all crates.
 - Do not name a binary `vale`, because a popular prose linter uses that command name.
 - Before you add Vello, Parley, or Krilla as a dependency, make sure of its current release status.
-- Wholesale procedural world generation is a permanent non-goal of both apps. Isotherm has no terrain editor, and Vale is the tool for terrain.
+- Wholesale procedural world generation is a permanent non-goal.
 - All UI is iPad first. Design each screen, panel, and dialog for the iPad layout, with the theme and the widgets of `ui/pad` and with touch-size controls. A feature is not done until its iPad UI is done. The desktop UI follows the desktop mockups in `docs/mockups/desktop` and the section "Desktop layout" of `docs/DESIGN.md`. If no mockup shows a screen, use the patterns of the nearest desktop mockup. Until the app has the desktop layout, a plain desktop version is sufficient.
 - A mockup in `docs/mockups` commits its HTML and its scripts. Do not commit the rendered screens or other pictures that a script or the app can make. The README of the mockup gives the commands that make them.
-- If a change contradicts `docs/DESIGN.md` or `docs/isotherm/DESIGN.md`, update the document in the same change.
+- If a change contradicts `docs/DESIGN.md`, update the document in the same change.
 - The design documents describe the current choices, not fixed rules. If another method or design gives a better result, propose it with the evidence. Do not reject a change, and do not argue against the user, only because a design document says otherwise.
 - Reference files for the demo are updated with `VALE_UPDATE_REFERENCE=1`.
 
 ## Work tracking
 
-- GitHub issues track the work. Issue #1 is the epic for version 1 of Vale, and Isotherm has its own epic. Each phase is an issue, and its tasks are its sub-issues.
+- GitHub issues track the work. Issue #1 is the epic for version 1 of Vale. Each phase is an issue, and its tasks are its sub-issues.
 - Each issue has a list that starts with "This task is done when" or "This phase is done when". That list is the definition of done.
 
 ## Implementing changes
@@ -176,7 +126,7 @@ A feature session keeps its context small on purpose.
 - Use one branch for each issue: `feat/<issue>-slug`, `fix/<issue>-slug`, or `chore/<issue>-slug`.
 - Write `Closes #N` in the PR description. Before you ask for review, make sure that each item of the "done when" list is true.
 - Do not wrap PR and issue bodies. Write one line for each paragraph and each list item, with blank lines between them. GitHub shows a single newline as a line break.
-- Before you push, run these commands for each crate that the change touches, and make sure that all three succeed. Replace `<crate>` with the name of the crate. A crate that the change touches has a changed file. Do not run these commands for a crate that only uses a changed crate, for example `isotherm-app` after a change to `vale-shell`. The smoke job of CI tests that crate.
+- Before you push, run these commands for each crate that the change touches, and make sure that all three succeed. Replace `<crate>` with the name of the crate. A crate that the change touches has a changed file. Do not run these commands for a crate that only uses a changed crate, for example `vale-app` after a change to `vale-shell`. CI tests that crate.
 
   ```sh
   cargo fmt --all --check
@@ -184,11 +134,11 @@ A feature session keeps its context small on purpose.
   cargo test -p <crate>
   ```
 
-- CI gives each app a level from the changed files. If the app changes, CI runs all the jobs of the app. If only a shared crate or a file of the workspace changes, CI runs a smoke job: it builds the app, runs the unit tests of the crates that use the changed crate directly, and builds the app for the iPad simulator. If only documents change, CI runs only the format check. `scripts/ci/levels.py` has the rules.
+- CI gives the app a level from the changed files. If a crate changes, CI runs all the jobs of the app. If only a file of the workspace changes, for example `Cargo.lock`, CI runs a smoke job: it builds the app, and it builds the app for the iPad simulator. If only documents change, CI runs only the format check. `scripts/ci/levels.py` has the rules.
 
 - If a crate has more than one test file, you can run only the test files that cover the change, for example `cargo test -p vale-app --test pad`. Do not run `cargo test --workspace` before a push. The full run is the work of CI.
 
-- The tests have three tiers. The fast tier is the unit tests and the app tests with no harness. The UI tier is the tests with an egui harness and no GPU pixels. The GPU tier is the tests that read pixels from a GPU render. A GPU test has the attribute `#[ignore = "gpu"]`. CI runs the GPU tier of an app on each push to `main` that changes the app. To run it on a branch, start the workflow "Test" for Vale or "Test Isotherm" for Isotherm from the Actions tab. Before a push, run the fast tier and the UI tier with `cargo test -p <crate>`.
+- The tests have three tiers. The fast tier is the unit tests and the app tests with no harness. The UI tier is the tests with an egui harness and no GPU pixels. The GPU tier is the tests that read pixels from a GPU render. A GPU test has the attribute `#[ignore = "gpu"]`. CI runs the GPU tier on each push to `main` that changes the app. To run it on a branch, start the workflow "Test" from the Actions tab. Before a push, run the fast tier and the UI tier with `cargo test -p <crate>`.
 
 - Run only the GPU tests that cover the change, by name. This command runs the GPU tests of `globe.rs` that have `hillshade` in the name:
 
@@ -196,11 +146,7 @@ A feature session keeps its context small on purpose.
   DISPLAY=:99 cargo test -p vale-app --test globe -- --ignored hillshade
   ```
 
-- The development machine has an NVIDIA GeForce GTX 1080. A headless Xorg server runs on display `:99`, and Vulkan finds the GPU only through that display. Set `DISPLAY=:99` for each command that uses the GPU: the GPU tests of Vale and Isotherm, the screenshots, and a model run with `--engine gpu`. Without it, wgpu uses the software renderer llvmpipe, which is slow. The warning `libEGL warning: failed to open /dev/dri/...` is normal. To make sure that a command uses the GPU, run `nvidia-smi` while the command runs, and find the process in its list. This command runs the Earth preset of Isotherm on the GPU:
-
-  ```sh
-  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --run-years 10 --engine gpu --grid 128
-  ```
+- The development machine has an NVIDIA GeForce GTX 1080. A headless Xorg server runs on display `:99`, and Vulkan finds the GPU only through that display. Set `DISPLAY=:99` for each command that uses the GPU: the GPU tests and the screenshots. Without it, wgpu uses the software renderer llvmpipe, which is slow. The warning `libEGL warning: failed to open /dev/dri/...` is normal. To make sure that a command uses the GPU, run `nvidia-smi` while the command runs, and find the process in its list.
 
 - Put a new test that reads GPU pixels in the GPU tier. If a test needs a GPU only for a picture that a person looks at, save the picture with `screenshot::save`. It renders only when the variable `VALE_SCREENSHOTS` is set. A test that only saves pictures or gives times has the prefix `manual_`, and CI skips it.
 
