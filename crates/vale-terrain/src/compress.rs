@@ -196,35 +196,7 @@ impl Compress {
 
     /// The rectangle of each face that holds the texels of the area.
     pub fn rects(&self, map: &Heightmap) -> [Option<TexelRect>; FACES] {
-        let face_size = map.face_size();
-        let g = &self.grid;
-        let (x0, y0) = g.origin;
-        let (x1, y1) = (x0 + g.size.0 as f64 * g.cell, y0 + g.size.1 as f64 * g.cell);
-        let texel = std::f64::consts::FRAC_PI_2 / face_size as f64;
-        let steps = (((x1 - x0).max(y1 - y0) / (64.0 * texel)).ceil() as usize).clamp(12, 256);
-        // A texel near a face edge can be up to two steps from the nearest
-        // sample on its face, as the cube stretches the texels.
-        let step = (x1 - x0).max(y1 - y0) / steps as f64;
-        let reach = (2.0 * step / texel).ceil() as usize + 2;
-        let mut rects: [Option<TexelRect>; FACES] = [None; FACES];
-        for i in 0..=steps {
-            for j in 0..=steps {
-                let a = x0 + (x1 - x0) * i as f64 / steps as f64;
-                let b = y0 + (y1 - y0) * j as f64 / steps as f64;
-                let (face, x, y) = map.texel_of(g.plane.dir_at(a, b));
-                let t = TexelRect {
-                    x0: x.saturating_sub(reach),
-                    y0: y.saturating_sub(reach),
-                    x1: (x + reach + 1).min(face_size),
-                    y1: (y + reach + 1).min(face_size),
-                };
-                rects[face] = Some(match rects[face] {
-                    Some(old) => TexelRect::union(old, t),
-                    None => t,
-                });
-            }
-        }
-        rects
+        self.grid.rects(map)
     }
 }
 
