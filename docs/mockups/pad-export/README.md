@@ -1,8 +1,8 @@
 # Export in the Atlas workspace
 
-These mockups show a proposal for the export command and its options. `export.html` draws the screens into one picture, `screens/export.png`. The pictures in `assets/` come from the app, and the menus, the forms, and the sheets on top of them are HTML.
+These mockups show the export command and its options. `export.html` draws the screens into one picture, `screens/export.png`. The pictures in `assets/` come from the app, and the menus, the forms, and the sheets on top of them are HTML.
 
-1. Now: the export rows at the bottom of the Pages panel.
+1. The export rows at the bottom of the Pages panel.
 2. The world menu with the row "Export…".
 3. The export form with PDF and all pages.
 4. The export form with PNG and one page.

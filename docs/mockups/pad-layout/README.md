@@ -2,7 +2,7 @@
 
 These files show the iPad layout with the top bar, the tool column, and the dock. The screens are 1194 by 834 points, the size of an 11-inch iPad that is horizontal, at a pixel ratio of 2.
 
-`layout.html` draws the chrome in HTML over pictures from the app. The canvas pictures are real output of `vale-app`, and the chrome uses the colors of `ui/pad/theme.rs` and the icon paths of `ui/pad/icons.rs`. The panel rows, the attribute values, and the layer "Height" are sample content.
+`layout.html` draws the chrome in HTML over pictures from the app. The canvas pictures are real output of `vale-app`, and the chrome uses the colors of `crates/vale-shell/src/pad/theme.rs` and the icon paths of `crates/vale-shell/src/pad/icons.rs`. The panel rows, the attribute values, and the layer "Height" are sample content.
 
 The screens leave out the top band of the system. In the app, the bar is below that band.
 

@@ -2,7 +2,7 @@
 
 These files show floating panels for the iPad layout. The panels are panes of one dock on the right edge. A pane can change size and show tabs, and more than one pane can be open at the same time. The screens are 1194 by 834 points at a pixel ratio of 2.
 
-`panels.html` draws the screens in HTML, with the status bar of the system at the top. The globe and the map are pictures from `vale-app` in `../pad-layout/assets`. The chrome uses the colors of `ui/pad/theme.rs`. The rows and the values are sample content.
+`panels.html` draws the screens in HTML, with the status bar of the system at the top. The globe and the map are pictures from `vale-app` in `../pad-layout/assets`. The chrome uses the colors of `crates/vale-shell/src/pad/theme.rs`. The rows and the values are sample content.
 
 ## Screens
 

@@ -1,6 +1,6 @@
 # vale-globe-proto
 
-This crate is a prototype. It tests one design goal of Vale: you paint a heightmap on a globe with a pen, and the brush does not stretch at any place on the sphere. It also answers an open question of the design: is egui good enough for Apple Pencil on iPad?
+This crate is a prototype. It tests one design goal of Vale: you paint a heightmap on a globe with a pen, and the brush does not stretch at any place on the sphere. It also tests Apple Pencil input through egui on iPad.
 
 The heightmap and the brush come from the crate `vale-terrain`. The crate is not published.
 
@@ -93,17 +93,17 @@ The panel "Pen and timing" shows what the app receives from the pen. Do each tes
 | Poles | Press "North pole" and paint dots and strokes over the pole. | The dots are round. Rotate the globe, and they stay round. |
 | Panels | Use each slider and button with a finger. | You hit each control at the first try, and the globe does not move under the panel. |
 
-## What the source code predicts
+## Known results
 
-The app uses eframe 0.36.2 and winit 0.30.13. The code of those two crates gives these predictions. The iPad test tells you if they are correct.
+On iPad, painting is smooth, and pressure and palm rejection work. egui has no pen type. On iPad only Apple Pencil has a force, so the app treats a touch with a force as a pen.
 
-- Pressure works. winit reads the force of Apple Pencil, and egui passes it on.
-- The app can tell the pen from a finger. egui has no pen type, but on iPad only Apple Pencil has a force, so the app treats a touch with a force as a pen.
+winit and egui do not pass on all the pen input of iOS:
+
 - Hover does not work. winit does not ask iOS for hover events.
 - The sample rate is the frame rate of the screen, 60 or 120 per second, and not 240. iOS collects the extra pen samples in each frame (coalesced touches), and winit does not read them.
 - Tilt does not arrive. winit reads the tilt of the pen, and egui drops it.
 
-If hover or the sample rate fails the test, the next step is a small piece of UIKit code below egui. A gesture recognizer on the view of the app can read hover, coalesced touches, and tilt, and it can send them to the canvas. egui then draws only the panels. This prototype does not have that code yet.
+`vale-app` reads hover, the coalesced touches, and the tilt with a gesture recognizer of UIKit. This prototype does not.
 
 ## How the prototype differs from the design
 
