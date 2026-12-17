@@ -295,7 +295,8 @@ impl Feature {
         Feature::with_uuid(Uuid::new_v4(), geometry, attributes)
     }
 
-    pub(crate) fn with_uuid(
+    /// A feature with a given UUID.
+    pub fn with_uuid(
         uuid: Uuid,
         geometry: Geometry,
         attributes: BTreeMap<String, Value>,
