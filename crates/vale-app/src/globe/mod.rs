@@ -4376,6 +4376,11 @@ impl Globe {
         self.zoom_report = None;
     }
 
+    /// True while the stroke test or the ridge test runs.
+    pub fn stroke_testing(&self) -> bool {
+        self.test.is_some()
+    }
+
     /// True while the zoom test runs.
     pub fn zoom_testing(&self) -> bool {
         self.zoom_test.is_some()
