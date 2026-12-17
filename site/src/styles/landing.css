@@ -206,19 +206,24 @@ main {
   background: #0f1113;
   color: #f3f2ee;
 }
+/* The band is frosted: blurred, with a pale haze and a fine grain. */
 .hero .band {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  inset: -48px;
+  width: calc(100% + 96px);
+  height: calc(100% + 96px);
   object-fit: cover;
   object-position: center 40%;
+  filter: blur(22px) saturate(1.35);
 }
 .hero::after {
   content: '';
   position: absolute;
   inset: 0;
-  background: linear-gradient(100deg, rgba(10, 11, 12, 0.92) 0%, rgba(10, 11, 12, 0.72) 42%, rgba(10, 11, 12, 0.1) 75%);
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .07 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"),
+    linear-gradient(100deg, rgba(10, 11, 12, 0.7) 0%, rgba(10, 11, 12, 0.45) 45%, rgba(10, 11, 12, 0.15) 80%),
+    rgba(255, 255, 255, 0.06);
 }
 .hero > :not(.band) {
   position: relative;
@@ -259,18 +264,25 @@ main {
   margin-top: -220px;
   padding: 0 40px 80px;
 }
+/* An iPad Pro 11 in landscape. The display has corners of 18 of its
+   1194 points, and the case is concentric with them. */
 .frame-ipad {
+  container-type: inline-size;
   max-width: 1000px;
   margin: 0 auto;
-  padding: 14px;
-  border-radius: 34px;
-  background: #0b0b0a;
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.08),
-    0 40px 80px -30px rgba(0, 0, 0, 0.6);
 }
-.frame-ipad img {
-  border-radius: 20px;
+.frame-ipad > img.shot {
+  --bezel: 2.1cqw;
+  --screen-r: calc((100cqw - 2 * var(--bezel)) * 18 / 1194);
+  box-sizing: content-box;
+  width: calc(100% - 2 * var(--bezel));
+  padding: var(--bezel);
+  border-radius: calc(var(--screen-r) + var(--bezel));
+  background: #141414;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.07),
+    0 0 0 1px #3a3a3c,
+    0 40px 80px -30px rgba(0, 0, 0, 0.6);
 }
 h1,
 .big {
@@ -587,12 +599,6 @@ h1 em,
 .frame {
   padding: 40px;
   background: var(--sunken);
-}
-.frame img {
-  border-radius: 18px;
-  box-shadow:
-    0 0 0 10px #0b0b0a,
-    0 30px 60px -20px rgba(0, 0, 0, 0.5);
 }
 @media (max-width: 960px) {
   .split {
