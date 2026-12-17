@@ -8,7 +8,7 @@ Inside a layer, the globe draws rule by rule and symbolizer by symbolizer, as a 
 
 The globe and the flat view draw the checked collections of the globe workspace from the bottom of the stack to the top, and each collection in its own order. A layer in two checked collections draws once, at its place in the topmost collection that holds it. A hidden layer and an unchecked collection do not draw. Pick and the Snap panel use the same order. A map frame uses the stack of its map. The water and the ground are at the bottom.
 
-Each layer has an opacity and a blend mode, one of the 12 modes of a raster layer. The defaults are 100 percent and Normal. They are part of the layer style, so a map can change them. Each layer mixes with all that is drawn below it, of every kind. A vector layer draws as one group and then mixes, so two of its features at 50 percent do not get darker where they overlap.
+Each layer has an opacity and a blend mode, one of the 12 modes of a raster layer. The defaults are 100 percent and Normal. They are part of the layer style, so a map can change them. A vector layer mixes with all that is drawn below it. A raster layer or an image layer mixes only with the raster layers and the image layers below it, up to the next vector layer. A vector layer draws as one group and then mixes, so two of its features at 50 percent do not get darker where they overlap.
 
 The labels, the graticule, the outline, and the decorations draw on top.
 

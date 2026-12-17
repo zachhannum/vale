@@ -71,7 +71,9 @@ One stroke, one import, one drag of a control, and one rename are each one undo 
 
 ## Saves and the working copy
 
-When you open a project, the app copies the file into its private storage and edits that working copy. Each edit is in the working copy a short time after it ends.
+The app edits a project in a plain folder in place. For a project in an iCloud Drive folder, the app copies the file into its private storage and edits that working copy. Each edit is in the file or the working copy a short time after it ends.
+
+The open project is in memory. A save that changes the world, a raster record, or a layer writes all the vector layers again, and it writes only the raster tiles that changed. In memory, a feature ID is the index of the feature in its layer, and the UUID is its lasting identity.
 
 The app writes the working copy back as one whole file, in one atomic step, with no action from you: on close, when the app goes to the background, and a short time after a change. The Save command writes it back at once. On Apple platforms, the write uses file coordination, so iCloud Drive sees only complete files. If the app stops before it writes back, the app writes the working copy back at the next start.
 

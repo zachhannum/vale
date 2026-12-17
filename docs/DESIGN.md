@@ -73,30 +73,6 @@ Each topic has its own file in `docs/design/`.
 | `labeling.md` | The labeling engine |
 | `atlas.md` | Maps, pages, map frames, furniture, and export |
 
-## The app and the design
-
-The app differs from the design in these ways.
-
-The app edits a project in a plain folder in place, with no working copy. Only a project in an iCloud Drive folder has the working copy that `design/data-model.md` describes.
-
-1. In the window, GPU Vello draws the maps and the furniture of the atlas from the display list of `vale-render`. With no window, `vello_cpu` draws them, so the headless commands and the tests need no GPU. `vello_cpu` also draws the PNG files, with no tiles.
-2. `vale-store` holds the project in memory. A save that changes the world, a raster record, or a layer writes all the vector layers again, and only the raster tiles that changed. In memory, a feature ID is its index in the layer. With no project file, each raster layer keeps its tiles at the full face size in main memory.
-3. The blend mode of a raster layer or an image layer mixes it only with the raster layers and the image layers below it, up to the next vector layer.
-4. `vale-sphere` clips with one simple method: rotate, unwrap, and clip in a plane. A polygon that covers more than half of the sphere is not supported. A ring closes along the short longitude way. The app does not use `geo` and `rstar`.
-5. `vale-style` has rule-based styles with a solid fill, the stroke types, a marker in five shapes with a solid or hatched fill, an SVG point symbol, and a scatter. Only the size and the rotation of a point symbol and the width of a line can come from an expression.
-6. The map pipeline (query, clip, project, style, label, emit) lives in the library part of `vale-app`, in modules that do not use egui.
-
-The app leaves out these items.
-
-- Undo and redo of changes other than brush strokes when the app has no project file.
-- Blend modes of the vector layers in the PNG and PDF export, regional source extents over a world source, SVG and Shapefile import, and georeferencing with extents or control points.
-- The points, the symbols, and the scatter fills in the flat view of the globe workspace.
-- The rows "From file…" and "From operation" in the menu of the new layers.
-- The toolbox operations other than Polygonize and "Orient lines downhill".
-- Pattern fills, texture fills, hatch fills of polygons, and edge effects.
-- Manual label changes (pin, move, select a candidate, exclude).
-- The overview of the pages, page templates, and SVG export.
-
 ## Risks and open questions
 
 | Risk | Response |

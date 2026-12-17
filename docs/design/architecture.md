@@ -9,7 +9,7 @@
 | Screen rendering | Vello | GPU vector renderer on wgpu. |
 | Text shaping and layout | Parley | Shaping, font fallback, and system fonts. |
 | Page-space geometry | kurbo | Vello, Parley, and Krilla all use it. |
-| World-space geometry | i_overlay, and rstar for the spatial index | Polygon booleans and an R-tree. |
+| World-space geometry | i_overlay | Polygon booleans. |
 | PDF export | Krilla | Text stays text, and vectors stay vectors. |
 | SVG export | Own writer over the display list | The display list is small. |
 | Raster export | `vello_cpu`, the CPU renderer of the Vello project | Same display list, no GPU. |
@@ -24,7 +24,7 @@
 
 GDAL is not in version 1. Pure-Rust readers cover the usual fantasy map sources, and GDAL is hard to package on all platforms. It can come later behind the import interface.
 
-The renderer writes a display list (a flat list of paths, glyph runs, and images in page coordinates), and each output backend reads it. Screen and print output stay identical, and Vello or Krilla can change with no change to the map pipeline.
+The renderer writes a display list (a flat list of paths, glyph runs, and images in page coordinates), and each output backend reads it. Screen and print output stay identical, and Vello or Krilla can change with no change to the map pipeline. In the window, Vello draws the list on the GPU. With no window, `vello_cpu` draws it, so the headless commands and the tests need no GPU. The PNG export draws each page in one pass with `vello_cpu`.
 
 In the Atlas workspace, a map frame keeps its display lists in page points, and the screen draws them as cached tiles. A move of the page does not rebuild the lists.
 
@@ -60,18 +60,20 @@ Data moves from left to right. The terrain crate writes the heightmap to the sto
 | globe | Globe renderer, navigation, and flat view. The app gives it the layers and their looks. |
 | shell | Pad theme, touch widgets, working copy, resume file, and iOS lifecycle |
 | gpu-time | GPU time of render passes for the performance trace |
-| app | egui shell, tools, panels |
+| app | egui shell, tools, panels, and the map pipeline |
 
 Each crate name has the prefix `vale-`, for example `vale-labeler`. The plain name `vale` is taken on crates.io. The binary of the app crate is `vale-app`. The crate `vale-labeler-demo` is the command-line demo of the labeler, and it is not published.
 
 Each map frame runs the same pipeline, on screen and at export.
 
 1. Query. The store returns the features of the visible layers that intersect the extent of the frame.
-2. Resample and clip. The sphere crate adds points along each line so that it curves correctly, and it cuts geometry at the edge of the projection.
+2. Resample and clip. The sphere crate adds points along each line so that it curves correctly, and it cuts geometry at the edge of the projection. It rotates, unwraps, and clips in a plane. A ring closes along the short way in longitude, and a polygon that covers more than half of the sphere is not supported.
 3. Project. PROJ converts longitude and latitude to page coordinates.
 4. Style. The rules turn each feature into symbols.
 5. Label. The labeler places text against the projected geometry and the symbols.
 6. Emit. The render crate writes the display list.
 7. Output. One backend draws the list to the screen, a PDF, an SVG, or a raster file.
+
+The pipeline is in the library part of `vale-app`, in modules that do not use egui.
 
 Labeling runs after projection, so the engine never sees longitude and latitude. That rule keeps the library usable for real-world maps too.

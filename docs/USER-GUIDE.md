@@ -106,7 +106,9 @@ The start screen keeps each world in a project file in the data folder of the sy
 ## What the app leaves out
 
 - With GeoJSON files and no `--project`, undo and redo are for brush strokes only, and the session ends when the window closes.
-- Regional source extents over a world source, and SVG and Shapefile import.
+- Regional source extents over a world source, SVG and Shapefile import, georeferencing with extents or control points, and the rows "From file…" and "From operation" in the menu of the new layers.
+- Blend modes of the vector layers in the PNG and PDF export.
+- A polygon that covers more than half of the sphere.
 - The points, the symbols, and the scatter fills in the flat view of the globe workspace.
 - Pattern fills, texture fills, hatch fills, and edge effects. In the style editor, only the size and the rotation of a point symbol can come from a field, and only the width of a stroke can come from an expression.
 - Manual label changes.
