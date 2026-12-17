@@ -52,6 +52,8 @@ The first start opens on a start screen that lists the projects, each with a pic
 
 The projects are the project files in the projects folders: a local folder, and "iCloud Drive > Vale" on iPad and on a Mac with iCloud Drive. A project moves between a Mac and an iPad with no export. The desktop app also opens a project file from another folder. The name of a project is the name of its world, and a rename does not change the name of the file.
 
+The project file is in format 1. Each change to its schema increments the format, and the app migrates a file of an older format after it copies the file. The app does not open a file of a newer format or of a development build before format 1. The details are in `design/data-model.md`.
+
 ## Design files
 
 Each topic has its own file in `docs/design/`.

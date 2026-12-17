@@ -106,6 +106,16 @@ A feature session keeps its context small on purpose.
 - Do not read an unrelated crate "to be safe".
 - After the tests pass and a commit lands, compact the session. Do not wait for an automatic compaction in the middle of a task.
 
+## Schema changes
+
+The project file is in format 1. `FORMAT_VERSION` and the migration steps are in `crates/vale-store/src/gpkg.rs`, and `docs/design/data-model.md` describes the format.
+
+- One function, `create_schema`, makes the schema of a new file. A change to the schema changes `create_schema`.
+- Each change to the schema on `main` adds one migration step and increments `FORMAT_VERSION`. A PR adds one step for its final schema, and no step for its intermediate states.
+- Do not change a migration step after it is on `main`.
+- A PR that increments the format adds the fixture project of the new format. Make it with `VALE_WRITE_FIXTURE=1 cargo test -p vale-store --test fixtures -- --ignored manual_write_fixture`. During the work on a branch, remove the fixture of the new format and make it again after each change to the schema.
+- Do not change or remove a fixture of a format that is on `main`. CI fails such a PR.
+
 ## Pull requests
 
 - Before you start a task, pull the latest `main` (`git fetch origin main`), and start the branch from it. Before you push, rebase the branch on `origin/main`.
