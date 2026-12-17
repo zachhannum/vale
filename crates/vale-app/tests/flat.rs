@@ -44,8 +44,13 @@ fn one_gpu_test() -> std::sync::MutexGuard<'static, ()> {
 /// A harness with the wgpu renderer, the flat view, and the brush tool. The
 /// preview is greyscale, so higher ground is lighter.
 fn flat_harness() -> App {
+    flat_harness_sized(256)
+}
+
+/// A harness as `flat_harness` with a height layer of `face_size`.
+fn flat_harness_sized(face_size: usize) -> App {
     let mut state = state();
-    state.globe.set_face_size(256);
+    state.globe.set_face_size(face_size);
     add_height(&mut state);
     state.globe.world_view = WorldView::Flat;
     state.globe.tool = Tool::Brush;
@@ -777,8 +782,8 @@ fn assert_flat_coasts(ground: fn(f64) -> f64, name: &str) {
     let corner = (1.0f64 / 3.0).sqrt().asin().to_degrees();
     for (place, lon, lat) in [("face edge", 45.0, 0.0), ("cube corner", 45.0, corner)] {
         let z = lat.to_radians().sin();
-        let mut h = flat_harness();
-        lines::measured_scene(&mut h, 64, move |d| ground(d[2] - z));
+        let mut h = flat_harness_sized(64);
+        lines::measured_scene(&mut h, move |d| ground(d[2] - z));
         for zoom in [1.0, 4.0, 15.0, 40.0, vale_app::globe::flat::ZOOM_MAX] {
             let globe = &mut h.state_mut().globe;
             globe.flat = FlatView::new(spec(ProjectionKind::Equirectangular, 0.0, 0.0));
@@ -821,8 +826,8 @@ fn a_band_edge_stays_on_its_place_at_the_highest_zoom() {
     let _gpu = one_gpu_test();
     let (lon, lat) = (45.5f64, 45.5f64);
     let z = lat.to_radians().sin();
-    let mut h = flat_harness();
-    lines::measured_scene(&mut h, 1024, move |d| lines::steep_slope(d[2] - z));
+    let mut h = flat_harness_sized(1024);
+    lines::measured_scene(&mut h, move |d| lines::steep_slope(d[2] - z));
     lines::set_coast_line(&mut h, false);
     let globe = &mut h.state_mut().globe;
     globe.flat = FlatView::new(spec(ProjectionKind::Equirectangular, 0.0, 0.0));

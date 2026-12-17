@@ -8737,11 +8737,10 @@ fn line_globe(
     height: impl Fn(f64) -> f64,
 ) -> Harness<'static, AppState> {
     const N: usize = 64;
-    let mut h = gpu_harness_on(render_state);
+    let mut h = gpu_harness_of(render_state, 1.0, N);
     show_as(h.state_mut(), display);
     hide_rivers(h.state_mut());
     let globe = &mut h.state_mut().globe;
-    globe.set_face_size(N);
     globe.preview.graticule = false;
     measure_stops(&mut globe.map.bands, colors);
     set_heights(&mut globe.map, |d| {
@@ -8993,7 +8992,7 @@ fn a_change_of_a_stop_line_shows_in_the_same_frame() {
     let lined = frame(&mut h);
     set_coast_line(&mut h, false);
     let plain = frame(&mut h);
-    assert!(plain > lined + 100, "{plain} {lined}");
+    assert!(u16::from(plain) > u16::from(lined) + 100, "{plain} {lined}");
     set_coast_line(&mut h, true);
     assert_eq!(frame(&mut h), lined);
 }
@@ -10305,8 +10304,8 @@ fn assert_globe_coasts(ground: fn(f64) -> f64, name: &str) {
     for scale in [1.0, 2.0] {
         for (place, lon, lat) in COAST_PLACES {
             let z = lat.to_radians().sin();
-            let mut h = gpu_harness_at(render_state(), scale);
-            lines::measured_scene(&mut h, 64, move |d| ground(d[2] - z));
+            let mut h = gpu_harness_of(render_state(), scale, 64);
+            lines::measured_scene(&mut h, move |d| ground(d[2] - z));
             for zoom in ZOOMS {
                 let globe = &mut h.state_mut().globe;
                 globe.view = GlobeView::centered(lon, lat);
@@ -10348,8 +10347,8 @@ fn a_band_edge_stays_on_its_place_at_the_highest_zoom() {
     let _gpu = one_gpu_test();
     let (lon, lat) = (37.3f64, 52.1f64);
     let z = lat.to_radians().sin();
-    let mut h = gpu_harness_at(render_state(), 2.0);
-    lines::measured_scene(&mut h, 1024, move |d| lines::steep_slope(d[2] - z));
+    let mut h = gpu_harness_of(render_state(), 2.0, 1024);
+    lines::measured_scene(&mut h, move |d| lines::steep_slope(d[2] - z));
     set_coast_line(&mut h, false);
     let globe = &mut h.state_mut().globe;
     globe.view = GlobeView::centered(lon, lat);
