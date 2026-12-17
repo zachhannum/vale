@@ -134,9 +134,22 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
         </div>
       </section>
 
+      <section class="sec" id="atlas">
+        <div class="sec-head">
+          <span>04 / Atlas</span>
+        </div>
+        <div class="split">
+          <div>
+            <h2 class="big">Atlas</h2>
+            <p class="lede">Lay out map frames on pages. Each frame has its own projection, scale, and style.</p>
+          </div>
+          <div class="frame"><div class="frame-ipad"><Shot name="atlas" alt="An atlas page with a map frame in Vale on the iPad." /></div></div>
+        </div>
+      </section>
+
       <section class="sec" id="spec">
         <div class="sec-head">
-          <span>04 / Specs</span>
+          <span>05 / Specs</span>
         </div>
         <dl class="spec">
           {spec.map(([k, v]) => (
@@ -150,7 +163,7 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
 
       <section class="sec" id="docs">
         <div class="sec-head">
-          <span>05 / Docs</span>
+          <span>06 / Docs</span>
         </div>
         <div class="index">
           {sections.map(([title, text, path], i) => (

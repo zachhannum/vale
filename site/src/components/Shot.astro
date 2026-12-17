@@ -13,7 +13,7 @@ interface Props {
 const { name, alt, class: className } = Astro.props;
 
 /** The device pixels of each picture for one point. */
-const DENSITY = 1;
+const DENSITY = 2;
 
 const pictures = import.meta.glob<{ default: ImageMetadata }>('../shots/*.png', { eager: true });
 const found = pictures[`../shots/${name}.png`];
