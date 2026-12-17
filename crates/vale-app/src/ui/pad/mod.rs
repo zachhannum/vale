@@ -1731,7 +1731,7 @@ pub(crate) fn strip_controls(
                 number.horizontal_bare(ui, controls, width)
             }
             Slide::Column(track) if track > 0.0 => {
-                number.vertical(ui, controls, track + geometry::SLIDER_TEXT)
+                number.vertical(ui, controls, track + geometry::slider_text())
             }
             Slide::Column(_) => None,
             Slide::Bare(track, space) => number.vertical_bare(ui, controls, track + space, space),

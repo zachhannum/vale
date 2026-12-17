@@ -674,3 +674,18 @@ fn the_lists_of_the_rail_have_the_items_of_a_desktop_menu() {
     assert_eq!(add.left() - flyout.left(), MENU_PAD);
     crate::screenshot::save(&mut h, "desk-polygon-mode-hover");
 }
+
+#[test]
+fn the_value_and_the_name_of_a_rail_slider_have_room() {
+    const STRIP_SIZE: &str = "Strip size";
+    use vale_app::ui::pad::geometry::DESK_SLIDER_TEXT;
+    let mut s = state();
+    s.add_height();
+    s.globe.tool = Tool::Brush;
+    s.globe.brush.mode = Mode::Mountains;
+    let mut h = desk_with(s, WINDOW);
+    h.run_steps(2);
+    let slider = cell(&h, STRIP_SIZE);
+    assert_eq!(slider.height(), 96.0 + DESK_SLIDER_TEXT);
+    crate::screenshot::save(&mut h, "desk-rail-sliders");
+}
