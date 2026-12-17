@@ -50,6 +50,8 @@ The app has one main workflow with four steps, and every design choice serves it
 
 The first start opens on a start screen that lists the projects, each with a picture of its globe, its name, and the date of its last change. A later start opens the project of the last run at its last view. From the start screen you make a new world, open, rename, copy, and delete a project. On the desktop, the File menu has the same actions and a list of the recent projects.
 
+On the desktop, the panels are in docks at the edges of the window, as in Photoshop. You can drag the edge of a dock to set its width, drag the line between two panels to set their heights, fold a panel to its header, and close a panel. The Panels menu opens a closed panel again. During the drag of a panel, the panel follows the pointer at its full size, and only the target under the pointer shows: an accent line where the panel will dock, or an accent outline around the group that it will join. The details are in `design/desktop.md`.
+
 The projects are the project files in the projects folders: a local folder, and "iCloud Drive > Vale" on iPad and on a Mac with iCloud Drive. A project moves between a Mac and an iPad with no export. The desktop app also opens a project file from another folder. The name of a project is the name of its world, and a rename does not change the name of the file.
 
 The project file is in format 1. Each change to its schema increments the format, and the app migrates a file of an older format after it copies the file. The app does not open a file of a newer format or of a development build before format 1. The details are in `design/data-model.md`.
