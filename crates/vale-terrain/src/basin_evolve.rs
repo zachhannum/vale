@@ -352,7 +352,8 @@ impl Sediment {
 /// capacity is C = dt·K·A^m · Σ w/L·(h − h_r) · A, the stream power times
 /// the drop to the receivers times the water, so a graded channel carries
 /// the erosion of its upstream area. A cell with more load than C keeps the
-/// part g·dt/T of the excess, where T is the time of the run. A channel cell
+/// part g of the excess. The load and the capacity are amounts of one step.
+/// A slope cell keeps its part, up to `slope_room`. A channel cell
 /// spreads its deposit over the floor of its valley, up to the fill level of
 /// the Deposit mode, and passes on the part that does not fit. A river cell
 /// does the same, so its bed rises, but not above the river cell upstream.
@@ -369,7 +370,7 @@ fn deposit(
     sediment: &mut Sediment,
     levels: &mut [f64],
 ) -> f64 {
-    let keep = run.deposition / run.steps as f64;
+    let keep = run.deposition;
     sediment.load.fill(0.0);
     sediment.raised.fill(0.0);
     let mut left = 0.0;
@@ -402,9 +403,12 @@ fn deposit(
                         area, inside, &valley, routing, fixed, river, i, kept, sediment, levels,
                     );
                 } else if !fixed[i] {
-                    levels[i] += kept / a;
-                    sediment.deposits[i] += kept / a;
-                    out -= kept;
+                    let rise = (kept / a).min(slope_room(area, routing, lake, levels, i));
+                    if rise > 0.0 {
+                        levels[i] += rise;
+                        sediment.deposits[i] += rise;
+                        out -= rise * a;
+                    }
                 }
             }
         }
@@ -417,6 +421,27 @@ fn deposit(
         }
     }
     left
+}
+
+/// How far slope cell `i` can rise with its deposit: up to the lowest cell
+/// that drains to it, so it does not rise above the slope that feeds it, and
+/// in a lake up to the rim of the lake. A cell that no cell drains to has no
+/// room.
+fn slope_room(area: &Area, routing: &Routing, lake: &[bool], levels: &[f64], i: usize) -> f64 {
+    let mut top = if lake[i] { routing.filled[i] } else { f64::MAX };
+    let mut donors = false;
+    for &j in area.window.neighbors(i).iter().filter(|&&j| j != NONE) {
+        let j = j as usize;
+        if routing.links(j).iter().any(|link| link.to as usize == i) {
+            top = top.min(levels[j]);
+            donors = true;
+        }
+    }
+    if donors {
+        (top - levels[i]).max(0.0)
+    } else {
+        0.0
+    }
 }
 
 /// Spreads the deposit `volume` of channel cell `i` over the floor of its
@@ -975,8 +1000,18 @@ mod tests {
     /// no uplift, no diffusion, and no ceiling, and the sediment that
     /// leaves.
     fn deposit(scene: &Scene, g: f64, steps: usize) -> (Vec<f64>, f64) {
+        deposit_with(scene, g, steps, None)
+    }
+
+    fn deposit_with(
+        scene: &Scene,
+        g: f64,
+        steps: usize,
+        channel_scale: Option<&[f64]>,
+    ) -> (Vec<f64>, f64) {
         let none = vec![0.0; N * N];
         let mut run = scene.evolution();
+        run.channel_scale = channel_scale;
         run.uplift = &none;
         run.erodibility = 0.5;
         run.hill_erodibility = 0.2;
@@ -1047,6 +1082,59 @@ mod tests {
             }
         }
         assert!(spread_some);
+    }
+
+    #[test]
+    fn a_slope_deposit_stays_below_the_slope_above_it() {
+        let mut scene = Scene::new(N);
+        scene.levels[16 * N + 6] = -10.0;
+        let routing = scene.route(8.0);
+        let lake: Vec<bool> = (0..N * N)
+            .map(|i| routing.filled[i] > scene.levels[i])
+            .collect();
+        let mut room = 0;
+        for i in (0..N * N).filter(|&i| routing.is_routed(i) && !routing.channel[i]) {
+            let top =
+                scene.levels[i] + slope_room(&scene.area(), &routing, &lake, &scene.levels, i);
+            for &j in scene.window.neighbors(i).iter().filter(|&&j| j != NONE) {
+                if routing.links(j as usize).iter().any(|l| l.to as usize == i) {
+                    assert!(top <= scene.levels[j as usize].max(scene.levels[i]) + 1e-9);
+                }
+            }
+            if lake[i] {
+                assert!(top <= routing.filled[i].max(scene.levels[i]) + 1e-9);
+            }
+            room += usize::from(top > scene.levels[i]);
+        }
+        assert!(room > 0);
+    }
+
+    #[test]
+    fn a_deposit_makes_no_knob() {
+        let scene = Scene::new(N);
+        let knobs = |levels: &[f64]| -> Vec<usize> {
+            (0..N * N)
+                .filter(|&i| scene.inside[i])
+                .filter(|&i| {
+                    let near = scene.window.neighbors(i);
+                    let near = near.iter().filter(|&&j| j != NONE);
+                    near.map(|&j| levels[j as usize]).all(|l| l < levels[i])
+                })
+                .collect()
+        };
+        // Some cells need far more water to be a channel, so a channel can
+        // drain into a slope cell.
+        let scale: Vec<f64> = (0..N * N)
+            .map(|i| if i % 3 == 0 { 1000.0 } else { 1.0 })
+            .collect();
+        for steps in [1, 10] {
+            let (plain, _) = deposit_with(&scene, 0.0, steps, Some(&scale));
+            let (levels, _) = deposit_with(&scene, 1.0, steps, Some(&scale));
+            let before = knobs(&plain);
+            for i in knobs(&levels) {
+                assert!(before.contains(&i), "the deposit makes a knob at cell {i}");
+            }
+        }
     }
 
     #[test]
