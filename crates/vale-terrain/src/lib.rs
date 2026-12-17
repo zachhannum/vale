@@ -30,18 +30,17 @@ mod line_field;
 mod margin;
 pub mod math;
 mod mountains;
+mod patch;
 mod plateau;
 mod polygonize;
 #[cfg(feature = "gpu")]
 mod pyramid;
 mod rain;
 mod range;
-mod realism;
 mod reduce;
 mod ridge;
 mod route;
 mod scarp;
-mod scarp_profile;
 mod seamount;
 mod smooth;
 mod swatch;
@@ -108,6 +107,7 @@ pub use margin::{
     FIELD_CELLS, FIELD_FLOATS, Margin, MarginField, MarginInputs, MarginPlan, MarginStroke,
     SHELF_DEPTH_RANGE, erode_margin, margin_window,
 };
+pub use patch::Patch;
 pub use plateau::{
     PLATEAU_AGE_MYR, PLATEAU_FIELD_CELLS, PLATEAU_FLOATS, PLATEAU_HEADER, PLATEAU_HEIGHT_M,
     PLATEAU_HEIGHT_RANGE, Plateau, PlateauPlan, PlateauStroke, plateau_floor, plateau_top_m,
@@ -116,11 +116,6 @@ pub use polygonize::{BandRings, Contours, Trace, polygonize};
 #[cfg(feature = "gpu")]
 pub use pyramid::{FIELD_WGSL, GpuPyramid, PyramidPipelines, pyramid_layout};
 pub use rain::Rain;
-pub use realism::{
-    ALEUTIAN_TRENCH, ATLANTIC_RIDGE, EPR_RIDGE, HAWAII, JAPAN_SEA_MARGIN, MANIHIKI, MARIANA_ARC,
-    MARIANA_REMNANT, MIN_WAVELENGTH_CELLS, PACIFIC_FLANK, Patch, Realism, Reference,
-    SLOPE_BINS_DEG, US_EAST_MARGIN, WEDGE_HALF_WIDTH, realism,
-};
 pub use reduce::{reduced_bytes, reduced_cap, reduced_face_size, reduction_factor};
 pub use ridge::{
     HILL_LENGTH_RANGE, HILL_WARP_RANGE, MAX_RIDGE_GUIDES, MAX_RIDGE_RADIUS, Ridge, RidgeLine,
@@ -130,10 +125,6 @@ pub use route::{MAX_GRADE, RouteSpec, fit_route, is_water};
 pub use scarp::{
     SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, Scarp,
     ScarpPlan, ScarpStroke,
-};
-pub use scarp_profile::{
-    MANIHIKI_SCARP, PROFILE_HALF_KM, PROFILE_STEP_KM, SHAPE_SAMPLES, SMOOTHSTEP_10_90,
-    ScarpProfile, ScarpReference, median, scarp_profile,
 };
 pub use seamount::{
     FABRIC_COHERENCE, PLAN_VOLCANOES, SeaFloor, SeamountPlan, SeamountStroke, Seamounts,
