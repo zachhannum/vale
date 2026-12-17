@@ -93,6 +93,10 @@ impl eframe::App for ValeApp {
             state.pad.camera = regions.camera;
             state.pad.fold = regions.fold;
         }
+        #[cfg(target_os = "macos")]
+        {
+            state.reduce_motion = crate::ui::desk::platform_mac::reduce_motion();
+        }
         #[cfg(target_os = "ios")]
         {
             state.reduce_motion = objc2_ui_kit::UIAccessibilityIsReduceMotionEnabled();

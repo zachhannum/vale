@@ -110,8 +110,14 @@ impl DeskState {
         let has = |side| !model.shown(side, &show).is_empty();
         geometry::Input {
             screen,
-            left_open: self.docks.left_open && has(docks::Side::Left),
-            right_open: self.docks.right_open && has(docks::Side::Right),
+            left: geometry::DockIn {
+                width: self.docks.left_width,
+                shown: self.docks.shown[0],
+            },
+            right: geometry::DockIn {
+                width: self.docks.right_width,
+                shown: self.docks.shown[1],
+            },
             bottom: has(docks::Side::Bottom).then_some(self.table.height),
         }
     }
@@ -125,6 +131,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     table_dock::sync(state);
     let atlas = state.workspace == Workspace::Atlas;
     state.desk.docks.sync_workspace(atlas);
+    docks::animate(&ctx, state);
     let rects = geometry::layout(&state.desk.layout_input(screen, docks::show(state)));
     apply(state);
     vale_shell::pad::widgets::set_backdrop(&ctx, state.globe.backdrop());
@@ -148,6 +155,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         }
     };
     docks::draw(&ctx, state, &rects);
+    docks::edges(&ctx, state, &rects);
     panels::overlays(&ctx, state, &rects);
     let rail_room = rail::room(state.desk.rail.edge, &rects);
     part(&ctx, "desk_rail", rail_room, |ui| {

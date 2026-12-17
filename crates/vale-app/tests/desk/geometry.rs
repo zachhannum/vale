@@ -9,10 +9,8 @@ fn window() -> Rect {
 
 fn input(bottom: Option<f32>) -> Input {
     Input {
-        screen: window(),
-        left_open: true,
-        right_open: true,
         bottom,
+        ..Input::new(window())
     }
 }
 
@@ -90,14 +88,32 @@ fn the_bottom_dock_lies_between_the_side_docks() {
 #[test]
 fn closed_docks_free_the_canvas() {
     let r = layout(&Input {
-        screen: window(),
-        left_open: false,
-        right_open: false,
-        bottom: None,
+        left: DockIn::closed(LEFT_DOCK),
+        right: DockIn::closed(RIGHT_DOCK),
+        ..Input::new(window())
     });
     assert!(r.left_dock.is_none() && r.right_dock.is_none());
     assert_eq!(
         r.free,
         Rect::from_min_max(pos2(6.0, 40.0), pos2(1434.0, 900.0))
     );
+}
+
+#[test]
+fn a_dock_has_its_width_and_slides_out_past_the_edge() {
+    let r = layout(&Input {
+        left: DockIn::open(400.0),
+        right: DockIn {
+            width: 300.0,
+            shown: 0.5,
+        },
+        ..Input::new(window())
+    });
+    let left = r.left_dock.unwrap();
+    assert_eq!(left.width(), 400.0);
+    assert_eq!(r.free.left(), left.right() + MARGIN);
+    let right = r.right_dock.unwrap();
+    assert_eq!(right.width(), 300.0);
+    assert_eq!(right.right(), 1440.0 - MARGIN + 153.0);
+    assert_eq!(r.free.right(), right.left() - MARGIN);
 }

@@ -11,9 +11,9 @@ pub const TITLE_BAR: f32 = 40.0;
 /// The gap between a dock, the rail, or the view control and the window edge
 /// or another of them.
 pub const MARGIN: f32 = 6.0;
-/// The width of the left dock.
+/// The default width of the left dock.
 pub const LEFT_DOCK: f32 = 280.0;
-/// The width of the right dock.
+/// The default width of the right dock.
 pub const RIGHT_DOCK: f32 = 300.0;
 /// The width of the rail.
 pub const RAIL: f32 = 40.0;
@@ -31,15 +31,47 @@ pub const GROUP_RADIUS: f32 = SURFACE_RADIUS - GROUP_INSET;
 /// The height of the track of a slider.
 pub const SLIDER_TRACK: f32 = 22.0;
 
+/// A side dock in the input of [`layout`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct DockIn {
+    pub width: f32,
+    /// The part of the dock inside the window: 0 when the dock is closed, 1
+    /// when it is open, and between them while it slides.
+    pub shown: f32,
+}
+
+impl DockIn {
+    pub const fn open(width: f32) -> DockIn {
+        DockIn { width, shown: 1.0 }
+    }
+
+    pub const fn closed(width: f32) -> DockIn {
+        DockIn { width, shown: 0.0 }
+    }
+}
+
 /// The input of [`layout`].
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Input {
     /// The rectangle of the window.
     pub screen: Rect,
-    pub left_open: bool,
-    pub right_open: bool,
+    pub left: DockIn,
+    pub right: DockIn,
     /// The height of the bottom dock, if it is open.
     pub bottom: Option<f32>,
+}
+
+impl Input {
+    /// The input of a window with both side docks open at their default
+    /// widths, and no bottom dock.
+    pub const fn new(screen: Rect) -> Input {
+        Input {
+            screen,
+            left: DockIn::open(LEFT_DOCK),
+            right: DockIn::open(RIGHT_DOCK),
+            bottom: None,
+        }
+    }
 }
 
 /// The places of the parts of the desktop layout.
@@ -66,13 +98,15 @@ pub fn layout(input: &Input) -> Rects {
     let s = input.screen;
     let top = s.top() + TITLE_BAR;
     let bottom = s.bottom() - MARGIN;
-    let left_dock = input.left_open.then(|| {
-        let x = s.left() + MARGIN;
-        Rect::from_min_max(pos2(x, top), pos2(x + LEFT_DOCK, bottom))
+    // A sliding dock moves out past the edge of the window.
+    let out = |d: DockIn| (1.0 - d.shown.clamp(0.0, 1.0)) * (d.width + MARGIN);
+    let left_dock = (input.left.shown > 0.0).then(|| {
+        let x = s.left() + MARGIN - out(input.left);
+        Rect::from_min_max(pos2(x, top), pos2(x + input.left.width, bottom))
     });
-    let right_dock = input.right_open.then(|| {
-        let x = s.right() - MARGIN;
-        Rect::from_min_max(pos2(x - RIGHT_DOCK, top), pos2(x, bottom))
+    let right_dock = (input.right.shown > 0.0).then(|| {
+        let x = s.right() - MARGIN + out(input.right);
+        Rect::from_min_max(pos2(x - input.right.width, top), pos2(x, bottom))
     });
     let left = left_dock.map_or(s.left(), |r| r.right()) + MARGIN;
     let right = (right_dock.map_or(s.right(), |r| r.left()) - MARGIN).max(left);
