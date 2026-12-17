@@ -165,6 +165,58 @@ class AddToGroup(unittest.TestCase):
         self.assertEqual(posts[1].kwargs["body"]["data"]["relationships"]["build"]["data"]["id"], "b1")
 
 
+def _page(*states):
+    data, included = [], []
+    for n, state in enumerate(states):
+        data.append({"id": f"b{n}", "attributes": {"version": str(2300 - n)}, "relationships": {"buildBetaDetail": {"data": {"id": f"d{n}"}}}})
+        included.append({"type": "buildBetaDetails", "id": f"d{n}", "attributes": {"externalBuildState": state}})
+    return {"data": data, "included": included}
+
+
+class InReview(unittest.TestCase):
+    def test_finds_a_build_that_waits_or_is_in_review(self):
+        self.assertEqual(testflight.in_review(_page("READY_FOR_BETA_SUBMISSION", "WAITING_FOR_BETA_REVIEW")), "2299")
+        self.assertEqual(testflight.in_review(_page("IN_BETA_REVIEW")), "2300")
+
+    def test_no_build_in_review(self):
+        self.assertIsNone(testflight.in_review(_page("IN_BETA_TESTING", "BETA_APPROVED", "BETA_REJECTED")))
+        self.assertIsNone(testflight.in_review({"data": []}))
+
+
+class HoldDuringReview(unittest.TestCase):
+    def args(self, hold):
+        return mock.Mock(bundle_id="id", notes_file="", daily=True, sha="abc1234def", pr="", version="0.2.0", build="2301",
+                         external=True, group="Dailies", exclude_group="", hold_during_review=hold, timeout=1, interval=0)
+
+    def run_notes(self, hold, review):
+        with (
+            mock.patch("testflight.Connect"),
+            mock.patch("testflight.app_id", return_value="app"),
+            mock.patch("testflight.find_build", return_value={"id": "b1", "attributes": {"processingState": "VALID"}}),
+            mock.patch("testflight.set_notes"),
+            mock.patch("testflight.build_in_review", return_value=review),
+            mock.patch("testflight.add_to_group") as add,
+            mock.patch("testflight.write_output") as output,
+        ):
+            testflight.notes(self.args(hold))
+        return add, output
+
+    def test_holds_the_build_while_another_is_in_review(self):
+        add, output = self.run_notes(True, "2233")
+        add.assert_not_called()
+        output.assert_called_once_with("state", "held")
+
+    def test_adds_the_build_when_no_build_is_in_review(self):
+        add, output = self.run_notes(True, None)
+        add.assert_called_once()
+        output.assert_called_once_with("state", "ready")
+
+    def test_a_release_build_is_not_held(self):
+        add, output = self.run_notes(False, "2233")
+        add.assert_called_once()
+        output.assert_called_once_with("state", "ready")
+
+
 class BetaState(unittest.TestCase):
     def test_an_approved_build_is_available(self):
         self.assertEqual(testflight.beta_state(["WAITING_FOR_BETA_REVIEW", "IN_BETA_TESTING"]), "available")

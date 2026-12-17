@@ -8,7 +8,8 @@ Usage:
   testflight.py next-build --bundle-id ID
   testflight.py comment --app APP --state STATE --version V --build B --sha SHA --pr N
   testflight.py notes --bundle-id ID --version V --build B --sha SHA [--pr N]
-                      [--notes-file FILE | --daily] [--external [--group NAME] [--exclude-group NAME]]
+                      [--notes-file FILE | --daily] [--external [--group NAME] [--exclude-group NAME]
+                      [--hold-during-review]]
   testflight.py expire --bundle-id ID --version V
   testflight.py beta-state --bundle-id ID --version V [--group NAME] [--exclude-group NAME]
   testflight.py release-notes --tag vX.Y.Z [--testflight]
@@ -306,6 +307,34 @@ def beta_state(states):
     return "waiting" if states else "none"
 
 
+# The external build states of a build that waits for Beta App Review or is in review.
+REVIEW_STATES = {"WAITING_FOR_BETA_REVIEW", "IN_BETA_REVIEW"}
+
+
+def build_in_review(connect, app):
+    """Returns the build number of a recent build of the app that waits for Beta App Review or is in review, or None."""
+    query = {
+        "filter[app]": app,
+        "sort": "-uploadedDate",
+        "include": "buildBetaDetail",
+        "fields[builds]": "version,buildBetaDetail",
+        "fields[buildBetaDetails]": "externalBuildState",
+        "limit": 50,
+    }
+    page = connect.request("GET", "/v1/builds", query)
+    return in_review(page)
+
+
+def in_review(page):
+    """Returns the build number of a build in the page that waits for Beta App Review or is in review, or None."""
+    states = {i["id"]: i["attributes"].get("externalBuildState") for i in page.get("included", []) if i["type"] == "buildBetaDetails"}
+    for build in page["data"]:
+        detail = ((build.get("relationships") or {}).get("buildBetaDetail") or {}).get("data") or {}
+        if states.get(detail.get("id")) in REVIEW_STATES:
+            return build["attributes"]["version"]
+    return None
+
+
 def find_external_group(connect, app, name, exclude=""):
     query = {"filter[app]": app, "fields[betaGroups]": "name,isInternalGroup", "limit": 200}
     return external_group(connect.all("/v1/betaGroups", query), name, exclude)
@@ -388,7 +417,10 @@ def comment(args):
 def notes(args):
     """Waits for Apple to process the build, then sets the text.
 
-    Writes `state=ready` or `state=slow` to the file that GITHUB_OUTPUT names.
+    Writes `state=ready`, `state=slow`, or `state=held` to the file that
+    GITHUB_OUTPUT names. With `--hold-during-review`, the build does not go to
+    the external group while another build waits for Beta App Review or is in
+    review, and the state is `held`.
     """
     connect = Connect()
     app = app_id(connect, args.bundle_id)
@@ -408,6 +440,11 @@ def notes(args):
         print(f"Build {args.build} of version {args.version}: {processing}", flush=True)
         if processing == "VALID":
             set_notes(connect, build["id"], text)
+            waiting = build_in_review(connect, app) if args.external and args.hold_during_review else None
+            if waiting:
+                print(f"::notice::Build {waiting} is in Beta App Review, so build {args.build} does not go to the group.")
+                state = "held"
+                break
             if args.external:
                 add_to_group(connect, app, build["id"], args.group, args.exclude_group)
             state = "ready"
@@ -520,6 +557,7 @@ def main():
     q.add_argument("--notes-file", default="")
     q.add_argument("--daily", action="store_true")
     q.add_argument("--external", action="store_true")
+    q.add_argument("--hold-during-review", action="store_true")
     q.add_argument("--group", default="")
     q.add_argument("--exclude-group", default="")
     q.set_defaults(run=notes)

@@ -109,10 +109,11 @@ jobs:
 
   # The record waits for the desktop job, because the desktop job makes the
   # pre-release that holds the state. A failed desktop build does not stop it.
+  # A held build is not recorded, so the next run builds and submits again.
   ios-record:
     name: Record the TestFlight build
     needs: [desktop, ios-build]
-    if: always() && needs.ios-build.result == 'success' && needs.ios-build.outputs.build != ''
+    if: always() && needs.ios-build.result == 'success' && needs.ios-build.outputs.state == 'ready'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

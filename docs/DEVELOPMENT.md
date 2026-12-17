@@ -168,7 +168,7 @@ The job `testflight` in `.github/workflows/ios-app.yml` does the work, with `scr
 Once a day, the workflow "Dailies" (`daily.yml`) gives the newest builds of `main` to the testers. The workflow builds each part that is not at the newest commit of `main`, so a part that failed is built again in the next run. If both parts are at the newest commit, the workflow does nothing. For each part, it does these things:
 
 - It builds the desktop app and puts the files in the pre-release "Dailies", with the tag `dailies`. The links of the files do not change, for example `https://github.com/zachhannum/vale/releases/download/dailies/Vale-macos.dmg`.
-- It builds the iOS app from the same commit, uploads it to TestFlight, adds it to the daily TestFlight group, and submits it to Beta App Review.
+- It builds the iOS app from the same commit, uploads it to TestFlight, adds it to the daily TestFlight group, and submits it to Beta App Review. While another build waits for Beta App Review or is in review, the workflow holds the new build: it does not go to the group, and the next run builds and submits again.
 
 Each daily build goes to the Discord channel `#dailies`, with the commits since the last daily build. Apple must approve a TestFlight build before the testers can install it. Each hour, the workflow asks App Store Connect, and it posts the TestFlight build when Apple approves it. To make the dailies at once, start the workflow from the Actions tab.
 

@@ -30,6 +30,9 @@ on:
       build:
         description: the build number of the TestFlight build
         value: ${{ jobs.testflight.outputs.build }}
+      state:
+        description: ready if the build is in TestFlight, held if a daily build waits for another review
+        value: ${{ jobs.testflight.outputs.state }}
 
 permissions:
   contents: read
@@ -108,6 +111,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       build: ${{ steps.version.outputs.build }}
+      state: ${{ steps.notes.outputs.state }}
     env:
       # The version of a PR build is this prefix and then the PR number.
       VERSION_PREFIX: "0.1"
@@ -266,7 +270,8 @@ jobs:
             --version "${{ steps.version.outputs.version }}" --build "${{ steps.version.outputs.build }}"
 
       # A release build goes to the external group, with the release notes as
-      # the "What to Test" text. A daily build goes to the daily group.
+      # the "What to Test" text. A daily build goes to the daily group, but
+      # not while another build waits for Beta App Review or is in review.
       - name: Wait for Apple and set the "What to Test" text
         id: notes
         if: env.ASC_KEY_P8 != ''
@@ -279,7 +284,7 @@ jobs:
             scripts/testflight/testflight.py release-notes --tag "$RELEASE" > "$RUNNER_TEMP/notes.md"
             set -- --notes-file "$RUNNER_TEMP/notes.md" --external --group "$EXTERNAL_GROUP" --exclude-group "$DAILY_GROUP"
           elif [ "$DAILY" = true ]; then
-            set -- --daily --external --group "$DAILY_GROUP"
+            set -- --daily --external --group "$DAILY_GROUP" --hold-during-review
           fi
           scripts/testflight/testflight.py notes --bundle-id "${{ steps.app.outputs.bundle_id }}" \
             --sha "$SHA" "$@" \
