@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 import daily
 
@@ -18,6 +19,32 @@ class State(unittest.TestCase):
     def test_no_marker_is_no_state(self):
         self.assertEqual(daily.read_state(None), {})
         self.assertEqual(daily.read_state("Notes"), {})
+
+
+class Record(unittest.TestCase):
+    ARGS = mock.Mock(bundle_id="dev.vale.app", sha="abc1234def", version="0.2.0", build="2301")
+
+    @mock.patch.dict("os.environ", {"ASC_KEY_PATH": "k", "ASC_KEY_ID": "i", "ASC_ISSUER_ID": "s"})
+    def test_records_the_build_of_the_commit(self):
+        with (
+            mock.patch("daily.ensure_release", return_value=daily.render({"desktop": "abc1234def"})),
+            mock.patch("daily.testflight.app_id", return_value="app"),
+            mock.patch("daily.testflight.find_build", return_value={"id": "b1"}) as find,
+            mock.patch("daily.save") as save,
+        ):
+            daily.ios_record(self.ARGS)
+        find.assert_called_once_with(mock.ANY, "app", "0.2.0", "2301")
+        state = save.call_args[0][0]
+        self.assertEqual(state["ios_build"], "2301")
+        self.assertEqual(state["ios_build_id"], "b1")
+        self.assertEqual(state["ios_commit"], "abc1234def")
+        self.assertEqual(state["desktop"], "abc1234def")
+
+    def test_the_same_build_changes_nothing(self):
+        notes = daily.render({"ios_build": "2301", "ios_build_id": "b1", "ios_commit": "abc1234def"})
+        with mock.patch("daily.ensure_release", return_value=notes), mock.patch("daily.save") as save:
+            daily.ios_record(self.ARGS)
+        save.assert_not_called()
 
 
 class Changes(unittest.TestCase):

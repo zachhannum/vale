@@ -3,13 +3,13 @@
 
 Usage:
   daily.py desktop --sha SHA --dir DIR
-  daily.py ios-submit --bundle-id ID
+  daily.py ios-record --bundle-id ID --sha SHA --version V --build B
   daily.py ios-announce --bundle-id ID
 
 `desktop` puts the files in DIR, the desktop builds of commit SHA, in the
-pre-release `dailies`, and moves its tag to the commit. `ios-submit` adds the newest TestFlight
-build of `main` to the daily TestFlight group, and submits it to Beta App
-Review. `ios-announce` posts that build after Apple approves it.
+pre-release `dailies`, and moves its tag to the commit. `ios-record` records
+the TestFlight build of commit SHA that `ios-app.yml` gave to the daily
+TestFlight group. `ios-announce` posts that build after Apple approves it.
 
 The notes of the pre-release `dailies` hold the state of the daily builds in a
 hidden marker, so each command does its work one time for each build.
@@ -87,6 +87,15 @@ def release_body():
     return result.stdout if result.returncode == 0 else None
 
 
+def ensure_release(sha):
+    """Makes the pre-release `dailies` at the commit if it does not exist, and returns its notes."""
+    body = release_body()
+    if body is None:
+        run("gh", "release", "create", TAG, "--prerelease", "--target", sha, "--title", "Dailies", "--notes", WARNING)
+        body = WARNING
+    return body
+
+
 def save(state, link=""):
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as file:
         file.write(render(state, link))
@@ -109,10 +118,7 @@ def desktop(args):
     missing = [f for f in FILES if not (Path(args.dir) / f).is_file()]
     if missing:
         sys.exit(f"The folder {args.dir} has no {', '.join(missing)}.")
-    body = release_body()
-    state = read_state(body)
-    if body is None:
-        run("gh", "release", "create", TAG, "--prerelease", "--target", sha, "--title", "Dailies", "--notes", WARNING)
+    state = read_state(ensure_release(sha))
     # The tag moves after the upload, so it names the commit of a complete set of files.
     run("gh", "release", "upload", TAG, *(str(Path(args.dir) / f) for f in FILES), "--clobber")
     run("gh", "api", "--method", "PATCH", f"repos/{repo}/git/refs/tags/{TAG}", "-f", f"sha={sha}", "-F", "force=true")
@@ -122,39 +128,18 @@ def desktop(args):
     post("daily-desktop", sha, notes, f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/releases/tag/{TAG}")
 
 
-def ios_submit(args):
-    body = release_body()
-    if body is None:
-        sys.exit(f"The pre-release {TAG} does not exist. The command `desktop` makes it.")
-    state = read_state(body)
+def ios_record(args):
+    state = read_state(ensure_release(args.sha))
+    if args.build in (state.get("ios_build"), state.get("ios_posted_build")):
+        print(f"Build {args.build} is the daily build already.")
+        return
     connect = testflight.Connect()
-    app = testflight.app_id(connect, args.bundle_id)
-    query = {
-        "filter[app]": app,
-        "filter[processingState]": "VALID",
-        "filter[expired]": "false",
-        "sort": "-uploadedDate",
-        "include": "preReleaseVersion",
-        "fields[builds]": "version,preReleaseVersion",
-        "fields[preReleaseVersions]": "version",
-        "limit": 30,
-    }
-    for build_id, number, version in testflight.newest_main_builds(connect.request("GET", "/v1/builds", query)):
-        notes = connect.request("GET", f"/v1/builds/{build_id}/betaBuildLocalizations")["data"]
-        texts = [n["attributes"].get("whatsNew") for n in notes if n["attributes"]["locale"] == testflight.LOCALE]
-        commit = testflight.main_commit(texts[0] if texts else "")
-        if commit:
-            break
-    else:
-        print("App Store Connect has no processed build of main.")
-        return
-    if number in (state.get("ios_build"), state.get("ios_posted_build")):
-        print(f"Build {number} of commit {commit} is the daily build already.")
-        return
-    testflight.set_notes(connect, build_id, testflight.daily_text(commit))
-    testflight.add_to_group(connect, app, build_id, os.environ["DAILY_GROUP"])
-    state.update({"ios_build": number, "ios_build_id": build_id, "ios_commit": commit, "ios_version": version})
+    build = testflight.find_build(connect, testflight.app_id(connect, args.bundle_id), args.version, args.build)
+    if not build:
+        sys.exit(f"App Store Connect has no build {args.build} of version {args.version}.")
+    state.update({"ios_build": args.build, "ios_build_id": build["id"], "ios_commit": args.sha})
     save(state, os.environ.get("DAILY_LINK", ""))
+    print(f"Build {args.build} of commit {args.sha[:7]} waits for Beta App Review.")
 
 
 def ios_announce(_args):
@@ -171,10 +156,9 @@ def ios_announce(_args):
     if result != "available":
         return
     link = os.environ["DAILY_LINK"]
-    full = run("git", "rev-parse", "--verify", "--quiet", f"{state['ios_commit']}^{{commit}}", check=False).stdout.strip()
-    notes = changes(subjects(state.get("ios_posted"), full or state["ios_commit"]))
-    post("daily-ios", full or state["ios_commit"], notes, link)
-    state.update({"ios_posted": full or state["ios_commit"], "ios_posted_build": state["ios_build"]})
+    notes = changes(subjects(state.get("ios_posted"), state["ios_commit"]))
+    post("daily-ios", state["ios_commit"], notes, link)
+    state.update({"ios_posted": state["ios_commit"], "ios_posted_build": state["ios_build"]})
     save(state, link)
 
 
@@ -185,10 +169,15 @@ def main():
     d.add_argument("--sha", required=True)
     d.add_argument("--dir", required=True)
     d.set_defaults(run=desktop)
-    for name, function in (("ios-submit", ios_submit), ("ios-announce", ios_announce)):
-        p = commands.add_parser(name)
-        p.add_argument("--bundle-id", required=True)
-        p.set_defaults(run=function)
+    r = commands.add_parser("ios-record")
+    r.add_argument("--bundle-id", required=True)
+    r.add_argument("--sha", required=True)
+    r.add_argument("--version", required=True)
+    r.add_argument("--build", required=True)
+    r.set_defaults(run=ios_record)
+    a = commands.add_parser("ios-announce")
+    a.add_argument("--bundle-id", required=True)
+    a.set_defaults(run=ios_announce)
     args = parser.parse_args()
     args.run(args)
 

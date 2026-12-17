@@ -8,7 +8,7 @@ Usage:
   testflight.py next-build --bundle-id ID
   testflight.py comment --app APP --state STATE --version V --build B --sha SHA --pr N
   testflight.py notes --bundle-id ID --version V --build B --sha SHA [--pr N]
-                      [--notes-file FILE] [--external [--group NAME] [--exclude-group NAME]]
+                      [--notes-file FILE | --daily] [--external [--group NAME] [--exclude-group NAME]]
   testflight.py expire --bundle-id ID --version V
   testflight.py beta-state --bundle-id ID --version V [--group NAME] [--exclude-group NAME]
   testflight.py release-notes --tag vX.Y.Z [--testflight]
@@ -38,8 +38,6 @@ LOCALE = "en-US"
 RETRY_WAITS = (5, 15, 30, 60)
 # The limit of the "What to Test" text.
 NOTES_LIMIT = 4000
-# The version of a PR build is this prefix, a dot, and the PR number.
-PR_VERSION_PREFIX = "0.1"
 # The first build number when App Store Connect has no build of the app.
 FIRST_BUILD = 2000
 # The subject of the commit that sets the version of a release.
@@ -313,27 +311,6 @@ def find_external_group(connect, app, name, exclude=""):
     return external_group(connect.all("/v1/betaGroups", query), name, exclude)
 
 
-def newest_main_builds(page):
-    """Returns the IDs and numbers of the builds of `main` and of the releases in a page of builds, newest first.
-
-    The page comes from /v1/builds with the pre-release versions included. A PR
-    build has a version that starts with the PR prefix, and it is not in the list.
-    """
-    versions = {i["id"]: i["attributes"]["version"] for i in page.get("included", []) if i["type"] == "preReleaseVersions"}
-    out = []
-    for build in page["data"]:
-        version = versions.get(build["relationships"]["preReleaseVersion"]["data"]["id"], "")
-        if version and not version.startswith(PR_VERSION_PREFIX + "."):
-            out.append((build["id"], build["attributes"]["version"], version))
-    return out
-
-
-def main_commit(text):
-    """Returns the commit of a build of `main` from its "What to Test" text, or None for another build."""
-    found = re.match(r"^main at commit ([0-9a-f]{7,40})", text or "")
-    return found.group(1) if found else None
-
-
 def daily_text(commit):
     return (
         f"Daily build of main at commit {commit}. It has the newest changes, and it can be unstable. "
@@ -418,6 +395,8 @@ def notes(args):
     if args.notes_file:
         with open(args.notes_file) as file:
             text = testflight_text(file.read())
+    elif args.daily:
+        text = daily_text(args.sha[:7])
     else:
         text = what_to_test(args.pr, os.environ.get("PR_TITLE", ""), os.environ.get("PR_BODY", ""), args.sha)
 
@@ -539,6 +518,7 @@ def main():
     q.add_argument("--timeout", type=int, default=1500)
     q.add_argument("--interval", type=int, default=30)
     q.add_argument("--notes-file", default="")
+    q.add_argument("--daily", action="store_true")
     q.add_argument("--external", action="store_true")
     q.add_argument("--group", default="")
     q.add_argument("--exclude-group", default="")
