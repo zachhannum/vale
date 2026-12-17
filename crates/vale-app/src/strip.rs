@@ -28,6 +28,7 @@ pub enum Slider {
     Age,
     Lakes,
     RiverCut,
+    Deposition,
     Erosion,
     Branching,
     RainShadow,
@@ -40,7 +41,7 @@ pub enum Slider {
 }
 
 /// The sliders, with their names in the file of the tools.
-pub const NAMES: [(Slider, &str); 28] = [
+pub const NAMES: [(Slider, &str); 29] = [
     (Slider::Size, "size"),
     (Slider::Hardness, "hardness"),
     (Slider::Flow, "flow"),
@@ -60,6 +61,7 @@ pub const NAMES: [(Slider, &str); 28] = [
     (Slider::Age, "age"),
     (Slider::Lakes, "lakes"),
     (Slider::RiverCut, "river_cut"),
+    (Slider::Deposition, "deposition"),
     (Slider::Erosion, "erosion"),
     (Slider::Branching, "branching"),
     (Slider::RainShadow, "rain_shadow"),

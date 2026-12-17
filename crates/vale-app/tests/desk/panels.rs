@@ -9,6 +9,7 @@ use vale_app::ui::desk::docks::{self, PanelId};
 use vale_app::ui::desk::panels;
 use vale_app::ui::pad::LayerRef;
 use vale_store::LayerId;
+use vale_terrain::Mode;
 
 use crate::{Desk, WINDOW, desk, desk_with, painted_texts, state};
 
@@ -65,6 +66,18 @@ fn attributes_folds_for_a_brush_and_opens_on_a_selection() {
     let show = docks::show(h.state());
     let lower = &h.state().desk.docks.model.right[1];
     assert_eq!(lower.active(&show), Some(PanelId::Attributes));
+}
+
+#[test]
+fn the_tool_panel_has_the_deposition_of_the_basin_brush_only() {
+    let mut h = desk();
+    h.state_mut().add_height();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(3);
+    assert!(control(&h, "Brush deposition").is_none());
+    h.state_mut().globe.brush.mode = Mode::Basin;
+    h.run_steps(3);
+    assert!(control(&h, "Brush deposition").is_some());
 }
 
 #[test]
