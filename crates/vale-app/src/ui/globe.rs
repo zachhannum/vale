@@ -2724,10 +2724,7 @@ mod tests {
         set: impl FnOnce(&mut vale_style::LayerStyle),
     ) -> Vec<egui::Shape> {
         let mut doc = Document::empty();
-        let id = doc.add_imported(
-            vale_import::geojson::read_str("shapes", text).unwrap(),
-            None,
-        )[0];
+        let id = doc.add_imported(vale_import::geojson::read_str("shapes", text).unwrap())[0];
         set(&mut doc.entry_mut(id).unwrap().style);
         let view = GlobeView::centered(0.0, 0.0);
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0));

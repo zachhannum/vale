@@ -15015,7 +15015,7 @@ fn layer_frame_break_pad() -> Pad {
         ring.join(",")
     );
     let imported = vale_import::geojson::read_str("Areas", &text).unwrap();
-    let layer = s.doc.add_imported(imported, None)[0];
+    let layer = s.doc.add_imported(imported)[0];
     let [r, g, b] = FRAME_BREAK_RED;
     s.doc.entry_mut(layer).unwrap().style.style = vale_style::Style {
         mask: None,

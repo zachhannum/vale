@@ -173,7 +173,7 @@ fn many_points() {
     json.push_str("]}");
     let imported = vale_import::geojson::read_str("Many", &json).unwrap();
     let mut doc = Document::empty();
-    doc.add_imported(imported, None);
+    doc.add_imported(imported);
     let t = std::time::Instant::now();
     let c = compose(&doc);
     assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
@@ -361,7 +361,7 @@ fn hand_made(
     f: PageFeature,
 ) -> (vale_store::Layer, LayerEntry, PageFeature) {
     let mut project = vale_store::Project::new(vale_store::World::default());
-    let id = project.add_layer("T".into(), kind, None, vec![feature(geometry)]);
+    let id = project.add_layer("T".into(), kind, vec![feature(geometry)]);
     let layer = project.layer(id).unwrap().clone();
     let entry = LayerEntry {
         layer: id,
@@ -486,7 +486,7 @@ fn add_layer(doc: &mut Document, name: &str, features: &[String]) -> LayerId {
         features.join(",")
     );
     let imported = vale_import::geojson::read_str(name, &text).unwrap();
-    doc.add_imported(imported, None)[0]
+    doc.add_imported(imported)[0]
 }
 
 fn point_at(name: Option<&str>, [lon, lat]: [f64; 2]) -> String {
@@ -1352,7 +1352,7 @@ fn named_layer(
         .map(|n| [("name".to_owned(), Value::Text(n.into()))].into())
         .unwrap_or_default();
     let feature = Feature::new(geometry, attributes);
-    let id = project.add_layer("T".into(), kind, None, vec![feature]);
+    let id = project.add_layer("T".into(), kind, vec![feature]);
     let layer = project.layer(id).unwrap().clone();
     let entry = LayerEntry {
         layer: id,

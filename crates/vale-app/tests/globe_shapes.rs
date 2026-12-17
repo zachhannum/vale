@@ -26,7 +26,7 @@ const SHAPES: &str = r#"{"type": "FeatureCollection", "features": [
 
 fn import(doc: &mut Document, name: &str, text: &str) -> LayerId {
     let imported = vale_import::geojson::read_str(name, text).unwrap();
-    doc.add_imported(imported, None)[0]
+    doc.add_imported(imported)[0]
 }
 
 /// The shapes that the globe draws for layer `id` in `view`.

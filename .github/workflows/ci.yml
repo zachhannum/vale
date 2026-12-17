@@ -44,6 +44,14 @@ jobs:
             scripts/ci/levels.py "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"
           fi
 
+      # The fixture project of a format version on `main` never changes.
+      - name: Check the fixture projects
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: scripts/ci/fixtures.py "$BASE" "$HEAD"
+
   checks:
     name: Check the format and the CI scripts
     runs-on: ubuntu-24.04

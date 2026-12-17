@@ -458,7 +458,7 @@ fn the_globe_draws_vector_layers_with_great_circle_edges_up_to_its_edge() {
     .map(|text| {
         state
             .doc
-            .add_imported(geojson::read_str("shapes", text).unwrap(), None)[0]
+            .add_imported(geojson::read_str("shapes", text).unwrap())[0]
     })
     .collect();
     let (red, green, blue) = (
@@ -482,7 +482,6 @@ fn the_globe_draws_vector_layers_with_great_circle_edges_up_to_its_edge() {
             r#"{"type":"Polygon","coordinates":[[[-20,-70],[20,-70],[20,-50],[-20,-50],[-20,-70]]]}"#,
         )
         .unwrap(),
-        None,
     )[0];
     state
         .doc
@@ -545,7 +544,7 @@ fn a_hatched_square_marker_on_the_globe_has_lines_and_gaps() {
         let text = format!(r#"{{"type":"Point","coordinates":[{lon},0]}}"#);
         let id = state
             .doc
-            .add_imported(geojson::read_str(shape.id(), &text).unwrap(), None)[0];
+            .add_imported(geojson::read_str(shape.id(), &text).unwrap())[0];
         let hatch = (shape == MarkerShape::Square).then_some(hatch);
         state.doc.entry_mut(id).unwrap().style.style = Style {
             mask: None,
@@ -605,7 +604,6 @@ fn check_translucent_line(pixels_per_point: f32) {
             r#"{"type":"Polygon","coordinates":[[[-40,-40],[60,-40],[60,40],[-40,40],[-40,-40]]]}"#,
         )
         .unwrap(),
-        None,
     )[0];
     let style = &mut state.doc.entry_mut(ground).unwrap().style;
     style.set_fill(Some(Color::rgb(255, 0, 0)));
@@ -617,7 +615,6 @@ fn check_translucent_line(pixels_per_point: f32) {
             r#"{"type":"MultiLineString","coordinates":[[[-30,0],[0,0],[0,30]],[[30,-30],[50,-10],[50,-30],[30,-10]]]}"#,
         )
         .unwrap(),
-        None,
     )[0];
     let style = &mut state.doc.entry_mut(lines).unwrap().style;
     style.set_fill(None);
@@ -10767,7 +10764,7 @@ fn symbol_world() -> (Document, vale_store::LayerId, vale_store::LayerId) {
     let mut doc = Document::empty();
     common::add_symbols(&mut doc, &["tree", "castle"]);
     let forest = r#"{"type":"Polygon","coordinates":[[[-8,-8],[8,-8],[8,8],[-8,8],[-8,-8]]]}"#;
-    let forest = doc.add_imported(geojson::read_str("forest", forest).unwrap(), None)[0];
+    let forest = doc.add_imported(geojson::read_str("forest", forest).unwrap())[0];
     let mut scatter = ScatterSymbolizer::new("tree", 8.0, 10.0);
     scatter.rotation_jitter = 10.0;
     scatter.size_jitter = 0.2;
@@ -10784,7 +10781,7 @@ fn symbol_world() -> (Document, vale_store::LayerId, vale_store::LayerId) {
         )],
     };
     let castles = r#"{"type":"MultiPoint","coordinates":[[14,0],[-14,0]]}"#;
-    let castles = doc.add_imported(geojson::read_str("castles", castles).unwrap(), None)[0];
+    let castles = doc.add_imported(geojson::read_str("castles", castles).unwrap())[0];
     doc.entry_mut(castles).unwrap().style.style = Style {
         mask: None,
         rules: vec![Rule::new(

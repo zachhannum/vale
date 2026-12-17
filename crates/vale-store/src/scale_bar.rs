@@ -329,9 +329,7 @@ impl ScaleBarItem {
     }
 
     /// Reads [`ScaleBarItem::to_json`]. A missing key gets its default, and
-    /// an unknown key is ignored. `None` if a value is bad. The keys of a
-    /// text style at the top of the object apply to the numbers and the unit
-    /// label.
+    /// an unknown key is ignored. `None` if a value is bad.
     pub fn from_json(text: &str) -> Option<ScaleBarItem> {
         let map = json_object(text)?;
         let mut b = ScaleBarItem::default();
@@ -443,8 +441,8 @@ impl ScaleBarItem {
             UnitPosition::from_id,
         )?;
         read_number(&map, "unit_gap", &mut b.unit_gap)?;
-        b.number_style = (b.number_style.read(&map)?).read_key(&map, "number_style")?;
-        b.unit_style = (b.unit_style.read(&map)?).read_key(&map, "unit_style")?;
+        b.number_style = b.number_style.read_key(&map, "number_style")?;
+        b.unit_style = b.unit_style.read_key(&map, "unit_style")?;
         let valid = ScaleBarItem::DIVISIONS.contains(&b.divisions)
             && ScaleBarItem::SUBDIVISIONS.contains(&b.subdivisions)
             && b.decimals
@@ -579,25 +577,11 @@ mod tests {
     }
 
     #[test]
-    fn an_old_scale_bar_reads_with_defaults() {
-        assert_eq!(ScaleBarItem::from_json("{}"), Some(ScaleBarItem::default()));
-        // The text keys at the top are the style of the numbers and the unit.
-        let old =
-            r##"{"font": null, "weight": 400, "italic": false, "size": 9, "color": "102030"}"##;
-        let bar = ScaleBarItem::from_json(old).unwrap();
-        let style = FurnitureText {
-            color: [0x10, 0x20, 0x30, 0xff],
-            ..FurnitureText::sized(9.0)
-        };
-        assert_eq!(bar.number_style, style);
-        assert_eq!(bar.unit_style, style);
+    fn a_scale_bar_with_missing_keys_reads_with_defaults() {
+        let bar = ScaleBarItem::from_json("{}").unwrap();
+        assert_eq!(bar, ScaleBarItem::default());
         assert_eq!(bar.kind, ScaleBarKind::Alternating);
         assert_eq!(bar.spacing, DivisionSpacing::Equal);
-        // A fill that is a color is a solid fill.
-        let old = r#"{"fill1": "102030", "fill2": "ffffff"}"#;
-        let bar = ScaleBarItem::from_json(old).unwrap();
-        assert_eq!(bar.fill1, FillPattern::solid([0x10, 0x20, 0x30, 0xff]));
-        assert_eq!(bar.fill2, ScaleBarItem::default().fill2);
         for bad in [
             r#"{"divisions": 0}"#,
             r#"{"divisions": 21}"#,
@@ -608,6 +592,7 @@ mod tests {
             r#"{"number_style": {"size": 0}}"#,
             r#"{"decimals": 7}"#,
             r#"{"fill1": {"kind": "dots"}}"#,
+            r#"{"fill1": "102030"}"#,
             r#"{"spacing": "halving"}"#,
         ] {
             assert_eq!(ScaleBarItem::from_json(bad), None, "{bad}");

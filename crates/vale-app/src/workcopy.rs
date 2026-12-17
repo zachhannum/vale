@@ -3,8 +3,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use vale_store::ProjectFile;
-
 use crate::session::new_project_path;
 
 pub use vale_shell::workcopy::*;
@@ -15,8 +13,7 @@ pub struct ValeProject;
 impl Project for ValeProject {
     fn settle(&self, work: &Path) -> io::Result<()> {
         // An open of the database ends a transaction that the app left open.
-        drop(ProjectFile::open(work).map_err(|e| io::Error::other(e.to_string()))?);
-        Ok(())
+        vale_store::settle(work).map_err(|e| io::Error::other(e.to_string()))
     }
 
     fn conflict_path(&self, source: &Path) -> PathBuf {
