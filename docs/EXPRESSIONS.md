@@ -41,7 +41,7 @@ The table starts with the operators that bind most loosely.
 | `a in (x, y, ...)`, `a not in (...)` | True if `a` is equal to one of the items |
 | `a between x and y`, `a not between x and y` | True if `a` is at least `x` and at most `y` |
 | `a like 'pattern'`, `a not like 'pattern'` | Text match. `%` matches any run of characters, and `_` matches one character. Case matters. |
-| `a ilike 'pattern'` | The same as `like`, but case does not matter |
+| `a ilike 'pattern'`, `a not ilike 'pattern'` | The same as `like`, but case does not matter |
 | `a \|\| b` | The two values joined as text |
 | `+`, `-` | Addition and subtraction |
 | `*`, `/`, `%` | Multiplication, division, and the remainder |

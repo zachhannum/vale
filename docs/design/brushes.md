@@ -1,0 +1,313 @@
+# Terrain brushes
+
+## Brush
+
+The brush is a circle on the sphere with a radius in kilometers and a soft edge. It paints the active raster layer. Its basic modes are Raise, Lower, Smooth, Flatten, and Paint. The tool column, the mode groups, and the strip sliders of each mode are in `ipad.md`.
+
+- Flatten moves the ground toward the value under the start of the stroke, or toward a value that you set or pick from the globe. Its Rate sets how far one stamp moves the ground.
+- Paint paints the value of its Value slider, as a paint brush paints a color. It works on each raster layer. In one stroke, the change builds up to the opacity and not past it. The next stroke starts again from the new values. A hard brush with full flow and full opacity sets the exact value.
+
+A pen sets the flow from pressure. A mouse uses a fixed flow. The brush size follows the zoom unless you lock it. The size lock holds the radius as an angle on the sphere.
+
+The settings show values in the unit of the active raster layer. On a height layer, the strength is in meters. On another layer, the strength is the same share of the value range. The modes that need heights in meters are in the Terrain cell, and they work only on a height layer.
+
+One stroke is one undo step, and the step holds only the tiles that the stroke changed. With a project file, the step is in the undo log of the file. With no project file, the steps are in memory, up to 256 MB, and the oldest steps go first.
+
+Some modes do most of their work after the pen goes up. A card at the bottom of the canvas then shows its state: Drawing, Eroding, or Finishing. While the card shows, a new pen stroke does nothing.
+
+The brush stamps in a wgpu shader of `vale-terrain`. At the end of a stroke, the app reads the changed texels back into the heightmap of `vale-terrain`, which stays the document. The CPU stamp is the reference, and the tests compare the GPU result with it.
+
+### Brush modes
+
+The modes below share these rules.
+
+- **Seed.** The world has a seed, a number in the project file. A new world has the seed 0. A mode with a Seed stepper sets the seed of the world, and a change of the seed is an edit of the world with an undo step. Two equal strokes on equal ground with the same seed give equal results.
+- **Stamp brush.** Each stamp changes the ground under the brush, by the weight of the brush and the flow.
+- **Line brush.** The pen draws a line. Each texel near the line gets a place on the line: the distance along it and the distance across it. The result is a function of that place and of the ground from before the stroke, so the spacing of the stamps does not change it. A line brush has no size lock, and its radius is an angle on the sphere. The result gets lower and narrower toward each end of the line.
+- **Area brush.** The brush paints a band along the smoothed stroke, as the Polygon brush does. The Size slider is the radius of the band, and pen pressure makes it smaller. The area cell has Add and Subtract. The area can have several parts and holes.
+- **Held stroke.** After the pen goes up, the result is held. It shows on the GPU, and the CPU heightmap does not have it yet. The buttons "Discard" and "Apply" show at the bottom of the canvas, with the state "Updating…" or "Ready". A change of the settings lays the result again. "Apply" or the Return key puts the result into the heightmap as one undo step. "Discard", the Escape key, or an undo puts back the ground from before the stroke, with no undo step. Another mode, another tool, another layer, or an import applies the held result first. A held result does not go into the project file until it is applied.
+- **Worker erosion.** The modes that erode run the stream-power erosion of Erode on a worker thread, on a window of cells. Painting does not wait for the worker, and one undo step puts back the ground from before the stroke, with its erosion.
+- **Not procedural generation.** Wholesale procedural world generation is a non-goal. Each mode changes the ground only near the stroke or inside the painted area. The stroke or the paint sets the place, and the seed sets the pattern there only.
+
+#### Carve
+
+Carve cuts a channel along each river under the brush. The channel width grows with the drainage area, and it does not depend on the cell size or the zoom. A large river with a low slope also gets a flat floodplain on both sides. The bed goes down along the flow, so the flow after the cut follows the channels.
+
+- Strength sets the depth of the bed.
+- Channel width is the width of a river that drains 1,000,000 km².
+- Floodplain is the full width of the plain.
+
+Channel width and Floodplain are tool settings of the app, as in `ipad.md`, and they are not in the project file. Carve does not lower land below sea level, and it does not change the sea floor.
+
+#### Erode
+
+Erode uses stream power. A worker repeats a step while you hold the brush, so the valleys branch up toward the ridges. A stroke works on the cells of the view, or on a window around the pen if the brush is small against the view.
+
+- Branching sets a flow noise that bends the paths of the water. At 0 percent, the water follows the steepest slope. The noise does not change the ground.
+- Wind and Rain shadow are settings of the world. See Rain below.
+
+The flow continues below the coast, so a river mouth becomes an inlet and a slope of the sea floor gets canyons.
+
+#### Rain
+
+Erode, Uplift, Range, Basin, and Hotspot track use rain. A wind brings the rain from one side. The air loses its water where the ground rises, so the lee side of a range is dry.
+
+The world has a Wind setting, the compass direction that the wind comes from, and a Rain shadow setting from 0 to 100 percent. A new world has a wind from the west and a rain shadow of 0 percent, which gives even rain. The two settings are in the project file, and a change of them is an edit of the world with an undo step. All strokes use the one wind of the world. In the iPad layout, the wind is a compass dial.
+
+#### Weather
+
+Weather limits the slope angle. Where the slope between two texels is steeper than the limit, ground moves from the higher texel to the lower one. The sum of the levels stays, and no ground moves across a face edge. The Angle stepper sets the limit.
+
+#### Uplift
+
+Uplift raises the land and erodes it in the same stroke. Each stamp raises the ground as Raise does, and a worker erodes the new ground with Erode steps. Then a Weather stamp limits the slopes. More strokes on the same range do not add their heights, because the erosion grows with the relief.
+
+- Uplift takes the place of Strength and sets the rate of the uplift.
+- Erosion sets the rate of the erosion. At 0 percent, the result is that of Raise.
+- Angle, Branching, Wind, and Rain shadow work as for Weather and Erode.
+
+A slower worker makes other sets of stamps, so two equal strokes can differ in small ways.
+
+#### Warp
+
+Warp moves the ground sideways and adds no height. It gives a coast bays and headlands, and it bends the line of a ridge. Each texel takes the height of the ground at an offset place, and a seeded 3D value noise on the sphere gives the offset. The offset goes to zero at the brush edge, so each new height is between the lowest and the highest height under the brush, and flat ground stays flat.
+
+- Strength sets the largest offset of one pass, in kilometers.
+- Scale sets the size of the features of the noise.
+- Seed.
+
+#### Ridge
+
+Ridge is the inverse of Carve. It raises the land by an amount that grows with the distance from the nearest river, so the crest between two valleys becomes sharp. Strength sets the full amount. Ridge does not change the sea floor.
+
+#### Deposit
+
+Deposit fills pits and valley floors, as sediment does. Each texel below its fill level moves toward it. The fill level of a pit is its rim, and the fill level of a river is halfway from its bed to its lower bank. The stamp lowers no ground, and no ground goes above the rim or the bank. A second stroke fills a valley further. Deposit does not change the sea floor, and it has no Strength. With no rivers, Deposit changes nothing.
+
+#### Ocean ridge
+
+Ocean ridge lays a mid-ocean ridge along the stroke. It is a line brush and a held stroke. The line is the axis of the ridge. The depth follows the age of the floor, from the Crest elevation at the axis to the old level at the brush radius.
+
+Transform faults and small offsets divide the axis into segments, and the boundaries leave fracture zones on the flanks. A slow ridge has an axial valley and a fast ridge has an axial high. Abyssal hills of fault blocks form at the axis. The ridge raises the ground. Only the fracture zones, the deeps at the segment ends, and the axial valley go below the old ground.
+
+- Crest is the elevation of the axis.
+- Spreading is the full spreading rate in mm/yr. A line below the settings shows the age of the floor at the brush radius.
+- Magma moves the magma supply from its normal value for the rate.
+- Hills scales the height of the abyssal hills.
+- Segment is the mean distance between transform faults.
+- Offset is the largest offset at a transform fault.
+- Scale multiplies the size of the faults. Fit to map sets a least scale, so the fault scarps are a few texels wide on any map.
+- Length makes the hills shorter or longer along the axis.
+- Bend adds a slow warp that bends the hills.
+- Seed.
+
+A stroke that starts near the line of a held ridge is a drawn fracture zone. Where it crosses the line, it makes a transform fault, and the stroke is its trace. The drawn fracture zones set the spreading direction of all traces. A ridge has at most 16 of them. While a ridge has drawn fracture zones, an undo removes the last one. A stroke that starts farther from the line applies the held ridge first.
+
+The ground farther from the line than 1.5 brush radii does not change.
+
+#### Range
+
+Range makes a mountain belt from one stroke. It is a line brush, and the belt shows while you paint. A belt has a high core along its axis, lower foothills at its sides, and many long ridges side by side. The brush radius is the half-width of the belt.
+
+While you paint, the worker of Uplift erodes the belt, so the rivers run along the belt and leave it through saddles.
+
+- Height takes the place of Strength and sets the height of the core.
+- Spacing is the mean distance between two bands of ridges.
+- Erosion, Wind, and Rain shadow work as for Uplift.
+- Seed.
+
+#### Push
+
+Push moves the ground under the brush in the direction of the stroke, as the smudge tool of a paint program moves color. Each texel takes the height of the ground behind it, at the move of the pen times the weight of the brush. Push adds no height, flat ground stays flat, and the edge of the brush shows no step. Push has no Strength.
+
+#### Noise
+
+Noise adds fractal noise under the brush, so painted ground gets detail. The noise is the value noise of Warp, and it raises some ground and lowers other ground.
+
+- Raise and Lower take the place of Strength. They set the largest rise and the largest drop of one pass.
+- Scale sets the size of the largest features. Warp uses the same setting.
+- Ridged folds each octave, which gives sharp crests and raises the ground. Invert shows while Ridged is on, and it gives sharp valleys.
+- Relief makes the noise grow with the height above sea level, so plains stay calm. It shows on a height layer only.
+- Grain makes the features long in the direction of the stroke, as in a fold belt. A stroke that bends bends the grain.
+- Seed.
+
+#### Basin
+
+Basin makes a watershed from a painted area and its rivers, and it adds relief to the ground that is there and erodes it. It is an area brush, and the area cell also has River. A River stroke is a drawn river, and its first point is its source. A drawn river joins an earlier one that it comes near, or it has its outlet where it leaves the area. An area with no drawn river gets a main river from the old ground.
+
+The water leaves the area only at an outlet: the ends of the drawn rivers, the coast, and the low places of the side. A worker makes the basin after each stroke with stream-power erosion and creep. Ground below sea level is outside the basin. The change fades out near the edge of the area, and the ground outside the area does not change. The basin is a held stroke, and while it is held, an undo takes back the last stroke and a redo paints it again.
+
+- Height takes the place of Strength and sets the rise of low ground.
+- Density sets the distance between tributaries. Less rain gives fewer tributaries.
+- River cut sets how deep the drawn rivers cut, toward a concave profile.
+- Uplift. With it off, the basin only cuts valleys into the old ground.
+- Erosion sets the gullies of the finer levels, and it is the setting of Uplift.
+- Age goes from young land with sharp crests to old land with round slopes and flat valley floors.
+- Lakes adds lakes behind dams on the streams.
+- Seed.
+
+Basin has no Hardness, Flow, or Channel width setting. Equal ground, an equal area, and equal settings give the same basin.
+
+#### Terrace
+
+Terrace pulls the ground toward flat step levels, as in mesa country or on a stepped coast. Sea level is a step level, and so is each multiple of the Step setting above and below it. After many stamps, the ground between two step levels is flat, with a steep side between them. A texel does not cross sea level. Step takes the place of Strength.
+
+#### Shape
+
+Shape sets the age of the land. Old land has convex slopes and round crests, and young land has concave slopes and sharp crests. Each stamp moves a texel toward a curve between the lowest and the highest level near it. The Shape setting goes from Old through Straight to Young, and it takes the place of Strength. The crests and the valley floors keep their heights, the rivers keep their paths, and a texel does not cross sea level. A second stroke adds to the change.
+
+#### Seamounts
+
+Seamounts grows volcanoes on the sea floor. The volcanoes are the points of a seeded field on the sphere, with many small cones and few large volcanoes. Small seamounts are cones, and large ones are shields. A large volcano bends the plate into a moat.
+
+A stroke grows each volcano with its center under the brush toward its full height. A second stroke over the same place grows the same volcanoes and adds no new ones. The change reaches 1 brush radius past the brush at most.
+
+- Density is the number of seamounts for each 10,000 km².
+- Height takes the place of Strength. It is the characteristic height of the size distribution.
+- Age is the age of the floor in millions of years.
+- Seed.
+
+The sea modes get the fabric of the floor, the direction of its hills, from the heightmap. They keep no other data. The user sets the age of the floor with an Age setting, because the depth of a fictional floor does not tell its age.
+
+#### Abyssal hills
+
+Abyssal hills paints the hills of an Ocean ridge flank on any sea floor, with no ridge. It is a line brush, and the faults run along the stroke and bend with it. The hills go above and below their local mean, so the floor keeps its depth. A second stroke over the same place adds a second field of hills.
+
+- Rate is the full spreading rate. It sets the height, the width, the spacing, and the length of the hills.
+- Hills scales their height.
+- Scale, Length, Bend, and Fit to map work as for Ocean ridge, with settings of their own.
+- Seed.
+
+#### Margin
+
+Margin makes a passive margin: the edge of a continent, with a shallow shelf, a steeper slope, and a gentle rise to the deep floor. You paint a rough shelf first, for example with Paint or Flatten, and Margin gives it a real cross-section. The profile is a function of the distance from the shelf edge, the line where the painted ground crosses the edge depth, so a bay or a spur of the painted shelf stays where you painted it. After the last stamp, a worker cuts submarine canyons into the slope.
+
+- Shelf depth is the depth of the shelf break.
+- Erosion sets the rate of the canyons. At 0, the stroke has no canyons.
+- Branching bends the flow of the canyons.
+- Seed.
+
+The land does not change, and the sea does not rise above -0.5 m. A second stroke reads the shelf edge from the first stroke, so more strokes do not move the edge.
+
+#### Hotspot track
+
+Hotspot track lays a chain of volcanoes along the stroke, as a plate leaves over a mantle plume. The stroke is the path of the plate, and the end of the stroke is the active hotspot. It is a line brush, and the chain shows after the pen goes up. They get older along the chain, sink, erode, and drown. A drowned island becomes a bank and later a guyot.
+
+The volcanoes stand on one ridge, on a swell at the young end, and their weight bends the plate into a moat. The worker erodes the parts above the sea, more on the side that faces the wind.
+
+- Plate speed sets the age along the line. A line below it shows the age for each 1,000 km.
+- Age progression. With it off, the Age setting gives one age to the whole chain.
+- Spacing multiplies the distances between volcanoes and the gaps between groups.
+- Height takes the place of Strength. It is the summit of the tallest volcano at the hotspot, in meters above sea level.
+- Reefs grows reefs on the sinking volcanoes, so they become atolls.
+- Erosion and Branching work as for Erode.
+- Seed.
+
+The brush radius is the half-width of the chain. The ground farther from the line than 3.75 brush radii does not change. A change of the settings applies to the next stroke. The place of the hotspot goes into the seed, so each chain differs.
+
+#### Plateau
+
+Plateau raises the body of an oceanic plateau: a wide area of thick crust that stands 2 to 3 km above the floor around it. It makes the body only. Scarps and troughs come from their own modes.
+
+More strokes make the plateau larger. Seeded faults make the outline uneven. A texel takes the profile only where the profile is higher than the ground, so no texel goes down, a stroke that comes again raises nothing, and a stroke next to a plateau joins it with no seam. The top stays below sea level, and ground above sea level does not change.
+
+- Height takes the place of Strength. It is the height of the top above the floor when the plateau forms.
+- Age is the age of the plateau. The top sinks with age.
+- Seed.
+
+#### Trench
+
+Trench makes an ocean trench, where one plate bends down under another. It is a line brush and a held stroke. While you draw and while the trench is held, the line has triangles on the side of the overriding plate. "Flip side" moves the overriding plate to the other side.
+
+The incoming plate bends as an elastic plate, with an outer rise and normal faults. Its seamounts go down with it and dent the inner wall. An accretionary margin has a prism of thrust ridges, and an eroding margin has a steeper wall with slide scars.
+
+- Depth is the depth of the axis below the floor. Pen pressure scales it along the line.
+- Margin is Accretionary or Eroding.
+- Age is the age of the incoming plate. It sets the width of the bend.
+- Bend sets how much the axis bends.
+- Arc adds a volcanic arc of stratovolcanoes behind the trench, on one raised high of the overriding plate. Dip sets the angle of the sinking plate, which sets the distance to the arc. The volcanoes above the sea erode at the Erosion setting.
+- Back-arc adds a spreading basin behind the arc. It needs Arc. Gap is the distance from the arc to the basin.
+- Far side is Remnant arc or Continent. It shows while Arc and Back-arc are on.
+- Seed.
+
+The land does not change, and the sea does not rise above -0.5 m. The axis does not go below the lowest elevation of the layer, so a deep trench needs a range that reaches deep enough. The ground farther from the line than 1.5 brush radii does not change.
+
+#### Scarp
+
+Scarp drops the ground along a fault under the stroke. It is a line brush. The trace follows the stroke, and the ground on the right side of the stroke goes down. The ground goes down to the high ground less the drop, or to the low ground if that is lower. A second pass in the same stroke does not drop the ground again.
+
+- Drop takes the place of Strength. It is the least height of the scarp.
+- Width is the width of the scarp across the fault.
+- Steps splits the width into parallel faults with benches between them.
+- Slide scars adds amphitheaters on the face, with debris aprons below them.
+- Seed.
+
+The change reaches 2 brush radii from the line at most.
+
+#### Island chain
+
+Island chain lays a chain of islands along the stroke. The islands are the high parts of a drowned mountain ridge, not volcanoes. It is a line brush. When the pen goes up, a worker makes the chain, and its erosion follows. Until the chain goes into the heightmap, the progress capsule has a Cancel button. Cancel, or a tap with two fingers, puts back the ground with no undo step. The mode has no shader.
+
+The chain is made of seeded blocks along the line, each the body of one island or shoal, with sea gaps between them. The islands have massifs and lowland, on a ridge under the sea. Rivers erode the land, and then waves wear the coast by the hardness of its rock.
+
+- Land is the part of the length of the blocks that rises above the sea. At high values the islands overlap into long islands.
+- Height is the height of the highest peak above sea level.
+- Erosion sets the rate of the rivers.
+- Seed.
+
+The brush radius is the half-width of the widest islands. The erosion changes only the ground that the chain raised. The ground farther from the line than 2.4 brush radii does not change, and the brush shows a second, fainter ring at that distance.
+
+#### Mountains
+
+Mountains builds a range in a painted area from a network of rivers, while you paint. It is an area brush and a held stroke. A worker builds the mountains from the newest area, on a copy of the ground from before the first stroke, and it lays only the parts where the network changed. While the area is held, an undo takes back the last stroke and a redo paints it again. The held result shows "Peak" and the highest elevation that the strokes changed.
+
+The network is a tree of rivers on a lattice fixed to the first place that you paint. The beds rise upstream with the slope of stream power in balance with uplift, and the ridges form where the slopes of two valleys meet. Inside the area, the mountains replace the ground, and at the foot they blend into it. The relief stands on the roughed-out ground from before, so a front that you roughed out stays.
+
+When you paint more, the rivers far from the change keep their place and height. Thus the result depends on the order of the strokes, and equal strokes in the same order give equal results.
+
+- Relief takes the place of Strength. It is the relief of the peaks over the roughed-out ground, with a soft cap.
+- Valleys sets the width and the depth of the large valleys.
+- Variance sets how much the sizes of the rivers differ.
+- Plateau puts inner basins in the middle of the area, so it becomes a high plateau with a steep rim.
+- Basins breaks the area into separate ranges with low basins between them.
+- Seed.
+
+The mode has no Hardness and no erosion. The peaks stay below the top of the elevation range of the layer.
+
+#### Island
+
+Island paints the rough shape of an island. It is an area brush and a held stroke. While you paint, a worker lays the island with no erosion. "Apply" starts the erosion of rivers and waves, as for Island chain. While the island erodes, the progress capsule has a Cancel button, which stops the erosion and holds the island again. After the erosion, the island goes into the heightmap as one undo step.
+
+A part painted as one piece stays one piece. The relief is that of an island of Island chain, on a pedestal under the sea.
+
+- Height takes the place of Strength. It is the height of the highest peak above sea level.
+- Fidelity sets how closely the coast follows the paint. At 0 percent, large bays and capes move the coast far from the paint, in a band near it.
+- Erosion and Branching work as for Erode.
+- Seed.
+
+The mode has no Hardness and no Flow.
+
+#### Coastline
+
+Coastline makes a smooth painted coast rough. The fractal noise of Noise moves the shore, so the coast gets bays, capes, and small islands. Where the noise is positive, sea becomes land, and where it is negative, land becomes sea. The land behind the coast does not rise, and the deep sea floor does not drop. A second pass in the same stroke adds no more noise. At the end of the stroke, sea that the stroke cut off from the old sea goes back to sea level, so the stroke makes no holes of sea in the land.
+
+- Land and Sea set how far the land and the sea can grow, as heights.
+- Scale sets the size of the largest features.
+- Detail sets the weight of each octave.
+- Grain works as for Noise.
+- Inlets is None, Rias, or Fjords. The inlets follow the rivers of the terrain from the start of the stroke, and they cut below sea level at the river mouth. Width, Depth, and Reach show while the inlets are on, and a choice of Rias or Fjords sets them to its defaults.
+- Seed.
+
+The mode needs a height layer, and it has no Strength.
+
+#### Compress
+
+Compress lowers the ground of a painted area and keeps the shape of its relief. It is an area brush and a held stroke. The peak goes to the Target, and ground at or below the base, the lowest ground of the area or sea level, does not change. The mode only lowers the ground. If the peak is at or below the Target, the mode changes nothing.
+
+- Target is the new height of the peak.
+- Curve. At 0, each height above the base scales by one factor. At 100 percent, low ground keeps almost all its height and high ground drops most.
+- Feather is the width of a blend inside the edge of the area.
+
+#### Floor and Ceiling
+
+The Brush panel has a Floor setting and a Ceiling setting. Each has a switch and an elevation, and both switches are off at the start. The two limits apply to all the modes. The brush changes only the ground from the floor to the ceiling, and that ground does not go below the floor or above the ceiling. Ground outside the limits does not change. Thus an Uplift stroke with a ceiling gives a plateau. If the floor is above the ceiling, no ground moves.

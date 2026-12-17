@@ -1,4 +1,4 @@
-//! The mountain area brush, a prototype of a new Range mode.
+//! The brush of the Mountains mode, which paints mountains over an area.
 //!
 //! The user paints the area of the mountains. `Mountains::new` grows a
 //! network of rivers from the edge of the area inward and builds the

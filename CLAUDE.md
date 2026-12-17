@@ -1,18 +1,12 @@
 # Vale
 
-Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. You draw the world in the app, on a globe. The design is in `docs/DESIGN.md`.
+Vale is an app for drawing fictional worlds and making maps of them, for desktop, iPad, and iPhone. You draw the world on a globe. The design is in `docs/DESIGN.md` and in the topic files of `docs/design/`.
 
-Read the design before you plan or write code.
+Before you plan or write code, read `docs/DESIGN.md`. It gives the goals and an index of the topic files. Then read only the topic files of the task.
 
-## Current phase of Vale
+## Commands
 
-The labeling prototype is done. The `vale-labeler` library labels points and lines from Natural Earth data, and the demo writes a PNG. This command makes the PNG:
-
-```sh
-cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/world.png
-```
-
-An app prototype also exists. It is a vertical slice through phases 2, 4, 6, 8, and 9, ahead of the phase order. None of those phases is done. The first start opens on a start screen that lists the projects, and a later start opens the project of the last run. A project opens on the globe workspace, and the workspace switch opens the Atlas workspace, with the pages and the map frames. The globe workspace has a list of the layers, and the globe draws the vector layers. On the desktop, the app opens in the desktop layout of `docs/DESIGN.md`. The flag `--layout` chooses `desktop`, `plain`, or `pad`, `--theme` chooses `stone` or `fog`, and `--platform` chooses `mac`, `win`, or `linux`. This command opens the window:
+`docs/USER-GUIDE.md` describes what the app does, and `docs/DEVELOPMENT.md` lists its flags. On the desktop, the app opens in the desktop layout. The flag `--layout` chooses `desktop`, `plain`, or `pad`, `--theme` chooses `stone` or `fog`, and `--platform` chooses `mac`, `win`, or `linux`. This command opens the window:
 
 ```sh
 cargo run --release -p vale-app
@@ -48,18 +42,11 @@ This command builds the app and starts it on a connected iPad:
 scripts/app-ipad.sh
 ```
 
-A globe prototype also exists, in `vale-globe-proto`. It tests pen drawing on a globe and Apple Pencil input through egui, ahead of phase 1. A first test on an iPad showed smooth painting, pressure, and palm rejection. The app gets 120 pen samples per second and no hover events, as the winit source predicted. `crates/vale-globe-proto/README.md` has the test list. The first command opens the window on the desktop. The second command builds the app and starts it on a connected iPad:
+This command runs the labeler demo, which labels Natural Earth data and writes a PNG:
 
 ```sh
-cargo run --release -p vale-globe-proto
-scripts/globe-proto-ipad.sh
+cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/world.png
 ```
-
-The app prototype saves the world, the vector layers, and the raster layers to a GeoPackage project file. The file also holds the undo log and a small picture of the globe for the start screen. The file also holds the style of each layer, the snap targets of each layer, the collections of layers, the SVG symbols that the user adds, and the maps, the map styles, the pages, and the map frames of the atlas. The style of a raster layer holds its colors: the color stops with their lines, the band colors, the display, the opacity, and the blend mode. A raster layer is a layer in the one draw order, and the globe, the flat view, and the map frames blend the visible raster layers by their opacity and blend mode. An image layer keeps the colors and the transparency of a PNG, TIFF, or PSD file, and it is in the same draw order. The flag `--export-heightmap` exports the first height layer of a project file as a GeoTIFF, PNG, or RAW file. On iPad, the projects are in a local folder and in an iCloud Drive folder, and the Files app shows both. The prototype leaves out the overview of the pages. It also leaves out editing tools other than the line tool, the polygon tool, the Polygon brush, the point tool, the Select tool, reshape, split, Subtract, merge, and Vertex. `README.md` has the full list.
-
-The current phase is phase 0, the iPad test loop and CI. When each PR arrives on the iPad through TestFlight, and CI builds all four platforms, the phase is done.
-
-The phase table in `docs/DESIGN.md` gives the order of the work after that. When a phase is done, update this section.
 
 ## Rules
 
@@ -69,18 +56,17 @@ The phase table in `docs/DESIGN.md` gives the order of the work after that. When
 - You can use public information about other apps, for example a store page or a manual. Do not copy the code, the text, the names, or the art of another app.
 - The license is `MIT OR Apache-2.0` for all crates.
 - Do not name a binary `vale`, because a popular prose linter uses that command name.
-- Before you add Vello, Parley, or Krilla as a dependency, make sure of its current release status.
 - Wholesale procedural world generation is a permanent non-goal.
-- All UI is iPad first. Design each screen, panel, and dialog for the iPad layout, with the theme and the widgets of `ui/pad` and with touch-size controls. A feature is not done until its iPad UI is done. The desktop UI follows the desktop mockups in `docs/mockups/desktop` and the section "Desktop layout" of `docs/DESIGN.md`. If no mockup shows a screen, use the patterns of the nearest desktop mockup. Until the app has the desktop layout, a plain desktop version is sufficient.
+- All UI is iPad first. Design each screen, panel, and dialog for the iPad layout, with the theme and the widgets of `ui/pad` and with touch-size controls. A feature is not done until its iPad UI is done. The desktop UI follows the desktop mockups in `docs/mockups/desktop` and `docs/design/desktop.md`. If no mockup shows a screen, use the patterns of the nearest desktop mockup.
 - A mockup in `docs/mockups` commits its HTML and its scripts. Do not commit the rendered screens or other pictures that a script or the app can make. The README of the mockup gives the commands that make them.
-- If a change contradicts `docs/DESIGN.md`, update the document in the same change.
+- If a change contradicts the design, update the design file of its topic in the same change.
 - The design documents describe the current choices, not fixed rules. If another method or design gives a better result, propose it with the evidence. Do not reject a change, and do not argue against the user, only because a design document says otherwise.
 - Reference files for the demo are updated with `VALE_UPDATE_REFERENCE=1`.
 
 ## Work tracking
 
-- GitHub issues track the work. Issue #1 is the epic for version 1 of Vale. Each phase is an issue, and its tasks are its sub-issues.
-- Each issue has a list that starts with "This task is done when" or "This phase is done when". That list is the definition of done.
+- GitHub issues track the work.
+- Each issue has a list that starts with "This task is done when". That list is the definition of done.
 
 ## Implementing changes
 
@@ -110,7 +96,7 @@ The phase table in `docs/DESIGN.md` gives the order of the work after that. When
 A feature session keeps its context small on purpose.
 
 - If a lookup spans crates, give it to a subagent. Read only the files that you are about to change.
-- Before the first edit, find each design decision that the issue and `docs/DESIGN.md` leave open. Plan it one time, with a planning subagent.
+- Before the first edit, find each design decision that the issue and the design leave open. Plan it one time, with a planning subagent.
 - If a feature spans more than one crate, give each crate to one subagent. If another crate depends on a crate, commit that crate first. Independent crates can run in separate worktrees at the same time.
 - The lead session commits, makes sure that each item of the "done when" list is true, and opens the PR. A subagent returns a diff or a plan. It does not own the definition of done.
 - Do not start a subagent for one lookup or for an edit to one file.

@@ -1,0 +1,118 @@
+# Heightmap and raster layers
+
+## Heightmap
+
+A heightmap is a raster layer of values with meters as its unit. Other raster layers, for example precipitation, have the same store, brush, and preview. A new world has no raster layer. A layer of classes, such as a number for each biome, is not in version 1.
+
+Each raster layer with the unit `m` is a height layer. The world does not mark one as its height. Sea level, the rivers, and the brush modes that move ground work on a height layer only. An operation that needs a height takes a layer as its input.
+
+A raster layer is a layer in the one draw order, with the opacity and the blend mode of the section "Draw order" of `layers.md`. A map frame draws each raster layer that its map shows, in the projection of the frame. An opaque raster layer hides the layers below it, and an image layer never does.
+
+### Storage
+
+A raster layer is a 16-bit greyscale cube map with equal-angle spacing, so a pixel covers close to the same ground everywhere and a round brush stays round. Each face splits into tiles of 256 pixels. The project stores only the tiles that you painted, and an unpainted tile takes no memory.
+
+The Raster record stores the face size, the pixels along the edge of a face. The choices are 1,024, 2,048, 4,096, and 8,192. The default is 8,192 for a height layer, so a regional map uses the same layer as the world map, and 2,048 for others. The form offers only the sizes that the device holds. A change of the face size later resamples the painted tiles in one undo step.
+
+Only the active layer in the globe workspace holds all its tiles at full size. Other layers show a smaller copy, and load full tiles only for the visible part of the world. If the device cannot hold a layer, the app does not show it and names it, and the file keeps its data.
+
+### New raster layer
+
+The form has the presets "Height", "Precipitation", "Temperature", "Pressure", and "Custom", and it opens on "Custom". A preset fills the name, the unit, the value range, and the face size. Only "Height" changes what the app does, because its unit is `m`. A new layer that is not a height layer starts at the lowest value of its range.
+
+The source is "Empty" or "Image file", a PNG or TIFF. For an image, you set the layer values of its darkest and brightest levels, and the levels between map linearly.
+
+### Panel
+
+The panel of a raster layer has the name, the unit or the row "Elevation range", the ground size of a pixel, and the opacity. Its Style section has the display, the blend mode, the bar of the color stops, and the switch "Band lines". Its Effects section has the rows Smoothing, Hillshade, and Rivers, and each opens a page. Only a height layer has Hillshade and Rivers. Its File section has import and export.
+
+The panel of an image layer has the name, the size in pixels, the opacity, and the blend mode.
+
+The readout shows the value of the active raster layer, or else of the top visible raster layer with its name.
+
+### Rivers and lakes
+
+The globe and the flat view draw the rivers and the lakes of each visible height layer as a preview, not as features. A map frame draws no lakes. The Rivers switch of a layer hides them, and the project keeps the switch.
+
+`vale-terrain` fills the pits of a coarse copy of the heightmap and routes the flow downhill. A cell with enough land upstream is a river, and a filled pit is a lake. A worker thread computes them again after each stroke and each undo. The Deposit mode reads the same fill levels. A close view of the active layer shows more small rivers.
+
+The Rivers page has three session settings, which are not in the project file: River width, River opacity, and Smallest lake.
+
+## Elevation range
+
+Each height layer maps its 16-bit levels onto its own range, from its lowest elevation at level 0 to its highest at level 65,535. The default is -6,000 m to 6,000 m. The range must hold sea level: the lowest elevation is at most -100 m, the highest is at least 100 m, and each end is at most 30,000 m from 0 m. The Raster record holds the range as its value range, and each terrain function uses it.
+
+The preset "Height" has the fields Lowest and Highest. A new height layer starts at -2,500 m, or at its lowest elevation if that is higher.
+
+The row "Elevation range" opens a page with Lowest, Highest, and two modes:
+
+- Keep elevations, the default. Each pixel keeps its elevation, or gets the nearest end of the new range. The stops outside the new range go.
+- Stretch terrain. The depths and the heights scale to the new ends, and the coast stays at 0 m. The stops move with the terrain, so each place keeps its color.
+
+"Apply range" applies the change in one undo step, with the tiles and the stops. If the tiles are larger than the undo limit, the change has no undo step, and the page warns first. After a change, the rivers start again, and a running erosion or basin job stops.
+
+## Stepped preview
+
+A shader shows a raster layer as stepped tints, live while you paint. Polygonize reads the same stops, so its polygons match the preview. A map uses the stepped raster and its lines as the topography.
+
+### Color stops and bands
+
+A color stop is a value. A band goes from one stop to the next, owns the stop at its lower edge, and has a color and an optional name. A layer has at most 32 bands. On a height layer, sea level is a fixed stop at 0 m. The stops and the display belong to the layer. The displays are:
+
+- Bands fills each band with its color.
+- Gradient blends between the middles of the bands. Sea level is a hard edge.
+- Grey is the plain greyscale.
+
+A new stop splits a band, and both parts keep its color and name. A removed stop joins two bands, and the result keeps the color and the name of the lower band.
+
+### Band lines
+
+Each stop other than the ends of the range can have a line, with a weight in points and a color. The color is "Custom", or "From fill" with an amount of Darken on the band above. Lines draw in the Bands display only, with the same weight at each zoom. On a height layer, the line at sea level is the coast, and the other lines are contours, with no vector step. The switch "Band lines" hides all lines of a layer.
+
+### Color stops page
+
+The bar of the Style section opens this page. It has a histogram of the area at each value, a row for each band from the top down, and the rows "Reset colors", "Color ramps", and "Save as ramp…". The sea stop shows "Sea level" and does not move.
+
+A tap on a row selects the band and opens its card, and a swipe adds a band to the selection. A drag moves a stop between its neighbors. The card has the name, the value, the Fill group, and the Line group. With more than one band selected, a change applies to each, and "Remove stops" shows. With one band selected, its row can add a stop in the middle of the band.
+
+"Reset colors" puts back the default stops and clears the names. "Save as ramp…" makes a ramp from the bands, with their names as labels.
+
+In a map frame, the switch "In frame" and "All" limits the histogram and the list to what the frame draws. "Fit stops to frame" stretches the stops to the values in the frame. The ends and sea level do not move, and land and sea fit on their own sides.
+
+### Color ramps
+
+The app has one library of color ramps for all worlds and all parts of the app. A ramp has 2 to 32 colors, from low to high. A color can have a label, which becomes the name of the band that it colors. A qualitative ramp has colors for classes with no order, and its colors do not blend.
+
+The built-in ramps are Viridis, Greens, Blues, Reds, Spectral, Earth, Hypsometric, Relief, Alpine, Desert, Volcanic, Bathymetry, Topography, Bold, Pastel, and "Köppen climate". Hypsometric, Relief, Alpine, Desert, and Volcanic are land ramps, Bathymetry is a sea ramp, and Topography has both. Bold, Pastel, and "Köppen climate" are qualitative. "Köppen climate" labels its 30 colors with the class codes. A built-in ramp does not change.
+
+The custom ramps are a text file in the folder of the app state, with the colors, the labels, the switch "Qualitative", and the sea level of each ramp. The ramps page has "New ramp…" and "Import ramp…", which reads the color blocks of a legend image. A custom ramp has Rename, Delete, and "Edit ramp…", and each ramp has Duplicate.
+
+The ramp editor has the name, the switches "Qualitative" and "Sea level", "Reverse colors", and a row for each color and label. The sea level of a ramp that is not qualitative is a line between two of its colors.
+
+### Apply a ramp to bands
+
+On a layer with a sea level, a ramp changes one part of the layer:
+
+- A ramp with its own sea level changes all bands, with its sea colors below sea level.
+- A land ramp, with no colors that are mostly blue, changes the bands above sea level.
+- A sea ramp, with only colors that are mostly blue, changes the bands below sea level.
+- Any other ramp changes all bands.
+
+Thus a land ramp and a sea ramp together color one layer. The card of a ramp can change the part, and it has the choice Stops:
+
+- Keep. "Fit" colors the existing bands by their places along the ramp. With equal counts, the button is "Apply", and each band takes one color.
+- New. "Make" makes the number of bands of the stepper "Bands". The sea and the land share the bands in the ratio of their colors. The choice "Spacing" is Even, or Area, which gives each band about the same area of the histogram. Area has the slider "Balance" toward Even, and "Round to" a series of round values or a multiple of "Interval".
+
+A qualitative ramp repeats its colors in order and does not split at sea level. In a map frame, "Bands in frame" limits "Fit" and "Make" to the values in the frame.
+
+### Smoothing
+
+The display smooths each raster layer by the scale, so the detail follows the zoom. The minimum feature size is 0 to 8 points, with a default of 2, and 0 shows the full detail. The fills, the lines, the hillshade, and the snap target of a stop come from the same smoothed field, so they agree. The GPU reads a pyramid of the field, so the detail changes with no jump while you zoom.
+
+A height layer has two sizes, "Land" and "Sea floor", and a blend depth, with a default of 200 m. The coast comes from the land field, so the sea floor size does not move the coast. Below sea level, the field blends to the sea floor field at the blend depth, and each place stays on its side of sea level.
+
+The smoothing does not change the stored values, and the readout and the brush use the full detail. A switch turns it off on the globe and in the flat view, but a map frame and an export always smooth. The project keeps the switch, the sizes, and the blend depth.
+
+### Hillshade
+
+A height layer can show a hillshade, which shades the slopes with a light from one direction relative to the local north. It blends with the colors in the soft-light mode, under the rivers and the band lines. At a far zoom, the slopes get steeper, so the relief shows. The Hillshade page has a switch, Opacity, the switch Highlights, the direction of the light on a compass dial, Light height, Relief, and the shade color. Without highlights, only the slopes away from the light change. The project keeps each setting.

@@ -4161,17 +4161,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "vale-globe-proto"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "eframe",
- "egui_kittest",
- "image",
- "vale-terrain",
-]
-
-[[package]]
 name = "vale-gpu-time"
 version = "0.1.0"
 dependencies = [

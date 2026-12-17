@@ -1,0 +1,79 @@
+# Technology and architecture
+
+## Technology choices
+
+| Area | Choice | Reason |
+| --- | --- | --- |
+| Language | Rust | One language for all layers. The labeler stays easy to embed. |
+| App shell and panels | egui, through eframe on wgpu | Fast to build panels. One GPU context with the map canvas. |
+| Screen rendering | Vello | GPU vector renderer on wgpu. |
+| Text shaping and layout | Parley | Shaping, font fallback, and system fonts. |
+| Page-space geometry | kurbo | Vello, Parley, and Krilla all use it. |
+| World-space geometry | i_overlay | Polygon booleans. |
+| PDF export | Krilla | Text stays text, and vectors stay vectors. |
+| SVG export | Own writer over the display list | The display list is small. |
+| Raster export | `vello_cpu`, the CPU renderer of the Vello project | Same display list, no GPU. |
+| Projections | PROJ, through the proj crate with a bundled build | A sphere of any radius and all common projections. |
+| Spherical geometry | Own module, after the design of d3-geo | Clipping and resampling on a sphere are small algorithms. |
+| Storage | GeoPackage, through rusqlite with bundled SQLite | One file, transactions, and QGIS reads it. |
+| Vector import | Pure-Rust readers for SVG, GeoJSON, Shapefile, and GeoPackage | No native dependency to package. |
+| Raster import | image and tiff crates, and an own PSD reader | PNG, 16-bit TIFF, and flattened PSD. |
+| Raster reprojection | Own warp in a wgpu shader | PROJ makes a coarse mesh, and the GPU samples. |
+| Heightmap storage | Cube map (six square images that wrap the sphere) in 16-bit tiles | Near-uniform pixel size, and no pinch at a pole. |
+| Heightmap painting | Own brush engine in wgpu shaders | The brush stamps into the cube map tiles. |
+
+GDAL is not in version 1. Pure-Rust readers cover the usual fantasy map sources, and GDAL is hard to package on all platforms. It can come later behind the import interface.
+
+The renderer writes a display list (a flat list of paths, glyph runs, and images in page coordinates), and each output backend reads it. Screen and print output stay identical, and Vello or Krilla can change with no change to the map pipeline. In the window, Vello draws the list on the GPU. With no window, `vello_cpu` draws it, so the headless commands and the tests need no GPU. The PNG export draws each page in one pass with `vello_cpu`.
+
+In the Atlas workspace, a map frame keeps its display lists in page points, and the screen draws them as cached tiles. A move of the page does not rebuild the lists.
+
+The shell is egui on each platform. The core crates have no UI dependency.
+
+Vello, Parley, and Krilla are before 1.0. Vello and eframe must use the same `wgpu` version, so the GPU Vello backend shares the egui device. The labeler depends on Parley and on no renderer.
+
+## Architecture
+
+The labeling engine depends on no other crate of the workspace.
+
+```
+                app (egui shell, tools, panels: calls every crate below)
+
+import ──> store ──> sphere ──> style ─────────────────────> render
+                                  │                             ^
+                                  │ projected geometry          │ placed text
+                                  v                             │
+                                labeler (standalone library) ───┘
+```
+
+Data moves from left to right. The terrain crate writes the heightmap to the store.
+
+| Crate | Role |
+| --- | --- |
+| store | Data model, GeoPackage read and write, undo log |
+| sphere | Spherical geometry, PROJ wrapper, graticule generation |
+| import | File readers, GeoTIFF writer, georeferencing |
+| terrain | Heightmap tiles, brush engine, heightmap tools |
+| style | Style rules, expressions, symbol generation |
+| labeler | Standalone labeling engine. It takes page-space geometry and returns placed text. |
+| render | Display list and the Vello, Krilla, SVG, and raster backends |
+| globe | Globe renderer, navigation, and flat view. The app gives it the layers and their looks. |
+| shell | Pad theme, touch widgets, working copy, resume file, and iOS lifecycle |
+| gpu-time | GPU time of render passes for the performance trace |
+| app | egui shell, tools, panels, and the map pipeline |
+
+Each crate name has the prefix `vale-`, for example `vale-labeler`. The plain name `vale` is taken on crates.io. The binary of the app crate is `vale-app`. The crate `vale-labeler-demo` is the command-line demo of the labeler, and it is not published.
+
+Each map frame runs the same pipeline, on screen and at export.
+
+1. Query. The store returns the features of the visible layers that intersect the extent of the frame.
+2. Resample and clip. The sphere crate adds points along each line so that it curves correctly, and it cuts geometry at the edge of the projection. It rotates, unwraps, and clips in a plane. A ring closes along the short way in longitude, and a polygon that covers more than half of the sphere is not supported.
+3. Project. PROJ converts longitude and latitude to page coordinates.
+4. Style. The rules turn each feature into symbols.
+5. Label. The labeler places text against the projected geometry and the symbols.
+6. Emit. The render crate writes the display list.
+7. Output. One backend draws the list to the screen, a PDF, an SVG, or a raster file.
+
+The pipeline is in the library part of `vale-app`, in modules that do not use egui.
+
+Labeling runs after projection, so the engine never sees longitude and latitude. That rule keeps the library usable for real-world maps too.

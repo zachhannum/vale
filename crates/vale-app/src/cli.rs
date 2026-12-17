@@ -27,7 +27,7 @@ use crate::ui::{Action, AppState, ExportFormat, Layout, Workspace, is_height};
 #[command(
     name = "vale-app",
     version,
-    about = "Vale: a desktop GIS for fictional worlds"
+    about = "Vale: draw fictional worlds and make maps of them"
 )]
 pub struct Args {
     /// The workspace that the app opens.

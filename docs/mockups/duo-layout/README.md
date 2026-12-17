@@ -1,6 +1,6 @@
 # iPhone Duo layout
 
-These files show the layout of Vale on iPhone Duo in each pose, for the globe workspace and the Atlas workspace. The section "iPhone Duo" of `docs/DESIGN.md` gives the layout. `gallery.html` shows the pictures.
+These files show the layout of Vale on iPhone Duo in each pose, for the globe workspace and the Atlas workspace. The section "iPhone Duo" of `docs/design/iphone.md` gives the layout. `gallery.html` shows the pictures.
 
 Vale keeps the layout of its width in each pose, so each screen starts from a picture of `vale-app` at the size of the pose. `layout.html` draws the changes of iPhone Duo on top: the card that moves away from the outer camera, the gap at the folding region, and the page that fits in one part of a folded screen. A dashed circle is the region of the outer camera. A dashed line is the hinge, and a hatched band is the folding region. The device gives the size and the place of both regions, and the pictures use a camera region of 30 points and a folding region of 28 points.
 

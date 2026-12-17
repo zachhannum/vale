@@ -1,8 +1,8 @@
 # The readout of the iPad layout
 
-These mockups show a proposal for the lower left of the World workspace on the iPad. `readout.html` draws the six states.
+These mockups show the lower left of the World workspace on the iPad. `readout.html` draws the six states.
 
-1. The present card: the view buttons, the place, and the scale bar.
+1. A card with the view buttons, the place, and the scale bar, for comparison.
 2. At rest: one View button and the scale bar.
 3. While a finger or the Pencil is on the canvas: the place shows above the card, and it fades after the touch ends.
 4. The View popover on the globe: Globe or Flat, and the graticule.
