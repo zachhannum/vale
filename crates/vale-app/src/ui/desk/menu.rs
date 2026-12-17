@@ -60,11 +60,11 @@ const NAMES_WIDTH: f32 = 160.0;
 /// The width of the card of the items of a menu.
 const ITEMS_WIDTH: f32 = 280.0;
 /// The space between the edge of a menu card and its items.
-pub const MENU_PAD: f32 = 6.0;
+pub const MENU_PAD: f32 = widgets::MENU_PAD;
 /// The height of an item of a menu.
-pub const ITEM: f32 = 28.0;
+pub const ITEM: f32 = widgets::MENU_ITEM;
 /// The space between the edge of the highlight of an item and its text.
-pub const ITEM_PAD: f32 = 10.0;
+pub const ITEM_PAD: f32 = widgets::MENU_ITEM_PAD;
 /// The height of a divider, with its margins.
 const DIVIDER: f32 = 9.0;
 /// The room of the tick at the left of the text of an item.

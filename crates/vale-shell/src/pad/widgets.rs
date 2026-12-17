@@ -942,6 +942,40 @@ pub fn menu_button(
     resp
 }
 
+/// The space between the edge of a menu of the desktop layout and its items.
+pub const MENU_PAD: f32 = 6.0;
+/// The height of an item of a menu of the desktop layout.
+pub const MENU_ITEM: f32 = 28.0;
+/// The space between the edge of the highlight of an item and its text.
+pub const MENU_ITEM_PAD: f32 = 10.0;
+
+fn menu_rows_id() -> egui::Id {
+    egui::Id::new("menu_rows")
+}
+
+/// Draws `add` with the rows of a menu of the desktop layout: each
+/// `text_row` is an item `MENU_ITEM` high, its capsule highlight fills the
+/// row, and its text is `MENU_ITEM_PAD` in.
+pub fn menu_rows<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let was = in_menu(&ctx);
+    ctx.data_mut(|d| d.insert_temp(menu_rows_id(), true));
+    let r = add(ui);
+    ctx.data_mut(|d| d.insert_temp(menu_rows_id(), was));
+    r
+}
+
+/// True inside `menu_rows`.
+pub fn in_menu(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(menu_rows_id())).unwrap_or(false)
+}
+
+/// The space between the edge of a row and its content: `MENU_ITEM_PAD`
+/// inside `menu_rows`, and else none.
+pub fn row_lead(ctx: &egui::Context) -> f32 {
+    if in_menu(ctx) { MENU_ITEM_PAD } else { 0.0 }
+}
+
 /// A row of a panel or of a menu, with a text. Returns the response of the
 /// whole row and its rectangle.
 pub fn text_row(
@@ -965,7 +999,11 @@ pub fn text_row_as(
     selected: bool,
     enabled: bool,
 ) -> Response {
-    let (rect, _) = row_rect(ui);
+    let menu = in_menu(ui.ctx());
+    let (rect, _) = match menu {
+        true => row_rect_of(ui, MENU_ITEM),
+        false => row_rect(ui),
+    };
     let resp = hit(
         ui,
         controls,
@@ -975,14 +1013,18 @@ pub fn text_row_as(
         enabled,
         Some(selected),
     );
-    if selected || hot(&resp) {
+    if (selected || hot(&resp)) && menu {
+        ui.painter()
+            .rect_filled(rect, theme::capsule(rect), theme::raise());
+    } else if selected || hot(&resp) {
         ui.painter().rect_filled(
             rect.expand2(vec2(8.0, -HIGHLIGHT_INSET)),
             theme::row_radius(rect.shrink2(vec2(0.0, HIGHLIGHT_INSET))),
             theme::raise(),
         );
     }
-    let at = pos2(rect.left() + indent, rect.center().y);
+    let lead = if menu { MENU_ITEM_PAD } else { 0.0 };
+    let at = pos2(rect.left() + lead + indent, rect.center().y);
     let color = fade(theme::text_color(), enabled);
     ui.painter()
         .text(at, Align2::LEFT_CENTER, text, theme::body(), color);

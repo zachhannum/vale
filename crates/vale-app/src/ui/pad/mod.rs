@@ -1996,12 +1996,13 @@ pub(crate) fn merge_menu<'a>(
         .map(|g| g.size().x)
         .fold(0.0, f32::max);
     let width = (widest + 2.0 * widgets::BODY_PAD + 16.0).clamp(220.0, 360.0);
-    let height = 2.0 * widgets::menu_inset().y + (choices.len() + 1) as f32 * widgets::panel_row();
-    let rects = match room.into() {
+    let room = room.into();
+    let height = 2.0 * room.inset().y + (choices.len() + 1) as f32 * room.row();
+    let rects = match room {
         flyout::Room::Pad(rects) => rects,
-        flyout::Room::Desk(room) => {
-            let rect = room.beside(cell, vec2(width, height));
-            return merge_list(ctx, state, controls, rect, cell, choices, pressed);
+        flyout::Room::Desk(desk) => {
+            let rect = desk.beside(cell, vec2(width, height));
+            return merge_list(ctx, state, controls, room, rect, cell, choices, pressed);
         }
     };
     let screen = rects.screen.shrink(PAD);
@@ -2021,15 +2022,17 @@ pub(crate) fn merge_menu<'a>(
         Rect::from_min_size(pos2(x, top), vec2(width, height))
     };
     let rect = geometry::off_fold(rect, cell, rects.fold, screen);
-    merge_list(ctx, state, controls, rect, cell, choices, pressed);
+    merge_list(ctx, state, controls, room, rect, cell, choices, pressed);
 }
 
 /// The list of Merge at `rect`. A press outside the list and its cell
 /// closes it.
+#[allow(clippy::too_many_arguments)]
 fn merge_list(
     ctx: &egui::Context,
     state: &mut AppState,
     controls: &mut Controls,
+    room: flyout::Room,
     rect: Rect,
     cell: Rect,
     choices: Vec<(vale_store::Uuid, String)>,
@@ -2040,7 +2043,7 @@ fn merge_list(
         return;
     }
     let mut keep = None;
-    let radius = theme::CARD_RADIUS.into();
+    let radius = room.radius();
     let backdrop = state.globe.backdrop();
     widgets::card_from(
         ctx,
@@ -2051,21 +2054,34 @@ fn merge_list(
         radius,
         cell.center().clamp(rect.min, rect.max),
         |ui| {
-            let inner = rect.shrink2(widgets::menu_inset());
+            let inner = rect.shrink2(room.inset());
             let layout = egui::Layout::top_down(egui::Align::Min);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            let (title, _) = ui.allocate_exact_size(
-                vec2(inner.width(), widgets::panel_row()),
-                egui::Sense::hover(),
-            );
+            let (title, _) =
+                ui.allocate_exact_size(vec2(inner.width(), room.row()), egui::Sense::hover());
+            let lead = if room.desk() {
+                widgets::MENU_ITEM_PAD
+            } else {
+                0.0
+            };
             ui.painter().text(
-                title.left_center(),
+                title.left_center() + vec2(lead, 0.0),
                 egui::Align2::LEFT_CENTER,
                 select::MERGE_TITLE,
                 theme::body(),
                 theme::mute(),
             );
+            if room.desk() {
+                widgets::menu_rows(&mut ui, |ui| {
+                    for (uuid, name) in &choices {
+                        if widgets::text_row(ui, controls, name, 0.0, false, true).clicked() {
+                            keep = Some(*uuid);
+                        }
+                    }
+                });
+                return;
+            }
             let rows: Vec<list::Row<usize>> = (choices.iter().enumerate())
                 .map(|(i, (_, name))| list::Row::new(i, name.clone()))
                 .collect();

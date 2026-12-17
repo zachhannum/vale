@@ -612,3 +612,65 @@ fn the_eyedropper_picks_a_color_and_gives_the_pointer_back() {
     click_cell(&mut h, "Pan");
     assert_eq!(h.state().globe.tool, Tool::Pan);
 }
+
+/// The filled rectangles of the last frame, with their corner radius.
+fn highlights(h: &Desk) -> Vec<(Rect, f32)> {
+    fn visit(shape: &egui::Shape, out: &mut Vec<(Rect, f32)>) {
+        match shape {
+            egui::Shape::Rect(r) if r.fill != egui::Color32::TRANSPARENT => {
+                out.push((r.rect, f32::from(r.corner_radius.nw)));
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        visit(&clipped.shape, &mut out);
+    }
+    out
+}
+
+/// Checks that the row `name` is an item of a desktop menu, with a capsule
+/// highlight under the pointer.
+fn menu_item(h: &mut Desk, name: &str) {
+    use vale_shell::pad::widgets::MENU_ITEM;
+    let row = h.get_by_label(name).rect();
+    assert_eq!(row.height(), MENU_ITEM, "{name}");
+    h.event(egui::Event::PointerMoved(row.center()));
+    h.run_steps(2);
+    let found = highlights(h).into_iter().find(|(rect, _)| *rect == row);
+    let (_, radius) = found.unwrap_or_else(|| panic!("no highlight at {name}"));
+    assert_eq!(radius, row.height() / 2.0, "{name}");
+}
+
+#[test]
+fn the_lists_of_the_rail_have_the_items_of_a_desktop_menu() {
+    use vale_shell::pad::widgets::MENU_PAD;
+    let (mut h, _) = two_provinces();
+    click_cell(&mut h, select::MERGE);
+    let names: Vec<String> = h.state().merge_choices().into_iter().map(|c| c.1).collect();
+    menu_item(&mut h, &names[0]);
+    crate::screenshot::save(&mut h, "desk-merge-hover");
+    let at = canvas(&h);
+    click_at(&mut h, at);
+
+    let (mut h, _) = two_provinces();
+    click_cell(&mut h, SELECTABLE);
+    for name in [ACTIVE_LAYER, SELECT_ALL] {
+        menu_item(&mut h, name);
+    }
+    crate::screenshot::save(&mut h, "desk-selectable-hover");
+
+    let mut s = state();
+    let id = s.doc.add_layer(vale_store::GeometryKind::Polygon);
+    s.select(Some(LayerRef::Vector(id)));
+    s.globe.tool = Tool::Polygon;
+    let mut h = desk_with(s, WINDOW);
+    click_cell(&mut h, POLYGON_MODE);
+    menu_item(&mut h, "Add");
+    let flyout = h.state().pad.flyouts.rect.unwrap();
+    let add = h.get_by_label("Add").rect();
+    assert_eq!(add.left() - flyout.left(), MENU_PAD);
+    crate::screenshot::save(&mut h, "desk-polygon-mode-hover");
+}

@@ -419,6 +419,45 @@ pub enum Room<'a> {
     Desk(crate::ui::desk::rail::Room),
 }
 
+impl Room<'_> {
+    /// The cards of the room are the menus of the desktop layout.
+    pub fn desk(&self) -> bool {
+        matches!(self, Room::Desk(_))
+    }
+
+    /// The height of a row of a card.
+    pub fn row(&self) -> f32 {
+        match self {
+            Room::Pad(_) => panel_row(),
+            Room::Desk(_) => widgets::MENU_ITEM,
+        }
+    }
+
+    /// The space between the edge of a card and its rows.
+    pub fn inset(&self) -> egui::Vec2 {
+        match self {
+            Room::Pad(_) => widgets::menu_inset(),
+            Room::Desk(_) => egui::Vec2::splat(widgets::MENU_PAD),
+        }
+    }
+
+    /// The corner radius of a card.
+    pub fn radius(&self) -> egui::CornerRadius {
+        match self {
+            Room::Pad(_) => theme::CARD_RADIUS.into(),
+            Room::Desk(_) => crate::ui::desk::geometry::SURFACE_RADIUS.into(),
+        }
+    }
+
+    /// Draws the rows of a card in `add`.
+    pub fn rows<R>(&self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        match self {
+            Room::Pad(_) => add(ui),
+            Room::Desk(_) => widgets::menu_rows(ui, add),
+        }
+    }
+}
+
 impl<'a> From<&'a Rects> for Room<'a> {
     fn from(rects: &'a Rects) -> Room<'a> {
         Room::Pad(rects)
@@ -440,12 +479,13 @@ pub fn show<'a>(
     choices: &[Choice],
     current: Option<usize>,
 ) -> Option<usize> {
-    let full = 2.0 * widgets::menu_inset().y + choices.len() as f32 * panel_row();
+    let room = room.into();
+    let full = 2.0 * room.inset().y + choices.len() as f32 * room.row();
     let size = vec2(geometry::MODES_WIDTH, full);
-    let (key, cell, rect) = frame(ctx, flyouts, room.into(), size)?;
+    let (key, cell, rect) = frame(ctx, flyouts, room, size)?;
     let mut chosen = None;
     let rows = &mut flyouts.rows;
-    let radius = theme::CARD_RADIUS.into();
+    let radius = room.radius();
     widgets::card_from(
         ctx,
         backdrop,
@@ -455,7 +495,7 @@ pub fn show<'a>(
         radius,
         cell.center().clamp(rect.min, rect.max),
         |ui| {
-            let inner = rect.shrink2(widgets::menu_inset());
+            let inner = rect.shrink2(room.inset());
             let layout = egui::Layout::top_down(egui::Align::Min);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
             ui.set_clip_rect(inner);
@@ -463,7 +503,9 @@ pub fn show<'a>(
             egui::ScrollArea::vertical()
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(&mut ui, |ui| {
-                    chosen = list(ui, controls, choices, current, rows);
+                    room.rows(ui, |ui| {
+                        chosen = list(ui, controls, choices, current, rows);
+                    });
                 });
         },
     );
@@ -736,13 +778,14 @@ fn list(
         let (name, enabled) = (choice.name, choice.enabled);
         let row = widgets::text_row(ui, controls, name, 32.0, false, enabled);
         rects.push(row.rect);
-        let at = pos2(row.rect.left() + 11.0, row.rect.center().y);
+        let lead = widgets::row_lead(ui.ctx());
+        let at = pos2(row.rect.left() + lead + 11.0, row.rect.center().y);
         let icon_rect = Rect::from_center_size(at, vec2(widgets::ICON, widgets::ICON));
         let color = widgets::fade(theme::text_color(), enabled);
         icons::paint(ui.painter(), icon_rect, choice.icon, widgets::ICON, color);
         if current == Some(index) {
             let tick = Rect::from_center_size(
-                pos2(row.rect.right() - 14.0, row.rect.center().y),
+                pos2(row.rect.right() - lead - 14.0, row.rect.center().y),
                 vec2(18.0, 18.0),
             );
             icons::paint(ui.painter(), tick, Icon::Tick, 18.0, theme::accent());
