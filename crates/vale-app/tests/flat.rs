@@ -709,16 +709,13 @@ fn the_flat_view_mixes_a_layer_with_the_layers_below_by_its_blend_mode() {
     use vale_store::BlendMode;
     let _gpu = one_gpu_test();
     let mut h = flat_harness();
-    // With small maps, the first frame of a blend on the software GPU of CI
-    // ends before egui_kittest stops its wait.
-    h.state_mut().globe.set_face_size(64);
     let height = h.state().globe.raster().unwrap();
     let rain = vale_app::ui::RasterSpec {
         name: "Rain".to_string(),
         unit: "mm".to_string(),
         min: 0.0,
         max: 4000.0,
-        face_size: 64,
+        face_size: 128,
     };
     let rain = h.state_mut().add_raster(rain).unwrap();
     show_as(h.state_mut(), RasterDisplay::Grey);
