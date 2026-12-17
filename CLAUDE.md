@@ -4,15 +4,9 @@ Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. You draw the 
 
 Read the design before you plan or write code.
 
-## Current phase of Vale
+## Commands
 
-The labeling prototype is done. The `vale-labeler` library labels points and lines from Natural Earth data, and the demo writes a PNG. This command makes the PNG:
-
-```sh
-cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/world.png
-```
-
-The app, `vale-app`, has parts of phases 1 to 9, ahead of the phase order. None of those phases is done. `docs/USER-GUIDE.md` describes what the app does and what it leaves out, and `docs/DEVELOPMENT.md` lists its flags. On the desktop, the app opens in the desktop layout of `docs/DESIGN.md`. The flag `--layout` chooses `desktop`, `plain`, or `pad`, `--theme` chooses `stone` or `fog`, and `--platform` chooses `mac`, `win`, or `linux`. This command opens the window:
+`docs/USER-GUIDE.md` describes what the app does, and `docs/DEVELOPMENT.md` lists its flags. On the desktop, the app opens in the desktop layout. The flag `--layout` chooses `desktop`, `plain`, or `pad`, `--theme` chooses `stone` or `fog`, and `--platform` chooses `mac`, `win`, or `linux`. This command opens the window:
 
 ```sh
 cargo run --release -p vale-app
@@ -48,18 +42,11 @@ This command builds the app and starts it on a connected iPad:
 scripts/app-ipad.sh
 ```
 
-A globe prototype, `vale-globe-proto`, tests pen drawing on a globe and Apple Pencil input through egui, ahead of phase 1. `crates/vale-globe-proto/README.md` has the test list and the results. The first command opens the window on the desktop. The second command builds the app and starts it on a connected iPad:
+This command runs the labeler demo, which labels Natural Earth data and writes a PNG:
 
 ```sh
-cargo run --release -p vale-globe-proto
-scripts/globe-proto-ipad.sh
+cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/world.png
 ```
-
-The app saves each world, with its layers, their styles, the atlas, and the undo log, to a GeoPackage project file.
-
-The current phase is phase 0, the iPad test loop and CI. When each PR arrives on the iPad through TestFlight, and CI builds all four platforms, the phase is done.
-
-The phase table in `docs/DESIGN.md` gives the order of the work after that. When a phase is done, update this section.
 
 ## Rules
 
@@ -69,9 +56,8 @@ The phase table in `docs/DESIGN.md` gives the order of the work after that. When
 - You can use public information about other apps, for example a store page or a manual. Do not copy the code, the text, the names, or the art of another app.
 - The license is `MIT OR Apache-2.0` for all crates.
 - Do not name a binary `vale`, because a popular prose linter uses that command name.
-- Before you add Vello, Parley, or Krilla as a dependency, make sure of its current release status.
 - Wholesale procedural world generation is a permanent non-goal.
-- All UI is iPad first. Design each screen, panel, and dialog for the iPad layout, with the theme and the widgets of `ui/pad` and with touch-size controls. A feature is not done until its iPad UI is done. The desktop UI follows the desktop mockups in `docs/mockups/desktop` and the section "Desktop layout" of `docs/DESIGN.md`. If no mockup shows a screen, use the patterns of the nearest desktop mockup. Until the app has the desktop layout, a plain desktop version is sufficient.
+- All UI is iPad first. Design each screen, panel, and dialog for the iPad layout, with the theme and the widgets of `ui/pad` and with touch-size controls. A feature is not done until its iPad UI is done. The desktop UI follows the desktop mockups in `docs/mockups/desktop` and the section "Desktop layout" of `docs/DESIGN.md`. If no mockup shows a screen, use the patterns of the nearest desktop mockup.
 - A mockup in `docs/mockups` commits its HTML and its scripts. Do not commit the rendered screens or other pictures that a script or the app can make. The README of the mockup gives the commands that make them.
 - If a change contradicts `docs/DESIGN.md`, update the document in the same change.
 - The design documents describe the current choices, not fixed rules. If another method or design gives a better result, propose it with the evidence. Do not reject a change, and do not argue against the user, only because a design document says otherwise.
@@ -79,8 +65,8 @@ The phase table in `docs/DESIGN.md` gives the order of the work after that. When
 
 ## Work tracking
 
-- GitHub issues track the work. Issue #1 is the epic for version 1 of Vale. Each phase is an issue, and its tasks are its sub-issues.
-- Each issue has a list that starts with "This task is done when" or "This phase is done when". That list is the definition of done.
+- GitHub issues track the work.
+- Each issue has a list that starts with "This task is done when". That list is the definition of done.
 
 ## Implementing changes
 

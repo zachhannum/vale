@@ -1,7 +1,5 @@
 # Vale: Design Document
 
-Oct 8, 2026 · Zach Hannum
-
 ## Summary
 
 Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. One world dataset is the source of truth, and each regional map is a projected, styled, labeled view of that dataset.
@@ -75,8 +73,6 @@ The app is one Rust workspace. Rust gives one language for the engine and the ap
 | Heightmap storage | Cube map (six square images that wrap the sphere) in 16-bit tiles | Pixel size stays close to uniform over the sphere, and no pole has a pinch. |
 | Heightmap painting | Own brush engine in wgpu shaders | The brush stamps into the cube map tiles, and the stepped preview is one shader pass. |
 
-Three choices need a comment.
-
 GDAL is not in version 1. Fantasy map sources are PNG, TIFF, PSD, and SVG files, and pure-Rust readers cover those. GDAL is hard to package on three platforms, and you can add it later behind the import interface.
 
 The renderer writes a display list (a flat list of paths, glyph runs, and images in page coordinates). Each output backend reads that list. This boundary keeps screen and print output identical, and it lets you replace Vello or Krilla without a change to the map pipeline.
@@ -119,7 +115,7 @@ Data moves from left to right. The terrain, globe, shell, and gpu-time crates ar
 | gpu-time | GPU time of render passes for the performance trace |
 | app | egui shell, tools, panels |
 
-Two more crates are not published. `vale-labeler-demo` is the command-line demo of the labeler. `vale-globe-proto` is a prototype that tests pen drawing on the globe, and the section "Globe prototype" describes it. The binary of the app crate is named `vale-app`.
+The crate `vale-labeler-demo` is not published. It is the command-line demo of the labeler. The binary of the app crate is named `vale-app`.
 
 The published crate names take a `vale-` prefix, for example `vale-labeler` and `vale-sphere`. The plain name `vale` is taken on crates.io by an unrelated validation library.
 
@@ -1381,6 +1377,8 @@ The spacing of a scatter is the minimum distance between two symbol centers, in 
 
 The labeler is a standalone library that takes page-space geometry, label classes, and obstacles, and returns placed glyph runs. It is the main differentiator, and it has its own tests.
 
+`vale-labeler-demo` is the regression test of the labeler. It has its own GeoJSON reader and three hand-written spherical projections as a fixed test input: Equal Earth, Lambert azimuthal equal-area, and Lambert conformal conic. It rasterizes with `vello_cpu` through the display list of `vale-render`. The app uses PROJ through `vale-sphere`.
+
 The engine supports the placements that readers notice on a good map.
 
 | Feature type | Placements |
@@ -1516,38 +1514,9 @@ Photoshop, Illustrator, and similar tools keep color artwork and textures.
 
 A full vector drawing tool set comes after version 1.
 
-## Phases
+## The app and the design
 
-The labeling prototype came first, and it is done. The work after it has eleven phases, in the order of the table. The globe comes first, because you draw the world in the app. Thus the drawing tools arrive before the map tools.
-
-| Phase | Name | At the end of the phase |
-| --- | --- | --- |
-| 0 | iPad test loop and CI | Each PR arrives on the iPad through TestFlight, and CI builds all four platforms. |
-| 1 | Globe and heightmap painting | You paint a heightmap on the globe with Apple Pencil or a pen tablet, in the real app. |
-| 2 | Projects and storage | The world that you paint is a project file that you can close, open again, and move between devices. |
-| 3 | Toolbox and vector drawing | The toolbox turns the heightmap into topography polygons. You place points and draw lines and polygons on the globe, and a stroke traces features, color stops, ridges, and valleys. |
-| 4 | Maps, frames, and projections | You make a map in a projection that fits its region, and you place it in frames on a page. |
-| 5 | Vector data editing | You edit attributes, and you edit lines and polygons by vertex and with strokes. |
-| 6 | Styling | Rule-based styles draw all symbolizers of version 1 on screen and in PDF. |
-| 7 | Labeling in the app | Labels come from attributes, polygon labels and fallbacks work, and manual changes stay. |
-| 8 | Atlas and export | An atlas of pages exports as a multi-page PDF, SVG files, and raster files. |
-| 9 | Import | Files from other tools come in as layers, and you georeference them in under a minute. |
-| 10 | Derived values | Styles, labels, and fields use the measures of features, the values of raster layers, and the flow of rivers. |
-| 11 | iPhone | The app installs on iPhone, a finger paints the globe, and each screen has an iPhone layout. |
-| 12 | Version 1 release | Version 1 is in the App Store and on the three desktop platforms. |
-
-From phase 1 on, a phase is done only when it works on desktop and on iPad.
-
-No phase is a command-line tool alone. Each command-line tool runs the same core crates as the app. In phase 3, a command runs a toolbox operation on a project file.
-
-This document sets no dates. The labeling work continues in parallel with the phases, because its quality grows with test cases and not with a deadline.
-### Labeling prototype
-
-The labeling prototype is done. `vale-labeler-demo` stays as the regression test of the labeler. It keeps its own GeoJSON reader and three hand-written spherical projections as a fixed test input: Equal Earth, Lambert azimuthal equal-area, and Lambert conformal conic. It rasterizes with `vello_cpu` through the display list of `vale-render`. The app uses PROJ through `vale-sphere`.
-
-### App
-
-The crate `vale-app` is the app. It has parts of phases 1 to 9, and no phase is done. This section lists how the app differs from the design above, and what it leaves out.
+The app differs from the design above in these ways.
 
 The app edits a project in a plain folder in place, with no working copy. Only a project in an iCloud Drive folder has the working copy of the section "Data model and file format". At the start, the iPad app moves each project file of its Application Support folder to the local folder.
 
@@ -1569,13 +1538,9 @@ The app leaves out the following.
 - Manual label changes (pin, move, select a candidate, exclude).
 - The overview of the pages, page templates, and SVG export.
 
-### Globe prototype
-
-The crate `vale-globe-proto` is a finished experiment. It tests that a brush on a cube map stays round at each place on the sphere, and that egui can take Apple Pencil input on iPad. On an iPad with Apple Pencil, painting and navigation are smooth, and pressure and palm rejection work. Thus the shell stays egui. The limits of the pen input through winit are in the section "Pen and iPad". `crates/vale-globe-proto/README.md` has the commands and the list of the tests.
-
 ## Risks and open questions
 
-The largest risk is the scope of the labeling engine. To contain it, the engine is a standalone library that grows in parallel with the phases.
+The largest risk is the scope of the labeling engine. To contain it, the engine is a standalone library.
 
 | Risk | Response |
 | --- | --- |
@@ -1583,7 +1548,7 @@ The largest risk is the scope of the labeling engine. To contain it, the engine 
 | Vello, Parley, and Krilla are young libraries. | The display list isolates them. Skia is the fallback renderer, because it draws to screen, PDF, and SVG. |
 | Vello must use the same wgpu version as eframe. | The display list isolates Vello, and `vello_cpu` draws the same list with no GPU. |
 | egui limits the panels and tables. | Keep all logic in the core crates. If a real limit appears, change the shell. |
-| Painting needs a fast, steady stroke, and a slow brush makes the tool useless. | Stamp on the GPU and repaint only the tiles under the brush. Measure the stroke delay in phase 1. |
+| Painting needs a fast, steady stroke, and a slow brush makes the tool useless. | Stamp on the GPU and repaint only the tiles under the brush. The debug panel shows the stroke delay. |
 | Reprojected rasters look soft. | Show the resolution of each source against each map frame, and support regional sources. |
 
 One question is open.

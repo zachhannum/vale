@@ -1,6 +1,6 @@
 # Vale user guide
 
-This guide describes the Vale app. Some parts of the design in `DESIGN.md` are not in the app yet.
+This guide describes the Vale app. The section "What the app leaves out" lists the parts of the design in `DESIGN.md` that the app does not have.
 
 ## The desktop app
 

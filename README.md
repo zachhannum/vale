@@ -31,7 +31,7 @@ The first time, the app opens on a start screen. Click "New world…" to make a 
 
 - `docs/USER-GUIDE.md` describes the features of the app and how to use them.
 - `docs/DEVELOPMENT.md` describes the command-line flags, the iPad and TestFlight builds, the performance traces, and the tests.
-- `docs/DESIGN.md` is the full design of Vale, with the plan of the work in phases.
+- `docs/DESIGN.md` is the full design of Vale.
 - `docs/EXPRESSIONS.md` describes the expression language of the labels and the styles.
 
 ## Repository layout
@@ -50,7 +50,6 @@ The first time, the app opens on a start screen. Click "New world…" to make a 
 | `vale-labeler-demo` | Command-line demo of `vale-labeler` |
 | `vale-shell` | Touch theme, touch widgets, and the iOS lifecycle |
 | `vale-gpu-time` | GPU time of render passes for the performance trace |
-| `vale-globe-proto` | Early test of pen drawing on a globe |
 
 `vendor/` holds patched copies of third-party crates. `docs/mockups/` holds the HTML mockups of the UI.
 
