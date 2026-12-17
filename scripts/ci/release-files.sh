@@ -1,7 +1,7 @@
 #!/bin/sh
 # Makes the files of a GitHub Release from the artifacts of `build.yml`.
 # The names of the files do not change between releases, so the link to a
-# file of the release `latest-main` does not change.
+# file of the pre-release `dailies` does not change.
 #
 # Usage: scripts/ci/release-files.sh ARTIFACTS_DIR OUT_DIR
 #   ARTIFACTS_DIR  holds Vale.dmg, vale-app, and vale-app.exe, at any depth

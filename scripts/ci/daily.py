@@ -2,16 +2,16 @@
 """Gives the daily builds of `main` to the testers, and posts them to Discord.
 
 Usage:
-  daily.py desktop
+  daily.py desktop --sha SHA --dir DIR
   daily.py ios-submit --bundle-id ID
   daily.py ios-announce --bundle-id ID
 
-`desktop` copies the files of the pre-release `latest-main` to the
-pre-release `daily`, if `main` changed. `ios-submit` adds the newest TestFlight
+`desktop` puts the files in DIR, the desktop builds of commit SHA, in the
+pre-release `dailies`, and moves its tag to the commit. `ios-submit` adds the newest TestFlight
 build of `main` to the daily TestFlight group, and submits it to Beta App
 Review. `ios-announce` posts that build after Apple approves it.
 
-The notes of the pre-release `daily` hold the state of the daily builds in a
+The notes of the pre-release `dailies` hold the state of the daily builds in a
 hidden marker, so each command does its work one time for each build.
 
 The commands read GH_REPO and GH_TOKEN for `gh`, and DISCORD_WEBHOOK for the
@@ -33,8 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "testflight"))
 import testflight  # noqa: E402
 
-TAG = "daily"
-SOURCE = "latest-main"
+TAG = "dailies"
 FILES = ("Vale-macos.dmg", "Vale-windows.exe", "Vale-linux.tar.gz")
 MARKER = re.compile(r"<!-- daily-state (\{.*?\}) -->")
 WARNING = (
@@ -51,7 +50,7 @@ def read_state(body):
 
 
 def render(state, link=""):
-    """Makes the notes of the pre-release `daily` from its state."""
+    """Makes the notes of the pre-release `dailies` from its state."""
     lines = [WARNING, ""]
     if state.get("desktop"):
         lines.append(f"Desktop: commit {state['desktop'][:7]}.")
@@ -83,7 +82,7 @@ def subjects(old, new):
 
 
 def release_body():
-    """Returns the notes of the pre-release `daily`, or None if it does not exist."""
+    """Returns the notes of the pre-release `dailies`, or None if it does not exist."""
     result = run("gh", "release", "view", TAG, "--json", "body", "--jq", ".body", check=False)
     return result.stdout if result.returncode == 0 else None
 
@@ -104,22 +103,18 @@ def post(kind, commit, notes, link):
     print(result.stdout, end="")
 
 
-def desktop(_args):
+def desktop(args):
     repo = os.environ["GH_REPO"]
-    sha = run("gh", "api", f"repos/{repo}/git/ref/tags/{SOURCE}", "--jq", ".object.sha").stdout.strip()
+    sha = args.sha
+    missing = [f for f in FILES if not (Path(args.dir) / f).is_file()]
+    if missing:
+        sys.exit(f"The folder {args.dir} has no {', '.join(missing)}.")
     body = release_body()
     state = read_state(body)
-    if state.get("desktop") == sha:
-        print(f"The daily desktop builds are at commit {sha[:7]} already.")
-        return
-    with tempfile.TemporaryDirectory() as tmp:
-        run("gh", "release", "download", SOURCE, "--dir", tmp, *sum((["--pattern", f] for f in FILES), []))
-        missing = [f for f in FILES if not (Path(tmp) / f).is_file()]
-        if missing:
-            sys.exit(f"The pre-release {SOURCE} has no {', '.join(missing)}.")
-        if body is None:
-            run("gh", "release", "create", TAG, "--prerelease", "--target", sha, "--title", "Daily", "--notes", WARNING)
-        run("gh", "release", "upload", TAG, *(str(Path(tmp) / f) for f in FILES), "--clobber")
+    if body is None:
+        run("gh", "release", "create", TAG, "--prerelease", "--target", sha, "--title", "Dailies", "--notes", WARNING)
+    # The tag moves after the upload, so it names the commit of a complete set of files.
+    run("gh", "release", "upload", TAG, *(str(Path(args.dir) / f) for f in FILES), "--clobber")
     run("gh", "api", "--method", "PATCH", f"repos/{repo}/git/refs/tags/{TAG}", "-f", f"sha={sha}", "-F", "force=true")
     notes = changes(subjects(state.get("desktop"), sha))
     state["desktop"] = sha
@@ -186,7 +181,10 @@ def ios_announce(_args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("desktop").set_defaults(run=desktop)
+    d = commands.add_parser("desktop")
+    d.add_argument("--sha", required=True)
+    d.add_argument("--dir", required=True)
+    d.set_defaults(run=desktop)
     for name, function in (("ios-submit", ios_submit), ("ios-announce", ios_announce)):
         p = commands.add_parser(name)
         p.add_argument("--bundle-id", required=True)

@@ -80,11 +80,9 @@ jobs:
     with:
       level: ${{ needs.changes.outputs.vale }}
 
-  # On `main`, the desktop builds go to the pre-release `latest-main`.
   build:
     name: Build
-    needs: changes
-    if: github.event_name != 'push' || needs.changes.outputs.vale == 'full'
+    if: github.event_name != 'push'
     uses: ./.github/workflows/build.yml
     permissions:
       contents: read
@@ -104,52 +102,3 @@ jobs:
       pull-requests: write
     secrets: inherit
 
-  latest-main:
-    name: Update the pre-release "Latest main"
-    needs: [changes, build]
-    if: github.event_name == 'push' && needs.changes.outputs.vale == 'full'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      TAG: latest-main
-      NOTARIZED: ${{ needs.build.outputs.notarized }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: Vale.dmg
-          path: artifacts/macos
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: vale-app-windows
-          path: artifacts/windows
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: vale-app-linux
-          path: artifacts/linux
-
-      - name: Make the files
-        run: |
-          test "$NOTARIZED" = true || { echo "::error::Vale.dmg is not notarized."; exit 1; }
-          scripts/ci/release-files.sh artifacts dist
-
-      # The tag moves to the commit of the builds after the upload, so the
-      # tag names the commit of a complete set of files.
-      - name: Replace the builds
-        run: |
-          notes="$(printf '%s\n\n%s' \
-            "The builds of \`main\` at commit $GITHUB_SHA. A new push to \`main\` replaces them." \
-            "These builds have the newest changes, and they can be unstable. A change can break a feature or a project file. Keep a copy of your projects. For a tested build, use the latest release.")"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --title "Latest main" --notes "$notes"
-          fi
-          gh release upload "$TAG" dist/* --clobber
-          gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
-          gh release edit "$TAG" --prerelease --notes "$notes"

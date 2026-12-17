@@ -163,30 +163,20 @@ You can also open the file in Perfetto, at ui.perfetto.dev.
 
 The job `testflight` in `.github/workflows/ios-app.yml` does the work, with `scripts/testflight/testflight.py`.
 
-## Get a build of main
+## Dailies
 
-Each push to `main` that changes the app also makes the desktop builds. The pre-release "Latest main" on GitHub Releases holds them, with the tag `latest-main`. Each push replaces its files, so these links do not change:
+Once a day, the workflow "Dailies" (`daily.yml`) gives the newest builds of `main` to the testers. If `main` did not change since the last daily build, the workflow does nothing. If `main` changed, the workflow does these things:
 
-- `https://github.com/zachhannum/vale/releases/download/latest-main/Vale-macos.dmg`
-- `https://github.com/zachhannum/vale/releases/download/latest-main/Vale-windows.exe`
-- `https://github.com/zachhannum/vale/releases/download/latest-main/Vale-linux.tar.gz`
-
-The builds of `main` can be unstable, and the notes of the pre-release say so. The disk image is notarized. The Windows build has no signature, so Windows SmartScreen shows a warning when you open it. To open it, click "More info", and then "Run anyway".
-
-## Daily builds
-
-Once a day, the workflow `daily.yml` gives the newest builds of `main` to the testers of the daily builds:
-
-- It copies the files of "Latest main" to the pre-release "Daily", with the tag `daily`. The links of its files do not change, for example `https://github.com/zachhannum/vale/releases/download/daily/Vale-macos.dmg`.
+- It builds the desktop app and puts the files in the pre-release "Dailies", with the tag `dailies`. The links of the files do not change, for example `https://github.com/zachhannum/vale/releases/download/dailies/Vale-macos.dmg`.
 - It adds the newest TestFlight build of `main` to the daily TestFlight group, and submits it to Beta App Review.
 
-Each daily build goes to the Discord channel `#dailies`, with the commits since the last daily build. Apple must approve a TestFlight build before the testers can install it. Each hour, the workflow asks App Store Connect, and it posts the TestFlight build when Apple approves it. If `main` did not change since the last daily build, the workflow does nothing.
+Each daily build goes to the Discord channel `#dailies`, with the commits since the last daily build. Apple must approve a TestFlight build before the testers can install it. Each hour, the workflow asks App Store Connect, and it posts the TestFlight build when Apple approves it. To make the dailies at once, start the workflow from the Actions tab.
 
-A daily build has the newest changes, and it can be unstable. The notes of "Daily", the "What to Test" text, and each post say so.
+A daily build has the newest changes, and it can be unstable. The notes of "Dailies", the "What to Test" text, and each post say so. The disk image is notarized. The Windows build has no signature, so Windows SmartScreen shows a warning when you open it. To open it, click "More info", and then "Run anyway".
 
-The notes of "Daily" hold the state of the daily builds in a hidden marker. Do not remove the marker.
+The notes of "Dailies" hold the state of the dailies in a hidden marker. Do not remove the marker.
 
-These settings of the repository configure the daily builds:
+These settings of the repository configure the dailies:
 
 - `TESTFLIGHT_DAILY_GROUP`: the variable with the name of the daily TestFlight group.
 - `TESTFLIGHT_DAILY_LINK`: the variable with the public link of that group.
