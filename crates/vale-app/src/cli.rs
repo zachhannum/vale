@@ -101,7 +101,9 @@ pub struct Args {
     #[arg(long, value_name = "NAME")]
     pub brush_mode: Option<String>,
     /// Choose this tool. A vector tool selects the first visible layer of
-    /// its kind, and the brush selects the first raster layer. The Atlas
+    /// its kind. The brush selects a height layer that the globe shows, else
+    /// another raster layer that the globe shows, else the first raster
+    /// layer. The Atlas
     /// workspace has the tools pan, select, and measure.
     #[arg(long, value_enum, value_name = "TOOL")]
     pub tool: Option<ToolName>,
@@ -491,10 +493,20 @@ pub fn apply_tool(args: &Args, state: &mut AppState) -> anyhow::Result<()> {
         ToolName::Polygon => (Some(vector(GeometryKind::Polygon)?), Tool::Polygon),
         ToolName::Point => (Some(vector(GeometryKind::Point)?), Tool::Point),
         ToolName::Brush => {
-            let raster = layers.iter().find_map(|l| l.raster().map(LayerRef::Raster));
+            let project = &state.doc.project;
+            let shown = project.drawn_layers();
+            let shown = shown
+                .iter()
+                .filter(|l| l.visible)
+                .filter_map(|l| l.raster());
+            let shown: Vec<_> = shown.filter_map(|id| project.raster(id)).collect();
+            let raster = (shown.iter().find(|r| crate::ui::is_height(r)))
+                .or(shown.first())
+                .map(|r| r.id)
+                .or_else(|| layers.iter().find_map(|l| l.raster()));
             let raster =
                 raster.ok_or_else(|| anyhow!("--tool brush: the world has no raster layer"))?;
-            (Some(raster), Tool::Brush)
+            (Some(LayerRef::Raster(raster)), Tool::Brush)
         }
     };
     if layer.is_some() {

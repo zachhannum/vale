@@ -359,3 +359,25 @@ fn ramp_editor_flag_opens_the_editor() {
     assert_eq!(state.pad.layer, Some(LayerRef::Raster(id)));
     assert_eq!(state.pad.page, Some(Page::RampEditor));
 }
+
+#[test]
+fn the_brush_selects_a_height_layer_on_the_globe() {
+    use vale_app::cli::apply_tool;
+    use vale_app::globe::Tool;
+    use vale_app::ui::{AppState, LayerRef};
+    let mut doc = Document::sample();
+    let project = &mut doc.project;
+    // The first raster layer is visible, but no collection of the globe has
+    // it.
+    let other = project.add_raster("Temperature".into(), 64, "°C".into(), -40.0, 40.0);
+    let layer = project.raster_layer(other).unwrap().id;
+    let climate = project.add_collection("Climate").unwrap();
+    assert!(project.set_in_collection(climate, layer, true));
+    let world = project.world_collection();
+    assert!(project.set_in_collection(world, layer, false));
+    let height = project.add_raster("Height".into(), 64, "m".into(), -6000.0, 6000.0);
+    let mut state = AppState::new(doc).unwrap();
+    apply_tool(&parse(&["--tool", "brush"]), &mut state).unwrap();
+    assert_eq!(state.selected_layer, Some(LayerRef::Raster(height)));
+    assert_eq!(state.globe.tool, Tool::Brush);
+}
