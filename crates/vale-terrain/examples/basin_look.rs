@@ -13,7 +13,8 @@
 //!
 //! The variables set the settings: `HEIGHT` in meters (50), `DENSITY` in km
 //! (40), `EROSION`, `AGE`, `LAKES`, and `RIVER_CUT` from 0 to 1 (0.5, 0.5,
-//! 0, 0.8). `UPLIFT` set to 0 turns off the uplift. `ZOOM` shows the middle
+//! 0, 0.8), and `DEPOSITION` from 0 to 1 (0). `UPLIFT` set to 0 turns off
+//! the uplift. `ZOOM` shows the middle
 //! of the band at that many times the scale. `GRADIENT`
 //! set to 1 shows the land with a ramp of colors from the lowest to the
 //! highest land before the stroke, with no hillshade. `RIVER`
@@ -32,7 +33,11 @@
 //! the pits and the knobs inside the area, before the stroke as seed 0 and
 //! after it, and saves a picture of them for each seed. `BANDS` shows the
 //! land in bands of that many meters, with no hillshade. `CX` and `CY` set
-//! the middle of the picture in km.
+//! the middle of the picture in km. `PLAIN` puts a range of that many
+//! meters in the north part of the band, above a flat plain in the south
+//! part, with no sea. `UP_RED` set to 1 shows the change with red where the
+//! ground goes up and blue where it goes down. `FROM_NONE` set to 1 shows
+//! the change from the same stroke with no deposition.
 
 use std::path::PathBuf;
 
@@ -92,7 +97,22 @@ fn fractal(x: f64, y: f64, size: f64, seed: u32) -> f64 {
 /// of the middle of the coast. The land rises from a ragged coast, with
 /// hills and valleys.
 fn ground_m(x: f64, y: f64) -> f64 {
+    let plain = var("PLAIN", 0.0);
+    if plain > 0.0 {
+        return plain_ground_m(x, y, plain);
+    }
     var("LIFT", 0.0) + coast_ground_m(x, y)
+}
+
+/// A range of `range` meters north of 14 km, with a ragged foot, above a
+/// flat plain at 60 m.
+fn plain_ground_m(x: f64, y: f64, range: f64) -> f64 {
+    let s = var("RADIUS", 7.0) / 7.0;
+    let foot = 14.0 * s + 2.0 * s * fractal(x, 0.0, 8.0 * s, 91);
+    let d = ((y - foot) / s).max(0.0);
+    let hills = 45.0 * fractal(x, y, 9.0 * s, 17) + 15.0 * fractal(x, y, 2.5 * s, 33);
+    let rise = range * (1.0 - (-d / 6.0).exp());
+    60.0 + 2.0 * fractal(x, y, 3.0 * s, 5) + rise + hills * (d / 3.0).min(1.0)
 }
 
 fn coast_ground_m(x: f64, y: f64) -> f64 {
@@ -281,6 +301,7 @@ fn main() {
             age: var("AGE", 0.5),
             lakes: var("LAKES", 0.0),
             river_cut: var("RIVER_CUT", 0.8),
+            deposition: var("DEPOSITION", 0.0),
             uplift: var("UPLIFT", 1.0) > 0.0,
             rain: Rain::default(),
             channel: ChannelShape::new(CHANNEL_WIDTH_KM, FLOODPLAIN_KM, WORLD_KM),
@@ -298,6 +319,19 @@ fn main() {
         let mut after = map.snapshot();
         after.basin(&basin(&map, &line));
         eprintln!("seed {seed}: {:.2} s", time.elapsed().as_secs_f64());
+        // With `FROM_NONE`, the change is from the same stroke with no
+        // deposition.
+        let base = if var("FROM_NONE", 0.0) > 0.0 {
+            let mut plain = map.snapshot();
+            let line = line.with_spec(BasinSpec {
+                deposition: 0.0,
+                ..line.spec()
+            });
+            plain.basin(&basin(&map, &line));
+            plain
+        } else {
+            map.snapshot()
+        };
         valley_widths(
             &|x, y| at(&after, x, y),
             &inside,
@@ -343,9 +377,10 @@ fn main() {
         // The change: red where the ground goes down, blue where it goes
         // up, full at `CHANGE` meters (20).
         let full = var("CHANGE", 20.0);
+        let sign = if var("UP_RED", 0.0) > 0.0 { -1.0 } else { 1.0 };
         for y in 0..h {
             for x in 0..w {
-                let d = ((at(&after, x, y) - at(&map, x, y)) / full).clamp(-1.0, 1.0);
+                let d = sign * ((at(&after, x, y) - at(&base, x, y)) / full).clamp(-1.0, 1.0);
                 let c = if d < 0.0 {
                     [255.0, 255.0 * (1.0 + d), 255.0 * (1.0 + d)]
                 } else {
