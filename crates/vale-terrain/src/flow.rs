@@ -1425,16 +1425,17 @@ pub fn channel_map(heights: &CoarseHeights, world_km: f64) -> ChannelMap {
 /// drains `min_area` or more. Only the curves with a drop are kept.
 pub(crate) fn drop_curves(
     m: usize,
-    flow: &Drain,
+    receiver: &[u32],
+    area: &[f32],
     min_area: f64,
     drops: &[u16],
 ) -> Vec<ChannelCurve> {
     let dir = |i: usize| index_dir(m, i);
-    let mut rivers = Rivers::new(&flow.receiver, &flow.area, min_area, dir, dir);
+    let mut rivers = Rivers::new(receiver, area, min_area, dir, dir);
     rivers.smooth();
     let count = rivers.cells.len();
     let drop = |k: usize| f64::from(drops[rivers.cells[k] as usize]);
-    let values = |k: usize| [drop(k), f64::from(flow.area[rivers.cells[k] as usize]), 0.0];
+    let values = |k: usize| [drop(k), f64::from(area[rivers.cells[k] as usize]), 0.0];
     let after = |k: usize| match rivers.down[k] as usize {
         down if down < count => drop(down),
         _ => drop(k),
@@ -2121,6 +2122,28 @@ impl Routing {
         let links = self.links(i);
         let best = links.iter().max_by(|a, b| a.weight.total_cmp(&b.weight));
         best.map(|link| link.to)
+    }
+
+    /// The one receiver of a channel cell, or else the primary receiver.
+    pub(crate) fn receiver(&self, i: usize) -> Option<u32> {
+        if self.channel[i] {
+            self.links(i).first().map(|link| link.to)
+        } else {
+            self.primary(i)
+        }
+    }
+
+    /// The receiver of `receiver` and the water of each cell, with `NONE`
+    /// and 0 for a cell that the flood does not reach.
+    pub(crate) fn tree(&self) -> (Vec<u32>, Vec<f32>) {
+        let count = self.water.len();
+        let (mut receiver, mut water) = (vec![NONE; count], vec![0.0; count]);
+        for &i in &self.order {
+            let i = i as usize;
+            receiver[i] = self.receiver(i).unwrap_or(NONE);
+            water[i] = self.water[i] as f32;
+        }
+        (receiver, water)
     }
 
     pub(crate) fn is_routed(&self, i: usize) -> bool {
