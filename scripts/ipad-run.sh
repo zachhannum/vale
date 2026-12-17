@@ -73,7 +73,7 @@ mkdir -p "$out"
 log="$out/xcodebuild.log"
 # iPadOS reads the iCloud Drive folder of the app again only when the build
 # number changes.
-set -- CURRENT_PROJECT_VERSION="$(date +%Y%m%d%H%M)"
+set -- CURRENT_PROJECT_VERSION="$(date +%Y%m%d%H%M)" MARKETING_VERSION="$("$root/scripts/ci/version.py" show)"
 [ -z "${VALE_NO_ICLOUD:-}" ] || set -- "$@" CODE_SIGN_ENTITLEMENTS=
 if ! xcodebuild -project "$project.xcodeproj" -scheme "$project" \
     -configuration Release -destination "id=$udid" -derivedDataPath "$derived" \

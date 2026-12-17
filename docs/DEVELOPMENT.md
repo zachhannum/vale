@@ -120,7 +120,7 @@ The iOS target is in `crates/vale-app/ios`. `project.yml` describes the Xcode pr
 
 ## Get a PR build on an iPad
 
-CI uploads a build to TestFlight for each PR from a branch of this repository, and for each push to `main`. The TestFlight app on the iPad or on the iPhone then offers the build. The upload needs a membership in the Apple Developer Program.
+CI uploads a build to TestFlight for each PR from a branch of this repository, and for each push to `main` that changes the app. The TestFlight app on the iPad or on the iPhone then offers the build. The upload needs a membership in the Apple Developer Program.
 
 Do these steps one time:
 
@@ -137,7 +137,9 @@ Do these steps one time:
 
 CI uploads an app to TestFlight only if the PR changes the app. After a push to a PR, a comment on the PR shows the build number and the state of the upload. Apple needs some minutes to process each upload. When the comment says that the build is ready, open TestFlight on the iPad and install it.
 
-The version of a build is `0.1.<PR>`, and `main` is `0.1.0`. TestFlight thus shows one row for each PR. The build number is 2000 plus the number of the workflow run, and then the attempt, for example `2057.1`. The "What to Test" text of a build holds the PR number, the PR title, and the iPad test section and the iPhone test section of the PR description.
+The version of a PR build is `0.1.<PR>`. A build of `main` and a release build have the workspace version, for example `0.2.3`. The workspace version is 0.2.0 or higher, so the row of `main` is above the rows of the PRs. The build number is the highest build number in App Store Connect plus one, so it increments with each upload. The "What to Test" text of a PR build holds the PR number, the PR title, and the iPad test section and the iPhone test section of the PR description.
+
+When a PR is merged or closed, the workflow `testflight-expire.yml` expires its TestFlight builds. TestFlight thus shows only `main`, the releases, and the open PRs.
 
 A PR from a fork gets no secrets. CI then makes the archive with no signature and uploads nothing.
 
@@ -160,6 +162,53 @@ scripts/trace-summary.py vale-trace-1764000000.json --split 4
 You can also open the file in Perfetto, at ui.perfetto.dev.
 
 The job `testflight` in `.github/workflows/ios-app.yml` does the work, with `scripts/testflight/testflight.py`.
+
+## Dailies
+
+Once a day, the workflow "Dailies" (`daily.yml`) gives the newest builds of `main` to the testers. If `main` did not change since the last daily build, the workflow does nothing. If `main` changed, the workflow does these things:
+
+- It builds the desktop app and puts the files in the pre-release "Dailies", with the tag `dailies`. The links of the files do not change, for example `https://github.com/zachhannum/vale/releases/download/dailies/Vale-macos.dmg`.
+- It adds the newest TestFlight build of `main` to the daily TestFlight group, and submits it to Beta App Review.
+
+Each daily build goes to the Discord channel `#dailies`, with the commits since the last daily build. Apple must approve a TestFlight build before the testers can install it. Each hour, the workflow asks App Store Connect, and it posts the TestFlight build when Apple approves it. To make the dailies at once, start the workflow from the Actions tab.
+
+A daily build has the newest changes, and it can be unstable. The notes of "Dailies", the "What to Test" text, and each post say so. The disk image is notarized. The Windows build has no signature, so Windows SmartScreen shows a warning when you open it. To open it, click "More info", and then "Run anyway".
+
+The notes of "Dailies" hold the state of the dailies in a hidden marker. Do not remove the marker.
+
+These settings of the repository configure the dailies:
+
+- `TESTFLIGHT_DAILY_GROUP`: the variable with the name of the daily TestFlight group.
+- `TESTFLIGHT_DAILY_LINK`: the variable with the public link of that group.
+- `DISCORD_DAILIES_WEBHOOK`: the secret with the webhook of `#dailies`.
+
+## Make a beta release
+
+1. On the Actions tab, select the workflow "Release", and click "Run workflow" on `main`.
+2. Select the part of the version to increment: major, minor, or patch.
+
+If CI did not pass on the latest commit of `main`, the workflow stops with no change. If CI passed, the workflow increments the workspace version in `Cargo.toml` and `Cargo.lock`, commits to `main`, and pushes the tag `vX.Y.Z`. The push of the tag starts the workflow again, and it makes the beta builds:
+
+- A TestFlight build with the release notes as the "What to Test" text. The build goes to the external group, and Apple then does a Beta App Review of it. After Apple approves the build, the public link of the group installs it.
+- A GitHub Release with the release notes, `Vale-macos.dmg`, `Vale-windows.exe`, and `Vale-linux.tar.gz`.
+
+The workflow posts the GitHub Release to the channel `#desktop` of the Discord server. Each hour, the workflow `testflight-announce.yml` asks App Store Connect about the TestFlight build of the latest release. When Apple approves the build, the workflow posts it to the channel `#ios`, and it adds the public link of the external group to the GitHub Release. The secrets `DISCORD_DESKTOP_WEBHOOK` and `DISCORD_IOS_WEBHOOK` hold the webhooks of the two channels, and the variable `TESTFLIGHT_PUBLIC_LINK` holds the public link.
+
+The release notes list the subjects of the commits after the last release. This command prints them:
+
+```sh
+scripts/testflight/testflight.py release-notes --tag v0.2.1
+```
+
+If a build of a release fails, rerun the failed jobs of the run. A second attempt replaces the files of the GitHub Release.
+
+Do these steps one time:
+
+1. Install the release GitHub App on the repository. The app needs write access to the contents.
+2. Add the ID of the app as the Actions variable `RELEASE_APP_ID`, and its private key as the Actions secret `RELEASE_APP_PRIVATE_KEY`.
+3. In the ruleset of `main`, add the app to the bypass list. The workflow then can push the release commit to `main` with no PR.
+4. In App Store Connect, under "TestFlight", create an external group for the releases, and turn on its public link. If the app has more than one external group besides the daily group, set the Actions variable `TESTFLIGHT_EXTERNAL_GROUP` to the name of the group of the releases.
+5. Under "Test Information", give the beta app description, the feedback email, and the privacy policy URL. The privacy policy is `docs/PRIVACY.md`.
 
 ## The labeler demo
 

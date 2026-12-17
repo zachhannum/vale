@@ -1,0 +1,181 @@
+name: Release
+
+# A start from the Actions tab increments the workspace version, commits it
+# to `main`, and pushes the tag vX.Y.Z. The push uses a token of the release
+# GitHub App. The ruleset of `main` lets the app push with no PR, and a push
+# of the app starts workflows, so the push of the tag starts this workflow
+# again. The push of a tag makes the beta builds: a TestFlight build for the
+# external group, and a GitHub Release with the desktop builds.
+on:
+  workflow_dispatch:
+    inputs:
+      part:
+        description: The part of the version to increment
+        type: choice
+        options: [major, minor, patch]
+        default: patch
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Increment the version and push the tag
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PART: ${{ inputs.part }}
+    steps:
+      - name: Make sure that the run is on main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Start the release on main."
+          exit 1
+
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      # The checkout keeps the token of the app for the push.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Make sure that CI passed on the latest commit of main
+        run: |
+          sha="$(git rev-parse HEAD)"
+          result="$(gh run list --workflow ci.yml --commit "$sha" --event push --limit 1 \
+            --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"')"
+          if [ "$result" != "completed success" ]; then
+            echo "::error::CI did not pass on commit $sha of main (${result:-no run}). The release made no change."
+            exit 1
+          fi
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Increment the version
+        id: version
+        run: |
+          version="$(scripts/ci/version.py bump "$PART")"
+          cargo update --workspace
+          test "$(git diff --name-only | sort | tr '\n' ' ')" = "Cargo.lock Cargo.toml "
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      # The push is atomic, so a change to main after the checkout stops it
+      # with no change.
+      - name: Commit, tag, and push
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "Release $TAG"
+          git tag -a "$TAG" -m "Vale ${TAG#v}"
+          git push --atomic origin HEAD:main "refs/tags/$TAG"
+          echo "::notice::Pushed $TAG. The push of the tag starts the builds."
+
+  build:
+    name: Build
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+      pull-requests: write
+    secrets: inherit
+
+  ios-vale:
+    name: iOS Vale
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ios-app.yml
+    with:
+      app: vale
+      level: full
+      release: ${{ github.ref_name }}
+    permissions:
+      contents: read
+      pull-requests: write
+    secrets: inherit
+
+  publish:
+    name: Make the GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      NOTARIZED: ${{ needs.build.outputs.notarized }}
+    steps:
+      # The release notes need the history and the tags.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: Vale.dmg
+          path: artifacts/macos
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: vale-app-windows
+          path: artifacts/windows
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: vale-app-linux
+          path: artifacts/linux
+
+      - name: Make the files and the release notes
+        run: |
+          test "$NOTARIZED" = true || { echo "::error::Vale.dmg is not notarized."; exit 1; }
+          scripts/ci/release-files.sh artifacts dist
+          scripts/testflight/testflight.py release-notes --tag "$TAG" > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+
+      # A second attempt of the run replaces the files of the release.
+      - name: Make the release
+        id: release
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$TAG" dist/* --verify-tag --title "Vale ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md"
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Only the attempt that makes the release posts it. The post of the
+      # TestFlight build waits for Beta App Review, in `testflight-announce.yml`.
+      - name: Post the release to the desktop channel of Discord
+        if: steps.release.outputs.new == 'true'
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_DESKTOP_WEBHOOK }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK" ]; then
+            echo "::notice::The secret DISCORD_DESKTOP_WEBHOOK is not set, so the release is not on Discord."
+            exit 0
+          fi
+          scripts/ci/discord.py post --kind desktop --tag "$TAG" --notes-file "$RUNNER_TEMP/notes.md" \
+            --link "$GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG"

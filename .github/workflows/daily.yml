@@ -1,0 +1,147 @@
+name: Dailies
+
+# Once a day, the newest builds of `main` go to the testers of the dailies.
+# If `main` changed since the last daily build, the workflow builds the
+# desktop app and puts the files in the pre-release `dailies`. It also adds
+# the newest TestFlight build of `main` to the daily TestFlight group. Each
+# goes to the Discord channel `#dailies`. The TestFlight build reaches the
+# testers only after Apple approves it in Beta App Review, so each hour the
+# workflow asks App Store Connect, and it posts the build when Apple approves
+# it. `scripts/ci/daily.py` does the work.
+on:
+  schedule:
+    - cron: "41 9 * * *"
+    - cron: "47 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dailies
+  cancel-in-progress: false
+
+env:
+  GH_REPO: ${{ github.repository }}
+  DAILY: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '41 9 * * *' }}
+
+jobs:
+  changes:
+    name: Find out if main changed
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '41 9 * * *'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.tag.outputs.changed }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Compare the tag dailies with main
+        id: tag
+        run: |
+          tagged="$(gh api "repos/$GH_REPO/git/ref/tags/dailies" --jq .object.sha 2>/dev/null || true)"
+          if [ "$tagged" = "$GITHUB_SHA" ]; then
+            echo "The dailies are at commit $GITHUB_SHA already."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+      pull-requests: write
+    secrets: inherit
+
+  desktop:
+    name: Put the desktop builds in the dailies
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NOTARIZED: ${{ needs.build.outputs.notarized }}
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_DAILIES_WEBHOOK }}
+      DAILY_LINK: ${{ vars.TESTFLIGHT_DAILY_LINK }}
+    steps:
+      # The posts list the commits since the last daily build.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: Vale.dmg
+          path: artifacts/macos
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: vale-app-windows
+          path: artifacts/windows
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: vale-app-linux
+          path: artifacts/linux
+
+      - name: Make the files and put them in the dailies
+        run: |
+          test "$NOTARIZED" = true || { echo "::error::Vale.dmg is not notarized."; exit 1; }
+          scripts/ci/release-files.sh artifacts dist
+          scripts/ci/daily.py desktop --sha "$GITHUB_SHA" --dir dist
+
+  # The submit waits for the desktop job, because the desktop job makes the
+  # pre-release that holds the state. A failed desktop build does not stop it.
+  ios:
+    name: Give the TestFlight build to the daily group
+    needs: desktop
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_DAILIES_WEBHOOK }}
+      DAILY_GROUP: ${{ vars.TESTFLIGHT_DAILY_GROUP }}
+      DAILY_LINK: ${{ vars.TESTFLIGHT_DAILY_LINK }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Write the key
+        id: key
+        run: |
+          if [ -z "$ASC_KEY_P8" ] || [ -z "$DAILY_GROUP" ] || [ -z "$DAILY_LINK" ]; then
+            echo "::notice::The key, TESTFLIGHT_DAILY_GROUP, or TESTFLIGHT_DAILY_LINK is not set, so no TestFlight build is a daily build."
+            exit 0
+          fi
+          if ! gh release view dailies >/dev/null 2>&1; then
+            echo "The pre-release dailies does not exist yet."
+            exit 0
+          fi
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/asc-key.p8" >> "$GITHUB_ENV"
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc-key.p8"
+          echo "bundle_id=$(sed -n 's/.*PRODUCT_BUNDLE_IDENTIFIER: *//p' crates/vale-app/ios/project.yml | head -n 1)" >> "$GITHUB_OUTPUT"
+
+      - name: Post the TestFlight build that Apple approved
+        if: steps.key.outputs.bundle_id != ''
+        run: scripts/ci/daily.py ios-announce --bundle-id "${{ steps.key.outputs.bundle_id }}"
+
+      - name: Submit the newest TestFlight build of main
+        if: env.DAILY == 'true' && steps.key.outputs.bundle_id != ''
+        run: scripts/ci/daily.py ios-submit --bundle-id "${{ steps.key.outputs.bundle_id }}"
+
+      - name: Delete the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/asc-key.p8"

@@ -91,8 +91,9 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.vale.app
         # 1 is iPhone, and 2 is iPad.
         TARGETED_DEVICE_FAMILY: "1,2"
-        # CI sets the version and the build number of each TestFlight build.
-        MARKETING_VERSION: 0.1.0
+        # CI and `scripts/ipad-run.sh` set the version from the workspace
+        # version, and the build number.
+        MARKETING_VERSION: 0.2.0
         CURRENT_PROJECT_VERSION: 1
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic

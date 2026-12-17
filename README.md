@@ -17,6 +17,12 @@ Vale is in active development. The app works, and most of the core workflow is i
 - Lays out an atlas of pages with map frames, legends, scale bars, and labels, and exports the pages to PDF or PNG.
 - Saves each world to one GeoPackage file, which QGIS can also open. It imports GeoJSON and heightmaps, and it exports heightmaps to GeoTIFF, PNG, or RAW.
 
+## Try the beta
+
+- iPad and iPhone: join the TestFlight beta at https://testflight.apple.com/join/uB5hwKm7.
+- macOS, Windows, and Linux: download the files of the latest release at https://github.com/zachhannum/vale/releases/latest.
+- Daily builds of the newest changes, which can be unstable: join https://testflight.apple.com/join/yzWeY8pE on iPad and iPhone, or download the files of the pre-release "Dailies" at https://github.com/zachhannum/vale/releases/tag/dailies.
+
 ## Requirements
 
 - Rust 1.95 or later.
