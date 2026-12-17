@@ -140,7 +140,8 @@ jobs:
           test "$NOTARIZED" = true || { echo "::error::Vale.dmg is not notarized."; exit 1; }
           scripts/ci/release-files.sh artifacts dist
 
-      # The tag moves to the commit of the builds.
+      # The tag moves to the commit of the builds after the upload, so the
+      # tag names the commit of a complete set of files.
       - name: Replace the builds
         run: |
           notes="$(printf '%s\n\n%s' \
@@ -149,6 +150,6 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --title "Latest main" --notes "$notes"
           fi
-          gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
           gh release upload "$TAG" dist/* --clobber
+          gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
           gh release edit "$TAG" --prerelease --notes "$notes"

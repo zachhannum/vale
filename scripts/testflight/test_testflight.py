@@ -136,6 +136,39 @@ class ExternalGroup(unittest.TestCase):
             testflight.external_group(groups)
 
 
+class TwoExternalGroups(unittest.TestCase):
+    GROUPS = ExternalGroup.GROUPS + [{"id": "3", "attributes": {"name": "Dailies", "isInternalGroup": False}}]
+
+    def test_the_release_group_is_the_one_that_is_not_the_daily_group(self):
+        self.assertEqual(testflight.external_group(self.GROUPS, "", "dailies")["id"], "2")
+
+    def test_the_daily_group_by_its_name(self):
+        self.assertEqual(testflight.external_group(self.GROUPS, "Dailies")["id"], "3")
+
+
+class MainBuilds(unittest.TestCase):
+    def test_skips_the_pr_builds(self):
+        page = {
+            "data": [
+                {"id": "b3", "attributes": {"version": "2302"}, "relationships": {"preReleaseVersion": {"data": {"id": "pr"}}}},
+                {"id": "b2", "attributes": {"version": "2301"}, "relationships": {"preReleaseVersion": {"data": {"id": "m"}}}},
+            ],
+            "included": [
+                {"type": "preReleaseVersions", "id": "pr", "attributes": {"version": "0.1.940"}},
+                {"type": "preReleaseVersions", "id": "m", "attributes": {"version": "0.2.0"}},
+            ],
+        }
+        self.assertEqual(testflight.newest_main_builds(page), [("b2", "2301", "0.2.0")])
+
+    def test_reads_the_commit_of_a_main_build(self):
+        self.assertEqual(testflight.main_commit(testflight.what_to_test("", "", "", "abc1234def")), "abc1234")
+        self.assertIsNone(testflight.main_commit("Changes in Vale 0.2.1:"))
+        self.assertIsNone(testflight.main_commit(None))
+
+    def test_the_daily_text_warns(self):
+        self.assertIn("can be unstable", testflight.daily_text("abc1234"))
+
+
 class BetaState(unittest.TestCase):
     def test_an_approved_build_is_available(self):
         self.assertEqual(testflight.beta_state(["WAITING_FOR_BETA_REVIEW", "IN_BETA_TESTING"]), "available")

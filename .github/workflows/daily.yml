@@ -1,0 +1,81 @@
+name: Daily builds
+
+# Once a day, the newest builds of `main` go to the testers of the daily
+# builds. The desktop files of the pre-release `latest-main` go to the
+# pre-release `daily`, and the newest TestFlight build of `main` goes to the
+# daily TestFlight group. Each goes to the Discord channel `#dailies`. The
+# TestFlight build reaches the testers only after Apple approves it in Beta
+# App Review, so each hour the workflow asks App Store Connect, and it posts
+# the build when Apple approves it. `scripts/ci/daily.py` does the work.
+on:
+  schedule:
+    - cron: "41 9 * * *"
+    - cron: "47 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily
+  cancel-in-progress: false
+
+jobs:
+  daily:
+    name: Give the daily builds to the testers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DAILY: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '41 9 * * *' }}
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_DAILIES_WEBHOOK }}
+      DAILY_GROUP: ${{ vars.TESTFLIGHT_DAILY_GROUP }}
+      DAILY_LINK: ${{ vars.TESTFLIGHT_DAILY_LINK }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+    steps:
+      # The posts list the commits since the last daily build.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Copy the desktop builds of main
+        if: env.DAILY == 'true'
+        run: |
+          if ! gh release view latest-main >/dev/null 2>&1; then
+            echo "The pre-release latest-main does not exist."
+            exit 0
+          fi
+          scripts/ci/daily.py desktop
+
+      - name: Write the key
+        id: key
+        run: |
+          if [ -z "$ASC_KEY_P8" ] || [ -z "$DAILY_GROUP" ] || [ -z "$DAILY_LINK" ]; then
+            echo "::notice::The key, TESTFLIGHT_DAILY_GROUP, or TESTFLIGHT_DAILY_LINK is not set, so no TestFlight build is a daily build."
+            exit 0
+          fi
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/asc-key.p8" >> "$GITHUB_ENV"
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc-key.p8"
+          echo "bundle_id=$(sed -n 's/.*PRODUCT_BUNDLE_IDENTIFIER: *//p' crates/vale-app/ios/project.yml | head -n 1)" >> "$GITHUB_OUTPUT"
+
+      - name: Post the TestFlight build that Apple approved
+        if: steps.key.outputs.bundle_id != ''
+        run: scripts/ci/daily.py ios-announce --bundle-id "${{ steps.key.outputs.bundle_id }}"
+
+      - name: Submit the newest TestFlight build of main
+        if: env.DAILY == 'true' && steps.key.outputs.bundle_id != ''
+        run: |
+          if ! gh release view daily >/dev/null 2>&1; then
+            echo "The pre-release daily does not exist yet."
+            exit 0
+          fi
+          scripts/ci/daily.py ios-submit --bundle-id "${{ steps.key.outputs.bundle_id }}"
+
+      - name: Delete the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/asc-key.p8"

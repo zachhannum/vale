@@ -8,9 +8,9 @@ Usage:
   testflight.py next-build --bundle-id ID
   testflight.py comment --app APP --state STATE --version V --build B --sha SHA --pr N
   testflight.py notes --bundle-id ID --version V --build B --sha SHA [--pr N]
-                      [--notes-file FILE] [--external [--group NAME]]
+                      [--notes-file FILE] [--external [--group NAME] [--exclude-group NAME]]
   testflight.py expire --bundle-id ID --version V
-  testflight.py beta-state --bundle-id ID --version V [--group NAME]
+  testflight.py beta-state --bundle-id ID --version V [--group NAME] [--exclude-group NAME]
   testflight.py release-notes --tag vX.Y.Z [--testflight]
 
 `comment` reads GITHUB_REPOSITORY, and `gh` reads GH_TOKEN. `next-build`,
@@ -38,6 +38,8 @@ LOCALE = "en-US"
 RETRY_WAITS = (5, 15, 30, 60)
 # The limit of the "What to Test" text.
 NOTES_LIMIT = 4000
+# The version of a PR build is this prefix, a dot, and the PR number.
+PR_VERSION_PREFIX = "0.1"
 # The first build number when App Store Connect has no build of the app.
 FIRST_BUILD = 2000
 # The subject of the commit that sets the version of a release.
@@ -268,12 +270,18 @@ def set_notes(connect, build_id, text):
     connect.request("POST", "/v1/betaBuildLocalizations", body=body)
 
 
-def external_group(groups, name=""):
+def external_group(groups, name="", exclude=""):
     """Returns the external group with the name, or the only external group if `name` is empty.
 
-    The names match with no regard to case.
+    The group with the name `exclude` is not a choice. The names match with no
+    regard to case.
     """
-    external = [g for g in groups if not g["attributes"].get("isInternalGroup")]
+    external = [
+        g
+        for g in groups
+        if not g["attributes"].get("isInternalGroup")
+        and not (exclude and g["attributes"]["name"].casefold() == exclude.strip().casefold())
+    ]
     if name:
         found = [g for g in external if g["attributes"]["name"].casefold() == name.strip().casefold()]
         if not found:
@@ -300,14 +308,49 @@ def beta_state(states):
     return "waiting" if states else "none"
 
 
-def find_external_group(connect, app, name):
+def find_external_group(connect, app, name, exclude=""):
     query = {"filter[app]": app, "fields[betaGroups]": "name,isInternalGroup", "limit": 200}
-    return external_group(connect.all("/v1/betaGroups", query), name)
+    return external_group(connect.all("/v1/betaGroups", query), name, exclude)
 
 
-def add_to_group(connect, app, build_id, name):
+def newest_main_builds(page):
+    """Returns the IDs and numbers of the builds of `main` and of the releases in a page of builds, newest first.
+
+    The page comes from /v1/builds with the pre-release versions included. A PR
+    build has a version that starts with the PR prefix, and it is not in the list.
+    """
+    versions = {i["id"]: i["attributes"]["version"] for i in page.get("included", []) if i["type"] == "preReleaseVersions"}
+    out = []
+    for build in page["data"]:
+        version = versions.get(build["relationships"]["preReleaseVersion"]["data"]["id"], "")
+        if version and not version.startswith(PR_VERSION_PREFIX + "."):
+            out.append((build["id"], build["attributes"]["version"], version))
+    return out
+
+
+def main_commit(text):
+    """Returns the commit of a build of `main` from its "What to Test" text, or None for another build."""
+    found = re.match(r"^main at commit ([0-9a-f]{7,40})", text or "")
+    return found.group(1) if found else None
+
+
+def daily_text(commit):
+    return (
+        f"Daily build of main at commit {commit}. It has the newest changes, and it can be unstable. "
+        "A change can break a feature or a project file. Keep a copy of your projects."
+    )
+
+
+def external_state(connect, build_id):
+    """Returns the external build state of one build."""
+    found = connect.request("GET", f"/v1/builds/{build_id}", {"include": "buildBetaDetail"})
+    details = [i for i in found.get("included", []) if i["type"] == "buildBetaDetails"]
+    return details[0]["attributes"]["externalBuildState"] if details else ""
+
+
+def add_to_group(connect, app, build_id, name, exclude=""):
     """Adds a build to an external group, and submits it to Beta App Review."""
-    group = find_external_group(connect, app, name)
+    group = find_external_group(connect, app, name, exclude)
     name = group["attributes"]["name"]
     body = {"data": [{"type": "betaGroups", "id": group["id"]}]}
     connect.request("POST", f"/v1/builds/{build_id}/relationships/betaGroups", body=body)
@@ -387,7 +430,7 @@ def notes(args):
         if processing == "VALID":
             set_notes(connect, build["id"], text)
             if args.external:
-                add_to_group(connect, app, build["id"], args.group)
+                add_to_group(connect, app, build["id"], args.group, args.exclude_group)
             state = "ready"
             break
         if processing in ("FAILED", "INVALID"):
@@ -442,7 +485,7 @@ def beta_state_command(args):
     """Prints the state of the builds of a version in the external group, and writes it as `state` to GITHUB_OUTPUT."""
     connect = Connect()
     app = app_id(connect, args.bundle_id)
-    group = find_external_group(connect, app, args.group)
+    group = find_external_group(connect, app, args.group, args.exclude_group)
     query = {
         "filter[app]": app,
         "filter[preReleaseVersion.version]": args.version,
@@ -498,6 +541,7 @@ def main():
     q.add_argument("--notes-file", default="")
     q.add_argument("--external", action="store_true")
     q.add_argument("--group", default="")
+    q.add_argument("--exclude-group", default="")
     q.set_defaults(run=notes)
 
     for command in (p, q):
@@ -518,6 +562,7 @@ def main():
     b.add_argument("--bundle-id", required=True)
     b.add_argument("--version", required=True)
     b.add_argument("--group", default="")
+    b.add_argument("--exclude-group", default="")
     b.set_defaults(run=beta_state_command)
 
     r = commands.add_parser("release-notes")

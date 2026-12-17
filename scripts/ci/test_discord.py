@@ -33,6 +33,16 @@ class Message(unittest.TestCase):
         self.assertIn("…", description)
         self.assertIn("Vale-linux.tar.gz", description)
 
+    def test_a_daily_build_warns_and_names_the_commit(self):
+        daily = "https://github.com/zachhannum/vale/releases/tag/daily"
+        embed = discord.message("daily-desktop", "abc1234", "- Add a brush", daily)["embeds"][0]
+        self.assertEqual(embed["title"], "Daily build of Vale for macOS, Windows, and Linux, commit abc1234")
+        self.assertTrue(embed["description"].startswith(discord.WARNING))
+        self.assertIn("releases/download/daily/Vale-macos.dmg", embed["description"])
+        ios = discord.message("daily-ios", "abc1234", "", "https://testflight.apple.com/join/x")["embeds"][0]
+        self.assertTrue(ios["description"].startswith(discord.WARNING))
+        self.assertTrue(ios["description"].endswith("https://testflight.apple.com/join/x"))
+
     def test_mentions_are_off(self):
         self.assertEqual(discord.message("ios", "0.3.0", "@everyone", "x")["allowed_mentions"], {"parse": []})
 

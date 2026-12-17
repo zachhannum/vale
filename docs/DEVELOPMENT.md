@@ -173,6 +173,25 @@ Each push to `main` that changes the app also makes the desktop builds. The pre-
 
 The builds of `main` can be unstable, and the notes of the pre-release say so. The disk image is notarized. The Windows build has no signature, so Windows SmartScreen shows a warning when you open it. To open it, click "More info", and then "Run anyway".
 
+## Daily builds
+
+Once a day, the workflow `daily.yml` gives the newest builds of `main` to the testers of the daily builds:
+
+- It copies the files of "Latest main" to the pre-release "Daily", with the tag `daily`. The links of its files do not change, for example `https://github.com/zachhannum/vale/releases/download/daily/Vale-macos.dmg`.
+- It adds the newest TestFlight build of `main` to the daily TestFlight group, and submits it to Beta App Review.
+
+Each daily build goes to the Discord channel `#dailies`, with the commits since the last daily build. Apple must approve a TestFlight build before the testers can install it. Each hour, the workflow asks App Store Connect, and it posts the TestFlight build when Apple approves it. If `main` did not change since the last daily build, the workflow does nothing.
+
+A daily build has the newest changes, and it can be unstable. The notes of "Daily", the "What to Test" text, and each post say so.
+
+The notes of "Daily" hold the state of the daily builds in a hidden marker. Do not remove the marker.
+
+These settings of the repository configure the daily builds:
+
+- `TESTFLIGHT_DAILY_GROUP`: the variable with the name of the daily TestFlight group.
+- `TESTFLIGHT_DAILY_LINK`: the variable with the public link of that group.
+- `DISCORD_DAILIES_WEBHOOK`: the secret with the webhook of `#dailies`.
+
 ## Make a beta release
 
 1. On the Actions tab, select the workflow "Release", and click "Run workflow" on `main`.
@@ -198,7 +217,7 @@ Do these steps one time:
 1. Install the release GitHub App on the repository. The app needs write access to the contents.
 2. Add the ID of the app as the Actions variable `RELEASE_APP_ID`, and its private key as the Actions secret `RELEASE_APP_PRIVATE_KEY`.
 3. In the ruleset of `main`, add the app to the bypass list. The workflow then can push the release commit to `main` with no PR.
-4. In App Store Connect, under "TestFlight", create an external group, and turn on its public link. If the app has more than one external group, set the Actions variable `TESTFLIGHT_EXTERNAL_GROUP` to the name of the group of the releases.
+4. In App Store Connect, under "TestFlight", create an external group for the releases, and turn on its public link. If the app has more than one external group besides the daily group, set the Actions variable `TESTFLIGHT_EXTERNAL_GROUP` to the name of the group of the releases.
 5. Under "Test Information", give the beta app description, the feedback email, and the privacy policy URL. The privacy policy is `docs/PRIVACY.md`.
 
 ## The labeler demo

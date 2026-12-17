@@ -3,10 +3,12 @@
 
 Usage:
   discord.py post --kind {ios,desktop} --tag vX.Y.Z --notes-file FILE --link URL
+  discord.py post --kind {daily-ios,daily-desktop} --commit SHA --notes-file FILE --link URL
 
 `post` reads the URL of the webhook of the channel from DISCORD_WEBHOOK. For
-`desktop`, the link is the page of the GitHub Release. For `ios`, it is the
-public link of the external TestFlight group.
+`desktop` and `daily-desktop`, the link is the page of the GitHub Release.
+For `ios` and `daily-ios`, it is the public link of the external TestFlight
+group.
 """
 
 import argparse
@@ -23,15 +25,23 @@ COLOR = 0x3A8A8F
 TITLES = {
     "ios": "Vale {version} for iPad and iPhone",
     "desktop": "Vale {version} for macOS, Windows, and Linux",
+    "daily-ios": "Daily build of Vale for iPad and iPhone, commit {version}",
+    "daily-desktop": "Daily build of Vale for macOS, Windows, and Linux, commit {version}",
 }
+WARNING = (
+    "A daily build has the newest changes, and it can be unstable. "
+    "A change can break a feature or a project file. Keep a copy of your projects."
+)
 # The files of a GitHub Release, as `release-files.sh` names them.
 DESKTOP_FILES = (("macOS", "Vale-macos.dmg"), ("Windows", "Vale-windows.exe"), ("Linux", "Vale-linux.tar.gz"))
 
 
 def message(kind, version, notes, link):
-    """Makes the body of the webhook request."""
+    """Makes the body of the webhook request. For a daily build, `version` is the commit."""
     notes = re.sub(r" \(#\d+\)$", "", notes.strip(), flags=re.M)
-    if kind == "ios":
+    if kind.startswith("daily-"):
+        notes = f"{WARNING}\n\n{notes}".strip()
+    if kind.endswith("ios"):
         links = f"Install it with TestFlight: {link}"
     else:
         download = link.replace("/releases/tag/", "/releases/download/")
@@ -52,11 +62,17 @@ def post(args):
     url = os.environ.get("DISCORD_WEBHOOK", "")
     if not url:
         sys.exit("DISCORD_WEBHOOK is not set.")
-    found = re.match(r"^v(\d+\.\d+\.\d+)$", args.tag)
-    if not found:
-        sys.exit(f"The tag {args.tag} is not vX.Y.Z.")
+    if args.kind.startswith("daily-"):
+        if not re.match(r"^[0-9a-f]{7,40}$", args.commit or ""):
+            sys.exit("A daily build needs --commit.")
+        version = args.commit[:7]
+    else:
+        found = re.match(r"^v(\d+\.\d+\.\d+)$", args.tag or "")
+        if not found:
+            sys.exit(f"The tag {args.tag} is not vX.Y.Z.")
+        version = found.group(1)
     with open(args.notes_file) as file:
-        body = message(args.kind, found.group(1), file.read(), args.link)
+        body = message(args.kind, version, file.read(), args.link)
     request = urllib.request.Request(
         url,
         data=json.dumps(body).encode(),
@@ -68,7 +84,7 @@ def post(args):
             pass
     except urllib.error.HTTPError as error:
         sys.exit(f"Discord refused the post with status {error.code}:\n{error.read().decode(errors='replace')}")
-    print(f"Posted {args.tag} to the {args.kind} channel.")
+    print(f"Posted {version} to the {args.kind} channel.")
 
 
 def main():
@@ -76,7 +92,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     p = commands.add_parser("post")
     p.add_argument("--kind", required=True, choices=sorted(TITLES))
-    p.add_argument("--tag", required=True)
+    p.add_argument("--tag", default="")
+    p.add_argument("--commit", default="")
     p.add_argument("--notes-file", required=True)
     p.add_argument("--link", required=True)
     p.set_defaults(run=post)
