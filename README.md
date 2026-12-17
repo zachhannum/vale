@@ -1,5 +1,7 @@
 # Vale
 
+[![Discord](https://img.shields.io/discord/1583103492132970549?label=Discord&logo=discord)](https://discord.gg/GA8pYWJ8Qa)
+
 Vale is an app for drawing fictional worlds, for desktop, iPad, and iPhone. You draw a planet on a globe, with a pen or a finger. Terrain brushes paint whole landforms, such as mountain ranges, coastlines, river basins, and island chains, and the rivers and lakes follow the land that you paint. You also draw the borders, the roads, and the places.
 
 Vale then makes maps of your world, as a GIS (geographic information system) does for real places. Each map has a correct projection and labels that Vale places automatically, and you put the maps on the pages of an atlas.
@@ -54,6 +56,10 @@ The first time, the app opens on a start screen. Click "New world…" to make a 
 | `vale-gpu-time` | GPU time of render passes for the performance trace |
 
 `vendor/` holds patched copies of third-party crates. `docs/mockups/` holds the HTML mockups of the UI.
+
+## Community
+
+Join the Vale Discord server at https://discord.gg/GA8pYWJ8Qa to talk about the app, show your worlds, report bugs, and suggest features.
 
 ## License
 
