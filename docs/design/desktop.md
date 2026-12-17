@@ -23,7 +23,16 @@ The rail works as the tool column of the iPad. From the top, it holds the tool c
 - A right click on Snap opens the Snap panel beside the Tool panel.
 - "Toolbox" in the Tools menu opens the Toolbox panel beside Layers.
 
-You can drag the tab of a panel to another dock, into another panel, to a split, or over the canvas, where it floats.
+The docks and the panels follow these rules:
+
+- You can drag the tab of a panel to another dock, into another group as a tab, to a split, or over the canvas, where it floats. A drag of the empty part of a header moves the whole group.
+- During the drag, the panel itself follows the pointer at its full size. The pointer picks the target, and only that target shows. An accent line shows the edge where the panel will dock. An accent outline around a group, with its tab strip lit, shows that the panel will join the group as a tab. Over the free canvas, no target shows, and the panel floats where you release it.
+- A drag of the header of a floating panel moves the panel. Over a target, the panel docks when you release it.
+- You drag the inner edge of a side dock to set its width, from 220 to 520 points. The defaults are 280 points at the left and 300 points at the right. A drag of the line between two groups of a dock sets their heights.
+- A click on the header or on the open tab folds the group to its header, and a second click opens it.
+- The close button at the right end of a header closes the open panel. The Panels menu, in the menu bar and in the menu button, has a tick at each open panel of the workspace. An item opens a closed panel in the dock that held it last, or closes an open panel. "Reset panels" puts each panel back at its default place.
+- A dock slides and fades in 200 ms when it shows and hides. With Reduce Motion on, it only fades.
+- The file `desk-panels.txt`, in the folder of the app state, keeps the widths, the heights, the folds, the place of each panel, and the closed panels.
 
 The layout shows only the information that you need at the moment:
 
