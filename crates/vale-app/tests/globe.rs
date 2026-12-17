@@ -7016,6 +7016,7 @@ fn the_brush_panel_has_the_basin_mode_and_its_sliders() {
         "Age",
         "Lakes",
         "River cut",
+        "Deposition",
         "Uplift",
         "Erosion",
         "Seed",
@@ -7061,7 +7062,15 @@ fn the_brush_panel_has_the_compress_mode_and_its_sliders() {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
     // The pressure sets the radius of the band, so the mode has no flow.
-    for name in ["Hardness", "Flow", "Strength", "Seed", "Erosion", "Apply"] {
+    for name in [
+        "Hardness",
+        "Flow",
+        "Strength",
+        "Seed",
+        "Erosion",
+        "Deposition",
+        "Apply",
+    ] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
     set_slider(&mut h, "Feather", 120.0);
