@@ -166,13 +166,17 @@ fn each_mode_paints_in_the_flat_view_and_the_globe_shows_the_stroke() {
         let mut h = flat_harness();
         let middle = h.state().globe.rect.center();
         let under = h.state().globe.unproject(middle).unwrap();
-        // The middle of the flat map is also the middle of this globe.
+        // The middle of the flat map is also the middle of this globe. The
+        // toolbar of the flat view can have a second row, so the canvas of
+        // the globe can be taller.
         h.state_mut().globe.view = GlobeView::centered(0.0, 0.0);
         h.state_mut().globe.world_view = WorldView::Globe;
         let globe_before = canvas_image(&mut h);
-        assert_eq!(h.state().globe.unproject(middle), Some(under));
+        let globe_rect = h.state().globe.rect;
+        assert_eq!(h.state().globe.unproject(globe_rect.center()), Some(under));
         h.state_mut().globe.world_view = WorldView::Flat;
         let flat_before = canvas_image(&mut h);
+        let flat_rect = h.state().globe.rect;
 
         let base = h.state().globe.map.base();
         let level = Elevation::default().level(3000.0);
@@ -189,12 +193,22 @@ fn each_mode_paints_in_the_flat_view_and_the_globe_shows_the_stroke() {
         let flat_after = canvas_image(&mut h);
         h.state_mut().globe.world_view = WorldView::Globe;
         let globe_after = canvas_image(&mut h);
+        assert_eq!(h.state().globe.rect, globe_rect);
         h.state_mut().globe.world_view = WorldView::Flat;
         h.run_steps(2);
-        let far = middle + Vec2::new(0.0, 100.0);
-        for (before, after) in [(&flat_before, &flat_after), (&globe_before, &globe_after)] {
-            assert!(grey(&h, after, middle) > grey(&h, before, middle) + 4);
-            assert_eq!(grey(&h, after, far), grey(&h, before, far));
+        assert_eq!(h.state().globe.rect, flat_rect);
+        let pairs = [
+            (flat_rect, &flat_before, &flat_after),
+            (globe_rect, &globe_before, &globe_after),
+        ];
+        for (rect, before, after) in pairs {
+            let grey = |image: &image::RgbaImage, pos: Pos2| {
+                let at = pos - rect.min;
+                image.get_pixel(at.x as u32, at.y as u32).0[0]
+            };
+            let (middle, far) = (rect.center(), rect.center() + Vec2::new(0.0, 100.0));
+            assert!(grey(after, middle) > grey(before, middle) + 4);
+            assert_eq!(grey(after, far), grey(before, far));
         }
 
         // The ground next to the stroke is lower, so the middle goes down.
