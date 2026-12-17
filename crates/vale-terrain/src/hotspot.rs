@@ -1142,7 +1142,7 @@ fn erode_with(
     let lifted = erosion.levels().to_vec();
     let radius = brushes.iter().map(|b| b.radius).fold(0.0, f64::max);
     let rate = amount * HOTSPOT_ERODE_RATE * (radius / erosion.cell_angle() / 16.0).sqrt();
-    erosion.steps(brushes, rate, HOTSPOT_ERODE_STEPS);
+    erosion.steps_without_deposits(brushes, rate, HOTSPOT_ERODE_STEPS);
     let kept: Vec<u16> = (lifted
         .iter()
         .zip(erosion.levels())

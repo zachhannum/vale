@@ -162,6 +162,22 @@ pub(crate) struct Evolution<'a> {
     pub(crate) branching: f64,
 }
 
+impl Evolution<'_> {
+    fn valley(&self) -> Valley<'_> {
+        Valley {
+            cell_area: self.cell_area,
+            channel_water: self.channel_water,
+        }
+    }
+}
+
+/// The cells of the valley floors of `spread`: the area of each cell, and
+/// the water of a channel, as for `Routing::route`.
+pub(crate) struct Valley<'a> {
+    pub(crate) cell_area: &'a [f64],
+    pub(crate) channel_water: f64,
+}
+
 /// Runs the steps of the evolution on the inside cells of `levels`. The
 /// river cells take their fixed levels. Gives the volume of the sediment
 /// that leaves the area, in cell areas times levels, or `None` if `stop`
@@ -306,20 +322,20 @@ fn base(routing: &Routing, lake: &[bool], levels: &[f64], j: usize) -> f64 {
 }
 
 /// The work data of `deposit`.
-struct Sediment {
+pub(crate) struct Sediment {
     /// The sediment that comes to each cell from upstream.
-    load: Vec<f64>,
+    pub(crate) load: Vec<f64>,
     /// The deposit of each cell in the run, for the ceiling.
     deposits: Vec<f64>,
     /// The rise of each cell by the deposits of other cells in this step.
-    raised: Vec<f64>,
+    pub(crate) raised: Vec<f64>,
     floor: Vec<usize>,
     heights: Vec<f64>,
     areas: Vec<f64>,
 }
 
 impl Sediment {
-    fn new(count: usize) -> Sediment {
+    pub(crate) fn new(count: usize) -> Sediment {
         Sediment {
             load: vec![0.0; count],
             deposits: vec![0.0; count],
@@ -378,7 +394,10 @@ fn deposit(
                 let kept = keep * (out - capacity);
                 if routing.channel[i] {
                     let inside = area.inside;
-                    out -= spread(area, inside, run, routing, fixed, i, kept, sediment, levels);
+                    let valley = run.valley();
+                    out -= spread(
+                        area, inside, &valley, routing, fixed, i, kept, sediment, levels,
+                    );
                 } else {
                     levels[i] += kept / a;
                     sediment.deposits[i] += kept / a;
@@ -405,10 +424,10 @@ fn deposit(
 /// that are below the fill level. The floor fills to one flat level, at most
 /// the fill level.
 #[allow(clippy::too_many_arguments)]
-fn spread(
+pub(crate) fn spread(
     grid: &impl Grid,
     inside: &[bool],
-    run: &Evolution,
+    run: &Valley,
     routing: &Routing,
     fixed: &[bool],
     i: usize,
@@ -463,7 +482,7 @@ fn spread(
 /// room.
 fn fill_level(
     grid: &impl Grid,
-    run: &Evolution,
+    run: &Valley,
     routing: &Routing,
     levels: &[f64],
     i: usize,
@@ -980,7 +999,8 @@ mod tests {
         let fixed = vec![false; N * N];
         let mut spread_some = false;
         for &i in &channels {
-            let Some((_, _, fill)) = fill_level(&scene.window, &run, &routing, &scene.levels, i)
+            let Some((_, _, fill)) =
+                fill_level(&scene.window, &run.valley(), &routing, &scene.levels, i)
             else {
                 continue;
             };
@@ -990,7 +1010,7 @@ mod tests {
                 let fitted = spread(
                     &scene.area(),
                     &scene.inside,
-                    &run,
+                    &run.valley(),
                     &routing,
                     &fixed,
                     i,

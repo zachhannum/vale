@@ -8,6 +8,7 @@
 
 use std::f64::consts::FRAC_PI_2;
 
+use crate::basin_evolve::{Sediment, Valley, spread};
 use crate::channel::{ChannelCut, ChannelLines, ChannelShape};
 use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::flow::{
@@ -30,6 +31,10 @@ const NEAR_ROOM: usize = 8;
 /// The number of cells between two places where a step computes the rain.
 /// The rain of a cell is a blend of the 4 places around it.
 const RAIN_STRIDE: usize = 8;
+
+/// The number of small steps of one step with deposition. Each small step
+/// erodes and then deposits, so that a deposit spreads.
+const DEPOSIT_STEPS: usize = 8;
 
 /// One touch of the erode brush on the sphere.
 #[derive(Clone, Copy, Debug)]
@@ -596,6 +601,198 @@ fn lowered(height: f64, lower: &[(f64, f64, f64)], power: f64) -> f64 {
     ((height + pull) / (1.0 + sum)).clamp(floor, height)
 }
 
+/// The stream power of one of `count` small steps that together lower a
+/// cell with fixed receivers as one step with `power` does. `factor` is
+/// Σ w/L of the receivers: (1 + p·factor)^count = 1 + power·factor.
+fn split_power(power: f64, factor: f64, count: usize) -> f64 {
+    let f = power * factor;
+    if f <= 0.0 {
+        return power / count as f64;
+    }
+    power * ((1.0 + f).powf(1.0 / count as f64) - 1.0) / f
+}
+
+/// The settings of `deposit_on`.
+struct DepositRun<'a> {
+    /// The part of the excess sediment that a cell at the full effect of the
+    /// brush keeps.
+    keep: f64,
+    /// The rate of the whole step.
+    rate: f64,
+    min_area: f64,
+    limits: Limits,
+    /// The effect of the brushes at each cell.
+    weights: &'a [f32],
+}
+
+/// Sends the sediment of a small step down the receivers of `flow`, each
+/// cell before its receivers, and deposits a part of it. `cell` gives the
+/// index in `heights` of a cell of the flow, and the `start` of `work` gives the
+/// height of each cell of the flow before the small step.
+///
+/// The load of a cell is the sediment from upstream and the ground that the
+/// cell lost. Its transport capacity is C = P · Σ w/L·(h − h_r) · A, where P
+/// is the stream power of the small step, and A is the water. A cell with more load than C keeps the part `keep` times the brush
+/// effect of the excess. A channel cell spreads its deposit over the floor
+/// of its valley, as the Basin brush does. A slope cell keeps half, up to
+/// its highest neighbor, and gives half to its receivers by weight, each up
+/// to the cell. The sediment that goes to a cell outside the brushes, or out
+/// of the flow, is lost.
+fn deposit_on(
+    grid: &impl Grid,
+    flow: &Routing,
+    cell: &impl Fn(u32) -> usize,
+    run: &DepositRun,
+    work: &mut DepositWork,
+    heights: &mut [f32],
+) {
+    let at = |k: usize| cell(k as u32);
+    if work.area.is_empty() {
+        work.area = (0..flow.water.len()).map(|k| grid.solid_angle(k)).collect();
+    }
+    let DepositWork {
+        fixed,
+        inside,
+        active,
+        area,
+        start,
+        h,
+        sediment,
+    } = work;
+    let (fixed, inside, area) = (&fixed[..], &inside[..], &area[..]);
+    for &k in active.iter() {
+        let k = k as usize;
+        h[k] = f64::from(heights[at(k)]);
+        sediment.load[k] = 0.0;
+        sediment.raised[k] = 0.0;
+    }
+    let valley = Valley {
+        cell_area: area,
+        channel_water: run.min_area,
+    };
+    for &k in active.iter() {
+        let k = k as usize;
+        let mut out = sediment.load[k] + area[k] * (start[k] - (h[k] - sediment.raised[k]));
+        let links = flow.links(k);
+        let slope: f64 = (links.iter())
+            .map(|link| link.weight / link.run * (h[k] - h[link.to as usize]))
+            .sum();
+        let factor = links.iter().map(|link| link.weight / link.run).sum();
+        let water = flow.water[k];
+        let power = run.rate * f64::from(run.weights[at(k)]) * (water / run.min_area).sqrt();
+        let power = split_power(power, factor, DEPOSIT_STEPS);
+        let capacity = power * slope.max(0.0) * water;
+        let keep = run.keep * f64::from(run.weights[at(k)]);
+        if out > capacity && keep > 0.0 {
+            let kept = keep * (out - capacity);
+            out -= if flow.channel[k] {
+                spread(grid, inside, &valley, flow, fixed, k, kept, sediment, h)
+            } else {
+                slope_deposit(grid, flow, fixed, area, k, kept, sediment, h)
+            };
+        }
+        for link in flow.links(k) {
+            if link.to != OUT && !fixed[link.to as usize] {
+                sediment.load[link.to as usize] += out * link.weight;
+            }
+        }
+    }
+    for &k in active.iter() {
+        let k = k as usize;
+        let i = at(k);
+        let old = f64::from(heights[i]);
+        if h[k] != old {
+            heights[i] = run.limits.apply(old, h[k].min(65535.0)) as f32;
+            h[k] = f64::from(heights[i]);
+        }
+        start[k] = h[k];
+    }
+}
+
+/// The work data of `deposit_on` for the small steps of one step. The
+/// cells are those of the flow.
+struct DepositWork {
+    /// The cells that keep their heights: the cells outside the brushes,
+    /// and the cells that drain out of the flow.
+    fixed: Vec<bool>,
+    inside: Vec<bool>,
+    /// The cells that are not fixed, each before its receivers.
+    active: Vec<u32>,
+    area: Vec<f64>,
+    /// The height of each active cell before the small step.
+    start: Vec<f64>,
+    /// The heights of the small step.
+    h: Vec<f64>,
+    sediment: Sediment,
+}
+
+impl DepositWork {
+    fn new(
+        flow: &Routing,
+        cell: &impl Fn(u32) -> usize,
+        weights: &[f32],
+        heights: &[f32],
+    ) -> DepositWork {
+        let count = flow.water.len();
+        let fixed: Vec<bool> = (0..count)
+            .map(|k| {
+                let links = flow.links(k);
+                let out = links.is_empty() || links.iter().any(|l| l.to == OUT);
+                weights[cell(k as u32)] <= 0.0 || out
+            })
+            .collect();
+        let active = flow.order.iter().rev();
+        let active = active.copied().filter(|&k| !fixed[k as usize]).collect();
+        let h: Vec<f64> = (0..count)
+            .map(|k| f64::from(heights[cell(k as u32)]))
+            .collect();
+        DepositWork {
+            inside: fixed.iter().map(|&f| !f).collect(),
+            fixed,
+            active,
+            area: Vec::new(),
+            start: h.clone(),
+            h,
+            sediment: Sediment::new(count),
+        }
+    }
+}
+
+/// Deposits `volume` on slope cell `k` and its receivers, as `deposit_on`
+/// gives, and gives the part that fits.
+#[allow(clippy::too_many_arguments)]
+fn slope_deposit(
+    grid: &impl Grid,
+    flow: &Routing,
+    fixed: &[bool],
+    area: &[f64],
+    k: usize,
+    volume: f64,
+    sediment: &mut Sediment,
+    h: &mut [f64],
+) -> f64 {
+    let top = (grid.neighbors(k).into_iter())
+        .filter(|&j| j != NONE)
+        .map(|j| h[j as usize])
+        .fold(f64::MIN, f64::max);
+    let own = (0.5 * volume / area[k]).min(top - h[k]).max(0.0);
+    h[k] += own;
+    let mut fitted = own * area[k];
+    for link in flow.links(k) {
+        let j = link.to as usize;
+        if link.to == OUT || fixed[j] {
+            continue;
+        }
+        let rise = (0.5 * volume * link.weight / area[j])
+            .min(h[k] - h[j])
+            .max(0.0);
+        h[j] += rise;
+        sediment.raised[j] += rise;
+        fitted += rise * area[j];
+    }
+    fitted
+}
+
 /// The lowest cell of `heights` with its center in the square with these
 /// corners. `middle` is the cell at the middle of the square. Of two cells
 /// at one level, the result is the cell nearer to `middle`.
@@ -793,6 +990,8 @@ pub struct Erosion {
     route_seed: u32,
     /// The branching, from 0 to 1. Zero: the flow follows the levels.
     branching: f64,
+    /// The deposition of `step` and `steps`, from 0 for none to 1.
+    deposition: f64,
     /// The noise of the flow of each cell, from about -1 to 1. NaN: not
     /// computed.
     route: Vec<f32>,
@@ -949,6 +1148,7 @@ impl Erosion {
             rain_grid: None,
             route_seed: 0,
             branching: 0.0,
+            deposition: 0.0,
             route: Vec::new(),
             dry: None,
             elevation,
@@ -987,6 +1187,15 @@ impl Erosion {
             self.route_seed = seed;
             self.route.clear();
         }
+    }
+
+    /// Sets the deposition of each later step of `step` and `steps`, from 0
+    /// to 1. A cell with more sediment than its transport capacity keeps a
+    /// part of the excess, which grows with the deposition and with the
+    /// effect of the brush. 0 is no deposit.
+    pub fn set_deposition(&mut self, deposition: f64) {
+        let deposition = if deposition.is_nan() { 0.0 } else { deposition };
+        self.deposition = deposition.clamp(0.0, 1.0);
     }
 
     /// Sets the limits of each later step and of each later call of `raise`.
@@ -1474,7 +1683,7 @@ impl Erosion {
     /// resolution of the heightmap, and the ground beside the channel goes
     /// down as the cells beside the river do.
     pub fn step(&mut self, brushes: &[ErodeBrush], rate: f64) -> ErodeStep {
-        let mut step = self.step_on(brushes, rate, false);
+        let mut step = self.step_on(brushes, rate, false, self.deposition);
         self.add_channels(&mut step);
         step
     }
@@ -1517,12 +1726,83 @@ impl Erosion {
         near_rect(spans, self.side)
     }
 
+    /// Lowers the cells under the brushes by the implicit step of the
+    /// stream power on `flow`. `cell` gives the index of a cell of the flow.
+    /// Each receiver has its new height before the cells above it.
+    ///
+    /// With a `count` above 1, the step is one of `count` steps that together
+    /// lower a cell with fixed receivers as one step at `rate` does.
+    fn lower(
+        &mut self,
+        flow: &Routing,
+        cell: &impl Fn(u32) -> usize,
+        weights: &[f32],
+        rate: f64,
+        count: usize,
+    ) {
+        let limits = self.limits;
+        let mut lower = Vec::new();
+        for &at in &flow.order {
+            let i = cell(at);
+            let links = flow.links(at as usize);
+            if weights[i] <= 0.0 || links.iter().any(|link| link.to == OUT) {
+                continue;
+            }
+            let height = f64::from(self.heights[i]);
+            lower.clear();
+            for link in links {
+                let to = cell(link.to);
+                let below = f64::from(self.heights[to]);
+                if below < height {
+                    lower.push((below, link.weight, link.run));
+                }
+            }
+            if lower.is_empty() && self.routes() {
+                // The noise of the flow gave no receiver that is lower. The
+                // cell drains to its lowest neighbor.
+                let near = self.neighbors(i);
+                let lowest = (0..8).filter(|&k| near[k] != NONE).min_by(|&a, &b| {
+                    let at = |k: usize| self.heights[near[k] as usize];
+                    at(a).total_cmp(&at(b))
+                });
+                if let Some(k) = lowest {
+                    let below = f64::from(self.heights[near[k] as usize]);
+                    if below < height {
+                        lower.push((below, 1.0, RUNS[k]));
+                    }
+                }
+            }
+            if lower.is_empty() {
+                continue;
+            }
+            let area = flow.water[at as usize] / self.min_area;
+            let mut power = rate * f64::from(weights[i]) * area.sqrt();
+            if count > 1 {
+                let total: f64 = lower.iter().map(|&(_, weight, _)| weight).sum();
+                let factor = lower.iter().map(|&(_, w, run)| w / total / run).sum();
+                power = split_power(power, factor, count);
+            }
+            let new = lowered(height, &lower, power);
+            self.heights[i] = limits.apply(height, new) as f32;
+        }
+    }
+
     /// One step. If `near` is true and the cells are those of a window, the
     /// flow is that of the cells near the brushes only: the water leaves at
     /// the sides of a rectangle around them, and no water comes in. Thus the
     /// time of the step follows the size of the brushes, and not the size of
     /// the window.
-    fn step_on(&mut self, brushes: &[ErodeBrush], rate: f64, near: bool) -> ErodeStep {
+    ///
+    /// With `deposition`, the step has `DEPOSIT_STEPS` small steps on one
+    /// flow, and each erodes and then deposits, as `deposit_on` does. A cell
+    /// that goes up has a rise.
+    fn step_on(
+        &mut self,
+        brushes: &[ErodeBrush],
+        rate: f64,
+        near: bool,
+        deposition: f64,
+    ) -> ErodeStep {
         let mut step = ErodeStep {
             grid: self.grid(),
             drops: vec![0; self.heights.len()],
@@ -1616,45 +1896,42 @@ impl Erosion {
             Some((x0, y0, width)) => (y0 + i as usize / width) * side + x0 + i as usize % width,
             None => i as usize,
         };
-        // Each receiver has its new height before the cells above it.
-        let mut lower = Vec::new();
-        for &at in &flow.order {
-            let i = cell(at);
-            let links = flow.links(at as usize);
-            if weights[i] <= 0.0 || links.iter().any(|link| link.to == OUT) {
-                continue;
-            }
-            let height = f64::from(self.heights[i]);
-            lower.clear();
-            for link in links {
-                let to = cell(link.to);
-                let below = f64::from(self.heights[to]);
-                if below < height {
-                    lower.push((below, link.weight, link.run));
-                }
-            }
-            if lower.is_empty() && self.routes() {
-                // The noise of the flow gave no receiver that is lower. The
-                // cell drains to its lowest neighbor.
-                let near = self.neighbors(i);
-                let lowest = (0..8).filter(|&k| near[k] != NONE).min_by(|&a, &b| {
-                    let at = |k: usize| self.heights[near[k] as usize];
-                    at(a).total_cmp(&at(b))
-                });
-                if let Some(k) = lowest {
-                    let below = f64::from(self.heights[near[k] as usize]);
-                    if below < height {
-                        lower.push((below, 1.0, RUNS[k]));
+        if deposition > 0.0 {
+            let run = DepositRun {
+                keep: deposition / DEPOSIT_STEPS as f64,
+                rate,
+                min_area: self.min_area,
+                limits,
+                weights: &weights,
+            };
+            let count = flow.water.len();
+            let mut work = DepositWork::new(&flow, &cell, &weights, &self.heights);
+            for _ in 0..DEPOSIT_STEPS {
+                self.lower(&flow, &cell, &weights, rate, DEPOSIT_STEPS);
+                let heights = &mut self.heights;
+                match (&self.cells, place) {
+                    (Cells::Window { window, solid, .. }, Some((x0, y0, width))) => {
+                        let grid = BoxGrid {
+                            window,
+                            solid,
+                            x0,
+                            y0,
+                            width,
+                            height: count / width,
+                        };
+                        deposit_on(&grid, &flow, &cell, &run, &mut work, heights);
+                    }
+                    (Cells::Window { window, solid, .. }, None) => {
+                        let grid = WindowGrid { window, solid };
+                        deposit_on(&grid, &flow, &cell, &run, &mut work, heights);
+                    }
+                    (Cells::Global(grid), _) => {
+                        deposit_on(grid, &flow, &cell, &run, &mut work, heights);
                     }
                 }
             }
-            if lower.is_empty() {
-                continue;
-            }
-            let area = flow.water[at as usize] / self.min_area;
-            let power = rate * f64::from(weights[i]) * area.sqrt();
-            let new = lowered(height, &lower, power);
-            self.heights[i] = limits.apply(height, new) as f32;
+        } else {
+            self.lower(&flow, &cell, &weights, rate, 1);
         }
         if place.is_none() {
             self.flow = Some(flow);
@@ -1669,6 +1946,13 @@ impl Erosion {
                 let level = self.heights[i].round() as u16;
                 if level < self.levels[i] {
                     step.drops[i] = self.levels[i] - level;
+                    self.levels[i] = level;
+                    self.stale = true;
+                } else if deposition > 0.0 && level > self.levels[i] {
+                    if step.rises.is_empty() {
+                        step.rises = vec![0; self.heights.len()];
+                    }
+                    step.rises[i] = level - self.levels[i];
                     self.levels[i] = level;
                     self.stale = true;
                 }
@@ -1687,10 +1971,30 @@ impl Erosion {
     /// water of the next step. In a window, the flow is that of the cells
     /// near the brushes only.
     pub fn steps(&mut self, brushes: &[ErodeBrush], rate: f64, count: usize) -> ErodeStep {
+        self.steps_with(brushes, rate, count, self.deposition)
+    }
+
+    /// The same as `steps` with no deposit.
+    pub(crate) fn steps_without_deposits(
+        &mut self,
+        brushes: &[ErodeBrush],
+        rate: f64,
+        count: usize,
+    ) -> ErodeStep {
+        self.steps_with(brushes, rate, count, 0.0)
+    }
+
+    fn steps_with(
+        &mut self,
+        brushes: &[ErodeBrush],
+        rate: f64,
+        count: usize,
+        deposition: f64,
+    ) -> ErodeStep {
         let count = count.max(1);
-        let mut sum = self.step_on(brushes, rate / count as f64, true);
+        let mut sum = self.step_on(brushes, rate / count as f64, true, deposition);
         for _ in 1..count {
-            let step = self.step_on(brushes, rate / count as f64, true);
+            let step = self.step_on(brushes, rate / count as f64, true, deposition);
             for (sum, drop) in sum.drops.iter_mut().zip(&step.drops) {
                 *sum += drop;
             }
@@ -3082,6 +3386,115 @@ mod tests {
         }
     }
 
+    /// The brushes of `equal_input_gives_equal_steps` on the global map.
+    fn global_brushes() -> Vec<ErodeBrush> {
+        vec![ErodeBrush {
+            center: land_center(),
+            radius: 0.3,
+            hardness: 0.5,
+            flow: 1.0,
+        }]
+    }
+
+    /// The drops, the rises, and the heights of a step and of 3 steps with
+    /// `deposition`. With `uplift`, `raise` lifts the cells before the steps.
+    fn deposit_run(
+        mut erosion: Erosion,
+        brushes: &[ErodeBrush],
+        deposition: Option<f64>,
+        uplift: f64,
+    ) -> (Vec<u16>, Vec<u16>, Vec<f32>) {
+        if let Some(deposition) = deposition {
+            erosion.set_deposition(deposition);
+        }
+        let mut drops = Vec::new();
+        let mut rises = Vec::new();
+        if uplift == 0.0 {
+            let step = erosion.step(brushes, 1.0);
+            drops.extend_from_slice(step.drops());
+            rises.extend_from_slice(step.rises());
+        }
+        erosion.raise(brushes, uplift);
+        let step = erosion.steps(brushes, 1.0, 3);
+        drops.extend_from_slice(step.drops());
+        rises.extend_from_slice(step.rises());
+        (drops, rises, erosion.heights)
+    }
+
+    #[test]
+    fn with_no_deposition_a_step_is_unchanged() {
+        let global = CoarseHeights::from_fn(48, lumpy);
+        let brushes = global_brushes();
+        let before = deposit_run(Erosion::global(&global, 8192), &brushes, None, 0.0);
+        assert!(before.0.iter().any(|&drop| drop > 0));
+        assert!(before.1.is_empty());
+        for deposition in [0.0, -1.0, f64::NAN] {
+            let mut erosion = Erosion::global(&global, 8192);
+            erosion.set_deposition(0.5);
+            let after = deposit_run(erosion, &brushes, Some(deposition), 0.0);
+            assert!(before == after, "{deposition}");
+        }
+        let (erosion, brush) = lumpy_window();
+        let before = deposit_run(erosion, &[brush], None, 0.0);
+        assert!(before.1.is_empty());
+        assert!(before == deposit_run(lumpy_window().0, &[brush], Some(0.0), 0.0));
+    }
+
+    #[test]
+    fn uplift_with_no_deposition_is_unchanged() {
+        let (erosion, brush) = lumpy_window();
+        let before = deposit_run(erosion, &[brush], None, 3000.0);
+        assert!(before.0.iter().any(|&drop| drop > 0));
+        assert!(before.1.is_empty());
+        assert!(before == deposit_run(lumpy_window().0, &[brush], Some(0.0), 3000.0));
+    }
+
+    #[test]
+    fn equal_input_gives_equal_steps_with_deposition() {
+        let global = CoarseHeights::from_fn(48, lumpy);
+        let brushes = global_brushes();
+        for uplift in [0.0, 3000.0] {
+            let run = || deposit_run(Erosion::global(&global, 8192), &brushes, Some(0.5), uplift);
+            let a = run();
+            assert!(a.1.iter().any(|&rise| rise > 0), "{uplift}");
+            assert!(a == run(), "{uplift}");
+            let (erosion, brush) = lumpy_window();
+            let a = deposit_run(erosion, &[brush], Some(0.5), uplift);
+            assert!(a.0.iter().any(|&drop| drop > 0), "{uplift}");
+            assert!(a == deposit_run(lumpy_window().0, &[brush], Some(0.5), uplift));
+        }
+    }
+
+    /// Whether cell `i` is higher than each of its neighbors.
+    fn is_peak(erosion: &Erosion, levels: &[u16], i: usize) -> bool {
+        let near = erosion.neighbors(i).into_iter().filter(|&j| j != NONE);
+        near.into_iter().all(|j| levels[j as usize] < levels[i])
+    }
+
+    #[test]
+    fn a_deposit_makes_no_new_peak() {
+        let global = CoarseHeights::from_fn(48, lumpy);
+        let brushes = global_brushes();
+        let mut rises = 0;
+        for rate in [0.1, 1.0, 4.0] {
+            let mut erosion = Erosion::global(&global, 8192);
+            erosion.set_deposition(1.0);
+            for _ in 0..4 {
+                let before = erosion.levels.clone();
+                let step = erosion.steps(&brushes, rate, 2);
+                for (i, &rise) in step.rises().iter().enumerate() {
+                    if rise == 0 {
+                        continue;
+                    }
+                    rises += 1;
+                    let new = is_peak(&erosion, &erosion.levels, i);
+                    assert!(!new || is_peak(&erosion, &before, i), "{rate}: cell {i}");
+                }
+            }
+        }
+        assert!(rises > 20, "{rises}");
+    }
+
     #[test]
     fn a_cell_has_one_key_in_each_grid_of_a_stroke() {
         let center = lonlat_to_dir(20.0, 0.4);
@@ -3133,7 +3546,7 @@ mod tests {
 
     /// Run with `--release --ignored --nocapture` for the time of a step of
     /// the global map and of 4 steps of the window of a brush, at the sizes
-    /// of the app.
+    /// of the app, with no deposition and with deposition.
     #[test]
     #[ignore]
     fn manual_erode_step_time() {
@@ -3151,15 +3564,18 @@ mod tests {
             flow: 1.0,
         };
 
-        let mut erosion = Erosion::global(&global, n);
-        for _ in 0..3 {
-            let start = std::time::Instant::now();
-            let step = erosion.step(&[brush(0.05)], 1.0);
-            let lowered = step.drops().iter().filter(|&&drop| drop > 0).count();
-            eprintln!(
-                "global: lowered cells {lowered}, step {:?}",
-                start.elapsed()
-            );
+        for deposition in [0.0, 0.5] {
+            let mut erosion = Erosion::global(&global, n);
+            erosion.set_deposition(deposition);
+            for _ in 0..3 {
+                let start = std::time::Instant::now();
+                let step = erosion.step(&[brush(0.05)], 1.0);
+                let lowered = step.drops().iter().filter(|&&drop| drop > 0).count();
+                eprintln!(
+                    "global, deposition {deposition}: lowered cells {lowered}, step {:?}",
+                    start.elapsed()
+                );
+            }
         }
 
         let radius = 20.0 * std::f64::consts::FRAC_PI_2 / n as f64;
@@ -3169,17 +3585,20 @@ mod tests {
         let start = std::time::Instant::now();
         let outer = OuterFlow::window(&view, &flow);
         eprintln!("window: the flow of the view {:?}", start.elapsed());
-        let start = std::time::Instant::now();
-        let mut erosion = Erosion::window_in(&heights, &outer);
-        eprintln!("window: the erosion of the window {:?}", start.elapsed());
-        for _ in 0..3 {
+        for deposition in [0.0, 0.5] {
             let start = std::time::Instant::now();
-            let step = erosion.steps(&[brush(radius)], 1.0, 4);
-            let lowered = step.drops().iter().filter(|&&drop| drop > 0).count();
-            eprintln!(
-                "window: lowered cells {lowered}, 4 steps {:?}",
-                start.elapsed()
-            );
+            let mut erosion = Erosion::window_in(&heights, &outer);
+            eprintln!("window: the erosion of the window {:?}", start.elapsed());
+            erosion.set_deposition(deposition);
+            for _ in 0..3 {
+                let start = std::time::Instant::now();
+                let step = erosion.steps(&[brush(radius)], 1.0, 4);
+                let lowered = step.drops().iter().filter(|&&drop| drop > 0).count();
+                eprintln!(
+                    "window, deposition {deposition}: lowered cells {lowered}, 4 steps {:?}",
+                    start.elapsed()
+                );
+            }
         }
     }
 

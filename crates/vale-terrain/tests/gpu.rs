@@ -2361,6 +2361,34 @@ fn gpu_erode_with_rises_matches_cpu() {
     assert!(difference <= TOLERANCE, "{difference}");
 }
 
+#[test]
+#[ignore = "gpu"]
+fn gpu_erode_with_deposition_matches_cpu() {
+    let mut cpu = window_land();
+    let coarse = CoarseHeights::new(&cpu);
+    let mut erosion = Erosion::global(&coarse, cpu.face_size());
+    erosion.set_deposition(0.5);
+    let brushes = [erode_brush(41.0, 3.0, 0.1), erode_brush(49.0, 6.0, 0.1)];
+    let before = levels(&cpu);
+    let (difference, changed) = erode_run(&mut cpu, &mut erosion, &brushes, 3);
+    let raised = before
+        .iter()
+        .zip(levels(&cpu))
+        .filter(|&(&old, new)| new > old);
+    let raised = raised.count();
+    eprintln!("erode with deposition, largest difference: {difference}, {changed:?}, {raised}");
+    assert!(raised > 100, "{raised}");
+    assert!(difference <= TOLERANCE, "{difference}");
+
+    let mut cpu = window_land();
+    let mut erosion = window_erosion(&cpu);
+    erosion.set_deposition(0.5);
+    let brushes = [erode_brush(30.0, 3.0, 0.05)];
+    let (difference, changed) = erode_run(&mut cpu, &mut erosion, &brushes, 3);
+    eprintln!("erode with deposition in a window, largest difference: {difference}, {changed:?}");
+    assert!(difference <= TOLERANCE, "{difference}");
+}
+
 /// On the next face, the place of a texel in the window has a small error on
 /// the GPU. The differences of the steps can add, so the test has one step.
 #[test]

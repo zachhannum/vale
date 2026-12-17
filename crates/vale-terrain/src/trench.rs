@@ -2171,7 +2171,7 @@ pub fn erode_trench(erosion: &mut Erosion, line: &TrenchLine, amount: f64) -> Er
     let lifted = erosion.levels().to_vec();
     let radius = brushes.iter().map(|b| b.radius).fold(0.0, f64::max);
     let rate = amount * ARC_ERODE_RATE * (radius / erosion.cell_angle() / 16.0).sqrt();
-    erosion.steps(&brushes, rate, ARC_ERODE_STEPS);
+    erosion.steps_without_deposits(&brushes, rate, ARC_ERODE_STEPS);
     erosion.drops_since(&lifted, &brushes)
 }
 
