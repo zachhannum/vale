@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use eframe::egui_wgpu::wgpu;
 
 use crate::compile::render_pipeline;
-use crate::gpu::{CANVAS, LayerKey, TargetId};
+use crate::gpu::{LayerKey, TargetId};
 
 /// A layer in one render target.
 pub type EdgeKey = (TargetId, LayerKey);
@@ -630,7 +630,6 @@ impl Edges {
         let read = |target| read_places(device, queue, target);
         let found = self.targets.iter();
         found
-            .filter(|((target, _), _)| *target == CANVAS)
             .filter_map(|((_, layer), target)| Some((*layer, target.size, read(target)?)))
             .collect()
     }
