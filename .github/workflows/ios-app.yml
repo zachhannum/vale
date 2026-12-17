@@ -59,6 +59,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: aarch64-apple-ios-sim-xcode27-${{ inputs.app }}-${{ matrix.device }}
 
       # The build is for the first simulator of the device family.
@@ -130,6 +131,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: aarch64-apple-ios-xcode27-${{ inputs.app }}
 
       # TestFlight groups the builds by version, so each PR has its own row.

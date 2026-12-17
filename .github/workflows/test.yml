@@ -45,6 +45,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: smoke-vale
 
       - name: Build the crates of Vale
@@ -77,6 +78,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: ${{ matrix.name }}
 
       - name: Run the atlas tests of vale-app
@@ -135,6 +137,8 @@ jobs:
             libfontconfig1-dev pkg-config
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The GPU tier is the tests with `#[ignore = "gpu"]`. The ignored tests with
       # the prefix `manual_` save pictures or give times, and they run only by hand.
