@@ -167,6 +167,14 @@ The documentation rules and the `simple-english` skill do not apply to text in t
 - Text below a control is only an error, a warning before a change that you cannot undo, or a result. Each is one short sentence, and so is an empty state.
 - One term names one thing in both layouts.
 
+## Site copy
+
+These rules apply to the text of the docs site in `site/`.
+
+- Write the plainest text possible: short statements of fact. Use no voice, slogans, wordplay, or flourishes.
+- Write only the facts that a reader needs to choose the app or to use it. Leave out implementation details.
+- The owner replaces the copy with their own text. Do not rewrite text that the owner wrote, unless they ask.
+
 ## Documentation rules
 
 These rules apply to code comments and to all documentation: this file, `docs/`, and the README files.
