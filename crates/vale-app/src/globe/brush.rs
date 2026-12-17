@@ -1090,6 +1090,7 @@ impl BrushSettings {
             age: self.basin_age,
             lakes: self.basin_lakes,
             river_cut: self.basin_river_cut,
+            deposition: 0.0,
             uplift: self.basin_uplift,
             rain,
             channel: ChannelShape::new(CHANNEL_WIDTH_KM, FLOODPLAIN_KM, world_km),
