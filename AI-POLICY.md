@@ -20,7 +20,7 @@ The maintainer can close a contribution that does not obey these rules, without 
 
 Vale is made with a lot of help from AI coding tools, and the project is open about that. The maintainer is a professional software engineer with more than ten years of experience and uses AI as one tool among many. The maintainer designs each feature and reviews each change, and automated tests check each change.
 
-These rules are not against AI. They are against work that nobody checked. The problem is the use of the tool, not the tool.
+These rules are not against AI. The problem is the use of the tool, not the tool.
 
 ## AI in the app
 
