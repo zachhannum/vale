@@ -77,11 +77,8 @@ Each topic has its own file in `docs/design/`.
 
 | Risk | Response |
 | --- | --- |
-| Vello, Parley, and Krilla are young libraries. | The display list isolates them. Skia is the fallback renderer, because it draws to screen, PDF, and SVG. |
-| Vello must use the same wgpu version as eframe. | The display list isolates Vello, and `vello_cpu` draws the same list with no GPU. |
-| egui limits the panels and tables. | Keep all logic in the core crates. If a real limit appears, change the shell. |
-| Painting needs a fast, steady stroke, and a slow brush makes the tool useless. | Stamp on the GPU and repaint only the tiles under the brush. The debug panel shows the stroke delay. |
-| Reprojected rasters look soft. | Show the resolution of each source against each map frame, and support regional sources. |
+| Vello, Parley, and Krilla are before 1.0, and Vello and eframe must use the same `wgpu` version, so each upgrade has a cost. | The display list keeps the renderer in one place, and `vello_cpu` draws the same list with no GPU. |
+| Two devices change the same project in iCloud Drive, and a bug in the conflict flow loses a world. | The app never merges. It keeps both versions and asks which one stays, as in `design/data-model.md`. |
 
 One question is open.
 
