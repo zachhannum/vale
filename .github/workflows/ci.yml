@@ -143,7 +143,9 @@ jobs:
       # The tag moves to the commit of the builds.
       - name: Replace the builds
         run: |
-          notes="The builds of \`main\` at commit $GITHUB_SHA. A new push to \`main\` replaces them."
+          notes="$(printf '%s\n\n%s' \
+            "The builds of \`main\` at commit $GITHUB_SHA. A new push to \`main\` replaces them." \
+            "These builds have the newest changes, and they can be unstable. A change can break a feature or a project file. Keep a copy of your projects. For a tested build, use the latest release.")"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --title "Latest main" --notes "$notes"
           fi

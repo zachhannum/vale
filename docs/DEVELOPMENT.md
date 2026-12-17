@@ -171,7 +171,7 @@ Each push to `main` that changes the app also makes the desktop builds. The pre-
 - `https://github.com/zachhannum/vale/releases/download/latest-main/Vale-windows.exe`
 - `https://github.com/zachhannum/vale/releases/download/latest-main/Vale-linux.tar.gz`
 
-The disk image is notarized. The Windows build has no signature, so Windows SmartScreen shows a warning when you open it. To open it, click "More info", and then "Run anyway".
+The builds of `main` can be unstable, and the notes of the pre-release say so. The disk image is notarized. The Windows build has no signature, so Windows SmartScreen shows a warning when you open it. To open it, click "More info", and then "Run anyway".
 
 ## Make a beta release
 
