@@ -152,6 +152,12 @@ The project file is in format 1. `FORMAT_VERSION` and the migration steps are in
 - Do not force-push `main`. While the PR of a feature branch is open, you can rewrite the history of that branch.
 - Do not add Co-Authored-By trailers to commits.
 
+## Releases
+
+- To make a beta release, start the workflow "Release" from the Actions tab on `main`, and select major, minor, or patch. The workflow increments the workspace version, commits to `main`, and pushes the tag `vX.Y.Z`. The push of the tag makes the TestFlight build for the external group and the GitHub Release. `docs/DEVELOPMENT.md` gives the details.
+- Do not change the workspace version in a PR. The workflow "Release" changes it.
+- Do not push a tag `vX.Y.Z` by hand, and do not move the tag `latest-main`. CI moves it.
+
 ## UI text
 
 The documentation rules and the `simple-english` skill do not apply to text in the UI. UI text is short, clear, and professional, and it follows the conventions of macOS and iPadOS.
