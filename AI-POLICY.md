@@ -1,10 +1,10 @@
 # AI policy
 
-## People maintain Vale
+## People are here
 
-A person reads each issue, discussion, and pull request in this repository, and each post on the Vale Discord server. Each one uses some of that person's time. If you send work that you did not check, the maintainer must check it for you. That is not fair to the maintainer.
+People make Vale and run its community. A person reads each issue, discussion, and pull request in this repository, and each post on the Vale Discord server.
 
-AI tools can make good work, but the result depends on the person who uses the tool. Today, much work made with AI is not checked and is not correct. For that reason, a contribution that uses AI must obey these rules.
+Each contribution asks for some of that person's time. If you send work that you did not check, the maintainer must check it for you. AI tools can make good work, but the result depends on the person who uses the tool, and much work made with AI today is not checked. For that reason, a contribution that uses AI must obey these rules.
 
 ## Rules for contributions
 
@@ -16,11 +16,11 @@ AI tools can make good work, but the result depends on the person who uses the t
 
 The maintainer can close a contribution that does not obey these rules, without a review.
 
-## How Vale uses AI
+## AI is welcome here
 
-Vale welcomes AI as a tool. AI coding tools write most of the code of Vale. The maintainer is a professional software engineer with more than ten years of experience. The maintainer writes the design of each feature, reviews each change, and decides what goes into Vale. Automated tests run on each change.
+Vale is made with a lot of help from AI coding tools, and the project is open about that. The maintainer is a professional software engineer with more than ten years of experience and uses AI as one tool among many. The maintainer designs each feature and reviews each change, and automated tests check each change.
 
-These rules are not against AI. They protect the time of the people who maintain Vale. The problem is work that nobody checked, not the tool.
+These rules are not against AI. They are against work that nobody checked. The problem is the use of the tool, not the tool.
 
 ## AI in the app
 
