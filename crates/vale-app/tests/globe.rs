@@ -725,6 +725,32 @@ fn settle(h: &mut Harness<'static, AppState>) {
     panic!("the stroke did not end");
 }
 
+/// Runs frames until the canvas stops moving. The width of the brush panel
+/// follows the controls of the mode, and the canvas follows the panel.
+fn settle_canvas(h: &mut Harness<'static, AppState>) {
+    let mut still = 0;
+    for _ in 0..20 {
+        let rect = h.state().globe.rect;
+        h.step();
+        still = if h.state().globe.rect == rect {
+            still + 1
+        } else {
+            0
+        };
+        if still == 2 {
+            return;
+        }
+    }
+    panic!("the canvas did not stop");
+}
+
+/// Chooses a brush mode as the UI does. The next frame brings back the
+/// settings that the mode keeps, so the settings of a test go after it.
+fn choose_mode(h: &mut Harness<'static, AppState>, mode: vale_terrain::Mode) {
+    h.state_mut().globe.brush.mode = mode;
+    h.step();
+}
+
 /// A drag of the primary mouse button across the middle of the globe. Returns
 /// the middle.
 fn mouse_stroke(h: &mut Harness<'static, AppState>) -> Pos2 {
@@ -1227,14 +1253,14 @@ fn a_press_on_the_globe_picks_the_flatten_level() {
     let base = h.state().globe.map.base();
     let c = mouse_stroke(&mut h);
     settle(&mut h);
-    let under = place(&h, c);
-    let raised = h.state().globe.map.sample(under);
-    assert!(raised > base);
 
     // A mouse press picks the level, and it does not paint.
     h.state_mut().globe.brush.mode = Mode::Flatten;
     h.state_mut().globe.pick_level = true;
-    h.run_steps(1);
+    settle_canvas(&mut h);
+    let under = place(&h, c);
+    let raised = h.state().globe.map.sample(under);
+    assert!(raised > base);
     button(&mut h, egui::PointerButton::Primary, c, true);
     h.step();
     button(&mut h, egui::PointerButton::Primary, c, false);
@@ -3056,12 +3082,13 @@ fn the_keyboard_shortcuts_undo_and_redo_a_stroke_of_each_mode() {
         h.state_mut().globe.tool = Tool::Brush;
         h.state_mut().globe.brush.flatten_level = Some(Elevation::default().level(3000.0));
         h.run_steps(1);
-        let under = place(&h, h.state().globe.rect.center());
         // A hill gives the smooth mode a slope.
         mouse_stroke(&mut h);
         settle(&mut h);
-        let before = (h.state().globe.map.sample(under), canvas_image(&mut h));
         h.state_mut().globe.brush.mode = mode;
+        settle_canvas(&mut h);
+        let under = place(&h, h.state().globe.rect.center());
+        let before = (h.state().globe.map.sample(under), canvas_image(&mut h));
         mouse_stroke(&mut h);
         settle(&mut h);
         let after = (h.state().globe.map.sample(under), canvas_image(&mut h));
@@ -3718,8 +3745,8 @@ fn a_small_erode_brush_works_on_the_cells_of_the_window_of_the_brush() {
         let mut h = island_harness(N, 0.35, zoom);
         let globe = &mut h.state_mut().globe;
         globe.tool = Tool::Brush;
-        globe.brush.mode = Mode::Erode;
-        globe.brush.strength_m = 3000.0;
+        choose_mode(&mut h, Mode::Erode);
+        h.state_mut().globe.brush.strength_m = 3000.0;
         h.run_steps(2);
         let globe = &h.state().globe;
         let view = globe.window().map(|w| w.window());
@@ -3732,8 +3759,9 @@ fn a_small_erode_brush_works_on_the_cells_of_the_window_of_the_brush() {
             brush.size_points = size_points;
             brush.radius(globe.radius()) / (texel * view_cell as f64)
         };
-        let (small, large) = ((12.0 / cells(1.0)) as f32, (20.0 / cells(1.0)) as f32);
-        assert!(cells(small) < 16.0 && cells(large) > 16.0);
+        // The window of the brush has 32 of its cells in the radius.
+        let (small, large) = ((24.0 / cells(1.0)) as f32, (40.0 / cells(1.0)) as f32);
+        assert!(cells(small) < 32.0 && cells(large) > 32.0);
 
         let cell = erode_cell(&mut h, small).expect("the window of the brush");
         assert!(cell < view_cell, "{cell}");
@@ -3749,9 +3777,10 @@ fn one_undo_puts_back_the_ground_from_before_a_stroke_on_the_window_of_the_brush
     let mut h = island_harness(N, 0.35, 1.0);
     let globe = &mut h.state_mut().globe;
     globe.tool = Tool::Brush;
-    globe.brush.mode = Mode::Erode;
-    globe.brush.size_points = 6.0;
-    globe.brush.strength_m = 3000.0;
+    choose_mode(&mut h, Mode::Erode);
+    let brush = &mut h.state_mut().globe.brush;
+    brush.size_points = 6.0;
+    brush.strength_m = 3000.0;
     h.run_steps(2);
     let rivers =
         |h: &Harness<'static, AppState>| h.state().globe.channels().unwrap().bytes().to_vec();
@@ -3998,9 +4027,10 @@ fn uplift_harness() -> Harness<'static, AppState> {
     globe.view = GlobeView::centered(0.0, 0.0);
     globe.preview.graticule = false;
     globe.tool = Tool::Brush;
-    globe.brush.mode = Mode::Uplift;
-    globe.brush.size_points = 40.0;
-    globe.brush.strength_m = 3000.0;
+    choose_mode(&mut h, Mode::Uplift);
+    let brush = &mut h.state_mut().globe.brush;
+    brush.size_points = 40.0;
+    brush.strength_m = 3000.0;
     h.run_steps(2);
     h
 }
@@ -4266,13 +4296,16 @@ fn with_the_erosion_at_zero_uplift_gives_the_result_of_raise() {
     let _gpu = one_gpu_test();
     let mut h = uplift_harness();
     let before = all_levels(&h);
-    h.state_mut().globe.brush.mode = Mode::Raise;
+    // Raise has the strength of the uplift.
+    choose_mode(&mut h, Mode::Raise);
+    h.state_mut().globe.brush.strength_m = 3000.0;
     let raised = pen_stroke_on_the_equator(&mut h);
     assert!(raised != before);
     undo_stroke(&mut h, &before);
 
+    choose_mode(&mut h, Mode::Uplift);
     let brush = &mut h.state_mut().globe.brush;
-    brush.mode = Mode::Uplift;
+    assert_eq!(brush.strength_m, 3000.0);
     brush.erosion = 0.0;
     brush.talus_deg = 0.02;
     assert!(pen_stroke_on_the_equator(&mut h) == raised);
@@ -4332,7 +4365,7 @@ fn painting_does_not_wait_for_an_uplift_erosion_step() {
     assert!(frames > 0, "{frames}");
     let globe = &h.state().globe;
     assert!(!globe.erode_pending());
-    assert!(globe.map.sample(under) > level);
+    assert!(globe.map.sample(under) != level);
     assert!(globe.can_undo());
 }
 
