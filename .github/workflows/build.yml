@@ -9,6 +9,10 @@ name: Build
 # last job writes the links in a comment of the PR.
 on:
   workflow_call:
+    outputs:
+      notarized:
+        description: true if Apple notarized Vale.dmg
+        value: ${{ jobs.build.outputs.notarized }}
   workflow_dispatch:
 
 permissions:
