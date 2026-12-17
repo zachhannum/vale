@@ -2,16 +2,16 @@
 
 ## Summary
 
-Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. One world dataset is the source of truth. Each regional map is a projected, styled, labeled view of that dataset.
+Vale is an app for drawing fictional worlds and making maps of them, for desktop, iPad, and iPhone. You draw the world on a globe, and Vale makes projected, styled, and labeled maps of it. One world dataset is the source of truth, and each map is a view of that dataset.
 
-You draw the world in the app, on a globe. You paint a heightmap (a greyscale image where brightness is elevation) with terrain brushes, and maps draw it as elevation bands.
+You paint a heightmap (a greyscale image where brightness is elevation), and maps draw it as elevation bands.
 
 Vale has four differentiators.
 
-- An automatic labeling engine at the level of the ArcGIS Maplex engine, built clean-room as a standalone library.
-- First-class projection support for a world of any size.
-- Drawing on the sphere, so you never draw on a distorted flat map.
 - Terrain brushes. One stroke makes a whole landform with the look of nature, for example a mountain range, a coastline, or an island chain. The rivers and the lakes follow the painted ground.
+- Drawing on the sphere, so you never draw on a distorted flat map.
+- First-class projection support for a world of any size.
+- An automatic labeling engine at the level of the ArcGIS Maplex engine, built clean-room as a standalone library.
 
 The stack is Rust, with PROJ for projections, GeoPackage for storage, Vello for screen rendering, and Krilla for PDF export. The app and the labeling library are free and open source, under a dual MIT and Apache-2.0 license.
 

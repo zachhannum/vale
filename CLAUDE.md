@@ -1,6 +1,6 @@
 # Vale
 
-Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. You draw the world in the app, on a globe. The design is in `docs/DESIGN.md` and in the topic files of `docs/design/`.
+Vale is an app for drawing fictional worlds and making maps of them, for desktop, iPad, and iPhone. You draw the world on a globe. The design is in `docs/DESIGN.md` and in the topic files of `docs/design/`.
 
 Before you plan or write code, read `docs/DESIGN.md`. It gives the goals and an index of the topic files. Then read only the topic files of the task.
 
