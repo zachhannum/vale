@@ -25,31 +25,29 @@ env:
   GH_REPO: ${{ github.repository }}
 
 jobs:
+  # Each part is built again until it is at the newest commit, so a part
+  # that failed is built again in the next run.
   changes:
     name: Find out if main changed
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '41 9 * * *'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      changed: ${{ steps.tag.outputs.changed }}
+      desktop: ${{ steps.parts.outputs.desktop }}
+      ios: ${{ steps.parts.outputs.ios }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Compare the tag dailies with main
-        id: tag
-        run: |
-          tagged="$(gh api "repos/$GH_REPO/git/ref/tags/dailies" --jq .object.sha 2>/dev/null || true)"
-          if [ "$tagged" = "$GITHUB_SHA" ]; then
-            echo "The dailies are at commit $GITHUB_SHA already."
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
+      - uses: actions/checkout@v4
+
+      - name: Compare the dailies with main
+        id: parts
+        run: scripts/ci/daily.py changed --sha "$GITHUB_SHA"
 
   build:
     name: Build
     needs: changes
-    if: needs.changes.outputs.changed == 'true'
+    if: needs.changes.outputs.desktop == 'true'
     uses: ./.github/workflows/build.yml
     permissions:
       contents: read
@@ -98,7 +96,7 @@ jobs:
   ios-build:
     name: iOS Vale
     needs: changes
-    if: needs.changes.outputs.changed == 'true' && vars.TESTFLIGHT_DAILY_GROUP != '' && vars.TESTFLIGHT_DAILY_LINK != ''
+    if: needs.changes.outputs.ios == 'true' && vars.TESTFLIGHT_DAILY_GROUP != '' && vars.TESTFLIGHT_DAILY_LINK != ''
     uses: ./.github/workflows/ios-app.yml
     with:
       app: vale

@@ -47,6 +47,18 @@ class Record(unittest.TestCase):
         save.assert_not_called()
 
 
+class Outdated(unittest.TestCase):
+    def test_a_new_commit_needs_both_parts(self):
+        self.assertEqual(daily.outdated({}, "abc"), {"desktop": True, "ios": True})
+
+    def test_a_failed_ios_part_is_built_again(self):
+        self.assertEqual(daily.outdated({"desktop": "abc"}, "abc"), {"desktop": False, "ios": True})
+
+    def test_a_recorded_or_posted_ios_build_is_up_to_date(self):
+        self.assertFalse(daily.outdated({"desktop": "abc", "ios_commit": "abc"}, "abc")["ios"])
+        self.assertFalse(daily.outdated({"desktop": "abc", "ios_posted": "abc"}, "abc")["ios"])
+
+
 class Changes(unittest.TestCase):
     def test_lists_the_subjects(self):
         self.assertEqual(daily.changes(["Add a brush (#2)", ""]), "Changes since the last daily build:\n\n- Add a brush (#2)")

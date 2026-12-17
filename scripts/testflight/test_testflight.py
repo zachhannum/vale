@@ -153,6 +153,18 @@ class DailyText(unittest.TestCase):
         self.assertIn("can be unstable", text)
 
 
+class AddToGroup(unittest.TestCase):
+    def test_adds_the_build_to_the_group_and_submits_it(self):
+        connect = mock.Mock()
+        connect.all.return_value = ExternalGroup.GROUPS
+        testflight.add_to_group(connect, "app", "b1", "Alpha test")
+        posts = [c for c in connect.request.call_args_list if c.args[0] == "POST"]
+        self.assertEqual(posts[0].args[1], "/v1/betaGroups/2/relationships/builds")
+        self.assertEqual(posts[0].kwargs["body"], {"data": [{"type": "builds", "id": "b1"}]})
+        self.assertEqual(posts[1].args[1], "/v1/betaAppReviewSubmissions")
+        self.assertEqual(posts[1].kwargs["body"]["data"]["relationships"]["build"]["data"]["id"], "b1")
+
+
 class BetaState(unittest.TestCase):
     def test_an_approved_build_is_available(self):
         self.assertEqual(testflight.beta_state(["WAITING_FOR_BETA_REVIEW", "IN_BETA_TESTING"]), "available")

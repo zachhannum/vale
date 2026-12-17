@@ -329,8 +329,8 @@ def add_to_group(connect, app, build_id, name, exclude=""):
     """Adds a build to an external group, and submits it to Beta App Review."""
     group = find_external_group(connect, app, name, exclude)
     name = group["attributes"]["name"]
-    body = {"data": [{"type": "betaGroups", "id": group["id"]}]}
-    connect.request("POST", f"/v1/builds/{build_id}/relationships/betaGroups", body=body)
+    body = {"data": [{"type": "builds", "id": build_id}]}
+    connect.request("POST", f"/v1/betaGroups/{group['id']}/relationships/builds", body=body)
     body = {
         "data": {
             "type": "betaAppReviewSubmissions",
