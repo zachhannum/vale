@@ -774,6 +774,11 @@ pub fn apply_globe(args: &Args, globe: &mut Globe, face_size: usize) -> anyhow::
     if face_size != globe.new_face_size() {
         globe.set_face_size(face_size);
     }
+    apply_views(args, globe)
+}
+
+/// Applies `--view`, `--look-at`, and `--zoom` to the globe.
+pub fn apply_views(args: &Args, globe: &mut Globe) -> anyhow::Result<()> {
     globe.world_view = args.view;
     globe.flat = FlatView::new(args.flat_projection_spec()?);
     globe.flat.zoom = args.zoom.clamp(flat::ZOOM_MIN, flat::ZOOM_MAX);

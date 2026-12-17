@@ -132,6 +132,8 @@ fn run() -> anyhow::Result<u8> {
         apply_export_form(&args, &mut state)?;
         if let Some(session) = &session {
             state.open_rasters(session.load_display_maps()?);
+            // The raster layers open on the first views.
+            vale_app::cli::apply_views(&args, &mut state.globe)?;
         }
         Ok(state)
     };
