@@ -129,6 +129,56 @@ fn the_command_line_exports_the_atlas_and_one_page() {
     );
 }
 
+/// The mean color of a square of 20 pixels at `x`, `y`.
+fn mean(image: &image::RgbaImage, x: u32, y: u32) -> [f64; 3] {
+    let mut sum = [0.0; 3];
+    for (dx, dy) in (0..20).flat_map(|dx| (0..20).map(move |dy| (dx, dy))) {
+        let pixel = image.get_pixel(x + dx, y + dy);
+        for (s, c) in sum.iter_mut().zip(pixel.0) {
+            *s += f64::from(c) / 400.0;
+        }
+    }
+    sum
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_screenshot_reads_the_detail_tiles_from_the_project_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (file, out) = (dir.path().join("w.gpkg"), dir.path().join("shot.png"));
+    // The face size is above the reduced copy, so a close view reads the
+    // tiles of the file.
+    let face_size = 2 * vale_app::globe::DISPLAY_CAP as usize;
+    let mut doc = Document::sample();
+    let mut session = Session::open(&file, &mut doc).unwrap();
+    let mut map = Heightmap::new(face_size, BASE);
+    paint(&mut map, -150.0, 0.0, 0.02);
+    let project = &mut doc.project;
+    let unit = "m".to_string();
+    let id = project.add_raster("Height".into(), face_size as u32, unit, -6000.0, 6000.0);
+    session.flush(project, &mut [(id, &mut map)]).unwrap();
+    drop(session);
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_vale-app"))
+        .args(["--project", file.to_str().unwrap(), "--layout", "pad"])
+        .args(["--look-at", "-150,0", "--zoom", "30", "--size", "600x400"])
+        .arg("--screenshot")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let image = image::open(&out).unwrap().to_rgba8();
+    // The painted place has other colors than the plain ground beside it.
+    let (place, ground) = (mean(&image, 310, 210), mean(&image, 540, 250));
+    let diff: f64 = place.iter().zip(ground).map(|(a, b)| (a - b).abs()).sum();
+    assert!(diff > 30.0, "place {place:?}, ground {ground:?}");
+}
+
 /// A state with no window, with a small height layer that has a painted
 /// place.
 fn state() -> AppState {

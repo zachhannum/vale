@@ -32,7 +32,7 @@ fn run() -> anyhow::Result<u8> {
         anyhow::bail!("the project file {} does not exist", path.display());
     }
     let mut doc = args.document()?;
-    let session = match &args.project {
+    let mut session = match &args.project {
         Some(path) => {
             Some(Session::open(path, &mut doc).with_context(|| format!("{}", path.display()))?)
         }
@@ -150,6 +150,9 @@ fn run() -> anyhow::Result<u8> {
     }
     if args.export_atlas.is_some() || page_export.is_some() {
         let mut state = new_state(doc.clone(), FACE_SIZE)?;
+        // The map frames read their detail tiles and image tiles from the
+        // project file.
+        state.session = session.take();
         state.headless = false;
         let action = match (&args.export_atlas, &page_export) {
             (Some(path), _) => Action::ExportAtlas(path.clone()),
@@ -233,7 +236,10 @@ fn run() -> anyhow::Result<u8> {
             );
             composed = Some(image.composed);
         } else {
-            let state = new_state(doc.clone(), FACE_SIZE)?;
+            let mut state = new_state(doc.clone(), FACE_SIZE)?;
+            // The globe and the map frames read their detail tiles and image
+            // tiles from the project file.
+            state.session = session.take();
             // The renderer can make the face size smaller, and that drops an
             // import. So the import runs after the renderer is there.
             let (camera, fold) = (args.camera_region()?, args.fold_region()?);
