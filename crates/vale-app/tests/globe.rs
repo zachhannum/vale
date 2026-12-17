@@ -10297,6 +10297,23 @@ const COAST_PLACES: [(&str, f64, f64); 2] = [
 
 const ZOOMS: [f64; 5] = [1.0, 4.0, 15.0, 40.0, vale_app::globe::view::ZOOM_MAX];
 
+/// The latitude of the measured place nearest to the middle column of the
+/// canvas, in degrees.
+fn coast_lat(h: &Harness<'static, AppState>, found: &[lines::Across]) -> f64 {
+    let scale = h.ctx.pixels_per_point();
+    let globe = &h.state().globe;
+    let origin = (globe.rect.min * scale).ceil();
+    let middle = f64::from(globe.rect.width() * scale) / 2.0;
+    let off = |a: &lines::Across| (a.at[0] - middle).abs();
+    let near = found
+        .iter()
+        .min_by(|a, b| off(a).total_cmp(&off(b)))
+        .unwrap();
+    let px = egui::pos2(near.at[0] as f32, near.at[1] as f32);
+    let dir = globe.unproject(((origin.to_vec2() + px.to_vec2()) / scale).to_pos2());
+    vale_terrain::math::dir_to_lonlat(dir.unwrap()).1
+}
+
 /// Makes sure that the coast line of `ground` has its weight across the
 /// line and its middle on the band edge on the globe, at each zoom and
 /// place, with 1 and 2 pixels per point.
@@ -10306,13 +10323,18 @@ fn assert_globe_coasts(ground: fn(f64) -> f64, name: &str) {
             let z = lat.to_radians().sin();
             let mut h = gpu_harness_of(render_state(), scale, 64);
             lines::measured_scene(&mut h, move |d| ground(d[2] - z));
+            // The filter of the heights moves the coast of flat ground by
+            // part of a texel, which is more than the view at the highest
+            // zoom. Each zoom looks at the coast that the last zoom found.
+            let mut center = lat;
             for zoom in ZOOMS {
                 let globe = &mut h.state_mut().globe;
-                globe.view = GlobeView::centered(lon, lat);
+                globe.view = GlobeView::centered(lon, center);
                 globe.view.zoom = zoom;
                 let what = format!("{name}, {place}, zoom {zoom}, {scale} px per point");
                 let found = lines::measure_across(&mut h, &what);
                 lines::assert_across(&found, scale, 20, &what);
+                center = coast_lat(&h, &found);
             }
         }
     }
