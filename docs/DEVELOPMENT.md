@@ -66,13 +66,46 @@ cargo run --release -p vale-app -- --project path/to/world.gpkg --export-heightm
 
 ## Run on an iPad
 
-You need a Mac with Xcode 27.1 or later. Do the one-time steps for the Mac and for the iPad in `crates/vale-globe-proto/README.md`, in the section "Run on an iPad". Then connect the iPad, unlock it, and run this script:
+You need a Mac with Xcode 27.1 or later.
+
+Do these steps one time, on the Mac:
+
+1. Install the tools:
+
+   ```sh
+   brew install xcodegen
+   rustup target add aarch64-apple-ios
+   xcodebuild -downloadPlatform iOS
+   ```
+
+   The last command downloads about 9 GB.
+
+Do these steps one time, on the iPad:
+
+1. Connect the iPad to the Mac with a USB cable, and unlock the iPad.
+2. If the iPad asks "Trust This Computer?", tap Trust, and type the passcode of the iPad.
+3. Open Settings, then Privacy & Security, then Developer Mode. Turn on Developer Mode.
+4. The iPad asks to restart. Tap Restart.
+5. After the restart, unlock the iPad, and tap Turn On in the Developer Mode alert.
+
+If Developer Mode is not in the list, run the script below one time. The script fails, and then Developer Mode shows in the list.
+
+Then connect the iPad, unlock it, and run this script:
 
 ```sh
 scripts/app-ipad.sh
 ```
 
-The script builds the app, installs it on the iPad, and starts it. It prints four steps and then "Done". The first build takes a few minutes, because it makes PROJ for iOS. If the build fails, read the full log in `target/ios/vale-app/xcodebuild.log`.
+The script builds the app, installs it on the iPad, and starts it. It prints four steps and then "Done". The first build takes a few minutes, because it makes PROJ for iOS.
+
+If the script stops, it prints the cause and what to do. These are the usual causes:
+
+| Message | What to do |
+| --- | --- |
+| No iPad found | Make sure that the cable is connected and that the iPad is unlocked. Tap Trust on the iPad. |
+| No Apple developer team found | Open the Xcode app. In the menu bar, select Xcode, then Settings, then Accounts. Press the plus button and sign in with your Apple ID. |
+| The build failed | Read the lines above the message. The full log is in `target/ios/vale-app/xcodebuild.log`. |
+| The app is installed, but it did not start | On the iPad, open Settings, then General, then VPN & Device Management. Tap your developer name, and tap Trust. Then tap the Vale icon. |
 
 To build for the iOS simulator on a Mac with Apple silicon, run these commands:
 
