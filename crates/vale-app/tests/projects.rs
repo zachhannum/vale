@@ -394,6 +394,57 @@ fn a_tap_on_a_file_with_an_error_shows_the_whole_error() {
     }
 }
 
+/// Makes the file at `path` a file of a development build, or of a newer
+/// format.
+fn set_format(path: &Path, blocked: projects::Blocked) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let sql = match blocked {
+        projects::Blocked::Development => {
+            "UPDATE vale_meta SET key = 'format_version', value = '47' WHERE key = 'format'"
+        }
+        projects::Blocked::Newer => "UPDATE vale_meta SET value = '2' WHERE key = 'format'",
+    };
+    conn.execute_batch(sql).unwrap();
+}
+
+#[test]
+fn a_file_of_another_format_shows_why_it_does_not_open() {
+    use vale_app::ui::browser::{BLOCKED_TITLE, TRY_OPEN};
+    for blocked in [projects::Blocked::Development, projects::Blocked::Newer] {
+        for layout in [Layout::Pad, Layout::Plain] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = create(dir.path(), "Aurelia");
+            set_format(&path, blocked);
+            let bytes = std::fs::read(&path).unwrap();
+            let mut h = app(dir.path(), layout);
+            assert_eq!(h.state().browser.entries[0].blocked, Some(blocked));
+
+            match layout {
+                Layout::Pad => {
+                    let entry = &h.state().browser.entries[0];
+                    let line = vale_app::ui::browser::info_line(entry, true, true);
+                    assert_eq!(line, (blocked.line().to_string(), true));
+                    click(&mut h, &pad_browser::open_name("Aurelia"));
+                }
+                Layout::Plain | Layout::Desktop => click(&mut h, blocked.line()),
+            }
+            let dialog = Dialog::Problem {
+                path: path.clone(),
+                error: blocked.text().to_string(),
+                blocked: true,
+            };
+            assert_eq!(h.state().browser.dialog, Some(dialog));
+            if layout == Layout::Plain {
+                h.get_by_label(BLOCKED_TITLE);
+            }
+            h.get_by_label(blocked.text());
+            assert!(h.query_by_label(TRY_OPEN).is_none(), "{layout:?}");
+            assert_eq!(h.state().screen, Screen::Browser);
+            assert!(std::fs::read(&path).unwrap() == bytes, "the file changed");
+        }
+    }
+}
+
 /// Each control of the start screen of the iPad is large enough for a
 /// finger, and it is on the screen.
 #[test]

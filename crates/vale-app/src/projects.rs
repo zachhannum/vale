@@ -255,6 +255,9 @@ pub struct Entry {
     pub modified: Option<SystemTime>,
     /// The text of the error, if the app cannot read the file.
     pub error: Option<String>,
+    /// The reason that no open can read the file, if its format is not the
+    /// format of this app.
+    pub blocked: Option<Blocked>,
     pub location: Location,
     pub availability: Availability,
     /// The other versions of the file, if two devices changed it.
@@ -271,6 +274,7 @@ impl Entry {
             thumbnail: None,
             modified: std::fs::metadata(&path).and_then(|m| m.modified()).ok(),
             error: None,
+            blocked: None,
             location,
             availability,
             conflicts: Vec::new(),
@@ -356,6 +360,42 @@ pub fn default_dir() -> Option<PathBuf> {
     }
 }
 
+/// A file that this app cannot open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blocked {
+    /// A newer version of Vale wrote the file.
+    Newer,
+    /// A development build of Vale wrote the file, before format 1.
+    Development,
+}
+
+impl Blocked {
+    /// The line below the name of the project.
+    pub fn line(self) -> &'static str {
+        match self {
+            Blocked::Newer => "Needs newer version",
+            Blocked::Development => "Development build",
+        }
+    }
+
+    /// The text of the dialog of the project.
+    pub fn text(self) -> &'static str {
+        match self {
+            Blocked::Newer => "This world needs a newer version of Vale.",
+            Blocked::Development => "This world is from a development build of Vale.",
+        }
+    }
+}
+
+/// The reason that no open can read a file with this error.
+pub fn blocked(error: &vale_store::StoreError) -> Option<Blocked> {
+    match error {
+        vale_store::StoreError::NewerFormat { .. } => Some(Blocked::Newer),
+        vale_store::StoreError::DevelopmentFormat => Some(Blocked::Development),
+        _ => None,
+    }
+}
+
 /// The entry of one project file.
 pub fn entry(path: &Path) -> Entry {
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
@@ -370,6 +410,7 @@ pub fn entry(path: &Path) -> Entry {
             thumbnail: summary.thumbnail,
             modified,
             error: None,
+            blocked: None,
             location: Location::Local,
             availability: Availability::Here,
             conflicts: Vec::new(),
@@ -379,6 +420,7 @@ pub fn entry(path: &Path) -> Entry {
             name: stem(),
             thumbnail: None,
             modified,
+            blocked: blocked(&e),
             error: Some(e.to_string()),
             location: Location::Local,
             availability: Availability::Here,

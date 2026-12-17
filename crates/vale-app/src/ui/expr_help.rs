@@ -910,7 +910,6 @@ mod tests {
             name: "Towns".into(),
             kind: LayerKind::Vector(GeometryKind::Point),
             visible: true,
-            source: None,
             fields,
             features,
             style: None,

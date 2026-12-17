@@ -798,7 +798,7 @@ mod tests {
             features.join(", ")
         );
         let imported = vale_import::geojson::read_str("squares", &text).unwrap();
-        doc.add_imported(imported, None)[0]
+        doc.add_imported(imported)[0]
     }
 
     /// The grid of a view of 512 pixels toward longitude 0 and latitude 0,

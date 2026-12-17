@@ -21905,7 +21905,7 @@ fn valley_pad(lines: &[&[[f64; 2]]]) -> (Pad, vale_store::LayerId, RasterId) {
         features.join(",")
     );
     let imported = vale_import::geojson::read_str("Streams", &text).unwrap();
-    let streams = state.doc.add_imported(imported, None)[0];
+    let streams = state.doc.add_imported(imported)[0];
     h.run_steps(2);
     (h, streams, height)
 }

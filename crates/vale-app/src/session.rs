@@ -201,7 +201,7 @@ impl Session {
     /// Opens the project file and puts its project into the document. If no
     /// file is at the path, this makes the file from the document.
     pub fn open(path: &Path, doc: &mut Document) -> Result<Session, StoreError> {
-        Session::open_at(path, path, None, doc)
+        Session::open_at(path, path, None, None, doc)
     }
 
     /// Opens a project file in a folder that a sync service owns. The
@@ -216,7 +216,7 @@ impl Session {
         let work = WorkCopy::open(path, work_dir, files, &ValeProject)?;
         let new = !work.path().exists();
         let database = work.path().to_path_buf();
-        let mut session = Session::open_at(&database, path, Some(work), doc)?;
+        let mut session = Session::open_at(&database, path, Some(work), Some(files), doc)?;
         if new {
             session.mark_changed();
             session.write_back(files)?;
@@ -224,14 +224,27 @@ impl Session {
         Ok(session)
     }
 
+    /// Opens the database of the project file at `path`. Before a migration,
+    /// the copy of the old file goes beside `path`, through `files` if the
+    /// folder is in a sync service.
     fn open_at(
         database: &Path,
         path: &Path,
         mut work: Option<WorkCopy>,
+        files: Option<&dyn Files>,
         doc: &mut Document,
     ) -> Result<Session, StoreError> {
         let file = if database.exists() {
-            let (file, project) = ProjectFile::open(database)?;
+            let mut backup = |database: &Path, version: u32| -> Result<(), StoreError> {
+                let to = vale_store::backup_path(path, version);
+                let mut copy = |dest: &Path| std::fs::copy(database, dest).map(drop);
+                match files {
+                    Some(files) => files.write(&to, &mut copy)?,
+                    None => copy(&to)?,
+                }
+                Ok(())
+            };
+            let (file, project) = ProjectFile::open_with_backup(database, &mut backup)?;
             doc.set_project(project);
             file
         } else {

@@ -39,8 +39,8 @@ fn sample_layers() {
 #[test]
 fn polygons_stay_under_points() {
     let mut d = Document::empty();
-    let p = d.add_imported(imported("pts", POINT), None)[0];
-    let g = d.add_imported(imported("poly", POLY), None)[0];
+    let p = d.add_imported(imported("pts", POINT))[0];
+    let g = d.add_imported(imported("poly", POLY))[0];
     assert_eq!(d.frame.entries[0].layer, g);
     assert_eq!(d.frame.entries[1].layer, p);
     assert_eq!(d.project.drawn_layer_ids(), [g, p]);

@@ -178,7 +178,7 @@ mod tests {
 
     fn layer() -> (Project, LayerId) {
         let mut p = Project::new(World::default());
-        let id = p.add_layer("Places".into(), GeometryKind::Point, None, vec![]);
+        let id = p.add_layer("Places".into(), GeometryKind::Point, vec![]);
         p.add_field(id, Field::new("name", FieldType::Text));
         p.add_field(id, Field::new("rank", FieldType::Integer));
         let rows = [
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn fifty_thousand_rows_sort_and_filter_fast() {
         let mut p = Project::new(World::default());
-        let id = p.add_layer("Many".into(), GeometryKind::Point, None, vec![]);
+        let id = p.add_layer("Many".into(), GeometryKind::Point, vec![]);
         p.add_field(id, Field::new("name", FieldType::Text));
         p.add_field(id, Field::new("rank", FieldType::Integer));
         for i in 0..50_000u32 {

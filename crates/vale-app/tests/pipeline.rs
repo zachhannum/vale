@@ -190,7 +190,7 @@ fn one_layer_of_each_kind() {
         ("pt", r#"{"type":"Point","coordinates":[20,-20]}"#),
     ] {
         let imported = vale_import::geojson::read_str(name, &fc(g)).unwrap();
-        doc.add_imported(imported, None);
+        doc.add_imported(imported);
     }
     let mut p = Pipeline::new();
     let c = compose(&doc, &mut p);
@@ -291,7 +291,7 @@ fn lines(features: &[(&str, f64)]) -> (Document, vale_store::LayerId) {
     doc.frame.labels = false;
     doc.frame.graticule = false;
     let imported = vale_import::geojson::read_str("lines", &text).unwrap();
-    let id = doc.add_imported(imported, None)[0];
+    let id = doc.add_imported(imported)[0];
     (doc, id)
 }
 
@@ -568,7 +568,7 @@ fn an_area_filter_picks_the_large_polygon_in_a_frame() {
     ]}"#;
     let mut doc = Document::empty();
     let imported = vale_import::geojson::read_str("areas", text).unwrap();
-    let layer = doc.add_imported(imported, None)[0];
+    let layer = doc.add_imported(imported)[0];
     let mut pipeline = Pipeline::new();
     let page = doc.project.atlas.pages[0].id;
     let id = frame_on(&mut doc, &mut pipeline, page);
@@ -1240,7 +1240,7 @@ fn lines_at(features: &[(&str, &[[f64; 2]])]) -> (Document, vale_store::LayerId)
     doc.frame.labels = false;
     doc.frame.graticule = false;
     let imported = vale_import::geojson::read_str("lines", &text).unwrap();
-    let id = doc.add_imported(imported, None)[0];
+    let id = doc.add_imported(imported)[0];
     (doc, id)
 }
 
@@ -1386,10 +1386,7 @@ fn dashed_outline_length(squares: &[f64]) -> f64 {
     let mut doc = Document::empty();
     doc.frame.labels = false;
     doc.frame.graticule = false;
-    let id = doc.add_imported(
-        vale_import::geojson::read_str("squares", &text).unwrap(),
-        None,
-    )[0];
+    let id = doc.add_imported(vale_import::geojson::read_str("squares", &text).unwrap())[0];
     let style = &mut doc.entry_mut(id).unwrap().style;
     style.set_fill(None);
     style.set_stroke(Some(vale_style::Stroke {
@@ -1627,7 +1624,7 @@ fn one_layer(name: &str, features: &[String]) -> (Document, vale_store::LayerId)
     doc.frame.labels = false;
     doc.frame.graticule = false;
     let imported = vale_import::geojson::read_str(name, &text).unwrap();
-    let id = doc.add_imported(imported, None)[0];
+    let id = doc.add_imported(imported)[0];
     (doc, id)
 }
 
@@ -2387,7 +2384,7 @@ fn furniture_doc(layers: &[(&str, &str)]) -> (Document, Vec<vale_store::LayerId>
             r#"{{"type":"FeatureCollection","features":[{{"type":"Feature","properties":{{}},"geometry":{g}}}]}}"#
         );
         let imported = vale_import::geojson::read_str(name, &text).unwrap();
-        ids.extend(doc.add_imported(imported, None));
+        ids.extend(doc.add_imported(imported));
     }
     (doc, ids)
 }
@@ -2793,11 +2790,6 @@ fn dynamic_text_shows_the_values_of_the_page_and_the_frame() {
     let id = text_with(&mut doc, Some(frame), template);
     let want = format!("{name} / Page 1 1 of 2 / November 8, 2026 / 2026-11-08");
     assert_eq!(shown(&doc, &mut pipeline, id).text, want);
-
-    // Older text shows the same text.
-    let old = TextItem::from_json(r#"{"text": "It's the North"}"#).unwrap();
-    let old = add_item(&mut doc, [20.0, 50.0, 150.0, 70.0], Furniture::Text(old));
-    assert_eq!(shown(&doc, &mut pipeline, old).text, "It's the North");
 }
 
 #[test]
@@ -3262,7 +3254,7 @@ fn shapes(geometries: &[&str]) -> (Document, Vec<vale_store::LayerId>) {
         .iter()
         .map(|g| {
             let imported = vale_import::geojson::read_str("shape", g).unwrap();
-            let id = doc.add_imported(imported, None)[0];
+            let id = doc.add_imported(imported)[0];
             let style = &mut doc.entry_mut(id).unwrap().style;
             style.set_fill(Some(MASKED_FILL));
             style.set_stroke(Some(Stroke::solid(MASKED_STROKE, 2.0)));
@@ -3529,8 +3521,8 @@ fn masked_doc() -> (Document, vale_store::LayerId) {
     doc.frame.graticule = false;
     let a = vale_import::geojson::read_str("a", &polygon(-60.0, -5.0)).unwrap();
     let b = vale_import::geojson::read_str("b", &polygon(5.0, 60.0)).unwrap();
-    let a = doc.add_imported(a, None)[0];
-    let b = doc.add_imported(b, None)[0];
+    let a = doc.add_imported(a)[0];
+    let b = doc.add_imported(b)[0];
     let style = |fill: Color, stroke: Color| Style {
         mask: None,
         rules: vec![Rule::new(
@@ -4441,12 +4433,7 @@ fn number(value: vale_store::Value) -> f64 {
 
 /// A document with one point layer.
 fn point_layer(doc: &mut Document, points: &[[f64; 2]]) -> vale_store::LayerId {
-    let id = (doc.project).add_layer(
-        "Points".into(),
-        vale_store::GeometryKind::Point,
-        None,
-        vec![],
-    );
+    let id = (doc.project).add_layer("Points".into(), vale_store::GeometryKind::Point, vec![]);
     for p in points {
         let geometry = vale_store::Geometry::Points(vec![*p]);
         let feature = vale_store::Feature::new(geometry, Default::default());
@@ -4517,7 +4504,7 @@ fn the_raster_mean_of_a_polygon_is_weighted_by_area() {
     let mut doc = Document::empty();
     add_height(&mut doc);
     let text = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,-10],[20,-10],[20,30],[0,30],[0,-10]]]}}]}"#;
-    let id = doc.add_imported(vale_import::geojson::read_str("zone", text).unwrap(), None)[0];
+    let id = doc.add_imported(vale_import::geojson::read_str("zone", text).unwrap())[0];
     // 20,000 north of the equator and 0 south of it.
     let mut map = vale_terrain::Heightmap::new(64, 0);
     for face in 0..6 {
@@ -5356,7 +5343,7 @@ fn add_page_layer(
         features.join(",")
     );
     let imported = vale_import::geojson::read_str("Areas", &text).unwrap();
-    doc.add_imported(imported, None)[0]
+    doc.add_imported(imported)[0]
 }
 
 /// The color of each page millimeter of the page of a list.

@@ -1437,7 +1437,6 @@ pub(super) mod tests {
             name: String::new(),
             kind: LayerKind::Vector(kind),
             visible: true,
-            source: None,
             fields: Vec::new(),
             style: None,
             features: geometries

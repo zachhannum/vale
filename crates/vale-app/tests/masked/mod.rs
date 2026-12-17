@@ -23,8 +23,8 @@ pub fn masked_square() -> (Document, vale_store::LayerId) {
         );
         geojson::read_str("square", &text).unwrap()
     };
-    let id = doc.add_imported(square(0.0, 0.0, 40.0, 40.0), None)[0];
-    let mask = doc.add_imported(square(-10.0, -10.0, 20.0, 50.0), None)[0];
+    let id = doc.add_imported(square(0.0, 0.0, 40.0, 40.0))[0];
+    let mask = doc.add_imported(square(-10.0, -10.0, 20.0, 50.0))[0];
     doc.set_visible(mask, false);
     let style = &mut doc.entry_mut(id).unwrap().style;
     style.set_fill(Some(MASK_FILL));
@@ -57,8 +57,8 @@ pub fn marker_masked() -> (Document, vale_store::LayerId, vale_store::LayerId) {
 pub fn add_marker_masked(doc: &mut Document) -> (vale_store::LayerId, vale_store::LayerId) {
     let line = r#"{"type":"Feature","properties":{"name":"Marker River"},"geometry":{"type":"LineString","coordinates":[[-40,0],[40,0]]}}"#;
     let point = r#"{"type":"Point","coordinates":[0,0]}"#;
-    let line = doc.add_imported(geojson::read_str("river", line).unwrap(), None)[0];
-    let point = doc.add_imported(geojson::read_str("town", point).unwrap(), None)[0];
+    let line = doc.add_imported(geojson::read_str("river", line).unwrap())[0];
+    let point = doc.add_imported(geojson::read_str("town", point).unwrap())[0];
     let (radius, width, gap) = MARKER;
     doc.entry_mut(point).unwrap().style.style = vale_style::Style {
         mask: None,
@@ -199,7 +199,7 @@ pub fn raster_masked(state: &mut AppState, raster: vale_store::RasterId) -> Rast
     let text =
         r#"{"type":"Polygon","coordinates":[[[-60,-40],[80,-40],[80,80],[-60,80],[-60,-40]]]}"#;
     let doc = &mut state.doc;
-    let layer = doc.add_imported(geojson::read_str("land", text).unwrap(), None)[0];
+    let layer = doc.add_imported(geojson::read_str("land", text).unwrap())[0];
     let of = |l: &&vale_store::Layer| l.kind == vale_store::LayerKind::Raster(raster);
     let raster = doc.project.layers().iter().find(of).unwrap().id;
     let style = &mut doc.entry_mut(layer).unwrap().style;
@@ -460,7 +460,7 @@ pub fn masked_line(
 ) -> RasterMasked {
     let text = r#"{"type":"LineString","coordinates":[[-20,0],[40,40],[40,0],[-20,40]]}"#;
     let doc = &mut state.doc;
-    let layer = doc.add_imported(geojson::read_str("line", text).unwrap(), None)[0];
+    let layer = doc.add_imported(geojson::read_str("line", text).unwrap())[0];
     let of = |l: &&vale_store::Layer| l.kind == vale_store::LayerKind::Raster(raster);
     let raster = doc.project.layers().iter().find(of).unwrap().id;
     doc.entry_mut(layer).unwrap().style.set_stroke(Some(stroke));

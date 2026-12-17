@@ -13,8 +13,9 @@ use super::{HOLD_SLOP, HOLD_TIME, rule, theme};
 use crate::files::Availability;
 use crate::projects::Entry;
 use crate::ui::browser::{
-    ActionsMenu, CHANGED_TEXT, CHANGED_TITLE, Dialog, KEEP_BOTH, PROBLEM_TITLE, TRY_OPEN,
-    USE_OTHER, VERSIONS_TEXT, VERSIONS_TITLE, info_line, open_entry, problem_text, version_buttons,
+    ActionsMenu, CHANGED_TEXT, CHANGED_TITLE, Dialog, KEEP_BOTH, TRY_OPEN, USE_OTHER,
+    VERSIONS_TEXT, VERSIONS_TITLE, dialog_text, info_line, open_entry, problem_title,
+    version_buttons,
 };
 use crate::ui::world_form::{self, WorldForm};
 use crate::ui::{Action, AppState};
@@ -284,10 +285,7 @@ fn card(
     } else if tapped {
         match &entry.error {
             // The card has no room for the whole error.
-            Some(error) => {
-                let browser = &mut state.browser;
-                browser.show_problem(entry.path.clone(), error.clone());
-            }
+            Some(error) => state.browser.show_entry_problem(entry, error),
             None => open_entry(state, entry),
         }
     }
@@ -489,8 +487,12 @@ fn dialog(
                 }
             });
         }
-        Dialog::Problem { path, error } => {
-            let text = problem_text(path, error);
+        Dialog::Problem {
+            path,
+            error,
+            blocked,
+        } => {
+            let text = dialog_text(path, error, *blocked);
             let font = theme::body();
             let wrap = width - 2.0 * BODY_PAD;
             let lines = ctx.fonts_mut(|f| f.layout(text.clone(), font, theme::mute(), wrap));
@@ -501,7 +503,8 @@ fn dialog(
             let top = (screen.center().y - height / 2.0).max(screen.top() + bands.top);
             let rect = Rect::from_min_size(pos2(left, top), vec2(width, height));
             card_above(ctx, "pad-project-dialog", rect, None, |ui| {
-                close |= widgets::title_row(ui, controls, PROBLEM_TITLE, None, false).close;
+                let title = problem_title(*blocked);
+                close |= widgets::title_row(ui, controls, title, None, false).close;
                 let inner = ui.available_rect_before_wrap().shrink2(vec2(BODY_PAD, 0.0));
                 let layout = egui::Layout::top_down(egui::Align::Min);
                 let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
@@ -516,7 +519,7 @@ fn dialog(
                         let text = egui::RichText::new(text).font(theme::body());
                         ui.add(egui::Label::new(text.color(theme::mute())).wrap());
                     });
-                if widgets::button_row(ui, controls, TRY_OPEN, true).clicked() {
+                if !*blocked && widgets::button_row(ui, controls, TRY_OPEN, true).clicked() {
                     action = Some(Action::OpenWorld(path.clone()));
                 }
             });

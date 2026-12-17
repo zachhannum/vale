@@ -712,7 +712,7 @@ fn masked_atlas() -> (App, RasterId, vale_store::LayerId) {
         {"type":"Feature","properties":{"name":"Coast"},"geometry":{"type":"Polygon","coordinates":[[[-12,6],[12,6],[12,30],[-12,30],[-12,6]]]}},
         {"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-8,-5],[8,-5],[8,4],[-8,4],[-8,-5]]]}}]}"#;
     let doc = &mut state.doc;
-    let layer = doc.add_imported(vale_import::geojson::read_str("land", text).unwrap(), None)[0];
+    let layer = doc.add_imported(vale_import::geojson::read_str("land", text).unwrap())[0];
     let raster = doc.project.raster_layer(height).unwrap().id;
     let style = &mut doc.entry_mut(layer).unwrap().style;
     style.set_fill(Some(masked::MASK_FILL));
@@ -1779,7 +1779,7 @@ fn check_masked_frame_break(
     let text =
         r#"{"type":"Polygon","coordinates":[[[-80,-60],[80,-60],[80,70],[-80,70],[-80,-60]]]}"#;
     let doc = &mut h.state_mut().doc;
-    let polygon = doc.add_imported(vale_import::geojson::read_str("area", text).unwrap(), None)[0];
+    let polygon = doc.add_imported(vale_import::geojson::read_str("area", text).unwrap())[0];
     assert!(doc.set_shown(frame.map, polygon, false));
     let record = doc.project.atlas.frame_mut(frame.id).unwrap();
     record.shape = vale_store::FrameShape::Rectangle([inner.x0, inner.y0, inner.x1, inner.y1]);
@@ -1889,7 +1889,7 @@ fn banded_atlas() -> (App, RasterId, vale_store::LayerId) {
     let state = h.state_mut();
     let doc = &mut state.doc;
     assert!(doc.set_shown(map, old, false));
-    let layer = doc.add_imported(vale_import::geojson::read_str("band", text).unwrap(), None)[0];
+    let layer = doc.add_imported(vale_import::geojson::read_str("band", text).unwrap())[0];
     let raster = doc.project.raster_layer(height).unwrap().id;
     let style = &mut doc.entry_mut(layer).unwrap().style;
     style.set_fill(Some(masked::MASK_FILL));
@@ -1918,7 +1918,7 @@ fn a_frame_break_of_a_layer_masked_to_the_land_follows_the_coast() {
     let state = h.state_mut();
     let doc = &mut state.doc;
     assert!(doc.set_shown(map, old, false));
-    let layer = doc.add_imported(vale_import::geojson::read_str("land", text).unwrap(), None)[0];
+    let layer = doc.add_imported(vale_import::geojson::read_str("land", text).unwrap())[0];
     let raster = doc.project.raster_layer(height).unwrap().id;
     let style = &mut doc.entry_mut(layer).unwrap().style;
     style.set_fill(Some(masked::MASK_FILL));

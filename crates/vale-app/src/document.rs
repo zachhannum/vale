@@ -208,7 +208,7 @@ impl Document {
         let mut ids = Vec::new();
         for (name, text) in sources {
             let imported = geojson::read_str(name, text).expect("bundled sample data is valid");
-            ids.extend(doc.add_imported(imported, None));
+            ids.extend(doc.add_imported(imported));
         }
         let (land, rivers, places) = (ids[0], ids[1], ids[2]);
 
@@ -240,12 +240,9 @@ impl Document {
     /// Adds each layer above the layers of its kind and of the kinds that
     /// draw below it, in the layer records and in the collection that it
     /// joins. Polygons draw below lines, and lines draw below points.
-    pub fn add_imported(&mut self, imported: Imported, source: Option<&Path>) -> Vec<LayerId> {
+    pub fn add_imported(&mut self, imported: Imported) -> Vec<LayerId> {
         let mut ids = Vec::new();
         for l in imported.layers {
-            let file = source
-                .and_then(Path::file_name)
-                .map(|n| n.to_string_lossy().into_owned());
             let new_rank = rank(l.kind);
             let to = self
                 .project
@@ -253,7 +250,7 @@ impl Document {
                 .iter()
                 .rposition(|x| layer_rank(x) <= new_rank)
                 .map_or(0, |i| i + 1);
-            let id = self.project.add_layer(l.name, l.kind, file, l.features);
+            let id = self.project.add_layer(l.name, l.kind, l.features);
             self.project.move_layer(id, to);
             let into = self.project.new_layer_collection();
             let mut members = self
@@ -287,7 +284,7 @@ impl Document {
             .map(|n| format!("{noun} {n}"))
             .find(|name| self.project.layers().iter().all(|l| &l.name != name))
             .expect("a free number");
-        let id = self.project.add_layer(name, kind, None, Vec::new());
+        let id = self.project.add_layer(name, kind, Vec::new());
         if kind == GeometryKind::Point {
             self.project
                 .add_field(id, Field::new("name", FieldType::Text));
@@ -433,7 +430,7 @@ impl Document {
 
     pub fn open_geojson(&mut self, path: &Path) -> Result<Vec<LayerId>, ImportError> {
         let imported = geojson::read_file(path)?;
-        Ok(self.add_imported(imported, Some(path)))
+        Ok(self.add_imported(imported))
     }
 
     /// Removes the entry and the layer, and each mask of the layer.
@@ -1069,7 +1066,6 @@ impl Document {
                 Some((l.id, text))
             })
             .collect();
-        out.legacy_overrides.clear();
         let Some(style) = atlas.style_of(map) else {
             return Some(out);
         };
@@ -1126,7 +1122,6 @@ impl Document {
                 hidden: BTreeSet::new(),
                 shown: BTreeSet::new(),
                 styles: BTreeMap::new(),
-                legacy_overrides: BTreeMap::new(),
                 labels: BTreeMap::new(),
                 ..record.clone()
             },

@@ -11,7 +11,7 @@ use eframe::egui::{self, Id, Modal, Sense, Vec2, vec2};
 use super::world_form::{self, WorldForm};
 use super::{Action, AppState, Layout, pad};
 use crate::files::{Availability, Files, Version};
-use crate::projects::{self, Entry, Locations};
+use crate::projects::{self, Blocked, Entry, Locations};
 
 /// The edge of the picture of a project, in points.
 const PICTURE: f32 = 200.0;
@@ -27,6 +27,26 @@ pub const PROBLEM_TITLE: &str = "Cannot read file";
 /// The button that opens a file that the list cannot read. The open can
 /// repair a file that the app did not close.
 pub const TRY_OPEN: &str = "Open anyway";
+
+/// The title of the dialog of a file that this app cannot open.
+pub const BLOCKED_TITLE: &str = "Cannot open world";
+
+/// The title of the dialog with the error of a file.
+pub fn problem_title(blocked: bool) -> &'static str {
+    if blocked {
+        BLOCKED_TITLE
+    } else {
+        PROBLEM_TITLE
+    }
+}
+
+/// The text of the dialog with the error of a file.
+pub fn dialog_text(path: &Path, error: &str, blocked: bool) -> String {
+    match blocked {
+        true => error.to_string(),
+        false => problem_text(path, error),
+    }
+}
 
 /// The name of the file and the whole error.
 pub fn problem_text(path: &Path, error: &str) -> String {
@@ -52,6 +72,9 @@ pub enum Dialog {
     Problem {
         path: PathBuf,
         error: String,
+        /// The format of the file is not the format of this app, so an open
+        /// cannot read it either.
+        blocked: bool,
     },
     /// The versions of a file that two devices changed.
     Versions {
@@ -119,7 +142,10 @@ pub fn version_buttons(
 /// warning. `pad`: the device is an iPad.
 pub fn info_line(entry: &Entry, pad: bool, locations: bool) -> (String, bool) {
     let (text, warning) = match (&entry.error, entry.availability) {
-        (Some(_), _) => return ("Cannot read file".to_string(), true),
+        (Some(_), _) => {
+            let line = entry.blocked.map_or("Cannot read file", Blocked::line);
+            return (line.to_string(), true);
+        }
         (None, Availability::InCloud) => ("Not downloaded".to_string(), false),
         (None, Availability::Downloading) => ("Downloading…".to_string(), false),
         (None, Availability::Here | Availability::Stale) if !entry.conflicts.is_empty() => {
@@ -204,9 +230,20 @@ impl BrowserState {
         self.dialog = Some(Dialog::Delete { path, name });
     }
 
-    /// Opens the dialog with the whole error of a file.
-    pub fn show_problem(&mut self, path: PathBuf, error: String) {
-        self.dialog = Some(Dialog::Problem { path, error });
+    /// Opens the dialog with the error of an entry.
+    pub fn show_entry_problem(&mut self, entry: &Entry, error: &str) {
+        self.dialog = Some(match entry.blocked {
+            Some(blocked) => Dialog::Problem {
+                path: entry.path.clone(),
+                error: blocked.text().to_string(),
+                blocked: true,
+            },
+            None => Dialog::Problem {
+                path: entry.path.clone(),
+                error: error.to_string(),
+                blocked: false,
+            },
+        });
     }
 
     /// The picture of an entry as a texture.
@@ -324,9 +361,7 @@ fn card(ui: &mut egui::Ui, state: &mut AppState, entry: &Entry) {
         match &entry.error {
             Some(error) => {
                 if ui.link(line).clicked() {
-                    state
-                        .browser
-                        .show_problem(entry.path.clone(), error.clone());
+                    state.browser.show_entry_problem(entry, error);
                 }
             }
             None if warning => {
@@ -373,17 +408,21 @@ pub fn dialogs(ui: &mut egui::Ui, state: &mut AppState) {
     let mut close = false;
     let mut action = None;
     match dialog {
-        Dialog::Problem { path, error } => {
+        Dialog::Problem {
+            path,
+            error,
+            blocked,
+        } => {
             let modal = Modal::new(Id::new("project_problem")).show(&ctx, |ui| {
                 ui.set_width(360.0);
-                ui.heading(PROBLEM_TITLE);
-                ui.label(problem_text(path, error));
+                ui.heading(problem_title(*blocked));
+                ui.label(dialog_text(path, error, *blocked));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Close").clicked() {
                         close = true;
                     }
-                    if ui.button(TRY_OPEN).clicked() {
+                    if !*blocked && ui.button(TRY_OPEN).clicked() {
                         action = Some(Action::OpenWorld(path.clone()));
                     }
                 });

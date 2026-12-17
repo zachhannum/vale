@@ -790,7 +790,6 @@ mod tests {
             hidden: BTreeSet::new(),
             shown: BTreeSet::new(),
             styles: Default::default(),
-            legacy_overrides: Default::default(),
             labels: Default::default(),
         }
     }

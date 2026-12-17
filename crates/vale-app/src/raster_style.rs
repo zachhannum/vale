@@ -286,9 +286,8 @@ mod tests {
         let mut doc = Document::empty();
         let map = doc.project.atlas.add_map();
         let p = &mut doc.project;
-        let vector = |p: &mut Project, name: &str| {
-            p.add_layer(name.into(), GeometryKind::Line, None, Vec::new())
-        };
+        let vector =
+            |p: &mut Project, name: &str| p.add_layer(name.into(), GeometryKind::Line, Vec::new());
         let (v0, v1, v2) = (vector(p, "v0"), vector(p, "v1"), vector(p, "v2"));
         let r0 = p.add_raster("r0".into(), 64, "m".into(), 0.0, 1.0);
         let r1 = p.add_raster("r1".into(), 64, "m".into(), 0.0, 1.0);

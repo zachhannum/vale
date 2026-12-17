@@ -541,9 +541,7 @@ fn world(ui: &mut egui::Ui, state: &mut AppState, entry: &Entry, globe: Rect, me
 /// Opens a world, or shows the error of a file that the app cannot read.
 fn open(state: &mut AppState, entry: &Entry) {
     match &entry.error {
-        Some(error) => state
-            .browser
-            .show_problem(entry.path.clone(), error.clone()),
+        Some(error) => state.browser.show_entry_problem(entry, error),
         None => open_entry(state, entry),
     }
 }

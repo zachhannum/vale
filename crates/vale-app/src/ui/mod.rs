@@ -5349,7 +5349,7 @@ impl AppState {
                     }
                     self.save_edit();
                     self.begin_new_layer(choice.as_ref());
-                    let ids = self.doc.add_imported(imported, Some(&path));
+                    let ids = self.doc.add_imported(imported);
                     self.end_new_layer();
                     ids
                 });

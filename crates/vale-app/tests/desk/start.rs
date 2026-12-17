@@ -201,3 +201,26 @@ fn duplicate_in_the_menu_copies_the_world() {
     run(&mut h);
     assert_eq!(h.state().browser.entries.len(), 4);
 }
+
+#[test]
+fn a_world_of_a_development_build_shows_why_it_does_not_open() {
+    use vale_app::ui::browser::{BLOCKED_TITLE, TRY_OPEN};
+    let dir = tempfile::tempdir().unwrap();
+    let path = new_project_path(dir.path(), "Hesper");
+    let mut h = screen(dir.path(), None);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "UPDATE vale_meta SET key = 'format_version', value = '47' WHERE key = 'format'",
+    )
+    .unwrap();
+    drop(conn);
+    h.state_mut().show_projects();
+    run(&mut h);
+    open_menu(&mut h, "Hesper");
+    h.get_by_label(OPEN).click();
+    run(&mut h);
+    h.get_by_label(BLOCKED_TITLE);
+    h.get_by_label("This world is from a development build of Vale.");
+    assert!(h.query_by_label(TRY_OPEN).is_none());
+    assert_eq!(h.state().screen, Screen::Browser);
+}

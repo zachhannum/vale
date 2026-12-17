@@ -749,7 +749,7 @@ impl AppState {
                 }],
                 skipped: 0,
             };
-            let Some(&id) = self.doc.add_imported(imported, None).first() else {
+            let Some(&id) = self.doc.add_imported(imported).first() else {
                 continue;
             };
             if let Some(place) = place {
