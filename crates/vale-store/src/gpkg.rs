@@ -5038,19 +5038,24 @@ mod tests {
     fn the_file_keeps_the_switch_of_the_rivers_of_each_raster() {
         let dir = tempfile::tempdir().unwrap();
         let (mut project, height, rain) = rasters();
+        let rivers = |p: &Project, id| p.raster(id).unwrap().rivers;
+        // A new raster layer has its rivers off.
+        assert!(!rivers(&project, rain));
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
+        assert!(project.set_raster_rivers(rain, true));
         assert!(project.set_raster_rivers(height, false));
         file.save(&project).unwrap();
         drop(file);
 
-        let rivers = |p: &Project, id| p.raster(id).unwrap().rivers;
         let (mut file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
         assert_eq!(loaded, project);
-        assert!(!rivers(&loaded, height));
         assert!(rivers(&loaded, rain));
+        assert!(!rivers(&loaded, height));
         file.undo().unwrap();
+        assert!(!rivers(file.project(), rain));
         assert!(rivers(file.project(), height));
         file.redo().unwrap();
+        assert!(rivers(file.project(), rain));
         assert!(!rivers(file.project(), height));
     }
 

@@ -58,7 +58,7 @@ fn harness() -> Harness<'static, AppState> {
 /// A harness with steps of `dt` seconds. A double tap needs short steps.
 fn harness_with_step(dt: f32) -> Harness<'static, AppState> {
     let mut state = state();
-    state.add_height();
+    add_height(&mut state);
     let mut h = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .with_pixels_per_point(1.0)
@@ -414,7 +414,7 @@ fn a_touch_on_the_tool_bar_does_not_move_the_globe() {
 fn the_screenshot_draws_the_heightmap_on_the_globe() {
     let _gpu = one_gpu_test();
     let mut state = state();
-    state.add_height();
+    add_height(&mut state);
     show_as(&mut state, RasterDisplay::Grey);
     // A high patch in the middle of the face that looks at the eye.
     state.globe.view = GlobeView::centered(0.0, 0.0);
@@ -692,7 +692,7 @@ fn gpu_harness_at(
 ) -> Harness<'static, AppState> {
     let mut state = state();
     state.globe.set_face_size(BRUSH_FACE_SIZE);
-    state.add_height();
+    add_height(&mut state);
     let size = (640.0, 480.0);
     let mut h = headless::ui_harness_on(state, size, pixels_per_point, render_state);
     h.set_render_every_step(true);
@@ -3153,7 +3153,7 @@ fn river_parts(globe: &vale_app::globe::Globe) -> (f64, f64) {
 fn island_harness(face_size: usize, radius: f64, zoom: f64) -> Harness<'static, AppState> {
     let mut state = state();
     state.globe.set_face_size(face_size);
-    state.add_height();
+    add_height(&mut state);
     let globe = &mut state.globe;
     globe.preview.graticule = false;
     globe.view = GlobeView::centered(0.0, 0.0);
@@ -6069,7 +6069,7 @@ fn manual_screenshots_of_a_hotspot_track() {
     let _gpu = one_gpu_test();
     let mut state = state();
     state.globe.set_face_size(BRUSH_FACE_SIZE);
-    state.add_height();
+    add_height(&mut state);
     state.set_layout(Layout::Pad);
     state.globe.tool = Tool::Brush;
     state.globe.brush.mode = Mode::Hotspot;
@@ -8532,8 +8532,8 @@ fn each_visible_height_layer_shows_its_rivers() {
     state.globe.set_face_size(LAYER_FACE_SIZE);
     // The island of the first layer is at the left, and the island of the
     // second layer is at the right. The land of each layer has no blue.
-    let west = state.add_height();
-    let east = state.add_height();
+    let west = add_height(&mut state);
+    let east = add_height(&mut state);
     let setup = egui_kittest::wgpu::default_wgpu_setup();
     let mut h = headless::ui_harness(state, (640.0, 480.0), 1.0, setup);
     h.set_render_every_step(true);
@@ -10908,7 +10908,7 @@ fn a_scatter_stays_on_the_ground_when_the_globe_turns() {
 fn crater_harness(face_size: usize, crater: V3, zoom: f64) -> Harness<'static, AppState> {
     let mut state = state();
     state.globe.set_face_size(face_size);
-    let id = state.add_height();
+    let id = add_height(&mut state);
     show_as(&mut state, RasterDisplay::Bands);
     let globe = &mut state.globe;
     two_bands(globe.bands_mut(id).unwrap(), [40, 40, 40], [150, 140, 120]);
@@ -11509,7 +11509,7 @@ fn a_tapered_stroke_of_a_masked_layer_has_round_pieces() {
 fn marker_globe(gap: f32, apply: bool) -> (image::RgbaImage, Pos2) {
     let mut state = state();
     state.globe.set_face_size(BRUSH_FACE_SIZE);
-    state.add_height();
+    add_height(&mut state);
     state.doc.frame.labels = false;
     let (line, _) = masked::add_marker_masked(&mut state.doc);
     let style = &mut state.doc.entry_mut(line).unwrap().style.style;
@@ -12289,7 +12289,7 @@ fn manual_times_of_a_large_compress_area() {
     let n: usize = std::env::var("VALE_FACE").map_or(8192, |v| v.parse().unwrap());
     let mut state = state();
     state.globe.set_face_size(n);
-    state.add_height();
+    add_height(&mut state);
     let globe = &mut state.globe;
     globe.preview.graticule = false;
     globe.view = GlobeView::centered(0.0, 0.0);
@@ -13224,4 +13224,11 @@ fn manual_polygon_brush_band_while_the_pen_is_down() {
         screenshot::save(&mut h, &format!("polygon-brush-down-{mode:?}"));
         h.state_mut().globe.line_up();
     }
+}
+
+/// Adds a height layer with its rivers on.
+fn add_height(state: &mut AppState) -> vale_store::RasterId {
+    let id = state.add_height();
+    state.set_raster_rivers(id, true);
+    id
 }

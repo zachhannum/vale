@@ -963,7 +963,7 @@ impl Project {
             names: Vec::new(),
             smoothing: Smoothing::default(),
             hillshade: Hillshade::default(),
-            rivers: true,
+            rivers: false,
             lines: true,
             blend: BlendMode::Normal,
         });
