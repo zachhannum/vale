@@ -2,15 +2,18 @@
 
 ## Summary
 
-Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. One world dataset is the source of truth, and each regional map is a projected, styled, labeled view of that dataset.
+Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. One world dataset is the source of truth. Each regional map is a projected, styled, labeled view of that dataset.
 
-You draw the world in the app, on a globe. You paint a heightmap (a greyscale image where brightness is elevation) with terrain brushes. The app draws it as elevation bands with lines at the color stops, and maps use it as it is.
+You draw the world in the app, on a globe. You paint a heightmap (a greyscale image where brightness is elevation) with terrain brushes, and maps draw it as elevation bands.
 
-The first differentiator is an automatic labeling engine at the level of the ArcGIS Maplex engine, built clean-room as a standalone library. The second differentiator is first-class projection support for a world of any size. The third differentiator is drawing on the sphere, so you never draw on a distorted flat map. The fourth differentiator is the terrain brushes. One stroke makes a whole landform with the look of nature, for example a mountain range, a river basin, a coastline, an ocean ridge, a trench, or an island chain. The rivers and the lakes follow the painted ground.
+Vale has four differentiators.
 
-The stack is Rust, with PROJ for projections, GeoPackage for storage, Vello for screen rendering, and Krilla for PDF export.
+- An automatic labeling engine at the level of the ArcGIS Maplex engine, built clean-room as a standalone library.
+- First-class projection support for a world of any size.
+- Drawing on the sphere, so you never draw on a distorted flat map.
+- Terrain brushes. One stroke makes a whole landform with the look of nature, for example a mountain range, a coastline, or an island chain. The rivers and the lakes follow the painted ground.
 
-The app and the labeling library are free and open source, under a dual MIT and Apache-2.0 license.
+The stack is Rust, with PROJ for projections, GeoPackage for storage, Vello for screen rendering, and Krilla for PDF export. The app and the labeling library are free and open source, under a dual MIT and Apache-2.0 license.
 
 ## Goals and non-goals
 
@@ -27,27 +30,27 @@ Version 1 has ten goals.
 - Export an atlas as print-quality PDF, SVG, and raster files.
 - Stay compatible with QGIS through open formats.
 
-Version 1 does not include the items that follow.
+Version 1 does not include these items.
 
-- Wholesale procedural world generation. This is a permanent non-goal, because the app presents a world that you designed. The Warp mode, the Noise mode, and the Coastline mode of the brush use noise under the brush only, and the Ocean ridge mode and the Range mode use a pattern from a seed near the stroke only, and so do the Seamounts mode, the Abyssal hills mode, the Margin mode, the Hotspot track mode, the Island chain mode, the Plateau mode, the Trench mode, and the Scarp mode. The Mountains mode and the Island mode use a seed inside the area that you paint only. The Basin mode uses a seed for the tributaries inside the area that you paint only.
+- Wholesale procedural world generation. This is a permanent non-goal, because the app presents a world that you designed. A brush mode can use noise or a seed only under the brush, near the stroke, or inside the area that you paint.
 - A general painting or illustration tool. The app paints one thing, the heightmap. Photoshop and Illustrator keep color artwork and textures.
-- Erosion and other terrain effects over the whole world. The Carve, Erode, Weather, Uplift, Ridge, Deposit, Warp, Push, and Noise modes of the brush change the ground only where you paint. The live rivers follow the ground and do not change it.
+- Erosion and other terrain effects over the whole world. The brush modes change the ground only where you paint. The live rivers do not change the ground.
 - Time-based data such as historical borders, and non-spherical worlds. These items come after version 1.
 - Real-world GIS analysis such as routing or geocoding.
 - A web version.
 
 ## Core workflow
 
-The app has one main workflow with four steps, and every design choice in this document serves it.
+The app has one main workflow with four steps, and every design choice serves it.
 
 1. Define the world. You set the radius, the name, and the display units.
-2. Draw the world. You paint the heightmap on the globe, draw rivers and borders as lines, and place data such as cities. The heightmap draws as elevation bands with lines on the globe and in each map, so topography polygons are optional. The Polygonize operation makes them when you need vector data, for example for an export to another GIS. You can also import equirectangular vector or raster files that you made in other tools.
-3. Make maps. A map shows the layers of the world in one projection. You put a map into a map frame on a page. There you select the projection, turn layers on and off, change the styles for that map, and generate labels from attributes.
+2. Draw the world. You paint the heightmap on the globe, draw rivers and borders as lines, and place data such as cities. Topography polygons are optional, and Polygonize makes them when you need vector data. You can also import equirectangular vector or raster files.
+3. Make maps. A map shows the layers of the world in one projection. You put a map into a map frame on a page, and there you set the projection, the visible layers, the styles, and the labels.
 4. Make the atlas. You set the scale and the extent of each frame, and you add the title, the legend, and the scale bar. A frame draws the graticule (the grid of latitude and longitude lines). You order the pages and export all of them.
 
-The first start of the app opens on a start screen that lists the projects. A later start opens the project of the last run at its last view. If the last run ended on the start screen, the app opens there. A thread opens the project file, and a loading screen with the name of the project shows until the world opens. Worker threads compile the GPU pipelines of the globe at the start of the app, and the world opens when the file and the pipelines are ready. A pipeline that only some views use compiles when a view first needs it, and its pass draws nothing until then. Each project shows a small picture of its globe, the name of its world, and the date of its last change. From the start screen you make a new world, open a project, rename it, make a copy, and delete it. The app asks before it deletes a project. On the desktop, the File menu has the same actions and a list of the recent projects.
+The first start opens on a start screen that lists the projects, each with a picture of its globe, its name, and the date of its last change. A later start opens the project of the last run at its last view. From the start screen you make a new world, open, rename, copy, and delete a project. On the desktop, the File menu has the same actions and a list of the recent projects.
 
-The projects are the project files in the projects folders. On iPad, the app has a local folder and an iCloud Drive folder, and the Files app shows both. On the desktop, the local folder is in the data folder of the system. On a Mac that has iCloud Drive, the app also shows the projects of "iCloud Drive > Vale", the same folder as on iPad, so a project moves between a Mac and an iPad with no export. The desktop app also opens a project file from another folder. The name of a project is the name of its world, and a rename does not change the name of the file.
+The projects are the project files in the projects folders: a local folder, and "iCloud Drive > Vale" on iPad and on a Mac with iCloud Drive. A project moves between a Mac and an iPad with no export. The desktop app also opens a project file from another folder. The name of a project is the name of its world, and a rename does not change the name of the file.
 
 ## Design files
 
@@ -72,31 +75,29 @@ Each topic has its own file in `docs/design/`.
 
 ## The app and the design
 
-The app differs from the design above in these ways.
+The app differs from the design in these ways.
 
-The app edits a project in a plain folder in place, with no working copy. Only a project in an iCloud Drive folder has the working copy of `design/data-model.md`. At the start, the iPad app moves each project file of its Application Support folder to the local folder.
+The app edits a project in a plain folder in place, with no working copy. Only a project in an iCloud Drive folder has the working copy that `design/data-model.md` describes.
 
-1. In the window, GPU Vello draws the maps and the furniture of the atlas from the display list of `vale-render`. With no window, `vello_cpu` draws them, so the headless commands and the tests need no GPU. `vello_cpu` also draws the PNG files, and they are not rendered in tiles.
-2. `vale-store` holds the project in memory. A save that changes the world, a raster record, or a layer writes all the vector layers again, and it writes only the raster tiles that changed. In memory, a feature ID is its index in the layer. With no project file, each raster layer keeps its tiles at the full face size in main memory.
+1. In the window, GPU Vello draws the maps and the furniture of the atlas from the display list of `vale-render`. With no window, `vello_cpu` draws them, so the headless commands and the tests need no GPU. `vello_cpu` also draws the PNG files, with no tiles.
+2. `vale-store` holds the project in memory. A save that changes the world, a raster record, or a layer writes all the vector layers again, and only the raster tiles that changed. In memory, a feature ID is its index in the layer. With no project file, each raster layer keeps its tiles at the full face size in main memory.
 3. The blend mode of a raster layer or an image layer mixes it only with the raster layers and the image layers below it, up to the next vector layer.
 4. `vale-sphere` clips with one simple method: rotate, unwrap, and clip in a plane. A polygon that covers more than half of the sphere is not supported. A ring closes along the short longitude way. The app does not use `geo` and `rstar`.
 5. `vale-style` has rule-based styles with a solid fill, the stroke types, a marker in five shapes with a solid or hatched fill, an SVG point symbol, and a scatter. Only the size and the rotation of a point symbol and the width of a line can come from an expression.
 6. The map pipeline (query, clip, project, style, label, emit) lives in the library part of `vale-app`, in modules that do not use egui.
 
-The app leaves out the following.
+The app leaves out these items.
 
 - Undo and redo of changes other than brush strokes when the app has no project file.
 - Blend modes of the vector layers in the PNG and PDF export, regional source extents over a world source, SVG and Shapefile import, and georeferencing with extents or control points.
 - The points, the symbols, and the scatter fills in the flat view of the globe workspace.
 - The rows "From file…" and "From operation" in the menu of the new layers.
 - The toolbox operations other than Polygonize and "Orient lines downhill".
-- Pattern fills, texture fills, hatch fills of polygons, and edge effects, and style properties from expressions other than the size and the rotation of a point symbol and the width of a line.
+- Pattern fills, texture fills, hatch fills of polygons, and edge effects.
 - Manual label changes (pin, move, select a candidate, exclude).
 - The overview of the pages, page templates, and SVG export.
 
 ## Risks and open questions
-
-The largest risk is the scope of the labeling engine. To contain it, the engine is a standalone library.
 
 | Risk | Response |
 | --- | --- |
