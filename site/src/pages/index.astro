@@ -10,30 +10,30 @@ const docs = (path: string) => `${base}${path}/`;
 const repo = 'https://github.com/zachhannum/vale';
 
 const highlights = [
-  ['Globe', 'You draw on a globe, so shapes near the poles are not stretched. A flat view with six projections is there when you need it.'],
-  ['Terrain', 'Brushes for mountain ranges, river basins, ocean ridges, island chains, and erosion. Each stroke is one undo step.'],
-  ['Rivers', 'Rivers and lakes are computed from the height layer, and they update as you paint.'],
-  ['Vectors', 'Lines, polygons, and points with attribute fields. Reshape, split, merge, and edit vertices. Neighboring polygons can share a border.'],
-  ['Atlas', 'Place map frames on pages. Each frame has its own projection, scale, and style. Add legends, scale bars, and north arrows.'],
-  ['Files', 'Each world is one GeoPackage file that QGIS can open. Heightmaps import and export as GeoTIFF, PNG, or RAW.'],
+  ['Globe', 'Your world is a sphere, not a rectangle, so nothing gets stretched at the poles. Switch to a flat map in any of six projections whenever you like.'],
+  ['Terrain', 'Paint whole landforms: mountain ranges, river basins, mid-ocean ridges, island chains. Then wear them down with erosion until they look old.'],
+  ['Rivers', 'Rivers and lakes come from the terrain itself. Raise a ridge and the water finds a new way down while you paint.'],
+  ['Vectors', 'Coastlines, borders, roads, and towns are real map layers with their own data. Split, merge, and reshape them, and neighboring countries keep a shared border.'],
+  ['Atlas', 'Put several maps on a page, each with its own projection, scale, and style. Add a legend, a scale bar, and a north arrow, then export to PDF.'],
+  ['Files', 'A world is a single GeoPackage file, so it opens in QGIS too. Heightmaps go in and out as GeoTIFF, PNG, or RAW.'],
 ];
 
 const spec = [
-  ['Platforms', 'macOS, Windows, Linux, iPadOS, iOS'],
-  ['Input', 'Apple Pencil with pressure, touch, mouse, trackpad'],
-  ['Projections', 'Equal Earth, Mercator, Lambert azimuthal, Orthographic, Stereographic, Equirectangular'],
-  ['File', 'GeoPackage, with the undo steps inside'],
+  ['Platforms', 'macOS, Windows, Linux, iPad, iPhone'],
+  ['Input', 'Apple Pencil (with pressure), touch, mouse, trackpad'],
+  ['Projections', 'Equal Earth, Mercator, Lambert azimuthal, orthographic, stereographic, equirectangular'],
+  ['File format', 'GeoPackage, undo history included'],
   ['Export', 'GeoTIFF, PNG, RAW, PDF'],
-  ['Engine', 'Rust, wgpu, egui'],
+  ['Built with', 'Rust, wgpu, egui'],
   ['License', 'MIT or Apache-2.0'],
 ];
 
 const sections = [
   ['Start here', 'Install the app and make your first world.', 'start/install'],
   ['Terrain', 'Raster layers, colors, and the terrain brushes.', 'terrain/layers'],
-  ['Vectors', 'Draw and edit lines, polygons, and points.', 'vectors/draw'],
-  ['Atlas', 'Lay out map frames on the pages of an atlas.', 'atlas/pages-and-frames'],
-  ['Reference', 'Keyboard shortcuts and command line flags.', 'reference/shortcuts'],
+  ['Vectors', 'Drawing and editing lines, polygons, and points.', 'vectors/draw'],
+  ['Atlas', 'Laying out maps on atlas pages.', 'atlas/pages-and-frames'],
+  ['Reference', 'Keyboard shortcuts and command-line flags.', 'reference/shortcuts'],
 ];
 const pad2 = (n: number) => String(n).padStart(2, '0');
 ---
@@ -43,8 +43,8 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Vale: a GIS for fictional worlds</title>
-    <meta name="description" content="Vale is a GIS for fictional worlds, for desktop and iPad." />
+    <title>Vale: build a planet, make the maps</title>
+    <meta name="description" content="Sculpt a planet on a globe, draw its countries and towns, and lay out maps you can print. For Mac, Windows, Linux, and iPad." />
     <link rel="icon" href={`${base}favicon.svg`} type="image/svg+xml" />
     <ThemeBoot />
   </head>
@@ -84,10 +84,10 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
         </div>
         <div class="hero">
           <h1>
-            A GIS for <em>fictional</em> worlds.
+            Build a <em>planet.</em><br />Make the maps.
           </h1>
           <p class="lede">
-            Vale is a map app for desktop and iPad. You paint the terrain and draw the features on a globe, and then you lay out maps on pages.
+            Sculpt mountains and coastlines on a globe, and the rivers find their own way to the sea. Draw borders, roads, and towns on top, then lay it all out as maps you can print.
           </p>
           <div class="actions">
             <a class="btn solid" href={docs('start/install')}>
@@ -150,12 +150,12 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
 
     <footer class="foot">
       <div class="foot-cta">
-        <p>The source is on GitHub, under MIT or Apache-2.0.</p>
-        <a class="btn solid" href={repo}>Open the repository <span aria-hidden="true">→</span></a>
+        <p>Vale is open source, under MIT or Apache-2.0.</p>
+        <a class="btn solid" href={repo}>See the code <span aria-hidden="true">→</span></a>
       </div>
       <div class="foot-word" aria-hidden="true">VALE</div>
       <div class="foot-meta">
-        <span>A GIS for fictional worlds</span>
+        <span>Worldbuilding on a globe</span>
         <span>MIT or Apache-2.0</span>
       </div>
     </footer>
