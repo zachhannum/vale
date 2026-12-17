@@ -37,6 +37,7 @@ The first time, the app opens on a start screen. Click "New world…" to make a 
 - `docs/DEVELOPMENT.md` describes the command-line flags, the iPad and TestFlight builds, the performance traces, and the tests.
 - `docs/DESIGN.md` is the design of Vale, with an index of the topic files in `docs/design/`.
 - `docs/EXPRESSIONS.md` describes the expression language of the labels and the styles.
+- `AI-POLICY.md` describes how Vale uses AI and the rules for contributions that use AI.
 
 ## Repository layout
 
