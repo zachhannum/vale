@@ -77,7 +77,6 @@ Each topic has its own file in `docs/design/`.
 
 | Risk | Response |
 | --- | --- |
-| The labeling engine takes years to reach Maplex quality. | Keep it a standalone library. Ship strong manual control early, so that a weaker engine is still usable. |
 | Vello, Parley, and Krilla are young libraries. | The display list isolates them. Skia is the fallback renderer, because it draws to screen, PDF, and SVG. |
 | Vello must use the same wgpu version as eframe. | The display list isolates Vello, and `vello_cpu` draws the same list with no GPU. |
 | egui limits the panels and tables. | Keep all logic in the core crates. If a real limit appears, change the shell. |
