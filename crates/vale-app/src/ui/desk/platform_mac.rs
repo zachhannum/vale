@@ -4,7 +4,7 @@
 
 use eframe::wgpu::rwh::{HasWindowHandle as _, RawWindowHandle};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSToolbar, NSView, NSWindowToolbarStyle};
+use objc2_app_kit::{NSToolbar, NSView, NSWindowToolbarStyle, NSWorkspace};
 
 /// Gives the window an empty toolbar in the unified compact style.
 pub fn install(cc: &eframe::CreationContext<'_>) {
@@ -26,4 +26,9 @@ pub fn install(cc: &eframe::CreationContext<'_>) {
     let toolbar = NSToolbar::new(mtm);
     window.setToolbar(Some(&toolbar));
     window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+}
+
+/// True if the system setting Reduce Motion is on.
+pub fn reduce_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }

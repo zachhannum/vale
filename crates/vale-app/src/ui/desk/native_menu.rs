@@ -88,6 +88,14 @@ mod mac {
     /// The items of a menu in both workspaces. The Tools menu holds the
     /// tools of both, and each tool is dim outside its workspace.
     fn items(menu: Menu) -> Vec<Item> {
+        if menu == Menu::Panels {
+            let mut items: Vec<Item> = (crate::ui::desk::docks::PanelId::ALL.into_iter())
+                .map(|p| Item::Command(Command::Panel(p)))
+                .collect();
+            items.push(Item::Divider);
+            items.push(Item::Command(Command::ResetPanels));
+            return items;
+        }
         if menu != Menu::Tools {
             return menu.items(Workspace::Globe);
         }
@@ -129,7 +137,10 @@ mod mac {
                 };
                 let accel = c.key().and_then(accelerator);
                 let entry = match c {
-                    Command::Workspace(_) | Command::Theme(_) | Command::Tool(_) => {
+                    Command::Workspace(_)
+                    | Command::Theme(_)
+                    | Command::Tool(_)
+                    | Command::Panel(_) => {
                         Entry::Check(CheckMenuItem::new(c.name(), true, false, accel))
                     }
                     _ => Entry::Plain(MenuItem::new(c.title(state), true, accel)),

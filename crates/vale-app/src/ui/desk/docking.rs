@@ -1,14 +1,17 @@
-//! The drag of a panel tab to another dock, into the tabs of another panel,
-//! to a split of a dock, or over the canvas, where the panel floats.
+//! The drag of a panel tab or a panel group to another dock, into the tabs
+//! of another group, to a split of a dock, or over the canvas, where the
+//! panel floats.
 //!
-//! During the drag, the docks show the model without the dragged panel, each
-//! target shows, and the target under the pointer is lit. The drop moves the
-//! panel in the model.
+//! During the drag, the docks show the model without the dragged panels,
+//! and the dragged panels follow the pointer at their full size. The pointer
+//! picks the target, and only that target shows: an accent line at the edge
+//! where the panels dock, or an accent outline around the group that they
+//! join as tabs. The drop moves the panels in the model.
 
-use eframe::egui::{self, Align2, Pos2, Rect, pos2, vec2};
+use eframe::egui::{self, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
-use super::docks::{self, FLOAT_SIZE, PanelId, Placed, Side, TAB_STRIP, TARGET_RADIUS};
-use super::geometry::{GROUP_INSET, MARGIN, Rects, SURFACE_RADIUS};
+use super::docks::{FLOAT_SIZE, PanelId, Placed, Side, Stack, TAB_STRIP};
+use super::geometry::{GROUP_INSET, GROUP_RADIUS, MARGIN, Rects};
 use crate::ui::AppState;
 use vale_shell::pad::theme;
 
@@ -42,27 +45,15 @@ pub enum Aim {
     Float,
 }
 
-impl Aim {
-    fn matches(self, drop: &Drop) -> bool {
-        matches!(
-            (self, drop),
-            (Aim::Left, Drop::Dock(Side::Left))
-                | (Aim::Right, Drop::Dock(Side::Right))
-                | (Aim::Bottom, Drop::Dock(Side::Bottom))
-                | (Aim::LeftTabs, Drop::Tabs(Side::Left, _))
-                | (Aim::RightTabs, Drop::Tabs(Side::Right, _))
-                | (Aim::LeftSplit, Drop::Split(Side::Left, _))
-                | (Aim::RightSplit, Drop::Split(Side::Right, _))
-                | (Aim::BottomSplit, Drop::Split(Side::Bottom, _))
-                | (Aim::Float, Drop::Float(_))
-        )
-    }
-}
-
-/// A drag of a panel.
-#[derive(Copy, Clone, Debug, PartialEq)]
+/// A drag of a panel, or of the panels of a group.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Drag {
-    pub panel: PanelId,
+    /// The dragged panels, as the group that they make after the drop.
+    pub stack: Stack,
+    /// The place of the pointer in the dragged panel.
+    pub grab: egui::Vec2,
+    /// The size of the dragged panel.
+    pub size: egui::Vec2,
     /// A drag that a screenshot holds over a target, with no pointer.
     pub hold: Option<Aim>,
 }
@@ -71,106 +62,269 @@ pub struct Drag {
 #[derive(Default)]
 pub struct DockingState {
     pub drag: Option<Drag>,
-    /// The places of the stacks in the last frame.
+    /// The places of the stacks in this frame.
     pub placed: Placed,
     /// The target under the pointer in the last frame.
     pub lit: Option<Drop>,
 }
 
 impl DockingState {
-    /// The dragged panel.
+    /// The first dragged panel.
     pub fn panel(&self) -> Option<PanelId> {
-        self.drag.map(|d| d.panel)
+        self.drag
+            .as_ref()
+            .and_then(|d| d.stack.tabs.first().copied())
     }
 
-    /// Starts a drag of `panel`.
-    pub fn start(&mut self, panel: PanelId) {
-        self.drag = Some(Drag { panel, hold: None });
+    /// Starts a drag of the panels of `stack`, which show in `rect`, with the
+    /// pointer at `pointer`.
+    pub fn start(&mut self, stack: Stack, rect: Rect, pointer: Pos2) {
+        self.drag = Some(Drag {
+            stack,
+            grab: pointer - rect.min,
+            size: rect.size(),
+            hold: None,
+        });
     }
 
-    /// Holds a drag of `panel` over the first target of `aim`.
+    /// Holds a drag of `panel` over the target of `aim`.
     pub fn hold(&mut self, panel: PanelId, aim: Aim) {
         self.drag = Some(Drag {
-            panel,
+            stack: Stack::new(&[panel]),
+            grab: vec2(40.0, TAB_STRIP / 2.0),
+            size: FLOAT_SIZE,
             hold: Some(aim),
         });
     }
 }
 
-/// The width of the target that joins the tabs of a stack.
-const TAB_TARGET: f32 = 44.0;
-/// The thickness of the target of a closed dock.
-const DOCK_TARGET: f32 = 40.0;
-/// The size of the target of a float.
-const FLOAT_TARGET: egui::Vec2 = vec2(300.0, 180.0);
+/// The length of the band at each end of a stack where the panel docks in a
+/// split beside the stack.
+const EDGE: f32 = 24.0;
+/// The length of the band at the top of a stack in a side dock where the
+/// panel docks in a split above the stack.
+const TOP_EDGE: f32 = 6.0;
+/// The width of the band at an edge of the canvas where the panel docks in a
+/// closed dock.
+const DOCK_EDGE: f32 = 40.0;
+/// The thickness of the accent line of a target.
+const LINE: f32 = 3.0;
 
-/// The targets of a drag, with their rectangles, from the places of the
-/// stacks in the docks. The float target is not in the list.
-pub fn targets(placed: &Placed, rects: &Rects) -> Vec<(Drop, Rect)> {
-    let mut out = Vec::new();
-    for &(side, i, _, after) in &placed.stacks {
-        let r = Rect::from_min_size(pos2(after.x + 4.0, after.y - 11.0), vec2(TAB_TARGET, 22.0));
-        out.push((Drop::Tabs(side, i), r));
+/// The place of the pointer that holds a drag over the target of `aim`.
+fn aim_pos(aim: Aim, placed: &Placed, rects: &Rects) -> Option<Pos2> {
+    let s = rects.canvas;
+    let mid = rects.free.center();
+    let first = |side| placed.stacks.iter().find(|p| p.0 == side).map(|p| p.2);
+    let last = |side| {
+        placed
+            .stacks
+            .iter()
+            .rev()
+            .find(|p| p.0 == side)
+            .map(|p| p.2)
+    };
+    Some(match aim {
+        Aim::Left => pos2(s.left() + MARGIN + 4.0, mid.y),
+        Aim::Right => pos2(s.right() - MARGIN - 4.0, mid.y),
+        Aim::Bottom => pos2(mid.x, s.bottom() - MARGIN - 4.0),
+        Aim::LeftTabs => first(Side::Left)?.center_top() + vec2(0.0, TAB_STRIP / 2.0),
+        Aim::RightTabs => first(Side::Right)?.center_top() + vec2(0.0, TAB_STRIP / 2.0),
+        Aim::LeftSplit => last(Side::Left)?.center_bottom() - vec2(0.0, 4.0),
+        Aim::RightSplit => last(Side::Right)?.center_bottom() - vec2(0.0, 4.0),
+        Aim::BottomSplit => last(Side::Bottom)?.right_center() - vec2(4.0, 0.0),
+        Aim::Float => mid,
+    })
+}
+
+/// The rectangle of the dragged panels in this frame, at the pointer, or
+/// `None` while no drag runs.
+pub fn drag_rect(ctx: &egui::Context, state: &AppState, rects: &Rects) -> Option<Rect> {
+    let drag = state.desk.docking.drag.as_ref()?;
+    let pos = pointer(ctx, drag, &state.desk.docking.placed, rects)?;
+    Some(Rect::from_min_size(pos - drag.grab, drag.size))
+}
+
+/// The place of the pointer of a drag.
+fn pointer(ctx: &egui::Context, drag: &Drag, placed: &Placed, rects: &Rects) -> Option<Pos2> {
+    match drag.hold {
+        Some(aim) => aim_pos(aim, placed, rects),
+        None => ctx.input(|i| i.pointer.latest_pos()),
     }
-    for &(i, _, after) in &placed.floats {
-        let r = Rect::from_min_size(pos2(after.x + 4.0, after.y - 11.0), vec2(TAB_TARGET, 22.0));
-        out.push((Drop::FloatTabs(i), r));
+}
+
+/// The rectangle of a float of the dragged panels at `rect`, inside the
+/// free part of the canvas.
+pub fn float_rect(rect: Rect, rects: &Rects) -> Rect {
+    let free = rects.free;
+    let dx = (free.right() - rect.right()).min(0.0) + (free.left() - rect.left()).max(0.0);
+    let dy = (free.bottom() - rect.bottom()).min(0.0) + (free.top() - rect.top()).max(0.0);
+    rect.translate(vec2(dx, dy))
+}
+
+/// The target under the pointer at `pos`. `rect` is the rectangle of the
+/// dragged panels. Over a group, the ends of the group dock the panels
+/// beside it, and the rest joins the group. Over the free canvas, the
+/// panels float.
+pub fn hit(placed: &Placed, pos: Pos2, rect: Rect, rects: &Rects) -> Option<Drop> {
+    if let Some(&(i, _, _)) = placed.floats.iter().rev().find(|f| f.1.contains(pos)) {
+        return Some(Drop::FloatTabs(i));
     }
-    for &(side, i, r) in &placed.splits {
-        out.push((Drop::Split(side, i), r.shrink(GROUP_INSET)));
+    let gap = GROUP_INSET / 2.0;
+    for &(side, i, r, _) in &placed.stacks {
+        let (along, lo, hi, pad) = match side {
+            Side::Bottom => (pos.x, r.left(), r.right(), vec2(gap, 0.0)),
+            _ => (pos.y, r.top(), r.bottom(), vec2(0.0, gap)),
+        };
+        if !r.expand2(pad).contains(pos) {
+            continue;
+        }
+        let edge = EDGE.min((hi - lo) / 4.0);
+        // In a side dock, the tab strip is at the top of a group, so the
+        // band at the top is only the gap above the strip.
+        let top = match side {
+            Side::Bottom => edge,
+            _ => TOP_EDGE,
+        };
+        return Some(if along < lo + top {
+            Drop::Split(side, i)
+        } else if along > hi - edge {
+            Drop::Split(side, i + 1)
+        } else {
+            Drop::Tabs(side, i)
+        });
+    }
+    let holds = |side| placed.stacks.iter().any(|s| s.0 == side);
+    let docks = [
+        (Side::Left, rects.left_dock),
+        (Side::Right, rects.right_dock),
+        (Side::Bottom, rects.bottom_dock),
+    ];
+    for (side, dock) in docks {
+        if let Some(dock) = dock
+            && dock.contains(pos)
+        {
+            return (!holds(side)).then_some(Drop::Dock(side));
+        }
     }
     let s = rects.canvas;
-    let top = rects.title_bar.bottom();
-    let bottom = s.bottom() - MARGIN;
-    // A dock that the drag empties keeps its room, and it is a target as a
-    // closed dock is.
-    let holds = |side| placed.stacks.iter().any(|s| s.0 == side);
-    let left_dock = rects.left_dock.filter(|_| holds(Side::Left));
-    let right_dock = rects.right_dock.filter(|_| holds(Side::Right));
-    if left_dock.is_none() {
-        let x = s.left() + MARGIN;
-        let r = Rect::from_min_max(pos2(x, top), pos2(x + DOCK_TARGET, bottom));
-        out.push((Drop::Dock(Side::Left), r));
+    let below_bar = pos.y > rects.title_bar.bottom();
+    if below_bar && pos.x < s.left() + DOCK_EDGE && !holds(Side::Left) {
+        return Some(Drop::Dock(Side::Left));
     }
-    if right_dock.is_none() {
-        let x = s.right() - MARGIN;
-        let r = Rect::from_min_max(pos2(x - DOCK_TARGET, top), pos2(x, bottom));
-        out.push((Drop::Dock(Side::Right), r));
+    if below_bar && pos.x > s.right() - DOCK_EDGE && !holds(Side::Right) {
+        return Some(Drop::Dock(Side::Right));
     }
-    if rects.bottom_dock.filter(|_| holds(Side::Bottom)).is_none() {
-        let left = left_dock.map_or(s.left() + MARGIN + DOCK_TARGET, |r| r.right()) + MARGIN;
-        let right = right_dock.map_or(s.right() - MARGIN - DOCK_TARGET, |r| r.left()) - MARGIN;
-        let r = Rect::from_min_max(pos2(left, bottom - DOCK_TARGET), pos2(right, bottom));
-        out.push((Drop::Dock(Side::Bottom), r));
+    if pos.y > s.bottom() - DOCK_EDGE && !holds(Side::Bottom) {
+        return Some(Drop::Dock(Side::Bottom));
     }
-    out
+    rects
+        .free
+        .contains(pos)
+        .then(|| Drop::Float(float_rect(rect, rects)))
 }
 
-/// The rectangle of a float that the pointer drops at `pos`.
-pub fn float_rect(pos: Pos2, rects: &Rects) -> Rect {
-    let r = Rect::from_min_size(pos - vec2(40.0, TAB_STRIP / 2.0), FLOAT_SIZE);
-    let free = rects.free;
-    let dx = (free.right() - r.right()).min(0.0) + (free.left() - r.left()).max(0.0);
-    let dy = (free.bottom() - r.bottom()).min(0.0) + (free.top() - r.top()).max(0.0);
-    r.translate(vec2(dx, dy))
+/// The accent of a target: a line at the edge where the panels dock, or an
+/// outline around the group that they join, with its tab strip lit.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Preview {
+    Line(Rect),
+    Group(Rect),
 }
 
-/// The target under the pointer at `pos`: a listed target, or a float over
-/// the free part of the canvas.
-pub fn hit(targets: &[(Drop, Rect)], pos: Pos2, rects: &Rects) -> Option<Drop> {
-    if let Some((drop, _)) = targets.iter().find(|(_, r)| r.contains(pos)) {
-        return Some(*drop);
+/// The accent of `drop`, or `None` for a float, which shows only the
+/// dragged panels.
+pub fn preview(drop: Drop, placed: &Placed, rects: &Rects) -> Option<Preview> {
+    let gap = GROUP_INSET / 2.0;
+    let line = |a: Pos2, b: Pos2| Preview::Line(Rect::from_two_pos(a, b).expand(LINE / 2.0));
+    let stack = |side, i| placed.stacks.iter().find(|p| p.0 == side && p.1 == i);
+    match drop {
+        Drop::Tabs(side, i) => stack(side, i).map(|p| Preview::Group(p.2)),
+        Drop::FloatTabs(i) => placed
+            .floats
+            .iter()
+            .find(|f| f.0 == i)
+            .map(|f| Preview::Group(f.1)),
+        Drop::Split(side, i) => {
+            let before = stack(side, i);
+            let after = placed.stacks.iter().rev().find(|p| p.0 == side && p.1 < i);
+            let inset = GROUP_INSET;
+            let dock = match side {
+                Side::Left => rects.left_dock,
+                Side::Right => rects.right_dock,
+                Side::Bottom => rects.bottom_dock,
+            }?;
+            Some(match side {
+                Side::Bottom => {
+                    let x = match (after, before) {
+                        (Some(a), _) => a.2.right() + gap,
+                        (None, Some(b)) => b.2.left(),
+                        _ => return None,
+                    };
+                    let x = x.clamp(dock.left() + LINE, dock.right() - LINE);
+                    line(pos2(x, dock.top() + inset), pos2(x, dock.bottom() - inset))
+                }
+                _ => {
+                    let y = match (after, before) {
+                        (Some(a), _) => a.2.bottom() + gap,
+                        (None, Some(b)) => b.2.top(),
+                        _ => return None,
+                    };
+                    let y = y.clamp(dock.top() + LINE, dock.bottom() - LINE);
+                    line(pos2(dock.left() + inset, y), pos2(dock.right() - inset, y))
+                }
+            })
+        }
+        Drop::Dock(side) => {
+            let s = rects.canvas;
+            let top = rects.title_bar.bottom() + MARGIN;
+            let bottom = s.bottom() - MARGIN;
+            Some(match side {
+                Side::Left => {
+                    let x = s.left() + MARGIN + LINE;
+                    line(pos2(x, top), pos2(x, bottom))
+                }
+                Side::Right => {
+                    let x = s.right() - MARGIN - LINE;
+                    line(pos2(x, top), pos2(x, bottom))
+                }
+                Side::Bottom => {
+                    let y = bottom - LINE;
+                    let free = rects.free;
+                    line(pos2(free.left(), y), pos2(free.right(), y))
+                }
+            })
+        }
+        Drop::Float(_) => None,
     }
-    let over_dock = [rects.left_dock, rects.right_dock, rects.bottom_dock]
-        .into_iter()
-        .flatten()
-        .any(|r| r.contains(pos));
-    (rects.free.contains(pos) && !over_dock).then(|| Drop::Float(float_rect(pos, rects)))
 }
 
-/// Applies a drop to the state: the panel moves, and its dock opens.
-pub fn apply(state: &mut AppState, panel: PanelId, drop: Drop) {
-    state.desk.docks.model.drop(panel, drop);
+/// Paints the accent of a target.
+fn paint_preview(painter: &egui::Painter, preview: Preview) {
+    match preview {
+        Preview::Line(r) => {
+            painter.rect_filled(r, theme::capsule(r), theme::accent());
+        }
+        Preview::Group(r) => {
+            let r = r.shrink(1.0);
+            let strip = Rect::from_min_size(r.min, vec2(r.width(), TAB_STRIP)).shrink(4.0);
+            painter.rect_filled(
+                strip,
+                theme::capsule(strip),
+                theme::accent().gamma_multiply(0.18),
+            );
+            painter.rect_stroke(
+                r,
+                GROUP_RADIUS,
+                Stroke::new(2.0, theme::accent()),
+                StrokeKind::Inside,
+            );
+        }
+    }
+}
+
+/// Applies a drop to the state: the panels move, and their dock opens.
+pub fn apply(state: &mut AppState, stack: Stack, drop: Drop) {
+    state.desk.docks.model.drop_stack(stack, drop);
     match drop {
         Drop::Dock(Side::Left) | Drop::Tabs(Side::Left, _) | Drop::Split(Side::Left, _) => {
             state.desk.docks.left_open = true
@@ -182,118 +336,36 @@ pub fn apply(state: &mut AppState, panel: PanelId, drop: Drop) {
     }
 }
 
-/// Draws the targets of a drag of a panel, if one runs, and drops the
-/// panel when the pointer is released.
+/// Shows the target under the pointer during a drag of a panel, and drops
+/// the panel when the pointer is released.
 pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
-    let Some(drag) = state.desk.docking.drag else {
+    let Some(drag) = state.desk.docking.drag.clone() else {
         state.desk.docking.lit = None;
         return;
     };
-    let targets = targets(&state.desk.docking.placed, rects);
-    let float_home = Rect::from_center_size(rects.free.center(), FLOAT_TARGET);
-    let pos = match drag.hold {
-        Some(Aim::Float) => Some(float_home.center()),
-        Some(aim) => targets
-            .iter()
-            .find(|(d, _)| aim.matches(d))
-            .map(|(_, r)| r.center()),
-        None => ctx.input(|i| i.pointer.latest_pos()),
-    };
-    let lit = pos.and_then(|p| hit(&targets, p, rects));
+    let placed = &state.desk.docking.placed;
+    let pos = pointer(ctx, &drag, placed, rects);
+    let lit = pos.and_then(|p| {
+        hit(
+            placed,
+            p,
+            Rect::from_min_size(p - drag.grab, drag.size),
+            rects,
+        )
+    });
+    let accent = lit.and_then(|d| preview(d, placed, rects));
     state.desk.docking.lit = lit;
     if drag.hold.is_none() && !ctx.input(|i| i.pointer.primary_down()) {
         state.desk.docking.drag = None;
         if let Some(drop) = lit {
-            apply(state, drag.panel, drop);
+            apply(state, drag.stack, drop);
         }
         ctx.request_repaint();
         return;
     }
-    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("desk_docking"));
-    let painter = ctx.layer_painter(layer);
-    for (drop, rect) in &targets {
-        let on = lit == Some(*drop);
-        match drop {
-            Drop::Tabs(..) | Drop::FloatTabs(_) => {
-                docks::paint_target(&painter, *rect, theme::capsule(*rect), on);
-                let color = if on { theme::accent() } else { theme::mute() };
-                painter.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    "Tab",
-                    theme::font(12.0),
-                    color,
-                );
-            }
-            Drop::Split(..) => {
-                docks::paint_target(&painter, *rect, TARGET_RADIUS, on);
-                if on {
-                    let strip = Rect::from_min_size(rect.min, vec2(rect.width(), TAB_STRIP));
-                    let tab = Rect::from_min_size(
-                        pos2(strip.left() + 4.0, strip.center().y - 12.0),
-                        vec2(90.0, docks::TAB),
-                    );
-                    docks::paint_tab(&painter, tab, drag.panel.name(), true);
-                }
-            }
-            Drop::Dock(_) => {
-                docks::paint_target(&painter, *rect, theme::capsule(*rect), on);
-                let icon = drag.panel.icon();
-                let color = if on { theme::accent() } else { theme::mute() };
-                docks::paint_icon(&painter, *rect, icon, color);
-            }
-            Drop::Float(_) => {}
-        }
-    }
-    // The float target is at the pointer when the pointer is over the canvas.
-    let (float, on) = match lit {
-        Some(Drop::Float(r)) if drag.hold.is_none() => (r, true),
-        Some(Drop::Float(_)) => (float_home, true),
-        _ => (float_home, false),
-    };
-    let float = Rect::from_min_size(float.min, FLOAT_TARGET);
-    // Over the canvas, the target is light on a dim fill, as text on a map.
-    let radius = SURFACE_RADIUS - GROUP_INSET / 2.0;
-    if on {
-        docks::paint_target(&painter, float, radius, true);
-    } else {
-        painter.rect_filled(float, radius, egui::Color32::from_black_alpha(46));
-        let stroke = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(180));
-        docks::dashed(&painter, float.shrink(0.75), radius, stroke);
-    }
-    let color = if on {
-        theme::accent()
-    } else {
-        egui::Color32::WHITE
-    };
-    painter.text(
-        float.center(),
-        Align2::CENTER_CENTER,
-        "Float",
-        theme::font(13.0),
-        color,
-    );
-    // The tab of the panel follows the pointer.
-    if let Some(p) = pos {
-        let w = painter
-            .layout_no_wrap(
-                drag.panel.name().to_owned(),
-                theme::semibold(ctx, 12.0),
-                theme::text_color(),
-            )
-            .size()
-            .x
-            + 24.0;
-        let ghost = Rect::from_min_size(p + vec2(12.0, 8.0), vec2(w, 30.0));
-        painter.add(theme::shadow().as_shape(ghost, theme::capsule(ghost)));
-        painter.rect_filled(ghost, theme::capsule(ghost), theme::menu());
-        painter.text(
-            ghost.center(),
-            Align2::CENTER_CENTER,
-            drag.panel.name(),
-            theme::semibold(ctx, 12.0),
-            theme::text_color(),
-        );
+    if let Some(accent) = accent {
+        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("desk_docking"));
+        paint_preview(&ctx.layer_painter(layer), accent);
     }
     ctx.request_repaint();
 }
@@ -353,27 +425,49 @@ mod tests {
     }
 
     #[test]
-    fn hit_prefers_a_target_and_floats_over_the_free_canvas() {
+    fn the_pointer_picks_the_target() {
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0));
         let rects = crate::ui::desk::geometry::layout(&crate::ui::desk::geometry::Input {
-            screen,
-            left_open: false,
-            right_open: true,
-            bottom: None,
+            left: crate::ui::desk::geometry::DockIn::closed(280.0),
+            ..crate::ui::desk::geometry::Input::new(screen)
         });
-        let targets = targets(&Placed::default(), &rects);
-        let left = targets
-            .iter()
-            .find(|(d, _)| *d == Drop::Dock(Side::Left))
-            .unwrap()
-            .1;
+        let dock = rects.right_dock.unwrap();
+        let (top, bottom) = dock.split_top_bottom_at_y(dock.center().y - 4.0);
+        let placed = Placed {
+            stacks: vec![
+                (Side::Right, 0, top, top.min),
+                (
+                    Side::Right,
+                    1,
+                    bottom.with_min_y(bottom.top() + 8.0),
+                    bottom.min,
+                ),
+            ],
+            floats: Vec::new(),
+        };
+        let rect = Rect::from_min_size(Pos2::ZERO, FLOAT_SIZE);
+        let at = |p| hit(&placed, p, rect, &rects);
+        assert_eq!(at(top.center()), Some(Drop::Tabs(Side::Right, 0)));
         assert_eq!(
-            hit(&targets, left.center(), &rects),
-            Some(Drop::Dock(Side::Left))
+            at(top.center_top() + vec2(0.0, 3.0)),
+            Some(Drop::Split(Side::Right, 0))
         );
-        let free = rects.free.center();
-        assert!(matches!(hit(&targets, free, &rects), Some(Drop::Float(_))));
-        let dock = rects.right_dock.unwrap().center();
-        assert_eq!(hit(&targets, dock, &rects), None);
+        assert_eq!(
+            at(top.center_top() + vec2(0.0, 12.0)),
+            Some(Drop::Tabs(Side::Right, 0))
+        );
+        assert_eq!(
+            at(top.center_bottom() - vec2(0.0, 4.0)),
+            Some(Drop::Split(Side::Right, 1))
+        );
+        assert_eq!(at(pos2(10.0, 450.0)), Some(Drop::Dock(Side::Left)));
+        assert!(matches!(at(rects.free.center()), Some(Drop::Float(_))));
+        assert_eq!(at(pos2(700.0, 10.0)), None);
+        // A split shows a line, and a group an outline.
+        let line = preview(Drop::Split(Side::Right, 1), &placed, &rects);
+        assert!(matches!(line, Some(Preview::Line(r)) if r.height() <= LINE + 0.01));
+        let group = preview(Drop::Tabs(Side::Right, 0), &placed, &rects);
+        assert_eq!(group, Some(Preview::Group(top)));
+        assert_eq!(preview(Drop::Float(rect), &placed, &rects), None);
     }
 }
