@@ -2,10 +2,13 @@
 """Gives the daily builds of `main` to the testers, and posts them to Discord.
 
 Usage:
+  daily.py changed --sha SHA
   daily.py desktop --sha SHA --dir DIR
   daily.py ios-record --bundle-id ID --sha SHA --version V --build B
   daily.py ios-announce --bundle-id ID
 
+`changed` writes `desktop=true` to GITHUB_OUTPUT if the desktop dailies are
+not from commit SHA, and `ios=true` if the iOS daily is not from it.
 `desktop` puts the files in DIR, the desktop builds of commit SHA, in the
 pre-release `dailies`, and moves its tag to the commit. `ios-record` records
 the TestFlight build of commit SHA that `ios-app.yml` gave to the daily
@@ -59,6 +62,21 @@ def render(state, link=""):
         lines.append(line + (f", at {link}." if link else "."))
     lines += ["", f"<!-- daily-state {json.dumps(state, sort_keys=True)} -->"]
     return "\n".join(lines) + "\n"
+
+
+def outdated(state, sha):
+    """Returns the parts of the dailies that are not from the commit."""
+    return {"desktop": state.get("desktop") != sha, "ios": sha not in (state.get("ios_commit"), state.get("ios_posted"))}
+
+
+def changed(args):
+    parts = outdated(read_state(release_body()), args.sha)
+    output = os.environ.get("GITHUB_OUTPUT")
+    for part, value in parts.items():
+        print(f"{part}: {'build' if value else f'is at commit {args.sha[:7]} already'}")
+        if output:
+            with open(output, "a") as file:
+                file.write(f"{part}={'true' if value else 'false'}\n")
 
 
 def changes(subjects):
@@ -165,6 +183,9 @@ def ios_announce(_args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
+    c = commands.add_parser("changed")
+    c.add_argument("--sha", required=True)
+    c.set_defaults(run=changed)
     d = commands.add_parser("desktop")
     d.add_argument("--sha", required=True)
     d.add_argument("--dir", required=True)

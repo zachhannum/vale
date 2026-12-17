@@ -165,7 +165,7 @@ The job `testflight` in `.github/workflows/ios-app.yml` does the work, with `scr
 
 ## Dailies
 
-Once a day, the workflow "Dailies" (`daily.yml`) gives the newest builds of `main` to the testers. If `main` did not change since the last daily build, the workflow does nothing. If `main` changed, the workflow does these things:
+Once a day, the workflow "Dailies" (`daily.yml`) gives the newest builds of `main` to the testers. The workflow builds each part that is not at the newest commit of `main`, so a part that failed is built again in the next run. If both parts are at the newest commit, the workflow does nothing. For each part, it does these things:
 
 - It builds the desktop app and puts the files in the pre-release "Dailies", with the tag `dailies`. The links of the files do not change, for example `https://github.com/zachhannum/vale/releases/download/dailies/Vale-macos.dmg`.
 - It builds the iOS app from the same commit, uploads it to TestFlight, adds it to the daily TestFlight group, and submits it to Beta App Review.
