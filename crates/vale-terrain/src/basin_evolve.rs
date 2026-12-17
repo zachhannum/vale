@@ -261,6 +261,7 @@ pub(crate) fn evolve(
             run,
             &routing,
             &fixed,
+            &river,
             &lake,
             &start,
             &mut sediment,
@@ -351,16 +352,18 @@ impl Sediment {
 /// capacity is C = dt·K·A^m · Σ w/L·(h − h_r) · A, the stream power times
 /// the drop to the receivers times the water, so a graded channel carries
 /// the erosion of its upstream area. A cell with more load than C keeps the
-/// part g·dt/T of the excess, where T is the time of the run. A fixed cell
-/// keeps none. A channel cell spreads its deposit over the floor of its
-/// valley, up to the fill level of the Deposit mode, and passes on the part
-/// that does not fit. Gives the sediment that leaves the area.
+/// part g·dt/T of the excess, where T is the time of the run. A channel cell
+/// spreads its deposit over the floor of its valley, up to the fill level of
+/// the Deposit mode, and passes on the part that does not fit. A river cell
+/// does the same, so its bed rises, but not above the river cell upstream.
+/// Another fixed cell keeps none. Gives the sediment that leaves the area.
 #[allow(clippy::too_many_arguments)]
 fn deposit(
     area: &Area,
     run: &Evolution,
     routing: &Routing,
     fixed: &[bool],
+    river: &[bool],
     lake: &[bool],
     start: &[f64],
     sediment: &mut Sediment,
@@ -373,10 +376,12 @@ fn deposit(
     for &i in routing.order.iter().rev() {
         let i = i as usize;
         let mut out = sediment.load[i];
+        let a = run.cell_area[i];
         if !fixed[i] {
-            let a = run.cell_area[i];
             let own = levels[i] - sediment.raised[i];
             out += a * (start[i] + run.dt * run.uplift[i] - own);
+        }
+        {
             let f = stream_power(run, routing, i);
             let drop: f64 = routing
                 .links(i)
@@ -390,13 +395,13 @@ fn deposit(
             let capacity = f * drop.max(0.0) * routing.water[i];
             if keep > 0.0 && out > capacity {
                 let kept = keep * (out - capacity);
-                if routing.channel[i] {
+                if river[i] || (!fixed[i] && routing.channel[i]) {
                     let inside = area.inside;
                     let valley = run.valley();
                     out -= spread(
-                        area, inside, &valley, routing, fixed, i, kept, sediment, levels,
+                        area, inside, &valley, routing, fixed, river, i, kept, sediment, levels,
                     );
-                } else {
+                } else if !fixed[i] {
                     levels[i] += kept / a;
                     sediment.deposits[i] += kept / a;
                     out -= kept;
@@ -420,7 +425,8 @@ fn deposit(
 /// bank is the highest ground at one side, as far as the valley of the Carve
 /// mode. The floor is the cell and the cells next to it across the valley
 /// that are below the fill level. The floor fills to one flat level, at most
-/// the fill level.
+/// the fill level. A cell of `river` rises no higher than the river cell
+/// that drains to it, so the river keeps its fall. `river` can be empty.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spread(
     grid: &impl Grid,
@@ -428,14 +434,24 @@ pub(crate) fn spread(
     run: &Valley,
     routing: &Routing,
     fixed: &[bool],
+    river: &[bool],
     i: usize,
     volume: f64,
     sediment: &mut Sediment,
     levels: &mut [f64],
 ) -> f64 {
-    let Some((step, reach, fill)) = fill_level(grid, run, routing, levels, i) else {
+    let Some((step, reach, mut fill)) = fill_level(grid, run, routing, levels, i) else {
         return 0.0;
     };
+    let is_river = |c: usize| river.get(c).copied().unwrap_or(false);
+    if is_river(i) {
+        for &j in grid.neighbors(i).iter().filter(|&&j| j != NONE) {
+            let j = j as usize;
+            if is_river(j) && routing.links(j).iter().any(|link| link.to as usize == i) {
+                fill = fill.min(levels[j]);
+            }
+        }
+    }
     let floor = &mut sediment.floor;
     floor.clear();
     floor.push(i);
@@ -1011,6 +1027,7 @@ mod tests {
                     &run.valley(),
                     &routing,
                     &fixed,
+                    &fixed,
                     i,
                     volume,
                     &mut sediment,
@@ -1033,15 +1050,59 @@ mod tests {
     }
 
     #[test]
-    fn deposition_raises_the_ground_and_not_the_rivers() {
+    fn deposition_raises_the_ground_and_the_rivers_keep_their_fall() {
         let scene = Scene::new(N);
         let (plain, plain_left) = deposit(&scene, 0.0, 10);
         let (levels, left) = deposit(&scene, 1.0, 10);
         assert!(left < plain_left, "{left} and {plain_left}");
         assert!((0..N * N).any(|i| levels[i] > plain[i]));
-        for &c in scene.chains.iter().flatten() {
-            assert_eq!(levels[c], scene.rivers[c]);
+        for chain in &scene.chains {
+            for &c in chain {
+                assert!(levels[c] >= scene.rivers[c]);
+            }
+            for pair in chain.windows(2) {
+                assert!(levels[pair[1]] <= levels[pair[0]]);
+            }
         }
+    }
+
+    #[test]
+    fn a_river_bed_rises_no_higher_than_the_river_upstream() {
+        let scene = Scene::new(N);
+        let mut run = scene.evolution();
+        run.deposition = 1.0;
+        let routing = scene.route(run.channel_water);
+        let mut river = vec![false; N * N];
+        for &c in scene.chains.iter().flatten() {
+            river[c] = true;
+        }
+        let mut rose = false;
+        for &i in scene.chains.iter().flatten() {
+            let mut levels = scene.levels.clone();
+            let mut sediment = Sediment::new(N * N);
+            spread(
+                &scene.area(),
+                &scene.inside,
+                &run.valley(),
+                &routing,
+                &river,
+                &river,
+                i,
+                1e6,
+                &mut sediment,
+                &mut levels,
+            );
+            rose |= levels[i] > scene.levels[i];
+            for chain in &scene.chains {
+                for pair in chain.windows(2) {
+                    assert!(
+                        levels[pair[1]] <= levels[pair[0]],
+                        "the river keeps its fall"
+                    );
+                }
+            }
+        }
+        assert!(rose);
     }
 
     #[test]

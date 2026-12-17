@@ -741,7 +741,18 @@ fn deposit_on(
         if out > capacity && keep > 0.0 {
             let kept = keep * (out - capacity);
             out -= if flow.channel[k] {
-                spread(grid, inside, &valley, flow, fixed, k, kept, sediment, h)
+                spread(
+                    grid,
+                    inside,
+                    &valley,
+                    flow,
+                    fixed,
+                    &[],
+                    k,
+                    kept,
+                    sediment,
+                    h,
+                )
             } else {
                 slope_deposit(grid, flow, fixed, area, k, kept, sediment, h)
             };
