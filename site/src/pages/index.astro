@@ -121,9 +121,23 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
       </section>
 
 
+      <section class="sec" id="terrain">
+        <div class="sec-head">
+          <span>03 / Terrain</span>
+        </div>
+        <div class="split">
+          <div>
+            <h2 class="big">Terrain</h2>
+            <p class="lede">Each landform has its own brush, with settings for its height, spacing, and erosion.</p>
+          </div>
+          <div class="frame"><div class="frame-ipad"><Shot name="brush" alt="The settings of the Range brush in Vale on the iPad." /></div></div>
+        </div>
+        <div class="frame wide"><div class="frame-ipad"><Shot name="modes" alt="The terrain brush modes of Vale on the iPad." /></div></div>
+      </section>
+
       <section class="sec" id="ipad">
         <div class="sec-head">
-          <span>03 / iPad</span>
+          <span>04 / iPad</span>
         </div>
         <div class="split">
           <div>
@@ -136,7 +150,7 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
 
       <section class="sec" id="atlas">
         <div class="sec-head">
-          <span>04 / Atlas</span>
+          <span>05 / Atlas</span>
         </div>
         <div class="split">
           <div>
@@ -149,7 +163,7 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
 
       <section class="sec" id="spec">
         <div class="sec-head">
-          <span>05 / Specs</span>
+          <span>06 / Specs</span>
         </div>
         <dl class="spec">
           {spec.map(([k, v]) => (
@@ -163,7 +177,7 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
 
       <section class="sec" id="docs">
         <div class="sec-head">
-          <span>06 / Docs</span>
+          <span>07 / Docs</span>
         </div>
         <div class="index">
           {sections.map(([title, text, path], i) => (
