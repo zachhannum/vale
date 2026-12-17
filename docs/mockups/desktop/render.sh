@@ -3,9 +3,9 @@
 # Usage: ./render.sh [page#screen?theme=stone|fog[&os=win|linux] ...]
 # Without arguments, it renders each screen of index.html.
 set -e
-[ $# -eq 0 ] && set -- "world#world?theme=stone" "world#modes?theme=stone" "world#dock?theme=stone" \
+[ $# -eq 0 ] && set -- "world#world?theme=stone" "world#modes?theme=stone" "world#dock?theme=stone" "world#docktab?theme=stone" "world#panels?theme=stone&os=win" \
   "world#select?theme=stone" "world#layer?theme=stone" "atlas#page?theme=stone" "start#recent?theme=stone" \
-  "world#world?theme=fog" "world#modes?theme=fog" "world#dock?theme=fog" \
+  "world#world?theme=fog" "world#modes?theme=fog" "world#dock?theme=fog" "world#docktab?theme=fog" \
   "world#select?theme=fog" "world#layer?theme=fog" "atlas#page?theme=fog" "start#recent?theme=fog" \
   "world#world?theme=stone&os=win" "start#recent?theme=stone&os=win" "world#world?theme=fog&os=linux"
 cd "$(dirname "$0")"
