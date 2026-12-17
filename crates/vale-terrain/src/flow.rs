@@ -414,7 +414,7 @@ pub(crate) fn drain(grid: &impl Grid, levels: &[u16], inflow: &[(usize, f64)], s
 
 /// The two neighbors at the sides of the step to neighbor `k`, in the order
 /// of `STEPS`.
-const SIDES: [[usize; 2]; 8] = [
+pub(crate) const SIDES: [[usize; 2]; 8] = [
     [2, 3],
     [2, 3],
     [0, 1],
@@ -424,6 +424,15 @@ const SIDES: [[usize; 2]; 8] = [
     [4, 7],
     [5, 6],
 ];
+
+/// The number of cells at each side of a river that drains `ratio` times
+/// the smallest area of a river, as far as the valley that the Carve mode
+/// cuts for it.
+pub(crate) fn valley_reach(ratio: f64) -> usize {
+    let size = f64::from(size_byte(ratio)) / 255.0;
+    // A cell is 2 channel texels wide.
+    ((1.5 + 4.5 * size) / 2.0).ceil() as usize
+}
 
 /// The level that the Deposit mode fills each cell to. A cell with a lower
 /// level than its ground gets no fill.
@@ -451,9 +460,7 @@ pub(crate) fn fill_levels(
         let near = grid.neighbors(i);
         let step = near.iter().position(|&j| j == to).filter(|_| to < OUT);
         if let Some(step) = step.filter(|_| area >= min_area) {
-            let size = f64::from(size_byte(area / min_area)) / 255.0;
-            // A cell is 2 channel texels wide.
-            let reach = ((1.5 + 4.5 * size) / 2.0).ceil() as usize;
+            let reach = valley_reach(area / min_area);
             let bank = |side: usize| {
                 let mut top = 0;
                 let mut at = i;
