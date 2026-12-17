@@ -33,7 +33,7 @@ Version 1 does not include the items that follow.
 
 - Wholesale procedural world generation. This is a permanent non-goal, because the app presents a world that you designed. The Warp mode, the Noise mode, and the Coastline mode of the brush use noise under the brush only, and the Ocean ridge mode and the Range mode use a pattern from a seed near the stroke only, and so do the Seamounts mode, the Abyssal hills mode, the Margin mode, the Hotspot track mode, the Island chain mode, the Plateau mode, the Trench mode, and the Scarp mode. The Mountains mode and the Island mode use a seed inside the area that you paint only. The Basin mode uses a seed for the tributaries inside the area that you paint only.
 - A general painting or illustration tool. The app paints one thing, the heightmap. Photoshop and Illustrator keep color artwork and textures.
-- Erosion and other terrain effects. The app has live rivers, a Carve mode, an Erode mode, a Weather mode, and an Uplift mode of the brush. Those modes erode only where you paint. The app also has a Ridge mode, which raises the land between the rivers, and a Deposit mode, which fills pits and valley floors. The app also has a Warp mode, which moves the ground under the brush by a noise field, a Push mode, which moves the ground in the direction of the stroke, and a Noise mode, which adds fractal noise under the brush.
+- Erosion and other terrain effects over the whole world. The Carve, Erode, Weather, Uplift, Ridge, Deposit, Warp, Push, and Noise modes of the brush change the ground only where you paint. The live rivers follow the ground and do not change it.
 - Time-based data such as historical borders, and non-spherical worlds. These items come after version 1.
 - Real-world GIS analysis such as routing or geocoding.
 - A web version.
@@ -1562,8 +1562,6 @@ The labeling prototype is done. `vale-labeler-demo` stays as the regression test
 The crate `vale-app` is the app. It has parts of phases 1 to 9, and no phase is done. This section lists how the app differs from the design above, and what it leaves out.
 
 The app edits a project in a plain folder in place, with no working copy. Only a project in an iCloud Drive folder has the working copy of the section "Data model and file format". At the start, the iPad app moves each project file of its Application Support folder to the local folder.
-
-The brush modes Carve, Erode, Weather, Uplift, Warp, Ridge, Deposit, and Noise are tests, and the design of version 1 does not include them.
 
 1. In the window, GPU Vello draws the maps and the furniture of the atlas from the display list of `vale-render`. With no window, `vello_cpu` draws them, so the headless commands and the tests need no GPU. `vello_cpu` also draws the PNG files, and they are not rendered in tiles.
 2. `vale-store` holds the project in memory. A save that changes the world, a raster record, or a layer writes all the vector layers again, and it writes only the raster tiles that changed. In memory, a feature ID is its index in the layer. With no project file, each raster layer keeps its tiles at the full face size in main memory.
