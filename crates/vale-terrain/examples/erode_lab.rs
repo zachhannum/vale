@@ -7,6 +7,12 @@
 //! lower or higher than all 8 neighbors by more than 0.5 m, and marks them
 //! on a hillshade, the pits in red and the knobs in blue.
 //!
+//! `SEED` sets the seed of the strokes and of the hills of the ground (7).
+//! `DEPOSITION` sets the deposition of the steps, from 0 to 1 (0). `MODES`
+//! picks the strokes, from `uplift`, `erode`, and `range` (`uplift,erode`).
+//! A range stroke lays the Range mode along the path and erodes it with
+//! `erode_range`, with a ridge spacing of 30 km.
+//!
 //! ```sh
 //! cargo run --release -p vale-terrain --example erode_lab -- target/erode-lab [variants…]
 //! ```
@@ -16,12 +22,22 @@ use std::path::{Path, PathBuf};
 
 use image::{Rgb, RgbImage};
 use vale_terrain::{
-    ChannelShape, CoarseHeights, Elevation, ErodeBrush, Erosion, Heightmap, Limits, Mode,
-    OuterFlow, Stamp, WINDOW_CELLS, Window, WindowHeights, face_dir, talus_levels, unwarp,
+    ChannelShape, CoarseHeights, Elevation, ErodeBrush, Erosion, Heightmap, LINE_SPACING, Limits,
+    Mode, OuterFlow, RangeLine, RangeSpec, Stamp, WINDOW_CELLS, Window, WindowHeights, erode_range,
+    face_dir, talus_levels, unwarp,
 };
 
 const N: usize = 2048;
-const SEED: u32 = 7;
+/// The seed of the strokes and of the hills, from the variable `SEED`.
+fn seed() -> u32 {
+    static SEED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *SEED.get_or_init(|| std::env::var("SEED").map_or(7, |s| s.parse().unwrap()))
+}
+
+/// The deposition of the steps, from the variable `DEPOSITION`.
+fn deposition() -> f64 {
+    std::env::var("DEPOSITION").map_or(0.0, |s| s.parse().unwrap())
+}
 const WORLD_KM: f64 = 6371.0;
 /// The brush settings of the app: strength, erosion, hardness, talus.
 const STRENGTH_M: f64 = 1500.0;
@@ -42,11 +58,16 @@ const UPLIFT_GROUP: usize = 4;
 const ERODE_GROUP: usize = 2;
 const UPLIFT_PASSES: usize = 1;
 const ERODE_PASSES: usize = 4;
+/// The ridge spacing of a range stroke, and the least number of cells from
+/// one ridge to the next, as in the app.
+const RANGE_SPACING_KM: f64 = 30.0;
+const RIDGE_CELLS: f64 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum StrokeMode {
     Uplift,
     Erode,
+    Range,
 }
 
 #[derive(Clone, Debug)]
@@ -75,7 +96,9 @@ fn ground_m(x: f64, y: f64) -> f64 {
     ];
     let hills: f64 = waves
         .iter()
-        .map(|&(length, angle, phase, amp): &(f64, f64, f64, f64)| {
+        .enumerate()
+        .map(|(k, &(length, angle, phase, amp))| {
+            let phase = phase + 1.7 * (seed() as f64 - 7.0) * (k + 1) as f64;
             let (s, c) = f64::sin_cos(angle);
             amp * ((x * c + y * s) / length * std::f64::consts::TAU + phase).sin()
         })
@@ -166,7 +189,7 @@ fn stamp(mode: Mode, center: [f64; 3], radius: f64, flow: f64, strength: f64) ->
         lower: 0.0,
         talus: talus_levels(TALUS_DEG, N, WORLD_KM * 1000.0, Elevation::default()),
         scale: 0.0,
-        seed: SEED,
+        seed: seed(),
         motion: [0.0; 3],
         ridged: false,
         invert: false,
@@ -247,6 +270,7 @@ fn paint(map: &mut Heightmap, mode: StrokeMode, radius_texels: f64, v: &Variant,
     let (passes, group) = match mode {
         StrokeMode::Uplift => (UPLIFT_PASSES, UPLIFT_GROUP),
         StrokeMode::Erode => (ERODE_PASSES, ERODE_GROUP),
+        StrokeMode::Range => return paint_range(map, radius_texels, v.cells, erode),
     };
     let places = stamp_places(radius_texels, passes);
     let strength = STAMP_SPACING / span * STRENGTH_M * (1.0 + UPLIFT_GAIN * EROSION);
@@ -290,7 +314,8 @@ fn paint(map: &mut Heightmap, mode: StrokeMode, radius_texels: f64, v: &Variant,
             })
             .collect();
         let (e, window) = erosion.as_mut().unwrap();
-        e.set_branching(SEED, v.branching);
+        e.set_branching(seed(), v.branching);
+        e.set_deposition(deposition());
         let step = match mode {
             StrokeMode::Uplift => {
                 let rate = uplift_rate(window, radius, stamps.len());
@@ -298,6 +323,7 @@ fn paint(map: &mut Heightmap, mode: StrokeMode, radius_texels: f64, v: &Variant,
                 e.steps(&brushes, rate, UPLIFT_STEPS)
             }
             StrokeMode::Erode => e.step(&brushes, STRENGTH_M * ERODE_RATE * ERODE_SECONDS),
+            StrokeMode::Range => unreachable!(),
         };
         map.erode(&step);
         if mode == StrokeMode::Uplift {
@@ -310,6 +336,73 @@ fn paint(map: &mut Heightmap, mode: StrokeMode, radius_texels: f64, v: &Variant,
             }
         }
     }
+}
+
+/// Lays a range stroke along the path as the app does. With `erode`, the
+/// requests of `erode_range` erode it on cells of the ground from before the
+/// stroke.
+fn paint_range(map: &mut Heightmap, radius_texels: f64, cells: f64, erode: bool) {
+    let radius = radius_texels * FRAC_PI_2 / N as f64;
+    let spec = RangeSpec {
+        radius,
+        height: STRENGTH_M / Elevation::default().meters_per_level(),
+        spacing: RANGE_SPACING_KM / WORLD_KM,
+        seed: seed(),
+        limits: Limits::default(),
+    };
+    let window_radius = radius.min(cells / RIDGE_CELLS * spec.spacing);
+    let ground = map.snapshot();
+    let mut line = RangeLine::new(spec, N);
+    let mut erosion: Option<(Erosion, Window)> = None;
+    let (mut from, mut lifted) = (0, 0.0);
+    let mut steps = Vec::new();
+    let points = path(radius_texels);
+    let gap = LINE_SPACING * radius_texels;
+    let mut kept = vec![points[0]];
+    for &p in &points[1..] {
+        let last = kept[kept.len() - 1];
+        if (p.0 - last.0).hypot(p.1 - last.1) >= gap || p == points[points.len() - 1] {
+            kept.push(p);
+        }
+    }
+    map.begin_stroke();
+    for (i, &(x, y)) in kept.iter().enumerate() {
+        line.push(dir_at(x, y), 1.0);
+        let plan = line.plan(from);
+        map.range(&plan);
+        from = plan.end;
+        let all = i + 1 == kept.len();
+        let settled = if all { line.length() } else { line.settled() };
+        if !erode || !(settled - lifted >= radius || (all && settled > lifted)) {
+            continue;
+        }
+        let u = lifted..settled;
+        let brushes = line.brushes(u.clone());
+        let center = brushes[brushes.len() / 2].center;
+        match &mut erosion {
+            None => {
+                let window = brush_window(center, window_radius, cells);
+                let e = Erosion::window_alone(&WindowHeights::new(&ground, window));
+                erosion = Some((e, window));
+            }
+            Some((e, window)) if near_side(window, center, radius) => {
+                let next = brush_window(center, window_radius, cells);
+                if next != *window {
+                    *e = e.moved(&WindowHeights::new(&ground, next), None);
+                    *window = next;
+                }
+            }
+            Some(_) => {}
+        }
+        let (e, _) = erosion.as_mut().unwrap();
+        e.set_branching(seed(), 0.0);
+        steps.push(erode_range(e, &line, u, EROSION));
+        lifted = settled;
+    }
+    for step in &steps {
+        map.erode(step);
+    }
+    map.end_stroke();
 }
 
 /// The texels of a rectangle of face 0.
@@ -770,7 +863,7 @@ fn shade(h: &[f64], r: &Region) -> RgbImage {
 /// Joins the pictures of `names` side by side, for each mode, radius, and
 /// style.
 fn montage(out: &Path, names: &[&str]) {
-    for mode in ["uplift", "erode"] {
+    for mode in ["uplift", "erode", "range"] {
         for radius in [60, 150] {
             for style in ["ramp", "bands", "shade"] {
                 let pics: Vec<RgbImage> = names
@@ -829,9 +922,14 @@ fn run(v: &Variant, mode: StrokeMode, radius: f64, base: &Heightmap, out: &Path)
     // The range of an uplift stroke without erosion. An erode stroke
     // starts on it.
     let mut lifted = base.snapshot();
-    paint(&mut lifted, StrokeMode::Uplift, radius, v, false);
+    let lift = if mode == StrokeMode::Range {
+        StrokeMode::Range
+    } else {
+        StrokeMode::Uplift
+    };
+    paint(&mut lifted, lift, radius, v, false);
     let mut map = match mode {
-        StrokeMode::Uplift => base.snapshot(),
+        StrokeMode::Uplift | StrokeMode::Range => base.snapshot(),
         StrokeMode::Erode => lifted.snapshot(),
     };
     let lifted = heights(&lifted, &r);
@@ -933,6 +1031,19 @@ fn run(v: &Variant, mode: StrokeMode, radius: f64, base: &Heightmap, out: &Path)
     }
 }
 
+/// The strokes of the variable `MODES`.
+fn modes() -> Vec<StrokeMode> {
+    let names = std::env::var("MODES").unwrap_or_else(|_| "uplift,erode".into());
+    (names.split(','))
+        .map(|name| match name {
+            "uplift" => StrokeMode::Uplift,
+            "erode" => StrokeMode::Erode,
+            "range" => StrokeMode::Range,
+            _ => panic!("unknown mode: {name}"),
+        })
+        .collect()
+}
+
 fn variants() -> Vec<Variant> {
     let mut out = Vec::new();
     for cells in [16.0, 32.0] {
@@ -959,7 +1070,7 @@ fn main() {
         .collect();
     let mut jobs = Vec::new();
     for v in &all {
-        for mode in [StrokeMode::Uplift, StrokeMode::Erode] {
+        for mode in modes() {
             for radius in [60.0, 150.0] {
                 for alt in [false, true] {
                     jobs.push((v, mode, radius, alt));
