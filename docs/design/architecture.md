@@ -46,7 +46,7 @@ import ──> store ──> sphere ──> style ──────────
                                 labeler (standalone library) ───┘
 ```
 
-Data moves from left to right. The terrain crate writes the heightmap and the topography polygons to the store.
+Data moves from left to right. The terrain crate writes the heightmap to the store.
 
 | Crate | Role |
 | --- | --- |

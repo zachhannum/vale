@@ -21,7 +21,7 @@ Version 1 has ten goals.
 
 - Run on macOS, Windows, Linux, iPad, and iPhone, with pen input on each platform but iPhone. iPad is an equal platform and not a later port. On iPhone, a finger paints.
 - Paint a heightmap on a globe with a pressure-sensitive brush, and see it as stepped elevation tints while you paint.
-- Draw the heightmap on maps as elevation bands, with a line at each color stop, and turn it into vector topography polygons when you need vector data.
+- Draw the heightmap on maps as elevation bands, with a line at each color stop.
 - Import equirectangular vector and raster sources, and georeference them (assign world coordinates to them) in under a minute.
 - Define a world as a sphere of any radius.
 - Make regional maps, each in a projection that fits its region.
@@ -44,7 +44,7 @@ Version 1 does not include these items.
 The app has one main workflow with four steps, and every design choice serves it.
 
 1. Define the world. You set the radius, the name, and the display units.
-2. Draw the world. You paint the heightmap on the globe, draw rivers and borders as lines, and place data such as cities. Topography polygons are optional, and Polygonize makes them when you need vector data. You can also import equirectangular vector or raster files.
+2. Draw the world. You paint the heightmap on the globe, draw rivers and borders as lines, and place data such as cities. You can also import equirectangular vector or raster files.
 3. Make maps. A map shows the layers of the world in one projection. You put a map into a map frame on a page, and there you set the projection, the visible layers, the styles, and the labels.
 4. Make the atlas. You set the scale and the extent of each frame, and you add the title, the legend, and the scale bar. A frame draws the graticule (the grid of latitude and longitude lines). You order the pages and export all of them.
 
@@ -65,7 +65,7 @@ Each topic has its own file in `docs/design/`.
 | `layers.md` | The draw order, the levels and tiles of vector layers, and collections |
 | `heightmap.md` | Raster layers, height layers, rivers and lakes, the elevation range, the stepped preview, the color stops, and the color ramps |
 | `brushes.md` | The brush and each brush mode |
-| `tools.md` | The toolbox, Polygonize, the drawing tools, the editing tools, snapping, and the editing scope |
+| `tools.md` | The toolbox, the drawing tools, the editing tools, snapping, and the editing scope |
 | `ipad.md` | Pen input, the iPad layout, the dock, the Panels menu, and motion |
 | `iphone.md` | The iPhone layout and iPhone Duo |
 | `desktop.md` | The desktop layout |

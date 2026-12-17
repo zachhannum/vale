@@ -22,9 +22,7 @@ A new output layer records the operation, its inputs, and its parameters. When a
 
 ## Polygonize
 
-Polygonize is optional. A map can draw the heightmap directly as bands with the lines of its color stops. Polygonize is for a map that needs the bands as vector polygons, for example to keep topography vector in PDF and SVG.
-
-The operation traces the limits of the bands of a raster layer into one polygon layer. The Levels page sets the limits: the color stops, or each multiple of an interval from a base value. A run has at most 256 bands. Marching squares over all six cube faces gives closed rings with no gap at a face edge. A pixel at a limit is in the upper band.
+Polygonize traces the limits of the bands of a raster layer into one polygon layer. The Levels page sets the limits: the color stops, or each multiple of an interval from a base value. A run has at most 256 bands. Marching squares over all six cube faces gives closed rings with no gap at a face edge. A pixel at a limit is in the upper band.
 
 - Smooth: a Gaussian filter before the trace, from 0 to 2 pixels.
 - Simplify: the largest distance of a removed vertex, from half a pixel to 16 pixels. Each limit simplifies on its own, so close limits can cross.
@@ -189,7 +187,7 @@ The service has a position snap, which gives the point, the feature, and the sto
 Version 1 draws the shape of the world and leaves color artwork to tools such as Photoshop. Its editing tools:
 
 - Heightmap painting on the globe.
-- The toolbox, with polygonize and six other operations.
+- The toolbox and its seven operations.
 - Freehand lines and polygons on the globe.
 - Point placement, with attributes in the Attributes panel.
 - An attribute table with sort, filter, and bulk edit.
