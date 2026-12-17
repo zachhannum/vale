@@ -13,6 +13,7 @@ use std::collections::BinaryHeap;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, SQRT_2};
 use std::sync::LazyLock;
 
+use crate::basin::fractal;
 use crate::channel::{ChannelCurve, ChannelLines, FJORD_STRAIGHT, plain_factor};
 use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::heightmap::{Heightmap, TexelRect};
@@ -2397,6 +2398,49 @@ fn run_to(grid: &impl Grid, i: usize, to: u32) -> f64 {
     k.flatten().map_or(1.0, |k| RUNS[k])
 }
 
+/// With a branching of 0.5, the water follows the levels plus a noise of
+/// `ROUTE_NOISE` times the slope over `ROUTE_CELLS` cells, with features of
+/// `ROUTE_CELLS` cells. Thus the streams of an even slope join, and the
+/// valleys branch.
+const ROUTE_NOISE: f64 = 1.0;
+const ROUTE_CELLS: f64 = 8.0;
+
+const SALT_ROUTE: u32 = 0x6a09_e667;
+
+/// The noise of the flow at a direction, from about -1 to 1, on cells that
+/// are `cell` radians wide.
+pub(crate) fn flow_noise(dir: V3, cell: f64, seed: u32) -> f32 {
+    fractal(dir, ROUTE_CELLS * cell, seed ^ SALT_ROUTE) as f32
+}
+
+/// The levels that the water follows with a branching from 0 to 1: each
+/// level plus its `noise` of `flow_noise` times the slope. The noise is not
+/// rounded, so it also acts below one level. With a branching of 0, the
+/// result is `levels`.
+pub(crate) fn route_noise(
+    grid: &impl Grid,
+    levels: &[f64],
+    noise: &[f32],
+    branching: f64,
+) -> Vec<f64> {
+    if branching <= 0.0 {
+        return levels.to_vec();
+    }
+    let amount = 2.0 * branching.min(1.0) * ROUTE_NOISE * ROUTE_CELLS;
+    (0..levels.len())
+        .map(|i| {
+            let near = grid.neighbors(i);
+            let level = levels[i];
+            let at = |k: usize| match near[k] {
+                NONE => level,
+                j => levels[j as usize],
+            };
+            let (dx, dy) = ((at(0) - at(1)) * 0.5, (at(2) - at(3)) * 0.5);
+            level + amount * dx.hypot(dy) * f64::from(noise[i])
+        })
+        .collect()
+}
+
 /// A fixed number from 0 to less than 1 for a key and a seed.
 pub(crate) fn unit(key: u32, seed: u32) -> f64 {
     f64::from(mix(mix(seed) ^ key)) / 4_294_967_296.0
@@ -2434,6 +2478,29 @@ pub(crate) mod tests {
         let water = vec![1.0; count];
         routing.route(&grid, &inside, &seeds, &levels, &water, channel_water, 5);
         (inside, seeds, routing)
+    }
+
+    #[test]
+    fn no_branching_routes_on_the_levels() {
+        let m = 16;
+        let grid = CubeGrid {
+            m,
+            solid: solid_angles(m),
+        };
+        let count = 6 * m * m;
+        let levels: Vec<f64> = (0..count)
+            .map(|i| f64::from(lumpy(index_dir(m, i))) + 0.3)
+            .collect();
+        let noise: Vec<f32> = (0..count)
+            .map(|i| flow_noise(index_dir(m, i), FRAC_PI_2 / m as f64, 7))
+            .collect();
+        assert!(noise.iter().any(|&n| n != 0.0));
+        let bits = |levels: &[f64]| levels.iter().map(|l| l.to_bits()).collect::<Vec<_>>();
+        for branching in [0.0, -1.0] {
+            let routed = route_noise(&grid, &levels, &noise, branching);
+            assert_eq!(bits(&routed), bits(&levels));
+        }
+        assert_ne!(route_noise(&grid, &levels, &noise, 0.5), levels);
     }
 
     #[test]

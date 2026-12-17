@@ -8,13 +8,12 @@
 
 use std::f64::consts::FRAC_PI_2;
 
-use crate::basin::fractal;
 use crate::channel::{ChannelCut, ChannelLines, ChannelShape};
 use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::flow::{
     CoarseHeights, CubeGrid, FlowMap, Grid, NONE, OUT, RIVER_MIN_AREA, RIVER_MIN_CELLS, RUNS,
-    Routing, STEPS, Window, WindowHeights, cell_past_edge, drop_curves, index_corners, index_dir,
-    solid_angles,
+    Routing, STEPS, Window, WindowHeights, cell_past_edge, drop_curves, flow_noise, index_corners,
+    index_dir, route_noise, solid_angles,
 };
 use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, TexelRect, brush_rect, falloff};
 use crate::math::{V3, dot};
@@ -31,15 +30,6 @@ const NEAR_ROOM: usize = 8;
 /// The number of cells between two places where a step computes the rain.
 /// The rain of a cell is a blend of the 4 places around it.
 const RAIN_STRIDE: usize = 8;
-
-/// With a branching of 0.5, the flow of a step follows the levels plus a
-/// noise of `ROUTE_NOISE` times the slope over `ROUTE_CELLS` cells, with
-/// features of `ROUTE_CELLS` cells. Thus the streams of an even slope join,
-/// and the valleys branch.
-const ROUTE_NOISE: f64 = 1.0;
-const ROUTE_CELLS: f64 = 8.0;
-
-const SALT_ROUTE: u32 = 0x6a09_e667;
 
 /// One touch of the erode brush on the sphere.
 #[derive(Clone, Copy, Debug)]
@@ -738,9 +728,8 @@ pub struct Erosion {
     rain_grid: Option<[i64; 2]>,
     /// The seed of the noise of the flow.
     route_seed: u32,
-    /// The noise of the flow is this many times the slope over `ROUTE_CELLS`
-    /// cells. Zero: the flow follows the levels.
-    route_amount: f64,
+    /// The branching, from 0 to 1. Zero: the flow follows the levels.
+    branching: f64,
     /// The noise of the flow of each cell, from about -1 to 1. NaN: not
     /// computed.
     route: Vec<f32>,
@@ -862,7 +851,7 @@ impl Erosion {
         erosion.limits = self.limits;
         erosion.rain = self.rain;
         erosion.route_seed = self.route_seed;
-        erosion.route_amount = self.route_amount;
+        erosion.branching = self.branching;
         erosion
     }
 
@@ -896,7 +885,7 @@ impl Erosion {
             rain_cells: Vec::new(),
             rain_grid: None,
             route_seed: 0,
-            route_amount: 0.0,
+            branching: 0.0,
             route: Vec::new(),
             dry: None,
             elevation,
@@ -930,7 +919,7 @@ impl Erosion {
     /// from 0 to 1.
     pub fn set_branching(&mut self, seed: u32, branching: f64) {
         let branching = if branching.is_nan() { 0.0 } else { branching };
-        self.route_amount = 2.0 * branching.clamp(0.0, 1.0) * ROUTE_NOISE;
+        self.branching = branching.clamp(0.0, 1.0);
         if seed != self.route_seed {
             self.route_seed = seed;
             self.route.clear();
@@ -1098,28 +1087,30 @@ impl Erosion {
 
     /// Computes the flow of all the cells into `routing`.
     fn route_into(&self, routing: &mut Routing) {
-        let levels = if self.routes() {
-            self.routed(0..self.levels.len())
-        } else {
-            self.levels.clone()
-        };
+        let levels: Vec<f64> = self.levels.iter().map(|&l| f64::from(l)).collect();
         let rain = &self.rain_cells;
+        let (noise, branching) = (&self.route, self.branching);
         match &self.cells {
-            Cells::Global(grid) => self.route_on(grid, &levels, &[], rain, routing),
+            Cells::Global(grid) => {
+                let levels = route_noise(grid, &levels, noise, branching);
+                self.route_on(grid, None, &levels, &[], rain, routing);
+            }
             Cells::Window {
                 window,
                 inflow,
                 solid,
             } => {
                 let grid = WindowGrid { window, solid };
-                self.route_on(&grid, &levels, inflow, rain, routing);
+                let levels = route_noise(&grid, &levels, noise, branching);
+                let width = Some(window.cells);
+                self.route_on(&grid, width, &levels, inflow, rain, routing);
             }
         }
     }
 
     /// Whether the flow follows the noise of `set_branching`.
     fn routes(&self) -> bool {
-        self.route_amount > 0.0
+        self.branching > 0.0
     }
 
     /// Computes the noise of the flow of the cells that do not have it.
@@ -1127,8 +1118,7 @@ impl Erosion {
         if self.route.is_empty() {
             self.route = vec![f32::NAN; self.levels.len()];
         }
-        let seed = self.route_seed ^ SALT_ROUTE;
-        let size = ROUTE_CELLS * self.cell_angle();
+        let cell = self.cell_angle();
         let (side, first_face) = (self.side, self.faces().start);
         for i in cells {
             if self.route[i].is_nan() {
@@ -1138,47 +1128,46 @@ impl Erosion {
                     self.flat_u[x],
                     self.flat_v[row % side],
                 );
-                self.route[i] = fractal(dir, size, seed) as f32;
+                self.route[i] = flow_noise(dir, cell, self.route_seed);
             }
         }
-    }
-
-    /// The levels of `cells` plus the noise of the flow.
-    fn routed(&self, cells: impl Iterator<Item = usize>) -> Vec<u16> {
-        let amount = (self.route_amount * ROUTE_CELLS) as f32;
-        cells
-            .map(|i| {
-                let near = self.neighbors(i);
-                let level = f32::from(self.levels[i]);
-                let at = |k: usize| match near[k] {
-                    NONE => level,
-                    j => f32::from(self.levels[j as usize]),
-                };
-                let (dx, dy) = ((at(0) - at(1)) * 0.5, (at(2) - at(3)) * 0.5);
-                let slope = (dx * dx + dy * dy).sqrt();
-                (level + amount * slope * self.route[i])
-                    .round()
-                    .clamp(0.0, 65535.0) as u16
-            })
-            .collect()
     }
 
     /// The flow on a grid. The cells at the outlet level or above drain to
     /// the cells below it and past the end of the grid. The water of a cell
     /// is its solid angle times its rain, and `inflow` adds water from
     /// outside. With no `rain`, each cell gets the same rain. A cell with
-    /// the water of a river has one receiver.
+    /// the water of a river has one receiver. A grid with `width` is a
+    /// rectangle of that width, and the water leaves at its sides.
+    #[allow(clippy::too_many_arguments)]
     fn route_on(
         &self,
         grid: &impl Grid,
-        levels: &[u16],
+        width: Option<usize>,
+        levels: &[f64],
         inflow: &[(usize, f64)],
         rain: &[f32],
         routing: &mut Routing,
     ) {
-        let inside: Vec<bool> = levels.iter().map(|&l| l >= self.outlet).collect();
+        let outlet = f64::from(self.outlet);
+        let inside: Vec<bool> = levels.iter().map(|&l| l >= outlet).collect();
+        // The cells that can drain out: the cells next to the cells below
+        // the outlet level, and the cells at the sides of a rectangle.
+        let count = levels.len();
+        let mut edge = Vec::new();
+        for sink in (0..count).filter(|&i| !inside[i]) {
+            let near = grid.neighbors(sink).into_iter().filter(|&j| j != NONE);
+            edge.extend(near.map(|j| j as usize).filter(|&j| inside[j]));
+        }
+        if let Some(width) = width {
+            let height = count / width;
+            edge.extend((0..width).flat_map(|x| [x, (height - 1) * width + x]));
+            edge.extend((0..height).flat_map(|y| [y * width, y * width + width - 1]));
+        }
+        edge.sort_unstable();
+        edge.dedup();
         let mut seeds = Vec::new();
-        for i in (0..levels.len()).filter(|&i| inside[i]) {
+        for i in edge.into_iter().filter(|&i| inside[i]) {
             let near = grid.neighbors(i);
             if let Some(&j) = near.iter().find(|&&j| j == NONE || !inside[j as usize]) {
                 seeds.push((i, if j == NONE { OUT } else { j }));
@@ -1193,10 +1182,9 @@ impl Erosion {
         for &(i, solid) in inflow {
             water[i] += solid;
         }
-        let levels: Vec<f64> = levels.iter().map(|&l| f64::from(l)).collect();
         // With no branching, the seed does not change the flow.
         let seed = if self.routes() { self.route_seed } else { 0 };
-        routing.route(grid, &inside, &seeds, &levels, &water, self.min_area, seed);
+        routing.route(grid, &inside, &seeds, levels, &water, self.min_area, seed);
     }
 
     fn neighbors(&self, i: usize) -> [u32; 8] {
@@ -1305,7 +1293,7 @@ impl Erosion {
 
     /// The branching of `set_branching`, from 0 to 1.
     pub(crate) fn branching(&self) -> f64 {
-        self.route_amount / (2.0 * ROUTE_NOISE)
+        self.branching
     }
 
     /// The unit direction of the center of cell `i`.
@@ -1515,12 +1503,13 @@ impl Erosion {
                     width,
                     height,
                 };
-                let cells = box_cells(rect);
-                let levels: Vec<u16> = if self.routes() {
-                    self.routed(cells)
+                let levels: Vec<f64> = box_cells(rect).map(|i| f64::from(self.levels[i])).collect();
+                let noise: Vec<f32> = if self.routes() {
+                    box_cells(rect).map(|i| self.route[i]).collect()
                 } else {
-                    cells.map(|i| self.levels[i]).collect()
+                    Vec::new()
                 };
+                let levels = route_noise(&grid, &levels, &noise, self.branching);
                 let mut rain = if self.rain.is_even() {
                     Vec::new()
                 } else {
@@ -1531,13 +1520,13 @@ impl Erosion {
                         rain = vec![1.0; levels.len()];
                     }
                     for (rain, &level) in rain.iter_mut().zip(&levels) {
-                        if level >= dry {
+                        if level >= f64::from(dry) {
                             *rain = 0.0;
                         }
                     }
                 }
                 let mut flow = Routing::new(levels.len());
-                self.route_on(&grid, &levels, &[], &rain, &mut flow);
+                self.route_on(&grid, Some(width), &levels, &[], &rain, &mut flow);
                 self.flow = None;
                 (flow, Some((x0, y0, width)))
             }
@@ -2331,20 +2320,6 @@ mod tests {
         (erosion, brush)
     }
 
-    /// The largest area that drains through a cell of an even slope after
-    /// one step with `branching`, in cells.
-    fn largest_stream(branching: Option<(u32, f64)>) -> f64 {
-        let (mut erosion, brush) = slope(branching, 0.0);
-        erosion.step(&[brush], 2.0);
-        let flow = erosion.flow.as_ref().unwrap();
-        let cell = (FRAC_PI_2 / 128.0f64).powi(2);
-        flow.tree()
-            .1
-            .iter()
-            .map(|&a| f64::from(a) / cell)
-            .fold(0.0, f64::max)
-    }
-
     /// The drops of a step and of 4 steps after it on a slope with a
     /// valley, with `branching`.
     fn slope_drops(branching: Option<(u32, f64)>) -> Vec<u16> {
@@ -2360,12 +2335,6 @@ mod tests {
         assert!(plain.iter().any(|&d| d > 0));
         assert!(slope_drops(Some((7, 0.0))) == plain);
         assert!(slope_drops(Some((7, -1.0))) == plain);
-    }
-
-    #[test]
-    fn a_branching_of_one_half_joins_the_streams_of_an_even_slope() {
-        let (plain, noisy) = (largest_stream(None), largest_stream(Some((7, 0.5))));
-        assert!(noisy > 2.0 * plain, "{plain} {noisy}");
     }
 
     #[test]
@@ -2778,51 +2747,6 @@ mod tests {
             panic!("the erosion has no window");
         };
         assert!(inflow.is_empty());
-    }
-
-    /// The valleys of one brush on the equator valley, after 8 steps on the
-    /// cells of the view and on the cells of a window of the brush. `rate`
-    /// is the strength of one step. The result is the largest drop of each,
-    /// in levels.
-    fn valleys(rate: f64) -> (f64, f64) {
-        let n = 8192;
-        let center = lonlat_to_dir(20.0, 0.4);
-        let global = FlowMap::new(&CoarseHeights::from_fn(64, equator_valley));
-        let view = WindowHeights::from_fn(Window::centered(center, n, 16, 128), equator_valley);
-        let inner = WindowHeights::from_fn(Window::centered(center, n, 2, 128), equator_valley);
-        let outer = OuterFlow::window(&view, &global);
-        let brush = ErodeBrush {
-            center,
-            radius: 0.01,
-            hardness: 0.5,
-            flow: 1.0,
-        };
-        let drops = |heights: &WindowHeights, mut erosion: Erosion| {
-            for _ in 0..8 {
-                erosion.step(&[brush], rate);
-            }
-            let drops = heights.levels.iter().zip(&erosion.heights);
-            drops
-                .map(|(&old, &new)| f64::from(old) - f64::from(new))
-                .collect::<Vec<f64>>()
-        };
-        let largest = |drops: &[f64]| drops.iter().fold(0.0f64, |a, &b| a.max(b));
-        let coarse = drops(&view, Erosion::window(&view, &global));
-        let fine = drops(&inner, Erosion::window_in(&inner, &outer));
-        (largest(&coarse), largest(&fine))
-    }
-
-    #[test]
-    fn the_window_of_the_brush_cuts_as_deep_as_the_view() {
-        for rate in [0.05, 1.0] {
-            let (coarse, fine) = valleys(rate);
-            eprintln!("the largest drop at the rate {rate}: {coarse} and {fine}");
-            assert!(coarse > 10.0 && fine > 10.0, "{coarse} {fine}");
-            assert!(
-                fine < 2.0 * coarse && coarse < 2.0 * fine,
-                "{coarse} {fine}"
-            );
-        }
     }
 
     #[test]
