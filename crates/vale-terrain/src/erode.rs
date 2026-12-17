@@ -1593,7 +1593,7 @@ mod tests {
     use super::*;
     use crate::cube::Elevation;
     use crate::flow::tests::{OCEAN, equator_valley, from_cells, lumpy};
-    use crate::flow::{FLOW_SIZE, cell_at, cell_dir, sea};
+    use crate::flow::{FLOW_SIZE, WINDOW_CELLS, cell_at, cell_dir, sea};
     use crate::heightmap::{Heightmap, Mode, Stamp};
     use crate::math::{angle, lonlat_to_dir, normalize};
 
@@ -2937,6 +2937,58 @@ mod tests {
             );
         }
         assert!(erosion.stale);
+    }
+
+    /// Run with `--release --ignored --nocapture` for the time of a step of
+    /// the global map and of 4 steps of the window of a brush, at the sizes
+    /// of the app.
+    #[test]
+    #[ignore]
+    fn manual_erode_step_time() {
+        let n = 8192;
+        let global = CoarseHeights::from_fn(FLOW_SIZE, lumpy);
+        let land = Elevation::default().level(500.0);
+        let center = (0..72)
+            .map(|k| lonlat_to_dir(5.0 * k as f64, 0.0))
+            .find(|&d| lumpy(d) > land)
+            .expect("land on the equator");
+        let brush = |radius: f64| ErodeBrush {
+            center,
+            radius,
+            hardness: 0.5,
+            flow: 1.0,
+        };
+
+        let mut erosion = Erosion::global(&global, n);
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let step = erosion.step(&[brush(0.05)], 1.0);
+            let lowered = step.drops().iter().filter(|&&drop| drop > 0).count();
+            eprintln!(
+                "global: lowered cells {lowered}, step {:?}",
+                start.elapsed()
+            );
+        }
+
+        let radius = 20.0 * std::f64::consts::FRAC_PI_2 / n as f64;
+        let view = WindowHeights::from_fn(Window::centered(center, n, 4, WINDOW_CELLS), lumpy);
+        let heights = WindowHeights::from_fn(Window::centered(center, n, 1, WINDOW_CELLS), lumpy);
+        let flow = FlowMap::new(&global);
+        let start = std::time::Instant::now();
+        let outer = OuterFlow::window(&view, &flow);
+        eprintln!("window: the flow of the view {:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        let mut erosion = Erosion::window_in(&heights, &outer);
+        eprintln!("window: the erosion of the window {:?}", start.elapsed());
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let step = erosion.steps(&[brush(radius)], 1.0, 4);
+            let lowered = step.drops().iter().filter(|&&drop| drop > 0).count();
+            eprintln!(
+                "window: lowered cells {lowered}, 4 steps {:?}",
+                start.elapsed()
+            );
+        }
     }
 
     const WEST_WIND: Rain = Rain {
