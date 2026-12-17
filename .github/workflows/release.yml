@@ -37,11 +37,18 @@ jobs:
       GH_REPO: ${{ github.repository }}
       PART: ${{ inputs.part }}
     steps:
-      - name: Make sure that the run is on main
-        if: github.ref != 'refs/heads/main'
+      - name: Make sure that the run is on main and has the deploy key
+        env:
+          HAS_KEY: ${{ secrets.RELEASE_DEPLOY_KEY != '' }}
         run: |
-          echo "::error::Start the release on main."
-          exit 1
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Start the release on main."
+            exit 1
+          fi
+          if [ "$HAS_KEY" != true ]; then
+            echo "::error::The secret RELEASE_DEPLOY_KEY is not set."
+            exit 1
+          fi
 
       - uses: actions/checkout@v4
         with:
