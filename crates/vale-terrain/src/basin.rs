@@ -25,11 +25,12 @@
 use std::collections::BinaryHeap;
 use std::f64::consts::{FRAC_PI_2, SQRT_2};
 
-use crate::basin_evolve::{Area, Evolution, evolve};
+use crate::basin_evolve::{Area, Evolution, evolve, route_branching};
 use crate::channel::{ChannelCurve, ChannelCut, ChannelLines, ChannelShape, channel_size};
 use crate::erode::Erosion;
 use crate::flow::{
-    CoarseHeights, Grid, Low, NONE, OUT, Routing, WINDOW_CELLS, Window, WindowHeights, level_curves,
+    CoarseHeights, Grid, Low, NONE, OUT, Routing, WINDOW_CELLS, Window, WindowHeights, flow_noise,
+    level_curves,
 };
 use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, hash, noise3};
 use crate::line::StrokeLine;
@@ -281,6 +282,9 @@ pub struct BasinSpec {
     /// upstream settles. The sediment fills the low parts of the valleys and
     /// the lowlands where the valleys end.
     pub deposition: f64,
+    /// The branching of the valleys, from 0 to 1. More branching gives
+    /// streams that join and valleys that branch.
+    pub branching: f64,
     /// Whether the basin can raise the ground. If not, it only cuts the old
     /// ground.
     pub uplift: bool,
@@ -421,6 +425,11 @@ fn clamp_spec(spec: BasinSpec) -> BasinSpec {
         lakes: spec.lakes.clamp(0.0, 1.0),
         river_cut: spec.river_cut.clamp(0.0, 1.0),
         deposition: spec.deposition.clamp(0.0, 1.0),
+        branching: if spec.branching.is_nan() {
+            0.0
+        } else {
+            spec.branching.clamp(0.0, 1.0)
+        },
         ..spec
     }
 }
@@ -1022,6 +1031,8 @@ impl Basin<'_> {
             frozen: Vec::new(),
             sea: self.sea,
             seed: self.seed,
+            branching: spec.branching,
+            noise: flow_noises(&window, spec.branching, self.seed),
         };
         let span = ((LOCAL * self.radius / cell).round() as usize).max(1);
 
@@ -1855,6 +1866,19 @@ pub(crate) fn fractal(p: V3, size: f64, seed: u32) -> f64 {
         / 1.75
 }
 
+/// The noise of the flow of each cell of a window, or none with no
+/// branching.
+fn flow_noises(window: &Window, branching: f64, seed: u32) -> Vec<f32> {
+    if branching <= 0.0 {
+        return Vec::new();
+    }
+    let side = window.cells;
+    let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
+    (0..side * side)
+        .map(|i| flow_noise(window.cell_dir(i % side, i / side), cell, seed))
+        .collect()
+}
+
 /// The cells of one level of a basin.
 struct Level {
     window: Window,
@@ -1896,6 +1920,10 @@ struct Level {
     /// The level of the sea.
     sea: f64,
     seed: u32,
+    /// The branching, and the noise of the flow of each cell. The noise is
+    /// empty with no branching.
+    branching: f64,
+    noise: Vec<f32>,
 }
 
 impl Level {
@@ -2075,6 +2103,8 @@ impl Level {
             frozen,
             sea: self.sea,
             seed: self.seed,
+            branching: self.branching,
+            noise: flow_noises(&window, self.branching, self.seed),
         }
     }
 
@@ -2139,6 +2169,8 @@ impl Level {
             sea: self.sea,
             seed: self.seed,
             frozen,
+            branching: self.branching,
+            noise: self.noise.clone(),
         }
     }
 
@@ -2187,9 +2219,25 @@ impl Level {
     fn route_with(&self, channel: f64) -> Routing {
         let mut routing = Routing::new(self.levels.len());
         let water = self.water();
-        let area = self.area();
-        area.route(&mut routing, &self.levels, &water, channel, self.seed);
+        self.route_into(&mut routing, &water, channel);
         routing
+    }
+
+    /// Routes the water on the levels plus the noise of the flow.
+    fn route_into(&self, routing: &mut Routing, water: &[f64], channel: f64) {
+        let area = self.area();
+        let noise = (&self.noise[..], self.branching);
+        let seeds = area.seeds();
+        route_branching(
+            &area,
+            routing,
+            &seeds,
+            &self.levels,
+            noise,
+            water,
+            channel,
+            self.seed,
+        );
     }
 
     /// Runs `steps` steps of uplift, stream-power erosion, deposition, and
@@ -2229,8 +2277,7 @@ impl Level {
             .collect();
         let mut routing = Routing::new(self.levels.len());
         routing.channel_scale = channel_scale.clone();
-        let area = self.area();
-        area.route(&mut routing, &self.levels, &water, channel_water, self.seed);
+        self.route_into(&mut routing, &water, channel_water);
         let mut chi = vec![0.0; self.levels.len()];
         let mut chis = Vec::new();
         let mut frozen = vec![false; self.levels.len()];
@@ -2335,6 +2382,8 @@ impl Level {
             pinned: &pinned,
             rock: Some(&rock),
             channel_scale: Some(&channel_scale),
+            noise: &self.noise,
+            branching: self.branching,
         };
         let area = Area {
             window: &self.window,
@@ -3036,6 +3085,7 @@ mod tests {
             lakes: 0.0,
             river_cut: 1.0,
             deposition: 0.0,
+            branching: 0.0,
             uplift: true,
             rain: Rain::default(),
             channel: ChannelShape::default(),
@@ -3808,6 +3858,33 @@ mod tests {
                 }
             }
             assert!(lower > 0);
+        }
+    }
+
+    #[test]
+    fn equal_branchings_give_equal_texels_and_branching_changes_them() {
+        let map = hills();
+        let cut = |branching: f64| {
+            let spec = BasinSpec {
+                branching,
+                ..spec(2.0, 7)
+            };
+            texel_hash(&basin(&map, &line(spec, -20.0, 20.0, 2.0)))
+        };
+        let half = cut(0.5);
+        assert_eq!(half, cut(0.5));
+        assert_ne!(half, cut(0.0));
+    }
+
+    #[test]
+    fn the_branching_setting_is_from_0_to_1() {
+        for (set, want) in [(-1.0, 0.0), (0.4, 0.4), (2.0, 1.0), (f64::NAN, 0.0)] {
+            let spec = BasinSpec {
+                branching: set,
+                ..spec(2.0, 7)
+            };
+            let line = BasinLine::new(spec, &[], 512);
+            assert_eq!(line.spec().branching, want);
         }
     }
 

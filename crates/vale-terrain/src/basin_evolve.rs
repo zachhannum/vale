@@ -12,7 +12,7 @@
 //! Decaudin, and Hu 2007).
 
 use crate::basin::AREA_EXPONENT;
-use crate::flow::{Grid, NONE, OUT, Routing, SIDES, Window, valley_reach};
+use crate::flow::{Grid, NONE, OUT, Routing, SIDES, Window, route_noise, valley_reach};
 
 /// A cell is in a lake if the filled level is above its level by more than
 /// this part of the relief.
@@ -48,6 +48,7 @@ impl Area<'_> {
 
     /// Routes the water of the area over `levels`, as `Routing::route`
     /// does.
+    #[cfg(test)]
     pub(crate) fn route(
         &self,
         routing: &mut Routing,
@@ -66,6 +67,39 @@ impl Area<'_> {
             channel_water,
             seed,
         );
+    }
+}
+
+/// Routes the water of `area` from `seeds` over `levels` plus the noise of
+/// the flow of `branching`, as `Routing::route` does. Each filled level keeps
+/// its depth above the noisy level, on `levels`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn route_branching(
+    area: &Area,
+    routing: &mut Routing,
+    seeds: &[(usize, u32)],
+    levels: &[f64],
+    (noise, branching): (&[f32], f64),
+    water: &[f64],
+    channel_water: f64,
+    seed: u32,
+) {
+    if branching <= 0.0 {
+        routing.route(area, area.inside, seeds, levels, water, channel_water, seed);
+        return;
+    }
+    let routed = route_noise(area, levels, noise, branching);
+    routing.route(
+        area,
+        area.inside,
+        seeds,
+        &routed,
+        water,
+        channel_water,
+        seed,
+    );
+    for (i, filled) in routing.filled.iter_mut().enumerate() {
+        *filled = *filled - routed[i] + levels[i];
     }
 }
 
@@ -122,6 +156,10 @@ pub(crate) struct Evolution<'a> {
     pub(crate) rock: Option<&'a [f64]>,
     /// A factor of the channel water of each cell, or none.
     pub(crate) channel_scale: Option<&'a [f64]>,
+    /// The noise of the flow of each cell, and the branching from 0 to 1.
+    /// The water follows the levels plus the noise.
+    pub(crate) noise: &'a [f32],
+    pub(crate) branching: f64,
 }
 
 /// Runs the steps of the evolution on the inside cells of `levels`. The
@@ -165,7 +203,17 @@ pub(crate) fn evolve(
             return None;
         }
         let (water, channel) = (run.water, run.channel_water);
-        routing.route(area, area.inside, &seeds, levels, water, channel, run.seed);
+        let noise = (run.noise, run.branching);
+        route_branching(
+            area,
+            &mut routing,
+            &seeds,
+            levels,
+            noise,
+            water,
+            channel,
+            run.seed,
+        );
         let (low, high) = free.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &i| {
             (lo.min(levels[i]), hi.max(levels[i]))
         });
@@ -664,6 +712,8 @@ mod tests {
                 pinned: &[],
                 rock: None,
                 channel_scale: None,
+                noise: &[],
+                branching: 0.0,
             }
         }
     }
