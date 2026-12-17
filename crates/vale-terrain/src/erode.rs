@@ -59,6 +59,9 @@ pub enum ErodeGrid {
 pub struct ErodeStep {
     grid: ErodeGrid,
     drops: Vec<u16>,
+    /// The number of levels that each cell goes up, in the order of `drops`.
+    /// Empty if no cell goes up.
+    rises: Vec<u16>,
     rects: [Option<TexelRect>; FACES],
     limits: Limits,
     /// With `lines`, the drops of the cells away from the rivers. A river
@@ -84,6 +87,20 @@ impl ErodeStep {
     /// order of `CoarseHeights` or of `WindowHeights`.
     pub fn drops(&self) -> &[u16] {
         &self.drops
+    }
+
+    /// The number of levels that each cell goes up, in the order of `drops`.
+    /// Empty if no cell goes up.
+    pub fn rises(&self) -> &[u16] {
+        &self.rises
+    }
+
+    /// The step with the rises `rises`, in the order of `drops`. The texels
+    /// that the step can change stay the same.
+    pub fn with_rises(mut self, rises: Vec<u16>) -> ErodeStep {
+        assert_eq!(rises.len(), self.drops.len(), "the number of cells");
+        self.rises = rises;
+        self
     }
 
     /// The texels of each face that the step can change: the circle of each
@@ -113,14 +130,15 @@ impl ErodeStep {
         self.channel
     }
 
-    /// Whether no cell goes down.
+    /// Whether no cell changes.
     pub fn is_empty(&self) -> bool {
         self.rects.iter().all(Option::is_none)
     }
 
-    /// Adds the drops of `other` to the drops of this step. The sum of two
-    /// drops stops at the largest level. Returns `false` and changes nothing
-    /// if the two steps have different cells or if a step has channels.
+    /// Adds the drops and the rises of `other` to those of this step, and
+    /// nets them in each cell. The sum of two drops or two rises stops at the
+    /// largest level. Returns `false` and changes nothing if the two steps
+    /// have different cells or if a step has channels.
     pub fn merge(&mut self, other: &ErodeStep) -> bool {
         if self.grid != other.grid || self.lines.is_some() || other.lines.is_some() {
             return false;
@@ -128,6 +146,13 @@ impl ErodeStep {
         for (drop, add) in self.drops.iter_mut().zip(&other.drops) {
             *drop = drop.saturating_add(*add);
         }
+        if !other.rises.is_empty() {
+            self.rises.resize(self.drops.len(), 0);
+            for (rise, add) in self.rises.iter_mut().zip(&other.rises) {
+                *rise = rise.saturating_add(*add);
+            }
+        }
+        self.net();
         for (rect, add) in self.rects.iter_mut().zip(other.rects) {
             *rect = match (*rect, add) {
                 (Some(a), Some(b)) => Some(a.union(b)),
@@ -137,7 +162,21 @@ impl ErodeStep {
         true
     }
 
-    /// The step on the cells of the window `whole` with the drops of `parts`.
+    /// Takes the smaller of the drop and the rise of each cell from both.
+    /// Empties `rises` if no cell goes up.
+    fn net(&mut self) {
+        for (drop, rise) in self.drops.iter_mut().zip(&mut self.rises) {
+            let both = (*drop).min(*rise);
+            *drop -= both;
+            *rise -= both;
+        }
+        if self.rises.iter().all(|&rise| rise == 0) {
+            self.rises = Vec::new();
+        }
+    }
+
+    /// The step on the cells of the window `whole` with the drops and the
+    /// rises of `parts`.
     /// Each part is a step on a window of the cells of `whole`, and no two
     /// parts have a cell in common. A cell of no part has no drop. With no
     /// parts, the step has `limits` and `channel`.
@@ -148,6 +187,10 @@ impl ErodeStep {
         channel: ChannelShape,
     ) -> ErodeStep {
         let mut drops = vec![0; whole.cells * whole.cells];
+        let mut rises = Vec::new();
+        if parts.iter().any(|part| !part.rises.is_empty()) {
+            rises = vec![0; drops.len()];
+        }
         let mut rects = [None; FACES];
         for part in parts {
             let ErodeGrid::Window(window) = part.grid else {
@@ -164,6 +207,10 @@ impl ErodeStep {
                 let start = (y + row) * whole.cells + x;
                 drops[start..start + window.cells].copy_from_slice(drop);
             }
+            for (row, rise) in part.rises.chunks_exact(window.cells).enumerate() {
+                let start = (y + row) * whole.cells + x;
+                rises[start..start + window.cells].copy_from_slice(rise);
+            }
             for (rect, add) in rects.iter_mut().zip(part.rects) {
                 *rect = match (*rect, add) {
                     (Some(a), Some(b)) => Some(TexelRect::union(a, b)),
@@ -175,6 +222,7 @@ impl ErodeStep {
         ErodeStep {
             grid: ErodeGrid::Window(whole),
             drops,
+            rises,
             rects,
             limits: first.map_or(limits, |p| p.limits),
             hill: Vec::new(),
@@ -183,12 +231,12 @@ impl ErodeStep {
         }
     }
 
-    /// The drop of a cell. `x` and `y` can be one cell past the end of the
-    /// grid. Past a face edge of the global grid, the cell is the nearest
-    /// cell of the face that is there. A cell past the side of a window has
-    /// no drop.
-    pub(crate) fn cell_drop(&self, face: usize, x: i64, y: i64) -> u16 {
-        match self.grid {
+    /// The drop and the rise of a cell. `x` and `y` can be one cell past the
+    /// end of the grid. Past a face edge of the global grid, the cell is the
+    /// nearest cell of the face that is there. A cell past the side of a
+    /// window does not change.
+    pub(crate) fn cell_change(&self, face: usize, x: i64, y: i64) -> (u16, u16) {
+        let i = match self.grid {
             ErodeGrid::Global { size } => {
                 let m = size as i64;
                 let (face, x, y) = if x >= 0 && y >= 0 && x < m && y < m {
@@ -196,16 +244,18 @@ impl ErodeStep {
                 } else {
                     cell_past_edge(size, face, x, y)
                 };
-                self.hill()[(face * size + y) * size + x]
+                let i = (face * size + y) * size + x;
+                return (self.hill()[i], self.rises.get(i).copied().unwrap_or(0));
             }
             ErodeGrid::Window(window) => {
                 let cells = window.cells as i64;
                 if x < 0 || y < 0 || x >= cells || y >= cells {
-                    return 0;
+                    return (0, 0);
                 }
-                self.drops[y as usize * window.cells + x as usize]
+                y as usize * window.cells + x as usize
             }
-        }
+        };
+        (self.drops[i], self.rises.get(i).copied().unwrap_or(0))
     }
 
     /// The place of a texel on the cell grid, in cells. The center of the
@@ -232,17 +282,17 @@ impl ErodeStep {
         }
     }
 
-    /// The drop at a texel, in levels. If a cell is one texel wide, the drop
-    /// is that of the 4 cells around the texel, in the ratio of its distances
-    /// to their centers. If a cell is wider, the drop is a smooth blend of
-    /// the 9 cells around the texel, with the weights of a quadratic
+    /// The drop and the rise at a texel, in levels. If a cell is one texel
+    /// wide, each is that of the 4 cells around the texel, in the ratio of
+    /// its distances to their centers. If a cell is wider, each is a smooth
+    /// blend of the 9 cells around the texel, with the weights of a quadratic
     /// B-spline. That blend has no edge at a cell and no corner between two
     /// cells, so a channel one cell wide has no row of dots. With `lines`,
     /// the drop is the larger of that blend and the drop of the channels.
-    pub(crate) fn drop_at(&self, n: usize, face: usize, x: usize, y: usize) -> f64 {
-        let blend = self.blend_at(n, face, x, y);
+    pub(crate) fn change_at(&self, n: usize, face: usize, x: usize, y: usize) -> (f64, f64) {
+        let (blend, rise) = self.blend_at(n, face, x, y);
         let Some(lines) = &self.lines else {
-            return blend;
+            return (blend, rise);
         };
         let flat = |x: usize| unwarp((x as f64 + 0.5) / n as f64 * 2.0 - 1.0);
         let p = face_dir(face, flat(x), flat(y));
@@ -255,13 +305,20 @@ impl ErodeStep {
             Some(bin) => lines.channel_drop(bin, p, &cut),
             None => 0.0,
         };
-        blend.max(channel)
+        (blend.max(channel), rise)
     }
 
-    /// The blend of the drops of the cells around a texel.
-    fn blend_at(&self, n: usize, face: usize, x: usize, y: usize) -> f64 {
+    /// The number of levels that a texel goes down: the drop less the rise,
+    /// rounded half up.
+    pub(crate) fn net_at(&self, n: usize, face: usize, x: usize, y: usize) -> f64 {
+        let (drop, rise) = self.change_at(n, face, x, y);
+        (drop - rise + 0.5).floor()
+    }
+
+    /// The blends of the drops and of the rises of the cells around a texel.
+    fn blend_at(&self, n: usize, face: usize, x: usize, y: usize) -> (f64, f64) {
         let Some((u, v)) = self.place(n, face, x, y) else {
-            return 0.0;
+            return (0.0, 0.0);
         };
         let wide = match self.grid {
             ErodeGrid::Global { size } => size < n,
@@ -270,11 +327,15 @@ impl ErodeStep {
         if !wide {
             let (i, j) = (u.floor(), v.floor());
             let (tu, tv) = (u - i, v - j);
-            let cell =
-                |du: i64, dv: i64| f64::from(self.cell_drop(face, i as i64 + du, j as i64 + dv));
-            let top = cell(0, 0) * (1.0 - tu) + cell(1, 0) * tu;
-            let bottom = cell(0, 1) * (1.0 - tu) + cell(1, 1) * tu;
-            return top * (1.0 - tv) + bottom * tv;
+            let cell = |du: i64, dv: i64| self.cell_change(face, i as i64 + du, j as i64 + dv);
+            let (c00, c10, c01, c11) = (cell(0, 0), cell(1, 0), cell(0, 1), cell(1, 1));
+            let blend = |of: fn((u16, u16)) -> u16| {
+                let at = |c| f64::from(of(c));
+                let top = at(c00) * (1.0 - tu) + at(c10) * tu;
+                let bottom = at(c01) * (1.0 - tu) + at(c11) * tu;
+                top * (1.0 - tv) + bottom * tv
+            };
+            return (blend(|c| c.0), blend(|c| c.1));
         }
         let (i, j) = ((u + 0.5).floor(), (v + 0.5).floor());
         let weights = |t: f64| {
@@ -285,14 +346,16 @@ impl ErodeStep {
             ]
         };
         let (wu, wv) = (weights(u - i), weights(v - j));
-        let mut drop = 0.0;
+        let (mut drop, mut rise) = (0.0, 0.0);
         for (dv, wv) in wv.into_iter().enumerate() {
             for (du, wu) in wu.into_iter().enumerate() {
-                let cell = self.cell_drop(face, i as i64 + du as i64 - 1, j as i64 + dv as i64 - 1);
-                drop += wu * wv * f64::from(cell);
+                let (d, r) =
+                    self.cell_change(face, i as i64 + du as i64 - 1, j as i64 + dv as i64 - 1);
+                drop += wu * wv * f64::from(d);
+                rise += wu * wv * f64::from(r);
             }
         }
-        drop
+        (drop, rise)
     }
 }
 
@@ -1368,6 +1431,7 @@ impl Erosion {
         ErodeStep {
             grid: self.grid(),
             drops,
+            rises: Vec::new(),
             rects: self.rects(brushes, &vec![true; brushes.len()]),
             limits: self.limits,
             hill: Vec::new(),
@@ -1462,6 +1526,7 @@ impl Erosion {
         let mut step = ErodeStep {
             grid: self.grid(),
             drops: vec![0; self.heights.len()],
+            rises: Vec::new(),
             rects: [None; FACES],
             limits: self.limits,
             hill: Vec::new(),
@@ -1616,7 +1681,8 @@ impl Erosion {
     }
 
     /// Lowers the cells under the brushes `count` times. The strengths of
-    /// the steps add up to `rate`. The result has the sum of the drops. Each
+    /// the steps add up to `rate`. The result has the sums of the drops and
+    /// of the rises, netted in each cell. Each
     /// step computes the flow again, so the valleys of one step collect the
     /// water of the next step. In a window, the flow is that of the cells
     /// near the brushes only.
@@ -1628,6 +1694,12 @@ impl Erosion {
             for (sum, drop) in sum.drops.iter_mut().zip(&step.drops) {
                 *sum += drop;
             }
+            if !step.rises.is_empty() {
+                sum.rises.resize(sum.drops.len(), 0);
+                for (sum, rise) in sum.rises.iter_mut().zip(&step.rises) {
+                    *sum += rise;
+                }
+            }
             for (sum, rect) in sum.rects.iter_mut().zip(step.rects) {
                 *sum = match (*sum, rect) {
                     (Some(a), Some(b)) => Some(a.union(b)),
@@ -1635,6 +1707,7 @@ impl Erosion {
                 };
             }
         }
+        sum.net();
         self.add_channels(&mut sum);
         sum
     }
@@ -2002,6 +2075,7 @@ mod tests {
         ErodeStep {
             grid: ErodeGrid::Global { size: m },
             drops: drops.collect(),
+            rises: Vec::new(),
             rects: [Some(all); FACES],
             limits: Limits::default(),
             hill: Vec::new(),
@@ -2057,6 +2131,35 @@ mod tests {
     }
 
     #[test]
+    fn a_step_with_rises_raises_the_texels() {
+        let (m, n) = (16, 64);
+        let rise = |drop: u16, rise: u16| {
+            let cells = FACES * m * m;
+            step_of(m, n, |_, _| drop).with_rises(vec![rise; cells])
+        };
+        let mut map = Heightmap::new(n, 1000);
+        assert_eq!(map.erode(&rise(0, 300)), FACES * n * n);
+        assert!(texels(&map).iter().all(|&level| level == 1300));
+        // The rise and the drop of a cell net.
+        assert_eq!(map.erode(&rise(100, 300)), FACES * n * n);
+        assert!(texels(&map).iter().all(|&level| level == 1500));
+        assert_eq!(map.erode(&rise(300, 300)), 0);
+        // A texel stops at the ceiling of the step and at the top level.
+        let ceiling = Limits {
+            floor: 0,
+            ceiling: 1600,
+        };
+        let mut capped = rise(0, 300);
+        capped.limits = ceiling;
+        assert_eq!(map.erode(&capped), FACES * n * n);
+        assert!(texels(&map).iter().all(|&level| level == 1600));
+        assert_eq!(map.erode(&capped), 0);
+        let mut high = Heightmap::new(n, 65_000);
+        assert_eq!(high.erode(&rise(0, 1000)), FACES * n * n);
+        assert!(texels(&high).iter().all(|&level| level == 65_535));
+    }
+
+    #[test]
     fn the_drop_of_the_texels_has_no_cell_step() {
         let (m, n) = (16, 256);
         // The drops of two neighbor cells are far apart.
@@ -2083,7 +2186,7 @@ mod tests {
         assert!(most <= limit && most > 0.5 * limit, "{most} {limit}");
         // The texel at a cell center has the drop of the cell.
         assert_eq!(
-            step.drop_at(m, 2, 2, 4),
+            step.change_at(m, 2, 2, 4).0,
             f64::from(step.drops()[(2 * m + 4) * m + 2])
         );
     }
@@ -2095,8 +2198,8 @@ mod tests {
         // The least and the most drop on the texels of the diagonal of face
         // 0, between the centers of cells 3 and 12.
         let range = |step: &ErodeStep| {
-            let on =
-                (3 * width + width / 2..12 * width + width / 2).map(|x| step.drop_at(n, 0, x, x));
+            let on = (3 * width + width / 2..12 * width + width / 2)
+                .map(|x| step.change_at(n, 0, x, x).0);
             on.fold((f64::MAX, f64::MIN), |(least, most), drop| {
                 (least.min(drop), most.max(drop))
             })
@@ -2116,7 +2219,7 @@ mod tests {
         for step in [&channel, &ridge] {
             for y in width..n - width {
                 for x in width..n - width - 2 {
-                    let at = |x: usize| step.drop_at(n, 0, x, y);
+                    let at = |x: usize| step.change_at(n, 0, x, y).0;
                     let bend = at(x + 2) - 2.0 * at(x + 1) + at(x);
                     assert!(bend.abs() <= limit, "{x} {y} {bend}");
                 }
@@ -2432,6 +2535,15 @@ mod tests {
                 (x, y) => x.or(y),
             };
             assert_eq!(rect, joined, "face {face}");
+        }
+        // A rise nets with a drop.
+        let rises = (0..sum.drops.len()).map(|i| (i % 3) as u16 * 4).collect();
+        let before = sum.drops.clone();
+        assert!(sum.merge(&step_of(m, n, |_, _| 0).with_rises(rises)));
+        for (i, (&drop, &rise)) in sum.drops().iter().zip(sum.rises()).enumerate() {
+            let net = i32::from(before[i]) - (i % 3) as i32 * 4;
+            assert_eq!(i32::from(drop) - i32::from(rise), net, "cell {i}");
+            assert!(drop == 0 || rise == 0, "cell {i}");
         }
         // Steps of other cells do not merge.
         let other = step_of(2 * m, n, |_, _| 1);

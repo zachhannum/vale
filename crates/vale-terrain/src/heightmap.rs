@@ -1976,11 +1976,11 @@ impl Heightmap {
         (rect.x1 - rect.x0) * (rect.y1 - rect.y0)
     }
 
-    /// Lowers the texels by the drops of one step of the erode brush. A texel
-    /// takes the drops of the 4 cells around it, in the ratio of its
-    /// distances to their centers. The lowest level is 0. A texel does not go
-    /// below the floor of the step, and a texel outside the limits of the
-    /// step stays. Returns the number of texels that changed.
+    /// Changes the texels by the drops and the rises of one step of the erode
+    /// brush, as `ErodeStep::change_at` gives them. The levels stay in 0 to
+    /// 65535. A texel does not go below the floor or above the ceiling of the
+    /// step, and a texel outside the limits of the step stays. Returns the
+    /// number of texels that changed.
     pub fn erode(&mut self, step: &ErodeStep) -> usize {
         let (t, base, n) = (self.tile, self.base, self.n);
         let limits = step.limits();
@@ -1996,16 +1996,14 @@ impl Heightmap {
                     let mut texels = Texels::Shared(tile.as_deref());
                     for y in rect.y0.max(ty * t)..rect.y1.min((ty + 1) * t) {
                         for x in rect.x0.max(tx * t)..rect.x1.min((tx + 1) * t) {
-                            let drop = step.drop_at(n, face, x, y).round();
-                            if drop <= 0.0 {
+                            let drop = step.net_at(n, face, x, y);
+                            if drop == 0.0 {
                                 continue;
                             }
                             let offset = (y - ty * t) * t + (x - tx * t);
-                            let old = texels.get(offset, base);
-                            if !limits.holds(f64::from(old)) {
-                                continue;
-                            }
-                            let new = (f64::from(old) - drop).max(f64::from(limits.floor)) as u16;
+                            let old = f64::from(texels.get(offset, base));
+                            let new = limits.apply(old, (old - drop).clamp(0.0, 65535.0));
+                            let (old, new) = (old as u16, new as u16);
                             if new == old {
                                 continue;
                             }

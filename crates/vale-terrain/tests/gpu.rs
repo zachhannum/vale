@@ -5,14 +5,14 @@ use std::sync::{Arc, OnceLock, mpsc};
 use vale_terrain::math::{V3, add, angle, arc_motion, cross, dot, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
     AbyssalHills, AbyssalStroke, CHANNEL_WIDTHS_KM, ChannelMap, ChannelShape, ChannelWindow,
-    CoarseHeights, Elevation, ErodeBrush, Erosion, FACES, FIELD_WGSL, FLOODPLAINS_KM, FlowMap,
-    GROUP_STAMPS, GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan,
-    Inlet, InletKind, LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin, MarginStroke, Mode,
-    OuterFlow, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine, RangePlan, RangeSpec,
-    Readback, Ridge, RidgeLine, RidgePlan, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke,
-    SeamountStroke, Seamounts, Stamp, StampPlan, TILE_SIZE, TILES_WGSL, TexelRect, Trench,
-    TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights,
-    channel_map, pyramid_layout, tiles_layout, window_channels,
+    CoarseHeights, Elevation, ErodeBrush, ErodeStep, Erosion, FACES, FIELD_WGSL, FLOODPLAINS_KM,
+    FlowMap, GROUP_STAMPS, GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine,
+    HotspotPlan, Inlet, InletKind, LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin,
+    MarginStroke, Mode, OuterFlow, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine,
+    RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan, SEAMOUNT_SLOTS, STAMP_SLOTS,
+    Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan, TILE_SIZE, TILES_WGSL,
+    TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window,
+    WindowHeights, channel_map, pyramid_layout, tiles_layout, window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -2190,11 +2190,22 @@ fn erode_run(
     brushes: &[ErodeBrush],
     steps: usize,
 ) -> (u16, [usize; FACES]) {
+    erode_run_with(cpu, erosion, brushes, steps, |step| step)
+}
+
+/// The same as `erode_run`, with `change` applied to each step.
+fn erode_run_with(
+    cpu: &mut Heightmap,
+    erosion: &mut Erosion,
+    brushes: &[ErodeBrush],
+    steps: usize,
+    change: impl Fn(ErodeStep) -> ErodeStep,
+) -> (u16, [usize; FACES]) {
     let gpu = gpu();
     let map = gpu.copy_of(cpu);
     let before = levels(cpu);
     for _ in 0..steps {
-        let step = erosion.step(brushes, 1.0);
+        let step = change(erosion.step(brushes, 1.0));
         assert!(!step.is_empty());
         let mut enc = gpu.encoder();
         assert!(map.erode(&gpu.queue, &mut enc, &step));
@@ -2302,6 +2313,51 @@ fn gpu_erode_in_a_window_matches_cpu() {
     eprintln!("erode in a window, largest difference: {difference}, {changed:?}");
     assert!(changed[0] > 1000, "{changed:?}");
     assert_eq!(changed.iter().sum::<usize>(), changed[0]);
+    assert!(difference <= TOLERANCE, "{difference}");
+}
+
+/// A step that raises some cells by twice their drop and lowers the others.
+fn with_rises(step: ErodeStep) -> ErodeStep {
+    let rises = (step.drops().iter().enumerate())
+        .map(|(i, &drop)| {
+            if i % 3 == 0 {
+                drop.saturating_mul(2)
+            } else {
+                0
+            }
+        })
+        .collect();
+    step.with_rises(rises)
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_erode_with_rises_matches_cpu() {
+    let mut cpu = window_land();
+    let coarse = CoarseHeights::new(&cpu);
+    let mut erosion = Erosion::global(&coarse, cpu.face_size());
+    let brushes = [erode_brush(41.0, 3.0, 0.1), erode_brush(49.0, 6.0, 0.1)];
+    let before = levels(&cpu);
+    let (difference, changed) = erode_run_with(&mut cpu, &mut erosion, &brushes, 3, with_rises);
+    eprintln!("erode with rises on the global grid, largest difference: {difference}, {changed:?}");
+    let raised = before
+        .iter()
+        .zip(levels(&cpu))
+        .filter(|&(&old, new)| new > old);
+    assert!(raised.count() > 100);
+    assert!(difference <= TOLERANCE, "{difference}");
+
+    let mut cpu = window_land();
+    let mut erosion = window_erosion(&cpu);
+    let before = levels(&cpu);
+    let brushes = [erode_brush(30.0, 3.0, 0.05)];
+    let (difference, changed) = erode_run_with(&mut cpu, &mut erosion, &brushes, 3, with_rises);
+    eprintln!("erode with rises in a window, largest difference: {difference}, {changed:?}");
+    let raised = before
+        .iter()
+        .zip(levels(&cpu))
+        .filter(|&(&old, new)| new > old);
+    assert!(raised.count() > 100);
     assert!(difference <= TOLERANCE, "{difference}");
 }
 
