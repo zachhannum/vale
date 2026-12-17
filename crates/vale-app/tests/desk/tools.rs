@@ -689,3 +689,81 @@ fn the_value_and_the_name_of_a_rail_slider_have_room() {
     assert_eq!(slider.height(), 96.0 + DESK_SLIDER_TEXT);
     crate::screenshot::save(&mut h, "desk-rail-sliders");
 }
+
+/// The places of the texts that the last frame painted.
+fn text_rects(h: &Desk) -> Vec<(String, Rect)> {
+    fn visit(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                let rect = t.galley.rect.translate(t.pos.to_vec2());
+                out.push((t.galley.text().to_owned(), rect));
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        visit(&clipped.shape, &mut out);
+    }
+    out
+}
+
+#[test]
+fn the_value_and_the_name_of_a_pinned_slider_fit_inside_the_rail() {
+    use vale_app::ui::desk::geometry::RAIL;
+    let mut s = state();
+    let id = s.doc.add_layer(vale_store::GeometryKind::Polygon);
+    let height = s.add_height();
+    let mut h = desk_with(s, WINDOW);
+    let polygon = move |s: &mut AppState| {
+        s.select(Some(LayerRef::Vector(id)));
+        s.globe.tool = Tool::Polygon;
+    };
+    let mountains = move |s: &mut AppState| {
+        s.select(Some(LayerRef::Raster(height)));
+        s.globe.tool = Tool::Brush;
+        s.globe.brush.mode = Mode::Mountains;
+    };
+    type Setup<'a> = &'a dyn Fn(&mut AppState);
+    let cases: [(&str, Setup); 2] = [("polygon", &polygon), ("mountains", &mountains)];
+    for (what, set) in cases {
+        set(h.state_mut());
+        for edge in [Edge::Left, Edge::Right] {
+            rail::set_edge(h.state_mut(), edge);
+            h.run_steps(4);
+            let rail = h.state().desk.rail.rect.unwrap();
+            assert_eq!(rail.width(), RAIL, "{what} {edge:?}");
+            let room = rail.shrink(2.0);
+            let texts: Vec<_> = text_rects(&h)
+                .into_iter()
+                .filter(|(_, r)| rail.intersects(*r))
+                .collect();
+            assert!(texts.len() >= 2, "{what} {edge:?}: {texts:?}");
+            for (text, rect) in &texts {
+                assert!(
+                    rect.left() >= room.left() && rect.right() <= room.right(),
+                    "{what} {edge:?}: {text} at {rect:?} in {room:?}"
+                );
+            }
+            let name = format!("desk-rail-text-{what}-{edge:?}").to_lowercase();
+            crate::screenshot::save(&mut h, &name);
+        }
+    }
+    // A name that does not fit ends in "…", and the tooltip of the slider
+    // has the full name.
+    polygon(h.state_mut());
+    rail::set_edge(h.state_mut(), Edge::Left);
+    h.run_steps(4);
+    let texts = painted_texts(&h);
+    let cut = |t: &String| t.starts_with("Smoo") && t.ends_with('…');
+    assert!(texts.iter().any(cut), "{texts:?}");
+    let count = |texts: &[String]| texts.iter().filter(|t| *t == "Smoothing").count();
+    let before = count(&texts);
+    let slider = cell(&h, "Smoothing");
+    h.event(egui::Event::PointerMoved(slider.center()));
+    for _ in 0..30 {
+        h.step();
+    }
+    assert_eq!(count(&painted_texts(&h)), before + 1);
+}
