@@ -170,7 +170,7 @@ The shape of a map frame is a list of rings in millimeters from the top-left cor
 
 QGIS opens the feature tables directly and ignores the extra tables. The extra tables have the prefix `vale_`. Each one has a row in `gpkg_contents` with the data type `vale`, and QGIS lists only the data types that it knows. That gives interchange with no export step. The topography polygons are feature tables, so QGIS reads them too. A raster layer is not a standard table, and the app exports it as an equirectangular GeoTIFF. By default, the image is four times the face size wide and two times the face size tall, and its levels have the value range of the layer. The form "Export layer" sets another region, size, and value range. A smaller image has the mean of the pixels of the full image that each pixel covers. A larger image samples the heightmap at each pixel. A value outside the range of the export gets the nearest end of the range. The samples are the 16-bit levels. The file gives the offset and the scale that turn a level into a value in the unit of the layer. The CRS is the sphere of the world, the same as in the feature tables.
 
-Each feature has a UUID in addition to the integer row ID. The UUID never changes, so overrides and styles survive an edit, a replaced file, or a new projection. The UUID is a text column of the feature table.
+Each feature has a UUID in addition to the integer row ID. The UUID never changes, so overrides and styles survive an edit or a new projection. The UUID is a text column of the feature table.
 
 The world is a row in `gpkg_spatial_ref_sys`: a geographic coordinate system on a sphere of the world radius. Each feature table uses it. Each attribute field is one column. Its type is text, whole number, decimal number, or true or false, and the column type is TEXT, INTEGER, DOUBLE, or BOOLEAN. The default value of a field is the DEFAULT of its column. Each value is null or a value of the type of its field. An imported field with values of more than one type is a text field.
 
@@ -284,10 +284,6 @@ If a full-globe file is not twice as wide as it is tall, the panel shows a warni
 The form of a new raster layer can take its levels from an image file, for each kind of raster layer. The form maps the darkest level and the brightest level of the image to two values in the layer.
 
 An image layer keeps the colors and the transparency of an image file. Each pixel holds red, green, blue, and alpha (the opacity of the pixel), and not a value. An example is a drawing of the plate boundaries that you make in another tool. The source is an equirectangular PNG, TIFF, or flattened PSD file, and the extents are the full globe. A PSD file gives its composite image, which has an alpha channel only if the file has no Background layer and was saved with "Maximize compatibility". Photoshop mixes the transparent parts of the composite with white, and the app removes that white. The app reads the file in strips of 256 rows and writes tiles of 256 pixels, so an image of 16,384 by 8,192 pixels loads with a small amount of memory. The file holds the image at the full size and at each half size, down to a width of 256 pixels. The globe draws the first of those levels that is at most four times the display face size wide, which is 8,192 pixels for a face of 2,048 pixels. An image layer is in the one draw order, and a pixel with an alpha of 0 shows the layers below it. The opacity and the blend mode of the layer apply on top of the alpha of each pixel. An image layer has no color stops and no value range, and you cannot paint on it. If the image has no alpha channel or is not twice as wide as it is tall, the panel shows a warning.
-
-After you edit the file in Photoshop or Illustrator, the command Replace from file on the layer loads the file again. The layer keeps its extents, styles, and overrides, and the app draws all maps again.
-
-Stable identity is the hard part when you replace a vector file. For SVG, the app maps each layer by name and each feature by its element ID. If an element has no ID, the app matches features by geometry, and a large edit can then break the match. The app reports each lost match after a replace.
 
 When the app reprojects a raster, the raster loses sharpness, so resolution matters. The rule is that the source needs at least as many pixels per kilometer as the output.
 
@@ -1516,7 +1512,7 @@ The app has seven editing tools in version 1.
 - Line and polygon editing by vertex and by reshape with a stroke, with snapping and a smooth operation. A stroke also adds an area to a polygon or subtracts an area from polygons, and a stroke splits lines and polygons. The Polygon brush paints polygon area with a round brush. Subtract cuts the key polygon of the selection out of the other selected polygons. Merge joins the selected features of a layer into one feature.
 - Label editing on the map: pin, move, select a candidate, exclude.
 
-Photoshop, Illustrator, and similar tools keep color artwork and textures. The command Replace from file makes that round trip cheap.
+Photoshop, Illustrator, and similar tools keep color artwork and textures.
 
 A full vector drawing tool set comes after version 1.
 
@@ -1535,7 +1531,7 @@ The labeling prototype came first, and it is done. The work after it has eleven 
 | 6 | Styling | Rule-based styles draw all symbolizers of version 1 on screen and in PDF. |
 | 7 | Labeling in the app | Labels come from attributes, polygon labels and fallbacks work, and manual changes stay. |
 | 8 | Atlas and export | An atlas of pages exports as a multi-page PDF, SVG files, and raster files. |
-| 9 | Import | Files from other tools come in as layers, and a replaced file keeps its extents, styles, and overrides. |
+| 9 | Import | Files from other tools come in as layers, and you georeference them in under a minute. |
 | 10 | Derived values | Styles, labels, and fields use the measures of features, the values of raster layers, and the flow of rivers. |
 | 11 | iPhone | The app installs on iPhone, a finger paints the globe, and each screen has an iPhone layout. |
 | 12 | Version 1 release | Version 1 is in the App Store and on the three desktop platforms. |
@@ -1565,7 +1561,7 @@ The app edits a project in a plain folder in place, with no working copy. Only a
 The app leaves out the following.
 
 - Undo and redo of changes other than brush strokes when the app has no project file.
-- Blend modes of the vector layers in the PNG and PDF export, regional source extents over a world source, SVG and Shapefile import, the command Replace from file, and georeferencing with extents or control points.
+- Blend modes of the vector layers in the PNG and PDF export, regional source extents over a world source, SVG and Shapefile import, and georeferencing with extents or control points.
 - The points, the symbols, and the scatter fills in the flat view of the globe workspace.
 - The rows "From file…" and "From operation" in the menu of the new layers.
 - The toolbox operations other than Polygonize and "Orient lines downhill".
@@ -1587,7 +1583,6 @@ The largest risk is the scope of the labeling engine. To contain it, the engine 
 | Vello, Parley, and Krilla are young libraries. | The display list isolates them. Skia is the fallback renderer, because it draws to screen, PDF, and SVG. |
 | Vello must use the same wgpu version as eframe. | The display list isolates Vello, and `vello_cpu` draws the same list with no GPU. |
 | egui limits the panels and tables. | Keep all logic in the core crates. If a real limit appears, change the shell. |
-| When you replace an imported vector file, features lose identity. | Use element IDs first and geometry matching second, and report each lost match. |
 | Painting needs a fast, steady stroke, and a slow brush makes the tool useless. | Stamp on the GPU and repaint only the tiles under the brush. Measure the stroke delay in phase 1. |
 | Reprojected rasters look soft. | Show the resolution of each source against each map frame, and support regional sources. |
 
