@@ -1,10 +1,15 @@
-//! Tests of the drag of a panel tab between the docks.
+//! Tests of the docks: the drag of a panel, the resize of a dock and of a
+//! panel, the fold, the close button, the Panels menu, the file of the
+//! docks, and the slide of a dock.
 
-use eframe::egui::{self, Pos2, vec2};
-use vale_app::ui::desk::docking::{self, Drop};
-use vale_app::ui::desk::docks::{PanelId, Side};
+use eframe::egui::{self, Pos2, Rect, pos2, vec2};
+use egui_kittest::kittest::Queryable;
+use vale_app::ui::desk::command::{Command, Item, Menu};
+use vale_app::ui::desk::docking::{self, Drop, Preview};
+use vale_app::ui::desk::docks::{self, MAX_WIDTH, PanelId, Side, Stack, TAB_STRIP};
+use vale_app::ui::{AppState, Workspace, draw};
 
-use crate::{Desk, desk};
+use crate::{Desk, WINDOW, desk, desk_with, state};
 
 fn pointer(h: &mut Desk, event: egui::Event) {
     h.input_mut().events.push(event);
@@ -20,46 +25,260 @@ fn button(pos: Pos2, pressed: bool) -> egui::Event {
     }
 }
 
-#[test]
-fn a_drag_shows_the_targets_and_drops_the_panel_in_a_split() {
-    let mut h = desk();
-    let (_, _, stack, _) = h.state().desk.docking.placed.stacks[0];
-    let tab = stack.min + vec2(24.0, 17.0);
-    pointer(&mut h, egui::Event::PointerMoved(tab));
-    pointer(&mut h, button(tab, true));
+/// Presses at `from` and moves the pointer to `to` in steps, with the
+/// button down.
+fn drag_to(h: &mut Desk, from: Pos2, to: Pos2) {
+    pointer(h, egui::Event::PointerMoved(from));
+    pointer(h, button(from, true));
     for k in 1..=4 {
-        let pos = tab + vec2(20.0 * k as f32, 10.0 * k as f32);
-        pointer(&mut h, egui::Event::PointerMoved(pos));
+        let pos = from + (to - from) * (k as f32 / 4.0);
+        pointer(h, egui::Event::PointerMoved(pos));
     }
-    assert_eq!(h.state().desk.docking.panel(), Some(PanelId::Layers));
+}
 
-    let rects = h.state().desk.rects.unwrap();
-    let targets = docking::targets(&h.state().desk.docking.placed, &rects);
-    let drops: Vec<Drop> = targets.iter().map(|(d, _)| *d).collect();
-    for drop in [
-        Drop::Dock(Side::Left),
-        Drop::Dock(Side::Bottom),
-        Drop::Tabs(Side::Right, 0),
-        Drop::Tabs(Side::Right, 1),
-        Drop::Split(Side::Right, 2),
-    ] {
-        assert!(drops.contains(&drop), "{drop:?} is not a target");
-    }
-    let split = targets
+fn release(h: &mut Desk, at: Pos2) {
+    pointer(h, button(at, false));
+    h.run_steps(2);
+}
+
+/// The rectangle of the stack at index `i` of the dock at `side`.
+fn stack(h: &Desk, side: Side, i: usize) -> Rect {
+    let placed = &h.state().desk.docking.placed.stacks;
+    placed
         .iter()
-        .find(|(d, _)| *d == Drop::Split(Side::Right, 2))
-        .unwrap()
-        .1
-        .center();
-    pointer(&mut h, egui::Event::PointerMoved(split));
-    assert_eq!(
-        h.state().desk.docking.lit,
-        Some(Drop::Split(Side::Right, 2))
-    );
+        .find(|p| p.0 == side && p.1 == i)
+        .expect("a stack")
+        .2
+}
 
-    pointer(&mut h, button(split, false));
+/// A desk with Layers over Attributes in the right dock, and nothing in the
+/// left dock.
+fn two_in_the_right_dock() -> Desk {
+    let mut s = state();
+    let model = &mut s.desk.docks.model;
+    model.left.clear();
+    model.right = vec![
+        Stack::new(&[PanelId::Layers]),
+        Stack::new(&[PanelId::Attributes]),
+    ];
+    desk_with(s, WINDOW)
+}
+
+#[test]
+fn a_drag_shows_only_the_target_under_the_pointer_and_the_panel_at_full_size() {
+    let mut h = desk();
+    let layers = stack(&h, Side::Left, 0);
+    let tab = layers.min + vec2(24.0, TAB_STRIP / 2.0);
+    let free = h.state().desk.rects.unwrap().free.center();
+    drag_to(&mut h, tab, free);
+    let drag = h.state().desk.docking.drag.clone().expect("a drag");
+    assert_eq!(drag.stack.tabs, [PanelId::Layers]);
+    assert_eq!(drag.size, layers.size(), "the panel keeps its size");
+    // Over the free canvas, the panel floats, and no target shows.
+    assert!(matches!(h.state().desk.docking.lit, Some(Drop::Float(_))));
+    let rects = h.state().desk.rects.unwrap();
+    let placed = h.state().desk.docking.placed.clone();
+    let lit = h.state().desk.docking.lit.unwrap();
+    assert_eq!(docking::preview(lit, &placed, &rects), None);
+
+    // At the lower end of the last stack of the right dock, a line shows
+    // where the panel docks.
+    let last = placed.stacks.iter().rfind(|p| p.0 == Side::Right).unwrap();
+    let edge = last.2.center_bottom() - vec2(0.0, 4.0);
+    pointer(&mut h, egui::Event::PointerMoved(edge));
+    let lit = h.state().desk.docking.lit;
+    assert_eq!(lit, Some(Drop::Split(Side::Right, last.1 + 1)));
+    let preview = docking::preview(lit.unwrap(), &placed, &rects);
+    assert!(matches!(preview, Some(Preview::Line(_))));
+    release(&mut h, edge);
     let model = &h.state().desk.docks.model;
     assert_eq!(h.state().desk.docking.drag, None);
-    assert_eq!(model.find(PanelId::Layers), Some((Side::Right, 2)));
-    assert_eq!(model.right[2].tabs, [PanelId::Layers]);
+    assert_eq!(model.find(PanelId::Layers), Some((Side::Right, last.1 + 1)));
+}
+
+#[test]
+fn a_drag_over_a_group_outlines_it_and_the_drop_adds_a_tab() {
+    let mut h = desk();
+    let layers = stack(&h, Side::Left, 0);
+    let tab = layers.min + vec2(24.0, TAB_STRIP / 2.0);
+    let tool = stack(&h, Side::Right, 0);
+    let over = tool.center_top() + vec2(0.0, TAB_STRIP / 2.0);
+    drag_to(&mut h, tab, over);
+    let lit = h.state().desk.docking.lit;
+    assert_eq!(lit, Some(Drop::Tabs(Side::Right, 0)));
+    let rects = h.state().desk.rects.unwrap();
+    let placed = h.state().desk.docking.placed.clone();
+    let preview = docking::preview(lit.unwrap(), &placed, &rects);
+    assert_eq!(preview, Some(Preview::Group(tool)));
+    release(&mut h, over);
+    assert_eq!(
+        h.state().desk.docks.model.right[0].tabs,
+        [PanelId::Tool, PanelId::Layers]
+    );
+}
+
+#[test]
+fn a_drag_of_a_floating_panel_moves_the_panel_and_docks_it_over_a_target() {
+    let mut s = state();
+    let rect = Rect::from_min_size(pos2(600.0, 200.0), docks::FLOAT_SIZE);
+    s.desk.docks.model.drop(PanelId::Snap, Drop::Float(rect));
+    let mut h = desk_with(s, WINDOW);
+    // The empty part of the header moves the whole float.
+    let head = pos2(rect.right() - 60.0, rect.top() + TAB_STRIP / 2.0);
+    let to = head + vec2(-120.0, 80.0);
+    drag_to(&mut h, head, to);
+    let drag = h.state().desk.docking.drag.clone().expect("a drag");
+    assert_eq!(drag.size, rect.size(), "the float itself moves");
+    assert!(h.state().desk.docking.placed.floats.is_empty(), "no ghost");
+    release(&mut h, to);
+    let floats = &h.state().desk.docks.model.floats;
+    assert_eq!(floats.len(), 1);
+    assert_eq!(floats[0].rect.min, rect.min + vec2(-120.0, 80.0));
+
+    // Over the tabs of a group, it docks there.
+    let head = floats[0].rect.min + vec2(24.0, TAB_STRIP / 2.0);
+    let layers = stack(&h, Side::Left, 0);
+    let over = layers.center_top() + vec2(0.0, TAB_STRIP / 2.0);
+    drag_to(&mut h, head, over);
+    release(&mut h, over);
+    let model = &h.state().desk.docks.model;
+    assert!(model.floats.is_empty());
+    assert_eq!(model.find(PanelId::Snap), Some((Side::Left, 0)));
+}
+
+#[test]
+fn a_drag_of_the_inner_edge_sets_the_width_of_a_dock() {
+    let mut h = desk();
+    let left = h.state().desk.rects.unwrap().left_dock.unwrap();
+    let edge = left.right_center();
+    pointer(&mut h, egui::Event::PointerMoved(edge));
+    h.run_steps(1);
+    let cursor = h.output().platform_output.cursor_icon;
+    assert_eq!(cursor, egui::CursorIcon::ResizeHorizontal);
+    drag_to(&mut h, edge, edge + vec2(60.0, 0.0));
+    release(&mut h, edge + vec2(60.0, 0.0));
+    let width = h.state().desk.docks.left_width;
+    assert!((width - (left.width() + 60.0)).abs() < 1.0, "{width}");
+    assert_eq!(
+        h.state().desk.rects.unwrap().left_dock.unwrap().width(),
+        width
+    );
+
+    let right = h.state().desk.rects.unwrap().right_dock.unwrap();
+    let edge = right.left_center();
+    drag_to(&mut h, edge, edge - vec2(900.0, 0.0));
+    release(&mut h, edge - vec2(900.0, 0.0));
+    assert_eq!(h.state().desk.docks.right_width, MAX_WIDTH);
+}
+
+#[test]
+fn a_drag_of_the_line_between_two_panels_sets_their_heights() {
+    let mut h = two_in_the_right_dock();
+    let (top, bottom) = (stack(&h, Side::Right, 0), stack(&h, Side::Right, 1));
+    let line = pos2(top.center().x, (top.bottom() + bottom.top()) / 2.0);
+    pointer(&mut h, egui::Event::PointerMoved(line));
+    h.run_steps(1);
+    let cursor = h.output().platform_output.cursor_icon;
+    assert_eq!(cursor, egui::CursorIcon::ResizeVertical);
+    drag_to(&mut h, line, line + vec2(0.0, 100.0));
+    release(&mut h, line + vec2(0.0, 100.0));
+    let (a, b) = (stack(&h, Side::Right, 0), stack(&h, Side::Right, 1));
+    assert!((a.height() - (top.height() + 100.0)).abs() < 2.0);
+    assert!((b.height() - (bottom.height() - 100.0)).abs() < 2.0);
+}
+
+#[test]
+fn a_click_on_the_header_folds_a_panel_and_opens_it_again() {
+    let mut h = two_in_the_right_dock();
+    let top = stack(&h, Side::Right, 0);
+    let head = pos2(top.center().x, top.top() + TAB_STRIP / 2.0);
+    pointer(&mut h, egui::Event::PointerMoved(head));
+    pointer(&mut h, button(head, true));
+    release(&mut h, head);
+    assert!(h.state().desk.docks.model.right[0].folded);
+    assert_eq!(stack(&h, Side::Right, 0).height(), TAB_STRIP);
+    // A click on the active tab opens it again.
+    h.get_by_label("Layers").click();
+    h.run_steps(2);
+    assert!(!h.state().desk.docks.model.right[0].folded);
+    assert!(stack(&h, Side::Right, 0).height() > TAB_STRIP);
+}
+
+#[test]
+fn each_panel_closes_and_the_panels_menu_opens_it_again() {
+    let mut h = desk();
+    h.get_by_label("Close Layers").click();
+    h.run_steps(2);
+    assert!(!docks::is_open(h.state(), PanelId::Layers));
+    assert!(!Command::Panel(PanelId::Layers).checked(h.state()));
+
+    let items = Menu::Panels.items(Workspace::Globe);
+    assert!(Menu::ALL.contains(&Menu::Panels));
+    assert!(items.contains(&Item::Command(Command::Panel(PanelId::Layers))));
+    assert!(vale_app::ui::desk::command::all().contains(&Command::Panel(PanelId::Layers)));
+    assert!(Command::Panel(PanelId::Layers).run(h.state_mut()));
+    h.run_steps(2);
+    assert!(docks::is_open(h.state(), PanelId::Layers));
+    assert_eq!(
+        h.state().desk.docks.model.find(PanelId::Layers),
+        Some((Side::Left, 1))
+    );
+
+    // A floating panel has a close button too.
+    let rect = Rect::from_min_size(pos2(600.0, 200.0), docks::FLOAT_SIZE);
+    h.state_mut()
+        .desk
+        .docks
+        .model
+        .drop(PanelId::Snap, Drop::Float(rect));
+    h.run_steps(2);
+    h.get_by_label("Close Snap").click();
+    h.run_steps(2);
+    assert!(h.state().desk.docks.model.floats.is_empty());
+}
+
+#[test]
+fn the_docks_are_saved_for_the_next_start() {
+    let mut s = state();
+    s.desk.docks.left_width = 360.0;
+    s.desk.docks.model.right[1].folded = true;
+    s.desk.docks.model.right[0].size = 2.0;
+    s.desk.docks.model.close(PanelId::Layers);
+    let dir = tempfile::tempdir().unwrap();
+    s.projects = vale_app::projects::Locations::single(dir.path());
+    s.save_resume();
+    let mut next = state();
+    next.projects = vale_app::projects::Locations::single(dir.path());
+    next.restore();
+    assert_eq!(next.desk.docks.left_width, 360.0);
+    assert_eq!(next.desk.docks.model, s.desk.docks.model);
+}
+
+#[test]
+fn a_dock_slides_and_fades_and_with_reduce_motion_only_fades() {
+    for reduce in [false, true] {
+        let mut s = state();
+        s.headless = false;
+        s.reduce_motion = reduce;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(WINDOW.0, WINDOW.1))
+            .with_pixels_per_point(1.0)
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, state: &mut AppState| draw(ui, state), s);
+        h.run_steps(30);
+        h.state_mut().desk.docks.left_open = false;
+        h.run_steps(3);
+        let docks = &h.state().desk.docks;
+        let fade = docks.fade[0];
+        assert!(fade > 0.0 && fade < 1.0, "{fade}");
+        let shown = docks.shown[0];
+        match reduce {
+            false => assert!(shown > 0.0 && shown < 1.0, "{shown}"),
+            true => assert_eq!(shown, 1.0),
+        }
+        // About 200 ms later, the dock is gone.
+        h.run_steps(12);
+        assert_eq!(h.state().desk.docks.fade[0], 0.0);
+        assert!(h.state().desk.rects.unwrap().left_dock.is_none());
+    }
 }

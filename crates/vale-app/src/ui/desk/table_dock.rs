@@ -35,13 +35,26 @@ pub fn sync(state: &mut AppState) {
     state.desk.table.open = state.table.is_some();
 }
 
-/// Draws the attribute table in `rect`.
+/// The room of the close button at the right end of the head row.
+const CLOSE_ROOM: f32 = 30.0;
+
+/// Draws the attribute table in `rect`, with a close button at the right
+/// end of its head row.
 pub fn draw(ui: &mut egui::Ui, state: &mut AppState, rect: Rect) {
     docks::surface(ui, state, rect);
     let inner = rect.shrink(8.0);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     child.set_clip_rect(inner);
-    body(&mut child, state);
+    let head = Rect::from_min_size(inner.min, egui::vec2(inner.width(), crate::ui::table::HEAD));
+    let close = Rect::from_center_size(
+        egui::pos2(head.right() - CLOSE_ROOM / 2.0, head.center().y),
+        egui::vec2(24.0, 24.0),
+    );
+    if docks::close_button(ui, close, docks::PanelId::Table.name()).clicked() {
+        docks::close(state, docks::PanelId::Table);
+        return;
+    }
+    head_body(&mut child, state, CLOSE_ROOM);
     if let Some(table) = &mut state.table {
         table.rect = Some(rect);
     }
@@ -49,6 +62,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState, rect: Rect) {
 
 /// The tabs of the vector layers at the left of the head row of the table.
 pub fn body(ui: &mut egui::Ui, state: &mut AppState) {
+    head_body(ui, state, 0.0);
+}
+
+/// The table, with `room` free at the right end of its head row.
+fn head_body(ui: &mut egui::Ui, state: &mut AppState, room: f32) {
     use vale_shell::pad::theme;
     let open = state.table.as_ref().map(|t| t.layer);
     let layers: Vec<_> = (state.doc.project.layers().iter())
@@ -78,5 +96,6 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState) {
         state.commit_cell();
         state.open_table(id);
     }
+    let head = head.with_max_x(head.right() - room);
     crate::ui::table::desktop_table(ui, state, Some(head));
 }

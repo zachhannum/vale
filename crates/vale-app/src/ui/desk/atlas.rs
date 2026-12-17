@@ -247,8 +247,8 @@ fn active_tab(state: &AppState) -> usize {
 
 /// The tabs of the Frame panel in the tab strip of its stack, as the tabs
 /// of the panels of a stack. A click opens a tab, and a drag of a tab drags
-/// the panel. Returns the place after the last tab.
-pub fn section_tabs(ui: &mut egui::Ui, state: &mut AppState, strip: Rect) -> Pos2 {
+/// the panel, which shows in `stack`. Returns the place after the last tab.
+pub fn section_tabs(ui: &mut egui::Ui, state: &mut AppState, strip: Rect, stack: Rect) -> Pos2 {
     let (rects, after) = docks::tab_rects(ui, strip, &pad::FRAME_TABS);
     let active = active_tab(state);
     for (i, (r, name)) in rects.iter().zip(pad::FRAME_TABS).enumerate() {
@@ -265,7 +265,12 @@ pub fn section_tabs(ui: &mut egui::Ui, state: &mut AppState, strip: Rect) -> Pos
             state.atlas.tab = FRAME_TABS[i];
         }
         if response.drag_started() {
-            state.desk.docking.start(docks::PanelId::Frame);
+            let pointer = ui
+                .ctx()
+                .input(|i| i.pointer.press_origin())
+                .unwrap_or(r.center());
+            let frame = docks::Stack::new(&[docks::PanelId::Frame]);
+            state.desk.docking.start(frame, stack, pointer);
         }
     }
     after
