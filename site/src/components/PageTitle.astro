@@ -1,0 +1,37 @@
+---
+// Starlight's own title carries this id, and its skip link points at it.
+const PAGE_TITLE_ID = '_top';
+const { entry } = Astro.locals.starlightRoute;
+const { eyebrow, title } = entry.data as { eyebrow?: string; title: string };
+---
+
+{eyebrow && <div class="eyebrow">{eyebrow}</div>}
+<h1 id={PAGE_TITLE_ID}>{title}</h1>
+
+<style>
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--muted);
+    padding-bottom: 14px;
+    margin-bottom: 22px;
+    border-bottom: 1px solid var(--line);
+  }
+  h1 {
+    margin: 0 0 18px;
+    font-family: var(--display);
+    font-stretch: 125%;
+    font-weight: 800;
+    font-size: 46px;
+    line-height: 1.02;
+    letter-spacing: -0.02em;
+    color: var(--ink-strong);
+  }
+  @media (max-width: 50rem) {
+    h1 {
+      font-size: 34px;
+    }
+  }
+</style>

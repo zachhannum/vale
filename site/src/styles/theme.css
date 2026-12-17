@@ -1,0 +1,164 @@
+/* Starlight's variables read the tokens. The docs pages take the hard
+   lines and the square corners of the landing page. */
+:root,
+:root[data-theme='dark'] {
+  --sl-font: var(--body);
+  --sl-font-mono: var(--mono);
+
+  --sl-color-bg: var(--bg);
+  --sl-color-bg-nav: var(--bg);
+  --sl-color-bg-sidebar: var(--bg);
+  --sl-color-bg-inline-code: var(--code-bg);
+  --sl-color-bg-accent: var(--ink);
+  --sl-color-text: var(--ink);
+  --sl-color-text-accent: var(--accent-ink);
+  --sl-color-text-invert: var(--bg);
+  --sl-color-white: var(--ink-strong);
+  --sl-color-black: var(--bg);
+  --sl-color-gray-1: var(--ink);
+  --sl-color-gray-2: var(--ink);
+  --sl-color-gray-3: var(--muted);
+  --sl-color-gray-4: var(--faint);
+  --sl-color-gray-5: var(--line);
+  --sl-color-gray-6: var(--raised);
+  --sl-color-gray-7: var(--raised);
+  --sl-color-accent: var(--accent);
+  --sl-color-accent-low: var(--sunken);
+  --sl-color-accent-high: var(--accent-ink);
+  --sl-color-hairline: var(--line);
+  --sl-color-hairline-light: var(--line);
+  --sl-color-hairline-shade: var(--line);
+
+  --sl-nav-height: var(--bar);
+  --sl-nav-pad-x: 1.25rem;
+  --sl-sidebar-width: 17rem;
+  --sl-content-width: 44rem;
+  --sl-line-height: 1.6;
+  --sl-text-body: 17px;
+  --sl-text-h2: 30px;
+  --sl-text-h3: 22px;
+  --sl-text-h4: 18px;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+}
+
+/* The header is one bar with a hard line below it. */
+header.header {
+  border-bottom: 1px solid var(--line-strong);
+}
+.header .header {
+  border: 0;
+}
+.header .social-icons::after {
+  content: none;
+}
+site-search button[data-open-modal] {
+  height: 34px;
+  border-radius: 0;
+  border-color: var(--line-strong);
+  background: transparent;
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+}
+
+/* The sidebar: group labels in the mono of the spec sheet, links in the
+   body face, and the current page marked by a solid block. */
+.sidebar-pane {
+  border-inline-end: 1px solid var(--line-strong);
+}
+.sidebar-content .group-label .large {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.sidebar-content a {
+  border-radius: 0;
+  font-size: 15px;
+  color: var(--ink);
+}
+.sidebar-content a[aria-current='page'] {
+  background: var(--ink);
+  color: var(--bg);
+  font-weight: 500;
+}
+.sidebar-content a:hover:not([aria-current='page']) {
+  background: var(--sunken);
+}
+
+/* The reading column. */
+.sl-markdown-content h2,
+.sl-markdown-content h3 {
+  font-family: var(--display);
+  font-stretch: 112%;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+  color: var(--ink-strong);
+}
+.sl-markdown-content .sl-heading-wrapper.level-h2 {
+  margin-top: 1.4em;
+  padding-top: 0.7em;
+  border-top: 1px solid var(--line-strong);
+}
+.sl-markdown-content :not(pre) > code {
+  border-radius: 0;
+  padding: 0.1em 0.35em;
+}
+.sl-markdown-content a {
+  color: var(--ink);
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+.sl-markdown-content table {
+  font-size: 15px;
+}
+.sl-markdown-content th {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.sl-markdown-content kbd {
+  font-family: var(--mono);
+  font-size: 0.85em;
+  padding: 0.05em 0.4em;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+}
+
+/* Asides are flat panels with a hard bar on the left. */
+.starlight-aside {
+  border-radius: 0;
+  border-inline-start-width: 4px;
+  background: var(--raised);
+}
+
+/* The table of contents and the pager. */
+starlight-toc h2,
+mobile-starlight-toc .toggle {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+}
+.pagination-links a {
+  border-radius: 0;
+  border-color: var(--line-strong);
+  box-shadow: none;
+}
+.pagination-links a:hover {
+  border-color: var(--ink);
+}
+
+.sl-markdown-content .level-h2 h2 {
+  margin-top: 0;
+}

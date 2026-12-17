@@ -1,0 +1,31 @@
+---
+title: Command line
+eyebrow: 02 / Reference
+description: Flags of the vale-app command.
+---
+
+Put the flags after `--`:
+
+```sh
+cargo run --release -p vale-app -- --layout pad
+```
+
+| Flag | Value |
+| --- | --- |
+| `--project` | A project file to open. |
+| `--layout` | `desktop`, `plain`, or `pad`. |
+| `--theme` | `stone` or `fog`. |
+| `--platform` | `mac`, `win`, or `linux`. |
+| `--face-size` | The face size of a new raster layer, in pixels. |
+| `--screenshot` | A PNG file. The app renders the UI to the file with no window. |
+| `--size` | The size of the screenshot, for example `1440x900`. |
+| `--safe-area` | The safe area of the screenshot: top, right, bottom, left. |
+| `--export-heightmap` | A GeoTIFF, PNG, or RAW file for the first height layer. |
+
+## Screenshots
+
+This command renders the iPad layout of the World workspace to a PNG:
+
+```sh
+cargo run --release -p vale-app -- --layout pad --screenshot target/app/pad.png --size 1194x834
+```

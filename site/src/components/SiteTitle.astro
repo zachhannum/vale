@@ -1,0 +1,46 @@
+---
+const { siteTitleHref } = Astro.locals.starlightRoute;
+---
+
+<a href={siteTitleHref} class="site-title" aria-label="Vale">
+  <span class="mark" aria-hidden="true"></span>
+  <span class="word" translate="no">VALE</span>
+  <span class="tag">Docs</span>
+</a>
+
+<style>
+  .site-title {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: var(--ink);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  /* A globe: one meridian and the equator inside a circle. */
+  .mark {
+    width: 18px;
+    height: 18px;
+    border: 2px solid currentColor;
+    border-radius: 50%;
+    background:
+      linear-gradient(currentColor, currentColor) center / 100% 2px no-repeat,
+      radial-gradient(ellipse 40% 100% at center, transparent 55%, currentColor 58%, currentColor 70%, transparent 73%);
+  }
+  .word {
+    font-family: var(--display);
+    font-stretch: 125%;
+    font-weight: 800;
+    font-size: 19px;
+    letter-spacing: 0.02em;
+  }
+  .tag {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    padding: 3px 7px;
+    background: var(--ink);
+    color: var(--bg);
+  }
+</style>

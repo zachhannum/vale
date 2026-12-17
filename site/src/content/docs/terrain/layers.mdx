@@ -1,0 +1,37 @@
+---
+title: Raster layers
+eyebrow: 01 / Terrain
+description: Height, precipitation, temperature, and other raster layers.
+---
+
+A raster layer holds one value for each place on the world. A height layer is a raster layer with the unit `m`.
+
+Raster layers and vector layers are in one draw order. Each raster layer has an opacity and a blend mode.
+
+## Add a raster layer
+
+Click **+** in the Layers panel, and then **Raster…**. The form has these presets:
+
+- Height
+- Precipitation
+- Temperature
+- Pressure
+- Custom
+
+A preset fills the name, the unit, the value range, and the face size. The face size is 1,024, 2,048, 4,096, or 8,192 pixels. Next to each face size, the form shows the ground per pixel and the memory of a layer that is painted all over.
+
+## Colors
+
+The style of a raster layer sets its colors. The display is one of these:
+
+- Bands shows a tint for each band.
+- Gradient shows the color ramp with no steps.
+- Grey shows the plain values.
+
+Each color stop is a value with a color. Tap the gradient bar to add a stop. Drag a stop to the side to move it, and pull it down to remove it. The sea level stop of a height layer has two colors, one for the sea and one for the land.
+
+## Import and export
+
+To use a heightmap from another tool, select the height layer, and then click **Import heightmap…**. The image is a PNG or TIFF file, and 16-bit greyscale gives the best result. You can also drop the image on the window.
+
+To export a raster layer, click **Export layer…**. The form writes a GeoTIFF, PNG, or RAW file. QGIS opens a GeoTIFF at the correct place and with the correct elevations.

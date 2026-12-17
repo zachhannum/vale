@@ -1,0 +1,45 @@
+---
+title: Install Vale
+eyebrow: 01 / Start here
+description: Build Vale from source and open the app.
+---
+
+Vale is an early prototype. You build it from source. The app runs on macOS, Windows, Linux, and iPad.
+
+:::caution
+The prototype is not finished. Keep a copy of each project file that you care about.
+:::
+
+## Requirements
+
+- Rust 1.95 or later.
+- `cmake` and a C++ compiler.
+- A GPU that wgpu supports.
+
+## Build and open the app
+
+Get the source, and then run the app in release mode:
+
+```sh
+git clone https://github.com/zachhannum/vale.git
+cd vale
+cargo run --release -p vale-app
+```
+
+The first build makes PROJ from source. PROJ is the library that does the map projections. The step takes about one minute.
+
+If the computer has no GPU, start the app with a smaller face size:
+
+```sh
+cargo run --release -p vale-app -- --face-size 1024
+```
+
+## Open the app on an iPad
+
+Connect the iPad to a Mac, and then run the script:
+
+```sh
+scripts/app-ipad.sh
+```
+
+The script builds the app and starts it on the iPad.

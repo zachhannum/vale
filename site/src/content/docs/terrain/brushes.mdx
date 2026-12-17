@@ -1,0 +1,49 @@
+---
+title: Terrain brushes
+eyebrow: 02 / Terrain
+description: Paint height, rivers, mountain ranges, and the sea floor.
+---
+
+The brush paints the active raster layer. A pen or the left mouse button paints. A finger, the other mouse buttons, and Shift with a drag move the globe.
+
+## Settings of each brush
+
+- The radius is a distance on the ground, in the display units of the world.
+- The hardness sets how soft the edge is.
+- The strength sets how much one stroke changes.
+- Floor and Ceiling stop the brush at an elevation.
+
+A pen sets the flow from its pressure. The mouse paints with a fixed flow. The brush keeps its size on screen when you zoom. Select **Lock size** to keep its size on the ground.
+
+## Basic modes
+
+| Mode | Result |
+| --- | --- |
+| Raise, Lower | Move the ground up or down. |
+| Smooth | Soften the ground. |
+| Flatten | Move the ground to one level. |
+| Paint | Paint the exact value of the Value slider. |
+| Noise | Add fractal noise. |
+| Warp | Move the ground sideways, so a round coast gets bays and headlands. |
+| Push | Move the ground in the direction of the stroke. |
+
+## Landforms
+
+The landform modes need a height layer.
+
+| Mode | Result |
+| --- | --- |
+| Range | A mountain belt with a high core, foothills, and long ridges. |
+| Mountains | A mountain range built from a network of rivers in the area that you paint. |
+| Basin | A watershed that drains to the outlets of its rivers. |
+| Uplift | Raised land with valleys cut into it. |
+| Erode, Weather | Valleys that branch up toward the ridges, and slopes worn down to an angle. |
+| Ocean ridge | A mid-ocean ridge with fracture zones and an axial valley. |
+
+## Rivers
+
+The globe draws the rivers that the land implies. A large pit fills to its rim as a lake. The Carve mode cuts valleys along the rivers. The Ridge mode raises the land between them.
+
+## Undo
+
+Each stroke is one undo step. Press Ctrl+Z to undo, and Ctrl+Shift+Z to redo. On a Mac, use Command. On a touch screen, tap with two fingers to undo, and with three fingers to redo.
