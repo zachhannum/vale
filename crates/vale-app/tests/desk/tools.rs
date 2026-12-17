@@ -159,7 +159,7 @@ fn orient_lines_downhill_runs_from_the_desktop_toolbox() {
     crate::common::paint_valley(s.globe.raster_map_mut(height).unwrap(), 0.0);
     let text = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[[0.5,-38.0],[0.5,-5.0]]}}]}"#;
     let imported = vale_import::geojson::read_str("Streams", text).unwrap();
-    let streams = s.doc.add_imported(imported, None)[0];
+    let streams = s.doc.add_imported(imported)[0];
     s.select(Some(LayerRef::Vector(streams)));
     let mut h = desk_with(s, WINDOW);
     Command::Toolbox.run(h.state_mut());
