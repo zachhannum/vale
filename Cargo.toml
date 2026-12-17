@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -19,7 +19,7 @@ vello = { version = "0.11.0", default-features = false, features = ["wgpu", "bum
 serde_json = "1.0.151"
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
-vale-labeler = { path = "crates/vale-labeler", version = "0.1.0" }
+vale-labeler = { path = "crates/vale-labeler" }
 proj = { version = "0.31.0", default-features = false, features = ["bundled_proj"] }
 krilla = { version = "0.8.2", default-features = false }
 usvg = { version = "0.47.0", default-features = false }
@@ -36,15 +36,15 @@ rusqlite = { version = "0.37.0", features = ["bundled"] }
 flate2 = "1.1.10"
 uuid = { version = "1.27.0", features = ["v4"] }
 tempfile = "3"
-vale-store = { path = "crates/vale-store", version = "0.1.0" }
-vale-style = { path = "crates/vale-style", version = "0.1.0" }
-vale-render = { path = "crates/vale-render", version = "0.1.0" }
-vale-sphere = { path = "crates/vale-sphere", version = "0.1.0" }
-vale-terrain = { path = "crates/vale-terrain", version = "0.1.0" }
-vale-import = { path = "crates/vale-import", version = "0.1.0" }
-vale-globe = { path = "crates/vale-globe", version = "0.1.0" }
-vale-shell = { path = "crates/vale-shell", version = "0.1.0" }
-vale-gpu-time = { path = "crates/vale-gpu-time", version = "0.1.0" }
+vale-store = { path = "crates/vale-store" }
+vale-style = { path = "crates/vale-style" }
+vale-render = { path = "crates/vale-render" }
+vale-sphere = { path = "crates/vale-sphere" }
+vale-terrain = { path = "crates/vale-terrain" }
+vale-import = { path = "crates/vale-import" }
+vale-globe = { path = "crates/vale-globe" }
+vale-shell = { path = "crates/vale-shell" }
+vale-gpu-time = { path = "crates/vale-gpu-time" }
 
 [profile.dev.package.png]
 opt-level = 3
