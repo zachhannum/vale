@@ -1,0 +1,40 @@
+name: Expire TestFlight builds
+
+# When a PR is merged or closed, its TestFlight builds expire. TestFlight then
+# shows only `main`, the releases, and the open PRs. A PR from a fork gets no
+# secrets, and it has no TestFlight builds.
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  expire:
+    name: Expire the TestFlight builds of the PR
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      # The version of a PR build is 0.1.<PR>, as in `ios-app.yml`.
+      - name: Expire the builds
+        if: env.ASC_KEY_P8 != ''
+        run: |
+          export ASC_KEY_PATH="$RUNNER_TEMP/asc-key.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH"
+          bundle_id="$(sed -n 's/.*PRODUCT_BUNDLE_IDENTIFIER: *//p' crates/vale-app/ios/project.yml | head -n 1)"
+          scripts/testflight/testflight.py expire --bundle-id "$bundle_id" --version "0.1.$PR"
+
+      - name: Delete the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/asc-key.p8"

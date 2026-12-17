@@ -1,7 +1,8 @@
 name: Build
 
-# `ci.yml` calls this workflow on each pull request. It builds `vale-app` for
-# Linux, macOS, and Windows, and keeps each build as an artifact. The macOS
+# `ci.yml` calls this workflow on each pull request and on each push to
+# `main` that changes the app. `release.yml` calls it for a release. It builds
+# `vale-app` for Linux, macOS, and Windows, and keeps each build as an artifact. The macOS
 # build is a disk image. If the secret MACOS_CERT_P12 is set, the job signs
 # the disk image with the Developer ID certificate, and Apple notarizes it. If
 # not, for example on a PR from a fork, the app has an ad-hoc signature. The
