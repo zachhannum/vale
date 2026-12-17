@@ -2713,6 +2713,53 @@ mod tests {
         assert!(run() == run());
     }
 
+    /// The mean part of the flow of the flank cells of a straight ridge
+    /// along the ridge, over the mean part down the flanks. The ridge is at
+    /// `deg` degrees to the rows of face 0 and falls `k` meters per cell.
+    fn ridge_lean(deg: f64, k: f64) -> f64 {
+        let m = 128;
+        let (s, c) = deg.to_radians().sin_cos();
+        let place = |x: usize, y: usize| {
+            let (px, py) = (x as f64 - 64.0, y as f64 - 64.0);
+            (px * s + py * c, px * c - py * s)
+        };
+        let heights = from_cells(m, |face, x, y| {
+            let (along, across) = place(x, y);
+            if face != 0 || along.abs() > 50.0 || across.abs() > 25.0 {
+                return OCEAN;
+            }
+            10.0 + k * (25.0 - across.abs())
+        });
+        let routing = Erosion::global(&heights, 1024).route();
+        let (mut along_sum, mut down_sum) = (0.0, 0.0);
+        for (y, x) in (0..m).flat_map(|y| (0..m).map(move |x| (y, x))) {
+            let (along, across) = place(x, y);
+            if along.abs() > 30.0 || !(2.0..22.0).contains(&across.abs()) {
+                continue;
+            }
+            let (mut fx, mut fy) = (0.0, 0.0);
+            for link in routing.links(y * m + x) {
+                let j = link.to as usize;
+                fx += link.weight * ((j % m) as f64 - x as f64);
+                fy += link.weight * ((j / m % m) as f64 - y as f64);
+            }
+            along_sum += fx * s + fy * c;
+            down_sum += (fx * c - fy * s) * across.signum();
+        }
+        along_sum / down_sum
+    }
+
+    #[test]
+    fn the_flow_on_the_flanks_of_a_straight_ridge_does_not_lean_along_it() {
+        // The gentlest slope has flat steps of whole levels.
+        for deg in [0.0, 15.0, 30.0, 45.0] {
+            for k in [0.02, 0.3, 5.0] {
+                let lean = ridge_lean(deg, k);
+                assert!(lean.abs() < 0.03, "{deg} {k}: {lean}");
+            }
+        }
+    }
+
     /// An erosion of a plane slope of face 0 that goes down to the west,
     /// with the branching of `branching`, and the brush of a step on it.
     /// `bend` adds a valley along the middle row.

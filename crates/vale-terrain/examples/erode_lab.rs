@@ -10,6 +10,12 @@
 //! `SEED` sets the seed of the strokes and of the hills of the ground (7).
 //! `DEPOSITION` sets the deposition of the steps, from 0 to 1 (0). `MODES`
 //! picks the strokes, from `uplift`, `erode`, and `range` (`uplift,erode`).
+//! `STRAIGHT` makes the path a straight line down the picture, `REVERSE`
+//! draws it the other way, and `FLAT` makes the ground flat, 100 m below the
+//! sea. In an uplift stroke, `LAG` sets the number of requests between the
+//! raise of a group of stamps and its erosion (0), and `PRELIFT` raises the
+//! whole stroke before the first erosion.
+//!
 //! A range stroke lays the Range mode along the path and erodes it with
 //! `erode_range`, with a ridge spacing of 30 km.
 //!
@@ -87,6 +93,9 @@ fn dir_at(x: f64, y: f64) -> [f64; 3] {
 
 /// The smooth ground: a tilted plateau with gentle hills, in meters.
 fn ground_m(x: f64, y: f64) -> f64 {
+    if std::env::var("FLAT").is_ok() {
+        return -100.0;
+    }
     let tilt = 0.6 * (x * 0.94 + y * 0.34);
     let waves = [
         (420.0, 0.3, 1.1, 260.0),
@@ -130,17 +139,23 @@ thread_local! {
 /// about 7 radii long, at an angle to the texel grid.
 fn path(radius: f64) -> Vec<(f64, f64)> {
     let length = 7.0 * radius;
-    let (c, s) = if ALT.get() {
+    let straight = std::env::var("STRAIGHT").is_ok();
+    let (c, s) = if straight {
+        (0.0, 1.0)
+    } else if ALT.get() {
         (0.6f64, 0.8f64)
     } else {
         (0.93f64, -0.37f64)
     };
     let center = (N as f64 / 2.0, N as f64 / 2.0);
+    let reverse = std::env::var("REVERSE").is_ok();
     (0..=200)
         .map(|k| {
             let t = k as f64 / 200.0 - 0.5;
+            let t = if reverse { -t } else { t };
             let along = t * length;
-            let across = 0.5 * radius * (t * std::f64::consts::TAU).sin();
+            let bend = if straight { 0.0 } else { 0.5 };
+            let across = bend * radius * (t * std::f64::consts::TAU).sin();
             (
                 center.0 + along * c - across * s,
                 center.1 + along * s + across * c,
@@ -276,13 +291,21 @@ fn paint(map: &mut Heightmap, mode: StrokeMode, radius_texels: f64, v: &Variant,
     let strength = STAMP_SPACING / span * STRENGTH_M * (1.0 + UPLIFT_GAIN * EROSION);
     let mut erosion: Option<(Erosion, Window)> = None;
     let outer = (mode == StrokeMode::Erode).then(|| OuterFlow::global(&CoarseHeights::new(map), N));
+    let prelift = erode && mode == StrokeMode::Uplift && std::env::var("PRELIFT").is_ok();
+    if prelift {
+        for &(x, y) in &places {
+            map.stamp(&stamp(Mode::Uplift, dir_at(x, y), radius, 1.0, strength));
+        }
+    }
+    let lag: usize = std::env::var("LAG").map_or(0, |s| s.parse().unwrap());
+    let mut queue: std::collections::VecDeque<Vec<ErodeBrush>> = Default::default();
     for chunk in places.chunks(group) {
         let stamps: Vec<Stamp> = chunk
             .iter()
             .map(|&(x, y)| stamp(Mode::Uplift, dir_at(x, y), radius, 1.0, strength))
             .collect();
         let lift = |map: &mut Heightmap| {
-            if mode == StrokeMode::Uplift {
+            if mode == StrokeMode::Uplift && !prelift {
                 for s in &stamps {
                     map.stamp(s);
                 }
@@ -319,7 +342,12 @@ fn paint(map: &mut Heightmap, mode: StrokeMode, radius_texels: f64, v: &Variant,
         let step = match mode {
             StrokeMode::Uplift => {
                 let rate = uplift_rate(window, radius, stamps.len());
-                e.raise(&brushes, strength);
+                e.raise(&brushes, if prelift { 0.0 } else { strength });
+                queue.push_back(brushes.clone());
+                if queue.len() <= lag {
+                    continue;
+                }
+                let brushes = queue.pop_front().unwrap();
                 e.steps(&brushes, rate, UPLIFT_STEPS)
             }
             StrokeMode::Erode => e.step(&brushes, STRENGTH_M * ERODE_RATE * ERODE_SECONDS),
@@ -334,6 +362,13 @@ fn paint(map: &mut Heightmap, mode: StrokeMode, radius_texels: f64, v: &Variant,
                     ..*s
                 });
             }
+        }
+    }
+    if let Some((e, window)) = erosion.as_mut() {
+        while let Some(brushes) = queue.pop_front() {
+            let rate = uplift_rate(window, radius, brushes.len());
+            let step = e.steps(&brushes, rate, UPLIFT_STEPS);
+            map.erode(&step);
         }
     }
 }
