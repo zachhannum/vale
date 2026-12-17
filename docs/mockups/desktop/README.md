@@ -1,6 +1,6 @@
 # Vale desktop UI mockups
 
-These files show the desktop layout of Vale on macOS, Windows, and Linux. The section "Desktop layout" of `docs/DESIGN.md` describes the layout. The screens are 1440 by 900 pixels, at a pixel ratio of 2.
+These files show the desktop layout of Vale on macOS, Windows, and Linux. `docs/design/desktop.md` describes the layout. The screens are 1440 by 900 pixels, at a pixel ratio of 2.
 
 ## Files
 

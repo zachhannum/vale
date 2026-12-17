@@ -1,8 +1,8 @@
 # Vale
 
-Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. You draw the world in the app, on a globe. The design is in `docs/DESIGN.md`.
+Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. You draw the world in the app, on a globe. The design is in `docs/DESIGN.md` and in the topic files of `docs/design/`.
 
-Read the design before you plan or write code.
+Before you plan or write code, read `docs/DESIGN.md`. It gives the goals and an index of the topic files. Then read only the topic files of the task.
 
 ## Commands
 
@@ -57,9 +57,9 @@ cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/wor
 - The license is `MIT OR Apache-2.0` for all crates.
 - Do not name a binary `vale`, because a popular prose linter uses that command name.
 - Wholesale procedural world generation is a permanent non-goal.
-- All UI is iPad first. Design each screen, panel, and dialog for the iPad layout, with the theme and the widgets of `ui/pad` and with touch-size controls. A feature is not done until its iPad UI is done. The desktop UI follows the desktop mockups in `docs/mockups/desktop` and the section "Desktop layout" of `docs/DESIGN.md`. If no mockup shows a screen, use the patterns of the nearest desktop mockup.
+- All UI is iPad first. Design each screen, panel, and dialog for the iPad layout, with the theme and the widgets of `ui/pad` and with touch-size controls. A feature is not done until its iPad UI is done. The desktop UI follows the desktop mockups in `docs/mockups/desktop` and `docs/design/desktop.md`. If no mockup shows a screen, use the patterns of the nearest desktop mockup.
 - A mockup in `docs/mockups` commits its HTML and its scripts. Do not commit the rendered screens or other pictures that a script or the app can make. The README of the mockup gives the commands that make them.
-- If a change contradicts `docs/DESIGN.md`, update the document in the same change.
+- If a change contradicts the design, update the design file of its topic in the same change.
 - The design documents describe the current choices, not fixed rules. If another method or design gives a better result, propose it with the evidence. Do not reject a change, and do not argue against the user, only because a design document says otherwise.
 - Reference files for the demo are updated with `VALE_UPDATE_REFERENCE=1`.
 
@@ -96,7 +96,7 @@ cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/wor
 A feature session keeps its context small on purpose.
 
 - If a lookup spans crates, give it to a subagent. Read only the files that you are about to change.
-- Before the first edit, find each design decision that the issue and `docs/DESIGN.md` leave open. Plan it one time, with a planning subagent.
+- Before the first edit, find each design decision that the issue and the design leave open. Plan it one time, with a planning subagent.
 - If a feature spans more than one crate, give each crate to one subagent. If another crate depends on a crate, commit that crate first. Independent crates can run in separate worktrees at the same time.
 - The lead session commits, makes sure that each item of the "done when" list is true, and opens the PR. A subagent returns a diff or a plan. It does not own the definition of done.
 - Do not start a subagent for one lookup or for an edit to one file.
