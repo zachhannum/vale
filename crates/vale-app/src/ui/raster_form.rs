@@ -149,9 +149,6 @@ fn number_text(value: f64) -> String {
     format!("{value}")
 }
 
-/// The three values that describe a face size on a world: the ground that
-/// one pixel covers at the equator, the equirectangular world map with the
-/// same detail, and the memory of a layer with paint on each pixel.
 /// The size of one pixel of a raster layer on the ground, as a text.
 pub fn pixel_size_text(face_size: u32, world: &World) -> String {
     let values = face_size_values(face_size, world.radius_km);
@@ -161,7 +158,10 @@ pub fn pixel_size_text(face_size: u32, world: &World) -> String {
     )
 }
 
-pub fn face_size_text(face_size: usize, world: &World) -> [String; 3] {
+/// The two values that describe a face size on a world: the ground that
+/// one pixel covers at the equator, and the equirectangular world map with
+/// the same detail.
+pub fn face_size_text(face_size: usize, world: &World) -> [String; 2] {
     let values = face_size_values(face_size as u32, world.radius_km);
     let ground = world::short_distance(values.km_per_pixel, world.units);
     let (width, height) = values.map;
@@ -170,16 +170,7 @@ pub fn face_size_text(face_size: usize, world: &World) -> [String; 3] {
         world::grouped(u64::from(width)),
         world::grouped(u64::from(height))
     );
-    let megabytes = (values.bytes as f64 / 1e6).round();
-    let memory = if megabytes < 1.0 {
-        format!(
-            "{} kB",
-            world::grouped((values.bytes as f64 / 1e3).round() as u64)
-        )
-    } else {
-        format!("{} MB", world::grouped(megabytes as u64))
-    };
-    [ground, map, memory]
+    [ground, map]
 }
 
 /// A level of an image in the values of its file, with the highest value.
@@ -194,8 +185,8 @@ pub fn level_text(level: u16, bits: u8) -> String {
 
 /// The two lines of text next to a face size.
 fn face_size_lines(face_size: usize, world: &World) -> [String; 2] {
-    let [ground, map, memory] = face_size_text(face_size, world);
-    [format!("{ground} per pixel"), format!("{map} · {memory}")]
+    let [ground, map] = face_size_text(face_size, world);
+    [format!("{ground} per pixel"), map]
 }
 
 /// The name of the control of a face size.
@@ -872,35 +863,20 @@ mod tests {
     #[test]
     fn the_values_next_to_each_face_size_follow_the_radius_of_the_world() {
         let earth = world(6371.0, Units::Metric);
-        assert_eq!(
-            face_size_text(4096, &earth),
-            ["2.4 km", "16,384 × 8,192", "201 MB"]
-        );
-        assert_eq!(
-            face_size_text(8192, &earth),
-            ["1.2 km", "32,768 × 16,384", "805 MB"]
-        );
+        assert_eq!(face_size_text(4096, &earth), ["2.4 km", "16,384 × 8,192"]);
+        assert_eq!(face_size_text(8192, &earth), ["1.2 km", "32,768 × 16,384"]);
         // On a world of half the radius, a pixel covers half the ground.
-        // The map and the memory stay.
+        // The map stays.
         let half = world(6371.0 / 2.0, Units::Metric);
-        assert_eq!(
-            face_size_text(4096, &half),
-            ["1.2 km", "16,384 × 8,192", "201 MB"]
-        );
-        assert_eq!(
-            face_size_text(8192, &half),
-            ["610 m", "32,768 × 16,384", "805 MB"]
-        );
+        assert_eq!(face_size_text(4096, &half), ["1.2 km", "16,384 × 8,192"]);
+        assert_eq!(face_size_text(8192, &half), ["610 m", "32,768 × 16,384"]);
         // The ground is in the display units of the world.
         let miles = world(6371.0, Units::Imperial);
-        assert_eq!(
-            face_size_text(4096, &miles),
-            ["1.5 mi", "16,384 × 8,192", "201 MB"]
-        );
+        assert_eq!(face_size_text(4096, &miles), ["1.5 mi", "16,384 × 8,192"]);
         assert_eq!(face_size_text(8192, &miles)[0], "4,000 ft");
         assert_eq!(
             face_size_lines(4096, &earth),
-            ["2.4 km per pixel", "16,384 × 8,192 · 201 MB"]
+            ["2.4 km per pixel", "16,384 × 8,192"]
         );
     }
 

@@ -46,7 +46,7 @@ fn one_gpu_test() -> std::sync::MutexGuard<'static, ()> {
 fn flat_harness() -> App {
     let mut state = state();
     state.globe.set_face_size(256);
-    state.add_height();
+    add_height(&mut state);
     state.globe.world_view = WorldView::Flat;
     state.globe.tool = Tool::Brush;
     state.globe.brush.size_points = 12.0;
@@ -137,7 +137,7 @@ fn grey(h: &App, image: &image::RgbaImage, pos: Pos2) -> u8 {
 #[test]
 fn one_click_switches_the_view_and_the_tool_stays() {
     let mut state = state();
-    state.add_height();
+    add_height(&mut state);
     let mut h = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .with_pixels_per_point(1.0)
@@ -530,7 +530,7 @@ fn zooming_in_gives_finer_rivers_in_the_flat_view() {
     let _gpu = one_gpu_test();
     let mut state = state();
     state.globe.set_face_size(1024);
-    state.add_height();
+    add_height(&mut state);
     let globe = &mut state.globe;
     globe.world_view = WorldView::Flat;
     globe.preview.graticule = false;
@@ -1204,4 +1204,11 @@ fn a_hidden_raster_layer_masks_a_fill_in_the_flat_view_at_its_smoothing() {
     // The smoothing moves the coast.
     let moved = masked::agreement(&sharp, &masked, &inside);
     assert!(moved.wrong > 200, "{moved:?}");
+}
+
+/// Adds a height layer with its rivers on.
+fn add_height(state: &mut AppState) -> vale_store::RasterId {
+    let id = state.add_height();
+    state.set_raster_rivers(id, true);
+    id
 }

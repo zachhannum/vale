@@ -1243,9 +1243,9 @@ fn the_form_shows_the_values_next_to_each_face_size() {
         };
         let (small, large) = (face_size_name(4096), face_size_name(8192));
         shows(&h, "2.4 km per pixel", card(&h, &small));
-        shows(&h, "16,384 × 8,192 · 201 MB", card(&h, &small));
+        shows(&h, "16,384 × 8,192", card(&h, &small));
         shows(&h, "1.2 km per pixel", card(&h, &large));
-        shows(&h, "32,768 × 16,384 · 805 MB", card(&h, &large));
+        shows(&h, "32,768 × 16,384", card(&h, &large));
 
         // The ground of a pixel follows the radius and the units of the
         // world.
@@ -1253,7 +1253,7 @@ fn the_form_shows_the_values_next_to_each_face_size() {
         h.run_steps(2);
         shows(&h, "1.2 km per pixel", card(&h, &small));
         shows(&h, "610 m per pixel", card(&h, &large));
-        shows(&h, "32,768 × 16,384 · 805 MB", card(&h, &large));
+        shows(&h, "32,768 × 16,384", card(&h, &large));
         h.state_mut().doc.set_radius_km(6371.0);
         h.state_mut().doc.project.world.units = Units::Imperial;
         h.run_steps(2);

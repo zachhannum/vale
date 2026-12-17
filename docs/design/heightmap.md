@@ -32,7 +32,7 @@ The readout shows the value of the active raster layer, or else of the top visib
 
 ### Rivers and lakes
 
-The globe and the flat view draw the rivers and the lakes of each visible height layer as a preview, not as features. A map frame draws no lakes. The Rivers switch of a layer hides them, and the project keeps the switch.
+The globe and the flat view draw the rivers and the lakes of each visible height layer as a preview, not as features. A map frame draws no lakes. The Rivers switch of a layer shows them. It is off in a new layer, and the project keeps the switch.
 
 `vale-terrain` fills the pits of a coarse copy of the heightmap and routes the flow downhill. A cell with enough land upstream is a river, and a filled pit is a lake. A worker thread computes them again after each stroke and each undo. The Deposit mode reads the same fill levels. A close view of the active layer shows more small rivers.
 
