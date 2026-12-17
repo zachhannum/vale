@@ -102,12 +102,9 @@ impl FillPattern {
         serde_json::Value::Object(map)
     }
 
-    /// Reads [`FillPattern::value`]. A color as a string is a solid fill of
-    /// that color. A missing key gets its default. `None` if a value is bad.
+    /// Reads [`FillPattern::value`]. A missing key gets its default. `None`
+    /// if a value is bad.
     pub fn read(v: &serde_json::Value) -> Option<FillPattern> {
-        if let Some(text) = v.as_str() {
-            return Some(FillPattern::solid(parse_rgba(text)?));
-        }
         let map = v.as_object()?;
         let mut f = FillPattern::default();
         if let Some(k) = map.get("kind") {
@@ -164,10 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn a_color_is_a_solid_fill() {
-        let v = serde_json::json!("102030");
-        let f = FillPattern::read(&v).unwrap();
-        assert_eq!(f, FillPattern::solid([0x10, 0x20, 0x30, 0xff]));
+    fn a_missing_key_gets_its_default() {
         assert_eq!(
             FillPattern::read(&serde_json::json!({})),
             Some(FillPattern::default())
@@ -176,6 +170,7 @@ mod tests {
             serde_json::json!({"kind": "dots"}),
             serde_json::json!({"spacing": 0}),
             serde_json::json!({"background": 3}),
+            serde_json::json!("102030"),
             serde_json::json!(4),
         ] {
             assert_eq!(FillPattern::read(&bad), None, "{bad}");

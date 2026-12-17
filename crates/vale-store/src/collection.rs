@@ -422,7 +422,7 @@ mod tests {
 
     fn project() -> (Project, [LayerId; 3]) {
         let mut p = Project::new(World::default());
-        let ids = ["a", "b", "c"].map(|n| p.add_layer(n.into(), GeometryKind::Point, None, vec![]));
+        let ids = ["a", "b", "c"].map(|n| p.add_layer(n.into(), GeometryKind::Point, vec![]));
         (p, ids)
     }
 
@@ -446,7 +446,7 @@ mod tests {
         let world = p.world_collection();
         let a = p.add_collection("Rivers").unwrap();
         p.set_layer_target(Some(a));
-        let line = p.add_layer("d".into(), GeometryKind::Line, None, vec![]);
+        let line = p.add_layer("d".into(), GeometryKind::Line, vec![]);
         assert_eq!(layers(&p, a), [line]);
         assert!(!layers(&p, world).contains(&line));
         p.set_layer_target(None);
@@ -553,11 +553,11 @@ mod tests {
         let x = p.add_collection("X").unwrap();
         let y = p.add_collection("Y").unwrap();
         p.set_globe_collections(vec![y, x]);
-        let d = p.add_layer("d".into(), GeometryKind::Line, None, vec![]);
+        let d = p.add_layer("d".into(), GeometryKind::Line, vec![]);
         assert_eq!(layers(&p, x), [d]);
         assert!(!p.collection(world).unwrap().layers.contains(&d));
         p.set_globe_collections(vec![]);
-        let e = p.add_layer("e".into(), GeometryKind::Line, None, vec![]);
+        let e = p.add_layer("e".into(), GeometryKind::Line, vec![]);
         assert_eq!(layers(&p, world).last(), Some(&e));
     }
 

@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{Read as _, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
@@ -35,60 +35,16 @@ use crate::{
     World, clamp_blend_depth, clamp_feature_size, clamp_opacity,
 };
 
-/// The version of the `vale_` tables that this code writes.
-pub const FORMAT_VERSION: u32 = 47;
+/// The format of the `vale_` tables that this code writes.
+pub const FORMAT_VERSION: u32 = 1;
 
-/// One step for each format version. Step `n` changes a file of version `n`
-/// to version `n + 1`. A new version adds a step and never changes an old one.
-const MIGRATIONS: &[fn(&Transaction) -> rusqlite::Result<()>] = &[
-    v1,
-    v2,
-    undo::v3,
-    v4,
-    v5,
-    v6,
-    v7,
-    v8,
-    v9,
-    v10,
-    v11,
-    v12,
-    v13,
-    v14,
-    v15,
-    v16,
-    v17,
-    v18,
-    v19,
-    v20,
-    v21,
-    v22,
-    v23,
-    v24,
-    v25,
-    v26,
-    v27,
-    v28,
-    v29,
-    v30,
-    v31,
-    v32,
-    v33,
-    v34,
-    v35,
-    undo::v36,
-    v37,
-    v38,
-    v39,
-    v40,
-    v41,
-    v42,
-    v43,
-    v44,
-    v45,
-    v46,
-    v47,
-];
+/// A migration step.
+type Step = fn(&Transaction) -> rusqlite::Result<()>;
+
+/// One step for each format after format 1. Step `n` changes a file of
+/// format `n` to format `n + 1`. A new format adds a step and never changes
+/// an old one.
+const MIGRATIONS: &[Step] = &[];
 
 /// `GPKG` in ASCII.
 const APPLICATION_ID: i64 = 0x4750_4B47;
@@ -124,6 +80,9 @@ pub enum StoreError {
         file: u32,
         app: u32,
     },
+    /// A development build wrote the file, in one of the formats before
+    /// format 1.
+    DevelopmentFormat,
     /// The file is a Vale project, but a record in it is not valid.
     Corrupt(String),
 }
@@ -136,11 +95,14 @@ impl fmt::Display for StoreError {
             StoreError::NotAProject => write!(f, "the file is not a Vale project"),
             StoreError::NewerFormat { file, app } => write!(
                 f,
-                "the project has format version {file}, and this app reads up to version {app}"
+                "the world needs a newer version of Vale (format {file}, and this app reads up to format {app})"
             ),
+            StoreError::DevelopmentFormat => {
+                write!(f, "the world is from a development build of Vale")
+            }
             StoreError::OlderFormat { file, app } => write!(
                 f,
-                "the project has format version {file}, and this app reads only version {app}: open it in Vale first"
+                "the project has format {file}, and this app reads only format {app}: open it in Vale first"
             ),
             StoreError::Corrupt(what) => write!(f, "the project file is damaged: {what}"),
         }
@@ -360,7 +322,7 @@ impl TileReader {
 
 /// Reads the project of a project file with a read-only connection, and
 /// returns the connection for the tiles. The call does not change the file.
-/// A file of another format version gives an error.
+/// A file of another format gives an error.
 pub fn read_project(path: &Path) -> Result<(TileReader, Project), StoreError> {
     let conn = open_for_read(path)?;
     let version = format_version(&conn)?;
@@ -406,8 +368,7 @@ fn open_for_read(path: &Path) -> Result<Connection, StoreError> {
 }
 
 /// Reads the summary of a project file. This does not read the features, and
-/// it does not migrate the file. A file of an older format version has no
-/// thumbnail.
+/// it does not migrate the file.
 pub fn summary(path: &Path) -> Result<Summary, StoreError> {
     use rusqlite::OptionalExtension;
     let conn = open_for_read(path)?;
@@ -422,12 +383,6 @@ pub fn summary(path: &Path) -> Result<Summary, StoreError> {
         .query_row("SELECT name FROM vale_world", [], |r| r.get(0))
         .optional()?
         .ok_or_else(|| corrupt("no world record".to_string()))?;
-    if version < 6 {
-        return Ok(Summary {
-            name,
-            thumbnail: None,
-        });
-    }
     let row: Option<(u32, u32, Vec<u8>)> = conn
         .query_row("SELECT width, height, data FROM vale_thumbnail", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -471,8 +426,8 @@ impl ProjectFile {
             _ => {}
         }
         let mut conn = Connection::open(path)?;
-        migrate(&mut conn, 0)?;
         let tx = conn.transaction()?;
+        create_schema(&tx)?;
         write_edit(&tx, None, project, &[], 0)?;
         tx.commit()?;
         ProjectFile::with(conn, project.clone())
@@ -503,21 +458,24 @@ impl ProjectFile {
         &self.project
     }
 
-    /// Opens a project file and reads the project. A file of an older format
-    /// version is migrated first.
+    /// Opens a project file and reads the project. Before it migrates a file
+    /// of an older format, it copies the file to [`backup_path`].
     pub fn open(path: &Path) -> Result<(ProjectFile, Project), StoreError> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let mut conn = Connection::open_with_flags(path, flags)?;
-        let version = format_version(&conn)?;
-        if version > FORMAT_VERSION {
-            return Err(StoreError::NewerFormat {
-                file: version,
-                app: FORMAT_VERSION,
-            });
-        }
-        if version < FORMAT_VERSION {
-            migrate(&mut conn, version)?;
-        }
+        ProjectFile::open_with_backup(path, &mut |database, version| {
+            std::fs::copy(database, backup_path(database, version))?;
+            Ok(())
+        })
+    }
+
+    /// Opens a project file and reads the project. Before it migrates a file
+    /// of an older format, it calls `backup` with the path and the format of
+    /// the file. If `backup` gives an error, no migration runs and the call
+    /// gives that error.
+    pub fn open_with_backup(
+        database: &Path,
+        backup: &mut dyn FnMut(&Path, u32) -> Result<(), StoreError>,
+    ) -> Result<(ProjectFile, Project), StoreError> {
+        let conn = open_migrated(database, backup, MIGRATIONS)?;
         let project = load(&conn)?;
         remove_image_tiles(&conn)?;
         Ok((ProjectFile::with(conn, project.clone())?, project))
@@ -850,7 +808,53 @@ impl ProjectFile {
     }
 }
 
-/// The format version of a file, or `NotAProject`.
+/// The path of the copy of a project file of format `version`: the same
+/// folder, and `<stem> (format N).<extension>`.
+pub fn backup_path(project: &Path, version: u32) -> PathBuf {
+    let stem = project.file_stem().unwrap_or_default().to_string_lossy();
+    let name = match project.extension() {
+        Some(extension) => format!("{stem} (format {version}).{}", extension.to_string_lossy()),
+        None => format!("{stem} (format {version})"),
+    };
+    project.with_file_name(name)
+}
+
+/// Opens a project file, so that SQLite puts back the state from before a
+/// save that did not end, and reads its format. The call does not migrate
+/// the file and does not read the project.
+pub fn settle(path: &Path) -> Result<(), StoreError> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    format_version(&conn)?;
+    Ok(())
+}
+
+/// Opens a project file for a write, and runs the steps that a file of an
+/// older format needs. The steps give the format of the app: one more than
+/// their count. `backup` copies the file before the first step.
+fn open_migrated(
+    database: &Path,
+    backup: &mut dyn FnMut(&Path, u32) -> Result<(), StoreError>,
+    steps: &[Step],
+) -> Result<Connection, StoreError> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let mut conn = Connection::open_with_flags(database, flags)?;
+    // The read of the format rolls back a save that did not end, so the
+    // copy is of a whole save.
+    let version = format_version(&conn)?;
+    let app = steps.len() as u32 + 1;
+    if version > app {
+        return Err(StoreError::NewerFormat { file: version, app });
+    }
+    if version < app {
+        backup(database, version)?;
+        migrate(&mut conn, version, steps)?;
+    }
+    Ok(conn)
+}
+
+/// The format of a file. A file with the key `format_version` is from a
+/// development build.
 fn format_version(conn: &Connection) -> Result<u32, StoreError> {
     let id: i64 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
     let has_meta: bool = conn.query_row(
@@ -861,9 +865,16 @@ fn format_version(conn: &Connection) -> Result<u32, StoreError> {
     if id != APPLICATION_ID || !has_meta {
         return Err(StoreError::NotAProject);
     }
-    let text = meta(conn, "format_version")?;
+    let Some(text) = optional_meta(conn, "format")? else {
+        return match optional_meta(conn, "format_version")? {
+            Some(_) => Err(StoreError::DevelopmentFormat),
+            None => Err(corrupt("no format record")),
+        };
+    };
     text.parse()
-        .map_err(|_| corrupt(format!("format version {text:?}")))
+        .ok()
+        .filter(|&v| v > 0)
+        .ok_or_else(|| corrupt(format!("format {text:?}")))
 }
 
 fn meta(conn: &Connection, key: &str) -> Result<String, StoreError> {
@@ -879,256 +890,34 @@ fn optional_meta(conn: &Connection, key: &str) -> Result<Option<String>, StoreEr
         .optional()?)
 }
 
-/// The collections of layers. An older file has none.
-fn v41(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS vale_collection (
-           id INTEGER PRIMARY KEY,
-           position INTEGER NOT NULL,
-           name TEXT NOT NULL UNIQUE);
-         CREATE TABLE IF NOT EXISTS vale_collection_layer (
-           collection_id INTEGER NOT NULL,
-           layer_id INTEGER NOT NULL,
-           PRIMARY KEY (collection_id, layer_id));
-         INSERT OR IGNORE INTO vale_meta (key, value) VALUES ('next_collection_id', '0');
-         INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier)
-           VALUES ('vale_collection', 'vale', 'vale_collection');
-         INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier)
-           VALUES ('vale_collection_layer', 'vale', 'vale_collection_layer');
-         INSERT OR IGNORE INTO gpkg_extensions
-           VALUES ('vale_collection', NULL, 'vale_project', 'Records of the Vale app',
-                   'read-write');
-         INSERT OR IGNORE INTO gpkg_extensions
-           VALUES ('vale_collection_layer', NULL, 'vale_project', 'Records of the Vale app',
-                   'read-write');",
-    )
-}
-
-/// Orders the layers of each collection, and adds World, the checked
-/// collections of the globe, and the stack of each map. World holds each
-/// layer in the order of the layer records, and each collection keeps its
-/// layers in that order. The globe checks World and, above it, the
-/// collection that the Layers panel showed. Each map has World alone. A
-/// file that already has World is left as it is.
-fn v42(tx: &Transaction) -> rusqlite::Result<()> {
-    use rusqlite::OptionalExtension;
-    let sql = "SELECT count(*) FROM vale_meta WHERE key = 'world_collection'";
-    if tx.query_row(sql, [], |r| r.get::<_, i64>(0))? > 0 {
-        return Ok(());
-    }
-    tx.execute_batch(
-        "ALTER TABLE vale_collection_layer ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
-         CREATE TABLE vale_globe_collection (
-           position INTEGER PRIMARY KEY,
-           collection_id INTEGER NOT NULL);
-         CREATE TABLE vale_map_collection (
-           map_id INTEGER NOT NULL,
-           position INTEGER NOT NULL,
-           collection_id INTEGER NOT NULL,
-           PRIMARY KEY (map_id, position));
-         INSERT INTO gpkg_contents (table_name, data_type, identifier)
-           VALUES ('vale_globe_collection', 'vale', 'vale_globe_collection'),
-                  ('vale_map_collection', 'vale', 'vale_map_collection');
-         INSERT INTO gpkg_extensions
-           VALUES ('vale_globe_collection', NULL, 'vale_project', 'Records of the Vale app',
-                   'read-write'),
-                  ('vale_map_collection', NULL, 'vale_project', 'Records of the Vale app',
-                   'read-write');",
-    )?;
-    let meta = |key: &str| -> rusqlite::Result<Option<u32>> {
-        let sql = "SELECT value FROM vale_meta WHERE key = ?1";
-        let text: Option<String> = tx.query_row(sql, [key], |r| r.get(0)).optional()?;
-        Ok(text.and_then(|t| t.parse().ok()))
-    };
-    let ids = |sql: &str| -> rusqlite::Result<Vec<u32>> {
-        tx.prepare(sql)?.query_map([], |r| r.get(0))?.collect()
-    };
-    let collections = ids("SELECT id FROM vale_collection ORDER BY position")?;
-    let next = meta("next_collection_id")?.unwrap_or(0);
-    let world = CollectionId(next.max(collections.iter().max().map_or(0, |m| m + 1)));
-    let names: Vec<String> = (tx.prepare("SELECT name FROM vale_collection")?)
-        .query_map([], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-    let world_name = std::iter::once(crate::WORLD_COLLECTION.to_owned())
-        .chain((2..).map(|n| format!("{} {n}", crate::WORLD_COLLECTION)))
-        .find(|name| !names.contains(name))
-        .expect("a free name");
-    let order: Vec<LayerId> = (ids("SELECT id FROM vale_layer ORDER BY position")?)
-        .into_iter()
-        .map(LayerId)
-        .collect();
-    let members: Vec<(u32, u32)> = (tx
-        .prepare("SELECT collection_id, layer_id FROM vale_collection_layer")?)
-    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-    .collect::<Result<_, _>>()?;
-    tx.execute_batch(
-        "DELETE FROM vale_collection_layer;
-         UPDATE vale_collection SET position = position + 1;",
-    )?;
-    tx.execute(
-        "INSERT INTO vale_collection (id, position, name) VALUES (?1, 0, ?2)",
-        params![world.0, world_name],
-    )?;
-    let mut member = tx.prepare(
-        "INSERT INTO vale_collection_layer (collection_id, layer_id, position)
-         VALUES (?1, ?2, ?3)",
-    )?;
-    for (position, layer) in order.iter().enumerate() {
-        member.execute(params![world.0, layer.0, position])?;
-    }
-    for id in &collections {
-        let held = |layer: &&LayerId| members.contains(&(*id, layer.0));
-        for (position, layer) in order.iter().filter(held).enumerate() {
-            member.execute(params![id, layer.0, position])?;
-        }
-    }
-    let shown = meta("shown_collection")?.filter(|id| collections.contains(id));
-    let globe: Vec<CollectionId> = std::iter::once(world)
-        .chain(shown.map(CollectionId))
-        .collect();
-    for (position, id) in globe.iter().enumerate() {
-        tx.execute(
-            "INSERT INTO vale_globe_collection (position, collection_id) VALUES (?1, ?2)",
-            params![position, id.0],
-        )?;
-    }
-    let mut maps = BTreeMap::new();
-    for map in ids("SELECT id FROM vale_map ORDER BY position")? {
-        tx.execute(
-            "INSERT INTO vale_map_collection (map_id, position, collection_id) VALUES (?1, 0, ?2)",
-            params![map, world.0],
-        )?;
-        maps.insert(MapId(map), vec![world]);
-    }
-    tx.execute("DELETE FROM vale_meta WHERE key = 'shown_collection';", [])?;
-    for (key, value) in [
-        ("next_collection_id", world.0 + 1),
-        ("world_collection", world.0),
-    ] {
-        tx.execute(
-            "INSERT OR REPLACE INTO vale_meta (key, value) VALUES (?1, ?2)",
-            params![key, value.to_string()],
-        )?;
-    }
-    let file = undo::V41Collections {
-        world,
-        world_name: &world_name,
-        order: &order,
-        globe: &globe,
-        maps: &maps,
-    };
-    undo::v42(tx, &file)
-}
-
-/// The collapsed state of each collection in the Layers panel.
-fn v43(tx: &Transaction) -> rusqlite::Result<()> {
-    let sql = "SELECT count(*) FROM pragma_table_info('vale_collection') WHERE name = 'collapsed'";
-    if tx.query_row(sql, [], |r| r.get::<_, i64>(0))? > 0 {
-        return Ok(());
-    }
-    tx.execute_batch("ALTER TABLE vale_collection ADD COLUMN collapsed INTEGER NOT NULL DEFAULT 0")
-}
-
-/// The world outline of a frame. The frames of an older file get the
-/// default world outline.
-fn v44(tx: &Transaction) -> rusqlite::Result<()> {
-    for (column, kind) in [
-        ("world_outline", "INTEGER NOT NULL DEFAULT 1"),
-        ("world_outline_color", "TEXT NOT NULL DEFAULT '5a6469'"),
-        ("world_outline_width", "REAL NOT NULL DEFAULT 0.8"),
-    ] {
-        let sql = "SELECT count(*) FROM pragma_table_info('vale_frame') WHERE name = ?1";
-        let count: i64 = tx.query_row(sql, [column], |r| r.get(0))?;
-        if count == 0 {
-            tx.execute_batch(&format!(
-                "ALTER TABLE vale_frame ADD COLUMN {column} {kind}"
-            ))?;
-        }
-    }
-    Ok(())
-}
-
-/// The smoothing of a raster below sea level. The rasters of an older file
-/// get the land size below sea level and the default blend depth. A file of
-/// an older version can already have the columns.
-fn v45(tx: &Transaction) -> rusqlite::Result<()> {
-    let sql =
-        "SELECT count(*) FROM pragma_table_info('vale_raster') WHERE name = 'sea_feature_size'";
-    if tx.query_row(sql, [], |r| r.get::<_, i64>(0))? > 0 {
-        return Ok(());
-    }
-    tx.execute_batch(
-        "ALTER TABLE vale_raster ADD COLUMN sea_feature_size REAL NOT NULL DEFAULT 2;
-         ALTER TABLE vale_raster ADD COLUMN blend_depth REAL NOT NULL DEFAULT 200;
-         UPDATE vale_raster SET sea_feature_size = feature_size;",
-    )
-}
-
-/// The frame break of a frame. The frames of an older file get no frame break.
-fn v46(tx: &Transaction) -> rusqlite::Result<()> {
-    let sql = "SELECT count(*) FROM pragma_table_info('vale_frame') WHERE name = 'frame_break'";
-    if tx.query_row(sql, [], |r| r.get::<_, i64>(0))? > 0 {
-        return Ok(());
-    }
-    tx.execute_batch("ALTER TABLE vale_frame ADD COLUMN frame_break TEXT NOT NULL DEFAULT '{}'")
-}
-
-/// Renames the column `breakout` to `frame_break`. A test build wrote version
-/// 46 with the column `breakout`.
-fn v47(tx: &Transaction) -> rusqlite::Result<()> {
-    let sql = "SELECT count(*) FROM pragma_table_info('vale_frame') WHERE name = 'breakout'";
-    if tx.query_row(sql, [], |r| r.get::<_, i64>(0))? == 0 {
-        return v46(tx);
-    }
-    let sql = "SELECT count(*) FROM pragma_table_info('vale_frame') WHERE name = 'frame_break'";
-    if tx.query_row(sql, [], |r| r.get::<_, i64>(0))? > 0 {
-        return tx.execute_batch("ALTER TABLE vale_frame DROP COLUMN breakout");
-    }
-    tx.execute_batch("ALTER TABLE vale_frame RENAME COLUMN breakout TO frame_break")
-}
-
-/// Adds the seed of the world.
-fn v5(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch("ALTER TABLE vale_world ADD COLUMN seed INTEGER NOT NULL DEFAULT 0")
-}
-
-/// Adds the wind and the rain shadow of the world. A file with an older
-/// version number can already have the columns. A test build gave version
-/// 31 to this step, so a file of version 31 can have the wind and no edge
-/// labels. The step runs `v31` for that file.
-fn v32(tx: &Transaction) -> rusqlite::Result<()> {
-    let sql = "SELECT count(*) FROM pragma_table_info('vale_frame') WHERE name = 'meridian_labels'";
-    if tx.query_row(sql, [], |r| r.get::<_, i64>(0))? == 0 {
-        v31(tx)?;
-    }
-    for (column, default) in [("wind", 270), ("rain_shadow", 0)] {
-        let sql = "SELECT count(*) FROM pragma_table_info('vale_world') WHERE name = ?1";
-        let count: i64 = tx.query_row(sql, [column], |r| r.get(0))?;
-        if count == 0 {
-            tx.execute_batch(&format!(
-                "ALTER TABLE vale_world ADD COLUMN {column} REAL NOT NULL DEFAULT {default}"
-            ))?;
-        }
-    }
-    Ok(())
-}
-
-/// Runs each step from version `from` to `FORMAT_VERSION` in one transaction.
-fn migrate(conn: &mut Connection, from: u32) -> Result<(), StoreError> {
+/// Runs each step from format `from` in one transaction. If a step fails,
+/// the file stays as it was.
+fn migrate(conn: &mut Connection, from: u32, steps: &[Step]) -> Result<(), StoreError> {
     let tx = conn.transaction()?;
-    for step in &MIGRATIONS[from as usize..] {
+    for step in &steps[from as usize - 1..] {
         step(&tx)?;
     }
     tx.execute(
-        "INSERT OR REPLACE INTO vale_meta (key, value) VALUES ('format_version', ?1)",
-        [FORMAT_VERSION.to_string()],
+        "UPDATE vale_meta SET value = ?1 WHERE key = 'format'",
+        [(steps.len() + 1).to_string()],
     )?;
     tx.commit()?;
     Ok(())
 }
 
-/// The tables that GeoPackage requires, and the first `vale_` tables.
-fn v1(tx: &Transaction) -> rusqlite::Result<()> {
+/// The record of each `vale_` table in `gpkg_contents` and
+/// `gpkg_extensions`.
+const VALE_CONTENTS: &str = "
+    INSERT INTO gpkg_contents (table_name, data_type, identifier)
+      SELECT name, 'vale', name FROM sqlite_master
+      WHERE type = 'table' AND name GLOB 'vale_*';
+    INSERT INTO gpkg_extensions
+      SELECT table_name, NULL, 'vale_project', 'Records of the Vale app', 'read-write'
+      FROM gpkg_contents WHERE data_type = 'vale';";
+
+/// Makes the tables of an empty file: the tables that GeoPackage requires,
+/// and the `vale_` tables of format 1.
+fn create_schema(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch(&format!(
         "PRAGMA application_id = {APPLICATION_ID};
          PRAGMA user_version = {GPKG_VERSION};
@@ -1165,6 +954,13 @@ fn v1(tx: &Transaction) -> rusqlite::Result<()> {
              REFERENCES gpkg_contents(table_name),
            CONSTRAINT fk_gc_srs FOREIGN KEY (srs_id)
              REFERENCES gpkg_spatial_ref_sys(srs_id));
+         CREATE TABLE gpkg_extensions (
+           table_name TEXT,
+           column_name TEXT,
+           extension_name TEXT NOT NULL,
+           definition TEXT NOT NULL,
+           scope TEXT NOT NULL,
+           CONSTRAINT ge_tce UNIQUE (table_name, column_name, extension_name));
          INSERT INTO gpkg_spatial_ref_sys VALUES
            ('Undefined Cartesian SRS', -1, 'NONE', -1, 'undefined', NULL),
            ('Undefined geographic SRS', 0, 'NONE', 0, 'undefined', NULL);
@@ -1174,457 +970,195 @@ fn v1(tx: &Transaction) -> rusqlite::Result<()> {
          CREATE TABLE vale_world (
            id INTEGER PRIMARY KEY CHECK (id = 1),
            name TEXT NOT NULL,
-           radius_km REAL NOT NULL);
+           radius_km REAL NOT NULL,
+           units TEXT NOT NULL,
+           seed INTEGER NOT NULL,
+           wind_deg REAL NOT NULL,
+           rain_shadow REAL NOT NULL);
+         CREATE TABLE vale_thumbnail (
+           id INTEGER PRIMARY KEY CHECK (id = 1),
+           width INTEGER NOT NULL,
+           height INTEGER NOT NULL,
+           data BLOB NOT NULL);
          CREATE TABLE vale_layer (
            id INTEGER PRIMARY KEY,
            position INTEGER NOT NULL UNIQUE,
            name TEXT NOT NULL,
            kind TEXT NOT NULL,
-           table_name TEXT NOT NULL UNIQUE,
-           source TEXT);
+           visible INTEGER NOT NULL,
+           table_name TEXT UNIQUE,
+           raster_id INTEGER,
+           image_id INTEGER,
+           style TEXT);
          CREATE TABLE vale_field (
-           layer_id INTEGER NOT NULL REFERENCES vale_layer(id),
+           layer_id INTEGER NOT NULL,
            position INTEGER NOT NULL,
            name TEXT NOT NULL,
            column_name TEXT NOT NULL,
            kind TEXT NOT NULL,
+           default_value,
            PRIMARY KEY (layer_id, position));
-         CREATE TABLE gpkg_extensions (
-           table_name TEXT,
-           column_name TEXT,
-           extension_name TEXT NOT NULL,
-           definition TEXT NOT NULL,
-           scope TEXT NOT NULL,
-           CONSTRAINT ge_tce UNIQUE (table_name, column_name, extension_name));
-         INSERT INTO gpkg_contents (table_name, data_type, identifier)
-           SELECT name, 'vale', name FROM sqlite_master
-           WHERE type = 'table' AND name GLOB 'vale_*';
-         INSERT INTO gpkg_extensions
-           SELECT table_name, NULL, 'vale_project', 'Records of the Vale app', 'read-write'
-           FROM gpkg_contents WHERE data_type = 'vale';"
-    ))?;
-    tx.execute(
-        "INSERT INTO gpkg_spatial_ref_sys VALUES
-           ('WGS 84 geodetic', 4326, 'EPSG', 4326, ?1, NULL)",
-        [WGS84],
-    )?;
-    Ok(())
-}
-
-/// The raster tables.
-fn v2(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE vale_raster (
+         CREATE TABLE vale_snap_target (
+           layer_id INTEGER NOT NULL,
+           target_id INTEGER NOT NULL,
+           vertices INTEGER NOT NULL,
+           edges INTEGER NOT NULL,
+           stops INTEGER NOT NULL,
+           PRIMARY KEY (layer_id, target_id));
+         CREATE TABLE vale_symbol (
+           position INTEGER PRIMARY KEY,
+           name TEXT NOT NULL UNIQUE,
+           svg TEXT NOT NULL);
+         CREATE TABLE vale_raster (
            id INTEGER PRIMARY KEY,
-           position INTEGER NOT NULL,
-           name TEXT NOT NULL,
            face_size INTEGER NOT NULL,
            unit TEXT NOT NULL,
            value_min REAL NOT NULL,
            value_max REAL NOT NULL,
            base INTEGER NOT NULL,
-           limits TEXT NOT NULL,
-           ramp_sea TEXT NOT NULL,
-           ramp_land TEXT NOT NULL);
+           display TEXT NOT NULL,
+           stops TEXT NOT NULL,
+           colors TEXT NOT NULL,
+           names TEXT NOT NULL,
+           opacity REAL NOT NULL,
+           blend TEXT NOT NULL,
+           smooth INTEGER NOT NULL,
+           feature_size REAL NOT NULL,
+           sea_feature_size REAL NOT NULL,
+           blend_depth REAL NOT NULL,
+           hillshade INTEGER NOT NULL,
+           hillshade_opacity REAL NOT NULL,
+           hillshade_highlights INTEGER NOT NULL,
+           hillshade_azimuth REAL NOT NULL,
+           hillshade_altitude REAL NOT NULL,
+           hillshade_exaggeration REAL NOT NULL,
+           hillshade_color TEXT NOT NULL,
+           rivers INTEGER NOT NULL,
+           lines INTEGER NOT NULL);
          CREATE TABLE vale_raster_tile (
-           raster_id INTEGER NOT NULL REFERENCES vale_raster(id),
+           raster_id INTEGER NOT NULL,
            level INTEGER NOT NULL,
            face INTEGER NOT NULL CHECK (face BETWEEN 0 AND 5),
            tile_column INTEGER NOT NULL,
            tile_row INTEGER NOT NULL,
            data BLOB NOT NULL,
            PRIMARY KEY (raster_id, level, face, tile_column, tile_row));
-         INSERT INTO vale_meta (key, value) VALUES ('next_raster_id', '0');
-         INSERT INTO gpkg_contents (table_name, data_type, identifier)
-           VALUES ('vale_raster', 'vale', 'vale_raster'),
-                  ('vale_raster_tile', 'vale', 'vale_raster_tile');
-         INSERT INTO gpkg_extensions
-           SELECT table_name, NULL, 'vale_project', 'Records of the Vale app', 'read-write'
-           FROM gpkg_contents WHERE table_name IN ('vale_raster', 'vale_raster_tile');",
-    )
-}
-
-/// The picture of the world.
-fn v6(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE vale_thumbnail (
-           id INTEGER PRIMARY KEY CHECK (id = 1),
+         CREATE TABLE vale_image (
+           id INTEGER PRIMARY KEY,
            width INTEGER NOT NULL,
            height INTEGER NOT NULL,
-           data BLOB NOT NULL);
-         INSERT INTO gpkg_contents (table_name, data_type, identifier)
-           VALUES ('vale_thumbnail', 'vale', 'vale_thumbnail');
-         INSERT INTO gpkg_extensions
-           VALUES ('vale_thumbnail', NULL, 'vale_project', 'Records of the Vale app', 'read-write');",
-    )
-}
-
-/// The visibility of a layer. The position of a layer becomes its place in
-/// the draw order, and the layers of an older file get the order in which
-/// the app drew them: polygons, then lines, then points.
-fn v7(tx: &Transaction) -> rusqlite::Result<()> {
-    const RANK: &str = "CASE kind WHEN 'polygon' THEN 0 WHEN 'line' THEN 1 ELSE 2 END";
-    tx.execute_batch(&format!(
-        "ALTER TABLE vale_layer ADD COLUMN visible INTEGER NOT NULL DEFAULT 1;
-         CREATE TEMP TABLE vale_layer_order AS
-           SELECT id, ROW_NUMBER() OVER (ORDER BY {RANK}, position) AS place FROM vale_layer;
-         UPDATE vale_layer SET position = -(SELECT place FROM vale_layer_order o
-           WHERE o.id = vale_layer.id);
-         UPDATE vale_layer SET position = -position - 1;
-         DROP TABLE vale_layer_order;"
-    ))
-}
-
-/// The visibility of a raster.
-fn v8(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch("ALTER TABLE vale_raster ADD COLUMN visible INTEGER NOT NULL DEFAULT 1")
-}
-
-/// A layer record for each raster, and the opacity of a raster. The layer has
-/// the name and the visibility of the raster. The raster layers of an older
-/// file go below its vector layers, in the order of the rasters. The undo
-/// steps of an older file have no layer image for a raster, so they go.
-fn v9(tx: &Transaction) -> rusqlite::Result<()> {
-    const NEXT_ID: &str =
-        "SELECT CAST(value AS INTEGER) FROM vale_meta WHERE key = 'next_layer_id'";
-    const COUNT: &str = "SELECT COUNT(*) FROM vale_raster";
-    tx.execute_batch(&format!(
-        "ALTER TABLE vale_layer ADD COLUMN raster_id INTEGER REFERENCES vale_raster(id);
-         ALTER TABLE vale_raster ADD COLUMN opacity REAL NOT NULL DEFAULT 1;
-         UPDATE vale_layer SET position = -position - 1;
-         UPDATE vale_layer SET position = -position - 1 + ({COUNT});
-         CREATE TEMP TABLE vale_raster_order AS
-           SELECT id, ROW_NUMBER() OVER (ORDER BY position, id) - 1 AS place FROM vale_raster;
-         INSERT INTO vale_layer (id, position, name, kind, table_name, visible, raster_id)
-           SELECT ({NEXT_ID}) + o.place, o.place, r.name, 'raster', 'vale_raster_' || r.id,
-             r.visible, r.id
-           FROM vale_raster r JOIN vale_raster_order o ON o.id = r.id;
-         UPDATE vale_meta SET value = CAST(value AS INTEGER) + ({COUNT})
-           WHERE key = 'next_layer_id';
-         DROP TABLE vale_raster_order;
-         ALTER TABLE vale_raster DROP COLUMN position;
-         ALTER TABLE vale_raster DROP COLUMN name;
-         ALTER TABLE vale_raster DROP COLUMN visible;
-         DELETE FROM vale_undo_record;
-         DELETE FROM vale_undo_tile;
-         DELETE FROM vale_undo_step;"
-    ))
-}
-
-/// The lines of the color stops. A stop of an older file has no line, and
-/// its text and its undo images stay valid.
-fn v12(_: &Transaction) -> rusqlite::Result<()> {
-    Ok(())
-}
-
-/// The smoothing of a raster. The rasters of an older file get the default
-/// smoothing, and so do their undo images.
-fn v13(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "ALTER TABLE vale_raster ADD COLUMN smooth INTEGER NOT NULL DEFAULT 1;
-         ALTER TABLE vale_raster ADD COLUMN feature_size REAL NOT NULL DEFAULT 2;",
-    )
-}
-
-/// The hillshade of a raster. The rasters of an older file get the default
-/// hillshade, and so do their undo images.
-fn v15(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "ALTER TABLE vale_raster ADD COLUMN hillshade INTEGER NOT NULL DEFAULT 0;
-         ALTER TABLE vale_raster ADD COLUMN hillshade_opacity REAL NOT NULL DEFAULT 0.5;",
-    )
-}
-
-/// The highlights, the light, the relief, and the shade color of the
-/// hillshade. A file of version 15 can already have some of the columns,
-/// and the step adds each column that it does not have.
-fn v16(tx: &Transaction) -> rusqlite::Result<()> {
-    const COLUMNS: [(&str, &str); 5] = [
-        ("hillshade_highlights", "INTEGER NOT NULL DEFAULT 1"),
-        ("hillshade_azimuth", "REAL NOT NULL DEFAULT 315"),
-        ("hillshade_altitude", "REAL NOT NULL DEFAULT 45"),
-        ("hillshade_exaggeration", "REAL NOT NULL DEFAULT 1"),
-        ("hillshade_color", "TEXT NOT NULL DEFAULT '000000'"),
-    ];
-    let sql = "SELECT count(*) FROM pragma_table_info('vale_raster') WHERE name = ?1";
-    for (name, kind) in COLUMNS {
-        let count: i64 = tx.query_row(sql, [name], |r| r.get(0))?;
-        if count == 0 {
-            tx.execute_batch(&format!(
-                "ALTER TABLE vale_raster ADD COLUMN {name} {kind};"
-            ))?;
-        }
-    }
-    Ok(())
-}
-
-/// The switch of the rivers of a raster. The rasters of an older file show
-/// their rivers, and so do their undo images.
-fn v17(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch("ALTER TABLE vale_raster ADD COLUMN rivers INTEGER NOT NULL DEFAULT 1")
-}
-
-/// The switch of the lines of the stops of a raster. The rasters of an older
-/// file show their lines, and so do their undo images.
-fn v18(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch("ALTER TABLE vale_raster ADD COLUMN lines INTEGER NOT NULL DEFAULT 1")
-}
-
-/// The default value of a field, and the whole number type. A column of an
-/// older file with values of more than one type becomes a text column. A
-/// file of version 18 can already have the default values.
-fn v19(tx: &Transaction) -> rusqlite::Result<()> {
-    let sql = "SELECT count(*) FROM pragma_table_info('vale_field') WHERE name = 'default_value'";
-    let count: i64 = tx.query_row(sql, [], |r| r.get(0))?;
-    if count == 0 {
-        tx.execute_batch("ALTER TABLE vale_field ADD COLUMN default_value")?;
-    }
-    let mixed: Vec<(String, String)> = tx
-        .prepare(
-            "SELECT l.table_name, f.column_name FROM vale_field f
-             JOIN vale_layer l ON l.id = f.layer_id WHERE f.kind = 'mixed'",
-        )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?;
-    for (table, column) in mixed {
-        let (table, column) = (quote(&table), quote(&column));
-        let cells: Vec<(i64, SqlValue)> = {
-            let mut select = tx.prepare(&format!("SELECT fid, {column} FROM {table}"))?;
-            // A cell that the old format cannot read stays as it is.
-            let rows = select.query_map([], |r| {
-                let cell = r.get_ref(1)?;
-                let cell = match old_mixed(cell) {
-                    Some(value) => write_value(FieldType::Text, &value),
-                    None => SqlValue::from(cell),
-                };
-                Ok((r.get(0)?, cell))
-            })?;
-            rows.collect::<Result<_, _>>()?
-        };
-        let update = format!("UPDATE {table} SET {column} = ?1 WHERE fid = ?2");
-        for (fid, cell) in cells {
-            tx.execute(&update, params![cell, fid])?;
-        }
-    }
-    tx.execute_batch("UPDATE vale_field SET kind = 'text' WHERE kind = 'mixed'")
-}
-
-/// The style of a layer. The layers of an older file have no style. A file
-/// of version 19 can already have the column.
-fn v20(tx: &Transaction) -> rusqlite::Result<()> {
-    let sql = "SELECT count(*) FROM pragma_table_info('vale_layer') WHERE name = 'style'";
-    let count: i64 = tx.query_row(sql, [], |r| r.get(0))?;
-    if count == 0 {
-        tx.execute_batch("ALTER TABLE vale_layer ADD COLUMN style TEXT")?;
-    }
-    Ok(())
-}
-
-/// The style of each layer holds the colors of its raster. The app moves the colors of the raster records into the styles when it opens an older file, so the step changes no table.
-fn v21(_tx: &Transaction) -> rusqlite::Result<()> {
-    Ok(())
-}
-
-/// The blend mode of a raster. The rasters of an older file blend as normal, and so do their undo images.
-fn v24(tx: &Transaction) -> rusqlite::Result<()> {
-    let sql = "SELECT count(*) FROM pragma_table_info('vale_raster') WHERE name = 'blend'";
-    let count: i64 = tx.query_row(sql, [], |r| r.get(0))?;
-    if count == 0 {
-        tx.execute_batch(
-            "ALTER TABLE vale_raster ADD COLUMN blend TEXT NOT NULL DEFAULT 'normal'",
-        )?;
-    }
-    Ok(())
-}
-
-/// The interval, the color, and the width of the graticule of a frame. The
-/// frames of an older file get an automatic interval. The undo images of the
-/// atlas have the old form, so the step removes them, and the steps that hold
-/// nothing else.
-fn v25(tx: &Transaction) -> rusqlite::Result<()> {
-    for (column, kind) in [
-        ("graticule_interval", "REAL"),
-        ("graticule_color", "TEXT NOT NULL DEFAULT '96A5AF'"),
-        ("graticule_width", "REAL NOT NULL DEFAULT 0.5"),
-    ] {
-        let sql = "SELECT count(*) FROM pragma_table_info('vale_frame') WHERE name = ?1";
-        let count: i64 = tx.query_row(sql, [column], |r| r.get(0))?;
-        if count == 0 {
-            tx.execute_batch(&format!(
-                "ALTER TABLE vale_frame ADD COLUMN {column} {kind}"
-            ))?;
-        }
-    }
-    tx.execute_batch(
-        "DELETE FROM vale_undo_record WHERE kind = 'atlas';
-         DELETE FROM vale_undo_step
-           WHERE id NOT IN (SELECT step_id FROM vale_undo_record)
-             AND id NOT IN (SELECT step_id FROM vale_undo_tile);",
-    )
-}
-
-/// The neatline of a frame. The frames of an older file have no neatline. The
-/// undo images of the atlas have the old form, so the step removes them, and
-/// the steps that hold nothing else.
-fn v26(tx: &Transaction) -> rusqlite::Result<()> {
-    for (column, kind) in [
-        ("border", "INTEGER NOT NULL DEFAULT 0"),
-        ("border_color", "TEXT NOT NULL DEFAULT '2B2B2B'"),
-        ("border_width", "REAL NOT NULL DEFAULT 1.0"),
-    ] {
-        let sql = "SELECT count(*) FROM pragma_table_info('vale_frame') WHERE name = ?1";
-        let count: i64 = tx.query_row(sql, [column], |r| r.get(0))?;
-        if count == 0 {
-            tx.execute_batch(&format!(
-                "ALTER TABLE vale_frame ADD COLUMN {column} {kind}"
-            ))?;
-        }
-    }
-    tx.execute_batch(
-        "DELETE FROM vale_undo_record WHERE kind = 'atlas';
-         DELETE FROM vale_undo_step
-           WHERE id NOT IN (SELECT step_id FROM vale_undo_record)
-             AND id NOT IN (SELECT step_id FROM vale_undo_tile);",
-    )
-}
-
-/// The edge labels of the graticule of a frame. The frames of an older file
-/// get the default labels, in degrees, minutes, and seconds. The undo images of the atlas have
-/// the old form, so the step removes them, and the steps that hold nothing
-/// else.
-fn v31(tx: &Transaction) -> rusqlite::Result<()> {
-    for (column, kind) in [
-        ("graticule_format", "TEXT NOT NULL DEFAULT 'dms'"),
-        ("meridian_labels", "TEXT NOT NULL DEFAULT '{}'"),
-        ("parallel_labels", "TEXT NOT NULL DEFAULT '{}'"),
-    ] {
-        let sql = "SELECT count(*) FROM pragma_table_info('vale_frame') WHERE name = ?1";
-        let count: i64 = tx.query_row(sql, [column], |r| r.get(0))?;
-        if count == 0 {
-            tx.execute_batch(&format!(
-                "ALTER TABLE vale_frame ADD COLUMN {column} {kind}"
-            ))?;
-        }
-    }
-    tx.execute_batch(
-        "DELETE FROM vale_undo_record WHERE kind = 'atlas';
-         DELETE FROM vale_undo_step
-           WHERE id NOT IN (SELECT step_id FROM vale_undo_record)
-             AND id NOT IN (SELECT step_id FROM vale_undo_tile);",
-    )
-}
-
-/// The furniture of the pages. An older file has none. A file with an older
-/// version number can already have the table.
-fn v33(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS vale_furniture (
+           opacity REAL NOT NULL,
+           blend TEXT NOT NULL);
+         CREATE TABLE vale_image_tile (
+           image_id INTEGER NOT NULL,
+           level INTEGER NOT NULL,
+           tile_column INTEGER NOT NULL,
+           tile_row INTEGER NOT NULL,
+           data BLOB NOT NULL,
+           PRIMARY KEY (image_id, level, tile_column, tile_row));
+         CREATE TABLE vale_collection (
            id INTEGER PRIMARY KEY,
-           page_id INTEGER NOT NULL REFERENCES vale_page(id),
            position INTEGER NOT NULL,
-           kind TEXT NOT NULL
-             CHECK (kind IN ('text', 'legend', 'scale_bar', 'north_arrow')),
-           x0 REAL NOT NULL,
-           y0 REAL NOT NULL,
-           x1 REAL NOT NULL,
-           y1 REAL NOT NULL,
-           frame_id INTEGER,
-           props TEXT NOT NULL,
-           UNIQUE (page_id, position));
-         INSERT OR IGNORE INTO vale_meta (key, value) VALUES ('next_furniture_id', '0');
-         INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier)
-           VALUES ('vale_furniture', 'vale', 'vale_furniture');
-         INSERT INTO gpkg_extensions
-           SELECT c.table_name, NULL, 'vale_project', 'Records of the Vale app', 'read-write'
-           FROM gpkg_contents c
-           WHERE c.table_name = 'vale_furniture'
-             AND NOT EXISTS (SELECT 1 FROM gpkg_extensions e
-               WHERE e.table_name = c.table_name AND e.extension_name = 'vale_project');",
-    )
-}
-
-/// The paper color of a page and the border of a frame. An older page is
-/// white, and an older frame has no border.
-fn v34(tx: &Transaction) -> rusqlite::Result<()> {
-    for (table, column, kind) in [
-        ("vale_page", "paper", "TEXT NOT NULL DEFAULT 'FFFFFF'"),
-        ("vale_frame", "frame_border", "TEXT NOT NULL DEFAULT '{}'"),
-    ] {
-        let sql = format!("SELECT count(*) FROM pragma_table_info('{table}') WHERE name = ?1");
-        let count: i64 = tx.query_row(&sql, [column], |r| r.get(0))?;
-        if count == 0 {
-            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
-        }
-    }
-    Ok(())
-}
-
-/// The map styles, the map style of each map, the layers that a map shows
-/// although its map style hides them, and the style of each layer in a map.
-/// An older file has no map styles and keeps the style overrides of its maps
-/// in `vale_map_style`. A file with an older version number can already have
-/// the tables.
-fn v35(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS vale_shared_style (
+           name TEXT NOT NULL UNIQUE,
+           collapsed INTEGER NOT NULL);
+         CREATE TABLE vale_collection_layer (
+           collection_id INTEGER NOT NULL,
+           layer_id INTEGER NOT NULL,
+           position INTEGER NOT NULL,
+           PRIMARY KEY (collection_id, layer_id));
+         CREATE TABLE vale_globe_collection (
+           position INTEGER PRIMARY KEY,
+           collection_id INTEGER NOT NULL);
+         CREATE TABLE vale_map_style (
            id INTEGER PRIMARY KEY,
            position INTEGER NOT NULL UNIQUE,
            name TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS vale_shared_style_hidden (
-           style_id INTEGER NOT NULL REFERENCES vale_shared_style(id),
+         CREATE TABLE vale_map_style_hidden (
+           style_id INTEGER NOT NULL,
            layer_id INTEGER NOT NULL,
            PRIMARY KEY (style_id, layer_id));
-         CREATE TABLE IF NOT EXISTS vale_shared_style_layer (
-           style_id INTEGER NOT NULL REFERENCES vale_shared_style(id),
+         CREATE TABLE vale_map_style_layer (
+           style_id INTEGER NOT NULL,
            layer_id INTEGER NOT NULL,
            style TEXT NOT NULL,
            PRIMARY KEY (style_id, layer_id));
-         CREATE TABLE IF NOT EXISTS vale_shared_style_label (
-           style_id INTEGER NOT NULL REFERENCES vale_shared_style(id),
+         CREATE TABLE vale_map_style_label (
+           style_id INTEGER NOT NULL,
            layer_id INTEGER NOT NULL,
            classes TEXT NOT NULL,
            PRIMARY KEY (style_id, layer_id));
-         CREATE TABLE IF NOT EXISTS vale_map_shown (
-           map_id INTEGER NOT NULL REFERENCES vale_map(id),
+         CREATE TABLE vale_map (
+           id INTEGER PRIMARY KEY,
+           position INTEGER NOT NULL UNIQUE,
+           name TEXT NOT NULL,
+           projection TEXT NOT NULL,
+           map_style_id INTEGER);
+         CREATE TABLE vale_map_collection (
+           map_id INTEGER NOT NULL,
+           position INTEGER NOT NULL,
+           collection_id INTEGER NOT NULL,
+           PRIMARY KEY (map_id, position));
+         CREATE TABLE vale_map_hidden (
+           map_id INTEGER NOT NULL,
            layer_id INTEGER NOT NULL,
            PRIMARY KEY (map_id, layer_id));
-         CREATE TABLE IF NOT EXISTS vale_map_layer_style (
-           map_id INTEGER NOT NULL REFERENCES vale_map(id),
+         CREATE TABLE vale_map_shown (
+           map_id INTEGER NOT NULL,
+           layer_id INTEGER NOT NULL,
+           PRIMARY KEY (map_id, layer_id));
+         CREATE TABLE vale_map_layer_style (
+           map_id INTEGER NOT NULL,
            layer_id INTEGER NOT NULL,
            style TEXT NOT NULL,
            PRIMARY KEY (map_id, layer_id));
-         INSERT OR IGNORE INTO vale_meta (key, value) VALUES ('next_map_style_id', '0');
-         INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier)
-           VALUES ('vale_shared_style', 'vale', 'vale_shared_style'),
-                  ('vale_shared_style_hidden', 'vale', 'vale_shared_style_hidden'),
-                  ('vale_shared_style_layer', 'vale', 'vale_shared_style_layer'),
-                  ('vale_shared_style_label', 'vale', 'vale_shared_style_label'),
-                  ('vale_map_shown', 'vale', 'vale_map_shown'),
-                  ('vale_map_layer_style', 'vale', 'vale_map_layer_style');
-         INSERT INTO gpkg_extensions
-           SELECT c.table_name, NULL, 'vale_project', 'Records of the Vale app', 'read-write'
-           FROM gpkg_contents c
-           WHERE c.table_name IN ('vale_shared_style', 'vale_shared_style_hidden',
-               'vale_shared_style_layer', 'vale_shared_style_label', 'vale_map_shown',
-               'vale_map_layer_style')
-             AND NOT EXISTS (SELECT 1 FROM gpkg_extensions e
-               WHERE e.table_name = c.table_name AND e.extension_name = 'vale_project');",
-    )?;
-    let sql = "SELECT count(*) FROM pragma_table_info('vale_map') WHERE name = 'shared_style_id'";
-    let count: i64 = tx.query_row(sql, [], |r| r.get(0))?;
-    if count == 0 {
-        tx.execute_batch("ALTER TABLE vale_map ADD COLUMN shared_style_id INTEGER")?;
-    }
-    Ok(())
-}
-
-/// The color keys of the pages and the names of the bands of a raster. An
-/// older raster has no band names.
-fn v37(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE vale_furniture_v37 (
+         CREATE TABLE vale_map_label (
+           map_id INTEGER NOT NULL,
+           layer_id INTEGER NOT NULL,
+           classes TEXT NOT NULL,
+           PRIMARY KEY (map_id, layer_id));
+         CREATE TABLE vale_projection_preset (
+           position INTEGER PRIMARY KEY,
+           name TEXT NOT NULL,
+           projection TEXT NOT NULL);
+         CREATE TABLE vale_page (
            id INTEGER PRIMARY KEY,
-           page_id INTEGER NOT NULL REFERENCES vale_page(id),
+           position INTEGER NOT NULL UNIQUE,
+           name TEXT NOT NULL,
+           width_mm REAL NOT NULL,
+           height_mm REAL NOT NULL,
+           units TEXT NOT NULL,
+           paper TEXT NOT NULL,
+           dpi INTEGER NOT NULL);
+         CREATE TABLE vale_frame (
+           id INTEGER PRIMARY KEY,
+           page_id INTEGER NOT NULL,
+           position INTEGER NOT NULL,
+           map_id INTEGER NOT NULL,
+           shape TEXT NOT NULL CHECK (shape IN ('rectangle', 'polygon')),
+           rings BLOB NOT NULL,
+           center_lon REAL NOT NULL,
+           center_lat REAL NOT NULL,
+           scale REAL NOT NULL CHECK (scale > 0),
+           rotation REAL NOT NULL,
+           graticule INTEGER NOT NULL,
+           graticule_interval REAL,
+           graticule_color TEXT NOT NULL,
+           graticule_width REAL NOT NULL,
+           graticule_format TEXT NOT NULL,
+           meridian_labels TEXT NOT NULL,
+           parallel_labels TEXT NOT NULL,
+           neatline INTEGER NOT NULL,
+           neatline_color TEXT NOT NULL,
+           neatline_width REAL NOT NULL,
+           world_outline INTEGER NOT NULL,
+           world_outline_color TEXT NOT NULL,
+           world_outline_width REAL NOT NULL,
+           border TEXT NOT NULL,
+           frame_break TEXT NOT NULL,
+           UNIQUE (page_id, position));
+         CREATE TABLE vale_furniture (
+           id INTEGER PRIMARY KEY,
+           page_id INTEGER NOT NULL,
            position INTEGER NOT NULL,
            kind TEXT NOT NULL
              CHECK (kind IN ('text', 'legend', 'scale_bar', 'north_arrow', 'color_key')),
@@ -1635,543 +1169,36 @@ fn v37(tx: &Transaction) -> rusqlite::Result<()> {
            frame_id INTEGER,
            props TEXT NOT NULL,
            UNIQUE (page_id, position));
-         INSERT INTO vale_furniture_v37 SELECT * FROM vale_furniture;
-         DROP TABLE vale_furniture;
-         ALTER TABLE vale_furniture_v37 RENAME TO vale_furniture;",
-    )?;
-    let sql = "SELECT count(*) FROM pragma_table_info('vale_raster') WHERE name = 'names'";
-    let count: i64 = tx.query_row(sql, [], |r| r.get(0))?;
-    if count == 0 {
-        tx.execute_batch("ALTER TABLE vale_raster ADD COLUMN names TEXT NOT NULL DEFAULT ''")?;
-    }
-    Ok(())
-}
-
-/// The kind `scale_text` of a test build. The table is made again, because
-/// a CHECK constraint does not change in place. The app reads that kind as
-/// text. A file of a test build of version 37 has no band names.
-fn v38(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE vale_furniture_v38 (
-           id INTEGER PRIMARY KEY,
-           page_id INTEGER NOT NULL REFERENCES vale_page(id),
-           position INTEGER NOT NULL,
-           kind TEXT NOT NULL
-             CHECK (kind IN ('text', 'legend', 'scale_bar', 'north_arrow', 'color_key',
-                             'scale_text')),
-           x0 REAL NOT NULL,
-           y0 REAL NOT NULL,
-           x1 REAL NOT NULL,
-           y1 REAL NOT NULL,
-           frame_id INTEGER,
-           props TEXT NOT NULL,
-           UNIQUE (page_id, position));
-         INSERT INTO vale_furniture_v38 SELECT
-           id, page_id, position, kind, x0, y0, x1, y1, frame_id, props FROM vale_furniture;
-         DROP TABLE vale_furniture;
-         ALTER TABLE vale_furniture_v38 RENAME TO vale_furniture;",
-    )?;
-    let sql = "SELECT count(*) FROM pragma_table_info('vale_raster') WHERE name = 'names'";
-    let count: i64 = tx.query_row(sql, [], |r| r.get(0))?;
-    if count == 0 {
-        tx.execute_batch("ALTER TABLE vale_raster ADD COLUMN names TEXT NOT NULL DEFAULT ''")?;
-    }
-    Ok(())
-}
-
-/// The snap targets of each layer. In an older file, each layer has its
-/// default targets.
-fn v39(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS vale_snap_target (
-           layer_id INTEGER NOT NULL,
-           target_id INTEGER NOT NULL,
-           vertices INTEGER NOT NULL,
-           edges INTEGER NOT NULL,
-           stops INTEGER NOT NULL,
-           PRIMARY KEY (layer_id, target_id));
-         INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier)
-           VALUES ('vale_snap_target', 'vale', 'vale_snap_target');
-         INSERT OR IGNORE INTO gpkg_extensions
-           VALUES ('vale_snap_target', NULL, 'vale_project', 'Records of the Vale app',
-                   'read-write');",
-    )
-}
-
-/// The resolution of a page. An older page has 300 dots per inch.
-fn v40(tx: &Transaction) -> rusqlite::Result<()> {
-    let sql = "SELECT count(*) FROM pragma_table_info('vale_page') WHERE name = 'dpi'";
-    let count: i64 = tx.query_row(sql, [], |r| r.get(0))?;
-    if count == 0 {
-        tx.execute_batch("ALTER TABLE vale_page ADD COLUMN dpi INTEGER NOT NULL DEFAULT 300")?;
-    }
-    Ok(())
-}
-
-/// The point symbols that the user adds. An older file has none.
-fn v27(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS vale_symbol (
-           position INTEGER PRIMARY KEY,
-           name TEXT NOT NULL UNIQUE,
-           svg TEXT NOT NULL);
-         INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier)
-           VALUES ('vale_symbol', 'vale', 'vale_symbol');
-         INSERT OR IGNORE INTO gpkg_extensions
-           VALUES ('vale_symbol', NULL, 'vale_project', 'Records of the Vale app', 'read-write');",
-    )
-}
-
-/// The image tables. The tiles of an image have no reference to its row,
-/// because an undo step can hold an image that the file has no row of. A
-/// file with an older version number can already have the tables.
-fn v28(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS vale_image (
-           id INTEGER PRIMARY KEY,
-           width INTEGER NOT NULL,
-           height INTEGER NOT NULL,
-           levels INTEGER NOT NULL,
-           opacity REAL NOT NULL DEFAULT 1,
-           blend TEXT NOT NULL DEFAULT 'normal');
-         CREATE TABLE IF NOT EXISTS vale_image_tile (
-           image_id INTEGER NOT NULL,
+         CREATE TABLE vale_undo_step (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           redo INTEGER NOT NULL,
+           bytes INTEGER NOT NULL,
+           before_selection BLOB,
+           after_selection BLOB);
+         CREATE TABLE vale_undo_record (
+           step_id INTEGER NOT NULL,
+           kind TEXT NOT NULL,
+           id INTEGER NOT NULL,
+           data BLOB,
+           PRIMARY KEY (step_id, kind, id));
+         CREATE TABLE vale_undo_tile (
+           step_id INTEGER NOT NULL,
+           raster_id INTEGER NOT NULL,
            level INTEGER NOT NULL,
+           face INTEGER NOT NULL,
            tile_column INTEGER NOT NULL,
            tile_row INTEGER NOT NULL,
-           data BLOB NOT NULL,
-           PRIMARY KEY (image_id, level, tile_column, tile_row));
-         INSERT OR IGNORE INTO vale_meta (key, value) VALUES ('next_image_id', '0');
-         INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier)
-           VALUES ('vale_image', 'vale', 'vale_image'),
-                  ('vale_image_tile', 'vale', 'vale_image_tile');
-         INSERT INTO gpkg_extensions
-           SELECT c.table_name, NULL, 'vale_project', 'Records of the Vale app', 'read-write'
-           FROM gpkg_contents c
-           WHERE c.table_name IN ('vale_image', 'vale_image_tile')
-             AND NOT EXISTS (SELECT 1 FROM gpkg_extensions e
-               WHERE e.table_name = c.table_name AND e.extension_name = 'vale_project');",
+           data BLOB,
+           PRIMARY KEY (step_id, raster_id, level, face, tile_column, tile_row));
+         INSERT INTO vale_meta (key, value) VALUES ('format', '{FORMAT_VERSION}');
+         {VALE_CONTENTS}"
+    ))?;
+    tx.execute(
+        "INSERT INTO gpkg_spatial_ref_sys VALUES
+           ('WGS 84 geodetic', 4326, 'EPSG', 4326, ?1, NULL)",
+        [WGS84],
     )?;
-    let sql = "SELECT count(*) FROM pragma_table_info('vale_layer') WHERE name = 'image_id'";
-    let count: i64 = tx.query_row(sql, [], |r| r.get(0))?;
-    if count == 0 {
-        tx.execute_batch(
-            "ALTER TABLE vale_layer ADD COLUMN image_id INTEGER REFERENCES vale_image(id)",
-        )?;
-    }
     Ok(())
-}
-
-/// The style overrides of the maps. An older file has no overrides. A file
-/// with an older version number can already have the table.
-fn v29(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS vale_map_style (
-           map_id INTEGER NOT NULL REFERENCES vale_map(id),
-           layer_id INTEGER NOT NULL,
-           overrides TEXT NOT NULL,
-           PRIMARY KEY (map_id, layer_id));
-         INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier)
-           VALUES ('vale_map_style', 'vale', 'vale_map_style');
-         INSERT INTO gpkg_extensions
-           SELECT c.table_name, NULL, 'vale_project', 'Records of the Vale app', 'read-write'
-           FROM gpkg_contents c
-           WHERE c.table_name = 'vale_map_style'
-             AND NOT EXISTS (SELECT 1 FROM gpkg_extensions e
-               WHERE e.table_name = c.table_name AND e.extension_name = 'vale_project');",
-    )
-}
-
-/// The label classes of the maps. An older file has no label classes. A file
-/// with an older version number can already have the table.
-fn v30(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS vale_map_label (
-           map_id INTEGER NOT NULL REFERENCES vale_map(id),
-           layer_id INTEGER NOT NULL,
-           classes TEXT NOT NULL,
-           PRIMARY KEY (map_id, layer_id));
-         INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier)
-           VALUES ('vale_map_label', 'vale', 'vale_map_label');
-         INSERT INTO gpkg_extensions
-           SELECT c.table_name, NULL, 'vale_project', 'Records of the Vale app', 'read-write'
-           FROM gpkg_contents c
-           WHERE c.table_name = 'vale_map_label'
-             AND NOT EXISTS (SELECT 1 FROM gpkg_extensions e
-               WHERE e.table_name = c.table_name AND e.extension_name = 'vale_project');",
-    )
-}
-
-/// The atlas. An older file gets one map with an Equal Earth projection and
-/// one page in the units of the world. A file with an older version number
-/// can already have the tables.
-fn v22(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS vale_map (
-           id INTEGER PRIMARY KEY,
-           position INTEGER NOT NULL UNIQUE,
-           name TEXT NOT NULL,
-           projection TEXT NOT NULL,
-           lon0 REAL NOT NULL DEFAULT 0,
-           lat0 REAL NOT NULL DEFAULT 0);
-         CREATE TABLE IF NOT EXISTS vale_map_hidden (
-           map_id INTEGER NOT NULL REFERENCES vale_map(id),
-           layer_id INTEGER NOT NULL,
-           PRIMARY KEY (map_id, layer_id));
-         CREATE TABLE IF NOT EXISTS vale_page (
-           id INTEGER PRIMARY KEY,
-           position INTEGER NOT NULL UNIQUE,
-           name TEXT NOT NULL,
-           width_mm REAL NOT NULL,
-           height_mm REAL NOT NULL,
-           units TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS vale_frame (
-           id INTEGER PRIMARY KEY,
-           page_id INTEGER NOT NULL REFERENCES vale_page(id),
-           position INTEGER NOT NULL,
-           map_id INTEGER NOT NULL REFERENCES vale_map(id),
-           shape TEXT NOT NULL CHECK (shape IN ('rectangle', 'polygon')),
-           rings BLOB NOT NULL,
-           center_lon REAL NOT NULL,
-           center_lat REAL NOT NULL,
-           scale REAL NOT NULL CHECK (scale > 0),
-           rotation REAL NOT NULL,
-           graticule INTEGER NOT NULL,
-           UNIQUE (page_id, position));
-         INSERT OR IGNORE INTO vale_map (id, position, name, projection)
-           VALUES (0, 0, 'Map', 'equal-earth');
-         INSERT OR IGNORE INTO vale_page (id, position, name, width_mm, height_mm, units)
-           SELECT 0, 0, '',
-             CASE units WHEN 'imperial' THEN 279.4 ELSE 297 END,
-             CASE units WHEN 'imperial' THEN 215.9 ELSE 210 END,
-             CASE units WHEN 'imperial' THEN 'in' ELSE 'mm' END
-           FROM vale_world;
-         INSERT OR IGNORE INTO vale_meta (key, value)
-           VALUES ('next_map_id', '1'), ('next_page_id', '1'), ('next_frame_id', '0');
-         INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier)
-           VALUES ('vale_map', 'vale', 'vale_map'),
-                  ('vale_map_hidden', 'vale', 'vale_map_hidden'),
-                  ('vale_page', 'vale', 'vale_page'),
-                  ('vale_frame', 'vale', 'vale_frame');
-         INSERT OR IGNORE INTO gpkg_extensions
-           SELECT table_name, NULL, 'vale_project', 'Records of the Vale app', 'read-write'
-           FROM gpkg_contents
-           WHERE table_name IN ('vale_map', 'vale_map_hidden', 'vale_page', 'vale_frame');",
-    )
-}
-
-/// The projection of a map is a PROJ string, and the project keeps custom
-/// projections under a name. The step makes the string from the kind and the
-/// center of each map. The undo images of the atlas have the old form, so the
-/// step removes them, and the steps that hold nothing else.
-fn v23(tx: &Transaction) -> rusqlite::Result<()> {
-    // A file with an older version number can already have the new table shape.
-    let old_shape = tx
-        .prepare("SELECT 1 FROM pragma_table_info('vale_map') WHERE name = 'lon0'")?
-        .exists([])?;
-    if old_shape {
-        tx.execute_batch(
-            "UPDATE vale_map SET projection = CASE projection
-             WHEN 'equirectangular' THEN '+proj=eqc +lon_0=' || printf('%.15g', lon0)
-             WHEN 'equal-earth' THEN '+proj=eqearth +lon_0=' || printf('%.15g', lon0)
-             WHEN 'mercator' THEN '+proj=merc +lon_0=' || printf('%.15g', lon0)
-             WHEN 'lambert-azimuthal' THEN '+proj=laea +lon_0=' || printf('%.15g', lon0) || ' +lat_0=' || printf('%.15g', lat0)
-             WHEN 'orthographic' THEN '+proj=ortho +lon_0=' || printf('%.15g', lon0) || ' +lat_0=' || printf('%.15g', lat0)
-             WHEN 'stereographic' THEN '+proj=stere +lon_0=' || printf('%.15g', lon0) || ' +lat_0=' || printf('%.15g', lat0)
-             ELSE '+proj=eqearth +lon_0=0' END;
-         ALTER TABLE vale_map DROP COLUMN lon0;
-         ALTER TABLE vale_map DROP COLUMN lat0;",
-        )?;
-    }
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS vale_projection (
-           position INTEGER PRIMARY KEY,
-           name TEXT NOT NULL,
-           projection TEXT NOT NULL);
-         INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier)
-           VALUES ('vale_projection', 'vale', 'vale_projection');
-         INSERT OR IGNORE INTO gpkg_extensions
-           VALUES ('vale_projection', NULL, 'vale_project', 'Records of the Vale app', 'read-write');
-         DELETE FROM vale_undo_record WHERE kind = 'atlas';
-         DELETE FROM vale_undo_step
-           WHERE id NOT IN (SELECT step_id FROM vale_undo_record)
-             AND id NOT IN (SELECT step_id FROM vale_undo_tile);",
-    )
-}
-
-/// The display of a raster. The rasters of an older file show bands.
-fn v10(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch("ALTER TABLE vale_raster ADD COLUMN display TEXT NOT NULL DEFAULT 'bands'")
-}
-
-/// The color stops of a raster. The stops of an older raster have the
-/// colors at the edges of its bands, and its band limits and ramps go. The
-/// undo images of the rasters change, so the undo steps go.
-fn v11(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch("ALTER TABLE vale_raster ADD COLUMN stops TEXT NOT NULL DEFAULT ''")?;
-    let rows: Vec<(i64, String)> = {
-        let mut select = tx.prepare(
-            "SELECT id, unit, value_min, value_max, limits, ramp_sea, ramp_land FROM vale_raster",
-        )?;
-        select
-            .query_map([], |r| {
-                let stops = v10_stops(
-                    &r.get::<_, String>(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    &r.get::<_, String>(4)?,
-                    &r.get::<_, String>(5)?,
-                    &r.get::<_, String>(6)?,
-                );
-                Ok((r.get(0)?, v13_stops_text(&stops)))
-            })?
-            .collect::<rusqlite::Result<_>>()?
-    };
-    for (id, stops) in rows {
-        tx.execute(
-            "UPDATE vale_raster SET stops = ?1 WHERE id = ?2",
-            params![stops, id],
-        )?;
-    }
-    tx.execute_batch(
-        "ALTER TABLE vale_raster DROP COLUMN limits;
-         ALTER TABLE vale_raster DROP COLUMN ramp_sea;
-         ALTER TABLE vale_raster DROP COLUMN ramp_land;
-         DELETE FROM vale_undo_record;
-         DELETE FROM vale_undo_tile;
-         DELETE FROM vale_undo_step;",
-    )
-}
-
-/// The stops at the edges of the bands of a format version 10 raster: one at
-/// `min`, one at each limit, and one at `max`. A height in meters with values
-/// on both sides of 0 has a sea split: 0 is a limit, and the bands below it
-/// use the sea side of the ramp. Bands that the app of version 10 did not
-/// take give no stops, and the app then uses the default of the range.
-fn v10_stops(unit: &str, min: f64, max: f64, limits: &str, sea: &str, land: &str) -> Vec<V13Stop> {
-    const MAX_BANDS: usize = 32;
-    const MIN_BAND: f64 = 1.0;
-    let parts = (parse_limits(limits), parse_colors(sea), parse_colors(land));
-    let (Some(values), Some(sea), Some(land)) = parts else {
-        return Vec::new();
-    };
-    if !(min.is_finite() && max.is_finite() && min < max) {
-        return Vec::new();
-    }
-    let split = unit == "m" && min < 0.0 && 0.0 < max;
-    if land.is_empty() || (split && sea.is_empty()) {
-        return Vec::new();
-    }
-    let mut limits = if split { vec![0.0] } else { Vec::new() };
-    let mut has_sea = false;
-    for value in values {
-        if split && value == 0.0 && !has_sea {
-            has_sea = true;
-            continue;
-        }
-        let free = value.is_finite()
-            && limits.len() + 1 < MAX_BANDS
-            && (min + MIN_BAND..=max - MIN_BAND).contains(&value)
-            && limits.iter().all(|m: &f64| (m - value).abs() >= MIN_BAND);
-        if !free {
-            return Vec::new();
-        }
-        let index = limits.partition_point(|&m| m < value);
-        limits.insert(index, value);
-    }
-    if has_sea != split {
-        return Vec::new();
-    }
-    let sea_bands = if split {
-        limits.partition_point(|&m| m < 0.0) + 1
-    } else {
-        0
-    };
-    let land_bands = limits.len() + 1 - sea_bands;
-    // The colors at the bottom and at the top of band `i`.
-    let edges = |i: usize| {
-        let (j, k, ramp) = match i < sea_bands {
-            true => (i, sea_bands, &sea),
-            false => (i - sea_bands, land_bands, &land),
-        };
-        let at = |offset: f64| v10_blend(ramp, (j as f64 + offset) / k as f64);
-        (at(0.0), at(1.0))
-    };
-    let bottom = edges(0).0;
-    let mut stops = vec![V13Stop {
-        value: min,
-        below: bottom,
-        above: bottom,
-        line: StopLine::default(),
-    }];
-    for (i, &value) in limits.iter().enumerate() {
-        stops.push(V13Stop {
-            value,
-            below: edges(i).1,
-            above: edges(i + 1).0,
-            line: StopLine::default(),
-        });
-    }
-    let top = edges(limits.len()).1;
-    stops.push(V13Stop {
-        value: max,
-        below: top,
-        above: top,
-        line: StopLine::default(),
-    });
-    stops
-}
-
-/// One color for each band of a raster. The stops of an older raster have
-/// two colors, and each band takes one of them as the app of version 13
-/// did. The undo images of the rasters change in the same way.
-fn v14(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch("ALTER TABLE vale_raster ADD COLUMN colors TEXT NOT NULL DEFAULT ''")?;
-    let rows: Vec<(i64, String, String)> = {
-        let mut select =
-            tx.prepare("SELECT id, unit, value_min, value_max, stops FROM vale_raster")?;
-        select
-            .query_map([], |r| {
-                let old = v13_parse_stops(&r.get::<_, String>(4)?);
-                let (stops, colors) =
-                    v14_bands(&r.get::<_, String>(1)?, r.get(2)?, r.get(3)?, &old);
-                Ok((r.get(0)?, stops_text(&stops), colors_text(&colors)))
-            })?
-            .collect::<rusqlite::Result<_>>()?
-    };
-    for (id, stops, colors) in rows {
-        tx.execute(
-            "UPDATE vale_raster SET stops = ?1, colors = ?2 WHERE id = ?3",
-            params![stops, colors, id],
-        )?;
-    }
-    undo::v14(tx)
-}
-
-/// A stop of format version 13: a value, the color just below it, the color
-/// just above it, and a line.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct V13Stop {
-    pub value: f64,
-    pub below: Rgb,
-    pub above: Rgb,
-    pub line: StopLine,
-}
-
-/// The stops and the band colors of format version 14 from the stops of
-/// version 13. A height in meters with values on both sides of 0 has a sea
-/// split. A band below the stop at sea level takes the color below its
-/// upper stop, and any other band takes the color above its lower stop. The
-/// stops at the ends lose their lines. A darker line keeps its color as a
-/// line of one color if the band above its stop now has another color.
-/// Stops that the app of version 13 did not take give no stops.
-pub(crate) fn v14_bands(unit: &str, min: f64, max: f64, old: &[V13Stop]) -> (Vec<Stop>, Vec<Rgb>) {
-    let split = unit == "m" && min < 0.0 && 0.0 < max;
-    let sea = old.iter().position(|s| s.value == 0.0).filter(|_| split);
-    let valid = old.len() >= 2
-        && (!split || sea.is_some())
-        && old
-            .iter()
-            .enumerate()
-            .all(|(i, s)| s.below == s.above || Some(i) == sea);
-    if !valid {
-        return (Vec::new(), Vec::new());
-    }
-    let colors: Vec<Rgb> = (0..old.len() - 1)
-        .map(|i| match sea {
-            Some(sea) if i < sea => old[i + 1].below,
-            _ => old[i].above,
-        })
-        .collect();
-    let last = old.len() - 1;
-    let stops = old
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let mut line = s.line;
-            let base = if Some(i) == sea { s.below } else { s.above };
-            if i == 0 || i == last {
-                line = StopLine::default();
-            } else if line.darker && base != colors[i] {
-                let keep = 1.0 - line.darken;
-                line.darker = false;
-                line.color = base.map(|c| (f32::from(c) * keep).round() as u8);
-            }
-            Stop {
-                value: s.value,
-                line,
-            }
-        })
-        .collect();
-    (stops, colors)
-}
-
-/// The stops of format version 13 as text, as `v13_parse_stops` reads them.
-fn v13_stops_text(stops: &[V13Stop]) -> String {
-    let items: Vec<String> = stops
-        .iter()
-        .map(|s| {
-            let mut item = match s.below == s.above {
-                true => format!("{}:{}", s.value, hex(s.below)),
-                false => format!("{}:{}/{}", s.value, hex(s.below), hex(s.above)),
-            };
-            if s.line != StopLine::default() {
-                item += &format!("|{}", line_text(s.line));
-            }
-            item
-        })
-        .collect();
-    items.join(",")
-}
-
-/// The stops of format version 13: `value:rrggbb`, or `value:rrggbb/rrggbb`
-/// for a stop with two colors, each with an optional line as in
-/// `stops_text`. A text that is not valid, or with values that are not in
-/// ascending order, gives no stops.
-pub(crate) fn v13_parse_stops(text: &str) -> Vec<V13Stop> {
-    let stop = |item: &str| {
-        let (item, line) = match item.split_once('|') {
-            Some((item, line)) => (item, parse_line(line)?),
-            None => (item, StopLine::default()),
-        };
-        let (value, colors) = item.split_once(':')?;
-        let value: f64 = value.parse().ok().filter(|v: &f64| v.is_finite())?;
-        let (below, above) = colors.split_once('/').unwrap_or((colors, colors));
-        Some(V13Stop {
-            value,
-            below: parse_color(below)?,
-            above: parse_color(above)?,
-            line,
-        })
-    };
-    let stops: Option<Vec<V13Stop>> = text
-        .split(',')
-        .filter(|s| !s.is_empty())
-        .map(stop)
-        .collect();
-    let stops = stops.unwrap_or_default();
-    match stops.windows(2).all(|w| w[0].value < w[1].value) {
-        true => stops,
-        false => Vec::new(),
-    }
-}
-
-/// The color at `t` along colors with even spacing, as the app of format
-/// version 10 blends it.
-fn v10_blend(colors: &[Rgb], t: f64) -> Rgb {
-    match colors {
-        [] => [0; 3],
-        [one] => *one,
-        _ => {
-            let x = t.clamp(0.0, 1.0) * (colors.len() - 1) as f64;
-            let i = (x as usize).min(colors.len() - 2);
-            let f = x - i as f64;
-            let (a, b) = (colors[i], colors[i + 1]);
-            std::array::from_fn(|c| {
-                (f64::from(a[c]) + (f64::from(b[c]) - f64::from(a[c])) * f).round() as u8
-            })
-        }
-    }
 }
 
 fn quote(identifier: &str) -> String {
@@ -2263,24 +1290,20 @@ fn write_base(tx: &Transaction, project: &Project) -> Result<(), StoreError> {
         match layer.kind {
             LayerKind::Vector(kind) => {
                 let table = table_name(layer, &mut tables);
-                write_layer(tx, position, layer, &table, None, None)?;
+                write_layer(tx, position, layer, Some(&table), None, None)?;
                 write_features(tx, layer, kind, &table)?;
             }
             LayerKind::Raster(raster) => {
                 if project.raster(raster).is_none() {
                     return Err(corrupt(format!("layer {:?} has no raster", layer.name)));
                 }
-                // No table has this name. A feature table cannot have it,
-                // because the prefix is reserved.
-                let table = format!("vale_raster_{}", raster.0);
-                write_layer(tx, position, layer, &table, Some(raster), None)?;
+                write_layer(tx, position, layer, None, Some(raster), None)?;
             }
             LayerKind::Image(image) => {
                 if project.image(image).is_none() {
                     return Err(corrupt(format!("layer {:?} has no image", layer.name)));
                 }
-                let table = format!("vale_image_{}", image.0);
-                write_layer(tx, position, layer, &table, None, Some(image))?;
+                write_layer(tx, position, layer, None, None, Some(image))?;
             }
         }
     }
@@ -2289,37 +1312,36 @@ fn write_base(tx: &Transaction, project: &Project) -> Result<(), StoreError> {
 
 /// Writes the map styles, the maps, the pages, the frames, and the furniture.
 /// A map or a map style does not keep the hidden ID, the shown ID, the
-/// style, the style overrides, or the label classes of a layer that the
-/// project does not have. A map keeps its map style only if the atlas has it. An item of furniture keeps its frame only if
-/// the frame is on its page.
+/// style, or the label classes of a layer that the project does not have.
+/// A map keeps its map style only if the atlas has it. An item of furniture
+/// keeps its frame only if the frame is on its page.
 fn write_atlas(tx: &Transaction, project: &Project) -> Result<(), StoreError> {
     let atlas = &project.atlas;
     tx.execute_batch(
         "DELETE FROM vale_furniture;
          DELETE FROM vale_frame;
          DELETE FROM vale_map_hidden;
-         DELETE FROM vale_map_style;
          DELETE FROM vale_map_layer_style;
          DELETE FROM vale_map_label;
          DELETE FROM vale_map_shown;
          DELETE FROM vale_page;
          DELETE FROM vale_map;
-         DELETE FROM vale_shared_style_hidden;
-         DELETE FROM vale_shared_style_layer;
-         DELETE FROM vale_shared_style_label;
-         DELETE FROM vale_shared_style;
-         DELETE FROM vale_projection;",
+         DELETE FROM vale_map_style_hidden;
+         DELETE FROM vale_map_style_layer;
+         DELETE FROM vale_map_style_label;
+         DELETE FROM vale_map_style;
+         DELETE FROM vale_projection_preset;",
     )?;
     let has = |id: &LayerId| project.layer(*id).is_some();
     let mut shared =
-        tx.prepare("INSERT INTO vale_shared_style (id, position, name) VALUES (?1, ?2, ?3)")?;
+        tx.prepare("INSERT INTO vale_map_style (id, position, name) VALUES (?1, ?2, ?3)")?;
     let mut hidden =
-        tx.prepare("INSERT INTO vale_shared_style_hidden (style_id, layer_id) VALUES (?1, ?2)")?;
+        tx.prepare("INSERT INTO vale_map_style_hidden (style_id, layer_id) VALUES (?1, ?2)")?;
     let mut style = tx.prepare(
-        "INSERT INTO vale_shared_style_layer (style_id, layer_id, style) VALUES (?1, ?2, ?3)",
+        "INSERT INTO vale_map_style_layer (style_id, layer_id, style) VALUES (?1, ?2, ?3)",
     )?;
     let mut label = tx.prepare(
-        "INSERT INTO vale_shared_style_label (style_id, layer_id, classes) VALUES (?1, ?2, ?3)",
+        "INSERT INTO vale_map_style_label (style_id, layer_id, classes) VALUES (?1, ?2, ?3)",
     )?;
     for (position, s) in atlas.map_styles.iter().enumerate() {
         shared.execute(params![s.id.0, position, s.name])?;
@@ -2333,13 +1355,14 @@ fn write_atlas(tx: &Transaction, project: &Project) -> Result<(), StoreError> {
             label.execute(params![s.id.0, layer.0, text])?;
         }
     }
-    let mut preset =
-        tx.prepare("INSERT INTO vale_projection (position, name, projection) VALUES (?1, ?2, ?3)")?;
+    let mut preset = tx.prepare(
+        "INSERT INTO vale_projection_preset (position, name, projection) VALUES (?1, ?2, ?3)",
+    )?;
     for (position, p) in atlas.presets.iter().enumerate() {
         preset.execute(params![position, p.name, p.projection])?;
     }
     let mut map = tx.prepare(
-        "INSERT INTO vale_map (id, position, name, projection, shared_style_id)
+        "INSERT INTO vale_map (id, position, name, projection, map_style_id)
          VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
     let mut shown = tx.prepare("INSERT INTO vale_map_shown (map_id, layer_id) VALUES (?1, ?2)")?;
@@ -2348,8 +1371,6 @@ fn write_atlas(tx: &Transaction, project: &Project) -> Result<(), StoreError> {
     let mut style = tx.prepare(
         "INSERT INTO vale_map_layer_style (map_id, layer_id, style) VALUES (?1, ?2, ?3)",
     )?;
-    let mut legacy =
-        tx.prepare("INSERT INTO vale_map_style (map_id, layer_id, overrides) VALUES (?1, ?2, ?3)")?;
     let mut label =
         tx.prepare("INSERT INTO vale_map_label (map_id, layer_id, classes) VALUES (?1, ?2, ?3)")?;
     for (position, m) in atlas.maps.iter().enumerate() {
@@ -2365,9 +1386,6 @@ fn write_atlas(tx: &Transaction, project: &Project) -> Result<(), StoreError> {
         for (layer, text) in m.styles.iter().filter(|(id, _)| has(id)) {
             style.execute(params![m.id.0, layer.0, text])?;
         }
-        for (layer, text) in m.legacy_overrides.iter().filter(|(id, _)| has(id)) {
-            legacy.execute(params![m.id.0, layer.0, text])?;
-        }
         let labels = m.labels.iter();
         for (layer, text) in labels.filter(|(id, _)| project.layer(**id).is_some()) {
             label.execute(params![m.id.0, layer.0, text])?;
@@ -2380,9 +1398,9 @@ fn write_atlas(tx: &Transaction, project: &Project) -> Result<(), StoreError> {
     let mut frame = tx.prepare(
         "INSERT INTO vale_frame (id, page_id, position, map_id, shape, rings, center_lon,
            center_lat, scale, rotation, graticule, graticule_interval, graticule_color,
-           graticule_width, border, border_color, border_width, graticule_format,
-           meridian_labels, parallel_labels, frame_border, world_outline, world_outline_color,
-           world_outline_width, frame_break)
+           graticule_width, graticule_format, meridian_labels, parallel_labels, neatline,
+           neatline_color, neatline_width, world_outline, world_outline_color,
+           world_outline_width, border, frame_break)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
            ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
     )?;
@@ -2419,16 +1437,16 @@ fn write_atlas(tx: &Transaction, project: &Project) -> Result<(), StoreError> {
                 f.graticule.interval,
                 hex_rgba(f.graticule.color),
                 f.graticule.width,
-                f.neatline.on,
-                hex_rgba(f.neatline.color),
-                f.neatline.width,
                 f.graticule.format.id(),
                 f.graticule.meridians.to_json(),
                 f.graticule.parallels.to_json(),
-                f.border.to_json(),
+                f.neatline.on,
+                hex_rgba(f.neatline.color),
+                f.neatline.width,
                 f.world_outline.on,
                 hex_rgba(f.world_outline.color),
                 f.world_outline.width,
+                f.border.to_json(),
                 f.frame_break.to_json(),
             ])?;
         }
@@ -2541,7 +1559,7 @@ fn write_collections(tx: &Transaction, project: &Project) -> Result<(), StoreErr
 /// Removes the world, the layer records, and the feature tables.
 fn clear(tx: &Transaction) -> Result<(), StoreError> {
     let tables: Vec<String> = tx
-        .prepare("SELECT table_name FROM vale_layer WHERE raster_id IS NULL AND image_id IS NULL")?
+        .prepare("SELECT table_name FROM vale_layer WHERE table_name IS NOT NULL")?
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     for table in tables {
@@ -2558,11 +1576,6 @@ fn clear(tx: &Transaction) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// The display units of the world.
-fn v4(tx: &Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch("ALTER TABLE vale_world ADD COLUMN units TEXT NOT NULL DEFAULT 'metric';")
-}
-
 /// The world as a geographic coordinate system on a sphere.
 fn world_wkt(world: &World) -> String {
     let name = world.name.replace('"', "'");
@@ -2576,7 +1589,7 @@ fn world_wkt(world: &World) -> String {
 
 fn write_world(tx: &Transaction, world: &World) -> Result<(), StoreError> {
     tx.execute(
-        "INSERT INTO vale_world (id, name, radius_km, units, seed, wind, rain_shadow)
+        "INSERT INTO vale_world (id, name, radius_km, units, seed, wind_deg, rain_shadow)
          VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             world.name,
@@ -2681,26 +1694,6 @@ fn default_clause(field: &Field) -> String {
     }
 }
 
-/// The value of a cell of a column of a format before version 19 with
-/// values of more than one type. The first character of each cell gives
-/// the type.
-fn old_mixed(cell: ValueRef) -> Option<Value> {
-    Some(match cell {
-        ValueRef::Null => Value::Null,
-        ValueRef::Text(s) => {
-            let s = std::str::from_utf8(s).ok()?;
-            let rest = s.get(1..)?;
-            match s.as_bytes()[0] {
-                b'B' => Value::Bool(rest == "1"),
-                b'N' => Value::Number(rest.parse().ok()?),
-                b'T' => Value::Text(rest.into()),
-                _ => return None,
-            }
-        }
-        _ => return None,
-    })
-}
-
 fn geometry_type(kind: GeometryKind) -> &'static str {
     match kind {
         GeometryKind::Point => "MULTIPOINT",
@@ -2709,30 +1702,30 @@ fn geometry_type(kind: GeometryKind) -> &'static str {
     }
 }
 
-/// Writes the record of a layer.
+/// Writes the record of a layer. A vector layer has a feature table, a
+/// raster layer has a raster, and an image layer has an image.
 fn write_layer(
     tx: &Transaction,
     position: usize,
     layer: &Layer,
-    table: &str,
+    table: Option<&str>,
     raster: Option<RasterId>,
     image: Option<ImageId>,
 ) -> Result<(), StoreError> {
     tx.execute(
         "INSERT INTO vale_layer
-           (id, position, name, kind, table_name, source, visible, raster_id, style, image_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+           (id, position, name, kind, visible, table_name, raster_id, image_id, style)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             layer.id.0,
             position as i64,
             layer.name,
             layer.kind.name(),
-            table,
-            layer.source,
             layer.visible,
+            table,
             raster.map(|id| id.0),
+            image.map(|id| id.0),
             layer.style,
-            image.map(|id| id.0)
         ],
     )?;
     Ok(())
@@ -2842,11 +1835,6 @@ fn parse_colors(text: &str) -> Option<Vec<Rgb>> {
         .filter(|s| !s.is_empty())
         .map(parse_color)
         .collect()
-}
-
-fn parse_limits(text: &str) -> Option<Vec<f64>> {
-    let numbers = text.split(',').filter(|s| !s.is_empty());
-    numbers.map(|s| s.parse().ok()).collect()
 }
 
 pub(crate) fn hex([r, g, b]: Rgb) -> String {
@@ -3091,17 +2079,15 @@ fn remove_images(tx: &Transaction, project: &Project) -> Result<(), StoreError> 
 fn write_images(tx: &Transaction, project: &Project) -> Result<(), StoreError> {
     for i in &project.images {
         tx.execute(
-            "INSERT INTO vale_image (id, width, height, levels, opacity, blend)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO vale_image (id, width, height, opacity, blend)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (id) DO UPDATE SET
                width = excluded.width, height = excluded.height,
-               levels = excluded.levels, opacity = excluded.opacity,
-               blend = excluded.blend",
+               opacity = excluded.opacity, blend = excluded.blend",
             params![
                 i.id.0,
                 i.width,
                 i.height,
-                i.levels,
                 f64::from(clamp_opacity(i.opacity)),
                 i.blend.id(),
             ],
@@ -3261,8 +2247,8 @@ fn load_rasters(conn: &Connection) -> Result<Vec<Raster>, StoreError> {
 }
 
 fn load_images(conn: &Connection) -> Result<Vec<Image>, StoreError> {
-    let mut rows = conn
-        .prepare("SELECT id, width, height, levels, opacity, blend FROM vale_image ORDER BY id")?;
+    let mut rows =
+        conn.prepare("SELECT id, width, height, opacity, blend FROM vale_image ORDER BY id")?;
     let mut rows = rows.query([])?;
     let mut images = Vec::new();
     while let Some(r) = rows.next()? {
@@ -3273,17 +2259,13 @@ fn load_images(conn: &Connection) -> Result<Vec<Image>, StoreError> {
             n.ok_or_else(|| corrupt(format!("the size of image {id}")))
         };
         let (width, height) = (size(1)?, size(2)?);
-        let levels: i64 = r.get(3)?;
-        if levels != i64::from(image_levels(width, height)) {
-            return Err(corrupt(format!("the levels of image {id}")));
-        }
         images.push(Image {
             id: ImageId(id),
             width,
             height,
-            levels: levels as u32,
-            opacity: clamp_opacity(r.get::<_, f64>(4)? as f32),
-            blend: BlendMode::from_id(&r.get::<_, String>(5)?).unwrap_or_default(),
+            levels: image_levels(width, height),
+            opacity: clamp_opacity(r.get::<_, f64>(3)? as f32),
+            blend: BlendMode::from_id(&r.get::<_, String>(4)?).unwrap_or_default(),
         });
     }
     Ok(images)
@@ -3293,7 +2275,7 @@ fn load(conn: &Connection) -> Result<Project, StoreError> {
     use rusqlite::OptionalExtension;
     let (name, radius_km, units, seed, wind_deg, rain_shadow) = conn
         .query_row(
-            "SELECT name, radius_km, units, seed, wind, rain_shadow FROM vale_world",
+            "SELECT name, radius_km, units, seed, wind_deg, rain_shadow FROM vale_world",
             [],
             |r| {
                 Ok((
@@ -3332,19 +2314,20 @@ fn load(conn: &Connection) -> Result<Project, StoreError> {
     let images = load_images(conn)?;
     let mut layers = Vec::new();
     let mut rows = conn.prepare(
-        "SELECT id, name, kind, table_name, source, visible, raster_id, style, image_id
+        "SELECT id, name, kind, visible, table_name, raster_id, image_id, style
          FROM vale_layer ORDER BY position",
     )?;
     let mut rows = rows.query([])?;
     while let Some(r) = rows.next()? {
         let name: String = r.get(1)?;
         let kind: String = r.get(2)?;
-        let raster: Option<u32> = r.get(6)?;
-        let image: Option<u32> = r.get(8)?;
+        let table: Option<String> = r.get(4)?;
+        let raster: Option<u32> = r.get(5)?;
+        let image: Option<u32> = r.get(6)?;
         let geometry = GeometryKind::from_name(&kind);
-        let kind = match (kind.as_str(), geometry, raster, image) {
-            (_, Some(geometry), None, None) => LayerKind::Vector(geometry),
-            ("image", _, None, Some(id)) => {
+        let kind = match (kind.as_str(), geometry, raster, image, &table) {
+            (_, Some(geometry), None, None, Some(_)) => LayerKind::Vector(geometry),
+            ("image", _, None, Some(id), None) => {
                 let id = ImageId(id);
                 let known = images.iter().any(|x| x.id == id);
                 let twice = layers.iter().any(|l: &Layer| l.image() == Some(id));
@@ -3353,7 +2336,7 @@ fn load(conn: &Connection) -> Result<Project, StoreError> {
                 }
                 LayerKind::Image(id)
             }
-            ("raster", _, Some(id), None) => {
+            ("raster", _, Some(id), None, None) => {
                 let id = RasterId(id);
                 let known = rasters.iter().any(|x| x.id == id);
                 let twice = layers.iter().any(|l: &Layer| l.raster() == Some(id));
@@ -3364,19 +2347,17 @@ fn load(conn: &Connection) -> Result<Project, StoreError> {
             }
             _ => return Err(corrupt(format!("layer kind {kind:?}"))),
         };
-        let table: String = r.get(3)?;
         let mut layer = Layer {
             id: LayerId(r.get(0)?),
             name,
             kind,
-            visible: r.get(5)?,
-            source: r.get(4)?,
+            visible: r.get(3)?,
             fields: Vec::new(),
             features: Vec::new(),
             style: r.get(7)?,
         };
-        if let LayerKind::Vector(geometry) = kind {
-            load_features(conn, &mut layer, geometry, &table)?;
+        if let (LayerKind::Vector(geometry), Some(table)) = (kind, &table) {
+            load_features(conn, &mut layer, geometry, table)?;
         }
         layers.push(layer);
     }
@@ -3460,7 +2441,7 @@ fn load(conn: &Connection) -> Result<Project, StoreError> {
         map_stacks.entry(map).or_default().push(id);
     }
     let mut project = Project {
-        atlas: load_atlas(conn, units)?,
+        atlas: load_atlas(conn)?,
         world,
         layers,
         next_id,
@@ -3490,10 +2471,11 @@ fn counter(conn: &Connection, key: &str) -> Result<u32, StoreError> {
     text.parse().map_err(|_| corrupt(format!("{key} {text:?}")))
 }
 
-/// Reads the atlas. A file with no map or no page gets the default map or
-/// page of `Atlas::new`.
-fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
-    let default = Atlas::new(units);
+/// Reads the atlas. An atlas with no map or no page is not valid.
+fn load_atlas(conn: &Connection) -> Result<Atlas, StoreError> {
+    let text = meta(conn, "layout_grid")?;
+    let grid =
+        LayoutGrid::from_json(&text).ok_or_else(|| corrupt(format!("layout grid {text:?}")))?;
     let mut atlas = Atlas {
         maps: Vec::new(),
         map_styles: Vec::new(),
@@ -3504,13 +2486,9 @@ fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
         next_page_id: counter(conn, "next_page_id")?,
         next_frame_id: counter(conn, "next_frame_id")?,
         next_furniture_id: counter(conn, "next_furniture_id")?,
-        grid: LayoutGrid::default(),
+        grid,
     };
-    if let Some(text) = optional_meta(conn, "layout_grid")? {
-        atlas.grid =
-            LayoutGrid::from_json(&text).ok_or_else(|| corrupt(format!("layout grid {text:?}")))?;
-    }
-    let mut rows = conn.prepare("SELECT id, name FROM vale_shared_style ORDER BY position")?;
+    let mut rows = conn.prepare("SELECT id, name FROM vale_map_style ORDER BY position")?;
     let mut rows = rows.query([])?;
     while let Some(r) = rows.next()? {
         atlas.map_styles.push(MapStyleRecord {
@@ -3521,7 +2499,7 @@ fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
             labels: BTreeMap::new(),
         });
     }
-    let mut rows = conn.prepare("SELECT style_id, layer_id FROM vale_shared_style_hidden")?;
+    let mut rows = conn.prepare("SELECT style_id, layer_id FROM vale_map_style_hidden")?;
     let mut rows = rows.query([])?;
     while let Some(r) = rows.next()? {
         let id = MapStyleId(r.get(0)?);
@@ -3529,7 +2507,7 @@ fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
         let style = style.ok_or_else(|| corrupt(format!("hidden layers of map style {}", id.0)))?;
         style.hidden.insert(LayerId(r.get(1)?));
     }
-    let mut rows = conn.prepare("SELECT style_id, layer_id, style FROM vale_shared_style_layer")?;
+    let mut rows = conn.prepare("SELECT style_id, layer_id, style FROM vale_map_style_layer")?;
     let mut rows = rows.query([])?;
     while let Some(r) = rows.next()? {
         let id = MapStyleId(r.get(0)?);
@@ -3537,8 +2515,7 @@ fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
         let style = style.ok_or_else(|| corrupt(format!("layer styles of map style {}", id.0)))?;
         style.styles.insert(LayerId(r.get(1)?), r.get(2)?);
     }
-    let mut rows =
-        conn.prepare("SELECT style_id, layer_id, classes FROM vale_shared_style_label")?;
+    let mut rows = conn.prepare("SELECT style_id, layer_id, classes FROM vale_map_style_label")?;
     let mut rows = rows.query([])?;
     while let Some(r) = rows.next()? {
         let id = MapStyleId(r.get(0)?);
@@ -3546,8 +2523,8 @@ fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
         let style = style.ok_or_else(|| corrupt(format!("label classes of map style {}", id.0)))?;
         style.labels.insert(LayerId(r.get(1)?), r.get(2)?);
     }
-    let mut rows = conn
-        .prepare("SELECT id, name, projection, shared_style_id FROM vale_map ORDER BY position")?;
+    let mut rows =
+        conn.prepare("SELECT id, name, projection, map_style_id FROM vale_map ORDER BY position")?;
     let mut rows = rows.query([])?;
     while let Some(r) = rows.next()? {
         let id = MapId(r.get(0)?);
@@ -3563,7 +2540,6 @@ fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
             hidden: BTreeSet::new(),
             shown: BTreeSet::new(),
             styles: BTreeMap::new(),
-            legacy_overrides: BTreeMap::new(),
             labels: BTreeMap::new(),
         });
     }
@@ -3576,7 +2552,7 @@ fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
         map.shown.insert(LayerId(r.get(1)?));
     }
     let mut rows =
-        conn.prepare("SELECT name, projection FROM vale_projection ORDER BY position")?;
+        conn.prepare("SELECT name, projection FROM vale_projection_preset ORDER BY position")?;
     let mut rows = rows.query([])?;
     while let Some(r) = rows.next()? {
         atlas.presets.push(ProjectionPreset {
@@ -3591,14 +2567,6 @@ fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
         let map = atlas.map_mut(id);
         let map = map.ok_or_else(|| corrupt(format!("hidden layers of map {}", id.0)))?;
         map.hidden.insert(LayerId(r.get(1)?));
-    }
-    let mut rows = conn.prepare("SELECT map_id, layer_id, overrides FROM vale_map_style")?;
-    let mut rows = rows.query([])?;
-    while let Some(r) = rows.next()? {
-        let id = MapId(r.get(0)?);
-        let map = atlas.map_mut(id);
-        let map = map.ok_or_else(|| corrupt(format!("style overrides of map {}", id.0)))?;
-        map.legacy_overrides.insert(LayerId(r.get(1)?), r.get(2)?);
     }
     let mut rows = conn.prepare("SELECT map_id, layer_id, style FROM vale_map_layer_style")?;
     let mut rows = rows.query([])?;
@@ -3638,19 +2606,17 @@ fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
         });
     }
     if atlas.maps.is_empty() {
-        atlas.maps = default.maps;
-        atlas.next_map_id = atlas.next_map_id.max(1);
+        return Err(corrupt("no map"));
     }
     if atlas.pages.is_empty() {
-        atlas.pages = default.pages;
-        atlas.next_page_id = atlas.next_page_id.max(1);
+        return Err(corrupt("no page"));
     }
     let mut rows = conn.prepare(
         "SELECT id, page_id, map_id, shape, rings, center_lon, center_lat, scale, rotation,
            graticule, graticule_interval, graticule_color, graticule_width,
-           border, border_color, border_width, graticule_format, meridian_labels,
-           parallel_labels, frame_border, world_outline, world_outline_color,
-           world_outline_width, frame_break
+           graticule_format, meridian_labels, parallel_labels, neatline, neatline_color,
+           neatline_width, world_outline, world_outline_color, world_outline_width, border,
+           frame_break
          FROM vale_frame ORDER BY page_id, position",
     )?;
     let mut rows = rows.query([])?;
@@ -3668,9 +2634,9 @@ fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
         if !interval.is_none_or(positive) || !positive(width) {
             return Err(bad());
         }
-        let format: String = r.get(16)?;
-        let meridians: String = r.get(17)?;
-        let parallels: String = r.get(18)?;
+        let format: String = r.get(13)?;
+        let meridians: String = r.get(14)?;
+        let parallels: String = r.get(15)?;
         let graticule = Graticule {
             on: r.get(9)?,
             interval,
@@ -3680,27 +2646,27 @@ fn load_atlas(conn: &Connection, units: Units) -> Result<Atlas, StoreError> {
             meridians: EdgeLabels::from_json(&meridians).ok_or_else(bad)?,
             parallels: EdgeLabels::from_json(&parallels).ok_or_else(bad)?,
         };
-        let border_color: String = r.get(14)?;
-        let border_width: f64 = r.get(15)?;
-        if !positive(border_width) {
+        let neatline_color: String = r.get(17)?;
+        let neatline_width: f64 = r.get(18)?;
+        if !positive(neatline_width) {
             return Err(bad());
         }
         let neatline = Neatline {
-            on: r.get(13)?,
-            color: parse_rgba(&border_color).ok_or_else(bad)?,
-            width: border_width,
+            on: r.get(16)?,
+            color: parse_rgba(&neatline_color).ok_or_else(bad)?,
+            width: neatline_width,
         };
-        let outline_color: String = r.get(21)?;
-        let outline_width: f64 = r.get(22)?;
+        let outline_color: String = r.get(20)?;
+        let outline_width: f64 = r.get(21)?;
         if !positive(outline_width) {
             return Err(bad());
         }
         let world_outline = Neatline {
-            on: r.get(20)?,
+            on: r.get(19)?,
             color: parse_rgba(&outline_color).ok_or_else(bad)?,
             width: outline_width,
         };
-        let border: String = r.get(19)?;
+        let border: String = r.get(22)?;
         let frame_break: String = r.get(23)?;
         let frame = FrameRecord {
             id: FrameId(id),
@@ -3970,7 +2936,6 @@ mod tests {
         p.add_layer(
             "Places".into(),
             GeometryKind::Point,
-            Some("places.geojson".into()),
             vec![
                 Feature::new(
                     Geometry::Points(vec![[10.5, -20.25], [179.999_999_999_9, 89.0]]),
@@ -3999,11 +2964,10 @@ mod tests {
                 ),
             ],
         );
-        let gone = p.add_layer("Gone".into(), GeometryKind::Line, None, vec![]);
+        let gone = p.add_layer("Gone".into(), GeometryKind::Line, vec![]);
         p.add_layer(
             "Rivers & roads".into(),
             GeometryKind::Line,
-            None,
             vec![
                 Feature::new(
                     Geometry::Lines(vec![
@@ -4019,7 +2983,6 @@ mod tests {
         p.add_layer(
             "Places".into(),
             GeometryKind::Polygon,
-            None,
             vec![Feature::new(
                 Geometry::Polygons(vec![
                     vec![
@@ -4036,8 +2999,8 @@ mod tests {
                 attributes(&[]),
             )],
         );
-        p.add_layer("vale_layer".into(), GeometryKind::Polygon, None, vec![]);
-        p.add_layer("".into(), GeometryKind::Point, None, vec![]);
+        p.add_layer("vale_layer".into(), GeometryKind::Polygon, vec![]);
+        p.add_layer("".into(), GeometryKind::Point, vec![]);
         p.remove_layer(gone);
         p
     }
@@ -4056,7 +3019,7 @@ mod tests {
 
         // A layer that is added after the load gets an ID that was never used.
         let mut next = loaded.clone();
-        let id = next.add_layer("New".into(), GeometryKind::Line, None, vec![]);
+        let id = next.add_layer("New".into(), GeometryKind::Line, vec![]);
         assert!(project.layers().iter().all(|l| l.id < id));
         assert_eq!(id.0, project.next_id);
 
@@ -4174,15 +3137,14 @@ mod tests {
                 "vale_map_layer_style",
                 "vale_map_shown",
                 "vale_map_style",
+                "vale_map_style_hidden",
+                "vale_map_style_label",
+                "vale_map_style_layer",
                 "vale_meta",
                 "vale_page",
-                "vale_projection",
+                "vale_projection_preset",
                 "vale_raster",
                 "vale_raster_tile",
-                "vale_shared_style",
-                "vale_shared_style_hidden",
-                "vale_shared_style_label",
-                "vale_shared_style_layer",
                 "vale_snap_target",
                 "vale_symbol",
                 "vale_thumbnail",
@@ -4249,7 +3211,7 @@ mod tests {
     fn the_file_keeps_the_schema_of_a_layer_and_undo_puts_it_back() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        let towns = project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        let towns = project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         let point = Feature::new(Geometry::Points(vec![[1.0, 2.0]]), BTreeMap::new());
         assert!(project.add_feature(towns, point));
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
@@ -4324,7 +3286,7 @@ mod tests {
     fn the_file_keeps_the_style_of_a_layer_and_undo_puts_it_back() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         project.layers[0].style = Some(r#"{"color":"red"}"#.into());
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
         let earlier = project.clone();
@@ -4342,8 +3304,8 @@ mod tests {
     fn set_styles_writes_the_style_with_no_undo_step() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        let towns = project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        let roads = project.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
+        let towns = project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
+        let roads = project.add_layer("Roads".into(), GeometryKind::Line, vec![]);
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
         assert!(!file.can_undo());
         file.set_styles(&[(roads, "{}".into())]).unwrap();
@@ -4356,23 +3318,6 @@ mod tests {
         assert!(!file.can_undo());
         assert_eq!(style(&loaded, towns), None);
         assert_eq!(style(&loaded, roads).as_deref(), Some("{}"));
-    }
-
-    #[test]
-    fn a_layer_of_version_19_has_no_style() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        let towns = project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch("ALTER TABLE vale_layer DROP COLUMN style")
-            .unwrap();
-        drop(conn);
-        set_format_version(&dir, 19);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert_eq!(loaded.layer(towns).unwrap().style, None);
     }
 
     fn atlas_edit(project: &mut Project) {
@@ -4581,7 +3526,7 @@ mod tests {
     fn the_furniture_and_its_frame_survive_a_close_and_an_open() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
         let frame = furniture_edit(&mut project);
         file.save(&project).unwrap();
@@ -4612,7 +3557,7 @@ mod tests {
     fn a_link_to_a_deleted_frame_loads_as_no_frame() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
         let frame = furniture_edit(&mut project);
         project.atlas.remove_frame(frame).unwrap();
@@ -4637,7 +3582,7 @@ mod tests {
     fn the_file_keeps_the_atlas_and_undo_puts_it_back() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
         let before = project.clone();
         atlas_edit(&mut project);
@@ -4649,7 +3594,7 @@ mod tests {
         assert_eq!(loaded.atlas, project.atlas);
         // A color with alpha has 8 hex digits, and an opaque color has 6.
         let colors: Vec<(String, String)> = (file.conn)
-            .prepare("SELECT graticule_color, border_color FROM vale_frame ORDER BY id")
+            .prepare("SELECT graticule_color, neatline_color FROM vale_frame ORDER BY id")
             .unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap()
@@ -4694,115 +3639,6 @@ mod tests {
         );
     }
 
-    /// Removes the interval, the color, and the width of the graticules, as in
-    /// a file before format version 25.
-    const V24_DROP: &str = "ALTER TABLE vale_frame DROP COLUMN graticule_interval;
-         ALTER TABLE vale_frame DROP COLUMN graticule_color;
-         ALTER TABLE vale_frame DROP COLUMN graticule_width;";
-
-    #[test]
-    fn a_frame_of_version_24_gets_the_default_graticule() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
-        atlas_edit(&mut project);
-        file.save(&project).unwrap();
-        assert!(file.can_undo());
-        drop(file);
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(V24_DROP).unwrap();
-        drop(conn);
-        set_format_version(&dir, 24);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        let frames: Vec<&FrameRecord> = loaded.atlas.pages.iter().flat_map(|p| &p.frames).collect();
-        assert_eq!(frames.len(), 3);
-        for frame in frames {
-            let on = frame.map == MapId(0);
-            assert_eq!(
-                frame.graticule,
-                Graticule {
-                    on,
-                    // The labels came after version 24.
-                    format: frame.graticule.format,
-                    meridians: frame.graticule.meridians.clone(),
-                    parallels: frame.graticule.parallels.clone(),
-                    ..Graticule::default()
-                }
-            );
-        }
-        // The undo image of the atlas has the old form, so it goes.
-        assert!(!file.can_undo());
-    }
-
-    #[test]
-    fn a_frame_of_version_30_gets_graticule_labels() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
-        atlas_edit(&mut project);
-        file.save(&project).unwrap();
-        assert!(file.can_undo());
-        drop(file);
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "ALTER TABLE vale_frame DROP COLUMN graticule_format;
-             ALTER TABLE vale_frame DROP COLUMN meridian_labels;
-             ALTER TABLE vale_frame DROP COLUMN parallel_labels;",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 30);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        for frame in loaded.atlas.pages.iter().flat_map(|p| &p.frames) {
-            assert_eq!(frame.graticule.format, CoordFormat::Dms);
-            assert_eq!(frame.graticule.meridians, EdgeLabels::default());
-            assert_eq!(frame.graticule.parallels, EdgeLabels::default());
-        }
-        assert!(!file.can_undo());
-    }
-
-    /// Removes the border columns, as in a file before format version 26.
-    const V25_DROP: &str = "ALTER TABLE vale_frame DROP COLUMN border;
-         ALTER TABLE vale_frame DROP COLUMN border_color;
-         ALTER TABLE vale_frame DROP COLUMN border_width;";
-
-    #[test]
-    fn a_frame_of_version_25_has_no_border() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
-        atlas_edit(&mut project);
-        file.save(&project).unwrap();
-        assert!(file.can_undo());
-        drop(file);
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(V25_DROP).unwrap();
-        drop(conn);
-        set_format_version(&dir, 25);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        let frames: Vec<&FrameRecord> = loaded.atlas.pages.iter().flat_map(|p| &p.frames).collect();
-        assert_eq!(frames.len(), 3);
-        for frame in frames {
-            assert_eq!(
-                frame.neatline,
-                Neatline {
-                    on: false,
-                    ..Neatline::default()
-                }
-            );
-        }
-        assert!(!file.can_undo());
-    }
-
     /// A frame on the first page with a world outline that is off, with
     /// another color and another width.
     fn outline_edit(project: &mut Project) -> FrameId {
@@ -4844,34 +3680,10 @@ mod tests {
         assert_eq!(loaded.atlas, project.atlas);
     }
 
-    #[test]
-    fn a_frame_of_version_43_gets_the_default_world_outline() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
-        let id = outline_edit(&mut project);
-        file.save(&project).unwrap();
-        drop(file);
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "ALTER TABLE vale_frame DROP COLUMN world_outline;
-             ALTER TABLE vale_frame DROP COLUMN world_outline_color;
-             ALTER TABLE vale_frame DROP COLUMN world_outline_width;",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 43);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        let frame = loaded.atlas.frame(id).unwrap();
-        assert_eq!(frame.world_outline, Neatline::world_outline());
-    }
-
     /// Puts a frame with a frame break on the chosen features of a new polygon
     /// layer on the first page.
     fn frame_break_edit(project: &mut Project) -> (FrameId, LayerId) {
-        let layer = project.add_layer("Isles".into(), GeometryKind::Polygon, None, vec![]);
+        let layer = project.add_layer("Isles".into(), GeometryKind::Polygon, vec![]);
         let page = project.atlas.pages[0].id;
         let frame = FrameRecord {
             id: FrameId(0),
@@ -4941,48 +3753,6 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_of_version_45_has_no_frame_break() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
-        let (id, _) = frame_break_edit(&mut project);
-        file.save(&project).unwrap();
-        drop(file);
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch("ALTER TABLE vale_frame DROP COLUMN frame_break")
-            .unwrap();
-        drop(conn);
-        set_format_version(&dir, 45);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        let frame = loaded.atlas.frame(id).unwrap();
-        assert_eq!(frame.frame_break, FrameBreak::default());
-    }
-
-    #[test]
-    fn a_file_of_version_46_with_the_column_breakout_keeps_its_frame_break() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
-        let (id, _) = frame_break_edit(&mut project);
-        file.save(&project).unwrap();
-        drop(file);
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch("ALTER TABLE vale_frame RENAME COLUMN frame_break TO breakout")
-            .unwrap();
-        drop(conn);
-        set_format_version(&dir, 46);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert_eq!(
-            loaded.atlas.frame(id).unwrap().frame_break,
-            project.atlas.frame(id).unwrap().frame_break
-        );
-    }
-
-    #[test]
     fn undo_and_redo_restore_a_world_outline() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
@@ -5012,14 +3782,14 @@ mod tests {
     #[test]
     fn a_bad_border_is_corrupt() {
         for update in [
-            "border_width = 0",
-            "border_color = 'blue'",
+            "neatline_width = 0",
+            "neatline_color = 'blue'",
             "world_outline_width = 0",
             "world_outline_color = 'blue'",
         ] {
             let dir = tempfile::tempdir().unwrap();
             let mut project = Project::new(World::default());
-            project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+            project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
             atlas_edit(&mut project);
             drop(ProjectFile::create(&path(&dir), &project).unwrap());
             let conn = Connection::open(path(&dir)).unwrap();
@@ -5044,18 +3814,18 @@ mod tests {
             r#"meridian_labels = '{"size": 0}'"#,
             r#"parallel_labels = '{"orientation": "up"}'"#,
             r#"parallel_labels = '{"color": "blue"}'"#,
-            "frame_border = 'none'",
-            r#"frame_border = '{"width": 0}'"#,
-            r#"frame_border = '{"style": "dotted"}'"#,
-            r#"frame_border = '{"stroke_width": 0}'"#,
-            r#"frame_border = '{"distances": [1, 2, 3]}'"#,
-            r#"frame_border = '{"gap": -1}'"#,
-            r#"frame_border = '{"grid_columns": "roman"}'"#,
-            r#"frame_border = '{"grid_text": {"size": 0}}'"#,
+            "border = 'none'",
+            r#"border = '{"width": 0}'"#,
+            r#"border = '{"style": "dotted"}'"#,
+            r#"border = '{"stroke_width": 0}'"#,
+            r#"border = '{"distances": [1, 2, 3]}'"#,
+            r#"border = '{"gap": -1}'"#,
+            r#"border = '{"grid_columns": "roman"}'"#,
+            r#"border = '{"grid_text": {"size": 0}}'"#,
         ] {
             let dir = tempfile::tempdir().unwrap();
             let mut project = Project::new(World::default());
-            project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+            project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
             atlas_edit(&mut project);
             drop(ProjectFile::create(&path(&dir), &project).unwrap());
             let conn = Connection::open(path(&dir)).unwrap();
@@ -5073,7 +3843,7 @@ mod tests {
     fn the_file_does_not_keep_the_hidden_id_of_a_missing_layer() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        let towns = project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        let towns = project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         project.atlas.maps[0].hidden.extend([towns, LayerId(99)]);
         drop(ProjectFile::create(&path(&dir), &project).unwrap());
         let (_, loaded) = ProjectFile::open(&path(&dir)).unwrap();
@@ -5087,62 +3857,25 @@ mod tests {
     fn the_file_does_not_keep_the_styles_of_a_missing_layer() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        let towns = project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        let towns = project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         let map = &mut project.atlas.maps[0];
-        for set in [&mut map.styles, &mut map.legacy_overrides] {
-            set.insert(towns, "{}".into());
-            set.insert(LayerId(99), "{}".into());
-        }
+        map.styles.insert(towns, "{}".into());
+        map.styles.insert(LayerId(99), "{}".into());
         drop(ProjectFile::create(&path(&dir), &project).unwrap());
         let (_, loaded) = ProjectFile::open(&path(&dir)).unwrap();
         let map = &loaded.atlas.maps[0];
         assert_eq!(map.styles.keys().collect::<Vec<_>>(), [&towns]);
-        assert_eq!(map.legacy_overrides.keys().collect::<Vec<_>>(), [&towns]);
 
         project.remove_layer(towns);
         assert!(!project.atlas.maps[0].styles.contains_key(&towns));
     }
 
     #[test]
-    fn the_style_overrides_of_an_older_file_stay_until_the_app_clears_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        let towns = project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        let size = r#"{"/label/size":20.0}"#.to_string();
-        project.atlas.maps[0]
-            .legacy_overrides
-            .insert(towns, size.clone());
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-
-        // A save that does not change the atlas keeps the row.
-        let (mut file, mut loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(loaded.atlas.maps[0].legacy_overrides[&towns], size);
-        loaded.world.name = "Other".into();
-        file.save(&loaded).unwrap();
-        drop(file);
-        let (mut file, mut loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(loaded.atlas.maps[0].legacy_overrides[&towns], size);
-
-        loaded.atlas.maps[0].legacy_overrides.clear();
-        loaded.atlas.maps[0].styles.insert(towns, "{}".into());
-        file.save(&loaded).unwrap();
-        drop(file);
-        let (_, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert!(loaded.atlas.maps[0].legacy_overrides.is_empty());
-        assert_eq!(loaded.atlas.maps[0].styles[&towns], "{}");
-        let conn = Connection::open(path(&dir)).unwrap();
-        let rows: i64 = conn
-            .query_row("SELECT count(*) FROM vale_map_style", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(rows, 0);
-    }
-
-    #[test]
     fn the_file_keeps_the_label_classes_of_each_map() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        let towns = project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        let roads = project.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
+        let towns = project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
+        let roads = project.add_layer("Roads".into(), GeometryKind::Line, vec![]);
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
         let before = project.clone();
         let copy = project.atlas.add_map();
@@ -5165,8 +3898,8 @@ mod tests {
     /// A project with two layers, and a map style that the first map links.
     fn styled_project() -> (Project, MapStyleId, [LayerId; 2]) {
         let mut project = Project::new(World::default());
-        let towns = project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        let roads = project.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
+        let towns = project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
+        let roads = project.add_layer("Roads".into(), GeometryKind::Line, vec![]);
         project.atlas.add_map_style(MapStyleRecord {
             id: MapStyleId(0),
             name: "Unused".into(),
@@ -5193,8 +3926,8 @@ mod tests {
     fn the_file_keeps_the_map_styles_and_the_shown_layers() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        project.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
+        project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
+        project.add_layer("Roads".into(), GeometryKind::Line, vec![]);
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
         let before = project.clone();
         let (styled, _, _) = styled_project();
@@ -5237,56 +3970,10 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_version_34_has_no_map_styles() {
-        let dir = tempfile::tempdir().unwrap();
-        let (project, _, [towns, _]) = styled_project();
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        let tables = [
-            "vale_shared_style_hidden",
-            "vale_shared_style_layer",
-            "vale_shared_style_label",
-            "vale_shared_style",
-            "vale_map_shown",
-            "vale_map_layer_style",
-        ];
-        for table in tables {
-            conn.execute_batch(&format!(
-                "DROP TABLE {table};
-                 DELETE FROM gpkg_extensions WHERE table_name = '{table}';
-                 DELETE FROM gpkg_contents WHERE table_name = '{table}';"
-            ))
-            .unwrap();
-        }
-        conn.execute_batch(
-            "ALTER TABLE vale_map DROP COLUMN shared_style_id;
-             DELETE FROM vale_meta WHERE key = 'next_map_style_id';",
-        )
-        .unwrap();
-        let size = r#"{"/label/size":9.0}"#;
-        conn.execute(
-            "INSERT INTO vale_map_style (map_id, layer_id, overrides) VALUES (0, ?1, ?2)",
-            params![towns.0, size],
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 34);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert!(loaded.atlas.map_styles.is_empty());
-        let maps = &loaded.atlas.maps;
-        assert!(maps.iter().all(|m| m.style.is_none() && m.shown.is_empty()));
-        assert!(maps.iter().all(|m| m.styles.is_empty()));
-        assert_eq!(maps[0].legacy_overrides, [(towns, size.to_string())].into());
-        assert_eq!(loaded.atlas.next_map_style_id, 0);
-    }
-
-    #[test]
     fn the_file_does_not_keep_the_label_classes_of_a_missing_layer() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        let towns = project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        let towns = project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         let labels = &mut project.atlas.maps[0].labels;
         labels.insert(towns, "[]".into());
         labels.insert(LayerId(99), "[]".into());
@@ -5316,233 +4003,6 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_version_31_with_the_wind_and_no_edge_labels_opens() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World {
-            wind_deg: 90.0,
-            rain_shadow: 0.6,
-            ..World::default()
-        });
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
-        atlas_edit(&mut project);
-        file.save(&project).unwrap();
-        drop(file);
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "ALTER TABLE vale_frame DROP COLUMN graticule_format;
-             ALTER TABLE vale_frame DROP COLUMN meridian_labels;
-             ALTER TABLE vale_frame DROP COLUMN parallel_labels;",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 31);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert_eq!(
-            (loaded.world.wind_deg, loaded.world.rain_shadow),
-            (90.0, 0.6)
-        );
-        for frame in loaded.atlas.pages.iter().flat_map(|p| &p.frames) {
-            assert_eq!(frame.graticule.format, CoordFormat::Dms);
-        }
-        assert!(!file.can_undo());
-    }
-
-    #[test]
-    fn a_file_of_version_31_gets_a_west_wind_and_no_rain_shadow() {
-        let dir = tempfile::tempdir().unwrap();
-        let project = Project::new(World {
-            wind_deg: 90.0,
-            rain_shadow: 0.6,
-            ..World::default()
-        });
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "ALTER TABLE vale_world DROP COLUMN wind;
-             ALTER TABLE vale_world DROP COLUMN rain_shadow;",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 31);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert_eq!(
-            (loaded.world.wind_deg, loaded.world.rain_shadow),
-            (270.0, 0.0)
-        );
-    }
-
-    #[test]
-    fn a_file_of_version_32_has_no_furniture() {
-        let dir = tempfile::tempdir().unwrap();
-        let project = Project::new(World::default());
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "DROP TABLE vale_furniture;
-             DELETE FROM vale_meta WHERE key = 'next_furniture_id';
-             DELETE FROM gpkg_extensions WHERE table_name = 'vale_furniture';
-             DELETE FROM gpkg_contents WHERE table_name = 'vale_furniture';",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 32);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert!(loaded.atlas.pages.iter().all(|p| p.furniture.is_empty()));
-        assert_eq!(loaded.atlas, Atlas::new(Units::Metric));
-    }
-
-    #[test]
-    fn a_file_of_version_36_opens_and_takes_a_color_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut project, height, _) = rasters();
-        project.raster_mut(height).unwrap().names.clear();
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE vale_furniture_v36 (
-               id INTEGER PRIMARY KEY,
-               page_id INTEGER NOT NULL REFERENCES vale_page(id),
-               position INTEGER NOT NULL,
-               kind TEXT NOT NULL
-                 CHECK (kind IN ('text', 'legend', 'scale_bar', 'north_arrow')),
-               x0 REAL NOT NULL,
-               y0 REAL NOT NULL,
-               x1 REAL NOT NULL,
-               y1 REAL NOT NULL,
-               frame_id INTEGER,
-               props TEXT NOT NULL,
-               UNIQUE (page_id, position));
-             DROP TABLE vale_furniture;
-             ALTER TABLE vale_furniture_v36 RENAME TO vale_furniture;
-             ALTER TABLE vale_raster DROP COLUMN names;",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 36);
-
-        let (mut file, mut loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert_eq!(loaded, project);
-        furniture_edit(&mut loaded);
-        file.save(&loaded).unwrap();
-        drop(file);
-        let (_, again) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(again.atlas, loaded.atlas);
-    }
-
-    #[test]
-    fn a_file_of_version_37_keeps_its_furniture() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
-        furniture_edit(&mut project);
-        file.save(&project).unwrap();
-        drop(file);
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE old AS SELECT * FROM vale_furniture;
-             DROP TABLE vale_furniture;
-             CREATE TABLE vale_furniture (
-               id INTEGER PRIMARY KEY,
-               page_id INTEGER NOT NULL REFERENCES vale_page(id),
-               position INTEGER NOT NULL,
-               kind TEXT NOT NULL
-                 CHECK (kind IN ('text', 'legend', 'scale_bar', 'north_arrow', 'color_key')),
-               x0 REAL NOT NULL,
-               y0 REAL NOT NULL,
-               x1 REAL NOT NULL,
-               y1 REAL NOT NULL,
-               frame_id INTEGER,
-               props TEXT NOT NULL,
-               UNIQUE (page_id, position));
-             INSERT INTO vale_furniture SELECT * FROM old;
-             DROP TABLE old;",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 37);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert_eq!(loaded.atlas, project.atlas);
-    }
-
-    #[test]
-    fn a_file_of_a_test_build_of_version_37_opens() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut project, height, _) = rasters();
-        project.raster_mut(height).unwrap().names.clear();
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE vale_furniture_v37 (
-               id INTEGER PRIMARY KEY,
-               page_id INTEGER NOT NULL REFERENCES vale_page(id),
-               position INTEGER NOT NULL,
-               kind TEXT NOT NULL
-                 CHECK (kind IN ('text', 'legend', 'scale_bar', 'north_arrow', 'scale_text')),
-               x0 REAL NOT NULL,
-               y0 REAL NOT NULL,
-               x1 REAL NOT NULL,
-               y1 REAL NOT NULL,
-               frame_id INTEGER,
-               props TEXT NOT NULL,
-               UNIQUE (page_id, position));
-             DROP TABLE vale_furniture;
-             ALTER TABLE vale_furniture_v37 RENAME TO vale_furniture;
-             ALTER TABLE vale_raster DROP COLUMN names;",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 37);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert_eq!(loaded, project);
-    }
-
-    #[test]
-    fn scale_text_of_a_test_build_loads_as_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
-        let frame = furniture_edit(&mut project);
-        file.save(&project).unwrap();
-        drop(file);
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute(
-            "UPDATE vale_furniture SET kind = 'scale_text', props = ?1 WHERE position = 0",
-            [r#"{"format": "relative", "page_unit": "in"}"#],
-        )
-        .unwrap();
-        drop(conn);
-
-        let (mut file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        let rec = &loaded.atlas.pages[0].furniture[0];
-        let Furniture::Text(text) = &rec.item else {
-            panic!("{rec:?}");
-        };
-        assert_eq!(text.template, "scale('relative', 'in')");
-        assert_eq!(text.frame, Some(frame));
-        // A save writes it as text.
-        file.save(&loaded).unwrap();
-        drop(file);
-        let (_, again) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(again.atlas, loaded.atlas);
-    }
-
-    #[test]
     fn the_band_names_of_a_raster_survive_a_close_and_an_open() {
         let dir = tempfile::tempdir().unwrap();
         let (project, height, rain) = rasters();
@@ -5561,32 +4021,6 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_version_33_has_white_paper_and_no_frame_border() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        atlas_edit(&mut project);
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "ALTER TABLE vale_page DROP COLUMN paper;
-             ALTER TABLE vale_frame DROP COLUMN frame_border;",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 33);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        for page in &loaded.atlas.pages {
-            assert_eq!(page.paper, [0xff, 0xff, 0xff]);
-            for frame in &page.frames {
-                assert_eq!(frame.border, Border::default());
-            }
-        }
-    }
-
-    #[test]
     fn a_page_keeps_its_resolution() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
@@ -5594,104 +4028,6 @@ mod tests {
         drop(ProjectFile::create(&path(&dir), &project).unwrap());
         let (_, loaded) = ProjectFile::open(&path(&dir)).unwrap();
         assert_eq!(loaded.atlas.pages[0].dpi, 150);
-    }
-
-    #[test]
-    fn a_file_of_version_39_has_pages_of_300_dpi() {
-        let dir = tempfile::tempdir().unwrap();
-        let project = Project::new(World::default());
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch("ALTER TABLE vale_page DROP COLUMN dpi;")
-            .unwrap();
-        drop(conn);
-        set_format_version(&dir, 39);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert_eq!(loaded.atlas.pages[0].dpi, atlas::DEFAULT_DPI);
-    }
-
-    #[test]
-    fn a_file_of_version_29_has_no_label_classes() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "DROP TABLE vale_map_label;
-             DELETE FROM gpkg_extensions WHERE table_name = 'vale_map_label';
-             DELETE FROM gpkg_contents WHERE table_name = 'vale_map_label';",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 29);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert!(loaded.atlas.maps.iter().all(|m| m.labels.is_empty()));
-    }
-
-    #[test]
-    fn a_file_of_version_28_has_no_overrides() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "DROP TABLE vale_map_style;
-             DELETE FROM gpkg_extensions WHERE table_name = 'vale_map_style';
-             DELETE FROM gpkg_contents WHERE table_name = 'vale_map_style';",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 28);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert!(
-            loaded
-                .atlas
-                .maps
-                .iter()
-                .all(|m| m.legacy_overrides.is_empty())
-        );
-    }
-
-    #[test]
-    fn a_file_of_version_21_gets_one_map_and_one_page() {
-        for units in Units::ALL {
-            let dir = tempfile::tempdir().unwrap();
-            let project = Project::new(World {
-                units,
-                ..World::default()
-            });
-            drop(ProjectFile::create(&path(&dir), &project).unwrap());
-            let conn = Connection::open(path(&dir)).unwrap();
-            conn.execute_batch(
-                "DROP TABLE vale_frame;
-                 DROP TABLE vale_map_hidden;
-                 DROP TABLE vale_page;
-                 DROP TABLE vale_map;
-                 DELETE FROM vale_meta WHERE key GLOB 'next_*' AND key NOT GLOB 'next_[lr]*';
-                 DELETE FROM gpkg_extensions
-                   WHERE table_name IN ('vale_map', 'vale_map_hidden', 'vale_page', 'vale_frame');
-                 DELETE FROM gpkg_contents
-                   WHERE table_name IN ('vale_map', 'vale_map_hidden', 'vale_page', 'vale_frame');",
-            )
-            .unwrap();
-            drop(conn);
-            set_format_version(&dir, 21);
-
-            let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-            assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-            assert_eq!(loaded.atlas, Atlas::new(units));
-            let mut next = loaded.clone();
-            let page = next.atlas.add_page(None, 1.0, 1.0, PageUnits::Mm);
-            assert_eq!(page, PageId(1));
-        }
     }
 
     #[test]
@@ -5751,47 +4087,6 @@ mod tests {
     }
 
     #[test]
-    fn a_mixed_column_of_version_18_becomes_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        let point = |value: &str| {
-            Feature::new(
-                Geometry::Points(vec![]),
-                attributes(&[("any", text(value)), ("n", Value::Number(1.0))]),
-            )
-        };
-        let places = project.add_layer(
-            "Places".into(),
-            GeometryKind::Point,
-            None,
-            vec![point("B1"), point("N2.5"), point("Tx"), point("Zq")],
-        );
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "ALTER TABLE vale_field DROP COLUMN default_value;
-             UPDATE vale_field SET kind = 'mixed' WHERE name = 'any';
-             UPDATE \"Places\" SET \"any\" = NULL WHERE fid = 4;",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 18);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        let layer = loaded.layer(places).unwrap();
-        assert_eq!(layer.field("any").unwrap().kind, FieldType::Text);
-        assert_eq!(layer.field("n").unwrap().kind, FieldType::Real);
-        let any: Vec<&Value> = layer
-            .features
-            .iter()
-            .map(|f| &f.attributes["any"])
-            .collect();
-        assert_eq!(any, [&text("true"), &text("2.5"), &text("x"), &Value::Null]);
-        assert!(layer.fields.iter().all(|f| f.default == Value::Null));
-    }
-
-    #[test]
     fn a_uuid_stays_the_same_after_an_edit_and_a_reload() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = sample();
@@ -5827,47 +4122,197 @@ mod tests {
         );
     }
 
-    fn set_format_version(dir: &tempfile::TempDir, version: u32) {
+    fn set_format(dir: &tempfile::TempDir, version: u32) {
         let conn = Connection::open(path(dir)).unwrap();
         conn.execute(
-            "UPDATE vale_meta SET value = ?1 WHERE key = 'format_version'",
+            "UPDATE vale_meta SET value = ?1 WHERE key = 'format'",
             [version.to_string()],
         )
         .unwrap();
     }
 
     #[test]
-    fn the_file_has_a_format_version() {
+    fn the_file_has_a_format() {
         let dir = tempfile::tempdir().unwrap();
         drop(ProjectFile::create(&path(&dir), &sample()).unwrap());
         let conn = Connection::open(path(&dir)).unwrap();
         assert_eq!(format_version(&conn).unwrap(), FORMAT_VERSION);
-        assert_eq!(MIGRATIONS.len(), FORMAT_VERSION as usize);
-        drop(conn);
+        assert_eq!(MIGRATIONS.len() + 1, FORMAT_VERSION as usize);
+        assert_eq!(
+            strings(&conn, "SELECT value FROM vale_meta WHERE key = 'format'"),
+            [FORMAT_VERSION.to_string()]
+        );
+    }
 
-        set_format_version(&dir, FORMAT_VERSION + 1);
-        match ProjectFile::open(&path(&dir)) {
-            Err(StoreError::NewerFormat { file, app }) => {
-                assert_eq!((file, app), (FORMAT_VERSION + 1, FORMAT_VERSION));
-            }
-            other => panic!("{:?}", other.map(|x| x.1)),
+    /// Each read of a file of a newer format or of a development format
+    /// gives an error, and the file does not change.
+    #[test]
+    fn a_newer_file_and_a_development_file_do_not_open() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(ProjectFile::create(&path(&dir), &sample()).unwrap());
+        set_format(&dir, FORMAT_VERSION + 1);
+        let newer = std::fs::read(path(&dir)).unwrap();
+        let is_newer = |e: StoreError| {
+            let want = (FORMAT_VERSION + 1, FORMAT_VERSION);
+            matches!(e, StoreError::NewerFormat { file, app } if (file, app) == want)
+        };
+        assert!(is_newer(summary(&path(&dir)).unwrap_err()));
+        assert!(is_newer(read_project(&path(&dir)).err().unwrap()));
+        assert!(is_newer(ProjectFile::open(&path(&dir)).err().unwrap()));
+        assert_eq!(std::fs::read(path(&dir)).unwrap(), newer);
+        let text = StoreError::NewerFormat { file: 3, app: 2 }.to_string();
+        assert_eq!(
+            text,
+            "the world needs a newer version of Vale (format 3, and this app reads up to format 2)"
+        );
+
+        let conn = Connection::open(path(&dir)).unwrap();
+        conn.execute_batch(
+            "UPDATE vale_meta SET key = 'format_version', value = '47' WHERE key = 'format'",
+        )
+        .unwrap();
+        drop(conn);
+        let development = std::fs::read(path(&dir)).unwrap();
+        let is_development = |e: StoreError| matches!(e, StoreError::DevelopmentFormat);
+        assert!(is_development(summary(&path(&dir)).unwrap_err()));
+        assert!(is_development(read_project(&path(&dir)).err().unwrap()));
+        assert!(is_development(
+            ProjectFile::open(&path(&dir)).err().unwrap()
+        ));
+        assert_eq!(std::fs::read(path(&dir)).unwrap(), development);
+        assert_eq!(
+            StoreError::DevelopmentFormat.to_string(),
+            "the world is from a development build of Vale"
+        );
+    }
+
+    #[test]
+    fn the_copy_has_the_old_format_in_its_name() {
+        let path = Path::new("/a/b/Borea.gpkg");
+        assert_eq!(
+            backup_path(path, 3),
+            Path::new("/a/b/Borea (format 3).gpkg")
+        );
+        assert_eq!(
+            backup_path(Path::new("/a/Borea"), 12),
+            Path::new("/a/Borea (format 12)")
+        );
+    }
+
+    /// A step of a test that adds a table.
+    fn add_table(tx: &Transaction) -> rusqlite::Result<()> {
+        tx.execute_batch("CREATE TABLE vale_test (x INTEGER)")
+    }
+
+    /// A step of a test that fails.
+    fn fail(tx: &Transaction) -> rusqlite::Result<()> {
+        tx.execute_batch("CREATE TABLE vale_test (x INTEGER); SELECT * FROM no_such_table")
+    }
+
+    fn copy_to_backup(
+        copies: &std::cell::RefCell<Vec<(std::path::PathBuf, u32)>>,
+    ) -> impl FnMut(&Path, u32) -> Result<(), StoreError> {
+        move |database, version| {
+            let to = backup_path(database, version);
+            std::fs::copy(database, &to)?;
+            copies.borrow_mut().push((to, version));
+            Ok(())
         }
     }
 
-    /// A file of an older version runs each later step, in order, in one
-    /// transaction, and then has the new version.
+    /// A file of an older format gets a copy, and then each later step runs,
+    /// and the file has the new format.
     #[test]
-    fn an_older_file_migrates() {
+    fn an_older_file_is_copied_and_migrates() {
         let dir = tempfile::tempdir().unwrap();
-        let mut conn = Connection::open(path(&dir)).unwrap();
-        migrate(&mut conn, 0).unwrap();
-        assert_eq!(format_version(&conn).unwrap(), FORMAT_VERSION);
-        // No step runs again on a current file.
-        migrate(&mut conn, FORMAT_VERSION).unwrap();
-        assert_eq!(format_version(&conn).unwrap(), FORMAT_VERSION);
-        // A step that fails leaves the file as it was.
-        assert!(migrate(&mut conn, 0).is_err());
-        assert_eq!(format_version(&conn).unwrap(), FORMAT_VERSION);
+        let project = sample();
+        drop(ProjectFile::create(&path(&dir), &project).unwrap());
+        let old = std::fs::read(path(&dir)).unwrap();
+        let copies = std::cell::RefCell::new(Vec::new());
+        let mut backup = copy_to_backup(&copies);
+        let steps: &[Step] = &[add_table];
+        let conn = open_migrated(&path(&dir), &mut backup, steps).unwrap();
+        assert_eq!(format_version(&conn).unwrap(), 2);
+        let table = "SELECT name FROM sqlite_master WHERE name = 'vale_test'";
+        assert_eq!(strings(&conn, table), ["vale_test"]);
+        assert_eq!(load(&conn).unwrap(), project);
+        drop(conn);
+        let copy = dir.path().join("world (format 1).gpkg");
+        assert_eq!(copies.take(), [(copy.clone(), 1)]);
+        assert_eq!(std::fs::read(&copy).unwrap(), old);
+
+        // A current file gets no copy.
+        let conn = open_migrated(&path(&dir), &mut backup, steps).unwrap();
+        assert_eq!(format_version(&conn).unwrap(), 2);
+        assert!(copies.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_failed_step_leaves_the_file_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(ProjectFile::create(&path(&dir), &sample()).unwrap());
+        let old = std::fs::read(path(&dir)).unwrap();
+        let copies = std::cell::RefCell::new(Vec::new());
+        let mut backup = copy_to_backup(&copies);
+        let steps: &[Step] = &[add_table, fail];
+        assert!(open_migrated(&path(&dir), &mut backup, steps).is_err());
+        assert_eq!(std::fs::read(path(&dir)).unwrap(), old);
+        assert_eq!(copies.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_copy_runs_no_step() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(ProjectFile::create(&path(&dir), &sample()).unwrap());
+        let old = std::fs::read(path(&dir)).unwrap();
+        let mut backup = |_: &Path, _: u32| -> Result<(), StoreError> {
+            Err(std::io::Error::other("no space").into())
+        };
+        let steps: &[Step] = &[add_table];
+        let result = open_migrated(&path(&dir), &mut backup, steps);
+        assert!(matches!(result, Err(StoreError::Io(_))));
+        assert_eq!(std::fs::read(path(&dir)).unwrap(), old);
+    }
+
+    /// A copy of a file in the middle of a save that did not end: the file
+    /// and its journal.
+    fn stopped_save(dir: &tempfile::TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
+        let conn = Connection::open(path(dir)).unwrap();
+        // A small cache writes the changed pages to the file before the
+        // commit.
+        conn.execute_batch(
+            "PRAGMA cache_size = 10;
+             BEGIN;
+             UPDATE vale_world SET name = 'Half saved';
+             CREATE TABLE filler (data BLOB);",
+        )
+        .unwrap();
+        for _ in 0..50 {
+            conn.execute("INSERT INTO filler VALUES (zeroblob(100000))", [])
+                .unwrap();
+        }
+        let stopped = dir.path().join("stopped.gpkg");
+        let journal = dir.path().join("stopped.gpkg-journal");
+        std::fs::copy(path(dir), &stopped).unwrap();
+        std::fs::copy(dir.path().join("world.gpkg-journal"), &journal).unwrap();
+        drop(conn);
+        (stopped, journal)
+    }
+
+    #[test]
+    fn settle_puts_back_a_save_that_did_not_end() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(ProjectFile::create(&path(&dir), &sample()).unwrap());
+        let name = summary(&path(&dir)).unwrap().name;
+        let (stopped, journal) = stopped_save(&dir);
+        settle(&stopped).unwrap();
+        assert!(!journal.exists());
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
+        let read_only = Connection::open_with_flags(&stopped, flags).unwrap();
+        let read: String = read_only
+            .query_row("SELECT name FROM vale_world", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(read, name);
     }
 
     #[test]
@@ -6023,11 +4468,6 @@ mod tests {
         assert_eq!(tiles, wet);
         drop(reader);
         assert_eq!(std::fs::read(path(&dir)).unwrap(), before);
-
-        // A file of an older format is not migrated.
-        set_format_version(&dir, FORMAT_VERSION - 1);
-        let older = read_project(&path(&dir)).err().unwrap();
-        assert!(matches!(older, StoreError::OlderFormat { .. }), "{older}");
     }
 
     #[test]
@@ -6245,260 +4685,6 @@ mod tests {
         );
     }
 
-    /// One layer of an older file: the ID, the position, the name, the kind,
-    /// and the visibility.
-    type OldLayer = (u32, i64, &'static str, GeometryKind, bool);
-
-    /// One raster of an older file: the ID, the position, the name, and the
-    /// visibility.
-    type OldRaster = (u32, i64, &'static str, bool);
-
-    /// Writes a file of format version 6, 7, or 8 with the steps of that
-    /// version and SQL. Each layer has an empty feature table. A file of a
-    /// version before 7 has no visibility of a layer, and a file of a
-    /// version before 8 has no visibility of a raster.
-    fn old_file(dir: &tempfile::TempDir, version: u32, layers: &[OldLayer], rasters: &[OldRaster]) {
-        assert!((6..=8).contains(&version));
-        let mut conn = Connection::open(path(dir)).unwrap();
-        let tx = conn.transaction().unwrap();
-        for step in &MIGRATIONS[..version as usize] {
-            step(&tx).unwrap();
-        }
-        tx.execute_batch(&format!(
-            "INSERT INTO vale_meta VALUES ('format_version', '{version}'), ('next_layer_id', '7');
-             UPDATE vale_meta SET value = '4' WHERE key = 'next_raster_id';
-             INSERT INTO vale_world (id, name, radius_km, units, seed)
-               VALUES (1, 'Old', 1234.5, 'metric', 0);
-             INSERT INTO gpkg_spatial_ref_sys
-               VALUES ('Old', 100000, 'NONE', 100000, 'undefined', NULL);"
-        ))
-        .unwrap();
-        for &(id, position, name, kind, visible) in layers {
-            tx.execute(
-                "INSERT INTO vale_layer (id, position, name, kind, table_name)
-                 VALUES (?1, ?2, ?3, ?4, ?3)",
-                params![id, position, name, kind.name()],
-            )
-            .unwrap();
-            if version >= 7 {
-                let hide = "UPDATE vale_layer SET visible = ?2 WHERE id = ?1";
-                tx.execute(hide, params![id, visible]).unwrap();
-            }
-            let geometry = geometry_type(kind);
-            tx.execute_batch(&format!(
-                "CREATE TABLE {name} (fid INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-                   geom {geometry}, uuid TEXT NOT NULL UNIQUE);
-                 INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id)
-                   VALUES ('{name}', 'features', '{name}', 100000);
-                 INSERT INTO gpkg_geometry_columns
-                   VALUES ('{name}', 'geom', '{geometry}', 100000, 0, 0);"
-            ))
-            .unwrap();
-        }
-        for &(id, position, name, visible) in rasters {
-            tx.execute(
-                "INSERT INTO vale_raster (id, position, name, face_size, unit, value_min,
-                   value_max, base, limits, ramp_sea, ramp_land)
-                 VALUES (?1, ?2, ?3, 1000, 'mm', 0, 5000, 7, '250,1000', '000102', 'ffffff')",
-                params![id, position, name],
-            )
-            .unwrap();
-            if version >= 8 {
-                let hide = "UPDATE vale_raster SET visible = ?2 WHERE id = ?1";
-                tx.execute(hide, params![id, visible]).unwrap();
-            }
-        }
-        tx.commit().unwrap();
-    }
-
-    #[test]
-    fn a_file_of_version_6_gets_visible_layers_in_the_order_of_their_kinds() {
-        let dir = tempfile::tempdir().unwrap();
-        let layers = [
-            (0, 0, "Places", GeometryKind::Point, true),
-            (1, 1, "Rivers", GeometryKind::Line, true),
-            (2, 2, "Land", GeometryKind::Polygon, true),
-            (3, 3, "Roads", GeometryKind::Line, true),
-        ];
-        old_file(&dir, 6, &layers, &[]);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        let names: Vec<&str> = loaded.layers().iter().map(|l| l.name.as_str()).collect();
-        assert_eq!(names, ["Land", "Rivers", "Roads", "Places"]);
-        assert!(loaded.layers().iter().all(|l| l.visible));
-        assert_eq!(
-            strings(
-                &file.conn,
-                "SELECT CAST(position AS TEXT) FROM vale_layer ORDER BY position"
-            ),
-            ["0", "1", "2", "3"]
-        );
-    }
-
-    /// A file of version 7 or 8 with three vector layers and two rasters.
-    /// The order of the rasters is not the order of their IDs. Each raster
-    /// has tiles, one layer has a feature, and the undo log has a step.
-    /// After the migration, the raster layers are below the vector layers.
-    fn old_rasters_become_layers(version: u32) {
-        let dir = tempfile::tempdir().unwrap();
-        let layers = [
-            (0, 1, "Land", GeometryKind::Polygon, true),
-            (2, 0, "Roads", GeometryKind::Line, false),
-            (5, 2, "Towns", GeometryKind::Point, true),
-        ];
-        old_file(
-            &dir,
-            version,
-            &layers,
-            &[(0, 1, "Height", true), (3, 0, "Rain", false)],
-        );
-        let conn = Connection::open(path(&dir)).unwrap();
-        let (height, rain) = (RasterId(0), RasterId(3));
-        let high = vec![(key(0, 0, 0), pixels(1)), (key(2, 3, 3), pixels(2))];
-        let wet = vec![(key(5, 3, 3), pixels(3))];
-        for (raster, tiles) in [(height, &high), (rain, &wet)] {
-            for (key, pixels) in tiles {
-                conn.execute(
-                    "INSERT INTO vale_raster_tile VALUES (?1, 0, ?2, ?3, ?4, ?5)",
-                    params![
-                        raster.0,
-                        key.face,
-                        key.column,
-                        key.row,
-                        tile::encode(pixels)
-                    ],
-                )
-                .unwrap();
-            }
-        }
-        let town = Feature::new(Geometry::Points(vec![[3.0, 4.0]]), attributes(&[]));
-        conn.execute(
-            "INSERT INTO Towns (geom, uuid) VALUES (?1, ?2)",
-            params![encode_geometry(&town.geometry), town.uuid().to_string()],
-        )
-        .unwrap();
-        conn.execute_batch(
-            "INSERT INTO vale_undo_step (id, redo, bytes) VALUES (1, 0, 2);
-             INSERT INTO vale_undo_record VALUES (1, 'raster', 3, x'0102');
-             INSERT INTO vale_undo_tile VALUES (1, 3, 0, 5, 3, 3, NULL);",
-        )
-        .unwrap();
-        drop(conn);
-
-        let (mut file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        let hidden = version >= 8;
-        let rows = loaded.layers().iter();
-        let rows: Vec<_> = rows
-            .map(|l| (l.id.0, l.name.as_str(), l.kind, l.visible))
-            .collect();
-        assert_eq!(
-            rows,
-            [
-                (7, "Rain", LayerKind::Raster(rain), !hidden),
-                (8, "Height", LayerKind::Raster(height), true),
-                (2, "Roads", LayerKind::Vector(GeometryKind::Line), false),
-                (0, "Land", LayerKind::Vector(GeometryKind::Polygon), true),
-                (5, "Towns", LayerKind::Vector(GeometryKind::Point), true),
-            ]
-        );
-        assert_eq!(
-            strings(
-                &file.conn,
-                "SELECT position || ' ' || table_name FROM vale_layer ORDER BY position"
-            ),
-            [
-                "0 vale_raster_3",
-                "1 vale_raster_0",
-                "2 Roads",
-                "3 Land",
-                "4 Towns"
-            ]
-        );
-        assert_eq!(meta(&file.conn, "next_layer_id").unwrap(), "9");
-        assert_eq!(loaded.layers()[4].features, [town]);
-
-        // The rasters keep their values and their tiles.
-        let ids: Vec<RasterId> = loaded.rasters().iter().map(|r| r.id).collect();
-        assert_eq!(ids, [height, rain]);
-        for raster in loaded.rasters() {
-            assert_eq!((raster.face_size, raster.unit.as_str()), (1000, "mm"));
-            assert_eq!((raster.value_min, raster.value_max), (0.0, 5000.0));
-            assert_eq!((raster.base, raster.opacity), (7, 1.0));
-            assert_eq!(raster.display, RasterDisplay::Bands);
-            let values: Vec<f64> = raster.stops.iter().map(|s| s.value).collect();
-            assert_eq!(values, [0.0, 250.0, 1000.0, 5000.0]);
-            assert_eq!(raster.colors, [[255; 3]; 3]);
-        }
-        assert_eq!(tiles_of(&file, loaded.raster(height).unwrap()), high);
-        assert_eq!(tiles_of(&file, loaded.raster(rain).unwrap()), wet);
-        assert_eq!(
-            strings(
-                &file.conn,
-                "SELECT name FROM pragma_table_info('vale_raster')"
-            ),
-            [
-                "id",
-                "face_size",
-                "unit",
-                "value_min",
-                "value_max",
-                "base",
-                "opacity",
-                "display",
-                "stops",
-                "smooth",
-                "feature_size",
-                "colors",
-                "hillshade",
-                "hillshade_opacity",
-                "hillshade_highlights",
-                "hillshade_azimuth",
-                "hillshade_altitude",
-                "hillshade_exaggeration",
-                "hillshade_color",
-                "rivers",
-                "lines",
-                "blend",
-                "names",
-                "sea_feature_size",
-                "blend_depth"
-            ]
-        );
-
-        // The undo log is empty.
-        assert!(!file.can_undo() && !file.can_redo());
-        assert_eq!((steps(&file), file.undo_bytes()), (0, 0));
-        for table in ["vale_undo_record", "vale_undo_tile"] {
-            let count = format!("SELECT CAST(COUNT(*) AS TEXT) FROM {table}");
-            assert_eq!(strings(&file.conn, &count), ["0"]);
-        }
-
-        // A new layer gets an ID that no layer has, and the file keeps an edit.
-        let mut next = loaded.clone();
-        let id = next.add_layer("New".into(), GeometryKind::Line, None, vec![]);
-        assert_eq!(id, LayerId(9));
-        next.move_layer(next.raster_layer(rain).unwrap().id, 3);
-        file.save(&next).unwrap();
-        drop(file);
-        let (mut file, again) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(again, next);
-        assert_eq!(tiles_of(&file, again.raster(rain).unwrap()), wet);
-        file.undo().unwrap();
-        assert_eq!(file.project().layers(), loaded.layers());
-    }
-
-    #[test]
-    fn a_file_of_version_8_gets_raster_layers_below_the_vector_layers() {
-        old_rasters_become_layers(8);
-    }
-
-    #[test]
-    fn a_file_of_version_7_gets_raster_layers_below_the_vector_layers() {
-        old_rasters_become_layers(7);
-    }
-
     #[test]
     fn the_file_keeps_the_values_of_two_rasters() {
         let dir = tempfile::tempdir().unwrap();
@@ -6567,8 +4753,8 @@ mod tests {
     fn an_undo_puts_back_the_order_of_a_raster_layer_and_a_vector_layer() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        let land = project.add_layer("Land".into(), GeometryKind::Polygon, None, vec![]);
-        let roads = project.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
+        let land = project.add_layer("Land".into(), GeometryKind::Polygon, vec![]);
+        let roads = project.add_layer("Roads".into(), GeometryKind::Line, vec![]);
         let height = project.add_raster("Height".into(), 8192, "m".into(), -6000.0, 6000.0);
         let rain = project.add_raster("Rain".into(), 1000, "mm".into(), 0.0, 5000.0);
         let rain_layer = project.raster_layer(rain).unwrap().id;
@@ -6637,8 +4823,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
         let height = project.add_raster("Height".into(), 8192, "m".into(), -6000.0, 6000.0);
-        project.add_layer("Land".into(), GeometryKind::Polygon, None, vec![]);
-        let roads = project.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
+        project.add_layer("Land".into(), GeometryKind::Polygon, vec![]);
+        let roads = project.add_layer("Roads".into(), GeometryKind::Line, vec![]);
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
         let empty = content(&file);
         const TILES: &str = "SELECT CAST(raster_id AS TEXT) FROM vale_raster_tile ORDER BY 1";
@@ -6828,10 +5014,6 @@ mod tests {
         assert_eq!(loaded.raster(rain).unwrap().display, RasterDisplay::Bands);
     }
 
-    /// Removes the switch of the lines of the rasters, as in a file before
-    /// format version 18.
-    const V17_DROP: &str = "ALTER TABLE vale_raster DROP COLUMN lines;";
-
     #[test]
     fn the_file_keeps_the_switch_of_the_lines_of_each_raster() {
         let dir = tempfile::tempdir().unwrap();
@@ -6850,24 +5032,7 @@ mod tests {
         assert!(lines(file.project(), height));
         file.redo().unwrap();
         assert!(!lines(file.project(), height));
-        drop(file);
-
-        // A file before version 18 shows the lines of each raster.
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(V17_DROP).unwrap();
-        drop(conn);
-        set_format_version(&dir, 17);
-        let (mut file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert!(loaded.rasters().iter().all(|r| r.lines));
-        file.undo().unwrap();
-        assert!(lines(file.project(), height));
     }
-
-    /// Removes the switches of the rivers and the lines of the rasters, as in
-    /// a file before format version 17.
-    const V16_DROP: &str = "ALTER TABLE vale_raster DROP COLUMN lines;
-         ALTER TABLE vale_raster DROP COLUMN rivers;";
 
     #[test]
     fn the_file_keeps_the_switch_of_the_rivers_of_each_raster() {
@@ -6887,31 +5052,7 @@ mod tests {
         assert!(rivers(file.project(), height));
         file.redo().unwrap();
         assert!(!rivers(file.project(), height));
-        drop(file);
-
-        // A file before version 17 shows the rivers of each raster.
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(V16_DROP).unwrap();
-        drop(conn);
-        set_format_version(&dir, 16);
-        let (mut file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert!(loaded.rasters().iter().all(|r| r.rivers));
-        file.undo().unwrap();
-        assert!(rivers(file.project(), height));
     }
-
-    /// Removes the hillshade and the switches of the rivers and the lines of
-    /// the rasters, as in a file before format version 15.
-    const V14_DROP: &str = "ALTER TABLE vale_raster DROP COLUMN lines;
-         ALTER TABLE vale_raster DROP COLUMN rivers;
-         ALTER TABLE vale_raster DROP COLUMN hillshade;
-         ALTER TABLE vale_raster DROP COLUMN hillshade_opacity;
-         ALTER TABLE vale_raster DROP COLUMN hillshade_highlights;
-         ALTER TABLE vale_raster DROP COLUMN hillshade_azimuth;
-         ALTER TABLE vale_raster DROP COLUMN hillshade_altitude;
-         ALTER TABLE vale_raster DROP COLUMN hillshade_exaggeration;
-         ALTER TABLE vale_raster DROP COLUMN hillshade_color;";
 
     #[test]
     fn the_file_keeps_the_hillshade_of_each_raster() {
@@ -6967,81 +5108,7 @@ mod tests {
         file.redo().unwrap();
         file.redo().unwrap();
         assert_eq!(file.project(), &project);
-        drop(file);
-
-        // A value outside its range in the file gets the nearest limit, and a
-        // bad color gives black.
-        let conn = Connection::open(path(&dir)).unwrap();
-        let set = "UPDATE vale_raster SET hillshade_opacity = 7, hillshade_altitude = 120,
-                     hillshade_exaggeration = 0, hillshade_color = 'zz' WHERE id = ?1";
-        conn.execute(set, [rain.0]).unwrap();
-        drop(conn);
-        let (_, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        let read = hillshade(&loaded, rain);
-        assert_eq!(read.opacity, 1.0);
-        assert_eq!((read.altitude, read.exaggeration), (85.0, 0.25));
-        assert_eq!(read.color, [0, 0, 0]);
-
-        // A file before version 15 gives the default hillshade.
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(V14_DROP).unwrap();
-        drop(conn);
-        set_format_version(&dir, 14);
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert!(
-            loaded
-                .rasters()
-                .iter()
-                .all(|r| r.hillshade == Hillshade::default())
-        );
-        // The undo images of version 15 stay valid.
-        assert!(file.can_undo());
     }
-
-    /// A file of version 15 with only some of the hillshade columns, as an
-    /// early build of version 15 wrote it, gets the other columns.
-    #[test]
-    fn a_file_of_version_15_gets_the_missing_hillshade_columns() {
-        let missing = [
-            "hillshade_highlights",
-            "hillshade_azimuth",
-            "hillshade_altitude",
-            "hillshade_exaggeration",
-            "hillshade_color",
-        ];
-        for kept in [0, 1, 5] {
-            let dir = tempfile::tempdir().unwrap();
-            let (mut project, height, _) = rasters();
-            assert!(project.set_raster_hillshade(height, true));
-            assert!(project.set_raster_hillshade_opacity(height, 0.75));
-            drop(ProjectFile::create(&path(&dir), &project).unwrap());
-            let conn = Connection::open(path(&dir)).unwrap();
-            conn.execute_batch(V16_DROP).unwrap();
-            for name in &missing[kept..] {
-                let drop_sql = format!("ALTER TABLE vale_raster DROP COLUMN {name}");
-                conn.execute_batch(&drop_sql).unwrap();
-            }
-            drop(conn);
-            set_format_version(&dir, 15);
-
-            let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-            assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-            let shade = loaded.raster(height).unwrap().hillshade;
-            let want = Hillshade {
-                on: true,
-                opacity: 0.75,
-                ..Hillshade::default()
-            };
-            assert_eq!(shade, want, "{kept} kept");
-        }
-    }
-
-    /// Removes the band colors and the smoothing of the rasters, as in a file
-    /// before format version 13.
-    const V12_DROP: &str = "ALTER TABLE vale_raster DROP COLUMN colors;
-         ALTER TABLE vale_raster DROP COLUMN smooth;
-         ALTER TABLE vale_raster DROP COLUMN feature_size;";
 
     #[test]
     fn the_file_keeps_the_smoothing_of_each_raster() {
@@ -7085,24 +5152,6 @@ mod tests {
         file.redo().unwrap();
         file.redo().unwrap();
         assert_eq!(file.project(), &project);
-        drop(file);
-
-        // A file before version 13 gives the default smoothing.
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(&format!("{V14_DROP} {V12_DROP}"))
-            .unwrap();
-        drop(conn);
-        set_format_version(&dir, 12);
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert!(
-            loaded
-                .rasters()
-                .iter()
-                .all(|r| r.smoothing == Smoothing::default())
-        );
-        // The undo images of version 13 stay valid.
-        assert!(file.can_undo());
     }
 
     #[test]
@@ -7139,157 +5188,6 @@ mod tests {
         file.redo().unwrap();
         file.redo().unwrap();
         assert_eq!(file.project(), &project);
-    }
-
-    #[test]
-    fn a_file_before_version_45_smooths_the_sea_as_the_land() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut project, height, rain) = rasters();
-        assert!(project.set_raster_feature_size(height, 0.75));
-        assert!(project.set_raster_sea_feature_size(height, 5.5));
-        assert!(project.set_raster_blend_depth(height, 1200.0));
-        assert!(project.set_raster_feature_size(rain, 6.5));
-        ProjectFile::create(&path(&dir), &project).unwrap();
-
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "ALTER TABLE vale_raster DROP COLUMN sea_feature_size;
-             ALTER TABLE vale_raster DROP COLUMN blend_depth;",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 45 - 1);
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        let smoothing = |id| loaded.raster(id).unwrap().smoothing;
-        let land = |size| Smoothing {
-            feature_size: size,
-            sea_feature_size: size,
-            ..Smoothing::default()
-        };
-        assert_eq!(smoothing(height), land(0.75));
-        assert_eq!(smoothing(rain), land(6.5));
-    }
-
-    /// The band limits and the ramps of a raster before format version 11.
-    const V10_COLUMNS: &str = "ALTER TABLE vale_raster ADD COLUMN limits TEXT NOT NULL DEFAULT '';
-         ALTER TABLE vale_raster ADD COLUMN ramp_sea TEXT NOT NULL DEFAULT '';
-         ALTER TABLE vale_raster ADD COLUMN ramp_land TEXT NOT NULL DEFAULT '';";
-
-    #[test]
-    fn the_rasters_of_a_file_of_version_9_show_bands() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut project, height, rain) = rasters();
-        project.set_raster_opacity(rain, 0.5);
-        // The height has no band limits, so it gets no stops.
-        project.set_raster_stops(height, Vec::new(), Vec::new());
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(&format!(
-            "ALTER TABLE vale_raster DROP COLUMN display;
-             ALTER TABLE vale_raster DROP COLUMN stops;
-             {V14_DROP}
-             {V12_DROP}
-             {V10_COLUMNS}"
-        ))
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 9);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert!(
-            loaded
-                .rasters()
-                .iter()
-                .all(|r| r.display == RasterDisplay::Bands)
-        );
-        assert_eq!(loaded, project);
-    }
-
-    #[test]
-    fn version_10_limits_and_ramps_become_stops() {
-        let dir = tempfile::tempdir().unwrap();
-        let (project, height, rain) = rasters();
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(&format!(
-            "ALTER TABLE vale_raster DROP COLUMN stops;
-             {V14_DROP}
-             {V12_DROP}
-             {V10_COLUMNS}"
-        ))
-        .unwrap();
-        // The default bands of a height in meters.
-        conn.execute(
-            "UPDATE vale_raster SET limits = ?2, ramp_sea = ?3, ramp_land = ?4 WHERE id = ?1",
-            params![
-                height.0,
-                "-4000,-2000,-1000,-200,0,200,500,1000,2000,3000,4000",
-                "102c5c,bedef0",
-                "6ca464,deca94,966c4c,f6f4f0",
-            ],
-        )
-        .unwrap();
-        conn.execute_batch(
-            "INSERT INTO vale_undo_step (id, redo, bytes) VALUES (1, 0, 2);
-             INSERT INTO vale_undo_record VALUES (1, 'raster', 0, x'0102');",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 10);
-
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        let raster = loaded.raster(height).unwrap();
-        let values: Vec<f64> = raster.stops.iter().map(|s| s.value).collect();
-        assert_eq!(
-            values,
-            [
-                -6000.0, -4000.0, -2000.0, -1000.0, -200.0, 0.0, 200.0, 500.0, 1000.0, 2000.0,
-                3000.0, 4000.0, 6000.0
-            ]
-        );
-        // A band below sea level has the color at its top, and a band above
-        // it has the color at its bottom.
-        let colors = &raster.colors;
-        assert_eq!(colors.len(), 12);
-        assert_eq!(colors[0], [51, 80, 122]);
-        assert_eq!(colors[4], [190, 222, 240]);
-        assert_eq!(colors[5], [108, 164, 100]);
-        // A raster with no limits gets the default of its range.
-        assert!(loaded.raster(rain).unwrap().stops.is_empty());
-        assert!(loaded.raster(rain).unwrap().colors.is_empty());
-        let row = "SELECT stops || ' ' || colors FROM vale_raster WHERE id = 0";
-        assert!(strings(&file.conn, row)[0].starts_with("-6000,-4000,"));
-        assert!(strings(&file.conn, row)[0].contains(" 33507a,"));
-        let count = "SELECT COUNT(*) FROM vale_undo_step";
-        assert_eq!(
-            file.conn
-                .query_row(count, [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-    }
-
-    #[test]
-    fn the_v10_stops_need_valid_bands() {
-        let stops = |unit, min, max, limits| v10_stops(unit, min, max, limits, "000000", "ffffff");
-        // A range of heights without sea level as a limit.
-        assert!(stops("m", -100.0, 100.0, "50").is_empty());
-        assert!(stops("m", -100.0, 100.0, "0,0.5").is_empty());
-        assert!(stops("m", 100.0, 100.0, "").is_empty());
-        assert!(stops("mm", 0.0, 100.0, "x").is_empty());
-        assert!(v10_stops("mm", 0.0, 100.0, "50", "", "").is_empty());
-        // Without a sea split, all the bands use the land side.
-        let rain = v10_stops("mm", 0.0, 100.0, "50", "", "000000,ffffff");
-        let values: Vec<f64> = rain.iter().map(|s| s.value).collect();
-        assert_eq!(values, [0.0, 50.0, 100.0]);
-        assert_eq!(rain[1].below, [128, 128, 128]);
-        assert_eq!(rain[1].above, [128, 128, 128]);
-        // Above sea level only, 0 is a limit like any other.
-        let land = stops("m", 0.0, 100.0, "1");
-        assert_eq!(land.len(), 3);
     }
 
     #[test]
@@ -7421,157 +5319,6 @@ mod tests {
         assert_eq!(loaded.raster(height).unwrap().stops, before);
     }
 
-    /// A stop of format version 13 with two colors and no line.
-    fn v13_stop(value: f64, below: Rgb, above: Rgb) -> V13Stop {
-        V13Stop {
-            value,
-            below,
-            above,
-            line: StopLine::default(),
-        }
-    }
-
-    #[test]
-    fn version_13_stops_become_band_colors() {
-        let (a, b, c, d, e) = ([1, 1, 1], [2, 2, 2], [200, 100, 50], [4, 4, 4], [5, 5, 5]);
-        let darker = StopLine {
-            on: true,
-            darker: true,
-            darken: 0.25,
-            ..StopLine::default()
-        };
-        let mut sea = vec![
-            v13_stop(-100.0, a, a),
-            v13_stop(-50.0, b, b),
-            v13_stop(0.0, c, d),
-            v13_stop(50.0, e, e),
-            v13_stop(100.0, a, a),
-        ];
-        sea[0].line = darker;
-        sea[1].line = darker;
-        sea[2].line = darker;
-        sea[3].line = darker;
-        sea[4].line.on = true;
-
-        // A sea split: a band below sea level takes the color at its top.
-        let (stops, colors) = v14_bands("m", -100.0, 100.0, &sea);
-        assert_eq!(colors, [b, c, d, e]);
-        let values: Vec<f64> = stops.iter().map(|s| s.value).collect();
-        assert_eq!(values, [-100.0, -50.0, 0.0, 50.0, 100.0]);
-        // The ends have no line.
-        assert_eq!(stops[0].line, StopLine::default());
-        assert_eq!(stops[4].line, StopLine::default());
-        // A darker line keeps its old color where the band above it has
-        // another color now.
-        let custom = |color| StopLine {
-            darker: false,
-            color,
-            ..darker
-        };
-        assert_eq!(stops[1].line, custom([2, 2, 2]));
-        assert_eq!(stops[2].line, custom([150, 75, 38]));
-        assert_eq!(stops[3].line, darker);
-
-        // Land only, and a range of other values: a band takes the color at
-        // its bottom.
-        let land = [
-            v13_stop(0.0, a, a),
-            v13_stop(50.0, b, b),
-            v13_stop(100.0, c, c),
-        ];
-        assert_eq!(v14_bands("m", 0.0, 100.0, &land).1, [a, b]);
-        assert_eq!(v14_bands("mm", 0.0, 100.0, &land).1, [a, b]);
-        let rain = [
-            v13_stop(-100.0, a, a),
-            v13_stop(0.0, b, b),
-            v13_stop(100.0, c, c),
-        ];
-        assert_eq!(v14_bands("mm", -100.0, 100.0, &rain).1, [a, b]);
-
-        // Stops that the old app did not take give no stops.
-        let none = (vec![], vec![]);
-        let no_sea = [
-            v13_stop(-100.0, a, a),
-            v13_stop(50.0, b, b),
-            v13_stop(100.0, c, c),
-        ];
-        assert_eq!(v14_bands("m", -100.0, 100.0, &no_sea), none);
-        let two = [
-            v13_stop(0.0, a, a),
-            v13_stop(50.0, b, c),
-            v13_stop(100.0, c, c),
-        ];
-        assert_eq!(v14_bands("m", 0.0, 100.0, &two), none);
-        assert_eq!(v14_bands("mm", -100.0, 100.0, &sea), none);
-        assert_eq!(v14_bands("m", -100.0, 100.0, &sea[..1]), none);
-        assert_eq!(v14_bands("m", -100.0, 100.0, &[]), none);
-
-        // A file of version 13.
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        let id = project.add_raster("Height".into(), 1000, "m".into(), -100.0, 100.0);
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(&format!(
-            "{V14_DROP} ALTER TABLE vale_raster DROP COLUMN colors"
-        ))
-        .unwrap();
-        let old = "UPDATE vale_raster SET stops = ?2 WHERE id = ?1";
-        conn.execute(old, params![id.0, v13_stops_text(&sea)])
-            .unwrap();
-        drop(conn);
-        set_format_version(&dir, 13);
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        let raster = loaded.raster(id).unwrap();
-        assert_eq!((&raster.stops, &raster.colors), (&stops, &colors));
-    }
-
-    #[test]
-    fn a_version_13_undo_image_keeps_its_band_colors() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        let id = project.add_raster("Height".into(), 1000, "m".into(), -100.0, 100.0);
-        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
-        project.set_raster_opacity(id, 0.5);
-        file.save(&project).unwrap();
-        drop(file);
-
-        // The image of the raster before the edit, with stops of version 13.
-        let (a, b, c) = ([1, 1, 1], [2, 2, 2], [3, 3, 3]);
-        let old = [
-            v13_stop(-100.0, a, a),
-            v13_stop(0.0, b, c),
-            v13_stop(100.0, a, a),
-        ];
-        let mut before = Project::new(World::default());
-        before.add_raster("Height".into(), 1000, "m".into(), -100.0, 100.0);
-        let image = undo::image_v13(before.raster(id).unwrap(), &old);
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(&format!(
-            "{V14_DROP} ALTER TABLE vale_raster DROP COLUMN colors"
-        ))
-        .unwrap();
-        let set = "UPDATE vale_undo_record SET data = ?1 WHERE kind = 'raster'";
-        assert_eq!(conn.execute(set, [&image]).unwrap(), 1);
-        drop(conn);
-        set_format_version(&dir, 13);
-
-        let (mut file, _) = ProjectFile::open(&path(&dir)).unwrap();
-        let sizes = "SELECT bytes = (SELECT SUM(LENGTH(data)) FROM vale_undo_record) \
-                     FROM vale_undo_step";
-        assert!(
-            file.conn
-                .query_row(sizes, [], |r| r.get::<_, bool>(0))
-                .unwrap()
-        );
-        file.undo().unwrap();
-        let raster = file.project().raster(id).unwrap();
-        assert_eq!(raster.opacity, 1.0);
-        assert_eq!(raster.stops, [stop(-100.0), stop(0.0), stop(100.0)]);
-        assert_eq!(raster.colors, [b, c]);
-    }
-
     /// QGIS lists the tables of `gpkg_contents` that have features. A raster
     /// layer is not in that table, and it has no table of its own.
     #[test]
@@ -7590,10 +5337,10 @@ mod tests {
         assert_eq!(
             strings(
                 conn,
-                "SELECT kind || ' ' || table_name || ' ' || raster_id FROM vale_layer
-                 WHERE raster_id IS NOT NULL ORDER BY position"
+                "SELECT kind || ' ' || coalesce(table_name, 'none') || ' ' || raster_id
+                 FROM vale_layer WHERE raster_id IS NOT NULL ORDER BY position"
             ),
-            ["raster vale_raster_0 0", "raster vale_raster_1 1"]
+            ["raster none 0", "raster none 1"]
         );
         let vectors = strings(
             conn,
@@ -7615,10 +5362,7 @@ mod tests {
             ),
             vectors
         );
-        const RASTER_ROWS: &str = "(SELECT table_name FROM vale_layer WHERE raster_id IS NOT NULL)";
         for sql in [
-            format!("SELECT table_name FROM gpkg_contents WHERE table_name IN {RASTER_ROWS}"),
-            format!("SELECT name FROM sqlite_master WHERE name IN {RASTER_ROWS}"),
             "SELECT name FROM vale_field WHERE layer_id IN
                (SELECT id FROM vale_layer WHERE raster_id IS NOT NULL)"
                 .to_string(),
@@ -7678,7 +5422,7 @@ mod tests {
         let mut project = Project::new(World::default());
         let ids: Vec<LayerId> = ["a", "b", "c"]
             .iter()
-            .map(|n| project.add_layer(n.to_string(), GeometryKind::Line, None, vec![]))
+            .map(|n| project.add_layer(n.to_string(), GeometryKind::Line, vec![]))
             .collect();
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
         let mut states = vec![project.clone()];
@@ -7701,35 +5445,6 @@ mod tests {
             assert!(file.undo().unwrap().is_some());
             assert!(file.project() == state);
         }
-    }
-
-    #[test]
-    fn a_file_of_version_4_gets_a_seed_of_zero() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut conn = Connection::open(path(&dir)).unwrap();
-        let tx = conn.transaction().unwrap();
-        for step in &MIGRATIONS[..4] {
-            step(&tx).unwrap();
-        }
-        tx.execute_batch(
-            "INSERT INTO vale_meta VALUES ('format_version', '4'), ('next_layer_id', '0');
-             INSERT INTO vale_world VALUES (1, 'Old', 1234.5, 'imperial');",
-        )
-        .unwrap();
-        tx.commit().unwrap();
-        drop(conn);
-
-        let (mut file, mut project) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(
-            (project.world.seed, project.world.units),
-            (0, Units::Imperial)
-        );
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        project.world.seed = 41;
-        file.save(&project).unwrap();
-        drop(file);
-        let (_, again) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(again.world.seed, 41);
     }
 
     #[test]
@@ -7766,20 +5481,6 @@ mod tests {
         // An undo keeps the thumbnail.
         file.undo().unwrap();
         assert_eq!(summary(&path(&dir)).unwrap().thumbnail, Some(picture(2)));
-        drop(file);
-
-        // A file of version 5 has no thumbnail table.
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch("DROP TABLE vale_thumbnail").unwrap();
-        drop(conn);
-        set_format_version(&dir, 5);
-        assert_eq!(summary(&path(&dir)).unwrap().thumbnail, None);
-
-        set_format_version(&dir, FORMAT_VERSION + 1);
-        assert!(matches!(
-            summary(&path(&dir)),
-            Err(StoreError::NewerFormat { .. })
-        ));
     }
 
     /// The system can stop the app in the middle of a save. The file then
@@ -7790,29 +5491,7 @@ mod tests {
         drop(ProjectFile::create(&path(&dir), &sample()).unwrap());
         let name = summary(&path(&dir)).unwrap().name;
 
-        let conn = Connection::open(path(&dir)).unwrap();
-        // A small cache writes the changed pages to the file before the
-        // commit.
-        conn.execute_batch(
-            "PRAGMA cache_size = 10;
-             BEGIN;
-             UPDATE vale_world SET name = 'Half saved';
-             CREATE TABLE filler (data BLOB);",
-        )
-        .unwrap();
-        for _ in 0..50 {
-            conn.execute("INSERT INTO filler VALUES (zeroblob(100000))", [])
-                .unwrap();
-        }
-        let stopped = dir.path().join("stopped.gpkg");
-        let journal = |file: &Path| {
-            let mut name = file.as_os_str().to_owned();
-            name.push("-journal");
-            std::path::PathBuf::from(name)
-        };
-        std::fs::copy(path(&dir), &stopped).unwrap();
-        std::fs::copy(journal(&path(&dir)), journal(&stopped)).unwrap();
-        drop(conn);
+        let (stopped, journal) = stopped_save(&dir);
 
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
         let read_only = Connection::open_with_flags(&stopped, flags).unwrap();
@@ -7825,64 +5504,7 @@ mod tests {
 
         assert_eq!(summary(&stopped).unwrap().name, name);
         assert_eq!(ProjectFile::world_name(&stopped).unwrap(), name);
-        assert!(!journal(&stopped).exists());
-    }
-
-    #[test]
-    fn a_file_of_version_1_gets_the_raster_tables() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut conn = Connection::open(path(&dir)).unwrap();
-        let tx = conn.transaction().unwrap();
-        v1(&tx).unwrap();
-        tx.execute_batch(
-            "INSERT INTO vale_meta VALUES ('format_version', '1'), ('next_layer_id', '4');
-             INSERT INTO vale_world VALUES (1, 'Old', 1234.5);",
-        )
-        .unwrap();
-        tx.commit().unwrap();
-        drop(conn);
-
-        let (mut file, mut project) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(project.world.name, "Old");
-        assert_eq!(project.rasters(), []);
-        assert_eq!(project.world.units, Units::Metric);
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        let id = project.add_raster("Height".into(), 4096, "m".into(), -6000.0, 6000.0);
-        assert_eq!(id, RasterId(0));
-        let tiles = vec![(key(1, 2, 3), pixels(1))];
-        file.save_tiles(&project, &[put(id, &tiles, vec![])])
-            .unwrap();
-        drop(file);
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(loaded, project);
-        assert_eq!(tiles_of(&file, loaded.raster(id).unwrap()), tiles);
-    }
-
-    #[test]
-    fn a_file_of_version_2_gets_metric_units() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut conn = Connection::open(path(&dir)).unwrap();
-        let tx = conn.transaction().unwrap();
-        v1(&tx).unwrap();
-        v2(&tx).unwrap();
-        tx.execute_batch(
-            "INSERT INTO vale_meta VALUES ('format_version', '2'), ('next_layer_id', '0');
-             INSERT INTO vale_world VALUES (1, 'Old', 1234.5);",
-        )
-        .unwrap();
-        tx.commit().unwrap();
-        drop(conn);
-
-        // The name of the world comes from a file of an older version.
-        assert_eq!(ProjectFile::world_name(&path(&dir)).unwrap(), "Old");
-        let (mut file, mut project) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(project.world.units, Units::Metric);
-        assert_eq!(project.world.radius_km, 1234.5);
-        project.world.units = Units::Imperial;
-        file.save(&project).unwrap();
-        drop(file);
-        let (_, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(loaded.world.units, Units::Imperial);
+        assert!(!journal.exists());
     }
 
     #[test]
@@ -7981,7 +5603,6 @@ mod tests {
         project.add_layer(
             "Towns".into(),
             GeometryKind::Point,
-            None,
             vec![Feature::new(
                 Geometry::Points(vec![[3.0, 4.0]]),
                 attributes(&[("name", text("Bree"))]),
@@ -8089,24 +5710,6 @@ mod tests {
                 params![step, damaged],
             )
             .unwrap();
-        assert_eq!(file.undo().unwrap().unwrap().selection, None);
-    }
-
-    #[test]
-    fn a_step_of_a_file_of_version_35_has_no_selection() {
-        let dir = tempfile::tempdir().unwrap();
-        drop(three_edits(&dir));
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "ALTER TABLE vale_undo_step DROP COLUMN before_selection;
-             ALTER TABLE vale_undo_step DROP COLUMN after_selection;",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 35);
-
-        let (mut file, _) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
         assert_eq!(file.undo().unwrap().unwrap().selection, None);
     }
 
@@ -8427,42 +6030,6 @@ mod tests {
         assert_eq!(loaded.symbols(), project.symbols());
     }
 
-    #[test]
-    fn a_file_of_version_26_has_no_symbols() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        let file = ProjectFile::create(&path(&dir), &project).unwrap();
-        drop(file);
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "DROP TABLE vale_symbol;
-             DELETE FROM gpkg_extensions WHERE table_name = 'vale_symbol';
-             DELETE FROM gpkg_contents WHERE table_name = 'vale_symbol';",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 26);
-
-        let (mut file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert_eq!(loaded.symbols(), []);
-        let registered: i64 = file
-            .conn
-            .query_row(
-                "SELECT count(*) FROM gpkg_contents c JOIN gpkg_extensions e USING (table_name)
-                 WHERE table_name = 'vale_symbol'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(registered, 1);
-        project.add_symbol("Oak", "<svg/>".into(), &[]);
-        file.save(&project).unwrap();
-        drop(file);
-        let (_, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(loaded.symbols(), project.symbols());
-    }
-
     /// The tiles of one level of an image, as `(column, row, png)`.
     fn image_level(file: &ProjectFile, id: ImageId, level: u32) -> Vec<(u32, u32, Vec<u8>)> {
         let mut tiles = Vec::new();
@@ -8497,9 +6064,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
         project.add_raster("Height".into(), 512, "m".into(), -100.0, 100.0);
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         let plates = project.add_image("Plates".into(), 300, 100);
-        project.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
+        project.add_layer("Roads".into(), GeometryKind::Line, vec![]);
         let coasts = project.add_image("Coasts".into(), 16_384, 8_192);
         assert!(project.set_image_opacity(plates, 0.5));
         assert!(project.set_image_blend(plates, BlendMode::Multiply));
@@ -8517,9 +6084,9 @@ mod tests {
         assert_eq!(
             strings(
                 &file.conn,
-                "SELECT table_name FROM vale_layer WHERE kind = 'image'"
+                "SELECT coalesce(table_name, 'none') FROM vale_layer WHERE kind = 'image'"
             ),
-            ["vale_image_0", "vale_image_1"]
+            ["none", "none"]
         );
     }
 
@@ -8566,7 +6133,7 @@ mod tests {
     fn undo_puts_back_an_added_image_and_a_removed_one_with_their_tiles() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
         let empty = project.clone();
 
@@ -8654,56 +6221,6 @@ mod tests {
         assert_eq!(image_tile_count(&file), 0);
     }
 
-    #[test]
-    fn a_file_of_version_27_gets_the_image_tables() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut conn = Connection::open(path(&dir)).unwrap();
-        let tx = conn.transaction().unwrap();
-        for step in &MIGRATIONS[..27] {
-            step(&tx).unwrap();
-        }
-        tx.execute_batch(
-            "INSERT INTO vale_meta VALUES ('format_version', '27'), ('next_layer_id', '1');
-             INSERT INTO vale_world (id, name, radius_km, units, seed)
-               VALUES (1, 'Old', 1234.5, 'metric', 0);
-             INSERT INTO gpkg_spatial_ref_sys
-               VALUES ('Old', 100000, 'NONE', 100000, 'undefined', NULL);
-             INSERT INTO vale_layer (id, position, name, kind, table_name)
-               VALUES (0, 0, 'Towns', 'point', 'Towns');
-             CREATE TABLE Towns (fid INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-               geom MULTIPOINT, uuid TEXT NOT NULL UNIQUE);
-             INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id)
-               VALUES ('Towns', 'features', 'Towns', 100000);
-             INSERT INTO gpkg_geometry_columns
-               VALUES ('Towns', 'geom', 'MULTIPOINT', 100000, 0, 0);",
-        )
-        .unwrap();
-        tx.commit().unwrap();
-        drop(conn);
-
-        let (mut file, mut project) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        let names: Vec<&str> = project.layers().iter().map(|l| l.name.as_str()).collect();
-        assert_eq!(names, ["Towns"]);
-        assert!(project.images().is_empty());
-        assert_eq!(
-            strings(
-                &file.conn,
-                "SELECT table_name FROM gpkg_extensions
-                 WHERE table_name GLOB 'vale_image*' ORDER BY table_name"
-            ),
-            ["vale_image", "vale_image_tile"]
-        );
-        let id = project.add_image("Plates".into(), 300, 100);
-        assert_eq!(id, ImageId(0));
-        file.put_image_tiles(id, &image_tiles()).unwrap();
-        file.save(&project).unwrap();
-        drop(file);
-        let (file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(loaded, project);
-        assert_eq!(image_tile_count(&file), 3);
-    }
-
     const VECTOR: SnapTypes = SnapTypes {
         vertices: true,
         edges: true,
@@ -8724,9 +6241,9 @@ mod tests {
     fn the_file_keeps_the_snap_targets_of_each_layer() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        let roads = project.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
-        let towns = project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
-        let rivers = project.add_layer("Rivers".into(), GeometryKind::Line, None, vec![]);
+        let roads = project.add_layer("Roads".into(), GeometryKind::Line, vec![]);
+        let towns = project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
+        let rivers = project.add_layer("Rivers".into(), GeometryKind::Line, vec![]);
         let height = project.add_raster("Height".into(), 1024, "m".into(), 0.0, 1.0);
         let height = project.raster_layer(height).unwrap().id;
         let edges = SnapTypes {
@@ -8765,8 +6282,8 @@ mod tests {
     fn a_change_of_a_snap_target_is_not_an_undo_step() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        let roads = project.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
-        let towns = project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        let roads = project.add_layer("Roads".into(), GeometryKind::Line, vec![]);
+        let towns = project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
 
         // With `save`.
@@ -8806,57 +6323,12 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_version_38_has_each_layer_as_its_own_target() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut project = Project::new(World::default());
-        let roads = project.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
-        let height = project.add_raster("Height".into(), 1024, "m".into(), 0.0, 1.0);
-        let height = project.raster_layer(height).unwrap().id;
-        let image = project.add_image("Plates".into(), 10, 10);
-        let image = project.image_layer(image).unwrap().id;
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "DROP TABLE vale_snap_target;
-             DELETE FROM gpkg_extensions WHERE table_name = 'vale_snap_target';
-             DELETE FROM gpkg_contents WHERE table_name = 'vale_snap_target';",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 38);
-
-        let (mut file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        assert_eq!(loaded.snap_targets(roads), [(roads, VECTOR)]);
-        assert_eq!(loaded.snap_targets(height), [(height, RASTER)]);
-        assert_eq!(loaded.snap_targets(image), []);
-        let registered: i64 = file
-            .conn
-            .query_row(
-                "SELECT count(*) FROM gpkg_contents c JOIN gpkg_extensions e USING (table_name)
-                 WHERE table_name = 'vale_snap_target'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(registered, 1);
-        assert!(project.set_snap_target(roads, height, RASTER));
-        file.set_snap_targets(&project).unwrap();
-        drop(file);
-        let (_, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(
-            loaded.snap_targets(roads),
-            [(roads, VECTOR), (height, RASTER)]
-        );
-    }
-
-    #[test]
     fn undo_of_a_new_layer_removes_it_from_the_snap_targets() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
-        let roads = project.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
+        let roads = project.add_layer("Roads".into(), GeometryKind::Line, vec![]);
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
-        let towns = project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        let towns = project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         file.save(&project).unwrap();
         assert!(project.set_snap_target(roads, towns, VECTOR));
         assert!(project.set_snap_target(towns, roads, VECTOR));
@@ -8881,9 +6353,9 @@ mod tests {
     /// the layer records from the bottom, and a second map.
     fn collection_sample() -> (Project, [LayerId; 3]) {
         let mut project = Project::new(World::default());
-        let lakes = project.add_layer("Lakes".into(), GeometryKind::Polygon, None, vec![]);
-        let roads = project.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
-        let towns = project.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        let lakes = project.add_layer("Lakes".into(), GeometryKind::Polygon, vec![]);
+        let roads = project.add_layer("Roads".into(), GeometryKind::Line, vec![]);
+        let towns = project.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         project.move_layer(lakes, 2);
         project.atlas.add_map();
         (project, [roads, towns, lakes])
@@ -9056,188 +6528,9 @@ mod tests {
         let c = project.add_collection("Travel").unwrap();
         project.check_collection(c, true);
         let before = project.clone();
-        let rivers = project.add_layer("Rivers".into(), GeometryKind::Line, None, vec![]);
+        let rivers = project.add_layer("Rivers".into(), GeometryKind::Line, vec![]);
         assert_eq!(members(&project, c), [rivers]);
         assert_one_step_each(vec![before, project]);
-    }
-
-    /// Makes a file of version 41 from a file of the current version with
-    /// no collections other than World and no undo steps: Travel holds
-    /// `travel`, Places holds `places`, and the Layers panel shows Places.
-    fn make_v41(dir: &tempfile::TempDir, travel: &[LayerId], places: &[LayerId]) {
-        let conn = Connection::open(path(dir)).unwrap();
-        conn.execute_batch(
-            "DROP TABLE vale_globe_collection;
-             DROP TABLE vale_map_collection;
-             DELETE FROM gpkg_contents
-               WHERE table_name IN ('vale_globe_collection', 'vale_map_collection');
-             DELETE FROM gpkg_extensions
-               WHERE table_name IN ('vale_globe_collection', 'vale_map_collection');
-             DELETE FROM vale_collection;
-             DELETE FROM vale_collection_layer;
-             ALTER TABLE vale_collection_layer DROP COLUMN position;
-             DELETE FROM vale_meta WHERE key = 'world_collection';
-             INSERT INTO vale_collection (id, position, name)
-               VALUES (3, 0, 'Travel'), (4, 1, 'Places');
-             UPDATE vale_meta SET value = '5' WHERE key = 'next_collection_id';
-             INSERT INTO vale_meta (key, value) VALUES ('shown_collection', '4');",
-        )
-        .unwrap();
-        for (id, layers) in [(3, travel), (4, places)] {
-            for layer in layers {
-                conn.execute(
-                    "INSERT INTO vale_collection_layer (collection_id, layer_id) VALUES (?1, ?2)",
-                    params![id, layer.0],
-                )
-                .unwrap();
-            }
-        }
-        drop(conn);
-        set_format_version(dir, 41);
-    }
-
-    /// The image of the collections of version 41.
-    fn v41_image(collections: &[(u32, &str, &[LayerId])], next_id: u32) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(&next_id.to_le_bytes());
-        out.extend_from_slice(&(collections.len() as u32).to_le_bytes());
-        for (id, name, layers) in collections {
-            out.extend_from_slice(&id.to_le_bytes());
-            out.extend_from_slice(&(name.len() as u32).to_le_bytes());
-            out.extend_from_slice(name.as_bytes());
-            out.extend_from_slice(&(layers.len() as u32).to_le_bytes());
-            for layer in *layers {
-                out.extend_from_slice(&layer.0.to_le_bytes());
-            }
-        }
-        undo::pack(&out)
-    }
-
-    #[test]
-    fn a_file_of_version_41_gets_world_and_ordered_collections() {
-        let dir = tempfile::tempdir().unwrap();
-        let (project, [roads, towns, lakes]) = collection_sample();
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        // The sets are in ID order, which is not the order of the records.
-        make_v41(&dir, &[roads, lakes], &[lakes, towns]);
-
-        let (_, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        let world = loaded.world_collection();
-        assert_eq!(world, CollectionId(5));
-        let names: Vec<&str> = (loaded.collections().iter())
-            .map(|c| c.name.as_str())
-            .collect();
-        assert_eq!(names, ["World", "Travel", "Places"]);
-        assert_eq!(members(&loaded, world), [roads, towns, lakes]);
-        assert_eq!(members(&loaded, CollectionId(3)), [roads, lakes]);
-        assert_eq!(members(&loaded, CollectionId(4)), [towns, lakes]);
-        assert_eq!(loaded.globe_collections(), [world, CollectionId(4)]);
-        for map in &loaded.atlas.maps {
-            assert_eq!(loaded.map_stack(map.id), [world]);
-        }
-        assert_eq!(loaded.layers(), project.layers());
-        let conn = Connection::open(path(&dir)).unwrap();
-        assert_eq!(
-            strings(
-                &conn,
-                "SELECT key FROM vale_meta WHERE key = 'shown_collection'"
-            ),
-            [] as [&str; 0]
-        );
-        let stacks = "SELECT count(*) FROM vale_map_collection";
-        let rows: usize = conn.query_row(stacks, [], |r| r.get(0)).unwrap();
-        assert_eq!(rows, loaded.atlas.maps.len());
-        // A new collection gets a new ID.
-        let mut next = loaded.clone();
-        assert_eq!(next.add_collection("New"), Some(CollectionId(6)));
-    }
-
-    #[test]
-    fn world_of_a_file_of_version_41_gets_a_free_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let (project, [roads, ..]) = collection_sample();
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        make_v41(&dir, &[roads], &[]);
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute("UPDATE vale_collection SET name = 'World' WHERE id = 3", [])
-            .unwrap();
-        drop(conn);
-        let (_, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        let world = loaded.world_collection();
-        assert_eq!(loaded.collection(world).unwrap().name, "World 2");
-    }
-
-    #[test]
-    fn undo_steps_of_version_41_are_converted() {
-        let dir = tempfile::tempdir().unwrap();
-        let (project, [roads, towns, lakes]) = collection_sample();
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        make_v41(&dir, &[roads], &[lakes, towns]);
-        // The step put Lakes and Towns in Places. Its image is from before.
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute("INSERT INTO vale_undo_step (redo, bytes) VALUES (0, 0)", [])
-            .unwrap();
-        let step = conn.last_insert_rowid();
-        let image = v41_image(&[(3, "Travel", &[roads]), (4, "Places", &[])], 5);
-        conn.execute(
-            "INSERT INTO vale_undo_record (step_id, kind, id, data)
-             VALUES (?1, 'collections', 0, ?2)",
-            params![step, image],
-        )
-        .unwrap();
-        drop(conn);
-
-        let (mut file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        let world = loaded.world_collection();
-        let places = CollectionId(4);
-        assert!(file.undo().unwrap().is_some());
-        let undone = file.project();
-        assert_eq!(members(undone, places), []);
-        assert_eq!(members(undone, CollectionId(3)), [roads]);
-        assert_eq!(members(undone, world), [roads, towns, lakes]);
-        assert_eq!(undone.globe_collections(), [world, places]);
-        assert!(file.redo().unwrap().is_some());
-        assert_eq!(file.project(), &loaded);
-        drop(file);
-        let (_, reopened) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(reopened, loaded);
-    }
-
-    #[test]
-    fn a_file_of_version_40_gets_world_with_each_layer() {
-        let dir = tempfile::tempdir().unwrap();
-        let (project, [roads, towns, lakes]) = collection_sample();
-        drop(ProjectFile::create(&path(&dir), &project).unwrap());
-        make_v41(&dir, &[], &[]);
-        let conn = Connection::open(path(&dir)).unwrap();
-        conn.execute_batch(
-            "DROP TABLE vale_collection;
-             DROP TABLE vale_collection_layer;
-             DELETE FROM vale_meta
-               WHERE key IN ('next_collection_id', 'shown_collection');
-             DELETE FROM gpkg_extensions WHERE table_name LIKE 'vale_collection%';
-             DELETE FROM gpkg_contents WHERE table_name LIKE 'vale_collection%';",
-        )
-        .unwrap();
-        drop(conn);
-        set_format_version(&dir, 40);
-
-        let (mut file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(format_version(&file.conn).unwrap(), FORMAT_VERSION);
-        let world = loaded.world_collection();
-        assert_eq!(loaded.collections().len(), 1);
-        assert_eq!(loaded.collection(world).unwrap().name, "World");
-        assert_eq!(members(&loaded, world), [roads, towns, lakes]);
-        assert_eq!(loaded.globe_collections(), [world]);
-        for map in &loaded.atlas.maps {
-            assert_eq!(loaded.map_stack(map.id), [world]);
-        }
-        let mut next = loaded.clone();
-        next.add_collection("Travel").unwrap();
-        file.save(&next).unwrap();
-        drop(file);
-        let (_, reopened) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(reopened, next);
     }
 
     /// Prints the times of a save, an undo, and a redo of a stroke that

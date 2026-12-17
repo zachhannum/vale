@@ -46,8 +46,6 @@ pub struct MapRecord {
     pub shown: BTreeSet<LayerId>,
     /// The style of each layer in the map, as the JSON text of `vale_style::LayerStyle`.
     pub styles: BTreeMap<LayerId, String>,
-    /// The style overrides of a file of version 34 or older, as the JSON text of `vale_style::Overrides`. The app turns them into styles and clears them.
-    pub legacy_overrides: BTreeMap<LayerId, String>,
     /// The label classes of each layer in the map, as JSON text. A layer with no entry uses the label style of the layer. An entry with no class means that the layer has no labels in the map.
     pub labels: BTreeMap<LayerId, String>,
 }
@@ -236,18 +234,13 @@ impl LayoutGrid {
     }
 
     /// Reads [`LayoutGrid::to_json`]. A missing key gets its default. `None`
-    /// if a value is bad. An old key `opacity` multiplies the alpha.
+    /// if a value is bad.
     pub fn from_json(text: &str) -> Option<LayoutGrid> {
         let map = json_object(text)?;
         let mut g = LayoutGrid::default();
         read_flag(&map, "on", &mut g.on)?;
         read_number(&map, "spacing", &mut g.spacing_mm)?;
-        if map.contains_key("opacity") {
-            // The default color of an old grid is opaque.
-            g.color[3] = 255;
-        }
         read_rgba(&map, "color", &mut g.color)?;
-        read_old_opacity(&map, &mut [&mut g.color])?;
         (g.spacing_mm > 0.0).then_some(g)
     }
 }
@@ -666,8 +659,7 @@ impl EdgeLabels {
     }
 
     /// Reads [`EdgeLabels::to_json`]. A missing key gets its default, and
-    /// an unknown key is ignored. `None` if a value is bad. An old key
-    /// `opacity` multiplies the alpha of the text and the halo.
+    /// an unknown key is ignored. `None` if a value is bad.
     pub fn from_json(text: &str) -> Option<EdgeLabels> {
         let value: serde_json::Value = serde_json::from_str(text).ok()?;
         let map = value.as_object()?;
@@ -697,7 +689,6 @@ impl EdgeLabels {
         read_rgba(map, "color", &mut e.color)?;
         flag("halo", &mut e.halo)?;
         read_rgba(map, "halo_color", &mut e.halo_color)?;
-        read_old_opacity(map, &mut [&mut e.color, &mut e.halo_color])?;
         number("halo_width", &mut e.halo_width)?;
         flag("outside", &mut e.outside)?;
         if let Some(edges) = map.get("edges") {
@@ -1120,7 +1111,6 @@ impl Furniture {
             "scale_bar" => Furniture::ScaleBar(ScaleBarItem::from_json(text)?),
             "north_arrow" => Furniture::NorthArrow(NorthArrowItem::from_json(text)?),
             "color_key" => Furniture::ColorKey(ColorKeyItem::from_json(text)?),
-            "scale_text" => Furniture::Text(TextItem::from_scale_text(text)?),
             _ => return None,
         };
         item.set_frame(frame);
@@ -1156,20 +1146,6 @@ pub(crate) fn read_number(map: &JsonMap, key: &str, to: &mut f64) -> Option<()> 
 pub(crate) fn read_rgba(map: &JsonMap, key: &str, to: &mut Rgba) -> Option<()> {
     if let Some(v) = map.get(key) {
         *to = parse_rgba(v.as_str()?)?;
-    }
-    Some(())
-}
-
-/// Multiplies the alpha of `colors` by the key `opacity` of an old file.
-/// `None` if the opacity is not from 0 to 1.
-pub(crate) fn read_old_opacity(map: &JsonMap, colors: &mut [&mut Rgba]) -> Option<()> {
-    let mut opacity = 1.0;
-    read_number(map, "opacity", &mut opacity)?;
-    if !(0.0..=1.0).contains(&opacity) {
-        return None;
-    }
-    for c in colors {
-        c[3] = (f64::from(c[3]) * opacity).round() as u8;
     }
     Some(())
 }
@@ -1233,8 +1209,7 @@ impl FurnitureText {
         serde_json::Value::Object(map)
     }
 
-    /// Reads the keys of the style from `map` over `self`. An old key
-    /// `opacity` multiplies the alpha of the text and the halo.
+    /// Reads the keys of the style from `map` over `self`.
     pub(crate) fn read(mut self, map: &JsonMap) -> Option<FurnitureText> {
         match map.get("font") {
             None | Some(serde_json::Value::Null) => {}
@@ -1253,7 +1228,6 @@ impl FurnitureText {
         read_flag(map, "halo", &mut self.halo)?;
         read_rgba(map, "halo_color", &mut self.halo_color)?;
         read_number(map, "halo_width", &mut self.halo_width)?;
-        read_old_opacity(map, &mut [&mut self.color, &mut self.halo_color])?;
         let valid = self.size > 0.0 && self.weight > 0.0 && self.halo_width > 0.0;
         valid.then_some(self)
     }
@@ -1313,51 +1287,11 @@ impl TextItem {
     }
 
     /// Reads [`TextItem::to_json`]. A missing key gets its default, and an
-    /// unknown key is ignored. `None` if a value is bad. An older item has
-    /// plain text in the key `text`, and its template shows that text.
+    /// unknown key is ignored. `None` if a value is bad.
     pub fn from_json(text: &str) -> Option<TextItem> {
         let map = json_object(text)?;
         let mut item = TextItem::default();
-        if map.contains_key("template") {
-            read_string(&map, "template", &mut item.template)?;
-        } else if map.contains_key("text") {
-            let mut plain = String::new();
-            read_string(&map, "text", &mut plain)?;
-            item.template = text_literal(&plain);
-        }
-        item.style = item.style.read(&map)?;
-        if let Some(v) = map.get("align") {
-            item.align = TextAlign::from_id(v.as_str()?)?;
-        }
-        Some(item)
-    }
-}
-
-impl TextItem {
-    /// Reads the scale text of a test build: a text item with a scale
-    /// value. `None` if a value is bad.
-    fn from_scale_text(text: &str) -> Option<TextItem> {
-        let map = json_object(text)?;
-        let mut item = TextItem {
-            template: "scale('fraction')".to_string(),
-            style: FurnitureText::default(),
-            ..TextItem::default()
-        };
-        if let Some(v) = map.get("format") {
-            let unit = match map.get("page_unit") {
-                None => "cm",
-                Some(u) => match u.as_str()? {
-                    "mm" => "cm",
-                    "in" => "in",
-                    _ => return None,
-                },
-            };
-            item.template = match v.as_str()? {
-                "fraction" => "scale('fraction')".to_string(),
-                "relative" => format!("scale('relative', '{unit}')"),
-                _ => return None,
-            };
-        }
+        read_string(&map, "template", &mut item.template)?;
         item.style = item.style.read(&map)?;
         if let Some(v) = map.get("align") {
             item.align = TextAlign::from_id(v.as_str()?)?;
@@ -1404,15 +1338,13 @@ impl LegendItem {
     }
 
     /// Reads [`LegendItem::to_json`]. A missing key gets its default, and
-    /// an unknown key is ignored. `None` if a value is bad. The keys of a
-    /// text style at the top of the object apply to the title and the
-    /// entries.
+    /// an unknown key is ignored. `None` if a value is bad.
     pub fn from_json(text: &str) -> Option<LegendItem> {
         let map = json_object(text)?;
         let mut item = LegendItem::default();
         read_string(&map, "title", &mut item.title)?;
-        item.title_style = (item.title_style.read(&map)?).read_key(&map, "title_style")?;
-        item.entry_style = (item.entry_style.read(&map)?).read_key(&map, "entry_style")?;
+        item.title_style = item.title_style.read_key(&map, "title_style")?;
+        item.entry_style = item.entry_style.read_key(&map, "entry_style")?;
         if let Some(entries) = map.get("entries") {
             for entry in entries.as_array()? {
                 let entry = entry.as_object()?;
@@ -1480,9 +1412,7 @@ impl ColorKeyItem {
     }
 
     /// Reads [`ColorKeyItem::to_json`]. A missing key gets its default, and
-    /// an unknown key is ignored. A missing text style of the second unit or
-    /// of the box names is a copy of the value style. `None` if a value is
-    /// bad.
+    /// an unknown key is ignored. `None` if a value is bad.
     pub fn from_json(text: &str) -> Option<ColorKeyItem> {
         let map = json_object(text)?;
         let mut item = ColorKeyItem::default();
@@ -1516,11 +1446,8 @@ impl ColorKeyItem {
         read_string(&map, "title", &mut item.title)?;
         item.title_style = item.title_style.read_key(&map, "title_style")?;
         item.value_style = item.value_style.read_key(&map, "value_style")?;
-        item.second_unit_style = item
-            .value_style
-            .clone()
-            .read_key(&map, "second_unit_style")?;
-        item.box_text_style = item.value_style.clone().read_key(&map, "box_text_style")?;
+        item.second_unit_style = item.second_unit_style.read_key(&map, "second_unit_style")?;
+        item.box_text_style = item.box_text_style.read_key(&map, "box_text_style")?;
         read_rgba(&map, "border_color", &mut item.border_color)?;
         read_number(&map, "border_width", &mut item.border_width)?;
         if item.border_width < 0.0 {
@@ -1655,7 +1582,6 @@ impl Atlas {
                 hidden: BTreeSet::new(),
                 shown: BTreeSet::new(),
                 styles: BTreeMap::new(),
-                legacy_overrides: BTreeMap::new(),
                 labels: BTreeMap::new(),
             }],
             map_styles: Vec::new(),
@@ -1862,7 +1788,6 @@ impl Atlas {
             hidden: BTreeSet::new(),
             shown: BTreeSet::new(),
             styles: BTreeMap::new(),
-            legacy_overrides: BTreeMap::new(),
             labels: BTreeMap::new(),
         })
     }
@@ -2077,7 +2002,6 @@ mod tests {
             "[]",
             r#"{"on": 1}"#,
             r#"{"offset": -1}"#,
-            r#"{"opacity": 2}"#,
             r#"{"edges": {"top": "yes"}}"#,
         ] {
             assert_eq!(EdgeLabels::from_json(bad), None, "{bad}");
@@ -2498,36 +2422,6 @@ mod tests {
     }
 
     #[test]
-    fn older_text_loads_as_a_template_of_the_same_text() {
-        let old = r#"{"text": "It's\nhere", "align": "right"}"#;
-        let item = TextItem::from_json(old).unwrap();
-        assert_eq!(item.template, "'It''s\nhere'");
-        assert_eq!(item.align, TextAlign::Right);
-        assert_eq!(TextItem::from_json(r#"{"text": 4}"#), None);
-    }
-
-    #[test]
-    fn scale_text_of_a_test_build_loads_as_text_with_a_scale_value() {
-        let frame = Some(FrameId(2));
-        let scale = |json| match Furniture::from_json("scale_text", json, frame) {
-            Some(Furniture::Text(t)) => (t.frame, t.template, t.align),
-            other => panic!("{other:?}"),
-        };
-        let fraction = scale("{}");
-        assert_eq!(
-            fraction,
-            (frame, "scale('fraction')".into(), TextAlign::Left)
-        );
-        let json = r#"{"format": "relative", "page_unit": "in", "align": "center"}"#;
-        let relative = (frame, "scale('relative', 'in')".into(), TextAlign::Center);
-        assert_eq!(scale(json), relative);
-        assert_eq!(
-            Furniture::from_json("scale_text", r#"{"format": "x"}"#, frame),
-            None
-        );
-    }
-
-    #[test]
     fn a_missing_key_of_furniture_gets_its_default() {
         let text = TextItem::from_json("{}").unwrap();
         assert_eq!(text, TextItem::default());
@@ -2552,28 +2446,10 @@ mod tests {
             (key.border_color, key.border_width),
             ([70, 70, 70, 200], 0.3)
         );
-        // An older key has one text style for the values, the second unit,
-        // and the box names.
-        let old = r#"{"value_style": {"size": 6}}"#;
-        let key = ColorKeyItem::from_json(old).unwrap();
-        assert_eq!(key.value_style.size, 6.0);
-        assert_eq!(key.second_unit_style, key.value_style);
-        assert_eq!(key.box_text_style, key.value_style);
-        // The text keys of an older legend are the style of its title and
-        // its entries.
-        let old = r##"{"title": "Key", "size": 6, "weight": 400, "color": "102030"}"##;
-        let legend = LegendItem::from_json(old).unwrap();
-        let style = FurnitureText {
-            color: [0x10, 0x20, 0x30, 0xff],
-            ..FurnitureText::sized(6.0)
-        };
-        assert_eq!(legend.title_style, style);
-        assert_eq!(legend.entry_style, style);
         let text = TextItem::from_json(r#"{"size": 9}"#).unwrap();
         assert_eq!(text.style, FurnitureText::sized(9.0));
         for bad in [
             r#"{"case": "shout"}"#,
-            r#"{"opacity": 1.5}"#,
             r#"{"halo_width": 0}"#,
             r#"{"halo": "yes"}"#,
         ] {
@@ -2595,35 +2471,10 @@ mod tests {
             r#"{"align": "justify"}"#,
             r#"{"color": "red"}"#,
             r#"{"entries": [{"rule": "A"}]}"#,
-            r#"{"text": 5}"#,
+            r#"{"template": 5}"#,
         ] {
             let none = TextItem::from_json(bad).is_none() || LegendItem::from_json(bad).is_none();
             assert!(none, "{bad}");
-        }
-    }
-
-    #[test]
-    fn an_old_opacity_multiplies_the_alpha() {
-        // 255 × 0.5 = 127.5, which rounds up to 128.
-        let old = r#"{"color": "102030", "halo_color": "ffffff", "opacity": 0.5}"#;
-        let labels = EdgeLabels::from_json(old).unwrap();
-        assert_eq!(labels.color, [0x10, 0x20, 0x30, 128]);
-        assert_eq!(labels.halo_color, [0xff, 0xff, 0xff, 128]);
-        let text = TextItem::from_json(old).unwrap().style;
-        assert_eq!(text.color, [0x10, 0x20, 0x30, 128]);
-        assert_eq!(text.halo_color, [0xff, 0xff, 0xff, 128]);
-        let legend = r#"{"title_style": {"color": "102030", "opacity": 0.5}}"#;
-        let legend = LegendItem::from_json(legend).unwrap();
-        assert_eq!(legend.title_style.color, [0x10, 0x20, 0x30, 128]);
-        assert_eq!(legend.entry_style, LegendItem::default().entry_style);
-        let grid = r#"{"on": true, "spacing": 5, "color": "102030", "opacity": 0.5}"#;
-        let grid = LayoutGrid::from_json(grid).unwrap();
-        assert_eq!(grid.color, [0x10, 0x20, 0x30, 128]);
-        // The old default grid is the new default grid.
-        let grid = LayoutGrid::from_json(r#"{"opacity": 0.35}"#).unwrap();
-        assert_eq!(grid, LayoutGrid::default());
-        for bad in [r#"{"opacity": -0.1}"#, r#"{"opacity": 1.5}"#] {
-            assert_eq!(LayoutGrid::from_json(bad), None, "{bad}");
         }
     }
 

@@ -26,7 +26,7 @@ pub use collection::{Collection, CollectionId, WORLD_COLLECTION};
 pub use fill::{FillKind, FillPattern};
 pub use gpkg::{
     FORMAT_VERSION, ProjectFile, Restored, SaveStats, StoreError, Summary, Thumbnail, TileChanges,
-    TileKey, TileReader, read_project, summary,
+    TileKey, TileReader, backup_path, read_project, settle, summary,
 };
 pub use image_tile::{IMAGE_TILE_SIZE, decode_tile, encode_tile, image_levels, level_size};
 pub use scale_bar::{
@@ -340,8 +340,8 @@ impl LayerKind {
 }
 
 /// One row of the draw order: a set of features of one geometry kind, a
-/// raster, or an image. A raster layer and an image layer have no source, no
-/// fields, and no features.
+/// raster, or an image. A raster layer and an image layer have no fields
+/// and no features.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
     pub id: LayerId,
@@ -349,8 +349,6 @@ pub struct Layer {
     pub kind: LayerKind,
     /// The views draw the layer.
     pub visible: bool,
-    /// The name of the imported file.
-    pub source: Option<String>,
     /// The attribute schema, in order. No two fields have the same name.
     /// Each feature has a value for each field, and each value is `Null` or
     /// a value of the type of its field.
@@ -975,7 +973,6 @@ impl Project {
             name,
             kind: LayerKind::Raster(id),
             visible: true,
-            source: None,
             fields: Vec::new(),
             features: Vec::new(),
             style: None,
@@ -1187,7 +1184,6 @@ impl Project {
             name,
             kind: LayerKind::Image(id),
             visible: true,
-            source: None,
             fields: Vec::new(),
             features: Vec::new(),
             style: None,
@@ -1251,7 +1247,6 @@ impl Project {
         &mut self,
         name: String,
         kind: GeometryKind,
-        source: Option<String>,
         mut features: Vec<Feature>,
     ) -> LayerId {
         let id = self.new_layer_id();
@@ -1261,7 +1256,6 @@ impl Project {
             name,
             kind: LayerKind::Vector(kind),
             visible: true,
-            source,
             fields,
             features,
             style: None,
@@ -1583,7 +1577,6 @@ impl Project {
             map.hidden.remove(&id);
             map.shown.remove(&id);
             map.styles.remove(&id);
-            map.legacy_overrides.remove(&id);
             map.labels.remove(&id);
         }
         for style in &mut self.atlas.map_styles {
@@ -1702,10 +1695,9 @@ mod tests {
         let a = p.add_layer(
             "a".into(),
             GeometryKind::Point,
-            None,
             vec![feature(&["zeta", "alpha"]), feature(&["mid", "alpha"])],
         );
-        let b = p.add_layer("b".into(), GeometryKind::Point, None, vec![]);
+        let b = p.add_layer("b".into(), GeometryKind::Point, vec![]);
         assert!(b > a);
         assert_eq!(p.layer(a).unwrap().field_names(), ["alpha", "mid", "zeta"]);
         assert_eq!(p.layers().len(), 2);
@@ -1717,12 +1709,7 @@ mod tests {
     #[test]
     fn added_features_and_new_geometry() {
         let mut p = Project::new(World::default());
-        let a = p.add_layer(
-            "a".into(),
-            GeometryKind::Point,
-            None,
-            vec![feature(&["mid"])],
-        );
+        let a = p.add_layer("a".into(), GeometryKind::Point, vec![feature(&["mid"])]);
         assert!(p.add_feature(a, feature(&[])));
         // An attribute that is not a field is ignored.
         assert!(p.add_feature(a, feature(&["alpha"])));
@@ -1791,7 +1778,6 @@ mod tests {
         let a = p.add_layer(
             "a".into(),
             GeometryKind::Point,
-            None,
             vec![feature(&["mid"]), feature(&["mid"]), feature(&["mid"])],
         );
         let uuids: Vec<Uuid> = p
@@ -1885,7 +1871,6 @@ mod tests {
         let a = p.add_layer(
             "a".into(),
             GeometryKind::Point,
-            None,
             vec![
                 point(&[
                     ("flag", Value::Bool(true)),
@@ -1930,7 +1915,7 @@ mod tests {
     #[test]
     fn the_schema_of_a_layer_changes() {
         let mut p = Project::new(World::default());
-        let a = p.add_layer("a".into(), GeometryKind::Point, None, vec![]);
+        let a = p.add_layer("a".into(), GeometryKind::Point, vec![]);
         let point = || Feature::new(Geometry::Points(vec![]), BTreeMap::new());
         assert!(p.add_feature(a, point()));
         let pop = Field {
@@ -2009,11 +1994,11 @@ mod tests {
     #[test]
     fn removed_ids_are_not_reused() {
         let mut p = Project::new(World::default());
-        let a = p.add_layer("a".into(), GeometryKind::Line, None, vec![]);
+        let a = p.add_layer("a".into(), GeometryKind::Line, vec![]);
         assert!(p.remove_layer(a).is_some());
         assert!(p.layer(a).is_none());
         assert!(p.remove_layer(a).is_none());
-        let b = p.add_layer("b".into(), GeometryKind::Line, None, vec![]);
+        let b = p.add_layer("b".into(), GeometryKind::Line, vec![]);
         assert_ne!(a, b);
     }
 
@@ -2024,8 +2009,8 @@ mod tests {
             Neatline,
         };
         let mut p = Project::new(World::default());
-        let a = p.add_layer("a".into(), GeometryKind::Polygon, None, vec![]);
-        let b = p.add_layer("b".into(), GeometryKind::Polygon, None, vec![]);
+        let a = p.add_layer("a".into(), GeometryKind::Polygon, vec![]);
+        let b = p.add_layer("b".into(), GeometryKind::Polygon, vec![]);
         let page = p.atlas.pages[0].id;
         let frame = |layer| FrameRecord {
             id: FrameId(0),
@@ -2062,8 +2047,8 @@ mod tests {
     #[test]
     fn a_removed_layer_leaves_the_maps_and_the_map_styles() {
         let mut p = Project::new(World::default());
-        let a = p.add_layer("a".into(), GeometryKind::Line, None, vec![]);
-        let b = p.add_layer("b".into(), GeometryKind::Line, None, vec![]);
+        let a = p.add_layer("a".into(), GeometryKind::Line, vec![]);
+        let b = p.add_layer("b".into(), GeometryKind::Line, vec![]);
         let mut style = MapStyleRecord {
             id: MapStyleId(0),
             name: String::new(),
@@ -2078,11 +2063,9 @@ mod tests {
         let id = p.atlas.add_map_style(style);
         p.atlas.maps[0].shown.extend([a, b]);
         p.atlas.maps[0].styles.insert(a, "{}".into());
-        p.atlas.maps[0].legacy_overrides.insert(a, "{}".into());
         assert!(p.remove_layer(a).is_some());
         assert_eq!(p.atlas.maps[0].shown, [b].into());
         assert!(p.atlas.maps[0].styles.is_empty());
-        assert!(p.atlas.maps[0].legacy_overrides.is_empty());
         let style = p.atlas.map_style(id).unwrap();
         assert_eq!(style.hidden, [b].into());
         assert_eq!(style.styles.keys().collect::<Vec<_>>(), [&b]);
@@ -2094,7 +2077,7 @@ mod tests {
         let mut p = Project::new(World::default());
         let ids: Vec<LayerId> = ["a", "b", "c"]
             .iter()
-            .map(|n| p.add_layer(n.to_string(), GeometryKind::Line, None, vec![]))
+            .map(|n| p.add_layer(n.to_string(), GeometryKind::Line, vec![]))
             .collect();
         assert!(p.move_layer(ids[0], 2));
         assert_eq!(names(&p), ["b", "c", "a"]);
@@ -2128,7 +2111,7 @@ mod tests {
         assert_eq!(layer.kind, LayerKind::Raster(ids[0]));
         assert_eq!((layer.raster(), layer.geometry()), (Some(ids[0]), None));
         assert_eq!(layer.kind.name(), "raster");
-        assert!(layer.source.is_none() && layer.fields.is_empty() && layer.features.is_empty());
+        assert!(layer.fields.is_empty() && layer.features.is_empty());
 
         assert!(p.set_raster_opacity(ids[1], 0.25));
         assert_eq!(p.raster(ids[1]).unwrap().opacity, 0.25);
@@ -2228,7 +2211,7 @@ mod tests {
     #[test]
     fn an_image_gets_its_layer_on_top() {
         let mut p = Project::new(World::default());
-        let towns = p.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        let towns = p.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         let a = p.add_image("Plates".into(), 1000, 501);
         let b = p.add_image("Coasts".into(), 200, 100);
         assert!(b > a);
@@ -2269,10 +2252,10 @@ mod tests {
     #[test]
     fn a_raster_layer_is_a_layer_in_the_one_order() {
         let mut p = Project::new(World::default());
-        let roads = p.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
+        let roads = p.add_layer("Roads".into(), GeometryKind::Line, vec![]);
         let height = p.add_raster("Height".into(), 4096, "m".into(), -6000.0, 6000.0);
         assert_eq!(names(&p), ["Height", "Roads"]);
-        let towns = p.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        let towns = p.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         let rain = p.add_raster("Rain".into(), 1024, "mm".into(), 0.0, 5000.0);
         assert_eq!(names(&p), ["Height", "Rain", "Roads", "Towns"]);
         let layer = |p: &Project, id| p.raster_layer(id).unwrap().id;
@@ -2307,7 +2290,7 @@ mod tests {
     #[test]
     fn a_removed_raster_layer_takes_its_raster() {
         let mut p = Project::new(World::default());
-        let roads = p.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
+        let roads = p.add_layer("Roads".into(), GeometryKind::Line, vec![]);
         let height = p.add_raster("Height".into(), 4096, "m".into(), -6000.0, 6000.0);
         let rain = p.add_raster("Rain".into(), 1024, "mm".into(), 0.0, 5000.0);
         let rain_layer = p.raster_layer(rain).unwrap().id;
@@ -2372,7 +2355,7 @@ mod tests {
     #[test]
     fn a_new_layer_snaps_to_itself() {
         let mut p = Project::new(World::default());
-        let roads = p.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
+        let roads = p.add_layer("Roads".into(), GeometryKind::Line, vec![]);
         let height = p.add_raster("Height".into(), 1024, "m".into(), 0.0, 1.0);
         let height = p.raster_layer(height).unwrap().id;
         let image = p.add_image("Plates".into(), 10, 10);
@@ -2396,8 +2379,8 @@ mod tests {
     #[test]
     fn a_removed_layer_leaves_the_snap_targets_of_the_other_layers() {
         let mut p = Project::new(World::default());
-        let roads = p.add_layer("Roads".into(), GeometryKind::Line, None, vec![]);
-        let towns = p.add_layer("Towns".into(), GeometryKind::Point, None, vec![]);
+        let roads = p.add_layer("Roads".into(), GeometryKind::Line, vec![]);
+        let towns = p.add_layer("Towns".into(), GeometryKind::Point, vec![]);
         let height = p.add_raster("Height".into(), 1024, "m".into(), 0.0, 1.0);
         let height_layer = p.raster_layer(height).unwrap().id;
         assert!(p.set_snap_target(roads, towns, VECTOR));

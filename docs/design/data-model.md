@@ -43,7 +43,13 @@ QGIS opens the feature tables directly, with no export step. The extra tables ha
 
 ## Format version
 
-The table `vale_meta` holds the format version. The store has one migration step for each version and runs them in one transaction on an older file. The app does not open a file with a newer version.
+The key `format` of the table `vale_meta` holds the format of the file. The first format is 1. Each change to the schema on `main` adds one migration step and increments the format. Step N changes a file of format N to format N + 1.
+
+Before the store migrates a file of an older format, it copies the file to `<name> (format N).<extension>` in the same folder, with the old format as N. If the copy fails, no step runs. All the steps run in one transaction, so a step that fails leaves the file as it was.
+
+The app does not open a file of a newer format, and it does not change the file. The development builds before format 1 wrote the key `format_version`, with formats 1 to 47. The app does not open such a file, and it tells you that the file is from a development build.
+
+Each format has a fixture project in `crates/vale-store/tests/fixtures`: a small file with data in each `vale_` table. A test migrates each fixture and compares its schema with the schema of a new file. A fixture does not change after its format is on `main`.
 
 ## Raster tiles
 
@@ -64,7 +70,7 @@ The log is three tables. A step is one edit. A step holds an image (one compress
 - An undo swaps each image of the step with the record or the tile in the file, in one transaction. The step then holds the images from after the edit, and a redo swaps them back.
 - A new edit removes the redo steps.
 - An undo does not put back the next ID of a layer, a raster, or a collection, so an ID is not used again.
-- A step also holds the selection (features with the key feature, and the atlas frame or item) from before and after the edit, and undo and redo restore it. A change of the selection alone makes no step. Vertex selections are not in a step. Steps from format version 35 or older have no selection.
+- A step also holds the selection (features with the key feature, and the atlas frame or item) from before and after the edit, and undo and redo restore it. A change of the selection alone makes no step. Vertex selections are not in a step.
 - The log has a limit of 256 MB of images, and the oldest steps go first.
 
 One stroke, one import, one drag of a control, and one rename are each one undo step.
