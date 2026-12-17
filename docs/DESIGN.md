@@ -4,7 +4,7 @@
 
 Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. One world dataset is the source of truth, and each regional map is a projected, styled, labeled view of that dataset.
 
-You draw the world in the app, on a globe. You paint a heightmap (a greyscale image where brightness is elevation) with terrain brushes, and the app turns it into vector topography.
+You draw the world in the app, on a globe. You paint a heightmap (a greyscale image where brightness is elevation) with terrain brushes. The app draws it as elevation bands with lines at the color stops, and maps use it as it is.
 
 The first differentiator is an automatic labeling engine at the level of the ArcGIS Maplex engine, built clean-room as a standalone library. The second differentiator is first-class projection support for a world of any size. The third differentiator is drawing on the sphere, so you never draw on a distorted flat map. The fourth differentiator is the terrain brushes. One stroke makes a whole landform with the look of nature, for example a mountain range, a river basin, a coastline, an ocean ridge, a trench, or an island chain. The rivers and the lakes follow the painted ground.
 
@@ -18,7 +18,7 @@ Version 1 has ten goals.
 
 - Run on macOS, Windows, Linux, iPad, and iPhone, with pen input on each platform but iPhone. iPad is an equal platform and not a later port. On iPhone, a finger paints.
 - Paint a heightmap on a globe with a pressure-sensitive brush, and see it as stepped elevation tints while you paint.
-- Turn the heightmap into vector topography polygons with an operation from the toolbox.
+- Draw the heightmap on maps as elevation bands, with a line at each color stop, and turn it into vector topography polygons when you need vector data.
 - Import equirectangular vector and raster sources, and georeference them (assign world coordinates to them) in under a minute.
 - Define a world as a sphere of any radius.
 - Make regional maps, each in a projection that fits its region.
@@ -41,13 +41,13 @@ Version 1 does not include the items that follow.
 The app has one main workflow with four steps, and every design choice in this document serves it.
 
 1. Define the world. You set the radius, the name, and the display units.
-2. Draw the world. You paint the heightmap on the globe, run the polygonize operation to get topography polygons, draw rivers and borders as lines, and place data such as cities. You can also import equirectangular vector or raster files that you made in other tools.
+2. Draw the world. You paint the heightmap on the globe, draw rivers and borders as lines, and place data such as cities. The heightmap draws as elevation bands with lines on the globe and in each map, so topography polygons are optional. The Polygonize operation makes them when you need vector data, for example for an export to another GIS. You can also import equirectangular vector or raster files that you made in other tools.
 3. Make maps. A map shows the layers of the world in one projection. You put a map into a map frame on a page. There you select the projection, turn layers on and off, change the styles for that map, and generate labels from attributes.
 4. Make the atlas. You set the scale and the extent of each frame, and you add the title, the legend, and the scale bar. A frame draws the graticule (the grid of latitude and longitude lines). You order the pages and export all of them.
 
 The first start of the app opens on a start screen that lists the projects. A later start opens the project of the last run at its last view. If the last run ended on the start screen, the app opens there. A thread opens the project file, and a loading screen with the name of the project shows until the world opens. Worker threads compile the GPU pipelines of the globe at the start of the app, and the world opens when the file and the pipelines are ready. A pipeline that only some views use compiles when a view first needs it, and its pass draws nothing until then. Each project shows a small picture of its globe, the name of its world, and the date of its last change. From the start screen you make a new world, open a project, rename it, make a copy, and delete it. The app asks before it deletes a project. On the desktop, the File menu has the same actions and a list of the recent projects.
 
-The projects are the project files in the projects folders. On iPad, the app has a local folder and an iCloud Drive folder, and the Files app shows both. On the desktop, the folder is in the data folder of the system. The desktop app also opens a project file from another folder. The name of a project is the name of its world, and a rename does not change the name of the file.
+The projects are the project files in the projects folders. On iPad, the app has a local folder and an iCloud Drive folder, and the Files app shows both. On the desktop, the local folder is in the data folder of the system. On a Mac that has iCloud Drive, the app also shows the projects of "iCloud Drive > Vale", the same folder as on iPad, so a project moves between a Mac and an iPad with no export. The desktop app also opens a project file from another folder. The name of a project is the name of its world, and a rename does not change the name of the file.
 
 ## Technology choices
 
@@ -81,7 +81,7 @@ Vello has GPU buffers of a fixed size. The screen backend splits a large list in
 
 In the Atlas workspace, each map frame has its display lists in page points: the water, one list of vector layers below each run of raster layers and image layers, the top list of vector layers with the labels, the graticule, and the world outline, and the decorations (the edge labels, the neatline, and the border). The lists change only when the frame or what it shows changes, and not when the page moves. The screen draws them as tiles of 512 by 512 pixels at the scale of the screen, and it renders only the tiles that it does not have. At rest, a pass of the UI renders 8 tiles at most, from the middle of the frame out, and then a ring of tiles around the canvas. While the page zooms, each part of the frame shows the tiles of the nearest scale, and new tiles render at a power of 2 pixels per page point. While a gesture moves a frame or its map, the old tiles move with the map, and a spill (the map at half the resolution in a margin around the frame) fills the shape. The app keeps at most 96 tiles on an iPad and 256 tiles on a desktop, and the tiles that the screen did not draw for the longest time go first.
 
-egui is the least certain choice. It is productive for tool panels, but complex tables and rich text entry take more work than in a web UI. The core crates have no UI dependency, so a move to Tauri or Qt later stays possible.
+The shell is egui on each platform. The core crates have no UI dependency.
 
 The workspace depends on Vello 0.11.0, `vello_cpu` 0.3.0, Parley 0.11.1, Krilla 0.8.2, eframe 0.36.2, and `proj` 0.31.0. Vello, Parley, and Krilla are before 1.0. Vello and eframe use the same `wgpu` version, 30, so the GPU Vello backend shares the egui device. The labeler depends on Parley and on no renderer.
 
@@ -767,7 +767,7 @@ The hillshade has its own page in the Layers panel. The Hillshade row of the Eff
 - The relief makes the slopes 0.25 to 4 times as steep. The default is 1. It multiplies the change by the zoom.
 - The slopes away from the light blend toward the shade color. The highlights stay grey. The default is black.
 
-A final map can use the stepped raster with its lines as the topography, in place of the topography polygons. Polygonize is then optional.
+A map uses the stepped raster with its lines as the topography. It draws faster than topography polygons, and it needs no Polygonize run.
 
 Below the rows of the bands, the page of the color stops has the rows "Reset colors", "Color ramps", and "Save as ramp…". "Reset colors" puts back the default stops, after a card asks, and it clears the names of the bands. "Save as ramp…" opens the ramp editor with the colors of the bands, and the names of the bands as labels. The name of the ramp starts as the name of the layer. A new stop splits a band, and the two parts keep the color and the name of the band. If you remove a stop, the band below it and the band above it join, and the joined band keeps the color and the name of the lower band. If the layer has 32 bands, the page says so. During the drag of a stop, the range between the stops next to it shows next to the value, or the name of the speed when the drag is slow. In the desktop layout, a list of the bands is below the gradient bar, with one row for each band. A click on a row selects the band and shows the controls of its card.
 
