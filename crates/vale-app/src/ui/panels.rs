@@ -1487,6 +1487,12 @@ pub(super) fn debug_controls(ui: &mut egui::Ui, state: &mut AppState) {
     ui.label(globe.stats.gpu_line());
     ui.label(globe.stats.frame_time_line());
     ui.checkbox(&mut globe.glass, "Glass cards");
+    // Temporary A/B switch of the routing. Each stroke builds its routing
+    // at its start, so the switch applies from the next stroke.
+    let mut main = vale_terrain::main_routing();
+    if ui.checkbox(&mut main, "Main brushes").changed() {
+        vale_terrain::set_main_routing(main);
+    }
     match globe.stats.last() {
         Some(stroke) => {
             ui.label(stroke.title());

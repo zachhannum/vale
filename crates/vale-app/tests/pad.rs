@@ -20916,6 +20916,22 @@ const DUO_INNER: [(&str, (f32, f32), [f32; 4]); 3] = [
     ("split", (475.0, 669.0), [0.0, 0.0, 34.0, 0.0]),
 ];
 
+// Temporary A/B switch of the routing.
+#[test]
+fn the_debug_controls_switch_to_the_brushes_of_main() {
+    // A tall screen shows the checkbox without a scroll.
+    let mut h = pad((1194.0, 1600.0));
+    toolbox(&mut h);
+    h.state_mut().globe.debug = true;
+    h.run_steps(2);
+    let before = vale_terrain::main_routing();
+    let rect = h.get_by_label("Main brushes").rect();
+    tap_at(&mut h, rect.center());
+    let after = vale_terrain::main_routing();
+    vale_terrain::set_main_routing(false);
+    assert!(!before && after);
+}
+
 /// The inner screen of iPhone Duo in this pose, with the Layers panel open
 /// in the globe workspace, or with a map frame selected in the Atlas
 /// workspace.

@@ -6,15 +6,17 @@
 //! drains through the cell and with the slope to the receiver. The cells are
 //! the cells of the coarse copy of the heightmap or the cells of a window.
 
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, SQRT_2};
+// Temporary A/B switch of the routing.
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::basin_evolve::{Sediment, Valley, spread};
 use crate::channel::{ChannelCut, ChannelLines, ChannelShape};
 use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::flow::{
-    CoarseHeights, CubeGrid, FlowMap, Grid, NONE, OUT, RIVER_MIN_AREA, RIVER_MIN_CELLS, RUNS,
-    Routing, STEPS, Window, WindowHeights, cell_past_edge, drop_curves, flow_noise, index_corners,
-    index_dir, route_noise, solid_angles,
+    CoarseHeights, CubeGrid, Drain, FlowMap, Grid, NONE, OUT, RIVER_MIN_AREA, RIVER_MIN_CELLS,
+    RUNS, Routing, STEPS, Window, WindowHeights, cell_past_edge, drain, drop_curves, flow_noise,
+    index_corners, index_dir, route_noise, solid_angles,
 };
 use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, TexelRect, brush_rect, falloff};
 use crate::math::{V3, dot};
@@ -35,6 +37,32 @@ const RAIN_STRIDE: usize = 8;
 /// The number of small steps of one step with deposition. Each small step
 /// erodes and then deposits, so that a deposit spreads.
 const DEPOSIT_STEPS: usize = 8;
+
+// Temporary A/B switch of the routing.
+static MAIN_ROUTING: AtomicBool = AtomicBool::new(false);
+
+// Temporary A/B switch of the routing.
+#[cfg(test)]
+thread_local! {
+    static MAIN_ROUTING_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// Temporary A/B switch of the routing.
+/// Makes the brushes route and solve as the brushes of `main` do: one
+/// receiver for each cell, no deposition, and no branching in Basin.
+pub fn set_main_routing(on: bool) {
+    MAIN_ROUTING.store(on, Ordering::Relaxed);
+}
+
+// Temporary A/B switch of the routing.
+/// Whether the brushes route as the brushes of `main` do.
+pub fn main_routing() -> bool {
+    #[cfg(test)]
+    if MAIN_ROUTING_HERE.with(std::cell::Cell::get) {
+        return true;
+    }
+    MAIN_ROUTING.load(Ordering::Relaxed)
+}
 
 /// One touch of the erode brush on the sphere.
 #[derive(Clone, Copy, Debug)]
@@ -465,6 +493,8 @@ pub struct OuterFlow {
     flat_u: Vec<f64>,
     flat_v: Vec<f64>,
     flow: Routing,
+    // Temporary A/B switch of the routing.
+    main: Option<Drain>,
     /// The number of cells along one side of a face of the global map.
     global_size: usize,
     /// The rivers of the global map that start outside the window of `grid`:
@@ -491,9 +521,16 @@ impl OuterFlow {
     }
 
     fn of(erosion: Erosion, global_size: usize, rivers: Vec<(u32, u32, f32)>) -> OuterFlow {
+        // Temporary A/B switch of the routing.
+        let (flow, main) = if main_routing() {
+            (Routing::new(0), Some(erosion.main_drain()))
+        } else {
+            (erosion.route(), None)
+        };
         OuterFlow {
             grid: erosion.grid(),
-            flow: erosion.route(),
+            flow,
+            main,
             flat_u: erosion.flat_u,
             flat_v: erosion.flat_v,
             global_size,
@@ -538,6 +575,24 @@ impl OuterFlow {
             face_dir(face, self.flat_u[i % side], self.flat_v[i / side % side])
         };
         let mut inflow = Vec::new();
+        // Temporary A/B switch of the routing.
+        if let Some(flow) = &self.main {
+            for &from in &flow.order {
+                let to = flow.receiver[from as usize];
+                if to == OUT || to == NONE {
+                    continue;
+                }
+                let (from, to) = (from as usize, to as usize);
+                let d = dir(to);
+                if dot(center, d) < reach {
+                    continue;
+                }
+                if let Some(cell) = window.entry(dir(from), d) {
+                    let cell = lowest_in(inner, self.corners(to), cell);
+                    inflow.push((cell, f64::from(flow.area[from])));
+                }
+            }
+        }
         for &from in &self.flow.order {
             let from = from as usize;
             for link in self.flow.links(from) {
@@ -974,6 +1029,8 @@ pub struct Erosion {
     outlet: u16,
     /// The flow of the last step.
     flow: Option<Routing>,
+    // Temporary A/B switch of the routing.
+    main_flow: Option<Drain>,
     /// Whether `levels` changed after `flow`.
     stale: bool,
     limits: Limits,
@@ -1140,6 +1197,8 @@ impl Erosion {
                 .min()
                 .map_or(0, |&lowest| lowest.saturating_add(1)),
             flow: None,
+            // Temporary A/B switch of the routing.
+            main_flow: None,
             stale: true,
             limits: Limits::default(),
             channel: ChannelShape::default(),
@@ -1701,6 +1760,11 @@ impl Erosion {
     /// Gives a step on the global grid the channels of its rivers, from the
     /// flow of the last step.
     fn add_channels(&self, step: &mut ErodeStep) {
+        // Temporary A/B switch of the routing.
+        if let (Cells::Global(_), Some(_)) = (&self.cells, &self.main_flow) {
+            self.main_add_channels(step);
+            return;
+        }
         let (Cells::Global(grid), Some(flow)) = (&self.cells, &self.flow) else {
             return;
         };
@@ -1813,6 +1877,11 @@ impl Erosion {
         near: bool,
         deposition: f64,
     ) -> ErodeStep {
+        // Temporary A/B switch of the routing.
+        if main_routing() {
+            return self.main_step_on(brushes, rate, near);
+        }
+        self.main_flow = None;
         let mut step = ErodeStep {
             grid: self.grid(),
             drops: vec![0; self.heights.len()],
@@ -2027,6 +2096,239 @@ impl Erosion {
     }
 }
 
+// Temporary A/B switch of the routing. The routing and the solve of the
+// brushes of `main`.
+impl Erosion {
+    fn main_drain(&self) -> Drain {
+        let levels = if self.routes() {
+            self.main_routed(0..self.levels.len())
+        } else {
+            self.levels.clone()
+        };
+        let rain = &self.rain_cells;
+        match &self.cells {
+            Cells::Global(grid) => self.main_drain_on(grid, &levels, &[], rain),
+            Cells::Window {
+                window,
+                inflow,
+                solid,
+            } => self.main_drain_on(&WindowGrid { window, solid }, &levels, inflow, rain),
+        }
+    }
+
+    /// The levels of `cells` plus the noise of the flow.
+    fn main_routed(&self, cells: impl Iterator<Item = usize>) -> Vec<u16> {
+        let amount = (2.0 * self.branching * 8.0) as f32;
+        cells
+            .map(|i| {
+                let near = self.neighbors(i);
+                let level = f32::from(self.levels[i]);
+                let at = |k: usize| match near[k] {
+                    NONE => level,
+                    j => f32::from(self.levels[j as usize]),
+                };
+                let (dx, dy) = ((at(0) - at(1)) * 0.5, (at(2) - at(3)) * 0.5);
+                let slope = (dx * dx + dy * dy).sqrt();
+                (level + amount * slope * self.route[i])
+                    .round()
+                    .clamp(0.0, 65535.0) as u16
+            })
+            .collect()
+    }
+
+    fn main_drain_on(
+        &self,
+        grid: &impl Grid,
+        levels: &[u16],
+        inflow: &[(usize, f64)],
+        rain: &[f32],
+    ) -> Drain {
+        if rain.is_empty() {
+            drain(grid, levels, inflow, self.outlet)
+        } else {
+            drain(&Rainy { grid, rain }, levels, inflow, self.outlet)
+        }
+    }
+
+    fn main_add_channels(&self, step: &mut ErodeStep) {
+        let (Cells::Global(grid), Some(flow)) = (&self.cells, &self.main_flow) else {
+            return;
+        };
+        if step.is_empty() {
+            return;
+        }
+        let river = |i: usize| f64::from(flow.area[i]) >= self.min_area;
+        step.hill = (0..step.drops.len())
+            .map(|i| {
+                if !river(i) {
+                    return step.drops[i];
+                }
+                let beside = grid.neighbors(i).into_iter().map(|j| j as usize);
+                let (sum, count) = beside
+                    .filter(|&j| !river(j))
+                    .fold((0u32, 0u32), |(sum, count), j| {
+                        (sum + u32::from(step.drops[j]), count + 1)
+                    });
+                (sum + count / 2).checked_div(count).unwrap_or(0) as u16
+            })
+            .collect();
+        step.channel = self.channel;
+        let curves = drop_curves(
+            grid.m,
+            &flow.receiver,
+            &flow.area,
+            self.min_area,
+            &step.drops,
+        );
+        step.lines = Some(ChannelLines::faces(curves, grid.m, 6371.0));
+    }
+
+    fn main_step_on(&mut self, brushes: &[ErodeBrush], rate: f64, near: bool) -> ErodeStep {
+        self.flow = None;
+        let mut step = ErodeStep {
+            grid: self.grid(),
+            drops: vec![0; self.heights.len()],
+            rises: Vec::new(),
+            rects: [None; FACES],
+            limits: self.limits,
+            hill: Vec::new(),
+            lines: None,
+            channel: self.channel,
+        };
+        if rate.is_nan() || rate <= 0.0 {
+            return step;
+        }
+        let Weights {
+            cells: weights,
+            spans,
+            hits,
+        } = self.weights(brushes);
+        if spans.iter().all(Option::is_none) {
+            return step;
+        }
+        let near = (near && matches!(self.cells, Cells::Window { .. })).then(|| self.near(&spans));
+        let side = self.side;
+        let box_cells = |(x0, y0, width, height): (usize, usize, usize, usize)| {
+            (y0..y0 + height).flat_map(move |y| (0..width).map(move |x| y * side + x0 + x))
+        };
+        if self.routes() {
+            match near {
+                Some(rect) => self.fill_route(box_cells(rect)),
+                None if self.main_flow.is_none() || self.stale => {
+                    self.fill_route(0..self.levels.len())
+                }
+                None => {}
+            }
+        }
+        let (flow, place) = match (&self.cells, near) {
+            (Cells::Window { window, solid, .. }, Some(rect)) => {
+                let (x0, y0, width, height) = rect;
+                let grid = BoxGrid {
+                    window,
+                    solid,
+                    x0,
+                    y0,
+                    width,
+                    height,
+                };
+                let cells = box_cells(rect);
+                let levels: Vec<u16> = if self.routes() {
+                    self.main_routed(cells)
+                } else {
+                    cells.map(|i| self.levels[i]).collect()
+                };
+                let mut rain = if self.rain.is_even() {
+                    Vec::new()
+                } else {
+                    self.rain_of(x0, y0, width, height)
+                };
+                if let Some(dry) = self.dry {
+                    if rain.is_empty() {
+                        rain = vec![1.0; levels.len()];
+                    }
+                    for (rain, &level) in rain.iter_mut().zip(&levels) {
+                        if level >= dry {
+                            *rain = 0.0;
+                        }
+                    }
+                }
+                let flow = self.main_drain_on(&grid, &levels, &[], &rain);
+                self.main_flow = None;
+                (flow, Some((x0, y0, width)))
+            }
+            _ => {
+                let flow = match self.main_flow.take() {
+                    Some(flow) if !self.stale => flow,
+                    _ => {
+                        if !self.rain.is_even() && self.rain_cells.is_empty() {
+                            self.rain_cells = self.rain_of(0, 0, self.side, self.side);
+                        }
+                        self.main_drain()
+                    }
+                };
+                (flow, None)
+            }
+        };
+        self.stale = false;
+        let limits = self.limits;
+        let cell = |i: u32| match place {
+            Some((x0, y0, width)) => (y0 + i as usize / width) * side + x0 + i as usize % width,
+            None => i as usize,
+        };
+        for &at in &flow.order {
+            let i = cell(at);
+            let to = flow.receiver[at as usize];
+            if weights[i] <= 0.0 || to == OUT {
+                continue;
+            }
+            let mut to = cell(to);
+            let height = self.heights[i];
+            if self.routes() && height <= self.heights[to] {
+                let lowest = self
+                    .neighbors(i)
+                    .into_iter()
+                    .filter(|&j| j != NONE)
+                    .map(|j| j as usize)
+                    .min_by(|&a, &b| self.heights[a].total_cmp(&self.heights[b]));
+                if let Some(j) = lowest {
+                    to = j;
+                }
+            }
+            let below = self.heights[to];
+            if height <= below {
+                continue;
+            }
+            let diagonal = !self.neighbors(i)[..4].contains(&(to as u32));
+            let length = if diagonal { SQRT_2 } else { 1.0 };
+            let area = f64::from(flow.area[at as usize]) / self.min_area;
+            let power = rate * f64::from(weights[i]) * area.sqrt() / length;
+            let new = f64::from(below) + f64::from(height - below) / (1.0 + power);
+            let new = (new as f32).clamp(below, height);
+            self.heights[i] = limits.apply(f64::from(height), f64::from(new)) as f32;
+        }
+        if place.is_none() {
+            self.main_flow = Some(flow);
+        }
+        for (row, span) in spans.iter().enumerate() {
+            let Some((first, last)) = *span else {
+                continue;
+            };
+            for i in row * self.side + first..=row * self.side + last {
+                let level = self.heights[i].round() as u16;
+                if level < self.levels[i] {
+                    step.drops[i] = self.levels[i] - level;
+                    self.levels[i] = level;
+                    self.stale = true;
+                }
+            }
+        }
+        if self.stale {
+            step.rects = self.rects(brushes, &hits);
+        }
+        step
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2037,6 +2339,65 @@ mod tests {
     use crate::flow::{FLOW_SIZE, WINDOW_CELLS, cell_at, cell_dir, sea};
     use crate::heightmap::{Heightmap, Mode, Stamp};
     use crate::math::{angle, lonlat_to_dir, normalize};
+
+    // Temporary A/B switch of the routing.
+    /// A hash of the drops and the hills of Erode steps on a fixed ground:
+    /// global steps, window steps, and window steps in an outer flow, with
+    /// no branching and with branching.
+    fn main_routing_hash(prep: impl Fn(&mut Erosion)) -> (u64, usize) {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut lowered = 0;
+        let mut add = |step: &ErodeStep| {
+            let values = step.drops().iter().chain(step.hill());
+            for &v in values.chain([&u16::from(step.lines().is_some())]) {
+                hash = (hash ^ u64::from(v)).wrapping_mul(0x0100_0000_01b3);
+            }
+            lowered += step.drops().iter().filter(|&&d| d > 0).count();
+        };
+        let n = 8192;
+        let coarse = CoarseHeights::from_fn(64, lumpy);
+        let center = lonlat_to_dir(20.0, 0.4);
+        let brush = |radius: f64| ErodeBrush {
+            center,
+            radius,
+            hardness: 0.5,
+            flow: 1.0,
+        };
+        let window = Window::centered(center, n, 2, 128);
+        let heights = WindowHeights::from_fn(window, lumpy);
+        for branching in [0.0, 0.5] {
+            let mut global = Erosion::global(&coarse, n);
+            global.set_branching(7, branching);
+            prep(&mut global);
+            for _ in 0..3 {
+                add(&global.step(&[brush(0.3)], 2.0));
+            }
+            let mut fed = Erosion::window(&heights, &FlowMap::new(&coarse));
+            let outer = OuterFlow::global(&coarse, n);
+            let mut nested = Erosion::window_in(&heights, &outer);
+            for erosion in [&mut fed, &mut nested] {
+                erosion.set_branching(7, branching);
+                prep(erosion);
+                for _ in 0..3 {
+                    add(&erosion.steps(&[brush(0.012)], 2.0, 4));
+                }
+            }
+        }
+        (hash, lowered)
+    }
+
+    // Temporary A/B switch of the routing.
+    #[test]
+    fn with_main_routing_erode_gives_the_drops_of_main() {
+        // The hash and the count of the lowered cells at commit 9a62c589.
+        const MAIN: (u64, usize) = (15775749937905428565, 34772);
+        let deposit = |erosion: &mut Erosion| erosion.set_deposition(0.5);
+        MAIN_ROUTING_HERE.with(|here| here.set(true));
+        let main = main_routing_hash(deposit);
+        MAIN_ROUTING_HERE.with(|here| here.set(false));
+        assert_eq!(main, MAIN);
+        assert_ne!(main_routing_hash(deposit), MAIN);
+    }
 
     const _: fn() = || {
         fn is_send<T: Send>() {}

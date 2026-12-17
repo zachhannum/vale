@@ -70,6 +70,8 @@ pub use cube::{
 };
 pub use equirect::{Equirect, EquirectGrid, LonLatBounds};
 pub use erode::{ErodeBrush, ErodeGrid, ErodeStep, Erosion, OuterFlow};
+// Temporary A/B switch of the routing.
+pub use erode::{main_routing, set_main_routing};
 pub use flow::{
     CHANNEL_SCALE, ChannelMap, ChannelWindow, CoarseHeights, FLOW_REACH, FLOW_SIZE, FlowMap,
     FlowSample, RIDGE_REACH, RIVER_MIN_AREA, RIVER_MIN_CELLS, RIVER_OCTAVES, WINDOW_CELLS,
