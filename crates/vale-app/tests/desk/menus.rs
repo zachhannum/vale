@@ -397,6 +397,7 @@ fn manual_the_menus_in_both_themes() {
                 Menu::Edit => Command::Clear.name(),
                 Menu::View => "Hide left dock",
                 Menu::Tools => "Measure",
+                Menu::Panels => "Reset panels",
             };
             let file = format!("menu-{}", menu.name().to_lowercase());
             shot(

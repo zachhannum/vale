@@ -272,6 +272,10 @@ pub enum Command {
     BrushPanel,
     /// Opens the Toolbox panel.
     Toolbox,
+    /// Opens a closed panel, or closes an open panel.
+    Panel(docks::PanelId),
+    /// Puts each panel back at its default place.
+    ResetPanels,
 }
 
 /// An entry of a menu.
@@ -290,10 +294,17 @@ pub enum Menu {
     Edit,
     View,
     Tools,
+    Panels,
 }
 
 impl Menu {
-    pub const ALL: [Menu; 4] = [Menu::World, Menu::Edit, Menu::View, Menu::Tools];
+    pub const ALL: [Menu; 5] = [
+        Menu::World,
+        Menu::Edit,
+        Menu::View,
+        Menu::Tools,
+        Menu::Panels,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -301,6 +312,7 @@ impl Menu {
             Menu::Edit => "Edit",
             Menu::View => "View",
             Menu::Tools => "Tools",
+            Menu::Panels => "Panels",
         }
     }
 
@@ -349,6 +361,16 @@ impl Menu {
                 }
                 items
             }
+            Menu::Panels => {
+                let panels = docks::PanelId::ALL.into_iter();
+                let mut items: Vec<Item> = panels
+                    .filter(|p| p.of(workspace))
+                    .map(|p| c(C::Panel(p)))
+                    .collect();
+                items.push(Item::Divider);
+                items.push(c(C::ResetPanels));
+                items
+            }
         }
     }
 }
@@ -377,6 +399,8 @@ pub fn all() -> Vec<Command> {
         Command::BrushPanel,
         Command::Toolbox,
     ];
+    commands.extend(docks::PanelId::ALL.map(Command::Panel));
+    commands.push(Command::ResetPanels);
     let mut tools = WORLD_TOOLS.to_vec();
     tools.extend(ATLAS_TOOLS.iter().filter(|t| !WORLD_TOOLS.contains(t)));
     commands.extend(tools.into_iter().map(Command::Tool));
@@ -407,6 +431,8 @@ impl Command {
             Command::Tool(tool) => tool.name(),
             Command::BrushPanel => "Brush settings",
             Command::Toolbox => pad::TOOLBOX,
+            Command::Panel(panel) => panel.name(),
+            Command::ResetPanels => "Reset panels",
         }
     }
 
@@ -442,7 +468,7 @@ impl Command {
             Command::Theme(_) => return None,
             Command::Tool(tool) => Shortcut::plain(Key::from_name(tool_key(tool)?)?),
             Command::BrushPanel => Shortcut::plain(Key::B),
-            Command::Toolbox => return None,
+            Command::Toolbox | Command::Panel(_) | Command::ResetPanels => return None,
         })
     }
 
@@ -452,6 +478,7 @@ impl Command {
             Command::Workspace(w) => state.workspace == w,
             Command::Theme(t) => state.desk.theme == t,
             Command::Tool(t) => Tool::active(state) == Some(t),
+            Command::Panel(p) => docks::is_open(state, p),
             _ => false,
         }
     }
@@ -477,6 +504,7 @@ impl Command {
             Command::Tool(Tool::Vertex) if world => globe.lineable || globe.fillable,
             Command::BrushPanel => docks::show(state).panel(docks::PanelId::Tool),
             Command::Toolbox => world,
+            Command::Panel(p) => p.of(state.workspace) && docks::can_toggle(state, p),
             _ => true,
         }
     }
@@ -540,6 +568,8 @@ impl Command {
             }
             Command::BrushPanel => docks::open(state, docks::PanelId::Tool),
             Command::Toolbox => docks::open(state, docks::PanelId::Toolbox),
+            Command::Panel(p) => docks::toggle(state, p),
+            Command::ResetPanels => docks::reset(state),
         }
         true
     }
