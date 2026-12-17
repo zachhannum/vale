@@ -1438,10 +1438,20 @@ impl Erosion {
         }
         edge.sort_unstable();
         edge.dedup();
+        // A river that comes in at a side of a rectangle does not leave
+        // there if the ground inside is lower.
+        let mut entry = vec![false; count];
+        for &(i, _) in inflow {
+            let near = grid.neighbors(i);
+            entry[i] = near
+                .iter()
+                .any(|&j| j != NONE && inside[j as usize] && levels[j as usize] < levels[i]);
+        }
         let mut seeds = Vec::new();
         for i in edge.into_iter().filter(|&i| inside[i]) {
             let near = grid.neighbors(i);
-            if let Some(&j) = near.iter().find(|&&j| j == NONE || !inside[j as usize]) {
+            let out = |&&j: &&u32| (j == NONE && !entry[i]) || (j != NONE && !inside[j as usize]);
+            if let Some(&j) = near.iter().find(out) {
                 seeds.push((i, if j == NONE { OUT } else { j }));
             }
         }
@@ -3032,6 +3042,25 @@ mod tests {
         let largest = inflow.iter().max_by(|a, b| a.1.total_cmp(&b.1));
         let &(cell, water) = largest.expect("water comes in");
         (cell, water, erosion.route().water[cell])
+    }
+
+    #[test]
+    fn a_river_that_comes_in_at_a_side_flows_through_the_window() {
+        let window = Window::centered(lonlat_to_dir(20.0, 0.4), 8192, 2, 64);
+        // The ground goes down from the left side to the right side.
+        let levels = (0..64 * 64)
+            .map(|i| 30_000 - 10 * (i % 64) as u16)
+            .collect();
+        let heights = WindowHeights {
+            window,
+            levels,
+            elevation: Elevation::default(),
+        };
+        let entry = 32 * 64;
+        let river = 1000.0 * window.cell_solid_angle(0, 32);
+        let flow = Erosion::of_window(&heights, vec![(entry, river)]).route();
+        assert!(flow.links(entry).iter().all(|link| link.to != OUT));
+        assert!(flow.water[entry + 1] > river, "{}", flow.water[entry + 1]);
     }
 
     /// The direction of a cell of a window.

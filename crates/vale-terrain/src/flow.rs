@@ -2177,6 +2177,37 @@ impl Routing {
         self.accumulate(grid, water, channel_water, seed);
     }
 
+    /// Sets `filled` to the levels of `levels` with their pits filled, by a
+    /// flood from the seeds of the last route. The receivers stay. Thus the
+    /// pits of a route over other levels are not pits of `levels`.
+    pub(crate) fn refill(&mut self, grid: &impl Grid, inside: &[bool], levels: &[f64]) {
+        self.filled.copy_from_slice(levels);
+        let mut reached = vec![false; levels.len()];
+        let mut pushes = 0;
+        for &c in &self.order[..self.rivers] {
+            let c = c as usize;
+            reached[c] = true;
+            self.heap.push(Low(levels[c], pushes, c));
+            pushes += 1;
+        }
+        while let Some(Low(level, _, i)) = self.heap.pop() {
+            for j in grid.neighbors(i) {
+                let j = j as usize;
+                if j == NONE as usize || !inside[j] || reached[j] {
+                    continue;
+                }
+                reached[j] = true;
+                self.filled[j] = if levels[j] > level {
+                    levels[j]
+                } else {
+                    level.next_up()
+                };
+                self.heap.push(Low(self.filled[j], pushes, j));
+                pushes += 1;
+            }
+        }
+    }
+
     fn flood(&mut self, grid: &impl Grid, inside: &[bool], seeds: &[(usize, u32)], levels: &[f64]) {
         self.order.clear();
         self.rank.fill(NONE);

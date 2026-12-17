@@ -71,8 +71,8 @@ impl Area<'_> {
 }
 
 /// Routes the water of `area` from `seeds` over `levels` plus the noise of
-/// the flow of `branching`, as `Routing::route` does. Each filled level keeps
-/// its depth above the noisy level, on `levels`.
+/// the flow of `branching`, as `Routing::route` does. The filled levels are
+/// those of `levels`, so a pit of the noise is not a lake.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn route_branching(
     area: &Area,
@@ -98,9 +98,7 @@ pub(crate) fn route_branching(
         channel_water,
         seed,
     );
-    for (i, filled) in routing.filled.iter_mut().enumerate() {
-        *filled = *filled - routed[i] + levels[i];
-    }
+    routing.refill(area, area.inside, levels);
 }
 
 /// The key of a cell of an area is its place in the window.
@@ -1128,6 +1126,21 @@ mod tests {
             assert!(levels[i] > levels[r], "cell {i} is above its receiver");
             assert_eq!(routing.filled[i], levels[i], "cell {i} is in no pit");
         }
+    }
+
+    #[test]
+    fn the_noise_of_branching_makes_no_lake() {
+        let scene = Scene::new(N);
+        let area = scene.area();
+        let noise: Vec<f32> = (0..N * N)
+            .map(|i| (f64::from(mix(i as u32 ^ 0xb0a7)) / f64::from(u32::MAX) * 2.0 - 1.0) as f32)
+            .collect();
+        let mut routing = Routing::new(N * N);
+        let (levels, water) = (&scene.levels, &scene.water);
+        let seeds = area.seeds();
+        let noise = (&noise[..], 1.0);
+        route_branching(&area, &mut routing, &seeds, levels, noise, water, 8.0, 7);
+        assert_eq!(routing.filled, scene.route(8.0).filled);
     }
 
     /// Run with `--release --ignored --nocapture` for the time of a route
