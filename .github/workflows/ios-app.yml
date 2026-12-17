@@ -95,8 +95,9 @@ jobs:
     env:
       # The version of a PR build is this prefix and then the PR number.
       VERSION_PREFIX: "0.1"
-      # The external TestFlight group of the releases.
-      EXTERNAL_GROUP: Beta
+      # The external TestFlight group of the releases. If the variable is not
+      # set, the build goes to the only external group of the app.
+      EXTERNAL_GROUP: ${{ vars.TESTFLIGHT_EXTERNAL_GROUP }}
       RELEASE: ${{ inputs.release }}
       PR: ${{ github.event.pull_request.number }}
       SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -257,7 +258,7 @@ jobs:
           set -- --pr "$PR"
           if [ -n "$RELEASE" ]; then
             scripts/testflight/testflight.py release-notes --tag "$RELEASE" > "$RUNNER_TEMP/notes.md"
-            set -- --notes-file "$RUNNER_TEMP/notes.md" --group "$EXTERNAL_GROUP"
+            set -- --notes-file "$RUNNER_TEMP/notes.md" --external --group "$EXTERNAL_GROUP"
           fi
           scripts/testflight/testflight.py notes --bundle-id "${{ steps.app.outputs.bundle_id }}" \
             --sha "$SHA" "$@" \

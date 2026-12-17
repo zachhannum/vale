@@ -114,6 +114,28 @@ class Expire(unittest.TestCase):
         self.assertTrue(all(c[3]["data"]["attributes"] == {"expired": True} for c in patches))
 
 
+class ExternalGroup(unittest.TestCase):
+    GROUPS = [
+        {"id": "1", "attributes": {"name": "Team", "isInternalGroup": True}},
+        {"id": "2", "attributes": {"name": "Alpha test", "isInternalGroup": False}},
+    ]
+
+    def test_finds_the_only_external_group(self):
+        self.assertEqual(testflight.external_group(self.GROUPS)["id"], "2")
+
+    def test_matches_the_name_with_no_regard_to_case(self):
+        self.assertEqual(testflight.external_group(self.GROUPS, "alpha TEST")["id"], "2")
+
+    def test_never_picks_an_internal_group(self):
+        with self.assertRaises(SystemExit):
+            testflight.external_group(self.GROUPS, "Team")
+
+    def test_two_external_groups_need_a_name(self):
+        groups = self.GROUPS + [{"id": "3", "attributes": {"name": "Other", "isInternalGroup": False}}]
+        with self.assertRaises(SystemExit):
+            testflight.external_group(groups)
+
+
 class ReleaseNotes(unittest.TestCase):
     def test_lists_the_changes_and_skips_the_version_commits(self):
         notes = testflight.release_notes("0.3.0", ["Add the frame break (#906)", "Release v0.2.1", "Remove Isotherm (#909)"])

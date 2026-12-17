@@ -8,7 +8,7 @@ Usage:
   testflight.py next-build --bundle-id ID
   testflight.py comment --app APP --state STATE --version V --build B --sha SHA --pr N
   testflight.py notes --bundle-id ID --version V --build B --sha SHA [--pr N]
-                      [--notes-file FILE] [--group NAME]
+                      [--notes-file FILE] [--external [--group NAME]]
   testflight.py expire --bundle-id ID --version V
   testflight.py release-notes --tag vX.Y.Z [--testflight]
 
@@ -267,12 +267,30 @@ def set_notes(connect, build_id, text):
     connect.request("POST", "/v1/betaBuildLocalizations", body=body)
 
 
+def external_group(groups, name=""):
+    """Returns the external group with the name, or the only external group if `name` is empty.
+
+    The names match with no regard to case.
+    """
+    external = [g for g in groups if not g["attributes"].get("isInternalGroup")]
+    if name:
+        found = [g for g in external if g["attributes"]["name"].casefold() == name.strip().casefold()]
+        if not found:
+            sys.exit(f"The app has no external TestFlight group with the name {name}.")
+        return found[0]
+    if len(external) != 1:
+        names = ", ".join(g["attributes"]["name"] for g in external) or "none"
+        sys.exit(f"Give the name of the external group. The external groups of the app are: {names}.")
+    return external[0]
+
+
 def add_to_group(connect, app, build_id, name):
     """Adds a build to an external group, and submits it to Beta App Review."""
-    groups = connect.request("GET", "/v1/betaGroups", {"filter[app]": app, "filter[name]": name, "limit": 1})["data"]
-    if not groups:
-        sys.exit(f"App Store Connect has no TestFlight group with the name {name}.")
-    body = {"data": [{"type": "betaGroups", "id": groups[0]["id"]}]}
+    query = {"filter[app]": app, "fields[betaGroups]": "name,isInternalGroup", "limit": 200}
+    groups = connect.all("/v1/betaGroups", query)
+    group = external_group(groups, name)
+    name = group["attributes"]["name"]
+    body = {"data": [{"type": "betaGroups", "id": group["id"]}]}
     connect.request("POST", f"/v1/builds/{build_id}/relationships/betaGroups", body=body)
     body = {
         "data": {
@@ -349,15 +367,15 @@ def notes(args):
         print(f"Build {args.build} of version {args.version}: {processing}", flush=True)
         if processing == "VALID":
             set_notes(connect, build["id"], text)
-            if args.group:
+            if args.external:
                 add_to_group(connect, app, build["id"], args.group)
             state = "ready"
             break
         if processing in ("FAILED", "INVALID"):
             sys.exit(f"Apple rejected the build. The state is {processing}.")
         if time.monotonic() >= deadline:
-            if args.group:
-                sys.exit(f"Apple did not finish in time. The build is not in the group {args.group}.")
+            if args.external:
+                sys.exit("Apple did not finish in time. The build is not in the external group.")
             print("::warning::Apple did not finish in time. The build has no \"What to Test\" text.")
             break
         time.sleep(args.interval)
@@ -439,6 +457,7 @@ def main():
     q.add_argument("--timeout", type=int, default=1500)
     q.add_argument("--interval", type=int, default=30)
     q.add_argument("--notes-file", default="")
+    q.add_argument("--external", action="store_true")
     q.add_argument("--group", default="")
     q.set_defaults(run=notes)
 

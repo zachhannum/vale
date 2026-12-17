@@ -1,8 +1,9 @@
 name: Release
 
 # A start from the Actions tab increments the workspace version, commits it
-# to `main`, and pushes the tag vX.Y.Z. The push uses the deploy key in the
-# secret RELEASE_DEPLOY_KEY, so the push of the tag starts this workflow
+# to `main`, and pushes the tag vX.Y.Z. The push uses a token of the release
+# GitHub App. The ruleset of `main` lets the app push with no PR, and a push
+# of the app starts workflows, so the push of the tag starts this workflow
 # again. The push of a tag makes the beta builds: a TestFlight build for the
 # external group, and a GitHub Release with the desktop builds.
 on:
@@ -37,23 +38,23 @@ jobs:
       GH_REPO: ${{ github.repository }}
       PART: ${{ inputs.part }}
     steps:
-      - name: Make sure that the run is on main and has the deploy key
-        env:
-          HAS_KEY: ${{ secrets.RELEASE_DEPLOY_KEY != '' }}
+      - name: Make sure that the run is on main
+        if: github.ref != 'refs/heads/main'
         run: |
-          if [ "$GITHUB_REF" != refs/heads/main ]; then
-            echo "::error::Start the release on main."
-            exit 1
-          fi
-          if [ "$HAS_KEY" != true ]; then
-            echo "::error::The secret RELEASE_DEPLOY_KEY is not set."
-            exit 1
-          fi
+          echo "::error::Start the release on main."
+          exit 1
 
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      # The checkout keeps the token of the app for the push.
       - uses: actions/checkout@v4
         with:
           ref: main
-          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          token: ${{ steps.app.outputs.token }}
 
       - name: Make sure that CI passed on the latest commit of main
         run: |

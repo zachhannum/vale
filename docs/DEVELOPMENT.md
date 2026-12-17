@@ -180,7 +180,7 @@ The disk image is notarized. The Windows build has no signature, so Windows Smar
 
 If CI did not pass on the latest commit of `main`, the workflow stops with no change. If CI passed, the workflow increments the workspace version in `Cargo.toml` and `Cargo.lock`, commits to `main`, and pushes the tag `vX.Y.Z`. The push of the tag starts the workflow again, and it makes the beta builds:
 
-- A TestFlight build with the release notes as the "What to Test" text. The build goes to the external group "Beta", and Apple then does a Beta App Review of it. After Apple approves the build, the public link of the group installs it.
+- A TestFlight build with the release notes as the "What to Test" text. The build goes to the external group, and Apple then does a Beta App Review of it. After Apple approves the build, the public link of the group installs it.
 - A GitHub Release with the release notes, `Vale-macos.dmg`, `Vale-windows.exe`, and `Vale-linux.tar.gz`.
 
 The release notes list the subjects of the commits after the last release. This command prints them:
@@ -193,10 +193,10 @@ If a build of a release fails, rerun the failed jobs of the run. A second attemp
 
 Do these steps one time:
 
-1. Make an SSH key pair with no passphrase. In the GitHub repository, under "Settings", then "Deploy keys", add the public key with write access.
-2. Add the private key as the Actions secret `RELEASE_DEPLOY_KEY`.
-3. In the ruleset of `main`, add "Deploy keys" to the bypass list. The workflow then can push the release commit to `main` with no PR.
-4. In App Store Connect, under "TestFlight", create an external group with the name `Beta`, and turn on its public link.
+1. Install the release GitHub App on the repository. The app needs write access to the contents.
+2. Add the ID of the app as the Actions variable `RELEASE_APP_ID`, and its private key as the Actions secret `RELEASE_APP_PRIVATE_KEY`.
+3. In the ruleset of `main`, add the app to the bypass list. The workflow then can push the release commit to `main` with no PR.
+4. In App Store Connect, under "TestFlight", create an external group, and turn on its public link. If the app has more than one external group, set the Actions variable `TESTFLIGHT_EXTERNAL_GROUP` to the name of the group of the releases.
 5. Under "Test Information", give the beta app description, the feedback email, and the privacy policy URL. The privacy policy is `docs/PRIVACY.md`.
 
 ## The labeler demo
