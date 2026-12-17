@@ -13,13 +13,34 @@ const base = import.meta.env.BASE_URL;
 const docs = (path: string) => `${base}${path}/`;
 const repo = 'https://github.com/zachhannum/vale';
 
-const features = [
-  ['Terrain', 'Paint height with brushes for mountain ranges, river basins, ocean ridges, and erosion. Rivers and lakes follow the land.', 'terrain/brushes'],
-  ['Vectors', 'Draw lines, polygons, and points with attribute fields. Reshape, split, merge, and edit vertices.', 'vectors/draw'],
-  ['Projections', 'Work on the globe, or switch to a flat map in Equal Earth, Mercator, and four other projections.', 'start/the-globe'],
-  ['Atlas', 'Lay out map frames on pages. Each frame has its own projection, scale, and style. Export to PDF.', 'atlas/pages-and-frames'],
-  ['Files', 'Each world is one GeoPackage file, which QGIS can open. Heightmaps import and export as GeoTIFF.', 'terrain/layers'],
+const highlights = [
+  ['Globe', 'You draw on a globe, so shapes near the poles are not stretched. A flat view with six projections is there when you need it.'],
+  ['Terrain', 'Brushes for mountain ranges, river basins, ocean ridges, island chains, and erosion. Each stroke is one undo step.'],
+  ['Rivers', 'Rivers and lakes are computed from the height layer, and they update as you paint.'],
+  ['Vectors', 'Lines, polygons, and points with attribute fields. Reshape, split, merge, and edit vertices. Neighboring polygons can share a border.'],
+  ['Atlas', 'Place map frames on pages. Each frame has its own projection, scale, and style. Add legends, scale bars, and north arrows.'],
+  ['Files', 'Each world is one GeoPackage file that QGIS can open. Heightmaps import and export as GeoTIFF, PNG, or RAW.'],
 ];
+
+const spec = [
+  ['Platforms', 'macOS, Windows, Linux, iPadOS, iOS'],
+  ['Input', 'Apple Pencil with pressure, touch, mouse, trackpad'],
+  ['Projections', 'Equal Earth, Mercator, Lambert azimuthal, Orthographic, Stereographic, Equirectangular'],
+  ['File', 'GeoPackage, with the undo steps inside'],
+  ['Export', 'GeoTIFF, PNG, RAW, PDF'],
+  ['Engine', 'Rust, wgpu, egui'],
+  ['License', 'MIT or Apache-2.0'],
+  ['Status', 'Early prototype'],
+];
+
+const sections = [
+  ['Start here', 'Install the app and make your first world.', 'start/install'],
+  ['Terrain', 'Raster layers, colors, and the terrain brushes.', 'terrain/layers'],
+  ['Vectors', 'Draw and edit lines, polygons, and points.', 'vectors/draw'],
+  ['Atlas', 'Lay out map frames on the pages of an atlas.', 'atlas/pages-and-frames'],
+  ['Reference', 'Keyboard shortcuts and command line flags.', 'reference/shortcuts'],
+];
+const pad2 = (n: number) => String(n).padStart(2, '0');
 ---
 
 <!doctype html>
@@ -27,86 +48,190 @@ const features = [
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Vale</title>
+    <title>Vale: a GIS for fictional worlds</title>
     <meta name="description" content="Vale is a GIS for fictional worlds, for desktop and iPad." />
     <link rel="icon" href={`${base}favicon.svg`} type="image/svg+xml" />
     <ThemeBoot />
   </head>
   <body>
     <header class="bar">
-      <a class="brand" href={base}>
+      <a class="brand" href={base} aria-label="Vale">
         <span class="mark" aria-hidden="true"></span>
         <span class="word">VALE</span>
       </a>
       <nav class="nav">
         <a href={docs('start/install')}>Docs</a>
+        <a href={docs('terrain/brushes')}>Terrain</a>
+        <a href={docs('atlas/pages-and-frames')}>Atlas</a>
         <a href={repo}>GitHub</a>
-        <ThemeToggle />
       </nav>
+      <div class="bar-end">
+        <ThemeToggle />
+        <a class="bar-cta" href={docs('start/install')}>Get started</a>
+      </div>
     </header>
 
-    <main>
-      <section class="hero">
-        <h1>A GIS for fictional worlds.</h1>
-        <p>
-          Vale is a map app for desktop and iPad. You paint the terrain and draw the features on a globe, and then you lay out maps on pages. It is an early prototype.
-        </p>
-        <div class="actions">
-          <a class="btn solid" href={docs('start/install')}>Read the docs</a>
-          <a class="btn" href={repo}>GitHub</a>
-        </div>
-      </section>
-
-      <section class="canvas">
-        <Image src={globe} alt="A painted world on the globe of Vale." class="globe" widths={[900, 1400, 1800]} sizes="(max-width: 900px) 120vw, 900px" loading="eager" />
-
-        <div class="glass capsule float switch">
-          <span class="seg on">World</span><span class="seg">Atlas</span>
-        </div>
-
-        <div class="glass float layers">
-          <div class="card-title">Layers</div>
-          <ul>
-            <li>Coast</li>
-            <li>Places</li>
-            <li>Rivers</li>
-            <li class="sel">Height</li>
-            <li class="off">Temperature</li>
-          </ul>
-        </div>
-
-        <div class="glass capsule float readout">
-          <span class="scale"><i></i><b>0</b><b>1000 km</b></span>
-          <span class="place">41°12′N 112°40′E</span>
-        </div>
-      </section>
-
-      <section class="features">
-        {features.map(([title, text, path]) => (
-          <a class="feature" href={docs(path)}>
-            <h2>{title}</h2>
-            <p>{text}</p>
-          </a>
+    <div class="ruler" aria-hidden="true">
+      <div class="ticks">
+        {Array.from({ length: 19 }, (_, i) => 90 - i * 10).map((lat) => (
+          <span class:list={['tick', { major: lat % 30 === 0 }]} style={`--at:${(90 - lat) / 180}`}>
+            {lat % 30 === 0 && <b>{lat === 0 ? '0°' : `${Math.abs(lat)}°${lat > 0 ? 'N' : 'S'}`}</b>}
+          </span>
         ))}
+      </div>
+      <div class="needle"><span class="lat">90°N</span></div>
+    </div>
+
+    <main>
+      <section class="sec" id="vale">
+        <div class="sec-head">
+          <span>01 / Vale</span>
+        </div>
+        <div class="hero">
+          <h1>
+            A GIS for <em>fictional</em> worlds.
+          </h1>
+          <p class="lede">
+            Vale is a map app for desktop and iPad. You paint the terrain and draw the features on a globe, and then you lay out maps on pages. It is an early prototype.
+          </p>
+          <div class="actions">
+            <a class="btn solid" href={docs('start/install')}>
+              Read the docs <span aria-hidden="true">→</span>
+            </a>
+            <a class="btn" href={docs('start/install')}>Build from source</a>
+            <a class="btn" href={repo}>View on GitHub</a>
+          </div>
+        </div>
+
+        <div class="canvas">
+          <Image src={globe} alt="A painted world on the globe of Vale, with mountain belts, seas, and rivers." class="globe" widths={[900, 1400, 1800]} sizes="(max-width: 900px) 120vw, 900px" loading="eager" />
+
+          <div class="glass capsule float switch">
+            <span class="seg on">World</span><span class="seg">Atlas</span>
+          </div>
+
+          <div class="glass float layers">
+            <div class="card-title">Layers</div>
+            <ul>
+              <li><i class="ico line"></i>Coast<span class="eye"></span></li>
+              <li><i class="ico pt"></i>Places<span class="eye"></span></li>
+              <li><i class="ico line"></i>Rivers<span class="eye"></span></li>
+              <li class="sel"><i class="ico grid"></i>Height<span class="eye"></span></li>
+              <li class="off"><i class="ico grid"></i>Temperature<span class="eye"></span></li>
+            </ul>
+          </div>
+
+          <div class="glass float brush">
+            <div class="card-title">Range</div>
+            <label>Height<output>4,200 m</output></label>
+            <div class="track"><span style="--v:.62"></span></div>
+            <label>Spacing<output>18 km</output></label>
+            <div class="track"><span style="--v:.35"></span></div>
+            <label>Erosion<output>60%</output></label>
+            <div class="track"><span style="--v:.6"></span></div>
+          </div>
+
+          <div class="glass capsule float readout">
+            <span class="scale"><i></i><b>0</b><b>1000 km</b></span>
+            <span class="place">41°12′N 112°40′E</span>
+          </div>
+        </div>
       </section>
 
-      <section class="ipad">
-        <div>
-          <h2>Made for the iPad first.</h2>
-          <p>Apple Pencil paints with pressure. The desktop app has the same tools.</p>
+      <section class="sec" id="inside">
+        <div class="sec-head">
+          <span>02 / Features</span>
         </div>
-        <Image src={pad} alt="The iPad layout of Vale, with the Layers panel open over the globe." widths={[800, 1200, 1800]} sizes="(max-width: 900px) 100vw, 60vw" />
+        <h2 class="big">What works <em>so far.</em></h2>
+        <div class="cells">
+          {highlights.map(([title, text], i) => (
+            <article class="cell">
+              <span class="num">{pad2(i + 1)}</span>
+              <h3>{title}</h3>
+              <p>{text}</p>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section class="sec" id="ipad">
+        <div class="sec-head">
+          <span>03 / iPad</span>
+        </div>
+        <div class="split">
+          <div>
+            <h2 class="big">Built for the <em>iPad.</em></h2>
+            <p class="lede">
+              Apple Pencil paints with pressure, and the controls are sized for touch. The desktop app has the same tools in docks and a side rail.
+            </p>
+            <a class="btn" href={docs('start/the-globe')}>Globe controls <span aria-hidden="true">→</span></a>
+          </div>
+          <figure class="frame">
+            <Image src={pad} alt="The iPad layout of Vale, with the Layers panel open over the globe." widths={[800, 1200, 1800]} sizes="(max-width: 900px) 100vw, 60vw" />
+          </figure>
+        </div>
+      </section>
+
+      <section class="sec" id="spec">
+        <div class="sec-head">
+          <span>04 / Specs</span>
+        </div>
+        <dl class="spec">
+          {spec.map(([k, v]) => (
+            <div>
+              <dt>{k}</dt>
+              <dd>{v}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <section class="sec" id="docs">
+        <div class="sec-head">
+          <span>05 / Docs</span>
+        </div>
+        <div class="index">
+          {sections.map(([title, text, path], i) => (
+            <a class="entry" href={docs(path)}>
+              <span class="num">{pad2(i + 1)}</span>
+              <span class="title">{title}</span>
+              <span class="text">{text}</span>
+              <span class="go" aria-hidden="true">→</span>
+            </a>
+          ))}
+        </div>
       </section>
     </main>
 
     <footer class="foot">
-      <span>MIT or Apache-2.0</span>
-      <a href={repo}>GitHub</a>
+      <div class="foot-cta">
+        <p>The source is on GitHub, under MIT or Apache-2.0.</p>
+        <a class="btn solid" href={repo}>Open the repository <span aria-hidden="true">→</span></a>
+      </div>
+      <div class="foot-word" aria-hidden="true">VALE</div>
+      <div class="foot-meta">
+        <span>A GIS for fictional worlds</span>
+        <span>MIT or Apache-2.0</span>
+      </div>
     </footer>
 
     <script>
       import { initGlass } from '../scripts/glass';
       initGlass();
+
+      // The ruler at the right edge reads the scroll as a latitude, from
+      // 90°N at the top of the page to 90°S at the bottom.
+      const needle = document.querySelector<HTMLElement>('.ruler .needle');
+      const label = needle?.querySelector<HTMLElement>('.lat');
+      const update = () => {
+        const max = document.documentElement.scrollHeight - innerHeight;
+        const t = max > 0 ? Math.min(Math.max(scrollY / max, 0), 1) : 0;
+        const lat = Math.round(90 - t * 180);
+        needle?.style.setProperty('--at', String(t));
+        if (label) label.textContent = lat === 0 ? '0°' : `${Math.abs(lat)}°${lat > 0 ? 'N' : 'S'}`;
+      };
+      addEventListener('scroll', update, { passive: true });
+      update();
     </script>
   </body>
 </html>

@@ -1,5 +1,5 @@
-/* The landing page: hard rules on paper, and one dark canvas where the
-   glass cards of the app float over the globe. */
+/* The landing page: a sheet of hard rules on paper, with one dark canvas
+   where the glass of the app floats over the globe. */
 
 *,
 *::before,
@@ -7,12 +7,16 @@
   box-sizing: border-box;
 }
 
+html {
+  scroll-behavior: smooth;
+}
+
 body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
   font-family: var(--body);
-  font-size: 18px;
+  font-size: 17px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
 }
@@ -21,26 +25,50 @@ a {
   color: inherit;
 }
 
-main,
-.bar,
-.foot {
-  max-width: 1280px;
-  margin: 0 auto;
+em {
+  font-family: var(--serif);
+  font-style: italic;
+  font-weight: 400;
+  font-stretch: 100%;
+  letter-spacing: 0;
+  color: var(--accent-ink);
+}
+
+/* The mono labels of the spec sheet. */
+.sec-head,
+.num,
+.btn,
+.nav a,
+.bar-cta,
+.spec dt,
+.foot-meta {
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
 }
 
 /* The bar. */
 .bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 64px;
-  padding: 0 32px;
+  align-items: stretch;
+  height: var(--bar);
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  backdrop-filter: blur(14px) saturate(1.4);
   border-bottom: 1px solid var(--line-strong);
 }
 .brand {
   display: flex;
   align-items: center;
   gap: 12px;
+  width: var(--rail);
+  min-width: max-content;
+  padding: 0 22px;
+  border-right: 1px solid var(--line-strong);
   text-decoration: none;
 }
 .mark {
@@ -57,12 +85,13 @@ main,
   font-stretch: 125%;
   font-weight: 800;
   font-size: 19px;
+  letter-spacing: 0.02em;
 }
 .nav {
   display: flex;
   align-items: center;
-  gap: 28px;
-  font-size: 16px;
+  gap: 32px;
+  padding: 0 28px;
 }
 .nav a {
   text-decoration: none;
@@ -71,47 +100,158 @@ main,
 .nav a:hover {
   color: var(--ink);
 }
+.bar-end {
+  display: flex;
+  align-items: stretch;
+  margin-left: auto;
+}
+.bar-end .theme-toggle {
+  width: var(--bar);
+  height: 100%;
+  border-left: 1px solid var(--line-strong);
+}
+.bar-cta {
+  display: flex;
+  align-items: center;
+  padding: 0 24px;
+  background: var(--ink);
+  color: var(--bg);
+  text-decoration: none;
+  font-weight: 500;
+}
+.bar-cta:hover {
+  background: var(--accent);
+  color: var(--on-accent);
+}
 
-/* The hero. */
+/* The latitude ruler at the right edge. */
+.ruler {
+  position: fixed;
+  top: calc(var(--bar) + 24px);
+  bottom: 24px;
+  right: 0;
+  width: 56px;
+  z-index: 10;
+  pointer-events: none;
+}
+.ticks {
+  position: absolute;
+  inset: 0;
+}
+.tick {
+  position: absolute;
+  right: 0;
+  top: calc(var(--at) * 100%);
+  width: 10px;
+  border-top: 1px solid var(--line-strong);
+}
+.tick.major {
+  width: 18px;
+  border-color: var(--ink);
+}
+.tick b {
+  position: absolute;
+  right: 24px;
+  top: -8px;
+  font: 500 10px var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--faint);
+}
+.needle {
+  position: absolute;
+  right: 0;
+  top: calc(var(--at, 0) * 100%);
+  width: 40px;
+  border-top: 2px solid var(--accent);
+}
+.needle .lat {
+  position: absolute;
+  right: 0;
+  top: 4px;
+  padding: 2px 5px;
+  font: 500 10px var(--mono);
+  letter-spacing: 0.06em;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* The sheet: a left rail and a right ruler frame the sections. */
+main {
+  margin-left: var(--rail);
+  margin-right: 56px;
+  border-left: 1px solid var(--line-strong);
+  border-right: 1px solid var(--line);
+}
+.sec {
+  border-bottom: 1px solid var(--line-strong);
+}
+.sec-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 14px 40px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+}
+.sec-head span:first-child::first-letter {
+  color: var(--muted);
+}
+
+/* 01: the hero. */
 .hero {
-  padding: 96px 32px 72px;
+  padding: 88px 40px 72px;
+  text-align: center;
 }
 h1,
-h2 {
+.big {
   font-family: var(--display);
   font-stretch: 125%;
   font-weight: 800;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.035em;
   color: var(--ink-strong);
-  margin: 0;
 }
 h1 {
-  max-width: 11ch;
-  font-size: clamp(48px, 8vw, 112px);
-  line-height: 0.95;
+  margin: 0 auto;
+  max-width: 14ch;
+  font-size: clamp(48px, 8.4vw, 124px);
+  line-height: 0.92;
 }
-.hero p {
+h1 em,
+.big em {
+  font-size: 1.08em;
+  letter-spacing: -0.01em;
+}
+.lede {
   max-width: 34em;
-  margin: 32px 0 0;
-  font-size: 20px;
+  margin: 32px auto 0;
+  font-size: 19px;
   color: var(--muted);
 }
 .actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 12px;
-  margin-top: 36px;
+  margin-top: 40px;
 }
 .btn {
   display: inline-flex;
   align-items: center;
+  gap: 10px;
   height: 48px;
-  padding: 0 24px;
+  padding: 0 22px;
   border: 1px solid var(--ink);
+  color: var(--ink);
   text-decoration: none;
-  font-weight: 600;
+  font-weight: 500;
+  transition:
+    background 0.12s,
+    color 0.12s;
 }
-.btn:hover,
+.btn:hover {
+  background: var(--ink);
+  color: var(--bg);
+}
 .btn.solid {
   background: var(--ink);
   color: var(--bg);
@@ -122,33 +262,51 @@ h1 {
   color: var(--on-accent);
 }
 
-/* The canvas. */
+/* 01: the canvas, with glass cards over the globe. */
 .canvas {
   position: relative;
   overflow: hidden;
-  height: clamp(480px, 58vw, 760px);
+  height: clamp(520px, 62vw, 820px);
   background: #0f1113;
+  border-top: 1px solid var(--line-strong);
   color: #f3f2ee;
+}
+.canvas::before {
+  /* The graticule of the canvas, in hairlines. */
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px) 0 0 / 64px 64px,
+    linear-gradient(90deg, rgba(255, 255, 255, 0.04) 1px, transparent 1px) 0 0 / 64px 64px;
 }
 .globe {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: min(880px, 118%);
+  width: min(900px, 118%);
   height: auto;
   transform: translate(-50%, -46%);
+  animation: rise 1.4s cubic-bezier(0.2, 0.7, 0.1, 1) both;
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -40%) scale(0.96);
+  }
 }
 .float {
   position: absolute;
   z-index: 2;
-  font-size: 15px;
+  font-size: 14px;
 }
 .card-title {
   font-weight: 600;
-  margin: 0 12px 6px;
+  font-size: 15px;
+  margin-bottom: 8px;
 }
 .switch {
-  top: 24px;
+  top: 28px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -166,10 +324,13 @@ h1 {
   color: #fff;
 }
 .layers {
-  top: 88px;
-  left: max(24px, calc(50% - 500px));
-  width: 220px;
-  padding: 18px 8px 8px;
+  top: 96px;
+  left: max(24px, calc(50% - 520px));
+  width: 236px;
+  padding: 18px 10px 10px;
+}
+.layers .card-title {
+  padding: 0 10px;
 }
 .layers ul {
   list-style: none;
@@ -177,8 +338,10 @@ h1 {
   padding: 0;
 }
 .layers li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   height: 40px;
-  line-height: 40px;
   padding: 0 12px;
   border-radius: 20px;
 }
@@ -188,9 +351,71 @@ h1 {
 .layers li.off {
   color: rgba(243, 242, 238, 0.45);
 }
+.ico {
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  opacity: 0.85;
+}
+.ico.pt {
+  border-radius: 50%;
+  transform: scale(0.6);
+}
+.ico.line {
+  border-width: 0 0 1.5px 0;
+  transform: rotate(-35deg) translateY(-4px);
+}
+.ico.grid {
+  background:
+    linear-gradient(currentColor, currentColor) center / 100% 1.5px no-repeat,
+    linear-gradient(currentColor, currentColor) center / 1.5px 100% no-repeat;
+}
+.eye {
+  margin-left: auto;
+  width: 14px;
+  height: 9px;
+  border: 1.5px solid currentColor;
+  border-radius: 50% / 60%;
+  opacity: 0.7;
+}
+.off .eye {
+  background: linear-gradient(35deg, transparent 45%, currentColor 46%, currentColor 54%, transparent 55%);
+}
+.brush {
+  right: max(24px, calc(50% - 520px));
+  top: 34%;
+  width: 252px;
+  padding: 18px 20px 20px;
+}
+.brush label {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 12px;
+  font-size: 13px;
+  color: rgba(243, 242, 238, 0.75);
+}
+.brush output {
+  font-family: var(--mono);
+  color: #fff;
+}
+.track {
+  position: relative;
+  height: 26px;
+  margin-top: 6px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.track span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--v) * 100%);
+  border-radius: 13px;
+  background: rgba(243, 242, 238, 0.85);
+}
 .readout {
-  left: max(24px, calc(50% - 500px));
-  bottom: 24px;
+  left: max(24px, calc(50% - 520px));
+  bottom: 28px;
   display: flex;
   align-items: center;
   gap: 18px;
@@ -208,7 +433,9 @@ h1 {
 }
 .scale i {
   position: absolute;
-  inset: 0 0 auto 0;
+  top: 0;
+  left: 0;
+  right: 0;
   height: 4px;
   background: linear-gradient(90deg, #f3f2ee 0 33%, transparent 33% 66%, #f3f2ee 66%);
   border: 1px solid #f3f2ee;
@@ -220,87 +447,297 @@ h1 {
   padding-left: 18px;
   border-left: 1px solid rgba(255, 255, 255, 0.2);
   font: 12px var(--mono);
+  letter-spacing: 0.04em;
 }
 
-/* The features: a list of rows with hard rules. */
-.features {
-  border-top: 1px solid var(--line-strong);
-}
-.feature {
-  display: grid;
-  grid-template-columns: 280px 1fr;
-  gap: 32px;
-  align-items: baseline;
-  padding: 32px;
-  border-bottom: 1px solid var(--line);
-  text-decoration: none;
-}
-.feature:hover {
-  background: var(--raised);
-}
-.feature h2 {
-  font-size: 32px;
-}
-.feature p {
+/* 02: the cells. */
+.big {
   margin: 0;
-  max-width: 36em;
-  color: var(--muted);
-}
-
-/* The iPad. */
-.ipad {
-  display: grid;
-  grid-template-columns: 1fr 1.6fr;
-  gap: 48px;
-  align-items: center;
-  padding: 96px 32px;
-}
-.ipad h2 {
-  font-size: clamp(32px, 4vw, 52px);
+  padding: 72px 40px 64px;
+  max-width: 17ch;
+  font-size: clamp(36px, 5vw, 68px);
   line-height: 1;
 }
-.ipad p {
-  margin: 20px 0 0;
+.cells {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-top: 1px solid var(--line-strong);
+}
+.cell {
+  position: relative;
+  padding: 36px 34px 40px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  transition: background 0.15s;
+}
+.cell:nth-child(3n) {
+  border-right: 0;
+}
+.cell:nth-last-child(-n + 3) {
+  border-bottom: 0;
+}
+.cell:hover {
+  background: var(--raised);
+}
+.cell .num {
+  position: absolute;
+  top: 18px;
+  right: 22px;
+  color: var(--faint);
+  font-size: 11px;
+}
+.cell h3 {
+  margin: 28px 0 12px;
+  font-family: var(--display);
+  font-stretch: 112%;
+  font-weight: 750;
+  font-size: 24px;
+  letter-spacing: -0.015em;
+  color: var(--ink-strong);
+}
+.cell p {
+  margin: 0;
   color: var(--muted);
 }
-.ipad img {
+
+/* 03: the iPad. */
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
+  align-items: stretch;
+}
+.split > div {
+  padding-bottom: 56px;
+  border-right: 1px solid var(--line);
+}
+.split .lede {
+  margin: 0 40px 32px;
+}
+.split .btn {
+  margin-left: 40px;
+}
+.frame {
+  margin: 0;
+  padding: 40px;
+  background: var(--sunken);
+}
+.frame img {
   display: block;
   width: 100%;
   height: auto;
   border-radius: 18px;
   box-shadow:
     0 0 0 10px #0b0b0a,
+    0 0 0 11px var(--line-strong),
     0 30px 60px -20px rgba(0, 0, 0, 0.5);
+}
+
+/* 04: the spec sheet. */
+.spec {
+  margin: 0;
+}
+.spec div {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) 3fr;
+  border-bottom: 1px solid var(--line);
+}
+.spec div:last-child {
+  border-bottom: 0;
+}
+.spec dt {
+  padding: 18px 40px;
+  color: var(--muted);
+  border-right: 1px solid var(--line);
+}
+.spec dd {
+  margin: 0;
+  padding: 15px 32px;
+  font-family: var(--display);
+  font-stretch: 112%;
+  font-weight: 600;
+  font-size: 18px;
+}
+
+/* 05: the index of the docs. */
+.entry {
+  display: grid;
+  grid-template-columns: 80px minmax(180px, 1.2fr) 2fr 48px;
+  align-items: center;
+  gap: 24px;
+  padding: 26px 40px;
+  border-bottom: 1px solid var(--line);
+  text-decoration: none;
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+.entry:last-child {
+  border-bottom: 0;
+}
+.entry .num {
+  color: var(--faint);
+}
+.entry .title {
+  font-family: var(--display);
+  font-stretch: 125%;
+  font-weight: 800;
+  font-size: 30px;
+  letter-spacing: -0.025em;
+}
+.entry .text {
+  color: var(--muted);
+}
+.entry .go {
+  justify-self: end;
+  font-size: 22px;
+  transition: transform 0.15s;
+}
+.entry:hover {
+  background: var(--ink);
+  color: var(--bg);
+}
+.entry:hover .num,
+.entry:hover .text {
+  color: color-mix(in srgb, var(--bg) 70%, transparent);
+}
+.entry:hover .go {
+  transform: translateX(6px);
 }
 
 /* The footer. */
 .foot {
+  margin-left: var(--rail);
+  margin-right: 56px;
+  border-left: 1px solid var(--line-strong);
+  border-right: 1px solid var(--line);
+}
+.foot-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 56px 40px;
+  border-bottom: 1px solid var(--line-strong);
+}
+.foot-cta p {
+  margin: 0;
+  font-family: var(--display);
+  font-stretch: 112%;
+  font-weight: 700;
+  font-size: 28px;
+  letter-spacing: -0.015em;
+}
+.foot-word {
+  padding: 0 24px;
+  font-family: var(--display);
+  font-stretch: 125%;
+  font-weight: 900;
+  font-size: clamp(80px, 26vw, 520px);
+  line-height: 0.8;
+  letter-spacing: -0.05em;
+  color: var(--ink-strong);
+  overflow: hidden;
+  white-space: nowrap;
+  padding-top: 32px;
+}
+.foot-meta {
   display: flex;
   justify-content: space-between;
-  padding: 24px 32px 40px;
+  padding: 18px 40px;
   border-top: 1px solid var(--line-strong);
   color: var(--muted);
-  font-size: 15px;
+  font-size: 11px;
 }
 
-@media (max-width: 800px) {
-  .bar,
-  .hero,
-  .feature,
-  .ipad,
+/* Narrow screens drop the rails and stack the grids. */
+@media (max-width: 960px) {
+  .ruler {
+    display: none;
+  }
+  main,
   .foot {
+    margin: 0;
+    border-left: 0;
+    border-right: 0;
+  }
+  .brand {
+    width: auto;
+  }
+  .cells {
+    grid-template-columns: 1fr 1fr;
+  }
+  .cell:nth-child(n) {
+    border-right: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  .cell:nth-child(2n) {
+    border-right: 0;
+  }
+  .split {
+    grid-template-columns: 1fr;
+  }
+  .split > div {
+    border-right: 0;
+  }
+  .entry {
+    grid-template-columns: 48px 1fr 32px;
+  }
+  .entry .text {
+    display: none;
+  }
+  .brush {
+    display: none;
+  }
+}
+@media (max-width: 640px) {
+  .nav {
+    display: none;
+  }
+  .sec-head,
+  .hero,
+  .big,
+    .spec dt,
+  .entry,
+  .foot-cta,
+  .foot-meta {
     padding-left: 20px;
     padding-right: 20px;
   }
-  .feature,
-  .ipad {
+  .cells {
     grid-template-columns: 1fr;
-    gap: 12px;
   }
-  .ipad {
-    gap: 32px;
+  .cell:nth-child(n) {
+    border-right: 0;
   }
   .layers {
     display: none;
+  }
+  .readout {
+    left: 16px;
+    right: 16px;
+    justify-content: center;
+  }
+  .spec div {
+    grid-template-columns: 1fr;
+  }
+  .spec dt {
+    border-right: 0;
+    padding-bottom: 0;
+  }
+  .spec dd {
+    padding: 8px 20px 18px;
+  }
+  .foot-cta {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .globe {
+    animation: none;
   }
 }
