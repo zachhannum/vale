@@ -36,15 +36,11 @@ em {
 
 /* The mono labels of the spec sheet. */
 .sec-head,
-.kicker,
-.platforms,
-.caption,
 .num,
 .btn,
 .nav a,
 .bar-cta,
 .spec dt,
-.frame figcaption,
 .foot-meta {
   font-family: var(--mono);
   font-size: 12px;
@@ -200,27 +196,11 @@ main {
 .sec-head span:first-child::first-letter {
   color: var(--muted);
 }
-.sec-side {
-  color: var(--faint);
-}
 
 /* 01: the hero. */
 .hero {
   padding: 88px 40px 72px;
   text-align: center;
-}
-.kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  margin: 0 0 28px;
-  color: var(--muted);
-}
-.chip {
-  padding: 4px 7px;
-  background: var(--accent);
-  color: var(--on-accent);
-  letter-spacing: 0.1em;
 }
 h1,
 .big {
@@ -280,11 +260,6 @@ h1 em,
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);
-}
-.platforms {
-  margin: 22px 0 0;
-  color: var(--faint);
-  font-size: 11px;
 }
 
 /* 01: the canvas, with glass cards over the globe. */
@@ -474,18 +449,6 @@ h1 em,
   font: 12px var(--mono);
   letter-spacing: 0.04em;
 }
-.caption {
-  display: flex;
-  gap: 18px;
-  margin: 0;
-  padding: 14px 40px;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 11px;
-}
-.caption span {
-  color: var(--ink);
-}
 
 /* 02: the cells. */
 .big {
@@ -567,13 +530,6 @@ h1 em,
     0 0 0 10px #0b0b0a,
     0 0 0 11px var(--line-strong),
     0 30px 60px -20px rgba(0, 0, 0, 0.5);
-}
-.frame figcaption {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 30px;
-  color: var(--muted);
-  font-size: 11px;
 }
 
 /* 04: the spec sheet. */
@@ -740,16 +696,12 @@ h1 em,
   .sec-head,
   .hero,
   .big,
-  .caption,
-  .spec dt,
+    .spec dt,
   .entry,
   .foot-cta,
   .foot-meta {
     padding-left: 20px;
     padding-right: 20px;
-  }
-  .sec-side {
-    display: none;
   }
   .cells {
     grid-template-columns: 1fr;
