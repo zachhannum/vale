@@ -137,6 +137,8 @@ Basin makes a watershed from a painted area and its rivers, and it adds relief t
 
 The water leaves the area only at an outlet: the ends of the drawn rivers, the coast, and the low places of the side. A worker makes the basin after each stroke with stream-power erosion and creep. Ground below sea level is outside the basin. The change fades out near the edge of the area, and the ground outside the area does not change. The basin is a held stroke, and while it is held, an undo takes back the last stroke and a redo paints it again.
 
+Each step of the erosion carries the sediment down the rivers. Where the load of a cell is more than its transport capacity, the cell keeps a part of the excess (Musgrave, Kolb, and Mace 1989; Mei, Decaudin, and Hu 2007). A slope keeps its part in place. A stream spreads its part flat over its valley floor, up to the fill level of the Deposit mode. Thus the valley floors and the plains below high ground fill.
+
 - Height takes the place of Strength and sets the rise of low ground.
 - Density sets the distance between tributaries. Less rain gives fewer tributaries.
 - River cut sets how deep the drawn rivers cut, toward a concave profile.
@@ -144,6 +146,7 @@ The water leaves the area only at an outlet: the ends of the drawn rivers, the c
 - Erosion sets the gullies of the finer levels, and it is the setting of Uplift.
 - Age goes from young land with sharp crests to old land with round slopes and flat valley floors.
 - Lakes adds lakes behind dams on the streams.
+- Deposition sets the part of the excess sediment that a cell keeps. At 0 percent, the basin only erodes.
 - Seed.
 
 Basin has no Hardness, Flow, or Channel width setting. Equal ground, an equal area, and equal settings give the same basin.
