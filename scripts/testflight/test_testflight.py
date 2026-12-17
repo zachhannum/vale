@@ -136,6 +136,17 @@ class ExternalGroup(unittest.TestCase):
             testflight.external_group(groups)
 
 
+class BetaState(unittest.TestCase):
+    def test_an_approved_build_is_available(self):
+        self.assertEqual(testflight.beta_state(["WAITING_FOR_BETA_REVIEW", "IN_BETA_TESTING"]), "available")
+        self.assertEqual(testflight.beta_state(["BETA_APPROVED"]), "available")
+
+    def test_other_states(self):
+        self.assertEqual(testflight.beta_state(["BETA_REJECTED"]), "rejected")
+        self.assertEqual(testflight.beta_state(["IN_BETA_REVIEW"]), "waiting")
+        self.assertEqual(testflight.beta_state([]), "none")
+
+
 class ReleaseNotes(unittest.TestCase):
     def test_lists_the_changes_and_skips_the_version_commits(self):
         notes = testflight.release_notes("0.3.0", ["Add the frame break (#906)", "Release v0.2.1", "Remove Isotherm (#909)"])

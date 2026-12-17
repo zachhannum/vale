@@ -156,10 +156,26 @@ jobs:
 
       # A second attempt of the run replaces the files of the release.
       - name: Make the release
+        id: release
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
             gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
           else
             gh release create "$TAG" dist/* --verify-tag --title "Vale ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md"
+            echo "new=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # Only the attempt that makes the release posts it. The post of the
+      # TestFlight build waits for Beta App Review, in `testflight-announce.yml`.
+      - name: Post the release to the desktop channel of Discord
+        if: steps.release.outputs.new == 'true'
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_DESKTOP_WEBHOOK }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK" ]; then
+            echo "::notice::The secret DISCORD_DESKTOP_WEBHOOK is not set, so the release is not on Discord."
+            exit 0
+          fi
+          scripts/ci/discord.py post --kind desktop --tag "$TAG" --notes-file "$RUNNER_TEMP/notes.md" \
+            --link "$GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG"

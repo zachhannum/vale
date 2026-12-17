@@ -183,6 +183,8 @@ If CI did not pass on the latest commit of `main`, the workflow stops with no ch
 - A TestFlight build with the release notes as the "What to Test" text. The build goes to the external group, and Apple then does a Beta App Review of it. After Apple approves the build, the public link of the group installs it.
 - A GitHub Release with the release notes, `Vale-macos.dmg`, `Vale-windows.exe`, and `Vale-linux.tar.gz`.
 
+The workflow posts the GitHub Release to the channel `#desktop` of the Discord server. Each hour, the workflow `testflight-announce.yml` asks App Store Connect about the TestFlight build of the latest release. When Apple approves the build, the workflow posts it to the channel `#ios`, and it adds the public link of the external group to the GitHub Release. The secrets `DISCORD_DESKTOP_WEBHOOK` and `DISCORD_IOS_WEBHOOK` hold the webhooks of the two channels, and the variable `TESTFLIGHT_PUBLIC_LINK` holds the public link.
+
 The release notes list the subjects of the commits after the last release. This command prints them:
 
 ```sh

@@ -10,10 +10,11 @@ Usage:
   testflight.py notes --bundle-id ID --version V --build B --sha SHA [--pr N]
                       [--notes-file FILE] [--external [--group NAME]]
   testflight.py expire --bundle-id ID --version V
+  testflight.py beta-state --bundle-id ID --version V [--group NAME]
   testflight.py release-notes --tag vX.Y.Z [--testflight]
 
 `comment` reads GITHUB_REPOSITORY, and `gh` reads GH_TOKEN. `next-build`,
-`notes`, and `expire` read ASC_KEY_PATH, ASC_KEY_ID, and ASC_ISSUER_ID, which
+`notes`, `expire`, and `beta-state` read ASC_KEY_PATH, ASC_KEY_ID, and ASC_ISSUER_ID, which
 describe an App Store Connect API key. For a PR, `notes` reads PR_TITLE and
 PR_BODY. `release-notes` reads the history of the git repository.
 """
@@ -284,11 +285,29 @@ def external_group(groups, name=""):
     return external[0]
 
 
+def beta_state(states):
+    """Returns `available` if testers of the external group can install a build.
+
+    `states` holds the external build state of each build of the version in
+    the group. If no build is available, the result is `rejected` if Apple
+    rejected one, `waiting` if one waits for Apple, or `none`.
+    """
+    states = set(states)
+    if states & {"BETA_APPROVED", "IN_BETA_TESTING"}:
+        return "available"
+    if "BETA_REJECTED" in states:
+        return "rejected"
+    return "waiting" if states else "none"
+
+
+def find_external_group(connect, app, name):
+    query = {"filter[app]": app, "fields[betaGroups]": "name,isInternalGroup", "limit": 200}
+    return external_group(connect.all("/v1/betaGroups", query), name)
+
+
 def add_to_group(connect, app, build_id, name):
     """Adds a build to an external group, and submits it to Beta App Review."""
-    query = {"filter[app]": app, "fields[betaGroups]": "name,isInternalGroup", "limit": 200}
-    groups = connect.all("/v1/betaGroups", query)
-    group = external_group(groups, name)
+    group = find_external_group(connect, app, name)
     name = group["attributes"]["name"]
     body = {"data": [{"type": "betaGroups", "id": group["id"]}]}
     connect.request("POST", f"/v1/builds/{build_id}/relationships/betaGroups", body=body)
@@ -419,6 +438,26 @@ def expire(args):
         print(f"Version {args.version} has no builds to expire.")
 
 
+def beta_state_command(args):
+    """Prints the state of the builds of a version in the external group, and writes it as `state` to GITHUB_OUTPUT."""
+    connect = Connect()
+    app = app_id(connect, args.bundle_id)
+    group = find_external_group(connect, app, args.group)
+    query = {
+        "filter[app]": app,
+        "filter[preReleaseVersion.version]": args.version,
+        "filter[betaGroups]": group["id"],
+        "include": "buildBetaDetail",
+        "fields[buildBetaDetails]": "externalBuildState",
+        "limit": 50,
+    }
+    found = connect.request("GET", "/v1/builds", query)
+    details = [i for i in found.get("included", []) if i["type"] == "buildBetaDetails"]
+    state = beta_state(d["attributes"]["externalBuildState"] for d in details)
+    print(f"Version {args.version} in the group {group['attributes']['name']}: {state}")
+    write_output("state", state)
+
+
 def git(*args):
     result = subprocess.run(["git", *args], text=True, capture_output=True)
     return result.stdout if result.returncode == 0 else None
@@ -474,6 +513,12 @@ def main():
     e.add_argument("--bundle-id", required=True)
     e.add_argument("--version", required=True)
     e.set_defaults(run=expire)
+
+    b = commands.add_parser("beta-state")
+    b.add_argument("--bundle-id", required=True)
+    b.add_argument("--version", required=True)
+    b.add_argument("--group", default="")
+    b.set_defaults(run=beta_state_command)
 
     r = commands.add_parser("release-notes")
     r.add_argument("--tag", required=True)
