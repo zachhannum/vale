@@ -25,7 +25,6 @@ export default defineConfig({
       customCss: [
         './src/styles/fonts.css',
         './src/styles/tokens.css',
-        './src/styles/glass.css',
         './src/styles/theme.css',
       ],
       components: {

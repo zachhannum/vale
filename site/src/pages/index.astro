@@ -1,12 +1,8 @@
 ---
-import { Image } from 'astro:assets';
 import ThemeBoot from '../components/ThemeBoot.astro';
 import ThemeToggle from '../components/ThemeToggle.astro';
-import globe from '../assets/shots/globe.jpg';
-import pad from '../assets/shots/pad.jpg';
 import '../styles/fonts.css';
 import '../styles/tokens.css';
-import '../styles/glass.css';
 import '../styles/landing.css';
 
 const base = import.meta.env.BASE_URL;
@@ -30,7 +26,6 @@ const spec = [
   ['Export', 'GeoTIFF, PNG, RAW, PDF'],
   ['Engine', 'Rust, wgpu, egui'],
   ['License', 'MIT or Apache-2.0'],
-  ['Status', 'Early prototype'],
 ];
 
 const sections = [
@@ -92,7 +87,7 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
             A GIS for <em>fictional</em> worlds.
           </h1>
           <p class="lede">
-            Vale is a map app for desktop and iPad. You paint the terrain and draw the features on a globe, and then you lay out maps on pages. It is an early prototype.
+            Vale is a map app for desktop and iPad. You paint the terrain and draw the features on a globe, and then you lay out maps on pages.
           </p>
           <div class="actions">
             <a class="btn solid" href={docs('start/install')}>
@@ -103,46 +98,13 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
           </div>
         </div>
 
-        <div class="canvas">
-          <Image src={globe} alt="A painted world on the globe of Vale, with mountain belts, seas, and rivers." class="globe" widths={[900, 1400, 1800]} sizes="(max-width: 900px) 120vw, 900px" loading="eager" />
-
-          <div class="glass capsule float switch">
-            <span class="seg on">World</span><span class="seg">Atlas</span>
-          </div>
-
-          <div class="glass float layers">
-            <div class="card-title">Layers</div>
-            <ul>
-              <li><i class="ico line"></i>Coast<span class="eye"></span></li>
-              <li><i class="ico pt"></i>Places<span class="eye"></span></li>
-              <li><i class="ico line"></i>Rivers<span class="eye"></span></li>
-              <li class="sel"><i class="ico grid"></i>Height<span class="eye"></span></li>
-              <li class="off"><i class="ico grid"></i>Temperature<span class="eye"></span></li>
-            </ul>
-          </div>
-
-          <div class="glass float brush">
-            <div class="card-title">Range</div>
-            <label>Height<output>4,200 m</output></label>
-            <div class="track"><span style="--v:.62"></span></div>
-            <label>Spacing<output>18 km</output></label>
-            <div class="track"><span style="--v:.35"></span></div>
-            <label>Erosion<output>60%</output></label>
-            <div class="track"><span style="--v:.6"></span></div>
-          </div>
-
-          <div class="glass capsule float readout">
-            <span class="scale"><i></i><b>0</b><b>1000 km</b></span>
-            <span class="place">41°12′N 112°40′E</span>
-          </div>
-        </div>
       </section>
 
       <section class="sec" id="inside">
         <div class="sec-head">
           <span>02 / Features</span>
         </div>
-        <h2 class="big">What works <em>so far.</em></h2>
+        <h2 class="big">What it <em>does.</em></h2>
         <div class="cells">
           {highlights.map(([title, text], i) => (
             <article class="cell">
@@ -154,27 +116,10 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
         </div>
       </section>
 
-      <section class="sec" id="ipad">
-        <div class="sec-head">
-          <span>03 / iPad</span>
-        </div>
-        <div class="split">
-          <div>
-            <h2 class="big">Built for the <em>iPad.</em></h2>
-            <p class="lede">
-              Apple Pencil paints with pressure, and the controls are sized for touch. The desktop app has the same tools in docks and a side rail.
-            </p>
-            <a class="btn" href={docs('start/the-globe')}>Globe controls <span aria-hidden="true">→</span></a>
-          </div>
-          <figure class="frame">
-            <Image src={pad} alt="The iPad layout of Vale, with the Layers panel open over the globe." widths={[800, 1200, 1800]} sizes="(max-width: 900px) 100vw, 60vw" />
-          </figure>
-        </div>
-      </section>
 
       <section class="sec" id="spec">
         <div class="sec-head">
-          <span>04 / Specs</span>
+          <span>03 / Specs</span>
         </div>
         <dl class="spec">
           {spec.map(([k, v]) => (
@@ -188,7 +133,7 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
 
       <section class="sec" id="docs">
         <div class="sec-head">
-          <span>05 / Docs</span>
+          <span>04 / Docs</span>
         </div>
         <div class="index">
           {sections.map(([title, text, path], i) => (
@@ -216,9 +161,6 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
     </footer>
 
     <script>
-      import { initGlass } from '../scripts/glass';
-      initGlass();
-
       // The ruler at the right edge reads the scroll as a latitude, from
       // 90°N at the top of the page to 90°S at the bottom.
       const needle = document.querySelector<HTMLElement>('.ruler .needle');

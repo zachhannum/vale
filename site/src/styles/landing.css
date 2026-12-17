@@ -1,5 +1,4 @@
-/* The landing page: a sheet of hard rules on paper, with one dark canvas
-   where the glass of the app floats over the globe. */
+/* The landing page: a sheet of hard rules on paper. */
 
 *,
 *::before,
@@ -262,194 +261,6 @@ h1 em,
   color: var(--on-accent);
 }
 
-/* 01: the canvas, with glass cards over the globe. */
-.canvas {
-  position: relative;
-  overflow: hidden;
-  height: clamp(520px, 62vw, 820px);
-  background: #0f1113;
-  border-top: 1px solid var(--line-strong);
-  color: #f3f2ee;
-}
-.canvas::before {
-  /* The graticule of the canvas, in hairlines. */
-  content: '';
-  position: absolute;
-  inset: 0;
-  background:
-    linear-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px) 0 0 / 64px 64px,
-    linear-gradient(90deg, rgba(255, 255, 255, 0.04) 1px, transparent 1px) 0 0 / 64px 64px;
-}
-.globe {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: min(900px, 118%);
-  height: auto;
-  transform: translate(-50%, -46%);
-  animation: rise 1.4s cubic-bezier(0.2, 0.7, 0.1, 1) both;
-}
-@keyframes rise {
-  from {
-    opacity: 0;
-    transform: translate(-50%, -40%) scale(0.96);
-  }
-}
-.float {
-  position: absolute;
-  z-index: 2;
-  font-size: 14px;
-}
-.card-title {
-  font-weight: 600;
-  font-size: 15px;
-  margin-bottom: 8px;
-}
-.switch {
-  top: 28px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  gap: 2px;
-  padding: 5px;
-}
-.seg {
-  padding: 7px 18px;
-  border-radius: 999px;
-  font-weight: 500;
-  color: rgba(243, 242, 238, 0.7);
-}
-.seg.on {
-  background: rgba(255, 255, 255, 0.16);
-  color: #fff;
-}
-.layers {
-  top: 96px;
-  left: max(24px, calc(50% - 520px));
-  width: 236px;
-  padding: 18px 10px 10px;
-}
-.layers .card-title {
-  padding: 0 10px;
-}
-.layers ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.layers li {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  height: 40px;
-  padding: 0 12px;
-  border-radius: 20px;
-}
-.layers li.sel {
-  background: rgba(255, 255, 255, 0.14);
-}
-.layers li.off {
-  color: rgba(243, 242, 238, 0.45);
-}
-.ico {
-  width: 14px;
-  height: 14px;
-  border: 1.5px solid currentColor;
-  opacity: 0.85;
-}
-.ico.pt {
-  border-radius: 50%;
-  transform: scale(0.6);
-}
-.ico.line {
-  border-width: 0 0 1.5px 0;
-  transform: rotate(-35deg) translateY(-4px);
-}
-.ico.grid {
-  background:
-    linear-gradient(currentColor, currentColor) center / 100% 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) center / 1.5px 100% no-repeat;
-}
-.eye {
-  margin-left: auto;
-  width: 14px;
-  height: 9px;
-  border: 1.5px solid currentColor;
-  border-radius: 50% / 60%;
-  opacity: 0.7;
-}
-.off .eye {
-  background: linear-gradient(35deg, transparent 45%, currentColor 46%, currentColor 54%, transparent 55%);
-}
-.brush {
-  right: max(24px, calc(50% - 520px));
-  top: 34%;
-  width: 252px;
-  padding: 18px 20px 20px;
-}
-.brush label {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 12px;
-  font-size: 13px;
-  color: rgba(243, 242, 238, 0.75);
-}
-.brush output {
-  font-family: var(--mono);
-  color: #fff;
-}
-.track {
-  position: relative;
-  height: 26px;
-  margin-top: 6px;
-  border-radius: 13px;
-  background: rgba(255, 255, 255, 0.12);
-  overflow: hidden;
-}
-.track span {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: calc(var(--v) * 100%);
-  border-radius: 13px;
-  background: rgba(243, 242, 238, 0.85);
-}
-.readout {
-  left: max(24px, calc(50% - 520px));
-  bottom: 28px;
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  height: 48px;
-  padding: 0 22px;
-}
-.scale {
-  position: relative;
-  display: flex;
-  justify-content: space-between;
-  width: 110px;
-  padding-top: 10px;
-  font: 10px var(--mono);
-  color: rgba(243, 242, 238, 0.75);
-}
-.scale i {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 4px;
-  background: linear-gradient(90deg, #f3f2ee 0 33%, transparent 33% 66%, #f3f2ee 66%);
-  border: 1px solid #f3f2ee;
-}
-.scale b {
-  font-weight: 400;
-}
-.place {
-  padding-left: 18px;
-  border-left: 1px solid rgba(255, 255, 255, 0.2);
-  font: 12px var(--mono);
-  letter-spacing: 0.04em;
-}
-
 /* 02: the cells. */
 .big {
   margin: 0;
@@ -498,38 +309,6 @@ h1 em,
 .cell p {
   margin: 0;
   color: var(--muted);
-}
-
-/* 03: the iPad. */
-.split {
-  display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
-  align-items: stretch;
-}
-.split > div {
-  padding-bottom: 56px;
-  border-right: 1px solid var(--line);
-}
-.split .lede {
-  margin: 0 40px 32px;
-}
-.split .btn {
-  margin-left: 40px;
-}
-.frame {
-  margin: 0;
-  padding: 40px;
-  background: var(--sunken);
-}
-.frame img {
-  display: block;
-  width: 100%;
-  height: auto;
-  border-radius: 18px;
-  box-shadow:
-    0 0 0 10px #0b0b0a,
-    0 0 0 11px var(--line-strong),
-    0 30px 60px -20px rgba(0, 0, 0, 0.5);
 }
 
 /* 04: the spec sheet. */
@@ -673,19 +452,10 @@ h1 em,
   .cell:nth-child(2n) {
     border-right: 0;
   }
-  .split {
-    grid-template-columns: 1fr;
-  }
-  .split > div {
-    border-right: 0;
-  }
   .entry {
     grid-template-columns: 48px 1fr 32px;
   }
   .entry .text {
-    display: none;
-  }
-  .brush {
     display: none;
   }
 }
@@ -709,14 +479,6 @@ h1 em,
   .cell:nth-child(n) {
     border-right: 0;
   }
-  .layers {
-    display: none;
-  }
-  .readout {
-    left: 16px;
-    right: 16px;
-    justify-content: center;
-  }
   .spec div {
     grid-template-columns: 1fr;
   }
@@ -736,8 +498,5 @@ h1 em,
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
-  }
-  .globe {
-    animation: none;
   }
 }
