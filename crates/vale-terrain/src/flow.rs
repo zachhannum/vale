@@ -8,9 +8,9 @@
 //! A window is a square of small cells on a part of the sphere. It gives the
 //! same things at the scale of a near view.
 
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
-use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, SQRT_2};
 use std::sync::LazyLock;
 
 use crate::channel::{ChannelCurve, ChannelLines, FJORD_STRAIGHT, plain_factor};
@@ -89,6 +89,9 @@ pub(crate) const STEPS: [(i64, i64); 8] = [
     (1, -1),
     (-1, -1),
 ];
+
+/// The distance to each neighbor of `STEPS`, in cells.
+pub(crate) const RUNS: [f64; 8] = [1.0, 1.0, 1.0, 1.0, SQRT_2, SQRT_2, SQRT_2, SQRT_2];
 
 /// The level of sea level at the default elevation range.
 #[cfg(test)]
@@ -281,8 +284,13 @@ pub(crate) trait Grid {
     /// The 8 neighbors of a cell, in the order of `STEPS`. A neighbor past
     /// the end of the grid is `NONE`.
     fn neighbors(&self, i: usize) -> [u32; 8];
+    /// A fixed number for a cell. A cell has one key in each grid that
+    /// holds it.
+    fn key(&self, i: usize) -> u32;
     /// A fixed number from 0 to 1 for neighbor `k` of cell `i`.
-    fn scatter(&self, i: usize, k: usize) -> f64;
+    fn scatter(&self, i: usize, k: usize) -> f64 {
+        scatter(self.key(i) as usize, k)
+    }
     /// The solid angle of a cell, in steradians.
     fn solid_angle(&self, i: usize) -> f64;
 }
@@ -298,8 +306,8 @@ impl Grid for CubeGrid {
         neighbors(self.m, i)
     }
 
-    fn scatter(&self, i: usize, k: usize) -> f64 {
-        scatter(i, k)
+    fn key(&self, i: usize) -> u32 {
+        i as u32
     }
 
     fn solid_angle(&self, i: usize) -> f64 {
@@ -1632,15 +1640,13 @@ impl Grid for Window {
         })
     }
 
-    /// The key is the place of the cell on the face, so a cell has one
-    /// pattern in each window that holds it.
-    fn scatter(&self, i: usize, k: usize) -> f64 {
+    /// The key comes from the place of the cell on the face.
+    fn key(&self, i: usize) -> u32 {
         let cell = self.cell as i64;
         let x = self.x0.div_euclid(cell) + (i % self.cells) as i64;
         let y = self.y0.div_euclid(cell) + (i / self.cells) as i64;
         let grid = (self.face as u32) << 8 | self.cell.trailing_zeros();
-        let key = mix(mix(mix(grid) ^ x as u32) ^ y as u32);
-        scatter(key as usize, k)
+        mix(mix(mix(grid) ^ x as u32) ^ y as u32)
     }
 
     fn solid_angle(&self, i: usize) -> f64 {
@@ -1999,6 +2005,380 @@ pub fn window_channels(heights: &WindowHeights, global: &FlowMap, world_km: f64)
     WindowFlow::new(heights, Some(global)).channels(world_km)
 }
 
+/// A cell in the heap of a flood: a level, the number of cells that went
+/// in before it, and the cell. The heap gives the lowest level first, and of
+/// two cells at one level, the cell that went in first.
+#[derive(PartialEq)]
+pub(crate) struct Low(pub(crate) f64, pub(crate) u32, pub(crate) usize);
+
+impl Eq for Low {}
+
+impl Ord for Low {
+    fn cmp(&self, other: &Low) -> Ordering {
+        other.0.total_cmp(&self.0).then(other.1.cmp(&self.1))
+    }
+}
+
+impl PartialOrd for Low {
+    fn partial_cmp(&self, other: &Low) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// The exponent of the slope in the spread of hillslope water (Freeman
+/// 1991).
+const SPREAD: f64 = 1.1;
+
+/// The contour length to a side neighbor and to a diagonal neighbor, in
+/// cells (Quinn et al. 1991).
+const CONTOUR: [f64; 2] = [0.5, 0.354];
+
+/// The 8 facets of D-infinity: a side neighbor and a diagonal neighbor next
+/// to it, as places in `STEPS`.
+const FACETS: [(usize, usize); 8] = [
+    (0, 4),
+    (0, 6),
+    (1, 5),
+    (1, 7),
+    (2, 4),
+    (2, 5),
+    (3, 6),
+    (3, 7),
+];
+
+/// A part of the water of a cell that goes to one receiver.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Link {
+    /// The receiver, or `OUT`.
+    pub(crate) to: u32,
+    /// The part of the water. The parts of a cell sum to 1.
+    pub(crate) weight: f64,
+    /// The distance to the receiver, in cells.
+    pub(crate) run: f64,
+}
+
+/// The flow of the water over the inside cells of a grid.
+///
+/// The route fills the pits with a Priority-Flood from the seeds, with a
+/// small step up in each pit (Barnes, Lehman, and Mulla 2014). Water on a
+/// hillslope spreads to all lower neighbors (Freeman 1991), with the
+/// contour lengths of Quinn et al. (1991). Water in a channel goes to one
+/// neighbor, in the D-infinity direction of Tarboton (1997).
+pub(crate) struct Routing {
+    /// The routed cells, each after its receivers: the seeds from the
+    /// ends up, then the other cells from the lowest filled level up.
+    pub(crate) order: Vec<u32>,
+    /// The level of each cell with its pits filled. It goes up strictly
+    /// from the seeds along the flood.
+    pub(crate) filled: Vec<f64>,
+    /// The water that each cell drains, its own water included.
+    pub(crate) water: Vec<f64>,
+    /// The cells with one receiver: the seeds and the cells with channel
+    /// water or more.
+    pub(crate) channel: Vec<bool>,
+    /// The place of each cell in `order`, or `NONE` for a cell that the
+    /// flood does not reach.
+    pub(crate) rank: Vec<u32>,
+    /// The cell from which the flood reached each cell. For a seed, its
+    /// fixed receiver.
+    parent: Vec<u32>,
+    /// The number of seeds. They are first in `order`.
+    pub(crate) rivers: usize,
+    /// The first link of each cell and the number of its links.
+    span: Vec<(u32, u8)>,
+    pub(crate) links: Vec<Link>,
+    heap: BinaryHeap<Low>,
+    /// A factor of the channel water of each cell, or empty for 1.
+    pub(crate) channel_scale: Vec<f64>,
+}
+
+impl Routing {
+    pub(crate) fn new(count: usize) -> Routing {
+        Routing {
+            order: Vec::with_capacity(count),
+            filled: vec![0.0; count],
+            water: vec![0.0; count],
+            channel: vec![false; count],
+            rank: vec![NONE; count],
+            parent: vec![NONE; count],
+            rivers: 0,
+            span: vec![(0, 0); count],
+            links: Vec::with_capacity(count * 2),
+            heap: BinaryHeap::with_capacity(count),
+            channel_scale: Vec::new(),
+        }
+    }
+
+    /// The receivers of a cell. A cell that the flood does not reach has
+    /// none.
+    pub(crate) fn links(&self, i: usize) -> &[Link] {
+        let (first, count) = self.span[i];
+        &self.links[first as usize..first as usize + count as usize]
+    }
+
+    /// The receiver with the largest part of the water of a cell.
+    pub(crate) fn primary(&self, i: usize) -> Option<u32> {
+        let links = self.links(i);
+        let best = links.iter().max_by(|a, b| a.weight.total_cmp(&b.weight));
+        best.map(|link| link.to)
+    }
+
+    pub(crate) fn is_routed(&self, i: usize) -> bool {
+        self.rank[i] != NONE
+    }
+
+    /// A seed: a cell with a fixed level.
+    pub(crate) fn is_river(&self, i: usize) -> bool {
+        (self.rank[i] as usize) < self.rivers
+    }
+
+    /// Routes the water of the cells of `inside` over `levels`. Each seed is
+    /// a cell and its fixed receiver: `OUT`, a cell outside `inside`, or
+    /// another seed. Of two seeds of one cell, the first counts. `water` is
+    /// the water of each cell, and a cell with `channel_water` or more
+    /// drained water is a channel. `seed` turns the channels to one side or
+    /// the other.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn route(
+        &mut self,
+        grid: &impl Grid,
+        inside: &[bool],
+        seeds: &[(usize, u32)],
+        levels: &[f64],
+        water: &[f64],
+        channel_water: f64,
+        seed: u32,
+    ) {
+        self.flood(grid, inside, seeds, levels);
+        self.accumulate(grid, water, channel_water, seed);
+    }
+
+    fn flood(&mut self, grid: &impl Grid, inside: &[bool], seeds: &[(usize, u32)], levels: &[f64]) {
+        self.order.clear();
+        self.rank.fill(NONE);
+        self.parent.fill(NONE);
+        self.filled.copy_from_slice(levels);
+        for &(c, to) in seeds {
+            if self.parent[c] == NONE {
+                self.parent[c] = to;
+                self.order.push(c as u32);
+            }
+        }
+        self.rivers = self.order.len();
+        // The seeds go in order of their count of steps to `OUT`, so each
+        // one is after its receiver. `rank` holds the counts for now.
+        let mut path = Vec::new();
+        for k in 0..self.rivers {
+            let mut c = self.order[k] as usize;
+            let mut steps = loop {
+                if self.rank[c] != NONE {
+                    break self.rank[c] + 1;
+                }
+                path.push(c);
+                match self.parent[c] {
+                    OUT | NONE => break 0,
+                    _ if path.len() > self.rivers => break 0,
+                    next if self.parent[next as usize] == NONE => break 0,
+                    next => c = next as usize,
+                }
+            };
+            for &c in path.iter().rev() {
+                if self.rank[c] == NONE {
+                    self.rank[c] = steps;
+                    steps += 1;
+                }
+            }
+            path.clear();
+        }
+        let rank = &self.rank;
+        self.order.sort_by_key(|&c| rank[c as usize]);
+        self.rank.fill(NONE);
+        let mut pushes = 0;
+        for (k, &c) in self.order.iter().enumerate() {
+            self.rank[c as usize] = k as u32;
+            self.heap.push(Low(levels[c as usize], pushes, c as usize));
+            pushes += 1;
+        }
+        while let Some(Low(level, _, i)) = self.heap.pop() {
+            if self.rank[i] == NONE {
+                self.rank[i] = self.order.len() as u32;
+                self.order.push(i as u32);
+            }
+            for j in grid.neighbors(i) {
+                let j = j as usize;
+                if j == NONE as usize || !inside[j] || self.parent[j] != NONE {
+                    continue;
+                }
+                self.parent[j] = i as u32;
+                self.filled[j] = if levels[j] > level {
+                    levels[j]
+                } else {
+                    level.next_up()
+                };
+                self.heap.push(Low(self.filled[j], pushes, j));
+                pushes += 1;
+            }
+        }
+    }
+
+    fn accumulate(&mut self, grid: &impl Grid, water: &[f64], channel_water: f64, seed: u32) {
+        self.links.clear();
+        self.water.fill(0.0);
+        self.channel.fill(false);
+        self.span.fill((0, 0));
+        for &i in &self.order {
+            self.water[i as usize] = water[i as usize];
+        }
+        for k in (0..self.order.len()).rev() {
+            let i = self.order[k] as usize;
+            let first = self.links.len();
+            let a = self.water[i];
+            if k < self.rivers {
+                let to = self.parent[i];
+                let run = run_to(grid, i, to);
+                self.links.push(Link {
+                    to,
+                    weight: 1.0,
+                    run,
+                });
+                self.channel[i] = true;
+            } else if a
+                >= self
+                    .channel_scale
+                    .get(i)
+                    .map_or(channel_water, |s| channel_water * s)
+            {
+                let (to, run) = self.channel_receiver(grid, i, seed);
+                self.links.push(Link {
+                    to,
+                    weight: 1.0,
+                    run,
+                });
+                self.channel[i] = true;
+            } else {
+                self.spread(grid, i);
+            }
+            let count = self.links.len() - first;
+            self.span[i] = (first as u32, count as u8);
+            for link in &self.links[first..] {
+                if link.to != OUT {
+                    self.water[link.to as usize] += a * link.weight;
+                }
+            }
+        }
+    }
+
+    /// A neighbor that the flood took before cell `i` and that is lower on
+    /// the filled levels.
+    fn is_below(&self, i: usize, j: u32) -> bool {
+        j != NONE
+            && self.rank[j as usize] < self.rank[i]
+            && self.filled[j as usize] < self.filled[i]
+    }
+
+    /// The one receiver of a channel cell and the run to it: the side or
+    /// the diagonal neighbor of the steepest D-infinity facet, by the angle
+    /// of the flow in the facet and a fixed number of the cell.
+    fn channel_receiver(&self, grid: &impl Grid, i: usize, seed: u32) -> (u32, f64) {
+        let near = grid.neighbors(i);
+        let e0 = self.filled[i];
+        let mut best: Option<(f64, usize)> = None;
+        for (s, d) in FACETS {
+            let (js, jd) = (near[s], near[d]);
+            // Next to a cube corner, the two cells of a facet can be one.
+            if js == NONE || jd == NONE || js == jd {
+                continue;
+            }
+            if !self.is_routed(js as usize) || !self.is_routed(jd as usize) {
+                continue;
+            }
+            let (e1, e2) = (self.filled[js as usize], self.filled[jd as usize]);
+            let (s1, s2) = (e0 - e1, e1 - e2);
+            let angle = s2.atan2(s1);
+            let (angle, slope) = if angle < 0.0 {
+                (0.0, s1)
+            } else if angle > FRAC_PI_4 {
+                (FRAC_PI_4, (e0 - e2) / SQRT_2)
+            } else {
+                (angle, s1.hypot(s2))
+            };
+            if slope > 0.0 && best.is_none_or(|(b, _)| slope > b) {
+                let pick = if angle / FRAC_PI_4 > unit(grid.key(i), seed) {
+                    d
+                } else {
+                    s
+                };
+                best = Some((slope, pick));
+            }
+        }
+        if let Some((_, k)) = best
+            && self.is_below(i, near[k])
+        {
+            return (near[k], RUNS[k]);
+        }
+        let mut steepest: Option<(f64, usize)> = None;
+        for (k, &j) in near.iter().enumerate() {
+            if !self.is_below(i, j) {
+                continue;
+            }
+            let slope = (e0 - self.filled[j as usize]) / RUNS[k];
+            if steepest.is_none_or(|(b, _)| slope > b) {
+                steepest = Some((slope, k));
+            }
+        }
+        match steepest {
+            Some((_, k)) => (near[k], RUNS[k]),
+            None => (self.parent[i], run_to(grid, i, self.parent[i])),
+        }
+    }
+
+    /// Spreads the water of a hillslope cell over its lower neighbors, by
+    /// the slope to the power `SPREAD` times the contour length.
+    fn spread(&mut self, grid: &impl Grid, i: usize) {
+        let first = self.links.len();
+        let mut total = 0.0;
+        for (k, &j) in grid.neighbors(i).iter().enumerate() {
+            if !self.is_below(i, j) {
+                continue;
+            }
+            let (run, contour) = (RUNS[k], CONTOUR[k / 4]);
+            let weight = ((self.filled[i] - self.filled[j as usize]) / run).powf(SPREAD) * contour;
+            total += weight;
+            // Next to a cube corner, one cell can be two neighbors.
+            match self.links[first..].iter_mut().find(|l| l.to == j) {
+                Some(link) => link.weight += weight,
+                None => self.links.push(Link { to: j, weight, run }),
+            }
+        }
+        if total > 0.0 {
+            self.links[first..]
+                .iter_mut()
+                .for_each(|l| l.weight /= total);
+        } else {
+            self.links.truncate(first);
+            let to = self.parent[i];
+            self.links.push(Link {
+                to,
+                weight: 1.0,
+                run: run_to(grid, i, to),
+            });
+        }
+    }
+}
+
+/// The distance from cell `i` to receiver `to`, in cells: the run to the
+/// neighbor, or 1 for `OUT` or a cell that is not a neighbor.
+fn run_to(grid: &impl Grid, i: usize, to: u32) -> f64 {
+    let near = grid.neighbors(i);
+    let k = (to != OUT).then(|| near.iter().position(|&j| j == to));
+    k.flatten().map_or(1.0, |k| RUNS[k])
+}
+
+/// A fixed number from 0 to less than 1 for a key and a seed.
+pub(crate) fn unit(key: u32, seed: u32) -> f64 {
+    f64::from(mix(mix(seed) ^ key)) / 4_294_967_296.0
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -2008,6 +2388,133 @@ pub(crate) mod tests {
     pub(crate) const WORLD_KM: f64 = 6371.0;
 
     pub(crate) const OCEAN: f64 = -1000.0;
+
+    /// The cube grid of `m` cells a side, with `lumpy` levels. The land
+    /// cells are inside, and each sea cell next to land is a seed that
+    /// drains out.
+    fn lumpy_route(m: usize, channel_water: f64) -> (Vec<bool>, Vec<(usize, u32)>, Routing) {
+        let grid = CubeGrid {
+            m,
+            solid: solid_angles(m),
+        };
+        let count = 6 * m * m;
+        let levels: Vec<f64> = (0..count)
+            .map(|i| f64::from(lumpy(index_dir(m, i))))
+            .collect();
+        let inside: Vec<bool> = (0..count).map(|i| levels[i] >= f64::from(sea())).collect();
+        let seeds: Vec<(usize, u32)> = (0..count)
+            .filter(|&i| !inside[i])
+            .filter(|&i| grid.neighbors(i).iter().any(|&j| inside[j as usize]))
+            .map(|i| (i, OUT))
+            .collect();
+        let mut routing = Routing::new(count);
+        let water = vec![1.0; count];
+        routing.route(&grid, &inside, &seeds, &levels, &water, channel_water, 5);
+        (inside, seeds, routing)
+    }
+
+    #[test]
+    fn the_routing_on_the_cube_grid_drains_each_land_cell() {
+        let (inside, seeds, routing) = lumpy_route(32, 8.0);
+        let lands = inside.iter().filter(|&&land| land).count();
+        assert!(lands > 0 && lands < inside.len());
+        for i in (0..inside.len()).filter(|&i| inside[i]) {
+            assert!(routing.is_routed(i), "cell {i} is routed");
+            let links = routing.links(i);
+            let sum: f64 = links.iter().map(|l| l.weight).sum();
+            assert!((sum - 1.0).abs() < 1e-12, "the parts sum to 1");
+            for link in links {
+                let j = link.to as usize;
+                assert!(link.to != OUT && j != i);
+                assert!(routing.rank[j] < routing.rank[i], "no cycles");
+            }
+        }
+        // All the water reaches the seeds.
+        let out: f64 = seeds.iter().map(|&(s, _)| routing.water[s]).sum();
+        let want = (lands + seeds.len()) as f64;
+        assert!((out - want).abs() < 1e-9 * want, "{out} {want}");
+    }
+
+    #[test]
+    fn the_routing_crosses_face_edges_and_corners() {
+        // Ground that rises away from a sink at a cube corner. Each cell
+        // drains to the sink, over the edges and the corners of the faces.
+        let m = 16;
+        let grid = CubeGrid {
+            m,
+            solid: solid_angles(m),
+        };
+        let count = 6 * m * m;
+        let corner = normalize([1.0, 1.0, 1.0]);
+        let (face, x, y) = cell_at(m, corner);
+        let sink = (face * m + y) * m + x;
+        let levels: Vec<f64> = (0..count).map(|i| angle(index_dir(m, i), corner)).collect();
+        let inside: Vec<bool> = (0..count).map(|i| i != sink).collect();
+        let mut routing = Routing::new(count);
+        let water = vec![1.0; count];
+        for channel_water in [4.0, f64::MAX] {
+            routing.route(
+                &grid,
+                &inside,
+                &[(sink, OUT)],
+                &levels,
+                &water,
+                channel_water,
+                5,
+            );
+            assert!((routing.water[sink] - count as f64).abs() < 1e-9 * count as f64);
+            let mut crossings = 0;
+            for i in (0..count).filter(|&i| i != sink) {
+                let links = routing.links(i);
+                assert!(!links.is_empty(), "cell {i} is routed");
+                for (k, link) in links.iter().enumerate() {
+                    assert!(link.to as usize != i);
+                    assert!(
+                        links[..k].iter().all(|l| l.to != link.to),
+                        "one link a cell"
+                    );
+                    if split(m, link.to as usize).0 != split(m, i).0 {
+                        crossings += 1;
+                    }
+                }
+            }
+            assert!(crossings > 0);
+            // Each corner cell of each face drains.
+            for face in 0..6 {
+                for (x, y) in [(0, 0), (m - 1, 0), (0, m - 1), (m - 1, m - 1)] {
+                    let i = (face * m + y) * m + x;
+                    if i != sink {
+                        assert!(routing.primary(i).is_some(), "corner cell {i}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_channel_cell_has_one_receiver_on_the_cube_grid() {
+        let channel_water = 8.0;
+        let (inside, _, routing) = lumpy_route(32, channel_water);
+        let grid = CubeGrid {
+            m: 32,
+            solid: solid_angles(32),
+        };
+        let (mut channels, mut spread) = (0, 0);
+        for i in (0..inside.len()).filter(|&i| inside[i]) {
+            let links = routing.links(i);
+            if routing.water[i] >= channel_water {
+                assert!(routing.channel[i]);
+                assert_eq!(links.len(), 1, "cell {i} is a channel");
+                let k = grid.neighbors(i).iter().position(|&j| j == links[0].to);
+                assert_eq!(links[0].run, RUNS[k.expect("a neighbor")]);
+                channels += 1;
+            }
+            if links.len() > 1 {
+                spread += 1;
+            }
+        }
+        assert!(channels > 0 && spread > 0, "{channels} {spread}");
+    }
 
     #[test]
     fn window_heights_read_each_texel_as_get_does() {

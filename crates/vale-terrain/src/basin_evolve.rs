@@ -1,47 +1,18 @@
 //! The landscape evolution of the basin brush.
 //!
-//! `route` sends the water of each cell of an area to the rivers of the
-//! area, and `evolve` changes the cells with uplift, stream-power erosion,
-//! deposition, and hillslope diffusion: dh/dt = U − K·A^m·S + D∇²h, with
-//! n = 1.
+//! `Area::route` sends the water of each cell of an area to the rivers of
+//! the area, and `evolve` changes the cells with uplift, stream-power
+//! erosion, deposition, and hillslope diffusion: dh/dt = U − K·A^m·S +
+//! D∇²h, with n = 1.
 //!
-//! The route fills the pits with a Priority-Flood from the rivers, with a
-//! small step up in each pit (Barnes, Lehman, and Mulla 2014). Water on a
-//! hillslope spreads to all lower neighbors (Freeman 1991), with the
-//! contour lengths of Quinn et al. (1991). Water in a channel goes to one
-//! neighbor, in the D-infinity direction of Tarboton (1997). The erosion is
-//! the implicit step of Braun and Willett (2013), with the weights of the
-//! receivers. The sediment of each step goes down the receivers, and a
-//! cell with more sediment than its transport capacity keeps a small part
-//! of the excess (Musgrave, Kolb, and Mace 1989; Mei, Decaudin, and Hu
-//! 2007).
+//! The erosion is the implicit step of Braun and Willett (2013), with the
+//! weights of the receivers. The sediment of each step goes down the
+//! receivers, and a cell with more sediment than its transport capacity
+//! keeps a small part of the excess (Musgrave, Kolb, and Mace 1989; Mei,
+//! Decaudin, and Hu 2007).
 
-use std::collections::BinaryHeap;
-use std::f64::consts::{FRAC_PI_4, SQRT_2};
-
-use crate::basin::{AREA_EXPONENT, Low};
-use crate::flow::{Grid, NONE, OUT, SIDES, Window, mix, valley_reach};
-
-/// The exponent of the slope in the spread of hillslope water (Freeman
-/// 1991).
-const SPREAD: f64 = 1.1;
-
-/// The contour length to a side neighbor and to a diagonal neighbor, in
-/// cells (Quinn et al. 1991).
-const CONTOUR: [f64; 2] = [0.5, 0.354];
-
-/// The 8 facets of D-infinity: a side neighbor and a diagonal neighbor next
-/// to it, as places in `STEPS`.
-const FACETS: [(usize, usize); 8] = [
-    (0, 4),
-    (0, 6),
-    (1, 5),
-    (1, 7),
-    (2, 4),
-    (2, 5),
-    (3, 6),
-    (3, 7),
-];
+use crate::basin::AREA_EXPONENT;
+use crate::flow::{Grid, NONE, OUT, Routing, SIDES, Window, valley_reach};
 
 /// A cell is in a lake if the filled level is above its level by more than
 /// this part of the relief.
@@ -61,337 +32,56 @@ pub(crate) struct Area<'a> {
     pub(crate) outlets: &'a [usize],
 }
 
-/// A part of the water of a cell that goes to one receiver.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Link {
-    /// The receiver, or `OUT`.
-    pub(crate) to: u32,
-    /// The part of the water. The parts of a cell sum to 1.
-    pub(crate) weight: f64,
-    /// The distance to the receiver, in cells.
-    pub(crate) run: f64,
-}
-
-/// The flow of the water over an area.
-pub(crate) struct Routing {
-    /// The routed cells, each after its receivers: the river cells from the
-    /// ends up, then the other cells from the lowest filled level up.
-    pub(crate) order: Vec<u32>,
-    /// The level of each cell with its pits filled. It goes up strictly
-    /// from the rivers along the flood.
-    pub(crate) filled: Vec<f64>,
-    /// The water that each cell drains, its own water included.
-    pub(crate) water: Vec<f64>,
-    /// The cells with one receiver: the river cells and the cells with
-    /// channel water or more.
-    pub(crate) channel: Vec<bool>,
-    /// The place of each cell in `order`, or `NONE` for a cell that the
-    /// flood does not reach.
-    rank: Vec<u32>,
-    /// The cell from which the flood reached each cell. For a river cell, its
-    /// fixed receiver.
-    parent: Vec<u32>,
-    /// The number of river and outlet cells. They are first in `order`.
-    rivers: usize,
-    /// The first link of each cell and the number of its links.
-    span: Vec<(u32, u8)>,
-    links: Vec<Link>,
-    heap: BinaryHeap<Low>,
-    /// A factor of the channel water of each cell, or empty for 1.
-    pub(crate) channel_scale: Vec<f64>,
-}
-
-impl Routing {
-    pub(crate) fn new(count: usize) -> Routing {
-        Routing {
-            order: Vec::with_capacity(count),
-            filled: vec![0.0; count],
-            water: vec![0.0; count],
-            channel: vec![false; count],
-            rank: vec![NONE; count],
-            parent: vec![NONE; count],
-            rivers: 0,
-            span: vec![(0, 0); count],
-            links: Vec::with_capacity(count * 2),
-            heap: BinaryHeap::with_capacity(count),
-            channel_scale: Vec::new(),
+impl Area<'_> {
+    /// The seeds of a route: the chain cells, and then the outlets with
+    /// `OUT`.
+    pub(crate) fn seeds(&self) -> Vec<(usize, u32)> {
+        let mut seeds = Vec::new();
+        for (chain, &end) in self.chains.iter().zip(self.ends) {
+            for (k, &c) in chain.iter().enumerate() {
+                seeds.push((c, chain.get(k + 1).map_or(end, |&next| next as u32)));
+            }
         }
+        seeds.extend(self.outlets.iter().map(|&c| (c, OUT)));
+        seeds
     }
 
-    /// The receivers of a cell. A cell that the flood does not reach has
-    /// none.
-    pub(crate) fn links(&self, i: usize) -> &[Link] {
-        let (first, count) = self.span[i];
-        &self.links[first as usize..first as usize + count as usize]
-    }
-
-    /// The receiver with the largest part of the water of a cell.
-    pub(crate) fn primary(&self, i: usize) -> Option<u32> {
-        let links = self.links(i);
-        let best = links.iter().max_by(|a, b| a.weight.total_cmp(&b.weight));
-        best.map(|link| link.to)
-    }
-
-    pub(crate) fn is_routed(&self, i: usize) -> bool {
-        self.rank[i] != NONE
-    }
-
-    /// A river or outlet cell: a cell with a fixed level.
-    pub(crate) fn is_river(&self, i: usize) -> bool {
-        (self.rank[i] as usize) < self.rivers
-    }
-
-    /// Routes the water of the area over `levels`. `water` is the water of
-    /// each cell, and a cell with `channel_water` or more drained water is a
-    /// channel. `seed` turns the channels to one side or the other.
+    /// Routes the water of the area over `levels`, as `Routing::route`
+    /// does.
     pub(crate) fn route(
-        &mut self,
-        area: &Area,
+        &self,
+        routing: &mut Routing,
         levels: &[f64],
         water: &[f64],
         channel_water: f64,
         seed: u32,
     ) {
-        self.flood(area, levels);
-        self.accumulate(area, water, channel_water, seed);
-    }
-
-    fn flood(&mut self, area: &Area, levels: &[f64]) {
-        self.order.clear();
-        self.rank.fill(NONE);
-        self.parent.fill(NONE);
-        self.filled.copy_from_slice(levels);
-        for (chain, &end) in area.chains.iter().zip(area.ends) {
-            for (k, &c) in chain.iter().enumerate() {
-                if self.parent[c] == NONE {
-                    self.parent[c] = chain.get(k + 1).map_or(end, |&next| next as u32);
-                    self.order.push(c as u32);
-                }
-            }
-        }
-        for &c in area.outlets {
-            if self.parent[c] == NONE {
-                self.parent[c] = OUT;
-                self.order.push(c as u32);
-            }
-        }
-        self.rivers = self.order.len();
-        // The river cells go in order of their count of steps to `OUT`, so
-        // each one is after its receiver. `rank` holds the counts for now.
-        let mut path = Vec::new();
-        for k in 0..self.rivers {
-            let mut c = self.order[k] as usize;
-            let mut steps = loop {
-                if self.rank[c] != NONE {
-                    break self.rank[c] + 1;
-                }
-                path.push(c);
-                match self.parent[c] {
-                    OUT | NONE => break 0,
-                    _ if path.len() > self.rivers => break 0,
-                    next if self.parent[next as usize] == NONE => break 0,
-                    next => c = next as usize,
-                }
-            };
-            for &c in path.iter().rev() {
-                if self.rank[c] == NONE {
-                    self.rank[c] = steps;
-                    steps += 1;
-                }
-            }
-            path.clear();
-        }
-        let rank = &self.rank;
-        self.order.sort_by_key(|&c| rank[c as usize]);
-        self.rank.fill(NONE);
-        let mut pushes = 0;
-        for (k, &c) in self.order.iter().enumerate() {
-            self.rank[c as usize] = k as u32;
-            self.heap.push(Low(levels[c as usize], pushes, c as usize));
-            pushes += 1;
-        }
-        while let Some(Low(level, _, i)) = self.heap.pop() {
-            if self.rank[i] == NONE {
-                self.rank[i] = self.order.len() as u32;
-                self.order.push(i as u32);
-            }
-            for j in area.window.neighbors(i) {
-                let j = j as usize;
-                if j == NONE as usize || !area.inside[j] || self.parent[j] != NONE {
-                    continue;
-                }
-                self.parent[j] = i as u32;
-                self.filled[j] = if levels[j] > level {
-                    levels[j]
-                } else {
-                    level.next_up()
-                };
-                self.heap.push(Low(self.filled[j], pushes, j));
-                pushes += 1;
-            }
-        }
-    }
-
-    fn accumulate(&mut self, area: &Area, water: &[f64], channel_water: f64, seed: u32) {
-        self.links.clear();
-        self.water.fill(0.0);
-        self.channel.fill(false);
-        self.span.fill((0, 0));
-        for &i in &self.order {
-            self.water[i as usize] = water[i as usize];
-        }
-        let side = area.window.cells;
-        for k in (0..self.order.len()).rev() {
-            let i = self.order[k] as usize;
-            let first = self.links.len();
-            let a = self.water[i];
-            if k < self.rivers {
-                let to = self.parent[i];
-                let run = if to == OUT {
-                    1.0
-                } else {
-                    run(side, i, to as usize)
-                };
-                self.links.push(Link {
-                    to,
-                    weight: 1.0,
-                    run,
-                });
-                self.channel[i] = true;
-            } else if a
-                >= self
-                    .channel_scale
-                    .get(i)
-                    .map_or(channel_water, |s| channel_water * s)
-            {
-                let to = self.channel_receiver(area.window, i, seed);
-                let run = run(side, i, to);
-                self.links.push(Link {
-                    to: to as u32,
-                    weight: 1.0,
-                    run,
-                });
-                self.channel[i] = true;
-            } else {
-                self.spread(area.window, i);
-            }
-            let count = self.links.len() - first;
-            self.span[i] = (first as u32, count as u8);
-            for link in &self.links[first..] {
-                if link.to != OUT {
-                    self.water[link.to as usize] += a * link.weight;
-                }
-            }
-        }
-    }
-
-    /// A neighbor that the flood took before cell `i` and that is lower on
-    /// the filled levels.
-    fn is_below(&self, i: usize, j: u32) -> bool {
-        j != NONE
-            && self.rank[j as usize] < self.rank[i]
-            && self.filled[j as usize] < self.filled[i]
-    }
-
-    /// The one receiver of a channel cell: the side or the diagonal
-    /// neighbor of the steepest D-infinity facet, by the angle of the flow
-    /// in the facet and a fixed number of the cell.
-    fn channel_receiver(&self, window: &Window, i: usize, seed: u32) -> usize {
-        let near = window.neighbors(i);
-        let e0 = self.filled[i];
-        let mut best: Option<(f64, u32)> = None;
-        for (s, d) in FACETS {
-            let (js, jd) = (near[s], near[d]);
-            if js == NONE || jd == NONE || !self.is_routed(js as usize) {
-                continue;
-            }
-            if !self.is_routed(jd as usize) {
-                continue;
-            }
-            let (e1, e2) = (self.filled[js as usize], self.filled[jd as usize]);
-            let (s1, s2) = (e0 - e1, e1 - e2);
-            let angle = s2.atan2(s1);
-            let (angle, slope) = if angle < 0.0 {
-                (0.0, s1)
-            } else if angle > FRAC_PI_4 {
-                (FRAC_PI_4, (e0 - e2) / SQRT_2)
-            } else {
-                (angle, s1.hypot(s2))
-            };
-            if slope > 0.0 && best.is_none_or(|(b, _)| slope > b) {
-                let pick = if angle / FRAC_PI_4 > unit(i, seed) {
-                    jd
-                } else {
-                    js
-                };
-                best = Some((slope, pick));
-            }
-        }
-        if let Some((_, pick)) = best
-            && self.is_below(i, pick)
-        {
-            return pick as usize;
-        }
-        let mut steepest: Option<(f64, u32)> = None;
-        for (k, &j) in near.iter().enumerate() {
-            if !self.is_below(i, j) {
-                continue;
-            }
-            let slope = (e0 - self.filled[j as usize]) / if k < 4 { 1.0 } else { SQRT_2 };
-            if steepest.is_none_or(|(b, _)| slope > b) {
-                steepest = Some((slope, j));
-            }
-        }
-        steepest.map_or(self.parent[i], |(_, j)| j) as usize
-    }
-
-    /// Spreads the water of a hillslope cell over its lower neighbors, by
-    /// the slope to the power `SPREAD` times the contour length.
-    fn spread(&mut self, window: &Window, i: usize) {
-        let first = self.links.len();
-        let mut total = 0.0;
-        for (k, &j) in window.neighbors(i).iter().enumerate() {
-            if !self.is_below(i, j) {
-                continue;
-            }
-            let (run, contour) = if k < 4 {
-                (1.0, CONTOUR[0])
-            } else {
-                (SQRT_2, CONTOUR[1])
-            };
-            let weight = ((self.filled[i] - self.filled[j as usize]) / run).powf(SPREAD) * contour;
-            total += weight;
-            self.links.push(Link { to: j, weight, run });
-        }
-        if total > 0.0 {
-            self.links[first..]
-                .iter_mut()
-                .for_each(|l| l.weight /= total);
-        } else {
-            self.links.truncate(first);
-            let to = self.parent[i];
-            let run = run(window.cells, i, to as usize);
-            self.links.push(Link {
-                to,
-                weight: 1.0,
-                run,
-            });
-        }
+        let seeds = self.seeds();
+        routing.route(
+            self,
+            self.inside,
+            &seeds,
+            levels,
+            water,
+            channel_water,
+            seed,
+        );
     }
 }
 
-/// The distance from cell `i` to its neighbor `j`, in cells.
-fn run(side: usize, i: usize, j: usize) -> f64 {
-    if i % side == j % side || i / side == j / side {
-        1.0
-    } else {
-        SQRT_2
+/// The key of a cell of an area is its place in the window.
+impl Grid for Area<'_> {
+    fn neighbors(&self, i: usize) -> [u32; 8] {
+        self.window.neighbors(i)
     }
-}
 
-/// A fixed number from 0 to less than 1 for a cell and a seed.
-fn unit(i: usize, seed: u32) -> f64 {
-    f64::from(mix(mix(seed) ^ i as u32)) / 4_294_967_296.0
+    fn key(&self, i: usize) -> u32 {
+        i as u32
+    }
+
+    fn solid_angle(&self, i: usize) -> f64 {
+        self.window.solid_angle(i)
+    }
 }
 
 /// The settings of a run of `evolve`. Each slice has one value for each
@@ -469,11 +159,13 @@ pub(crate) fn evolve(
     let mut start = levels.to_vec();
     let mut sediment = Sediment::new(count);
     let mut left = 0.0;
+    let seeds = area.seeds();
     for _ in 0..run.steps {
         if stop() {
             return None;
         }
-        routing.route(area, levels, run.water, run.channel_water, run.seed);
+        let (water, channel) = (run.water, run.channel_water);
+        routing.route(area, area.inside, &seeds, levels, water, channel, run.seed);
         let (low, high) = free.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &i| {
             (lo.min(levels[i]), hi.max(levels[i]))
         });
@@ -637,7 +329,8 @@ fn deposit(
             if keep > 0.0 && out > capacity {
                 let kept = keep * (out - capacity);
                 if routing.channel[i] {
-                    out -= spread(area, run, routing, fixed, i, kept, sediment, levels);
+                    let inside = area.inside;
+                    out -= spread(area, inside, run, routing, fixed, i, kept, sediment, levels);
                 } else {
                     levels[i] += kept / a;
                     sediment.deposits[i] += kept / a;
@@ -665,7 +358,8 @@ fn deposit(
 /// the fill level.
 #[allow(clippy::too_many_arguments)]
 fn spread(
-    area: &Area,
+    grid: &impl Grid,
+    inside: &[bool],
     run: &Evolution,
     routing: &Routing,
     fixed: &[bool],
@@ -674,8 +368,7 @@ fn spread(
     sediment: &mut Sediment,
     levels: &mut [f64],
 ) -> f64 {
-    let window = area.window;
-    let Some((step, reach, fill)) = fill_level(window, run, routing, levels, i) else {
+    let Some((step, reach, fill)) = fill_level(grid, run, routing, levels, i) else {
         return 0.0;
     };
     let floor = &mut sediment.floor;
@@ -684,12 +377,12 @@ fn spread(
     for side in SIDES[step] {
         let mut at = i;
         for _ in 0..reach {
-            let next = window.neighbors(at)[side];
+            let next = grid.neighbors(at)[side];
             if next == NONE {
                 break;
             }
             at = next as usize;
-            if !area.inside[at] || fixed[at] || levels[at] >= fill {
+            if !inside[at] || fixed[at] || levels[at] >= fill {
                 break;
             }
             floor.push(at);
@@ -721,21 +414,21 @@ fn spread(
 /// receiver and the reach of its banks in cells, or none if the cell has no
 /// room.
 fn fill_level(
-    window: &Window,
+    grid: &impl Grid,
     run: &Evolution,
     routing: &Routing,
     levels: &[f64],
     i: usize,
 ) -> Option<(usize, usize, f64)> {
     let to = routing.links(i).first()?.to;
-    let near = window.neighbors(i);
+    let near = grid.neighbors(i);
     let step = near.iter().position(|&j| j == to).filter(|_| to != OUT)?;
     let reach = valley_reach(routing.water[i] / run.channel_water);
     let bed = levels[i];
     let bank = |side: usize| {
         let (mut top, mut at) = (f64::MIN, i);
         for _ in 0..reach {
-            let next = window.neighbors(at)[side];
+            let next = grid.neighbors(at)[side];
             if next == NONE {
                 break;
             }
@@ -866,6 +559,7 @@ fn diffuse(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flow::mix;
 
     const N: usize = 24;
 
@@ -945,7 +639,8 @@ mod tests {
 
         fn route(&self, channel_water: f64) -> Routing {
             let mut routing = Routing::new(self.levels.len());
-            routing.route(&self.area(), &self.levels, &self.water, channel_water, 7);
+            let area = self.area();
+            area.route(&mut routing, &self.levels, &self.water, channel_water, 7);
             routing
         }
 
@@ -1007,7 +702,7 @@ mod tests {
             ..scene.area()
         };
         let mut routing = Routing::new(N * N);
-        routing.route(&area, &scene.levels, &scene.water, 8.0, 7);
+        area.route(&mut routing, &scene.levels, &scene.water, 8.0, 7);
         assert!(routing.is_river(outlet));
         assert_eq!(routing.links(outlet)[0].to, OUT);
         let near = (N - 3) * N + 2;
@@ -1078,6 +773,35 @@ mod tests {
         }
     }
 
+    /// The levels of fixed evolutions are those of a known run, bit for bit.
+    #[test]
+    fn the_levels_of_an_evolution_are_unchanged() {
+        let scene = Scene::new(N);
+        let mut run = scene.evolution();
+        run.erodibility = 0.5;
+        run.hill_erodibility = 0.2;
+        run.diffusion = 0.3;
+        run.steps = 20;
+        let mut hashes = Vec::new();
+        for (deposition, seed) in [(0.0, 3), (0.5, 3), (0.5, 11)] {
+            run.deposition = deposition;
+            run.seed = seed;
+            let mut levels = scene.levels.clone();
+            let left = evolve(&scene.area(), &run, &mut levels, &|| false).unwrap();
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            for v in levels.iter().chain([&left]) {
+                hash = (hash ^ v.to_bits()).wrapping_mul(0x100_0000_01b3);
+            }
+            hashes.push(hash);
+        }
+        let want = [
+            0x7480_4288_cd06_cf57,
+            0xd51b_d2dd_3b6f_3ae1,
+            0xe7c5_6923_49d7_9fac,
+        ];
+        assert_eq!(hashes, want);
+    }
+
     /// The steps of `evolve` with no deposition: one pass of stream power
     /// and no sediment.
     fn plain_evolve(area: &Area, run: &Evolution, levels: &mut [f64]) {
@@ -1094,7 +818,7 @@ mod tests {
             .collect();
         let mut line = Line::new(area.window.cells);
         for _ in 0..run.steps {
-            routing.route(area, levels, run.water, run.channel_water, run.seed);
+            area.route(&mut routing, levels, run.water, run.channel_water, run.seed);
             let (low, high) = free.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &i| {
                 (lo.min(levels[i]), hi.max(levels[i]))
             });
@@ -1215,6 +939,7 @@ mod tests {
                 let mut sediment = Sediment::new(N * N);
                 let fitted = spread(
                     &scene.area(),
+                    &scene.inside,
                     &run,
                     &routing,
                     &fixed,
@@ -1325,7 +1050,9 @@ mod tests {
         let mut levels = scene.levels.clone();
         evolve(&scene.area(), &run, &mut levels, &|| false).unwrap();
         let mut routing = Routing::new(N * N);
-        routing.route(&scene.area(), &levels, &scene.water, 8.0, 3);
+        scene
+            .area()
+            .route(&mut routing, &levels, &scene.water, 8.0, 3);
         for i in (0..N * N).filter(|&i| scene.inside[i] && !routing.is_river(i)) {
             let r = routing.primary(i).unwrap() as usize;
             assert!(levels[i] > levels[r], "cell {i} is above its receiver");
@@ -1343,7 +1070,8 @@ mod tests {
         let mut routing = Routing::new(n * n);
         for _ in 0..3 {
             let start = std::time::Instant::now();
-            routing.route(&scene.area(), &scene.levels, &scene.water, 64.0, 1);
+            let area = scene.area();
+            area.route(&mut routing, &scene.levels, &scene.water, 64.0, 1);
             eprintln!("route of {n}x{n}: {:?}", start.elapsed());
         }
     }

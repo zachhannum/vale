@@ -22,15 +22,14 @@
 //! of the coarser level keep their levels. Last, the rivers are cut into
 //! the texels as thin channels.
 
-use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::f64::consts::{FRAC_PI_2, SQRT_2};
 
-use crate::basin_evolve::{Area, Evolution, Routing, evolve};
+use crate::basin_evolve::{Area, Evolution, evolve};
 use crate::channel::{ChannelCurve, ChannelCut, ChannelLines, ChannelShape, channel_size};
 use crate::erode::Erosion;
 use crate::flow::{
-    CoarseHeights, Grid, NONE, OUT, WINDOW_CELLS, Window, WindowHeights, level_curves,
+    CoarseHeights, Grid, Low, NONE, OUT, Routing, WINDOW_CELLS, Window, WindowHeights, level_curves,
 };
 use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, hash, noise3};
 use crate::line::StrokeLine;
@@ -2188,7 +2187,8 @@ impl Level {
     fn route_with(&self, channel: f64) -> Routing {
         let mut routing = Routing::new(self.levels.len());
         let water = self.water();
-        routing.route(&self.area(), &self.levels, &water, channel, self.seed);
+        let area = self.area();
+        area.route(&mut routing, &self.levels, &water, channel, self.seed);
         routing
     }
 
@@ -2229,7 +2229,8 @@ impl Level {
             .collect();
         let mut routing = Routing::new(self.levels.len());
         routing.channel_scale = channel_scale.clone();
-        routing.route(&self.area(), &self.levels, &water, channel_water, self.seed);
+        let area = self.area();
+        area.route(&mut routing, &self.levels, &water, channel_water, self.seed);
         let mut chi = vec![0.0; self.levels.len()];
         let mut chis = Vec::new();
         let mut frozen = vec![false; self.levels.len()];
@@ -2579,26 +2580,6 @@ fn profile_at(profile: &[(f64, f64)], u: f64) -> f64 {
             };
             a.1 + (b.1 - a.1) * t
         }
-    }
-}
-
-/// A cell in the heap of a flood: a level, the number of cells that went
-/// in before it, and the cell. The heap gives the lowest level first, and of
-/// two cells at one level, the cell that went in first.
-#[derive(PartialEq)]
-pub(crate) struct Low(pub(crate) f64, pub(crate) u32, pub(crate) usize);
-
-impl Eq for Low {}
-
-impl Ord for Low {
-    fn cmp(&self, other: &Low) -> Ordering {
-        other.0.total_cmp(&self.0).then(other.1.cmp(&self.1))
-    }
-}
-
-impl PartialOrd for Low {
-    fn partial_cmp(&self, other: &Low) -> Option<Ordering> {
-        Some(self.cmp(other))
     }
 }
 
@@ -3703,6 +3684,49 @@ mod tests {
                 assert!(basin(&map, &line).rects == basin(&map, &line).rects);
             }
         }
+    }
+
+    /// A hash of the texels of a cut.
+    fn texel_hash(cut: &BasinCut) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut add = |v: u64| hash = (hash ^ v).wrapping_mul(0x100_0000_01b3);
+        for (face, rect, texels) in &cut.rects {
+            for v in [*face, rect.x0, rect.y0, rect.x1, rect.y1] {
+                add(v as u64);
+            }
+            texels.iter().for_each(|&t| add(u64::from(t)));
+        }
+        hash
+    }
+
+    /// The texels of fixed basins are those of a known run, bit for bit.
+    #[test]
+    fn the_texels_of_a_basin_are_unchanged() {
+        let map = hills();
+        let cases = [
+            (true, 0.0, 0.0, 7),
+            (true, 0.5, 0.0, 7),
+            (false, 0.5, 0.0, 8),
+            (true, 0.0, 0.6, 9),
+        ];
+        let mut hashes = Vec::new();
+        for (uplift, deposition, lakes, seed) in cases {
+            let spec = BasinSpec {
+                uplift,
+                deposition,
+                lakes,
+                ..spec(2.0, seed)
+            };
+            let line = line(spec, -20.0, 20.0, 2.0);
+            hashes.push(texel_hash(&basin(&map, &line)));
+        }
+        let want = [
+            0xdeef_40e7_9627_1802,
+            0x9bc7_9152_bc2f_6890,
+            0x225a_406e_983b_0490,
+            0xd0c8_177e_1f73_a040,
+        ];
+        assert_eq!(hashes, want);
     }
 
     #[test]
