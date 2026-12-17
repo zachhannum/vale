@@ -1030,6 +1030,7 @@ impl Basin<'_> {
             gully: self.min_area,
             lifts: Vec::new(),
             frozen: Vec::new(),
+            bed: vec![0.0; count],
             sea: self.sea,
             seed: self.seed,
             branching: spec.branching,
@@ -1918,6 +1919,9 @@ struct Level {
     /// The cells of the large channels of the coarser level. They keep
     /// their levels, and the erosion fronts of this level start at them.
     frozen: Vec<usize>,
+    /// The deposit on the bed of each river cell, from this level and the
+    /// coarser levels.
+    bed: Vec<f64>,
     /// The level of the sea.
     sea: f64,
     seed: u32,
@@ -2019,14 +2023,17 @@ impl Level {
         let unit = window.solid_angle(side / 2 * side + side / 2);
         let cells = GULLY_CELLS * GULLY_RANGE.powf(1.0 - 2.0 * basin.spec.erosion);
         let gully = (self.gully / STAGE).max(cells * unit).min(basin.min_area);
-        // Each river keeps the profile of the coarser level, and it stays at
-        // or below the lowest old ground upstream of it. A tributary ends
-        // above the river that it joins.
+        // Each river keeps the profile of the coarser level, and its cut
+        // stays at or below the lowest old ground upstream of it. The deposit
+        // on its bed lies on top. A tributary ends above the river that it
+        // joins.
+        let mut bed = vec![0.0; side * side];
         for (k, chain) in chains.iter().enumerate() {
             if chain.is_empty() {
                 continue;
             }
-            let profile = self.profile(k);
+            let profile = self.profile_of(k, &|_, c| self.levels[c] - self.bed[c]);
+            let deposit = self.profile_of(k, &|_, c| self.bed[c]);
             let mut low = f64::MAX;
             for &c in chain {
                 // The place along the river. Near another river, the
@@ -2047,7 +2054,8 @@ impl Level {
                     .map(|&j| old[j as usize]);
                 low = low.min(around.fold(old[c], f64::min));
                 let lift = profile_at(&self.lifts[k], along[c]);
-                levels[c] = profile_at(&profile, along[c]).min(low.max(self.sea) + lift);
+                bed[c] = profile_at(&deposit, along[c]);
+                levels[c] = profile_at(&profile, along[c]).min(low.max(self.sea) + lift) + bed[c];
             }
             downhill_one(&mut levels, chain, ends[k]);
         }
@@ -2102,6 +2110,7 @@ impl Level {
             lifts: self.lifts.clone(),
             side_edge,
             frozen,
+            bed,
             sea: self.sea,
             seed: self.seed,
             branching: self.branching,
@@ -2172,6 +2181,7 @@ impl Level {
             frozen,
             branching: self.branching,
             noise: self.noise.clone(),
+            bed: self.bed.clone(),
         }
     }
 
@@ -2393,7 +2403,16 @@ impl Level {
             ends: &self.ends,
             outlets: &self.outlets,
         };
-        evolve(&area, &run, &mut self.levels, stop).map(|_| ())
+        evolve(&area, &run, &mut self.levels, stop)?;
+        // The deposit raises the beds of the rivers from their levels at the
+        // start.
+        let mut seen = vec![false; self.levels.len()];
+        for &c in self.chains.iter().flatten() {
+            if !std::mem::replace(&mut seen[c], true) {
+                self.bed[c] += self.levels[c] - rivers[c];
+            }
+        }
+        Some(())
     }
 
     /// The level of river `k` at each distance along its line, in the order
@@ -3834,6 +3853,25 @@ mod tests {
                 }
             }
             assert!(changed > 1000);
+        }
+    }
+
+    #[test]
+    fn deposition_raises_the_main_river_and_it_still_falls() {
+        let map = hills();
+        let net = |deposition: f64| {
+            let spec = BasinSpec {
+                deposition,
+                ..spec(2.0, 7)
+            };
+            basin(&map, &line(spec, -20.0, 20.0, 2.0)).net.unwrap()
+        };
+        let (plain, filled) = (net(0.0), net(1.0));
+        let main = &filled.chains[0];
+        assert_eq!(main, &plain.chains[0]);
+        assert!(main.iter().any(|&c| filled.levels[c] > plain.levels[c]));
+        for pair in main.windows(2) {
+            assert!(filled.levels[pair[1]] <= filled.levels[pair[0]]);
         }
     }
 
