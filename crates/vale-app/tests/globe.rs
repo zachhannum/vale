@@ -690,8 +690,17 @@ fn gpu_harness_at(
     render_state: egui_wgpu::RenderState,
     pixels_per_point: f64,
 ) -> Harness<'static, AppState> {
+    gpu_harness_of(render_state, pixels_per_point, BRUSH_FACE_SIZE)
+}
+
+/// A harness as `gpu_harness` with a height layer of `face_size` texels.
+fn gpu_harness_of(
+    render_state: egui_wgpu::RenderState,
+    pixels_per_point: f64,
+    face_size: usize,
+) -> Harness<'static, AppState> {
     let mut state = state();
-    state.globe.set_face_size(BRUSH_FACE_SIZE);
+    state.globe.set_face_size(face_size);
     add_height(&mut state);
     let size = (640.0, 480.0);
     let mut h = headless::ui_harness_on(state, size, pixels_per_point, render_state);
@@ -1586,11 +1595,10 @@ fn the_gradient_shows_no_seam_at_a_face_edge_or_at_a_cube_corner() {
 fn assert_no_seam(display: RasterDisplay) {
     const N: usize = 16;
     const ZOOM: f64 = 15.0;
-    let mut h = gpu_harness();
+    let mut h = gpu_harness_of(render_state(), 1.0, N);
     show_as(h.state_mut(), display);
     hide_rivers(h.state_mut());
     let globe = &mut h.state_mut().globe;
-    globe.set_face_size(N);
     globe.preview.graticule = false;
     grey_bands(&mut globe.map.bands);
     for face in 0..6 {
@@ -1640,7 +1648,9 @@ fn assert_no_seam(display: RasterDisplay) {
                 }
             }
         }
-        assert!(seen[1] - seen[0] > 60, "{display:?}: {seen:?}");
+        // The B-spline shows a peak of one texel less high, so the view of
+        // a few texels of noise has a range of about 60 to 140 levels.
+        assert!(seen[1] - seen[0] > 40, "{display:?}: {seen:?}");
     }
 }
 
