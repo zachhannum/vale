@@ -2,7 +2,8 @@
 //!
 //! `route` sends the water of each cell of an area to the rivers of the
 //! area, and `evolve` changes the cells with uplift, stream-power erosion,
-//! and hillslope diffusion: dh/dt = U − K·A^m·S + D∇²h, with n = 1.
+//! deposition, and hillslope diffusion: dh/dt = U − K·A^m·S + D∇²h, with
+//! n = 1.
 //!
 //! The route fills the pits with a Priority-Flood from the rivers, with a
 //! small step up in each pit (Barnes, Lehman, and Mulla 2014). Water on a
@@ -10,13 +11,16 @@
 //! contour lengths of Quinn et al. (1991). Water in a channel goes to one
 //! neighbor, in the D-infinity direction of Tarboton (1997). The erosion is
 //! the implicit step of Braun and Willett (2013), with the weights of the
-//! receivers.
+//! receivers. The sediment of each step goes down the receivers, and a
+//! cell with more sediment than its transport capacity keeps a small part
+//! of the excess (Musgrave, Kolb, and Mace 1989; Mei, Decaudin, and Hu
+//! 2007).
 
 use std::collections::BinaryHeap;
 use std::f64::consts::{FRAC_PI_4, SQRT_2};
 
 use crate::basin::{AREA_EXPONENT, Low};
-use crate::flow::{Grid, NONE, OUT, Window, mix};
+use crate::flow::{Grid, NONE, OUT, SIDES, Window, mix, valley_reach};
 
 /// The exponent of the slope in the spread of hillslope water (Freeman
 /// 1991).
@@ -399,17 +403,25 @@ pub(crate) struct Evolution<'a> {
     pub(crate) uplift: &'a [f64],
     /// The water of each cell, as for `Routing::route`.
     pub(crate) water: &'a [f64],
+    /// The area of each cell, in the units of `water`.
+    pub(crate) cell_area: &'a [f64],
     pub(crate) channel_water: f64,
     /// The erodibility K of a channel cell and of a hillslope cell.
     pub(crate) erodibility: f64,
     pub(crate) hill_erodibility: f64,
+    /// The deposition g, from 0 for none to 1: the part of the excess
+    /// sediment of a cell that the cell keeps over the whole run.
+    pub(crate) deposition: f64,
     /// The diffusivity D, in cells squared per unit of time.
     pub(crate) diffusion: f64,
     pub(crate) dt: f64,
     pub(crate) steps: usize,
     pub(crate) seed: u32,
-    /// The highest level of each cell, or none.
+    /// The highest level of each cell, or none. A deposit can rise above
+    /// it.
     pub(crate) ceiling: Option<&'a [f64]>,
+    /// The highest level of each cell with its deposits, or none.
+    pub(crate) top: Option<&'a [f64]>,
     /// The fixed levels of the cells outside the area for the diffusion, or
     /// none for no flux across the side.
     pub(crate) side: Option<&'a [f64]>,
@@ -423,14 +435,15 @@ pub(crate) struct Evolution<'a> {
 }
 
 /// Runs the steps of the evolution on the inside cells of `levels`. The
-/// river cells take their fixed levels. Gives `None` if `stop` is true
-/// before a step.
+/// river cells take their fixed levels. Gives the volume of the sediment
+/// that leaves the area, in cell areas times levels, or `None` if `stop`
+/// is true before a step.
 pub(crate) fn evolve(
     area: &Area,
     run: &Evolution,
     levels: &mut [f64],
     stop: &dyn Fn() -> bool,
-) -> Option<()> {
+) -> Option<f64> {
     let count = levels.len();
     let dt = run.dt;
     let mut routing = Routing::new(count);
@@ -453,6 +466,9 @@ pub(crate) fn evolve(
         .collect();
     let mut line = Line::new(area.window.cells);
     let mut held = vec![false; count];
+    let mut start = levels.to_vec();
+    let mut sediment = Sediment::new(count);
+    let mut left = 0.0;
     for _ in 0..run.steps {
         if stop() {
             return None;
@@ -462,6 +478,7 @@ pub(crate) fn evolve(
             (lo.min(levels[i]), hi.max(levels[i]))
         });
         let depth = LAKE_DEPTH * (high - low).max(0.0);
+        start.copy_from_slice(levels);
         // The implicit stream-power step, each cell after its receivers.
         for &i in &routing.order[routing.rivers..] {
             let i = i as usize;
@@ -475,27 +492,26 @@ pub(crate) fn evolve(
                 levels[i] = lifted;
                 continue;
             }
-            let k = if routing.channel[i] {
-                run.erodibility
-            } else {
-                run.hill_erodibility
-            };
-            let k = k * run.rock.map_or(1.0, |r| r[i]);
-            let f = dt * k * routing.water[i].powf(AREA_EXPONENT);
+            let f = stream_power(run, &routing, i);
             let (mut sum, mut pull) = (0.0, 0.0);
             for link in routing.links(i) {
                 let j = link.to as usize;
-                let base = if lake[j] {
-                    levels[j].max(routing.filled[j])
-                } else {
-                    levels[j]
-                };
                 let fj = f * link.weight / link.run;
                 sum += fj;
-                pull += fj * base;
+                pull += fj * base(&routing, &lake, levels, j);
             }
             levels[i] = (lifted + pull) / (1.0 + sum);
         }
+        left += deposit(
+            area,
+            run,
+            &routing,
+            &fixed,
+            &lake,
+            &start,
+            &mut sediment,
+            levels,
+        );
         for &i in &free {
             if !routing.is_routed(i) {
                 levels[i] += dt * run.uplift[i];
@@ -512,11 +528,243 @@ pub(crate) fn evolve(
         }
         if let Some(ceiling) = run.ceiling {
             for &i in &free {
-                levels[i] = levels[i].min(ceiling[i]);
+                let deposits = &mut sediment.deposits;
+                levels[i] = levels[i].min(ceiling[i] + deposits[i]);
+                // The part of a deposit that erodes away does not let the
+                // uplift rise above the ceiling later.
+                deposits[i] = deposits[i].min((levels[i] - ceiling[i]).max(0.0));
+            }
+        }
+        if let Some(top) = run.top {
+            for &i in &free {
+                levels[i] = levels[i].min(top[i]);
             }
         }
     }
-    Some(())
+    Some(left)
+}
+
+/// The stream power of a step at cell `i`: dt·K·A^m.
+fn stream_power(run: &Evolution, routing: &Routing, i: usize) -> f64 {
+    let k = if routing.channel[i] {
+        run.erodibility
+    } else {
+        run.hill_erodibility
+    };
+    let k = k * run.rock.map_or(1.0, |r| r[i]);
+    run.dt * k * routing.water[i].powf(AREA_EXPONENT)
+}
+
+/// The level of receiver `j` for the stream power: a lake is at its filled
+/// level.
+fn base(routing: &Routing, lake: &[bool], levels: &[f64], j: usize) -> f64 {
+    if lake[j] {
+        levels[j].max(routing.filled[j])
+    } else {
+        levels[j]
+    }
+}
+
+/// The work data of `deposit`.
+struct Sediment {
+    /// The sediment that comes to each cell from upstream.
+    load: Vec<f64>,
+    /// The deposit of each cell in the run, for the ceiling.
+    deposits: Vec<f64>,
+    /// The rise of each cell by the deposits of other cells in this step.
+    raised: Vec<f64>,
+    floor: Vec<usize>,
+    heights: Vec<f64>,
+    areas: Vec<f64>,
+}
+
+impl Sediment {
+    fn new(count: usize) -> Sediment {
+        Sediment {
+            load: vec![0.0; count],
+            deposits: vec![0.0; count],
+            raised: vec![0.0; count],
+            floor: Vec::new(),
+            heights: Vec::new(),
+            areas: Vec::new(),
+        }
+    }
+}
+
+/// Sends the sediment of the step down the receivers, each cell before its
+/// receivers. The load of a cell is the sediment from upstream and the
+/// ground that the cell loses from `start` and its uplift. Its transport
+/// capacity is C = dt·K·A^m · Σ w/L·(h − h_r) · A, the stream power times
+/// the drop to the receivers times the water, so a graded channel carries
+/// the erosion of its upstream area. A cell with more load than C keeps the
+/// part g·dt/T of the excess, where T is the time of the run. A fixed cell
+/// keeps none. A channel cell spreads its deposit over the floor of its
+/// valley, up to the fill level of the Deposit mode, and passes on the part
+/// that does not fit. Gives the sediment that leaves the area.
+#[allow(clippy::too_many_arguments)]
+fn deposit(
+    area: &Area,
+    run: &Evolution,
+    routing: &Routing,
+    fixed: &[bool],
+    lake: &[bool],
+    start: &[f64],
+    sediment: &mut Sediment,
+    levels: &mut [f64],
+) -> f64 {
+    let keep = run.deposition / run.steps as f64;
+    sediment.load.fill(0.0);
+    sediment.raised.fill(0.0);
+    let mut left = 0.0;
+    for &i in routing.order.iter().rev() {
+        let i = i as usize;
+        let mut out = sediment.load[i];
+        if !fixed[i] {
+            let a = run.cell_area[i];
+            let own = levels[i] - sediment.raised[i];
+            out += a * (start[i] + run.dt * run.uplift[i] - own);
+            let f = stream_power(run, routing, i);
+            let drop: f64 = routing
+                .links(i)
+                .iter()
+                .filter(|link| link.to != OUT)
+                .map(|link| {
+                    let j = link.to as usize;
+                    link.weight / link.run * (levels[i] - base(routing, lake, levels, j))
+                })
+                .sum();
+            let capacity = f * drop.max(0.0) * routing.water[i];
+            if keep > 0.0 && out > capacity {
+                let kept = keep * (out - capacity);
+                if routing.channel[i] {
+                    out -= spread(area, run, routing, fixed, i, kept, sediment, levels);
+                } else {
+                    levels[i] += kept / a;
+                    sediment.deposits[i] += kept / a;
+                    out -= kept;
+                }
+            }
+        }
+        for link in routing.links(i) {
+            if link.to == OUT {
+                left += out * link.weight;
+            } else {
+                sediment.load[link.to as usize] += out * link.weight;
+            }
+        }
+    }
+    left
+}
+
+/// Spreads the deposit `volume` of channel cell `i` over the floor of its
+/// valley, and gives the part that fits. The fill level is the level of the
+/// Deposit mode: halfway from the bed to the lower of the two banks, where a
+/// bank is the highest ground at one side, as far as the valley of the Carve
+/// mode. The floor is the cell and the cells next to it across the valley
+/// that are below the fill level. The floor fills to one flat level, at most
+/// the fill level.
+#[allow(clippy::too_many_arguments)]
+fn spread(
+    area: &Area,
+    run: &Evolution,
+    routing: &Routing,
+    fixed: &[bool],
+    i: usize,
+    volume: f64,
+    sediment: &mut Sediment,
+    levels: &mut [f64],
+) -> f64 {
+    let window = area.window;
+    let Some((step, reach, fill)) = fill_level(window, run, routing, levels, i) else {
+        return 0.0;
+    };
+    let floor = &mut sediment.floor;
+    floor.clear();
+    floor.push(i);
+    for side in SIDES[step] {
+        let mut at = i;
+        for _ in 0..reach {
+            let next = window.neighbors(at)[side];
+            if next == NONE {
+                break;
+            }
+            at = next as usize;
+            if !area.inside[at] || fixed[at] || levels[at] >= fill {
+                break;
+            }
+            floor.push(at);
+        }
+    }
+    sediment.heights.clear();
+    sediment.areas.clear();
+    for &c in floor.iter() {
+        sediment.heights.push(levels[c]);
+        sediment.areas.push(run.cell_area[c]);
+    }
+    let flat = flat_level(&sediment.heights, &sediment.areas, fill, volume);
+    let mut fitted = 0.0;
+    for &c in floor.iter() {
+        let rise = (flat - levels[c]).max(0.0);
+        if rise > 0.0 {
+            levels[c] += rise;
+            sediment.deposits[c] += rise;
+            if c != i {
+                sediment.raised[c] += rise;
+            }
+            fitted += rise * run.cell_area[c];
+        }
+    }
+    fitted
+}
+
+/// The fill level of channel cell `i`, with the place in `STEPS` of its
+/// receiver and the reach of its banks in cells, or none if the cell has no
+/// room.
+fn fill_level(
+    window: &Window,
+    run: &Evolution,
+    routing: &Routing,
+    levels: &[f64],
+    i: usize,
+) -> Option<(usize, usize, f64)> {
+    let to = routing.links(i).first()?.to;
+    let near = window.neighbors(i);
+    let step = near.iter().position(|&j| j == to).filter(|_| to != OUT)?;
+    let reach = valley_reach(routing.water[i] / run.channel_water);
+    let bed = levels[i];
+    let bank = |side: usize| {
+        let (mut top, mut at) = (f64::MIN, i);
+        for _ in 0..reach {
+            let next = window.neighbors(at)[side];
+            if next == NONE {
+                break;
+            }
+            at = next as usize;
+            top = top.max(levels[at]);
+        }
+        top
+    };
+    let [a, b] = SIDES[step].map(bank);
+    let rim = a.min(b);
+    (rim > bed).then_some((step, reach, bed + 0.5 * (rim - bed)))
+}
+
+/// The flat level that holds `volume` over cells of `heights` and `areas`,
+/// with the cells below it raised to it, at most `top`.
+fn flat_level(heights: &[f64], areas: &[f64], top: f64, volume: f64) -> f64 {
+    let mut order: Vec<usize> = (0..heights.len()).collect();
+    order.sort_by(|&a, &b| heights[a].total_cmp(&heights[b]));
+    let (mut area, mut sum) = (0.0, 0.0);
+    for (k, &c) in order.iter().enumerate() {
+        area += areas[c];
+        sum += areas[c] * heights[c];
+        let level = (volume + sum) / area;
+        let next = order.get(k + 1).map_or(f64::MAX, |&n| heights[n]);
+        if level <= next {
+            return level.min(top);
+        }
+    }
+    top
 }
 
 /// The work rows of `diffuse`.
@@ -706,14 +954,17 @@ mod tests {
                 rivers: &self.rivers,
                 uplift: &self.water,
                 water: &self.water,
+                cell_area: &self.water,
                 channel_water: 8.0,
                 erodibility: 0.0,
                 hill_erodibility: 0.0,
+                deposition: 0.0,
                 diffusion: 0.0,
                 dt: 0.1,
                 steps: 5,
                 seed: 3,
                 ceiling: None,
+                top: None,
                 side: None,
                 pinned: &[],
                 rock: None,
@@ -817,10 +1068,187 @@ mod tests {
         run.erodibility = 0.5;
         run.hill_erodibility = 0.5;
         run.diffusion = 0.3;
-        let (mut x, mut y) = (scene.levels.clone(), scene.levels.clone());
-        evolve(&scene.area(), &run, &mut x, &|| false).unwrap();
-        evolve(&scene.area(), &run, &mut y, &|| false).unwrap();
-        assert_eq!(x, y);
+        for deposition in [0.0, 0.5] {
+            run.deposition = deposition;
+            let (mut x, mut y) = (scene.levels.clone(), scene.levels.clone());
+            let a = evolve(&scene.area(), &run, &mut x, &|| false).unwrap();
+            let b = evolve(&scene.area(), &run, &mut y, &|| false).unwrap();
+            assert_eq!(x, y);
+            assert_eq!(a, b);
+        }
+    }
+
+    /// The steps of `evolve` with no deposition: one pass of stream power
+    /// and no sediment.
+    fn plain_evolve(area: &Area, run: &Evolution, levels: &mut [f64]) {
+        let count = levels.len();
+        let mut routing = Routing::new(count);
+        let mut lake = vec![false; count];
+        let mut fixed = vec![false; count];
+        for &c in area.chains.iter().flatten().chain(run.pinned) {
+            fixed[c] = true;
+            levels[c] = run.rivers[c];
+        }
+        let free: Vec<usize> = (0..count)
+            .filter(|&i| area.inside[i] && !fixed[i])
+            .collect();
+        let mut line = Line::new(area.window.cells);
+        for _ in 0..run.steps {
+            routing.route(area, levels, run.water, run.channel_water, run.seed);
+            let (low, high) = free.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &i| {
+                (lo.min(levels[i]), hi.max(levels[i]))
+            });
+            let depth = LAKE_DEPTH * (high - low);
+            for &i in &routing.order[routing.rivers..] {
+                let i = i as usize;
+                if fixed[i] {
+                    continue;
+                }
+                let lifted = levels[i] + run.dt * run.uplift[i];
+                lake[i] = routing.filled[i] - levels[i] > depth;
+                if lake[i] {
+                    levels[i] = lifted;
+                    continue;
+                }
+                let k = if routing.channel[i] {
+                    run.erodibility
+                } else {
+                    run.hill_erodibility
+                };
+                let f = run.dt * k * routing.water[i].powf(AREA_EXPONENT);
+                let (mut sum, mut pull) = (0.0, 0.0);
+                for link in routing.links(i) {
+                    let j = link.to as usize;
+                    let base = if lake[j] {
+                        levels[j].max(routing.filled[j])
+                    } else {
+                        levels[j]
+                    };
+                    let fj = f * link.weight / link.run;
+                    sum += fj;
+                    pull += fj * base;
+                }
+                levels[i] = (lifted + pull) / (1.0 + sum);
+            }
+            let held: Vec<bool> = (0..count).map(|i| fixed[i] || routing.channel[i]).collect();
+            diffuse(
+                area,
+                &held,
+                run.side,
+                levels,
+                run.diffusion * run.dt,
+                &mut line,
+            );
+            if let Some(ceiling) = run.ceiling {
+                for &i in &free {
+                    levels[i] = levels[i].min(ceiling[i]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn with_no_deposition_the_step_has_no_sediment() {
+        let mut scene = Scene::new(N);
+        scene.levels[16 * N + 6] = -10.0;
+        let mut run = scene.evolution();
+        run.erodibility = 0.5;
+        run.hill_erodibility = 0.2;
+        run.diffusion = 0.3;
+        let ceiling: Vec<f64> = scene.levels.iter().map(|&l| l + 0.3).collect();
+        run.ceiling = Some(&ceiling);
+        let mut want = scene.levels.clone();
+        plain_evolve(&scene.area(), &run, &mut want);
+        let mut levels = scene.levels.clone();
+        evolve(&scene.area(), &run, &mut levels, &|| false).unwrap();
+        assert_eq!(levels, want);
+    }
+
+    /// The levels of `scene` after `evolve` with erosion, deposition `g`,
+    /// no uplift, no diffusion, and no ceiling, and the sediment that
+    /// leaves.
+    fn deposit(scene: &Scene, g: f64, steps: usize) -> (Vec<f64>, f64) {
+        let none = vec![0.0; N * N];
+        let mut run = scene.evolution();
+        run.uplift = &none;
+        run.erodibility = 0.5;
+        run.hill_erodibility = 0.2;
+        run.deposition = g;
+        run.steps = steps;
+        let mut levels = scene.levels.clone();
+        let left = evolve(&scene.area(), &run, &mut levels, &|| false).unwrap();
+        (levels, left)
+    }
+
+    #[test]
+    fn the_sediment_that_leaves_is_the_ground_that_goes() {
+        let scene = Scene::new(N);
+        let (levels, left) = deposit(&scene, 0.5, 10);
+        let (mut eroded, mut deposited) = (0.0, 0.0);
+        for (&new, &old) in levels.iter().zip(&scene.levels) {
+            eroded += (old - new).max(0.0);
+            deposited += (new - old).max(0.0);
+        }
+        assert!(deposited > 0.0);
+        let error = (eroded - deposited - left).abs();
+        assert!(error < 0.01 * eroded, "{eroded} = {deposited} + {left}");
+    }
+
+    #[test]
+    fn a_channel_deposit_spreads_flat_below_its_fill_level() {
+        let scene = Scene::new(N);
+        let mut run = scene.evolution();
+        run.deposition = 1.0;
+        let routing = scene.route(run.channel_water);
+        let channels: Vec<usize> = (0..N * N)
+            .filter(|&i| routing.channel[i] && !routing.is_river(i) && scene.inside[i])
+            .collect();
+        let fixed = vec![false; N * N];
+        let mut spread_some = false;
+        for &i in &channels {
+            let Some((_, _, fill)) = fill_level(&scene.window, &run, &routing, &scene.levels, i)
+            else {
+                continue;
+            };
+            for volume in [0.5, 1e6] {
+                let mut levels = scene.levels.clone();
+                let mut sediment = Sediment::new(N * N);
+                let fitted = spread(
+                    &scene.area(),
+                    &run,
+                    &routing,
+                    &fixed,
+                    i,
+                    volume,
+                    &mut sediment,
+                    &mut levels,
+                );
+                let mut rises = 0.0;
+                let mut flat = None;
+                for c in (0..N * N).filter(|&c| levels[c] != scene.levels[c]) {
+                    rises += levels[c] - scene.levels[c];
+                    assert!(levels[c] <= fill, "cell {c} is above the fill level");
+                    let level = *flat.get_or_insert(levels[c]);
+                    assert_eq!(levels[c], level, "the floor is flat");
+                }
+                assert!((rises - fitted).abs() <= 1e-9 * volume, "{rises} {fitted}");
+                assert!(fitted <= volume * (1.0 + 1e-12));
+                spread_some |= fitted > 0.0;
+            }
+        }
+        assert!(spread_some);
+    }
+
+    #[test]
+    fn deposition_raises_the_ground_and_not_the_rivers() {
+        let scene = Scene::new(N);
+        let (plain, plain_left) = deposit(&scene, 0.0, 10);
+        let (levels, left) = deposit(&scene, 1.0, 10);
+        assert!(left < plain_left, "{left} and {plain_left}");
+        assert!((0..N * N).any(|i| levels[i] > plain[i]));
+        for &c in scene.chains.iter().flatten() {
+            assert_eq!(levels[c], scene.rivers[c]);
+        }
     }
 
     #[test]
