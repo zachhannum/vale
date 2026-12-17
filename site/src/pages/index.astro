@@ -1,0 +1,248 @@
+---
+import { Image } from 'astro:assets';
+import ThemeBoot from '../components/ThemeBoot.astro';
+import ThemeToggle from '../components/ThemeToggle.astro';
+import globe from '../assets/shots/globe.jpg';
+import pad from '../assets/shots/pad.jpg';
+import '../styles/fonts.css';
+import '../styles/tokens.css';
+import '../styles/glass.css';
+import '../styles/landing.css';
+
+const base = import.meta.env.BASE_URL;
+const docs = (path: string) => `${base}${path}/`;
+const repo = 'https://github.com/zachhannum/vale';
+
+const highlights = [
+  ['A globe first', 'You draw on the sphere, so no projection bends the world while you make it. The flat view is one click away.'],
+  ['Terrain brushes', 'Raise mountain belts, carve rivers, lay ocean ridges and island chains. Each stroke is one undo step.'],
+  ['Rivers that follow', 'The globe draws the rivers that the land implies, and lakes fill the pits to their rims.'],
+  ['Real GIS layers', 'Lines, polygons, and points with fields. Shared borders, snapping, split, and merge.'],
+  ['An atlas of pages', 'Map frames with their own projection, scale, and style, laid out on pages with legends and scale bars.'],
+  ['Open files', 'One GeoPackage for each world. QGIS opens it, and the heightmaps export as GeoTIFF.'],
+];
+
+const spec = [
+  ['Platforms', 'macOS · Windows · Linux · iPadOS · iOS'],
+  ['Input', 'Apple Pencil with pressure · Touch · Mouse · Trackpad'],
+  ['Projections', 'Equal Earth · Mercator · Lambert azimuthal · Orthographic · Stereographic · Equirectangular'],
+  ['File', 'GeoPackage, with the undo steps inside'],
+  ['Export', 'GeoTIFF · PNG · RAW · PDF'],
+  ['Engine', 'Rust · wgpu · egui'],
+  ['License', 'MIT or Apache-2.0'],
+  ['Status', 'Early prototype'],
+];
+
+const sections = [
+  ['Start here', 'Build the app, make a world, and move around the globe.', 'start/install'],
+  ['Terrain', 'Raster layers, colors, and the terrain brushes.', 'terrain/layers'],
+  ['Vectors', 'Draw and edit lines, polygons, and points.', 'vectors/draw'],
+  ['Atlas', 'Lay out map frames on the pages of an atlas.', 'atlas/pages-and-frames'],
+  ['Reference', 'Keyboard shortcuts and command line flags.', 'reference/shortcuts'],
+];
+const pad2 = (n: number) => String(n).padStart(2, '0');
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vale · A GIS for fictional worlds</title>
+    <meta name="description" content="Vale is a GIS for fictional worlds, for desktop, iPad, and iPhone. Draw the world on a globe, then map it." />
+    <link rel="icon" href={`${base}favicon.svg`} type="image/svg+xml" />
+    <ThemeBoot />
+  </head>
+  <body>
+    <header class="bar">
+      <a class="brand" href={base} aria-label="Vale">
+        <span class="mark" aria-hidden="true"></span>
+        <span class="word">VALE</span>
+      </a>
+      <nav class="nav">
+        <a href={docs('start/install')}>Docs</a>
+        <a href={docs('terrain/brushes')}>Terrain</a>
+        <a href={docs('atlas/pages-and-frames')}>Atlas</a>
+        <a href={repo}>GitHub</a>
+      </nav>
+      <div class="bar-end">
+        <ThemeToggle />
+        <a class="bar-cta" href={docs('start/install')}>Get started</a>
+      </div>
+    </header>
+
+    <div class="ruler" aria-hidden="true">
+      <div class="ticks">
+        {Array.from({ length: 19 }, (_, i) => 90 - i * 10).map((lat) => (
+          <span class:list={['tick', { major: lat % 30 === 0 }]} style={`--at:${(90 - lat) / 180}`}>
+            {lat % 30 === 0 && <b>{lat === 0 ? '0°' : `${Math.abs(lat)}°${lat > 0 ? 'N' : 'S'}`}</b>}
+          </span>
+        ))}
+      </div>
+      <div class="needle"><span class="lat">90°N</span></div>
+    </div>
+
+    <main>
+      <section class="sec" id="vale">
+        <div class="sec-head">
+          <span>01 / Vale</span>
+          <span class="sec-side">GIS for fictional worlds</span>
+        </div>
+        <div class="hero">
+          <p class="kicker"><span class="chip">01</span> Early prototype · Desktop and iPad</p>
+          <h1>
+            Draw the <em>world.</em><br />Then map it.
+          </h1>
+          <p class="lede">
+            Vale is a GIS for invented planets. Paint the terrain on a globe, draw the coasts and the borders, and lay out an atlas with real projections and clean labels.
+          </p>
+          <div class="actions">
+            <a class="btn solid" href={docs('start/install')}>
+              Read the docs <span aria-hidden="true">→</span>
+            </a>
+            <a class="btn" href={docs('start/install')}>Build from source</a>
+            <a class="btn" href={repo}>View on GitHub</a>
+          </div>
+          <p class="platforms">macOS · Windows · Linux · iPadOS · iOS · MIT or Apache-2.0</p>
+        </div>
+
+        <div class="canvas">
+          <Image src={globe} alt="A painted world on the globe of Vale, with mountain belts, seas, and rivers." class="globe" widths={[900, 1400, 1800]} sizes="(max-width: 900px) 120vw, 900px" loading="eager" />
+
+          <div class="glass capsule float switch">
+            <span class="seg on">World</span><span class="seg">Atlas</span>
+          </div>
+
+          <div class="glass float layers">
+            <div class="card-title">Layers</div>
+            <ul>
+              <li><i class="ico line"></i>Coast<span class="eye"></span></li>
+              <li><i class="ico pt"></i>Places<span class="eye"></span></li>
+              <li><i class="ico line"></i>Rivers<span class="eye"></span></li>
+              <li class="sel"><i class="ico grid"></i>Height<span class="eye"></span></li>
+              <li class="off"><i class="ico grid"></i>Temperature<span class="eye"></span></li>
+            </ul>
+          </div>
+
+          <div class="glass float brush">
+            <div class="card-title">Range</div>
+            <label>Height<output>4,200 m</output></label>
+            <div class="track"><span style="--v:.62"></span></div>
+            <label>Spacing<output>18 km</output></label>
+            <div class="track"><span style="--v:.35"></span></div>
+            <label>Erosion<output>60%</output></label>
+            <div class="track"><span style="--v:.6"></span></div>
+          </div>
+
+          <div class="glass capsule float readout">
+            <span class="scale"><i></i><b>0</b><b>1000 km</b></span>
+            <span class="place">41°12′N 112°40′E</span>
+          </div>
+        </div>
+        <p class="caption"><span>Fig. 01</span> The World workspace. The cards are glass, as in the app.</p>
+      </section>
+
+      <section class="sec" id="inside">
+        <div class="sec-head">
+          <span>02 / Inside</span>
+          <span class="sec-side">What the prototype does</span>
+        </div>
+        <h2 class="big">Made for <em>cartographers</em> of places that do not exist.</h2>
+        <div class="cells">
+          {highlights.map(([title, text], i) => (
+            <article class="cell">
+              <span class="num">{pad2(i + 1)}</span>
+              <h3>{title}</h3>
+              <p>{text}</p>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section class="sec" id="ipad">
+        <div class="sec-head">
+          <span>03 / iPad first</span>
+          <span class="sec-side">Captured in Vale</span>
+        </div>
+        <div class="split">
+          <div>
+            <h2 class="big">Pencil on <em>glass.</em></h2>
+            <p class="lede">
+              Each screen is designed for the iPad first, with touch-size controls and Apple Pencil pressure. The desktop gets the same tools in docks and a rail.
+            </p>
+            <a class="btn" href={docs('start/the-globe')}>Move around the globe <span aria-hidden="true">→</span></a>
+          </div>
+          <figure class="frame">
+            <Image src={pad} alt="The iPad layout of Vale, with the Layers panel open over the globe." widths={[800, 1200, 1800]} sizes="(max-width: 900px) 100vw, 60vw" />
+            <figcaption>
+              <span>iPad layout</span><span>1194 × 834 pt</span>
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="sec" id="spec">
+        <div class="sec-head">
+          <span>04 / Spec sheet</span>
+          <span class="sec-side">Version 0 · Phase 0</span>
+        </div>
+        <dl class="spec">
+          {spec.map(([k, v]) => (
+            <div>
+              <dt>{k}</dt>
+              <dd>{v}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <section class="sec" id="docs">
+        <div class="sec-head">
+          <span>05 / Documentation</span>
+          <span class="sec-side">{sections.length} sections</span>
+        </div>
+        <div class="index">
+          {sections.map(([title, text, path], i) => (
+            <a class="entry" href={docs(path)}>
+              <span class="num">{pad2(i + 1)}</span>
+              <span class="title">{title}</span>
+              <span class="text">{text}</span>
+              <span class="go" aria-hidden="true">→</span>
+            </a>
+          ))}
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <div class="foot-cta">
+        <p>Vale is open source, and it is early. Help shape it.</p>
+        <a class="btn solid" href={repo}>Open the repository <span aria-hidden="true">→</span></a>
+      </div>
+      <div class="foot-word" aria-hidden="true">VALE</div>
+      <div class="foot-meta">
+        <span>A GIS for fictional worlds</span>
+        <span>MIT or Apache-2.0</span>
+      </div>
+    </footer>
+
+    <script>
+      import { initGlass } from '../scripts/glass';
+      initGlass();
+
+      // The ruler at the right edge reads the scroll as a latitude, from
+      // 90°N at the top of the page to 90°S at the bottom.
+      const needle = document.querySelector<HTMLElement>('.ruler .needle');
+      const label = needle?.querySelector<HTMLElement>('.lat');
+      const update = () => {
+        const max = document.documentElement.scrollHeight - innerHeight;
+        const t = max > 0 ? Math.min(Math.max(scrollY / max, 0), 1) : 0;
+        const lat = Math.round(90 - t * 180);
+        needle?.style.setProperty('--at', String(t));
+        if (label) label.textContent = lat === 0 ? '0°' : `${Math.abs(lat)}°${lat > 0 ? 'N' : 'S'}`;
+      };
+      addEventListener('scroll', update, { passive: true });
+      update();
+    </script>
+  </body>
+</html>
