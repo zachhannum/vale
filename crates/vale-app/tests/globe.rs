@@ -8164,7 +8164,9 @@ fn a_layer_that_is_not_selected_uses_the_reduced_size() {
 fn a_layer_that_is_not_selected_shows_its_full_detail_when_the_view_zooms_in() {
     let _gpu = one_gpu_test();
     use vale_app::globe::WorldView;
-    for world_view in [WorldView::Globe, WorldView::Flat] {
+    // At these zooms, a texel of the layer is 2.5 pixels wide or more, and
+    // the 40 pixels of the row hold columns of both levels.
+    for (world_view, zoom) in [(WorldView::Globe, 40.0), (WorldView::Flat, 64.0)] {
         let (mut h, _) = layers_harness(&[]);
         let selected = plain_layer(h.state_mut(), "Selected", LAYER_FACE_SIZE);
         let fine = plain_layer(h.state_mut(), "Fine", 4096);
@@ -8184,8 +8186,8 @@ fn a_layer_that_is_not_selected_shows_its_full_detail_when_the_view_zooms_in() {
 
         let globe = &mut h.state_mut().globe;
         globe.world_view = world_view;
-        globe.view.zoom = vale_app::globe::view::ZOOM_MAX;
-        globe.flat.zoom = vale_app::globe::flat::ZOOM_MAX;
+        globe.view.zoom = zoom;
+        globe.flat.zoom = zoom;
         for _ in 0..20 {
             h.run_steps(1);
             if h.state().globe.view_details_ready() {
@@ -8200,9 +8202,11 @@ fn a_layer_that_is_not_selected_shows_its_full_detail_when_the_view_zooms_in() {
         let row: Vec<u8> = (img.width() / 2 - 20..img.width() / 2 + 20)
             .map(|x| img.get_pixel(x, y).0[0])
             .collect();
-        // A texel is 2.5 pixels wide or more, and the filter softens it.
+        // The B-spline of columns of one texel swings by a third of the step
+        // from LOW to HIGH. The copy shows no swing.
         let (least, most) = (row.iter().min().unwrap(), row.iter().max().unwrap());
-        assert!(most - least >= 90, "{world_view:?} {row:?}");
+        let swing = (grey_of(HIGH) - grey_of(LOW)) / 3;
+        assert!(most - least + 4 >= swing, "{world_view:?} {row:?}");
     }
 }
 
