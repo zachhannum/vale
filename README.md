@@ -21,6 +21,7 @@ Vale is in active development. The app works, and most of the core workflow is i
 
 - iPad and iPhone: join the TestFlight beta at https://testflight.apple.com/join/uB5hwKm7.
 - macOS, Windows, and Linux: download the files of the latest release at https://github.com/zachhannum/vale/releases/latest.
+- Daily builds of the newest changes, which can be unstable: join https://testflight.apple.com/join/yzWeY8pE on iPad and iPhone, or download the files of the pre-release "Dailies" at https://github.com/zachhannum/vale/releases/tag/dailies.
 
 ## Requirements
 
