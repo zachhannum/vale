@@ -12,6 +12,7 @@ mod desk {
     mod panels;
     mod rail;
     mod start;
+    mod tools;
 }
 
 use eframe::egui::{self, vec2};
@@ -19,6 +20,7 @@ use egui_kittest::Harness;
 use vale_app::document::Document;
 use vale_app::ui::{AppState, Layout, draw};
 
+mod common;
 mod images;
 mod screenshot;
 

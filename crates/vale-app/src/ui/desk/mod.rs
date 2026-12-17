@@ -131,6 +131,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     native_menu::poll(&ctx, state);
     keys::handle(&ctx, state);
     state.pad.panels.clear();
+    state.pad.flyouts.begin_frame();
     state.pad.add_button = None;
     state.pad.collections_button = None;
     let canvas = match state.workspace {
@@ -152,6 +153,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     part(&ctx, "desk_rail", rail_room, |ui| {
         rail::draw(ui, state, rail_room)
     });
+    let mut controls = vale_shell::pad::widgets::Controls::new();
+    rail::overlays(&ctx, state, &mut controls);
     part(&ctx, "desk_view", rects.view_control, |ui| {
         view_control::draw(ui, state, rects.view_control)
     });
@@ -166,6 +169,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     if let Some(rect) = canvas {
         globe::paint_canvas(ui, state, rect, theme::canvas());
     }
+    let top = rects.title_bar.bottom() + geometry::MARGIN;
+    crate::ui::pad::eyedropper::draw_below(&ctx, &mut controls, Some(top));
     state.desk.rects = Some(rects);
 }
 

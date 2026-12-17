@@ -410,25 +410,82 @@ fn paint_mark(ui: &egui::Ui, cell: Rect, active: bool, enabled: bool) {
     ui.painter().add(shape);
 }
 
+/// The room of a card that a cell opens beside it.
+#[derive(Copy, Clone)]
+pub enum Room<'a> {
+    /// The places of the iPad layout.
+    Pad(&'a Rects),
+    /// Beside the rail of the desktop layout.
+    Desk(crate::ui::desk::rail::Room),
+}
+
+impl Room<'_> {
+    /// The cards of the room are the menus of the desktop layout.
+    pub fn desk(&self) -> bool {
+        matches!(self, Room::Desk(_))
+    }
+
+    /// The height of a row of a card.
+    pub fn row(&self) -> f32 {
+        match self {
+            Room::Pad(_) => panel_row(),
+            Room::Desk(_) => widgets::MENU_ITEM,
+        }
+    }
+
+    /// The space between the edge of a card and its rows.
+    pub fn inset(&self) -> egui::Vec2 {
+        match self {
+            Room::Pad(_) => widgets::menu_inset(),
+            Room::Desk(_) => egui::Vec2::splat(widgets::MENU_PAD),
+        }
+    }
+
+    /// The corner radius of a card.
+    pub fn radius(&self) -> egui::CornerRadius {
+        match self {
+            Room::Pad(_) => theme::CARD_RADIUS.into(),
+            Room::Desk(_) => crate::ui::desk::geometry::SURFACE_RADIUS.into(),
+        }
+    }
+
+    /// Draws the rows of a card in `add`.
+    pub fn rows<R>(&self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        match self {
+            Room::Pad(_) => add(ui),
+            Room::Desk(_) => widgets::menu_rows(ui, add),
+        }
+    }
+}
+
+impl<'a> From<&'a Rects> for Room<'a> {
+    fn from(rects: &'a Rects) -> Room<'a> {
+        Room::Pad(rects)
+    }
+}
+
 /// The open flyout, at the right of the tool column, next to its cell, or
-/// above the row of its cell in the row layout. A tick marks the row of
+/// above the row of its cell in the row layout. In the desktop layout, it
+/// is beside the rail. A tick marks the row of
 /// `current`. Returns the row that the user chose. A choice or a press
 /// outside the flyout and its cell closes it.
 #[allow(clippy::too_many_arguments)]
-pub fn show(
+pub fn show<'a>(
     ctx: &egui::Context,
     backdrop: Option<wgpu::TextureFormat>,
     controls: &mut Controls,
     flyouts: &mut Flyouts,
-    rects: &Rects,
+    room: impl Into<Room<'a>>,
     choices: &[Choice],
     current: Option<usize>,
 ) -> Option<usize> {
-    let full = 2.0 * widgets::menu_inset().y + choices.len() as f32 * panel_row();
-    let (key, cell, rect) = frame(ctx, flyouts, rects, vec2(geometry::MODES_WIDTH, full))?;
+    let room = room.into();
+    let full = 2.0 * room.inset().y + choices.len() as f32 * room.row();
+    let size = vec2(geometry::MODES_WIDTH, full);
+    let (key, cell, rect) = frame(ctx, flyouts, room, size)?;
     let mut chosen = None;
     let rows = &mut flyouts.rows;
-    let radius = theme::CARD_RADIUS.into();
+    let radius = room.radius();
     widgets::card_from(
         ctx,
         backdrop,
@@ -438,7 +495,7 @@ pub fn show(
         radius,
         cell.center().clamp(rect.min, rect.max),
         |ui| {
-            let inner = rect.shrink2(widgets::menu_inset());
+            let inner = rect.shrink2(room.inset());
             let layout = egui::Layout::top_down(egui::Align::Min);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
             ui.set_clip_rect(inner);
@@ -446,7 +503,9 @@ pub fn show(
             egui::ScrollArea::vertical()
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(&mut ui, |ui| {
-                    chosen = list(ui, controls, choices, current, rows);
+                    room.rows(ui, |ui| {
+                        chosen = list(ui, controls, choices, current, rows);
+                    });
                 });
         },
     );
@@ -463,7 +522,7 @@ pub fn show(
 fn frame(
     ctx: &egui::Context,
     flyouts: &mut Flyouts,
-    rects: &Rects,
+    room: Room,
     size: egui::Vec2,
 ) -> Option<(Flyout, Rect, Rect)> {
     let key = flyouts.open?;
@@ -471,6 +530,29 @@ fn frame(
         flyouts.open = None;
         return None;
     };
+    let rect = match room {
+        Room::Pad(rects) => pad_place(rects, cell, size),
+        Room::Desk(room) => room.beside(cell, size),
+    };
+    flyouts.rect = Some(rect);
+    let pressed = ctx.input(|i| {
+        i.pointer
+            .any_pressed()
+            .then(|| i.pointer.interact_pos())
+            .flatten()
+    });
+    let sub = flyouts.sub_last;
+    let inside = |pos: egui::Pos2| {
+        rect.contains(pos) || cell.contains(pos) || sub.is_some_and(|r| r.contains(pos))
+    };
+    if pressed.is_some_and(|pos| !inside(pos)) {
+        flyouts.open = None;
+    }
+    Some((key, cell, rect))
+}
+
+/// The place of a flyout of `size` for `cell` in the iPad layout.
+fn pad_place(rects: &Rects, cell: Rect, size: egui::Vec2) -> Rect {
     let rect = if rects.row {
         // The list is above the card of the tools, so it does not cover
         // the control row.
@@ -499,22 +581,7 @@ fn frame(
         rects.screen.x_range(),
         rects.column_top..=rects.panel_bottom,
     );
-    let rect = geometry::off_fold(rect, cell, rects.fold, room);
-    flyouts.rect = Some(rect);
-    let pressed = ctx.input(|i| {
-        i.pointer
-            .any_pressed()
-            .then(|| i.pointer.interact_pos())
-            .flatten()
-    });
-    let sub = flyouts.sub_last;
-    let inside = |pos: egui::Pos2| {
-        rect.contains(pos) || cell.contains(pos) || sub.is_some_and(|r| r.contains(pos))
-    };
-    if pressed.is_some_and(|pos| !inside(pos)) {
-        flyouts.open = None;
-    }
-    Some((key, cell, rect))
+    geometry::off_fold(rect, cell, rects.fold, room)
 }
 
 /// The open flyout as a column of icon cells, or a row of them in the row
@@ -538,7 +605,7 @@ pub fn icons(
         true => vec2(count * cell_size.x, cell_size.y),
         false => vec2(cell_size.x, count * cell_size.y),
     } + vec2(2.0 * ICONS_INSET, 2.0 * ICONS_INSET);
-    let (key, cell, rect) = frame(ctx, flyouts, rects, size)?;
+    let (key, cell, rect) = frame(ctx, flyouts, Room::Pad(rects), size)?;
     let mut chosen = None;
     let radius = theme::CARD_RADIUS.into();
     let origin = cell.center().clamp(rect.min, rect.max);
@@ -711,13 +778,14 @@ fn list(
         let (name, enabled) = (choice.name, choice.enabled);
         let row = widgets::text_row(ui, controls, name, 32.0, false, enabled);
         rects.push(row.rect);
-        let at = pos2(row.rect.left() + 11.0, row.rect.center().y);
+        let lead = widgets::row_lead(ui.ctx());
+        let at = pos2(row.rect.left() + lead + 11.0, row.rect.center().y);
         let icon_rect = Rect::from_center_size(at, vec2(widgets::ICON, widgets::ICON));
         let color = widgets::fade(theme::text_color(), enabled);
         icons::paint(ui.painter(), icon_rect, choice.icon, widgets::ICON, color);
         if current == Some(index) {
             let tick = Rect::from_center_size(
-                pos2(row.rect.right() - 14.0, row.rect.center().y),
+                pos2(row.rect.right() - lead - 14.0, row.rect.center().y),
                 vec2(18.0, 18.0),
             );
             icons::paint(ui.painter(), tick, Icon::Tick, 18.0, theme::accent());

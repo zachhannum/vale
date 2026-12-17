@@ -4,12 +4,12 @@
 
 use eframe::egui::{self, Align2, Order, Rect, pos2, vec2};
 
-use super::geometry::Rects;
 use vale_store::LayerId;
 
+use super::flyout::Room;
 use super::icons::{self, Icon};
 use super::list;
-use super::widgets::{self, Controls, panel_row};
+use super::widgets::{self, Controls};
 use super::{PAD, theme};
 use crate::ui::AppState;
 
@@ -27,7 +27,7 @@ pub fn layer_row_name(name: &str) -> String {
 
 /// The Selectable cell. A tap opens the list or closes it. Returns the
 /// place of the cell.
-pub(super) fn cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) -> Rect {
+pub(crate) fn cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) -> Rect {
     let open = state.pad.selectable;
     let cell = widgets::tool_cell(
         ui,
@@ -55,11 +55,11 @@ fn active_name(state: &AppState) -> String {
 /// Active layer, Select all, Deselect all, and a row for each vector layer,
 /// top first. A tick marks the Active layer row while the tool selects in
 /// the active layer, and the row of each checked layer.
-pub(super) fn menu(
+pub(crate) fn menu<'a>(
     ctx: &egui::Context,
     state: &mut AppState,
     controls: &mut Controls,
-    rects: &Rects,
+    room: impl Into<super::flyout::Room<'a>>,
     cell: Rect,
 ) {
     let layers: Vec<_> = (state.doc.project.layers().iter().rev())
@@ -77,15 +77,22 @@ pub(super) fn menu(
         .chain([SELECT_ALL, DESELECT_ALL].map(text_width))
         .chain([text_width(ACTIVE_LAYER) + 16.0 + text_width(&active)])
         .fold(0.0, f32::max);
+    let width = (widest + 2.0 * widgets::BODY_PAD + 40.0).clamp(220.0, 360.0);
+    let rows = 3 + layers.len();
+    let room = room.into();
+    let full = 2.0 * room.inset().y + rows as f32 * room.row();
+    let rects = match room {
+        Room::Pad(rects) => rects,
+        Room::Desk(desk) => {
+            let rect = desk.beside(cell, vec2(width, full));
+            return show_list(ctx, state, controls, room, rect, cell, layers, &active);
+        }
+    };
     let top = rects.column_top;
     let bottom = rects.panel_bottom;
     let left_edge = rects.screen.left() + rects.bands.left + PAD;
     let right_edge = rects.screen.right() - rects.bands.right - PAD;
-    let width = (widest + 2.0 * widgets::BODY_PAD + 40.0)
-        .clamp(220.0, 360.0)
-        .min(right_edge - left_edge);
-    let rows = 3 + layers.len();
-    let full = 2.0 * widgets::menu_inset().y + rows as f32 * panel_row();
+    let width = width.min(right_edge - left_edge);
     // In the row layout, the list is above its cell.
     let rect = if rects.row {
         let height = full.min(cell.top() - 8.0 - top);
@@ -107,8 +114,24 @@ pub(super) fn menu(
         let y = cell.top().min(bottom - height).max(top);
         Rect::from_min_size(pos2(left, y), vec2(width, height))
     };
-    let room = Rect::from_x_y_ranges(rects.screen.x_range(), top..=bottom);
-    let rect = super::geometry::off_fold(rect, cell, rects.fold, room);
+    let fold_room = Rect::from_x_y_ranges(rects.screen.x_range(), top..=bottom);
+    let rect = super::geometry::off_fold(rect, cell, rects.fold, fold_room);
+    show_list(ctx, state, controls, room, rect, cell, layers, &active);
+}
+
+/// The list of Selectable at `rect`. A press outside the list and its cell
+/// closes it.
+#[allow(clippy::too_many_arguments)]
+fn show_list(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    controls: &mut Controls,
+    room: Room,
+    rect: Rect,
+    cell: Rect,
+    layers: Vec<(LayerId, String)>,
+    active: &str,
+) {
     let pressed = ctx.input(|i| {
         i.pointer
             .any_pressed()
@@ -124,7 +147,7 @@ pub(super) fn menu(
         .map(|(id, _)| state.selectable_checked(*id))
         .collect();
     let in_active = matches!(state.selectable, crate::ui::select::Selectable::Active);
-    let radius = theme::CARD_RADIUS.into();
+    let radius = room.radius();
     let backdrop = state.globe.backdrop();
     widgets::card_from(
         ctx,
@@ -135,7 +158,7 @@ pub(super) fn menu(
         radius,
         cell.center().clamp(rect.min, rect.max),
         |ui| {
-            let inner = rect.shrink2(widgets::menu_inset());
+            let inner = rect.shrink2(room.inset());
             let layout = egui::Layout::top_down(egui::Align::Min);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
             ui.set_clip_rect(inner);
@@ -143,51 +166,70 @@ pub(super) fn menu(
             egui::ScrollArea::vertical()
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(&mut ui, |ui| {
-                    let row = widgets::text_row(ui, controls, ACTIVE_LAYER, 0.0, false, true);
-                    let at = pos2(row.rect.right() - 32.0, row.rect.center().y);
-                    ui.painter().text(
-                        at,
-                        Align2::RIGHT_CENTER,
-                        &active,
-                        theme::body(),
-                        theme::mute(),
-                    );
-                    if in_active {
-                        tick(ui.painter(), row.rect);
-                    }
-                    if row.clicked() {
-                        action = Some(Action::Active);
-                    }
-                    if widgets::text_row(ui, controls, SELECT_ALL, 0.0, false, true).clicked() {
-                        action = Some(Action::All);
-                    }
-                    if widgets::text_row(ui, controls, DESELECT_ALL, 0.0, false, true).clicked() {
-                        action = Some(Action::None);
-                    }
-                    let rows: Vec<list::Row<LayerId>> = (layers.iter())
-                        .map(|(id, name)| list::Row {
-                            label: layer_row_name(name),
-                            ..list::Row::new(*id, name.clone())
-                        })
-                        .collect();
-                    let mut state = list::ListState::default();
-                    let spec = list::Spec::default();
-                    let taps =
-                        list::show(ui, controls, &mut state, spec, &rows, |ui, c, cell, i| {
-                            if checked[i] {
-                                tick(&cell.painter, cell.rect);
-                            }
-                            let look = list::Look {
-                                text: &rows[i].name,
-                                ..list::Look::default()
-                            };
-                            list::draw(ui, c, cell, &look)
-                        });
-                    for event in taps {
-                        if let list::Event::Tap(id) = event {
-                            action = Some(Action::Toggle(id));
+                    room.rows(ui, |ui| {
+                        let lead = widgets::row_lead(ui.ctx());
+                        let row = widgets::text_row(ui, controls, ACTIVE_LAYER, 0.0, false, true);
+                        let at = pos2(row.rect.right() - lead - 32.0, row.rect.center().y);
+                        ui.painter().text(
+                            at,
+                            Align2::RIGHT_CENTER,
+                            active,
+                            theme::body(),
+                            theme::mute(),
+                        );
+                        if in_active {
+                            tick(ui.painter(), row.rect, lead);
                         }
-                    }
+                        if row.clicked() {
+                            action = Some(Action::Active);
+                        }
+                        if widgets::text_row(ui, controls, SELECT_ALL, 0.0, false, true).clicked() {
+                            action = Some(Action::All);
+                        }
+                        if widgets::text_row(ui, controls, DESELECT_ALL, 0.0, false, true).clicked()
+                        {
+                            action = Some(Action::None);
+                        }
+                        if room.desk() {
+                            for (i, (id, name)) in layers.iter().enumerate() {
+                                let label = layer_row_name(name);
+                                let row = widgets::text_row_as(
+                                    ui, controls, &label, name, 0.0, false, true,
+                                );
+                                if checked[i] {
+                                    tick(ui.painter(), row.rect, lead);
+                                }
+                                if row.clicked() {
+                                    action = Some(Action::Toggle(*id));
+                                }
+                            }
+                            return;
+                        }
+                        let rows: Vec<list::Row<LayerId>> = (layers.iter())
+                            .map(|(id, name)| list::Row {
+                                label: layer_row_name(name),
+                                ..list::Row::new(*id, name.clone())
+                            })
+                            .collect();
+                        let mut state = list::ListState::default();
+                        let spec = list::Spec::default();
+                        let taps =
+                            list::show(ui, controls, &mut state, spec, &rows, |ui, c, cell, i| {
+                                if checked[i] {
+                                    tick(&cell.painter, cell.rect, 0.0);
+                                }
+                                let look = list::Look {
+                                    text: &rows[i].name,
+                                    ..list::Look::default()
+                                };
+                                list::draw(ui, c, cell, &look)
+                            });
+                        for event in taps {
+                            if let list::Event::Tap(id) = event {
+                                action = Some(Action::Toggle(id));
+                            }
+                        }
+                    })
                 });
         },
     );
@@ -207,9 +249,9 @@ enum Action {
     Toggle(vale_store::LayerId),
 }
 
-/// The tick at the right end of a row that is on.
-fn tick(painter: &egui::Painter, row: Rect) {
-    let at = pos2(row.right() - 14.0, row.center().y);
+/// The tick at the right end of a row that is on, `lead` in from the end.
+fn tick(painter: &egui::Painter, row: Rect, lead: f32) {
+    let at = pos2(row.right() - lead - 14.0, row.center().y);
     let rect = Rect::from_center_size(at, vec2(18.0, 18.0));
     icons::paint(painter, rect, Icon::Tick, 18.0, theme::accent());
 }

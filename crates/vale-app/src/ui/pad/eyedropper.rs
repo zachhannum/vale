@@ -13,6 +13,8 @@ use super::widgets::{self, Controls};
 use super::{motion, theme};
 
 pub const HINT: &str = "Touch a color to pick it.";
+/// The hint of the desktop layout.
+pub const DESK_HINT: &str = "Click a color to pick it.";
 pub const CANCEL: &str = "Cancel";
 /// The diameter of the loupe.
 const LOUPE: f32 = 64.0;
@@ -150,6 +152,12 @@ fn sample(image: &ColorImage, at: Pos2, pixels_per_point: f32) -> [u8; 3] {
 
 /// Draws the hint and the loupe, and picks the color at the end of a touch.
 pub fn draw(ctx: &egui::Context, controls: &mut Controls) {
+    draw_below(ctx, controls, None);
+}
+
+/// Draws the eyedropper. In the desktop layout, `desk` is the top of the
+/// hint. Else the hint is below the top band of the screen.
+pub fn draw_below(ctx: &egui::Context, controls: &mut Controls, desk: Option<f32>) {
     let Some(mut eyedropper) = get(ctx).filter(|e| e.picked.is_none()) else {
         return;
     };
@@ -192,7 +200,10 @@ pub fn draw(ctx: &egui::Context, controls: &mut Controls) {
     let bands = geometry::bands(ctx);
     let width = HINT_WIDTH.min(screen.width() - 2.0 * MARGIN);
     let hint = Rect::from_min_size(
-        pos2(screen.center().x - width / 2.0, screen.top() + bands.top),
+        pos2(
+            screen.center().x - width / 2.0,
+            desk.unwrap_or(screen.top() + bands.top),
+        ),
         vec2(width, ROW),
     );
 
@@ -254,7 +265,7 @@ pub fn draw(ctx: &egui::Context, controls: &mut Controls) {
             ui.painter().text(
                 pos2(rect.left() + GAP, rect.center().y),
                 Align2::LEFT_CENTER,
-                HINT,
+                if desk.is_some() { DESK_HINT } else { HINT },
                 theme::body(),
                 theme::text_color(),
             );

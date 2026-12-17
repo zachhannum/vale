@@ -45,6 +45,18 @@ pub const COLUMN_DIVIDER: f32 = 13.0;
 /// The space of a vertical slider of the tool column, above and below its
 /// track, for its value and its name.
 pub const SLIDER_TEXT: f32 = 44.0;
+/// The same space on the rail of the desktop layout, where the value and
+/// the name are in the middle of their bands.
+pub const DESK_SLIDER_TEXT: f32 = 60.0;
+
+/// The space of a vertical slider for its value and its name at the
+/// density.
+pub fn slider_text() -> f32 {
+    match vale_shell::pad::metrics::density() {
+        vale_shell::pad::metrics::Density::Pad => SLIDER_TEXT,
+        vale_shell::pad::metrics::Density::Desk => DESK_SLIDER_TEXT,
+    }
+}
 /// The length of the track of a vertical slider of the tool column.
 pub const TRACK: f32 = 120.0;
 /// Below this length, the sliders lose their value and their name, and

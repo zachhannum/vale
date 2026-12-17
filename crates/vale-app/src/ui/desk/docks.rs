@@ -20,6 +20,8 @@ pub enum PanelId {
     Attributes,
     Table,
     Frame,
+    Toolbox,
+    Snap,
 }
 
 impl PanelId {
@@ -32,6 +34,8 @@ impl PanelId {
             PanelId::Attributes => "Attributes",
             PanelId::Table => "Table",
             PanelId::Frame => "Frame",
+            PanelId::Toolbox => "Toolbox",
+            PanelId::Snap => "Snap",
         }
     }
 
@@ -44,6 +48,8 @@ impl PanelId {
             PanelId::Attributes => Icon::Attributes,
             PanelId::Table => Icon::Grid,
             PanelId::Frame => Icon::Frame,
+            PanelId::Toolbox => Icon::Toolbox,
+            PanelId::Snap => Icon::Magnet,
         }
     }
 }
@@ -106,8 +112,11 @@ pub const TAB: f32 = 26.0;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Show {
     /// The Atlas workspace is open. Pages and Frame show only there, and
-    /// Layers and the Tool panel only in the World workspace.
+    /// Layers and the Toolbox only in the World workspace.
     pub atlas: bool,
+    /// The active tool has a Tool panel: each tool of the World workspace,
+    /// and Measure of the Atlas workspace.
+    pub tool: bool,
     /// The attribute table is open.
     pub table: bool,
     /// Features are selected. In the Atlas workspace, Attributes shows
@@ -119,7 +128,9 @@ impl Show {
     pub fn panel(&self, panel: PanelId) -> bool {
         match panel {
             PanelId::Pages | PanelId::Frame => self.atlas,
-            PanelId::Layers | PanelId::Tool => !self.atlas,
+            PanelId::Layers | PanelId::Toolbox => !self.atlas,
+            PanelId::Tool => self.tool,
+            PanelId::Snap => true,
             PanelId::Attributes => !self.atlas || self.selection,
             PanelId::Table => self.table,
         }
@@ -252,6 +263,41 @@ impl DockModel {
             }
         }
     }
+
+    /// Adds `panel` as a tab of the stack that holds `near`, or as a new
+    /// stack of the right dock, if no stack holds it.
+    pub fn insert(&mut self, panel: PanelId, near: PanelId) {
+        let held = |s: &Stack| s.tabs.contains(&panel);
+        if self.find(panel).is_some() || self.floats.iter().any(|f| held(&f.stack)) {
+            return;
+        }
+        let stack = match self.find(near) {
+            Some((side, i)) => &mut self.side_mut(side)[i],
+            None => {
+                self.right.push(Stack::new(&[]));
+                self.right.last_mut().unwrap()
+            }
+        };
+        stack.tabs.push(panel);
+    }
+}
+
+/// Shows `panel`: adds it to the docks if no stack holds it, makes it the
+/// active tab, and opens its dock. The Toolbox goes beside Layers, and Snap
+/// beside the Tool panel.
+pub fn open(state: &mut AppState, panel: PanelId) {
+    let near = match panel {
+        PanelId::Toolbox => PanelId::Layers,
+        _ => PanelId::Tool,
+    };
+    let docks = &mut state.desk.docks;
+    docks.model.insert(panel, near);
+    docks.model.activate(panel);
+    match docks.model.find(panel) {
+        Some((Side::Left, _)) => docks.left_open = true,
+        Some((Side::Right, _)) => docks.right_open = true,
+        _ => {}
+    }
 }
 
 /// The state of the docks.
@@ -299,6 +345,7 @@ impl DocksState {
 pub fn show(state: &AppState) -> Show {
     Show {
         atlas: state.workspace == Workspace::Atlas,
+        tool: state.workspace == Workspace::Globe || state.measuring(),
         table: state.desk.table.open,
         selection: !state.feature_selection.is_empty(),
     }
@@ -403,6 +450,7 @@ fn text_width(ui: &egui::Ui, text: &str) -> f32 {
 pub fn tab_name(state: &AppState, panel: PanelId) -> &'static str {
     let globe = &state.globe;
     match panel {
+        PanelId::Tool if state.workspace == Workspace::Atlas => crate::ui::pad::MEASURE,
         PanelId::Tool if globe.brushing() => crate::ui::pad::mode_face(globe.brush.mode).0,
         PanelId::Tool if state.workspace == Workspace::Globe => {
             super::command::Tool::of_globe(globe.tool, globe.brush.mode)
@@ -643,11 +691,13 @@ mod tests {
         let m = DockModel::default();
         let world = Show {
             atlas: false,
+            tool: true,
             table: false,
             selection: false,
         };
         let atlas = Show {
             atlas: true,
+            tool: false,
             table: false,
             selection: false,
         };
@@ -660,10 +710,21 @@ mod tests {
         assert!(m.shown(Side::Bottom, &world).is_empty());
         let open = Show {
             atlas: false,
+            tool: true,
             table: true,
             selection: false,
         };
         assert_eq!(m.shown(Side::Bottom, &open), [0]);
+    }
+
+    #[test]
+    fn insert_adds_a_tab_beside_a_panel_once() {
+        let mut m = DockModel::default();
+        m.insert(Snap, Tool);
+        m.insert(Snap, Tool);
+        assert_eq!(m.right[0].tabs, [Tool, Snap]);
+        m.insert(Toolbox, Layers);
+        assert_eq!(m.left[0].tabs, [Layers, Pages, Toolbox]);
     }
 
     #[test]

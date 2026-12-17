@@ -7,6 +7,7 @@ use super::command::{self, Command};
 use super::geometry::{MARGIN, RAIL, Rects, SURFACE_RADIUS};
 use crate::globe::Tool;
 use crate::ui::atlas::AtlasTool;
+use crate::ui::pad::flyout::{Flyout, Room::Desk};
 use crate::ui::pad::icons::Icon;
 use crate::ui::pad::widgets::{self, CellStyle, Controls};
 use crate::ui::pad::{self, Slide, VECTOR_TOOLS};
@@ -72,6 +73,9 @@ pub struct RailState {
     pub rect: Option<Rect>,
     /// The place of the brush cell in the last frame.
     pub brush_cell: Option<Rect>,
+    /// The places of the cells of Merge and Selectable in this frame.
+    pub merge_cell: Option<Rect>,
+    pub selectable_cell: Option<Rect>,
 }
 
 /// The text of the tooltip of the rail cell `name`: its name and its key.
@@ -152,6 +156,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState, room: Rect) -> Rect {
     let inner = room.shrink(INSET);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
     child.spacing_mut().item_spacing = Vec2::splat(2.0);
+    state.desk.rail.merge_cell = None;
+    state.desk.rail.selectable_cell = None;
     let mut controls = Controls::new();
     widgets::with_cell_style(&mut child, CellStyle::Icon, |ui| {
         contents(ui, state, &mut controls, horizontal)
@@ -295,7 +301,9 @@ fn world_controls(
     if state.globe.vertexing() {
         pad::vertex_cells(ui, state, controls);
     } else if state.globe.selecting() {
-        pad::select_cells(ui, state, controls);
+        let selectable = pad::selectable::cell(ui, state, controls);
+        state.desk.rail.selectable_cell = Some(selectable);
+        state.desk.rail.merge_cell = pad::select_cells(ui, state, controls);
     } else if state.globe.measuring() {
         pad::measure_cells(ui, state, controls);
     } else if pad::has_strip(&state.globe) {
@@ -308,8 +316,10 @@ fn world_controls(
             Slide::Column(TRACK)
         };
         pad::strip_controls(ui, state, controls, slide);
+        pad::deselect_cell(ui, state, controls);
+    } else {
+        pad::deselect_cell(ui, state, controls);
     }
-    pad::deselect_cell(ui, state, controls);
 }
 
 /// The control cells of the active Atlas tool, and Fit map.
@@ -317,7 +327,7 @@ fn atlas_controls(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contro
     if state.atlas.tool == AtlasTool::Measure {
         pad::measure_cells(ui, state, controls);
     } else {
-        pad::atlas::frame_cells(ui, state, controls);
+        state.desk.rail.selectable_cell = pad::atlas::frame_cells(ui, state, controls);
     }
     let frame = state.atlas.frame();
     let fit = widgets::tool_cell(
@@ -331,6 +341,35 @@ fn atlas_controls(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contro
     );
     if let (true, Some(id)) = (fit.clicked(), frame) {
         crate::ui::atlas::fit_map(state, id);
+    }
+}
+
+/// Draws the cards that the cells of the rail open beside the rail: the
+/// flyouts of the polygon mode and of the area paint, the list of Merge,
+/// and the list of Selectable. Draws the card of a held stroke at the
+/// bottom of the canvas.
+pub fn overlays(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls) {
+    let Some(room) = Room::of(state) else {
+        return;
+    };
+    match state.pad.flyouts.open {
+        Some(Flyout::PolygonMode) => pad::polygon_flyout(ctx, state, controls, Desk(room)),
+        Some(Flyout::AreaPaint) => pad::area_flyout(ctx, state, controls, Desk(room)),
+        Some(_) => state.pad.flyouts.open = None,
+        None => {}
+    }
+    match state.desk.rail.merge_cell {
+        Some(cell) if state.merging => pad::merge_menu(ctx, state, controls, Desk(room), cell),
+        _ => state.merging = false,
+    }
+    match state.desk.rail.selectable_cell {
+        Some(cell) if state.pad.selectable => {
+            pad::selectable::menu(ctx, state, controls, Desk(room), cell)
+        }
+        _ => state.pad.selectable = false,
+    }
+    if state.workspace == Workspace::Globe {
+        pad::held_card(ctx, state, controls, Desk(room));
     }
 }
 
@@ -348,4 +387,70 @@ fn divider(ui: &mut egui::Ui, horizontal: bool) {
         Rect::from_center_size(rect.center(), vec2(DESK_TOUCH - 10.0, 1.0))
     };
     ui.painter().rect_filled(line, 0.0, theme::divider());
+}
+
+/// The space between the rail and a card beside it, as for the mode list.
+const BESIDE_GAP: f32 = 8.0;
+
+/// The room of the cards that the cells of the rail open: the flyouts, the
+/// menus of Merge and Selectable, and the card of a held stroke.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Room {
+    /// The rail in the last frame.
+    pub rail: Rect,
+    pub edge: Edge,
+    /// The free part of the canvas, inside the margin.
+    pub area: Rect,
+    /// The bottom of a card on the canvas: above the view control.
+    pub card_bottom: f32,
+}
+
+impl Room {
+    /// The room of the last frame, if the rail drew.
+    pub fn of(state: &AppState) -> Option<Room> {
+        let rail = state.desk.rail.rect?;
+        let rects = state.desk.rects?;
+        let edge = state.desk.rail.edge;
+        let mut card_bottom = rects.view_control.top() - MARGIN;
+        if edge == Edge::Bottom {
+            card_bottom = card_bottom.min(rail.top() - MARGIN);
+        }
+        Some(Room {
+            rail,
+            edge,
+            area: rects.free.shrink(MARGIN),
+            card_bottom,
+        })
+    }
+
+    /// The place of a card of `size` beside the cell `cell` of the rail, on
+    /// the side of the rail that faces the canvas.
+    pub fn beside(&self, cell: Rect, size: Vec2) -> Rect {
+        let area = self.area;
+        let size = size.min(area.size());
+        let (rail, gap) = (self.rail, BESIDE_GAP);
+        let min = match self.edge {
+            Edge::Left => pos2(rail.right() + gap, cell.top()),
+            Edge::Right => pos2(rail.left() - gap - size.x, cell.top()),
+            Edge::Top => pos2(cell.left(), rail.bottom() + gap),
+            Edge::Bottom => pos2(cell.left(), rail.top() - gap - size.y),
+        };
+        let min = min.clamp(area.min, (area.max - size).max(area.min));
+        Rect::from_min_size(min, size)
+    }
+
+    /// The place of a card of `size` at the bottom of the canvas, in the
+    /// middle, and clear of the rail.
+    pub fn card(&self, size: Vec2) -> Rect {
+        let x = self.area.center().x - size.x / 2.0;
+        let mut rect = Rect::from_min_size(pos2(x, self.card_bottom - size.y), size);
+        if rect.intersects(self.rail) {
+            let dx = match self.edge {
+                Edge::Right => self.rail.left() - BESIDE_GAP - rect.right(),
+                _ => self.rail.right() + BESIDE_GAP - rect.left(),
+            };
+            rect = rect.translate(vec2(dx, 0.0));
+        }
+        rect
+    }
 }

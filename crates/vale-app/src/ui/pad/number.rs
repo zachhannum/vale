@@ -561,7 +561,9 @@ impl<'a> Number<'a> {
             None,
         );
         let x = rect.center().x;
-        let inset = bare.map_or(22.0, |space| space / 2.0);
+        let band = super::geometry::slider_text() / 2.0;
+        let inset = bare.map_or(band, |space| space / 2.0);
+        let desk = vale_shell::pad::metrics::density() == vale_shell::pad::metrics::Density::Desk;
         let track = Rect::from_min_max(
             pos2(x - COLUMN / 2.0, rect.top() + inset),
             pos2(x + COLUMN / 2.0, rect.bottom() - inset),
@@ -577,14 +579,28 @@ impl<'a> Number<'a> {
         paint_track(ui, resp.id, track, y_of(value), &marks, true, enabled, held);
         if bare.is_none() {
             let color = fade(theme::mute(), enabled);
-            let at = pos2(x, rect.bottom() - 4.0);
             let painter = ui.painter();
-            painter.text(at, Align2::CENTER_BOTTOM, self.label, theme::small(), color);
+            // On the desktop, the value and the name are in the middle of
+            // their bands.
+            let (at, align) = match desk {
+                true => (pos2(x, rect.bottom() - band / 2.0), Align2::CENTER_CENTER),
+                false => (pos2(x, rect.bottom() - 4.0), Align2::CENTER_BOTTOM),
+            };
+            painter.text(at, align, self.label, theme::small(), color);
 
             // The field covers the value at the top. It takes the touches
             // there from the track.
-            let field = Rect::from_min_size(rect.min, vec2(rect.width(), TOUCH));
-            let back = Rect::from_min_size(rect.min, vec2(rect.width(), 20.0));
+            let (field, back) = match desk {
+                true => {
+                    let field = Rect::from_min_size(rect.min, vec2(rect.width(), band));
+                    let back = Rect::from_center_size(field.center(), vec2(rect.width(), 20.0));
+                    (field, back)
+                }
+                false => (
+                    Rect::from_min_size(rect.min, vec2(rect.width(), TOUCH)),
+                    Rect::from_min_size(rect.min, vec2(rect.width(), 20.0)),
+                ),
+            };
             let typed = self.field(ui, controls, field, back, value, Look::Plain);
             out = typed.or(out);
             self.keypad_beside(ui, controls, rect);

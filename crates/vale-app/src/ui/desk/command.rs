@@ -4,7 +4,7 @@
 use eframe::egui::{Key, Modifiers};
 use vale_terrain::Mode;
 
-use super::{Platform, Theme};
+use super::{Platform, Theme, docks};
 use crate::globe::Tool as GlobeTool;
 use crate::ui::atlas::{self, AtlasTool, ItemKind};
 use crate::ui::world_form::{self, WorldForm};
@@ -270,6 +270,8 @@ pub enum Command {
     Tool(Tool),
     /// B: opens the panel of the brush.
     BrushPanel,
+    /// Opens the Toolbox panel.
+    Toolbox,
 }
 
 /// An entry of a menu.
@@ -340,9 +342,10 @@ impl Menu {
             Menu::Tools => {
                 let mut items: Vec<Item> =
                     Tool::of(workspace).iter().map(|&t| c(C::Tool(t))).collect();
+                items.push(Item::Divider);
+                items.push(c(C::BrushPanel));
                 if workspace == Workspace::Globe {
-                    items.push(Item::Divider);
-                    items.push(c(C::BrushPanel));
+                    items.push(c(C::Toolbox));
                 }
                 items
             }
@@ -372,6 +375,7 @@ pub fn all() -> Vec<Command> {
         Command::Theme(Theme::Stone),
         Command::Theme(Theme::Fog),
         Command::BrushPanel,
+        Command::Toolbox,
     ];
     let mut tools = WORLD_TOOLS.to_vec();
     tools.extend(ATLAS_TOOLS.iter().filter(|t| !WORLD_TOOLS.contains(t)));
@@ -402,6 +406,7 @@ impl Command {
             Command::Theme(Theme::Fog) => "Fog theme",
             Command::Tool(tool) => tool.name(),
             Command::BrushPanel => "Brush settings",
+            Command::Toolbox => pad::TOOLBOX,
         }
     }
 
@@ -437,6 +442,7 @@ impl Command {
             Command::Theme(_) => return None,
             Command::Tool(tool) => Shortcut::plain(Key::from_name(tool_key(tool)?)?),
             Command::BrushPanel => Shortcut::plain(Key::B),
+            Command::Toolbox => return None,
         })
     }
 
@@ -469,7 +475,8 @@ impl Command {
             Command::Tool(Tool::Line) if world => globe.lineable,
             Command::Tool(Tool::Point) if world => globe.pointable,
             Command::Tool(Tool::Vertex) if world => globe.lineable || globe.fillable,
-            Command::BrushPanel => world,
+            Command::BrushPanel => docks::show(state).panel(docks::PanelId::Tool),
+            Command::Toolbox => world,
             _ => true,
         }
     }
@@ -531,11 +538,8 @@ impl Command {
             Command::Tool(tool) => {
                 choose(state, tool);
             }
-            Command::BrushPanel => {
-                if !state.pad.is_open(pad::Panel::Brush) {
-                    state.pad.toggle(pad::Panel::Brush);
-                }
-            }
+            Command::BrushPanel => docks::open(state, docks::PanelId::Tool),
+            Command::Toolbox => docks::open(state, docks::PanelId::Toolbox),
         }
         true
     }
