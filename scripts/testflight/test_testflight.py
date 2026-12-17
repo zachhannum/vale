@@ -68,6 +68,98 @@ class Comment(unittest.TestCase):
         self.assertIn(testflight.STATES["ready"], second)
 
 
+class NextBuild(unittest.TestCase):
+    def test_follows_the_highest_number(self):
+        self.assertEqual(testflight.next_build(["2057.1", "2101.2", "2099", "1"]), "2102")
+
+    def test_compares_numbers_not_text(self):
+        self.assertEqual(testflight.next_build(["999", "10000"]), "10001")
+
+    def test_starts_at_the_first_number(self):
+        self.assertEqual(testflight.next_build([]), str(testflight.FIRST_BUILD))
+
+    @mock.patch("testflight.token", return_value="t")
+    def test_reads_all_pages(self, _token):
+        pages = [
+            {"data": [{"attributes": {"version": "2100.1"}}], "links": {"next": "https://api.example/next"}},
+            {"data": [{"attributes": {"version": "2140"}}], "links": {}},
+        ]
+        connect = _connect()
+        with mock.patch.object(connect, "request", side_effect=pages) as request:
+            builds = connect.all("/v1/builds", {"limit": 200})
+        self.assertEqual(testflight.next_build(b["attributes"]["version"] for b in builds), "2141")
+        self.assertEqual(request.call_args_list[1], mock.call("GET", "https://api.example/next"))
+
+
+class Expire(unittest.TestCase):
+    @mock.patch.dict("os.environ", {"ASC_KEY_PATH": "k", "ASC_KEY_ID": "i", "ASC_ISSUER_ID": "s"})
+    def test_expires_each_build_of_the_version(self):
+        calls = []
+
+        def request(method, path, query=None, body=None):
+            calls.append((method, path, query, body))
+            if path == "/v1/apps":
+                return {"data": [{"id": "app"}]}
+            if path == "/v1/builds":
+                return {"data": [{"id": "b1", "attributes": {"version": "2100"}}, {"id": "b2", "attributes": {"version": "2101"}}]}
+            return None
+
+        with mock.patch.object(testflight.Connect, "request", side_effect=request):
+            testflight.expire(mock.Mock(bundle_id="dev.vale.app", version="0.1.12"))
+        query = calls[1][2]
+        self.assertEqual(query["filter[preReleaseVersion.version]"], "0.1.12")
+        self.assertEqual(query["filter[expired]"], "false")
+        patches = [c for c in calls if c[0] == "PATCH"]
+        self.assertEqual([c[1] for c in patches], ["/v1/builds/b1", "/v1/builds/b2"])
+        self.assertTrue(all(c[3]["data"]["attributes"] == {"expired": True} for c in patches))
+
+
+class ReleaseNotes(unittest.TestCase):
+    def test_lists_the_changes_and_skips_the_version_commits(self):
+        notes = testflight.release_notes("0.3.0", ["Add the frame break (#906)", "Release v0.2.1", "Remove Isotherm (#909)"])
+        self.assertEqual(notes, "Changes in Vale 0.3.0:\n\n- Add the frame break (#906)\n- Remove Isotherm (#909)\n")
+
+    def test_the_first_release(self):
+        self.assertEqual(testflight.release_notes("0.2.1", ["x"], first=True), "The first beta of Vale 0.2.1.\n")
+
+    def test_testflight_text_has_no_pr_numbers(self):
+        notes = testflight.release_notes("0.3.0", ["Add the frame break (#906)"])
+        self.assertEqual(testflight.testflight_text(notes), "Changes in Vale 0.3.0:\n\n- Add the frame break")
+
+    def test_testflight_text_stops_at_a_line_inside_the_limit(self):
+        notes = testflight.release_notes("0.3.0", [f"Change number {i} of many (#{i})" for i in range(400)])
+        text = testflight.testflight_text(notes)
+        self.assertLessEqual(len(text), testflight.NOTES_LIMIT)
+        self.assertTrue(text.endswith("of many\n…"))
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_reads_the_commits_after_the_last_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def run(*args):
+                subprocess.run(["git", "-C", tmp, *args], check=True, capture_output=True)
+
+            run("init", "-q")
+            run("config", "user.name", "Test")
+            run("config", "user.email", "test@example.org")
+            for subject, tag in [("Start (#1)", None), ("Release v0.2.0", "v0.2.0"), ("Add a brush (#2)", None), ("Release v0.2.1", "v0.2.1")]:
+                run("commit", "-q", "--allow-empty", "-m", subject)
+                if tag:
+                    run("tag", tag)
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out), mock.patch("testflight.git", side_effect=lambda *a: _git(tmp, *a)):
+                testflight.release_notes_command(mock.Mock(tag="v0.2.1", testflight=False))
+            self.assertEqual(out.getvalue(), "Changes in Vale 0.2.1:\n\n- Add a brush (#2)\n")
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out), mock.patch("testflight.git", side_effect=lambda *a: _git(tmp, *a)):
+                testflight.release_notes_command(mock.Mock(tag="v0.2.0", testflight=True))
+            self.assertEqual(out.getvalue(), "The first beta of Vale 0.2.0.\n")
+
+
+def _git(directory, *args):
+    result = subprocess.run(["git", "-C", directory, *args], text=True, capture_output=True)
+    return result.stdout if result.returncode == 0 else None
+
+
 class Token(unittest.TestCase):
     def test_der_to_raw_pads_and_strips(self):
         r = bytes([0x00, 0x80]) + bytes(31)  # 33 bytes with a sign byte
@@ -99,10 +191,14 @@ class Token(unittest.TestCase):
         self.assertEqual(len(decode(signature)), 64)
 
 
+def _connect():
+    with mock.patch.dict("os.environ", {"ASC_KEY_PATH": "k", "ASC_KEY_ID": "i", "ASC_ISSUER_ID": "s"}):
+        return testflight.Connect()
+
+
 class Request(unittest.TestCase):
     def connect(self):
-        with mock.patch.dict("os.environ", {"ASC_KEY_PATH": "k", "ASC_KEY_ID": "i", "ASC_ISSUER_ID": "s"}):
-            return testflight.Connect()
+        return _connect()
 
     def error(self, code):
         return urllib.error.HTTPError("url", code, "error", {}, io.BytesIO(b"{}"))

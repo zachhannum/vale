@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Reports a TestFlight upload on the PR and sets the "What to Test" text.
+"""Manages the TestFlight builds of CI and writes the release notes.
 
-CI runs this script after `xcodebuild` uploads a build.
+CI runs `next-build` before it makes the archive, and `comment` and `notes`
+after `xcodebuild` uploads a build.
 
 Usage:
+  testflight.py next-build --bundle-id ID
   testflight.py comment --app APP --state STATE --version V --build B --sha SHA --pr N
   testflight.py notes --bundle-id ID --version V --build B --sha SHA [--pr N]
+                      [--notes-file FILE] [--group NAME]
+  testflight.py expire --bundle-id ID --version V
+  testflight.py release-notes --tag vX.Y.Z [--testflight]
 
-`comment` reads GITHUB_REPOSITORY, and `gh` reads GH_TOKEN. `notes` reads
-ASC_KEY_PATH, ASC_KEY_ID, and ASC_ISSUER_ID, which describe an App Store
-Connect API key. For a PR, it reads PR_TITLE and PR_BODY.
+`comment` reads GITHUB_REPOSITORY, and `gh` reads GH_TOKEN. `next-build`,
+`notes`, and `expire` read ASC_KEY_PATH, ASC_KEY_ID, and ASC_ISSUER_ID, which
+describe an App Store Connect API key. For a PR, `notes` reads PR_TITLE and
+PR_BODY. `release-notes` reads the history of the git repository.
 """
 
 import argparse
@@ -31,6 +37,10 @@ LOCALE = "en-US"
 RETRY_WAITS = (5, 15, 30, 60)
 # The limit of the "What to Test" text.
 NOTES_LIMIT = 4000
+# The first build number when App Store Connect has no build of the app.
+FIRST_BUILD = 2000
+# The subject of the commit that sets the version of a release.
+RELEASE_SUBJECT = re.compile(r"^Release v\d+\.\d+\.\d+$")
 # The apps of the repository, in the order of the comment, with the name that the comment shows.
 APPS = {"vale": "Vale"}
 STATES = {
@@ -81,6 +91,50 @@ def what_to_test(pr, title, body, sha):
         return f"main at commit {sha[:7]}"
     steps = test_section(body) or "The PR description has no iPad or iPhone test section."
     return f"PR #{int(pr)}: {title}\n\n{steps}"[:NOTES_LIMIT]
+
+
+def next_build(numbers):
+    """Returns the build number after the highest of `numbers`.
+
+    A build number has up to three parts, for example `2057.1`. The new
+    number is the first part of the highest number plus one.
+    """
+    parsed = []
+    for number in numbers:
+        try:
+            parsed.append(tuple(int(part) for part in number.split(".")))
+        except ValueError:
+            continue
+    if not parsed:
+        return str(FIRST_BUILD)
+    return str(max(parsed)[0] + 1)
+
+
+def release_notes(version, subjects, first=False):
+    """Makes the release notes from the subjects of the commits of the release.
+
+    Each subject of a squash merge ends with the PR number, for example
+    "Add the frame break (#906)". The commits that set a version are not in
+    the notes.
+    """
+    if first:
+        return f"The first beta of Vale {version}.\n"
+    items = [f"- {s.strip()}" for s in subjects if s.strip() and not RELEASE_SUBJECT.match(s.strip())]
+    if not items:
+        return f"Vale {version} has no changes.\n"
+    return f"Changes in Vale {version}:\n\n" + "\n".join(items) + "\n"
+
+
+def testflight_text(notes):
+    """Makes the "What to Test" text from the release notes.
+
+    The text has no PR numbers, and it stops at a line inside the limit.
+    """
+    text = re.sub(r" \(#\d+\)$", "", notes.strip(), flags=re.M)
+    if len(text) <= NOTES_LIMIT:
+        return text
+    cut = text[: NOTES_LIMIT - 2].rsplit("\n", 1)[0]
+    return cut + "\n…"
 
 
 def app_line(app, state, version, build, sha, run_url=""):
@@ -142,7 +196,10 @@ class Connect:
         self.key = (os.environ["ASC_KEY_PATH"], os.environ["ASC_KEY_ID"], os.environ["ASC_ISSUER_ID"])
 
     def request(self, method, path, query=None, body=None):
-        url = API + path + ("?" + urllib.parse.urlencode(query) if query else "")
+        """Sends a request. `path` is a path of the API or a full URL of a next page."""
+        url = (path if path.startswith("https://") else API + path) + (
+            "?" + urllib.parse.urlencode(query) if query else ""
+        )
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(url, data=data, method=method)
         request.add_header("Authorization", "Bearer " + token(*self.key))
@@ -164,6 +221,25 @@ class Connect:
                     sys.exit(f"{method} {path} failed: {error.reason}")
                 print(f"{method} {path} failed: {error.reason}. The next try is in {wait} s.", flush=True)
             time.sleep(wait)
+
+
+    def all(self, path, query):
+        """Returns the items of all pages of a list."""
+        items = []
+        page = self.request("GET", path, query)
+        while True:
+            items.extend(page["data"])
+            following = (page.get("links") or {}).get("next")
+            if not following:
+                return items
+            page = self.request("GET", following)
+
+
+def app_id(connect, bundle_id):
+    apps = connect.request("GET", "/v1/apps", {"filter[bundleId]": bundle_id, "limit": 1})["data"]
+    if not apps:
+        sys.exit(f"App Store Connect has no app with the bundle ID {bundle_id}.")
+    return apps[0]["id"]
 
 
 def find_build(connect, app, version, build):
@@ -189,6 +265,23 @@ def set_notes(connect, build_id, text):
         }
     }
     connect.request("POST", "/v1/betaBuildLocalizations", body=body)
+
+
+def add_to_group(connect, app, build_id, name):
+    """Adds a build to an external group, and submits it to Beta App Review."""
+    groups = connect.request("GET", "/v1/betaGroups", {"filter[app]": app, "filter[name]": name, "limit": 1})["data"]
+    if not groups:
+        sys.exit(f"App Store Connect has no TestFlight group with the name {name}.")
+    body = {"data": [{"type": "betaGroups", "id": groups[0]["id"]}]}
+    connect.request("POST", f"/v1/builds/{build_id}/relationships/betaGroups", body=body)
+    body = {
+        "data": {
+            "type": "betaAppReviewSubmissions",
+            "relationships": {"build": {"data": {"type": "builds", "id": build_id}}},
+        }
+    }
+    connect.request("POST", "/v1/betaAppReviewSubmissions", body=body)
+    print(f"The build is in the group {name}, and it waits for Beta App Review.", flush=True)
 
 
 def gh(*args, stdin=None):
@@ -241,32 +334,92 @@ def notes(args):
     Writes `state=ready` or `state=slow` to the file that GITHUB_OUTPUT names.
     """
     connect = Connect()
-    apps = connect.request("GET", "/v1/apps", {"filter[bundleId]": args.bundle_id, "limit": 1})["data"]
-    if not apps:
-        sys.exit(f"App Store Connect has no app with the bundle ID {args.bundle_id}.")
-    text = what_to_test(args.pr, os.environ.get("PR_TITLE", ""), os.environ.get("PR_BODY", ""), args.sha)
+    app = app_id(connect, args.bundle_id)
+    if args.notes_file:
+        with open(args.notes_file) as file:
+            text = testflight_text(file.read())
+    else:
+        text = what_to_test(args.pr, os.environ.get("PR_TITLE", ""), os.environ.get("PR_BODY", ""), args.sha)
 
     state = "slow"
     deadline = time.monotonic() + args.timeout
     while True:
-        build = find_build(connect, apps[0]["id"], args.version, args.build)
+        build = find_build(connect, app, args.version, args.build)
         processing = build["attributes"]["processingState"] if build else "not listed"
         print(f"Build {args.build} of version {args.version}: {processing}", flush=True)
         if processing == "VALID":
             set_notes(connect, build["id"], text)
+            if args.group:
+                add_to_group(connect, app, build["id"], args.group)
             state = "ready"
             break
         if processing in ("FAILED", "INVALID"):
             sys.exit(f"Apple rejected the build. The state is {processing}.")
         if time.monotonic() >= deadline:
+            if args.group:
+                sys.exit(f"Apple did not finish in time. The build is not in the group {args.group}.")
             print("::warning::Apple did not finish in time. The build has no \"What to Test\" text.")
             break
         time.sleep(args.interval)
 
+    write_output("state", state)
+
+
+def write_output(name, value):
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a") as file:
-            file.write(f"state={state}\n")
+            file.write(f"{name}={value}\n")
+
+
+def next_build_command(args):
+    """Prints the next build number of the app, and writes it as `build` to GITHUB_OUTPUT."""
+    connect = Connect()
+    query = {"filter[app]": app_id(connect, args.bundle_id), "fields[builds]": "version", "limit": 200}
+    builds = connect.all("/v1/builds", query)
+    number = next_build(b["attributes"]["version"] for b in builds)
+    print(number)
+    write_output("build", number)
+
+
+def expire(args):
+    """Expires the builds of one version, for example the builds of a closed PR."""
+    connect = Connect()
+    query = {
+        "filter[app]": app_id(connect, args.bundle_id),
+        "filter[preReleaseVersion.version]": args.version,
+        "filter[expired]": "false",
+        "fields[builds]": "version",
+        "limit": 200,
+    }
+    builds = connect.all("/v1/builds", query)
+    for build in builds:
+        body = {"data": {"type": "builds", "id": build["id"], "attributes": {"expired": True}}}
+        connect.request("PATCH", f"/v1/builds/{build['id']}", body=body)
+        print(f"Build {build['attributes']['version']} of version {args.version} expired.", flush=True)
+    if not builds:
+        print(f"Version {args.version} has no builds to expire.")
+
+
+def git(*args):
+    result = subprocess.run(["git", *args], text=True, capture_output=True)
+    return result.stdout if result.returncode == 0 else None
+
+
+def release_notes_command(args):
+    """Prints the release notes of a tag. The notes list the commits after the tag of the last release."""
+    found = re.match(r"^v(\d+\.\d+\.\d+)$", args.tag)
+    if not found:
+        sys.exit(f"The tag {args.tag} is not vX.Y.Z.")
+    if git("rev-parse", "--verify", "--quiet", f"{args.tag}^{{commit}}") is None:
+        sys.exit(f"The repository has no tag {args.tag}.")
+    previous = git("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*.[0-9]*.[0-9]*", f"{args.tag}^")
+    if previous is None:
+        notes = release_notes(found.group(1), [], first=True)
+    else:
+        subjects = git("log", "--format=%s", f"{previous.strip()}..{args.tag}").splitlines()
+        notes = release_notes(found.group(1), subjects)
+    sys.stdout.write(testflight_text(notes) + "\n" if args.testflight else notes)
 
 
 def main():
@@ -285,12 +438,28 @@ def main():
     q.add_argument("--pr", default="")
     q.add_argument("--timeout", type=int, default=1500)
     q.add_argument("--interval", type=int, default=30)
+    q.add_argument("--notes-file", default="")
+    q.add_argument("--group", default="")
     q.set_defaults(run=notes)
 
     for command in (p, q):
         command.add_argument("--version", required=True)
         command.add_argument("--build", required=True)
         command.add_argument("--sha", required=True)
+
+    n = commands.add_parser("next-build")
+    n.add_argument("--bundle-id", required=True)
+    n.set_defaults(run=next_build_command)
+
+    e = commands.add_parser("expire")
+    e.add_argument("--bundle-id", required=True)
+    e.add_argument("--version", required=True)
+    e.set_defaults(run=expire)
+
+    r = commands.add_parser("release-notes")
+    r.add_argument("--tag", required=True)
+    r.add_argument("--testflight", action="store_true")
+    r.set_defaults(run=release_notes_command)
 
     args = parser.parse_args()
     args.run(args)
