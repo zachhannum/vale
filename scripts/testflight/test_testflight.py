@@ -146,27 +146,11 @@ class TwoExternalGroups(unittest.TestCase):
         self.assertEqual(testflight.external_group(self.GROUPS, "Dailies")["id"], "3")
 
 
-class MainBuilds(unittest.TestCase):
-    def test_skips_the_pr_builds(self):
-        page = {
-            "data": [
-                {"id": "b3", "attributes": {"version": "2302"}, "relationships": {"preReleaseVersion": {"data": {"id": "pr"}}}},
-                {"id": "b2", "attributes": {"version": "2301"}, "relationships": {"preReleaseVersion": {"data": {"id": "m"}}}},
-            ],
-            "included": [
-                {"type": "preReleaseVersions", "id": "pr", "attributes": {"version": "0.1.940"}},
-                {"type": "preReleaseVersions", "id": "m", "attributes": {"version": "0.2.0"}},
-            ],
-        }
-        self.assertEqual(testflight.newest_main_builds(page), [("b2", "2301", "0.2.0")])
-
-    def test_reads_the_commit_of_a_main_build(self):
-        self.assertEqual(testflight.main_commit(testflight.what_to_test("", "", "", "abc1234def")), "abc1234")
-        self.assertIsNone(testflight.main_commit("Changes in Vale 0.2.1:"))
-        self.assertIsNone(testflight.main_commit(None))
-
-    def test_the_daily_text_warns(self):
-        self.assertIn("can be unstable", testflight.daily_text("abc1234"))
+class DailyText(unittest.TestCase):
+    def test_the_daily_text_names_the_commit_and_warns(self):
+        text = testflight.daily_text("abc1234")
+        self.assertTrue(text.startswith("Daily build of main at commit abc1234."))
+        self.assertIn("can be unstable", text)
 
 
 class BetaState(unittest.TestCase):

@@ -2,7 +2,8 @@ name: iOS app
 
 # `ci.yml` calls this workflow for Vale. The smoke level builds only for
 # the iPad simulator. `release.yml` calls it for the push of a tag, and the
-# build goes to the external TestFlight group.
+# build goes to the external TestFlight group. `daily.yml` calls it for the
+# daily build, and the build goes to the daily TestFlight group.
 on:
   workflow_call:
     inputs:
@@ -18,6 +19,17 @@ on:
         description: the tag vX.Y.Z of a release, or empty
         type: string
         default: ""
+      daily:
+        description: true for the daily build
+        type: boolean
+        default: false
+    outputs:
+      version:
+        description: the version of the TestFlight build
+        value: ${{ jobs.testflight.outputs.version }}
+      build:
+        description: the build number of the TestFlight build
+        value: ${{ jobs.testflight.outputs.build }}
 
 permissions:
   contents: read
@@ -30,7 +42,7 @@ env:
 jobs:
   build:
     name: Build (${{ matrix.device }} simulator)
-    if: inputs.release == ''
+    if: inputs.release == '' && !inputs.daily
     runs-on: xcode-27
     timeout-minutes: 45
     strategy:
@@ -92,6 +104,9 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
     env:
       # The version of a PR build is this prefix and then the PR number.
       VERSION_PREFIX: "0.1"
@@ -99,6 +114,7 @@ jobs:
       # set, the build goes to the only external group that is not the daily group.
       EXTERNAL_GROUP: ${{ vars.TESTFLIGHT_EXTERNAL_GROUP }}
       DAILY_GROUP: ${{ vars.TESTFLIGHT_DAILY_GROUP }}
+      DAILY: ${{ inputs.daily }}
       RELEASE: ${{ inputs.release }}
       PR: ${{ github.event.pull_request.number }}
       SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -248,7 +264,7 @@ jobs:
             --version "${{ steps.version.outputs.version }}" --build "${{ steps.version.outputs.build }}"
 
       # A release build goes to the external group, with the release notes as
-      # the "What to Test" text.
+      # the "What to Test" text. A daily build goes to the daily group.
       - name: Wait for Apple and set the "What to Test" text
         id: notes
         if: env.ASC_KEY_P8 != ''
@@ -260,6 +276,8 @@ jobs:
           if [ -n "$RELEASE" ]; then
             scripts/testflight/testflight.py release-notes --tag "$RELEASE" > "$RUNNER_TEMP/notes.md"
             set -- --notes-file "$RUNNER_TEMP/notes.md" --external --group "$EXTERNAL_GROUP" --exclude-group "$DAILY_GROUP"
+          elif [ "$DAILY" = true ]; then
+            set -- --daily --external --group "$DAILY_GROUP"
           fi
           scripts/testflight/testflight.py notes --bundle-id "${{ steps.app.outputs.bundle_id }}" \
             --sha "$SHA" "$@" \
