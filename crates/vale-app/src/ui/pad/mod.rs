@@ -16,12 +16,12 @@ use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panel
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_DEPOSITION, BASIN_LAKES, BASIN_RIVER_CUT,
     BRANCHING, CHANNEL_KM, COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS,
-    EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH,
-    HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM,
-    NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
-    RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED,
-    SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM,
-    needs_height, shape_text,
+    DEPOSITION, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND,
+    HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
+    INLET_WIDTH_KM, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
+    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
+    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
+    TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -3639,12 +3639,16 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         mode,
         Mode::Erode
             | Mode::Uplift
+            | Mode::Basin
             | Mode::Margin
             | Mode::Hotspot
             | Mode::IslandChain
             | Mode::Island
     ) {
         row(ui, controls, state, Slider::Branching);
+    }
+    if matches!(mode, Mode::Erode | Mode::Uplift) {
+        row(ui, controls, state, Slider::Deposition);
     }
     if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Range | Mode::Basin) {
         let world = &mut state.doc.project.world;
@@ -4089,16 +4093,30 @@ pub(super) fn brush_slider(
                     &mut brush.basin_river_cut,
                 );
             }
-            Slider::Deposition => {
+            Slider::Deposition if mode == Mode::Basin => {
                 let deposition = fraction(brush.basin_deposition, BASIN_DEPOSITION);
                 set(
                     deposition.default(defaults.basin_deposition),
                     &mut brush.basin_deposition,
                 );
             }
+            Slider::Deposition => {
+                let deposition = fraction(brush.deposition, DEPOSITION);
+                set(
+                    deposition.default(defaults.deposition),
+                    &mut brush.deposition,
+                );
+            }
             Slider::Erosion => {
                 let number = fraction(brush.erosion, EROSION).default(defaults.erosion);
                 set(number, &mut brush.erosion);
+            }
+            Slider::Branching if mode == Mode::Basin => {
+                let number = fraction(brush.basin_branching, BRANCHING);
+                set(
+                    number.default(defaults.basin_branching),
+                    &mut brush.basin_branching,
+                );
             }
             Slider::Branching => {
                 let number = fraction(brush.branching, BRANCHING).default(defaults.branching);

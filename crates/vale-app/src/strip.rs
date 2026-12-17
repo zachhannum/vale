@@ -144,7 +144,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     match mode {
         Mode::Noise if height => out.push(Relief),
         Mode::Range | Mode::Hotspot => out.push(Spacing),
-        Mode::Basin => out.extend([Density, Age, Lakes]),
+        Mode::Basin => out.extend([Density, Age, Lakes, RiverCut, Deposition]),
         Mode::Seamounts => out.extend([Density, Age]),
         Mode::Plateau => out.push(Age),
         Mode::Scarp => out.push(Width),
@@ -164,9 +164,12 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     }
     if matches!(
         mode,
-        Mode::Erode | Mode::Uplift | Mode::Margin | Mode::Hotspot | Mode::IslandChain
+        Mode::Erode | Mode::Uplift | Mode::Basin | Mode::Margin | Mode::Hotspot | Mode::IslandChain
     ) {
         out.push(Branching);
+    }
+    if matches!(mode, Mode::Erode | Mode::Uplift) {
+        out.push(Deposition);
     }
     if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Range | Mode::Basin) {
         out.push(RainShadow);

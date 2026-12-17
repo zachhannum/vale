@@ -69,15 +69,30 @@ fn attributes_folds_for_a_brush_and_opens_on_a_selection() {
 }
 
 #[test]
-fn the_tool_panel_has_the_deposition_of_the_basin_brush_only() {
+fn the_tool_panel_has_the_deposition_of_the_basin_erode_and_uplift_brushes() {
     let mut h = desk();
     h.state_mut().add_height();
     h.state_mut().globe.tool = Tool::Brush;
     h.run_steps(3);
     assert!(control(&h, "Brush deposition").is_none());
+    for mode in [Mode::Basin, Mode::Erode, Mode::Uplift] {
+        h.state_mut().globe.brush.mode = mode;
+        h.run_steps(3);
+        assert!(control(&h, "Brush deposition").is_some(), "{mode:?}");
+    }
+}
+
+#[test]
+fn the_tool_panel_has_the_branching_of_the_basin_brush() {
+    let mut h = desk();
+    h.state_mut().add_height();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.state_mut().globe.brush.mode = Mode::Range;
+    h.run_steps(3);
+    assert!(control(&h, "Brush branching").is_none());
     h.state_mut().globe.brush.mode = Mode::Basin;
     h.run_steps(3);
-    assert!(control(&h, "Brush deposition").is_some());
+    assert!(control(&h, "Brush branching").is_some());
 }
 
 #[test]
