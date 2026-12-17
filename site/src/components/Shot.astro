@@ -1,0 +1,41 @@
+---
+/** A picture of the app from site/src/shots. scripts/site-shots.sh renders
+    the pictures. A missing picture stops the build. */
+import { Image } from 'astro:assets';
+import type { ImageMetadata } from 'astro';
+
+interface Props {
+  name: string;
+  alt: string;
+  class?: string;
+}
+
+const { name, alt, class: className } = Astro.props;
+
+/** The device pixels of each picture for one point. */
+const DENSITY = 1;
+
+const pictures = import.meta.glob<{ default: ImageMetadata }>('../shots/*.png', { eager: true });
+const found = pictures[`../shots/${name}.png`];
+if (found === undefined) throw new Error(`no picture ${name}.png in site/src/shots`);
+const source = found.default;
+const width = Math.round(source.width / DENSITY);
+---
+
+<Image
+  class:list={['shot', className]}
+  src={source}
+  alt={alt}
+  width={width}
+  widths={[width, source.width]}
+  sizes={`(max-width: ${width}px) 100vw, ${width}px`}
+  format="webp"
+/>
+
+<style>
+  .shot {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+</style>

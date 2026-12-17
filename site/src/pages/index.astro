@@ -1,6 +1,7 @@
 ---
 import ThemeBoot from '../components/ThemeBoot.astro';
 import ThemeToggle from '../components/ThemeToggle.astro';
+import Shot from '../components/Shot.astro';
 import '../styles/fonts.css';
 import '../styles/tokens.css';
 import '../styles/landing.css';
@@ -82,6 +83,7 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
           <span>01 / Vale</span>
         </div>
         <div class="hero">
+          <Shot name="band" alt="" class="band" />
           <h1>
             Worldbuilding on a <em>globe.</em>
           </h1>
@@ -95,6 +97,9 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
             <a class="btn" href={docs('start/install')}>Build from source</a>
             <a class="btn" href={repo}>View on GitHub</a>
           </div>
+        </div>
+        <div class="device">
+          <div class="frame-ipad"><Shot name="world" alt="The World workspace of Vale on the iPad." /></div>
         </div>
 
       </section>
@@ -116,9 +121,22 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
       </section>
 
 
+      <section class="sec" id="ipad">
+        <div class="sec-head">
+          <span>03 / iPad</span>
+        </div>
+        <div class="split">
+          <div>
+            <h2 class="big">iPad</h2>
+            <p class="lede">The iPad app has the same tools as the desktop app. Apple Pencil pressure sets the brush flow.</p>
+          </div>
+          <div class="frame"><Shot name="measure" alt="The Measure tool of Vale on the iPad, with a path between two islands." /></div>
+        </div>
+      </section>
+
       <section class="sec" id="spec">
         <div class="sec-head">
-          <span>03 / Specs</span>
+          <span>04 / Specs</span>
         </div>
         <dl class="spec">
           {spec.map(([k, v]) => (
@@ -132,7 +150,7 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
 
       <section class="sec" id="docs">
         <div class="sec-head">
-          <span>04 / Docs</span>
+          <span>05 / Docs</span>
         </div>
         <div class="index">
           {sections.map(([title, text, path], i) => (
