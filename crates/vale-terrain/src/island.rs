@@ -593,31 +593,7 @@ impl Island {
     /// The rectangle of each face that holds the texels that the island
     /// can change.
     pub fn rects(&self, map: &Heightmap) -> [Option<TexelRect>; FACES] {
-        let face_size = map.face_size();
-        let g = &self.grid;
-        let (x0, y0) = g.origin;
-        let (x1, y1) = (x0 + g.size.0 as f64 * g.cell, y0 + g.size.1 as f64 * g.cell);
-        let texel = std::f64::consts::FRAC_PI_2 / face_size as f64;
-        let steps = (((x1 - x0).max(y1 - y0) / (64.0 * texel)).ceil() as usize).clamp(12, 256);
-        let mut rects: [Option<TexelRect>; FACES] = [None; FACES];
-        for i in 0..=steps {
-            for j in 0..=steps {
-                let a = x0 + (x1 - x0) * i as f64 / steps as f64;
-                let b = y0 + (y1 - y0) * j as f64 / steps as f64;
-                let (face, x, y) = map.texel_of(g.plane.dir_at(a, b));
-                let t = TexelRect {
-                    x0: x.saturating_sub(2),
-                    y0: y.saturating_sub(2),
-                    x1: (x + 3).min(face_size),
-                    y1: (y + 3).min(face_size),
-                };
-                rects[face] = Some(match rects[face] {
-                    Some(old) => TexelRect::union(old, t),
-                    None => t,
-                });
-            }
-        }
-        rects
+        self.grid.rects(map)
     }
 
     fn circles(&self) -> Vec<(V3, f64)> {
@@ -765,6 +741,78 @@ mod tests {
             .flat_map(|face| (0..n).flat_map(move |y| (0..n).map(move |x| (face, x, y))))
             .map(|(face, x, y)| map.get(face, x, y))
             .collect()
+    }
+
+    /// A blob of about 2,000 by 1,300 km across the edge of faces 0 and 2.
+    fn edge_area() -> IslandArea {
+        let ring: Vec<V3> = (0..24)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / 24.0;
+                let r = 1.0 + 0.2 * (3.0 * a).sin();
+                lonlat_to_dir(45.0 + 9.0 * r * a.cos(), 6.0 * r * a.sin())
+            })
+            .collect();
+        IslandArea {
+            anchor: ring[0],
+            rings: vec![ring],
+            ..area(3)
+        }
+    }
+
+    #[test]
+    fn an_island_across_a_face_edge_is_one_piece_with_no_step() {
+        let sea = Elevation::default().level(0.0);
+        for erode in [false, true] {
+            let (island, map) = lay_on(edge_area(), floor(), erode);
+            // The land deep inside the paint is one piece on a grid of
+            // longitudes and latitudes.
+            let (nx, ny) = (260, 180);
+            let dir =
+                |i: usize, j: usize| lonlat_to_dir(32.0 + 0.1 * i as f64, -9.0 + 0.1 * j as f64);
+            let land: Vec<bool> = (0..nx * ny)
+                .map(|k| map.sample(dir(k % nx, k / nx)) > sea)
+                .collect();
+            let deep = |k: usize| {
+                island.grid.signed_at(dir(k % nx, k / nx))
+                    > (COAST_BAND + WARP) * island.r + island.bend
+            };
+            let (piece, _) = pieces(
+                &land
+                    .iter()
+                    .map(|&l| if l { 1.0 } else { 0.0 })
+                    .collect::<Vec<_>>(),
+                nx,
+                ny,
+            );
+            let deep_pieces: std::collections::BTreeSet<u32> = (0..nx * ny)
+                .filter(|&k| deep(k))
+                .map(|k| piece[k])
+                .collect();
+            assert_eq!(deep_pieces.len(), 1, "erode {erode}: {deep_pieces:?}");
+            assert!(!deep_pieces.contains(&u32::MAX), "erode {erode}");
+            // The mean change of level from each column of texels to the
+            // next is about the same near the edge and across it.
+            let n = N as i64;
+            let steps: Vec<f64> = (n - 16..n + 16)
+                .map(|x| {
+                    (0..n)
+                        .map(|y| {
+                            (f64::from(map.get(0, x + 1, y)) - f64::from(map.get(0, x, y))).abs()
+                        })
+                        .sum::<f64>()
+                        / n as f64
+                })
+                .collect();
+            let mut sorted = steps.clone();
+            sorted.sort_by(f64::total_cmp);
+            let median = sorted[sorted.len() / 2];
+            let most = sorted[sorted.len() - 1];
+            assert!(median > 0.0, "erode {erode}");
+            assert!(
+                most < 3.0 * median,
+                "erode {erode}: {most} {median} {steps:?}"
+            );
+        }
     }
 
     #[test]
