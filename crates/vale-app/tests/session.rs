@@ -2663,9 +2663,9 @@ fn a_range_change_is_one_undo_step_with_the_tiles_and_the_stops() {
     assert_eq!(layer_texels(&state, id), old_texels);
     assert_eq!(state.doc.project.raster(id).unwrap().stops, old_stops);
 
-    // A range that does not hold sea level changes nothing.
+    // An invalid range changes nothing.
     let bad = Elevation {
-        min: 50.0,
+        min: 0.5,
         max: 6000.0,
     };
     assert!(state.set_raster_range(id, bad, stretch).is_err());

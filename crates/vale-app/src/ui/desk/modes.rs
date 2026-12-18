@@ -213,9 +213,11 @@ pub fn choose(state: &mut AppState, mode: Mode) {
     modes.query.clear();
 }
 
-/// A mode can paint now: a mode of Land and Sea floor needs a height layer.
+/// A mode can paint now: a mode of Land and Sea floor needs a height layer
+/// whose range fits the mode.
 fn enabled(state: &AppState, mode: Mode) -> bool {
-    ModeGroup::of(mode) == ModeGroup::Sculpt || state.globe.is_height()
+    let height = state.globe.height_range();
+    ModeGroup::of(mode) == ModeGroup::Sculpt || crate::globe::brush::mode_fits(mode, height)
 }
 
 /// The search field.

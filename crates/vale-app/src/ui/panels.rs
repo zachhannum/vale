@@ -18,7 +18,7 @@ use super::{
     Action, AppState, LayerRef, SaveMark, Workspace, atlas, elevation, orient, pad, polygonize,
     select,
 };
-use vale_terrain::{FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin};
+use vale_terrain::{Elevation, FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin};
 
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_DEPOSITION, BASIN_LAKES,
@@ -29,7 +29,7 @@ use crate::globe::brush::{
     OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
     RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
     SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
-    TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
+    TRENCH_GAP_KM, WARP_KM, mode_fits, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::sweep;
@@ -1571,7 +1571,7 @@ pub fn brush(ui: &mut egui::Ui, state: &mut AppState) {
         .show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading("Brush");
-                let height = state.globe.is_height();
+                let height = state.globe.height_range();
                 brush_modes(ui, &mut state.globe.brush.mode, height);
                 ui.add_space(6.0);
                 brush_size(ui, state);
@@ -1581,9 +1581,9 @@ pub fn brush(ui: &mut egui::Ui, state: &mut AppState) {
         });
 }
 
-/// The buttons of the brush modes. Without `height`, the modes that need
-/// heights in meters are off.
-fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
+/// The buttons of the brush modes. `height` is the range of a height layer.
+/// A mode that does not fit the layer is off.
+fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: Option<Elevation>) {
     ui.horizontal_wrapped(|ui| {
         for (mode, name) in [
             (Mode::Raise, "Raise"),
@@ -1619,10 +1619,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::Hotspot, HOTSPOT),
         ] {
             let button = egui::Button::selectable(*current == mode, name);
-            if ui
-                .add_enabled(height || !needs_height(mode), button)
-                .clicked()
-            {
+            if ui.add_enabled(mode_fits(mode, height), button).clicked() {
                 *current = mode;
             }
         }

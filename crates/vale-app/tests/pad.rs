@@ -1203,10 +1203,12 @@ fn the_height_preset_sets_the_elevation_range() {
     assert!(texts.iter().any(|t| t == "0.18 m"), "{texts:?}");
     check_controls(&h, "the form of a height layer");
 
-    // A range that does not hold sea level is refused.
-    type_text(&mut h, raster_form::LOWEST, "50");
+    // A range with no sea is valid. An end under 1 m from 0 m is refused.
+    type_text(&mut h, raster_form::LOWEST, "0");
+    assert!(h.query_by_label(vale_app::ui::LOWEST_NEAR_ZERO).is_none());
+    type_text(&mut h, raster_form::LOWEST, "0.5");
     assert!(control(&h, raster_form::ADD).is_none());
-    assert!(h.query_by_label(vale_app::ui::LOWEST_TOO_HIGH).is_some());
+    assert!(h.query_by_label(vale_app::ui::LOWEST_NEAR_ZERO).is_some());
     type_text(&mut h, raster_form::LOWEST, "-31000");
     assert!(control(&h, raster_form::ADD).is_none());
     assert!(h.query_by_label(vale_app::ui::LOWEST_TOO_LOW).is_some());
@@ -3044,6 +3046,27 @@ fn scarp_is_a_sea_floor_mode_and_each_section_has_at_most_8_modes() {
     for (name, _, _, range) in sections {
         assert!(range.len() <= 8, "{name}: {}", range.len());
     }
+}
+
+#[test]
+fn on_a_land_only_layer_the_sea_floor_modes_are_disabled() {
+    let mut h = pad(BOARDS[0]);
+    choose_mode(&mut h, panels::MARGIN);
+    assert_eq!(h.state().globe.brush.mode, Mode::Margin);
+    let id = h.state().doc.project.rasters()[0].id;
+    h.state_mut().select(Some(LayerRef::Raster(id)));
+    let land = vale_terrain::Elevation::new(0.0, 3000.0).unwrap();
+    let keep = vale_terrain::RangeMode::Keep;
+    h.state_mut().set_raster_range(id, land, keep).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().globe.brush.mode, Mode::Raise);
+    open_group(&mut h, ModeGroup::Terrain);
+    quick_tap(&mut h, "Sea floor modes");
+    for name in [panels::MARGIN, panels::TRENCH, panels::SEAMOUNTS] {
+        assert!(disabled(&h, name), "{name}");
+    }
+    assert!(!disabled(&h, panels::SCARP));
+    screenshot::save(&mut h, "pad-land-only-sea-floor");
 }
 
 #[test]
@@ -25331,7 +25354,7 @@ fn the_range_page_of_a_height_layer_applies_keep_and_stretch() {
         // Keep elevations is first and on. The range of the layer changes
         // nothing.
         assert!(disabled(&h, APPLY), "{what}");
-        type_text(&mut h, LOWEST_FIELD, "50");
+        type_text(&mut h, LOWEST_FIELD, "0.5");
         assert!(disabled(&h, APPLY), "{what}");
 
         // Keep elevations: the peak stops at the new highest elevation.

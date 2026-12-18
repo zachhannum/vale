@@ -445,28 +445,24 @@ pub const TOO_MANY_BANDS: &str = "A layer has at most 32 bands.";
 pub const HEIGHT_NAME: &str = "Height";
 pub use vale_store::HEIGHT_UNIT;
 /// The errors of an elevation range.
-pub const LOWEST_TOO_HIGH: &str = "Lowest must be −100 m or less.";
 pub const LOWEST_TOO_LOW: &str = "Lowest must be −30,000 m or more.";
-pub const HIGHEST_TOO_LOW: &str = "Highest must be 100 m or more.";
 pub const HIGHEST_TOO_HIGH: &str = "Highest must be 30,000 m or less.";
+pub const LOWEST_NEAR_ZERO: &str = "Lowest must be 0 m or at least 1 m from it.";
+pub const HIGHEST_NEAR_ZERO: &str = "Highest must be 0 m or at least 1 m from it.";
+pub const HIGHEST_NOT_ABOVE: &str = "Highest must be at least 1 m above lowest.";
 pub const NOT_A_NUMBER: &str = "Enter a number.";
 
 /// The error of an elevation range, or `None` for a valid range.
 pub fn range_error(min: f64, max: f64) -> Option<&'static str> {
-    use vale_terrain::{ELEV_LIMIT, ELEV_MAX_LOWEST, ELEV_MIN_HIGHEST};
-    if !(min.is_finite() && max.is_finite()) {
-        Some(NOT_A_NUMBER)
-    } else if min > ELEV_MIN_HIGHEST {
-        Some(LOWEST_TOO_HIGH)
-    } else if min < -ELEV_LIMIT {
-        Some(LOWEST_TOO_LOW)
-    } else if max < ELEV_MAX_LOWEST {
-        Some(HIGHEST_TOO_LOW)
-    } else if max > ELEV_LIMIT {
-        Some(HIGHEST_TOO_HIGH)
-    } else {
-        None
-    }
+    use vale_terrain::RangeFault::*;
+    Some(match Elevation::fault(min, max)? {
+        NotANumber => NOT_A_NUMBER,
+        LowestTooLow => LOWEST_TOO_LOW,
+        HighestTooHigh => HIGHEST_TOO_HIGH,
+        LowestNearZero => LOWEST_NEAR_ZERO,
+        HighestNearZero => HIGHEST_NEAR_ZERO,
+        HighestNotAbove => HIGHEST_NOT_ABOVE,
+    })
 }
 
 /// The values of a new raster layer.
@@ -1136,14 +1132,14 @@ impl AppState {
         ]
         .into_iter()
         .find_map(|(able, kind)| able.then_some(kind));
-        let (paintable, height) = (globe.paintable, globe.is_height());
+        let (paintable, range) = (globe.paintable, globe.height_range());
         let (tool, brush, line) = (&mut globe.tool, &mut globe.brush, &mut globe.line);
         let mut changed = self.tools.observe(*tool, brush, line);
         if self.workspace != Workspace::Globe {
             return changed;
         }
         let available = |choice: Choice| match choice {
-            Choice::Brush(mode) => paintable && (height || !brush::needs_height(mode)),
+            Choice::Brush(mode) => paintable && brush::mode_fits(mode, range),
             Choice::Tool(t) if pad::VECTOR_TOOLS.iter().any(|v| v.tool == t) => {
                 kind.is_some_and(|kind| pad::vector_tools(kind).iter().any(|v| v.tool == t))
             }
@@ -1209,9 +1205,10 @@ impl AppState {
         // keeps it.
         let active = selected;
         let paintable = selected.is_some_and(|id| shows(&id));
-        let height = match selected.and_then(|id| project.raster(id)) {
-            Some(raster) => is_height(raster),
-            None => globe.is_height(),
+        let range = match selected.and_then(|id| project.raster(id)) {
+            Some(raster) if is_height(raster) => Elevation::new(raster.value_min, raster.value_max),
+            Some(_) => None,
+            None => globe.height_range(),
         };
         globe.set_stack(stack);
         if self
@@ -1261,7 +1258,7 @@ impl AppState {
                 globe.tool = tools[0].tool;
             }
         }
-        if !height && brush::needs_height(globe.brush.mode) {
+        if !brush::mode_fits(globe.brush.mode, range) {
             globe.brush.mode = Mode::Raise;
         }
         if self.headless {
@@ -1526,8 +1523,8 @@ impl AppState {
             return None;
         }
         let height = spec.unit == HEIGHT_UNIT;
-        // A height starts as a sea. Each other layer starts at the minimum
-        // of its range.
+        // A height starts at `START_ELEVATION`. Each other layer starts at
+        // the minimum of its range.
         let range = Elevation {
             min: bands.min(),
             max: bands.max(),
@@ -5764,11 +5761,21 @@ mod tests {
 
     #[test]
     fn a_range_error_names_the_end_that_is_wrong() {
-        assert_eq!(range_error(-6000.0, 6000.0), None);
-        assert_eq!(range_error(-50.0, 6000.0), Some(LOWEST_TOO_HIGH));
+        for (min, max) in [
+            (-6000.0, 6000.0),
+            (0.0, 3000.0),
+            (200.0, 3000.0),
+            (-6000.0, 0.0),
+            (-6000.0, -200.0),
+        ] {
+            assert_eq!(range_error(min, max), None, "{min}..{max}");
+        }
         assert_eq!(range_error(-31000.0, 6000.0), Some(LOWEST_TOO_LOW));
-        assert_eq!(range_error(-6000.0, 50.0), Some(HIGHEST_TOO_LOW));
         assert_eq!(range_error(-6000.0, 31000.0), Some(HIGHEST_TOO_HIGH));
+        assert_eq!(range_error(-0.5, 6000.0), Some(LOWEST_NEAR_ZERO));
+        assert_eq!(range_error(-6000.0, 0.5), Some(HIGHEST_NEAR_ZERO));
+        assert_eq!(range_error(200.0, 200.5), Some(HIGHEST_NOT_ABOVE));
+        assert_eq!(range_error(3000.0, 200.0), Some(HIGHEST_NOT_ABOVE));
         assert_eq!(range_error(f64::NAN, 6000.0), Some(NOT_A_NUMBER));
     }
 }

@@ -615,6 +615,47 @@ pub fn needs_height(mode: Mode) -> bool {
     )
 }
 
+/// True if `mode` can paint a layer. `height` is the range of a height
+/// layer, or `None` for a layer of another unit. A mode that shapes the sea
+/// floor needs a range with sea, and a mode that shapes land needs a range
+/// with land.
+pub fn mode_fits(mode: Mode, height: Option<Elevation>) -> bool {
+    use Mode::*;
+    if !needs_height(mode) {
+        return true;
+    }
+    let Some(range) = height else {
+        return false;
+    };
+    let sea = matches!(
+        mode,
+        Margin
+            | OceanRidge
+            | AbyssalHills
+            | Trench
+            | Plateau
+            | Seamounts
+            | Hotspot
+            | Coastline
+            | Island
+            | IslandChain
+    );
+    let land = matches!(
+        mode,
+        Mountains
+            | Range
+            | Basin
+            | Carve
+            | Ridge
+            | Deposit
+            | Compress
+            | Coastline
+            | Island
+            | IslandChain
+    );
+    (!sea || range.has_sea()) && (!land || range.has_land())
+}
+
 /// A value inside its limits.
 fn clamped(value: f64, limits: std::ops::RangeInclusive<f64>) -> f64 {
     value.clamp(*limits.start(), *limits.end())
@@ -838,7 +879,8 @@ impl BrushSettings {
     /// The limits of the depth of the shelf break of the margin mode, in
     /// meters, inside the elevation range.
     pub fn margin_shelf_limits(&self) -> std::ops::RangeInclusive<f64> {
-        MARGIN_SHELF_M.start().max(self.elevation.min)..=*MARGIN_SHELF_M.end()
+        let low = MARGIN_SHELF_M.start().max(self.elevation.min);
+        low..=MARGIN_SHELF_M.end().max(low)
     }
 
     /// The strength in meters, in its limits.
@@ -1757,13 +1799,54 @@ mod tests {
     }
 
     #[test]
+    fn the_shelf_limits_are_never_empty() {
+        for range in [
+            (0.0, 3000.0),
+            (-10.0, 3000.0),
+            (200.0, 3000.0),
+            (-6000.0, -200.0),
+        ] {
+            let mut brush = BrushSettings::default();
+            brush.set_layer(range, true);
+            let limits = brush.margin_shelf_limits();
+            assert!(limits.start() <= limits.end(), "{range:?}");
+        }
+    }
+
+    #[test]
+    fn sea_modes_need_sea_and_land_modes_need_land() {
+        let range = |min, max| Some(Elevation::new(min, max).unwrap());
+        let both = range(-6000.0, 6000.0);
+        let land = range(0.0, 3000.0);
+        let high = range(200.0, 3000.0);
+        let sea = range(-6000.0, 0.0);
+        let deep = range(-6000.0, -200.0);
+        for height in [both, land, high, sea, deep] {
+            assert!(mode_fits(Mode::Raise, height));
+            assert!(mode_fits(Mode::Scarp, height));
+            assert!(mode_fits(Mode::Erode, height));
+        }
+        for mode in [Mode::Trench, Mode::Margin, Mode::Seamounts] {
+            assert!(mode_fits(mode, both) && mode_fits(mode, sea) && mode_fits(mode, deep));
+            assert!(!mode_fits(mode, land) && !mode_fits(mode, high), "{mode:?}");
+        }
+        for mode in [Mode::Carve, Mode::Mountains, Mode::Basin] {
+            assert!(mode_fits(mode, both) && mode_fits(mode, land) && mode_fits(mode, high));
+            assert!(!mode_fits(mode, sea) && !mode_fits(mode, deep), "{mode:?}");
+        }
+        assert!(mode_fits(Mode::Coastline, both));
+        assert!(!mode_fits(Mode::Coastline, land) && !mode_fits(Mode::Coastline, sea));
+        assert!(mode_fits(Mode::Raise, None) && !mode_fits(Mode::Carve, None));
+    }
+
+    #[test]
     fn on_a_narrow_range_a_strength_in_meters_is_the_same_height() {
         let range = Elevation::new(-3000.0, 3000.0).unwrap();
         let mut brush = BrushSettings::default();
         brush.set_layer((range.min, range.max), true);
         brush.strength_m = 1000.0;
         let per_level = range.meters_per_level();
-        assert!(range.meters(range.sea_level()).abs() <= per_level / 2.0);
+        assert!(range.meters(range.level(0.0)).abs() <= per_level / 2.0);
         // A height in meters is a value of the layer.
         assert_eq!(brush.strength_value(), 1000.0);
         let mut out = Vec::new();
@@ -1776,7 +1859,7 @@ mod tests {
         assert!((height - 1000.0).abs() <= per_level, "{height}");
         // One stamp of full flow and hardness raises the center by the strength
         // of one stamp.
-        let mut map = Heightmap::new(64, range.sea_level());
+        let mut map = Heightmap::new(64, range.level(0.0));
         map.bands = vale_terrain::Bands::default()
             .with_range_kept(range.min, range.max)
             .unwrap();

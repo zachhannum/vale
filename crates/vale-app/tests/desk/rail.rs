@@ -3,9 +3,9 @@
 use eframe::egui::{self, Modifiers, Pos2, Rect, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use vale_app::globe::{Tool, WorldView};
-use vale_app::ui::Workspace;
 use vale_app::ui::desk::rail::{self, Edge};
 use vale_app::ui::desk::{Platform, modes, view_control};
+use vale_app::ui::{LayerRef, Workspace};
 use vale_terrain::Mode;
 
 use crate::{Desk, WINDOW, desk, desk_with, painted_texts, state};
@@ -87,6 +87,25 @@ fn the_brush_cell_opens_the_mode_list() {
     for group in ["Sculpt", "Land", "Sea floor"] {
         assert!(texts.contains(&group.to_owned()), "{group} in {texts:?}");
     }
+}
+
+#[test]
+fn the_mode_list_disables_the_modes_that_the_range_lacks() {
+    let mut s = state();
+    s.add_height();
+    let id = s.doc.project.rasters()[0].id;
+    s.select(Some(LayerRef::Raster(id)));
+    let sea = vale_terrain::Elevation::new(-6000.0, -200.0).unwrap();
+    s.set_raster_range(id, sea, vale_terrain::RangeMode::Keep)
+        .unwrap();
+    let mut h = desk_with(s, WINDOW);
+    h.get_by_label(rail::BRUSH).click();
+    h.run_steps(2);
+    let off = |h: &Desk, name: &str| h.get_by_label(name).accesskit_node().is_disabled();
+    assert!(off(&h, "Carve"));
+    assert!(off(&h, "Mountains"));
+    assert!(!off(&h, "Trench"));
+    assert!(!off(&h, "Raise"));
 }
 
 #[test]
