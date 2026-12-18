@@ -1,13 +1,13 @@
 //! The page of the editor of a ramp: its name, the qualitative switch, the
 //! sea level switch, and a row for each color with its label.
 
-use eframe::egui::{self, Align2, Rect, Sense, pos2, vec2};
+use eframe::egui::{self, Align2, Rect, pos2, vec2};
 
 use super::geometry::TOUCH;
 use super::icons::Icon;
 use super::theme;
-use super::widgets::{self, Controls, panel_row};
-use super::{Page, color_page, raster};
+use super::widgets::{self, Controls};
+use super::{Page, color_page, list, raster};
 use crate::ramps::DraftFrom;
 use crate::ui::AppState;
 
@@ -29,8 +29,21 @@ pub const MOVE_DOWN: &str = "Move down";
 pub const REMOVE_COLOR: &str = "Remove color";
 pub const SAVE_RAMP: &str = "Save ramp";
 
-/// The width of the tap area of a swatch, at the left of its label field.
+/// The name of the row of the line of sea level.
+pub const SEA_LINE: &str = "Sea level line";
+
+/// A row of the list of the colors.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum RampRow {
+    Color(usize),
+    /// The line of sea level.
+    Sea,
+}
+
+/// The width of the swatch at the left of the field of a label.
 const SWATCH_AREA: f32 = 80.0;
+/// The width of the buttons of the line of sea level.
+const SEA_BUTTONS: f32 = 2.0 * TOUCH + 8.0;
 /// The color of the line of sea level.
 const SEA_COLOR: egui::Color32 = egui::Color32::from_rgb(95, 176, 220);
 
@@ -64,12 +77,13 @@ pub fn back_page(state: &AppState) -> (Page, &'static str) {
 pub fn cancel(state: &mut AppState) {
     state.pad.page = Some(back_page(state).0);
     state.ramp_draft = None;
+    state.pad.ramp_rows = list::ListState::default();
 }
 
 /// A change to the rows of the colors.
 enum Change {
-    Up(usize),
-    Down(usize),
+    /// The row at one place of the list went to another.
+    Move(usize, usize),
     Remove(usize),
     Add,
     SeaUp,
@@ -77,12 +91,12 @@ enum Change {
     Reverse,
 }
 
-/// The body of the page. A tap on a swatch selects its row, shows the
-/// buttons of the row below it, and opens the picker page of its color.
-/// With a sea level, a
-/// line between two colors shows it, with the buttons that move it. "Save
-/// ramp" adds the ramp, or replaces the ramp that the draft edits, and
-/// opens the page of the color ramps.
+/// The body of the page. A tap on a swatch selects its row and opens the
+/// picker page of its color. A swipe to the left shows Delete, and a hold
+/// lifts a row to a new place. With a sea level, a row between two colors
+/// is the line of sea level, with the buttons that move it. "Save ramp"
+/// adds the ramp, or replaces the ramp that the draft edits, and opens the
+/// page of the color ramps.
 pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     state.open_ramps();
     let Some(mut draft) = state.ramp_draft.take() else {
@@ -117,77 +131,80 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
 
     let count = draft.colors.len();
     draft.selected = draft.selected.filter(|i| *i < count);
-    let mut change = None;
     let sea = draft.sea.filter(|_| !draft.qualitative);
-    for i in 0..count {
-        if sea == Some(i) {
-            let (up, down) = sea_line(ui, controls, i > 1, i + 1 < count);
-            if up {
-                change = Some(Change::SeaUp);
+    let mut keys: Vec<RampRow> = (0..count).map(RampRow::Color).collect();
+    if let Some(sea) = sea {
+        keys.insert(sea.min(count), RampRow::Sea);
+    }
+    let can_remove = draft.can_remove();
+    let rows: Vec<list::Row<RampRow>> = (keys.iter())
+        .map(|&key| match key {
+            RampRow::Color(i) => list::Row {
+                on: draft.selected == Some(i),
+                delete: can_remove,
+                ..list::Row::new(key, color_name(i))
+            },
+            RampRow::Sea => list::Row {
+                trailing: SEA_BUTTONS,
+                ..list::Row::new(key, SEA_LINE)
+            },
+        })
+        .collect();
+    let spec = list::Spec {
+        reorder: true,
+        ..list::Spec::default()
+    };
+    let mut rects = vec![Rect::NOTHING; count];
+    let mut sea_taps = (false, false);
+    let (colors, labels, selected) = (&draft.colors, &mut draft.labels, draft.selected);
+    let events = list::show(
+        ui,
+        controls,
+        &mut state.pad.ramp_rows,
+        spec,
+        &rows,
+        |ui, controls, cell, k| {
+            match keys[k] {
+                RampRow::Color(i) => {
+                    rects[i] = cell.rect;
+                    let on = selected == Some(i);
+                    color_cell(ui, controls, cell, i, (colors[i], on), &mut labels[i]);
+                }
+                RampRow::Sea => {
+                    let sea = sea.unwrap_or_default();
+                    sea_taps = sea_line(ui, controls, cell, sea > 1, sea + 1 < count);
+                }
             }
-            if down {
-                change = Some(Change::SeaDown);
+            None
+        },
+    );
+    let mut change = match sea_taps {
+        (true, _) => Some(Change::SeaUp),
+        (_, true) => Some(Change::SeaDown),
+        _ => None,
+    };
+    let mut tapped = None;
+    for event in events {
+        match event {
+            list::Event::Tap(RampRow::Color(i)) => {
+                draft.selected = Some(i);
+                tapped = Some(i);
             }
+            list::Event::Lift(_) => state.pad.color_page.close(),
+            list::Event::Delete(RampRow::Color(i)) => change = Some(Change::Remove(i)),
+            list::Event::Move { from, to, .. } => change = Some(Change::Move(from, to)),
+            _ => {}
         }
-        let top = ui.cursor().top();
-        let left = ui.max_rect().left();
-        widgets::text_field(
-            ui,
-            controls,
-            &label_name(i),
-            "",
-            None,
-            &mut draft.labels[i],
-            true,
-        );
-        let bottom = ui.cursor().top();
-        let area = Rect::from_x_y_ranges(left..=left + SWATCH_AREA, top..=bottom);
-        let selected = draft.selected == Some(i);
+    }
+    for (i, rect) in rects.into_iter().enumerate() {
         let key = egui::Id::new(("ramp color", i));
-        let pages = &mut state.pad.color_page;
-        let color = widgets::opaque(draft.colors[i]);
         let name = color_name(i);
-        let tap = widgets::tap_area(ui, controls, area, &name, true);
-        if tap.clicked() {
-            draft.selected = Some(i);
-        }
-        let picked = color_page::field(ui, controls, pages, (key, &name), (color, false), &tap);
+        let color = widgets::opaque(draft.colors[i]);
+        let pages = &mut state.pad.color_page;
+        let tap = (rect, tapped == Some(i));
+        let picked = color_page::field_at(ui, controls, pages, (key, &name), (color, false), tap);
         if let Some([r, g, b, _]) = picked {
             draft.colors[i] = [r, g, b];
-        }
-        let swatch = Rect::from_center_size(pos2(left + 28.0, area.center().y), vec2(40.0, 28.0));
-        let [r, g, b] = draft.colors[i];
-        let painter = ui.painter();
-        painter.rect_filled(
-            swatch,
-            theme::SMALL_RADIUS,
-            egui::Color32::from_rgb(r, g, b),
-        );
-        let (width, stroke) = if selected {
-            (2.0, theme::accent())
-        } else {
-            (1.0, theme::mute().gamma_multiply(0.5))
-        };
-        let outline = egui::Stroke::new(width, stroke);
-        painter.rect_stroke(
-            swatch,
-            theme::SMALL_RADIUS,
-            outline,
-            egui::StrokeKind::Outside,
-        );
-        if draft.selected != Some(i) {
-            continue;
-        }
-        ui.add_space(4.0);
-        if widgets::text_row(ui, controls, MOVE_UP, 0.0, false, i > 0).clicked() {
-            change = Some(Change::Up(i));
-        }
-        let last = i + 1 < count;
-        if widgets::text_row(ui, controls, MOVE_DOWN, 0.0, false, last).clicked() {
-            change = Some(Change::Down(i));
-        }
-        if warn_row(ui, controls, REMOVE_COLOR, draft.can_remove()).clicked() {
-            change = Some(Change::Remove(i));
         }
     }
     if widgets::text_row(ui, controls, ADD_COLOR, 0.0, false, draft.can_add()).clicked() {
@@ -196,9 +213,12 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     if widgets::text_row(ui, controls, REVERSE_COLORS, 0.0, false, true).clicked() {
         change = Some(Change::Reverse);
     }
+    if matches!(change, Some(Change::Remove(_) | Change::Move(..))) {
+        widgets::close_keypad(ui.ctx());
+        state.pad.color_page.close();
+    }
     match change {
-        Some(Change::Up(i)) => draft.move_up(i),
-        Some(Change::Down(i)) => draft.move_down(i),
+        Some(Change::Move(from, to)) => draft.move_row(from, to, sea.is_some()),
         Some(Change::Remove(i)) => draft.remove(i),
         Some(Change::Add) => draft.add_color(),
         Some(Change::SeaUp) => draft.sea_up(),
@@ -214,23 +234,75 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     state.ramp_draft = Some(draft);
     if save && state.save_ramp_draft().is_ok() {
         state.pad.page = Some(Page::Ramps);
+        state.pad.ramp_rows = list::ListState::default();
     }
 }
 
-/// The line of sea level between two colors, with the buttons that move it
-/// up and down. Returns the taps on the two buttons.
-fn sea_line(ui: &mut egui::Ui, controls: &mut Controls, up: bool, down: bool) -> (bool, bool) {
-    let size = vec2(ui.available_width(), panel_row());
-    let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+/// A row of a color: its swatch, which opens the picker of the color,
+/// and the field of its label. The space at the right of the field takes
+/// the swipe of the row.
+fn color_cell(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    cell: &list::Cell,
+    i: usize,
+    ([r, g, b], selected): ([u8; 3], bool),
+    label: &mut String,
+) {
+    let rect = cell.rect;
+    let y = rect.center().y;
+    let swatch = Rect::from_center_size(pos2(rect.left() + 28.0, y), vec2(40.0, 28.0));
+    let painter = &cell.painter;
+    let fill = egui::Color32::from_rgb(r, g, b);
+    painter.rect_filled(swatch, theme::SMALL_RADIUS, fill);
+    let (width, stroke) = if selected {
+        (2.0, theme::accent())
+    } else {
+        (1.0, theme::mute().gamma_multiply(0.5))
+    };
+    let outline = egui::Stroke::new(width, stroke);
+    painter.rect_stroke(
+        swatch,
+        theme::SMALL_RADIUS,
+        outline,
+        egui::StrokeKind::Outside,
+    );
+    let field = Rect::from_x_y_ranges(
+        rect.left() + SWATCH_AREA..=rect.right() + 8.0 - TOUCH,
+        y - TOUCH / 2.0..=y + TOUCH / 2.0,
+    );
+    if cell.live {
+        let name = label_name(i);
+        widgets::field_at(ui, controls, field, &name, None, label, true, theme::body());
+    } else {
+        // The field takes no touch while a swipe or a hold moves the row.
+        let back = field.shrink(widgets::HIGHLIGHT_INSET);
+        painter.rect_filled(back, theme::capsule(back), theme::raise());
+        let at = pos2(field.left() + 12.0, y);
+        let color = theme::text_color();
+        painter.text(at, Align2::LEFT_CENTER, label, theme::body(), color);
+    }
+}
+
+/// The row of the line of sea level, with the buttons that move it up and
+/// down. Returns the taps on the two buttons.
+fn sea_line(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    cell: &list::Cell,
+    up: bool,
+    down: bool,
+) -> (bool, bool) {
+    let row = cell.rect;
     let y = row.center().y;
     let gap = 8.0;
     let down_rect = Rect::from_min_size(
-        pos2(row.right() - TOUCH, y - TOUCH / 2.0),
+        pos2(cell.trailing.right() - TOUCH, y - TOUCH / 2.0),
         vec2(TOUCH, TOUCH),
     );
     let up_rect = down_rect.translate(vec2(-TOUCH - gap, 0.0));
     let line_end = up_rect.left() - gap;
-    let painter = ui.painter();
+    let painter = &cell.painter;
     let text = painter.layout_no_wrap(SEA_LEVEL.to_owned(), theme::body(), SEA_COLOR);
     let middle = (row.left() + line_end) / 2.0;
     let half = text.size().x / 2.0 + gap;
@@ -242,6 +314,9 @@ fn sea_line(ui: &mut egui::Ui, controls: &mut Controls, up: bool, down: bool) ->
         text,
         SEA_COLOR,
     );
+    if !cell.live {
+        return (false, false);
+    }
     let up = widgets::icon_button_at(ui, controls, up_rect, SEA_LEVEL_UP, Icon::Up, false, up);
     let down = widgets::icon_button_at(
         ui,
@@ -253,25 +328,4 @@ fn sea_line(ui: &mut egui::Ui, controls: &mut Controls, up: bool, down: bool) ->
         down,
     );
     (up.clicked(), down.clicked())
-}
-
-/// A row with a text in the warning color, for a button that removes.
-fn warn_row(
-    ui: &mut egui::Ui,
-    controls: &mut Controls,
-    name: &str,
-    enabled: bool,
-) -> egui::Response {
-    let (row, _) = widgets::row_rect(ui);
-    let resp = widgets::tap_area(ui, controls, row, name, enabled);
-    if resp.is_pointer_button_down_on() {
-        let back = row.shrink(widgets::HIGHLIGHT_INSET);
-        ui.painter()
-            .rect_filled(back, theme::row_radius(back), theme::raise());
-    }
-    let at = pos2(row.left(), row.center().y);
-    let color = widgets::fade(theme::warn(), enabled);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, name, theme::body(), color);
-    resp
 }

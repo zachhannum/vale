@@ -478,6 +478,32 @@ impl Draft {
         self.swap(index, index + 1)
     }
 
+    /// Moves the row at place `from` to place `to`. With `sea_row`, the
+    /// line of sea level is a row of the list at its place, and a color
+    /// that crosses it goes to the other side of sea level. The selection
+    /// stays with its color.
+    pub fn move_row(&mut self, from: usize, to: usize, sea_row: bool) -> bool {
+        let sea = self.sea.filter(|_| sea_row);
+        let mut rows: Vec<Option<usize>> = (0..self.colors.len()).map(Some).collect();
+        if let Some(sea) = sea {
+            rows.insert(sea.min(rows.len()), None);
+        }
+        if from >= rows.len() || to >= rows.len() || from == to {
+            return false;
+        }
+        let row = rows.remove(from);
+        rows.insert(to, row);
+        if sea.is_some() {
+            self.sea = rows.iter().position(Option::is_none);
+        }
+        let order: Vec<usize> = rows.into_iter().flatten().collect();
+        self.colors = order.iter().map(|&i| self.colors[i]).collect();
+        self.labels = order.iter().map(|&i| self.labels[i].clone()).collect();
+        self.selected = (self.selected).and_then(|s| order.iter().position(|&i| i == s));
+        self.fit_sea();
+        true
+    }
+
     /// Swaps two adjacent rows. The selection stays with its color.
     fn swap(&mut self, a: usize, b: usize) -> bool {
         if b >= self.colors.len() {
@@ -1167,6 +1193,31 @@ mod tests {
         assert!(draft.move_up(1));
         assert_eq!(draft.labels, ["Light", "Dark"]);
         assert_eq!(draft.selected, Some(0));
+    }
+
+    #[test]
+    fn a_color_moves_to_a_place_and_crosses_sea_level() {
+        let mut draft = Draft::new();
+        draft.colors = vec![[0; 3], [1; 3], [2; 3], [3; 3]];
+        draft.labels = ["a", "b", "c", "d"].map(str::to_owned).to_vec();
+        draft.selected = Some(0);
+        assert!(draft.move_row(0, 2, false));
+        assert_eq!(draft.labels, ["b", "c", "a", "d"]);
+        assert_eq!(draft.colors[2], [0; 3]);
+        assert_eq!(draft.selected, Some(2));
+
+        // The rows are b, c, sea, a, d. Color a goes above the line.
+        draft.sea = Some(2);
+        assert!(draft.move_row(3, 0, true));
+        assert_eq!(draft.labels, ["a", "b", "c", "d"]);
+        assert_eq!(draft.sea, Some(3));
+        // Sea level stays between two colors.
+        assert!(draft.move_row(3, 4, true));
+        assert_eq!(draft.labels, ["a", "b", "c", "d"]);
+        assert_eq!(draft.sea, Some(3));
+        assert!(draft.move_row(3, 0, true));
+        assert_eq!(draft.sea, Some(1));
+        assert!(!draft.move_row(0, 5, true));
     }
 
     #[test]

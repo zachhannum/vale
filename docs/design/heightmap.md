@@ -87,7 +87,7 @@ The built-in ramps are Viridis, Greens, Blues, Reds, Spectral, Earth, Hypsometri
 
 The custom ramps are a text file in the folder of the app state, with the colors, the labels, the switch "Qualitative", and the sea level of each ramp. The ramps page has "New ramp…" and "Import ramp…", which reads the color blocks of a legend image. A custom ramp has Rename, Delete, and "Edit ramp…", and each ramp has Duplicate.
 
-The ramp editor has the name, the switches "Qualitative" and "Sea level", "Reverse colors", and a row for each color and label. The sea level of a ramp that is not qualitative is a line between two of its colors.
+The ramp editor has the name, the switches "Qualitative" and "Sea level", "Reverse colors", and a row for each color and label. The rows of the colors are a list of the iPad layout: a swipe to the left shows Delete, and a hold lifts a row to a new place. The sea level of a ramp that is not qualitative is a row of that list between two of its colors. A hold moves the line of sea level, and a color that moves across the line goes to the other side of sea level.
 
 ### Apply a ramp to bands
 
