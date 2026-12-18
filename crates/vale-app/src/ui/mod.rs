@@ -61,7 +61,6 @@ pub mod frame_masks;
 pub mod frame_tiles;
 pub mod globe;
 pub mod gradient;
-pub mod height_offer;
 pub mod inspector;
 pub mod map_on_globe;
 pub mod map_texture;
@@ -720,9 +719,6 @@ pub struct AppState {
     pub import_collection: Option<collection_choice::CollectionChoice>,
     /// The next import of a heightmap makes a new height layer.
     pub import_new_height: bool,
-    /// A greyscale image import that waits for the answer to the offer to
-    /// import it as a heightmap.
-    pub height_offer: Option<height_offer::HeightOffer>,
     /// The brush cell of the open brush notice.
     pub brush_notice: Option<egui::Rect>,
     /// The collection of the image layer of `image_import`.
@@ -982,7 +978,6 @@ impl AppState {
             image_import: None,
             import_collection: None,
             import_new_height: false,
-            height_offer: None,
             brush_notice: None,
             image_collection: None,
             globe_map: None,
@@ -4577,14 +4572,9 @@ impl AppState {
     /// Starts the import of a new image layer from a PNG, TIFF, or PSD
     /// file. One such import runs at a time.
     pub fn start_image_import(&mut self, path: PathBuf) {
-        let running = self.image_import.as_ref().map(|job| job.name.clone());
-        let waiting = self
-            .height_offer
-            .as_ref()
-            .map(|offer| offer.info.name.clone());
-        if let Some(other) = running.or(waiting) {
+        if let Some(job) = &self.image_import {
             let name = file_name(&path);
-            let text = format!("Cannot import {name}: {other} is still importing");
+            let text = format!("Cannot import {name}: {} is still importing", job.name);
             self.note_image(Note::new(text, true, None), None);
             return;
         }
@@ -4634,17 +4624,8 @@ impl AppState {
                     }
                 }
                 ImportStep::Done(info) => {
-                    let job = self.image_import.take().expect("the import");
-                    if info.grey {
-                        self.height_offer = Some(height_offer::HeightOffer {
-                            id,
-                            info,
-                            path: job.path,
-                            collection: self.image_collection.take(),
-                        });
-                    } else {
-                        self.add_image_layer(id, &info);
-                    }
+                    self.image_import = None;
+                    self.add_image_layer(id, &info);
                 }
                 ImportStep::Failed(text) => {
                     self.image_import = None;
@@ -5876,11 +5857,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         }
     });
     world_form::window(
-        ui.ctx(),
-        state,
-        ui.ctx().content_rect().top() + browser::PLAIN_TOP,
-    );
-    height_offer::window(
         ui.ctx(),
         state,
         ui.ctx().content_rect().top() + browser::PLAIN_TOP,

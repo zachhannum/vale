@@ -1,5 +1,5 @@
-//! The notice of a brush cell while an image layer is selected: the brushes
-//! paint only a height layer, and the image layer can become one.
+//! The notice of a brush cell while an image layer is selected: the image
+//! is read-only, and the image layer can become a height layer.
 
 use eframe::egui;
 
@@ -8,7 +8,7 @@ use super::pad::theme;
 use super::pad::widgets::{self, Controls};
 use super::{Action, AppState};
 
-pub const TEXT: &str = "Terrain brushes paint only a height layer.";
+pub const TEXT: &str = "Reference images are read-only.";
 /// The button that converts the selected image layer to a height layer.
 pub const CONVERT: &str = "Convert to height layer";
 const WIDTH: f32 = 300.0;

@@ -909,7 +909,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         worlds_menu(&ctx, state, &mut controls, &rects);
     }
     world_form::pad(&ctx, state, &mut controls, &rects);
-    crate::ui::height_offer::pad(&ctx, state, &mut controls, &rects);
     crate::ui::brush_notice::show(&ctx, state, &mut controls);
     raster_form::pad(&ctx, state, &mut controls, &rects);
     crate::ui::export_form::pad(&ctx, state, &mut controls, &rects);
