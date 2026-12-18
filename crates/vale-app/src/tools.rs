@@ -20,7 +20,7 @@ use crate::strip::{self, Pins};
 const TOOLS_FILE: &str = "tools.txt";
 
 /// The brush modes, with their names in the file.
-const MODES: [(Mode, &str); 31] = [
+const MODES: [(Mode, &str); 32] = [
     (Mode::Raise, "raise"),
     (Mode::Lower, "lower"),
     (Mode::Smooth, "smooth"),
@@ -51,6 +51,7 @@ const MODES: [(Mode, &str); 31] = [
     (Mode::Mountains, "mountains"),
     (Mode::Island, "island"),
     (Mode::Compress, "compress"),
+    (Mode::Meander, "meander"),
     (Mode::Coastline, "coastline"),
 ];
 
@@ -110,7 +111,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 76] = [
+const FLOATS: [Field<f64>; 77] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -170,6 +171,7 @@ const FLOATS: [Field<f64>; 76] = [
     ("compress_target_m", |b| &mut b.compress_target_m),
     ("compress_curve", |b| &mut b.compress_curve),
     ("compress_feather_km", |b| &mut b.compress_feather_km),
+    ("meander_strength", |b| &mut b.meander_strength),
     ("plateau_height_m", |b| &mut b.plateau_height_m),
     ("plateau_age_myr", |b| &mut b.plateau_age_myr),
     ("trench_depth_m", |b| &mut b.trench_depth_m),
@@ -418,7 +420,9 @@ impl Tools {
             }
             (
                 PenSwitch::Eraser,
-                Choice::Brush(Mode::Mountains | Mode::Basin | Mode::Island | Mode::Compress),
+                Choice::Brush(
+                    Mode::Mountains | Mode::Basin | Mode::Island | Mode::Compress | Mode::Meander,
+                ),
             ) => {
                 brush.area_paint = match brush.area_paint {
                     AreaPaint::Subtract => AreaPaint::Add,
@@ -851,9 +855,15 @@ mod tests {
         assert_eq!(globe.brush.coast_land_m, 100.0);
         assert_eq!(globe.brush.coast_sea_m, 400.0);
 
-        // The Mountains, Basin, Island, and Compress modes go between Add
-        // and Subtract, and River goes to Subtract.
-        for mode in [Mode::Mountains, Mode::Basin, Mode::Island, Mode::Compress] {
+        // The Mountains, Basin, Island, Compress, and Meander modes go
+        // between Add and Subtract, and River goes to Subtract.
+        for mode in [
+            Mode::Mountains,
+            Mode::Basin,
+            Mode::Island,
+            Mode::Compress,
+            Mode::Meander,
+        ] {
             globe.choose(Choice::Brush(mode));
             globe.brush.area_paint = AreaPaint::Add;
             assert!(globe.switch(PenSwitch::Eraser));
@@ -942,6 +952,7 @@ mod tests {
         globe.brush.compress_target_m = 1500.0;
         globe.brush.compress_curve = 0.2;
         globe.brush.compress_feather_km = 80.0;
+        globe.brush.meander_strength = 0.8;
         globe.brush.mountains_height_m = 4500.0;
         globe.brush.mountains_plateau = 0.4;
         globe.brush.mountains_basins = 0.6;
@@ -1022,6 +1033,7 @@ mod tests {
         assert_eq!(next.brush.compress_target_m, 1500.0);
         assert_eq!(next.brush.compress_curve, 0.2);
         assert_eq!(next.brush.compress_feather_km, 80.0);
+        assert_eq!(next.brush.meander_strength, 0.8);
         assert_eq!(next.brush.mountains_height_m, 4500.0);
         assert_eq!(next.brush.mountains_plateau, 0.4);
         assert_eq!(next.brush.mountains_basins, 0.6);

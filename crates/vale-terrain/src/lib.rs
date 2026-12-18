@@ -29,6 +29,7 @@ mod line;
 mod line_field;
 mod margin;
 pub mod math;
+mod meander;
 mod mountains;
 mod patch;
 mod plateau;
@@ -107,6 +108,7 @@ pub use margin::{
     FIELD_CELLS, FIELD_FLOATS, Margin, MarginField, MarginInputs, MarginPlan, MarginStroke,
     SHELF_DEPTH_RANGE, erode_margin, margin_window,
 };
+pub use meander::{MEANDER_STRENGTH, MEANDER_STRENGTH_RANGE, Meander, MeanderArea};
 pub use patch::Patch;
 pub use plateau::{
     PLATEAU_AGE_MYR, PLATEAU_FIELD_CELLS, PLATEAU_FLOATS, PLATEAU_HEADER, PLATEAU_HEIGHT_M,

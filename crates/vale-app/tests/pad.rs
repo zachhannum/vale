@@ -26005,6 +26005,68 @@ fn the_terrain_cell_has_the_compress_mode_and_its_target_curve_and_feather_slide
 }
 
 #[test]
+fn the_terrain_cell_has_the_meander_mode_and_its_strength_channel_width_and_seed() {
+    use vale_app::strip::Slider;
+    use vale_app::ui::pad::icons::Icon;
+    use vale_app::ui::pad::slider_label;
+    let meander = (panels::MEANDER, Icon::Meander, Mode::Meander);
+    let modes = ModeGroup::Terrain.modes();
+    assert!(modes.contains(&meander));
+    // Meander follows Carve in the Erosion section.
+    let at = modes.iter().position(|m| *m == meander).unwrap();
+    assert_eq!(modes[at - 1].2, Mode::Carve);
+    assert_eq!(
+        ModeGroup::Terrain.sections()[ModeGroup::Terrain.section_of(at)].0,
+        "Erosion"
+    );
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    choose_mode(&mut h, panels::MEANDER);
+    let s = h.state();
+    assert_eq!(
+        (s.globe.tool, s.globe.brush.mode),
+        (Tool::Brush, Mode::Meander)
+    );
+    assert_eq!(s.pad.brush_faces[1], Some(("Meander", Icon::Meander)));
+    for row in [
+        "Brush size",
+        "Brush strength",
+        "Brush channel width",
+        "Brush seed",
+    ] {
+        assert!(row_of(&h, row).is_some(), "{row}");
+    }
+    for row in [
+        "Brush hardness",
+        "Brush flow",
+        "Brush erosion",
+        "Brush floodplain",
+        vale_app::ui::pad::COMPRESS_CURVE,
+        ISLAND_FIDELITY,
+        MOUNTAINS_PLATEAU,
+    ] {
+        assert!(row_of(&h, row).is_none(), "{row}");
+    }
+    assert_eq!(slider_label(Mode::Meander, Slider::Strength), "Strength");
+    // The strength goes from 0 to 100 percent, and it starts at 50 percent.
+    assert_eq!(h.state().globe.brush.meander_strength, 0.5);
+    slide_to_end(&mut h, "Brush strength", true);
+    assert_eq!(h.state().globe.brush.meander_strength, 1.0);
+    slide_to_end(&mut h, "Brush strength", false);
+    assert_eq!(h.state().globe.brush.meander_strength, 0.0);
+    // The seed stepper sets the seed of the world.
+    type_value(&mut h, "Brush seed", "999");
+    assert_eq!(h.state().doc.project.world.seed, 999);
+    // Add and Subtract are in the area cell of the tool column.
+    assert!(control(&h, vale_app::ui::pad::AREA_PAINT).is_some());
+    // The strip has the size and the strength.
+    assert!(control(&h, STRIP_SIZE).is_some());
+    assert!(control(&h, STRIP_STRENGTH).is_some());
+    check_controls(&h, "the Meander mode");
+    screenshot::save(&mut h, "pad-meander");
+}
+
+#[test]
 fn the_terrain_cell_has_the_coastline_mode_and_its_settings() {
     use vale_app::ui::pad::icons::Icon;
     use vale_app::ui::pad::{INLET_DEPTH, INLET_KIND_NAMES, INLET_REACH, INLET_WIDTH};
@@ -26141,6 +26203,7 @@ fn the_area_cell_chooses_the_area_paint_of_the_mountains_the_island_and_the_basi
             (Mode::Island, 2),
             (Mode::Mountains, 2),
             (Mode::Compress, 2),
+            (Mode::Meander, 2),
         ] {
             let what = format!("{size:?} {mode:?}");
             h.state_mut().globe.brush.mode = mode;

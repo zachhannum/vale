@@ -7115,6 +7115,47 @@ fn the_brush_panel_has_the_compress_mode_and_its_sliders() {
     assert_eq!(h.state().globe.brush.compress_feather_km, 120.0);
 }
 
+#[test]
+fn the_brush_panel_has_the_meander_mode_and_its_sliders() {
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(2);
+    h.get_by_label("Meander").click();
+    h.run_steps(2);
+    assert_eq!(h.state().globe.brush.mode, Mode::Meander);
+    for name in [
+        "Radius",
+        "Strength",
+        "Channel width",
+        "Seed",
+        "Add",
+        "Subtract",
+        "Floor",
+        "Ceiling",
+    ] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
+    // The pressure sets the radius of the band, so the mode has no flow.
+    for name in [
+        "Hardness",
+        "Flow",
+        "Target",
+        "Floodplain",
+        "Erosion",
+        "Deposition",
+        "Apply",
+    ] {
+        assert!(h.query_all_by_label(name).next().is_none(), "{name}");
+    }
+    set_slider(&mut h, "Strength", 80.0);
+    set_slider(&mut h, "Channel width", 2.0);
+    set_slider(&mut h, "Seed", 42.0);
+    let s = h.state();
+    assert!((s.globe.brush.meander_strength - 0.8).abs() < 1e-9);
+    assert_eq!(s.globe.brush.channel_km, 2.0);
+    assert_eq!(s.doc.project.world.seed, 42);
+}
+
 /// A harness with an ocean ridge on the empty world, for the screenshots.
 /// The stroke is 8,000 km long with a bend, and the brush radius is 1,000
 /// km. `edit` changes the default brush.
@@ -12326,6 +12367,127 @@ fn a_change_of_the_settings_builds_the_held_compress_area_again() {
     drop(h);
     let (mut h, _) = compress_harness();
     compress_stroke(&mut h, 2.0, 12.0);
+    assert!(apply_mountains(&mut h) != direct);
+}
+
+/// The face size of the Meander tests.
+const MEANDER_FACE_SIZE: usize = 512;
+
+/// A harness in the Meander mode over a wide plain on face 0 that falls
+/// gently to the east, with the levels of the plain.
+fn meander_harness() -> (Harness<'static, AppState>, Vec<u16>) {
+    let mut state = state();
+    state.globe.set_face_size(MEANDER_FACE_SIZE);
+    add_height(&mut state);
+    let globe = &mut state.globe;
+    globe.view = GlobeView::centered(0.0, 0.0);
+    globe.preview.graticule = false;
+    globe.tool = Tool::Brush;
+    globe.brush.mode = Mode::Meander;
+    let km = state.doc.project.world.radius_km.to_radians();
+    let map = &mut globe.map;
+    let e = map.elevation();
+    let n = MEANDER_FACE_SIZE;
+    for y in 0..n {
+        for x in 0..n {
+            let (lon, lat) = vale_terrain::math::dir_to_lonlat(map.texel_dir(0, x, y));
+            let (east, north) = (lon * km, lat * km);
+            let wave = 2.0 * (east / 90.0).sin() * (north / 70.0).cos();
+            let meters = 300.0 - 0.1 * east + 0.02 * north.abs() + wave;
+            map.set(0, x, y, e.level(meters));
+        }
+    }
+    state.doc.project.world.seed = 1;
+    let size = (640.0, 480.0);
+    let mut h = headless::ui_harness_on(state, size, 1.0, render_state());
+    h.set_render_every_step(true);
+    h.run_steps(3);
+    let plain = all_levels(&h);
+    (h, plain)
+}
+
+/// Paints a Meander stroke along the equator from `from` to `to` degrees
+/// of longitude, and waits until its area is held with its last build.
+fn meander_stroke(h: &mut Harness<'static, AppState>, from: f64, to: f64) {
+    let samples = mountains_samples(from, to).into_iter();
+    let samples = samples.map(|s| vale_app::globe::brush::Sample { radius: 0.2, ..s });
+    pen_line_of(h, samples.collect(), |_| {});
+    wait_held(h);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Meander));
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_held_meander_area_goes_into_the_heightmap_at_apply_as_one_undo_step() {
+    let _gpu = one_gpu_test();
+    let (mut h, plain) = meander_harness();
+    let image = canvas_image(&mut h);
+    meander_stroke(&mut h, -12.0, 0.0);
+    // The held area shows on the GPU only, with its outline.
+    let preview = h.state().globe.area_preview().expect("the area");
+    assert!(!preview.outline.is_empty() && preview.band.is_empty());
+    assert!(all_levels(&h) == plain);
+    assert!(canvas_image(&mut h).as_raw() != image.as_raw());
+    // A second stroke changes the held area.
+    meander_stroke(&mut h, -2.0, 12.0);
+    assert!(all_levels(&h) == plain);
+    let after = apply_mountains(&mut h);
+    assert!(after != plain);
+    assert!(h.state().globe.area_preview().is_none());
+
+    // One undo puts back the plain.
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == plain);
+    assert!(!h.state().globe.can_undo());
+    assert!(canvas_image(&mut h).as_raw() == image.as_raw());
+    assert!(h.state_mut().globe.redo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == after);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn discard_puts_back_the_ground_of_a_held_meander_area_with_no_undo_step() {
+    let _gpu = one_gpu_test();
+    let (mut h, plain) = meander_harness();
+    let image = canvas_image(&mut h);
+    meander_stroke(&mut h, -12.0, 0.0);
+    meander_stroke(&mut h, -2.0, 12.0);
+    h.state_mut().globe.discard_held();
+    run_until_idle(&mut h);
+    assert!(h.state().globe.holding().is_none());
+    assert!(h.state().globe.area_preview().is_none());
+    assert!(all_levels(&h) == plain);
+    assert!(canvas_image(&mut h).as_raw() == image.as_raw());
+    assert!(!h.state().globe.can_undo());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_change_of_the_strength_builds_the_held_meander_area_again() {
+    let _gpu = one_gpu_test();
+    let stronger = |h: &mut Harness<'static, AppState>| {
+        h.state_mut().globe.brush.meander_strength = 1.0;
+    };
+    let (mut h, plain) = meander_harness();
+    meander_stroke(&mut h, -12.0, 12.0);
+    stronger(&mut h);
+    h.step();
+    assert!(h.state().globe.held_updating());
+    wait_held(&mut h);
+    assert!(all_levels(&h) == plain);
+    let rebuilt = apply_mountains(&mut h);
+    // One build with the new strength gives the same result.
+    drop(h);
+    let (mut h, _) = meander_harness();
+    stronger(&mut h);
+    meander_stroke(&mut h, -12.0, 12.0);
+    let direct = apply_mountains(&mut h);
+    assert!(rebuilt == direct);
+    drop(h);
+    let (mut h, _) = meander_harness();
+    meander_stroke(&mut h, -12.0, 12.0);
     assert!(apply_mountains(&mut h) != direct);
 }
 

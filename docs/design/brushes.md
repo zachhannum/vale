@@ -95,6 +95,27 @@ Ridge is the inverse of Carve. It raises the land by an amount that grows with t
 
 Deposit fills pits and valley floors, as sediment does. Each texel below its fill level moves toward it. The fill level of a pit is its rim, and the fill level of a river is halfway from its bed to its lower bank. The stamp lowers no ground, and no ground goes above the rim or the bank. A second stroke fills a valley further. Deposit does not change the sea floor, and it has no Strength. With no rivers, Deposit changes nothing.
 
+#### Meander
+
+Meander bends the rivers of a painted area into meanders. It is an area brush and a held stroke. It takes the river lines of the river preview under the area, so it works on each river: a drawn river, a river of Basin, or a river that Erode or Uplift carved.
+
+The center line of each river moves by the migration model of Howard and Knutson (1984). In each step, a point moves sideways at a rate from the curvature of the line at the point and upstream of it. The weight of the curvature upstream falls off over 2 channel widths. Thus a bend grows and moves downstream. The line is resampled after each step. A seeded wave bends a straight line a little at the start and in each step, so the bends differ with the seed.
+
+- A loop closes where two points of the line come closer than the channel width. The loop is cut off, and it becomes an oxbow. The oxbow has a flat bed below the floor, so it is a closed depression, and the river preview shows it as a lake if it is larger than Smallest lake. An oxbow that the river comes back to is gone.
+- A point does not move off the valley floor. The floor is the ground below the fill level of Deposit, and the ground beside a river that rises less than 4 m for each km from the bed of the river. Thus a river in a narrow valley stays almost straight, and a river on a wide plain meanders freely.
+- A reach with a bed slope above 2 m for each km moves less, and a reach above 10 m for each km keeps its path. The slope is measured over 10 nodes of the line to each side.
+- The ends of each river under the area stay in place, and the bends fade out within 5 channel widths of each end and near the edge of the area.
+
+The size of the bends grows with the square root of the drained area. A river that drains 4,096 cells of the window has bends one cell wide, and the bends are 4 cells wide at most. A river with bends of less than half a cell does not bend, so the small streams keep their paths. The rivers bend from the largest to the smallest, and a river does not move onto the new path of a larger river.
+
+After the steps, the brush fills the old channel to the fill level of Deposit, and it cuts the new channel as Carve does, with the channel width of the flow at that place. The new bed is below the floor by the depth of the old channel, and by 7.5 m to 15 m at least, more for a larger river. Where the new line keeps the old path, the ground does not change. The water of a tributary reaches the new channel across the floor.
+
+- Strength sets the number of steps, up to 400.
+- Channel width works as for Carve.
+- Seed.
+
+Meander has no Hardness and no Flow. It does not change the sea floor. Equal ground, an equal area, and equal settings give the same result.
+
 #### Ocean ridge
 
 Ocean ridge lays a mid-ocean ridge along the stroke. It is a line brush and a held stroke. The line is the axis of the ridge. The depth follows the age of the floor, from the Crest elevation at the axis to the old level at the brush radius.

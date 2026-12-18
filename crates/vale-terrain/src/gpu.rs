@@ -1390,6 +1390,7 @@ impl GpuHeightmap {
                 | Mode::Mountains
                 | Mode::Island
                 | Mode::Compress
+                | Mode::Meander
                 | Mode::Basin
                 | Mode::Seamounts
                 | Mode::AbyssalHills
@@ -1499,6 +1500,7 @@ impl GpuHeightmap {
                     | Mode::Mountains
                     | Mode::Island
                     | Mode::Compress
+                    | Mode::Meander
                     | Mode::Basin
                     | Mode::Seamounts
                     | Mode::AbyssalHills

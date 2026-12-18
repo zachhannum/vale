@@ -107,6 +107,9 @@ pub enum Mode {
     /// The mode of the compress brush. A stamp of this mode changes
     /// nothing. `Heightmap::compress` makes the change.
     Compress,
+    /// The mode of the meander brush. A stamp of this mode changes
+    /// nothing. `Heightmap::meander` makes the change.
+    Meander,
     /// Moves the ground in the direction of `Stamp::motion`. Each texel takes
     /// the level of the ground behind it, at the motion times the effect of
     /// the brush. Each new level is between the lowest level and the highest
@@ -1677,6 +1680,7 @@ impl Heightmap {
                 | Mode::Mountains
                 | Mode::Island
                 | Mode::Compress
+                | Mode::Meander
                 | Mode::Basin
                 | Mode::Seamounts
                 | Mode::AbyssalHills
@@ -1847,6 +1851,7 @@ impl Heightmap {
                             | Mode::Mountains
                             | Mode::Island
                             | Mode::Compress
+                            | Mode::Meander
                             | Mode::Basin
                             | Mode::Seamounts
                             | Mode::AbyssalHills
