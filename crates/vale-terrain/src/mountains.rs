@@ -1459,32 +1459,13 @@ impl Mountains {
     /// The rectangle of each face that holds the texels of a rectangle of
     /// the plane.
     fn rects_of(&self, map: &Heightmap, r: [f64; 4]) -> [Option<TexelRect>; FACES] {
-        let face_size = map.face_size();
-        let mut rects: [Option<TexelRect>; FACES] = [None; FACES];
-        let steps = 12;
         let (e, nn) = (self.plane.east, self.plane.north);
-        for i in 0..=steps {
-            for j in 0..=steps {
-                let a = r[0] + (r[2] - r[0]) * i as f64 / steps as f64;
-                let b = r[1] + (r[3] - r[1]) * j as f64 / steps as f64;
-                let p = normalize(add(
-                    self.plane.center,
-                    add(scale(e, a.tan()), scale(nn, b.tan())),
-                ));
-                let (face, x, y) = map.texel_of(p);
-                let t = TexelRect {
-                    x0: x.saturating_sub(2),
-                    y0: y.saturating_sub(2),
-                    x1: (x + 3).min(face_size),
-                    y1: (y + 3).min(face_size),
-                };
-                rects[face] = Some(match rects[face] {
-                    Some(old) => TexelRect::union(old, t),
-                    None => t,
-                });
-            }
-        }
-        rects
+        crate::area::plane_rects(map, r, 12, |a, b| {
+            normalize(add(
+                self.plane.center,
+                add(scale(e, a.tan()), scale(nn, b.tan())),
+            ))
+        })
     }
 
     /// The rectangle of the plane of the whole lattice.
@@ -1651,14 +1632,19 @@ mod tests {
     use crate::math::lonlat_to_dir;
 
     fn area(seed: u32) -> MountainArea {
+        area_at(seed, 0.0)
+    }
+
+    /// The area of `area` with its middle at longitude `lon`.
+    fn area_at(seed: u32, lon: f64) -> MountainArea {
         let ring = (0..24)
             .map(|k| {
                 let t = std::f64::consts::TAU * k as f64 / 24.0;
-                lonlat_to_dir(6.0 * t.cos(), 2.5 * t.sin())
+                lonlat_to_dir(lon + 6.0 * t.cos(), 2.5 * t.sin())
             })
             .collect();
         MountainArea {
-            anchor: lonlat_to_dir(-6.0, 0.0),
+            anchor: lonlat_to_dir(lon - 6.0, 0.0),
             rings: vec![ring],
             height_m: MOUNTAINS_HEIGHT_M,
             world_km: 6371.0,
@@ -1817,12 +1803,18 @@ mod tests {
         assert_eq!(lay(3), lay(3));
     }
 
-    /// The number of texels in the inner half of the area of `area` that
-    /// keep the ground from before.
-    fn low_inside(basins: f64) -> usize {
+    /// The number of texels in the inner half of the area of `area_at`
+    /// that keep the ground from before.
+    fn low_inside(basins: f64, lon0: f64) -> usize {
         let start = Elevation::default().level(200.0);
         let mut map = Heightmap::new(512, start);
-        let mountains = Mountains::new(MountainArea { basins, ..area(2) }, &map);
+        let mountains = Mountains::new(
+            MountainArea {
+                basins,
+                ..area_at(2, lon0)
+            },
+            &map,
+        );
         map.begin_stroke();
         map.mountains(&mountains);
         map.end_stroke();
@@ -1832,15 +1824,21 @@ mod tests {
             .filter(|&(f, x, y)| {
                 let (lon, lat) =
                     crate::math::dir_to_lonlat(map.texel_dir(f, x as usize, y as usize));
-                (lon / 3.0).powi(2) + (lat / 1.25).powi(2) < 1.0 && map.get(f, x, y) == start
+                ((lon - lon0) / 3.0).powi(2) + (lat / 1.25).powi(2) < 1.0
+                    && map.get(f, x, y) == start
             })
             .count()
     }
 
     #[test]
     fn basins_keep_the_ground_from_before_inside_the_area() {
-        assert_eq!(low_inside(0.0), 0);
-        assert!(low_inside(1.0) > 0);
+        assert_eq!(low_inside(0.0, 0.0), 0);
+        assert!(low_inside(1.0, 0.0) > 0);
+    }
+
+    #[test]
+    fn an_area_across_a_face_edge_raises_each_texel_inside() {
+        assert_eq!(low_inside(0.0, 45.0), 0);
     }
 
     #[test]
