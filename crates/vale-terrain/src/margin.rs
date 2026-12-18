@@ -204,7 +204,7 @@ fn to_level(elevation: Elevation, m: f64) -> f64 {
 /// The distance from the shelf edge where the margin ends, at most, in
 /// kilometers, for a floor of `floor_m`.
 fn reach_km(spec: &Margin, floor_m: f64) -> f64 {
-    let drop = spec.shelf_m - floor_m;
+    let drop = (spec.shelf_m - floor_m).max(0.0);
     let height = RISE_PART * drop;
     let tan = SLOPE_RANGE_DEG.0.to_radians().tan();
     SHELF_REACH_KM + (drop - height) / (1000.0 * tan) + RISE_KM_PER_M * height
@@ -299,7 +299,7 @@ impl MarginInputs {
             let at = plane.dir((k % size) as f64, (k / size) as f64);
             to_meters(elevation, f64::from(nearest_level(map, at)))
         });
-        let land: Vec<bool> = levels.iter().map(|&m| m > 0.0).collect();
+        let land: Vec<bool> = levels.iter().map(|&m| m >= 0.0).collect();
         let pieces = coast_segments(map, &plane, &land);
         MarginInputs {
             spec,
@@ -338,7 +338,7 @@ impl MarginInputs {
         let floor_m = floor_m
             .unwrap_or_else(|| floor_of(&spec, &levels))
             .min(deep);
-        let land: Vec<bool> = levels.iter().map(|&m| m > 0.0).collect();
+        let land: Vec<bool> = levels.iter().map(|&m| m >= 0.0).collect();
         // The coast, and the shelf edge: the line where the painted ground
         // crosses the edge depth.
         let exact = reach_km(&spec, floor_m) / (cell * km);
@@ -540,7 +540,7 @@ fn coast_segments(map: &Heightmap, plane: &Plane, land: &[bool]) -> Pieces {
                 for x in rect.x0..rect.x1.min(n - 1) {
                     let is_land = |dx: usize, dy: usize| {
                         let level = map.get(face, (x + dx) as i64, (y + dy) as i64);
-                        to_meters(elevation, f64::from(level)) > 0.0
+                        to_meters(elevation, f64::from(level)) >= 0.0
                     };
                     let land = [is_land(0, 0), is_land(1, 0), is_land(1, 1), is_land(0, 1)];
                     if land.iter().all(|&l| l) || land.iter().all(|&l| !l) {
@@ -1181,7 +1181,7 @@ impl MarginPlan {
     fn level_with(&self, start: u16, now: u16, p: V3, relief: bool) -> u16 {
         let old = f64::from(start);
         let elevation = self.field.elevation;
-        if to_meters(elevation, old) > 0.0 {
+        if to_meters(elevation, old) >= 0.0 {
             return now;
         }
         let chord = length(add(p, scale(self.center, -1.0)));
@@ -1326,6 +1326,7 @@ pub(crate) fn smooth_max(a: f64, b: f64, k: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::flow::WindowHeights;
+    use crate::heightmap::RangeMode;
     use crate::math::{angle, lonlat_to_dir};
 
     const KM: f64 = 6371.0;
@@ -1609,6 +1610,34 @@ mod tests {
             assert!(shelf > -100.0 && shelf < 0.0, "{land_east}: {shelf}");
             assert!(deep < -1500.0, "{land_east}: {deep}");
         }
+    }
+
+    #[test]
+    fn the_margin_keeps_the_ground_at_sea_level() {
+        let n = 256;
+        let mut map = painted(n, |lon, lat| rough(0.0, lon, lat).min(0.0));
+        // A range with a level at exactly 0 m.
+        let range = Elevation::new(-16384.0, 16383.5).unwrap();
+        assert_eq!(map.set_range(range, RangeMode::Keep), Some(true));
+        let before = levels(&map);
+        let coast = before
+            .iter()
+            .filter(|&&b| to_meters(range, f64::from(b)) == 0.0);
+        assert!(coast.count() > 100);
+        paint(&mut map, spec(), (2.0, -8.0), (2.0, 8.0), 0.05);
+        let after = levels(&map);
+        assert!(after != before);
+        for (a, b) in after.iter().zip(&before) {
+            if to_meters(range, f64::from(*b)) == 0.0 {
+                assert_eq!(a, b, "the ground at sea level changed");
+            }
+        }
+    }
+
+    #[test]
+    fn the_reach_is_not_negative_above_the_shelf() {
+        assert!(reach_km(&spec(), 0.0) >= 0.0);
+        assert!(reach_km(&spec(), 5000.0) >= 0.0);
     }
 
     /// The longitude in degrees where the ground along a latitude first
