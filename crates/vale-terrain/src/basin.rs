@@ -425,8 +425,7 @@ fn clamp_spec(spec: BasinSpec) -> BasinSpec {
         lakes: spec.lakes.clamp(0.0, 1.0),
         river_cut: spec.river_cut.clamp(0.0, 1.0),
         deposition: spec.deposition.clamp(0.0, 1.0),
-        // Temporary A/B switch of the routing.
-        branching: if spec.branching.is_nan() || crate::erode::main_routing() {
+        branching: if spec.branching.is_nan() {
             0.0
         } else {
             spec.branching.clamp(0.0, 1.0)
