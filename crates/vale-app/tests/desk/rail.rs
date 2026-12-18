@@ -106,6 +106,14 @@ fn the_mode_list_disables_the_modes_that_the_range_lacks() {
     assert!(off(&h, "Mountains"));
     assert!(!off(&h, "Trench"));
     assert!(!off(&h, "Raise"));
+
+    let land = vale_terrain::Elevation::new(0.0, 3000.0).unwrap();
+    let keep = vale_terrain::RangeMode::Keep;
+    h.state_mut().set_raster_range(id, land, keep).unwrap();
+    h.run_steps(2);
+    assert!(!off(&h, "Carve"));
+    assert!(off(&h, "Trench"));
+    crate::screenshot::save(&mut h, "desk-mode-list-land-only");
 }
 
 #[test]

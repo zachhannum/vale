@@ -2586,10 +2586,22 @@ fn a_new_height_layer_has_its_range_and_the_stops_of_the_range() {
     assert!(range.meters(map.base()) < 0.0);
     let stops = map.bands.stops();
     assert!(stops.iter().any(|s| s.value == 0.0));
-    // A height layer must hold sea level.
+    // A range with no sea starts as land at sea level, with no sea stop.
     let mut state = state;
-    let bad = Elevation {
+    let land = Elevation {
         min: 0.0,
+        max: 100.0,
+    };
+    let id = state
+        .add_raster(RasterSpec::height_in("Land", 64, land))
+        .unwrap();
+    let map = state.globe.raster_map(id).unwrap();
+    assert_eq!(map.base(), 0);
+    assert_eq!(map.elevation().meters(map.base()), 0.0);
+    assert!(map.bands.sea().is_none());
+    // An end under 1 m from 0 m is refused.
+    let bad = Elevation {
+        min: 0.5,
         max: 100.0,
     };
     assert!(
