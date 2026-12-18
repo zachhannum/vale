@@ -313,7 +313,10 @@ fn section_rows(
             list::Event::Control((_, i), list::EYE) => {
                 edit_rule(state, id, i, |r| r.enabled = !r.enabled);
             }
-            list::Event::Control(..) | list::Event::Lift(_) | list::Event::Action(..) => {}
+            list::Event::Control(..)
+            | list::Event::Lift(_)
+            | list::Event::Action(..)
+            | list::Event::Menu(..) => {}
         }
     }
     if widgets::button_row(ui, controls, ADD_RULE, true).clicked()

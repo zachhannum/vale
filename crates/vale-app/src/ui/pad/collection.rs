@@ -129,6 +129,21 @@ pub struct Cards {
     pub stack: list::ListState<CollectionId>,
     /// The swipe of the header row of each collection of a map.
     pub heads: HashMap<CollectionId, list::ListState<CollectionId>>,
+    /// The menu of a layer row that a right-click opened on the desktop.
+    pub menu: Option<RowMenu>,
+    /// The layer list has the keyboard focus on the desktop: the last
+    /// click was on a layer row.
+    pub focus: bool,
+}
+
+/// The menu of a layer row.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct RowMenu {
+    /// The card of the row.
+    pub card: CollectionId,
+    pub layer: LayerId,
+    /// The top-left corner of the menu.
+    pub at: egui::Pos2,
 }
 
 impl Cards {
@@ -917,6 +932,9 @@ fn layer_rows(
     // does on the iPad.
     let pick = desk && ui.input(|i| i.modifiers.command);
     for event in events {
+        if desk && matches!(event, list::Event::Tap(_) | list::Event::Menu(..)) {
+            state.pad.cards.focus = true;
+        }
         match event {
             list::Event::Tap(key) if pick && of(key).is_some() => {
                 let picked = &mut state.pad.cards.lists.entry(id).or_default().picked;
@@ -930,6 +948,18 @@ fn layer_rows(
                     state.select(Some(layer));
                 }
             }
+            list::Event::Menu(key, at) if desk => {
+                if let Some((layer, _)) = of(key) {
+                    state.select(Some(layer));
+                    let card = id;
+                    state.pad.cards.menu = Some(RowMenu {
+                        card,
+                        layer: key,
+                        at,
+                    });
+                }
+            }
+            list::Event::Menu(..) => {}
             list::Event::Open(key) => {
                 if let Some((layer, _)) = of(key) {
                     state.select(Some(layer));
