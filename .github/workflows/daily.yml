@@ -4,14 +4,12 @@ name: Dailies
 # If `main` changed since the last daily build, the workflow builds the
 # desktop app and the iOS app from the same commit. The desktop files go to
 # the pre-release `dailies`, and the iOS build goes to the daily TestFlight
-# group. Each goes to the Discord channel `#dailies`. The TestFlight build reaches the
-# testers only after Apple approves it in Beta App Review, so each hour the
-# workflow asks App Store Connect, and it posts the build when Apple approves
-# it. `scripts/ci/daily.py` does the work.
+# group. The desktop files go to the Discord channel `#dailies`. After Apple
+# approves the TestFlight build, `testflight-announce.yml` posts it there.
+# `scripts/ci/daily.py` does the work.
 on:
   schedule:
     - cron: "41 9 * * *"
-    - cron: "47 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -29,7 +27,6 @@ jobs:
   # that failed is built again in the next run.
   changes:
     name: Find out if main changed
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '41 9 * * *'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -135,48 +132,6 @@ jobs:
           printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH"
           bundle_id="$(sed -n 's/.*PRODUCT_BUNDLE_IDENTIFIER: *//p' crates/vale-app/ios/project.yml | head -n 1)"
           scripts/ci/daily.py ios-record --bundle-id "$bundle_id" --sha "$GITHUB_SHA" --version "$VERSION" --build "$BUILD"
-
-      - name: Delete the key
-        if: always()
-        run: rm -f "$RUNNER_TEMP/asc-key.p8"
-
-  # Each hour, this job posts the recorded TestFlight build when Apple
-  # approves it. The jobs write the state one after the other.
-  ios-announce:
-    name: Post the TestFlight build that Apple approved
-    needs: ios-record
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      DISCORD_WEBHOOK: ${{ secrets.DISCORD_DAILIES_WEBHOOK }}
-      DAILY_LINK: ${{ vars.TESTFLIGHT_DAILY_LINK }}
-      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-    steps:
-      # The post lists the commits since the last daily build.
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Post the build
-        run: |
-          if [ -z "$ASC_KEY_P8" ] || [ -z "$DAILY_LINK" ]; then
-            echo "::notice::The key or TESTFLIGHT_DAILY_LINK is not set."
-            exit 0
-          fi
-          if ! gh release view dailies >/dev/null 2>&1; then
-            echo "The pre-release dailies does not exist yet."
-            exit 0
-          fi
-          export ASC_KEY_PATH="$RUNNER_TEMP/asc-key.p8"
-          printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH"
-          bundle_id="$(sed -n 's/.*PRODUCT_BUNDLE_IDENTIFIER: *//p' crates/vale-app/ios/project.yml | head -n 1)"
-          scripts/ci/daily.py ios-announce --bundle-id "$bundle_id"
 
       - name: Delete the key
         if: always()

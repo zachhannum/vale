@@ -12,10 +12,11 @@ Usage:
                       [--hold-during-review]]
   testflight.py expire --bundle-id ID --version V
   testflight.py beta-state --bundle-id ID --version V [--group NAME] [--exclude-group NAME]
+  testflight.py daily-group --bundle-id ID --group NAME
   testflight.py release-notes --tag vX.Y.Z [--testflight]
 
 `comment` reads GITHUB_REPOSITORY, and `gh` reads GH_TOKEN. `next-build`,
-`notes`, `expire`, and `beta-state` read ASC_KEY_PATH, ASC_KEY_ID, and ASC_ISSUER_ID, which
+`notes`, `expire`, `beta-state`, and `daily-group` read ASC_KEY_PATH, ASC_KEY_ID, and ASC_ISSUER_ID, which
 describe an App Store Connect API key. For a PR, `notes` reads PR_TITLE and
 PR_BODY. `release-notes` reads the history of the git repository.
 """
@@ -37,6 +38,10 @@ API = "https://api.appstoreconnect.apple.com"
 LOCALE = "en-US"
 # The waits in seconds before each new try of a request that failed.
 RETRY_WAITS = (5, 15, 30, 60)
+# The waits in seconds before each new try to give a new build to a group or to
+# Beta App Review. For some minutes after a build is VALID, App Store Connect
+# can return status 404 for it.
+NEW_BUILD_WAITS = (15, 30, 60, 60, 120, 120, 180, 300)
 # The limit of the "What to Test" text.
 NOTES_LIMIT = 4000
 # The first build number when App Store Connect has no build of the app.
@@ -197,33 +202,40 @@ class Connect:
     def __init__(self):
         self.key = (os.environ["ASC_KEY_PATH"], os.environ["ASC_KEY_ID"], os.environ["ASC_ISSUER_ID"])
 
-    def request(self, method, path, query=None, body=None):
-        """Sends a request. `path` is a path of the API or a full URL of a next page."""
+    def request(self, method, path, query=None, body=None, not_found_waits=()):
+        """Sends a request. `path` is a path of the API or a full URL of a next page.
+
+        A server error or a lost connection gets four more tries. Status 404
+        gets one more try after each wait of `not_found_waits`.
+        """
         url = (path if path.startswith("https://") else API + path) + (
             "?" + urllib.parse.urlencode(query) if query else ""
         )
         data = None if body is None else json.dumps(body).encode()
-        request = urllib.request.Request(url, data=data, method=method)
-        request.add_header("Authorization", "Bearer " + token(*self.key))
-        if data:
-            request.add_header("Content-Type", "application/json")
-        # A server error or a lost connection gets four more tries.
-        for wait in (*RETRY_WAITS, None):
+        server_waits, missing_waits = iter(RETRY_WAITS), iter(not_found_waits)
+        while True:
+            # Each try gets a new token, because the waits can be longer than the life of a token.
+            request = urllib.request.Request(url, data=data, method=method)
+            request.add_header("Authorization", "Bearer " + token(*self.key))
+            if data:
+                request.add_header("Content-Type", "application/json")
             try:
                 with urllib.request.urlopen(request, timeout=60) as response:
                     text = response.read()
                 return json.loads(text) if text else None
             except urllib.error.HTTPError as error:
                 detail = error.read().decode(errors="replace")
-                if error.code < 500 or wait is None:
+                waits = missing_waits if error.code == 404 else server_waits if error.code >= 500 else iter(())
+                wait = next(waits, None)
+                if wait is None:
                     sys.exit(f"{method} {path} failed with status {error.code}:\n{detail}")
                 print(f"{method} {path} failed with status {error.code}. The next try is in {wait} s.", flush=True)
             except urllib.error.URLError as error:
+                wait = next(server_waits, None)
                 if wait is None:
                     sys.exit(f"{method} {path} failed: {error.reason}")
                 print(f"{method} {path} failed: {error.reason}. The next try is in {wait} s.", flush=True)
             time.sleep(wait)
-
 
     def all(self, path, query):
         """Returns the items of all pages of a list."""
@@ -340,9 +352,13 @@ def find_external_group(connect, app, name, exclude=""):
     return external_group(connect.all("/v1/betaGroups", query), name, exclude)
 
 
+# The start of the "What to Test" text of a daily build.
+DAILY_PREFIX = "Daily build of main at commit "
+
+
 def daily_text(commit):
     return (
-        f"Daily build of main at commit {commit}. It has the newest changes, and it can be unstable. "
+        f"{DAILY_PREFIX}{commit}. It has the newest changes, and it can be unstable. "
         "A change can break a feature or a project file. Keep a copy of your projects."
     )
 
@@ -359,15 +375,93 @@ def add_to_group(connect, app, build_id, name, exclude=""):
     group = find_external_group(connect, app, name, exclude)
     name = group["attributes"]["name"]
     body = {"data": [{"type": "builds", "id": build_id}]}
-    connect.request("POST", f"/v1/betaGroups/{group['id']}/relationships/builds", body=body)
+    start = time.monotonic()
+    connect.request(
+        "POST", f"/v1/betaGroups/{group['id']}/relationships/builds", body=body, not_found_waits=NEW_BUILD_WAITS
+    )
+    print(f"The build is in the group {name} after {time.monotonic() - start:.0f} s.", flush=True)
+    submit(connect, build_id)
+    print(f"The build waits for Beta App Review after {time.monotonic() - start:.0f} s.", flush=True)
+
+
+def submit(connect, build_id):
     body = {
         "data": {
             "type": "betaAppReviewSubmissions",
             "relationships": {"build": {"data": {"type": "builds", "id": build_id}}},
         }
     }
-    connect.request("POST", "/v1/betaAppReviewSubmissions", body=body)
-    print(f"The build is in the group {name}, and it waits for Beta App Review.", flush=True)
+    connect.request("POST", "/v1/betaAppReviewSubmissions", body=body, not_found_waits=NEW_BUILD_WAITS)
+
+
+def daily_fix(page, group_id):
+    """Returns what the newest daily build of the page needs: `add`, `submit`, or None.
+
+    The result is a pair of the action and the build. A daily build is a build
+    whose "What to Test" text is the daily text. `add` means that the build is
+    VALID and not in the group. `submit` means that it is in the group and not
+    submitted to Beta App Review.
+    """
+    included = {(i["type"], i["id"]): i["attributes"] for i in page.get("included", [])}
+
+    def related(build, name):
+        data = ((build.get("relationships") or {}).get(name) or {}).get("data")
+        return data if isinstance(data, list) else [data] if data else []
+
+    for build in page["data"]:
+        if build["attributes"].get("expired"):
+            continue
+        texts = [included.get((r["type"], r["id"]), {}).get("whatsNew") or "" for r in related(build, "betaBuildLocalizations")]
+        if not any(t.startswith(DAILY_PREFIX) for t in texts):
+            continue
+        if build["attributes"].get("processingState") != "VALID":
+            return None, build
+        if group_id not in {g["id"] for g in related(build, "betaGroups")}:
+            return "add", build
+        details = related(build, "buildBetaDetail")
+        state = included.get((details[0]["type"], details[0]["id"]), {}).get("externalBuildState") if details else None
+        return ("submit" if state == "READY_FOR_BETA_SUBMISSION" else None), build
+    return None, None
+
+
+def daily_group(args):
+    """Adds the newest daily build to the daily group, and submits it, if the upload job did not.
+
+    While another build waits for Beta App Review or is in review, the build
+    waits, as the upload job holds it.
+    """
+    connect = Connect()
+    app = app_id(connect, args.bundle_id)
+    group = find_external_group(connect, app, args.group)
+    query = {
+        "filter[app]": app,
+        "sort": "-uploadedDate",
+        "include": "buildBetaDetail,betaBuildLocalizations,betaGroups",
+        "fields[builds]": "version,expired,processingState,buildBetaDetail,betaBuildLocalizations,betaGroups",
+        "fields[buildBetaDetails]": "externalBuildState",
+        "fields[betaBuildLocalizations]": "whatsNew",
+        "fields[betaGroups]": "name",
+        "limit": 50,
+    }
+    action, build = daily_fix(connect.request("GET", "/v1/builds", query), group["id"])
+    if not build:
+        print("App Store Connect has no daily build.")
+        return
+    number = build["attributes"]["version"]
+    if not action:
+        print(f"The newest daily build {number} needs nothing.")
+        return
+    waiting = build_in_review(connect, app)
+    if waiting:
+        print(f"Build {waiting} is in Beta App Review, so the daily build {number} waits.")
+        return
+    if action == "add":
+        print(f"::warning::The daily build {number} is not in the group {args.group}. It goes there now.")
+        add_to_group(connect, app, build["id"], args.group)
+    else:
+        print(f"::warning::The daily build {number} is not submitted to Beta App Review. It goes there now.")
+        submit(connect, build["id"])
+        print(f"The daily build {number} waits for Beta App Review.")
 
 
 def gh(*args, stdin=None):
@@ -582,6 +676,11 @@ def main():
     b.add_argument("--group", default="")
     b.add_argument("--exclude-group", default="")
     b.set_defaults(run=beta_state_command)
+
+    g = commands.add_parser("daily-group")
+    g.add_argument("--bundle-id", required=True)
+    g.add_argument("--group", required=True)
+    g.set_defaults(run=daily_group)
 
     r = commands.add_parser("release-notes")
     r.add_argument("--tag", required=True)
