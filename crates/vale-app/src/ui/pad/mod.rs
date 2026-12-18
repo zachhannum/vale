@@ -21,7 +21,7 @@ use crate::globe::brush::{
     INLET_WIDTH_KM, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
     RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
     SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
-    TRENCH_GAP_KM, WARP_KM, mode_fits, needs_height, shape_text,
+    TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -1544,13 +1544,7 @@ fn brush_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, 
     if current {
         state.pad.group_modes[group.index()] = Some(globe.brush.mode);
     }
-    // A remembered mode that does not fit the layer gives way to the first
-    // mode of the group that fits.
-    let height = globe.height_range();
-    let fits = |mode: &Mode| mode_fits(*mode, height);
-    let remembered = state.pad.group_modes[group.index()].filter(fits);
-    let first = group.modes().iter().map(|m| m.2).find(fits);
-    let mode = remembered.or(first).unwrap_or(group.first());
+    let mode = state.pad.group_modes[group.index()].unwrap_or(group.first());
     if !matches!(state.pad.flyouts.open, Some(Flyout::Brush(_))) {
         state.pad.section = None;
     }
@@ -5430,11 +5424,11 @@ fn brush_flyout(
     group: ModeGroup,
 ) {
     let globe = &mut state.globe;
-    let height = globe.height_range();
+    let height = globe.is_height();
     let modes = group.modes();
     let sections = group.sections();
     let row = |&(name, icon, mode): &(&'static str, Icon, Mode)| {
-        Choice::new(name, icon, mode_fits(mode, height))
+        Choice::new(name, icon, height || !needs_height(mode))
     };
     let current = modes.iter().position(|m| m.2 == globe.brush.mode);
     let backdrop = globe.backdrop();

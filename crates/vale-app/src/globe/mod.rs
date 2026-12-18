@@ -2165,12 +2165,6 @@ impl Globe {
         self.height
     }
 
-    /// The elevation range of the heightmap that the brush paints, or
-    /// `None` if its values are not heights.
-    pub fn height_range(&self) -> Option<Elevation> {
-        self.height.then_some(self.range)
-    }
-
     fn layer(&self, id: RasterId) -> Option<&Layer> {
         self.layers.iter().find(|layer| layer.id == id)
     }

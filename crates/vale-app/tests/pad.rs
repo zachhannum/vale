@@ -3049,27 +3049,6 @@ fn scarp_is_a_sea_floor_mode_and_each_section_has_at_most_8_modes() {
 }
 
 #[test]
-fn on_a_land_only_layer_the_sea_floor_modes_are_disabled() {
-    let mut h = pad(BOARDS[0]);
-    choose_mode(&mut h, panels::MARGIN);
-    assert_eq!(h.state().globe.brush.mode, Mode::Margin);
-    let id = h.state().doc.project.rasters()[0].id;
-    h.state_mut().select(Some(LayerRef::Raster(id)));
-    let land = vale_terrain::Elevation::new(0.0, 3000.0).unwrap();
-    let keep = vale_terrain::RangeMode::Keep;
-    h.state_mut().set_raster_range(id, land, keep).unwrap();
-    h.run_steps(2);
-    assert_eq!(h.state().globe.brush.mode, Mode::Raise);
-    open_group(&mut h, ModeGroup::Terrain);
-    quick_tap(&mut h, "Sea floor modes");
-    for name in [panels::MARGIN, panels::TRENCH, panels::SEAMOUNTS] {
-        assert!(disabled(&h, name), "{name}");
-    }
-    assert!(!disabled(&h, panels::SCARP));
-    screenshot::save(&mut h, "pad-land-only-sea-floor");
-}
-
-#[test]
 fn on_a_phone_the_submenu_of_a_section_is_above_the_sections() {
     let mut h = safe_pad((393.0, 852.0), [59.0, 0.0, 34.0, 0.0]);
     let screen = h.state().pad.rects.unwrap().screen;

@@ -64,7 +64,7 @@ Each control shows only while the tool can use it:
 
 A pin on a slider of the Brush panel puts the slider in the strip. The strip holds two sliders, and a new pin replaces the last pin. "Reset pins" gives back the default pair. The Brush panel stays open when you change tools.
 
-The brush paints the active raster layer. If there is no layer, or the active layer is not a visible raster layer, the Sculpt and Terrain cells are disabled and the tool is Pan. If the active raster layer is not a height layer, the Terrain cell is disabled. On a raster layer with a unit other than `m`, the modes that move ground are disabled. On a height layer with no sea in its range, the modes that shape the sea floor are disabled, and so are Coastline, Island, and Island chain. On a height layer with no land, Mountains, Range, Basin, Carve, Ridge, Deposit, Compress, Coastline, Island, and Island chain are disabled.
+The brush paints the active raster layer. If there is no layer, or the active layer is not a visible raster layer, the Sculpt and Terrain cells are disabled and the tool is Pan. If the active raster layer is not a height layer, the Terrain cell is disabled. On a raster layer with a unit other than `m`, the modes that move ground are disabled.
 
 Touch and pen:
 

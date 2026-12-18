@@ -1132,14 +1132,14 @@ impl AppState {
         ]
         .into_iter()
         .find_map(|(able, kind)| able.then_some(kind));
-        let (paintable, range) = (globe.paintable, globe.height_range());
+        let (paintable, height) = (globe.paintable, globe.is_height());
         let (tool, brush, line) = (&mut globe.tool, &mut globe.brush, &mut globe.line);
         let mut changed = self.tools.observe(*tool, brush, line);
         if self.workspace != Workspace::Globe {
             return changed;
         }
         let available = |choice: Choice| match choice {
-            Choice::Brush(mode) => paintable && brush::mode_fits(mode, range),
+            Choice::Brush(mode) => paintable && (height || !brush::needs_height(mode)),
             Choice::Tool(t) if pad::VECTOR_TOOLS.iter().any(|v| v.tool == t) => {
                 kind.is_some_and(|kind| pad::vector_tools(kind).iter().any(|v| v.tool == t))
             }
@@ -1205,10 +1205,9 @@ impl AppState {
         // keeps it.
         let active = selected;
         let paintable = selected.is_some_and(|id| shows(&id));
-        let range = match selected.and_then(|id| project.raster(id)) {
-            Some(raster) if is_height(raster) => Elevation::new(raster.value_min, raster.value_max),
-            Some(_) => None,
-            None => globe.height_range(),
+        let height = match selected.and_then(|id| project.raster(id)) {
+            Some(raster) => is_height(raster),
+            None => globe.is_height(),
         };
         globe.set_stack(stack);
         if self
@@ -1258,7 +1257,7 @@ impl AppState {
                 globe.tool = tools[0].tool;
             }
         }
-        if !brush::mode_fits(globe.brush.mode, range) {
+        if !height && brush::needs_height(globe.brush.mode) {
             globe.brush.mode = Mode::Raise;
         }
         if self.headless {
