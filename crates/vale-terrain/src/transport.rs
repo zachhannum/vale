@@ -58,6 +58,9 @@ pub struct TransportParams {
     pub start_depth_m: f32,
     /// The most speed of the water, in m/s.
     pub max_speed: f32,
+    /// The diffusivity of the soil creep in m²/year. It must be less than
+    /// a quarter of the cell area over the time step.
+    pub creep_m2_per_year: f32,
 }
 
 impl Default for TransportParams {
@@ -79,6 +82,7 @@ impl Default for TransportParams {
             max_change_m: 2.0,
             start_depth_m: 0.01,
             max_speed: 8.0,
+            creep_m2_per_year: 0.5,
         }
     }
 }
@@ -132,6 +136,8 @@ pub(crate) struct Derived {
     pub max_change: f32,
     pub max_speed: f32,
     pub max_speed2: f32,
+    /// κ Δt / Δx², the creep of one step.
+    pub creep: f32,
     /// The fixed-point scales of the momentum and of the mass transport, and
     /// their inverses.
     pub scale_momentum: [f32; 2],
@@ -189,6 +195,7 @@ impl Derived {
             max_change: p.max_change_m,
             max_speed: p.max_speed,
             max_speed2: p.max_speed * p.max_speed,
+            creep: p.creep_m2_per_year * p.dt_years / (p.cell_m * p.cell_m),
             scale_momentum,
             scale_mass,
             inv_momentum: scale_momentum.map(|s| 1.0 / s),
@@ -223,10 +230,10 @@ pub(crate) mod exact {
 
     #[cfg(feature = "gpu")]
     /// The constants that the shader gets in its uniforms: log2 e, ln 2, √½,
-    /// ½, 3/2, 1, 2, a pad, and the coefficients of the exponential.
+    /// ½, 3/2, 1, 2, 4, and the coefficients of the exponential.
     pub fn constants() -> [f32; 20] {
         let mut k = [0.0; 20];
-        k[..8].copy_from_slice(&[c(LOG2E), c(LN2), c(SQRT_HALF), 0.5, 1.5, 1.0, 2.0, 0.0]);
+        k[..8].copy_from_slice(&[c(LOG2E), c(LN2), c(SQRT_HALF), 0.5, 1.5, 1.0, 2.0, 4.0]);
         for (i, &bits) in EXP_COEFFS.iter().enumerate() {
             k[8 + i] = c(bits);
         }
@@ -750,6 +757,16 @@ pub fn step(s: &mut TransportState, p: &TransportParams, seed: u32, step: u32) {
         for x in 1..n - 1 {
             let i = y * n + x;
             s.z[i] += elevation_change(rate[i], &d);
+        }
+    }
+
+    // 5. The soil creep.
+    let z = s.z.clone();
+    for y in 1..n.saturating_sub(1) {
+        for x in 1..n - 1 {
+            let i = y * n + x;
+            let around = ((z[i - 1] + z[i + 1]) + z[i - n]) + z[i + n];
+            s.z[i] = z[i] + d.creep * (around - 4.0 * z[i]);
         }
     }
 }

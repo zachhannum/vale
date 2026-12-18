@@ -15,6 +15,13 @@
 //! - `TRANSPORT_STEPS`, the count of steps, 1000 if not set.
 //! - `TRANSPORT_SIZE`, the cells on a side, 512 if not set.
 //! - `TRANSPORT_EVERY`, a picture each this many steps as well.
+//! - `TRANSPORT_OUT`, the folder of the pictures.
+//! - `TRANSPORT_SHADE`, the exaggeration of the hillshade, 3 if not set.
+//! - `TRANSPORT_REAL`, the latitude and the longitude of a real place, for
+//!   example `TRANSPORT_REAL=-43.44,172.4`. The tool then writes only
+//!   `real-LAT,LON.png` and its near view, from the Copernicus GLO-30 DEM at
+//!   the same cell size, with no water. `curl` fetches the tile to
+//!   `target/copernicus`.
 //! - `TRANSPORT_<FIELD>`, a field of `TransportParams` in capitals, for
 //!   example `TRANSPORT_DEPOSITION=2e-4`.
 
@@ -29,7 +36,7 @@ fn env<T: std::str::FromStr>(name: &str) -> Option<T> {
 
 fn params() -> TransportParams {
     let mut p = TransportParams::default();
-    let fields: [(&str, &mut f32); 15] = [
+    let fields: [(&str, &mut f32); 16] = [
         ("CELL_M", &mut p.cell_m),
         ("DT_YEARS", &mut p.dt_years),
         ("FRICTION", &mut p.friction),
@@ -45,6 +52,7 @@ fn params() -> TransportParams {
         ("START_DEPTH_M", &mut p.start_depth_m),
         ("MIN_DEPTH_M", &mut p.min_depth_m),
         ("MAX_SPEED", &mut p.max_speed),
+        ("CREEP_M2_PER_YEAR", &mut p.creep_m2_per_year),
     ];
     for (name, value) in fields {
         if let Some(v) = env(&format!("TRANSPORT_{name}")) {
@@ -64,8 +72,22 @@ fn main() {
     let n: usize = env("TRANSPORT_SIZE").unwrap_or(512);
     let every: Option<u32> = env("TRANSPORT_EVERY");
     let p = params();
-    let out = PathBuf::from("target/transport-look");
+    let out = PathBuf::from(
+        std::env::var("TRANSPORT_OUT").unwrap_or_else(|_| "target/transport-look".into()),
+    );
     std::fs::create_dir_all(&out).expect("the folder of the pictures");
+
+    if let Ok(place) = std::env::var("TRANSPORT_REAL") {
+        let z = real(&place, n, p.cell_m);
+        let s = TransportState {
+            n,
+            z: z.clone(),
+            velocity: vec![[0.0; 2]; n * n],
+            mass: vec![[0.0; 2]; n * n],
+        };
+        save(&out.join(format!("real-{place}.png")), &s, &s, &p);
+        return;
+    }
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -176,6 +198,68 @@ fn stats(step: u32, s: &TransportState, start: &TransportState, p: &TransportPar
     println!("  change since start m           {}", pct(change));
 }
 
+/// The elevations of a window of `n` cells of `cell_m` around a place of the
+/// Copernicus GLO-30 DEM, from the nearest posts. The relief is shifted so
+/// that the lowest cell is at 0 m.
+fn real(place: &str, n: usize, cell_m: f32) -> Vec<f32> {
+    let mut parts = place
+        .split(',')
+        .map(|v| v.trim().parse::<f64>().expect("a number"));
+    let (lat, lon) = (parts.next().unwrap(), parts.next().unwrap());
+    let (tlat, tlon) = (lat.floor() as i32, lon.floor() as i32);
+    let name = format!(
+        "Copernicus_DSM_COG_10_{}{:02}_00_{}{:03}_00_DEM",
+        if tlat < 0 { 'S' } else { 'N' },
+        tlat.unsigned_abs(),
+        if tlon < 0 { 'W' } else { 'E' },
+        tlon.unsigned_abs()
+    );
+    let dir = Path::new("target/copernicus");
+    std::fs::create_dir_all(dir).expect("the folder of the tiles");
+    let path = dir.join(format!("{name}.tif"));
+    if !path.exists() {
+        let url = format!("https://copernicus-dem-30m.s3.amazonaws.com/{name}/{name}.tif");
+        let ok = std::process::Command::new("curl")
+            .args(["-sfL", "-o"])
+            .arg(&path)
+            .arg(&url)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(ok, "curl fetches {url}");
+    }
+    let file = std::fs::File::open(&path).expect("the tile opens");
+    let mut decoder = tiff::decoder::Decoder::new(std::io::BufReader::new(file)).expect("a TIFF");
+    let (w, h) = decoder.dimensions().expect("the size of the tile");
+    let tiff::decoder::DecodingResult::F32(posts) = decoder.read_image().expect("the posts") else {
+        panic!("the tile has f32 posts");
+    };
+    let (w, h) = (w as usize, h as usize);
+    // The posts are on a grid of 1/w degree of longitude and 1/h degree of
+    // latitude, from the north-west corner.
+    let m_per_deg = 111_320.0;
+    let at = |dy: f64, dx: f64| {
+        let la = lat - dy / m_per_deg;
+        let lo = lon + dx / (m_per_deg * lat.to_radians().cos());
+        let row = ((tlat as f64 + 1.0 - la) * h as f64)
+            .round()
+            .clamp(0.0, h as f64 - 1.0);
+        let col = ((lo - tlon as f64) * w as f64)
+            .round()
+            .clamp(0.0, w as f64 - 1.0);
+        posts[row as usize * w + col as usize]
+    };
+    let half = n as f64 / 2.0;
+    let mut z: Vec<f32> = (0..n * n)
+        .map(|i| {
+            let (x, y) = ((i % n) as f64 - half, (i / n) as f64 - half);
+            at(y * cell_m as f64, x * cell_m as f64)
+        })
+        .collect();
+    let low = z.iter().copied().fold(f32::INFINITY, f32::min);
+    z.iter_mut().for_each(|v| *v -= low);
+    z
+}
+
 /// Writes the whole window and a near view of the middle of the plain.
 fn save(path: &Path, s: &TransportState, start: &TransportState, p: &TransportParams) {
     let picture = render(s, start, p);
@@ -196,7 +280,7 @@ fn save(path: &Path, s: &TransportState, start: &TransportState, p: &TransportPa
 fn render(s: &TransportState, start: &TransportState, p: &TransportParams) -> RgbImage {
     let n = s.n;
     let at = |x: usize, y: usize| s.z[y.min(n - 1) * n + x.min(n - 1)];
-    let exaggeration = 3.0 / p.cell_m;
+    let exaggeration = env("TRANSPORT_SHADE").unwrap_or(3.0) / p.cell_m;
     RgbImage::from_fn(n as u32, n as u32, |x, y| {
         let (x, y) = (x as usize, y as usize);
         let i = y * n + x;

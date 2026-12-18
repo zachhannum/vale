@@ -38,7 +38,7 @@ struct Uniforms {
     max_change: f32,
     max_speed: f32,
     max_speed2: f32,
-    pad34: u32,
+    creep: f32,
     scale: [f32; 2],
     inv_scale: [f32; 2],
     trace_vel: u32,
@@ -48,13 +48,15 @@ struct Uniforms {
 
 const _: () = assert!(std::mem::size_of::<Uniforms>() == 240);
 
-const ENTRIES: [&str; 6] = [
+const ENTRIES: [&str; 8] = [
     "prepare_momentum",
     "trace",
     "finish_momentum",
     "prepare_mass",
     "finish_mass",
     "update_z",
+    "creep",
+    "copy_z",
 ];
 
 /// A window of the model on the GPU.
@@ -233,7 +235,7 @@ impl GpuTransport {
             max_change: d.max_change,
             max_speed: d.max_speed,
             max_speed2: d.max_speed2,
-            pad34: 0,
+            creep: d.creep,
             scale: if momentum {
                 d.scale_momentum
             } else {
@@ -283,6 +285,8 @@ impl GpuTransport {
         run(1, 1, samples);
         run(4, 1, (cells, cells));
         run(5, 1, (cells, cells));
+        run(6, 1, (cells, cells));
+        run(7, 1, (cells, cells));
         drop(pass);
         self.cur = 1 - self.cur;
     }

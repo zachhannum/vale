@@ -39,7 +39,7 @@ struct U {
     max_change: f32,
     max_speed: f32,
     max_speed2: f32,
-    pad3: u32,
+    creep: f32,
     // The fixed-point scale of this transport, and its inverse.
     scale: vec2<f32>,
     inv_scale: vec2<f32>,
@@ -59,6 +59,7 @@ const K_HALF = 3u;
 const K_THREE_HALVES = 4u;
 const K_ONE = 5u;
 const K_TWO = 6u;
+const K_FOUR = 7u;
 const K_EXP = 8u;
 
 const TINY: f32 = 0x1p-100f;
@@ -432,4 +433,29 @@ fn update_z(@builtin(global_invocation_id) id: vec3<u32>) {
     let r = rate[i];
     let change = m(u.dt_s, (u.uplift - r.x) + r.y);
     z[i] = z[i] + clamp(change, -u.max_change, u.max_change);
+}
+
+// The soil creep, from `z` to `src.x`, and then back.
+@compute @workgroup_size(8, 8)
+fn creep(@builtin(global_invocation_id) id: vec3<u32>) {
+    let n = u.n;
+    if id.x >= n || id.y >= n {
+        return;
+    }
+    let i = cell_id(id);
+    if id.x == 0u || id.y == 0u || id.x + 1u >= n || id.y + 1u >= n {
+        src[i].x = z[i];
+        return;
+    }
+    let around = ((z[i - 1u] + z[i + 1u]) + z[i - n]) + z[i + n];
+    src[i].x = z[i] + m(u.creep, around - m(kc(K_FOUR), z[i]));
+}
+
+@compute @workgroup_size(8, 8)
+fn copy_z(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= u.n || id.y >= u.n {
+        return;
+    }
+    let i = cell_id(id);
+    z[i] = src[i].x;
 }
