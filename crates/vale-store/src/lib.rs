@@ -609,7 +609,7 @@ impl Smoothing {
 impl Default for Smoothing {
     fn default() -> Self {
         Smoothing {
-            on: true,
+            on: false,
             feature_size: Smoothing::FEATURE_SIZE_DEFAULT,
             sea_feature_size: Smoothing::FEATURE_SIZE_DEFAULT,
             blend_depth: Smoothing::BLEND_DEPTH_DEFAULT,
@@ -2125,6 +2125,15 @@ mod tests {
         assert!(p.set_raster_unit(ids[1], "cm"));
         assert_eq!(p.raster(ids[1]).unwrap().unit, "cm");
         assert_eq!(p.raster(ids[1]).unwrap().smoothing, Smoothing::default());
+        assert!(!p.raster(ids[1]).unwrap().smoothing.on);
+        assert!(p.set_raster_smoothing(ids[1], true));
+        let on = Smoothing {
+            on: true,
+            feature_size: Smoothing::FEATURE_SIZE_DEFAULT,
+            sea_feature_size: Smoothing::FEATURE_SIZE_DEFAULT,
+            blend_depth: Smoothing::BLEND_DEPTH_DEFAULT,
+        };
+        assert_eq!(p.raster(ids[1]).unwrap().smoothing, on);
         assert!(p.set_raster_smoothing(ids[1], false));
         assert!(!p.raster(ids[1]).unwrap().smoothing.on);
         let max = Smoothing::FEATURE_SIZE_MAX;

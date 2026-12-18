@@ -609,11 +609,15 @@ fn raster_json(r: &RasterSymbolizer) -> Json {
     out
 }
 
-/// The smoothing of a raster. A raster of style version 2 has none, and it reads as the default.
-/// A smoothing without a sea size smooths the sea as the land, and one without a blend depth gets
-/// the default depth.
+/// The smoothing of a raster. A raster of style version 2 has none, and it reads as the default
+/// sizes with the smoothing on, as the styles of that version show. A smoothing without a switch is
+/// on. A smoothing without a sea size smooths the sea as the land, and one without a blend depth
+/// gets the default depth.
 fn read_smoothing(j: Option<&Json>) -> Smoothing {
-    let d = Smoothing::default();
+    let d = Smoothing {
+        on: true,
+        ..Smoothing::default()
+    };
     let Some(m) = j.and_then(Json::as_object) else {
         return d;
     };
