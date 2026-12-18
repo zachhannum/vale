@@ -47,5 +47,13 @@ class Message(unittest.TestCase):
         self.assertEqual(discord.message("ios", "0.3.0", "@everyone", "x")["allowed_mentions"], {"parse": []})
 
 
+class Android(unittest.TestCase):
+    def test_the_daily_links_the_apk(self):
+        link = "https://github.com/o/vale/releases/download/dailies/Vale-android.apk"
+        embed = discord.message("daily-android", "abc1234", "- Add a brush", link)["embeds"][0]
+        self.assertEqual(embed["title"], "Daily build of Vale for Android, commit abc1234")
+        self.assertIn(f"[Android (Vale-android.apk)]({link})", embed["description"])
+
+
 if __name__ == "__main__":
     unittest.main()

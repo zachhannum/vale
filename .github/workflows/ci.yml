@@ -102,3 +102,13 @@ jobs:
       pull-requests: write
     secrets: inherit
 
+
+  android-vale:
+    name: Android Vale
+    needs: changes
+    if: needs.changes.outputs.vale != 'none'
+    uses: ./.github/workflows/android-app.yml
+    permissions:
+      contents: read
+      pull-requests: write
+    secrets: inherit

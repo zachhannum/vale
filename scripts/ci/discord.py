@@ -3,12 +3,13 @@
 
 Usage:
   discord.py post --kind {ios,desktop} --tag vX.Y.Z --notes-file FILE --link URL
-  discord.py post --kind {daily-ios,daily-desktop} --commit SHA --notes-file FILE --link URL
+  discord.py post --kind {daily-ios,daily-android,daily-desktop} --commit SHA --notes-file FILE --link URL
 
 `post` reads the URL of the webhook of the channel from DISCORD_WEBHOOK. For
 `desktop` and `daily-desktop`, the link is the page of the GitHub Release.
 For `ios` and `daily-ios`, it is the public link of the external TestFlight
-group.
+group. For `daily-android`, it is the link of the APK in the pre-release
+`dailies`.
 """
 
 import argparse
@@ -26,6 +27,7 @@ TITLES = {
     "ios": "Vale {version} for iPad and iPhone",
     "desktop": "Vale {version} for macOS, Windows, and Linux",
     "daily-ios": "Daily build of Vale for iPad and iPhone, commit {version}",
+    "daily-android": "Daily build of Vale for Android, commit {version}",
     "daily-desktop": "Daily build of Vale for macOS, Windows, and Linux, commit {version}",
 }
 WARNING = (
@@ -43,6 +45,8 @@ def message(kind, version, notes, link):
         notes = f"{WARNING}\n\n{notes}".strip()
     if kind.endswith("ios"):
         links = f"Install it with TestFlight: {link}"
+    elif kind.endswith("android"):
+        links = f"[Android (Vale-android.apk)]({link})"
     else:
         download = link.replace("/releases/tag/", "/releases/download/")
         links = "\n".join(f"[{name}]({download}/{file})" for name, file in DESKTOP_FILES)

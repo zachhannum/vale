@@ -2,9 +2,10 @@ name: Dailies
 
 # Once a day, the newest builds of `main` go to the testers of the dailies.
 # If `main` changed since the last daily build, the workflow builds the
-# desktop app and the iOS app from the same commit. The desktop files go to
-# the pre-release `dailies`, and the iOS build goes to the daily TestFlight
-# group. The desktop files go to the Discord channel `#dailies`. After Apple
+# desktop app, the iOS app, and the Android app from the same commit. The
+# desktop files and the Android APK go to the pre-release `dailies`, and the
+# iOS build goes to the daily TestFlight group. The desktop files and the APK
+# go to the Discord channel `#dailies`. After Apple
 # approves the TestFlight build, `testflight-announce.yml` posts it there.
 # `scripts/ci/daily.py` does the work.
 on:
@@ -32,6 +33,7 @@ jobs:
     outputs:
       desktop: ${{ steps.parts.outputs.desktop }}
       ios: ${{ steps.parts.outputs.ios }}
+      android: ${{ steps.parts.outputs.android }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -136,3 +138,41 @@ jobs:
       - name: Delete the key
         if: always()
         run: rm -f "$RUNNER_TEMP/asc-key.p8"
+
+  android-build:
+    name: Android Vale
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    uses: ./.github/workflows/android-app.yml
+    permissions:
+      contents: read
+      pull-requests: write
+    secrets: inherit
+
+  # The job waits for the records of the other parts, because they write the
+  # same state.
+  android:
+    name: Put the APK in the dailies
+    needs: [desktop, ios-record, android-build]
+    if: always() && needs.android-build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_DAILIES_WEBHOOK }}
+      DAILY_LINK: ${{ vars.TESTFLIGHT_DAILY_LINK }}
+    steps:
+      # The post lists the commits since the last daily build.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: Vale-android.apk
+          path: artifacts/android
+
+      - name: Put the APK in the dailies
+        run: scripts/ci/daily.py android --sha "$GITHUB_SHA" --dir artifacts/android

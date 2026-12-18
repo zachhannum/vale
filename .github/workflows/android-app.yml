@@ -1,0 +1,118 @@
+name: Android app
+
+# `ci.yml` and `daily.yml` call this workflow. It builds the APK of Vale and
+# keeps it as the artifact `Vale-android.apk`. On a PR, a comment links the
+# APK. If the secret ANDROID_KEYSTORE is set, its key signs the APK, so each
+# build installs over the one before it. If not, for example on a PR from a
+# fork, the debug key of the runner signs it.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: 30.0.16248370
+
+jobs:
+  android:
+    name: Build the APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PR: ${{ github.event.pull_request.number }}
+      SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install the NDK, the Rust target, and cargo-ndk
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --locked
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: aarch64-linux-android
+
+      - name: Write the key
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::notice::The debug key signs the APK, because the secret ANDROID_KEYSTORE is not set."
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/vale.jks"
+          echo "VALE_KEYSTORE=$RUNNER_TEMP/vale.jks" >> "$GITHUB_ENV"
+
+      # A PR build has the version 0.1.<PR>, as the TestFlight build of a PR
+      # has. The version code is the count of minutes since 2026, so a newer
+      # build always has a higher code and installs over an older one.
+      - name: Find the version
+        id: version
+        run: |
+          if [ -n "$PR" ]; then version="0.1.$PR"; else version="$(scripts/ci/version.py show)"; fi
+          code=$(( ($(date +%s) - 1767225600) / 60 ))
+          { echo "version=$version"; echo "code=$code"; } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Build the APK
+        working-directory: crates/vale-app/android
+        env:
+          VALE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VALE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          VALE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew --no-daemon assembleRelease -PvaleVersionName="${{ steps.version.outputs.version }}" -PvaleVersionCode="${{ steps.version.outputs.code }}"
+          mkdir -p "$GITHUB_WORKSPACE/target/apk"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/target/apk/Vale-android.apk"
+
+      - name: Delete the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/vale.jks"
+
+      # The artifact is the file with no zip, so its name is `Vale-android.apk`.
+      - name: Keep the APK
+        id: apk
+        uses: actions/upload-artifact@v7
+        with:
+          path: target/apk/Vale-android.apk
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      # The token of a PR from a fork cannot write a comment.
+      - name: Write the link in the PR
+        if: >-
+          always() && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          URL: ${{ steps.apk.outputs.artifact-url }}
+          VERSION: ${{ steps.version.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          marker='<!-- vale-android-build -->'
+          if [ -n "$URL" ]; then
+            if [ -n "$KEYSTORE" ]; then key='the Vale key'; else key='the debug key'; fi
+            line="- [Vale-android.apk]($URL), version $VERSION, signed with $key"
+          else
+            line="- The build failed. The log is in the [workflow run]($RUN_URL)."
+          fi
+          body="$(printf '%s\n\n%s\n\n%s\n' "$marker" "Android build of Vale for $SHA:" "$line")"
+          id="$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
+            --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n 1)"
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" -f body="$body" >/dev/null
+          else
+            gh api --method POST "repos/$REPO/issues/$PR/comments" -f body="$body" >/dev/null
+          fi
