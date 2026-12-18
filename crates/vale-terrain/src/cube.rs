@@ -6,6 +6,7 @@
 
 use std::f64::consts::{FRAC_PI_4, TAU};
 
+use crate::bands::MIN_BAND;
 use crate::math::{V3, normalize};
 
 pub const FACES: usize = 6;
@@ -14,13 +15,25 @@ pub const FACES: usize = 6;
 pub const DEFAULT_ELEV_MIN: f64 = -6000.0;
 pub const DEFAULT_ELEV_MAX: f64 = 6000.0;
 
-/// The highest value of the lowest elevation of a range, in meters. A range
-/// holds sea level with some room on each side.
-pub const ELEV_MIN_HIGHEST: f64 = -100.0;
-/// The lowest value of the highest elevation of a range, in meters.
-pub const ELEV_MAX_LOWEST: f64 = 100.0;
 /// The largest distance of an end of a range from sea level, in meters.
 pub const ELEV_LIMIT: f64 = 30000.0;
+
+/// The rule that a range breaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeFault {
+    /// An end is not a number.
+    NotANumber,
+    /// The lowest elevation is below `-ELEV_LIMIT`.
+    LowestTooLow,
+    /// The highest elevation is above `ELEV_LIMIT`.
+    HighestTooHigh,
+    /// The lowest elevation is not 0 m and is less than 1 m from it.
+    LowestNearZero,
+    /// The highest elevation is not 0 m and is less than 1 m from it.
+    HighestNearZero,
+    /// The highest elevation is less than 1 m above the lowest.
+    HighestNotAbove,
+}
 
 /// The elevation range of a heightmap: level 0 is at `min` and level 65,535
 /// is at `max`, in meters.
@@ -47,12 +60,41 @@ impl Elevation {
         range.is_valid().then_some(range)
     }
 
-    /// Whether the range holds sea level: `min` is at most
-    /// `ELEV_MIN_HIGHEST`, `max` is at least `ELEV_MAX_LOWEST`, and each end
-    /// is at most `ELEV_LIMIT` from 0 m.
+    /// The first rule that the range from `min` to `max` breaks, or `None`.
+    /// Each end is at most `ELEV_LIMIT` from 0 m, and is 0 m or at least
+    /// 1 m from it. `max` is at least 1 m above `min`.
+    pub fn fault(min: f64, max: f64) -> Option<RangeFault> {
+        let near_zero = |m: f64| m != 0.0 && m.abs() < MIN_BAND;
+        if !min.is_finite() || !max.is_finite() {
+            Some(RangeFault::NotANumber)
+        } else if min < -ELEV_LIMIT {
+            Some(RangeFault::LowestTooLow)
+        } else if max > ELEV_LIMIT {
+            Some(RangeFault::HighestTooHigh)
+        } else if near_zero(min) {
+            Some(RangeFault::LowestNearZero)
+        } else if near_zero(max) {
+            Some(RangeFault::HighestNearZero)
+        } else if max - min < MIN_BAND {
+            Some(RangeFault::HighestNotAbove)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the range breaks no rule of `fault`.
     pub fn is_valid(self) -> bool {
-        (-ELEV_LIMIT..=ELEV_MIN_HIGHEST).contains(&self.min)
-            && (ELEV_MAX_LOWEST..=ELEV_LIMIT).contains(&self.max)
+        Elevation::fault(self.min, self.max).is_none()
+    }
+
+    /// Whether the range has ground below 0 m.
+    pub fn has_sea(self) -> bool {
+        self.min < 0.0
+    }
+
+    /// Whether the range has ground above 0 m.
+    pub fn has_land(self) -> bool {
+        self.max > 0.0
     }
 
     /// The level of an elevation in meters. An elevation out of the range
@@ -71,9 +113,14 @@ impl Elevation {
         (self.max - self.min) / 65535.0
     }
 
-    /// The level of sea level.
-    pub fn sea_level(self) -> u16 {
-        self.level(0.0)
+    /// The lowest level of land. A level below it is sea. It is 0 if the
+    /// range has no sea, and 65,536 if all of the range is below 0 m.
+    pub fn sea_level(self) -> u32 {
+        if self.max < 0.0 {
+            65536
+        } else {
+            u32::from(self.level(0.0))
+        }
     }
 }
 
@@ -178,22 +225,48 @@ mod tests {
     }
 
     #[test]
-    fn a_range_holds_sea_level_inside_the_limits() {
+    fn a_range_can_have_no_sea_or_no_land() {
         assert!(Elevation::default().is_valid());
-        assert!(Elevation::new(-100.0, 100.0).is_some());
-        assert!(Elevation::new(-30000.0, 30000.0).is_some());
-        assert!(Elevation::new(-99.0, 100.0).is_none());
-        assert!(Elevation::new(-100.0, 99.0).is_none());
-        assert!(Elevation::new(-30001.0, 100.0).is_none());
-        assert!(Elevation::new(-100.0, 30001.0).is_none());
-        assert!(Elevation::new(f64::NAN, 100.0).is_none());
+        for (min, max) in [
+            (0.0, 3000.0),
+            (200.0, 3000.0),
+            (-6000.0, 0.0),
+            (-6000.0, -200.0),
+            (-30000.0, 30000.0),
+            (-1.0, 1.0),
+        ] {
+            assert!(Elevation::new(min, max).is_some(), "{min}..{max}");
+        }
+        for (min, max, fault) in [
+            (-0.5, 3000.0, RangeFault::LowestNearZero),
+            (-6000.0, 0.5, RangeFault::HighestNearZero),
+            (200.0, 200.5, RangeFault::HighestNotAbove),
+            (3000.0, 200.0, RangeFault::HighestNotAbove),
+            (-30001.0, 100.0, RangeFault::LowestTooLow),
+            (-100.0, 30001.0, RangeFault::HighestTooHigh),
+            (f64::NAN, 100.0, RangeFault::NotANumber),
+        ] {
+            assert_eq!(Elevation::fault(min, max), Some(fault), "{min}..{max}");
+            assert!(Elevation::new(min, max).is_none());
+        }
+    }
+
+    #[test]
+    fn sea_level_is_the_lowest_level_of_land() {
+        let at = |min, max| Elevation::new(min, max).unwrap().sea_level();
+        assert_eq!(at(0.0, 3000.0), 0);
+        assert_eq!(at(200.0, 3000.0), 0);
+        assert_eq!(at(-6000.0, 0.0), 65535);
+        assert_eq!(at(-6000.0, -200.0), 65536);
+        let range = Elevation::default();
+        assert_eq!(range.sea_level(), u32::from(range.level(0.0)));
     }
 
     #[test]
     fn a_narrow_range_has_sea_level_at_0_m() {
         let range = Elevation::new(-3000.0, 3000.0).unwrap();
         let half = 0.5 * range.meters_per_level();
-        assert!(range.meters(range.sea_level()).abs() <= half);
+        assert!(range.meters(range.level(0.0)).abs() <= half);
         assert!((range.meters(range.level(1000.0)) - 1000.0).abs() <= half);
         assert_eq!(range.level(-5000.0), 0);
         assert_eq!(range.level(5000.0), u16::MAX);

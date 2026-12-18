@@ -1019,12 +1019,7 @@ impl Bands {
         if !(min.is_finite() && max.is_finite() && min < max) {
             return None;
         }
-        let holds_sea = |lo: f64, hi: f64| lo < SEA_LEVEL && SEA_LEVEL < hi;
-        let map = |v: f64| match holds_sea(self.min, self.max) && holds_sea(min, max) {
-            true if v < SEA_LEVEL => v * min / self.min,
-            true => v * max / self.max,
-            false => min + (v - self.min) * (max - min) / (self.max - self.min),
-        };
+        let map = |v: f64| stretched((self.min, self.max), (min, max), v);
         let inner =
             (1..self.stops.len() - 1).map(|i| (map(self.stops[i].value), self.stops[i].line, i));
         self.rebuilt(min, max, (0, inner.collect()))
@@ -1356,6 +1351,20 @@ fn clean_stops(min: f64, max: f64, split: bool, inner: &mut Vec<(f64, StopLine, 
 }
 
 /// Whether a range has a sea split.
+/// The value `v` of the range `old` in the range `new`, where each value
+/// moves with the terrain of `RangeMode::Stretch`. If both ranges hold sea
+/// level, the values below it scale from the old lowest end to the new one,
+/// and the values above it scale from the old highest end to the new one.
+/// Otherwise the values move with the whole range.
+pub(crate) fn stretched(old: (f64, f64), new: (f64, f64), v: f64) -> f64 {
+    let holds_sea = |(lo, hi): (f64, f64)| lo < SEA_LEVEL && SEA_LEVEL < hi;
+    match holds_sea(old) && holds_sea(new) {
+        true if v < SEA_LEVEL => v * new.0 / old.0,
+        true => v * new.1 / old.1,
+        false => new.0 + (v - old.0) * (new.1 - new.0) / (old.1 - old.0),
+    }
+}
+
 fn splits(min: f64, max: f64, sea: bool) -> bool {
     sea && min < SEA_LEVEL && SEA_LEVEL < max
 }

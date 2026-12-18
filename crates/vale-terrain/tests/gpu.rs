@@ -9,10 +9,10 @@ use vale_terrain::{
     FlowMap, GROUP_STAMPS, GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine,
     HotspotPlan, Inlet, InletKind, LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin,
     MarginStroke, Mode, OuterFlow, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine,
-    RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan, SEAMOUNT_SLOTS, STAMP_SLOTS,
-    Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan, TILE_SIZE, TILES_WGSL,
-    TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window,
-    WindowHeights, channel_map, pyramid_layout, tiles_layout, window_channels,
+    RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan, SEAMOUNT_SLOTS,
+    STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan, TILE_SIZE,
+    TILES_WGSL, TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS,
+    Window, WindowHeights, channel_map, pyramid_layout, tiles_layout, window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -1169,6 +1169,21 @@ fn gpu_ridge_matches_cpu_for_one_stamp() {
         }
     }
     eprintln!("one ridge stamp, largest difference: {worst}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_ridge_matches_cpu_at_sea_level() {
+    let sea = Elevation::default().level(0.0);
+    let center = lonlat_to_dir(1.3, 0.7);
+    for (level, raised) in [(sea, true), (sea - 1, false)] {
+        let mut cpu = Heightmap::new(256, level);
+        cpu.set_channels(river_land(256).channels().cloned());
+        let before = levels(&cpu);
+        let difference = run(&mut cpu, &[stamp(center, 0.3, 0.5, Mode::Ridge)]).difference;
+        assert_eq!(levels(&cpu) != before, raised, "{level}");
+        assert!(difference <= TOLERANCE, "{level}: {difference}");
+    }
 }
 
 #[test]
@@ -2862,6 +2877,27 @@ fn gpu_noise_matches_cpu_for_one_stamp() {
         }
     }
     eprintln!("one noise stamp, largest difference: {worst}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_noise_matches_cpu_on_a_range_with_no_sea() {
+    let center = lonlat_to_dir(1.3, 0.7);
+    for (min, max) in [(2000.0, 5000.0), (0.0, 3000.0), (-6000.0, -200.0)] {
+        let mut cpu = smooth_ground(256);
+        // The levels do not change, so the ground fills the new range.
+        let range = Elevation::new(min, max).unwrap();
+        assert!(cpu.set_range(range, RangeMode::Stretch).is_some());
+        let before = levels(&cpu);
+        let stamp = Stamp {
+            strength: 300.0,
+            lower: 300.0,
+            ..noise(center, 0.3, 0.5, false, 0.5)
+        };
+        let difference = run(&mut cpu, &[stamp]).difference;
+        assert!(levels(&cpu) != before, "{min}..{max}");
+        assert!(difference <= TOLERANCE, "{min}..{max}: {difference}");
+    }
 }
 
 #[test]

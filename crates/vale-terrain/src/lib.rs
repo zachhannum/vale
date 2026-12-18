@@ -65,8 +65,8 @@ pub use compress::{
     COMPRESS_TARGET_M, COMPRESS_TARGET_RANGE, Compress, CompressArea,
 };
 pub use cube::{
-    DEFAULT_ELEV_MAX, DEFAULT_ELEV_MIN, ELEV_LIMIT, ELEV_MAX_LOWEST, ELEV_MIN_HIGHEST, Elevation,
-    FACES, FaceSizeValues, face_dir, face_of, face_size_values, unwarp, warp,
+    DEFAULT_ELEV_MAX, DEFAULT_ELEV_MIN, ELEV_LIMIT, Elevation, FACES, FaceSizeValues, RangeFault,
+    face_dir, face_of, face_size_values, unwarp, warp,
 };
 pub use equirect::{Equirect, EquirectGrid, LonLatBounds};
 pub use erode::{ErodeBrush, ErodeGrid, ErodeStep, Erosion, OuterFlow};

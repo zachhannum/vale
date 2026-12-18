@@ -14,14 +14,13 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::abyssal::AbyssalPlan;
-use crate::bands::SEA_LEVEL;
 use crate::channel::{CURVE_FLOATS, ChannelBuffers, ChannelLines, ChannelShape, WINDOW_BIN_CELLS};
 use crate::cube::{Elevation, FACES, face_dir, unwarp};
 use crate::erode::{ErodeGrid, ErodeStep};
 use crate::flow::{ChannelMap, ChannelWindow, CoarseHeights, WINDOW_CELLS, Window};
 use crate::heightmap::{
-    Inlet, InletKind, Limits, Mode, NOISE_RELIEF_M, Stamp, StampPlan, TILE_SIZE, TexelRect,
-    grain_axis, inlet_curves, inlet_ring, mode_octaves,
+    Inlet, InletKind, Limits, Mode, Stamp, StampPlan, TILE_SIZE, TexelRect, grain_axis,
+    inlet_curves, inlet_ring, mode_octaves, noise_relief,
 };
 use crate::hotspot::HotspotPlan;
 use crate::line::{LINE_SEGMENTS, LinePlan, REACH};
@@ -118,8 +117,8 @@ struct FaceStamp {
     /// 0 for the soft noise of the noise mode, 1 for the ridged noise, and 2
     /// for the inverted ridged noise.
     ridged: u32,
-    /// The relief setting of the noise mode, and the levels above the sea
-    /// where the noise has its full effect.
+    /// The relief setting of the noise mode, and the levels above 0 m where
+    /// the noise has its full effect.
     relief: f32,
     relief_span: f32,
     /// The number of octaves of the noise mode.
@@ -138,7 +137,10 @@ struct FaceStamp {
     inlet_reach: f32,
     /// The `inlet_ring` of the channel lines and of the window lines.
     inlet_rings: [u32; 2],
-    pad: [u32; 2],
+    /// The level of 0 m for the relief of the noise mode. It can be out of
+    /// the range.
+    relief_base: f32,
+    pad: u32,
 }
 
 impl FaceStamp {
@@ -178,8 +180,7 @@ impl FaceStamp {
             motion: stamp.motion.map(|m| m as f32),
             ridged: u32::from(stamp.ridged) * (1 + u32::from(stamp.invert)),
             relief: stamp.relief.clamp(0.0, 1.0) as f32,
-            relief_span: f32::from(plan.elevation.level(SEA_LEVEL + NOISE_RELIEF_M))
-                - f32::from(plan.elevation.level(SEA_LEVEL)),
+            relief_span: noise_relief(plan.elevation).1 as f32,
             octaves: mode_octaves(stamp.mode, stamp.scale, size as usize),
             lower: stamp.lower as f32,
             grain_axis: grain_axis(stamp).map_or([0.0; 3], |a| a.map(|c| c as f32)),
@@ -197,7 +198,8 @@ impl FaceStamp {
             inlet_depth: stamp.inlet.depth as f32,
             inlet_reach: stamp.inlet.reach as f32,
             inlet_rings: rings,
-            pad: [0; 2],
+            relief_base: noise_relief(plan.elevation).0 as f32,
+            pad: 0,
         }
     }
 }
@@ -1522,7 +1524,7 @@ impl GpuHeightmap {
                 reach: first.reach as i32,
                 size: self.face_size as i32,
                 count: 0,
-                sea: u32::from(first.elevation.level(SEA_LEVEL)),
+                sea: first.elevation.sea_level(),
                 channel_size: self.channels.width(),
                 window_on: u32::from(window.is_some()),
                 window_face: window.map_or(0, |w| w.face as u32),

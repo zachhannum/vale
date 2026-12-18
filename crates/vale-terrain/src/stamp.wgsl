@@ -31,8 +31,8 @@ struct Stamp {
     // 0 for the soft noise of the noise mode, 1 for the ridged noise, and 2
     // for the inverted ridged noise.
     ridged: u32,
-    // The relief setting of the noise mode, and the levels above the sea
-    // where the noise has its full effect.
+    // The relief setting of the noise mode, and the levels above 0 m where
+    // the noise has its full effect.
     relief: f32,
     relief_span: f32,
     octaves: u32,
@@ -50,6 +50,9 @@ struct Stamp {
     inlet_reach: f32,
     // The `inlet_ring` of the channel lines and of the window lines.
     inlet_rings: vec2<u32>,
+    // The level of 0 m for the relief of the noise mode. It can be out of
+    // the range.
+    relief_base: f32,
 }
 
 // The same number as `GROUP_STAMPS` in `gpu.rs`.
@@ -2200,7 +2203,7 @@ fn margin_profile(at: MarginPlace, p: vec3<f32>, old: f32) -> f32 {
 // `MarginPlan::level`.
 fn margin_level(p: vec3<f32>, start: f32, now: f32) -> f32 {
     let old_m = elevation_low() + start / levels_per_m();
-    if old_m > 0.0 {
+    if old_m >= 0.0 {
         return now;
     }
     let m = margin_pass();
@@ -5578,7 +5581,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
             case RIDGE {
                 // The sea floor stays. The distance is 32 times the byte of
                 // the texel, and the largest byte is 255.
-                if old > f32(group.sea) {
+                if old >= f32(group.sea) {
                     change = amount * stamp.strength * (river.x * 32.0 / 255.0);
                 }
             }
@@ -5591,7 +5594,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
             }
             case NOISE {
                 let p = normalize(texel_dir(group.face, at));
-                let height = clamp((old - f32(group.sea)) / stamp.relief_span, 0.0, 1.0);
+                let height = clamp((old - stamp.relief_base) / stamp.relief_span, 0.0, 1.0);
                 let gain = 1.0 - stamp.relief + stamp.relief * height;
                 let value = fractal(p, stamp);
                 let size = select(stamp.lower, stamp.strength, value > 0.0);
