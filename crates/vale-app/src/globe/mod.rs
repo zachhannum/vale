@@ -4175,10 +4175,7 @@ impl Globe {
     /// until the brush paints that layer.
     pub fn start_import_into(&mut self, target: Option<RasterId>, source: Source) {
         if let Some(job) = &self.import {
-            let name = match &source {
-                Source::Path(path) => import::file_name(path),
-                Source::Image { name, .. } => name.clone(),
-            };
+            let name = source.name();
             let text = format!("Cannot import {name}: {} is still importing", job.name);
             self.import_result = Some(Err(text));
             return;

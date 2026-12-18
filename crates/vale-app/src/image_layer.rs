@@ -38,6 +38,8 @@ pub struct ImageInfo {
     pub width: u32,
     pub height: u32,
     pub has_alpha: bool,
+    /// Each pixel that is not fully transparent is grey.
+    pub grey: bool,
 }
 
 impl ImageInfo {
@@ -71,7 +73,8 @@ enum Msg {
     Tile(Tile),
     /// The worker read this number of rows.
     Rows(u32),
-    Done,
+    /// The worker sent each tile. `true`: the image is grey.
+    Done(bool),
     Failed(String),
 }
 
@@ -94,6 +97,8 @@ pub struct ImageImport {
     pub id: ImageId,
     /// The file name with its extension.
     pub name: String,
+    /// The path of the file.
+    pub path: PathBuf,
     rx: mpsc::Receiver<Msg>,
     info: Option<ImageInfo>,
     rows: u32,
@@ -107,8 +112,9 @@ impl ImageImport {
         let name = file_name(&path);
         let (tx, rx) = mpsc::sync_channel(CHANNEL_TILES);
         let worker_name = name.clone();
+        let worker_path = path.clone();
         let run = move || {
-            if let Err(text) = read(&path, worker_name, &tx) {
+            if let Err(text) = read(&worker_path, worker_name, &tx) {
                 let _ = tx.send(Msg::Failed(text));
             }
         };
@@ -120,6 +126,7 @@ impl ImageImport {
         ImageImport {
             id,
             name,
+            path,
             rx,
             info: None,
             rows: 0,
@@ -166,11 +173,16 @@ impl ImageImport {
                 }
                 // The tiles before the end go to the store first, and the
                 // end is the next step.
-                Some(Msg::Done) if !tiles.is_empty() => {
+                Some(Msg::Done(grey)) => {
+                    if let Some(info) = &mut self.info {
+                        info.grey = grey;
+                    }
+                    if tiles.is_empty() {
+                        return self.done();
+                    }
                     self.finished = true;
                     return ImportStep::Tiles(tiles);
                 }
-                Some(Msg::Done) => return self.done(),
                 Some(Msg::Failed(text)) => return ImportStep::Failed(text),
                 None if !tiles.is_empty() => return ImportStep::Tiles(tiles),
                 None => {
@@ -203,6 +215,7 @@ fn read(path: &std::path::Path, name: String, tx: &mpsc::SyncSender<Msg>) -> Res
         width,
         height,
         has_alpha: reader.has_alpha(),
+        grey: false,
     };
     if tx.send(Msg::Read(info)).is_err() {
         return Ok(());
@@ -221,6 +234,7 @@ fn read(path: &std::path::Path, name: String, tx: &mpsc::SyncSender<Msg>) -> Res
     let mut builder = PyramidBuilder::new(width, height, sink);
     let mut strip = Vec::new();
     let mut rows = 0;
+    let mut grey = true;
     loop {
         let n = reader
             .next_strip(STRIP_ROWS, &mut strip)
@@ -228,6 +242,7 @@ fn read(path: &std::path::Path, name: String, tx: &mpsc::SyncSender<Msg>) -> Res
         if n == 0 {
             break;
         }
+        grey = grey && is_grey(&strip);
         builder.push_strip(&strip, n);
         rows += n;
         if stopped.get() || tx.send(Msg::Rows(rows)).is_err() {
@@ -235,8 +250,17 @@ fn read(path: &std::path::Path, name: String, tx: &mpsc::SyncSender<Msg>) -> Res
         }
     }
     builder.finish();
-    let _ = tx.send(Msg::Done);
+    let _ = tx.send(Msg::Done(grey));
     Ok(())
+}
+
+/// Returns `true` if each pixel of straight RGBA8 that is not fully
+/// transparent is grey.
+fn is_grey(rgba: &[u8]) -> bool {
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .all(|&[r, g, b, a]| a == 0 || (r == g && g == b))
 }
 
 /// Multiplies the colors of straight RGBA8 pixels by their alpha.
@@ -254,6 +278,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_grey_image_is_grey_and_a_color_image_is_not() {
+        assert!(is_grey(&[9, 9, 9, 255, 200, 200, 200, 128]));
+        // A transparent pixel has no color.
+        assert!(is_grey(&[9, 9, 9, 255, 255, 0, 0, 0]));
+        assert!(!is_grey(&[9, 9, 9, 255, 200, 201, 200, 255]));
+    }
+
+    #[test]
     fn premultiplied_colors_scale_by_the_alpha() {
         let mut rgba = [255, 128, 0, 128, 10, 20, 30, 0, 9, 8, 7, 255];
         premultiply(&mut rgba);
@@ -268,6 +300,7 @@ mod tests {
             width,
             height: 100,
             has_alpha,
+            grey: false,
         };
         assert_eq!(
             info(200, true).message(),
