@@ -23,3 +23,7 @@ wgpu = { workspace = true, features = ["vulkan", "metal", "gles"] }
 [[test]]
 name = "gpu"
 required-features = ["gpu"]
+
+[[example]]
+name = "transport_look"
+required-features = ["gpu"]

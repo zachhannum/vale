@@ -56,6 +56,8 @@ pub struct TransportParams {
     pub max_change_m: f32,
     /// The water thickness at the start, in meters.
     pub start_depth_m: f32,
+    /// The most speed of the water, in m/s.
+    pub max_speed: f32,
 }
 
 impl Default for TransportParams {
@@ -76,6 +78,7 @@ impl Default for TransportParams {
             min_speed: 1.0e-3,
             max_change_m: 2.0,
             start_depth_m: 0.01,
+            max_speed: 8.0,
         }
     }
 }
@@ -102,6 +105,7 @@ pub(crate) struct Derived {
     pub samples: u32,
     pub max_steps: u32,
     pub cell_m: f32,
+    pub half_cell: f32,
     pub inv_cell: f32,
     pub dt_s: f32,
     pub gravity: f32,
@@ -126,6 +130,8 @@ pub(crate) struct Derived {
     pub min_speed: f32,
     pub min_speed2: f32,
     pub max_change: f32,
+    pub max_speed: f32,
+    pub max_speed2: f32,
     /// The fixed-point scales of the momentum and of the mass transport, and
     /// their inverses.
     pub scale_momentum: [f32; 2],
@@ -147,14 +153,21 @@ impl Derived {
         let rain = p.rain_m_per_year / YEAR_S;
         let tau_per_v2 = p.friction * WATER_DENSITY / 8.0;
         // The erosion at 1 m/s is the reference of the sediment sums.
-        let erosion_ref = (p.erosion * tau_per_v2 * tau_per_v2).max(1.0e-30);
-        let scale_momentum = [fixed_scale(GRAVITY); 2];
-        let scale_mass = [fixed_scale(rain.max(1.0e-30)), fixed_scale(erosion_ref)];
+        let erosion_ref = (p.erosion * tau_per_v2 * tau_per_v2).max(1.0e-32);
+        // A sum is a source times a time. The time to cross a cell at 1 m/s
+        // sets the reference.
+        let t = p.cell_m;
+        let scale_momentum = [fixed_scale(GRAVITY * t); 2];
+        let scale_mass = [
+            fixed_scale((rain * t).max(1.0e-30)),
+            fixed_scale(erosion_ref * t),
+        ];
         Self {
             n: n as u32,
             samples,
             max_steps: 4 * n as u32,
             cell_m: p.cell_m,
+            half_cell: 0.5 * p.cell_m,
             inv_cell: 1.0 / p.cell_m,
             dt_s: p.dt_years * YEAR_S,
             gravity: GRAVITY,
@@ -174,6 +187,8 @@ impl Derived {
             min_speed: p.min_speed,
             min_speed2: 1.0e-12,
             max_change: p.max_change_m,
+            max_speed: p.max_speed,
+            max_speed2: p.max_speed * p.max_speed,
             scale_momentum,
             scale_mass,
             inv_momentum: scale_momentum.map(|s| 1.0 / s),
@@ -383,7 +398,7 @@ fn to_edge(p: f32, d: f32) -> f32 {
 }
 
 fn trace_one(t: &Transport, d: &Derived, scale: [f32; 2], h: u32, acc: &mut [[u64; 2]]) {
-    use exact::{exp_neg, hash, rsqrt, to_fixed, unit};
+    use exact::{exp_neg, hash, mean_attenuation, rsqrt, to_fixed, unit};
     let n = t.n;
     let h1 = hash(h);
     let h2 = hash(h1);
@@ -397,7 +412,13 @@ fn trace_one(t: &Transport, d: &Derived, scale: [f32; 2], h: u32, acc: &mut [[u6
         return;
     }
     let mut att = [1.0f32; 2];
+    // The attenuation where the sample entered the cell, and the optical
+    // depth and the time of its path in the cell since then.
+    let mut entry = [1.0f32; 2];
+    let mut depth = [0.0f32; 2];
+    let mut stay = 0.0f32;
     let mut cur = cell;
+    let mut prev = usize::MAX;
     let size = n as f32;
     for _ in 0..d.max_steps {
         let v = velocity_at(t.velocity, n, px, py);
@@ -410,21 +431,40 @@ fn trace_one(t: &Transport, d: &Derived, scale: [f32; 2], h: u32, acc: &mut [[u6
         let step = to_edge(px, dir[0]).min(to_edge(py, dir[1])) + EDGE_NUDGE;
         let time = step * d.cell_m * r;
         let dec = t.decay[cur];
-        att[0] *= exp_neg(dec[0] * time);
-        att[1] *= exp_neg(dec[1] * time);
+        stay += time;
+        for k in 0..2 {
+            let x = dec[k] * time;
+            depth[k] += x;
+            att[k] *= exp_neg(x);
+        }
         px += step * dir[0];
         py += step * dir[1];
-        if !(px >= 0.0 && py >= 0.0 && px < size && py < size) {
-            break;
-        }
-        let next = py.floor() as usize * n + px.floor() as usize;
+        let inside = px >= 0.0 && py >= 0.0 && px < size && py < size;
+        let next = if inside {
+            py.floor() as usize * n + px.floor() as usize
+        } else {
+            usize::MAX
+        };
         if next != cur {
-            cur = next;
-            for k in 0..2 {
-                let (lo, hi) = to_fixed(s[k] * att[k] * scale[k]);
-                let add = (u64::from(hi) << 32) | u64::from(lo);
-                acc[cur][k] = acc[cur][k].wrapping_add(add);
+            // The sample adds its value times its time in the cell. The source
+            // of the start cell is in `finish`.
+            if cur != cell {
+                for k in 0..2 {
+                    let mean = entry[k] * mean_attenuation(depth[k]);
+                    let (lo, hi) = to_fixed(s[k] * mean * stay * scale[k]);
+                    let add = (u64::from(hi) << 32) | u64::from(lo);
+                    acc[cur][k] = acc[cur][k].wrapping_add(add);
+                }
             }
+            // A sample that goes back into the cell that it left is in a pit.
+            if !inside || next == prev {
+                break;
+            }
+            prev = cur;
+            cur = next;
+            entry = att;
+            depth = [0.0; 2];
+            stay = 0.0;
         }
         if att[0] < MIN_ATTENUATION && att[1] < MIN_ATTENUATION {
             break;
@@ -432,10 +472,11 @@ fn trace_one(t: &Transport, d: &Derived, scale: [f32; 2], h: u32, acc: &mut [[u6
     }
 }
 
-/// The transported quantity of each cell from the sums of the samples: the
-/// flux through the outflow edges of the cell over their length times the
-/// speed across them. The source of the cell itself adds its mean over the
-/// crossing of the cell.
+/// The transported quantity of each cell: the mean amount in the cell, from
+/// the sums of the samples and the source of the cell itself (a track-length
+/// estimate). The source of the cell flows for half the time that the water
+/// takes to cross the cell, on average. The decay of a cell is thus the mass
+/// that the samples lose in the cell, even if the decay is fast.
 pub(crate) fn finish(
     source: [f32; 2],
     decay: [f32; 2],
@@ -445,12 +486,11 @@ pub(crate) fn finish(
 ) -> [f32; 2] {
     use exact::{mean_attenuation, recip};
     let speed = (velocity[0].abs() + velocity[1].abs()).max(d.min_speed);
-    let inv = recip(speed);
+    let time = d.half_cell * recip(speed);
     let mut out = [0.0; 2];
     for k in 0..2 {
-        let x = decay[k] * d.cell_m * inv;
-        let own = source[k] * mean_attenuation(x);
-        out[k] = d.cell_m * (own + sums[k]) * inv;
+        let own = source[k] * time * mean_attenuation(decay[k] * time);
+        out[k] = own + sums[k];
     }
     out
 }
@@ -522,26 +562,24 @@ impl TransportState {
     }
 }
 
-/// The erosion and the deposition rate of a cell in m/s.
-pub(crate) fn rates(velocity: [f32; 2], mass: [f32; 2], d: &Derived) -> [f32; 2] {
+/// The erosion rate of a cell in m/s, and a zero for the deposition.
+fn rates(velocity: [f32; 2], d: &Derived) -> [f32; 2] {
     let q = velocity[0] * velocity[0] + velocity[1] * velocity[1];
     let tau = d.tau_per_v2 * q;
-    let erosion = d.erosion * tau * tau;
-    let depth = mass[0].max(d.min_depth);
-    let deposition = d.deposition * mass[1] * exact::recip(depth);
-    [erosion, deposition]
+    [d.erosion * tau * tau, 0.0]
 }
 
-/// The slope of one axis, upwind of the velocity. `w` and `e` are the
-/// elevations before and after the cell on the axis, if they are in the
-/// window.
-fn upwind(c: f32, w: Option<f32>, e: Option<f32>, v: f32, inv_cell: f32) -> f32 {
+/// The slope of one axis, from the cell to the next cell downstream. A lower
+/// cell thus has a smaller slope, which damps the erosion of single cells.
+/// `w` and `e` are the elevations before and after the cell on the axis, if
+/// they are in the window.
+fn downwind(c: f32, w: Option<f32>, e: Option<f32>, v: f32, inv_cell: f32) -> f32 {
     let diff = match (w, e) {
         (Some(w), Some(e)) => {
             if v > 0.0 {
-                c - w
-            } else if v < 0.0 {
                 e - c
+            } else if v < 0.0 {
+                c - w
             } else {
                 0.5 * (e - w)
             }
@@ -559,14 +597,14 @@ fn momentum_terms(s: &TransportState, x: usize, y: usize, d: &Derived) -> [[f32;
     let i = y * n + x;
     let v = s.velocity[i];
     let z = &s.z;
-    let gx = upwind(
+    let gx = downwind(
         z[i],
         (x > 0).then(|| z[i - 1]),
         (x + 1 < n).then(|| z[i + 1]),
         v[0],
         d.inv_cell,
     );
-    let gy = upwind(
+    let gy = downwind(
         z[i],
         (y > 0).then(|| z[i - n]),
         (y + 1 < n).then(|| z[i + n]),
@@ -647,10 +685,8 @@ pub fn step(s: &mut TransportState, p: &TransportParams, seed: u32, step: u32) {
     let d = Derived::new(n, p);
     let cells = n * n;
 
-    // 1. The erosion and the deposition at time t.
-    let rate: Vec<[f32; 2]> = (0..cells)
-        .map(|i| rates(s.velocity[i], s.mass[i], &d))
-        .collect();
+    // 1. The erosion at time t.
+    let mut rate: Vec<[f32; 2]> = (0..cells).map(|i| rates(s.velocity[i], &d)).collect();
 
     // 2. The velocity at t + Δt, along the streamlines of t.
     let mut source = vec![[0.0; 2]; cells];
@@ -678,7 +714,7 @@ pub fn step(s: &mut TransportState, p: &TransportParams, seed: u32, step: u32) {
                 sums_of(acc[i], d.inv_momentum),
                 &d,
             );
-            filtered(phi, s.velocity[i], &d)
+            capped(filtered(phi, s.velocity[i], &d), &d)
         })
         .collect();
 
@@ -704,6 +740,8 @@ pub fn step(s: &mut TransportState, p: &TransportParams, seed: u32, step: u32) {
             &d,
         );
         s.mass[i] = filtered(phi, s.mass[i], &d);
+        // The sediment that the transport lost in the cell deposits.
+        rate[i][1] = exact::flush(decay[i][1] * s.mass[i][1]);
     }
     s.velocity = velocity;
 
@@ -719,6 +757,17 @@ pub fn step(s: &mut TransportState, p: &TransportParams, seed: u32, step: u32) {
 pub(crate) fn elevation_change(rate: [f32; 2], d: &Derived) -> f32 {
     let change = d.dt_s * ((d.uplift - rate[0]) + rate[1]);
     change.clamp(-d.max_change, d.max_change)
+}
+
+/// The velocity at most at the most speed.
+fn capped(v: [f32; 2], d: &Derived) -> [f32; 2] {
+    let q = v[0] * v[0] + v[1] * v[1];
+    if q > d.max_speed2 {
+        let f = d.max_speed * exact::rsqrt(q);
+        [v[0] * f, v[1] * f]
+    } else {
+        v
+    }
 }
 
 fn filtered(new: [f32; 2], old: [f32; 2], d: &Derived) -> [f32; 2] {

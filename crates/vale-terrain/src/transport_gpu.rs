@@ -16,6 +16,7 @@ struct Uniforms {
     cur: u32,
     next: u32,
     cell_m: f32,
+    half_cell: f32,
     inv_cell: f32,
     dt_s: f32,
     gravity: f32,
@@ -35,6 +36,9 @@ struct Uniforms {
     min_speed: f32,
     min_speed2: f32,
     max_change: f32,
+    max_speed: f32,
+    max_speed2: f32,
+    pad34: u32,
     scale: [f32; 2],
     inv_scale: [f32; 2],
     trace_vel: u32,
@@ -42,7 +46,7 @@ struct Uniforms {
     k: [f32; 20],
 }
 
-const _: () = assert!(std::mem::size_of::<Uniforms>() == 224);
+const _: () = assert!(std::mem::size_of::<Uniforms>() == 240);
 
 const ENTRIES: [&str; 6] = [
     "prepare_momentum",
@@ -207,6 +211,7 @@ impl GpuTransport {
             cur,
             next,
             cell_m: d.cell_m,
+            half_cell: d.half_cell,
             inv_cell: d.inv_cell,
             dt_s: d.dt_s,
             gravity: d.gravity,
@@ -226,6 +231,9 @@ impl GpuTransport {
             min_speed: d.min_speed,
             min_speed2: d.min_speed2,
             max_change: d.max_change,
+            max_speed: d.max_speed,
+            max_speed2: d.max_speed2,
+            pad34: 0,
             scale: if momentum {
                 d.scale_momentum
             } else {

@@ -17,6 +17,7 @@ struct U {
     cur: u32,
     next: u32,
     cell_m: f32,
+    half_cell: f32,
     inv_cell: f32,
     dt_s: f32,
     gravity: f32,
@@ -36,6 +37,9 @@ struct U {
     min_speed: f32,
     min_speed2: f32,
     max_change: f32,
+    max_speed: f32,
+    max_speed2: f32,
+    pad3: u32,
     // The fixed-point scale of this transport, and its inverse.
     scale: vec2<f32>,
     inv_scale: vec2<f32>,
@@ -225,9 +229,13 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     var att = vec2<f32>(1.0, 1.0);
+    var entry = vec2<f32>(1.0, 1.0);
+    var depth = vec2<f32>(0.0, 0.0);
+    var stay = 0.0;
     var cur = cell;
+    var prev = 0xffffffffu;
     let size = f32(n);
-    for (var step = 0u; step < u.max_steps; step++) {
+    for (var k = 0u; k < u.max_steps; k++) {
         let v = velocity_at(u.trace_vel, px, py);
         let q = m(v.x, v.x) + m(v.y, v.y);
         if q < u.min_speed2 {
@@ -238,18 +246,34 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let step = min(to_edge(px, dir.x), to_edge(py, dir.y)) + EDGE_NUDGE;
         let time = m(m(step, u.cell_m), r);
         let d = dec[cur];
-        att.x = m(att.x, exp_neg(m(d.x, time)));
-        att.y = m(att.y, exp_neg(m(d.y, time)));
+        stay = stay + time;
+        for (var c = 0; c < 2; c++) {
+            let x = m(d[c], time);
+            depth[c] = depth[c] + x;
+            att[c] = m(att[c], exp_neg(x));
+        }
         px = px + m(step, dir.x);
         py = py + m(step, dir.y);
-        if !(px >= 0.0 && py >= 0.0 && px < size && py < size) {
-            break;
+        let inside = px >= 0.0 && py >= 0.0 && px < size && py < size;
+        var next = 0xffffffffu;
+        if inside {
+            next = u32(floor(py)) * n + u32(floor(px));
         }
-        let next = u32(floor(py)) * n + u32(floor(px));
         if next != cur {
+            if cur != cell {
+                for (var c = 0u; c < 2u; c++) {
+                    let mean = m(entry[c], mean_attenuation(depth[c]));
+                    add_fixed(cur * 4u + 2u * c, m(m(m(s[c], mean), stay), u.scale[c]));
+                }
+            }
+            if !inside || next == prev {
+                break;
+            }
+            prev = cur;
             cur = next;
-            add_fixed(cur * 4u, m(m(s.x, att.x), u.scale.x));
-            add_fixed(cur * 4u + 2u, m(m(s.y, att.y), u.scale.y));
+            entry = att;
+            depth = vec2<f32>(0.0, 0.0);
+            stay = 0.0;
         }
         if att.x < MIN_ATTENUATION && att.y < MIN_ATTENUATION {
             break;
@@ -263,14 +287,13 @@ fn finish(i: u32, velocity: vec2<f32>) -> vec2<f32> {
         m(from_fixed(atomicLoad(&acc[i * 4u + 2u]), atomicLoad(&acc[i * 4u + 3u])), u.inv_scale.y),
     );
     let speed = max(abs(velocity.x) + abs(velocity.y), u.min_speed);
-    let inv = recip(speed);
+    let time = m(u.half_cell, recip(speed));
     let source = src[i];
     let decay = dec[i];
     var out: vec2<f32>;
     for (var k = 0; k < 2; k++) {
-        let x = m(m(decay[k], u.cell_m), inv);
-        let own = m(source[k], mean_attenuation(x));
-        out[k] = m(m(u.cell_m, own + sums[k]), inv);
+        let own = m(m(source[k], time), mean_attenuation(m(decay[k], time)));
+        out[k] = own + sums[k];
     }
     return out;
 }
@@ -280,6 +303,15 @@ fn filtered(fresh: vec2<f32>, old: vec2<f32>) -> vec2<f32> {
         flush(m(u.blend, fresh.x) + m(u.keep, old.x)),
         flush(m(u.blend, fresh.y) + m(u.keep, old.y)),
     );
+}
+
+fn capped(v: vec2<f32>) -> vec2<f32> {
+    let q = m(v.x, v.x) + m(v.y, v.y);
+    if q > u.max_speed2 {
+        let f = m(u.max_speed, rsqrt(q));
+        return vec2<f32>(m(v.x, f), m(v.y, f));
+    }
+    return v;
 }
 
 fn clear(i: u32) {
@@ -292,13 +324,13 @@ fn cell_id(id: vec3<u32>) -> u32 {
     return id.x + id.y * u.n;
 }
 
-fn upwind(c: f32, w: f32, e: f32, has_w: bool, has_e: bool, v: f32) -> f32 {
+fn downwind(c: f32, w: f32, e: f32, has_w: bool, has_e: bool, v: f32) -> f32 {
     var diff = 0.0;
     if has_w && has_e {
         if v > 0.0 {
-            diff = c - w;
-        } else if v < 0.0 {
             diff = e - c;
+        } else if v < 0.0 {
+            diff = c - w;
         } else {
             diff = m(kc(K_HALF), e - w);
         }
@@ -310,8 +342,7 @@ fn upwind(c: f32, w: f32, e: f32, has_w: bool, has_e: bool, v: f32) -> f32 {
     return m(diff, u.inv_cell);
 }
 
-// The erosion and the deposition of time t, and the source and the decay of
-// the momentum.
+// The erosion of time t, and the source and the decay of the momentum.
 @compute @workgroup_size(8, 8)
 fn prepare_momentum(@builtin(global_invocation_id) id: vec3<u32>) {
     let n = u.n;
@@ -328,15 +359,14 @@ fn prepare_momentum(@builtin(global_invocation_id) id: vec3<u32>) {
     let tau = m(u.tau_per_v2, q);
     let erosion = m(m(u.erosion, tau), tau);
     let depth = max(ms.x, u.min_depth);
-    let deposition = m(m(u.deposition, ms.y), recip(depth));
-    rate[i] = vec2<f32>(erosion, deposition);
+    rate[i] = vec2<f32>(erosion, 0.0);
 
     let xl = select(x, x - 1u, x > 0u);
     let xr = min(x + 1u, n - 1u);
     let yd = select(y, y - 1u, y > 0u);
     let yu = min(y + 1u, n - 1u);
-    let gx = upwind(z[i], z[y * n + xl], z[y * n + xr], x > 0u, x + 1u < n, v.x);
-    let gy = upwind(z[i], z[yd * n + x], z[yu * n + x], y > 0u, y + 1u < n, v.y);
+    let gx = downwind(z[i], z[y * n + xl], z[y * n + xr], x > 0u, x + 1u < n, v.x);
+    let gy = downwind(z[i], z[yd * n + x], z[yu * n + x], y > 0u, y + 1u < n, v.y);
     let l = vel[u.cur + y * n + xl];
     let r = vel[u.cur + y * n + xr];
     let dn = vel[u.cur + yd * n + x];
@@ -364,7 +394,7 @@ fn finish_momentum(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let i = cell_id(id);
     let old = vel[u.cur + i];
-    vel[u.next + i] = filtered(finish(i, old), old);
+    vel[u.next + i] = capped(filtered(finish(i, old), old));
 }
 
 // The source and the decay of the water and of the sediment.
@@ -386,7 +416,10 @@ fn finish_mass(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let i = cell_id(id);
-    mass[i] = filtered(finish(i, vel[u.next + i]), mass[i]);
+    let ms = filtered(finish(i, vel[u.next + i]), mass[i]);
+    mass[i] = ms;
+    // The sediment that the transport lost in the cell deposits.
+    rate[i].y = flush(m(dec[i].y, ms.y));
 }
 
 @compute @workgroup_size(8, 8)
