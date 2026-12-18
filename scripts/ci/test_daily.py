@@ -67,5 +67,106 @@ class Changes(unittest.TestCase):
         self.assertEqual(daily.changes([]), "")
 
 
+def _build(number, state, uploaded, text="", expired=False):
+    """Returns a build of a page of `GET /v1/builds`, and the items that the page includes for it."""
+    build = {
+        "id": f"b{number}",
+        "attributes": {"version": number, "uploadedDate": uploaded, "expired": expired},
+        "relationships": {
+            "buildBetaDetail": {"data": {"type": "buildBetaDetails", "id": f"d{number}"}},
+            "betaBuildLocalizations": {"data": [{"type": "betaBuildLocalizations", "id": f"l{number}"}]},
+        },
+    }
+    included = [
+        {"type": "buildBetaDetails", "id": f"d{number}", "attributes": {"externalBuildState": state}},
+        {"type": "betaBuildLocalizations", "id": f"l{number}", "attributes": {"locale": "en-US", "whatsNew": text}},
+    ]
+    return build, included
+
+
+def _page(*builds):
+    return {"data": [b for b, _ in builds], "included": [i for _, items in builds for i in items]}
+
+
+class Approved(unittest.TestCase):
+    def test_lists_the_approved_builds_oldest_first(self):
+        page = _page(
+            _build("2252", "IN_BETA_TESTING", "2026-12-18T16:00:00Z", daily.testflight.daily_text("c299429")),
+            _build("2233", "BETA_APPROVED", "2026-12-17T19:00:00Z", daily.testflight.daily_text("056ed48")),
+        )
+        self.assertEqual(daily.approved(page, set()), [("2233", "056ed48"), ("2252", "c299429")])
+
+    def test_skips_a_posted_build(self):
+        page = _page(_build("2233", "BETA_APPROVED", "2026-12-17T19:00:00Z", daily.testflight.daily_text("056ed48")))
+        self.assertEqual(daily.approved(page, {"2233"}), [])
+
+    def test_skips_a_build_that_is_not_approved_or_expired(self):
+        page = _page(
+            _build("2240", "WAITING_FOR_BETA_REVIEW", "2026-12-18T10:00:00Z", daily.testflight.daily_text("abc1234")),
+            _build("2241", "BETA_REJECTED", "2026-12-18T11:00:00Z", daily.testflight.daily_text("abc1235")),
+            _build("2242", "BETA_APPROVED", "2026-12-18T12:00:00Z", daily.testflight.daily_text("abc1236"), expired=True),
+        )
+        self.assertEqual(daily.approved(page, set()), [])
+
+    def test_a_build_with_no_commit_has_an_empty_commit(self):
+        page = _page(_build("2233", "BETA_APPROVED", "2026-12-17T19:00:00Z", "A build from Xcode."))
+        self.assertEqual(daily.approved(page, set()), [("2233", "")])
+
+
+@mock.patch.dict(
+    "os.environ",
+    {"ASC_KEY_PATH": "k", "ASC_KEY_ID": "i", "ASC_ISSUER_ID": "s", "DAILY_GROUP": "Dailies", "DAILY_LINK": "https://l"},
+)
+class Announce(unittest.TestCase):
+    ARGS = mock.Mock(bundle_id="dev.vale.app")
+    PAGE = _page(
+        _build("2252", "IN_BETA_TESTING", "2026-12-18T16:00:00Z", daily.testflight.daily_text("c299429")),
+        _build("2233", "BETA_APPROVED", "2026-12-17T19:00:00Z", daily.testflight.daily_text("056ed48")),
+    )
+
+    def _announce(self, notes, on_post=None):
+        """Runs `ios-announce` with the notes of the dailies, and returns the posts and the saved states."""
+        bodies = [notes]
+
+        def save(state, _link=""):
+            bodies.append(daily.render(state))
+
+        connect = mock.Mock()
+        connect.request.return_value = self.PAGE
+        with (
+            mock.patch("daily.release_body", side_effect=lambda: bodies[-1]),
+            mock.patch("daily.save", side_effect=save),
+            mock.patch("daily.post", side_effect=lambda *_: on_post and on_post(bodies)) as post,
+            mock.patch("daily.subjects", return_value=[]),
+            mock.patch("daily.full_commit", side_effect=lambda c: c),
+            mock.patch("daily.testflight.Connect", return_value=connect),
+            mock.patch("daily.testflight.app_id", return_value="app"),
+            mock.patch("daily.testflight.find_external_group", return_value={"id": "g1"}) as group,
+        ):
+            daily.ios_announce(self.ARGS)
+        group.assert_called_once_with(connect, "app", "Dailies")
+        self.assertEqual(connect.request.call_args[0][2]["filter[betaGroups]"], "g1")
+        return [c.args[1] for c in post.call_args_list], [daily.read_state(b) for b in bodies[1:]]
+
+    def test_posts_each_approved_build_with_no_record(self):
+        posts, states = self._announce(daily.render({"desktop": "c299429"}))
+        self.assertEqual(posts, ["056ed48", "c299429"])
+        self.assertEqual(states[-1]["ios_announced"], ["2233", "2252"])
+        self.assertEqual(states[-1]["ios_posted_build"], "2252")
+
+    def test_posts_each_build_one_time(self):
+        posts, states = self._announce(daily.render({"ios_announced": ["2233", "2252"]}))
+        self.assertEqual(posts, [])
+        self.assertEqual(states, [])
+
+    def test_keeps_the_desktop_state_of_another_run(self):
+        def desktop_job(bodies):
+            # The desktop job of "Dailies" saves a new commit while the post runs.
+            bodies.append(daily.render({**daily.read_state(bodies[-1]), "desktop": "new"}))
+
+        _, states = self._announce(daily.render({"desktop": "old"}), desktop_job)
+        self.assertEqual(states[-1]["desktop"], "new")
+        self.assertEqual(states[-1]["ios_posted_build"], "2252")
+
 if __name__ == "__main__":
     unittest.main()

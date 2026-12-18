@@ -12,7 +12,8 @@ not from commit SHA, and `ios=true` if the iOS daily is not from it.
 `desktop` puts the files in DIR, the desktop builds of commit SHA, in the
 pre-release `dailies`, and moves its tag to the commit. `ios-record` records
 the TestFlight build of commit SHA that `ios-app.yml` gave to the daily
-TestFlight group. `ios-announce` posts that build after Apple approves it.
+TestFlight group. `ios-announce` asks App Store Connect for the builds of the
+daily group, and it posts each build that Apple approved and that is not posted.
 
 The notes of the pre-release `dailies` hold the state of the daily builds in a
 hidden marker, so each command does its work one time for each build.
@@ -160,24 +161,91 @@ def ios_record(args):
     print(f"Build {args.build} of commit {args.sha[:7]} waits for Beta App Review.")
 
 
-def ios_announce(_args):
+# The external build states of a build that the testers can install.
+APPROVED = {"BETA_APPROVED", "IN_BETA_TESTING"}
+# The commit in the "What to Test" text of a daily build.
+COMMIT = re.compile(r"\bcommit ([0-9a-f]{7,40})\b")
+# The number of posted builds that the state keeps.
+ANNOUNCED_LIMIT = 50
+
+
+def approved(page, announced):
+    """Returns the approved builds of the page that are not in `announced`, oldest first.
+
+    Each item is a pair of the build number and the commit of the build, or an
+    empty commit if the "What to Test" text names no commit.
+    """
+    included = {(i["type"], i["id"]): i["attributes"] for i in page.get("included", [])}
+    found = []
+    for build in page["data"]:
+        attributes = build["attributes"]
+        relations = build.get("relationships") or {}
+        detail = ((relations.get("buildBetaDetail") or {}).get("data")) or {}
+        state = included.get(("buildBetaDetails", detail.get("id")), {}).get("externalBuildState")
+        if attributes.get("expired") or state not in APPROVED or attributes["version"] in announced:
+            continue
+        commit = ""
+        for item in (relations.get("betaBuildLocalizations") or {}).get("data") or []:
+            text = included.get(("betaBuildLocalizations", item["id"]), {}).get("whatsNew") or ""
+            match = COMMIT.search(text)
+            if match:
+                commit = match.group(1)
+                break
+        found.append((attributes.get("uploadedDate") or "", attributes["version"], commit))
+    return [(number, commit) for _, number, commit in sorted(found)]
+
+
+def full_commit(commit):
+    """Returns the full hash of a short commit hash, or the short hash if git does not know it."""
+    result = run("git", "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}", check=False)
+    return result.stdout.strip() or commit
+
+
+def update(changes, link=""):
+    """Reads the state again, changes it, and saves it, so a change of another workflow stays."""
     state = read_state(release_body())
-    if not state.get("ios_build") or state.get("ios_build") == state.get("ios_posted_build"):
-        print("No daily build waits for Apple.")
+    state.update(changes)
+    save(state, link)
+    return state
+
+
+def ios_announce(args):
+    """Posts each approved build of the daily group that is not on Discord, oldest first."""
+    if release_body() is None:
+        print("The pre-release dailies does not exist yet.")
         return
     connect = testflight.Connect()
-    current = testflight.external_state(connect, state["ios_build_id"])
-    result = testflight.beta_state([current] if current else [])
-    print(f"Build {state['ios_build']}: {current or 'no state'}")
-    if result == "rejected":
-        print(f"::warning::Apple rejected the daily build {state['ios_build']} in Beta App Review.")
-    if result != "available":
+    app = testflight.app_id(connect, args.bundle_id)
+    group = testflight.find_external_group(connect, app, os.environ["DAILY_GROUP"])
+    query = {
+        "filter[app]": app,
+        "filter[betaGroups]": group["id"],
+        "filter[expired]": "false",
+        "sort": "-uploadedDate",
+        "include": "buildBetaDetail,betaBuildLocalizations",
+        "fields[builds]": "version,uploadedDate,expired,buildBetaDetail,betaBuildLocalizations",
+        "fields[buildBetaDetails]": "externalBuildState",
+        "fields[betaBuildLocalizations]": "locale,whatsNew",
+        "limit": 50,
+    }
+    page = connect.request("GET", "/v1/builds", query)
+    state = read_state(release_body())
+    builds = approved(page, set(state.get("ios_announced", [])) | {state.get("ios_posted_build")})
+    if not builds:
+        print("No approved daily build waits for a post.")
         return
     link = os.environ["DAILY_LINK"]
-    notes = changes(subjects(state.get("ios_posted"), state["ios_commit"]))
-    post("daily-ios", state["ios_commit"], notes, link)
-    state.update({"ios_posted": state["ios_commit"], "ios_posted_build": state["ios_build"]})
-    save(state, link)
+    for number, commit in builds:
+        announced = (state.get("ios_announced", []) + [number])[-ANNOUNCED_LIMIT:]
+        if not commit:
+            print(f"::warning::The \"What to Test\" text of the daily build {number} names no commit, so it is not on Discord.")
+            state = update({"ios_announced": announced}, link)
+            continue
+        commit = full_commit(commit)
+        notes = changes(subjects(state.get("ios_posted"), commit))
+        post("daily-ios", commit, notes, link)
+        state = update({"ios_announced": announced, "ios_posted": commit, "ios_posted_build": number}, link)
+        print(f"Build {number} of commit {commit} is on Discord.")
 
 
 def main():
