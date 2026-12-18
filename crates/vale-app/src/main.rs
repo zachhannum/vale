@@ -136,6 +136,9 @@ fn run() -> anyhow::Result<u8> {
         Ok(state)
     };
     if !headless_run {
+        if let Err(e) = vale_app::log_file::install_desktop() {
+            eprintln!("log: {e}");
+        }
         let mut state = new_state(doc, WINDOW_FACE_SIZE)?;
         state.text_size = args.text_size;
         apply_import(&args, &mut state, false)?;
@@ -308,6 +311,7 @@ fn main() -> ExitCode {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             eprintln!("error: {e:#}");
+            vale_app::log_file::write(&format!("error: {e:#}"));
             ExitCode::from(1)
         }
     };

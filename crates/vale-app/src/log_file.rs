@@ -1,5 +1,6 @@
-//! The log file of the app. On iOS, it is in the Documents folder, and the
-//! Files app shows it as "On My iPhone > Vale > vale-log.txt". It holds the
+//! The log file of the app. It is in the folder of the projects. On iOS,
+//! that is the Documents folder, and the Files app shows the file as
+//! "On My iPhone > Vale > vale-log.txt". It holds the
 //! warnings and the errors of the `log` crate, the panics, and the normal
 //! exit. It also holds the actions of the app and the memory at each one.
 //! On iOS, it holds the memory use and the changes between the foreground
@@ -416,6 +417,56 @@ pub fn install(path: &Path) -> io::Result<()> {
     #[cfg(target_os = "ios")]
     ios::install();
     Ok(())
+}
+
+/// Makes `vale-log.txt` in the folder of the projects the log file of a
+/// desktop window. On Windows, a panic of the main thread also shows a
+/// dialog with the panic and the path of the file, because the system
+/// dialog of a crash has no details.
+pub fn install_desktop() -> io::Result<PathBuf> {
+    let dir = crate::projects::default_dir()
+        .ok_or_else(|| io::Error::other("the folder of the projects is unknown"))?;
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(FILE_NAME);
+    install(&path)?;
+    #[cfg(target_os = "windows")]
+    windows::install(&path);
+    Ok(path)
+}
+
+#[cfg(target_os = "windows")]
+mod windows {
+    use std::path::Path;
+
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+
+    pub fn install(path: &Path) {
+        let path = path.display().to_string();
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            previous(info);
+            // A panic of another thread can be caught, and the app goes on.
+            if std::thread::current().name() != Some("main") {
+                return;
+            }
+            let message = info.payload_as_str().unwrap_or("no message");
+            let place = info
+                .location()
+                .map_or(String::new(), |l| format!("\n\n{}:{}", l.file(), l.line()));
+            let text = format!("{message}{place}\n\nThe log is in {path}.");
+            let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+            let (text, title) = (wide(&text), wide("Vale stopped"));
+            // SAFETY: both strings end with a zero.
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    text.as_ptr(),
+                    title.as_ptr(),
+                    MB_OK | MB_ICONERROR,
+                )
+            };
+        }));
+    }
 }
 
 #[cfg(target_os = "ios")]
