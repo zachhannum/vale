@@ -99,6 +99,9 @@ const KNEE: f64 = 0.65;
 const HIGH: f64 = 0.45;
 const HIGH_SIZE: f64 = 3.0;
 
+/// The room for the foot outside the painted edge, in `SIZE_KM`.
+const FOOT_ROOM: f64 = 0.1;
+
 /// The half-width of an area at which the foothills have their full
 /// width, and the radius of the peak relief near a place, in `SIZE_KM`.
 const FULL_WIDTH: f64 = 0.5;
@@ -512,8 +515,10 @@ pub struct Mountains {
     /// The half-width of the area near each lattice point, in radians.
     half: Vec<f64>,
     /// The highest relief near each point of a grid with a step of
-    /// `PEAK_STEP` lattice cells, in meters, and the size of the grid.
+    /// `PEAK_STEP` lattice cells, in meters, the index of its first point
+    /// on the grid of the anchor, and the size of the grid.
     peak: Vec<f64>,
+    peak_first: (i64, i64),
     peak_size: (usize, usize),
     /// The pull of the flood toward the low basins at each lattice point,
     /// from 0 to 1. It is 1 at the outlet of a basin.
@@ -572,9 +577,11 @@ impl Mountains {
         let reach = all.iter().map(|&p| angle(p, middle)).fold(0.0, f64::max);
         let plane = Plane::new(area.anchor);
         let seed = crate::hotspot::place_seed(area.seed, area.anchor);
-        // The lattice over the area, with room for the foot outside it. The
-        // lattice points are on a grid fixed to the anchor.
-        let pad = 0.1 * s;
+        // The lattice over the area, with room for the foot outside it and
+        // for the smoothing of the half-width and the peak relief near the
+        // foot, so the size of the lattice does not change them. The lattice
+        // points are on a grid fixed to the anchor.
+        let pad = (FOOT_ROOM + 0.5 * FULL_WIDTH) * s;
         let texel = std::f64::consts::FRAC_PI_2 / map.face_size() as f64;
         let grid = AreaGrid::new(plane, &area.rings, pad, |[x0, y0, x1, y1]| {
             let mut cell = (NODE * s).max(texel);
@@ -1204,6 +1211,7 @@ impl Mountains {
             foot,
             half,
             peak: Vec::new(),
+            peak_first: (0, 0),
             peak_size: (0, 0),
             basin_pull,
             buckets,
@@ -1237,7 +1245,13 @@ impl Mountains {
     /// relief changes the mountains near it.
     fn find_peaks(&mut self) {
         let (nx, ny) = self.size;
-        let (px, py) = (nx.div_ceil(PEAK_STEP), ny.div_ceil(PEAK_STEP));
+        // The points are on a grid fixed to the anchor, so more paint does
+        // not move them.
+        let p = PEAK_STEP as i64;
+        let (fx, fy) = self.first;
+        let first = (fx.div_euclid(p), fy.div_euclid(p));
+        let px = ((fx + nx as i64 - 1).div_euclid(p) - first.0 + 1) as usize;
+        let py = ((fy + ny as i64 - 1).div_euclid(p) - first.1 + 1) as usize;
         let step = PEAK_STEP as f64 * self.cell;
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let all: Vec<usize> = (0..py).collect();
@@ -1250,8 +1264,8 @@ impl Mountains {
                         let mut out = Vec::with_capacity(js.len() * px);
                         for &j in js {
                             for i in 0..px {
-                                let x = m.origin.0 + i as f64 * step;
-                                let y = m.origin.1 + j as f64 * step;
+                                let x = (first.0 + i as i64) as f64 * step;
+                                let y = (first.1 + j as i64) as f64 * step;
                                 if m.foot_at(x, y) <= 0.0 {
                                     out.push(0.0);
                                     continue;
@@ -1271,11 +1285,16 @@ impl Mountains {
         let reach = (FULL_WIDTH * s / step).round() as usize;
         let peak = box_blur(&max_filter(&relief, px, py, reach), px, py, reach / 2);
         for (k, mark) in self.marks.iter_mut().enumerate() {
-            let (i, j) = ((k % nx) / PEAK_STEP, (k / nx) / PEAK_STEP);
+            let (gi, gj) = (fx + (k % nx) as i64, fy + (k / nx) as i64);
+            let (i, j) = (
+                (gi.div_euclid(p) - first.0) as usize,
+                (gj.div_euclid(p) - first.1) as usize,
+            );
             let bits = u64::from((peak[j * px + i] as f32).to_bits());
             *mark ^= bits.rotate_left(41);
         }
         self.peak = peak;
+        self.peak_first = first;
         self.peak_size = (px, py);
     }
 
@@ -1283,8 +1302,9 @@ impl Mountains {
     fn peak_at(&self, x: f64, y: f64) -> f64 {
         let (px, py) = self.peak_size;
         let step = PEAK_STEP as f64 * self.cell;
-        let fx = ((x - self.origin.0) / step).clamp(0.0, (px - 1) as f64);
-        let fy = ((y - self.origin.1) / step).clamp(0.0, (py - 1) as f64);
+        let (x0, y0) = (self.peak_first.0 as f64, self.peak_first.1 as f64);
+        let fx = (x / step - x0).clamp(0.0, (px - 1) as f64);
+        let fy = (y / step - y0).clamp(0.0, (py - 1) as f64);
         let (i, j) = (
             (fx as usize).min(px.saturating_sub(2)),
             (fy as usize).min(py.saturating_sub(2)),
@@ -1733,6 +1753,63 @@ mod tests {
                 assert_eq!(map.get(f, k % n, k / n), whole.get(f, k % n, k / n));
             }
         }
+    }
+
+    /// The levels of mountains on flat ground in a band along the equator
+    /// from 0 to `to_lon` degrees of longitude, grown from `old`.
+    fn band(to_lon: f64, old: Option<&Mountains>) -> (Mountains, Vec<u16>) {
+        // A ring of small steps around two half circles of `radius` degrees.
+        let radius = 2.9;
+        let half = |lon: f64, from: f64| {
+            (0..=24).map(move |k| {
+                let t = from + std::f64::consts::PI * f64::from(k) / 24.0;
+                (lon + radius * t.cos(), radius * t.sin())
+            })
+        };
+        let side = |from: f64, to: f64, lat: f64| {
+            let steps = ((to - from).abs() * 4.0).ceil() as usize;
+            (1..steps).map(move |k| (from + (to - from) * k as f64 / steps as f64, lat))
+        };
+        let ring = (half(to_lon, -std::f64::consts::FRAC_PI_2))
+            .chain(side(to_lon, 0.0, radius))
+            .chain(half(0.0, std::f64::consts::FRAC_PI_2))
+            .chain(side(0.0, to_lon, -radius))
+            .map(|(lon, lat)| lonlat_to_dir(lon, lat))
+            .collect();
+        let area = MountainArea {
+            anchor: lonlat_to_dir(0.0, 0.0),
+            rings: vec![ring],
+            ..area(7)
+        };
+        let mut map = Heightmap::new(512, Elevation::default().level(200.0));
+        let mountains = Mountains::grow(area, &map, old);
+        map.begin_stroke();
+        map.mountains(&mountains);
+        map.end_stroke();
+        let n = map.face_size() as i64;
+        let levels = (0..FACES)
+            .flat_map(|f| (0..n * n).map(move |k| (f, k % n, k / n)))
+            .map(|(f, x, y)| map.get(f, x, y))
+            .collect();
+        (mountains, levels)
+    }
+
+    #[test]
+    fn more_paint_keeps_the_mountains_far_from_it() {
+        let (first, before) = band(20.0, None);
+        let (_, after) = band(32.0, Some(&first));
+        let map = Heightmap::new(512, 0);
+        let n = map.face_size();
+        let start = Elevation::default().level(200.0);
+        let far = (0..FACES * n * n).filter(|&k| {
+            let (lon, lat) =
+                crate::math::dir_to_lonlat(map.texel_dir(k / (n * n), k % n, k / n % n));
+            lon < 10.0 && lat.abs() < 6.0
+        });
+        let far: Vec<usize> = far.collect();
+        assert!(far.iter().filter(|&&k| before[k] != start).count() > 100);
+        let changed = far.iter().filter(|&&k| before[k] != after[k]).count();
+        assert_eq!(changed, 0);
     }
 
     #[test]

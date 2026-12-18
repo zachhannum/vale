@@ -144,5 +144,10 @@ jobs:
       # the prefix `manual_` save pictures or give times, and they run only by hand.
       # The runner has few cores. If tests render in parallel, a frame can
       # take longer than egui_kittest waits, so the tests run one at a time.
+      # Lavapipe compiles a shader the first time a draw uses it, within the
+      # wait of egui_kittest. Without the LLVM optimization passes, the
+      # compile of the globe shader ends within that wait.
       - name: Run the GPU tier
+        env:
+          GALLIVM_PERF: nopt
         run: cargo test ${{ matrix.tests }} -- --ignored --skip manual_ --test-threads=1

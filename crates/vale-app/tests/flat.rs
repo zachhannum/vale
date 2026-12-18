@@ -44,8 +44,13 @@ fn one_gpu_test() -> std::sync::MutexGuard<'static, ()> {
 /// A harness with the wgpu renderer, the flat view, and the brush tool. The
 /// preview is greyscale, so higher ground is lighter.
 fn flat_harness() -> App {
+    flat_harness_sized(256)
+}
+
+/// A harness as `flat_harness` with a height layer of `face_size`.
+fn flat_harness_sized(face_size: usize) -> App {
     let mut state = state();
-    state.globe.set_face_size(256);
+    state.globe.set_face_size(face_size);
     add_height(&mut state);
     state.globe.world_view = WorldView::Flat;
     state.globe.tool = Tool::Brush;
@@ -166,13 +171,17 @@ fn each_mode_paints_in_the_flat_view_and_the_globe_shows_the_stroke() {
         let mut h = flat_harness();
         let middle = h.state().globe.rect.center();
         let under = h.state().globe.unproject(middle).unwrap();
-        // The middle of the flat map is also the middle of this globe.
+        // The middle of the flat map is also the middle of this globe. The
+        // toolbar of the flat view can have a second row, so the canvas of
+        // the globe can be taller.
         h.state_mut().globe.view = GlobeView::centered(0.0, 0.0);
         h.state_mut().globe.world_view = WorldView::Globe;
         let globe_before = canvas_image(&mut h);
-        assert_eq!(h.state().globe.unproject(middle), Some(under));
+        let globe_rect = h.state().globe.rect;
+        assert_eq!(h.state().globe.unproject(globe_rect.center()), Some(under));
         h.state_mut().globe.world_view = WorldView::Flat;
         let flat_before = canvas_image(&mut h);
+        let flat_rect = h.state().globe.rect;
 
         let base = h.state().globe.map.base();
         let level = Elevation::default().level(3000.0);
@@ -189,12 +198,22 @@ fn each_mode_paints_in_the_flat_view_and_the_globe_shows_the_stroke() {
         let flat_after = canvas_image(&mut h);
         h.state_mut().globe.world_view = WorldView::Globe;
         let globe_after = canvas_image(&mut h);
+        assert_eq!(h.state().globe.rect, globe_rect);
         h.state_mut().globe.world_view = WorldView::Flat;
         h.run_steps(2);
-        let far = middle + Vec2::new(0.0, 100.0);
-        for (before, after) in [(&flat_before, &flat_after), (&globe_before, &globe_after)] {
-            assert!(grey(&h, after, middle) > grey(&h, before, middle) + 4);
-            assert_eq!(grey(&h, after, far), grey(&h, before, far));
+        assert_eq!(h.state().globe.rect, flat_rect);
+        let pairs = [
+            (flat_rect, &flat_before, &flat_after),
+            (globe_rect, &globe_before, &globe_after),
+        ];
+        for (rect, before, after) in pairs {
+            let grey = |image: &image::RgbaImage, pos: Pos2| {
+                let at = pos - rect.min;
+                image.get_pixel(at.x as u32, at.y as u32).0[0]
+            };
+            let (middle, far) = (rect.center(), rect.center() + Vec2::new(0.0, 100.0));
+            assert!(grey(after, middle) > grey(before, middle) + 4);
+            assert_eq!(grey(after, far), grey(before, far));
         }
 
         // The ground next to the stroke is lower, so the middle goes down.
@@ -760,8 +779,8 @@ fn assert_flat_coasts(ground: fn(f64) -> f64, name: &str) {
     let corner = (1.0f64 / 3.0).sqrt().asin().to_degrees();
     for (place, lon, lat) in [("face edge", 45.0, 0.0), ("cube corner", 45.0, corner)] {
         let z = lat.to_radians().sin();
-        let mut h = flat_harness();
-        lines::measured_scene(&mut h, 64, move |d| ground(d[2] - z));
+        let mut h = flat_harness_sized(64);
+        lines::measured_scene(&mut h, move |d| ground(d[2] - z));
         for zoom in [1.0, 4.0, 15.0, 40.0, vale_app::globe::flat::ZOOM_MAX] {
             let globe = &mut h.state_mut().globe;
             globe.flat = FlatView::new(spec(ProjectionKind::Equirectangular, 0.0, 0.0));
@@ -804,8 +823,8 @@ fn a_band_edge_stays_on_its_place_at_the_highest_zoom() {
     let _gpu = one_gpu_test();
     let (lon, lat) = (45.5f64, 45.5f64);
     let z = lat.to_radians().sin();
-    let mut h = flat_harness();
-    lines::measured_scene(&mut h, 1024, move |d| lines::steep_slope(d[2] - z));
+    let mut h = flat_harness_sized(1024);
+    lines::measured_scene(&mut h, move |d| lines::steep_slope(d[2] - z));
     lines::set_coast_line(&mut h, false);
     let globe = &mut h.state_mut().globe;
     globe.flat = FlatView::new(spec(ProjectionKind::Equirectangular, 0.0, 0.0));

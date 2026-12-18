@@ -1125,6 +1125,10 @@ impl AppState {
     /// Returns true if a setting changed.
     pub fn switch_tools(&mut self, switches: &[crate::pen::PenSwitch]) -> bool {
         let globe = &mut self.globe;
+        // The brushes of a stroke test do not change the kept settings.
+        if globe.stroke_testing() {
+            return false;
+        }
         let kind = [
             (globe.lineable, GeometryKind::Line),
             (globe.fillable, GeometryKind::Polygon),

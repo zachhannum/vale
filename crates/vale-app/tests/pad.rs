@@ -5094,7 +5094,7 @@ fn screenshot_of_the_ocean_ridge_panel() {
         .unwrap()
         .save("../../target/app/ocean-ridge-more.png")
         .unwrap();
-    tap(&mut h, "Ocean ridge");
+    choose_mode(&mut h, "Ocean ridge");
     tap(&mut h, "Brush settings");
     h.render()
         .unwrap()
@@ -7000,16 +7000,12 @@ fn the_five_iphone_screens_render_at_393_by_852() {
         image
             .save(format!("../../target/app/test-{name}.png"))
             .unwrap();
-        // An open sheet goes to the bottom of the screen, below the safe
-        // area.
-        if state.pad.rects.unwrap().sheet.is_some() {
-            let x = 196;
-            let above = image.get_pixel(x, 852 - bottom as u32 - 6);
-            let below = image.get_pixel(x, 851);
-            assert_eq!(
-                above, below,
-                "{name}: the sheet stops above the bottom band"
-            );
+        // An open sheet grows out of the card of the tools, which is its
+        // footer.
+        let rects = state.pad.rects.unwrap();
+        if let Some(sheet) = rects.sheet {
+            let footer = rects.footer.unwrap();
+            assert_eq!(sheet.max.y, footer.max.y, "{name}: the footer of the sheet");
         }
         let (width, height) = (size.0 as f32, size.1 as f32);
         for c in &state.pad.controls {
@@ -7156,23 +7152,26 @@ fn the_screenshots_show_the_export_row() {
         state.pad.open(Panel::Layers);
         let height = state.add_height();
         state.pad.layer = Some(LayerRef::Raster(height));
-        let paint = |state: &mut AppState| {
-            state
-                .globe
-                .map
-                .set(0, 0, 0, Elevation::default().level(100.0));
-            let path = dir.path().join("Terra.tif");
-            state.run_action(Action::ExportHeightmap(path));
-            Ok(())
-        };
-        let (image, state) = headless::ui_png_with(state, size, 1.0, paint).unwrap();
-        image
+        state
+            .globe
+            .map
+            .set(0, 0, 0, Elevation::default().level(100.0));
+        state.run_action(Action::ExportHeightmap(dir.path().join("Terra.tif")));
+        let setup = egui_kittest::wgpu::default_wgpu_setup();
+        let mut h = headless::ui_harness(state, size, 1.0, setup);
+        h.run_steps(4);
+        scroll_to_control(&mut h, EXPORT_LAYER);
+        // The heightmap goes to the GPU in parts. Each render sends one part.
+        for _ in 0..8 {
+            h.render().unwrap();
+        }
+        h.render()
+            .unwrap()
             .save(format!("../../target/app/test-pad-export-{name}.png"))
             .unwrap();
-        let note = state.export_note.unwrap();
+        let note = h.state().export_note.as_ref().unwrap();
         assert!(note.text.starts_with("Exported Terra.tif"), "{}", note.text);
-        let rows = &state.pad.controls;
-        assert!(rows.iter().any(|c| c.name == EXPORT_LAYER), "{name}");
+        assert!(control(&h, EXPORT_LAYER).is_some(), "{name}");
     }
 }
 
@@ -19344,6 +19343,9 @@ fn the_sheet_stays_in_its_place_during_a_drag() {
         h.input_mut().safe_area_insets = Some(egui::SafeAreaInsets(insets));
         h.run_steps(4);
         let sheet = panel(&h, Panel::Layers).unwrap();
+        let gap = control(&h, "Close Layers").unwrap().top() - sheet.top();
+        let card_id = egui::Id::new("pad-sheet");
+        let bottom = h.ctx.memory(|m| m.area_rect(card_id)).map(|c| c.bottom());
         let from = pos2(150.0, sheet.top() + start);
         let steps = (0..=20).map(|i| -10.0 * i as f32);
         let path: Vec<f32> = steps
@@ -19367,10 +19369,10 @@ fn the_sheet_stays_in_its_place_during_a_drag() {
             let sheet = h.state().pad.rects.unwrap().sheet.unwrap();
             let close = control(&h, "Close Layers").unwrap();
             let what = format!("from {start}, at {dy}");
-            assert_eq!(close.top(), sheet.top() + 4.0, "{what}");
-            let card = h.ctx.memory(|m| m.area_rect(egui::Id::new("pad-sheet")));
+            assert_eq!(close.top(), sheet.top() + gap, "{what}");
+            let card = h.ctx.memory(|m| m.area_rect(card_id));
             if let Some(card) = card {
-                assert_eq!(card.bottom(), 852.0, "{what}");
+                assert_eq!(Some(card.bottom()), bottom, "{what}");
             }
         }
         touch(&mut h, egui::TouchPhase::End, from, None);

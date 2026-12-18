@@ -208,13 +208,12 @@ pub fn set_heights(map: &mut Heightmap, height: impl Fn(V3) -> f64) {
 }
 
 /// Shows the brush layer in bands with the colors of a measured line, with
-/// `height` of each direction in meters on a face of `face_size` texels.
-/// Only the stop at sea level and the stop at `TOP_STOP` have a line.
-pub fn measured_scene(h: &mut App, face_size: usize, height: impl Fn(V3) -> f64) {
+/// `height` of each direction in meters. Only the stop at sea level and the
+/// stop at `TOP_STOP` have a line.
+pub fn measured_scene(h: &mut App, height: impl Fn(V3) -> f64) {
     show_as(h.state_mut(), RasterDisplay::Bands);
     hide_rivers(h.state_mut());
     let globe = &mut h.state_mut().globe;
-    globe.set_face_size(face_size);
     globe.preview.graticule = false;
     measure_stops(&mut globe.map.bands, MEASURE_COLORS);
     set_heights(&mut globe.map, height);

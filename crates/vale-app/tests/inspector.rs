@@ -521,7 +521,7 @@ fn inspector_screenshots() {
     std::fs::create_dir_all("../../target/app").unwrap();
     img.save("../../target/app/test-inspector.png").unwrap();
     // No dark margin: the top-left pixel is the tool bar, not the outer background.
-    assert_eq!(img.get_pixel(0, 0), img.get_pixel(1300, 10));
+    assert_eq!(img.get_pixel(0, 0), img.get_pixel(1400, 10));
 }
 
 #[test]
