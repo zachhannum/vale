@@ -3,8 +3,8 @@
 //! no erosion while the pen paints. The island erodes when it is applied.
 
 use vale_terrain::{
-    Compress, CompressArea, FACES, Heightmap, Island, IslandArea, MountainArea, Mountains,
-    TexelRect,
+    Compress, CompressArea, FACES, Heightmap, Island, IslandArea, Meander, MeanderArea,
+    MountainArea, Mountains, TexelRect,
 };
 
 use super::area::{AreaBrush, AreaWorker};
@@ -88,12 +88,55 @@ impl AreaBrush for Compress {
     }
 }
 
+impl AreaBrush for Meander {
+    type Area = MeanderArea;
+
+    /// `base` was built on the same ground, so its flow of the globe is
+    /// used again.
+    fn grow(area: MeanderArea, ground: &Heightmap, base: Option<&Meander>) -> Meander {
+        Meander::grow(area, ground, base)
+    }
+
+    fn same_settings(a: &MeanderArea, b: &MeanderArea) -> bool {
+        let values = |m: &MeanderArea| (m.strength, m.channel, m.world_km, m.seed, m.limits);
+        values(a) == values(b)
+    }
+
+    fn with_rings(settings: &MeanderArea, rings: &MeanderArea) -> MeanderArea {
+        MeanderArea {
+            rings: rings.rings.clone(),
+            anchor: rings.anchor,
+            ..settings.clone()
+        }
+    }
+
+    /// Puts back the ground under the old area, and bends the rivers.
+    fn lay(
+        &self,
+        work: &mut Heightmap,
+        old: Option<&Meander>,
+        _fresh: bool,
+        ground: &Heightmap,
+    ) -> [Option<TexelRect>; FACES] {
+        let mut rects = [None; FACES];
+        if let Some(old) = old {
+            rects = old.rects(work);
+            for (face, rect, data) in texels_of(ground, rects) {
+                work.store_rect(face, rect, &data);
+            }
+        }
+        joined(rects, work.meander(self, Some(ground)))
+    }
+}
+
 /// The relief of a painted area: the mountains of the Mountains mode, the
-/// island of the Island mode, or the lowered ground of the Compress mode.
+/// island of the Island mode, the lowered ground of the Compress mode, or
+/// the bent rivers of the Meander mode.
 pub enum Relief {
     Mountains(Box<Mountains>),
     Island(Box<Island>),
     Compress(Box<Compress>),
+    Meander(Box<Meander>),
 }
 
 /// The area of a `Relief`, with the settings of its mode.
@@ -102,6 +145,7 @@ pub enum ReliefArea {
     Mountains(MountainArea),
     Island(IslandArea),
     Compress(CompressArea),
+    Meander(MeanderArea),
 }
 
 impl AreaBrush for Relief {
@@ -118,6 +162,13 @@ impl AreaBrush for Relief {
             }
             ReliefArea::Island(area) => Relief::Island(Box::new(Island::new(area, ground))),
             ReliefArea::Compress(area) => Relief::Compress(Box::new(Compress::new(area, ground))),
+            ReliefArea::Meander(area) => {
+                let base = match base {
+                    Some(Relief::Meander(m)) => Some(&**m),
+                    _ => None,
+                };
+                Relief::Meander(Box::new(Meander::grow(area, ground, base)))
+            }
         }
     }
 
@@ -131,6 +182,9 @@ impl AreaBrush for Relief {
             }
             (ReliefArea::Compress(a), ReliefArea::Compress(b)) => {
                 <Compress as AreaBrush>::same_settings(a, b)
+            }
+            (ReliefArea::Meander(a), ReliefArea::Meander(b)) => {
+                <Meander as AreaBrush>::same_settings(a, b)
             }
             _ => false,
         }
@@ -146,6 +200,9 @@ impl AreaBrush for Relief {
             }
             (ReliefArea::Compress(s), ReliefArea::Compress(r)) => {
                 ReliefArea::Compress(<Compress as AreaBrush>::with_rings(s, r))
+            }
+            (ReliefArea::Meander(s), ReliefArea::Meander(r)) => {
+                ReliefArea::Meander(<Meander as AreaBrush>::with_rings(s, r))
             }
             _ => rings.clone(),
         }
@@ -179,6 +236,13 @@ impl AreaBrush for Relief {
                     _ => None,
                 };
                 c.lay(work, old, fresh, ground)
+            }
+            Relief::Meander(m) => {
+                let old = match old {
+                    Some(Relief::Meander(o)) => Some(&**o),
+                    _ => None,
+                };
+                m.lay(work, old, fresh, ground)
             }
         }
     }

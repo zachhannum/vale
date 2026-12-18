@@ -25,11 +25,11 @@ use crate::globe::brush::{
     BASIN_RIVER_CUT, BRANCHING, CHANNEL_HELP, CHANNEL_KM, COMPRESS_CURVE_LIMITS,
     COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, DEPOSITION, EROSION, FLATTEN_RATE,
     FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
-    HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN,
-    OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
-    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
-    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
-    TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
+    HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM,
+    MEANDER_STRENGTH_LIMITS, NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM, RIDGE_HILLS,
+    RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP,
+    SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M,
+    TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::sweep;
@@ -99,6 +99,8 @@ pub const COMPRESS: &str = "Compress";
 pub const COMPRESS_TARGET: &str = "Target";
 pub const COMPRESS_CURVE: &str = "Curve";
 pub const COMPRESS_FEATHER: &str = "Feather";
+/// The name of the meander mode of the brush.
+pub const MEANDER: &str = "Meander";
 /// The name of the coastline mode of the brush, and of its inlets.
 pub const COASTLINE: &str = "Coastline";
 pub const INLETS: &str = "Inlets";
@@ -179,7 +181,7 @@ pub const SNAP_DISTANCE: &str = "Snap distance";
 fn area_buttons(ui: &mut egui::Ui, globe: &mut Globe) {
     let paints = match globe.brush.mode {
         _ if !globe.brushing() => return,
-        Mode::Mountains | Mode::Island | Mode::Compress => &AREA_PAINTS[..2],
+        Mode::Mountains | Mode::Island | Mode::Compress | Mode::Meander => &AREA_PAINTS[..2],
         Mode::Basin => &AREA_PAINTS[..],
         _ => return,
     };
@@ -1604,6 +1606,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::Coastline, COASTLINE),
             (Mode::Erode, "Erode"),
             (Mode::Carve, "Carve"),
+            (Mode::Meander, MEANDER),
             (Mode::Ridge, "Ridge"),
             (Mode::Deposit, "Deposit"),
             (Mode::Weather, "Weather"),
@@ -1793,12 +1796,13 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             | Mode::Mountains
             | Mode::Island
             | Mode::Compress
+            | Mode::Meander
     ) {
         number::slider("Hardness", &mut globe.brush.hardness, 0.0..=1.0).show(ui);
     }
     if !matches!(
         globe.brush.mode,
-        Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress
+        Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress | Mode::Meander
     ) {
         number::slider("Flow", &mut globe.brush.flow, FLOW).show(ui);
     }
@@ -2097,6 +2101,11 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                 .factor(scale)
                 .format(text)
                 .show(ui);
+        } else if brush.mode == Mode::Meander {
+            let strength = &mut brush.meander_strength;
+            number::slider("Strength", strength, MEANDER_STRENGTH_LIMITS)
+                .percent()
+                .show(ui);
         } else if brush.mode == Mode::Plateau {
             let limits = brush.plateau_height_limits();
             number::slider("Height", &mut brush.plateau_height_m, limits)
@@ -2215,7 +2224,12 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     }
     if matches!(
         state.globe.brush.mode,
-        Mode::Seamounts | Mode::Plateau | Mode::Scarp | Mode::Mountains | Mode::Island
+        Mode::Seamounts
+            | Mode::Plateau
+            | Mode::Scarp
+            | Mode::Mountains
+            | Mode::Island
+            | Mode::Meander
     ) {
         seed(ui, state);
     }
@@ -2236,7 +2250,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         seed(ui, state);
     }
     let globe = &mut state.globe;
-    if matches!(globe.brush.mode, Mode::Carve | Mode::Erode) {
+    if matches!(globe.brush.mode, Mode::Carve | Mode::Erode | Mode::Meander) {
         number::stepper("Channel width", &mut globe.brush.channel_km)
             .range(CHANNEL_KM)
             .suffix(" km")

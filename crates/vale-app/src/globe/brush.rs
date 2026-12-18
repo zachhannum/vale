@@ -13,11 +13,12 @@ use vale_terrain::{
     HOTSPOT_SPACING_RANGE, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot, ISLAND_FOLLOW,
     ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM,
     ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS,
-    MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode,
-    MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain,
-    RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
-    SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
-    TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
+    MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, MEANDER_STRENGTH, MEANDER_STRENGTH_RANGE,
+    MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, MeanderArea, Mode, MountainArea,
+    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge,
+    SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE,
+    SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench,
+    TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -131,6 +132,9 @@ pub const COMPRESS_CURVE_LIMITS: std::ops::RangeInclusive<f64> =
     COMPRESS_CURVE_RANGE.0..=COMPRESS_CURVE_RANGE.1;
 pub const COMPRESS_FEATHER_LIMITS: std::ops::RangeInclusive<f64> =
     COMPRESS_FEATHER_KM_RANGE.0..=COMPRESS_FEATHER_KM_RANGE.1;
+/// The limits of the strength of the Meander mode.
+pub const MEANDER_STRENGTH_LIMITS: std::ops::RangeInclusive<f64> =
+    MEANDER_STRENGTH_RANGE.0..=MEANDER_STRENGTH_RANGE.1;
 /// The limits of the height of the plateau mode, in meters.
 pub const PLATEAU_HEIGHT: std::ops::RangeInclusive<f64> = PLATEAU_HEIGHT_RANGE;
 /// The limits of the depth of the trench mode, in meters.
@@ -396,6 +400,8 @@ pub struct BrushSettings {
     pub compress_target_m: f64,
     pub compress_curve: f64,
     pub compress_feather_km: f64,
+    /// How far the bends of the Meander mode grow, from 0 to 1.
+    pub meander_strength: f64,
     /// The height of the top of the plateau mode above the floor when the
     /// plateau forms, in meters.
     pub plateau_height_m: f64,
@@ -541,6 +547,7 @@ impl Default for BrushSettings {
             compress_target_m: COMPRESS_TARGET_M,
             compress_curve: COMPRESS_CURVE,
             compress_feather_km: COMPRESS_FEATHER_KM,
+            meander_strength: MEANDER_STRENGTH,
             plateau_height_m: PLATEAU_HEIGHT_M,
             plateau_age_myr: PLATEAU_AGE_MYR,
             trench_depth_m: 2000.0,
@@ -611,6 +618,7 @@ pub fn needs_height(mode: Mode) -> bool {
             | Mountains
             | Island
             | Compress
+            | Meander
             | Coastline
     )
 }
@@ -630,10 +638,10 @@ impl BrushSettings {
     }
 
     /// The stroke paints a band of an area: a stroke of the Mountains,
-    /// Island, or Compress mode, or of the Basin mode with no river.
+    /// Island, Compress, or Meander mode, or of the Basin mode with no river.
     pub fn paints_area(&self) -> bool {
         match self.mode {
-            Mode::Mountains | Mode::Island | Mode::Compress => true,
+            Mode::Mountains | Mode::Island | Mode::Compress | Mode::Meander => true,
             Mode::Basin => self.area_paint != AreaPaint::River,
             _ => false,
         }
@@ -1094,6 +1102,26 @@ impl BrushSettings {
         }
     }
 
+    /// The settings of the area of the Meander mode. `world_km` is the
+    /// radius of the world.
+    pub fn meander_area(
+        &self,
+        rings: Vec<Vec<V3>>,
+        anchor: V3,
+        world_km: f64,
+        seed: u32,
+    ) -> MeanderArea {
+        MeanderArea {
+            rings,
+            anchor,
+            strength: clamped(self.meander_strength, MEANDER_STRENGTH_LIMITS),
+            channel: self.channel_shape(world_km),
+            world_km,
+            limits: self.limits(),
+            seed,
+        }
+    }
+
     /// The settings of a basin. `world_km` is the radius of the world. The
     /// height is the strength. The channels have the default width.
     pub fn basin_spec(&self, world_km: f64, seed: u32, rain: Rain) -> BasinSpec {
@@ -1383,7 +1411,9 @@ impl Tip<'_> {
                 | Mode::Hotspot
                 | Mode::IslandChain
                 | Mode::Trench => (input / FIXED_FLOW).min(1.0) * self.brush.flow,
-                Mode::Mountains | Mode::Island | Mode::Compress => (input / FIXED_FLOW).min(1.0),
+                Mode::Mountains | Mode::Island | Mode::Compress | Mode::Meander => {
+                    (input / FIXED_FLOW).min(1.0)
+                }
                 // These modes move toward a target, so each stamp does less.
                 Mode::Flatten => flow * self.brush.flatten_rate,
                 Mode::Smooth | Mode::Terrace | Mode::Deposit | Mode::Coastline => flow * 0.3,
@@ -1649,7 +1679,8 @@ fn stamp_cost(plan: &StampPlan) -> usize {
         | Mode::Coastline
         | Mode::Mountains
         | Mode::Island
-        | Mode::Compress => 1,
+        | Mode::Compress
+        | Mode::Meander => 1,
     }
 }
 
@@ -2528,6 +2559,28 @@ mod tests {
             COMPRESS_FEATHER_KM_RANGE.0,
         ];
         assert_eq!(values(&area(&brush)), low);
+    }
+
+    #[test]
+    fn the_meander_area_has_its_settings_in_their_limits() {
+        let mut brush = BrushSettings {
+            mode: Mode::Meander,
+            ..BrushSettings::default()
+        };
+        assert!(!brush.size_is_fixed());
+        assert!(brush.paints_area());
+        assert!(needs_height(Mode::Meander));
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let area = |b: &BrushSettings| b.meander_area(Vec::new(), anchor, 6371.0, 7);
+        let a = area(&brush);
+        assert_eq!(a.strength, MEANDER_STRENGTH);
+        assert_eq!(a.channel, brush.channel_shape(6371.0));
+        assert_eq!((a.anchor, a.world_km, a.seed), (anchor, 6371.0, 7));
+        assert_eq!(a.limits, brush.limits());
+        brush.meander_strength = 2.0;
+        assert_eq!(area(&brush).strength, MEANDER_STRENGTH_RANGE.1);
+        brush.meander_strength = -1.0;
+        assert_eq!(area(&brush).strength, MEANDER_STRENGTH_RANGE.0);
     }
 
     #[test]
