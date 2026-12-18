@@ -862,9 +862,9 @@ mod tests {
             hashes.push(hash);
         }
         let want = [
-            0x7480_4288_cd06_cf57,
-            0xd51b_d2dd_3b6f_3ae1,
-            0xe7c5_6923_49d7_9fac,
+            0xf8dd_bedf_13b6_9d8d,
+            0x062e_d825_9dd0_b66d,
+            0x7e95_bfeb_7446_b8be,
         ];
         assert_eq!(hashes, want);
     }

@@ -53,7 +53,7 @@ Each Erode step routes the water one time, as Routing below gives. The implicit 
 
 #### Routing
 
-Erode and Basin use one routing of the water. A cell with little water is a hillslope cell, and it sends its water to all its lower neighbors (Freeman 1991), with weights from the slope and the contour lengths of Quinn et al. (1991). A cell with the water of a channel sends all its water to one neighbor. The neighbor comes from the facet of the steepest descent (Tarboton 1997), with a seeded draw between the two cells of the facet. Thus each channel cell has one receiver, and the river lines, the fill levels of Deposit, and the inflow of a window use that tree.
+Erode and Basin use one routing of the water. A cell with little water is a hillslope cell, and it sends its water to all its lower neighbors (Freeman 1991), with weights from the slope and the contour lengths of Quinn et al. (1991). A cell with the water of a channel sends all its water to one neighbor. The neighbor comes from the facet of the steepest descent (Tarboton 1997), with a seeded draw between the two cells of the facet. Thus each channel cell has one receiver, and the river lines, the fill levels of Deposit, and the inflow of a window use that tree. The water keeps some of its direction. The routing carries the direction of the water that comes into each cell, and a slope along that direction counts up to 1.8 times as much as the same slope across it.
 
 Pits fill first, so all the water reaches an outlet. For Basin, the outlets are the drawn rivers and the edge of the area. For Erode on a window, they are the edge of the window. On the whole globe, the water drains to the lowest level. The routing works on the cube grid across the edges and the corners of the faces.
 

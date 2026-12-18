@@ -3772,10 +3772,10 @@ mod tests {
             hashes.push(texel_hash(&basin(&map, &line)));
         }
         let want = [
-            0xdeef_40e7_9627_1802,
-            0x9bc7_9152_bc2f_6890,
-            0x225a_406e_983b_0490,
-            0xd0c8_177e_1f73_a040,
+            0x2ddf_46e8_8a5e_595e,
+            0x2dc0_e6d1_55c9_1c16,
+            0xfde5_a4eb_8ac9_9d64,
+            0x02fd_f1d7_b00e_7339,
         ];
         assert_eq!(hashes, want);
     }
