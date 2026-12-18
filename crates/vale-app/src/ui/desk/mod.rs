@@ -162,6 +162,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         frame::draw(ui, state, rects.title_bar)
     });
     modes::draw(&ctx, state, &rects);
+    crate::ui::brush_notice::show(&ctx, state, &mut controls);
     view_control::popover(&ctx, state, &rects);
     menu::draw(&ctx, state, &rects);
     sheets::draw(&ctx, state, &rects);

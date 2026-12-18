@@ -45,6 +45,7 @@ use browser::Dialog;
 
 pub mod atlas;
 pub mod browser;
+pub mod brush_notice;
 pub mod budget;
 pub mod collection_choice;
 pub mod desk;
@@ -722,6 +723,8 @@ pub struct AppState {
     /// A greyscale image import that waits for the answer to the offer to
     /// import it as a heightmap.
     pub height_offer: Option<height_offer::HeightOffer>,
+    /// The brush cell of the open brush notice.
+    pub brush_notice: Option<egui::Rect>,
     /// The collection of the image layer of `image_import`.
     image_collection: Option<collection_choice::CollectionChoice>,
     /// The map that the globe shows, or `None` for the checked collections
@@ -980,6 +983,7 @@ impl AppState {
             import_collection: None,
             import_new_height: false,
             height_offer: None,
+            brush_notice: None,
             image_collection: None,
             globe_map: None,
             checks_before: None,
@@ -1668,14 +1672,14 @@ impl AppState {
         let (layer, image) = (project.image_layer(id)?.clone(), project.image(id)?.clone());
         if self.globe.importing() || self.image_import.is_some() {
             let text = format!("Cannot convert {}: an import runs", layer.name);
-            self.import_note = Some(Note::new(text, true, None));
+            self.note_image(Note::new(text, true, None), Some(id));
             return None;
         }
         let tiles = match self.image_tiles_of(id, (image.width, image.height)) {
             Ok(tiles) => tiles,
             Err(e) => {
                 let text = format!("Cannot convert {}: {e}", layer.name);
-                self.import_note = Some(Note::new(text, true, None));
+                self.note_image(Note::new(text, true, None), Some(id));
                 return None;
             }
         };

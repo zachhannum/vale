@@ -910,6 +910,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     }
     world_form::pad(&ctx, state, &mut controls, &rects);
     crate::ui::height_offer::pad(&ctx, state, &mut controls, &rects);
+    crate::ui::brush_notice::show(&ctx, state, &mut controls);
     raster_form::pad(&ctx, state, &mut controls, &rects);
     crate::ui::export_form::pad(&ctx, state, &mut controls, &rects);
     crate::ui::raster_export_form::pad(&ctx, state, &mut controls, &rects);
@@ -1540,6 +1541,7 @@ fn tool_column(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
 /// the brush in that mode, and a tap while the cell is on or a hold opens the
 /// flyout of the modes of the group.
 fn brush_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, group: ModeGroup) {
+    let image = state.selected_image().is_some();
     let globe = &mut state.globe;
     let current = ModeGroup::of(globe.brush.mode) == group;
     if current {
@@ -1550,8 +1552,9 @@ fn brush_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, 
         state.pad.section = None;
     }
     let (label, icon) = mode_face(mode);
-    // With no raster layer to paint, the tool is Move.
-    let enabled = globe.paintable && (group == ModeGroup::Sculpt || globe.is_height());
+    // With no raster layer to paint, the tool is Move. With an image layer,
+    // a tap shows the notice.
+    let enabled = image || (globe.paintable && (group == ModeGroup::Sculpt || globe.is_height()));
     let active = globe.brushing() && current;
     let name = group.name();
     let key = Flyout::Brush(group);
@@ -1568,7 +1571,12 @@ fn brush_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, 
         enabled,
     );
     state.pad.brush_faces[group.index()] = Some((label, icon));
-    if tapped {
+    if tapped && image {
+        let cell = controls.iter().rev().find(|c| c.name == name);
+        if let Some(cell) = cell.map(|c| c.rect) {
+            crate::ui::brush_notice::open(state, cell);
+        }
+    } else if tapped {
         if active {
             flyouts.toggle(key);
         } else {
@@ -4923,6 +4931,10 @@ fn image_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, 
     });
     ui.add_space(12.0);
     copy_style::open_row(ui, state, controls);
+    let free = !state.globe.importing() && state.image_import.is_none();
+    if widgets::button_row(ui, controls, crate::ui::brush_notice::CONVERT, free).clicked() {
+        state.actions.push(Action::ConvertImageLayer(id));
+    }
     image_note(ui, state, Some(id));
 }
 
