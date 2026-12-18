@@ -341,7 +341,7 @@ impl Meander {
 
     /// The rectangle of each face that holds the texels of the area.
     pub fn rects(&self, map: &Heightmap) -> [Option<TexelRect>; FACES] {
-        self.grid.face_rects(map)
+        self.grid.rects(map)
     }
 
     /// The distance to the edge of the area at the center of each cell of
