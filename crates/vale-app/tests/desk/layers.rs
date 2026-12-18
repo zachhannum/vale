@@ -92,13 +92,13 @@ fn the_add_button_opens_the_menu_of_the_new_layers() {
         NEW_RASTER,
         NEW_IMAGE,
         NEW_GEOJSON,
+        NEW_HEIGHTMAP,
     ] {
         assert!(h.query_by_label(name).is_some(), "{name}");
     }
     let menu = h.state().pad.add_rect.expect("the menu");
     assert!(menu.left() >= left.right(), "beside the panel: {menu:?}");
     crate::screenshot::save(&mut h, "desk-add-menu");
-    // A world with no height layer imports one.
     assert!(h.query_by_label(NEW_HEIGHTMAP).is_some());
 
     let count = h.state().doc.project.layers().len();

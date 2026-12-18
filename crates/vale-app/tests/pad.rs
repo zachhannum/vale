@@ -15337,6 +15337,32 @@ fn the_menu_of_the_new_layers_asks_for_the_file_of_an_image_layer() {
 }
 
 #[test]
+fn the_heightmap_row_adds_a_new_height_layer_in_a_world_with_one() {
+    let path = heightmap_file("pad-new-height.png", 512, 256);
+    for size in BOARDS {
+        let what = format!("{size:?}");
+        let mut h = painted_pad(size);
+        let rasters = h.state().doc.project.rasters().len();
+        assert!(rasters > 0, "{what}");
+        open_panel(&mut h, "Layers");
+        tap(&mut h, ADD_LAYER);
+        scroll_menu_to(&mut h, NEW_HEIGHTMAP);
+        assert!(control(&h, NEW_IMAGE).is_some(), "{what}");
+        tap(&mut h, NEW_HEIGHTMAP);
+        let action = h.state_mut().actions.pop();
+        assert_eq!(action, Some(Action::ImportHeightmapDialog), "{what}");
+        h.state_mut()
+            .run_action(Action::ImportHeightmap(path.clone()));
+        let state = h.state();
+        let project = &state.doc.project;
+        assert_eq!(project.rasters().len(), rasters + 1, "{what}");
+        let new = project.rasters().last().unwrap().id;
+        assert_eq!(state.selected_raster(), Some(new), "{what}");
+        assert_eq!(project.raster_layer(new).unwrap().name, "Height 2");
+    }
+}
+
+#[test]
 fn the_menu_of_the_new_layers_imports_a_geojson_file() {
     for size in BOARDS {
         let what = format!("{size:?}");
@@ -25169,14 +25195,8 @@ fn a_popover_from_the_sheet_stays_in_its_room_on_each_compact_screen() {
         check_controls(&h, &format!("{what}: add layer"));
         // Its rows scroll to the last row, and the drag chooses no row.
         let layers = h.state().doc.project.layers().len();
-        // The last row is Heightmap… in a world with no height layer, and
-        // else GeoJSON….
         let inside = |r: &Rect| menu.contains_rect(*r);
-        let last = |h: &Pad| {
-            let heightmap = control(h, NEW_HEIGHTMAP);
-            let geojson = control(h, NEW_GEOJSON).filter(inside);
-            geojson.filter(|_| heightmap.is_none_or(|r| inside(&r)))
-        };
+        let last = |h: &Pad| control(h, NEW_HEIGHTMAP).filter(inside);
         assert!(last(&h).is_none(), "{what}: the menu fits");
         let (low, high) = (
             menu.center_bottom() - vec2(0.0, 30.0),

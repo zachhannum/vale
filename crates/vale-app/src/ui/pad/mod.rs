@@ -381,12 +381,12 @@ pub const OPACITY: &str = "Layer opacity";
 pub const NEW_RASTER: &str = "Raster…";
 /// The row of the menu of the new layers that adds an image layer from a
 /// file.
-pub const NEW_IMAGE: &str = "Image…";
+pub const NEW_IMAGE: &str = "Color image…";
 /// The row of the menu of the new layers that adds vector layers from a
 /// GeoJSON file.
 pub const NEW_GEOJSON: &str = "GeoJSON…";
-/// The row of the menu of the new layers that makes the height layer from a
-/// heightmap file. It shows only in a world with no height layer.
+/// The row of the menu of the new layers that adds a height layer from a
+/// heightmap file.
 pub const NEW_HEIGHTMAP: &str = "Heightmap…";
 /// The heading of the rows of the menu of the new layers that make an empty
 /// layer.
@@ -4516,15 +4516,9 @@ pub(in crate::ui) fn add_menu_size(state: &AppState, room: f32) -> Vec2 {
         let height = 2.0 * widgets::menu_inset().y + ROW + picker;
         return vec2(PICK_WIDTH, height.min(room.max(ROW * 3.0)));
     }
-    let rows = 4 + NEW_LAYERS.len() + usize::from(imports_height(state));
+    let rows = 5 + NEW_LAYERS.len();
     let height = 2.0 * widgets::menu_inset().y + 2.0 * MENU_HEADING + rows as f32 * panel_row();
     vec2(ADD_WIDTH, height)
-}
-
-/// True if the menu of the new layers has the import of a height layer: a
-/// world with no height layer gets one from an import.
-fn imports_height(state: &AppState) -> bool {
-    !state.doc.project.rasters().iter().any(is_height)
 }
 
 /// The menu of the new layers in `rect`, from `button`. A press outside
@@ -4536,7 +4530,6 @@ pub(in crate::ui) fn add_menu_card(
     rect: Rect,
     button: Rect,
 ) {
-    let import = imports_height(state);
     state.pad.add_rect = Some(rect);
     let pressed = ctx.input(|i| {
         i.pointer
@@ -4569,14 +4562,14 @@ pub(in crate::ui) fn add_menu_card(
             }
             egui::ScrollArea::vertical()
                 .id_salt("pad-add-layer-rows")
-                .show(ui, |ui| add_menu_rows(ui, state, controls, import));
+                .show(ui, |ui| add_menu_rows(ui, state, controls));
         },
     );
 }
 
 /// The rows of the menu of the new layers: the Collection row, the rows of
 /// the new layers, and the rows of the imports.
-fn add_menu_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, import: bool) {
+fn add_menu_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     let choice = state.pad.add_collection.clone();
     if collection_choice::row(ui, state, controls, choice.as_ref()) {
         state.pad.add_picking = true;
@@ -4614,14 +4607,13 @@ fn add_menu_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Control
         state.actions.push(Action::GeoJsonDialog);
         state.pad.add = false;
     }
-    if import {
-        let enabled = !state.globe.busy() && valid;
-        let row = widgets::text_row(ui, controls, NEW_HEIGHTMAP, 0.0, false, enabled);
-        if row.clicked() {
-            state.import_collection = choice.clone();
-            state.actions.push(Action::ImportHeightmapDialog);
-            state.pad.add = false;
-        }
+    let enabled = !state.globe.busy() && valid;
+    let row = widgets::text_row(ui, controls, NEW_HEIGHTMAP, 0.0, false, enabled);
+    if row.clicked() {
+        state.import_collection = choice.clone();
+        state.import_new_height = true;
+        state.actions.push(Action::ImportHeightmapDialog);
+        state.pad.add = false;
     }
 }
 
@@ -4811,6 +4803,7 @@ fn import_row(
 ) {
     let enabled = !state.globe.busy();
     if widgets::text_row(ui, controls, IMPORT_HEIGHTMAP, 0.0, false, enabled).clicked() {
+        state.import_new_height = false;
         state.actions.push(Action::ImportHeightmapDialog);
     }
     let progress = state.globe.import_progress();

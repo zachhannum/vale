@@ -716,6 +716,8 @@ pub struct AppState {
     pub image_import: Option<ImageImport>,
     /// The collection of the layers of the next import.
     pub import_collection: Option<collection_choice::CollectionChoice>,
+    /// The next import of a heightmap makes a new height layer.
+    pub import_new_height: bool,
     /// The collection of the image layer of `image_import`.
     image_collection: Option<collection_choice::CollectionChoice>,
     /// The map that the globe shows, or `None` for the checked collections
@@ -972,6 +974,7 @@ impl AppState {
             import_layer: None,
             image_import: None,
             import_collection: None,
+            import_new_height: false,
             image_collection: None,
             globe_map: None,
             checks_before: None,
@@ -5403,8 +5406,22 @@ impl AppState {
                 // A second import gets its refusal from the globe, and the
                 // first import keeps its layer.
                 let choice = self.import_collection.take();
+                let has_height = self.doc.project.rasters().iter().any(is_height);
+                if std::mem::take(&mut self.import_new_height) && has_height {
+                    let name = self.raster_name(HEIGHT_NAME);
+                    let spec = RasterSpec::height(&name, self.globe.new_face_size());
+                    let source = Source::Path(path);
+                    if self
+                        .add_raster_from_in(spec, source, choice.as_ref())
+                        .is_none()
+                    {
+                        let text = "Cannot import the heightmap: an import runs";
+                        self.import_note = Some(Note::new(text.into(), true, None));
+                    }
+                    return;
+                }
                 if !self.globe.importing() {
-                    let new = !self.doc.project.rasters().iter().any(is_height);
+                    let new = !has_height;
                     let id = self.select_height_in(choice.as_ref());
                     self.import_layer = Some(id);
                     if new {
