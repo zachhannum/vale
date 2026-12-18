@@ -123,10 +123,16 @@ pub fn name_layers(project: &vale_store::Project) {
 
 /// The wgpu configuration of the window. The device gets timestamp queries
 /// if the adapter has them, so that a trace can hold the GPU time of each
-/// pass.
+/// pass. On Windows, the window uses DX12, or GL if no DX12 adapter is
+/// found, unless `WGPU_BACKEND` names the backends. The app does not load
+/// the Vulkan driver there, because some Intel Vulkan drivers crash.
 pub fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     let mut options = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_setup {
+        create.instance_descriptor.backends = window_backends(
+            cfg!(target_os = "windows"),
+            create.instance_descriptor.backends,
+        );
         let base = create.device_descriptor.clone();
         create.device_descriptor = std::sync::Arc::new(move |adapter| {
             let mut descriptor = base(adapter);
@@ -136,6 +142,20 @@ pub fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
         });
     }
     options
+}
+
+/// The backends of the window. `default` is the choice of eframe, which
+/// follows `WGPU_BACKEND`.
+pub fn window_backends(
+    windows: bool,
+    default: eframe::egui_wgpu::wgpu::Backends,
+) -> eframe::egui_wgpu::wgpu::Backends {
+    use eframe::egui_wgpu::wgpu::Backends;
+    if windows && Backends::from_env().is_none() {
+        Backends::DX12 | Backends::GL
+    } else {
+        default
+    }
 }
 
 /// Gives the device of the window to the pass timer, and lets the timer
