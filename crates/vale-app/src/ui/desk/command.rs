@@ -2,6 +2,7 @@
 //! its key.
 
 use eframe::egui::{Key, Modifiers};
+use vale_store::LayerId;
 use vale_terrain::Mode;
 
 use super::{Platform, Theme, docks};
@@ -615,6 +616,9 @@ fn choose(state: &mut AppState, tool: Tool) {
 
 /// True if Delete has something to delete.
 fn can_delete(state: &AppState) -> bool {
+    if layers_focused(state) {
+        return !focused_layers(state).is_empty();
+    }
     match state.workspace {
         Workspace::Globe if state.globe.selecting() => !state.feature_selection.is_empty(),
         Workspace::Globe if state.globe.vertexing() => !state.vertex_selection.is_empty(),
@@ -630,8 +634,36 @@ fn can_delete(state: &AppState) -> bool {
     }
 }
 
+/// True if the layer list of the World workspace has the keyboard focus.
+fn layers_focused(state: &AppState) -> bool {
+    state.workspace == Workspace::Globe && state.pad.cards.focus
+}
+
+/// The layers that Delete deletes in the layer list: the picked layers, or
+/// the selected layer.
+fn focused_layers(state: &AppState) -> Vec<LayerId> {
+    let picked = state.pad.cards.picked();
+    if !picked.is_empty() {
+        return picked;
+    }
+    let selected = state.selected_layer;
+    let selected = selected.and_then(|l| pad::layer_id(state, l));
+    selected.into_iter().collect()
+}
+
 /// Deletes the selection of the active tool.
 fn delete(state: &mut AppState) {
+    if layers_focused(state) {
+        let layers = focused_layers(state);
+        state
+            .pad
+            .cards
+            .lists
+            .values_mut()
+            .for_each(|l| l.clear_for_change());
+        state.remove_layers(&layers);
+        return;
+    }
     match state.workspace {
         Workspace::Globe if state.globe.selecting() => state.delete_selection(),
         Workspace::Globe => state.delete_vertices(),

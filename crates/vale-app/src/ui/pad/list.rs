@@ -6,6 +6,8 @@
 //!   ([`Row::rename`], [`Row::delete`]).
 //! - A hold lifts a row, and the row moves with the finger to a new place
 //!   ([`Spec::reorder`]).
+//! - A right-click on a row with Rename or Delete asks for its menu
+//!   ([`Event::Menu`]).
 //!
 //! A drag that no gesture takes scrolls the list. The caller draws the
 //! content of each row, or uses [`draw`].
@@ -255,6 +257,8 @@ pub enum Event<K> {
     Delete(K),
     /// A button of [`Row::actions`], by name.
     Action(K, &'static str),
+    /// A right-click on a row with Rename or Delete, at this place.
+    Menu(K, egui::Pos2),
     /// The lifted row went from one place to another.
     Move {
         key: K,
@@ -669,6 +673,11 @@ fn rows_live<K>(
             });
         }
         let body = &out.body;
+        if body.secondary_clicked() && (row.rename || row.delete) {
+            state.open = None;
+            let at = body.interact_pointer_pos().unwrap_or(body.rect.center());
+            events.push(Event::Menu(key, at));
+        }
         if follow(ui, state, spec, rows, row, body, width) {
             continue;
         }
@@ -710,7 +719,7 @@ fn place_spring<K: Hash + std::fmt::Debug>(list: egui::Id, key: K) -> egui::Id {
 impl<K> ListState<K> {
     /// Ends each gesture and the selection after a change that can give
     /// the rows new keys.
-    fn clear_for_change(&mut self) {
+    pub fn clear_for_change(&mut self) {
         self.open = None;
         self.mark = None;
         self.lift = None;

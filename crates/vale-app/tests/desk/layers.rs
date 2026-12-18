@@ -9,8 +9,8 @@ use vale_app::ui::pad::collection::{COLLECTION_MENU, NEW_COLLECTION};
 use vale_app::ui::pad::list::DESELECT_ALL;
 use vale_app::ui::pad::manage::MANAGE_COLLECTIONS;
 use vale_app::ui::pad::{
-    ADD_HEIGHT, ADD_LAYER, DELETE_LAYERS, LAYER_NAME, LayerRef, NEW_GEOJSON, NEW_HEIGHTMAP,
-    NEW_IMAGE, NEW_RASTER, Page,
+    ADD_HEIGHT, ADD_LAYER, DELETE_LAYER, DELETE_LAYERS, LAYER_NAME, LayerRef, NEW_GEOJSON,
+    NEW_HEIGHTMAP, NEW_IMAGE, NEW_RASTER, Page, RENAME_LAYER,
 };
 use vale_app::ui::select::{FOCUS_NEW, NO_SELECTION};
 use vale_app::ui::{Action, raster_form};
@@ -30,6 +30,11 @@ fn layer(h: &Desk, name: &str) -> LayerId {
 
 /// A click on the middle of `rect`.
 fn click_at(h: &mut Desk, rect: Rect, modifiers: egui::Modifiers) {
+    press_at(h, rect, modifiers, egui::PointerButton::Primary);
+}
+
+/// A click of `button` on the middle of `rect`.
+fn press_at(h: &mut Desk, rect: Rect, modifiers: egui::Modifiers, button: egui::PointerButton) {
     let pos = rect.center();
     let events = &mut h.input_mut().events;
     events.push(egui::Event::ModifiersChanged(modifiers));
@@ -37,7 +42,7 @@ fn click_at(h: &mut Desk, rect: Rect, modifiers: egui::Modifiers) {
     for pressed in [true, false] {
         events.push(egui::Event::PointerButton {
             pos,
-            button: egui::PointerButton::Primary,
+            button,
             pressed,
             modifiers,
         });
@@ -148,6 +153,148 @@ fn the_collections_button_opens_its_popover() {
     for name in [NEW_COLLECTION, MANAGE_COLLECTIONS] {
         assert!(h.query_by_label(name).is_some(), "{name}");
     }
+}
+
+/// The row of the layer `name`, at the left of its arrow.
+fn row(h: &Desk, name: &str) -> Rect {
+    let arrow = control(h, &format!("Open {name}")).unwrap();
+    Rect::from_center_size(
+        egui::pos2(arrow.left() - 80.0, arrow.center().y),
+        egui::vec2(20.0, 20.0),
+    )
+}
+
+fn has_layer(h: &Desk, name: &str) -> bool {
+    h.state()
+        .doc
+        .project
+        .layers()
+        .iter()
+        .any(|l| l.name == name)
+}
+
+/// A right-click on the row of the layer `name`.
+fn right_click(h: &mut Desk, name: &str) {
+    let rect = row(h, name);
+    press_at(
+        h,
+        rect,
+        egui::Modifiers::NONE,
+        egui::PointerButton::Secondary,
+    );
+}
+
+/// A desk with the Select tool and a project file in `dir`. The file
+/// holds each change, so undo brings back a deleted layer.
+fn saved_desk(dir: &std::path::Path) -> Desk {
+    let mut h = select_desk();
+    let state = h.state_mut();
+    let path = dir.join("w.gpkg");
+    state.session = Some(vale_app::session::Session::open(&path, &mut state.doc).unwrap());
+    state.save_waiting().unwrap();
+    h.run_steps(2);
+    h
+}
+
+/// Saves the last change, and undoes it.
+fn save_and_undo(h: &mut Desk) {
+    h.step();
+    h.state_mut().save_tick(false, std::time::Instant::now());
+    h.state_mut().undo();
+    h.run_steps(2);
+}
+
+fn press_delete(h: &mut Desk) {
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+}
+
+#[test]
+fn a_right_click_on_a_layer_row_opens_its_menu_and_rename_edits_the_name() {
+    let mut h = select_desk();
+    let land = layer(&h, "Land");
+    right_click(&mut h, "Land");
+    let menu = h.state().pad.cards.menu.expect("the menu of the row");
+    assert_eq!(menu.layer, land);
+    assert_eq!(h.state().selected_layer, Some(LayerRef::Vector(land)));
+    for name in [RENAME_LAYER, DELETE_LAYER] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
+    crate::screenshot::save(&mut h, "desk-layer-menu");
+
+    click_label(&mut h, RENAME_LAYER);
+    assert!(h.state().pad.cards.menu.is_none());
+    let list = &h.state().pad.cards.lists[&menu.card];
+    assert_eq!(list.rename, Some((land, "Land".to_owned())));
+    assert!(control(&h, LAYER_NAME).is_some(), "the name field");
+}
+
+#[test]
+fn delete_layer_in_the_menu_is_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = saved_desk(dir.path());
+    let count = h.state().doc.project.layers().len();
+    right_click(&mut h, "Land");
+    click_label(&mut h, DELETE_LAYER);
+    assert!(!has_layer(&h, "Land"));
+    assert_eq!(h.state().doc.project.layers().len(), count - 1);
+    assert!(h.state().pad.cards.menu.is_none());
+    save_and_undo(&mut h);
+    assert!(has_layer(&h, "Land"));
+    assert_eq!(h.state().doc.project.layers().len(), count);
+}
+
+#[test]
+fn a_press_outside_the_menu_of_a_row_closes_it() {
+    let mut h = select_desk();
+    right_click(&mut h, "Land");
+    assert!(h.state().pad.cards.menu.is_some());
+    let rect = row(&h, "Rivers");
+    click_at(&mut h, rect, egui::Modifiers::NONE);
+    assert!(h.state().pad.cards.menu.is_none());
+    assert!(has_layer(&h, "Land"));
+}
+
+#[test]
+fn the_delete_key_deletes_the_selected_layer_while_the_layer_list_has_the_focus() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = saved_desk(dir.path());
+    let count = h.state().doc.project.layers().len();
+    let rect = row(&h, "Land");
+    click_at(&mut h, rect, egui::Modifiers::NONE);
+    assert!(h.state().pad.cards.focus);
+    press_delete(&mut h);
+    assert!(!has_layer(&h, "Land"));
+    assert_eq!(h.state().doc.project.layers().len(), count - 1);
+    // The delete is one undo step.
+    save_and_undo(&mut h);
+    assert!(has_layer(&h, "Land"));
+
+    // A click on the canvas takes the focus from the list.
+    let rivers = layer(&h, "Rivers");
+    h.state_mut().select(Some(LayerRef::Vector(rivers)));
+    let canvas = h.state().desk.rects.unwrap().canvas;
+    let corner = Rect::from_center_size(
+        canvas.right_bottom() - egui::vec2(300.0, 60.0),
+        egui::Vec2::splat(4.0),
+    );
+    click_at(&mut h, corner, egui::Modifiers::NONE);
+    assert!(!h.state().pad.cards.focus);
+    press_delete(&mut h);
+    assert!(has_layer(&h, "Rivers"));
+    assert_eq!(h.state().doc.project.layers().len(), count);
+}
+
+#[test]
+fn the_delete_key_deletes_the_picked_layers() {
+    let mut h = select_desk();
+    for name in ["Land", "Rivers"] {
+        let rect = row(&h, name);
+        click_at(&mut h, rect, egui::Modifiers::COMMAND);
+    }
+    press_delete(&mut h);
+    assert!(!has_layer(&h, "Land"));
+    assert!(!has_layer(&h, "Rivers"));
 }
 
 #[test]
