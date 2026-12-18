@@ -10,6 +10,8 @@ cargo run --release -p vale-app
 
 On the desktop, the window opens in the desktop layout. The title bar holds the world menu and the switch between World and Atlas. The left dock holds the Layers panel, and the right dock holds the panel of the active tool and the tabs Style, Layer, and Attributes. The rail at the left edge of the canvas holds the tools, and the view control at the lower right holds Globe or Flat and the zoom. The steps below name the tool bar of the plain layout, which `--layout plain` opens.
 
+In the Layers panel of the desktop layout, right-click a layer and choose "Rename layer" or "Delete layer". You can also click a layer and press Delete or Backspace to delete it. If you selected rows with Command-click or Ctrl-click, Delete deletes all of them. Undo brings the layers back.
+
 The first time, the window opens on the start screen, which lists your worlds. After that, the window opens on the world of the last run, at its last view. Click "New world…" to make a world, or click the picture of a world to open it. Each world has buttons that rename it, copy it, and delete it. The File menu of the tool bar has the same actions and a list of the recent worlds. "All worlds" in the File menu goes back to the start screen.
 
 A world opens in the globe workspace. A new world has no raster layer. A raster layer holds one value for each place, and a height layer is a raster layer with the unit `m`. A raster layer is a layer in the same draw order as the vector layers, and it has an opacity. The globe shows each visible raster layer as stepped tints, in that order. Each visible height layer can show its rivers, and its hillshade shades the slopes with a light that you set. You can do these things.

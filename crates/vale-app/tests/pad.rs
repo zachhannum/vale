@@ -1898,6 +1898,26 @@ fn swipe_and_delete(h: &mut Pad, name: &str) {
 }
 
 #[test]
+fn a_right_click_on_a_layer_row_opens_no_menu_in_the_ipad_layout() {
+    let mut h = pad(BOARDS[0]);
+    open_layers(&mut h);
+    let pos = control(&h, "Layer Rivers").unwrap().center();
+    let events = &mut h.input_mut().events;
+    events.push(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+    assert!(h.state().pad.cards.menu.is_none());
+    assert!(h.query_by_label(vale_app::ui::pad::RENAME_LAYER).is_none());
+}
+
+#[test]
 fn a_swipe_shows_delete_a_tap_deletes_and_undo_brings_it_back() {
     for size in BOARDS {
         let what = format!("{size:?}");
