@@ -5529,3 +5529,99 @@ pub(crate) fn polygon_flyout<'a>(
         *mode = POLYGON_MODES[i].2;
     }
 }
+
+/// Goes back one step for each press of the back key, which is the back
+/// gesture of Android.
+pub fn back_key(ctx: &egui::Context, state: &mut AppState) {
+    let presses = ctx.input(|i| i.num_presses(egui::Key::BrowserBack));
+    for _ in 0..presses {
+        back(ctx, state);
+    }
+}
+
+/// Closes the topmost open part of the layout, as its close, cancel, or
+/// back button does: the eyedropper, the edit menu or the keypad of a
+/// field, a dialog, a form, a menu, a picker page, a page of a panel, and
+/// then the panel. Returns false if nothing is open.
+pub fn back(ctx: &egui::Context, state: &mut AppState) -> bool {
+    use vale_shell::dock::DockHost;
+    if eyedropper::active(ctx) {
+        eyedropper::cancel(ctx);
+        return true;
+    }
+    if widgets::edit_menu_rect(ctx).is_some() {
+        widgets::close_edit_menu(ctx);
+        return true;
+    }
+    if widgets::keypad_is_open(ctx) {
+        widgets::close_keypad(ctx);
+        return true;
+    }
+    if state.font_dialog.take().is_some() || state.browser.dialog.take().is_some() {
+        return true;
+    }
+    if state.screen == super::Screen::Browser {
+        let form = state.world_form.take().is_some();
+        return form || state.browser.menu.take().is_some();
+    }
+    if state.raster_export_form.take().is_some() {
+        if state.globe.exporting() {
+            state.actions.push(Action::CancelRasterExport);
+        }
+        return true;
+    }
+    if state.export_form.take().is_some() {
+        if state.atlas_export.is_some() {
+            state.actions.push(Action::CancelExport);
+        }
+        return true;
+    }
+    if state.raster_form.take().is_some() {
+        return true;
+    }
+    if let Some(form) = &state.world_form {
+        // A world needs a form that the user cannot close.
+        if !form.required {
+            state.world_form = None;
+        }
+        return true;
+    }
+    let pad = &mut state.pad;
+    let closed = pad.dock_ui.menu.take().is_some()
+        || pad.section.take().is_some()
+        || pad.flyouts.open.take().is_some()
+        || std::mem::take(&mut pad.selectable)
+        || std::mem::take(&mut pad.projections)
+        || std::mem::take(&mut pad.view_menu)
+        || std::mem::take(&mut pad.add_picking)
+        || std::mem::take(&mut pad.add)
+        || std::mem::take(&mut pad.collections_menu)
+        || std::mem::take(&mut pad.panels_menu)
+        || pad.worlds.take().is_some()
+        || std::mem::take(&mut pad.menu);
+    if closed {
+        return true;
+    }
+    if pad.color_page.open.is_some() {
+        color_page::close(state);
+        return true;
+    }
+    if state.region.is_some() && state.workspace == Workspace::Globe {
+        super::region::cancel(state);
+        return true;
+    }
+    state.pad.workspace = state.workspace;
+    let Some(panel) = state
+        .pad
+        .sheet_panel()
+        .filter(|_| !state.pad.dock().collapsed)
+    else {
+        return false;
+    };
+    let mut head = state.head(panel);
+    match head.back {
+        Some(_) => state.back(&mut head),
+        None => state.pad.close(panel),
+    }
+    true
+}

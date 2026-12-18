@@ -109,6 +109,11 @@ pub fn start(ctx: &egui::Context, picker: &str) {
     ctx.request_repaint();
 }
 
+/// Ends the eyedropper with no color.
+pub fn cancel(ctx: &egui::Context) {
+    end(ctx);
+}
+
 /// True while the eyedropper waits for a touch.
 pub fn active(ctx: &egui::Context) -> bool {
     get(ctx).is_some_and(|e| e.picked.is_none())

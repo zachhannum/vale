@@ -41,7 +41,9 @@ use vale_app::ui::raster_form::{self, PRESETS, RasterForm, face_size_name};
 use vale_app::ui::select;
 use vale_app::ui::table::SHOW_IN_TABLE;
 use vale_app::ui::world_form::{CREATE, FormMode, NAME, NEW_WORLD, RADIUS_SLIDER, WorldForm};
-use vale_app::ui::{Action, AppState, FontTarget, Layout, RampApply, Workspace, draw, panels};
+use vale_app::ui::{
+    Action, AppState, FontTarget, Layout, RampApply, Screen, Workspace, draw, panels,
+};
 use vale_app::world::{radius_fraction, three_significant};
 use vale_store::{GeometryKind, Hillshade, LayerKind, RasterDisplay, RasterId, Units, World};
 use vale_terrain::{Elevation, FarSide, Mode, Rain, TrenchMargin, TrenchSide};
@@ -6943,6 +6945,123 @@ fn the_screenshot_of_an_iphone_keeps_the_controls_in_the_safe_area() {
             }
         }
     }
+}
+
+/// The screen of an Android tablet in landscape, in points, and its safe
+/// area: the status bar at the top and the navigation bar at the bottom.
+const ANDROID_TABLET: ((f64, f64), [f32; 4]) = ((1280.0, 800.0), [24.0, 0.0, 48.0, 0.0]);
+
+#[test]
+#[ignore = "gpu"]
+fn the_screenshot_of_an_android_tablet_keeps_the_controls_in_the_safe_area() {
+    let _gpu = one_gpu_test();
+    std::fs::create_dir_all("../../target/app").unwrap();
+    let (size, [top, right, bottom, left]) = ANDROID_TABLET;
+    let mut state = state();
+    state.globe.set_face_size(64);
+    state.add_height();
+    let insets = egui::epaint::MarginF32 {
+        left,
+        right,
+        top,
+        bottom,
+    };
+    let safe = Some(egui::SafeAreaInsets(insets));
+    let (image, state) = headless::ui_png_safe(state, size, 1.0, safe, |_| Ok(())).unwrap();
+    assert_eq!(image.dimensions(), (size.0 as u32, size.1 as u32));
+    image
+        .save("../../target/app/test-pad-android-tablet.png")
+        .unwrap();
+    let (width, height) = (size.0 as f32, size.1 as f32);
+    let controls = &state.pad.controls;
+    assert!(controls.len() >= 7, "{} controls", controls.len());
+    for c in controls {
+        let r = c.rect;
+        assert!(
+            r.top() >= top
+                && r.bottom() <= height - bottom
+                && r.left() >= left
+                && r.right() <= width - right,
+            "{} is {r:?}",
+            c.name
+        );
+    }
+}
+
+/// Presses the back key, which is the back gesture of Android.
+fn press_back(h: &mut Pad) {
+    h.key_press(egui::Key::BrowserBack);
+    h.run_steps(2);
+}
+
+#[test]
+fn the_back_key_closes_the_open_menu_and_then_the_panel() {
+    let mut h = pad(BOARDS[0]);
+    h.state_mut().pad.open(Panel::Brush);
+    h.state_mut().pad.open(Panel::Layers);
+    h.state_mut().pad.panels_menu = true;
+    h.run_steps(2);
+    press_back(&mut h);
+    assert!(!h.state().pad.panels_menu);
+    assert!(h.state().pad.is_open(Panel::Layers));
+    press_back(&mut h);
+    assert!(!h.state().pad.is_open(Panel::Layers));
+    assert!(h.state().pad.is_open(Panel::Brush));
+    press_back(&mut h);
+    assert!(!h.state().pad.is_open(Panel::Brush));
+}
+
+#[test]
+fn the_back_key_goes_back_one_page() {
+    let mut h = pad(BOARDS[0]);
+    let height = h.state().doc.project.rasters()[0].id;
+    let state = h.state_mut();
+    state.pad.open(Panel::Layers);
+    state.pad.layer = Some(LayerRef::Raster(height));
+    state.pad.page = Some(Page::Hillshade);
+    h.run_steps(2);
+    press_back(&mut h);
+    assert_eq!(h.state().pad.page, None);
+    assert_eq!(h.state().pad.layer, Some(LayerRef::Raster(height)));
+    press_back(&mut h);
+    assert_eq!(h.state().pad.layer, None);
+    assert!(h.state().pad.is_open(Panel::Layers));
+}
+
+#[test]
+fn the_back_key_closes_a_form_before_the_panel() {
+    let mut h = pad(BOARDS[0]);
+    h.state_mut().pad.open(Panel::Layers);
+    h.state_mut().world_form = Some(WorldForm::properties(&World::default()));
+    h.run_steps(2);
+    press_back(&mut h);
+    assert!(h.state().world_form.is_none());
+    assert!(h.state().pad.is_open(Panel::Layers));
+}
+
+#[test]
+fn the_back_key_closes_a_form_on_the_start_screen() {
+    let mut h = pad(BOARDS[0]);
+    h.state_mut().screen = Screen::Browser;
+    h.state_mut().world_form = Some(WorldForm::new_world());
+    h.run_steps(2);
+    press_back(&mut h);
+    assert!(h.state().world_form.is_none());
+    assert_eq!(h.state().screen, Screen::Browser);
+    press_back(&mut h);
+    assert_eq!(h.state().screen, Screen::Browser);
+}
+
+#[test]
+fn the_back_key_does_nothing_on_the_bare_workspace() {
+    let mut h = pad(BOARDS[0]);
+    let controls = h.state().pad.controls.len();
+    press_back(&mut h);
+    let state = h.state();
+    assert!(state.pad.dock().panes.is_empty());
+    assert_eq!(state.screen, Screen::Editor);
+    assert_eq!(state.workspace, Workspace::Globe);
+    assert_eq!(state.pad.controls.len(), controls);
 }
 
 /// The screens of iPhone Duo in each pose, and their safe areas: the bands at
