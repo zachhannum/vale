@@ -13,7 +13,7 @@
 //!
 //! The variables set the settings: `HEIGHT` in meters (50), `DENSITY` in km
 //! (40), `EROSION`, `AGE`, `LAKES`, and `RIVER_CUT` from 0 to 1 (0.5, 0.5,
-//! 0, 0.8), and `DEPOSITION`, `BRANCHING`, and `MOMENTUM` from 0 to 1 (0, 0, 0). `UPLIFT`
+//! 0, 0.8), and `DEPOSITION` and `BRANCHING` from 0 to 1 (0, 0). `UPLIFT`
 //! set to 0 turns off
 //! the uplift. `ZOOM` shows the middle
 //! of the band at that many times the scale. `GRADIENT`
@@ -304,7 +304,6 @@ fn main() {
             river_cut: var("RIVER_CUT", 0.8),
             deposition: var("DEPOSITION", 0.0),
             branching: var("BRANCHING", 0.0),
-            momentum: var("MOMENTUM", 0.0),
             uplift: var("UPLIFT", 1.0) > 0.0,
             rain: Rain::default(),
             channel: ChannelShape::new(CHANNEL_WIDTH_KM, FLOODPLAIN_KM, WORLD_KM),

@@ -5023,7 +5023,6 @@ impl Globe {
         self.eroder
             .set_branching(self.world_seed, self.brush.branching);
         self.eroder.set_deposition(self.brush.deposition);
-        self.eroder.set_momentum(self.brush.momentum);
         self.eroder
             .set_channel(self.brush.channel_shape(self.world_km));
         self.eroder
@@ -5109,7 +5108,6 @@ impl Globe {
         self.eroder
             .set_branching(self.world_seed, self.brush.branching);
         self.eroder.set_deposition(self.brush.deposition);
-        self.eroder.set_momentum(self.brush.momentum);
         self.eroder
             .set_channel(self.brush.channel_shape(self.world_km));
         let lift = Lift::Raise(stamps[0].strength);

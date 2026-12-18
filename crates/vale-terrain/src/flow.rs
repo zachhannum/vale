@@ -2035,20 +2035,6 @@ const SPREAD: f64 = 1.1;
 /// cells (Quinn et al. 1991).
 const CONTOUR: [f64; 2] = [0.5, 0.354];
 
-/// How much the water keeps its direction at a momentum of 1: the slope to
-/// a neighbor straight ahead counts `1 + MAX_INERTIA` times, when all the
-/// water that comes in has one direction.
-const MAX_INERTIA: f64 = 1.6;
-
-/// The place in `STEPS` of the opposite step of each step.
-const OPPOSITE: [usize; 8] = [1, 0, 3, 2, 7, 6, 5, 4];
-
-/// The unit direction of each neighbor of `STEPS`.
-fn step_dir(k: usize) -> (f64, f64) {
-    let (x, y) = STEPS[k];
-    (x as f64 / RUNS[k], y as f64 / RUNS[k])
-}
-
 /// The 8 facets of D-infinity: a side neighbor and a diagonal neighbor next
 /// to it, as places in `STEPS`.
 const FACETS: [(usize, usize); 8] = [
@@ -2080,9 +2066,6 @@ pub(crate) struct Link {
 /// hillslope spreads to all lower neighbors (Freeman 1991), with the
 /// contour lengths of Quinn et al. (1991). Water in a channel goes to one
 /// neighbor, in the D-infinity direction of Tarboton (1997).
-///
-/// The water keeps some of its direction: the routing carries the momentum
-/// of the water down to each cell, and a slope along it counts more.
 pub(crate) struct Routing {
     /// The routed cells, each after its receivers: the seeds from the
     /// ends up, then the other cells from the lowest filled level up.
@@ -2109,12 +2092,6 @@ pub(crate) struct Routing {
     heap: BinaryHeap<Low>,
     /// A factor of the channel water of each cell, or empty for 1.
     pub(crate) channel_scale: Vec<f64>,
-    /// The water that comes into each cell times its direction, in the
-    /// steps of the cell.
-    momentum: Vec<(f64, f64)>,
-    /// The inertia of the water, from 0 for water that follows the slope
-    /// only to `MAX_INERTIA`.
-    inertia: f64,
     /// Whether each cell sends all its water to one neighbor, as `drain`
     /// does, and not only the channel cells.
     single: bool,
@@ -2134,8 +2111,6 @@ impl Routing {
             links: Vec::with_capacity(count * 2),
             heap: BinaryHeap::with_capacity(count),
             channel_scale: Vec::new(),
-            momentum: vec![(0.0, 0.0); count],
-            inertia: 0.0,
             single: false,
         }
     }
@@ -2146,37 +2121,6 @@ impl Routing {
     /// the streams of an even slope join.
     pub(crate) fn set_single(&mut self, single: bool) {
         self.single = single;
-    }
-
-    /// Sets how much the water of each later route keeps its direction,
-    /// from 0 for none to 1.
-    pub(crate) fn set_momentum(&mut self, momentum: f64) {
-        let momentum = if momentum.is_nan() { 0.0 } else { momentum };
-        // Temporary A/B switch of the routing.
-        let momentum = if crate::erode::main_routing() {
-            0.0
-        } else {
-            momentum
-        };
-        self.inertia = MAX_INERTIA * momentum.clamp(0.0, 1.0);
-    }
-
-    /// The factor of the slope to neighbor `k` of cell `i`: 1 plus
-    /// `inertia` times the part of the water that comes in along it.
-    fn carry(&self, i: usize, k: usize) -> f64 {
-        let (mx, my) = self.momentum[i];
-        if self.inertia == 0.0 || self.water[i] <= 0.0 {
-            return 1.0;
-        }
-        let (dx, dy) = step_dir(k);
-        1.0 + self.inertia * ((mx * dx + my * dy) / self.water[i]).clamp(-1.0, 1.0)
-    }
-
-    /// The factor of the slope along a D-infinity facet at `angle` from
-    /// side neighbor `s` toward diagonal neighbor `d`.
-    fn carry_facet(&self, i: usize, s: usize, d: usize, angle: f64) -> f64 {
-        let t = angle / FRAC_PI_4;
-        (1.0 - t) * self.carry(i, s) + t * self.carry(i, d)
     }
 
     /// The receivers of a cell. A cell that the flood does not reach has
@@ -2349,7 +2293,6 @@ impl Routing {
         self.water.fill(0.0);
         self.channel.fill(false);
         self.span.fill((0, 0));
-        self.momentum.fill((0.0, 0.0));
         for &i in &self.order {
             self.water[i as usize] = water[i as usize];
         }
@@ -2396,22 +2339,9 @@ impl Routing {
             }
             let count = self.links.len() - first;
             self.span[i] = (first as u32, count as u8);
-            let near = grid.neighbors(i);
             for link in &self.links[first..] {
                 if link.to != OUT {
                     self.water[link.to as usize] += a * link.weight;
-                    // Across a face edge the steps of the two cells turn,
-                    // so the water keeps its direction only where the
-                    // receiver has the cell in the opposite step.
-                    let k = near.iter().position(|&j| j == link.to);
-                    if let Some(k) =
-                        k.filter(|&k| grid.neighbors(link.to as usize)[OPPOSITE[k]] == i as u32)
-                    {
-                        let (dx, dy) = step_dir(k);
-                        let m = &mut self.momentum[link.to as usize];
-                        m.0 += a * link.weight * dx;
-                        m.1 += a * link.weight * dy;
-                    }
                 }
             }
         }
@@ -2451,7 +2381,6 @@ impl Routing {
             } else {
                 (angle, s1.hypot(s2))
             };
-            let slope = slope * self.carry_facet(i, s, d, angle);
             if slope > 0.0 && best.is_none_or(|(b, _)| slope > b) {
                 let pick = if angle / FRAC_PI_4 > unit(grid.key(i), seed) {
                     d
@@ -2471,7 +2400,7 @@ impl Routing {
             if !self.is_below(i, j) {
                 continue;
             }
-            let slope = (e0 - self.filled[j as usize]) / RUNS[k] * self.carry(i, k);
+            let slope = (e0 - self.filled[j as usize]) / RUNS[k];
             if steepest.is_none_or(|(b, _)| slope > b) {
                 steepest = Some((slope, k));
             }
@@ -2484,8 +2413,7 @@ impl Routing {
 
     /// The one receiver of a cell in the single mode and the run to it: the
     /// lower neighbor with the best score, as in `drain`. The score is 1
-    /// plus the drop, times the scatter of the neighbor and the factor of
-    /// the momentum.
+    /// plus the drop, times the scatter of the neighbor.
     fn scattered_receiver(&self, grid: &impl Grid, i: usize) -> (u32, f64) {
         let near = grid.neighbors(i);
         let mut best: Option<(f64, usize)> = None;
@@ -2495,7 +2423,7 @@ impl Routing {
             }
             let drop = self.filled[i] - self.filled[j as usize];
             let slope = 1.0 + if k < 4 { drop } else { drop * FRAC_1_SQRT_2 };
-            let score = slope * (0.75 + 0.5 * grid.scatter(i, k)) * self.carry(i, k);
+            let score = slope * (0.75 + 0.5 * grid.scatter(i, k));
             if best.is_none_or(|(b, _)| score > b) {
                 best = Some((score, k));
             }
@@ -2516,9 +2444,7 @@ impl Routing {
                 continue;
             }
             let (run, contour) = (RUNS[k], CONTOUR[k / 4]);
-            let weight = ((self.filled[i] - self.filled[j as usize]) / run).powf(SPREAD)
-                * contour
-                * self.carry(i, k);
+            let weight = ((self.filled[i] - self.filled[j as usize]) / run).powf(SPREAD) * contour;
             total += weight;
             // Next to a cube corner, one cell can be two neighbors.
             match self.links[first..].iter_mut().find(|l| l.to == j) {
@@ -2630,71 +2556,6 @@ pub(crate) mod tests {
         let water = vec![1.0; count];
         routing.route(&grid, &inside, &seeds, &levels, &water, channel_water, 5);
         (inside, seeds, routing)
-    }
-
-    /// A flat square grid with the given number of cells on a side.
-    struct Square(usize);
-
-    impl Grid for Square {
-        fn neighbors(&self, i: usize) -> [u32; 8] {
-            let n = self.0 as i64;
-            let (x, y) = ((i as i64) % n, (i as i64) / n);
-            STEPS.map(|(dx, dy)| {
-                let (x, y) = (x + dx, y + dy);
-                if x < 0 || y < 0 || x >= n || y >= n {
-                    NONE
-                } else {
-                    (y * n + x) as u32
-                }
-            })
-        }
-
-        fn key(&self, i: usize) -> u32 {
-            i as u32
-        }
-
-        fn solid_angle(&self, _: usize) -> f64 {
-            1.0
-        }
-    }
-
-    /// The number of channel cells in the rows below the turn of a slope
-    /// that send their water to a diagonal neighbor. Above the turn, the
-    /// ground falls along y. Below it, the ground also falls along x.
-    fn diagonal_after_turn(momentum: f64) -> usize {
-        let n = 40;
-        let turn = 20;
-        let grid = Square(n);
-        let levels: Vec<f64> = (0..n * n)
-            .map(|i| {
-                let (x, y) = (i % n, i / n);
-                let across = if y >= turn { 0.3 * x as f64 } else { 0.0 };
-                10_000.0 - 10.0 * y as f64 - 10.0 * across
-            })
-            .collect();
-        let inside = vec![true; n * n];
-        let seeds: Vec<(usize, u32)> = (0..n).map(|x| ((n - 1) * n + x, OUT)).collect();
-        let mut routing = Routing::new(n * n);
-        routing.set_momentum(momentum);
-        routing.route(&grid, &inside, &seeds, &levels, &vec![1.0; n * n], 0.0, 3);
-        (turn * n..(turn + 4) * n)
-            .filter(|&i| i % n > 0 && i % n < n - 1)
-            .filter(|&i| routing.receiver(i).is_some_and(|j| j as usize % n != i % n))
-            .count()
-    }
-
-    #[test]
-    fn with_momentum_the_water_keeps_its_direction_where_the_slope_turns() {
-        let without = diagonal_after_turn(0.0);
-        assert!(without > 0);
-        assert!(diagonal_after_turn(1.0) < without / 2, "{without}");
-    }
-
-    #[test]
-    fn a_momentum_of_0_routes_as_no_momentum() {
-        for momentum in [-1.0, f64::NAN, 0.0] {
-            assert_eq!(diagonal_after_turn(momentum), diagonal_after_turn(0.0));
-        }
     }
 
     #[test]

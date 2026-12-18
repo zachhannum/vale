@@ -45,7 +45,6 @@ Erode uses stream power. A worker repeats a step while you hold the brush, so th
 
 - Branching sets a flow noise that bends the paths of the water. At 0 percent, the water follows the steepest slope. The noise does not change the ground.
 - Deposition sets the part of the excess sediment that a cell keeps, as for Basin. At 0 percent, the default, Erode only lowers the ground.
-- Momentum sets how much the water keeps its direction. At 0 percent, the water follows the slope only.
 - Wind and Rain shadow are settings of the world. See Rain below.
 
 The flow continues below the coast, so a river mouth becomes an inlet and a slope of the sea floor gets canyons.
@@ -54,7 +53,7 @@ Each Erode step routes the water one time, as Routing below gives. The implicit 
 
 #### Routing
 
-Erode and Basin use one routing of the water, in two modes. In Erode, each cell sends all its water to one lower neighbor. The score of a neighbor is its drop times a fixed scatter of the cell and the neighbor. The scatter makes the small gullies of a smooth slope, and it lets the streams of an even slope join. In Basin, a cell with little water is a hillslope cell, and it sends its water to all its lower neighbors (Freeman 1991), with weights from the slope and the contour lengths of Quinn et al. (1991). A cell with the water of a channel sends all its water to one neighbor. The neighbor comes from the facet of the steepest descent (Tarboton 1997), with a seeded draw between the two cells of the facet. Thus each channel cell has one receiver, and the river lines, the fill levels of Deposit, and the inflow of a window use that tree. The water keeps some of its direction. The routing carries the direction of the water that comes into each cell. At a Momentum of 100 percent, a slope along that direction counts 2.6 times as much as the same slope across it.
+Erode and Basin use one routing of the water, in two modes. In Erode, each cell sends all its water to one lower neighbor. The score of a neighbor is its drop times a fixed scatter of the cell and the neighbor. The scatter makes the small gullies of a smooth slope, and it lets the streams of an even slope join. In Basin, a cell with little water is a hillslope cell, and it sends its water to all its lower neighbors (Freeman 1991), with weights from the slope and the contour lengths of Quinn et al. (1991). A cell with the water of a channel sends all its water to one neighbor. The neighbor comes from the facet of the steepest descent (Tarboton 1997), with a seeded draw between the two cells of the facet. Thus each channel cell has one receiver, and the river lines, the fill levels of Deposit, and the inflow of a window use that tree.
 
 Pits fill first, so all the water reaches an outlet. For Basin, the outlets are the drawn rivers and the edge of the area. For Erode on a window, they are the edge of the window. On the whole globe, the water drains to the lowest level. The routing works on the cube grid across the edges and the corners of the faces.
 
@@ -76,7 +75,7 @@ Uplift raises the land and erodes it in the same stroke. Each stamp raises the g
 
 - Uplift takes the place of Strength and sets the rate of the uplift.
 - Erosion sets the rate of the erosion. At 0 percent, the result is that of Raise.
-- Angle, Branching, Momentum, Wind, and Rain shadow work as for Weather and Erode. Uplift has no Deposition, because the deposit buries the new land.
+- Angle, Branching, Wind, and Rain shadow work as for Weather and Erode. Uplift has no Deposition, because the deposit buries the new land.
 
 A slower worker makes other sets of stamps, so two equal strokes can differ in small ways.
 
@@ -160,7 +159,6 @@ Each step of the erosion carries the sediment down the rivers. Where the load of
 - Lakes adds lakes behind dams on the streams.
 - Deposition sets the part of the excess sediment that a cell keeps. At 0 percent, the basin only erodes.
 - Branching works as for Erode. At 0 percent, the basin is the same as with no noise.
-- Momentum works as for Erode. It does not change the rivers, because they have fixed paths.
 - Seed.
 
 Basin has no Hardness, Flow, or Channel width setting. Equal ground, an equal area, and equal settings give the same basin.

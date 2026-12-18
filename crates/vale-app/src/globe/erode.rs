@@ -214,8 +214,6 @@ struct StepSettings {
     branching: (u32, f64),
     /// The deposition of a request with no lift.
     deposition: f64,
-    /// The momentum of a request with no lift or with an uplift.
-    momentum: f64,
 }
 
 /// What a request does to the cells before its steps.
@@ -270,8 +268,6 @@ pub struct Eroder {
     branching: (u32, f64),
     /// The deposition of each later request with no lift.
     deposition: f64,
-    /// The momentum of each later request with no lift or with an uplift.
-    momentum: f64,
 }
 
 /// The number of steps that lower the cells after an uplift.
@@ -322,11 +318,6 @@ fn step(
         _ => 0.0,
     };
     erosion.set_deposition(deposition);
-    let momentum = match lift {
-        Lift::None | Lift::Raise(_) => settings.momentum,
-        _ => 0.0,
-    };
-    erosion.set_momentum(momentum);
     match lift {
         Lift::Raise(uplift) if uplift > 0.0 => {
             erosion.raise(brushes, uplift);
@@ -383,7 +374,6 @@ impl Eroder {
             channel: ChannelShape::default(),
             branching: (0, 0.0),
             deposition: 0.0,
-            momentum: 0.0,
         }
     }
 
@@ -406,12 +396,6 @@ impl Eroder {
     /// uplift.
     pub fn set_deposition(&mut self, deposition: f64) {
         self.deposition = deposition;
-    }
-
-    /// Sets the momentum of each later request with no lift or with an
-    /// uplift.
-    pub fn set_momentum(&mut self, momentum: f64) {
-        self.momentum = momentum;
     }
 
     /// Sets the channels of each later request.
@@ -475,7 +459,6 @@ impl Eroder {
             channel: self.channel,
             branching: self.branching,
             deposition: self.deposition,
-            momentum: self.momentum,
         };
         match &mut self.work {
             Some(work) => {
@@ -954,28 +937,6 @@ mod tests {
             // An uplift has no deposition.
             assert_eq!(run(0.0) != run(0.5), lift == 0.0, "{lift}");
             assert!(run(0.5) == run(0.5), "{lift}");
-        }
-    }
-
-    #[test]
-    fn a_step_with_no_lift_or_an_uplift_has_the_momentum_of_the_eroder() {
-        let map = range();
-        for lift in [0.0, 5000.0] {
-            let run = |momentum: f64| {
-                let mut eroder = Eroder::new(true);
-                eroder.set_momentum(momentum);
-                eroder.begin(global(&map));
-                let lift = if lift > 0.0 {
-                    Lift::Raise(lift)
-                } else {
-                    Lift::None
-                };
-                eroder.request(brush(true), 1.0, lift, Limits::default());
-                let step = wait(&mut eroder);
-                (step.drops().to_vec(), step.rises().to_vec())
-            };
-            assert!(run(0.0) != run(1.0), "{lift}");
-            assert!(run(1.0) == run(1.0), "{lift}");
         }
     }
 }

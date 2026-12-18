@@ -1049,8 +1049,6 @@ pub struct Erosion {
     branching: f64,
     /// The deposition of `step` and `steps`, from 0 for none to 1.
     deposition: f64,
-    /// How much the water keeps its direction, from 0 for none to 1.
-    momentum: f64,
     /// The noise of the flow of each cell, from about -1 to 1. NaN: not
     /// computed.
     route: Vec<f32>,
@@ -1210,7 +1208,6 @@ impl Erosion {
             route_seed: 0,
             branching: 0.0,
             deposition: 0.0,
-            momentum: 0.0,
             route: Vec::new(),
             dry: None,
             elevation,
@@ -1258,13 +1255,6 @@ impl Erosion {
     pub fn set_deposition(&mut self, deposition: f64) {
         let deposition = if deposition.is_nan() { 0.0 } else { deposition };
         self.deposition = deposition.clamp(0.0, 1.0);
-    }
-
-    /// Sets how much the water of each later step keeps its direction, from
-    /// 0 for water that follows the slope only to 1.
-    pub fn set_momentum(&mut self, momentum: f64) {
-        let momentum = if momentum.is_nan() { 0.0 } else { momentum };
-        self.momentum = momentum.clamp(0.0, 1.0);
     }
 
     /// Sets the limits of each later step and of each later call of `raise`.
@@ -1535,7 +1525,6 @@ impl Erosion {
         }
         // With no branching, the seed does not change the flow.
         let seed = if self.routes() { self.route_seed } else { 0 };
-        routing.set_momentum(self.momentum);
         routing.set_single(true);
         routing.route(grid, &inside, &seeds, levels, &water, self.min_area, seed);
     }
@@ -3887,42 +3876,6 @@ mod tests {
         let before = deposit_run(erosion, &[brush], None, 0.0);
         assert!(before.1.is_empty());
         assert!(before == deposit_run(lumpy_window().0, &[brush], Some(0.0), 0.0));
-    }
-
-    #[test]
-    fn with_no_momentum_a_step_is_unchanged() {
-        let global = CoarseHeights::from_fn(48, lumpy);
-        let brushes = global_brushes();
-        let before = deposit_run(Erosion::global(&global, 8192), &brushes, None, 0.0);
-        for momentum in [0.0, -1.0, f64::NAN] {
-            let mut erosion = Erosion::global(&global, 8192);
-            erosion.set_momentum(0.5);
-            erosion.set_momentum(momentum);
-            let after = deposit_run(erosion, &brushes, None, 0.0);
-            assert!(before == after, "{momentum}");
-        }
-        let mut erosion = Erosion::global(&global, 8192);
-        erosion.set_momentum(1.0);
-        assert!(before != deposit_run(erosion, &brushes, None, 0.0));
-    }
-
-    #[test]
-    fn equal_input_gives_equal_steps_with_momentum() {
-        let global = CoarseHeights::from_fn(48, lumpy);
-        let brushes = global_brushes();
-        let run = || {
-            let mut erosion = Erosion::global(&global, 8192);
-            erosion.set_momentum(0.5);
-            erosion.set_deposition(0.5);
-            deposit_run(erosion, &brushes, None, 0.0)
-        };
-        assert!(run() == run());
-        let (mut erosion, brush) = lumpy_window();
-        erosion.set_momentum(0.5);
-        let a = deposit_run(erosion, &[brush], None, 0.0);
-        let (mut erosion, brush) = lumpy_window();
-        erosion.set_momentum(0.5);
-        assert!(a == deposit_run(erosion, &[brush], None, 0.0));
     }
 
     #[test]
