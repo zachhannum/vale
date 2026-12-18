@@ -152,7 +152,10 @@ pub struct Bands {
     colors: Vec<Rgb>,
     /// The name of each band, from the lowest band, or none.
     names: Vec<String>,
-    /// The bands have a sea split: sea level is a stop that stays.
+    /// The values are heights, with a sea level at 0 m.
+    sea: bool,
+    /// The bands have a sea split: the range holds sea level, and sea level
+    /// is a stop that stays.
     split: bool,
 }
 
@@ -197,7 +200,7 @@ impl Bands {
             }
         }
         limits.sort_by(f64::total_cmp);
-        Some(Bands::from_palette(min, max, split, &limits))
+        Some(Bands::from_palette(min, max, sea, &limits))
     }
 
     /// Bands from `min` to `max` with stops at `limits`, in the colors of
@@ -223,7 +226,7 @@ impl Bands {
             }
         }
         kept.sort_by(f64::total_cmp);
-        Some(Bands::from_palette(min, max, split, &kept))
+        Some(Bands::from_palette(min, max, sea, &kept))
     }
 
     /// The bands of a saved copy with a range from `min` to `max`. With
@@ -272,15 +275,18 @@ impl Bands {
             stops,
             colors: colors.to_vec(),
             names: Vec::new(),
+            sea,
             split,
         })
     }
 
     /// The bands with stops at `min`, at each of `limits`, and at `max`. The
-    /// limits ascend, and with `split`, sea level is one of them. Each band
+    /// limits ascend. With `sea` and a range that holds sea level, sea level
+    /// is one of them. Each band
     /// takes its color from the default palette by its index on its side
     /// of sea level.
-    fn from_palette(min: f64, max: f64, split: bool, limits: &[f64]) -> Bands {
+    fn from_palette(min: f64, max: f64, sea: bool, limits: &[f64]) -> Bands {
+        let split = splits(min, max, sea);
         let stops: Vec<Stop> = std::iter::once(min)
             .chain(limits.iter().copied())
             .chain(std::iter::once(max))
@@ -290,18 +296,18 @@ impl Bands {
             })
             .collect();
         let bands = stops.len() - 1;
-        let sea = if split {
+        let below = if split {
             stops.partition_point(|s| s.value < SEA_LEVEL)
         } else {
             0
         };
-        let land = bands - sea;
+        let land = bands - below;
         let colors = (0..bands)
             .map(|i| {
-                if i < sea {
-                    blend(&SEA_PALETTE, (i + 1) as f64 / sea as f64)
+                if i < below {
+                    blend(&SEA_PALETTE, (i + 1) as f64 / below as f64)
                 } else {
-                    blend(&LAND_PALETTE, (i - sea) as f64 / land as f64)
+                    blend(&LAND_PALETTE, (i - below) as f64 / land as f64)
                 }
             })
             .collect();
@@ -311,6 +317,7 @@ impl Bands {
             stops,
             colors,
             names: Vec::new(),
+            sea,
             split,
         }
     }
@@ -826,7 +833,7 @@ impl Bands {
         let all = [&old[..r.start], colors, &old[r.end..]].concat();
         let names = self.padded_names();
         let names = [&names[..r.start], labels, &names[r.end..]].concat();
-        Bands::from_range_parts(self.min, self.max, self.split, &stops, &all)
+        Bands::from_range_parts(self.min, self.max, self.sea, &stops, &all)
             .map(|b| b.with_names(&names))
     }
 
@@ -931,7 +938,7 @@ impl Bands {
                 names[i] = labels[c].clone();
             }
         }
-        Bands::from_range_parts(self.min, self.max, self.split, &self.stops, &all)
+        Bands::from_range_parts(self.min, self.max, self.sea, &self.stops, &all)
             .map(|b| b.with_names(&names))
     }
 
@@ -983,7 +990,7 @@ impl Bands {
                 }
             };
         }
-        Bands::from_range_parts(self.min, self.max, self.split, &stops, &self.colors)
+        Bands::from_range_parts(self.min, self.max, self.sea, &stops, &self.colors)
             .map(|b| b.with_names(&self.names))
     }
 
@@ -1034,7 +1041,7 @@ impl Bands {
         max: f64,
         (first, mut inner): (usize, Vec<(f64, StopLine, usize)>),
     ) -> Option<Bands> {
-        let split = splits(min, max, self.split);
+        let split = splits(min, max, self.sea);
         clean_stops(min, max, split, &mut inner);
         if split && !inner.iter().any(|s| s.0 == SEA_LEVEL) {
             // A full list moves its nearest stop to sea level.
@@ -1063,9 +1070,22 @@ impl Bands {
         let bands: Vec<usize> = std::iter::once(first)
             .chain(inner.iter().map(|s| s.2))
             .collect();
-        let colors: Vec<Rgb> = bands.iter().map(|&b| self.colors[b]).collect();
+        let mut colors: Vec<Rgb> = bands.iter().map(|&b| self.colors[b]).collect();
         let names: Vec<String> = bands.iter().map(|&b| self.name(b).to_owned()).collect();
-        Bands::from_range_parts(min, max, self.split, &stops, &colors).map(|b| b.with_names(&names))
+        if split && !self.split {
+            // The side of sea level that the old range did not have gets
+            // the default palette.
+            let below = stops.partition_point(|s| s.value < SEA_LEVEL);
+            let land = colors.len() - below;
+            for (i, color) in colors.iter_mut().enumerate() {
+                if i < below && self.min >= SEA_LEVEL {
+                    *color = blend(&SEA_PALETTE, (i + 1) as f64 / below as f64);
+                } else if i >= below && self.max <= SEA_LEVEL {
+                    *color = blend(&LAND_PALETTE, (i - below) as f64 / land as f64);
+                }
+            }
+        }
+        Bands::from_range_parts(min, max, self.sea, &stops, &colors).map(|b| b.with_names(&names))
     }
 
     /// The bands of `bands` that are in a part.
@@ -2885,6 +2905,36 @@ mod tests {
         let wide = old.with_range_kept(-11000.0, 9000.0).unwrap();
         assert_eq!(values(&wide)[1..12], values(&old)[1..12]);
         assert_eq!(band_colors(&wide), band_colors(&old));
+    }
+
+    #[test]
+    fn a_range_with_no_sea_keeps_the_sea_level_of_a_height() {
+        let old = Bands::default();
+        type Change = fn(&Bands, f64, f64) -> Option<Bands>;
+        let changes: [Change; 2] = [Bands::with_range_kept, Bands::with_range_stretched];
+        for change in changes {
+            // Land only, then sea below 0 m again.
+            let land = change(&old, 0.0, 3000.0).unwrap();
+            assert_eq!(land.sea(), None);
+            let back = change(&land, -1000.0, 3000.0).unwrap();
+            let sea = back.sea().unwrap();
+            assert_eq!(back.stops()[sea].value, SEA_LEVEL);
+            // The bands below sea level are new, and they have sea colors.
+            assert!(back.colors()[..sea].iter().all(|&c| is_blue(c)));
+            assert_eq!(
+                back.colors()[sea..],
+                land.colors()[land.colors().len() - (back.colors().len() - sea)..]
+            );
+            // Sea only, then land above 0 m again.
+            let deep = change(&old, -6000.0, -200.0).unwrap();
+            assert_eq!(deep.sea(), None);
+            let back = change(&deep, -6000.0, 3000.0).unwrap();
+            let sea = back.sea().unwrap();
+            assert!(back.colors()[sea..].iter().all(|&c| !is_blue(c)));
+            // A range that is not of heights gets no sea level.
+            let rain = Bands::with_range(0.0, 3000.0, false).unwrap();
+            assert_eq!(change(&rain, -1000.0, 3000.0).unwrap().sea(), None);
+        }
     }
 
     #[test]
