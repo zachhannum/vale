@@ -26350,3 +26350,36 @@ fn the_export_forms_on_the_outer_screen_of_iphone_duo_keep_out_of_the_camera() {
         check_duo_controls(&h, safe, Some(camera), &format!("{pose} export"));
     }
 }
+
+/// The steps of a crash: a layer of flat land at 0 m gets sea below it
+/// again, and the Lower brush makes a hole of sea that the whole world
+/// drains to.
+#[test]
+#[ignore = "gpu"]
+fn a_plain_at_sea_level_that_drains_to_one_hole_paints() {
+    let mut state = state();
+    state.globe.set_face_size(2048);
+    state.add_height();
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state, (1194.0, 834.0), 1.0, setup);
+    h.set_render_every_step(true);
+    h.run_steps(3);
+    let id = h.state().doc.project.rasters()[0].id;
+    let keep = vale_terrain::RangeMode::Keep;
+    for (min, max) in [(0.0, 3000.0), (-1000.0, 3000.0)] {
+        let range = vale_terrain::Elevation::new(min, max).unwrap();
+        h.state_mut().set_raster_range(id, range, keep).unwrap();
+        settle(&mut h);
+    }
+    h.state_mut().globe.tool = Tool::Brush;
+    h.state_mut().globe.brush.mode = Mode::Lower;
+    h.run_steps(2);
+    let c = h.state().globe.rect.center();
+    drag(&mut h, c - vec2(60.0, 0.0), c + vec2(60.0, 0.0), Some(1.0));
+    settle(&mut h);
+    h.state_mut().select(None);
+    settle(&mut h);
+    h.state_mut().select(Some(LayerRef::Raster(id)));
+    settle(&mut h);
+    assert!(h.state().globe.map.bands.sea().is_some());
+}

@@ -307,6 +307,63 @@ fn reach(curve: &ChannelCurve, world_km: f64) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// The most curves of one set of lines. The lines and the straight lines
+/// of a slot share one GPU buffer, and two sets of this size fit in the
+/// 128 MiB of the default binding limit of wgpu.
+pub(crate) const MAX_CURVES: usize = 800_000;
+/// The most bin items of one set of lines, for the same buffer limit.
+pub(crate) const MAX_ITEMS: usize = 12_000_000;
+
+/// The curves with the largest drained areas, and their bin items, within
+/// `max_curves` curves and `max_items` items. The curves keep their order. A large area
+/// with no slope, for example a plain at sea level, can drain to a few
+/// outlets and give more curves and items than the GPU takes.
+fn largest_curves(
+    curves: Vec<ChannelCurve>,
+    pairs: Vec<(usize, u32)>,
+    max_curves: usize,
+    max_items: usize,
+) -> (Vec<ChannelCurve>, Vec<(usize, u32)>) {
+    let mut items = vec![0usize; curves.len()];
+    for &(_, k) in &pairs {
+        items[k as usize] += 1;
+    }
+    let area = |k: usize| curves[k].areas.into_iter().fold(0.0, f64::max);
+    let mut order: Vec<usize> = (0..curves.len()).collect();
+    order.sort_by(|&a, &b| area(b).total_cmp(&area(a)));
+    let mut keep = vec![false; curves.len()];
+    let (mut kept, mut total) = (0, 0);
+    for k in order {
+        if kept == max_curves {
+            break;
+        }
+        if total + items[k] <= max_items {
+            keep[k] = true;
+            kept += 1;
+            total += items[k];
+        }
+    }
+    let mut new = vec![u32::MAX; curves.len()];
+    let mut next = 0;
+    for (k, slot) in new.iter_mut().enumerate() {
+        if keep[k] {
+            *slot = next;
+            next += 1;
+        }
+    }
+    let pairs = pairs
+        .into_iter()
+        .filter(|&(_, k)| keep[k as usize])
+        .map(|(bin, k)| (bin, new[k as usize]))
+        .collect();
+    let curves = curves
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(curve, keep)| keep.then_some(curve))
+        .collect();
+    (curves, pairs)
+}
+
 /// A bin along one axis covers at least this part of the angle that the
 /// same bin covers at the center of a face.
 pub(crate) const SMALLEST_STEP: f64 = 0.62;
@@ -420,13 +477,16 @@ impl ChannelLines {
     }
 
     fn from_pairs(
-        curves: Vec<ChannelCurve>,
+        mut curves: Vec<ChannelCurve>,
         mut pairs: Vec<(usize, u32)>,
         count: usize,
         bins: Bins,
     ) -> ChannelLines {
         pairs.sort_unstable();
         pairs.dedup();
+        if curves.len() > MAX_CURVES || pairs.len() > MAX_ITEMS {
+            (curves, pairs) = largest_curves(curves, pairs, MAX_CURVES, MAX_ITEMS);
+        }
         let mut starts = vec![0u32; count + 1];
         for &(bin, _) in &pairs {
             starts[bin + 1] += 1;
@@ -695,6 +755,32 @@ mod tests {
         };
         assert_eq!(lowered(&flat), 40000.0);
         assert_eq!(lowered(&steep), old);
+    }
+
+    #[test]
+    fn a_cap_keeps_the_curves_of_the_largest_areas_in_their_order() {
+        let curve = |area: f64| ChannelCurve {
+            points: [lonlat_to_dir(0.0, 0.0); 3],
+            levels: [0.0; 3],
+            areas: [area; 3],
+            plains: [0.0; 3],
+        };
+        let curves = vec![curve(1.0), curve(5.0), curve(3.0), curve(4.0)];
+        // Curve 1 is in 3 bins, the others in 1 bin each.
+        let pairs = vec![(0, 0), (0, 1), (1, 1), (2, 1), (1, 2), (2, 3)];
+        let (kept, items) = largest_curves(curves.clone(), pairs.clone(), 2, 10);
+        assert_eq!(
+            kept.iter().map(|c| c.areas[0]).collect::<Vec<_>>(),
+            [5.0, 4.0]
+        );
+        assert_eq!(items, [(0, 0), (1, 0), (2, 0), (2, 1)]);
+        // Curve 1 does not fit 2 items, so the next largest curves go in.
+        let (kept, items) = largest_curves(curves, pairs, 4, 2);
+        assert_eq!(
+            kept.iter().map(|c| c.areas[0]).collect::<Vec<_>>(),
+            [3.0, 4.0]
+        );
+        assert_eq!(items, [(1, 0), (2, 1)]);
     }
 
     #[test]

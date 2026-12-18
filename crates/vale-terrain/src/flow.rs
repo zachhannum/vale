@@ -3003,6 +3003,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_lines_of_a_plain_at_sea_level_fit_the_gpu_buffers() {
+        // A world of flat land at 0 m that drains to one hole of sea.
+        let m = FLOW_SIZE;
+        let range = Elevation::new(-1000.0, 3000.0).unwrap();
+        let hole = lonlat_to_dir(0.0, 0.0);
+        let mut heights = CoarseHeights::from_fn(m, |d| {
+            range.level(if angle(d, hole) < 0.05 { -800.0 } else { 0.0 })
+        });
+        heights.elevation = range;
+        let channels = channel_map(&heights, WORLD_KM);
+        let (lines, straight) = (
+            channels.lines().to_gpu(),
+            channels.straight_lines().to_gpu(),
+        );
+        let limit = 128 << 20;
+        let curves = 4 * (lines.curves.len() + straight.curves.len());
+        assert!(curves <= limit, "{curves}");
+        let index = 4 * (lines.index.len() + straight.index.len() + (1 << 21));
+        assert!(index <= limit, "{index}");
+    }
+
+    #[test]
     fn a_range_with_no_land_has_no_rivers() {
         let m = 32;
         for (min, max) in [(-6000.0, 0.0), (-6000.0, -200.0)] {
