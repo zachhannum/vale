@@ -454,6 +454,26 @@ fn an_import_maps_the_levels_to_the_range_of_the_layer() {
     let meters = |lat: f64| range.meters(map.sample(lonlat_dir(0.0, lat)));
     assert_eq!(meters(80.0), -11000.0);
     assert_eq!(meters(-80.0), 9000.0);
+    let raster = state.doc.project.raster(id).unwrap();
+    assert!(!raster.smoothing.on);
+}
+
+#[test]
+fn the_height_layer_of_a_new_world_shows_its_full_detail() {
+    let mut state = state();
+    let id = state.add_height();
+    let smoothing = state.doc.project.raster(id).unwrap().smoothing;
+    assert_eq!(smoothing, vale_store::Smoothing::default());
+    assert!(!smoothing.on);
+    // The switch turns the smoothing on with the default sizes.
+    assert!(state.set_raster_smoothing(id, true));
+    let on = vale_store::Smoothing {
+        on: true,
+        feature_size: vale_store::Smoothing::FEATURE_SIZE_DEFAULT,
+        sea_feature_size: vale_store::Smoothing::FEATURE_SIZE_DEFAULT,
+        blend_depth: vale_store::Smoothing::BLEND_DEPTH_DEFAULT,
+    };
+    assert_eq!(state.doc.project.raster(id).unwrap().smoothing, on);
 }
 
 /// The direction of a longitude and a latitude in degrees.

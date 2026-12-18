@@ -587,6 +587,7 @@ mod tests {
 
     fn stop(c: V3, radius: f64) -> Arc<StopTargets> {
         let smoothing = Smoothing {
+            on: true,
             feature_size: 2.0,
             ..Smoothing::default()
         };
@@ -706,6 +707,7 @@ mod tests {
     /// levels of the field, and each hit.
     fn rough_hits(lat: f64, level: f64) -> (Arc<StopTargets>, Lod, Vec<V3>) {
         let smoothing = Smoothing {
+            on: true,
             feature_size: 0.0,
             sea_feature_size: 8.0,
             ..Smoothing::default()

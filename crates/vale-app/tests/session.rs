@@ -1600,12 +1600,12 @@ fn each_raster_layer_keeps_its_own_smoothing() {
         face_size: 128,
     };
     let rain = state.add_raster(rain).unwrap();
-    assert!(state.set_raster_smoothing(height, false));
+    assert!(state.set_raster_smoothing(height, true));
     assert!(state.set_raster_sea_feature_size(height, 6.0));
     assert!(state.set_raster_blend_depth(height, 500.0));
     assert!(state.set_raster_feature_size(rain, 5.0));
-    let off = Smoothing {
-        on: false,
+    let on = Smoothing {
+        on: true,
         sea_feature_size: 6.0,
         blend_depth: 500.0,
         ..Smoothing::default()
@@ -1616,7 +1616,7 @@ fn each_raster_layer_keeps_its_own_smoothing() {
     };
     let smoothing = |project: &Project, id| project.raster(id).unwrap().smoothing;
     let check = |project: &Project, step: &str| {
-        assert_eq!(smoothing(project, height), off, "{step}");
+        assert_eq!(smoothing(project, height), on, "{step}");
         assert_eq!(smoothing(project, rain), five, "{step}");
     };
 

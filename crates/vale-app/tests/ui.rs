@@ -2221,6 +2221,8 @@ fn the_desktop_form_makes_a_raster_layer_from_an_image_file() {
     assert!(state.raster_form.is_none());
     let raster = state.doc.project.rasters().last().unwrap();
     assert_eq!(state.doc.project.rasters().len(), rasters + 1);
+    // An imported heightmap shows its full detail.
+    assert!(!raster.smoothing.on);
     let map = state.globe.raster_map(raster.id).unwrap();
     let mut texels = Vec::new();
     for face in 0..FACES {
@@ -3572,6 +3574,7 @@ fn the_desktop_style_section_has_the_land_and_the_sea_floor_sizes() {
     let height = h.state_mut().add_raster(RasterSpec::height("Height", 64));
     let height = height.unwrap();
     h.state_mut().select(Some(LayerRef::Raster(height)));
+    assert!(h.state_mut().set_raster_smoothing(height, true));
     h.state_mut().globe.preview.panel = true;
     h.run_steps(3);
     use egui::accesskit::Role;
@@ -3598,6 +3601,7 @@ fn the_desktop_style_section_has_the_land_and_the_sea_floor_sizes() {
     };
     let rain = h.state_mut().add_raster(rain).unwrap();
     h.state_mut().select(Some(LayerRef::Raster(rain)));
+    assert!(h.state_mut().set_raster_smoothing(rain, true));
     h.run_steps(3);
     assert!(control(&h, FEATURE_SIZE));
     for name in [LAND_SIZE, SEA_SIZE, BLEND_DEPTH] {
