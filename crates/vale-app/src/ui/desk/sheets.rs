@@ -41,6 +41,9 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
     world_form::sheet(ctx, state, &mut controls, screen, |width, height| {
         place(rects, width, height)
     });
+    crate::ui::height_offer::sheet(ctx, state, &mut controls, screen, |width, height| {
+        place(rects, width, height)
+    });
     export_form::sheet(ctx, state, &mut controls, screen, false, 0.0, |body| {
         let rect = place(rects, export_form::WIDTH, ROW + body);
         (rect, theme::CARD_RADIUS.into())

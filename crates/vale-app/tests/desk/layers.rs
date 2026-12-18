@@ -246,6 +246,29 @@ fn a_color_row_of_the_page_of_a_layer_opens_the_color_picker() {
 }
 
 #[test]
+fn a_greyscale_image_from_color_image_offers_the_import_as_a_heightmap() {
+    use vale_app::ui::height_offer::{AS_HEIGHTMAP, AS_IMAGE};
+    let dir = tempfile::tempdir().unwrap();
+    let grey = crate::images::solid(64, 32, [100, 100, 100]);
+    let png = crate::images::write_png(&dir.path().join("relief.png"), &grey);
+    for heightmap in [true, false] {
+        let mut h = desk();
+        let rasters = h.state().doc.project.rasters().len();
+        h.state_mut()
+            .run_action(Action::ImportImageLayer(png.clone()));
+        h.run_steps(2);
+        assert!(h.query_by_label(AS_HEIGHTMAP).is_some());
+        crate::screenshot::save(&mut h, "desk-height-offer");
+        click_label(&mut h, if heightmap { AS_HEIGHTMAP } else { AS_IMAGE });
+        h.run_steps(2);
+        assert!(h.query_by_label(AS_HEIGHTMAP).is_none());
+        let project = &h.state().doc.project;
+        assert_eq!(project.images().len(), usize::from(!heightmap));
+        assert_eq!(project.rasters().len(), rasters + usize::from(heightmap));
+    }
+}
+
+#[test]
 fn the_page_of_an_image_layer_shows_its_body_one_time() {
     let dir = tempfile::tempdir().unwrap();
     let picture = crate::images::half_red(64, 32);

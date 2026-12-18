@@ -2431,6 +2431,7 @@ fn the_conversion_of_an_image_layer_to_a_height_layer_is_one_undo_step() {
     let grey = images::solid(512, 256, [100, 100, 100]);
     let file = images::write_png(&dir.path().join("plates.png"), &grey);
     state.run_action(vale_app::ui::Action::ImportImageLayer(file));
+    state.answer_height_offer(false);
     let id = state.doc.project.images()[0].id;
     let image_layer = state.doc.project.image_layer(id).unwrap().id;
     let index = |state: &AppState, layer| {
@@ -2464,6 +2465,30 @@ fn the_conversion_of_an_image_layer_to_a_height_layer_is_one_undo_step() {
     state.redo();
     assert!(state.doc.project.images().is_empty());
     assert_eq!(state.doc.project.rasters()[0].id, raster);
+}
+
+#[test]
+fn a_greyscale_psd_file_imports_as_a_heightmap_from_the_tiles_of_its_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let mut state = AppState::new(Document::empty()).unwrap();
+    state.headless = true;
+    state.session = Some(Session::open(&path, &mut state.doc).unwrap());
+    let grey = images::solid(512, 256, [100, 100, 100]);
+    let file = images::write_psd(&dir.path().join("relief.psd"), &grey);
+    state.run_action(vale_app::ui::Action::ImportImageLayer(file));
+    assert!(state.height_offer.is_some());
+    state.answer_height_offer(true);
+    assert!(state.doc.project.images().is_empty());
+    let raster = state.doc.project.rasters()[0].id;
+    let map = state.globe.raster_map(raster).unwrap();
+    assert_eq!(map.get(0, 3, 3), 100 * 257);
+    // The next frame saves the import. It is one undo step, and the image
+    // has no step.
+    state.save_tick(false, std::time::Instant::now());
+    state.undo();
+    assert!(state.doc.project.rasters().is_empty());
+    assert!(state.doc.project.images().is_empty() && !state.can_undo());
 }
 
 #[test]

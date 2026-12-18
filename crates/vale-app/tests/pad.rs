@@ -15491,6 +15491,54 @@ fn an_image_layer_comes_from_a_png_a_tiff_or_a_psd_with_alpha() {
 }
 
 #[test]
+fn a_greyscale_image_from_color_image_offers_the_import_as_a_heightmap() {
+    use vale_app::ui::height_offer::{AS_HEIGHTMAP, AS_IMAGE};
+    let dir = tempfile::tempdir().unwrap();
+    let grey = images::solid(512, 256, [100, 100, 100]);
+    let file = images::write_png(&dir.path().join("relief.png"), &grey);
+    for (size, heightmap) in [(BOARDS[0], true), (BOARDS[0], false), (BOARDS[3], true)] {
+        let what = format!("{size:?} {heightmap}");
+        let mut h = empty_pad(size);
+        open_panel(&mut h, "Layers");
+        h.state_mut()
+            .run_action(Action::ImportImageLayer(file.clone()));
+        h.run_steps(2);
+        assert!(h.state().doc.project.images().is_empty(), "{what}");
+        assert!(h.query_by_label(AS_HEIGHTMAP).is_some(), "{what}");
+        assert!(
+            h.query_by_label_contains("relief.png is greyscale")
+                .is_some()
+        );
+        // The buttons take a finger.
+        let button = control(&h, AS_HEIGHTMAP).unwrap();
+        assert!(button.height() >= 44.0, "{what}: {button:?}");
+        screenshot::save(&mut h, &format!("pad-height-offer-{}", size.0));
+        tap(&mut h, if heightmap { AS_HEIGHTMAP } else { AS_IMAGE });
+        h.run_steps(2);
+        assert!(h.state().height_offer.is_none(), "{what}");
+        assert!(h.query_by_label(AS_HEIGHTMAP).is_none(), "{what}");
+        let project = &h.state().doc.project;
+        if heightmap {
+            assert!(project.images().is_empty(), "{what}");
+            let raster = project.rasters()[0].id;
+            assert_eq!(h.state().selected_raster(), Some(raster), "{what}");
+            let map = h.state().globe.raster_map(raster).unwrap();
+            assert_eq!(map.get(0, 3, 3), 100 * 257, "{what}");
+        } else {
+            assert_eq!(project.images().len(), 1, "{what}");
+            assert!(project.rasters().iter().all(|r| r.unit != "m"), "{what}");
+        }
+    }
+    // A color image gives no offer.
+    let mut h = empty_pad(BOARDS[0]);
+    let file = images::write_png(&dir.path().join("plates.png"), &images::half_red(64, 32));
+    h.state_mut().run_action(Action::ImportImageLayer(file));
+    h.run_steps(2);
+    assert!(h.query_by_label(AS_HEIGHTMAP).is_none());
+    assert_eq!(h.state().doc.project.images().len(), 1);
+}
+
+#[test]
 fn the_panel_of_an_image_layer_works_with_a_finger() {
     use vale_store::BlendMode;
     let dir = tempfile::tempdir().unwrap();

@@ -60,6 +60,7 @@ pub mod frame_masks;
 pub mod frame_tiles;
 pub mod globe;
 pub mod gradient;
+pub mod height_offer;
 pub mod inspector;
 pub mod map_on_globe;
 pub mod map_texture;
@@ -718,6 +719,9 @@ pub struct AppState {
     pub import_collection: Option<collection_choice::CollectionChoice>,
     /// The next import of a heightmap makes a new height layer.
     pub import_new_height: bool,
+    /// A greyscale image import that waits for the answer to the offer to
+    /// import it as a heightmap.
+    pub height_offer: Option<height_offer::HeightOffer>,
     /// The collection of the image layer of `image_import`.
     image_collection: Option<collection_choice::CollectionChoice>,
     /// The map that the globe shows, or `None` for the checked collections
@@ -975,6 +979,7 @@ impl AppState {
             image_import: None,
             import_collection: None,
             import_new_height: false,
+            height_offer: None,
             image_collection: None,
             globe_map: None,
             checks_before: None,
@@ -1631,14 +1636,15 @@ impl AppState {
         Some(id)
     }
 
-    /// The PNG tiles of the full size of an image: the column, the row, and
-    /// the PNG of each tile.
-    fn full_image_tiles(&self, id: ImageId) -> Result<Vec<(u32, u32, Vec<u8>)>, StoreError> {
-        let Some(image) = self.doc.project.image(id) else {
-            return Ok(Vec::new());
-        };
+    /// The PNG tiles of the full size of an image of `(width, height)`
+    /// pixels: the column, the row, and the PNG of each tile.
+    fn image_tiles_of(
+        &self,
+        id: ImageId,
+        (width, height): (u32, u32),
+    ) -> Result<Vec<(u32, u32, Vec<u8>)>, StoreError> {
         let size = vale_store::IMAGE_TILE_SIZE;
-        let (columns, rows) = (image.width.div_ceil(size), image.height.div_ceil(size));
+        let (columns, rows) = (width.div_ceil(size), height.div_ceil(size));
         let mut tiles = Vec::new();
         for row in 0..rows {
             for column in 0..columns {
@@ -1665,7 +1671,7 @@ impl AppState {
             self.import_note = Some(Note::new(text, true, None));
             return None;
         }
-        let tiles = match self.full_image_tiles(id) {
+        let tiles = match self.image_tiles_of(id, (image.width, image.height)) {
             Ok(tiles) => tiles,
             Err(e) => {
                 let text = format!("Cannot convert {}: {e}", layer.name);
@@ -4567,9 +4573,14 @@ impl AppState {
     /// Starts the import of a new image layer from a PNG, TIFF, or PSD
     /// file. One such import runs at a time.
     pub fn start_image_import(&mut self, path: PathBuf) {
-        if let Some(job) = &self.image_import {
+        let running = self.image_import.as_ref().map(|job| job.name.clone());
+        let waiting = self
+            .height_offer
+            .as_ref()
+            .map(|offer| offer.info.name.clone());
+        if let Some(other) = running.or(waiting) {
             let name = file_name(&path);
-            let text = format!("Cannot import {name}: {} is still importing", job.name);
+            let text = format!("Cannot import {name}: {other} is still importing");
             self.note_image(Note::new(text, true, None), None);
             return;
         }
@@ -4619,8 +4630,17 @@ impl AppState {
                     }
                 }
                 ImportStep::Done(info) => {
-                    self.image_import = None;
-                    self.add_image_layer(id, &info);
+                    let job = self.image_import.take().expect("the import");
+                    if info.grey {
+                        self.height_offer = Some(height_offer::HeightOffer {
+                            id,
+                            info,
+                            path: job.path,
+                            collection: self.image_collection.take(),
+                        });
+                    } else {
+                        self.add_image_layer(id, &info);
+                    }
                 }
                 ImportStep::Failed(text) => {
                     self.image_import = None;
@@ -5852,6 +5872,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         }
     });
     world_form::window(
+        ui.ctx(),
+        state,
+        ui.ctx().content_rect().top() + browser::PLAIN_TOP,
+    );
+    height_offer::window(
         ui.ctx(),
         state,
         ui.ctx().content_rect().top() + browser::PLAIN_TOP,
