@@ -4002,6 +4002,26 @@ fn the_brush_panel_has_the_branching_of_the_erode_and_uplift_modes() {
 }
 
 #[test]
+fn the_brush_panel_has_the_momentum_of_the_erode_uplift_and_basin_modes() {
+    for mode in ["Raise", "Erode", "Uplift", "Basin", "Range", "Margin"] {
+        let mut h = harness();
+        h.state_mut().globe.tool = Tool::Brush;
+        h.run_steps(2);
+        h.get_by_label(mode).click();
+        h.run_steps(2);
+        let shown = matches!(mode, "Erode" | "Uplift" | "Basin");
+        let found = h.query_all_by_label("Momentum").next().is_some();
+        assert_eq!(found, shown, "{mode}");
+        if shown {
+            assert_eq!(h.state().globe.brush.momentum, 0.5, "{mode}");
+            set_slider(&mut h, "Momentum", 0.2);
+            let brush = &h.state().globe.brush;
+            assert!((brush.momentum - 0.2).abs() < 1e-9, "{mode}");
+        }
+    }
+}
+
+#[test]
 fn the_brush_panel_has_the_deposition_of_the_erode_and_uplift_modes() {
     for mode in ["Raise", "Erode", "Uplift", "Range", "Margin"] {
         let mut h = harness();
@@ -7057,6 +7077,7 @@ fn the_brush_panel_has_the_basin_mode_and_its_sliders() {
         "Uplift",
         "Erosion",
         "Branching",
+        "Momentum",
         "Seed",
         "Wind",
         "Rain shadow",

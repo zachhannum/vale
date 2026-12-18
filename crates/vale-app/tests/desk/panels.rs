@@ -96,6 +96,23 @@ fn the_tool_panel_has_the_branching_of_the_basin_brush() {
 }
 
 #[test]
+fn the_tool_panel_has_the_momentum_of_the_erode_uplift_and_basin_brushes() {
+    let mut h = desk();
+    h.state_mut().add_height();
+    h.state_mut().globe.tool = Tool::Brush;
+    for (mode, shown) in [
+        (Mode::Range, false),
+        (Mode::Erode, true),
+        (Mode::Uplift, true),
+        (Mode::Basin, true),
+    ] {
+        h.state_mut().globe.brush.mode = mode;
+        h.run_steps(3);
+        assert_eq!(control(&h, "Brush momentum").is_some(), shown, "{mode:?}");
+    }
+}
+
+#[test]
 fn attributes_is_open_for_a_tool_that_is_not_a_brush() {
     let mut h = desk();
     h.state_mut().globe.tool = Tool::Select;

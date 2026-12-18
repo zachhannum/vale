@@ -180,6 +180,8 @@ pub const BASIN_RIVER_CUT: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 pub const BASIN_DEPOSITION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The limits of the deposition of the erode mode and the uplift mode.
 pub const DEPOSITION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
+/// The limits of the momentum of the erode, uplift, and basin modes.
+pub const MOMENTUM: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 pub const SIZE_POINTS: std::ops::RangeInclusive<f32> = 4.0..=160.0;
 /// The most passes that the stamps of one frame cost. A smooth stamp costs
 /// one pass. A stamp of another mode costs one part in `GROUP_STAMPS` of a
@@ -246,6 +248,9 @@ pub struct BrushSettings {
     /// The part of the sediment over the transport capacity that the rivers
     /// of the erode mode and the uplift mode drop, from 0 to 1.
     pub deposition: f64,
+    /// How much the water of the erode, uplift, and basin modes keeps its
+    /// direction, from 0 to 1. At 0, the water follows the slope only.
+    pub momentum: f64,
     /// The largest distance that one pass of the warp mode moves the ground,
     /// in kilometers.
     pub warp_km: f64,
@@ -479,6 +484,7 @@ impl Default for BrushSettings {
             erosion: 0.5,
             branching: 0.5,
             deposition: 0.5,
+            momentum: 0.5,
             warp_km: 50.0,
             scale_km: 200.0,
             noise_ridged: false,
@@ -1107,6 +1113,7 @@ impl BrushSettings {
             river_cut: self.basin_river_cut,
             deposition: self.basin_deposition,
             branching: self.basin_branching,
+            momentum: self.momentum,
             uplift: self.basin_uplift,
             rain,
             channel: ChannelShape::new(CHANNEL_WIDTH_KM, FLOODPLAIN_KM, world_km),
@@ -2155,6 +2162,7 @@ mod tests {
             basin_river_cut: 0.6,
             basin_deposition: 0.4,
             basin_branching: 0.7,
+            momentum: 0.25,
             basin_uplift: false,
             erosion: 0.8,
             channel_km: 5.0,
@@ -2178,6 +2186,8 @@ mod tests {
         assert_eq!(spec.branching, 0.7);
         assert_eq!(BrushSettings::default().basin_branching, 0.0);
         assert_eq!(BrushSettings::default().deposition, 0.5);
+        assert_eq!(spec.momentum, 0.25);
+        assert_eq!(BrushSettings::default().momentum, 0.5);
         assert_eq!(spec.seed, 9);
         assert_eq!(spec.rain, rain);
         let channel = ChannelShape::new(CHANNEL_WIDTH_KM, FLOODPLAIN_KM, 6371.0);

@@ -18,10 +18,10 @@ use crate::globe::brush::{
     BRANCHING, CHANNEL_KM, COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS,
     DEPOSITION, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND,
     HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
-    INLET_WIDTH_KM, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
-    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
-    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
-    TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
+    INLET_WIDTH_KM, MOMENTUM, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA,
+    RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT,
+    SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND,
+    TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -3650,6 +3650,9 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     if matches!(mode, Mode::Erode | Mode::Uplift) {
         row(ui, controls, state, Slider::Deposition);
     }
+    if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Basin) {
+        row(ui, controls, state, Slider::Momentum);
+    }
     if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Range | Mode::Basin) {
         let world = &mut state.doc.project.world;
         let mut degrees = world.wind_deg as f32;
@@ -3771,6 +3774,7 @@ pub fn slider_name(slider: Slider) -> &'static str {
         Slider::Lakes => "Brush lakes",
         Slider::RiverCut => "Brush river cut",
         Slider::Deposition => "Brush deposition",
+        Slider::Momentum => "Brush momentum",
         Slider::Erosion => "Brush erosion",
         Slider::Branching => "Brush branching",
         Slider::RainShadow => "Brush rain shadow",
@@ -3808,6 +3812,7 @@ pub fn slider_label(mode: Mode, slider: Slider) -> &'static str {
         Slider::Lakes => "Lakes",
         Slider::RiverCut => "River cut",
         Slider::Deposition => "Deposition",
+        Slider::Momentum => "Momentum",
         Slider::Erosion => "Erosion",
         Slider::Branching => "Branching",
         Slider::RainShadow => "Rain shadow",
@@ -4106,6 +4111,10 @@ pub(super) fn brush_slider(
                     deposition.default(defaults.deposition),
                     &mut brush.deposition,
                 );
+            }
+            Slider::Momentum => {
+                let number = fraction(brush.momentum, MOMENTUM).default(defaults.momentum);
+                set(number, &mut brush.momentum);
             }
             Slider::Erosion => {
                 let number = fraction(brush.erosion, EROSION).default(defaults.erosion);

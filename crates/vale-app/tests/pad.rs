@@ -4104,6 +4104,9 @@ fn the_brush_panel_has_the_wind_and_the_rain_shadow_of_the_erode_and_uplift_mode
         }
         let shown = matches!(mode, Some("Erode" | "Uplift"));
         for name in ROWS {
+            if shown {
+                scroll_brush_to(&mut h, name);
+            }
             assert_eq!(control(&h, name).is_some(), shown, "{mode:?} {name}");
         }
         if !shown {
@@ -4845,6 +4848,36 @@ fn the_brush_panel_has_the_branching_of_the_erode_and_uplift_modes() {
 }
 
 #[test]
+fn the_brush_panel_has_the_momentum_of_the_erode_uplift_and_basin_modes() {
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    for (mode, shown) in [
+        ("Raise", false),
+        ("Range", false),
+        ("Basin", true),
+        ("Erode", true),
+        ("Uplift", true),
+    ] {
+        choose_mode(&mut h, mode);
+        if shown {
+            scroll_brush_to(&mut h, "Brush momentum");
+        }
+        let found = row_of(&h, "Brush momentum").is_some();
+        assert_eq!(found, shown, "{mode}");
+    }
+    // The setting goes from 0 to 1, and the three modes share it.
+    assert_eq!(h.state().globe.brush.momentum, 0.5);
+    slide_to_end(&mut h, "Brush momentum", false);
+    assert_eq!(h.state().globe.brush.momentum, 0.0);
+    choose_mode(&mut h, "Basin");
+    assert_eq!(h.state().globe.brush.momentum, 0.0);
+    scroll_brush_to(&mut h, "Brush momentum");
+    slide_to_end(&mut h, "Brush momentum", true);
+    assert_eq!(h.state().globe.brush.momentum, 1.0);
+    check_controls(&h, "the Basin mode");
+}
+
+#[test]
 fn the_brush_panel_has_the_deposition_of_the_erode_and_uplift_modes() {
     let mut h = pad(BOARDS[0]);
     tap(&mut h, "Brush settings");
@@ -4934,7 +4967,7 @@ fn the_tool_strip_has_the_basin_mode() {
 }
 
 /// The rows of the basin mode in the brush panel.
-const BASIN_ROWS: [&str; 12] = [
+const BASIN_ROWS: [&str; 13] = [
     "Brush strength",
     "Brush density",
     "Brush age",
@@ -4944,6 +4977,7 @@ const BASIN_ROWS: [&str; 12] = [
     "Brush uplift",
     "Brush erosion",
     "Brush branching",
+    "Brush momentum",
     "Brush seed",
     "Brush wind",
     "Brush rain shadow",
@@ -5013,7 +5047,7 @@ fn the_brush_panel_has_the_sliders_of_the_basin_mode() {
     tap(&mut h, "Brush uplift");
     assert!(!h.state().globe.brush.basin_uplift);
     // The seed stepper sets the seed of the world.
-    scroll_brush_to(&mut h, "Brush seed");
+    scroll_brush_to(&mut h, "Brush seed value");
     type_value(&mut h, "Brush seed", "999");
     assert_eq!(h.state().globe.world_seed, 999);
     check_controls(&h, "the Basin mode");
@@ -22436,7 +22470,8 @@ fn a_slow_pull_of_a_third_of_the_dock_shows_it() {
 fn each_slider_of_the_brush_panel_has_a_pin_in_the_order_of_the_strip() {
     use vale_app::strip::{self, Slider};
     use vale_app::ui::pad::{SCULPT_MODES, TERRAIN_MODES, slider_name, strip_name};
-    let mut h = pad((1366.0, 1024.0));
+    // A tall screen shows all the rows of the longest mode without a scroll.
+    let mut h = pad((1366.0, 1400.0));
     tap(&mut h, "Brush settings");
     let modes = SCULPT_MODES.iter().chain(&TERRAIN_MODES).map(|m| m.2);
     for mode in modes {

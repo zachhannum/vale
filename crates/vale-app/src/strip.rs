@@ -29,6 +29,7 @@ pub enum Slider {
     Lakes,
     RiverCut,
     Deposition,
+    Momentum,
     Erosion,
     Branching,
     RainShadow,
@@ -41,7 +42,7 @@ pub enum Slider {
 }
 
 /// The sliders, with their names in the file of the tools.
-pub const NAMES: [(Slider, &str); 29] = [
+pub const NAMES: [(Slider, &str); 30] = [
     (Slider::Size, "size"),
     (Slider::Hardness, "hardness"),
     (Slider::Flow, "flow"),
@@ -62,6 +63,7 @@ pub const NAMES: [(Slider, &str); 29] = [
     (Slider::Lakes, "lakes"),
     (Slider::RiverCut, "river_cut"),
     (Slider::Deposition, "deposition"),
+    (Slider::Momentum, "momentum"),
     (Slider::Erosion, "erosion"),
     (Slider::Branching, "branching"),
     (Slider::RainShadow, "rain_shadow"),
@@ -170,6 +172,9 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     }
     if matches!(mode, Mode::Erode | Mode::Uplift) {
         out.push(Deposition);
+    }
+    if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Basin) {
+        out.push(Momentum);
     }
     if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Range | Mode::Basin) {
         out.push(RainShadow);
