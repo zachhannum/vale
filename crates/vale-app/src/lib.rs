@@ -65,6 +65,9 @@ pub mod view;
 pub mod workcopy;
 pub mod world;
 
+#[cfg(target_os = "android")]
+pub mod android;
+
 /// The entry point that `ios/main.m` calls.
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]

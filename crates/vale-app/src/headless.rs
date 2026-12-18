@@ -174,7 +174,7 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 }
 
 /// The UI on an offscreen wgpu renderer. `setup` picks the GPU adapter.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn ui_harness(
     state: crate::ui::AppState,
     size: (f64, f64),
@@ -189,7 +189,7 @@ pub fn ui_harness(
 }
 
 /// The UI on an offscreen wgpu renderer with this render state.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn ui_harness_on(
     mut state: crate::ui::AppState,
     size: (f64, f64),
@@ -214,7 +214,7 @@ pub fn ui_harness_on(
 }
 
 /// A wgpu setup that takes a hardware GPU before a software adapter.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn hardware_setup() -> eframe::egui_wgpu::WgpuSetup {
     use eframe::egui_wgpu::{WgpuSetup, wgpu};
     let WgpuSetup::CreateNew(mut setup) = egui_kittest::wgpu::default_wgpu_setup() else {
@@ -234,13 +234,13 @@ fn hardware_setup() -> eframe::egui_wgpu::WgpuSetup {
 }
 
 /// The longest time that the stroke test can take.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 const STROKE_TEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Runs the stroke test of the globe offscreen. Returns the text with the
 /// stroke delay. The frames run one after the other, with no display to
 /// wait for.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn stroke_test(
     mut state: crate::ui::AppState,
     size: (f64, f64),
@@ -276,7 +276,7 @@ pub fn stroke_test(
 /// Runs the zoom test of the globe offscreen. Returns the text with the
 /// frame times. The frames run one after the other, with no display to
 /// wait for.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn zoom_test(
     mut state: crate::ui::AppState,
     size: (f64, f64),
@@ -313,11 +313,11 @@ pub fn zoom_test(
 }
 
 /// The most frames that a screenshot waits for the globe.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 const UPLOAD_STEPS: usize = 10_000;
 
 /// Renders the whole UI offscreen. Returns the image and the state.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn ui_png(
     state: crate::ui::AppState,
     size: (f64, f64),
@@ -328,7 +328,7 @@ pub fn ui_png(
 
 /// Renders the whole UI offscreen. `prepare` changes the state before the
 /// first frame. The globe has its renderer then, so its face size is final.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn ui_png_with(
     state: crate::ui::AppState,
     size: (f64, f64),
@@ -340,7 +340,7 @@ pub fn ui_png_with(
 
 /// Renders the whole UI offscreen, as `ui_png_with` does, with the safe
 /// area of a device.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn ui_png_safe(
     state: crate::ui::AppState,
     size: (f64, f64),
@@ -386,7 +386,7 @@ pub fn ui_png_safe(
 
 /// Draws the outline of a region of the screen in points: an oval for the
 /// region of a camera, and a rectangle for a folding region.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn outline_region(
     image: &mut image::RgbaImage,
     region: eframe::egui::Rect,

@@ -14,7 +14,7 @@ pub mod compact;
 pub mod compile;
 pub mod dock;
 pub mod files;
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod headless;
 #[cfg(target_os = "ios")]
 pub mod lifecycle;

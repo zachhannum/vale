@@ -6,9 +6,9 @@ use std::rc::Rc;
 use eframe::egui;
 
 use crate::files::{ExportQueue, PickQueue};
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::projects::Location;
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::session::EXTENSION;
 use crate::session::Session;
 use crate::ui::{self, Action, AppState, desk};
@@ -67,6 +67,22 @@ struct ValeApp {
 }
 
 impl eframe::App for ValeApp {
+    #[cfg(target_os = "android")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::android::raw_input(ctx, raw_input);
+    }
+
+    /// On Android, eframe saves when the app goes to the background, and the
+    /// system can stop the app there with no message.
+    #[cfg(target_os = "android")]
+    fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        if let Ok(mut state) = self.state.try_borrow_mut()
+            && let Err(err) = state.save_waiting()
+        {
+            crate::log_file::write(&format!("save: {err}"));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let _span = tracing::info_span!("frame").entered();
         let state = &mut *self.state.borrow_mut();
@@ -170,7 +186,7 @@ impl eframe::App for ValeApp {
                         self.font_for = Some(id);
                     }
                 }
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 Action::PickFont(id) => {
                     state.font_dialog = Some(crate::ui::font_dialog::FontDialog::new(id));
                 }
@@ -224,7 +240,7 @@ impl eframe::App for ValeApp {
                     };
                     state.run_action(Action::ExportPages(spec, path));
                 }
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 Action::ExportRasterDialog(spec) => {
                     let (filter, exts) = spec.export.format.filter();
                     let picked = (rfd::FileDialog::new().set_file_name(&spec.name))
@@ -234,14 +250,14 @@ impl eframe::App for ValeApp {
                         state.run_action(Action::ExportRaster(spec, path));
                     }
                 }
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 Action::OpenDialog => {
                     let picked = vale_shell::picker::pick_files("GeoJSON", &["geojson", "json"]);
                     if let Some(paths) = picked {
                         state.run_action(Action::OpenFiles(paths));
                     }
                 }
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 Action::ExportDialog(spec) => {
                     let picked = match spec.is_folder() {
                         true => rfd::FileDialog::new().pick_folder(),
@@ -257,7 +273,7 @@ impl eframe::App for ValeApp {
                         state.run_action(Action::ExportPages(spec, path));
                     }
                 }
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 Action::ImportHeightmapDialog => {
                     let picked =
                         vale_shell::picker::pick_file("Heightmap", &["png", "tif", "tiff"]);
@@ -265,21 +281,21 @@ impl eframe::App for ValeApp {
                         state.run_action(Action::ImportHeightmap(path));
                     }
                 }
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 Action::RasterImageDialog => {
                     let picked = vale_shell::picker::pick_file("Image", &["png", "tif", "tiff"]);
                     if let Some(path) = picked {
                         state.run_action(Action::RasterImage(path));
                     }
                 }
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 Action::AddSymbolDialog => {
                     let picked = vale_shell::picker::pick_file("SVG", &["svg"]);
                     if let Some(path) = picked {
                         state.run_action(Action::AddSymbol(path));
                     }
                 }
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 Action::ImageLayerDialog => {
                     let picked =
                         vale_shell::picker::pick_file("Image", &["png", "tif", "tiff", "psd"]);
@@ -287,21 +303,21 @@ impl eframe::App for ValeApp {
                         state.run_action(Action::ImportImageLayer(path));
                     }
                 }
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 Action::GeoJsonDialog => {
                     let picked = vale_shell::picker::pick_file("GeoJSON", &["geojson", "json"]);
                     if let Some(path) = picked {
                         state.run_action(Action::ImportGeoJson(path));
                     }
                 }
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 Action::ImportRampDialog(id) => {
                     let picked = vale_shell::picker::pick_file("Image", &["png", "jpg", "jpeg"]);
                     if let Some(path) = picked {
                         state.run_action(Action::ImportRamp(id, path));
                     }
                 }
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 Action::OpenProjectDialog => {
                     let mut dialog =
                         rfd::FileDialog::new().add_filter("Vale project", &[EXTENSION]);
@@ -383,11 +399,14 @@ pub fn run_window(
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size([size.0 as f32, size.1 as f32])
         .with_title("Vale");
-    let options = eframe::NativeOptions {
+    #[cfg_attr(not(target_os = "android"), expect(unused_mut))]
+    let mut options = eframe::NativeOptions {
         viewport: desk::frame::setup_viewport(viewport, state.layout, state.desk.platform),
         wgpu_options: crate::trace::wgpu_options(),
         ..Default::default()
     };
+    #[cfg(target_os = "android")]
+    crate::android::configure(&mut options);
     let mut state = state;
     state.session = session;
     state.wait_steps = false;
@@ -441,7 +460,7 @@ pub fn run_window(
                 if state.session.is_some() {
                     state.note_lost_rasters();
                 }
-                if cfg!(target_os = "ios") {
+                if cfg!(any(target_os = "ios", target_os = "android")) {
                     apply_touch_style(&cc.egui_ctx);
                 }
                 if state.layout == crate::ui::Layout::Desktop {

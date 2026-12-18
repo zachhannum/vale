@@ -325,7 +325,9 @@ pub fn default_locations() -> Locations {
 /// The folder of the recent list and of the last choice. On iPad, the
 /// Files app does not show this folder.
 fn default_state_dir() -> Option<PathBuf> {
-    if cfg!(target_os = "ios") {
+    if cfg!(target_os = "android") {
+        ANDROID_DIR.get().cloned()
+    } else if cfg!(target_os = "ios") {
         apple_support_dir()
     } else {
         default_dir()
@@ -340,10 +342,15 @@ fn mac_cloud_dir() -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+/// The private folder of the app on Android. `android::run` sets it.
+pub static ANDROID_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// The local projects folder of this device. `None`: the system gives no
 /// home folder.
 pub fn default_dir() -> Option<PathBuf> {
-    if cfg!(target_os = "ios") {
+    if cfg!(target_os = "android") {
+        ANDROID_DIR.get().map(|dir| dir.join("Projects"))
+    } else if cfg!(target_os = "ios") {
         // The Files app shows this folder as "On My iPad > Vale" or
         // "On My iPhone > Vale".
         Some(PathBuf::from(var("HOME")?).join("Documents"))

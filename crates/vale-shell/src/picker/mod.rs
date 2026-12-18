@@ -60,7 +60,7 @@ impl PickQueue {
 /// Shows a dialog for one file with one of `extensions`, for example
 /// `pick_file("Heightmap", &["png", "tif"])`. `filter` names the files in
 /// the dialog. Returns `None` if the user cancels.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn pick_file(filter: &str, extensions: &[&str]) -> Option<PathBuf> {
     rfd::FileDialog::new()
         .add_filter(filter, extensions)
@@ -68,7 +68,7 @@ pub fn pick_file(filter: &str, extensions: &[&str]) -> Option<PathBuf> {
 }
 
 /// Shows a dialog for one or more files with one of `extensions`.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn pick_files(filter: &str, extensions: &[&str]) -> Option<Vec<PathBuf>> {
     rfd::FileDialog::new()
         .add_filter(filter, extensions)
