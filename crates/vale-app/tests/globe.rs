@@ -13324,15 +13324,21 @@ fn each_mode_paints_a_range_with_no_sea_or_no_land() {
         Scarp,
         Coastline,
     ];
-    let render_state = render_state();
     for (min, max) in [(0.0, 3000.0), (200.0, 3000.0), (-6000.0, -200.0)] {
         let range = Elevation::new(min, max).unwrap();
-        let mut h = gpu_harness_on(render_state.clone());
+        let mut h = gpu_harness();
         let id = h.state().doc.project.rasters()[0].id;
         let keep = vale_terrain::RangeMode::Keep;
         h.state_mut().set_raster_range(id, range, keep).unwrap();
         h.state_mut().globe.tool = Tool::Brush;
+        // The ground is in the middle of the range, with a hill on it.
+        let globe = &mut h.state_mut().globe;
+        globe.map.fill(range.level((min + max) / 2.0));
+        globe.map.set_undo_steps(false);
+        globe.map.set_undo_steps(true);
         h.run_steps(3);
+        choose_mode(&mut h, Raise);
+        pen_stroke_on_the_equator(&mut h);
         let mut still = Vec::new();
         for mode in modes {
             let what = format!("{mode:?} on {min}..{max}");
