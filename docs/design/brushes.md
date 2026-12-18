@@ -43,18 +43,18 @@ Channel width and Floodplain are tool settings of the app, as in `ipad.md`, and 
 
 Erode uses stream power. A worker repeats a step while you hold the brush, so the valleys branch up toward the ridges. A stroke works on the cells of the view, or on a window around the pen if the brush is small against the view.
 
-- Branching sets a flow noise that bends the paths of the water. At 0 percent, the water spreads down an even slope and does not cut straight lines along the grid. The noise does not change the ground.
-- Deposition sets the part of the excess sediment that a cell keeps, as for Basin. At 0 percent, Erode only lowers the ground.
+- Branching sets a flow noise that bends the paths of the water. At 0 percent, the water follows the steepest slope. The noise does not change the ground.
+- Deposition sets the part of the excess sediment that a cell keeps, as for Basin. At 0 percent, the default, Erode only lowers the ground.
 - Momentum sets how much the water keeps its direction. At 0 percent, the water follows the slope only.
 - Wind and Rain shadow are settings of the world. See Rain below.
 
 The flow continues below the coast, so a river mouth becomes an inlet and a slope of the sea floor gets canyons.
 
-Each Erode step routes the water one time, as Routing below gives. The implicit stream-power step uses the weights of the receivers, with a slope exponent of 1. With Deposition above 0, the step has 8 smaller steps. Each one erodes and then deposits sediment over the transport capacity, as Basin does. A slope cell keeps half of its deposit and gives half to its receivers, and no deposit goes above the higher neighbor of its cell. Thus the deposit makes no knobs one cell wide. Sediment that leaves the brush is lost.
+Each Erode step routes the water one time, as Routing below gives. The implicit stream-power step uses the receiver of each cell, with a slope exponent of 1. With Deposition above 0, the step has 8 smaller steps. Each one erodes and then deposits sediment over the transport capacity, as Basin does. A slope cell keeps half of its deposit and gives half to its receiver, and no deposit goes above the higher neighbor of its cell. Thus the deposit makes no knobs one cell wide. Sediment that leaves the brush is lost.
 
 #### Routing
 
-Erode and Basin use one routing of the water. A cell with little water is a hillslope cell, and it sends its water to all its lower neighbors (Freeman 1991), with weights from the slope and the contour lengths of Quinn et al. (1991). A cell with the water of a channel sends all its water to one neighbor. The neighbor comes from the facet of the steepest descent (Tarboton 1997), with a seeded draw between the two cells of the facet. Thus each channel cell has one receiver, and the river lines, the fill levels of Deposit, and the inflow of a window use that tree. The water keeps some of its direction. The routing carries the direction of the water that comes into each cell. At a Momentum of 100 percent, a slope along that direction counts 2.6 times as much as the same slope across it.
+Erode and Basin use one routing of the water, in two modes. In Erode, each cell sends all its water to one lower neighbor. The score of a neighbor is its drop times a fixed scatter of the cell and the neighbor. The scatter makes the small gullies of a smooth slope, and it lets the streams of an even slope join. In Basin, a cell with little water is a hillslope cell, and it sends its water to all its lower neighbors (Freeman 1991), with weights from the slope and the contour lengths of Quinn et al. (1991). A cell with the water of a channel sends all its water to one neighbor. The neighbor comes from the facet of the steepest descent (Tarboton 1997), with a seeded draw between the two cells of the facet. Thus each channel cell has one receiver, and the river lines, the fill levels of Deposit, and the inflow of a window use that tree. The water keeps some of its direction. The routing carries the direction of the water that comes into each cell. At a Momentum of 100 percent, a slope along that direction counts 2.6 times as much as the same slope across it.
 
 Pits fill first, so all the water reaches an outlet. For Basin, the outlets are the drawn rivers and the edge of the area. For Erode on a window, they are the edge of the window. On the whole globe, the water drains to the lowest level. The routing works on the cube grid across the edges and the corners of the faces.
 
@@ -76,7 +76,7 @@ Uplift raises the land and erodes it in the same stroke. Each stamp raises the g
 
 - Uplift takes the place of Strength and sets the rate of the uplift.
 - Erosion sets the rate of the erosion. At 0 percent, the result is that of Raise.
-- Angle, Branching, Deposition, Momentum, Wind, and Rain shadow work as for Weather and Erode.
+- Angle, Branching, Momentum, Wind, and Rain shadow work as for Weather and Erode. Uplift has no Deposition, because the deposit buries the new land.
 
 A slower worker makes other sets of stamps, so two equal strokes can differ in small ways.
 

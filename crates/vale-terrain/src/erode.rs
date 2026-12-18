@@ -1536,6 +1536,7 @@ impl Erosion {
         // With no branching, the seed does not change the flow.
         let seed = if self.routes() { self.route_seed } else { 0 };
         routing.set_momentum(self.momentum);
+        routing.set_single(true);
         routing.route(grid, &inside, &seeds, levels, &water, self.min_area, seed);
     }
 
@@ -3775,7 +3776,7 @@ mod tests {
             assert!((4.0..=10.0).contains(&new), "{power} {new}");
         }
 
-        // A step of a window gives each cell with two lower receivers the
+        // A step of a window gives each cell with a lower receiver the
         // height of `lowered`.
         let (mut erosion, brush) = lumpy_window();
         let rate = 0.5;
@@ -3796,7 +3797,7 @@ mod tests {
                 .map(|l| (f64::from(erosion.heights[l.to as usize]), l.weight, l.run))
                 .filter(|&(below, _, _)| below < height)
                 .collect();
-            if lower.len() < 2 {
+            if lower.is_empty() {
                 continue;
             }
             let area = flow.water[i] / erosion.min_area;
@@ -4007,25 +4008,23 @@ mod tests {
     }
 
     #[test]
-    fn a_channel_cell_has_one_receiver() {
+    fn each_cell_of_an_erode_step_has_one_receiver() {
         let (mut erosion, brush) = lumpy_window();
         erosion.step(&[brush], 0.5);
         let flow = erosion.flow.as_ref().expect("a step ran");
-        let (mut channels, mut spread) = (0, 0);
+        let mut channels = 0;
         for &i in &flow.order {
             let i = i as usize;
             let links = flow.links(i);
-            let sum: f64 = links.iter().map(|l| l.weight).sum();
-            assert!((sum - 1.0).abs() < 1e-12, "the parts sum to 1");
-            if flow.water[i] >= erosion.min_area {
-                assert!(flow.channel[i]);
-                assert_eq!(links.len(), 1, "cell {i} is a channel");
-                assert_eq!(flow.receiver(i), Some(links[0].to));
-                channels += 1;
+            assert_eq!(links.len(), 1, "cell {i}");
+            assert_eq!(links[0].weight, 1.0);
+            assert_eq!(flow.receiver(i), Some(links[0].to));
+            if !flow.is_river(i) {
+                assert_eq!(flow.channel[i], flow.water[i] >= erosion.min_area);
             }
-            spread += usize::from(links.len() > 1);
+            channels += usize::from(flow.channel[i]);
         }
-        assert!(channels > 0 && spread > 0, "{channels} {spread}");
+        assert!(channels > 0);
     }
 
     /// Run with `--release --ignored --nocapture` for the time of a step of

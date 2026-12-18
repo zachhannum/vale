@@ -2115,6 +2115,9 @@ pub(crate) struct Routing {
     /// The inertia of the water, from 0 for water that follows the slope
     /// only to `MAX_INERTIA`.
     inertia: f64,
+    /// Whether each cell sends all its water to one neighbor, as `drain`
+    /// does, and not only the channel cells.
+    single: bool,
 }
 
 impl Routing {
@@ -2133,7 +2136,16 @@ impl Routing {
             channel_scale: Vec::new(),
             momentum: vec![(0.0, 0.0); count],
             inertia: 0.0,
+            single: false,
         }
+    }
+
+    /// Makes each later route send all the water of each cell to one
+    /// neighbor: a steep lower neighbor, with the fixed scatter of `drain`.
+    /// The scatter makes the small gullies of a smooth slope, and it lets
+    /// the streams of an even slope join.
+    pub(crate) fn set_single(&mut self, single: bool) {
+        self.single = single;
     }
 
     /// Sets how much the water of each later route keeps its direction,
@@ -2354,6 +2366,18 @@ impl Routing {
                     run,
                 });
                 self.channel[i] = true;
+            } else if self.single {
+                let (to, run) = self.scattered_receiver(grid, i);
+                self.links.push(Link {
+                    to,
+                    weight: 1.0,
+                    run,
+                });
+                self.channel[i] = a
+                    >= self
+                        .channel_scale
+                        .get(i)
+                        .map_or(channel_water, |s| channel_water * s);
             } else if a
                 >= self
                     .channel_scale
@@ -2453,6 +2477,30 @@ impl Routing {
             }
         }
         match steepest {
+            Some((_, k)) => (near[k], RUNS[k]),
+            None => (self.parent[i], run_to(grid, i, self.parent[i])),
+        }
+    }
+
+    /// The one receiver of a cell in the single mode and the run to it: the
+    /// lower neighbor with the best score, as in `drain`. The score is 1
+    /// plus the drop, times the scatter of the neighbor and the factor of
+    /// the momentum.
+    fn scattered_receiver(&self, grid: &impl Grid, i: usize) -> (u32, f64) {
+        let near = grid.neighbors(i);
+        let mut best: Option<(f64, usize)> = None;
+        for (k, &j) in near.iter().enumerate() {
+            if !self.is_below(i, j) {
+                continue;
+            }
+            let drop = self.filled[i] - self.filled[j as usize];
+            let slope = 1.0 + if k < 4 { drop } else { drop * FRAC_1_SQRT_2 };
+            let score = slope * (0.75 + 0.5 * grid.scatter(i, k)) * self.carry(i, k);
+            if best.is_none_or(|(b, _)| score > b) {
+                best = Some((score, k));
+            }
+        }
+        match best {
             Some((_, k)) => (near[k], RUNS[k]),
             None => (self.parent[i], run_to(grid, i, self.parent[i])),
         }
