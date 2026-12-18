@@ -164,6 +164,13 @@ class AddToGroup(unittest.TestCase):
         self.assertEqual(posts[1].args[1], "/v1/betaAppReviewSubmissions")
         self.assertEqual(posts[1].kwargs["body"]["data"]["relationships"]["build"]["data"]["id"], "b1")
 
+    def test_both_requests_wait_for_a_new_build(self):
+        connect = mock.Mock()
+        connect.all.return_value = ExternalGroup.GROUPS
+        testflight.add_to_group(connect, "app", "b1", "Alpha test")
+        posts = [c for c in connect.request.call_args_list if c.args[0] == "POST"]
+        self.assertEqual([c.kwargs["not_found_waits"] for c in posts], [testflight.NEW_BUILD_WAITS] * 2)
+
 
 def _page(*states):
     data, included = [], []
@@ -337,6 +344,32 @@ class Request(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.connect().request("GET", "/v1/builds")
         sleep.assert_not_called()
+
+    @mock.patch("testflight.time.sleep")
+    @mock.patch("testflight.token", return_value="t")
+    def test_a_missing_build_gets_a_try_after_each_wait(self, _token, sleep):
+        with mock.patch("urllib.request.urlopen", side_effect=[self.error(404), self.error(404), self.ok()]) as urlopen:
+            result = self.connect().request("POST", "/v1/betaGroups/g/relationships/builds", not_found_waits=(15, 30, 60))
+        self.assertEqual(result, {"data": []})
+        self.assertEqual(urlopen.call_count, 3)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [15, 30])
+
+    @mock.patch("testflight.time.sleep")
+    @mock.patch("testflight.token", return_value="t")
+    def test_a_missing_build_stops_after_the_last_wait(self, _token, sleep):
+        with mock.patch("urllib.request.urlopen", side_effect=[self.error(404)] * 3) as urlopen:
+            with self.assertRaises(SystemExit):
+                self.connect().request("POST", "/v1/betaGroups/g/relationships/builds", not_found_waits=(15, 30))
+        self.assertEqual(urlopen.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+
+    @mock.patch("testflight.time.sleep")
+    @mock.patch("testflight.token", side_effect=["t1", "t2"])
+    def test_each_try_has_a_new_token(self, _token, _sleep):
+        with mock.patch("urllib.request.urlopen", side_effect=[self.error(404), self.ok()]) as urlopen:
+            self.connect().request("GET", "/v1/builds/b1", not_found_waits=(15,))
+        headers = [c.args[0].get_header("Authorization") for c in urlopen.call_args_list]
+        self.assertEqual(headers, ["Bearer t1", "Bearer t2"])
 
     @mock.patch("testflight.time.sleep")
     @mock.patch("testflight.token", return_value="t")

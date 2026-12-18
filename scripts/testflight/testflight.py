@@ -37,6 +37,10 @@ API = "https://api.appstoreconnect.apple.com"
 LOCALE = "en-US"
 # The waits in seconds before each new try of a request that failed.
 RETRY_WAITS = (5, 15, 30, 60)
+# The waits in seconds before each new try to give a new build to a group or to
+# Beta App Review. For some minutes after a build is VALID, App Store Connect
+# can return status 404 for it.
+NEW_BUILD_WAITS = (15, 30, 60, 60, 120, 120, 180, 300)
 # The limit of the "What to Test" text.
 NOTES_LIMIT = 4000
 # The first build number when App Store Connect has no build of the app.
@@ -197,33 +201,40 @@ class Connect:
     def __init__(self):
         self.key = (os.environ["ASC_KEY_PATH"], os.environ["ASC_KEY_ID"], os.environ["ASC_ISSUER_ID"])
 
-    def request(self, method, path, query=None, body=None):
-        """Sends a request. `path` is a path of the API or a full URL of a next page."""
+    def request(self, method, path, query=None, body=None, not_found_waits=()):
+        """Sends a request. `path` is a path of the API or a full URL of a next page.
+
+        A server error or a lost connection gets four more tries. Status 404
+        gets one more try after each wait of `not_found_waits`.
+        """
         url = (path if path.startswith("https://") else API + path) + (
             "?" + urllib.parse.urlencode(query) if query else ""
         )
         data = None if body is None else json.dumps(body).encode()
-        request = urllib.request.Request(url, data=data, method=method)
-        request.add_header("Authorization", "Bearer " + token(*self.key))
-        if data:
-            request.add_header("Content-Type", "application/json")
-        # A server error or a lost connection gets four more tries.
-        for wait in (*RETRY_WAITS, None):
+        server_waits, missing_waits = iter(RETRY_WAITS), iter(not_found_waits)
+        while True:
+            # Each try gets a new token, because the waits can be longer than the life of a token.
+            request = urllib.request.Request(url, data=data, method=method)
+            request.add_header("Authorization", "Bearer " + token(*self.key))
+            if data:
+                request.add_header("Content-Type", "application/json")
             try:
                 with urllib.request.urlopen(request, timeout=60) as response:
                     text = response.read()
                 return json.loads(text) if text else None
             except urllib.error.HTTPError as error:
                 detail = error.read().decode(errors="replace")
-                if error.code < 500 or wait is None:
+                waits = missing_waits if error.code == 404 else server_waits if error.code >= 500 else iter(())
+                wait = next(waits, None)
+                if wait is None:
                     sys.exit(f"{method} {path} failed with status {error.code}:\n{detail}")
                 print(f"{method} {path} failed with status {error.code}. The next try is in {wait} s.", flush=True)
             except urllib.error.URLError as error:
+                wait = next(server_waits, None)
                 if wait is None:
                     sys.exit(f"{method} {path} failed: {error.reason}")
                 print(f"{method} {path} failed: {error.reason}. The next try is in {wait} s.", flush=True)
             time.sleep(wait)
-
 
     def all(self, path, query):
         """Returns the items of all pages of a list."""
@@ -359,15 +370,19 @@ def add_to_group(connect, app, build_id, name, exclude=""):
     group = find_external_group(connect, app, name, exclude)
     name = group["attributes"]["name"]
     body = {"data": [{"type": "builds", "id": build_id}]}
-    connect.request("POST", f"/v1/betaGroups/{group['id']}/relationships/builds", body=body)
+    start = time.monotonic()
+    connect.request(
+        "POST", f"/v1/betaGroups/{group['id']}/relationships/builds", body=body, not_found_waits=NEW_BUILD_WAITS
+    )
+    print(f"The build is in the group {name} after {time.monotonic() - start:.0f} s.", flush=True)
     body = {
         "data": {
             "type": "betaAppReviewSubmissions",
             "relationships": {"build": {"data": {"type": "builds", "id": build_id}}},
         }
     }
-    connect.request("POST", "/v1/betaAppReviewSubmissions", body=body)
-    print(f"The build is in the group {name}, and it waits for Beta App Review.", flush=True)
+    connect.request("POST", "/v1/betaAppReviewSubmissions", body=body, not_found_waits=NEW_BUILD_WAITS)
+    print(f"The build waits for Beta App Review after {time.monotonic() - start:.0f} s.", flush=True)
 
 
 def gh(*args, stdin=None):
