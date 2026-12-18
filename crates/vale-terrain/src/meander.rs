@@ -47,7 +47,9 @@ const MOST_MOVE: f64 = 0.25;
 const SPACING: f64 = 0.5;
 /// The bed slopes, in meters for each meter, where the migration slows
 /// and where it stops.
-const SLOPES: (f64, f64) = (1.0e-3, 5.0e-3);
+const SLOPES: (f64, f64) = (2.0e-3, 1.0e-2);
+/// The nodes to each side over which the slope of the bed is measured.
+const SLOPE_NODES: usize = 10;
 /// The slope of the ground from the river, in meters for each meter, below
 /// which the ground beside a river is valley floor.
 const FLOOR_SLOPE: f64 = 4.0e-3;
@@ -58,8 +60,9 @@ const FADE_CELLS: f64 = 12.0;
 /// The length at each end of a river where the migration fades in, in
 /// channel widths.
 const END_WIDTHS: f64 = 5.0;
-/// The least depth of the new bed below the floor, in meters.
-const DEPTH_M: f64 = 3.0;
+/// The least depth of the new bed of a river with the widest bends below
+/// the floor, in meters. A smaller river has half of it at least.
+const DEPTH_M: f64 = 15.0;
 /// The shortest river that bends, in channel widths.
 const SHORTEST: f64 = 12.0;
 /// The size of the seeded bends, in channel widths.
@@ -68,14 +71,17 @@ const NUDGE: f64 = 0.5;
 const STIR: f64 = 0.02;
 /// The passes that smooth the old line before the steps.
 const SMOOTH_PASSES: usize = 40;
+/// The steps between two searches for loops to cut off.
+const CUT_EVERY: usize = 4;
 /// The shortest loop that can be cut off, in channel widths.
 const SHORTEST_LOOP: f64 = 4.0;
 /// The length that each end of an oxbow gives up, so that ground stays
 /// between the oxbow and the river, in channel widths.
 const PLUG: f64 = 3.0;
-/// The least width for the bends of the largest river of an area, in
-/// cells.
-const LEAST_UNIT: f64 = 2.0;
+/// The drained area, in cells, of a river with bends of one cell.
+const BEND_CELLS: f64 = 4096.0;
+/// The largest width for the bends, in cells.
+const MOST_BEND: f64 = 4.0;
 /// The widths for the bends, in cells, below which a river does not bend
 /// and above which it bends freely.
 const LEAST_BEND: (f64, f64) = (0.5, 1.0);
@@ -111,10 +117,6 @@ struct Scale {
     cell_m: f64,
     /// The least depth of the new bed, in levels.
     depth: f64,
-    /// The largest drained area of a river of the area, in steradians.
-    largest: f64,
-    /// The width for the bends of the largest river, in cells.
-    unit: f64,
 }
 
 /// A place of a line: a point in window cells, and the part of the length
@@ -126,7 +128,7 @@ struct Point {
 }
 
 /// The values along the old line of a river, by the part of its length.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct Profile {
     /// The part of the length of each node, from 0 to 1.
     t: Vec<f64>,
@@ -156,7 +158,7 @@ impl Profile {
 }
 
 /// One river in the area: its old line, its new line, and its oxbows.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct River {
     profile: Profile,
     old: Vec<Point>,
@@ -283,22 +285,49 @@ impl Meander {
         let mut rivers = std::mem::take(&mut meander.rivers);
         if steps > 0 {
             let seed = meander.area.seed;
-            let place = |p: [f64; 2]| {
-                let edge = meander.inside_cells(p, cell_rad);
-                (floor_at(&floor, window.cells, p), edge)
+            let cells = window.cells;
+            let edge = meander.edge_cells(cell_rad);
+            // The rivers bend from the largest to the smallest. A river does
+            // not move onto the new path of a larger river. The rivers of the
+            // least width bend at the same time.
+            let widest = |r: &River| r.profile.width.iter().cloned().fold(0.0, f64::max);
+            let mut order: Vec<usize> = (0..rivers.len()).collect();
+            order.sort_by(|&i, &j| {
+                widest(&rivers[j])
+                    .total_cmp(&widest(&rivers[i]))
+                    .then(i.cmp(&j))
+            });
+            let small = order.partition_point(|&i| widest(&rivers[i]) > 1.0);
+            let mut taken = vec![false; cells * cells];
+            let place_in = |taken: &[bool], p: [f64; 2]| {
+                let free = !floor_at(taken, cells, p);
+                (free && floor_at(&floor, cells, p), edge_at(&edge, cells, p))
             };
+            for &i in &order[..small] {
+                let river = &mut rivers[i];
+                meander_river(river, steps, seed, &|p| place_in(&taken, p));
+                take(&mut taken, cells, river);
+            }
+            let mut rest: Vec<(usize, River)> = order[small..]
+                .iter()
+                .map(|&i| (i, std::mem::take(&mut rivers[i])))
+                .collect();
             let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-            let chunk = rivers.len().div_ceil(threads).max(1);
+            let chunk = rest.len().div_ceil(threads).max(1);
+            let taken = &taken;
+            let place_in = &place_in;
             std::thread::scope(|scope| {
-                for part in rivers.chunks_mut(chunk) {
-                    let place = &place;
+                for part in rest.chunks_mut(chunk) {
                     scope.spawn(move || {
-                        for river in part {
-                            meander_river(river, steps, seed, place);
+                        for (_, river) in part {
+                            meander_river(river, steps, seed, &|p| place_in(taken, p));
                         }
                     });
                 }
             });
+            for (i, river) in rest {
+                rivers[i] = river;
+            }
         }
         meander.rivers = rivers;
         meander.bin_segments();
@@ -313,6 +342,27 @@ impl Meander {
     /// The rectangle of each face that holds the texels of the area.
     pub fn rects(&self, map: &Heightmap) -> [Option<TexelRect>; FACES] {
         self.grid.face_rects(map)
+    }
+
+    /// The distance to the edge of the area at the center of each cell of
+    /// the window, in cells, positive inside.
+    fn edge_cells(&self, cell_rad: f64) -> Vec<f32> {
+        let cells = self.window.cells;
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let rows = cells.div_ceil(threads).max(1);
+        let mut edge = vec![0.0f32; cells * cells];
+        std::thread::scope(|scope| {
+            for (k, part) in edge.chunks_mut(rows * cells).enumerate() {
+                scope.spawn(move || {
+                    for (i, slot) in part.iter_mut().enumerate() {
+                        let i = k * rows * cells + i;
+                        let p = [(i % cells) as f64 + 0.5, (i / cells) as f64 + 0.5];
+                        *slot = self.inside_cells(p, cell_rad) as f32;
+                    }
+                });
+            }
+        });
+        edge
     }
 
     /// The distance to the edge of the area at a place of the window, in
@@ -371,21 +421,11 @@ impl Meander {
         let cell_m = cell_rad * self.area.world_km * 1000.0;
         let per_level = self.elevation.meters_per_level();
         let shape = self.area.channel;
-        // The largest river of the area sets the size of the bends.
-        let largest = (0..count)
-            .filter(|&k| {
-                let [u, v, _] = nodes.pos[k];
-                self.inside_cells([u, v], cell_rad) > 0.0
-            })
-            .map(|k| f64::from(water.area[nodes.cells[k] as usize]))
-            .fold(0.0, f64::max);
         let scale = Scale {
             shape,
             cell_rad,
             cell_m,
             depth: DEPTH_M / per_level,
-            largest,
-            unit: (shape.width_at(largest) / cell_rad).max(LEAST_UNIT),
         };
         let mut rivers = Vec::new();
         for start in (0..count).filter(|&k| nodes.donor[k] == NONE) {
@@ -444,8 +484,6 @@ impl Meander {
             cell_rad,
             cell_m,
             depth,
-            largest,
-            unit,
         } = *scale;
         let pts: Vec<[f64; 2]> = run.iter().map(|&j| place(j)).collect();
         let mut s = vec![0.0];
@@ -455,13 +493,19 @@ impl Meander {
         let length = *s.last()?;
         let cells: Vec<usize> = run.iter().map(|&j| cell_of(j).unwrap()).collect();
         let area = |k: usize| f64::from(water.area[cells[k]]);
-        // The width for the bends. It grows with the square root of the
-        // area, as the width of a channel does. A river of less than
-        // `LEAST_BEND` cells does not bend.
-        let bend = |k: usize| unit * (area(k) / largest).sqrt();
+        // The width for the bends, in cells. It grows with the square root
+        // of the area, as the width of a channel does, and it is one cell at
+        // least.
+        // A river of `BEND_CELLS` cells has bends of one cell. A river of
+        // less than a quarter of it does not bend.
+        let bend = |k: usize| {
+            let cells = area(k) / (cell_rad * cell_rad * BEND_CELLS);
+            let carved = shape.width_at(area(k)) / cell_rad;
+            cells.sqrt().min(MOST_BEND).max(carved)
+        };
         let width: Vec<f64> = (0..pts.len()).map(|k| bend(k).max(1.0)).collect();
         let widest = width.iter().cloned().fold(1.0, f64::max);
-        if length < SHORTEST * widest || bend(pts.len() - 1) < LEAST_BEND.0 {
+        if length < SHORTEST * widest {
             return None;
         }
         let half: Vec<f64> = (0..pts.len())
@@ -476,13 +520,21 @@ impl Meander {
                 low
             })
             .collect();
+        // The new bed is deeper for a larger river.
         let depth: Vec<f64> = (0..pts.len())
-            .map(|k| (f64::from(water.fill[cells[k]]) - beds[k]).max(depth))
+            .map(|k| {
+                let least = depth * (0.5 + 0.5 * (bend(k) / MOST_BEND).min(1.0));
+                (f64::from(water.fill[cells[k]]) - beds[k]).max(least)
+            })
             .collect();
         let per_level = self.elevation.meters_per_level();
+        // The slope of the bed over `SLOPE_NODES` nodes to each side.
         let mobility = (0..pts.len())
             .map(|k| {
-                let (a, b) = (k.saturating_sub(2), (k + 2).min(pts.len() - 1));
+                let (a, b) = (
+                    k.saturating_sub(SLOPE_NODES),
+                    (k + SLOPE_NODES).min(pts.len() - 1),
+                );
                 let run_m = (s[b] - s[a]) * cell_m;
                 let slope = if run_m > 0.0 {
                     (beds[a] - beds[b]) * per_level / run_m
@@ -699,6 +751,37 @@ fn window_of(rings: &[Vec<V3>], n: usize) -> Window {
     }
 }
 
+/// Marks the cells within one channel width of the new line and the
+/// oxbows of a river.
+fn take(taken: &mut [bool], cells: usize, river: &River) {
+    let profile = &river.profile;
+    for pt in river.line.iter().chain(river.oxbows.iter().flatten()) {
+        let reach = profile.at(&profile.width, pt.t);
+        let r = reach.ceil() as i64;
+        let (u, v) = (pt.p[0].floor() as i64, pt.p[1].floor() as i64);
+        for y in v - r..=v + r {
+            for x in u - r..=u + r {
+                let center = [x as f64 + 0.5, y as f64 + 0.5];
+                if (0..cells as i64).contains(&x)
+                    && (0..cells as i64).contains(&y)
+                    && dist(center, pt.p) <= reach
+                {
+                    taken[y as usize * cells + x as usize] = true;
+                }
+            }
+        }
+    }
+}
+
+/// The distance to the edge of the area at a place of the window, from the
+/// nearest cell. A place outside the window is outside the area.
+fn edge_at(edge: &[f32], cells: usize, [u, v]: [f64; 2]) -> f64 {
+    if u < 0.0 || v < 0.0 || u >= cells as f64 || v >= cells as f64 {
+        return -1.0;
+    }
+    f64::from(edge[v as usize * cells + u as usize])
+}
+
 /// Whether a place of the window is on the valley floor.
 fn floor_at(floor: &[bool], cells: usize, [u, v]: [f64; 2]) -> bool {
     if u < 0.0 || v < 0.0 || u >= cells as f64 || v >= cells as f64 {
@@ -817,9 +900,10 @@ fn migration(r0: &[f64], width: &[f64], step: f64) -> Vec<f64> {
         .map(|i| {
             let decay = DECAY * width[i];
             let reach = ((-LEAST_WEIGHT.ln()) * decay / step).ceil() as usize;
-            let (mut sum, mut total) = (0.0, 0.0);
+            let ratio = (-step / decay).exp();
+            let (mut sum, mut total, mut g) = (0.0, 0.0, 1.0);
             for j in 1..=reach.min(i) {
-                let g = (-(j as f64) * step / decay).exp();
+                g *= ratio;
                 sum += r0[i - j] * g;
                 total += g;
             }
@@ -993,8 +1077,10 @@ fn meander_river(
             })
             .collect();
         line = moved;
-        let oxbows = cut_off(&mut line, &profile, step);
-        river.oxbows.extend(oxbows);
+        if n % CUT_EVERY == 0 || n + 1 == steps {
+            let oxbows = cut_off(&mut line, &profile, step);
+            river.oxbows.extend(oxbows);
+        }
     }
     river.line = resample(&line, step);
     // A loop that the river came back to is gone.
