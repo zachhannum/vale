@@ -3424,6 +3424,8 @@ fn erode_harness() -> Harness<'static, AppState> {
     globe.tool = Tool::Brush;
     globe.brush.mode = Mode::Erode;
     globe.brush.size_points = 80.0;
+    // The sediment raises cells, and most erode tests look for drops only.
+    globe.brush.deposition = 0.0;
     h.run_steps(2);
     h
 }
@@ -3600,6 +3602,7 @@ fn erode_in_a_near_view_works_on_the_cells_of_the_window() {
     globe.brush.mode = Mode::Erode;
     globe.brush.size_points = 80.0;
     globe.brush.strength_m = 3000.0;
+    globe.brush.deposition = 0.0;
     h.run_steps(2);
     let w = h.state().globe.window().unwrap().window();
     assert_eq!(w.cell, 1);
@@ -3679,12 +3682,17 @@ fn painting_does_not_wait_for_an_erode_step() {
 fn one_undo_puts_back_the_ground_from_before_an_erode_stroke() {
     let _gpu = one_gpu_test();
     let mut h = erode_harness();
+    // The stroke drops sediment, and its water branches.
+    let brush = &mut h.state_mut().globe.brush;
+    (brush.deposition, brush.branching) = (0.5, 0.5);
     let before = (all_levels(&h), canvas_image(&mut h));
     let c = h.state().globe.rect.center();
     hold(&mut h, c + Vec2::new(40.0, 0.0), 30);
     let eroded = (all_levels(&h), canvas_image(&mut h));
-    // Each of the 30 frames made one step.
-    assert!(lowered(&before.0, &eroded.0) > 100_000);
+    // Each of the 30 frames made one step. The sediment raises some cells.
+    let moved = before.0.iter().zip(&eroded.0);
+    let moved: u64 = moved.map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
+    assert!(moved > 100_000, "{moved}");
     assert_eq!(h.state().globe.stats.last().unwrap().mode, Mode::Erode);
     assert!(eroded.1.as_raw() != before.1.as_raw());
 
@@ -3972,16 +3980,44 @@ fn the_brush_panel_has_the_branching_of_the_erode_and_uplift_modes() {
         h.run_steps(2);
         h.get_by_label(mode).click();
         h.run_steps(2);
-        let shown = matches!(mode, "Erode" | "Uplift" | "Margin");
+        let shown = matches!(mode, "Erode" | "Uplift" | "Basin" | "Margin");
         let found = h.query_all_by_label("Branching").next().is_some();
         assert_eq!(found, shown, "{mode}");
-        if shown {
+        if mode == "Basin" {
+            // The Basin mode has its own branching.
+            assert_eq!(h.state().globe.brush.basin_branching, 0.0);
+            set_slider(&mut h, "Branching", 20.0);
+            let brush = &h.state().globe.brush;
+            assert!((brush.basin_branching - 0.2).abs() < 1e-9);
+            assert_eq!(brush.branching, 0.5);
+        } else if shown {
             assert_eq!(h.state().globe.brush.branching, 0.5, "{mode}");
             set_slider(&mut h, "Branching", 20.0);
             assert!(
                 (h.state().globe.brush.branching - 0.2).abs() < 1e-9,
                 "{mode}"
             );
+        }
+    }
+}
+
+#[test]
+fn the_brush_panel_has_the_deposition_of_the_erode_mode() {
+    for mode in ["Raise", "Erode", "Uplift", "Range", "Margin"] {
+        let mut h = harness();
+        h.state_mut().globe.tool = Tool::Brush;
+        h.run_steps(2);
+        h.get_by_label(mode).click();
+        h.run_steps(2);
+        let shown = mode == "Erode";
+        let found = h.query_all_by_label("Deposition").next().is_some();
+        assert_eq!(found, shown, "{mode}");
+        if shown {
+            assert_eq!(h.state().globe.brush.deposition, 0.0, "{mode}");
+            set_slider(&mut h, "Deposition", 0.2);
+            let brush = &h.state().globe.brush;
+            assert!((brush.deposition - 0.2).abs() < 1e-9, "{mode}");
+            assert_eq!(brush.basin_deposition, 1.0, "{mode}");
         }
     }
 }
@@ -4031,6 +4067,7 @@ fn uplift_harness() -> Harness<'static, AppState> {
     let brush = &mut h.state_mut().globe.brush;
     brush.size_points = 40.0;
     brush.strength_m = 3000.0;
+    brush.deposition = 0.0;
     h.run_steps(2);
     h
 }
@@ -7016,8 +7053,10 @@ fn the_brush_panel_has_the_basin_mode_and_its_sliders() {
         "Age",
         "Lakes",
         "River cut",
+        "Deposition",
         "Uplift",
         "Erosion",
+        "Branching",
         "Seed",
         "Wind",
         "Rain shadow",
@@ -7061,7 +7100,15 @@ fn the_brush_panel_has_the_compress_mode_and_its_sliders() {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
     // The pressure sets the radius of the band, so the mode has no flow.
-    for name in ["Hardness", "Flow", "Strength", "Seed", "Erosion", "Apply"] {
+    for name in [
+        "Hardness",
+        "Flow",
+        "Strength",
+        "Seed",
+        "Erosion",
+        "Deposition",
+        "Apply",
+    ] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
     set_slider(&mut h, "Feather", 120.0);

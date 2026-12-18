@@ -44,9 +44,20 @@ Channel width and Floodplain are tool settings of the app, as in `ipad.md`, and 
 Erode uses stream power. A worker repeats a step while you hold the brush, so the valleys branch up toward the ridges. A stroke works on the cells of the view, or on a window around the pen if the brush is small against the view.
 
 - Branching sets a flow noise that bends the paths of the water. At 0 percent, the water follows the steepest slope. The noise does not change the ground.
+- Deposition sets the part of the excess sediment that a cell keeps, as for Basin. At 0 percent, the default, Erode only lowers the ground.
 - Wind and Rain shadow are settings of the world. See Rain below.
 
 The flow continues below the coast, so a river mouth becomes an inlet and a slope of the sea floor gets canyons.
+
+Each Erode step routes the water one time, as Routing below gives. The implicit stream-power step uses the receiver of each cell, with a slope exponent of 1. With Deposition above 0, the step has 8 smaller steps. Each one erodes and then deposits sediment over the transport capacity, as Basin does. A slope cell keeps half of its deposit and gives half to its receiver, and no deposit goes above the higher neighbor of its cell. Thus the deposit makes no knobs one cell wide. Sediment that leaves the brush is lost.
+
+#### Routing
+
+Erode and Basin use one routing of the water, in two modes. In Erode, each cell sends all its water to one lower neighbor. The score of a neighbor is its drop times a fixed scatter of the cell and the neighbor. The scatter makes the small gullies of a smooth slope, and it lets the streams of an even slope join. In Basin, a cell with little water is a hillslope cell, and it sends its water to all its lower neighbors (Freeman 1991), with weights from the slope and the contour lengths of Quinn et al. (1991). A cell with the water of a channel sends all its water to one neighbor. The neighbor comes from the facet of the steepest descent (Tarboton 1997), with a seeded draw between the two cells of the facet. Thus each channel cell has one receiver, and the river lines, the fill levels of Deposit, and the inflow of a window use that tree.
+
+Pits fill first, so all the water reaches an outlet. For Basin, the outlets are the drawn rivers and the edge of the area. For Erode on a window, they are the edge of the window. On the whole globe, the water drains to the lowest level. The routing works on the cube grid across the edges and the corners of the faces.
+
+Branching adds a noise to the levels that the routing reads. The noise does not change the ground.
 
 #### Rain
 
@@ -64,7 +75,7 @@ Uplift raises the land and erodes it in the same stroke. Each stamp raises the g
 
 - Uplift takes the place of Strength and sets the rate of the uplift.
 - Erosion sets the rate of the erosion. At 0 percent, the result is that of Raise.
-- Angle, Branching, Wind, and Rain shadow work as for Weather and Erode.
+- Angle, Branching, Wind, and Rain shadow work as for Weather and Erode. Uplift has no Deposition, because the deposit buries the new land.
 
 A slower worker makes other sets of stamps, so two equal strokes can differ in small ways.
 
@@ -137,6 +148,8 @@ Basin makes a watershed from a painted area and its rivers, and it adds relief t
 
 The water leaves the area only at an outlet: the ends of the drawn rivers, the coast, and the low places of the side. A worker makes the basin after each stroke with stream-power erosion and creep. Ground below sea level is outside the basin. The change fades out near the edge of the area, and the ground outside the area does not change. The basin is a held stroke, and while it is held, an undo takes back the last stroke and a redo paints it again.
 
+Each step of the erosion carries the sediment down the rivers. Where the load of a cell is more than its transport capacity, the cell keeps a part of the excess (Musgrave, Kolb, and Mace 1989; Mei, Decaudin, and Hu 2007). A slope keeps its part in place, but not above the slope that drains to it. A stream spreads its part flat over its valley floor, up to the fill level of the Deposit mode. A river does the same, so its bed rises, but not above the river upstream. Thus the valley floors and the plains below high ground fill.
+
 - Height takes the place of Strength and sets the rise of low ground.
 - Density sets the distance between tributaries. Less rain gives fewer tributaries.
 - River cut sets how deep the drawn rivers cut, toward a concave profile.
@@ -144,6 +157,8 @@ The water leaves the area only at an outlet: the ends of the drawn rivers, the c
 - Erosion sets the gullies of the finer levels, and it is the setting of Uplift.
 - Age goes from young land with sharp crests to old land with round slopes and flat valley floors.
 - Lakes adds lakes behind dams on the streams.
+- Deposition sets the part of the excess sediment that a cell keeps. At 0 percent, the basin only erodes.
+- Branching works as for Erode. At 0 percent, the basin is the same as with no noise.
 - Seed.
 
 Basin has no Hardness, Flow, or Channel width setting. Equal ground, an equal area, and equal settings give the same basin.

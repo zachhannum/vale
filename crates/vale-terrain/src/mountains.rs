@@ -1637,7 +1637,7 @@ pub fn erode_mountains(erosion: &mut Erosion, mountains: &Mountains, amount: f64
     if amount > 0.0 {
         let cells = SIZE_KM / mountains.area.world_km / erosion.cell_angle();
         let rate = amount * MOUNTAINS_ERODE_RATE * (cells / 16.0).sqrt();
-        erosion.steps(&brushes, rate, MOUNTAINS_ERODE_STEPS);
+        erosion.steps_without_deposits(&brushes, rate, MOUNTAINS_ERODE_STEPS);
     }
     let shaped: Vec<u16> = (erosion.levels().iter().zip(&old))
         .map(|(&l, o)| l.max(o.get()))

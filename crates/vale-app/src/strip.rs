@@ -28,6 +28,7 @@ pub enum Slider {
     Age,
     Lakes,
     RiverCut,
+    Deposition,
     Erosion,
     Branching,
     RainShadow,
@@ -40,7 +41,7 @@ pub enum Slider {
 }
 
 /// The sliders, with their names in the file of the tools.
-pub const NAMES: [(Slider, &str); 28] = [
+pub const NAMES: [(Slider, &str); 29] = [
     (Slider::Size, "size"),
     (Slider::Hardness, "hardness"),
     (Slider::Flow, "flow"),
@@ -60,6 +61,7 @@ pub const NAMES: [(Slider, &str); 28] = [
     (Slider::Age, "age"),
     (Slider::Lakes, "lakes"),
     (Slider::RiverCut, "river_cut"),
+    (Slider::Deposition, "deposition"),
     (Slider::Erosion, "erosion"),
     (Slider::Branching, "branching"),
     (Slider::RainShadow, "rain_shadow"),
@@ -142,7 +144,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     match mode {
         Mode::Noise if height => out.push(Relief),
         Mode::Range | Mode::Hotspot => out.push(Spacing),
-        Mode::Basin => out.extend([Density, Age, Lakes]),
+        Mode::Basin => out.extend([Density, Age, Lakes, RiverCut, Deposition]),
         Mode::Seamounts => out.extend([Density, Age]),
         Mode::Plateau => out.push(Age),
         Mode::Scarp => out.push(Width),
@@ -162,9 +164,12 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     }
     if matches!(
         mode,
-        Mode::Erode | Mode::Uplift | Mode::Margin | Mode::Hotspot | Mode::IslandChain
+        Mode::Erode | Mode::Uplift | Mode::Basin | Mode::Margin | Mode::Hotspot | Mode::IslandChain
     ) {
         out.push(Branching);
+    }
+    if mode == Mode::Erode {
+        out.push(Deposition);
     }
     if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Range | Mode::Basin) {
         out.push(RainShadow);

@@ -176,6 +176,10 @@ pub const BRANCHING: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 pub const BASIN_AGE: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 pub const BASIN_LAKES: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 pub const BASIN_RIVER_CUT: std::ops::RangeInclusive<f64> = 0.0..=1.0;
+/// The limits of the deposition of the basin mode.
+pub const BASIN_DEPOSITION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
+/// The limits of the deposition of the erode mode.
+pub const DEPOSITION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 pub const SIZE_POINTS: std::ops::RangeInclusive<f32> = 4.0..=160.0;
 /// The most passes that the stamps of one frame cost. A smooth stamp costs
 /// one pass. A stamp of another mode costs one part in `GROUP_STAMPS` of a
@@ -239,6 +243,9 @@ pub struct BrushSettings {
     /// How much the valleys of the erode mode and the uplift mode branch,
     /// from 0 to 1. At 0, the water follows the steepest slope.
     pub branching: f64,
+    /// The part of the sediment over the transport capacity that the rivers
+    /// of the erode mode drop, from 0 to 1.
+    pub deposition: f64,
     /// The largest distance that one pass of the warp mode moves the ground,
     /// in kilometers.
     pub warp_km: f64,
@@ -328,6 +335,11 @@ pub struct BrushSettings {
     /// How far the rivers of the basin mode cut below the old ground, from
     /// 0 to 1.
     pub basin_river_cut: f64,
+    /// The part of the sediment over the transport capacity that the rivers
+    /// of the basin mode drop, from 0 to 1.
+    pub basin_deposition: f64,
+    /// How much the valleys of the basin mode branch, from 0 to 1.
+    pub basin_branching: f64,
     /// Whether the basin mode raises the ground before it erodes it.
     pub basin_uplift: bool,
     /// The number of seamounts of the seamounts mode for each 10,000 km².
@@ -466,6 +478,7 @@ impl Default for BrushSettings {
             talus_deg: 0.5,
             erosion: 0.5,
             branching: 0.5,
+            deposition: 0.0,
             warp_km: 50.0,
             scale_km: 200.0,
             noise_ridged: false,
@@ -502,6 +515,8 @@ impl Default for BrushSettings {
             basin_age: 0.5,
             basin_lakes: 0.0,
             basin_river_cut: 0.8,
+            basin_deposition: 1.0,
+            basin_branching: 0.0,
             basin_uplift: true,
             seamount_density: 50.0,
             seamount_height_m: 400.0,
@@ -1090,6 +1105,8 @@ impl BrushSettings {
             age: self.basin_age,
             lakes: self.basin_lakes,
             river_cut: self.basin_river_cut,
+            deposition: self.basin_deposition,
+            branching: self.basin_branching,
             uplift: self.basin_uplift,
             rain,
             channel: ChannelShape::new(CHANNEL_WIDTH_KM, FLOODPLAIN_KM, world_km),
@@ -2136,6 +2153,8 @@ mod tests {
             basin_age: 0.9,
             basin_lakes: 0.3,
             basin_river_cut: 0.6,
+            basin_deposition: 0.4,
+            basin_branching: 0.7,
             basin_uplift: false,
             erosion: 0.8,
             channel_km: 5.0,
@@ -2154,6 +2173,11 @@ mod tests {
         assert_eq!(spec.erosion, brush.erosion);
         assert_eq!((spec.age, spec.lakes), (0.9, 0.3));
         assert_eq!((spec.river_cut, spec.uplift), (0.6, false));
+        assert_eq!(spec.deposition, 0.4);
+        assert_eq!(BrushSettings::default().basin_deposition, 1.0);
+        assert_eq!(spec.branching, 0.7);
+        assert_eq!(BrushSettings::default().basin_branching, 0.0);
+        assert_eq!(BrushSettings::default().deposition, 0.0);
         assert_eq!(spec.seed, 9);
         assert_eq!(spec.rain, rain);
         let channel = ChannelShape::new(CHANNEL_WIDTH_KM, FLOODPLAIN_KM, 6371.0);

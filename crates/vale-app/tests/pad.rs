@@ -4088,6 +4088,7 @@ fn the_brush_panel_has_the_two_sliders_of_the_uplift_mode() {
     assert_eq!(h.state().globe.brush.erosion, 0.0);
     slide_to_end(&mut h, "Brush erosion", true);
     assert_eq!(h.state().globe.brush.erosion, 1.0);
+    scroll_brush_to(&mut h, "Brush angle");
     assert!(control(&h, "Brush angle value").is_some());
     check_controls(&h, "the Uplift mode");
 }
@@ -4844,6 +4845,32 @@ fn the_brush_panel_has_the_branching_of_the_erode_and_uplift_modes() {
 }
 
 #[test]
+fn the_brush_panel_has_the_deposition_of_the_erode_mode() {
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    for (mode, shown) in [
+        ("Raise", false),
+        ("Range", false),
+        ("Uplift", false),
+        ("Erode", true),
+    ] {
+        choose_mode(&mut h, mode);
+        let found = row_of(&h, "Brush deposition").is_some();
+        assert_eq!(found, shown, "{mode}");
+    }
+    // The setting goes from 0 to 1, and the Basin mode keeps its own.
+    assert_eq!(h.state().globe.brush.deposition, 0.0);
+    slide_to_end(&mut h, "Brush deposition", true);
+    assert_eq!(h.state().globe.brush.deposition, 1.0);
+    slide_to_end(&mut h, "Brush deposition", false);
+    assert_eq!(h.state().globe.brush.deposition, 0.0);
+    slide_to_end(&mut h, "Brush deposition", true);
+    assert_eq!(h.state().globe.brush.deposition, 1.0);
+    assert_eq!(h.state().globe.brush.basin_deposition, 1.0);
+    check_controls(&h, "the Erode mode");
+}
+
+#[test]
 fn the_brush_panel_has_the_sliders_of_the_range_mode() {
     let mut h = pad(BOARDS[0]);
     tap(&mut h, "Brush settings");
@@ -4906,14 +4933,16 @@ fn the_tool_strip_has_the_basin_mode() {
 }
 
 /// The rows of the basin mode in the brush panel.
-const BASIN_ROWS: [&str; 10] = [
+const BASIN_ROWS: [&str; 12] = [
     "Brush strength",
     "Brush density",
     "Brush age",
     "Brush lakes",
     "Brush river cut",
+    "Brush deposition",
     "Brush uplift",
     "Brush erosion",
+    "Brush branching",
     "Brush seed",
     "Brush wind",
     "Brush rain shadow",
@@ -4924,6 +4953,7 @@ fn the_brush_panel_has_the_sliders_of_the_basin_mode() {
     let mut h = pad(BOARDS[0]);
     tap(&mut h, "Brush settings");
     assert!(control(&h, "Brush density").is_none());
+    assert!(control(&h, "Brush deposition").is_none());
     choose_mode(&mut h, "Basin");
     assert_eq!(h.state().globe.brush.mode, Mode::Basin);
     // The rows show as the panel scrolls down.
@@ -4965,6 +4995,19 @@ fn the_brush_panel_has_the_sliders_of_the_basin_mode() {
     assert_eq!(h.state().globe.brush.basin_river_cut, 0.0);
     slide_to_end(&mut h, "Brush river cut", true);
     assert_eq!(h.state().globe.brush.basin_river_cut, 1.0);
+    // The deposition goes from 0 to 1.
+    assert_eq!(h.state().globe.brush.basin_deposition, 1.0);
+    slide_to_end(&mut h, "Brush deposition", false);
+    assert_eq!(h.state().globe.brush.basin_deposition, 0.0);
+    slide_to_end(&mut h, "Brush deposition", true);
+    assert_eq!(h.state().globe.brush.basin_deposition, 1.0);
+    // The branching of the mode is its own, from 0 to 1.
+    scroll_brush_to(&mut h, "Brush branching");
+    assert_eq!(h.state().globe.brush.basin_branching, 0.0);
+    slide_to_end(&mut h, "Brush branching", true);
+    assert_eq!(h.state().globe.brush.basin_branching, 1.0);
+    assert_eq!(h.state().globe.brush.branching, 0.5);
+    scroll_brush_to(&mut h, "Brush uplift");
     assert!(h.state().globe.brush.basin_uplift);
     tap(&mut h, "Brush uplift");
     assert!(!h.state().globe.brush.basin_uplift);

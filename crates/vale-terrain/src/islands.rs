@@ -1320,7 +1320,7 @@ pub(crate) fn erode_and_shape(
         let rate = amount * ISLANDS_ERODE_RATE * (cells / 16.0).sqrt();
         // After each step, the old ground goes back up, so no river cuts it.
         for _ in 0..ISLANDS_ERODE_STEPS {
-            erosion.steps(brushes, rate / ISLANDS_ERODE_STEPS as f64, 1);
+            erosion.steps_without_deposits(brushes, rate / ISLANDS_ERODE_STEPS as f64, 1);
             erosion.lift_cells(brushes, |i, _, _| old[i].then_some(lifted[i]));
         }
     }

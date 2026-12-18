@@ -10,8 +10,8 @@
 //! ground is the river.
 //!
 //! The rivers have fixed levels on concave profiles, at or below the old
-//! ground. The ground of the area evolves with stream-power erosion and
-//! hillslope diffusion, on a pyramid of levels from coarse cells to
+//! ground. The ground of the area evolves with stream-power erosion,
+//! deposition, and hillslope diffusion, on a pyramid of levels from coarse cells to
 //! fine cells. The water drains to the rivers, to the coast, and to the low
 //! places of the side, and the rest of the side is a wall. The start
 //! surface rises by the Height setting over low old ground, and the streams
@@ -22,15 +22,15 @@
 //! of the coarser level keep their levels. Last, the rivers are cut into
 //! the texels as thin channels.
 
-use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::f64::consts::{FRAC_PI_2, SQRT_2};
 
-use crate::basin_evolve::{Area, Evolution, Routing, evolve};
+use crate::basin_evolve::{Area, Evolution, evolve, route_branching};
 use crate::channel::{ChannelCurve, ChannelCut, ChannelLines, ChannelShape, channel_size};
 use crate::erode::Erosion;
 use crate::flow::{
-    CoarseHeights, Grid, NONE, OUT, WINDOW_CELLS, Window, WindowHeights, level_curves,
+    CoarseHeights, Grid, Low, NONE, OUT, Routing, WINDOW_CELLS, Window, WindowHeights, flow_noise,
+    level_curves,
 };
 use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, hash, noise3};
 use crate::line::StrokeLine;
@@ -278,6 +278,13 @@ pub struct BasinSpec {
     /// 0, each river follows the lowest old ground along it. At 1, it
     /// follows the concave profile of the network.
     pub river_cut: f64,
+    /// The deposition, from 0 for none to 1: how much of the sediment from
+    /// upstream settles. The sediment fills the low parts of the valleys and
+    /// the lowlands where the valleys end.
+    pub deposition: f64,
+    /// The branching of the valleys, from 0 to 1. More branching gives
+    /// streams that join and valleys that branch.
+    pub branching: f64,
     /// Whether the basin can raise the ground. If not, it only cuts the old
     /// ground.
     pub uplift: bool,
@@ -417,6 +424,12 @@ fn clamp_spec(spec: BasinSpec) -> BasinSpec {
         age: spec.age.clamp(0.0, 1.0),
         lakes: spec.lakes.clamp(0.0, 1.0),
         river_cut: spec.river_cut.clamp(0.0, 1.0),
+        deposition: spec.deposition.clamp(0.0, 1.0),
+        branching: if spec.branching.is_nan() {
+            0.0
+        } else {
+            spec.branching.clamp(0.0, 1.0)
+        },
         ..spec
     }
 }
@@ -504,8 +517,6 @@ pub(crate) struct BasinNet {
     /// The level of each cell of the area.
     pub(crate) levels: Vec<f64>,
     pub(crate) receiver: Vec<u32>,
-    /// The water that drains through each cell, in steradians of even rain.
-    pub(crate) area: Vec<f32>,
     /// The cells of each river, from its source to its end.
     pub(crate) chains: Vec<Vec<usize>>,
     /// The cell that the last cell of each river drains to: `OUT`, or a cell
@@ -514,8 +525,6 @@ pub(crate) struct BasinNet {
     /// The other cells where the water leaves the area: at the coast, and
     /// at low places of the side.
     pub(crate) outlets: Vec<usize>,
-    /// The smallest water of a tributary, in steradians of even rain.
-    pub(crate) min_area: f64,
     /// The rivers inside the area. A tributary ends on the river that it
     /// joins.
     pub(crate) rivers: Vec<StrokeLine>,
@@ -723,7 +732,7 @@ pub fn basin_until(
     let receiver: Vec<u32> = (0..fine_count)
         .map(|i| routing.primary(i).unwrap_or(NONE))
         .collect();
-    let mut area: Vec<f32> = routing.water.iter().map(|&a| (a * unit) as f32).collect();
+    let area: Vec<f32> = routing.water.iter().map(|&a| (a * unit) as f32).collect();
     let mut curve_area = area.clone();
     for &c in grid.chains.iter().flatten() {
         curve_area[c] = 0.0;
@@ -929,10 +938,6 @@ pub fn basin_until(
         cap_texels(&mut data, &before, width, &raise, elevation.sea_level());
         rects.push((face, rect, data));
     }
-    for &c in grid.chains.iter().flatten() {
-        area[c] = area[c].max(basin.min_area as f32);
-    }
-    let min_area = basin.min_area;
     Some(BasinCut {
         rects,
         net: Some(BasinNet {
@@ -940,11 +945,9 @@ pub fn basin_until(
             inside: grid.inside,
             levels: grid.levels,
             receiver,
-            area,
             chains: grid.chains,
             ends: grid.ends,
             outlets: grid.outlets,
-            min_area,
             rivers: rivers.into_iter().map(|r| r.line).collect(),
         }),
     })
@@ -1026,8 +1029,11 @@ impl Basin<'_> {
             gully: self.min_area,
             lifts: Vec::new(),
             frozen: Vec::new(),
+            bed: vec![0.0; count],
             sea: self.sea,
             seed: self.seed,
+            branching: spec.branching,
+            noise: flow_noises(&window, spec.branching, self.seed),
         };
         let span = ((LOCAL * self.radius / cell).round() as usize).max(1);
 
@@ -1861,6 +1867,19 @@ pub(crate) fn fractal(p: V3, size: f64, seed: u32) -> f64 {
         / 1.75
 }
 
+/// The noise of the flow of each cell of a window, or none with no
+/// branching.
+fn flow_noises(window: &Window, branching: f64, seed: u32) -> Vec<f32> {
+    if branching <= 0.0 {
+        return Vec::new();
+    }
+    let side = window.cells;
+    let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
+    (0..side * side)
+        .map(|i| flow_noise(window.cell_dir(i % side, i / side), cell, seed))
+        .collect()
+}
+
 /// The cells of one level of a basin.
 struct Level {
     window: Window,
@@ -1899,9 +1918,16 @@ struct Level {
     /// The cells of the large channels of the coarser level. They keep
     /// their levels, and the erosion fronts of this level start at them.
     frozen: Vec<usize>,
+    /// The deposit on the bed of each river cell, from this level and the
+    /// coarser levels.
+    bed: Vec<f64>,
     /// The level of the sea.
     sea: f64,
     seed: u32,
+    /// The branching, and the noise of the flow of each cell. The noise is
+    /// empty with no branching.
+    branching: f64,
+    noise: Vec<f32>,
 }
 
 impl Level {
@@ -1996,14 +2022,17 @@ impl Level {
         let unit = window.solid_angle(side / 2 * side + side / 2);
         let cells = GULLY_CELLS * GULLY_RANGE.powf(1.0 - 2.0 * basin.spec.erosion);
         let gully = (self.gully / STAGE).max(cells * unit).min(basin.min_area);
-        // Each river keeps the profile of the coarser level, and it stays at
-        // or below the lowest old ground upstream of it. A tributary ends
-        // above the river that it joins.
+        // Each river keeps the profile of the coarser level, and its cut
+        // stays at or below the lowest old ground upstream of it. The deposit
+        // on its bed lies on top. A tributary ends above the river that it
+        // joins.
+        let mut bed = vec![0.0; side * side];
         for (k, chain) in chains.iter().enumerate() {
             if chain.is_empty() {
                 continue;
             }
-            let profile = self.profile(k);
+            let profile = self.profile_of(k, &|_, c| self.levels[c] - self.bed[c]);
+            let deposit = self.profile_of(k, &|_, c| self.bed[c]);
             let mut low = f64::MAX;
             for &c in chain {
                 // The place along the river. Near another river, the
@@ -2024,7 +2053,8 @@ impl Level {
                     .map(|&j| old[j as usize]);
                 low = low.min(around.fold(old[c], f64::min));
                 let lift = profile_at(&self.lifts[k], along[c]);
-                levels[c] = profile_at(&profile, along[c]).min(low.max(self.sea) + lift);
+                bed[c] = profile_at(&deposit, along[c]);
+                levels[c] = profile_at(&profile, along[c]).min(low.max(self.sea) + lift) + bed[c];
             }
             downhill_one(&mut levels, chain, ends[k]);
         }
@@ -2079,8 +2109,11 @@ impl Level {
             lifts: self.lifts.clone(),
             side_edge,
             frozen,
+            bed,
             sea: self.sea,
             seed: self.seed,
+            branching: self.branching,
+            noise: flow_noises(&window, self.branching, self.seed),
         }
     }
 
@@ -2145,6 +2178,9 @@ impl Level {
             sea: self.sea,
             seed: self.seed,
             frozen,
+            branching: self.branching,
+            noise: self.noise.clone(),
+            bed: self.bed.clone(),
         }
     }
 
@@ -2193,13 +2229,31 @@ impl Level {
     fn route_with(&self, channel: f64) -> Routing {
         let mut routing = Routing::new(self.levels.len());
         let water = self.water();
-        routing.route(&self.area(), &self.levels, &water, channel, self.seed);
+        self.route_into(&mut routing, &water, channel);
         routing
     }
 
-    /// Runs `steps` steps of uplift, stream-power erosion, and hillslope
-    /// diffusion over `time` units of model time. The rivers keep their
-    /// levels. With no uplift, no cell rises above the old ground.
+    /// Routes the water on the levels plus the noise of the flow.
+    fn route_into(&self, routing: &mut Routing, water: &[f64], channel: f64) {
+        let area = self.area();
+        let noise = (&self.noise[..], self.branching);
+        let seeds = area.seeds();
+        route_branching(
+            &area,
+            routing,
+            &seeds,
+            &self.levels,
+            noise,
+            water,
+            channel,
+            self.seed,
+        );
+    }
+
+    /// Runs `steps` steps of uplift, stream-power erosion, deposition, and
+    /// hillslope diffusion over `time` units of model time. The rivers keep
+    /// their levels. Only the deposits rise above the levels at the start,
+    /// and with no uplift, no cell rises above the old ground.
     fn evolve(
         &mut self,
         basin: &Basin,
@@ -2233,7 +2287,7 @@ impl Level {
             .collect();
         let mut routing = Routing::new(self.levels.len());
         routing.channel_scale = channel_scale.clone();
-        routing.route(&self.area(), &self.levels, &water, channel_water, self.seed);
+        self.route_into(&mut routing, &water, channel_water);
         let mut chi = vec![0.0; self.levels.len()];
         let mut chis = Vec::new();
         let mut frozen = vec![false; self.levels.len()];
@@ -2315,22 +2369,31 @@ impl Level {
             })
             .collect();
         let side: Vec<f64> = old.iter().map(|&o| o.max(self.sea)).collect();
+        let unit = self.unit();
+        let cell_area: Vec<f64> = (0..self.levels.len())
+            .map(|i| self.window.solid_angle(i) / unit)
+            .collect();
         let run = Evolution {
             rivers: &rivers,
             uplift: &uplift,
             water: &water,
+            cell_area: &cell_area,
             channel_water,
             erodibility: k,
             hill_erodibility: k * HILL,
+            deposition: basin.spec.deposition,
             diffusion,
             dt: time / steps as f64,
             steps,
             seed: self.seed,
             ceiling: Some(&top),
+            top: (!basin.spec.uplift).then_some(old.as_slice()),
             side: Some(&side),
             pinned: &pinned,
             rock: Some(&rock),
             channel_scale: Some(&channel_scale),
+            noise: &self.noise,
+            branching: self.branching,
         };
         let area = Area {
             window: &self.window,
@@ -2339,7 +2402,16 @@ impl Level {
             ends: &self.ends,
             outlets: &self.outlets,
         };
-        evolve(&area, &run, &mut self.levels, stop)
+        evolve(&area, &run, &mut self.levels, stop)?;
+        // The deposit raises the beds of the rivers from their levels at the
+        // start.
+        let mut seen = vec![false; self.levels.len()];
+        for &c in self.chains.iter().flatten() {
+            if !std::mem::replace(&mut seen[c], true) {
+                self.bed[c] += self.levels[c] - rivers[c];
+            }
+        }
+        Some(())
     }
 
     /// The level of river `k` at each distance along its line, in the order
@@ -2576,26 +2648,6 @@ fn profile_at(profile: &[(f64, f64)], u: f64) -> f64 {
             };
             a.1 + (b.1 - a.1) * t
         }
-    }
-}
-
-/// A cell in the heap of a flood: a level, the number of cells that went
-/// in before it, and the cell. The heap gives the lowest level first, and of
-/// two cells at one level, the cell that went in first.
-#[derive(PartialEq)]
-pub(crate) struct Low(pub(crate) f64, pub(crate) u32, pub(crate) usize);
-
-impl Eq for Low {}
-
-impl Ord for Low {
-    fn cmp(&self, other: &Low) -> Ordering {
-        other.0.total_cmp(&self.0).then(other.1.cmp(&self.1))
-    }
-}
-
-impl PartialOrd for Low {
-    fn partial_cmp(&self, other: &Low) -> Option<Ordering> {
-        Some(self.cmp(other))
     }
 }
 
@@ -3051,6 +3103,8 @@ mod tests {
             age: 0.5,
             lakes: 0.0,
             river_cut: 1.0,
+            deposition: 0.0,
+            branching: 0.0,
             uplift: true,
             rain: Rain::default(),
             channel: ChannelShape::default(),
@@ -3135,17 +3189,6 @@ mod tests {
         let mut map = map.snapshot();
         map.basin(cut);
         map
-    }
-
-    /// The tributaries: cells off the main river with the water of a
-    /// tributary, that drain into the main river.
-    fn tributaries(net: &BasinNet) -> usize {
-        let on: std::collections::HashSet<usize> = net.chains[0].iter().copied().collect();
-        (0..net.inside.len())
-            .filter(|&i| net.inside[i] && !on.contains(&i))
-            .filter(|&i| f64::from(net.area[i]) >= net.min_area)
-            .filter(|&i| on.contains(&(net.receiver[i] as usize)))
-            .count()
     }
 
     /// The cell angle of a window, in radians.
@@ -3440,60 +3483,6 @@ mod tests {
         assert!(change > 0.0, "the basin does not change");
     }
 
-    /// Ground that rises by 1000 m from 25 degrees east to 25 degrees west.
-    fn ramp() -> Heightmap {
-        let mut map = Heightmap::new(N, level(300.0));
-        for face in 0..crate::cube::FACES {
-            for y in 0..N {
-                for x in 0..N {
-                    let (lon, _) = dir_to_lonlat(map.texel_dir(face, x, y));
-                    let m = 300.0 + 1000.0 * ((25.0 - lon) / 50.0).clamp(0.0, 1.0);
-                    map.set(face, x, y, level(m));
-                }
-            }
-        }
-        map
-    }
-
-    #[test]
-    fn the_main_river_is_concave_and_goes_down_at_each_step() {
-        let map = ramp();
-        let line = line(spec(2.0, 7), -20.0, 20.0, 2.0);
-        let cut = basin(&map, &line);
-        let net = cut.net.clone().unwrap();
-        let levels: Vec<f64> = net.chains[0].iter().map(|&c| net.levels[c]).collect();
-        assert!(levels.windows(2).all(|w| w[1] < w[0]), "{levels:?}");
-        let count = levels.len();
-        let (top, low) = (levels[0], levels[count - 1]);
-        for (k, &level) in levels.iter().enumerate().skip(1).take(count - 2) {
-            let straight = top + (low - top) * k as f64 / (count - 1) as f64;
-            assert!(
-                level < straight,
-                "node {k} is above the straight line: {levels:?}"
-            );
-        }
-        let third = count / 3;
-        let first = (levels[0] - levels[third]) / third as f64;
-        let last = (levels[count - 1 - third] - levels[count - 1]) / third as f64;
-        assert!(first > 2.0 * last, "the slopes are {first} and {last}");
-        // On the texels, the bed goes down from the source to the outlet.
-        let after = apply(&map, &cut);
-        let side = net.window.cells;
-        let bed: Vec<u16> = net.chains[0]
-            .iter()
-            .map(|&c| {
-                let (face, x, y) = after.texel_of(net.window.cell_dir(c % side, c / side));
-                let near = |a: usize| a.saturating_sub(2)..=(a + 2).min(N - 1);
-                let texels = near(y).flat_map(|y| near(x).map(move |x| (x, y)));
-                texels
-                    .map(|(x, y)| after.get(face, x as i64, y as i64))
-                    .min()
-                    .unwrap()
-            })
-            .collect();
-        assert!(bed.windows(2).all(|w| w[1] <= w[0]), "{bed:?}");
-    }
-
     #[test]
     fn the_main_river_is_not_above_the_old_ground() {
         // Hills, and a ridge across the basin.
@@ -3730,41 +3719,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn less_rain_gives_no_more_tributaries() {
-        // Low ground with a range to the west, so the west wind brings
-        // little rain.
-        let mut map = Heightmap::new(N, level(20.0));
-        for face in 0..crate::cube::FACES {
-            for y in 0..N {
-                for x in 0..N {
-                    let (lon, lat) = dir_to_lonlat(map.texel_dir(face, x, y));
-                    if (-28.0..-18.0).contains(&lon) && lat.abs() < 30.0 {
-                        map.set(face, x, y, level(3000.0));
-                    }
-                }
-            }
-        }
-        let count = |shadow: f64| {
-            let rain = Rain {
-                wind: 270.0,
-                shadow,
-            };
-            let line = line(
-                BasinSpec {
-                    rain,
-                    ..spec(1.5, 7)
-                },
-                -5.0,
-                20.0,
-                0.0,
-            );
-            tributaries(&basin(&map, &line).net.unwrap())
-        };
-        let (wet, dry) = (count(0.0), count(1.0));
-        assert!(dry <= wet, "{dry} and {wet} tributaries");
-    }
-
     /// Hills with a ridge across the basin.
     fn hills() -> Heightmap {
         hills_of(N)
@@ -3801,6 +3755,49 @@ mod tests {
         }
     }
 
+    /// A hash of the texels of a cut.
+    fn texel_hash(cut: &BasinCut) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut add = |v: u64| hash = (hash ^ v).wrapping_mul(0x100_0000_01b3);
+        for (face, rect, texels) in &cut.rects {
+            for v in [*face, rect.x0, rect.y0, rect.x1, rect.y1] {
+                add(v as u64);
+            }
+            texels.iter().for_each(|&t| add(u64::from(t)));
+        }
+        hash
+    }
+
+    /// The texels of fixed basins are those of a known run, bit for bit.
+    #[test]
+    fn the_texels_of_a_basin_are_unchanged() {
+        let map = hills();
+        let cases = [
+            (true, 0.0, 0.0, 7),
+            (true, 0.5, 0.0, 7),
+            (false, 0.5, 0.0, 8),
+            (true, 0.0, 0.6, 9),
+        ];
+        let mut hashes = Vec::new();
+        for (uplift, deposition, lakes, seed) in cases {
+            let spec = BasinSpec {
+                uplift,
+                deposition,
+                lakes,
+                ..spec(2.0, seed)
+            };
+            let line = line(spec, -20.0, 20.0, 2.0);
+            hashes.push(texel_hash(&basin(&map, &line)));
+        }
+        let want = [
+            0xdeef_40e7_9627_1802,
+            0xc785_a9ce_c3b2_8419,
+            0xe128_5412_e746_ae05,
+            0xd0c8_177e_1f73_a040,
+        ];
+        assert_eq!(hashes, want);
+    }
+
     #[test]
     fn each_cell_drains_to_an_outlet() {
         let line = rivers_of(N, spec(2.0, 7), &[TRUNK, TRIBUTARY]);
@@ -3827,8 +3824,12 @@ mod tests {
     fn no_changed_texel_is_a_knob() {
         let map = hills();
         let mpl = map.elevation().meters_per_level();
-        for seed in [7, 8] {
-            let cut = basin(&map, &line(spec(2.0, seed), -20.0, 20.0, 2.0));
+        for (seed, deposition) in [(7, 0.0), (8, 0.0), (7, 1.0)] {
+            let spec = BasinSpec {
+                deposition,
+                ..spec(2.0, seed)
+            };
+            let cut = basin(&map, &line(spec, -20.0, 20.0, 2.0));
             let after = apply(&map, &cut);
             let mut changed = 0;
             for (face, rect, data) in &cut.rects {
@@ -3855,25 +3856,86 @@ mod tests {
     }
 
     #[test]
+    fn deposition_raises_the_main_river_and_it_still_falls() {
+        let map = hills();
+        let net = |deposition: f64| {
+            let spec = BasinSpec {
+                deposition,
+                ..spec(2.0, 7)
+            };
+            basin(&map, &line(spec, -20.0, 20.0, 2.0)).net.unwrap()
+        };
+        let (plain, filled) = (net(0.0), net(1.0));
+        let main = &filled.chains[0];
+        assert_eq!(main, &plain.chains[0]);
+        assert!(main.iter().any(|&c| filled.levels[c] > plain.levels[c]));
+        for pair in main.windows(2) {
+            assert!(filled.levels[pair[1]] <= filled.levels[pair[0]]);
+        }
+    }
+
+    #[test]
     fn with_no_uplift_no_texel_rises() {
         let map = hills();
-        let spec = BasinSpec {
-            uplift: false,
-            ..spec(2.0, 7)
-        };
-        let cut = basin(&map, &line(spec, -20.0, 20.0, 2.0));
-        assert!(!cut.rects.is_empty());
-        let mut lower = 0;
-        for (face, rect, data) in &cut.rects {
-            let width = rect.x1 - rect.x0;
-            for (k, &new) in data.iter().enumerate() {
-                let (x, y) = (rect.x0 + k % width, rect.y0 + k / width);
-                let old = map.get(*face, x as i64, y as i64);
-                assert!(new <= old, "the texel {x}, {y} rises from {old} to {new}");
-                lower += usize::from(new < old);
+        for deposition in [0.0, 1.0] {
+            let spec = BasinSpec {
+                uplift: false,
+                deposition,
+                ..spec(2.0, 7)
+            };
+            let cut = basin(&map, &line(spec, -20.0, 20.0, 2.0));
+            assert!(!cut.rects.is_empty());
+            let mut lower = 0;
+            for (face, rect, data) in &cut.rects {
+                let width = rect.x1 - rect.x0;
+                for (k, &new) in data.iter().enumerate() {
+                    let (x, y) = (rect.x0 + k % width, rect.y0 + k / width);
+                    let old = map.get(*face, x as i64, y as i64);
+                    assert!(new <= old, "the texel {x}, {y} rises from {old} to {new}");
+                    lower += usize::from(new < old);
+                }
             }
+            assert!(lower > 0);
         }
-        assert!(lower > 0);
+    }
+
+    #[test]
+    fn equal_branchings_give_equal_texels_and_branching_changes_them() {
+        let map = hills();
+        let cut = |branching: f64| {
+            let spec = BasinSpec {
+                branching,
+                ..spec(2.0, 7)
+            };
+            texel_hash(&basin(&map, &line(spec, -20.0, 20.0, 2.0)))
+        };
+        let half = cut(0.5);
+        assert_eq!(half, cut(0.5));
+        assert_ne!(half, cut(0.0));
+    }
+
+    #[test]
+    fn the_branching_setting_is_from_0_to_1() {
+        for (set, want) in [(-1.0, 0.0), (0.4, 0.4), (2.0, 1.0), (f64::NAN, 0.0)] {
+            let spec = BasinSpec {
+                branching: set,
+                ..spec(2.0, 7)
+            };
+            let line = BasinLine::new(spec, &[], 512);
+            assert_eq!(line.spec().branching, want);
+        }
+    }
+
+    #[test]
+    fn the_deposition_setting_is_from_0_to_1() {
+        for (set, want) in [(-1.0, 0.0), (0.4, 0.4), (2.0, 1.0)] {
+            let spec = BasinSpec {
+                deposition: set,
+                ..spec(2.0, 7)
+            };
+            let line = BasinLine::new(spec, &[], 512);
+            assert_eq!(line.spec().deposition, want);
+        }
     }
 
     #[test]

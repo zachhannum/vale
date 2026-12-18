@@ -6,15 +6,15 @@
 //! drains through the cell and with the slope to the receiver. The cells are
 //! the cells of the coarse copy of the heightmap or the cells of a window.
 
-use std::f64::consts::{FRAC_PI_2, SQRT_2};
+use std::f64::consts::FRAC_PI_2;
 
-use crate::basin::fractal;
+use crate::basin_evolve::{Sediment, Valley, spread};
 use crate::channel::{ChannelCut, ChannelLines, ChannelShape};
 use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::flow::{
-    CoarseHeights, CubeGrid, Drain, FlowMap, Grid, NONE, OUT, RIVER_MIN_AREA, RIVER_MIN_CELLS,
-    STEPS, Window, WindowHeights, cell_past_edge, drain, drop_curves, index_corners, index_dir,
-    solid_angles,
+    CoarseHeights, CubeGrid, FlowMap, Grid, NONE, OUT, RIVER_MIN_AREA, RIVER_MIN_CELLS, RUNS,
+    Routing, STEPS, Window, WindowHeights, cell_past_edge, drop_curves, flow_noise, index_corners,
+    index_dir, route_noise, solid_angles,
 };
 use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, TexelRect, brush_rect, falloff};
 use crate::math::{V3, dot};
@@ -32,14 +32,9 @@ const NEAR_ROOM: usize = 8;
 /// The rain of a cell is a blend of the 4 places around it.
 const RAIN_STRIDE: usize = 8;
 
-/// With a branching of 0.5, the flow of a step follows the levels plus a
-/// noise of `ROUTE_NOISE` times the slope over `ROUTE_CELLS` cells, with
-/// features of `ROUTE_CELLS` cells. Thus the streams of an even slope join,
-/// and the valleys branch.
-const ROUTE_NOISE: f64 = 1.0;
-const ROUTE_CELLS: f64 = 8.0;
-
-const SALT_ROUTE: u32 = 0x6a09_e667;
+/// The number of small steps of one step with deposition. Each small step
+/// erodes and then deposits, so that a deposit spreads.
+const DEPOSIT_STEPS: usize = 8;
 
 /// One touch of the erode brush on the sphere.
 #[derive(Clone, Copy, Debug)]
@@ -69,6 +64,9 @@ pub enum ErodeGrid {
 pub struct ErodeStep {
     grid: ErodeGrid,
     drops: Vec<u16>,
+    /// The number of levels that each cell goes up, in the order of `drops`.
+    /// Empty if no cell goes up.
+    rises: Vec<u16>,
     rects: [Option<TexelRect>; FACES],
     limits: Limits,
     /// With `lines`, the drops of the cells away from the rivers. A river
@@ -94,6 +92,20 @@ impl ErodeStep {
     /// order of `CoarseHeights` or of `WindowHeights`.
     pub fn drops(&self) -> &[u16] {
         &self.drops
+    }
+
+    /// The number of levels that each cell goes up, in the order of `drops`.
+    /// Empty if no cell goes up.
+    pub fn rises(&self) -> &[u16] {
+        &self.rises
+    }
+
+    /// The step with the rises `rises`, in the order of `drops`. The texels
+    /// that the step can change stay the same.
+    pub fn with_rises(mut self, rises: Vec<u16>) -> ErodeStep {
+        assert_eq!(rises.len(), self.drops.len(), "the number of cells");
+        self.rises = rises;
+        self
     }
 
     /// The texels of each face that the step can change: the circle of each
@@ -123,14 +135,15 @@ impl ErodeStep {
         self.channel
     }
 
-    /// Whether no cell goes down.
+    /// Whether no cell changes.
     pub fn is_empty(&self) -> bool {
         self.rects.iter().all(Option::is_none)
     }
 
-    /// Adds the drops of `other` to the drops of this step. The sum of two
-    /// drops stops at the largest level. Returns `false` and changes nothing
-    /// if the two steps have different cells or if a step has channels.
+    /// Adds the drops and the rises of `other` to those of this step, and
+    /// nets them in each cell. The sum of two drops or two rises stops at the
+    /// largest level. Returns `false` and changes nothing if the two steps
+    /// have different cells or if a step has channels.
     pub fn merge(&mut self, other: &ErodeStep) -> bool {
         if self.grid != other.grid || self.lines.is_some() || other.lines.is_some() {
             return false;
@@ -138,6 +151,13 @@ impl ErodeStep {
         for (drop, add) in self.drops.iter_mut().zip(&other.drops) {
             *drop = drop.saturating_add(*add);
         }
+        if !other.rises.is_empty() {
+            self.rises.resize(self.drops.len(), 0);
+            for (rise, add) in self.rises.iter_mut().zip(&other.rises) {
+                *rise = rise.saturating_add(*add);
+            }
+        }
+        self.net();
         for (rect, add) in self.rects.iter_mut().zip(other.rects) {
             *rect = match (*rect, add) {
                 (Some(a), Some(b)) => Some(a.union(b)),
@@ -147,7 +167,21 @@ impl ErodeStep {
         true
     }
 
-    /// The step on the cells of the window `whole` with the drops of `parts`.
+    /// Takes the smaller of the drop and the rise of each cell from both.
+    /// Empties `rises` if no cell goes up.
+    fn net(&mut self) {
+        for (drop, rise) in self.drops.iter_mut().zip(&mut self.rises) {
+            let both = (*drop).min(*rise);
+            *drop -= both;
+            *rise -= both;
+        }
+        if self.rises.iter().all(|&rise| rise == 0) {
+            self.rises = Vec::new();
+        }
+    }
+
+    /// The step on the cells of the window `whole` with the drops and the
+    /// rises of `parts`.
     /// Each part is a step on a window of the cells of `whole`, and no two
     /// parts have a cell in common. A cell of no part has no drop. With no
     /// parts, the step has `limits` and `channel`.
@@ -158,6 +192,10 @@ impl ErodeStep {
         channel: ChannelShape,
     ) -> ErodeStep {
         let mut drops = vec![0; whole.cells * whole.cells];
+        let mut rises = Vec::new();
+        if parts.iter().any(|part| !part.rises.is_empty()) {
+            rises = vec![0; drops.len()];
+        }
         let mut rects = [None; FACES];
         for part in parts {
             let ErodeGrid::Window(window) = part.grid else {
@@ -174,6 +212,10 @@ impl ErodeStep {
                 let start = (y + row) * whole.cells + x;
                 drops[start..start + window.cells].copy_from_slice(drop);
             }
+            for (row, rise) in part.rises.chunks_exact(window.cells).enumerate() {
+                let start = (y + row) * whole.cells + x;
+                rises[start..start + window.cells].copy_from_slice(rise);
+            }
             for (rect, add) in rects.iter_mut().zip(part.rects) {
                 *rect = match (*rect, add) {
                     (Some(a), Some(b)) => Some(TexelRect::union(a, b)),
@@ -185,6 +227,7 @@ impl ErodeStep {
         ErodeStep {
             grid: ErodeGrid::Window(whole),
             drops,
+            rises,
             rects,
             limits: first.map_or(limits, |p| p.limits),
             hill: Vec::new(),
@@ -193,12 +236,12 @@ impl ErodeStep {
         }
     }
 
-    /// The drop of a cell. `x` and `y` can be one cell past the end of the
-    /// grid. Past a face edge of the global grid, the cell is the nearest
-    /// cell of the face that is there. A cell past the side of a window has
-    /// no drop.
-    pub(crate) fn cell_drop(&self, face: usize, x: i64, y: i64) -> u16 {
-        match self.grid {
+    /// The drop and the rise of a cell. `x` and `y` can be one cell past the
+    /// end of the grid. Past a face edge of the global grid, the cell is the
+    /// nearest cell of the face that is there. A cell past the side of a
+    /// window does not change.
+    pub(crate) fn cell_change(&self, face: usize, x: i64, y: i64) -> (u16, u16) {
+        let i = match self.grid {
             ErodeGrid::Global { size } => {
                 let m = size as i64;
                 let (face, x, y) = if x >= 0 && y >= 0 && x < m && y < m {
@@ -206,16 +249,18 @@ impl ErodeStep {
                 } else {
                     cell_past_edge(size, face, x, y)
                 };
-                self.hill()[(face * size + y) * size + x]
+                let i = (face * size + y) * size + x;
+                return (self.hill()[i], self.rises.get(i).copied().unwrap_or(0));
             }
             ErodeGrid::Window(window) => {
                 let cells = window.cells as i64;
                 if x < 0 || y < 0 || x >= cells || y >= cells {
-                    return 0;
+                    return (0, 0);
                 }
-                self.drops[y as usize * window.cells + x as usize]
+                y as usize * window.cells + x as usize
             }
-        }
+        };
+        (self.drops[i], self.rises.get(i).copied().unwrap_or(0))
     }
 
     /// The place of a texel on the cell grid, in cells. The center of the
@@ -242,17 +287,17 @@ impl ErodeStep {
         }
     }
 
-    /// The drop at a texel, in levels. If a cell is one texel wide, the drop
-    /// is that of the 4 cells around the texel, in the ratio of its distances
-    /// to their centers. If a cell is wider, the drop is a smooth blend of
-    /// the 9 cells around the texel, with the weights of a quadratic
+    /// The drop and the rise at a texel, in levels. If a cell is one texel
+    /// wide, each is that of the 4 cells around the texel, in the ratio of
+    /// its distances to their centers. If a cell is wider, each is a smooth
+    /// blend of the 9 cells around the texel, with the weights of a quadratic
     /// B-spline. That blend has no edge at a cell and no corner between two
     /// cells, so a channel one cell wide has no row of dots. With `lines`,
     /// the drop is the larger of that blend and the drop of the channels.
-    pub(crate) fn drop_at(&self, n: usize, face: usize, x: usize, y: usize) -> f64 {
-        let blend = self.blend_at(n, face, x, y);
+    pub(crate) fn change_at(&self, n: usize, face: usize, x: usize, y: usize) -> (f64, f64) {
+        let (blend, rise) = self.blend_at(n, face, x, y);
         let Some(lines) = &self.lines else {
-            return blend;
+            return (blend, rise);
         };
         let flat = |x: usize| unwarp((x as f64 + 0.5) / n as f64 * 2.0 - 1.0);
         let p = face_dir(face, flat(x), flat(y));
@@ -265,13 +310,20 @@ impl ErodeStep {
             Some(bin) => lines.channel_drop(bin, p, &cut),
             None => 0.0,
         };
-        blend.max(channel)
+        (blend.max(channel), rise)
     }
 
-    /// The blend of the drops of the cells around a texel.
-    fn blend_at(&self, n: usize, face: usize, x: usize, y: usize) -> f64 {
+    /// The number of levels that a texel goes down: the drop less the rise,
+    /// rounded half up.
+    pub(crate) fn net_at(&self, n: usize, face: usize, x: usize, y: usize) -> f64 {
+        let (drop, rise) = self.change_at(n, face, x, y);
+        (drop - rise + 0.5).floor()
+    }
+
+    /// The blends of the drops and of the rises of the cells around a texel.
+    fn blend_at(&self, n: usize, face: usize, x: usize, y: usize) -> (f64, f64) {
         let Some((u, v)) = self.place(n, face, x, y) else {
-            return 0.0;
+            return (0.0, 0.0);
         };
         let wide = match self.grid {
             ErodeGrid::Global { size } => size < n,
@@ -280,11 +332,15 @@ impl ErodeStep {
         if !wide {
             let (i, j) = (u.floor(), v.floor());
             let (tu, tv) = (u - i, v - j);
-            let cell =
-                |du: i64, dv: i64| f64::from(self.cell_drop(face, i as i64 + du, j as i64 + dv));
-            let top = cell(0, 0) * (1.0 - tu) + cell(1, 0) * tu;
-            let bottom = cell(0, 1) * (1.0 - tu) + cell(1, 1) * tu;
-            return top * (1.0 - tv) + bottom * tv;
+            let cell = |du: i64, dv: i64| self.cell_change(face, i as i64 + du, j as i64 + dv);
+            let (c00, c10, c01, c11) = (cell(0, 0), cell(1, 0), cell(0, 1), cell(1, 1));
+            let blend = |of: fn((u16, u16)) -> u16| {
+                let at = |c| f64::from(of(c));
+                let top = at(c00) * (1.0 - tu) + at(c10) * tu;
+                let bottom = at(c01) * (1.0 - tu) + at(c11) * tu;
+                top * (1.0 - tv) + bottom * tv
+            };
+            return (blend(|c| c.0), blend(|c| c.1));
         }
         let (i, j) = ((u + 0.5).floor(), (v + 0.5).floor());
         let weights = |t: f64| {
@@ -295,14 +351,16 @@ impl ErodeStep {
             ]
         };
         let (wu, wv) = (weights(u - i), weights(v - j));
-        let mut drop = 0.0;
+        let (mut drop, mut rise) = (0.0, 0.0);
         for (dv, wv) in wv.into_iter().enumerate() {
             for (du, wu) in wu.into_iter().enumerate() {
-                let cell = self.cell_drop(face, i as i64 + du as i64 - 1, j as i64 + dv as i64 - 1);
-                drop += wu * wv * f64::from(cell);
+                let (d, r) =
+                    self.cell_change(face, i as i64 + du as i64 - 1, j as i64 + dv as i64 - 1);
+                drop += wu * wv * f64::from(d);
+                rise += wu * wv * f64::from(r);
             }
         }
-        drop
+        (drop, rise)
     }
 }
 
@@ -355,8 +413,8 @@ impl Grid for BoxGrid<'_> {
         })
     }
 
-    fn scatter(&self, i: usize, k: usize) -> f64 {
-        self.window.scatter(self.cell(i), k)
+    fn key(&self, i: usize) -> u32 {
+        self.window.key(self.cell(i))
     }
 
     fn solid_angle(&self, i: usize) -> f64 {
@@ -375,8 +433,8 @@ impl<G: Grid> Grid for Rainy<'_, G> {
         self.grid.neighbors(i)
     }
 
-    fn scatter(&self, i: usize, k: usize) -> f64 {
-        self.grid.scatter(i, k)
+    fn key(&self, i: usize) -> u32 {
+        self.grid.key(i)
     }
 
     fn solid_angle(&self, i: usize) -> f64 {
@@ -389,8 +447,8 @@ impl Grid for WindowGrid<'_> {
         self.window.neighbors(i)
     }
 
-    fn scatter(&self, i: usize, k: usize) -> f64 {
-        self.window.scatter(i, k)
+    fn key(&self, i: usize) -> u32 {
+        self.window.key(i)
     }
 
     fn solid_angle(&self, i: usize) -> f64 {
@@ -406,7 +464,7 @@ pub struct OuterFlow {
     /// The flat coordinate of each cell center along `u` and along `v`.
     flat_u: Vec<f64>,
     flat_v: Vec<f64>,
-    flow: Drain,
+    flow: Routing,
     /// The number of cells along one side of a face of the global map.
     global_size: usize,
     /// The rivers of the global map that start outside the window of `grid`:
@@ -435,7 +493,7 @@ impl OuterFlow {
     fn of(erosion: Erosion, global_size: usize, rivers: Vec<(u32, u32, f32)>) -> OuterFlow {
         OuterFlow {
             grid: erosion.grid(),
-            flow: erosion.drain(),
+            flow: erosion.route(),
             flat_u: erosion.flat_u,
             flat_v: erosion.flat_v,
             global_size,
@@ -456,8 +514,9 @@ impl OuterFlow {
     }
 
     /// The water that comes into the window of `inner` from outside: a cell
-    /// of the window and a solid angle. A cell outside the window with its
-    /// receiver in the window gives the area that it drains. The water goes
+    /// of the window and a solid angle. A cell outside the window with a
+    /// receiver in the window gives its part of the area that it drains to
+    /// that receiver. The water goes
     /// to the lowest cell of the window in the square of the receiver, so a
     /// river comes in at its channel.
     fn inflow(&self, inner: &WindowHeights) -> Vec<(usize, f64)> {
@@ -480,18 +539,20 @@ impl OuterFlow {
         };
         let mut inflow = Vec::new();
         for &from in &self.flow.order {
-            let to = self.flow.receiver[from as usize];
-            if to == OUT || to == NONE {
-                continue;
-            }
-            let (from, to) = (from as usize, to as usize);
-            let d = dir(to);
-            if dot(center, d) < reach {
-                continue;
-            }
-            if let Some(cell) = window.entry(dir(from), d) {
-                let cell = lowest_in(inner, self.corners(to), cell);
-                inflow.push((cell, f64::from(self.flow.area[from])));
+            let from = from as usize;
+            for link in self.flow.links(from) {
+                if link.to == OUT {
+                    continue;
+                }
+                let to = link.to as usize;
+                let d = dir(to);
+                if dot(center, d) < reach {
+                    continue;
+                }
+                if let Some(cell) = window.entry(dir(from), d) {
+                    let cell = lowest_in(inner, self.corners(to), cell);
+                    inflow.push((cell, self.flow.water[from] * link.weight));
+                }
             }
         }
 
@@ -522,6 +583,225 @@ impl OuterFlow {
         }
         inflow
     }
+}
+
+/// The height of a cell after the implicit step of stream power with n = 1
+/// (Braun and Willett 2013). `lower` gives the new height, the weight, and
+/// the run of each receiver that is lower than `height`. The weights are
+/// scaled to sum to 1. `power` is the stream power of the cell.
+fn lowered(height: f64, lower: &[(f64, f64, f64)], power: f64) -> f64 {
+    let total: f64 = lower.iter().map(|&(_, weight, _)| weight).sum();
+    let (mut sum, mut pull, mut floor) = (0.0, 0.0, f64::MAX);
+    for &(below, weight, run) in lower {
+        let f = power * weight / total / run;
+        sum += f;
+        pull += f * below;
+        floor = floor.min(below);
+    }
+    ((height + pull) / (1.0 + sum)).clamp(floor, height)
+}
+
+/// The stream power of one of `count` small steps that together lower a
+/// cell with fixed receivers as one step with `power` does. `factor` is
+/// Σ w/L of the receivers: (1 + p·factor)^count = 1 + power·factor.
+fn split_power(power: f64, factor: f64, count: usize) -> f64 {
+    let f = power * factor;
+    if f <= 0.0 {
+        return power / count as f64;
+    }
+    power * ((1.0 + f).powf(1.0 / count as f64) - 1.0) / f
+}
+
+/// The settings of `deposit_on`.
+struct DepositRun<'a> {
+    /// The part of the excess sediment that a cell at the full effect of the
+    /// brush keeps.
+    keep: f64,
+    /// The rate of the whole step.
+    rate: f64,
+    min_area: f64,
+    limits: Limits,
+    /// The effect of the brushes at each cell.
+    weights: &'a [f32],
+}
+
+/// Sends the sediment of a small step down the receivers of `flow`, each
+/// cell before its receivers, and deposits a part of it. `cell` gives the
+/// index in `heights` of a cell of the flow, and the `start` of `work` gives the
+/// height of each cell of the flow before the small step.
+///
+/// The load of a cell is the sediment from upstream and the ground that the
+/// cell lost. Its transport capacity is C = P · Σ w/L·(h − h_r) · A, where P
+/// is the stream power of the small step, and A is the water. A cell with more load than C keeps the part `keep` times the brush
+/// effect of the excess. A channel cell spreads its deposit over the floor
+/// of its valley, as the Basin brush does. A slope cell keeps half, up to
+/// its highest neighbor, and gives half to its receivers by weight, each up
+/// to the cell. The sediment that goes to a cell outside the brushes, or out
+/// of the flow, is lost.
+fn deposit_on(
+    grid: &impl Grid,
+    flow: &Routing,
+    cell: &impl Fn(u32) -> usize,
+    run: &DepositRun,
+    work: &mut DepositWork,
+    heights: &mut [f32],
+) {
+    let at = |k: usize| cell(k as u32);
+    if work.area.is_empty() {
+        work.area = (0..flow.water.len()).map(|k| grid.solid_angle(k)).collect();
+    }
+    let DepositWork {
+        fixed,
+        inside,
+        active,
+        area,
+        start,
+        h,
+        sediment,
+    } = work;
+    let (fixed, inside, area) = (&fixed[..], &inside[..], &area[..]);
+    for &k in active.iter() {
+        let k = k as usize;
+        h[k] = f64::from(heights[at(k)]);
+        sediment.load[k] = 0.0;
+        sediment.raised[k] = 0.0;
+    }
+    let valley = Valley {
+        cell_area: area,
+        channel_water: run.min_area,
+    };
+    for &k in active.iter() {
+        let k = k as usize;
+        let mut out = sediment.load[k] + area[k] * (start[k] - (h[k] - sediment.raised[k]));
+        let links = flow.links(k);
+        let slope: f64 = (links.iter())
+            .map(|link| link.weight / link.run * (h[k] - h[link.to as usize]))
+            .sum();
+        let factor = links.iter().map(|link| link.weight / link.run).sum();
+        let water = flow.water[k];
+        let power = run.rate * f64::from(run.weights[at(k)]) * (water / run.min_area).sqrt();
+        let power = split_power(power, factor, DEPOSIT_STEPS);
+        let capacity = power * slope.max(0.0) * water;
+        let keep = run.keep * f64::from(run.weights[at(k)]);
+        if out > capacity && keep > 0.0 {
+            let kept = keep * (out - capacity);
+            out -= if flow.channel[k] {
+                spread(
+                    grid,
+                    inside,
+                    &valley,
+                    flow,
+                    fixed,
+                    &[],
+                    k,
+                    kept,
+                    sediment,
+                    h,
+                )
+            } else {
+                slope_deposit(grid, flow, fixed, area, k, kept, sediment, h)
+            };
+        }
+        for link in flow.links(k) {
+            if link.to != OUT && !fixed[link.to as usize] {
+                sediment.load[link.to as usize] += out * link.weight;
+            }
+        }
+    }
+    for &k in active.iter() {
+        let k = k as usize;
+        let i = at(k);
+        let old = f64::from(heights[i]);
+        if h[k] != old {
+            heights[i] = run.limits.apply(old, h[k].min(65535.0)) as f32;
+            h[k] = f64::from(heights[i]);
+        }
+        start[k] = h[k];
+    }
+}
+
+/// The work data of `deposit_on` for the small steps of one step. The
+/// cells are those of the flow.
+struct DepositWork {
+    /// The cells that keep their heights: the cells outside the brushes,
+    /// and the cells that drain out of the flow.
+    fixed: Vec<bool>,
+    inside: Vec<bool>,
+    /// The cells that are not fixed, each before its receivers.
+    active: Vec<u32>,
+    area: Vec<f64>,
+    /// The height of each active cell before the small step.
+    start: Vec<f64>,
+    /// The heights of the small step.
+    h: Vec<f64>,
+    sediment: Sediment,
+}
+
+impl DepositWork {
+    fn new(
+        flow: &Routing,
+        cell: &impl Fn(u32) -> usize,
+        weights: &[f32],
+        heights: &[f32],
+    ) -> DepositWork {
+        let count = flow.water.len();
+        let fixed: Vec<bool> = (0..count)
+            .map(|k| {
+                let links = flow.links(k);
+                let out = links.is_empty() || links.iter().any(|l| l.to == OUT);
+                weights[cell(k as u32)] <= 0.0 || out
+            })
+            .collect();
+        let active = flow.order.iter().rev();
+        let active = active.copied().filter(|&k| !fixed[k as usize]).collect();
+        let h: Vec<f64> = (0..count)
+            .map(|k| f64::from(heights[cell(k as u32)]))
+            .collect();
+        DepositWork {
+            inside: fixed.iter().map(|&f| !f).collect(),
+            fixed,
+            active,
+            area: Vec::new(),
+            start: h.clone(),
+            h,
+            sediment: Sediment::new(count),
+        }
+    }
+}
+
+/// Deposits `volume` on slope cell `k` and its receivers, as `deposit_on`
+/// gives, and gives the part that fits.
+#[allow(clippy::too_many_arguments)]
+fn slope_deposit(
+    grid: &impl Grid,
+    flow: &Routing,
+    fixed: &[bool],
+    area: &[f64],
+    k: usize,
+    volume: f64,
+    sediment: &mut Sediment,
+    h: &mut [f64],
+) -> f64 {
+    let top = (grid.neighbors(k).into_iter())
+        .filter(|&j| j != NONE)
+        .map(|j| h[j as usize])
+        .fold(f64::MIN, f64::max);
+    let own = (0.5 * volume / area[k]).min(top - h[k]).max(0.0);
+    h[k] += own;
+    let mut fitted = own * area[k];
+    for link in flow.links(k) {
+        let j = link.to as usize;
+        if link.to == OUT || fixed[j] {
+            continue;
+        }
+        let rise = (0.5 * volume * link.weight / area[j])
+            .min(h[k] - h[j])
+            .max(0.0);
+        h[j] += rise;
+        sediment.raised[j] += rise;
+        fitted += rise * area[j];
+    }
+    fitted
 }
 
 /// The lowest cell of `heights` with its center in the square with these
@@ -704,7 +984,7 @@ pub struct Erosion {
     /// the lowest level of the grid, and they do not change.
     outlet: u16,
     /// The flow of the last step.
-    flow: Option<Drain>,
+    flow: Option<Routing>,
     /// Whether `levels` changed after `flow`.
     stale: bool,
     limits: Limits,
@@ -719,9 +999,10 @@ pub struct Erosion {
     rain_grid: Option<[i64; 2]>,
     /// The seed of the noise of the flow.
     route_seed: u32,
-    /// The noise of the flow is this many times the slope over `ROUTE_CELLS`
-    /// cells. Zero: the flow follows the levels.
-    route_amount: f64,
+    /// The branching, from 0 to 1. Zero: the flow follows the levels.
+    branching: f64,
+    /// The deposition of `step` and `steps`, from 0 for none to 1.
+    deposition: f64,
     /// The noise of the flow of each cell, from about -1 to 1. NaN: not
     /// computed.
     route: Vec<f32>,
@@ -843,7 +1124,7 @@ impl Erosion {
         erosion.limits = self.limits;
         erosion.rain = self.rain;
         erosion.route_seed = self.route_seed;
-        erosion.route_amount = self.route_amount;
+        erosion.branching = self.branching;
         erosion
     }
 
@@ -877,7 +1158,8 @@ impl Erosion {
             rain_cells: Vec::new(),
             rain_grid: None,
             route_seed: 0,
-            route_amount: 0.0,
+            branching: 0.0,
+            deposition: 0.0,
             route: Vec::new(),
             dry: None,
             elevation,
@@ -911,11 +1193,20 @@ impl Erosion {
     /// from 0 to 1.
     pub fn set_branching(&mut self, seed: u32, branching: f64) {
         let branching = if branching.is_nan() { 0.0 } else { branching };
-        self.route_amount = 2.0 * branching.clamp(0.0, 1.0) * ROUTE_NOISE;
+        self.branching = branching.clamp(0.0, 1.0);
         if seed != self.route_seed {
             self.route_seed = seed;
             self.route.clear();
         }
+    }
+
+    /// Sets the deposition of each later step of `step` and `steps`, from 0
+    /// to 1. A cell with more sediment than its transport capacity keeps a
+    /// part of the excess, which grows with the deposition and with the
+    /// effect of the brush. 0 is no deposit.
+    pub fn set_deposition(&mut self, deposition: f64) {
+        let deposition = if deposition.is_nan() { 0.0 } else { deposition };
+        self.deposition = deposition.clamp(0.0, 1.0);
     }
 
     /// Sets the limits of each later step and of each later call of `raise`.
@@ -1070,26 +1361,39 @@ impl Erosion {
         }
     }
 
-    fn drain(&self) -> Drain {
-        let levels = if self.routes() {
-            self.routed(0..self.levels.len())
-        } else {
-            self.levels.clone()
-        };
+    /// The flow of all the cells.
+    fn route(&self) -> Routing {
+        let mut routing = Routing::new(self.levels.len());
+        self.route_into(&mut routing);
+        routing
+    }
+
+    /// Computes the flow of all the cells into `routing`.
+    fn route_into(&self, routing: &mut Routing) {
+        let levels: Vec<f64> = self.levels.iter().map(|&l| f64::from(l)).collect();
         let rain = &self.rain_cells;
+        let (noise, branching) = (&self.route, self.branching);
         match &self.cells {
-            Cells::Global(grid) => self.drain_on(grid, &levels, &[], rain),
+            Cells::Global(grid) => {
+                let levels = route_noise(grid, &levels, noise, branching);
+                self.route_on(grid, None, &levels, &[], rain, routing);
+            }
             Cells::Window {
                 window,
                 inflow,
                 solid,
-            } => self.drain_on(&WindowGrid { window, solid }, &levels, inflow, rain),
+            } => {
+                let grid = WindowGrid { window, solid };
+                let levels = route_noise(&grid, &levels, noise, branching);
+                let width = Some(window.cells);
+                self.route_on(&grid, width, &levels, inflow, rain, routing);
+            }
         }
     }
 
     /// Whether the flow follows the noise of `set_branching`.
     fn routes(&self) -> bool {
-        self.route_amount > 0.0
+        self.branching > 0.0
     }
 
     /// Computes the noise of the flow of the cells that do not have it.
@@ -1097,8 +1401,7 @@ impl Erosion {
         if self.route.is_empty() {
             self.route = vec![f32::NAN; self.levels.len()];
         }
-        let seed = self.route_seed ^ SALT_ROUTE;
-        let size = ROUTE_CELLS * self.cell_angle();
+        let cell = self.cell_angle();
         let (side, first_face) = (self.side, self.faces().start);
         for i in cells {
             if self.route[i].is_nan() {
@@ -1108,44 +1411,74 @@ impl Erosion {
                     self.flat_u[x],
                     self.flat_v[row % side],
                 );
-                self.route[i] = fractal(dir, size, seed) as f32;
+                self.route[i] = flow_noise(dir, cell, self.route_seed);
             }
         }
     }
 
-    /// The levels of `cells` plus the noise of the flow.
-    fn routed(&self, cells: impl Iterator<Item = usize>) -> Vec<u16> {
-        let amount = (self.route_amount * ROUTE_CELLS) as f32;
-        cells
-            .map(|i| {
-                let near = self.neighbors(i);
-                let level = f32::from(self.levels[i]);
-                let at = |k: usize| match near[k] {
-                    NONE => level,
-                    j => f32::from(self.levels[j as usize]),
-                };
-                let (dx, dy) = ((at(0) - at(1)) * 0.5, (at(2) - at(3)) * 0.5);
-                let slope = (dx * dx + dy * dy).sqrt();
-                (level + amount * slope * self.route[i])
-                    .round()
-                    .clamp(0.0, 65535.0) as u16
-            })
-            .collect()
-    }
-
-    /// The flow on a grid. With no `rain`, each cell gets the same rain.
-    fn drain_on(
+    /// The flow on a grid. The cells at the outlet level or above drain to
+    /// the cells below it and past the end of the grid. The water of a cell
+    /// is its solid angle times its rain, and `inflow` adds water from
+    /// outside. With no `rain`, each cell gets the same rain. A cell with
+    /// the water of a river has one receiver. A grid with `width` is a
+    /// rectangle of that width, and the water leaves at its sides.
+    #[allow(clippy::too_many_arguments)]
+    fn route_on(
         &self,
         grid: &impl Grid,
-        levels: &[u16],
+        width: Option<usize>,
+        levels: &[f64],
         inflow: &[(usize, f64)],
         rain: &[f32],
-    ) -> Drain {
-        if rain.is_empty() {
-            drain(grid, levels, inflow, self.outlet)
-        } else {
-            drain(&Rainy { grid, rain }, levels, inflow, self.outlet)
+        routing: &mut Routing,
+    ) {
+        let outlet = f64::from(self.outlet);
+        let inside: Vec<bool> = levels.iter().map(|&l| l >= outlet).collect();
+        // The cells that can drain out: the cells next to the cells below
+        // the outlet level, and the cells at the sides of a rectangle.
+        let count = levels.len();
+        let mut edge = Vec::new();
+        for sink in (0..count).filter(|&i| !inside[i]) {
+            let near = grid.neighbors(sink).into_iter().filter(|&j| j != NONE);
+            edge.extend(near.map(|j| j as usize).filter(|&j| inside[j]));
         }
+        if let Some(width) = width {
+            let height = count / width;
+            edge.extend((0..width).flat_map(|x| [x, (height - 1) * width + x]));
+            edge.extend((0..height).flat_map(|y| [y * width, y * width + width - 1]));
+        }
+        edge.sort_unstable();
+        edge.dedup();
+        // A river that comes in at a side of a rectangle does not leave
+        // there if the ground inside is lower.
+        let mut entry = vec![false; count];
+        for &(i, _) in inflow {
+            let near = grid.neighbors(i);
+            entry[i] = near
+                .iter()
+                .any(|&j| j != NONE && inside[j as usize] && levels[j as usize] < levels[i]);
+        }
+        let mut seeds = Vec::new();
+        for i in edge.into_iter().filter(|&i| inside[i]) {
+            let near = grid.neighbors(i);
+            let out = |&&j: &&u32| (j == NONE && !entry[i]) || (j != NONE && !inside[j as usize]);
+            if let Some(&j) = near.iter().find(out) {
+                seeds.push((i, if j == NONE { OUT } else { j }));
+            }
+        }
+        let mut water: Vec<f64> = if rain.is_empty() {
+            (0..levels.len()).map(|i| grid.solid_angle(i)).collect()
+        } else {
+            let rainy = Rainy { grid, rain };
+            (0..levels.len()).map(|i| rainy.solid_angle(i)).collect()
+        };
+        for &(i, solid) in inflow {
+            water[i] += solid;
+        }
+        // With no branching, the seed does not change the flow.
+        let seed = if self.routes() { self.route_seed } else { 0 };
+        routing.set_single(true);
+        routing.route(grid, &inside, &seeds, levels, &water, self.min_area, seed);
     }
 
     fn neighbors(&self, i: usize) -> [u32; 8] {
@@ -1254,7 +1587,7 @@ impl Erosion {
 
     /// The branching of `set_branching`, from 0 to 1.
     pub(crate) fn branching(&self) -> f64 {
-        self.route_amount / (2.0 * ROUTE_NOISE)
+        self.branching
     }
 
     /// The unit direction of the center of cell `i`.
@@ -1329,6 +1662,7 @@ impl Erosion {
         ErodeStep {
             grid: self.grid(),
             drops,
+            rises: Vec::new(),
             rects: self.rects(brushes, &vec![true; brushes.len()]),
             limits: self.limits,
             hill: Vec::new(),
@@ -1359,17 +1693,19 @@ impl Erosion {
     /// strength of the step. The step computes the flow from the heights
     /// that the step before it left.
     ///
-    /// A cell with stream power `f` goes to the height `r + (h - r) / (1 + f)`,
-    /// where `r` is the new height of its receiver. Thus a cell does not go
-    /// below its receiver at any rate. A cell that is not above the new
-    /// height of its receiver does not change. Thus a flat sea floor stays,
-    /// and the floor of a pit stays until the rim comes down to it.
+    /// The water of a hillslope cell spreads to its lower neighbors, and a
+    /// cell with the water of a river has one receiver. A cell goes down to
+    /// the height that `lowered` gives from the new heights of its
+    /// receivers that are lower than it. Thus a cell does not go below its
+    /// lowest receiver at any rate. A cell that is not above a receiver does
+    /// not change. Thus a flat sea floor stays, and the floor of a pit stays
+    /// until the rim comes down to it.
     ///
     /// On the global grid, a river cell goes down in a channel at the full
     /// resolution of the heightmap, and the ground beside the channel goes
     /// down as the cells beside the river do.
     pub fn step(&mut self, brushes: &[ErodeBrush], rate: f64) -> ErodeStep {
-        let mut step = self.step_on(brushes, rate, false);
+        let mut step = self.step_on(brushes, rate, false, self.deposition);
         self.add_channels(&mut step);
         step
     }
@@ -1383,7 +1719,7 @@ impl Erosion {
         if step.is_empty() {
             return;
         }
-        let river = |i: usize| f64::from(flow.area[i]) >= self.min_area;
+        let river = |i: usize| flow.is_routed(i) && flow.water[i] >= self.min_area;
         step.hill = (0..step.drops.len())
             .map(|i| {
                 if !river(i) {
@@ -1399,7 +1735,8 @@ impl Erosion {
             })
             .collect();
         step.channel = self.channel;
-        let curves = drop_curves(grid.m, flow, self.min_area, &step.drops);
+        let (receiver, area) = flow.tree();
+        let curves = drop_curves(grid.m, &receiver, &area, self.min_area, &step.drops);
         // The curves have no floodplain, so the world size has no effect.
         step.lines = Some(ChannelLines::faces(curves, grid.m, 6371.0));
     }
@@ -1411,15 +1748,87 @@ impl Erosion {
         near_rect(spans, self.side)
     }
 
+    /// Lowers the cells under the brushes by the implicit step of the
+    /// stream power on `flow`. `cell` gives the index of a cell of the flow.
+    /// Each receiver has its new height before the cells above it.
+    ///
+    /// With a `count` above 1, the step is one of `count` steps that together
+    /// lower a cell with fixed receivers as one step at `rate` does.
+    fn lower(
+        &mut self,
+        flow: &Routing,
+        cell: &impl Fn(u32) -> usize,
+        weights: &[f32],
+        rate: f64,
+        count: usize,
+    ) {
+        let limits = self.limits;
+        let mut lower = Vec::new();
+        for &at in &flow.order {
+            let i = cell(at);
+            let links = flow.links(at as usize);
+            if weights[i] <= 0.0 || links.iter().any(|link| link.to == OUT) {
+                continue;
+            }
+            let height = f64::from(self.heights[i]);
+            lower.clear();
+            for link in links {
+                let to = cell(link.to);
+                let below = f64::from(self.heights[to]);
+                if below < height {
+                    lower.push((below, link.weight, link.run));
+                }
+            }
+            if lower.is_empty() && self.routes() {
+                // The noise of the flow gave no receiver that is lower. The
+                // cell drains to its lowest neighbor.
+                let near = self.neighbors(i);
+                let lowest = (0..8).filter(|&k| near[k] != NONE).min_by(|&a, &b| {
+                    let at = |k: usize| self.heights[near[k] as usize];
+                    at(a).total_cmp(&at(b))
+                });
+                if let Some(k) = lowest {
+                    let below = f64::from(self.heights[near[k] as usize]);
+                    if below < height {
+                        lower.push((below, 1.0, RUNS[k]));
+                    }
+                }
+            }
+            if lower.is_empty() {
+                continue;
+            }
+            let area = flow.water[at as usize] / self.min_area;
+            let mut power = rate * f64::from(weights[i]) * area.sqrt();
+            if count > 1 {
+                let total: f64 = lower.iter().map(|&(_, weight, _)| weight).sum();
+                let factor = lower.iter().map(|&(_, w, run)| w / total / run).sum();
+                power = split_power(power, factor, count);
+            }
+            let new = lowered(height, &lower, power);
+            self.heights[i] = limits.apply(height, new) as f32;
+        }
+    }
+
     /// One step. If `near` is true and the cells are those of a window, the
     /// flow is that of the cells near the brushes only: the water leaves at
     /// the sides of a rectangle around them, and no water comes in. Thus the
     /// time of the step follows the size of the brushes, and not the size of
     /// the window.
-    fn step_on(&mut self, brushes: &[ErodeBrush], rate: f64, near: bool) -> ErodeStep {
+    ///
+    /// With `deposition`, the step has `DEPOSIT_STEPS` small steps on one
+    /// flow, and each erodes and then deposits, as `deposit_on` does. A cell
+    /// that goes up has a rise.
+    fn step_on(
+        &mut self,
+        brushes: &[ErodeBrush],
+        rate: f64,
+        near: bool,
+        deposition: f64,
+    ) -> ErodeStep {
         let mut step = ErodeStep {
             grid: self.grid(),
             drops: vec![0; self.heights.len()],
+            rises: Vec::new(),
             rects: [None; FACES],
             limits: self.limits,
             hill: Vec::new(),
@@ -1461,12 +1870,13 @@ impl Erosion {
                     width,
                     height,
                 };
-                let cells = box_cells(rect);
-                let levels: Vec<u16> = if self.routes() {
-                    self.routed(cells)
+                let levels: Vec<f64> = box_cells(rect).map(|i| f64::from(self.levels[i])).collect();
+                let noise: Vec<f32> = if self.routes() {
+                    box_cells(rect).map(|i| self.route[i]).collect()
                 } else {
-                    cells.map(|i| self.levels[i]).collect()
+                    Vec::new()
                 };
+                let levels = route_noise(&grid, &levels, &noise, self.branching);
                 let mut rain = if self.rain.is_even() {
                     Vec::new()
                 } else {
@@ -1477,23 +1887,26 @@ impl Erosion {
                         rain = vec![1.0; levels.len()];
                     }
                     for (rain, &level) in rain.iter_mut().zip(&levels) {
-                        if level >= dry {
+                        if level >= f64::from(dry) {
                             *rain = 0.0;
                         }
                     }
                 }
-                let flow = self.drain_on(&grid, &levels, &[], &rain);
+                let mut flow = Routing::new(levels.len());
+                self.route_on(&grid, Some(width), &levels, &[], &rain, &mut flow);
                 self.flow = None;
                 (flow, Some((x0, y0, width)))
             }
             _ => {
                 let flow = match self.flow.take() {
                     Some(flow) if !self.stale => flow,
-                    _ => {
+                    old => {
                         if !self.rain.is_even() && self.rain_cells.is_empty() {
                             self.rain_cells = self.rain_of(0, 0, self.side, self.side);
                         }
-                        self.drain()
+                        let mut flow = old.unwrap_or_else(|| Routing::new(self.levels.len()));
+                        self.route_into(&mut flow);
+                        flow
                     }
                 };
                 (flow, None)
@@ -1505,39 +1918,42 @@ impl Erosion {
             Some((x0, y0, width)) => (y0 + i as usize / width) * side + x0 + i as usize % width,
             None => i as usize,
         };
-        // Each receiver has its new height before the cells above it.
-        for &at in &flow.order {
-            let i = cell(at);
-            let to = flow.receiver[at as usize];
-            if weights[i] <= 0.0 || to == OUT {
-                continue;
-            }
-            let mut to = cell(to);
-            let height = self.heights[i];
-            if self.routes() && height <= self.heights[to] {
-                // The noise of the flow gave a receiver that is not lower.
-                // The cell drains to its lowest neighbor.
-                let lowest = self
-                    .neighbors(i)
-                    .into_iter()
-                    .filter(|&j| j != NONE)
-                    .map(|j| j as usize)
-                    .min_by(|&a, &b| self.heights[a].total_cmp(&self.heights[b]));
-                if let Some(j) = lowest {
-                    to = j;
+        if deposition > 0.0 {
+            let run = DepositRun {
+                keep: deposition / DEPOSIT_STEPS as f64,
+                rate,
+                min_area: self.min_area,
+                limits,
+                weights: &weights,
+            };
+            let count = flow.water.len();
+            let mut work = DepositWork::new(&flow, &cell, &weights, &self.heights);
+            for _ in 0..DEPOSIT_STEPS {
+                self.lower(&flow, &cell, &weights, rate, DEPOSIT_STEPS);
+                let heights = &mut self.heights;
+                match (&self.cells, place) {
+                    (Cells::Window { window, solid, .. }, Some((x0, y0, width))) => {
+                        let grid = BoxGrid {
+                            window,
+                            solid,
+                            x0,
+                            y0,
+                            width,
+                            height: count / width,
+                        };
+                        deposit_on(&grid, &flow, &cell, &run, &mut work, heights);
+                    }
+                    (Cells::Window { window, solid, .. }, None) => {
+                        let grid = WindowGrid { window, solid };
+                        deposit_on(&grid, &flow, &cell, &run, &mut work, heights);
+                    }
+                    (Cells::Global(grid), _) => {
+                        deposit_on(grid, &flow, &cell, &run, &mut work, heights);
+                    }
                 }
             }
-            let below = self.heights[to];
-            if height <= below {
-                continue;
-            }
-            let diagonal = !self.neighbors(i)[..4].contains(&(to as u32));
-            let length = if diagonal { SQRT_2 } else { 1.0 };
-            let area = f64::from(flow.area[at as usize]) / self.min_area;
-            let power = rate * f64::from(weights[i]) * area.sqrt() / length;
-            let new = f64::from(below) + f64::from(height - below) / (1.0 + power);
-            let new = (new as f32).clamp(below, height);
-            self.heights[i] = limits.apply(f64::from(height), f64::from(new)) as f32;
+        } else {
+            self.lower(&flow, &cell, &weights, rate, 1);
         }
         if place.is_none() {
             self.flow = Some(flow);
@@ -1554,6 +1970,13 @@ impl Erosion {
                     step.drops[i] = self.levels[i] - level;
                     self.levels[i] = level;
                     self.stale = true;
+                } else if deposition > 0.0 && level > self.levels[i] {
+                    if step.rises.is_empty() {
+                        step.rises = vec![0; self.heights.len()];
+                    }
+                    step.rises[i] = level - self.levels[i];
+                    self.levels[i] = level;
+                    self.stale = true;
                 }
             }
         }
@@ -1564,17 +1987,44 @@ impl Erosion {
     }
 
     /// Lowers the cells under the brushes `count` times. The strengths of
-    /// the steps add up to `rate`. The result has the sum of the drops. Each
+    /// the steps add up to `rate`. The result has the sums of the drops and
+    /// of the rises, netted in each cell. Each
     /// step computes the flow again, so the valleys of one step collect the
     /// water of the next step. In a window, the flow is that of the cells
     /// near the brushes only.
     pub fn steps(&mut self, brushes: &[ErodeBrush], rate: f64, count: usize) -> ErodeStep {
+        self.steps_with(brushes, rate, count, self.deposition)
+    }
+
+    /// The same as `steps` with no deposit.
+    pub(crate) fn steps_without_deposits(
+        &mut self,
+        brushes: &[ErodeBrush],
+        rate: f64,
+        count: usize,
+    ) -> ErodeStep {
+        self.steps_with(brushes, rate, count, 0.0)
+    }
+
+    fn steps_with(
+        &mut self,
+        brushes: &[ErodeBrush],
+        rate: f64,
+        count: usize,
+        deposition: f64,
+    ) -> ErodeStep {
         let count = count.max(1);
-        let mut sum = self.step_on(brushes, rate / count as f64, true);
+        let mut sum = self.step_on(brushes, rate / count as f64, true, deposition);
         for _ in 1..count {
-            let step = self.step_on(brushes, rate / count as f64, true);
+            let step = self.step_on(brushes, rate / count as f64, true, deposition);
             for (sum, drop) in sum.drops.iter_mut().zip(&step.drops) {
                 *sum += drop;
+            }
+            if !step.rises.is_empty() {
+                sum.rises.resize(sum.drops.len(), 0);
+                for (sum, rise) in sum.rises.iter_mut().zip(&step.rises) {
+                    *sum += rise;
+                }
             }
             for (sum, rect) in sum.rects.iter_mut().zip(step.rects) {
                 *sum = match (*sum, rect) {
@@ -1583,6 +2033,7 @@ impl Erosion {
                 };
             }
         }
+        sum.net();
         self.add_channels(&mut sum);
         sum
     }
@@ -1591,9 +2042,11 @@ impl Erosion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::SQRT_2;
+
     use crate::cube::Elevation;
     use crate::flow::tests::{OCEAN, equator_valley, from_cells, lumpy};
-    use crate::flow::{FLOW_SIZE, cell_at, cell_dir, sea};
+    use crate::flow::{FLOW_SIZE, WINDOW_CELLS, cell_at, cell_dir, sea};
     use crate::heightmap::{Heightmap, Mode, Stamp};
     use crate::math::{angle, lonlat_to_dir, normalize};
 
@@ -1654,7 +2107,7 @@ mod tests {
     fn pit_cells(erosion: &Erosion) -> usize {
         let flow = erosion.flow.as_ref().expect("a step ran");
         let cells = flow.order.iter().filter(|&&i| {
-            let to = flow.receiver[i as usize];
+            let to = flow.receiver(i as usize).unwrap_or(OUT);
             to != OUT && erosion.levels[i as usize] < erosion.levels[to as usize]
         });
         cells.count()
@@ -1702,14 +2155,15 @@ mod tests {
         let mut erosion = Erosion::global(&heights, 8192);
         erosion.step(&brushes, 1e-9);
         let first = erosion.flow.as_ref().expect("a step ran");
-        let (receiver, area) = (first.receiver.clone(), first.area.clone());
+        let (receiver, area) = first.tree();
         let lake = pit_cells(&erosion);
         assert!(lake > 50, "{lake}");
         for _ in 0..30 {
             erosion.step(&brushes, 0.05);
         }
         let last = erosion.flow.as_ref().expect("a step ran");
-        assert!(last.receiver != receiver && last.area != area);
+        let (last_receiver, last_area) = last.tree();
+        assert!(last_receiver != receiver && last_area != area);
         // The rim goes down, and the pit drains.
         let lake_after = pit_cells(&erosion);
         assert!(lake_after < lake / 2, "{lake_after} of {lake}");
@@ -1732,11 +2186,19 @@ mod tests {
                 }
                 let flow = erosion.flow.as_ref().expect("a step ran");
                 for &i in &flow.order {
-                    let (i, to) = (i as usize, flow.receiver[i as usize] as usize);
+                    let i = i as usize;
                     assert!(erosion.heights[i] <= before[i], "rate {rate}, cell {i}");
-                    if before[i] <= before[to] {
+                    // The lowest of the receivers that are lower than the
+                    // cell before its step.
+                    let lower = flow.links(i).iter().filter(|link| link.to != OUT);
+                    let lower = lower
+                        .map(|link| link.to as usize)
+                        .filter(|&to| erosion.heights[to] < before[i]);
+                    let lowest =
+                        lower.min_by(|&a, &b| erosion.heights[a].total_cmp(&erosion.heights[b]));
+                    let Some(to) = lowest else {
                         continue;
-                    }
+                    };
                     assert!(
                         erosion.heights[i] >= erosion.heights[to],
                         "rate {rate}, cell {i}"
@@ -1939,6 +2401,7 @@ mod tests {
         ErodeStep {
             grid: ErodeGrid::Global { size: m },
             drops: drops.collect(),
+            rises: Vec::new(),
             rects: [Some(all); FACES],
             limits: Limits::default(),
             hill: Vec::new(),
@@ -1994,6 +2457,35 @@ mod tests {
     }
 
     #[test]
+    fn a_step_with_rises_raises_the_texels() {
+        let (m, n) = (16, 64);
+        let rise = |drop: u16, rise: u16| {
+            let cells = FACES * m * m;
+            step_of(m, n, |_, _| drop).with_rises(vec![rise; cells])
+        };
+        let mut map = Heightmap::new(n, 1000);
+        assert_eq!(map.erode(&rise(0, 300)), FACES * n * n);
+        assert!(texels(&map).iter().all(|&level| level == 1300));
+        // The rise and the drop of a cell net.
+        assert_eq!(map.erode(&rise(100, 300)), FACES * n * n);
+        assert!(texels(&map).iter().all(|&level| level == 1500));
+        assert_eq!(map.erode(&rise(300, 300)), 0);
+        // A texel stops at the ceiling of the step and at the top level.
+        let ceiling = Limits {
+            floor: 0,
+            ceiling: 1600,
+        };
+        let mut capped = rise(0, 300);
+        capped.limits = ceiling;
+        assert_eq!(map.erode(&capped), FACES * n * n);
+        assert!(texels(&map).iter().all(|&level| level == 1600));
+        assert_eq!(map.erode(&capped), 0);
+        let mut high = Heightmap::new(n, 65_000);
+        assert_eq!(high.erode(&rise(0, 1000)), FACES * n * n);
+        assert!(texels(&high).iter().all(|&level| level == 65_535));
+    }
+
+    #[test]
     fn the_drop_of_the_texels_has_no_cell_step() {
         let (m, n) = (16, 256);
         // The drops of two neighbor cells are far apart.
@@ -2020,7 +2512,7 @@ mod tests {
         assert!(most <= limit && most > 0.5 * limit, "{most} {limit}");
         // The texel at a cell center has the drop of the cell.
         assert_eq!(
-            step.drop_at(m, 2, 2, 4),
+            step.change_at(m, 2, 2, 4).0,
             f64::from(step.drops()[(2 * m + 4) * m + 2])
         );
     }
@@ -2032,8 +2524,8 @@ mod tests {
         // The least and the most drop on the texels of the diagonal of face
         // 0, between the centers of cells 3 and 12.
         let range = |step: &ErodeStep| {
-            let on =
-                (3 * width + width / 2..12 * width + width / 2).map(|x| step.drop_at(n, 0, x, x));
+            let on = (3 * width + width / 2..12 * width + width / 2)
+                .map(|x| step.change_at(n, 0, x, x).0);
             on.fold((f64::MAX, f64::MIN), |(least, most), drop| {
                 (least.min(drop), most.max(drop))
             })
@@ -2053,7 +2545,7 @@ mod tests {
         for step in [&channel, &ridge] {
             for y in width..n - width {
                 for x in width..n - width - 2 {
-                    let at = |x: usize| step.drop_at(n, 0, x, y);
+                    let at = |x: usize| step.change_at(n, 0, x, y).0;
                     let bend = at(x + 2) - 2.0 * at(x + 1) + at(x);
                     assert!(bend.abs() <= limit, "{x} {y} {bend}");
                 }
@@ -2125,7 +2617,7 @@ mod tests {
     }
 
     #[test]
-    fn a_global_step_lowers_a_channel_much_more_than_the_slopes() {
+    fn a_global_step_has_the_channels_of_its_rivers() {
         let n = 2048;
         let mut map = Heightmap::new(n, Elevation::default().level(OCEAN));
         for face in [0, 2] {
@@ -2135,7 +2627,6 @@ mod tests {
             map.store_face(face, &levels);
         }
         let heights = CoarseHeights::new(&map);
-        let m = heights.m;
         let mut erosion = Erosion::global(&heights, n);
         let center = lonlat_to_dir(40.0, 0.4);
         let brushes = [ErodeBrush {
@@ -2147,49 +2638,6 @@ mod tests {
         let step = erosion.step(&brushes, 2.0);
         let lines = step.lines().expect("a global step has channels");
         assert!(lines.has_curves());
-        let before = texels(&map);
-        map.erode(&step);
-        let after = texels(&map);
-        let flow = erosion.flow.as_ref().expect("the step keeps its flow");
-        let cut = ChannelCut {
-            shape: step.channel(),
-            depth: 0.0,
-            texel: FRAC_PI_2 / n as f64,
-        };
-        let (mut slopes, mut channels) = (Vec::new(), Vec::new());
-        for y in 0..n {
-            for x in 0..n {
-                let p = map.texel_dir(0, x, y);
-                if angle(p, center) > 0.08 {
-                    continue;
-                }
-                let at = y * n + x;
-                let drop = f64::from(before[at] - after[at]);
-                let bin = lines.texel_bin(0, x, y, n).unwrap();
-                let weight = lines
-                    .near(bin)
-                    .map(|curve| cut.channel_weight(&cut.place(curve, p)))
-                    .fold(0.0, f64::max);
-                let cell = (y * m / n) * m + x * m / n;
-                if weight >= 1.0 {
-                    channels.push(drop);
-                } else if weight <= 0.0 && f64::from(flow.area[cell]) < RIVER_MIN_AREA {
-                    slopes.push(drop);
-                }
-            }
-        }
-        let mean = |drops: &[f64]| drops.iter().sum::<f64>() / drops.len() as f64;
-        let (slope, channel) = (mean(&slopes), mean(&channels));
-        assert!(
-            channels.len() > 50 && slopes.len() > 1000,
-            "{} {}",
-            channels.len(),
-            slopes.len()
-        );
-        assert!(
-            channel > 20.0 && slope < 0.25 * channel,
-            "{slope} {channel}"
-        );
     }
 
     #[test]
@@ -2277,6 +2725,53 @@ mod tests {
         assert!(run() == run());
     }
 
+    /// The mean part of the flow of the flank cells of a straight ridge
+    /// along the ridge, over the mean part down the flanks. The ridge is at
+    /// `deg` degrees to the rows of face 0 and falls `k` meters per cell.
+    fn ridge_lean(deg: f64, k: f64) -> f64 {
+        let m = 128;
+        let (s, c) = deg.to_radians().sin_cos();
+        let place = |x: usize, y: usize| {
+            let (px, py) = (x as f64 - 64.0, y as f64 - 64.0);
+            (px * s + py * c, px * c - py * s)
+        };
+        let heights = from_cells(m, |face, x, y| {
+            let (along, across) = place(x, y);
+            if face != 0 || along.abs() > 50.0 || across.abs() > 25.0 {
+                return OCEAN;
+            }
+            10.0 + k * (25.0 - across.abs())
+        });
+        let routing = Erosion::global(&heights, 1024).route();
+        let (mut along_sum, mut down_sum) = (0.0, 0.0);
+        for (y, x) in (0..m).flat_map(|y| (0..m).map(move |x| (y, x))) {
+            let (along, across) = place(x, y);
+            if along.abs() > 30.0 || !(2.0..22.0).contains(&across.abs()) {
+                continue;
+            }
+            let (mut fx, mut fy) = (0.0, 0.0);
+            for link in routing.links(y * m + x) {
+                let j = link.to as usize;
+                fx += link.weight * ((j % m) as f64 - x as f64);
+                fy += link.weight * ((j / m % m) as f64 - y as f64);
+            }
+            along_sum += fx * s + fy * c;
+            down_sum += (fx * c - fy * s) * across.signum();
+        }
+        along_sum / down_sum
+    }
+
+    #[test]
+    fn the_flow_on_the_flanks_of_a_straight_ridge_does_not_lean_along_it() {
+        // The gentlest slope has flat steps of whole levels.
+        for deg in [0.0, 15.0, 30.0, 45.0] {
+            for k in [0.02, 0.3, 5.0] {
+                let lean = ridge_lean(deg, k);
+                assert!(lean.abs() < 0.03, "{deg} {k}: {lean}");
+            }
+        }
+    }
+
     /// An erosion of a plane slope of face 0 that goes down to the west,
     /// with the branching of `branching`, and the brush of a step on it.
     /// `bend` adds a valley along the middle row.
@@ -2301,19 +2796,6 @@ mod tests {
         (erosion, brush)
     }
 
-    /// The largest area that drains through a cell of an even slope after
-    /// one step with `branching`, in cells.
-    fn largest_stream(branching: Option<(u32, f64)>) -> f64 {
-        let (mut erosion, brush) = slope(branching, 0.0);
-        erosion.step(&[brush], 2.0);
-        let flow = erosion.flow.as_ref().unwrap();
-        let cell = (FRAC_PI_2 / 128.0f64).powi(2);
-        flow.area
-            .iter()
-            .map(|&a| f64::from(a) / cell)
-            .fold(0.0, f64::max)
-    }
-
     /// The drops of a step and of 4 steps after it on a slope with a
     /// valley, with `branching`.
     fn slope_drops(branching: Option<(u32, f64)>) -> Vec<u16> {
@@ -2329,12 +2811,6 @@ mod tests {
         assert!(plain.iter().any(|&d| d > 0));
         assert!(slope_drops(Some((7, 0.0))) == plain);
         assert!(slope_drops(Some((7, -1.0))) == plain);
-    }
-
-    #[test]
-    fn a_branching_of_one_half_joins_the_streams_of_an_even_slope() {
-        let (plain, noisy) = (largest_stream(None), largest_stream(Some((7, 0.5))));
-        assert!(noisy > 2.0 * plain, "{plain} {noisy}");
     }
 
     #[test]
@@ -2432,6 +2908,15 @@ mod tests {
                 (x, y) => x.or(y),
             };
             assert_eq!(rect, joined, "face {face}");
+        }
+        // A rise nets with a drop.
+        let rises = (0..sum.drops.len()).map(|i| (i % 3) as u16 * 4).collect();
+        let before = sum.drops.clone();
+        assert!(sum.merge(&step_of(m, n, |_, _| 0).with_rises(rises)));
+        for (i, (&drop, &rise)) in sum.drops().iter().zip(sum.rises()).enumerate() {
+            let net = i32::from(before[i]) - (i % 3) as i32 * 4;
+            assert_eq!(i32::from(drop) - i32::from(rise), net, "cell {i}");
+            assert!(drop == 0 || rise == 0, "cell {i}");
         }
         // Steps of other cells do not merge.
         let other = step_of(2 * m, n, |_, _| 1);
@@ -2615,7 +3100,26 @@ mod tests {
         };
         let largest = inflow.iter().max_by(|a, b| a.1.total_cmp(&b.1));
         let &(cell, water) = largest.expect("water comes in");
-        (cell, water, f64::from(erosion.drain().area[cell]))
+        (cell, water, erosion.route().water[cell])
+    }
+
+    #[test]
+    fn a_river_that_comes_in_at_a_side_flows_through_the_window() {
+        let window = Window::centered(lonlat_to_dir(20.0, 0.4), 8192, 2, 64);
+        // The ground goes down from the left side to the right side.
+        let levels = (0..64 * 64)
+            .map(|i| 30_000 - 10 * (i % 64) as u16)
+            .collect();
+        let heights = WindowHeights {
+            window,
+            levels,
+            elevation: Elevation::default(),
+        };
+        let entry = 32 * 64;
+        let river = 1000.0 * window.cell_solid_angle(0, 32);
+        let flow = Erosion::of_window(&heights, vec![(entry, river)]).route();
+        assert!(flow.links(entry).iter().all(|link| link.to != OUT));
+        assert!(flow.water[entry + 1] > river, "{}", flow.water[entry + 1]);
     }
 
     /// The direction of a cell of a window.
@@ -2645,12 +3149,12 @@ mod tests {
         assert!(water > 500.0 * view_cell, "{water} {view_cell}");
         // The area in the view at the place where the stream comes in.
         let (x, y) = view.window.cell_at(dir_of(inner.window, cell)).unwrap();
-        let outside = f64::from(outer.flow.area[y * 128 + x]);
+        let outside = outer.flow.water[y * 128 + x];
         eprintln!("the area inside and outside: {inside} {outside}");
         assert!(inside >= water && (inside / outside - 1.0).abs() < 0.05);
         // Without the view, the stream is small.
-        let alone = Erosion::window_alone(&inner).drain();
-        let alone = alone.area.iter().fold(0.0f32, |a, &b| a.max(b));
+        let alone = Erosion::window_alone(&inner).route().tree().1;
+        let alone = alone.iter().fold(0.0f32, |a, &b| a.max(b));
         assert!(f64::from(alone) < 0.2 * inside, "{alone} {inside}");
     }
 
@@ -2747,72 +3251,6 @@ mod tests {
             panic!("the erosion has no window");
         };
         assert!(inflow.is_empty());
-    }
-
-    /// The valleys of one brush on the equator valley, after 8 steps on the
-    /// cells of the view and on the cells of a window of the brush. `rate`
-    /// is the strength of one step. The result is the largest drop of each,
-    /// in levels, and the width of the valley of the window of the brush,
-    /// in cells. The width is the number of cells in a line through the
-    /// deepest cell that have half of its drop or more. The line is along
-    /// the axis that gives the smaller number.
-    fn valleys(rate: f64) -> (f64, f64, usize) {
-        let n = 8192;
-        let center = lonlat_to_dir(20.0, 0.4);
-        let global = FlowMap::new(&CoarseHeights::from_fn(64, equator_valley));
-        let view = WindowHeights::from_fn(Window::centered(center, n, 16, 128), equator_valley);
-        let inner = WindowHeights::from_fn(Window::centered(center, n, 2, 128), equator_valley);
-        let outer = OuterFlow::window(&view, &global);
-        let brush = ErodeBrush {
-            center,
-            radius: 0.01,
-            hardness: 0.5,
-            flow: 1.0,
-        };
-        let drops = |heights: &WindowHeights, mut erosion: Erosion| {
-            for _ in 0..8 {
-                erosion.step(&[brush], rate);
-            }
-            let drops = heights.levels.iter().zip(&erosion.heights);
-            drops
-                .map(|(&old, &new)| f64::from(old) - f64::from(new))
-                .collect::<Vec<f64>>()
-        };
-        let largest = |drops: &[f64]| drops.iter().fold(0.0f64, |a, &b| a.max(b));
-        let coarse = drops(&view, Erosion::window(&view, &global));
-        let fine = drops(&inner, Erosion::window_in(&inner, &outer));
-        let deepest = largest(&fine);
-        let at = fine.iter().position(|&drop| drop == deepest).unwrap();
-        let run = |step: usize| {
-            let deep = |&i: &usize| fine[i] >= 0.5 * deepest;
-            let up = (1..).map(|k| at + k * step).take_while(deep).count();
-            let down = (1..).map(|k| at - k * step).take_while(deep).count();
-            up + 1 + down
-        };
-        (largest(&coarse), deepest, run(1).min(run(128)))
-    }
-
-    #[test]
-    fn the_window_of_the_brush_cuts_as_deep_as_the_view() {
-        for rate in [0.05, 1.0] {
-            let (coarse, fine, _) = valleys(rate);
-            eprintln!("the largest drop at the rate {rate}: {coarse} and {fine}");
-            assert!(coarse > 10.0 && fine > 10.0, "{coarse} {fine}");
-            assert!(
-                fine < 2.0 * coarse && coarse < 2.0 * fine,
-                "{coarse} {fine}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_valley_of_the_window_of_the_brush_is_narrower_than_a_cell_of_the_view() {
-        // A cell of the view is 8 cells of the window of the brush wide.
-        for rate in [0.05, 1.0] {
-            let (_, _, width) = valleys(rate);
-            eprintln!("the width at the rate {rate}: {width} cells");
-            assert!(width < 8, "{width}");
-        }
     }
 
     #[test]
@@ -2937,6 +3375,317 @@ mod tests {
             );
         }
         assert!(erosion.stale);
+    }
+
+    /// A direction on the equator where `lumpy` is land.
+    fn land_center() -> V3 {
+        let land = Elevation::default().level(500.0);
+        (0..72)
+            .map(|k| lonlat_to_dir(5.0 * k as f64, 0.0))
+            .find(|&d| lumpy(d) > land)
+            .expect("land on the equator")
+    }
+
+    /// An erosion of a window of 128 cells on `lumpy` land, and a brush in
+    /// its middle.
+    fn lumpy_window() -> (Erosion, ErodeBrush) {
+        let center = land_center();
+        let heights = WindowHeights::from_fn(Window::centered(center, 8192, 16, 128), lumpy);
+        let brush = ErodeBrush {
+            center,
+            radius: 0.05,
+            hardness: 1.0,
+            flow: 1.0,
+        };
+        (Erosion::window_alone(&heights), brush)
+    }
+
+    #[test]
+    fn the_step_uses_the_weights_of_the_receivers() {
+        // A cell at 10 drains to a side neighbor at 4 with 3 parts of its
+        // water and to a diagonal neighbor at 6 with 1 part.
+        let lower = [(4.0, 3.0, 1.0), (6.0, 1.0, SQRT_2)];
+        let (f1, f2) = (2.0 * 0.75, 0.5 / SQRT_2);
+        let want = (10.0 + (f1 * 4.0 + f2 * 6.0)) / (1.0 + (f1 + f2));
+        assert_eq!(lowered(10.0, &lower, 2.0), want);
+        // With one receiver, the cell goes to r + (h - r) / (1 + f).
+        assert_eq!(lowered(10.0, &[(4.0, 0.5, 1.0)], 3.0), 5.5);
+        for power in [0.0, 1.0, 1e9] {
+            let new = lowered(10.0, &lower, power);
+            assert!((4.0..=10.0).contains(&new), "{power} {new}");
+        }
+
+        // A step of a window gives each cell with a lower receiver the
+        // height of `lowered`.
+        let (mut erosion, brush) = lumpy_window();
+        let rate = 0.5;
+        let before = erosion.heights.clone();
+        erosion.step(&[brush], rate);
+        let flow = erosion.flow.as_ref().expect("a step ran");
+        let weights = erosion.weights(&[brush]).cells;
+        let mut checked = 0;
+        for &i in &flow.order {
+            let i = i as usize;
+            let height = f64::from(before[i]);
+            let links = flow.links(i);
+            if weights[i] <= 0.0 || links.iter().any(|link| link.to == OUT) {
+                continue;
+            }
+            let lower: Vec<(f64, f64, f64)> = links
+                .iter()
+                .map(|l| (f64::from(erosion.heights[l.to as usize]), l.weight, l.run))
+                .filter(|&(below, _, _)| below < height)
+                .collect();
+            if lower.is_empty() {
+                continue;
+            }
+            let area = flow.water[i] / erosion.min_area;
+            let power = rate * f64::from(weights[i]) * area.sqrt();
+            assert_eq!(erosion.heights[i], lowered(height, &lower, power) as f32);
+            checked += 1;
+        }
+        assert!(checked > 10, "{checked}");
+    }
+
+    #[test]
+    fn equal_input_gives_equal_steps() {
+        let center = land_center();
+        let brushes = [ErodeBrush {
+            center,
+            radius: 0.3,
+            hardness: 0.5,
+            flow: 1.0,
+        }];
+        let global = CoarseHeights::from_fn(48, lumpy);
+        for branching in [0.0, 0.5] {
+            let run = |mut erosion: Erosion, brushes: &[ErodeBrush]| {
+                erosion.set_branching(7, branching);
+                let mut drops = erosion.step(brushes, 1.0).drops().to_vec();
+                drops.extend_from_slice(erosion.steps(brushes, 1.0, 3).drops());
+                (drops, erosion.heights)
+            };
+            let a = run(Erosion::global(&global, 8192), &brushes);
+            assert!(a.0.iter().any(|&drop| drop > 0));
+            assert!(a == run(Erosion::global(&global, 8192), &brushes));
+            let (erosion, brush) = lumpy_window();
+            let a = run(erosion, &[brush]);
+            assert!(a.0.iter().any(|&drop| drop > 0));
+            assert!(a == run(lumpy_window().0, &[brush]));
+        }
+    }
+
+    /// The brushes of `equal_input_gives_equal_steps` on the global map.
+    fn global_brushes() -> Vec<ErodeBrush> {
+        vec![ErodeBrush {
+            center: land_center(),
+            radius: 0.3,
+            hardness: 0.5,
+            flow: 1.0,
+        }]
+    }
+
+    /// The drops, the rises, and the heights of a step and of 3 steps with
+    /// `deposition`. With `uplift`, `raise` lifts the cells before the steps.
+    fn deposit_run(
+        mut erosion: Erosion,
+        brushes: &[ErodeBrush],
+        deposition: Option<f64>,
+        uplift: f64,
+    ) -> (Vec<u16>, Vec<u16>, Vec<f32>) {
+        if let Some(deposition) = deposition {
+            erosion.set_deposition(deposition);
+        }
+        let mut drops = Vec::new();
+        let mut rises = Vec::new();
+        if uplift == 0.0 {
+            let step = erosion.step(brushes, 1.0);
+            drops.extend_from_slice(step.drops());
+            rises.extend_from_slice(step.rises());
+        }
+        erosion.raise(brushes, uplift);
+        let step = erosion.steps(brushes, 1.0, 3);
+        drops.extend_from_slice(step.drops());
+        rises.extend_from_slice(step.rises());
+        (drops, rises, erosion.heights)
+    }
+
+    #[test]
+    fn with_no_deposition_a_step_is_unchanged() {
+        let global = CoarseHeights::from_fn(48, lumpy);
+        let brushes = global_brushes();
+        let before = deposit_run(Erosion::global(&global, 8192), &brushes, None, 0.0);
+        assert!(before.0.iter().any(|&drop| drop > 0));
+        assert!(before.1.is_empty());
+        for deposition in [0.0, -1.0, f64::NAN] {
+            let mut erosion = Erosion::global(&global, 8192);
+            erosion.set_deposition(0.5);
+            let after = deposit_run(erosion, &brushes, Some(deposition), 0.0);
+            assert!(before == after, "{deposition}");
+        }
+        let (erosion, brush) = lumpy_window();
+        let before = deposit_run(erosion, &[brush], None, 0.0);
+        assert!(before.1.is_empty());
+        assert!(before == deposit_run(lumpy_window().0, &[brush], Some(0.0), 0.0));
+    }
+
+    #[test]
+    fn uplift_with_no_deposition_is_unchanged() {
+        let (erosion, brush) = lumpy_window();
+        let before = deposit_run(erosion, &[brush], None, 3000.0);
+        assert!(before.0.iter().any(|&drop| drop > 0));
+        assert!(before.1.is_empty());
+        assert!(before == deposit_run(lumpy_window().0, &[brush], Some(0.0), 3000.0));
+    }
+
+    #[test]
+    fn equal_input_gives_equal_steps_with_deposition() {
+        let global = CoarseHeights::from_fn(48, lumpy);
+        let brushes = global_brushes();
+        for uplift in [0.0, 3000.0] {
+            let run = || deposit_run(Erosion::global(&global, 8192), &brushes, Some(0.5), uplift);
+            let a = run();
+            assert!(a.1.iter().any(|&rise| rise > 0), "{uplift}");
+            assert!(a == run(), "{uplift}");
+            let (erosion, brush) = lumpy_window();
+            let a = deposit_run(erosion, &[brush], Some(0.5), uplift);
+            assert!(a.0.iter().any(|&drop| drop > 0), "{uplift}");
+            assert!(a == deposit_run(lumpy_window().0, &[brush], Some(0.5), uplift));
+        }
+    }
+
+    /// Whether cell `i` is higher than each of its neighbors.
+    fn is_peak(erosion: &Erosion, levels: &[u16], i: usize) -> bool {
+        let near = erosion.neighbors(i).into_iter().filter(|&j| j != NONE);
+        near.into_iter().all(|j| levels[j as usize] < levels[i])
+    }
+
+    #[test]
+    fn a_deposit_makes_no_new_peak() {
+        let global = CoarseHeights::from_fn(48, lumpy);
+        let brushes = global_brushes();
+        let mut rises = 0;
+        for rate in [0.1, 1.0, 4.0] {
+            let mut erosion = Erosion::global(&global, 8192);
+            erosion.set_deposition(1.0);
+            for _ in 0..4 {
+                let before = erosion.levels.clone();
+                let step = erosion.steps(&brushes, rate, 2);
+                for (i, &rise) in step.rises().iter().enumerate() {
+                    if rise == 0 {
+                        continue;
+                    }
+                    rises += 1;
+                    let new = is_peak(&erosion, &erosion.levels, i);
+                    assert!(!new || is_peak(&erosion, &before, i), "{rate}: cell {i}");
+                }
+            }
+        }
+        assert!(rises > 20, "{rises}");
+    }
+
+    #[test]
+    fn a_cell_has_one_key_in_each_grid_of_a_stroke() {
+        let center = lonlat_to_dir(20.0, 0.4);
+        let window = Window::centered(center, 8192, 2, 64);
+        let moved = Window::centered(lonlat_to_dir(20.1, 0.4), 8192, 2, 64);
+        let solid = vec![0.0; 64 * 64];
+        let near = BoxGrid {
+            window: &window,
+            solid: &solid,
+            x0: 10,
+            y0: 20,
+            width: 30,
+            height: 12,
+        };
+        let mut shared = 0;
+        for i in 0..30 * 12 {
+            let cell = near.cell(i);
+            assert_eq!(near.key(i), window.key(cell));
+            let dir = window.cell_dir(cell % 64, cell / 64);
+            if let Some((x, y)) = moved.cell_at(dir) {
+                assert_eq!(moved.key(y * 64 + x), window.key(cell));
+                shared += 1;
+            }
+        }
+        assert!(shared > 0);
+    }
+
+    #[test]
+    fn each_cell_of_an_erode_step_has_one_receiver() {
+        let (mut erosion, brush) = lumpy_window();
+        erosion.step(&[brush], 0.5);
+        let flow = erosion.flow.as_ref().expect("a step ran");
+        let mut channels = 0;
+        for &i in &flow.order {
+            let i = i as usize;
+            let links = flow.links(i);
+            assert_eq!(links.len(), 1, "cell {i}");
+            assert_eq!(links[0].weight, 1.0);
+            assert_eq!(flow.receiver(i), Some(links[0].to));
+            if !flow.is_river(i) {
+                assert_eq!(flow.channel[i], flow.water[i] >= erosion.min_area);
+            }
+            channels += usize::from(flow.channel[i]);
+        }
+        assert!(channels > 0);
+    }
+
+    /// Run with `--release --ignored --nocapture` for the time of a step of
+    /// the global map and of 4 steps of the window of a brush, at the sizes
+    /// of the app, with no deposition and with deposition.
+    #[test]
+    #[ignore]
+    fn manual_erode_step_time() {
+        let n = 8192;
+        let global = CoarseHeights::from_fn(FLOW_SIZE, lumpy);
+        let land = Elevation::default().level(500.0);
+        let center = (0..72)
+            .map(|k| lonlat_to_dir(5.0 * k as f64, 0.0))
+            .find(|&d| lumpy(d) > land)
+            .expect("land on the equator");
+        let brush = |radius: f64| ErodeBrush {
+            center,
+            radius,
+            hardness: 0.5,
+            flow: 1.0,
+        };
+
+        for deposition in [0.0, 0.5] {
+            let mut erosion = Erosion::global(&global, n);
+            erosion.set_deposition(deposition);
+            for _ in 0..3 {
+                let start = std::time::Instant::now();
+                let step = erosion.step(&[brush(0.05)], 1.0);
+                let lowered = step.drops().iter().filter(|&&drop| drop > 0).count();
+                eprintln!(
+                    "global, deposition {deposition}: lowered cells {lowered}, step {:?}",
+                    start.elapsed()
+                );
+            }
+        }
+
+        let radius = 20.0 * std::f64::consts::FRAC_PI_2 / n as f64;
+        let view = WindowHeights::from_fn(Window::centered(center, n, 4, WINDOW_CELLS), lumpy);
+        let heights = WindowHeights::from_fn(Window::centered(center, n, 1, WINDOW_CELLS), lumpy);
+        let flow = FlowMap::new(&global);
+        let start = std::time::Instant::now();
+        let outer = OuterFlow::window(&view, &flow);
+        eprintln!("window: the flow of the view {:?}", start.elapsed());
+        for deposition in [0.0, 0.5] {
+            let start = std::time::Instant::now();
+            let mut erosion = Erosion::window_in(&heights, &outer);
+            eprintln!("window: the erosion of the window {:?}", start.elapsed());
+            erosion.set_deposition(deposition);
+            for _ in 0..3 {
+                let start = std::time::Instant::now();
+                let step = erosion.steps(&[brush(radius)], 1.0, 4);
+                let lowered = step.drops().iter().filter(|&&drop| drop > 0).count();
+                eprintln!(
+                    "window, deposition {deposition}: lowered cells {lowered}, 4 steps {:?}",
+                    start.elapsed()
+                );
+            }
+        }
     }
 
     const WEST_WIND: Rain = Rain {

@@ -77,6 +77,8 @@ const VOLCANO_SLOT_BYTES: u32 = if SEAMOUNT_BYTES > (PLATEAU_FLOATS * 4) as u32 
 const UNION_LIMIT: usize = 8;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Uint;
+/// The format of the drop textures: the drop and the rise of a cell.
+const DROP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Uint;
 
 const CHANNEL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 
@@ -834,7 +836,7 @@ impl GpuHeightmap {
         });
         let window_view = window_channels.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let cell_texture = |label, size: usize, layers: usize| {
+        let cell_texture = |label, size: usize, layers: usize, format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
@@ -845,27 +847,27 @@ impl GpuHeightmap {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: FORMAT,
+                format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             })
         };
         let cells = CoarseHeights::size_for(face_size as usize);
-        let drops = cell_texture("erode drops", cells + 2, FACES);
+        let drops = cell_texture("erode drops", cells + 2, FACES, DROP_FORMAT);
         let drops_view = drops.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
         // The window of a margin stroke can be larger than that of a brush.
-        let window_drops = cell_texture("erode window drops", DROP_CELLS, 1);
+        let window_drops = cell_texture("erode window drops", DROP_CELLS, 1, DROP_FORMAT);
         let window_drops_view = window_drops.create_view(&wgpu::TextureViewDescriptor::default());
         // A new texture holds zeros, and a fill level of 0 is no fill.
-        let fills = cell_texture("fill levels", cells, FACES);
+        let fills = cell_texture("fill levels", cells, FACES, FORMAT);
         let fills_view = fills.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let window_fills = cell_texture("window fill levels", WINDOW_CELLS, 1);
+        let window_fills = cell_texture("window fill levels", WINDOW_CELLS, 1, FORMAT);
         let window_fills_view = window_fills.create_view(&wgpu::TextureViewDescriptor::default());
 
         let uniform_size = size_of::<Uniforms>() as u32;
@@ -1803,10 +1805,11 @@ impl GpuHeightmap {
                 Some(window)
             }
         };
-        // The cells of a window that go down, as a rectangle.
+        // The cells of a window that change, as a rectangle.
         let window_cells = window.and_then(|window| {
             let cells = window.cells;
-            let lowered = |i: usize| step.drops()[i] > 0;
+            let lowered =
+                |i: usize| step.drops()[i] > 0 || step.rises().get(i).is_some_and(|&r| r > 0);
             let rows = |y: &usize| (0..cells).any(|x| lowered(y * cells + x));
             let columns = |x: &usize| (0..cells).any(|y| lowered(y * cells + x));
             let cells = TexelRect {
@@ -1816,7 +1819,7 @@ impl GpuHeightmap {
                 y1: (0..cells).rfind(rows)? + 1,
             };
             self.upload_drops(queue, &self.window_drops, 0, cells, |x, y| {
-                step.cell_drop(window.face, x, y)
+                step.cell_change(window.face, x, y)
             });
             Some(cells)
         });
@@ -1838,7 +1841,7 @@ impl GpuHeightmap {
                         y1: first(rect.y1 - 1) + 2,
                     };
                     self.upload_drops(queue, &self.drops, face as u32, cells, |x, y| {
-                        step.cell_drop(face, x - 1, y - 1)
+                        step.cell_change(face, x - 1, y - 1)
                     });
                     cells
                 }
@@ -2649,19 +2652,23 @@ impl GpuHeightmap {
         true
     }
 
-    /// Writes the drops of a rectangle of cells to one layer of a drop
-    /// texture. `drop` gives the drop of the cell at a texel of the texture.
+    /// Writes the drops and the rises of a rectangle of cells to one layer of
+    /// a drop texture. `change` gives the drop and the rise of the cell at a
+    /// texel of the texture.
     fn upload_drops(
         &self,
         queue: &wgpu::Queue,
         texture: &wgpu::Texture,
         layer: u32,
         cells: TexelRect,
-        drop: impl Fn(i64, i64) -> u16,
+        change: impl Fn(i64, i64) -> (u16, u16),
     ) {
-        let mut data = Vec::with_capacity(area(cells));
+        let mut data = Vec::with_capacity(2 * area(cells));
         for y in cells.y0..cells.y1 {
-            data.extend((cells.x0..cells.x1).map(|x| drop(x as i64, y as i64)));
+            for x in cells.x0..cells.x1 {
+                let (drop, rise) = change(x as i64, y as i64);
+                data.extend([drop, rise]);
+            }
         }
         let size = extent(cells);
         queue.write_texture(
@@ -2669,7 +2676,7 @@ impl GpuHeightmap {
             bytemuck::cast_slice(&data),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(size.width * 2),
+                bytes_per_row: Some(size.width * 4),
                 rows_per_image: Some(size.height),
             },
             size,

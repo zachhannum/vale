@@ -169,10 +169,10 @@ const WARP_MARGIN = 3.0;
 @group(0) @binding(1) var channels: texture_2d_array<u32>;
 // The channel texels of the window, with the same bytes.
 @group(0) @binding(2) var window_channels: texture_2d<u32>;
-// The drops of an erode step on the cells of all faces. A face has one more
-// cell at each side, from the faces that are there.
+// The drops (r) and the rises (g) of an erode step on the cells of all faces.
+// A face has one more cell at each side, from the faces that are there.
 @group(0) @binding(3) var drops: texture_2d_array<u32>;
-// The drops of an erode step on the cells of a window.
+// The drops and the rises of an erode step on the cells of a window.
 @group(0) @binding(4) var window_drops: texture_2d<u32>;
 // The levels that the deposit mode fills the ground to, on the cells of all
 // faces. A cell is 2 channel texels wide.
@@ -567,32 +567,32 @@ fn window_fill_at(at: vec2<i32>) -> vec2<f32> {
     return vec2<f32>(level, 1.0);
 }
 
-// The drop of a cell of an erode pass. The cell can be one place past the end
-// of the grid.
-fn cell_drop(cell: vec2<i32>) -> f32 {
+// The drop and the rise of a cell of an erode pass. The cell can be one place
+// past the end of the grid.
+fn cell_drop(cell: vec2<i32>) -> vec2<f32> {
     if group.window_on == 0u {
         let p = cell + 1;
         if any(p < group.drop_rect.xy) || any(p >= group.drop_rect.zw) {
-            return 0.0;
+            return vec2<f32>(0.0);
         }
-        return f32(textureLoad(drops, p, i32(group.face), 0).r);
+        return vec2<f32>(textureLoad(drops, p, i32(group.face), 0).rg);
     }
     if any(cell < group.drop_rect.xy) || any(cell >= group.drop_rect.zw) {
-        return 0.0;
+        return vec2<f32>(0.0);
     }
-    return f32(textureLoad(window_drops, cell, 0).r);
+    return vec2<f32>(textureLoad(window_drops, cell, 0).rg);
 }
 
-// The drop of an erode pass at a texel, in levels. The steps are those of
-// `ErodeStep::drop_at`.
-fn drop_at(at: vec2<i32>) -> f32 {
+// The drop and the rise of an erode pass at a texel, in levels, without the
+// channels. The steps are those of `ErodeStep::change_at`.
+fn drop_at(at: vec2<i32>) -> vec2<f32> {
     var c: vec2<f32>;
     if group.window_on == 0u {
         c = (vec2<f32>(at) + 0.5) * f32(group.cells) / f32(group.size) - 0.5;
     } else {
         let place = window_place(at);
         if place.z == 0.0 {
-            return 0.0;
+            return vec2<f32>(0.0);
         }
         c = place.xy - 0.5;
     }
@@ -614,7 +614,7 @@ fn drop_at(at: vec2<i32>) -> f32 {
     let p = vec2<i32>(whole);
     let wx = array<f32, 3>(0.5 * (0.5 - t.x) * (0.5 - t.x), 0.75 - t.x * t.x, 0.5 * (0.5 + t.x) * (0.5 + t.x));
     let wy = array<f32, 3>(0.5 * (0.5 - t.y) * (0.5 - t.y), 0.75 - t.y * t.y, 0.5 * (0.5 + t.y) * (0.5 + t.y));
-    var drop = 0.0;
+    var drop = vec2<f32>(0.0);
     for (var j = 0; j < 3; j++) {
         for (var i = 0; i < 3; i++) {
             drop += wx[i] * wy[j] * cell_drop(p + vec2<i32>(i - 1, j - 1));
@@ -5421,11 +5421,12 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     // between two passes.
     var value = f32(tile_level(i32(group.face), at));
     if group.mode == ERODE {
-        // The lowest level is 0. A texel does not go below the floor, and a
-        // texel outside the limits stays.
-        let drop = floor(max(drop_at(at), channel_drop(at)) + 0.5);
-        if drop > 0.0 {
-            value = limited(value, value - drop);
+        // The levels stay in 0 to 65535. A texel does not go past the floor
+        // or the ceiling, and a texel outside the limits stays.
+        let change = drop_at(at);
+        let drop = floor(max(change.x, channel_drop(at)) - change.y + 0.5);
+        if drop != 0.0 {
+            value = limited(value, clamp(value - drop, 0.0, 65535.0));
         }
     }
     if group.mode == OCEAN_RIDGE {
