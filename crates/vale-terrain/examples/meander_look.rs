@@ -13,7 +13,7 @@
 //! first two show the rivers of the flow map in dark blue, unless `RIVERS`
 //! is 0. The
 //! area is a disk of 150 km radius. The variables set the settings:
-//! `STRENGTH` in percent (50), `WIDTH` for the channel width in km (0.6),
+//! `STRENGTH` in percent (50), `ZOOM` for a near view of the middle (1), `WIDTH` for the channel width in km (0.6),
 //! and `SIZE` for the face size (4096). `OUT` sets the path.
 
 use std::path::PathBuf;
@@ -26,10 +26,14 @@ use vale_terrain::{
 };
 
 const WORLD_KM: f64 = 6371.0;
-/// The half-width of the picture, and the radius of the area, in km.
-const HALF_KM: f64 = 200.0;
+/// The radius of the area, in km.
 const RADIUS_KM: f64 = 150.0;
 const PX: usize = 400;
+
+/// The half-width of the picture, in km. `ZOOM` makes it smaller.
+fn half_km() -> f64 {
+    200.0 / var("ZOOM", 1.0)
+}
 
 fn var(key: &str, default: f64) -> f64 {
     std::env::var(key)
@@ -80,7 +84,7 @@ enum Ground {
 
 /// The ground in meters. The water flows to the east.
 fn ground_m(kind: Ground, x: f64, y: f64) -> f64 {
-    let x = x.clamp(-1.3 * HALF_KM, 1.3 * HALF_KM);
+    let x = x.clamp(-260.0, 260.0);
     match kind {
         // A plain 300 km wide that falls 0.15 m for each km, with low hills
         // at its sides.
@@ -104,13 +108,13 @@ fn at(map: &Heightmap, e: &Elevation, x: f64, y: f64) -> f64 {
 /// Draws the ground with a gray tint from `low` to `high` and a strong
 /// hillshade from the northwest.
 fn draw(img: &mut RgbImage, map: &Heightmap, e: &Elevation, o: (u32, u32), range: (f64, f64)) {
-    let px_km = 2.0 * HALF_KM / PX as f64;
+    let px_km = 2.0 * half_km() / PX as f64;
     let h = |i: usize, j: usize| {
         at(
             map,
             e,
-            -HALF_KM + (i as f64 + 0.5) * px_km,
-            HALF_KM - (j as f64 + 0.5) * px_km,
+            -half_km() + (i as f64 + 0.5) * px_km,
+            half_km() - (j as f64 + 0.5) * px_km,
         )
     };
     let z = var("SHADE", 200.0);
@@ -125,7 +129,7 @@ fn draw(img: &mut RgbImage, map: &Heightmap, e: &Elevation, o: (u32, u32), range
             let t = ((m - range.0) / (range.1 - range.0)).clamp(0.0, 1.0);
             let base = [110.0 + 120.0 * t, 140.0 + 80.0 * t, 100.0 + 90.0 * t];
             let mut c = base.map(|v| (v * shade).min(255.0));
-            let (x, y) = (-HALF_KM + i as f64 * px_km, HALF_KM - j as f64 * px_km);
+            let (x, y) = (-half_km() + i as f64 * px_km, half_km() - j as f64 * px_km);
             if (x.hypot(y) - RADIUS_KM).abs() < px_km * 0.7 {
                 c = [0.0; 3];
             }
@@ -137,14 +141,14 @@ fn draw(img: &mut RgbImage, map: &Heightmap, e: &Elevation, o: (u32, u32), range
 /// Draws the rivers of the flow map of the ground, as the river preview
 /// finds them.
 fn rivers(img: &mut RgbImage, map: &Heightmap, o: (u32, u32)) {
-    let px_km = 2.0 * HALF_KM / PX as f64;
+    let px_km = 2.0 * half_km() / PX as f64;
     let window = Window::centered(dir(0.0, 0.0), map.face_size(), 1, 512);
     let heights = WindowHeights::new(map, window).with_elevation(map.elevation());
     let global = FlowMap::new(&CoarseHeights::new(map));
     let channels = window_channels(&heights, &global, WORLD_KM);
     let mut put = |p: V3| {
         let (x, y) = km(p);
-        let (i, j) = ((x + HALF_KM) / px_km, (HALF_KM - y) / px_km);
+        let (i, j) = ((x + half_km()) / px_km, (half_km() - y) / px_km);
         if (0.0..PX as f64).contains(&i) && (0.0..PX as f64).contains(&j) {
             img.put_pixel(o.0 + i as u32, o.1 + j as u32, Rgb([20, 60, 200]));
         }
@@ -163,12 +167,12 @@ fn rivers(img: &mut RgbImage, map: &Heightmap, o: (u32, u32)) {
 /// Draws the change: blue where the ground went down, brown where it went
 /// up.
 fn change(img: &mut RgbImage, before: &Heightmap, after: &Heightmap, e: &Elevation, o: (u32, u32)) {
-    let px_km = 2.0 * HALF_KM / PX as f64;
+    let px_km = 2.0 * half_km() / PX as f64;
     for j in 0..PX {
         for i in 0..PX {
             let (x, y) = (
-                -HALF_KM + (i as f64 + 0.5) * px_km,
-                HALF_KM - (j as f64 + 0.5) * px_km,
+                -half_km() + (i as f64 + 0.5) * px_km,
+                half_km() - (j as f64 + 0.5) * px_km,
             );
             let d = at(after, e, x, y) - at(before, e, x, y);
             let t = (d.abs() / 4.0).min(1.0);
@@ -188,7 +192,7 @@ fn change(img: &mut RgbImage, before: &Heightmap, after: &Heightmap, e: &Elevati
 
 fn ground(kind: Ground, e: &Elevation, n: usize) -> Heightmap {
     let mut map = Heightmap::new(n, e.level(0.0));
-    let half = (deg(HALF_KM * 1.6).to_radians() * n as f64 * 0.75) as usize;
+    let half = (deg(200.0 * 1.6).to_radians() * n as f64 * 0.75) as usize;
     for y in n / 2 - half..n / 2 + half {
         for x in n / 2 - half..n / 2 + half {
             let (kx, ky) = km(map.texel_dir(0, x, y));

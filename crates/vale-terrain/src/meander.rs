@@ -620,12 +620,13 @@ impl Meander {
         }
         let weight = |d: f64, half: f64| 1.0 - ((d - half) / self.texel).clamp(0.0, 1.0);
         // Where the new line keeps the old path, the ground does not
-        // change. The change grows to its full size where the lines are
-        // one channel width apart.
+        // change. The change grows from half a channel width past the
+        // half-width to its full size one width farther.
         let moved = |r: u32, t: f64, apart: f64| {
             let profile = &self.rivers[r as usize].profile;
             let half = profile.at(&profile.half, t);
-            smoothstep(half, half + profile.at(&profile.width, t), apart)
+            let width = profile.at(&profile.width, t);
+            smoothstep(half + 0.5 * width, half + 1.5 * width, apart)
         };
         let old = f64::from(start);
         let mut level = old;
