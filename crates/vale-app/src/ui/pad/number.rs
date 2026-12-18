@@ -581,12 +581,16 @@ impl<'a> Number<'a> {
             let color = fade(theme::mute(), enabled);
             let painter = ui.painter();
             // On the desktop, the value and the name are in the middle of
-            // their bands.
-            let (at, align) = match desk {
-                true => (pos2(x, rect.bottom() - band / 2.0), Align2::CENTER_CENTER),
-                false => (pos2(x, rect.bottom() - 4.0), Align2::CENTER_BOTTOM),
-            };
-            painter.text(at, align, self.label, theme::small(), color);
+            // their bands, and they fit the rail.
+            if desk {
+                let room = rect.width() + 2.0 * FIT_OVERHANG;
+                let galley = fit_small(painter, self.label, room, color);
+                let at = pos2(x, rect.bottom() - band / 2.0) - galley.size() / 2.0;
+                painter.galley(at, galley, color);
+            } else {
+                let at = pos2(x, rect.bottom() - 4.0);
+                painter.text(at, Align2::CENTER_BOTTOM, self.label, theme::small(), color);
+            }
 
             // The field covers the value at the top. It takes the touches
             // there from the track.
@@ -601,7 +605,8 @@ impl<'a> Number<'a> {
                     Rect::from_min_size(rect.min, vec2(rect.width(), 20.0)),
                 ),
             };
-            let typed = self.field(ui, controls, field, back, value, Look::Plain);
+            let look = if desk { Look::Fit } else { Look::Plain };
+            let typed = self.field(ui, controls, field, back, value, look);
             out = typed.or(out);
             self.keypad_beside(ui, controls, rect);
         }
@@ -1047,7 +1052,7 @@ impl<'a> Number<'a> {
             painter.rect_stroke(back, r, stroke, kind);
         }
         let (font, color) = match look {
-            Look::Plain => (theme::small(), fade(theme::mute(), self.enabled)),
+            Look::Plain | Look::Fit => (theme::small(), fade(theme::mute(), self.enabled)),
             _ => (theme::mono(), fade(theme::text_color(), self.enabled)),
         };
         let text = match &edit {
@@ -1060,7 +1065,10 @@ impl<'a> Number<'a> {
             }
             None => self.value_text(value),
         };
-        let galley = painter.layout_no_wrap(text, font, color);
+        let galley = match look {
+            Look::Fit => fit_small(painter, &text, back.width() + 2.0 * FIT_OVERHANG, color),
+            _ => painter.layout_no_wrap(text, font, color),
+        };
         let at = back.center() - galley.size() / 2.0;
         if let Some(edit) = &edit
             && edit.fresh
@@ -1343,6 +1351,45 @@ enum Look {
     Segment,
     /// Small text with no box, above a vertical slider.
     Plain,
+    /// `Plain`, fitted to the rail of the desktop layout.
+    Fit,
+}
+
+/// The space at each side of a vertical slider of the desktop rail that its
+/// value and its name can take.
+const FIT_OVERHANG: f32 = 2.0;
+/// The smallest size of a value or a name of the desktop rail.
+const FIT_MIN: f32 = 8.5;
+
+/// `text` in the small font, fitted to `room`: a smaller size, down to
+/// `FIT_MIN`, and then cut with "…".
+fn fit_small(
+    painter: &egui::Painter,
+    text: &str,
+    room: f32,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let small = theme::small();
+    let font = |size: f32| egui::FontId::new(size, small.family.clone());
+    let layout = |text: String, size: f32| painter.layout_no_wrap(text, font(size), color);
+    let full = layout(text.to_owned(), small.size);
+    if full.size().x <= room {
+        return full;
+    }
+    let size = (small.size * room / full.size().x).max(FIT_MIN);
+    let fitted = layout(text.to_owned(), size);
+    if fitted.size().x <= room {
+        return fitted;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for n in (1..chars.len()).rev() {
+        let cut: String = chars[..n].iter().collect::<String>().trim_end().to_owned() + "…";
+        let galley = layout(cut, size);
+        if galley.size().x <= room {
+            return galley;
+        }
+    }
+    layout("…".to_owned(), size)
 }
 
 #[allow(clippy::too_many_arguments)]
