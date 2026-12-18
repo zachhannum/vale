@@ -147,6 +147,16 @@ All builds have the same bundle ID, so a new build installs over the old one and
 
 The app writes a log to `vale-log.txt` in its Documents folder. The Files app shows the file under "On My iPad > Vale" or "On My iPhone > Vale". The log holds the warnings and the errors, the panics, the normal exit, the memory use, the changes of the thermal state, and the changes between the foreground and the background. If the app closes with no crash notice, send this file.
 
+On the desktop, the app window writes `vale-log.txt` in the folder of the projects. A run with no window, for example a screenshot, does not write it. The log holds the warnings and the errors, the panics, and the exit. These are the folders:
+
+| Platform | Folder |
+|---|---|
+| macOS | `~/Library/Application Support/Vale` |
+| Windows | `%APPDATA%\Vale` |
+| Linux | `$XDG_DATA_HOME/vale`, or `~/.local/share/vale` |
+
+On Windows, if the main thread panics, the app shows a dialog with the panic and the path of the log, and then the app stops.
+
 To record a performance trace on the iPad, turn on "Debug" at the bottom of the toolbox, and tap "Start trace". Do the slow action, and then tap "Stop trace". The app writes the trace to `vale-trace-<time>.json` in the same folder as the log. The trace holds the time of each frame, of the brush work, of the saves and the undo steps, and of the GPU work. It also holds the thermal state of the device. When the thermal state rises, iOS slows the device. If the GPU has timestamp queries, the trace also holds the GPU time of each render pass. The GPUs of the iPad, the iPhone, and the Macs with Apple silicon have them. The GPU time of a copy is not in the trace. On the desktop, set `VALE_TRACE_DIR` to a folder to record a trace of the whole run. This command prints a summary of a trace:
 
 ```sh
