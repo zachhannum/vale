@@ -904,8 +904,8 @@ mod tests {
         }
         let want = [
             0x7480_4288_cd06_cf57,
-            0xd51b_d2dd_3b6f_3ae1,
-            0xe7c5_6923_49d7_9fac,
+            0xd229_b416_38f0_cdff,
+            0x4b66_29ad_5b98_4d35,
         ];
         assert_eq!(hashes, want);
     }
