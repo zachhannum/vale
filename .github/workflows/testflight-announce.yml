@@ -6,7 +6,8 @@ name: Announce the TestFlight build
 # it posts the release to the iOS channel of Discord and adds the public link
 # to the GitHub Release. The marker in the notes of the release stops a second
 # post. It also posts each approved build of the daily group that is not on
-# the dailies channel.
+# the dailies channel, and it gives the newest daily build to the daily group
+# and to Beta App Review if the upload job did not.
 on:
   schedule:
     - cron: "17 * * * *"
@@ -86,6 +87,33 @@ jobs:
           printf '\n\niPad and iPhone: install this release with TestFlight at %s.\n\n%s\n' "$PUBLIC_LINK" "$MARKER" \
             >> "$RUNNER_TEMP/notes.md"
           gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+
+      - name: Delete the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/asc-key.p8"
+
+  daily-group:
+    name: Give the newest daily build to the daily group
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DAILY_GROUP: ${{ vars.TESTFLIGHT_DAILY_GROUP }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Give the build to the group
+        run: |
+          if [ -z "$ASC_KEY_P8" ] || [ -z "$DAILY_GROUP" ]; then
+            echo "::notice::The key or TESTFLIGHT_DAILY_GROUP is not set."
+            exit 0
+          fi
+          export ASC_KEY_PATH="$RUNNER_TEMP/asc-key.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH"
+          bundle_id="$(sed -n 's/.*PRODUCT_BUNDLE_IDENTIFIER: *//p' crates/vale-app/ios/project.yml | head -n 1)"
+          scripts/testflight/testflight.py daily-group --bundle-id "$bundle_id" --group "$DAILY_GROUP"
 
       - name: Delete the key
         if: always()

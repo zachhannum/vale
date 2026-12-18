@@ -317,6 +317,94 @@ def _connect():
         return testflight.Connect()
 
 
+def _daily(number, processing="VALID", groups=(), state="READY_FOR_BETA_SUBMISSION", text=None, expired=False):
+    """Returns a build of a page of `GET /v1/builds`, and the items that the page includes for it."""
+    build = {
+        "id": f"b{number}",
+        "attributes": {"version": number, "processingState": processing, "expired": expired},
+        "relationships": {
+            "buildBetaDetail": {"data": {"type": "buildBetaDetails", "id": f"d{number}"}},
+            "betaBuildLocalizations": {"data": [{"type": "betaBuildLocalizations", "id": f"l{number}"}]},
+            "betaGroups": {"data": [{"type": "betaGroups", "id": g} for g in groups]},
+        },
+    }
+    text = testflight.daily_text("abc1234") if text is None else text
+    included = [
+        {"type": "buildBetaDetails", "id": f"d{number}", "attributes": {"externalBuildState": state}},
+        {"type": "betaBuildLocalizations", "id": f"l{number}", "attributes": {"whatsNew": text}},
+    ]
+    return build, included
+
+
+def _builds(*builds):
+    """Returns a page of builds, newest first."""
+    return {"data": [b for b, _ in builds], "included": [i for _, items in builds for i in items]}
+
+
+class DailyFix(unittest.TestCase):
+    def action(self, *builds):
+        action, build = testflight.daily_fix(_builds(*builds), "g")
+        return action, build and build["attributes"]["version"]
+
+    def test_a_valid_daily_build_out_of_the_group_is_added(self):
+        self.assertEqual(self.action(_daily("2252")), ("add", "2252"))
+
+    def test_a_daily_build_in_the_group_that_is_not_submitted_is_submitted(self):
+        self.assertEqual(self.action(_daily("2252", groups=["g"])), ("submit", "2252"))
+
+    def test_a_submitted_daily_build_needs_nothing(self):
+        for state in ("WAITING_FOR_BETA_REVIEW", "IN_BETA_REVIEW", "BETA_APPROVED", "IN_BETA_TESTING"):
+            self.assertEqual(self.action(_daily("2255", groups=["g"], state=state)), (None, "2255"))
+
+    def test_only_the_newest_daily_build_counts(self):
+        builds = (_daily("2255", groups=["g"], state="WAITING_FOR_BETA_REVIEW"), _daily("2252"))
+        self.assertEqual(self.action(*builds), (None, "2255"))
+
+    def test_a_daily_build_that_apple_processes_waits(self):
+        self.assertEqual(self.action(_daily("2256", processing="PROCESSING"), _daily("2252")), (None, "2256"))
+
+    def test_other_builds_and_expired_builds_do_not_count(self):
+        builds = (_daily("2260", text="PR #12: Add a brush."), _daily("2259", expired=True), _daily("2252"))
+        self.assertEqual(self.action(*builds), ("add", "2252"))
+
+    def test_no_daily_build_is_no_action(self):
+        self.assertEqual(self.action(_daily("2260", text="PR #12: Add a brush.")), (None, None))
+
+
+@mock.patch.dict("os.environ", {"ASC_KEY_PATH": "k", "ASC_KEY_ID": "i", "ASC_ISSUER_ID": "s"})
+class DailyGroup(unittest.TestCase):
+    ARGS = mock.Mock(bundle_id="dev.vale.app", group="Dailies")
+
+    def run_with(self, page, waiting=None):
+        connect = mock.Mock()
+        connect.request.return_value = page
+        with (
+            mock.patch("testflight.Connect", return_value=connect),
+            mock.patch("testflight.app_id", return_value="app"),
+            mock.patch("testflight.find_external_group", return_value={"id": "g"}),
+            mock.patch("testflight.build_in_review", return_value=waiting),
+            mock.patch("testflight.add_to_group") as add,
+            mock.patch("testflight.submit") as submit,
+        ):
+            testflight.daily_group(self.ARGS)
+        return add, submit
+
+    def test_adds_and_submits_a_build_that_is_out_of_the_group(self):
+        add, submit = self.run_with(_builds(_daily("2252")))
+        add.assert_called_once_with(mock.ANY, "app", "b2252", "Dailies")
+        submit.assert_not_called()
+
+    def test_submits_a_build_in_the_group(self):
+        add, submit = self.run_with(_builds(_daily("2252", groups=["g"])))
+        add.assert_not_called()
+        submit.assert_called_once_with(mock.ANY, "b2252")
+
+    def test_holds_the_build_while_another_build_is_in_review(self):
+        add, submit = self.run_with(_builds(_daily("2252")), waiting="2240")
+        add.assert_not_called()
+        submit.assert_not_called()
+
+
 class Request(unittest.TestCase):
     def connect(self):
         return _connect()
