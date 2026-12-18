@@ -4022,18 +4022,18 @@ fn the_brush_panel_has_the_momentum_of_the_erode_uplift_and_basin_modes() {
 }
 
 #[test]
-fn the_brush_panel_has_the_deposition_of_the_erode_and_uplift_modes() {
+fn the_brush_panel_has_the_deposition_of_the_erode_mode() {
     for mode in ["Raise", "Erode", "Uplift", "Range", "Margin"] {
         let mut h = harness();
         h.state_mut().globe.tool = Tool::Brush;
         h.run_steps(2);
         h.get_by_label(mode).click();
         h.run_steps(2);
-        let shown = matches!(mode, "Erode" | "Uplift");
+        let shown = mode == "Erode";
         let found = h.query_all_by_label("Deposition").next().is_some();
         assert_eq!(found, shown, "{mode}");
         if shown {
-            assert_eq!(h.state().globe.brush.deposition, 0.5, "{mode}");
+            assert_eq!(h.state().globe.brush.deposition, 0.0, "{mode}");
             set_slider(&mut h, "Deposition", 0.2);
             let brush = &h.state().globe.brush;
             assert!((brush.deposition - 0.2).abs() < 1e-9, "{mode}");

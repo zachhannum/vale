@@ -2289,7 +2289,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .percent()
             .show(ui);
     }
-    if matches!(globe.brush.mode, Mode::Erode | Mode::Uplift) {
+    if globe.brush.mode == Mode::Erode {
         let deposition = &mut globe.brush.deposition;
         number::slider("Deposition", deposition, DEPOSITION).show(ui);
     }

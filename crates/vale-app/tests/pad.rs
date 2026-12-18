@@ -4878,25 +4878,24 @@ fn the_brush_panel_has_the_momentum_of_the_erode_uplift_and_basin_modes() {
 }
 
 #[test]
-fn the_brush_panel_has_the_deposition_of_the_erode_and_uplift_modes() {
+fn the_brush_panel_has_the_deposition_of_the_erode_mode() {
     let mut h = pad(BOARDS[0]);
     tap(&mut h, "Brush settings");
     for (mode, shown) in [
         ("Raise", false),
         ("Range", false),
+        ("Uplift", false),
         ("Erode", true),
-        ("Uplift", true),
     ] {
         choose_mode(&mut h, mode);
         let found = row_of(&h, "Brush deposition").is_some();
         assert_eq!(found, shown, "{mode}");
     }
-    // The setting goes from 0 to 1, the two modes share it, and the Basin
-    // mode keeps its own.
-    assert_eq!(h.state().globe.brush.deposition, 0.5);
-    slide_to_end(&mut h, "Brush deposition", false);
+    // The setting goes from 0 to 1, and the Basin mode keeps its own.
     assert_eq!(h.state().globe.brush.deposition, 0.0);
-    choose_mode(&mut h, "Erode");
+    slide_to_end(&mut h, "Brush deposition", true);
+    assert_eq!(h.state().globe.brush.deposition, 1.0);
+    slide_to_end(&mut h, "Brush deposition", false);
     assert_eq!(h.state().globe.brush.deposition, 0.0);
     slide_to_end(&mut h, "Brush deposition", true);
     assert_eq!(h.state().globe.brush.deposition, 1.0);

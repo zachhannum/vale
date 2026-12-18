@@ -212,7 +212,7 @@ struct StepSettings {
     channel: ChannelShape,
     /// The seed and the branching of the flow noise.
     branching: (u32, f64),
-    /// The deposition of a request with no lift or with an uplift.
+    /// The deposition of a request with no lift.
     deposition: f64,
     /// The momentum of a request with no lift or with an uplift.
     momentum: f64,
@@ -268,7 +268,7 @@ pub struct Eroder {
     channel: ChannelShape,
     /// The seed and the branching of the flow noise of each later request.
     branching: (u32, f64),
-    /// The deposition of each later request with no lift or with an uplift.
+    /// The deposition of each later request with no lift.
     deposition: f64,
     /// The momentum of each later request with no lift or with an uplift.
     momentum: f64,
@@ -280,8 +280,8 @@ const UPLIFT_STEPS: usize = 4;
 /// Without a lift, lowers the cells under the brushes one time. With an
 /// uplift, raises those cells and then lowers them `UPLIFT_STEPS` times.
 /// The cells and the step keep `limits`, and the step has `rain`, `channel`,
-/// and the flow noise of `branching`. Only a step with no lift or with an
-/// uplift, and with a rate, has the deposition of `settings`. A range keeps the limits of its
+/// and the flow noise of `branching`. Only a step with no lift and with a
+/// rate has the deposition of `settings`. A range keeps the limits of its
 /// line, and it has no flow noise. A margin and a hotspot track set their own
 /// limits.
 #[tracing::instrument(name = "erode.step", skip_all, fields(rate = rate))]
@@ -318,7 +318,7 @@ fn step(
     };
     erosion.set_branching(seed, branching);
     let deposition = match lift {
-        Lift::None | Lift::Raise(_) if rate > 0.0 => settings.deposition,
+        Lift::None if rate > 0.0 => settings.deposition,
         _ => 0.0,
     };
     erosion.set_deposition(deposition);
@@ -935,7 +935,7 @@ mod tests {
     }
 
     #[test]
-    fn a_step_with_no_lift_or_an_uplift_has_the_deposition_of_the_eroder() {
+    fn a_step_with_no_lift_has_the_deposition_of_the_eroder() {
         let map = range();
         for lift in [0.0, 5000.0] {
             let run = |deposition: f64| {
@@ -951,7 +951,8 @@ mod tests {
                 let step = wait(&mut eroder);
                 (step.drops().to_vec(), step.rises().to_vec())
             };
-            assert!(run(0.0) != run(0.5), "{lift}");
+            // An uplift has no deposition.
+            assert_eq!(run(0.0) != run(0.5), lift == 0.0, "{lift}");
             assert!(run(0.5) == run(0.5), "{lift}");
         }
     }

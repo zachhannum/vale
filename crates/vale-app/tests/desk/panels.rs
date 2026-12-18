@@ -69,16 +69,20 @@ fn attributes_folds_for_a_brush_and_opens_on_a_selection() {
 }
 
 #[test]
-fn the_tool_panel_has_the_deposition_of_the_basin_erode_and_uplift_brushes() {
+fn the_tool_panel_has_the_deposition_of_the_basin_and_erode_brushes() {
     let mut h = desk();
     h.state_mut().add_height();
     h.state_mut().globe.tool = Tool::Brush;
     h.run_steps(3);
     assert!(control(&h, "Brush deposition").is_none());
-    for mode in [Mode::Basin, Mode::Erode, Mode::Uplift] {
+    for (mode, shown) in [
+        (Mode::Basin, true),
+        (Mode::Erode, true),
+        (Mode::Uplift, false),
+    ] {
         h.state_mut().globe.brush.mode = mode;
         h.run_steps(3);
-        assert!(control(&h, "Brush deposition").is_some(), "{mode:?}");
+        assert_eq!(control(&h, "Brush deposition").is_some(), shown, "{mode:?}");
     }
 }
 

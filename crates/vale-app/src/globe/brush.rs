@@ -178,7 +178,7 @@ pub const BASIN_LAKES: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 pub const BASIN_RIVER_CUT: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The limits of the deposition of the basin mode.
 pub const BASIN_DEPOSITION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
-/// The limits of the deposition of the erode mode and the uplift mode.
+/// The limits of the deposition of the erode mode.
 pub const DEPOSITION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The limits of the momentum of the erode, uplift, and basin modes.
 pub const MOMENTUM: std::ops::RangeInclusive<f64> = 0.0..=1.0;
@@ -246,7 +246,7 @@ pub struct BrushSettings {
     /// from 0 to 1. At 0, the water follows the steepest slope.
     pub branching: f64,
     /// The part of the sediment over the transport capacity that the rivers
-    /// of the erode mode and the uplift mode drop, from 0 to 1.
+    /// of the erode mode drop, from 0 to 1.
     pub deposition: f64,
     /// How much the water of the erode, uplift, and basin modes keeps its
     /// direction, from 0 to 1. At 0, the water follows the slope only.
@@ -483,7 +483,7 @@ impl Default for BrushSettings {
             talus_deg: 0.5,
             erosion: 0.5,
             branching: 0.5,
-            deposition: 0.5,
+            deposition: 0.0,
             momentum: 0.5,
             warp_km: 50.0,
             scale_km: 200.0,
@@ -2185,7 +2185,7 @@ mod tests {
         assert_eq!(BrushSettings::default().basin_deposition, 1.0);
         assert_eq!(spec.branching, 0.7);
         assert_eq!(BrushSettings::default().basin_branching, 0.0);
-        assert_eq!(BrushSettings::default().deposition, 0.5);
+        assert_eq!(BrushSettings::default().deposition, 0.0);
         assert_eq!(spec.momentum, 0.25);
         assert_eq!(BrushSettings::default().momentum, 0.5);
         assert_eq!(spec.seed, 9);

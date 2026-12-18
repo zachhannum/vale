@@ -3647,7 +3647,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     ) {
         row(ui, controls, state, Slider::Branching);
     }
-    if matches!(mode, Mode::Erode | Mode::Uplift) {
+    if mode == Mode::Erode {
         row(ui, controls, state, Slider::Deposition);
     }
     if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Basin) {

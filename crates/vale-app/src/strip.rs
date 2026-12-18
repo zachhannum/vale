@@ -170,7 +170,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     ) {
         out.push(Branching);
     }
-    if matches!(mode, Mode::Erode | Mode::Uplift) {
+    if mode == Mode::Erode {
         out.push(Deposition);
     }
     if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Basin) {
