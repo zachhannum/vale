@@ -158,6 +158,8 @@ pub(crate) struct Evolution<'a> {
     /// The water follows the levels plus the noise.
     pub(crate) noise: &'a [f32],
     pub(crate) branching: f64,
+    /// How much the water keeps its direction, from 0 to 1.
+    pub(crate) momentum: f64,
 }
 
 impl Evolution<'_> {
@@ -189,6 +191,7 @@ pub(crate) fn evolve(
     let count = levels.len();
     let dt = run.dt;
     let mut routing = Routing::new(count);
+    routing.set_momentum(run.momentum);
     if let Some(scale) = run.channel_scale {
         routing.channel_scale = scale.to_vec();
     }
@@ -731,6 +734,7 @@ mod tests {
                 channel_scale: None,
                 noise: &[],
                 branching: 0.0,
+                momentum: 0.0,
             }
         }
     }
@@ -862,9 +866,9 @@ mod tests {
             hashes.push(hash);
         }
         let want = [
-            0xf8dd_bedf_13b6_9d8d,
-            0x062e_d825_9dd0_b66d,
-            0x7e95_bfeb_7446_b8be,
+            0x7480_4288_cd06_cf57,
+            0xd51b_d2dd_3b6f_3ae1,
+            0xe7c5_6923_49d7_9fac,
         ];
         assert_eq!(hashes, want);
     }

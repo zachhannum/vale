@@ -285,6 +285,9 @@ pub struct BasinSpec {
     /// The branching of the valleys, from 0 to 1. More branching gives
     /// streams that join and valleys that branch.
     pub branching: f64,
+    /// How much the water keeps its direction, from 0 to 1. More momentum
+    /// gives straighter streams that cut the outside of their bends.
+    pub momentum: f64,
     /// Whether the basin can raise the ground. If not, it only cuts the old
     /// ground.
     pub uplift: bool,
@@ -430,6 +433,11 @@ fn clamp_spec(spec: BasinSpec) -> BasinSpec {
             0.0
         } else {
             spec.branching.clamp(0.0, 1.0)
+        },
+        momentum: if spec.momentum.is_nan() {
+            0.0
+        } else {
+            spec.momentum.clamp(0.0, 1.0)
         },
         ..spec
     }
@@ -1034,6 +1042,7 @@ impl Basin<'_> {
             seed: self.seed,
             branching: spec.branching,
             noise: flow_noises(&window, spec.branching, self.seed),
+            momentum: spec.momentum,
         };
         let span = ((LOCAL * self.radius / cell).round() as usize).max(1);
 
@@ -1925,6 +1934,8 @@ struct Level {
     /// empty with no branching.
     branching: f64,
     noise: Vec<f32>,
+    /// How much the water keeps its direction, from 0 to 1.
+    momentum: f64,
 }
 
 impl Level {
@@ -2106,6 +2117,7 @@ impl Level {
             seed: self.seed,
             branching: self.branching,
             noise: flow_noises(&window, self.branching, self.seed),
+            momentum: self.momentum,
         }
     }
 
@@ -2172,6 +2184,7 @@ impl Level {
             frozen,
             branching: self.branching,
             noise: self.noise.clone(),
+            momentum: self.momentum,
         }
     }
 
@@ -2219,6 +2232,7 @@ impl Level {
     /// water.
     fn route_with(&self, channel: f64) -> Routing {
         let mut routing = Routing::new(self.levels.len());
+        routing.set_momentum(self.momentum);
         let water = self.water();
         self.route_into(&mut routing, &water, channel);
         routing
@@ -2277,6 +2291,7 @@ impl Level {
             })
             .collect();
         let mut routing = Routing::new(self.levels.len());
+        routing.set_momentum(self.momentum);
         routing.channel_scale = channel_scale.clone();
         self.route_into(&mut routing, &water, channel_water);
         let mut chi = vec![0.0; self.levels.len()];
@@ -2385,6 +2400,7 @@ impl Level {
             channel_scale: Some(&channel_scale),
             noise: &self.noise,
             branching: self.branching,
+            momentum: self.momentum,
         };
         let area = Area {
             window: &self.window,
@@ -3087,6 +3103,7 @@ mod tests {
             river_cut: 1.0,
             deposition: 0.0,
             branching: 0.0,
+            momentum: 0.0,
             uplift: true,
             rain: Rain::default(),
             channel: ChannelShape::default(),
@@ -3772,10 +3789,10 @@ mod tests {
             hashes.push(texel_hash(&basin(&map, &line)));
         }
         let want = [
-            0x2ddf_46e8_8a5e_595e,
-            0x2dc0_e6d1_55c9_1c16,
-            0xfde5_a4eb_8ac9_9d64,
-            0x02fd_f1d7_b00e_7339,
+            0xdeef_40e7_9627_1802,
+            0x9bc7_9152_bc2f_6890,
+            0x225a_406e_983b_0490,
+            0xd0c8_177e_1f73_a040,
         ];
         assert_eq!(hashes, want);
     }
@@ -3899,6 +3916,32 @@ mod tests {
             let line = BasinLine::new(spec, &[], 512);
             assert_eq!(line.spec().deposition, want);
         }
+    }
+
+    #[test]
+    fn the_momentum_setting_is_from_0_to_1() {
+        for (set, want) in [(-1.0, 0.0), (f64::NAN, 0.0), (0.4, 0.4), (2.0, 1.0)] {
+            let spec = BasinSpec {
+                momentum: set,
+                ..spec(2.0, 7)
+            };
+            let line = BasinLine::new(spec, &[], 512);
+            assert_eq!(line.spec().momentum, want);
+        }
+    }
+
+    #[test]
+    fn momentum_changes_a_basin_and_equal_strokes_stay_equal() {
+        let map = hills();
+        let texels = |momentum: f64| {
+            let spec = BasinSpec {
+                momentum,
+                ..spec(2.0, 7)
+            };
+            texel_hash(&basin(&map, &line(spec, -20.0, 20.0, 2.0)))
+        };
+        assert_eq!(texels(0.5), texels(0.5));
+        assert_ne!(texels(0.5), texels(0.0));
     }
 
     #[test]

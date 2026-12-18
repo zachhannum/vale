@@ -8,7 +8,8 @@
 //! on a hillshade, the pits in red and the knobs in blue.
 //!
 //! `SEED` sets the seed of the strokes and of the hills of the ground (7).
-//! `DEPOSITION` sets the deposition of the steps, from 0 to 1 (0). `MODES`
+//! `DEPOSITION` sets the deposition of the steps, from 0 to 1 (0), and
+//! `MOMENTUM` sets how much the water keeps its direction, from 0 to 1 (0). `MODES`
 //! picks the strokes, from `uplift`, `erode`, and `range` (`uplift,erode`).
 //! `STRAIGHT` makes the path a straight line down the picture, `REVERSE`
 //! draws it the other way, and `FLAT` makes the ground flat, 100 m below the
@@ -43,6 +44,10 @@ fn seed() -> u32 {
 /// The deposition of the steps, from the variable `DEPOSITION`.
 fn deposition() -> f64 {
     std::env::var("DEPOSITION").map_or(0.0, |s| s.parse().unwrap())
+}
+/// The momentum of the water, from the variable `MOMENTUM`.
+fn momentum() -> f64 {
+    std::env::var("MOMENTUM").map_or(0.0, |s| s.parse().unwrap())
 }
 const WORLD_KM: f64 = 6371.0;
 /// The brush settings of the app: strength, erosion, hardness, talus.
@@ -339,6 +344,7 @@ fn paint(map: &mut Heightmap, mode: StrokeMode, radius_texels: f64, v: &Variant,
         let (e, window) = erosion.as_mut().unwrap();
         e.set_branching(seed(), v.branching);
         e.set_deposition(deposition());
+        e.set_momentum(momentum());
         let step = match mode {
             StrokeMode::Uplift => {
                 let rate = uplift_rate(window, radius, stamps.len());

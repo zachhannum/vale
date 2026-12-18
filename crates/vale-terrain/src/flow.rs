@@ -2035,10 +2035,10 @@ const SPREAD: f64 = 1.1;
 /// cells (Quinn et al. 1991).
 const CONTOUR: [f64; 2] = [0.5, 0.354];
 
-/// How much the water keeps its direction: the slope to a neighbor
-/// straight ahead counts `1 + INERTIA` times, when all the water that comes
-/// in has one direction.
-const INERTIA: f64 = 0.8;
+/// How much the water keeps its direction at a momentum of 1: the slope to
+/// a neighbor straight ahead counts `1 + MAX_INERTIA` times, when all the
+/// water that comes in has one direction.
+const MAX_INERTIA: f64 = 1.6;
 
 /// The place in `STEPS` of the opposite step of each step.
 const OPPOSITE: [usize; 8] = [1, 0, 3, 2, 7, 6, 5, 4];
@@ -2112,7 +2112,8 @@ pub(crate) struct Routing {
     /// The water that comes into each cell times its direction, in the
     /// steps of the cell.
     momentum: Vec<(f64, f64)>,
-    /// `INERTIA`, or 0 for water that follows the slope only.
+    /// The inertia of the water, from 0 for water that follows the slope
+    /// only to `MAX_INERTIA`.
     inertia: f64,
 }
 
@@ -2131,13 +2132,21 @@ impl Routing {
             heap: BinaryHeap::with_capacity(count),
             channel_scale: Vec::new(),
             momentum: vec![(0.0, 0.0); count],
-            // Temporary A/B switch of the routing.
-            inertia: if crate::erode::main_routing() {
-                0.0
-            } else {
-                INERTIA
-            },
+            inertia: 0.0,
         }
+    }
+
+    /// Sets how much the water of each later route keeps its direction,
+    /// from 0 for none to 1.
+    pub(crate) fn set_momentum(&mut self, momentum: f64) {
+        let momentum = if momentum.is_nan() { 0.0 } else { momentum };
+        // Temporary A/B switch of the routing.
+        let momentum = if crate::erode::main_routing() {
+            0.0
+        } else {
+            momentum
+        };
+        self.inertia = MAX_INERTIA * momentum.clamp(0.0, 1.0);
     }
 
     /// The factor of the slope to neighbor `k` of cell `i`: 1 plus
@@ -2573,6 +2582,71 @@ pub(crate) mod tests {
         let water = vec![1.0; count];
         routing.route(&grid, &inside, &seeds, &levels, &water, channel_water, 5);
         (inside, seeds, routing)
+    }
+
+    /// A flat square grid with the given number of cells on a side.
+    struct Square(usize);
+
+    impl Grid for Square {
+        fn neighbors(&self, i: usize) -> [u32; 8] {
+            let n = self.0 as i64;
+            let (x, y) = ((i as i64) % n, (i as i64) / n);
+            STEPS.map(|(dx, dy)| {
+                let (x, y) = (x + dx, y + dy);
+                if x < 0 || y < 0 || x >= n || y >= n {
+                    NONE
+                } else {
+                    (y * n + x) as u32
+                }
+            })
+        }
+
+        fn key(&self, i: usize) -> u32 {
+            i as u32
+        }
+
+        fn solid_angle(&self, _: usize) -> f64 {
+            1.0
+        }
+    }
+
+    /// The number of channel cells in the rows below the turn of a slope
+    /// that send their water to a diagonal neighbor. Above the turn, the
+    /// ground falls along y. Below it, the ground also falls along x.
+    fn diagonal_after_turn(momentum: f64) -> usize {
+        let n = 40;
+        let turn = 20;
+        let grid = Square(n);
+        let levels: Vec<f64> = (0..n * n)
+            .map(|i| {
+                let (x, y) = (i % n, i / n);
+                let across = if y >= turn { 0.3 * x as f64 } else { 0.0 };
+                10_000.0 - 10.0 * y as f64 - 10.0 * across
+            })
+            .collect();
+        let inside = vec![true; n * n];
+        let seeds: Vec<(usize, u32)> = (0..n).map(|x| ((n - 1) * n + x, OUT)).collect();
+        let mut routing = Routing::new(n * n);
+        routing.set_momentum(momentum);
+        routing.route(&grid, &inside, &seeds, &levels, &vec![1.0; n * n], 0.0, 3);
+        (turn * n..(turn + 4) * n)
+            .filter(|&i| i % n > 0 && i % n < n - 1)
+            .filter(|&i| routing.receiver(i).is_some_and(|j| j as usize % n != i % n))
+            .count()
+    }
+
+    #[test]
+    fn with_momentum_the_water_keeps_its_direction_where_the_slope_turns() {
+        let without = diagonal_after_turn(0.0);
+        assert!(without > 0);
+        assert!(diagonal_after_turn(1.0) < without / 2, "{without}");
+    }
+
+    #[test]
+    fn a_momentum_of_0_routes_as_no_momentum() {
+        for momentum in [-1.0, f64::NAN, 0.0] {
+            assert_eq!(diagonal_after_turn(momentum), diagonal_after_turn(0.0));
+        }
     }
 
     #[test]
