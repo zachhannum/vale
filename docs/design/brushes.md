@@ -323,6 +323,12 @@ Compress lowers the ground of a painted area and keeps the shape of its relief. 
 - Curve. At 0, each height above the base scales by one factor. At 100 percent, low ground keeps almost all its height and high ground drops most.
 - Feather is the width of a blend inside the edge of the area.
 
+#### Fill basins
+
+Fill basins fills the pits of a painted area up to their rims. A pit is a hollow in the ground with no outlet. Its rim is the lowest point on its edge, where water flows out. It is an area brush and a held stroke. The mode fills a pit only if all of the pit is inside the area. Ground below sea level is sea, and the mode does not fill it, so the coast does not move. The mode never lowers the ground. The fill runs on the texels, on a worker thread. An area with more than 16M texels around it changes nothing.
+
+- Drain sets the floor of a filled pit, and it starts on. With Drain on, the floor rises by one level of the layer for each texel from the rim, so water flows out and no pit stays. This is the epsilon fill of Barnes, Lehman and Mulla (2014). With Drain off, the floor is flat at the height of the rim, and the app draws a lake there.
+
 #### Floor and Ceiling
 
 The Brush panel has a Floor setting and a Ceiling setting. Each has a switch and an elevation, and both switches are off at the start. The two limits apply to all the modes. The brush changes only the ground from the floor to the ceiling, and that ground does not go below the floor or above the ceiling. Ground outside the limits does not change. Thus an Uplift stroke with a ceiling gives a plateau. If the floor is above the ceiling, no ground moves.

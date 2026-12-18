@@ -25992,6 +25992,55 @@ fn the_terrain_cell_has_the_compress_mode_and_its_target_curve_and_feather_slide
 }
 
 #[test]
+fn the_terrain_cell_has_the_fill_basins_mode_and_its_drain_switch() {
+    use vale_app::ui::pad::FILL_DRAIN;
+    use vale_app::ui::pad::icons::Icon;
+    let fill = (panels::FILL_BASINS, Icon::FillBasins, Mode::FillBasins);
+    let modes = ModeGroup::Terrain.modes();
+    let index = modes.iter().position(|m| *m == fill).unwrap();
+    let erosion = &ModeGroup::Terrain.sections()[1];
+    assert_eq!(erosion.0, "Erosion");
+    assert!(erosion.3.contains(&index));
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    assert!(row_of(&h, FILL_DRAIN).is_none());
+    choose_mode(&mut h, panels::FILL_BASINS);
+    let s = h.state();
+    assert_eq!(
+        (s.globe.tool, s.globe.brush.mode),
+        (Tool::Brush, Mode::FillBasins)
+    );
+    assert_eq!(
+        s.pad.brush_faces[1],
+        Some(("Fill basins", Icon::FillBasins))
+    );
+    // The mode has the Size slider alone.
+    assert!(row_of(&h, "Brush size").is_some());
+    for row in [
+        "Brush hardness",
+        "Brush flow",
+        "Brush strength",
+        "Brush seed",
+        "Brush erosion",
+    ] {
+        assert!(row_of(&h, row).is_none(), "{row}");
+    }
+    // The Drain switch starts on and turns off and on.
+    scroll_brush_to(&mut h, FILL_DRAIN);
+    assert!(h.state().globe.brush.fill_drain);
+    assert_eq!(toggled(&h, FILL_DRAIN), Some(true));
+    tap(&mut h, FILL_DRAIN);
+    assert!(!h.state().globe.brush.fill_drain);
+    assert_eq!(toggled(&h, FILL_DRAIN), Some(false));
+    tap(&mut h, FILL_DRAIN);
+    assert!(h.state().globe.brush.fill_drain);
+    // Add and Subtract are in the area cell of the tool column.
+    assert!(control(&h, vale_app::ui::pad::AREA_PAINT).is_some());
+    check_controls(&h, "the Fill basins mode");
+    screenshot::save(&mut h, "pad-fill-basins");
+}
+
+#[test]
 fn the_terrain_cell_has_the_coastline_mode_and_its_settings() {
     use vale_app::ui::pad::icons::Icon;
     use vale_app::ui::pad::{INLET_DEPTH, INLET_KIND_NAMES, INLET_REACH, INLET_WIDTH};
@@ -26128,6 +26177,7 @@ fn the_area_cell_chooses_the_area_paint_of_the_mountains_the_island_and_the_basi
             (Mode::Island, 2),
             (Mode::Mountains, 2),
             (Mode::Compress, 2),
+            (Mode::FillBasins, 2),
         ] {
             let what = format!("{size:?} {mode:?}");
             h.state_mut().globe.brush.mode = mode;

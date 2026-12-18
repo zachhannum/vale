@@ -52,6 +52,9 @@ pub enum Icon {
     Island,
     /// A low range under an arrow that points down.
     Compress,
+    /// A pit with one rim lower than the other, and a flat line from the
+    /// low rim across the pit.
+    FillBasins,
     /// A ragged coast seen from above, with a long inlet into the land and
     /// two small islands off the coast.
     Coastline,
@@ -262,6 +265,7 @@ impl Icon {
                  M3.5 16c2.5-.5 4-3 5.5-6l3-5 2.5 4 1.5-1c1.5 2.5 3 6.5 4.5 8"
             }
             Icon::Compress => "M2 20l6-7 3 3 4-6 7 10M15 2v6M12.5 5.5l2.5 2.5 2.5-2.5",
+            Icon::FillBasins => "M2 4h2l8 16 6-12h4M6 8h12",
             Icon::Coastline => {
                 "M13 2l-2 3 2 2.5-1 2.5-7 1.5 7 1.5 1 2.5-2 2.5 2 2.5-2 2.5\
                  M17.5 5.5l2 1-1 2-2-1zM17.5 16l2.5.5-.5 2-2.5-.5z"
@@ -754,6 +758,7 @@ mod tests {
             Icon::Mountains,
             Icon::Island,
             Icon::Compress,
+            Icon::FillBasins,
             Icon::Coastline,
             Icon::Land,
             Icon::Erosion,

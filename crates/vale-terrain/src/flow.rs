@@ -144,7 +144,7 @@ pub(crate) fn index_corners(m: usize, i: usize) -> [V3; 4] {
 
 /// The 8 neighbors of a cell, in the order of `STEPS`. Next to a cube corner,
 /// one cell can be in the list two times.
-fn neighbors(m: usize, i: usize) -> [u32; 8] {
+pub(crate) fn neighbors(m: usize, i: usize) -> [u32; 8] {
     let (face, x, y) = split(m, i);
     let inside = x > 0 && y > 0 && x + 1 < m && y + 1 < m;
     STEPS.map(|(dx, dy)| {

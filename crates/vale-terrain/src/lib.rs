@@ -17,6 +17,7 @@ mod compress;
 mod cube;
 mod equirect;
 mod erode;
+mod fill_basins;
 mod flow;
 #[cfg(feature = "gpu")]
 mod gpu;
@@ -70,6 +71,7 @@ pub use cube::{
 };
 pub use equirect::{Equirect, EquirectGrid, LonLatBounds};
 pub use erode::{ErodeBrush, ErodeGrid, ErodeStep, Erosion, OuterFlow};
+pub use fill_basins::{FILL_DRAIN, FillArea, FillBasins};
 pub use flow::{
     CHANNEL_SCALE, ChannelMap, ChannelWindow, CoarseHeights, FLOW_REACH, FLOW_SIZE, FlowMap,
     FlowSample, RIDGE_REACH, RIVER_MIN_AREA, RIVER_MIN_CELLS, RIVER_OCTAVES, WINDOW_CELLS,
