@@ -664,6 +664,8 @@ pub struct PadState {
     pub rules: rules::RulesState,
     /// The picker page of a color.
     pub color_page: color_page::ColorPages,
+    /// The list of the colors of the ramp editor.
+    pub ramp_rows: list::ListState<ramp_editor::RampRow>,
 }
 
 impl PadState {

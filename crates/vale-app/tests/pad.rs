@@ -623,6 +623,11 @@ fn check_controls(h: &Pad, what: &str) {
             };
             let over = |c: &vale_app::ui::pad::widgets::Control| over(c) || cell(c);
             let covered = covered || (band(a) && over(b)) || (over(a) && band(b));
+            // The field of a label of the ramp editor is over the row of
+            // its color.
+            let color = |c: &vale_app::ui::pad::widgets::Control| numbered(c, "Color ");
+            let label = |c: &vale_app::ui::pad::widgets::Control| numbered(c, "Label ");
+            let covered = covered || (color(a) && label(b)) || (label(a) && color(b));
             let free = !a.rect.shrink(0.5).intersects(b.rect.shrink(0.5));
             assert!(free || covered, "{what}: {name} and {} overlap", b.name);
         }
@@ -9699,10 +9704,100 @@ fn save_as_ramp_opens_the_editor_with_the_band_colors_and_names() {
     assert!(!ramp.built_in);
 }
 
+/// A swipe to the left on the row of color `i` of the ramp editor, from
+/// the space at the right of its label field.
+fn swipe_ramp_row(h: &mut Pad, i: usize) {
+    use vale_app::ui::pad::ramp_editor::color_name;
+    scroll_to_control(h, &color_name(i));
+    let row = control(h, &color_name(i)).unwrap();
+    let from = row.right_center() - vec2(10.0, 0.0);
+    drag(h, from, from - vec2(120.0, 0.0), None);
+}
+
+/// A click on the swatch of color `i` of the ramp editor. The test gives
+/// one event to each step, and a step is long: the events of a touch last
+/// long enough to lift the row.
+fn tap_swatch(h: &mut Pad, i: usize) {
+    use vale_app::ui::pad::ramp_editor::color_name;
+    let pos = control(h, &color_name(i)).unwrap().left_center() + vec2(28.0, 0.0);
+    h.event(egui::Event::PointerMoved(pos));
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(2);
+}
+
+/// Holds the swatch of color `from` of the ramp editor until its row
+/// lifts, and drops it on the row of color `to`.
+fn lift_ramp_row(h: &mut Pad, from: usize, to: usize) {
+    use vale_app::ui::pad::ramp_editor::color_name;
+    scroll_to_control(h, &color_name(from));
+    let start = control(h, &color_name(from)).unwrap().left_center() + vec2(28.0, 0.0);
+    let end = control(h, &color_name(to)).unwrap().left_center() + vec2(28.0, 0.0);
+    touch(h, egui::TouchPhase::Start, start, None);
+    for _ in 0..200 {
+        h.step();
+        if h.state().pad.ramp_rows.lift.is_some() {
+            break;
+        }
+    }
+    assert!(h.state().pad.ramp_rows.lift.is_some(), "no lift");
+    for i in 1..=6 {
+        let pos = start.lerp(end, i as f32 / 6.0);
+        touch(h, egui::TouchPhase::Move, pos, None);
+        h.step();
+    }
+    touch(h, egui::TouchPhase::End, end, None);
+    h.run_steps(3);
+    assert_eq!(h.state().pad.ramp_rows.lift, None);
+}
+
+#[test]
+fn a_swipe_deletes_a_color_of_a_ramp() {
+    use vale_app::ui::pad::ramp_editor::{ADD_COLOR, color_name};
+    let mut h = painted_pad(BOARDS[0]);
+    open_new_ramp(&mut h);
+    scroll_to_control(&mut h, ADD_COLOR);
+    tap(&mut h, ADD_COLOR);
+    h.state_mut().ramp_draft.as_mut().unwrap().labels = ["a", "b", "c"].map(str::to_owned).to_vec();
+    swipe_ramp_row(&mut h, 0);
+    tap(&mut h, &format!("Delete {}", color_name(0)));
+    let draft = h.state().ramp_draft.clone().unwrap();
+    assert_eq!(draft.labels, ["b", "c"]);
+    assert_eq!(draft.colors.len(), 2);
+}
+
+#[test]
+fn a_hold_moves_a_color_across_sea_level() {
+    use vale_app::ui::pad::ramp_editor::{SEA_LEVEL, SEA_LINE};
+    let mut h = painted_pad(BOARDS[0]);
+    open_new_ramp(&mut h);
+    let draft = h.state_mut().ramp_draft.as_mut().unwrap();
+    draft.colors = vec![[0; 3], [1; 3], [2; 3], [3; 3]];
+    draft.labels = ["a", "b", "c", "d"].map(str::to_owned).to_vec();
+    h.run_steps(2);
+    tap(&mut h, SEA_LEVEL);
+    h.state_mut().ramp_draft.as_mut().unwrap().sea = Some(2);
+    h.run_steps(2);
+    assert!(control(&h, SEA_LINE).is_some());
+    // The rows are a, b, the line, c, d. Color a goes below the line.
+    lift_ramp_row(&mut h, 0, 2);
+    let draft = h.state().ramp_draft.clone().unwrap();
+    assert_eq!(draft.labels, ["b", "c", "a", "d"]);
+    assert_eq!(draft.sea, Some(1));
+}
+
 #[test]
 fn a_new_ramp_is_built_color_by_color() {
     use vale_app::ui::pad::ramp_editor::{
-        ADD_COLOR, MOVE_UP, QUALITATIVE, RAMP_NAME, REMOVE_COLOR, SAVE_RAMP, color_name, label_name,
+        ADD_COLOR, QUALITATIVE, RAMP_NAME, SAVE_RAMP, color_name, label_name,
     };
     let mut h = painted_pad(BOARDS[0]);
     open_new_ramp(&mut h);
@@ -9714,7 +9809,7 @@ fn a_new_ramp_is_built_color_by_color() {
 
     // A tap on a swatch selects its row and opens the picker beside the
     // dock.
-    tap(&mut h, &color_name(1));
+    tap_swatch(&mut h, 1);
     assert_eq!(h.state().ramp_draft.as_ref().unwrap().selected, Some(1));
     assert!(control(&h, &color_name(1)).is_some());
     assert!(h.state().pad.color_page.open.as_ref().unwrap().beside);
@@ -9723,11 +9818,13 @@ fn a_new_ramp_is_built_color_by_color() {
         h.state().ramp_draft.as_ref().unwrap().colors[1],
         [0x33, 0x66, 0x99]
     );
-    close_picker(&mut h);
+    // A second tap on the swatch closes the picker.
+    tap_swatch(&mut h, 1);
+    assert!(h.state().pad.color_page.open.is_none());
     assert_eq!(h.state().ramp_draft.as_ref().unwrap().selected, Some(1));
-    // At two colors, a color cannot go.
-    scroll_to_control(&mut h, REMOVE_COLOR);
-    assert!(disabled(&h, REMOVE_COLOR));
+    // At two colors, a swipe shows no Delete.
+    swipe_ramp_row(&mut h, 1);
+    assert!(control(&h, &format!("Delete {}", color_name(1))).is_none());
 
     // "Add color" copies the selected color after it, and selects the copy.
     scroll_to_control(&mut h, ADD_COLOR);
@@ -9739,11 +9836,11 @@ fn a_new_ramp_is_built_color_by_color() {
     );
     assert_eq!(draft.selected, Some(2));
     scroll_to_control(&mut h, &color_name(2));
-    tap(&mut h, &color_name(2));
+    tap_swatch(&mut h, 2);
     type_keys(&mut h, &format!("{} hex", color_name(2)), "AA0000");
-    close_picker(&mut h);
-    scroll_to_control(&mut h, MOVE_UP);
-    tap(&mut h, MOVE_UP);
+    tap_swatch(&mut h, 2);
+    // A hold lifts the row, and the row goes where the finger goes up.
+    lift_ramp_row(&mut h, 2, 1);
     let draft = h.state().ramp_draft.clone().unwrap();
     assert_eq!(draft.colors[1], [0xaa, 0, 0]);
     assert_eq!(draft.selected, Some(1));

@@ -218,14 +218,33 @@ pub fn field(
     (color, alpha): ([u8; 4], bool),
     row: &egui::Response,
 ) -> Option<[u8; 4]> {
-    if row.clicked() {
+    field_at(
+        ui,
+        controls,
+        pages,
+        (key, name),
+        (color, alpha),
+        (row.rect, row.clicked()),
+    )
+}
+
+/// A [`field`] for a row at `rect`, with a tap on the row if `tapped`.
+pub fn field_at(
+    ui: &egui::Ui,
+    controls: &mut Controls,
+    pages: &mut ColorPages,
+    (key, name): (egui::Id, &str),
+    (color, alpha): ([u8; 4], bool),
+    (rect, tapped): (egui::Rect, bool),
+) -> Option<[u8; 4]> {
+    if tapped {
         if pages.is_open(key) {
             pages.close();
         } else if pages.open(key, name, color, alpha) {
             widgets::close_keypad(ui.ctx());
         }
     }
-    card(ui.ctx(), controls, pages, key, row.rect);
+    card(ui.ctx(), controls, pages, key, rect);
     pages.row(key, color)
 }
 
