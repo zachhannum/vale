@@ -499,7 +499,7 @@ pub(crate) fn fill_levels(
 /// number. `fill` has `m` by `m` cells in row order. `x` and `y` are in
 /// cells, and a cell center is at a whole number. `stamp.wgsl` has the same
 /// steps.
-fn fill_at(fill: &[u16], m: usize, x: f64, y: f64) -> f64 {
+pub(crate) fn fill_at(fill: &[u16], m: usize, x: f64, y: f64) -> f64 {
     let last = (m - 1) as f64;
     let (x0, y0) = (x.floor(), y.floor());
     let at = |x: f64, y: f64| {
@@ -794,15 +794,15 @@ impl FlowMap {
 /// The nodes of all rivers. The first nodes are the river cells. The nodes
 /// after them are the ocean cells where the rivers end.
 #[derive(Default)]
-struct Rivers {
+pub(crate) struct Rivers {
     /// The cell of each river node.
-    cells: Vec<u32>,
+    pub(crate) cells: Vec<u32>,
     /// The place of each node, a unit vector.
-    pos: Vec<V3>,
+    pub(crate) pos: Vec<V3>,
     /// The node that takes the water of each river node.
-    down: Vec<u32>,
+    pub(crate) down: Vec<u32>,
     /// The upstream node with the largest area, for each river node.
-    donor: Vec<u32>,
+    pub(crate) donor: Vec<u32>,
 }
 
 impl Rivers {
@@ -859,7 +859,7 @@ impl Rivers {
     }
 
     /// The same as `smooth`, for nodes on a plane.
-    fn smooth_flat(&mut self) {
+    pub(crate) fn smooth_flat(&mut self) {
         self.smooth_with(|sum| scale(sum, 0.25));
     }
 
@@ -1787,22 +1787,22 @@ impl WindowHeights {
 
 /// The path of the water in a window. The water of a land cell at a side of
 /// the window can leave the window.
-struct WindowFlow {
-    window: Window,
-    receiver: Vec<u32>,
-    area: Vec<f32>,
+pub(crate) struct WindowFlow {
+    pub(crate) window: Window,
+    pub(crate) receiver: Vec<u32>,
+    pub(crate) area: Vec<f32>,
     /// The smallest area that a river cell drains, in steradians.
-    min_area: f64,
+    pub(crate) min_area: f64,
     /// The level that the Deposit mode fills each cell to.
-    fill: Vec<u16>,
+    pub(crate) fill: Vec<u16>,
     /// The level of each cell after the flood fills the pits.
-    filled: Vec<u16>,
+    pub(crate) filled: Vec<u16>,
     elevation: Elevation,
 }
 
 impl WindowFlow {
     /// `global` gives the rivers that come into the window from outside.
-    fn new(heights: &WindowHeights, global: Option<&FlowMap>) -> WindowFlow {
+    pub(crate) fn new(heights: &WindowHeights, global: Option<&FlowMap>) -> WindowFlow {
         let window = heights.window;
         let inflow = global.map_or_else(Vec::new, |global| window.inflow(global));
         let flow = drain(
@@ -1825,7 +1825,7 @@ impl WindowFlow {
     }
 
     /// The river cells as nodes on the plane of the window, in cells.
-    fn rivers(&self) -> Rivers {
+    pub(crate) fn rivers(&self) -> Rivers {
         let cells = self.window.cells;
         let place = |i: usize| [(i % cells) as f64 + 0.5, (i / cells) as f64 + 0.5, 0.0];
         // The place one cell past each side that the cell is at.
