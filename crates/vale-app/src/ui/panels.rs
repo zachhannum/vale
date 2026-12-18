@@ -677,7 +677,7 @@ pub const LAYERS_MENU: &str = "Layers";
 /// The button that opens the form of a new raster layer.
 pub const ADD_RASTER: &str = "Add raster…";
 /// The button that adds an image layer from a file.
-pub const ADD_IMAGE: &str = "Add color image…";
+pub const ADD_IMAGE: &str = "Add reference image…";
 /// The button that adds vector layers from a GeoJSON file.
 pub const ADD_GEOJSON: &str = "Add GeoJSON…";
 /// The field of the Layers menu with the name of the selected layer.

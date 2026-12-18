@@ -381,7 +381,7 @@ pub const OPACITY: &str = "Layer opacity";
 pub const NEW_RASTER: &str = "Raster…";
 /// The row of the menu of the new layers that adds an image layer from a
 /// file.
-pub const NEW_IMAGE: &str = "Color image…";
+pub const NEW_IMAGE: &str = "Reference image…";
 /// The row of the menu of the new layers that adds vector layers from a
 /// GeoJSON file.
 pub const NEW_GEOJSON: &str = "GeoJSON…";

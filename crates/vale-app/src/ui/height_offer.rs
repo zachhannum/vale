@@ -1,5 +1,5 @@
 //! The offer to import a greyscale image as a heightmap. A greyscale image
-//! from "Color image…" is often a heightmap, and only a height layer takes
+//! from "Reference image…" is often a heightmap, and only a height layer takes
 //! the terrain brushes.
 
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ pub const TITLE: &str = "Greyscale image";
 /// The button that imports the image into a new height layer.
 pub const AS_HEIGHTMAP: &str = "Import as heightmap";
 /// The button that adds the image layer.
-pub const AS_IMAGE: &str = "Import as color image";
+pub const AS_IMAGE: &str = "Import as reference image";
 const WIDTH: f32 = 400.0;
 const TEXT_GAP: f32 = 12.0;
 const BOTTOM: f32 = 16.0;
