@@ -107,11 +107,11 @@ A qualitative ramp repeats its colors in order and does not split at sea level. 
 
 ### Smoothing
 
-The display smooths each raster layer by the scale, so the detail follows the zoom. The minimum feature size is 0 to 8 points, with a default of 2, and 0 shows the full detail. The fills, the lines, the hillshade, and the snap target of a stop come from the same smoothed field, so they agree. The GPU reads a pyramid of the field, so the detail changes with no jump while you zoom.
+The display can smooth each raster layer by the scale, so the detail follows the zoom. The smoothing is off for a new raster layer, so the layer shows its full detail. The minimum feature size is 0 to 8 points, with a default of 2, and 0 shows the full detail. The fills, the lines, the hillshade, and the snap target of a stop come from the same smoothed field, so they agree. The GPU reads a pyramid of the field, so the detail changes with no jump while you zoom.
 
 A height layer has two sizes, "Land" and "Sea floor", and a blend depth, with a default of 200 m. The coast comes from the land field, so the sea floor size does not move the coast. Below sea level, the field blends to the sea floor field at the blend depth, and each place stays on its side of sea level.
 
-The smoothing does not change the stored values, and the readout and the brush use the full detail. A switch turns it off on the globe and in the flat view, but a map frame and an export always smooth. The project keeps the switch, the sizes, and the blend depth.
+The smoothing does not change the stored values, and the readout and the brush use the full detail. A switch turns it off on the globe and in the flat view, but a map frame and an export always smooth. The project keeps the switch, the sizes, and the blend depth. A raster style of version 2 has no smoothing, and it reads with the smoothing on and the default sizes.
 
 ### Hillshade
 

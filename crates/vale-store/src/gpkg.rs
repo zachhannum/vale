@@ -5121,7 +5121,7 @@ mod tests {
         let (mut project, height, rain) = rasters();
         assert!(project.set_raster_feature_size(height, 0.75));
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
-        assert!(project.set_raster_smoothing(height, false));
+        assert!(project.set_raster_smoothing(height, true));
         file.save(&project).unwrap();
         assert!(project.set_raster_feature_size(rain, 6.5));
         file.save(&project).unwrap();
@@ -5130,29 +5130,28 @@ mod tests {
         let smoothing = |p: &Project, id| p.raster(id).unwrap().smoothing;
         let (mut file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
         assert_eq!(loaded, project);
-        let off = Smoothing {
-            on: false,
+        let on = Smoothing {
+            on: true,
             feature_size: 0.75,
             ..Smoothing::default()
         };
         let big = Smoothing {
-            on: true,
             feature_size: 6.5,
             ..Smoothing::default()
         };
-        assert_eq!(smoothing(&loaded, height), off);
+        assert_eq!(smoothing(&loaded, height), on);
         assert_eq!(smoothing(&loaded, rain), big);
 
         // An undo puts back the old size, and then the old switch.
-        let on = Smoothing { on: true, ..off };
+        let off = Smoothing { on: false, ..on };
         file.undo().unwrap();
         assert_eq!(smoothing(file.project(), rain), Smoothing::default());
-        assert_eq!(smoothing(file.project(), height), off);
-        file.undo().unwrap();
         assert_eq!(smoothing(file.project(), height), on);
+        file.undo().unwrap();
+        assert_eq!(smoothing(file.project(), height), off);
         drop(file);
         let (mut file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
-        assert_eq!(smoothing(&loaded, height), on);
+        assert_eq!(smoothing(&loaded, height), off);
         assert_eq!(smoothing(&loaded, rain), Smoothing::default());
         file.redo().unwrap();
         file.redo().unwrap();

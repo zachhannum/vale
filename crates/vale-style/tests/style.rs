@@ -420,6 +420,16 @@ fn a_raster_style_round_trips() {
 }
 
 #[test]
+fn a_raster_style_keeps_its_smoothing_switch() {
+    for on in [false, true] {
+        let mut r = colors();
+        r.smoothing.on = on;
+        let back = LayerStyle::from_json(&LayerStyle::raster(r).to_json()).unwrap();
+        assert_eq!(back.raster_symbolizer().unwrap().smoothing.on, on);
+    }
+}
+
+#[test]
 fn a_raster_style_without_the_sea_smoothing_smooths_the_sea_as_the_land() {
     let json = LayerStyle::raster(colors()).to_json();
     let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -1000,7 +1010,12 @@ fn a_raster_style_of_version_2_reads_the_default_lines_smoothing_and_hillshade()
     let style = LayerStyle::from_json(&old).unwrap();
     let r = style.raster_symbolizer().unwrap();
     assert!(r.lines);
-    assert_eq!(r.smoothing, vale_store::Smoothing::default());
+    // A style of version 2 smoothed the display, so it stays on.
+    let on = vale_store::Smoothing {
+        on: true,
+        ..vale_store::Smoothing::default()
+    };
+    assert_eq!(r.smoothing, on);
     assert_eq!(r.hillshade, vale_store::Hillshade::default());
     assert_eq!(
         vale_style::style_version(&style.to_json()),

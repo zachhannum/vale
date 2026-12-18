@@ -1528,7 +1528,7 @@ mod tests {
         rain.opacity = 0.375;
         rain.display = RasterDisplay::Grey;
         rain.smoothing = Smoothing {
-            on: false,
+            on: true,
             feature_size: 3.25,
             sea_feature_size: 5.5,
             blend_depth: 750.0,

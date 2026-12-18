@@ -9356,11 +9356,13 @@ fn set_smoothing(h: &mut Harness<'static, AppState>, id: RasterId, on: bool, poi
 }
 
 /// A GPU harness with a greyscale layer of noise with `n` texels on a face,
-/// at the zoom of the whole globe.
+/// at the zoom of the whole globe, with the smoothing on at 2 points.
 fn smooth_harness(n: usize) -> Harness<'static, AppState> {
     let mut h = gpu_harness();
     show_as(h.state_mut(), RasterDisplay::Grey);
     hide_rivers(h.state_mut());
+    let id = brush_layer(&h);
+    set_smoothing(&mut h, id, true, 2.0);
     let globe = &mut h.state_mut().globe;
     globe.set_face_size(n);
     globe.preview.graticule = false;

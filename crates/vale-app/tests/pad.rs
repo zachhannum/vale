@@ -10539,9 +10539,21 @@ fn the_smoothing_page_has_the_switch_and_the_minimum_feature_sizes() {
         let mut h = painted_pad(size);
         let height = open_height(&mut h);
         let smoothing = |h: &Pad| h.state().doc.project.raster(height).unwrap().smoothing;
-        assert!(smoothing(&h).on, "{what}");
+        assert!(!smoothing(&h).on, "{what}");
         open_effect(&mut h, SMOOTHING, Page::Smoothing);
         let stepper = format!("Increase {BLEND_DEPTH}");
+        for name in [LAND_SIZE, SEA_SIZE, &stepper] {
+            assert!(control(&h, name).is_none(), "{what}: {name}");
+        }
+        // The switch turns the smoothing on with the default sizes.
+        tap(&mut h, SMOOTHING);
+        let on = vale_store::Smoothing {
+            on: true,
+            feature_size: vale_store::Smoothing::FEATURE_SIZE_DEFAULT,
+            sea_feature_size: vale_store::Smoothing::FEATURE_SIZE_DEFAULT,
+            blend_depth: vale_store::Smoothing::BLEND_DEPTH_DEFAULT,
+        };
+        assert_eq!(smoothing(&h), on, "{what}");
         for name in [SMOOTHING, LAND_SIZE, SEA_SIZE, &stepper] {
             scroll_to(&mut h, name);
             let card = panel(&h, Panel::Layers).unwrap();
@@ -10591,6 +10603,7 @@ fn the_smoothing_page_of_another_raster_layer_has_one_feature_size() {
         open_panel(&mut h, "Layers");
         tap(&mut h, "Open Rain");
         open_effect(&mut h, SMOOTHING, Page::Smoothing);
+        tap(&mut h, SMOOTHING);
         scroll_to(&mut h, FEATURE_SIZE);
         let card = panel(&h, Panel::Layers).unwrap();
         let rect = control(&h, FEATURE_SIZE).unwrap_or_else(|| panic!("{what}: no slider"));
