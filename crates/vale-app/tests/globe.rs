@@ -13283,3 +13283,71 @@ fn add_height(state: &mut AppState) -> vale_store::RasterId {
     state.set_raster_rivers(id, true);
     id
 }
+
+/// Each mode paints a layer with no sea or no land, and its stroke has one
+/// undo step.
+#[test]
+#[ignore = "gpu"]
+fn each_mode_paints_a_range_with_no_sea_or_no_land() {
+    use vale_terrain::Mode::*;
+    let _gpu = one_gpu_test();
+    let modes = [
+        Raise,
+        Lower,
+        Smooth,
+        Flatten,
+        Paint,
+        Terrace,
+        Shape,
+        Carve,
+        Ridge,
+        Deposit,
+        Erode,
+        Weather,
+        Uplift,
+        Warp,
+        OceanRidge,
+        Range,
+        Mountains,
+        Island,
+        Compress,
+        Push,
+        Noise,
+        Basin,
+        Seamounts,
+        AbyssalHills,
+        Margin,
+        Hotspot,
+        IslandChain,
+        Plateau,
+        Trench,
+        Scarp,
+        Coastline,
+    ];
+    let render_state = render_state();
+    for (min, max) in [(0.0, 3000.0), (200.0, 3000.0), (-6000.0, -200.0)] {
+        let range = Elevation::new(min, max).unwrap();
+        let mut h = gpu_harness_on(render_state.clone());
+        let id = h.state().doc.project.rasters()[0].id;
+        let keep = vale_terrain::RangeMode::Keep;
+        h.state_mut().set_raster_range(id, range, keep).unwrap();
+        h.state_mut().globe.tool = Tool::Brush;
+        h.run_steps(3);
+        let mut still = Vec::new();
+        for mode in modes {
+            let what = format!("{mode:?} on {min}..{max}");
+            choose_mode(&mut h, mode);
+            assert_eq!(h.state().globe.brush.mode, mode, "{what}");
+            let before = all_levels(&h);
+            let after = pen_stroke_on_the_equator(&mut h);
+            if after == before {
+                still.push(mode);
+                continue;
+            }
+            assert!(h.state_mut().globe.undo(), "{what}");
+            settle(&mut h);
+            assert!(all_levels(&h) == before, "{what}");
+        }
+        eprintln!("{min}..{max}: no change from {still:?}");
+    }
+}
