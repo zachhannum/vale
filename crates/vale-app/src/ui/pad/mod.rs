@@ -4443,15 +4443,34 @@ fn layer_id(state: &AppState, layer: LayerRef) -> Option<LayerId> {
     }
 }
 
+/// The empty state of the Layers panel of a world with no raster layer.
+pub const NO_RASTER: &str = "Start with a height layer.";
+/// The button of the empty state. It opens the new raster layer form with
+/// the Height preset.
+pub const ADD_HEIGHT: &str = "Add height layer…";
+
 fn layer_list(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     ui.spacing_mut().item_spacing.y = 0.0;
+    if state.doc.project.rasters().is_empty() {
+        no_raster(ui, state, controls);
+    }
     if state.doc.project.layers().is_empty() {
         state.pad.cards = collection::Cards::default();
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(NO_LAYERS).color(theme::mute()));
         return;
     }
     collection::cards(ui, state, controls, collection::View::Globe);
+}
+
+fn no_raster(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(NO_RASTER).color(theme::mute()));
+    ui.add_space(8.0);
+    if widgets::button_cells(ui, controls, &[(ADD_HEIGHT, ADD_HEIGHT)]).is_some() {
+        let mut form = RasterForm::open(state);
+        form.set_preset(raster_form::HEIGHT, state);
+        state.raster_form = Some(form);
+    }
+    ui.add_space(8.0);
 }
 
 /// The name of the header button that deletes the selected layers.

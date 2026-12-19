@@ -4,13 +4,13 @@
 use eframe::egui::{self, Rect};
 use egui_kittest::kittest::Queryable;
 use vale_app::globe::Tool;
-use vale_app::ui::desk::docks::{DockModel, PanelId};
+use vale_app::ui::desk::docks::{self, DockModel, PanelId};
 use vale_app::ui::pad::collection::{COLLECTION_MENU, NEW_COLLECTION};
 use vale_app::ui::pad::list::DESELECT_ALL;
 use vale_app::ui::pad::manage::MANAGE_COLLECTIONS;
 use vale_app::ui::pad::{
-    ADD_LAYER, DELETE_LAYERS, LAYER_NAME, LayerRef, NEW_GEOJSON, NEW_HEIGHTMAP, NEW_IMAGE,
-    NEW_RASTER, Page,
+    ADD_HEIGHT, ADD_LAYER, DELETE_LAYERS, LAYER_NAME, LayerRef, NEW_GEOJSON, NEW_HEIGHTMAP,
+    NEW_IMAGE, NEW_RASTER, NO_RASTER, Page,
 };
 use vale_app::ui::select::{FOCUS_NEW, NO_SELECTION};
 use vale_app::ui::{Action, raster_form};
@@ -406,4 +406,23 @@ fn a_row_of_a_menu_shows_its_highlight_under_the_pointer() {
         .push(egui::Event::PointerMoved(row.center()));
     h.run_steps(3);
     assert!(lit_at(&h, row.center()), "the collection popover");
+}
+
+#[test]
+fn a_new_world_opens_the_layers_panel_with_its_empty_state() {
+    let mut st = state();
+    st.add_height();
+    st.desk.docks.left_open = false;
+    let mut h = desk_with(st, WINDOW);
+    assert!(!docks::visible(h.state(), PanelId::Layers));
+
+    h.state_mut()
+        .run_action(Action::NewWorld(vale_store::World::default()));
+    h.run_steps(3);
+    assert!(docks::visible(h.state(), PanelId::Layers));
+    assert!(painted_texts(&h).iter().any(|t| t == NO_RASTER));
+
+    click(&mut h, ADD_HEIGHT);
+    let form = h.state().raster_form.as_ref().expect("no raster form");
+    assert!(form.height());
 }
