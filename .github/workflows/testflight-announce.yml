@@ -129,6 +129,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       DISCORD_WEBHOOK: ${{ secrets.DISCORD_DAILIES_WEBHOOK }}
+      DISCORD_PINS: ${{ vars.DISCORD_DAILY_PINS }}
       DAILY_GROUP: ${{ vars.TESTFLIGHT_DAILY_GROUP }}
       DAILY_LINK: ${{ vars.TESTFLIGHT_DAILY_LINK }}
       ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}

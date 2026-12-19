@@ -5,7 +5,8 @@ name: Dailies
 # desktop app, the iOS app, and the Android app from the same commit. The
 # desktop files and the Android APK go to the pre-release `dailies`, and the
 # iOS build goes to the daily TestFlight group. The desktop files and the APK
-# go to the Discord channel `#dailies`. After Apple
+# go to the Discord channel `#dailies`, and each changes the pinned message of
+# its platform there. After Apple
 # approves the TestFlight build, `testflight-announce.yml` posts it there.
 # `scripts/ci/daily.py` does the work.
 on:
@@ -64,6 +65,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       NOTARIZED: ${{ needs.build.outputs.notarized }}
       DISCORD_WEBHOOK: ${{ secrets.DISCORD_DAILIES_WEBHOOK }}
+      DISCORD_PINS: ${{ vars.DISCORD_DAILY_PINS }}
       DAILY_LINK: ${{ vars.TESTFLIGHT_DAILY_LINK }}
     steps:
       # The posts list the commits since the last daily build.
@@ -162,6 +164,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       DISCORD_WEBHOOK: ${{ secrets.DISCORD_DAILIES_WEBHOOK }}
+      DISCORD_PINS: ${{ vars.DISCORD_DAILY_PINS }}
       DAILY_LINK: ${{ vars.TESTFLIGHT_DAILY_LINK }}
     steps:
       # The post lists the commits since the last daily build.
