@@ -714,9 +714,8 @@ pub struct AppState {
     pub import_layer: Option<RasterId>,
     /// The fit of an imported heightmap that is open.
     pub height_fit: Option<height_fit::HeightFit>,
-    /// The layer of the import that runs with a fit, and `true` if the
-    /// import made the layer.
-    fit_import: Option<(RasterId, bool)>,
+    /// The import that runs with a fit.
+    fit_import: Option<height_fit::PendingFit>,
     /// The import of a new image layer that runs.
     pub image_import: Option<ImageImport>,
     /// The collection of the layers of the next import.
@@ -4698,10 +4697,12 @@ impl AppState {
         if let Some(result) = self.globe.take_import_result() {
             match &result {
                 Ok(info) if self.globe.fitting().is_some() => {
-                    self.open_height_fit(info.histogram.clone());
+                    if !self.open_height_fit(info.histogram.clone()) {
+                        return;
+                    }
                 }
                 // A refusal leaves the import that runs.
-                _ if !self.globe.importing() => self.fit_import = None,
+                _ if !self.globe.importing() && !self.end_pending_fit() => return,
                 _ => {}
             }
             self.note_import(result);

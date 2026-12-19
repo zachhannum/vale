@@ -9,7 +9,7 @@ use vale_terrain::Elevation;
 
 use super::collection_choice::CollectionChoice;
 use super::{AppState, LayerRef, RasterSpec, is_height, range_error};
-use crate::globe::level_fit::{FitInput, LevelFit, first_guess};
+use crate::globe::level_fit::{FitInput, LevelFit};
 use crate::globe::math::V3;
 use crate::{raster_style, session};
 
@@ -23,6 +23,16 @@ pub struct HeightFit {
     pub picking: bool,
     /// The import made the layer, and a cancel removes it.
     pub new_layer: bool,
+}
+
+/// The import that runs with a fit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PendingFit {
+    pub raster: RasterId,
+    /// The import made the layer.
+    pub new_layer: bool,
+    /// A cancel came during the import.
+    pub canceled: bool,
 }
 
 impl AppState {
@@ -66,7 +76,11 @@ impl AppState {
             self.pad.layer = Some(LayerRef::Raster(id));
         }
         self.import_layer = Some(id);
-        self.fit_import = Some((id, new_layer));
+        self.fit_import = Some(PendingFit {
+            raster: id,
+            new_layer,
+            canceled: false,
+        });
         if self.headless {
             // The layer of the import has its whole heightmap.
             self.pump_layers(true);
@@ -80,28 +94,32 @@ impl AppState {
 
     /// Opens the fit of the import that ended with the fit open in the
     /// globe. The fit starts with `first_guess` and the range of the layer.
-    pub(super) fn open_height_fit(&mut self, histogram: Arc<[u32]>) {
-        let Some((id, new_layer)) = self.fit_import.take() else {
-            return;
+    /// A fit that was canceled during the import closes at once. Returns
+    /// `false` if it closed.
+    pub(super) fn open_height_fit(&mut self, histogram: Arc<[u32]>) -> bool {
+        let Some(pending) = self.fit_import.take() else {
+            return true;
         };
+        let id = pending.raster;
         if self.globe.fitting() != Some(id) {
-            return;
+            return true;
+        }
+        if pending.canceled {
+            self.globe.cancel_fit();
+            self.fit_import = Some(pending);
+            self.end_pending_fit();
+            return false;
         }
         let range = self
             .doc
             .project
             .raster(id)
             .and_then(|r| Elevation::new(r.value_min, r.value_max));
-        let fit = LevelFit {
-            input: first_guess(&histogram),
-            range: range.unwrap_or_default(),
-            histogram,
-        };
         self.height_fit = Some(HeightFit {
             raster: id,
-            fit,
+            fit: LevelFit::new(histogram, range.unwrap_or_default()),
             picking: false,
-            new_layer,
+            new_layer: pending.new_layer,
         });
         self.push_fit();
         // The panel of the layer shows the fit.
@@ -112,6 +130,26 @@ impl AppState {
             }
             super::Layout::Plain => {}
         }
+        true
+    }
+
+    /// Forgets the import of a fit that ended with no fit. A new layer of a
+    /// canceled fit goes. Returns `false` if the fit was canceled.
+    pub(super) fn end_pending_fit(&mut self) -> bool {
+        let Some(pending) = self.fit_import.take() else {
+            return true;
+        };
+        if pending.canceled && pending.new_layer {
+            self.drop_raster(pending.raster);
+            self.sync_globe();
+        }
+        !pending.canceled
+    }
+
+    /// The layer of the import that runs with a fit, before its fit opens.
+    /// `globe.import_fraction` tells how far the import is.
+    pub fn fit_pending(&self) -> Option<RasterId> {
+        self.fit_import.filter(|p| !p.canceled).map(|p| p.raster)
     }
 
     /// Gives the globe the fit, for the preview.
@@ -121,56 +159,67 @@ impl AppState {
         }
     }
 
-    /// Changes the input of the open fit, and the preview follows.
+    /// Changes the input of the open fit, and the preview follows. The
+    /// input goes through `FitInput::within` the range: the sea grey stays,
+    /// and a black or white point on its wrong side moves to it.
     pub fn set_fit_input(&mut self, input: FitInput) {
         let finite = input.black_m.is_finite() && input.white_m.is_finite();
         if let Some(fit) = self.height_fit.as_mut().filter(|_| finite) {
-            fit.fit.input = input;
+            fit.fit.input = input.within(fit.fit.range);
             self.push_fit();
         }
     }
 
-    /// Sets the grey of sea level of the open fit.
+    /// Changes the input of the open fit with `change`.
+    fn change_fit(&mut self, change: impl FnOnce(&mut FitInput)) {
+        if let Some(fit) = &self.height_fit {
+            let mut input = fit.fit.input;
+            change(&mut input);
+            self.set_fit_input(input);
+        }
+    }
+
+    /// Sets the sea grey of the open fit, between the black point and the
+    /// white point.
     pub fn set_fit_sea(&mut self, grey: u16) {
-        if let Some(fit) = &self.height_fit {
-            let input = FitInput {
-                sea: grey,
-                ..fit.fit.input
-            };
-            self.set_fit_input(input);
-        }
+        self.change_fit(|input| input.sea = grey.clamp(input.black, input.white));
     }
 
-    /// Sets the elevation of black (grey 0) of the open fit, in meters.
-    pub fn set_fit_black(&mut self, m: f64) {
-        if let Some(fit) = &self.height_fit {
-            let input = FitInput {
-                black_m: m,
-                ..fit.fit.input
-            };
-            self.set_fit_input(input);
-        }
+    /// Sets the grey of the black point of the open fit, at the sea grey
+    /// or below it.
+    pub fn set_fit_black(&mut self, grey: u16) {
+        self.change_fit(|input| input.black = grey);
     }
 
-    /// Sets the elevation of white (grey 65,535) of the open fit, in meters.
-    pub fn set_fit_white(&mut self, m: f64) {
-        if let Some(fit) = &self.height_fit {
-            let input = FitInput {
-                white_m: m,
-                ..fit.fit.input
-            };
-            self.set_fit_input(input);
-        }
+    /// Sets the grey of the white point of the open fit, at the sea grey
+    /// or above it.
+    pub fn set_fit_white(&mut self, grey: u16) {
+        self.change_fit(|input| input.white = grey);
     }
 
-    /// Sets the elevation range that the layer gets from the open fit. An
+    /// Sets the elevation of the black point of the open fit, in meters.
+    /// The range limits it.
+    pub fn set_fit_black_m(&mut self, m: f64) {
+        self.change_fit(|input| input.black_m = m);
+    }
+
+    /// Sets the elevation of the white point of the open fit, in meters.
+    /// The range limits it.
+    pub fn set_fit_white_m(&mut self, m: f64) {
+        self.change_fit(|input| input.white_m = m);
+    }
+
+    /// Sets the elevation range that the layer gets from the open fit. The
+    /// elevations of the black and white points move into the range. An
     /// invalid range changes nothing and gives the text of its error.
     pub fn set_fit_range(&mut self, min: f64, max: f64) -> Result<(), &'static str> {
         if let Some(error) = range_error(min, max) {
             return Err(error);
         }
         if let Some(fit) = &mut self.height_fit {
-            fit.fit.range = Elevation { min, max };
+            let range = Elevation { min, max };
+            fit.fit.range = range;
+            fit.fit.input = fit.fit.input.within(range);
             self.push_fit();
         }
         Ok(())
@@ -183,8 +232,9 @@ impl AppState {
         }
     }
 
-    /// Makes the grey at a direction on the globe the grey of sea level, and
-    /// ends the pick. Returns `false` with no fit open.
+    /// Makes the grey at a direction on the globe the sea grey, and ends
+    /// the pick. A black or white point on the wrong side of the grey moves
+    /// to it. Returns `false` with no fit open.
     pub fn fit_pick(&mut self, dir: V3) -> bool {
         let Some(fit) = &self.height_fit else {
             return false;
@@ -193,7 +243,11 @@ impl AppState {
         let Some(grey) = (self.globe.raster_map(fit.raster)).map(|map| map.sample(dir)) else {
             return false;
         };
-        self.set_fit_sea(grey);
+        self.change_fit(|input| {
+            input.black = input.black.min(grey);
+            input.white = input.white.max(grey);
+            input.sea = grey;
+        });
         self.set_fit_picking(false);
         true
     }
@@ -227,8 +281,12 @@ impl AppState {
     /// Closes the open fit and puts back the heightmap from before the
     /// import. A layer that the import made goes. The undo and redo steps
     /// stay as they are.
+    /// During the import, the fit closes when the import ends.
     pub fn cancel_height_fit(&mut self) {
         let Some(fit) = self.height_fit.take() else {
+            if let Some(pending) = &mut self.fit_import {
+                pending.canceled = true;
+            }
             return;
         };
         self.globe.cancel_fit();

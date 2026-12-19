@@ -376,7 +376,9 @@ fn an_import_during_a_stroke_waits_for_the_stroke() {
 /// Ends the open fit with each grey at its own level.
 fn identity_done(state: &mut AppState) {
     state.set_fit_input(FitInput {
+        black: 0,
         sea: MID_GREY,
+        white: u16::MAX,
         black_m: -6000.0,
         white_m: 6000.0,
     });
@@ -463,7 +465,9 @@ fn an_import_maps_the_levels_to_the_range_of_the_layer() {
     assert!(state.status.starts_with("Imported"), "{}", state.status);
     // The image has a spike at black, and black is sea level at first.
     state.set_fit_input(FitInput {
+        black: 0,
         sea: MID_GREY,
+        white: u16::MAX,
         black_m: -11000.0,
         white_m: 9000.0,
     });
@@ -850,14 +854,18 @@ fn the_first_guess_puts_a_flat_ocean_at_sea_level() {
     let mut state = state();
     state.run_action(Action::ImportHeightmap(png));
     let input = state.height_fit.as_ref().unwrap().fit.input;
-    assert_eq!(input.sea, 9000);
+    assert_eq!((input.black, input.sea), (9000, 9000));
+    assert_eq!(input.white, *ocean_levels(9000).iter().max().unwrap());
     assert_eq!((input.black_m, input.white_m), (0.0, 6000.0));
 
     let png = write_png("no-ocean.png", WIDTH, HEIGHT);
     let mut state = self::state();
     state.run_action(Action::ImportHeightmap(png));
     let input = state.height_fit.as_ref().unwrap().fit.input;
-    assert_eq!(input.sea, MID_GREY);
+    assert_eq!(
+        (input.black, input.sea, input.white),
+        (0, MID_GREY, u16::MAX)
+    );
     assert_eq!((input.black_m, input.white_m), (-6000.0, 6000.0));
 }
 
@@ -869,7 +877,9 @@ fn black_at_0_m_goes_into_a_layer_with_a_sea_floor() {
     let mut state = state();
     state.run_action(Action::ImportHeightmap(png));
     state.set_fit_input(FitInput {
+        black: 0,
         sea: 0,
+        white: u16::MAX,
         black_m: 0.0,
         white_m: 4000.0,
     });
@@ -888,32 +898,107 @@ fn the_pick_makes_the_grey_under_the_press_sea_level() {
     let path = write_png("pick.png", WIDTH, HEIGHT);
     let mut state = state();
     state.run_action(Action::ImportHeightmap(path));
-    state.set_fit_picking(true);
     let dir = lonlat_dir(30.0, 20.0);
+    let grey = state.globe.map.sample(dir);
+    assert_ne!(grey, MID_GREY);
+    // The black and white points are at mid grey, and one of them moves to
+    // the grey.
+    let input = state.height_fit.as_ref().unwrap().fit.input;
+    state.set_fit_input(FitInput {
+        black: MID_GREY,
+        sea: MID_GREY,
+        white: MID_GREY,
+        ..input
+    });
+    state.set_fit_picking(true);
     assert!(state.fit_pick(dir));
     let fit = state.height_fit.as_ref().unwrap();
-    assert_eq!(fit.fit.input.sea, state.globe.map.sample(dir));
-    assert_ne!(fit.fit.input.sea, MID_GREY);
+    let input = fit.fit.input;
+    assert_eq!(input.sea, grey);
+    assert_eq!(
+        (input.black, input.white),
+        (grey.min(MID_GREY), grey.max(MID_GREY))
+    );
     assert!(!fit.picking);
     assert_eq!(state.globe.fit_uniform(), Some(fit.fit.uniform()));
 }
 
 #[test]
-fn an_elevation_outside_the_range_clips() {
-    let path = write_png("clip.png", WIDTH, HEIGHT);
+fn an_elevation_outside_the_range_clamps_to_the_range() {
+    let path = write_png("clamp.png", WIDTH, HEIGHT);
     let mut state = state();
     state.run_action(Action::ImportHeightmap(path));
-    assert_eq!(state.height_fit.as_ref().unwrap().fit.clip(), (None, None));
-    state.set_fit_black(-9000.0);
-    state.set_fit_white(8000.0);
-    let fit = state.height_fit.clone().unwrap().fit;
-    let (low, high) = fit.clip();
-    let (low, high) = (low.unwrap(), high.unwrap());
-    assert!(low > 0 && high < u16::MAX && low < high);
+    state.set_fit_black_m(-9000.0);
+    state.set_fit_white_m(8000.0);
+    let input = state.height_fit.as_ref().unwrap().fit.input;
+    assert_eq!((input.black_m, input.white_m), (-6000.0, 6000.0));
+    // A smaller range moves the elevations into it, and a wider range
+    // keeps them.
+    state.set_fit_range(-1000.0, 2000.0).unwrap();
+    state.set_fit_range(-6000.0, 6000.0).unwrap();
+    let input = state.height_fit.as_ref().unwrap().fit.input;
+    assert_eq!((input.black_m, input.white_m), (-1000.0, 2000.0));
+}
+
+#[test]
+fn the_greys_outside_the_black_and_white_points_are_flat() {
+    let path = write_png("flat.png", WIDTH, HEIGHT);
+    let mut state = state();
+    state.run_action(Action::ImportHeightmap(path));
+    let greys = texels(&state.globe.map);
+    let (black, white) = (16000, 50000);
+    state.set_fit_black(black);
+    state.set_fit_white(white);
+    state.set_fit_black_m(-3000.0);
+    state.set_fit_white_m(4000.0);
     state.finish_height_fit().unwrap();
+    let range = Elevation::new(-6000.0, 6000.0).unwrap();
     let levels = texels(&state.globe.map);
-    let (min, max) = (levels.iter().min().unwrap(), levels.iter().max().unwrap());
-    assert_eq!((*min, *max), (0, u16::MAX));
+    let (low, high) = (range.level(-3000.0), range.level(4000.0));
+    for (&g, &l) in greys.iter().zip(&levels) {
+        if g <= black {
+            assert_eq!(l, low, "{g}");
+        } else if g >= white {
+            assert_eq!(l, high, "{g}");
+        } else {
+            assert!(l >= low && l <= high, "{g}: {l}");
+        }
+    }
+    assert!(greys.iter().any(|&g| g < black) && greys.iter().any(|&g| g > white));
+}
+
+#[test]
+fn the_fit_is_pending_until_the_read_ends() {
+    let path = write_png("pending.png", WIDTH, HEIGHT);
+    let mut state = state();
+    state.headless = false;
+    state.run_action(Action::ImportHeightmap(path));
+    let id = state.fit_pending().expect("the pending fit");
+    assert!(state.height_fit.is_none() && state.globe.busy());
+    assert!(state.globe.import_fraction().is_some_and(|f| f < 1.0));
+    state.globe.wait_import();
+    state.poll_import();
+    assert_eq!(state.fit_pending(), None);
+    assert_eq!(state.height_fit.as_ref().map(|f| f.raster), Some(id));
+}
+
+#[test]
+fn a_cancel_during_the_read_closes_the_fit_when_it_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = file_state(&dir);
+    state.add_height();
+    let path = write_png("pending-cancel.png", WIDTH, HEIGHT);
+    state.import_new_height = true;
+    state.headless = false;
+    state.run_action(Action::ImportHeightmap(path));
+    assert!(state.fit_pending().is_some());
+    assert_eq!(state.doc.project.rasters().len(), 2);
+    state.cancel_height_fit();
+    assert_eq!(state.fit_pending(), None);
+    state.globe.wait_import();
+    state.poll_import();
+    assert!(state.height_fit.is_none() && state.globe.fitting().is_none());
+    assert_eq!(state.doc.project.rasters().len(), 1);
 }
 
 #[test]
@@ -925,11 +1010,13 @@ fn a_drag_past_the_range_and_back_loses_no_level() {
     let mut dragged = state();
     dragged.run_action(Action::ImportHeightmap(path));
     let before = texels(&dragged.globe.map);
-    for m in [-7000.0, -9000.0, -12000.0, -6000.0] {
-        dragged.set_fit_black(m);
+    for g in [7000, 9000, 12000, 0] {
+        dragged.set_fit_black(g);
     }
     dragged.set_fit_range(-1000.0, 1000.0).unwrap();
     dragged.set_fit_range(-6000.0, 6000.0).unwrap();
+    dragged.set_fit_black_m(-6000.0);
+    dragged.set_fit_white_m(6000.0);
     // The preview changes, and the stored levels do not.
     assert!(texels(&dragged.globe.map) == before);
     dragged.finish_height_fit().unwrap();
@@ -943,10 +1030,10 @@ fn a_setter_changes_the_preview_and_not_the_tiles() {
     state.run_action(Action::ImportHeightmap(path));
     let tiles = texels(&state.globe.map);
     let uniform = state.globe.fit_uniform().unwrap();
-    state.set_fit_white(3000.0);
+    state.set_fit_white_m(3000.0);
     assert_ne!(state.globe.fit_uniform().unwrap(), uniform);
     state.set_fit_sea(1000);
-    assert_eq!(state.globe.fit_uniform().unwrap()[0], 1000.0 / 65535.0);
+    assert_eq!(state.globe.fit_uniform().unwrap()[0][1], 1000.0 / 65535.0);
     assert_eq!(
         state.set_fit_range(10.0, 5.0),
         Err(vale_app::ui::HIGHEST_NOT_ABOVE)
@@ -1069,7 +1156,9 @@ fn the_preview_of_the_fit_draws_the_picture_of_done() {
     h.state_mut().globe.wait_import();
     h.state_mut().poll_import();
     h.state_mut().set_fit_input(FitInput {
+        black: 8000,
         sea: 20000,
+        white: 52000,
         black_m: -3000.0,
         white_m: 5000.0,
     });

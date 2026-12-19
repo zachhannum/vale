@@ -78,9 +78,11 @@ struct Uniforms {
     // The value range of a raster mask, from 0 to 1: the lower limit, the
     // upper limit, then 1 for each limit that the range has.
     range: vec4<f32>,
-    // The fit of an imported heightmap, from 0 to 1: the stored level of sea
-    // level, then the shown values of the lowest stored level, of sea level,
-    // and of the highest stored level. A shown value can be outside 0 to 1.
+    // The fit of an imported heightmap, from 0 to 1: the stored levels of the
+    // black point, of sea level, and of the white point.
+    fit_greys: vec4<f32>,
+    // The shown values of the black point, of sea level, and of the white
+    // point, from 0 to 1.
     fit: vec4<f32>,
     // The bands, from the lowest to the highest. The size is `BAND_SLOTS`
     // of `preview.rs`.
@@ -163,23 +165,27 @@ fn shown(d: vec3<f32>, pixel: f32) -> vec3<f32> {
 }
 
 // A value and its change across one texel through the fit, when the fit is
-// on: a straight line on each side of sea level, clipped to 0 to 1. A
-// clipped value does not change.
+// on: a straight line from the black point to sea level, and from sea level
+// to the white point. A level below the black point or above the white point
+// is flat, and a flat value does not change.
 fn fit_value(h: vec3<f32>) -> vec3<f32> {
     if u.layer.z < 0.5 {
         return h;
     }
-    let s = u.fit.x;
+    let b = u.fit_greys.x;
+    let s = u.fit_greys.y;
+    let w = u.fit_greys.z;
+    let g = clamp(h.x, b, w);
     var v: f32;
     var k: f32;
-    if h.x <= s {
-        k = (u.fit.z - u.fit.y) / max(s, 1e-6);
-        v = u.fit.y + h.x * k;
+    if g <= s {
+        k = (u.fit.y - u.fit.x) / max(s - b, 1e-9);
+        v = u.fit.x + (g - b) * k;
     } else {
-        k = (u.fit.w - u.fit.z) / max(1.0 - s, 1e-6);
-        v = u.fit.z + (h.x - s) * k;
+        k = (u.fit.z - u.fit.y) / max(w - s, 1e-9);
+        v = u.fit.y + (g - s) * k;
     }
-    let inside = select(0.0, 1.0, v >= 0.0 && v <= 1.0);
+    let inside = select(0.0, 1.0, h.x >= b && h.x <= w && v >= 0.0 && v <= 1.0);
     return vec3<f32>(clamp(v, 0.0, 1.0), h.yz * k * inside);
 }
 

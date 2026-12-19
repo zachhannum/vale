@@ -1959,7 +1959,7 @@ pub struct Globe {
     /// image in an open stroke, and its bands from before the fit.
     fitting: Option<(RasterId, Bands)>,
     /// The fit of the layer under fit for the shader.
-    fit_uniform: Option<[f32; 4]>,
+    fit_uniform: Option<level_fit::FitUniform>,
     /// The export that runs.
     export: Option<export::Job>,
     /// The result of the last export, until the UI takes it.
@@ -4237,13 +4237,13 @@ impl Globe {
     }
 
     /// The fit that the shader applies to the layer under fit.
-    pub fn fit_uniform(&self) -> Option<[f32; 4]> {
+    pub fn fit_uniform(&self) -> Option<level_fit::FitUniform> {
         self.fit_uniform
     }
 
     /// Shows the layer under fit with `uniform`, from `LevelFit::uniform`,
     /// in the elevation range `range`. An invalid range keeps the range.
-    pub fn set_fit(&mut self, uniform: [f32; 4], range: Elevation) {
+    pub fn set_fit(&mut self, uniform: level_fit::FitUniform, range: Elevation) {
         let Some((_, bands)) = &self.fitting else {
             return;
         };
@@ -4302,6 +4302,12 @@ impl Globe {
     /// The text that tells how far the import is, or `None` with no import.
     pub fn import_progress(&self) -> Option<String> {
         self.import.as_ref().map(Job::progress)
+    }
+
+    /// How far the import is, from 0 to 1: the part of the faces that it
+    /// stored. `None` with no import.
+    pub fn import_fraction(&self) -> Option<f32> {
+        (self.import.as_ref()).map(|job| job.faces as f32 / FACES as f32)
     }
 
     /// Waits for the end of the import. If a stroke is not complete, the call
@@ -6303,7 +6309,8 @@ impl Globe {
                 [cos as f32, sin as f32, blend as f32, 0.0]
             },
             range: [0.0; 4],
-            fit: fit.unwrap_or([0.0; 4]),
+            fit_greys: fit.map_or([0.0; 4], |fit| fit[0]),
+            fit: fit.map_or([0.0; 4], |fit| fit[1]),
             bands,
             lines,
         }
@@ -6311,7 +6318,7 @@ impl Globe {
 
     /// The fit that a pass of the heightmap `key` applies: the fit of the
     /// layer under fit, for its full heightmap.
-    fn fit_of(&self, key: MapKey) -> Option<[f32; 4]> {
+    fn fit_of(&self, key: MapKey) -> Option<level_fit::FitUniform> {
         let fitting = self.fitting().filter(|id| Some(*id) == self.raster);
         fitting
             .and(self.fit_uniform)
@@ -7372,7 +7379,7 @@ struct LayerDraw<'a> {
     lines: bool,
     blend: BlendMode,
     /// The fit of an imported heightmap that the pass applies to the levels.
-    fit: Option<[f32; 4]>,
+    fit: Option<level_fit::FitUniform>,
 }
 
 /// One image layer in a frame.

@@ -72,9 +72,11 @@ pub struct Uniforms {
     /// The value range of a raster mask, from 0 to 1: the lower limit, the
     /// upper limit, then 1 for each limit that the range has.
     pub range: [f32; 4],
-    /// The fit of an imported heightmap, from 0 to 1: the stored level of
-    /// sea level, then the shown values of the lowest stored level, of sea
-    /// level, and of the highest stored level.
+    /// The fit of an imported heightmap, from 0 to 1: the stored levels of
+    /// the black point, of sea level, and of the white point.
+    pub fit_greys: [f32; 4],
+    /// The shown values of the black point, of sea level, and of the white
+    /// point, from 0 to 1.
     pub fit: [f32; 4],
     pub bands: [BandUniform; BAND_SLOTS],
     pub lines: [LineUniform; LINE_SLOTS],

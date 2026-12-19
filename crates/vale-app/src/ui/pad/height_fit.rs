@@ -107,13 +107,16 @@ fn grey_of_percent(text: &str) -> Option<u16> {
     Some((p.clamp(0.0, 100.0) / 100.0 * 65535.0).round() as u16)
 }
 
-/// Where the range of the layer clips the image, as places on the grey axis
-/// from 0 (black) to 1 (white): the last grey below the range, and the
-/// first grey above it.
+/// The black point and the white point, as places on the grey axis from 0
+/// (black) to 1 (white). The greys outside them are flat. `None`: no grey
+/// is outside.
 pub fn clip_marks(fit: &LevelFit) -> [Option<f32>; 2] {
-    let (low, high) = fit.clip();
     let place = |g: u16| f32::from(g) / 65535.0;
-    [low.map(place), high.map(place)]
+    let (black, white) = (fit.input.black, fit.input.white);
+    [
+        (black > 0).then(|| place(black)),
+        (white < u16::MAX).then(|| place(white)),
+    ]
 }
 
 /// The pixels of the histogram in `count` columns, from black to white.
@@ -160,11 +163,11 @@ fn take_draft(state: &mut AppState) -> Option<FitDraft> {
 /// Gives the fit the values that the user typed in the fields.
 fn apply_fields(state: &mut AppState, draft: &mut FitDraft) {
     if let Some(m) = draft.black.changed(number) {
-        state.set_fit_black(m);
+        state.set_fit_black_m(m);
         draft.black.value = Some(m);
     }
     if let Some(m) = draft.white.changed(number) {
-        state.set_fit_white(m);
+        state.set_fit_white_m(m);
         draft.white.value = Some(m);
     }
     let grey = |text: &str| grey_of_percent(text).map(f64::from);
@@ -326,15 +329,17 @@ fn slider(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         state.set_fit_sea(grey.round().clamp(0.0, 65535.0) as u16);
     }
     let span = (fit.range.max - fit.range.min).max(1.0);
-    let rate = span / f64::from(width);
     let end = |x: f32| Rect::from_center_size(pos2(x, ends_y), vec2(TOUCH, TOUCH));
-    let black_resp = widgets::hit(ui, controls, end(x_of(0.0)), BLACK, sense, true, None);
-    if let Some(m) = drag_value(ui, &black_resp, fit.input.black_m, rate) {
-        state.set_fit_black(m.round());
+    let place = |g: u16| f32::from(g) / 65535.0;
+    let (black, white) = (place(fit.input.black), place(fit.input.white));
+    let black_resp = widgets::hit(ui, controls, end(x_of(black)), BLACK, sense, true, None);
+    let grey = |g: f64| g.round().clamp(0.0, 65535.0) as u16;
+    if let Some(g) = drag_value(ui, &black_resp, f64::from(fit.input.black), to_grey) {
+        state.set_fit_black(grey(g));
     }
-    let white_resp = widgets::hit(ui, controls, end(x_of(1.0)), WHITE, sense, true, None);
-    if let Some(m) = drag_value(ui, &white_resp, fit.input.white_m, rate) {
-        state.set_fit_white(m.round());
+    let white_resp = widgets::hit(ui, controls, end(x_of(white)), WHITE, sense, true, None);
+    if let Some(g) = drag_value(ui, &white_resp, f64::from(fit.input.white), to_grey) {
+        state.set_fit_white(grey(g));
     }
 
     // The fit after the drags of this frame.
@@ -377,9 +382,10 @@ fn slider(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         egui::Stroke::new(1.5, theme::card()),
     );
     // The black and the white handles, with their elevations.
+    let (black, white) = (place(fit.input.black), place(fit.input.white));
     for (place, fill, resp, m) in [
-        (0.0, Color32::BLACK, &black_resp, fit.input.black_m),
-        (1.0, Color32::WHITE, &white_resp, fit.input.white_m),
+        (black, Color32::BLACK, &black_resp, fit.input.black_m),
+        (white, Color32::WHITE, &white_resp, fit.input.white_m),
     ] {
         let at = pos2(x_of(place), ends_y);
         let r = if held(resp) { 11.0 } else { 9.0 };
@@ -392,7 +398,7 @@ fn slider(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         painter.add(egui::Shape::convex_polygon(tip.to_vec(), fill, rim));
         painter.circle(at, r, fill, rim);
         let text = format!("{} {HEIGHT_UNIT}", crate::world::value_text(m, span, ""));
-        let (pos, align) = match place == 0.0 {
+        let (pos, align) = match fill == Color32::BLACK {
             true => (pos2(at.x + 16.0, at.y), egui::Align2::LEFT_CENTER),
             false => (pos2(at.x - 16.0, at.y), egui::Align2::RIGHT_CENTER),
         };
@@ -530,12 +536,14 @@ mod tests {
     use std::sync::Arc;
     use vale_terrain::Elevation;
 
-    fn fit(black_m: f64, white_m: f64) -> LevelFit {
+    fn fit(black: u16, white: u16) -> LevelFit {
         LevelFit {
             input: FitInput {
+                black,
                 sea: 32768,
-                black_m,
-                white_m,
+                white,
+                black_m: -6000.0,
+                white_m: 6000.0,
             },
             range: Elevation {
                 min: -6000.0,
@@ -546,14 +554,11 @@ mod tests {
     }
 
     #[test]
-    fn the_slider_shows_the_clip_of_an_elevation_outside_the_range() {
-        assert_eq!(clip_marks(&fit(-6000.0, 6000.0)), [None, None]);
-        let [low, high] = clip_marks(&fit(-12000.0, 9000.0));
-        // Black at -12,000 m clips below -6,000 m, a quarter of the way.
-        let low = low.expect("the clip below");
-        assert!((low - 0.25).abs() < 0.01, "{low}");
-        let high = high.expect("the clip above");
-        assert!((high - (0.5 + 0.5 * 2.0 / 3.0)).abs() < 0.01, "{high}");
+    fn the_slider_marks_the_black_and_white_points() {
+        assert_eq!(clip_marks(&fit(0, u16::MAX)), [None, None]);
+        let [low, high] = clip_marks(&fit(16384, 49151));
+        assert!((low.unwrap() - 0.25).abs() < 0.01, "{low:?}");
+        assert!((high.unwrap() - 0.75).abs() < 0.01, "{high:?}");
     }
 
     #[test]
