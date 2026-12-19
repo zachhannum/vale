@@ -717,7 +717,7 @@ pub struct AppState {
     pub image_import: Option<ImageImport>,
     /// The collection of the layers of the next import.
     pub import_collection: Option<collection_choice::CollectionChoice>,
-    /// The next import of a heightmap makes a new height layer.
+    /// The next import of a heightmap opens the form of a new height layer.
     pub import_new_height: bool,
     /// The brush cell of the open brush notice.
     pub brush_notice: Option<egui::Rect>,
@@ -5412,17 +5412,13 @@ impl AppState {
                 // first import keeps its layer.
                 let choice = self.import_collection.take();
                 let has_height = self.doc.project.rasters().iter().any(is_height);
-                if std::mem::take(&mut self.import_new_height) && has_height {
-                    let name = self.raster_name(HEIGHT_NAME);
-                    let spec = RasterSpec::height(&name, self.globe.new_face_size());
-                    let source = Source::Path(path);
-                    if self
-                        .add_raster_from_in(spec, source, choice.as_ref())
-                        .is_none()
-                    {
-                        let text = "Cannot import the heightmap: an import runs";
-                        self.import_note = Some(Note::new(text.into(), true, None));
-                    }
+                if std::mem::take(&mut self.import_new_height) {
+                    // The form of a new height layer opens with the image.
+                    let mut form = raster_form::RasterForm::open(self);
+                    form.set_preset(raster_form::HEIGHT, self);
+                    form.collection = choice;
+                    self.raster_form = Some(form);
+                    self.run_action(Action::RasterImage(path));
                     return;
                 }
                 if !self.globe.importing() {

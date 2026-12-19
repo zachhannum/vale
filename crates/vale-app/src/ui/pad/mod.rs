@@ -385,8 +385,8 @@ pub const NEW_IMAGE: &str = "Reference image…";
 /// The row of the menu of the new layers that adds vector layers from a
 /// GeoJSON file.
 pub const NEW_GEOJSON: &str = "GeoJSON…";
-/// The row of the menu of the new layers that adds a height layer from a
-/// heightmap file.
+/// The row of the menu of the new layers that opens the form of a new
+/// height layer with a heightmap file.
 pub const NEW_HEIGHTMAP: &str = "Heightmap…";
 /// The heading of the rows of the menu of the new layers that make an empty
 /// layer.

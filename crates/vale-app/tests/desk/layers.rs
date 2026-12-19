@@ -292,6 +292,24 @@ fn the_panel_of_an_image_layer_converts_it_to_a_height_layer() {
 }
 
 #[test]
+fn the_heightmap_row_opens_the_form_of_a_height_layer_with_the_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let grey = crate::images::solid(64, 32, [100, 100, 100]);
+    let png = crate::images::write_png(&dir.path().join("relief.png"), &grey);
+    let mut h = desk();
+    click(&mut h, ADD_LAYER);
+    click_label(&mut h, NEW_HEIGHTMAP);
+    let action = h.state_mut().actions.pop();
+    assert_eq!(action, Some(Action::ImportHeightmapDialog));
+    h.state_mut().run_action(Action::ImportHeightmap(png));
+    h.run_steps(2);
+    let form = h.state().raster_form.clone().expect("the form");
+    assert_eq!(form.preset, raster_form::HEIGHT);
+    assert!(form.probe().is_some());
+    crate::screenshot::save(&mut h, "desk-heightmap-form");
+}
+
+#[test]
 fn the_page_of_an_image_layer_shows_its_body_one_time() {
     let dir = tempfile::tempdir().unwrap();
     let picture = crate::images::half_red(64, 32);

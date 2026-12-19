@@ -14,7 +14,7 @@ An imported vector layer goes above the layers of its kind, with polygons below 
 
 ## Heightmaps
 
-An import of a heightmap copies an equirectangular 16-bit PNG or TIFF into the cube map of a height layer. Level 0 is the lowest elevation of the layer, and level 65,535 is its highest. "Heightmap…" in the menu of the new layers adds a height layer named "Height", with a number if the name is taken. "Import heightmap…" in the panel of a height layer replaces its heightmap. The import is one undo step, unless the replaced tiles are larger than the undo limit.
+An import of a heightmap copies an equirectangular 16-bit PNG or TIFF into the cube map of a height layer. Level 0 is the lowest elevation of the layer, and level 65,535 is its highest. "Heightmap…" in the menu of the new layers asks for the file, and then opens the form of a new raster layer with the Height preset and the image as its source. "Import heightmap…" in the panel of a height layer replaces its heightmap. The import is one undo step, unless the replaced tiles are larger than the undo limit.
 
 The labels of the menu name the kind of the layer: "Heightmap…" and "Reference image…". The UI calls an image layer a reference image, because you cannot paint on it. If an image layer is selected, a tap on a brush cell opens a popover with "Reference images are read-only." and "Convert to height layer". The panel of an image layer has the same button.
 
