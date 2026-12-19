@@ -11,11 +11,6 @@ pub const GREYS: usize = 1 << 16;
 /// The grey of mid grey.
 pub const MID_GREY: u16 = 32768;
 
-/// The elevation of the black point and of the white point in the first
-/// guess, before the range of the layer limits them.
-pub const GUESS_DEPTH_M: f64 = -6000.0;
-pub const GUESS_HEIGHT_M: f64 = 6000.0;
-
 /// The fit of the shader: the black, sea, and white greys from 0 to 1, then
 /// the values in the range, from 0 to 1, of the black point, of sea level,
 /// and of the white point.
@@ -161,8 +156,8 @@ pub fn first_guess(histogram: &[u32], range: Elevation) -> FitInput {
         black: 0,
         sea: MID_GREY,
         white: u16::MAX,
-        black_m: GUESS_DEPTH_M,
-        white_m: GUESS_HEIGHT_M,
+        black_m: range.min,
+        white_m: range.max,
     };
     let used = || histogram.iter().enumerate().filter(|(_, n)| **n > 0);
     let (Some((dark, _)), Some((bright, _))) = (used().next(), used().next_back()) else {
@@ -182,7 +177,7 @@ pub fn first_guess(histogram: &[u32], range: Elevation) -> FitInput {
             sea: dark as u16,
             white: bright as u16,
             black_m: 0.0,
-            white_m: GUESS_HEIGHT_M,
+            white_m: range.max,
         };
         return input.within(range);
     }

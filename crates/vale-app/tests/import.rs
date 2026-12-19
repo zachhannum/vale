@@ -960,12 +960,34 @@ fn an_elevation_outside_the_range_clamps_to_the_range() {
     state.set_fit_white_m(8000.0);
     let input = state.height_fit.as_ref().unwrap().fit.input;
     assert_eq!((input.black_m, input.white_m), (-6000.0, 6000.0));
-    // A smaller range moves the elevations into it, and a wider range
-    // keeps them.
+    // An elevation at an end of the range follows that end, and an
+    // elevation inside the range stays.
     state.set_fit_range(-1000.0, 2000.0).unwrap();
-    state.set_fit_range(-6000.0, 6000.0).unwrap();
     let input = state.height_fit.as_ref().unwrap().fit.input;
     assert_eq!((input.black_m, input.white_m), (-1000.0, 2000.0));
+    state.set_fit_white_m(1500.0);
+    state.set_fit_range(-6000.0, 8000.0).unwrap();
+    let input = state.height_fit.as_ref().unwrap().fit.input;
+    assert_eq!((input.black_m, input.white_m), (-6000.0, 1500.0));
+}
+
+#[test]
+fn the_first_guess_spans_the_range_of_the_layer() {
+    use vale_app::globe::level_fit::first_guess;
+    let mut histogram = vec![0u32; 1 << 16];
+    for count in &mut histogram[1000..=60000] {
+        *count = 1;
+    }
+    for (min, max) in [(-6000.0, 6000.0), (-2000.0, 9000.0)] {
+        let range = Elevation::new(min, max).unwrap();
+        let input = first_guess(&histogram, range);
+        assert_eq!((input.black_m, input.white_m), (min, max));
+    }
+    // A flat ocean at the darkest grey stays at 0 m.
+    histogram[1000] = 1_000_000;
+    let range = Elevation::new(-2000.0, 9000.0).unwrap();
+    let input = first_guess(&histogram, range);
+    assert_eq!((input.black_m, input.white_m), (0.0, 9000.0));
 }
 
 #[test]

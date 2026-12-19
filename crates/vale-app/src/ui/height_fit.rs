@@ -289,6 +289,16 @@ impl AppState {
         }
         if let Some(fit) = &mut self.height_fit {
             let range = Elevation { min, max };
+            // An elevation at an end of the old range follows that end.
+            let ends = |r: Elevation| (r.min.min(0.0), r.max.max(0.0));
+            let (low, high) = ends(fit.fit.range);
+            let input = &mut fit.fit.input;
+            if (input.black_m - low).abs() < 0.5 {
+                input.black_m = range.min;
+            }
+            if (input.white_m - high).abs() < 0.5 {
+                input.white_m = range.max;
+            }
             fit.fit.range = range;
             fit.fit.input = fit.fit.input.within(range);
             self.push_fit();
