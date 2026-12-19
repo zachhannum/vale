@@ -14,22 +14,34 @@ An imported vector layer goes above the layers of its kind, with polygons below 
 
 ## Heightmaps
 
-An import of a heightmap copies an equirectangular 16-bit PNG or TIFF into the cube map of a height layer. "Heightmap…" in the menu of the new layers asks for the file, and then makes a height layer with the name of the file and the range -6,000 m to 6,000 m. "Import heightmap…" in the panel of a height layer replaces its heightmap. After you pick the file, the image comes in at once, and the panel of the layer shows the page "Fit heightmap".
+An import of a heightmap copies an equirectangular 16-bit PNG or TIFF into the cube map of a height layer. The import is one card with two steps, and each way in uses it:
 
-The fit maps the greys of the image to elevations. It has two parts:
+- "Heightmap…" in the menu of the new layers, a file that you drop on the window, and "Choose image…" in the form of a new raster layer with the kind Height start at step 1.
+- "Import heightmap…" in the panel of a height layer starts at step 2, and the fit replaces the heightmap of that layer.
 
-- The input, in the section "Image". A slider shows the histogram of the image, from black to white. It has three handles: Black, Sea level, and White. Black and White show the elevation of the darkest and the brightest grey, and a drag changes it. Sea level shows the grey at 0 m, and a drag moves it along the greys. Each has a field that you can type in.
-- The output, in the section "Layer": the Lowest and the Highest elevation of the layer.
+Step 1 is the form of a new raster layer, with the image of the file and the name of the file. It has the face size, the collection, and the Lowest and the Highest elevation of the layer. A height layer from an image has no rows for the darkest and the brightest level, because the fit sets them. Its button is "Next". "Next" makes the layer, starts the read of the image, and shows step 2 at once.
 
-The fit is a straight line on each side of sea level: from black to the sea level grey, and from the sea level grey to white. An elevation outside the range of the layer clips to the range, and the slider shows the clipped greys in the warning color.
+Step 2 is the card "Fit heightmap". The card is at the side of the globe, next to the panels, and it does not block the globe. On a compact screen, the card is at the bottom, above the rows of the tools. Until the read ends, a progress bar is in the place of the histogram, and the controls are off. The back button of the title row goes back to step 1 with its values, and the layer goes. "Cancel" and the close button end the import: the new layer goes, or the old heightmap comes back.
 
-The first guess comes from the histogram. If the darkest grey is a tall spike, which is a flat ocean, that grey is sea level at 0 m, and white is 6,000 m. Else black is -6,000 m, mid grey is sea level, and white is 6,000 m. The switch "Pick sea level" makes the grey under the next tap on the globe sea level.
+The fit maps the greys of the image to elevations, as a Levels tool does:
 
-While the fit is open, the tiles keep the levels of the image, and the shader of the globe applies the fit. The globe shows the result with the color ramp and the hillshade of the layer, and you can turn and zoom it. You cannot paint, undo, or redo. "Done" writes the mapped levels and the range into the layer. The import, the fit, and the range are one undo step, unless the replaced tiles are larger than the undo limit. "Cancel" and the back button put the old heightmap back, or remove the new layer, and leave the undo and redo steps as they are. A save that closes the world cancels the fit.
+- The slider is the slider of the app with three handles: Black, Sea level, and White. They keep their order. A press moves the nearest handle. The drag has the fine scrub and the bubble of the other sliders. The axis is the grey of the image.
+- The track has the color of the ramp of the layer: each grey has the color of the elevation that it gets. The histogram is above the track, on a square root scale, and each column has the color of its grey. A line goes from each handle up through the histogram.
+- The greys below Black and above White get the elevation of Black and of White. They are flat, and they are dim on the histogram and on the track.
+- Steppers below the slider set the elevation of Black, from the lowest elevation of the layer to 0 m, the grey of sea level in percent, and the elevation of White, from 0 m to the highest elevation. The eyedropper button at the end of the Sea level row makes the grey under the next tap on the globe sea level.
+- The steppers "Lowest" and "Highest" set the range of the layer. An invalid range shows its error below them, and Done is off.
+
+The fit is a straight line on each side of sea level: from Black to the sea level grey, and from the sea level grey to White. The elevations always stay inside the range of the layer.
+
+The first guess comes from the histogram. If the darkest grey is a tall spike, which is a flat ocean, that grey is Black and sea level at 0 m, and White is 6,000 m. Else Black is -6,000 m, mid grey is sea level, and White is 6,000 m.
+
+While the fit is open, the tiles keep the greys of the image, and the shader of the globe applies the fit. The globe shows the result with the color ramp and the hillshade of the layer, and you can turn and zoom it. You cannot paint, undo, or redo. "Done" writes the mapped levels and the range into the layer, and the layer is selected. The import, the fit, and the range are one undo step, unless the replaced tiles are larger than the undo limit. A cancel leaves the undo and redo steps as they are. A save that closes the world cancels the fit.
+
+The plain layout shows the values of step 2 in a window.
 
 The labels of the menu name the kind of the layer: "Heightmap…" and "Reference image…". The UI calls an image layer a reference image, because you cannot paint on it.
 
-The form of a new raster layer can take its levels from an image file, for each kind of raster layer. The form maps the darkest and the brightest level of the image to two values in the layer.
+The form of a new raster layer can take its levels from an image file, for each kind of raster layer. For a layer that is not a height layer, the form maps the darkest and the brightest level of the image to two values in the layer. A height layer goes through the fit.
 
 ## Image layers
 
