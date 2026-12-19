@@ -43,7 +43,8 @@ pub struct Uniforms {
     pub screen: [f32; 4],
     pub window: [f32; 4],
     pub rivers: [f32; 4],
-    /// The opacity of the layer, from 0 to 1.
+    /// The opacity of the layer, from 0 to 1, then 1 when the layer shows
+    /// only the lines of its stops, then 1 when `fit` maps the levels.
     pub layer: [f32; 4],
     /// The opacity of the hillshade, from 0 to 1, 1 for the highlights, the
     /// height of the range of the values over the radius of the world, and
@@ -71,6 +72,10 @@ pub struct Uniforms {
     /// The value range of a raster mask, from 0 to 1: the lower limit, the
     /// upper limit, then 1 for each limit that the range has.
     pub range: [f32; 4],
+    /// The fit of an imported heightmap, from 0 to 1: the stored level of
+    /// sea level, then the shown values of the lowest stored level, of sea
+    /// level, and of the highest stored level.
+    pub fit: [f32; 4],
     pub bands: [BandUniform; BAND_SLOTS],
     pub lines: [LineUniform; LINE_SLOTS],
 }

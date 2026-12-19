@@ -52,7 +52,7 @@ struct Uniforms {
     // the lakes, from 0 to 1.
     rivers: vec4<f32>,
     // The opacity of the layer, from 0 to 1, then 1 when the layer shows
-    // only the lines of its stops.
+    // only the lines of its stops, then 1 when `fit` maps the levels.
     layer: vec4<f32>,
     // The opacity of the hillshade, from 0 to 1, 1 for the highlights, the
     // height of the range of the values over the radius of the world, and
@@ -78,6 +78,10 @@ struct Uniforms {
     // The value range of a raster mask, from 0 to 1: the lower limit, the
     // upper limit, then 1 for each limit that the range has.
     range: vec4<f32>,
+    // The fit of an imported heightmap, from 0 to 1: the stored level of sea
+    // level, then the shown values of the lowest stored level, of sea level,
+    // and of the highest stored level. A shown value can be outside 0 to 1.
+    fit: vec4<f32>,
     // The bands, from the lowest to the highest. The size is `BAND_SLOTS`
     // of `preview.rs`.
     bands: array<Band, 33>,
@@ -155,7 +159,28 @@ fn shown(d: vec3<f32>, pixel: f32) -> vec3<f32> {
     let fine = floor(log2(pixel * u.params.x / (PI * 0.5)));
     let land = max(u.detail.x, fine);
     let sea = max(u.detail.z, fine);
-    return shown_field(d, n, land, sea, u32(u.detail.y), u.flat.x, u.detail.w);
+    return fit_value(shown_field(d, n, land, sea, u32(u.detail.y), u.flat.x, u.detail.w));
+}
+
+// A value and its change across one texel through the fit, when the fit is
+// on: a straight line on each side of sea level, clipped to 0 to 1. A
+// clipped value does not change.
+fn fit_value(h: vec3<f32>) -> vec3<f32> {
+    if u.layer.z < 0.5 {
+        return h;
+    }
+    let s = u.fit.x;
+    var v: f32;
+    var k: f32;
+    if h.x <= s {
+        k = (u.fit.z - u.fit.y) / max(s, 1e-6);
+        v = u.fit.y + h.x * k;
+    } else {
+        k = (u.fit.w - u.fit.z) / max(1.0 - s, 1e-6);
+        v = u.fit.z + (h.x - s) * k;
+    }
+    let inside = select(0.0, 1.0, v >= 0.0 && v <= 1.0);
+    return vec3<f32>(clamp(v, 0.0, 1.0), h.yz * k * inside);
 }
 
 // The first two bytes of a texel of the channel map. A texel past the face gives
@@ -348,7 +373,7 @@ fn hillshade(d: vec3<f32>, pixel: f32) -> f32 {
     let fine = log2(pixel * u.params.x / (PI * 0.5));
     let land = max(u.detail.x, fine);
     let sea = max(u.detail.z, fine);
-    let h = shown_field(d, u32(u.params.x), land, sea, u32(u.detail.y), u.flat.x, u.detail.w);
+    let h = fit_value(shown_field(d, u32(u.params.x), land, sea, u32(u.detail.y), u.flat.x, u.detail.w));
     // The change of the value in one radian to the east and to the north.
     let g = pixel_slope(d, h.yz, east, north);
     let z = max(1.0, sqrt(pixel * u.shade.w / RELIEF_REF_M));

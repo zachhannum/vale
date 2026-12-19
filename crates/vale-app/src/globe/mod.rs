@@ -6190,6 +6190,7 @@ impl Globe {
                 [cos as f32, sin as f32, blend as f32, 0.0]
             },
             range: [0.0; 4],
+            fit: [0.0; 4],
             bands,
             lines,
         }
