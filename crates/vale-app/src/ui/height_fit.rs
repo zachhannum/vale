@@ -34,12 +34,14 @@ pub(super) struct PendingFit {
     pub new_layer: bool,
     /// A cancel came during the import.
     pub canceled: bool,
+    /// The fit ends with its first guess when the import ends, with no
+    /// panel.
+    pub finish: bool,
 }
 
 impl AppState {
     /// Imports a heightmap file into a height layer, with a fit. `new`:
-    /// the form of a new height layer opens with the file, and its Next
-    /// button starts the fit. Else the file goes into the height layer of
+    /// the form of a new height layer opens with the file. Else the file goes into the height layer of
     /// `select_height_in`. While another import runs or a fit is open, the
     /// import is refused.
     pub(super) fn start_height_fit(
@@ -64,7 +66,7 @@ impl AppState {
         let new_layer = !self.doc.project.rasters().iter().any(|r| height(&r));
         let id = self.select_height_in(choice);
         self.fit_form = None;
-        self.begin_fit(id, path, new_layer);
+        self.begin_fit(id, path, new_layer, false);
     }
 
     /// Takes a heightmap file that the user dropped on the window. The form
@@ -93,10 +95,15 @@ impl AppState {
         self.run_action(super::Action::RasterImage(path));
     }
 
-    /// Makes the layer of the form of a new height layer and starts the
-    /// fit of its image. Back on the fit gives the form again. Returns the
-    /// form if the layer cannot start.
-    pub fn start_form_fit(&mut self, form: RasterForm) -> Result<(), Box<RasterForm>> {
+    /// Makes the layer of the form of a new height layer and imports its
+    /// image with a fit. `adjust`: the fit opens, and Back on the fit gives
+    /// the form again. Else the fit ends with its first guess when the
+    /// import ends. Returns the form if the layer cannot start.
+    pub fn start_form_fit(
+        &mut self,
+        form: RasterForm,
+        adjust: bool,
+    ) -> Result<RasterId, Box<RasterForm>> {
         let path = form.image.as_ref().map(|(path, _)| path.clone());
         let (Some(spec), Some(path)) = (form.spec().filter(|_| form.fits()), path) else {
             return Err(Box::new(form));
@@ -109,9 +116,12 @@ impl AppState {
         let Some(id) = self.new_raster_in(spec, form.collection.as_ref()) else {
             return Err(Box::new(form));
         };
-        self.fit_form = Some(form);
-        self.begin_fit(id, path, true);
-        Ok(())
+        if !adjust {
+            self.pad.layer = Some(LayerRef::Raster(id));
+        }
+        self.fit_form = adjust.then_some(form);
+        self.begin_fit(id, path, true, !adjust);
+        Ok(id)
     }
 
     /// Closes the fit and the layer that it made, and opens the form of
@@ -130,13 +140,15 @@ impl AppState {
     }
 
     /// Starts the read of the image at `path` into the height layer `id`,
-    /// with a fit. `new_layer`: the import made the layer.
-    fn begin_fit(&mut self, id: RasterId, path: PathBuf, new_layer: bool) {
+    /// with a fit. `new_layer`: the import made the layer. `finish`: the
+    /// fit ends with its first guess when the import ends.
+    fn begin_fit(&mut self, id: RasterId, path: PathBuf, new_layer: bool, finish: bool) {
         self.import_layer = Some(id);
         self.fit_import = Some(PendingFit {
             raster: id,
             new_layer,
             canceled: false,
+            finish,
         });
         if self.headless {
             // The layer of the import has its whole heightmap.
@@ -151,8 +163,8 @@ impl AppState {
 
     /// Opens the fit of the import that ended with the fit open in the
     /// globe. The fit starts with `first_guess` and the range of the layer.
-    /// A fit that was canceled during the import closes at once. Returns
-    /// `false` if it closed.
+    /// A fit that was canceled during the import closes at once. A fit
+    /// with `finish` ends at once. Returns `false` if it closed.
     pub(super) fn open_height_fit(&mut self, histogram: Arc<[u32]>) -> bool {
         let Some(pending) = self.fit_import.take() else {
             return true;
@@ -179,6 +191,11 @@ impl AppState {
             new_layer: pending.new_layer,
         });
         self.push_fit();
+        if pending.finish
+            && let Err(text) = self.finish_height_fit()
+        {
+            self.status = text;
+        }
         true
     }
 
@@ -199,9 +216,11 @@ impl AppState {
     }
 
     /// The layer of the import that runs with a fit, before its fit opens.
+    /// An import that ends its fit at once has no fit to show.
     /// `globe.import_fraction` tells how far the import is.
     pub fn fit_pending(&self) -> Option<RasterId> {
-        self.fit_import.filter(|p| !p.canceled).map(|p| p.raster)
+        let shown = |p: &PendingFit| !p.canceled && !p.finish;
+        self.fit_import.filter(shown).map(|p| p.raster)
     }
 
     /// Gives the globe the fit, for the preview.

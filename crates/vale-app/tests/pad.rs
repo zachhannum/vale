@@ -15366,6 +15366,8 @@ fn the_form_reads_the_darkest_and_the_brightest_level_of_an_image() {
         ] {
             assert!(control(&h, name).is_some(), "{what}: {name}");
         }
+        // Only a height layer from an image has the fit.
+        assert!(control(&h, raster_form::ADJUST).is_none(), "{what}");
         // The tap on the image row opens the file picker again.
         tap(&mut h, raster_form::IMAGE);
         assert_eq!(h.state().actions, [Action::RasterImageDialog]);
@@ -15556,7 +15558,7 @@ fn the_heightmap_row_opens_the_form_of_a_height_layer_with_the_image() {
         assert!(form.fits(), "{what}");
         assert_eq!((form.name.as_str(), form.face_size), ("pad-new-height", 64));
         assert_eq!(h.state().doc.project.rasters().len(), rasters, "{what}");
-        form_tap(&mut h, raster_form::NEXT);
+        form_tap(&mut h, raster_form::ADJUST);
         let state = h.state();
         let project = &state.doc.project;
         assert_eq!(project.rasters().len(), rasters + 1, "{what}");
@@ -27118,7 +27120,7 @@ fn back_cancel_and_done_on_the_fit_of_a_new_layer() {
     for size in [BOARDS[0], BOARDS[3]] {
         let what = format!("{size:?}");
         let mut h = heightmap_form(size);
-        form_tap(&mut h, raster_form::NEXT);
+        form_tap(&mut h, raster_form::ADJUST);
         assert_eq!(h.state().doc.project.rasters().len(), 1, "{what}");
         assert!(h.state().raster_form.is_none(), "{what}");
         // Back gives the form again with its values, and no layer.
@@ -27130,7 +27132,7 @@ fn back_cancel_and_done_on_the_fit_of_a_new_layer() {
         assert!(form.fits() && form.face_size == 64, "{what}");
 
         // Cancel closes the fit and the form, and the layer goes.
-        form_tap(&mut h, raster_form::NEXT);
+        form_tap(&mut h, raster_form::ADJUST);
         fit_tap(&mut h, CANCEL);
         assert!(h.state().height_fit.is_none(), "{what}");
         assert!(h.state().raster_form.is_none(), "{what}");
@@ -27138,7 +27140,7 @@ fn back_cancel_and_done_on_the_fit_of_a_new_layer() {
 
         // Done keeps the layer, and it is selected.
         let mut h = heightmap_form(size);
-        form_tap(&mut h, raster_form::NEXT);
+        form_tap(&mut h, raster_form::ADJUST);
         let id = h.state().height_fit.as_ref().unwrap().raster;
         fit_tap(&mut h, DONE);
         let state = h.state();
@@ -27157,7 +27159,7 @@ fn the_fit_shows_at_once_with_the_progress_of_the_read() {
     use vale_app::ui::pad::height_fit::{READING, SEA};
     let mut h = heightmap_form(BOARDS[0]);
     h.state_mut().headless = false;
-    form_tap(&mut h, raster_form::NEXT);
+    form_tap(&mut h, raster_form::ADJUST);
     // The card shows before the read ends, with the progress in the place
     // of the histogram.
     assert!(h.state().fit_pending().is_some());
@@ -27269,7 +27271,7 @@ fn each_way_in_reaches_the_fit() {
     // The row "Heightmap…" of the menu of the new layers.
     let mut h = heightmap_form(BOARDS[0]);
     assert!(control(&h, raster_form::DARKEST_VALUE).is_none());
-    form_tap(&mut h, raster_form::NEXT);
+    form_tap(&mut h, raster_form::ADJUST);
     assert!(h.state().height_fit.is_some() && control(&h, &back).is_some());
     // A file on the window.
     let mut h = empty_pad(BOARDS[0]);
@@ -27277,7 +27279,7 @@ fn each_way_in_reaches_the_fit() {
     h.state_mut().drop_heightmap(path.clone());
     h.run_steps(2);
     assert!(h.state().raster_form.as_ref().is_some_and(|f| f.fits()));
-    form_tap(&mut h, raster_form::NEXT);
+    form_tap(&mut h, raster_form::ADJUST);
     assert!(h.state().height_fit.is_some() && control(&h, &back).is_some());
     // "Choose image…" in the form of a new raster layer with the height
     // preset.
@@ -27285,8 +27287,15 @@ fn each_way_in_reaches_the_fit() {
     open_panel(&mut h, "Layers");
     form_with_image(&mut h, PRESETS[raster_form::HEIGHT].name, path.clone());
     assert!(control(&h, raster_form::DARKEST_VALUE).is_none());
-    assert!(control(&h, raster_form::ADD).is_none());
-    form_tap(&mut h, raster_form::NEXT);
+    assert!(control(&h, raster_form::ADJUST).is_some());
+    // An empty height layer has no fit.
+    tap(&mut h, raster_form::SOURCES[0]);
+    assert!(control(&h, raster_form::ADJUST).is_none());
+    tap(&mut h, raster_form::SOURCES[1]);
+    assert!(h.state().actions.is_empty());
+    form_scroll_to(&mut h, raster_form::ADD);
+    assert!(control(&h, raster_form::ADD).is_some());
+    form_tap(&mut h, raster_form::ADJUST);
     assert!(h.state().height_fit.is_some() && control(&h, &back).is_some());
     // "Import heightmap…" of a height layer opens the fit with no form.
     let (h, _) = fit_pad(BOARDS[0]);

@@ -267,7 +267,7 @@ fn a_color_row_of_the_page_of_a_layer_opens_the_color_picker() {
 }
 
 #[test]
-fn the_heightmap_row_opens_the_form_and_next_opens_the_fit() {
+fn the_heightmap_row_opens_the_form_and_adjust_heightmap_opens_the_fit() {
     let dir = tempfile::tempdir().unwrap();
     let grey = crate::images::solid(64, 32, [100, 100, 100]);
     let png = crate::images::write_png(&dir.path().join("relief.png"), &grey);
@@ -281,8 +281,14 @@ fn the_heightmap_row_opens_the_form_and_next_opens_the_fit() {
     h.run_steps(2);
     let form = h.state().raster_form.as_ref().expect("the form");
     assert!(form.fits() && form.name == "relief");
-    assert!(h.query_by_label(raster_form::ADD).is_none());
-    click_label(&mut h, raster_form::NEXT);
+    assert!(h.query_by_label(raster_form::ADD).is_some());
+    assert!(h.query_by_label(raster_form::ADJUST).is_some());
+    // An empty height layer has no fit.
+    click_label(&mut h, raster_form::SOURCES[0]);
+    assert!(h.query_by_label(raster_form::ADJUST).is_none());
+    click_label(&mut h, raster_form::SOURCES[1]);
+    assert!(h.state().actions.is_empty());
+    click_label(&mut h, raster_form::ADJUST);
     let state = h.state();
     let fit = state.height_fit.as_ref().expect("the fit");
     assert!(fit.new_layer);
@@ -436,7 +442,7 @@ fn a_new_world_opens_the_layers_panel_with_its_empty_state() {
 }
 
 /// The desktop layout with the fit of an imported heightmap open in a new
-/// height layer, after Next on the form.
+/// height layer, after Adjust heightmap on the form.
 fn fit_desk() -> (Desk, RasterId) {
     let dir = tempfile::tempdir().unwrap();
     let grey = crate::images::solid(64, 32, [100, 100, 100]);
@@ -445,7 +451,7 @@ fn fit_desk() -> (Desk, RasterId) {
     h.state_mut().form_face_size = Some(64);
     h.state_mut().drop_heightmap(png);
     h.run_steps(3);
-    click_label(&mut h, raster_form::NEXT);
+    click_label(&mut h, raster_form::ADJUST);
     let id = h.state().height_fit.as_ref().expect("the fit").raster;
     (h, id)
 }

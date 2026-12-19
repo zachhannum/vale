@@ -13,6 +13,7 @@ use vale_app::globe::view::GlobeView;
 use vale_app::globe::{Globe, Tool};
 use vale_app::headless;
 use vale_app::session::Session;
+use vale_app::ui::raster_form::RasterForm;
 use vale_app::ui::{Action, AppState, LayerRef, Layout, draw};
 use vale_import::raster;
 use vale_store::{RasterDisplay, RasterId};
@@ -1015,8 +1016,8 @@ fn a_cancel_during_the_read_closes_the_fit_when_it_ends() {
     let mut state = file_state(&dir);
     state.add_height();
     let path = write_png("pending-cancel.png", WIDTH, HEIGHT);
-    // The file opens the form of a new height layer, and Next starts the
-    // fit.
+    // The file opens the form of a new height layer, and Adjust heightmap
+    // starts the fit.
     state.form_face_size = Some(64);
     state.import_new_height = true;
     state.run_action(Action::ImportHeightmap(path));
@@ -1024,7 +1025,7 @@ fn a_cancel_during_the_read_closes_the_fit_when_it_ends() {
     let form = state.raster_form.take().expect("the form");
     assert!(form.fits());
     state.headless = false;
-    state.start_form_fit(form).unwrap();
+    state.start_form_fit(form, true).unwrap();
     assert!(state.fit_pending().is_some());
     assert_eq!(state.doc.project.rasters().len(), 2);
     state.cancel_height_fit();
@@ -1141,13 +1142,59 @@ fn cancel_puts_back_the_old_heightmap_and_keeps_the_steps() {
     assert!(texels(state.globe.raster_map(id).unwrap()) != old);
 }
 
-/// Opens the form of a new height layer with the file, and Next on it.
+/// Opens the form of a new height layer with the file, and Adjust
+/// heightmap on it.
 fn new_layer_fit(state: &mut AppState, path: std::path::PathBuf) {
     state.form_face_size = Some(64);
     state.import_new_height = true;
     state.run_action(Action::ImportHeightmap(path));
     let form = state.raster_form.take().expect("the form");
-    state.start_form_fit(form).unwrap();
+    state.start_form_fit(form, true).unwrap();
+}
+
+/// The form of a new height layer with the file, with the range
+/// -4000 m to 3000 m.
+fn height_form(state: &mut AppState, path: std::path::PathBuf) -> RasterForm {
+    state.form_face_size = Some(64);
+    state.import_new_height = true;
+    state.run_action(Action::ImportHeightmap(path));
+    let mut form = state.raster_form.take().expect("the form");
+    assert!(form.fits());
+    (form.min, form.max) = ("-4000".into(), "3000".into());
+    form
+}
+
+#[test]
+fn add_on_a_height_layer_from_an_image_applies_the_first_guess() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_png("add-fit.png", WIDTH, HEIGHT);
+    // The levels of Done on the first guess.
+    let mut adjusted = file_state(&dir);
+    let form = height_form(&mut adjusted, path.clone());
+    let fitted = adjusted.start_form_fit(form, true).unwrap();
+    adjusted.finish_height_fit().unwrap();
+    let want = texels(adjusted.globe.raster_map(fitted).unwrap());
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = file_state(&dir);
+    let first = state.add_height();
+    let old = texels(state.globe.raster_map(first).unwrap());
+    let form = height_form(&mut state, path);
+    let id = state.start_form_fit(form, false).unwrap();
+    assert!(state.height_fit.is_none() && state.fit_pending().is_none());
+    assert!(state.globe.fitting().is_none() && !state.globe.busy());
+    assert!(!vale_app::ui::pad::height_fit::shown(&state));
+    assert!(state.fit_form.is_none() && state.raster_form.is_none());
+    let raster = state.doc.project.raster(id).unwrap();
+    assert_eq!((raster.value_min, raster.value_max), (-4000.0, 3000.0));
+    assert_eq!(texels(state.globe.raster_map(id).unwrap()), want);
+    // The layer and its levels are one undo step.
+    state.undo();
+    assert_eq!(state.doc.project.rasters().len(), 1);
+    assert_eq!(texels(state.globe.raster_map(first).unwrap()), old);
+    state.redo();
+    assert_eq!(state.doc.project.rasters().len(), 2);
+    assert_eq!(texels(state.globe.raster_map(id).unwrap()), want);
 }
 
 #[test]
@@ -1292,17 +1339,16 @@ fn pad_tap(h: &mut Harness<'static, AppState>, name: &str) {
     h.run_steps(2);
 }
 
-/// Next on the form of a new height layer, in a tall window so the button
-/// shows with no scroll.
-fn tap_next(h: &mut Harness<'static, AppState>) {
-    use vale_app::ui::raster_form::NEXT;
+/// A tap on the control `name` of the form of a new height layer, in a
+/// tall window so the control shows with no scroll.
+fn tap_form(h: &mut Harness<'static, AppState>, name: &str) {
     if h.state().layout == Layout::Pad {
-        pad_tap(h, NEXT);
+        pad_tap(h, name);
         return;
     }
     // The modal of the plain layout takes clicks after it fades in.
     h.run_steps(10);
-    let pos = h.get_by_label(NEXT).rect().center();
+    let pos = h.get_by_label(name).rect().center();
     button(h, pos, true);
     h.step();
     button(h, pos, false);
@@ -1310,7 +1356,7 @@ fn tap_next(h: &mut Harness<'static, AppState>) {
 }
 
 #[test]
-fn next_on_the_form_opens_the_fit_in_the_app() {
+fn adjust_heightmap_on_the_form_opens_the_fit_in_the_app() {
     for layout in [Layout::Pad, Layout::Desktop, Layout::Plain] {
         for painted in [false, true] {
             let what = format!("{layout:?}, painted: {painted}");
@@ -1328,13 +1374,13 @@ fn next_on_the_form_opens_the_fit_in_the_app() {
             let mut h = app_harness(state, (1194.0, 1800.0));
             h.state_mut().form_face_size = Some(FACE_SIZE);
             h.state_mut().import_new_height = true;
-            let path = write_png(&format!("app-next-{painted}.png"), WIDTH, HEIGHT);
+            let path = write_png(&format!("app-adjust-{painted}.png"), WIDTH, HEIGHT);
             h.state_mut().run_action(Action::ImportHeightmap(path));
             let read = |s: &AppState| s.raster_form.as_ref().is_some_and(|f| f.spec().is_some());
             assert!(run_until(&mut h, read), "{what}: the form read the image");
             h.run_steps(2);
             assert!(h.state().raster_form.as_ref().unwrap().fits(), "{what}");
-            tap_next(&mut h);
+            tap_form(&mut h, vale_app::ui::raster_form::ADJUST);
             assert!(h.state().raster_form.is_none(), "{what}");
             let fit = |s: &AppState| s.height_fit.is_some();
             assert!(run_until(&mut h, fit), "{what}: the fit opened");
@@ -1352,7 +1398,38 @@ fn next_on_the_form_opens_the_fit_in_the_app() {
 }
 
 #[test]
-fn next_is_off_while_another_fit_is_open() {
+fn add_on_the_form_imports_the_heightmap_with_no_fit_in_the_app() {
+    for layout in [Layout::Pad, Layout::Desktop, Layout::Plain] {
+        let what = format!("{layout:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = file_state(&dir);
+        state.set_layout(layout);
+        let mut h = app_harness(state, (1194.0, 1800.0));
+        h.state_mut().form_face_size = Some(FACE_SIZE);
+        h.state_mut().import_new_height = true;
+        let path = write_png(&format!("app-add-{layout:?}.png"), WIDTH, HEIGHT);
+        h.state_mut().run_action(Action::ImportHeightmap(path));
+        let read = |s: &AppState| s.raster_form.as_ref().is_some_and(|f| f.spec().is_some());
+        assert!(run_until(&mut h, read), "{what}: the form read the image");
+        h.run_steps(2);
+        assert!(h.state().raster_form.as_ref().unwrap().fits(), "{what}");
+        tap_form(&mut h, vale_app::ui::raster_form::ADD);
+        assert!(h.state().raster_form.is_none(), "{what}");
+        let ended = |s: &AppState| !s.globe.importing() && s.globe.fitting().is_none();
+        assert!(run_until(&mut h, ended), "{what}: the import ended");
+        h.run_steps(2);
+        let state = h.state();
+        assert!(state.height_fit.is_none() && state.fit_pending().is_none());
+        let id = state.doc.project.rasters()[0].id;
+        assert_eq!(state.pad.layer, Some(LayerRef::Raster(id)), "{what}");
+        assert_eq!(state.selected_raster(), Some(id), "{what}");
+        let done = vale_app::ui::pad::height_fit::DONE;
+        assert!(h.query_by_label(done).is_none(), "{what}");
+    }
+}
+
+#[test]
+fn adjust_heightmap_is_off_while_another_fit_is_open() {
     use vale_app::ui::raster_form::{self, FIT_OPEN, RasterForm};
     let dir = tempfile::tempdir().unwrap();
     let mut state = file_state(&dir);
@@ -1377,7 +1454,7 @@ fn next_is_off_while_another_fit_is_open() {
     h.run_steps(3);
     assert!(h.query_by_label(FIT_OPEN).is_some());
     let form = h.state_mut().raster_form.take().unwrap();
-    assert!(h.state_mut().start_form_fit(form).is_err());
+    assert!(h.state_mut().start_form_fit(form, true).is_err());
 }
 
 #[test]

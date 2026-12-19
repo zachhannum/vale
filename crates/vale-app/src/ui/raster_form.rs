@@ -20,9 +20,9 @@ use crate::world;
 pub const TITLE: &str = "New raster layer";
 /// The control that adds the layer of the form.
 pub const ADD: &str = "Add";
-/// The button of a height layer from an image: it opens the fit.
-pub const NEXT: &str = "Next";
-/// The error of Next while another fit is open.
+/// The row of a height layer from an image that opens the fit.
+pub const ADJUST: &str = "Adjust heightmap…";
+/// The error of Add and of Adjust heightmap while another fit is open.
 pub const FIT_OPEN: &str = "Finish the open fit first.";
 /// The hint of a new collection with a name that is blank or taken.
 pub const COLLECTION_NAME_TAKEN: &str = "Give the new collection a name that no collection has.";
@@ -266,7 +266,7 @@ enum Did {
     Close,
     Add,
     /// Makes the layer and opens the fit of its image.
-    Next,
+    Adjust,
 }
 
 impl RasterForm {
@@ -497,6 +497,16 @@ pub fn level_step_text(range: Elevation) -> String {
 fn finish(state: &mut AppState, mut form: RasterForm, did: Did) -> Option<LayerRef> {
     match did {
         Did::Close => None,
+        Did::Add if form.fits() => match state.start_form_fit(form, false) {
+            Ok(id) => {
+                state.globe.tool = crate::globe::Tool::Brush;
+                Some(LayerRef::Raster(id))
+            }
+            Err(form) => {
+                state.raster_form = Some(*form);
+                None
+            }
+        },
         Did::Add => {
             let added = match form.spec() {
                 // Another import keeps the image in the form.
@@ -519,8 +529,8 @@ fn finish(state: &mut AppState, mut form: RasterForm, did: Did) -> Option<LayerR
                 }
             }
         }
-        Did::Next => {
-            if let Err(form) = state.start_form_fit(form) {
+        Did::Adjust => {
+            if let Err(form) = state.start_form_fit(form, true) {
                 state.raster_form = Some(*form);
             }
             None
@@ -644,6 +654,14 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
                     });
                     ui.end_row();
                     error(ui, &form, Field::Image);
+                    if form.fits() {
+                        ui.label("");
+                        let enabled = form_note(&form, state).is_none();
+                        if ui.add_enabled(enabled, egui::Button::new(ADJUST)).clicked() {
+                            did = Did::Adjust;
+                        }
+                        ui.end_row();
+                    }
                     if let Some(probe) = form.probe().filter(|_| !form.fits()) {
                         let bits = probe.image.bits;
                         let (darkest, brightest) = probe.levels;
@@ -692,15 +710,11 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let (name, next) = match form.fits() {
-                true => (NEXT, Did::Next),
-                false => (ADD, Did::Add),
-            };
             if ui
-                .add_enabled(note.is_none(), egui::Button::new(name))
+                .add_enabled(note.is_none(), egui::Button::new(ADD))
                 .clicked()
             {
-                did = next;
+                did = Did::Add;
             }
             if ui.button("Cancel").clicked() {
                 did = Did::Close;
@@ -758,6 +772,7 @@ pub fn sheet(
     let kind_rows = 3.0;
     let file_rows = match (form.from_file, form.probe().is_some() && !form.fits()) {
         (false, _) => 0.0,
+        (true, false) if form.fits() => 2.0,
         (true, false) => 1.0,
         (true, true) => 5.0,
     };
@@ -880,6 +895,12 @@ pub fn sheet(
                     choose |= widgets::open_row(ui, controls, IMAGE, file).clicked();
                     error(ui, &form, state, Field::Image);
                 }
+                if form.fits() {
+                    let enabled = form_note(&form, state).is_none();
+                    if widgets::open_row_enabled(ui, controls, ADJUST, "", enabled).clicked() {
+                        did = Did::Adjust;
+                    }
+                }
                 if let Some(probe) = form.probe().filter(|_| !form.fits()) {
                     let bits = probe.image.bits;
                     let (darkest, brightest) = probe.levels;
@@ -921,12 +942,8 @@ pub fn sheet(
                 error(ui, &form, state, Field::Add);
                 ui.add_space(BUTTON_GAP);
                 let enabled = form_note(&form, state).is_none();
-                let (name, next) = match form.fits() {
-                    true => (NEXT, Did::Next),
-                    false => (ADD, Did::Add),
-                };
-                if widgets::accent_row(ui, controls, name, enabled).clicked() {
-                    did = next;
+                if widgets::accent_row(ui, controls, ADD, enabled).clicked() {
+                    did = Did::Add;
                 }
                 ui.add_space(BOTTOM);
             });
