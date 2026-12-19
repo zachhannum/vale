@@ -7,6 +7,7 @@ use vale_app::memory;
 use vale_app::pipeline::Quality;
 use vale_app::ramps::DraftFrom;
 use vale_app::session::{SAVE_DELAY, STEP_POLL, Session, latest_project, new_project_path, worlds};
+use vale_app::ui::block::Block;
 use vale_app::ui::{
     Action, AppState, LayerRef, Layout, RampApply, RampSource, RasterSpec, Workspace,
 };
@@ -1428,6 +1429,11 @@ fn a_whole_heightmap_that_does_not_fit_in_the_memory_does_not_load() {
         .map(|(id, text)| (*id, text.as_str()));
     assert_eq!(note, Some((height, "Not enough memory to paint Height")));
     assert!(!state.globe.paintable, "the raster tools are off");
+    let why = state.blocks().brush(Mode::Raise);
+    assert_eq!(
+        why.map(Block::text),
+        Some("Not enough memory to paint the layer.")
+    );
 
     // With enough memory, the layer loads.
     memory::set_test_available(Some(short + 1));
@@ -1495,6 +1501,8 @@ fn the_brush_layer_loads_its_tiles_from_the_working_copy_and_paints_on() {
     state.select(Some(LayerRef::Raster(b)));
     assert_eq!(state.globe.raster(), Some(a));
     assert!(state.globe.busy() && !state.globe.paintable);
+    let why = state.blocks().brush(Mode::Raise);
+    assert_eq!(why.map(Block::text), Some("The layer is loading."));
     assert!(!state.can_undo());
     state.pump_layers(false);
     assert!(state.loading_layer() && state.globe.raster() == Some(a));
@@ -1506,6 +1514,7 @@ fn the_brush_layer_loads_its_tiles_from_the_working_copy_and_paints_on() {
         assert_eq!(state.loading_layer(), state.globe.raster() != Some(b));
     }
     assert!(state.globe.paintable && !state.loading_layer());
+    assert_eq!(state.blocks().brush(Mode::Raise), None);
     assert!(same_tiles(&state.globe.map, &wanted[1]));
     // The layer that the brush left goes out of the main memory.
     state.pump_layers(false);
@@ -3040,4 +3049,21 @@ fn a_height_layer_gets_its_sea_level_back_after_a_range_with_no_sea() {
         let raster = state.doc.project.raster(id).unwrap();
         assert!(raster.stops.iter().any(|s| s.value == 0.0));
     }
+}
+
+#[test]
+fn a_raster_layer_that_the_device_cannot_show_turns_the_brush_off() {
+    let mut state = AppState::new(Document::empty()).unwrap();
+    state.headless = true;
+    let id = state.add_raster(RasterSpec::height("Height", 256)).unwrap();
+    state.globe.limit_face_size(128);
+    state.open_rasters(vec![(id, Heightmap::new(256, BASE))]);
+    state.select(Some(LayerRef::Raster(id)));
+    assert!(!state.globe.holds(id));
+    let why = state.blocks().brush(Mode::Raise);
+    assert_eq!(
+        why.map(Block::text),
+        Some("This device cannot show the layer.")
+    );
+    assert!(!state.globe.paintable);
 }

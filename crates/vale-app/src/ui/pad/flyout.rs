@@ -12,6 +12,7 @@ use super::geometry::{self, Rects};
 use super::icons::{self, Icon};
 use super::widgets::{self, Controls, panel_row};
 use super::{HOLD_SLOP, HOLD_TIME, ModeGroup, theme};
+use crate::ui::block::Block;
 
 /// A group of choices with a flyout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -112,6 +113,20 @@ pub struct Flyouts {
     pub sub_rect: Option<Rect>,
     /// The submenu in the last frame.
     sub_last: Option<Rect>,
+    /// The reason that a tap on an off cell shows. It stays for `WHY_TIME`.
+    why: Option<Why>,
+}
+
+/// How long the reason of an off cell shows, in seconds.
+pub const WHY_TIME: f64 = 3.0;
+
+/// The reason that a tap on an off cell shows, beside the cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Why {
+    pub block: Block,
+    pub cell: Rect,
+    /// The time when the reason goes.
+    until: f64,
 }
 
 impl Flyouts {
@@ -123,6 +138,31 @@ impl Flyouts {
         self.rect = None;
         self.tip = None;
         self.tip_rect = None;
+    }
+
+    /// Shows why the cell at `cell` is off.
+    pub fn tell(&mut self, ctx: &egui::Context, block: Block, cell: Rect) {
+        let until = ctx.input(|i| i.time) + WHY_TIME;
+        self.why = Some(Why { block, cell, until });
+        self.open = None;
+        ctx.request_repaint();
+    }
+
+    /// The reason that shows now. It goes after `WHY_TIME`, or at a press
+    /// on another place.
+    pub fn why(&mut self, ctx: &egui::Context) -> Option<Why> {
+        let why = self.why?;
+        let (time, elsewhere) = ctx.input(|i| {
+            let press = i.pointer.any_pressed().then(|| i.pointer.press_origin());
+            let elsewhere = press.flatten().is_some_and(|p| !why.cell.contains(p));
+            (i.time, elsewhere)
+        });
+        if time >= why.until || elsewhere {
+            self.why = None;
+            return None;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(why.until - time));
+        Some(why)
     }
 
     /// Opens the flyout, or closes it when it is open.
@@ -154,7 +194,8 @@ pub fn cell(
 /// A cell of the tool strip: an icon with no name. A hold shows a tooltip
 /// with `label`, the name of the tool. For a cell with `modes`, a longer
 /// hold opens their flyout and hides the tooltip. Returns true for a tap
-/// that is not the end of a hold.
+/// that is not the end of a hold. With a `block`, the cell is off, and a
+/// tap shows the reason.
 #[allow(clippy::too_many_arguments)]
 pub fn tool(
     ui: &mut egui::Ui,
@@ -165,12 +206,19 @@ pub fn tool(
     label: &str,
     icon: Icon,
     active: bool,
-    enabled: bool,
+    block: Option<Block>,
 ) -> bool {
+    let enabled = block.is_none();
     let cell = widgets::icon_cell(ui, controls, name, icon, active, enabled);
     if let Some(key) = modes {
         flyouts.cells.push((key, cell.rect));
         paint_mark(ui, cell.rect, active, enabled);
+    }
+    if let Some(block) = block {
+        if widgets::tapped_off(ui, cell.rect) {
+            flyouts.tell(ui.ctx(), block, cell.rect);
+        }
+        return false;
     }
     hold(ui, flyouts, &cell, name, Some(label), modes, Place::Strip)
 }
@@ -312,7 +360,13 @@ pub fn tooltip(
         cell,
         place: Place::Strip,
     });
-    let Some(tip) = flyouts.tip.clone().or(held) else {
+    let why = flyouts.why(ctx).map(|why| Tip {
+        name: why.block.text().to_owned(),
+        modes: false,
+        cell: why.cell,
+        place: Place::Strip,
+    });
+    let Some(tip) = flyouts.tip.clone().or(held).or(why) else {
         return;
     };
     let width = |text: &str, font: egui::FontId| {

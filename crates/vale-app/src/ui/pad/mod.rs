@@ -8,6 +8,7 @@ use vale_terrain::{Mode, TRENCH_DIP_DEG};
 
 pub use super::LayerRef;
 use super::atlas::{AtlasTool, FrameTab};
+use super::block::{Block, Need};
 use super::export_form;
 use super::raster_form::{self, RasterForm};
 use super::select;
@@ -1378,7 +1379,7 @@ fn tool_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) 
         ),
     ] {
         let flyouts = &mut state.pad.flyouts;
-        if flyout::tool(ui, controls, flyouts, None, name, label, icon, active, true) {
+        if flyout::tool(ui, controls, flyouts, None, name, label, icon, active, None) {
             state.globe.tool = tool;
             state.pad.flyouts.open = None;
         }
@@ -1542,6 +1543,7 @@ fn tool_column(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
 /// the brush in that mode, and a tap while the cell is on or a hold opens the
 /// flyout of the modes of the group.
 fn brush_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, group: ModeGroup) {
+    let block = state.blocks().brush(group.first());
     let globe = &mut state.globe;
     let current = ModeGroup::of(globe.brush.mode) == group;
     if current {
@@ -1553,7 +1555,6 @@ fn brush_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, 
     }
     let (label, icon) = mode_face(mode);
     // With no raster layer to paint, the tool is Move.
-    let enabled = globe.paintable && (group == ModeGroup::Sculpt || globe.is_height());
     let active = globe.brushing() && current;
     let name = group.name();
     let key = Flyout::Brush(group);
@@ -1567,7 +1568,7 @@ fn brush_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, 
         label,
         icon,
         active,
-        enabled,
+        block,
     );
     state.pad.brush_faces[group.index()] = Some((label, icon));
     if tapped {
@@ -1599,11 +1600,24 @@ fn vector_kind(globe: &crate::globe::Globe) -> Option<GeometryKind> {
 /// chooses that tool, and a tap while the cell is on or a hold opens the
 /// flyout of the tools. With one tool, the cell has no flyout.
 fn vector_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+    let block = state.blocks().vector();
     let globe = &mut state.globe;
     let flyouts = &mut state.pad.flyouts;
     state.pad.vector_face = None;
     let Some(kind) = vector_kind(globe) else {
-        widgets::icon_cell(ui, controls, VECTOR, Icon::Line, false, false);
+        let block = block.unwrap_or(Block::Select(Need::Vector));
+        let (name, icon) = (VECTOR, Icon::Line);
+        flyout::tool(
+            ui,
+            controls,
+            flyouts,
+            None,
+            name,
+            name,
+            icon,
+            false,
+            Some(block),
+        );
         return;
     };
     let tools = vector_tools(kind);
@@ -1617,7 +1631,7 @@ fn vector_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls)
     let active = current.is_some();
     let modes = (tools.len() >= 2).then_some(Flyout::Vector);
     let tapped = flyout::tool(
-        ui, controls, flyouts, modes, VECTOR, face.name, face.icon, active, true,
+        ui, controls, flyouts, modes, VECTOR, face.name, face.icon, active, None,
     );
     if tapped {
         if active && tools.len() >= 2 {

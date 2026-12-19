@@ -303,6 +303,9 @@ mod tests {
     fn a_vector_tool_asks_for_a_layer_of_its_kind() {
         let mut b = blocks(None, None);
         assert_eq!(b.tool(Tool::Line), Some(Block::Add(Need::Line)));
+        assert_eq!(b.tool(Tool::Polygon), Some(Block::Add(Need::Polygon)));
+        assert_eq!(b.tool(Tool::Point), Some(Block::Add(Need::Point)));
+        assert_eq!(b.tool(Tool::Split), Some(Block::Add(Need::LineOrPolygon)));
         assert_eq!(b.vector(), Some(Block::Add(Need::Vector)));
         b.has = [false, true, false];
         assert_eq!(b.tool(Tool::Line), Some(Block::Add(Need::Line)));

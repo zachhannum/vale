@@ -280,6 +280,24 @@ fn hold_name(ui: &egui::Ui, resp: &Response, label: &str) {
 }
 
 /// One cell of the tool strip: an icon with no name.
+/// True if a tap on the off cell at `rect` ended in this frame. An off
+/// cell takes no clicks, so this follows the pointer.
+pub fn tapped_off(ui: &egui::Ui, rect: Rect) -> bool {
+    let ctx = ui.ctx();
+    let at = ui.input(|i| {
+        i.pointer
+            .primary_clicked()
+            .then(|| i.pointer.interact_pos())
+    });
+    // A card above the cell takes the tap.
+    let covered = |p| {
+        ctx.layer_id_at(p)
+            .is_some_and(|l| l.order > ui.layer_id().order)
+    };
+    at.flatten()
+        .is_some_and(|p| ui.clip_rect().intersect(rect).contains(p) && !covered(p))
+}
+
 pub fn icon_cell(
     ui: &mut egui::Ui,
     controls: &mut Controls,

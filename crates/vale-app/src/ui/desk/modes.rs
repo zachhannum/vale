@@ -8,7 +8,9 @@ use super::geometry::{Rects, SURFACE_RADIUS};
 use super::rail::Edge;
 use crate::globe::Tool;
 use crate::ui::AppState;
+use crate::ui::block::Block;
 use crate::ui::pad::icons::{self, Icon};
+use crate::ui::pad::widgets;
 use crate::ui::pad::{SCULPT_MODES, TERRAIN_MODES, TERRAIN_SECTIONS};
 use vale_shell::pad::theme;
 
@@ -152,12 +154,15 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, _rects: &Rects) {
 fn contents(ui: &mut egui::Ui, state: &mut AppState) {
     ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
     let mut chosen = None;
+    let mut why = None;
     let recent: Vec<Entry> = state.desk.modes.recent.iter().map(|&m| entry(m)).collect();
     if !recent.is_empty() {
         ui.horizontal(|ui| {
             for e in recent {
-                if chip(ui, state, e) {
-                    chosen = Some(e.2);
+                match chip(ui, state, e) {
+                    Click::Choose => chosen = Some(e.2),
+                    Click::Why(block, rect) => why = Some((block, rect)),
+                    Click::None => {}
                 }
             }
         });
@@ -189,8 +194,10 @@ fn contents(ui: &mut egui::Ui, state: &mut AppState) {
                     for part in modes.chunks(8) {
                         ui.vertical(|ui| {
                             for &e in part {
-                                if row(ui, state, e, width) {
-                                    chosen = Some(e.2);
+                                match row(ui, state, e, width) {
+                                    Click::Choose => chosen = Some(e.2),
+                                    Click::Why(block, rect) => why = Some((block, rect)),
+                                    Click::None => {}
                                 }
                             }
                         });
@@ -202,6 +209,27 @@ fn contents(ui: &mut egui::Ui, state: &mut AppState) {
     if let Some(mode) = chosen {
         choose(state, mode);
     }
+    if let Some((block, rect)) = why {
+        state.pad.flyouts.tell(ui.ctx(), block, rect);
+    }
+}
+
+/// What a click on a mode did.
+enum Click {
+    None,
+    Choose,
+    /// A click on an off mode, which shows the reason.
+    Why(Block, Rect),
+}
+
+impl Click {
+    fn of(ui: &egui::Ui, resp: &egui::Response, block: Option<Block>) -> Click {
+        match block {
+            None if resp.clicked() => Click::Choose,
+            Some(block) if widgets::tapped_off(ui, resp.rect) => Click::Why(block, resp.rect),
+            _ => Click::None,
+        }
+    }
 }
 
 /// Chooses the brush in `mode` and closes the list.
@@ -211,11 +239,6 @@ pub fn choose(state: &mut AppState, mode: Mode) {
     let modes = &mut state.desk.modes;
     modes.open = false;
     modes.query.clear();
-}
-
-/// A mode can paint now.
-fn enabled(state: &AppState, mode: Mode) -> bool {
-    state.blocks().brush(mode).is_none()
 }
 
 /// The search field.
@@ -241,13 +264,14 @@ fn search(ui: &mut egui::Ui, query: &mut String) {
     ui.put(field, edit);
 }
 
-/// A chip of a recent mode. Returns `true` on a click.
-fn chip(ui: &mut egui::Ui, state: &AppState, (name, icon, mode): Entry) -> bool {
+/// A chip of a recent mode.
+fn chip(ui: &mut egui::Ui, state: &AppState, (name, icon, mode): Entry) -> Click {
     let galley = ui
         .painter()
         .layout_no_wrap(name.to_owned(), theme::body(), theme::text_color());
     let size = vec2(8.0 + PROFILE + 7.0 + galley.size().x + 12.0, ROW);
-    let on = enabled(state, mode);
+    let block = state.blocks().brush(mode);
+    let on = block.is_none();
     let sense = if on {
         egui::Sense::click()
     } else {
@@ -258,12 +282,13 @@ fn chip(ui: &mut egui::Ui, state: &AppState, (name, icon, mode): Entry) -> bool 
     ui.painter().rect_filled(rect, ROW / 2.0, fill);
     face(ui, rect, name, icon, on, false);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, on, name));
-    resp.clicked()
+    Click::of(ui, &resp, block)
 }
 
-/// A row of a mode in a group. Returns `true` on a click.
-fn row(ui: &mut egui::Ui, state: &AppState, (name, icon, mode): Entry, width: f32) -> bool {
-    let on = enabled(state, mode);
+/// A row of a mode in a group.
+fn row(ui: &mut egui::Ui, state: &AppState, (name, icon, mode): Entry, width: f32) -> Click {
+    let block = state.blocks().brush(mode);
+    let on = block.is_none();
     let sense = if on {
         egui::Sense::click()
     } else {
@@ -279,7 +304,7 @@ fn row(ui: &mut egui::Ui, state: &AppState, (name, icon, mode): Entry, width: f3
     }
     face(ui, rect, name, icon, on, current);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, on, current, name));
-    resp.clicked()
+    Click::of(ui, &resp, block)
 }
 
 /// The profile icon and the name of a mode, from the left of `rect`.

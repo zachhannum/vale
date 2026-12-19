@@ -7,6 +7,7 @@ use super::command::{self, Command};
 use super::geometry::{MARGIN, RAIL, Rects, SURFACE_RADIUS};
 use crate::globe::Tool;
 use crate::ui::atlas::AtlasTool;
+use crate::ui::block::Block;
 use crate::ui::pad::flyout::{Flyout, Room::Desk};
 use crate::ui::pad::icons::Icon;
 use crate::ui::pad::widgets::{self, CellStyle, Controls};
@@ -14,7 +15,6 @@ use crate::ui::pad::{self, Slide, VECTOR_TOOLS};
 use crate::ui::{AppState, Workspace, select};
 use vale_shell::pad::metrics::DESK_TOUCH;
 use vale_shell::pad::theme;
-use vale_store::GeometryKind;
 
 /// The cell that chooses the brush and opens the mode list.
 pub const BRUSH: &str = "Brush";
@@ -170,6 +170,13 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState, room: Rect) -> Rect {
         ui.interact(control.rect, id, egui::Sense::hover())
             .on_hover_text(tip);
     }
+    // The reason of the last click on an off cell of the rail or of the
+    // mode list.
+    if let Some(why) = state.pad.flyouts.why(ui.ctx()) {
+        let id = egui::Id::new("desk-rail-why");
+        let resp = ui.interact(why.cell, id, egui::Sense::hover());
+        resp.show_tooltip_text(why.block.text());
+    }
     if drag.drag_stopped() {
         let free = state.desk.rects.map(|r| r.free);
         if let (Some(free), Some(p)) = (free, drag.interact_pointer_pos()) {
@@ -215,19 +222,6 @@ fn contents(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, ho
     }
 }
 
-/// The kind of the selected vector layer, if the globe can edit it.
-fn vector_kind(globe: &crate::globe::Globe) -> Option<GeometryKind> {
-    if globe.lineable {
-        Some(GeometryKind::Line)
-    } else if globe.fillable {
-        Some(GeometryKind::Polygon)
-    } else if globe.pointable {
-        Some(GeometryKind::Point)
-    } else {
-        None
-    }
-}
-
 /// The tool cells of the World workspace: Pan, the brush, the tools that
 /// draw, the tools that edit, and Measure.
 fn world_tools(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, horizontal: bool) {
@@ -266,29 +260,42 @@ fn vector_cell(
     controls: &mut Controls,
     tool: &pad::VectorTool,
 ) {
+    let block = state.blocks().tool(tool.tool);
+    let enabled = block.is_none();
     let globe = &mut state.globe;
-    let enabled = vector_kind(globe).is_some_and(|k| tool.kinds.contains(&k));
     let active = globe.tool == tool.tool && enabled;
     let (name, icon) = (tool.name, tool.icon);
-    if widgets::tool_cell(ui, controls, name, name, icon, active, enabled).clicked() {
+    let resp = widgets::tool_cell(ui, controls, name, name, icon, active, enabled);
+    if resp.clicked() {
         globe.tool = tool.tool;
+    }
+    tell_off(ui, state, block, resp.rect);
+}
+
+/// Shows why the off cell at `rect` is off, after a click on it.
+fn tell_off(ui: &egui::Ui, state: &mut AppState, block: Option<Block>, rect: Rect) {
+    if let Some(block) = block
+        && widgets::tapped_off(ui, rect)
+    {
+        state.pad.flyouts.tell(ui.ctx(), block, rect);
     }
 }
 
 /// The brush cell: the profile of the current mode. A click chooses the
 /// brush and opens or closes the mode list.
 fn brush_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+    let block = state.blocks().raster();
     let globe = &mut state.globe;
     let (label, icon) = pad::mode_face(globe.brush.mode);
     let active = globe.brushing();
-    let enabled = globe.paintable;
-    let resp = widgets::tool_cell(ui, controls, BRUSH, label, icon, active, enabled);
+    let resp = widgets::tool_cell(ui, controls, BRUSH, label, icon, active, block.is_none());
     state.desk.rail.brush_cell = Some(resp.rect);
     if resp.clicked() {
         globe.tool = Tool::Brush;
         let modes = &mut state.desk.modes;
         modes.open = !modes.open;
     }
+    tell_off(ui, state, block, resp.rect);
 }
 
 /// The control cells and the pinned sliders of the active World tool.
