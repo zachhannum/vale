@@ -185,6 +185,11 @@ const LINE_TEXELS_PER_FRAME: usize = 1 << 19;
 /// a large plan.
 const RIDGE_PIECE_TEXELS: usize = 1 << 19;
 
+/// A scarp stroke whose plan of one point has more texels than this waits
+/// for the pen to go up, as a hotspot track does. The GPU cannot lay a plan
+/// of each pen sample of a large brush at the rate of the pen.
+const LIVE_SCARP_TEXELS: usize = 1 << 17;
+
 /// A stroke that starts closer to the line of a held ocean ridge than this
 /// many radii of the ridge draws a fracture zone of it.
 const FRACTURE_REACH: f64 = 1.5;
@@ -1008,6 +1013,10 @@ struct SeaStroke {
     plans: VecDeque<(SeaOp, Instant)>,
     /// `Some`: the stroke is a margin stroke with erosion.
     erosion: Option<MarginErosion>,
+    /// The stroke is a scarp stroke with a plan larger than
+    /// `LIVE_SCARP_TEXELS`. Its plans wait for the pen to go up, and then
+    /// they go to the GPU in pieces.
+    later: bool,
 }
 
 /// The erosion of a margin stroke. After the last plan of the stroke went
@@ -1050,6 +1059,7 @@ impl SeaStroke {
             brush,
             plans: VecDeque::new(),
             erosion: eroding.then(MarginErosion::default),
+            later: false,
         })
     }
 
@@ -1072,8 +1082,19 @@ impl SeaStroke {
                     (!plan.is_empty()).then(|| SeaOp::Plateau(Box::new(plan)))
                 }
                 SeaBrush::Scarp(stroke) => {
-                    let plan = stroke.stamp(map, center, radius, hardness, flow);
-                    (!plan.is_empty()).then(|| SeaOp::Scarp(Box::new(plan)))
+                    if stroke.is_empty() {
+                        stroke.add(map, center, radius, hardness, flow);
+                        self.later = stroke.plan_texels() > LIVE_SCARP_TEXELS;
+                        let plan = (!self.later).then(|| stroke.plan_later()).flatten();
+                        plan.filter(|p| !p.is_empty())
+                            .map(|plan| SeaOp::Scarp(Box::new(plan)))
+                    } else if self.later {
+                        stroke.add(map, center, radius, hardness, flow);
+                        None
+                    } else {
+                        let plan = stroke.stamp(map, center, radius, hardness, flow);
+                        (!plan.is_empty()).then(|| SeaOp::Scarp(Box::new(plan)))
+                    }
                 }
                 SeaBrush::Margin(stroke) => {
                     // The field of a margin builds on a worker thread, so
@@ -1108,7 +1129,42 @@ impl SeaStroke {
 
     /// Whether a stamp waits for its plan.
     fn waiting(&self) -> bool {
-        matches!(&self.brush, SeaBrush::Margin(stroke) if stroke.is_waiting())
+        match &self.brush {
+            SeaBrush::Margin(stroke) => stroke.is_waiting(),
+            SeaBrush::Scarp(stroke) => self.later && stroke.planned() < stroke.len(),
+            _ => false,
+        }
+    }
+
+    /// The share of the points of a stroke that waits for the pen to go up
+    /// whose plans went to the GPU, or `None` for another stroke.
+    fn later_share(&self) -> Option<f32> {
+        match &self.brush {
+            SeaBrush::Scarp(stroke) if self.later => {
+                Some(stroke.planned() as f32 / stroke.len().max(1) as f32)
+            }
+            _ => None,
+        }
+    }
+
+    /// After the pen goes up, adds the pieces of the next plan of a stroke
+    /// that waits for it, if no plan waits for the GPU.
+    fn lay_later(&mut self, time: Instant) {
+        let SeaBrush::Scarp(stroke) = &mut self.brush else {
+            return;
+        };
+        if !self.later || !self.plans.is_empty() {
+            return;
+        }
+        while let Some(plan) = stroke.plan_later() {
+            let pieces = plan.pieces(RIDGE_PIECE_TEXELS, true).into_iter();
+            let pieces = pieces.filter(|p| !p.is_empty());
+            self.plans
+                .extend(pieces.map(|p| (SeaOp::Scarp(Box::new(p)), time)));
+            if !self.plans.is_empty() {
+                break;
+            }
+        }
     }
 }
 
@@ -5285,6 +5341,13 @@ impl Globe {
             let share = ridge.sent as f32 / ridge.line.len().max(1) as f32;
             return Some(Finish::Drawing(share));
         }
+        let sea = active
+            .sea
+            .as_ref()
+            .filter(|s| s.waiting() || !s.plans.is_empty());
+        if let Some(share) = sea.and_then(SeaStroke::later_share) {
+            return Some(Finish::Drawing(share));
+        }
         // The worker lays the island chain before it erodes it.
         if let Some(island) = active.island.as_ref().filter(|i| !i.done && !i.laid) {
             let share = if island.asked {
@@ -5964,11 +6027,19 @@ impl Globe {
         }
         if let Some(sea) = &mut active.sea {
             sea.poll(now);
+            if active.ended {
+                sea.lay_later(active.sampled.unwrap_or(now));
+            }
+            let limit = if sea.later {
+                LINE_TEXELS_PER_FRAME as u64
+            } else {
+                FRAME_TEXELS
+            };
             let (mut passes, mut texels, mut count) = (0, 0, 0);
             while let Some((plan, _)) = sea.plans.front() {
                 let more = plan.rects().iter().flatten().count();
                 let more_texels = rect_texels(plan.rects());
-                let full = passes + more > FRAME_PASSES || texels + more_texels > FRAME_TEXELS;
+                let full = passes + more > FRAME_PASSES || texels + more_texels > limit;
                 if full && count > 0 {
                     break;
                 }

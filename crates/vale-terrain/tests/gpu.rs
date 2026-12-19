@@ -10,9 +10,10 @@ use vale_terrain::{
     HotspotPlan, Inlet, InletKind, LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin,
     MarginStroke, Mode, OuterFlow, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine,
     RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan, SEAMOUNT_SLOTS,
-    STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan, TILE_SIZE,
-    TILES_WGSL, TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS,
-    Window, WindowHeights, channel_map, pyramid_layout, tiles_layout, window_channels,
+    STAMP_SLOTS, Scarp, ScarpPlan, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan,
+    TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide,
+    WINDOW_CELLS, Window, WindowHeights, channel_map, pyramid_layout, tiles_layout,
+    window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -5667,6 +5668,43 @@ fn abyssal_run_with(
     }
 }
 
+/// A stroke whose plans come after its last point, each in pieces, as the
+/// app lays a large stroke after the pen goes up.
+#[test]
+#[ignore = "gpu"]
+fn gpu_scarp_matches_cpu_for_the_pieces_of_a_stroke_after_the_pen_goes_up() {
+    let start = sea_slope(1024, 10.0, 5.0);
+    let mut stroke = ScarpStroke::new(
+        scarp_spec(2, true),
+        start.face_size(),
+        vale_terrain::Elevation::default(),
+    );
+    for i in 0..=40 {
+        let t = f64::from(i) / 40.0;
+        stroke.add(
+            &start,
+            lonlat_to_dir(4.0 + 12.0 * t, 3.0 + 4.0 * t * t),
+            0.08,
+            0.4,
+            0.8,
+        );
+    }
+    let mut plans = Vec::new();
+    while let Some(plan) = stroke.plan_later() {
+        plans.extend(plan.pieces(1 << 14, true));
+    }
+    let count = plans.len();
+    let run = scarp_run_plans(&start, plans);
+    let changed: usize = run.changed.iter().sum();
+    eprintln!(
+        "scarp pieces: {count} pieces, {changed} texels, difference {}",
+        run.difference
+    );
+    assert!(count > 10, "{count} pieces");
+    assert!(changed > 5000, "{changed} texels changed");
+    assert!(run.difference <= SCARP_TOLERANCE, "{}", run.difference);
+}
+
 /// One plan: a line of two points on a slope.
 #[test]
 #[ignore = "gpu"]
@@ -5758,17 +5796,24 @@ fn scarp_spec(steps: u32, scars: bool) -> Scarp {
 /// Paints a scarp at stamp centers on `start`, on the CPU and on the GPU,
 /// as one stroke. One `ScarpStroke` makes the plans for both.
 fn scarp_run(start: &Heightmap, spec: Scarp, centers: &[V3], radius: f64) -> AbyssalRun {
+    let mut stroke = ScarpStroke::new(spec, start.face_size(), vale_terrain::Elevation::default());
+    let plans = centers
+        .iter()
+        .map(|&center| stroke.stamp(start, center, radius, 0.4, 0.8));
+    scarp_run_plans(start, plans.collect())
+}
+
+/// Lays the plans of a scarp stroke on `start`, on the CPU and on the GPU.
+fn scarp_run_plans(start: &Heightmap, plans: Vec<ScarpPlan>) -> AbyssalRun {
     let gpu = gpu();
     let n = start.face_size();
     let mut cpu = start.snapshot();
     let map = gpu.copy_of(start);
-    let mut stroke = ScarpStroke::new(spec, n, vale_terrain::Elevation::default());
     map.begin_stroke(&gpu.queue);
     cpu.begin_stroke();
     let mut enc = gpu.encoder();
     let mut batches = 1;
-    for &center in centers {
-        let plan = stroke.stamp(start, center, radius, 0.4, 0.8);
+    for plan in plans {
         cpu.scarp(&plan);
         if !map.scarp(&gpu.queue, &mut enc, &plan) {
             gpu.submit(std::mem::replace(&mut enc, gpu.encoder()));

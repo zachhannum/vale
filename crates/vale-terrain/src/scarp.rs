@@ -202,6 +202,32 @@ impl ScarpStroke {
         plans
     }
 
+    /// Adds a pen sample as `stamp` does, with no plan. `plan_later` makes the
+    /// plans later.
+    pub fn add(&mut self, map: &Heightmap, center: V3, radius: f64, hardness: f64, flow: f64) {
+        self.push(map, center, radius, hardness, flow);
+    }
+
+    /// The plan of the points after the plans so far, or `None` if the
+    /// plans cover the line.
+    pub fn plan_later(&mut self) -> Option<ScarpPlan> {
+        (self.from < self.len()).then(|| self.next_plan())
+    }
+
+    /// The number of points of the line that the plans cover.
+    pub fn planned(&self) -> usize {
+        self.from
+    }
+
+    /// The number of texels in the rectangle of a plan of one point, or
+    /// zero before the first point.
+    pub fn plan_texels(&self) -> usize {
+        let Some(line) = &self.line else { return 0 };
+        let step = FRAC_PI_2 / self.face_size as f64;
+        let side = 2.0 * 1.02 * REACH * line.radius() / step;
+        (side * side) as usize
+    }
+
     /// Adds a point to the line. The first call makes the line and the seed
     /// of the stroke. The first segment gives the levels of the sides of
     /// its two points, and each later segment gives those of its end.
@@ -306,6 +332,23 @@ fn sides(map: &Heightmap, at: V3, normal: V3, c: f64, radius: f64) -> (f64, f64)
 }
 
 impl ScarpPlan {
+    /// The parts of the plan for the GPU, as `LinePlan::pieces` gives them.
+    pub fn pieces(&self, texels: usize, complete: bool) -> Vec<ScarpPlan> {
+        let pieces = self.line.pieces(texels, complete).into_iter();
+        pieces
+            .map(|line| {
+                let segments = &self.line.segments;
+                let sides = line.segments.iter();
+                let sides = sides.map(|s| self.sides[segments.partition_point(|t| t.u0 < s.u0)]);
+                ScarpPlan {
+                    sides: sides.collect(),
+                    line,
+                    ..self.clone()
+                }
+            })
+            .collect()
+    }
+
     /// Whether the plan changes nothing.
     pub fn is_empty(&self) -> bool {
         self.line.rects.iter().all(Option::is_none)
@@ -952,5 +995,53 @@ mod tests {
         assert_ne!(levels(&a), before);
         assert!(a.undo());
         assert_eq!(levels(&a), before);
+    }
+
+    /// Lays a stroke after its last point, with the plans of `plan_later`. With
+    /// `texels`, each plan goes in the pieces of that size.
+    fn paint_later(map: &mut Heightmap, points: &[V3], texels: Option<usize>) {
+        let mut stroke = ScarpStroke::new(spec(), map.face_size(), map.elevation());
+        map.begin_stroke();
+        for &p in points {
+            stroke.add(map, p, 0.05, 0.5, 1.0);
+        }
+        while let Some(plan) = stroke.plan_later() {
+            match texels {
+                Some(texels) => plan.pieces(texels, true).iter().for_each(|p| {
+                    map.scarp(p);
+                }),
+                None => {
+                    map.scarp(&plan);
+                }
+            }
+        }
+        assert_eq!(stroke.planned(), stroke.len());
+        map.end_stroke();
+    }
+
+    #[test]
+    fn the_pieces_of_the_plans_after_the_pen_goes_up_give_the_levels_of_the_plans() {
+        let line = points((0.0, 0.0), (12.0, 4.0), 60);
+        let (mut a, mut b, mut c) = (flat(512), flat(512), flat(512));
+        let base = a.base();
+        paint_later(&mut a, &line, None);
+        paint_later(&mut b, &line, Some(4096));
+        paint_later(&mut c, &line, Some(4096));
+        let (a, b, c) = (levels(&a), levels(&b), levels(&c));
+        assert_eq!(b, c, "equal strokes");
+        assert_eq!(a, b);
+        let low = a.iter().filter(|&&l| l < base - 2000).count();
+        assert!(low > 1000, "{low} texels dropped");
+    }
+
+    #[test]
+    fn the_plan_texels_grow_with_the_brush() {
+        let map = flat(512);
+        let mut small = ScarpStroke::new(spec(), 512, map.elevation());
+        let mut large = ScarpStroke::new(spec(), 512, map.elevation());
+        assert_eq!(small.plan_texels(), 0);
+        small.add(&map, [1.0, 0.0, 0.0], 0.02, 0.5, 1.0);
+        large.add(&map, [1.0, 0.0, 0.0], 0.1, 0.5, 1.0);
+        assert!(large.plan_texels() > 20 * small.plan_texels());
     }
 }
