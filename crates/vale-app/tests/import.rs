@@ -176,6 +176,33 @@ fn the_worker_imports_the_image_in_frames() {
 }
 
 #[test]
+fn a_frame_puts_one_band_of_a_large_face_into_the_heightmap() {
+    const LARGE: usize = 4096;
+    let path = write_png("large-face.png", WIDTH, HEIGHT);
+    let mut globe = Globe::with_face_size(LARGE);
+    globe.start_import(path);
+    let start = Instant::now();
+    let mut frames = 0;
+    while globe.importing() {
+        assert!(start.elapsed() < LIMIT, "the import did not end");
+        globe.advance(Instant::now());
+        let texels: usize = (globe.map.take_dirty().iter().flatten())
+            .map(|r| (r.x1 - r.x0) * (r.y1 - r.y0))
+            .sum();
+        // A frame takes a quarter of a face at most.
+        assert!(texels <= LARGE * LARGE / 4, "{texels} texels in one frame");
+        frames += usize::from(texels > 0);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(frames, 4 * FACES);
+    assert!(matches!(globe.take_import_result(), Some(Ok(_))));
+    // The import is one undo entry.
+    assert!(globe.undo());
+    assert_eq!(globe.map.allocated_tiles(), 0);
+    assert!(!globe.can_undo());
+}
+
+#[test]
 fn wait_import_gives_the_same_map_in_one_call() {
     let path = write_png("wait.png", WIDTH, HEIGHT);
     let mut globe = Globe::with_face_size(FACE_SIZE);
@@ -1382,4 +1409,67 @@ fn the_preview_has_the_default_bands_and_the_layer_keeps_its_own() {
             }
         }
     }
+}
+
+/// Prints the time of each frame while a large image comes into a layer of
+/// face size 8192 in a project file, as in the app. With `VALE_TRACE_DIR`,
+/// it also writes a trace.
+#[test]
+#[ignore = "gpu"]
+fn manual_frame_times_of_a_large_import() {
+    let _gpu = one_gpu_test();
+    vale_app::trace::install();
+    if let Some(dir) = std::env::var_os("VALE_TRACE_DIR") {
+        vale_app::trace::start(Path::new(&dir)).unwrap();
+    }
+    let (width, height) = (8192, 4096);
+    let path = test_path("large.png");
+    if !path.exists() {
+        save_png("large.png", width, height, hill_levels(width, height));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::new(Document::empty()).unwrap();
+    state.session = Some(Session::open(&dir.path().join("p.gpkg"), &mut state.doc).unwrap());
+    state.globe.set_face_size(8192);
+    state.add_height();
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state, (1440.0, 900.0), 1.0, setup);
+    // The app has no wait, and its rivers come from a worker.
+    h.state_mut().headless = false;
+    h.state_mut().globe.set_rivers_sync(false);
+    h.set_render_every_step(true);
+    h.run_steps(3);
+    let start = Instant::now();
+    h.state_mut().run_action(Action::ImportHeightmap(path));
+    let mut longest = Duration::ZERO;
+    let mut done = None;
+    for frame in 0.. {
+        let t = Instant::now();
+        h.step();
+        let took = t.elapsed();
+        longest = longest.max(took);
+        let s = h.state();
+        eprintln!(
+            "frame {frame}: {:.0} ms, {:?}",
+            took.as_secs_f64() * 1000.0,
+            s.globe.import_fraction()
+        );
+        // The frames go on for a while after the import, for the rivers.
+        if s.height_fit.is_some() && !s.globe.importing() {
+            let at = *done.get_or_insert(frame);
+            if frame > at + 300 {
+                break;
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "the import did not end"
+        );
+    }
+    eprintln!(
+        "total {:.1} s, longest frame {:.0} ms",
+        start.elapsed().as_secs_f64(),
+        longest.as_secs_f64() * 1000.0
+    );
+    vale_app::trace::stop();
 }

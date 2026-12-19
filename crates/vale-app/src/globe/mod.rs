@@ -186,6 +186,17 @@ const LINE_TEXELS_PER_FRAME: usize = 1 << 19;
 /// a large plan.
 const RIDGE_PIECE_TEXELS: usize = 1 << 19;
 
+/// An import puts at most about this number of texels into the heightmap
+/// in one frame.
+const IMPORT_TEXELS_PER_FRAME: usize = 1 << 22;
+
+/// The rows of a face of `n` texels that an import puts into the heightmap
+/// in one frame: whole rows of tiles, one row of tiles at least.
+fn import_rows(n: usize, tile: usize) -> usize {
+    let rows = IMPORT_TEXELS_PER_FRAME / n.max(1);
+    (rows / tile * tile).max(tile)
+}
+
 /// A stroke that starts closer to the line of a held ocean ridge than this
 /// many radii of the ridge draws a fracture zone of it.
 const FRACTURE_REACH: f64 = 1.5;
@@ -4071,7 +4082,9 @@ impl Globe {
                     self.rivers.update(&self.map, face, rect);
                 }
             }
-            if changes.reset || !changes.rects.is_empty() {
+            // The rivers of an import follow its last band of rows.
+            let importing = self.import.as_ref().is_some_and(|job| job.started);
+            if (changes.reset || !changes.rects.is_empty()) && !importing {
                 self.request_rivers();
             }
         }
@@ -4308,7 +4321,10 @@ impl Globe {
     /// How far the import is, from 0 to 1: the part of the faces that it
     /// stored. `None` with no import.
     pub fn import_fraction(&self) -> Option<f32> {
-        (self.import.as_ref()).map(|job| job.faces as f32 / FACES as f32)
+        (self.import.as_ref()).map(|job| {
+            let part = job.part.as_ref().map_or(0.0, import::Part::fraction);
+            (job.faces as f32 + part) / FACES as f32
+        })
     }
 
     /// Waits for the end of the import. If a stroke is not complete, the call
@@ -4338,38 +4354,55 @@ impl Globe {
                 return;
             };
             // Before the worker has the file, it sends no face.
-            if job.info.is_some() && job.faces == 0 && !idle {
+            if job.info.is_some() && !job.started && !idle {
                 return;
             }
-            match job.next(block) {
-                Step::Wait => return,
-                Step::Read => {}
-                Step::Face(face, levels) => {
-                    if job.faces == 0 {
-                        self.map.begin_stroke();
-                    }
-                    self.map.store_face(face, &levels);
-                    job.faces += 1;
-                    if job.faces == FACES {
-                        let fit = std::mem::take(&mut self.import_fit);
-                        match self.import_target.or(self.raster).filter(|_| fit) {
-                            Some(id) => self.fitting = Some((id, self.map.bands.clone())),
-                            None => self.edits += u64::from(self.map.end_stroke()),
+            let mut part = match job.part.take() {
+                Some(part) => part,
+                None => match job.next(block) {
+                    Step::Wait => return,
+                    Step::Read => continue,
+                    Step::Face(face, levels) => import::Part {
+                        face,
+                        levels,
+                        row: 0,
+                    },
+                    Step::Failed(text) => {
+                        // The faces that arrived go back out of the heightmap.
+                        if job.started {
+                            self.map.cancel_stroke();
                         }
-                        self.import_result = self.import.take().and_then(|job| job.info).map(Ok);
+                        self.import = None;
+                        self.import_result = Some(Err(text));
+                        continue;
                     }
-                    if !block {
-                        return;
-                    }
+                },
+            };
+            if !job.started {
+                self.map.begin_stroke();
+                job.started = true;
+            }
+            // One frame takes a band of rows, so that the frame stays short.
+            let n = self.map.face_size();
+            let end = (part.row + import_rows(n, self.map.tile_size())).min(n);
+            let rows = &part.levels[part.row * n..end * n];
+            self.map.store_rows(part.face, part.row, rows);
+            part.row = end;
+            if end < n {
+                job.part = Some(part);
+            } else {
+                job.faces += 1;
+            }
+            if job.faces == FACES {
+                let fit = std::mem::take(&mut self.import_fit);
+                match self.import_target.or(self.raster).filter(|_| fit) {
+                    Some(id) => self.fitting = Some((id, self.map.bands.clone())),
+                    None => self.edits += u64::from(self.map.end_stroke()),
                 }
-                Step::Failed(text) => {
-                    // The faces that arrived go back out of the heightmap.
-                    if job.faces > 0 {
-                        self.map.cancel_stroke();
-                    }
-                    self.import = None;
-                    self.import_result = Some(Err(text));
-                }
+                self.import_result = self.import.take().and_then(|job| job.info).map(Ok);
+            }
+            if !block {
+                return;
             }
         }
     }
@@ -4796,7 +4829,7 @@ impl Globe {
                         break;
                     }
                     // The import has the undo entry of the heightmap.
-                    if self.import.as_ref().is_some_and(|job| job.faces > 0) {
+                    if self.import.as_ref().is_some_and(|job| job.started) {
                         break;
                     }
                     self.strokes += 1;

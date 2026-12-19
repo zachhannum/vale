@@ -162,6 +162,25 @@ pub(super) struct Job {
     pub info: Option<Imported>,
     /// The number of faces that the heightmap has.
     pub faces: usize,
+    /// The heightmap has some of the texels of the import.
+    pub started: bool,
+    /// The face that goes into the heightmap over several frames.
+    pub part: Option<Part>,
+}
+
+/// A face that goes into the heightmap a band of rows at a time.
+pub(super) struct Part {
+    pub face: usize,
+    pub levels: Vec<u16>,
+    /// The first row that is not in the heightmap.
+    pub row: usize,
+}
+
+impl Part {
+    /// The share of the face that is in the heightmap, from 0 to 1.
+    pub fn fraction(&self) -> f32 {
+        self.row as f32 / self.levels.len().isqrt().max(1) as f32
+    }
 }
 
 /// One step of a job.
@@ -238,6 +257,8 @@ impl Job {
             rx,
             info: None,
             faces: 0,
+            started: false,
+            part: None,
         }
     }
 
