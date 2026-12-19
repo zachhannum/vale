@@ -15,16 +15,16 @@ use std::collections::HashMap;
 use vale_store::{ImageId, LayerId, RasterId};
 use vale_terrain::{
     AbyssalPlan, ChannelMap, ChannelWindow, ErodeStep, FACES, FIELD_WGSL, GpuHeightmap, GpuPyramid,
-    GpuTiles, Heightmap, HotspotPlan, MAX_BANDS, MarginPlan, PlateauPlan, PyramidPipelines,
-    RangePlan, Readback, RidgePlan, ScarpPlan, SeamountPlan, StampPipeline, StampPlan, TILES_WGSL,
-    TexelRect, TrenchPlan, pyramid_layout, tiles_layout,
+    GpuTiles, Heightmap, HotspotPlan, MarginPlan, PlateauPlan, PyramidPipelines, RangePlan,
+    Readback, RidgePlan, ScarpPlan, SeamountPlan, StampPipeline, StampPlan, TILES_WGSL, TexelRect,
+    TrenchPlan, pyramid_layout, tiles_layout,
 };
 
 use crate::compile::{Compiled, render_pipeline};
 use crate::edges::{self, EdgePipelines, Edges};
 use crate::extent::{GpuExtent, TABLE_HEIGHT, TABLE_WIDTH};
 use crate::flat::{FlatMesh, Vertex};
-use crate::preview::{BandUniform, LineUniform};
+use crate::preview::{BAND_SLOTS, BandUniform, LINE_SLOTS, LineUniform};
 
 /// The time between two polls of the device while GPU work is in flight.
 const POLL_STEP: Duration = Duration::from_micros(250);
@@ -71,8 +71,8 @@ pub struct Uniforms {
     /// The value range of a raster mask, from 0 to 1: the lower limit, the
     /// upper limit, then 1 for each limit that the range has.
     pub range: [f32; 4],
-    pub bands: [BandUniform; MAX_BANDS],
-    pub lines: [LineUniform; MAX_BANDS + 1],
+    pub bands: [BandUniform; BAND_SLOTS],
+    pub lines: [LineUniform; LINE_SLOTS],
 }
 
 /// A render target that the passes of one callback draw into.

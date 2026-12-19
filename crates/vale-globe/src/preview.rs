@@ -1,7 +1,7 @@
 //! The preview of the heightmap: stepped tints, a smooth ramp, or greyscale.
 
 use vale_store::{RasterDisplay, RasterId};
-use vale_terrain::{Bands, MAX_BANDS, Rgb};
+use vale_terrain::{Bands, FLAT_SEA, MAX_BANDS, Rgb};
 
 /// The area of the smallest lake of a new session, in square kilometers.
 pub const LAKE_KM2: f64 = 2000.0;
@@ -61,22 +61,44 @@ pub fn mode(display: RasterDisplay) -> f32 {
 /// the band with its middle. A limit is a level divided by the highest level.
 pub type BandUniform = [[f32; 4]; 3];
 
-/// The bands for the shader, and their count.
-pub fn band_uniforms(bands: &Bands) -> ([BandUniform; MAX_BANDS], usize) {
-    let mut out = [[[0.0; 4]; 3]; MAX_BANDS];
-    let list = bands.bands();
-    let entry = |color: Rgb, value: f64| {
+/// The number of bands in the layout of `globe.wgsl`: the bands of the
+/// layer, and the flat sea in front of them.
+pub const BAND_SLOTS: usize = MAX_BANDS + 1;
+
+/// The number of lines in the layout of `globe.wgsl`. There is one slot more
+/// than there are bands.
+pub const LINE_SLOTS: usize = BAND_SLOTS + 1;
+
+/// The bands for the shader, and their count. If the range starts at 0 m,
+/// level 0 is a band of flat sea in front of the bands of the layer.
+pub fn band_uniforms(bands: &Bands) -> ([BandUniform; BAND_SLOTS], usize) {
+    let mut out = [[[0.0; 4]; 3]; BAND_SLOTS];
+    let entry = |color: Rgb, level: f64| {
         let [r, g, b] = color.map(|c| f32::from(c) / 255.0);
-        [r, g, b, f32::from(bands.level(value)) / 65535.0]
+        [r, g, b, (level / 65535.0) as f32]
     };
-    for (slot, band) in out.iter_mut().zip(&list) {
-        *slot = [
-            entry(band.bottom, band.min),
-            entry(band.top, band.max),
-            entry(band.color, (band.min + band.max) / 2.0),
-        ];
+    let mut slots = out.iter_mut();
+    let mut count = 0;
+    let mut low = bands.limit(0);
+    if bands.flat_sea() {
+        low = 0.5;
+        let sea = |level| entry(FLAT_SEA, level);
+        if let Some(slot) = slots.next() {
+            *slot = [sea(0.0), sea(low), sea(low / 2.0)];
+            count += 1;
+        }
     }
-    (out, list.len().min(MAX_BANDS))
+    for (index, (slot, band)) in slots.zip(bands.bands()).enumerate() {
+        let high = bands.limit(index + 1);
+        *slot = [
+            entry(band.bottom, low),
+            entry(band.top, high),
+            entry(band.color, (low + high) / 2.0),
+        ];
+        low = high;
+        count += 1;
+    }
+    (out, count)
 }
 
 /// The line of one stop in the layout of `globe.wgsl`: the color with half
@@ -86,8 +108,8 @@ pub type LineUniform = [[f32; 4]; 2];
 /// The lines of the stops for the shader. A line that is off and a stop at
 /// an end of the range have a weight of 0. `pixels_per_point` turns a weight
 /// in points into pixels.
-pub fn line_uniforms(bands: &Bands, pixels_per_point: f32) -> [LineUniform; MAX_BANDS + 1] {
-    let mut out = [[[0.0; 4]; 2]; MAX_BANDS + 1];
+pub fn line_uniforms(bands: &Bands, pixels_per_point: f32) -> [LineUniform; LINE_SLOTS] {
+    let mut out = [[[0.0; 4]; 2]; LINE_SLOTS];
     for (index, (slot, stop)) in out.iter_mut().zip(bands.stops()).enumerate() {
         let line = stop.line;
         let color = bands.line_color(index);
@@ -97,7 +119,7 @@ pub fn line_uniforms(bands: &Bands, pixels_per_point: f32) -> [LineUniform; MAX_
         } else {
             0.0
         };
-        let at = f32::from(bands.level(stop.value)) / 65535.0;
+        let at = (bands.limit(index) / 65535.0) as f32;
         *slot = [[r, g, b, half], [at, 0.0, 0.0, 0.0]];
     }
     out
@@ -118,6 +140,38 @@ mod tests {
         for pair in uniforms[..count].windows(2) {
             assert_eq!(pair[0][1][3], pair[1][0][3]);
         }
+    }
+
+    #[test]
+    fn the_sea_band_ends_at_the_coast() {
+        let bands = Bands::default();
+        let sea = bands.sea().unwrap();
+        let (uniforms, _) = band_uniforms(&bands);
+        let coast = (f64::from(bands.level(0.0)) + 0.5) / 65535.0;
+        assert_eq!(uniforms[sea - 1][1][3], coast as f32);
+        assert_eq!(uniforms[sea][0][3], coast as f32);
+        assert_eq!(line_uniforms(&bands, 1.0)[sea][1][0], coast as f32);
+    }
+
+    #[test]
+    fn a_range_from_0_m_has_a_flat_sea_first() {
+        let bands = Bands::with_range(0.0, 3000.0, true).unwrap();
+        let (uniforms, count) = band_uniforms(&bands);
+        assert_eq!(count, bands.bands().len() + 1);
+        let [r, g, b] = FLAT_SEA.map(|c| f32::from(c) / 255.0);
+        let top = 0.5 / 65535.0;
+        let sea = uniforms[0];
+        assert_eq!(sea, [[r, g, b, 0.0], [r, g, b, top], [r, g, b, top / 2.0]]);
+        assert_eq!(uniforms[1][0][3], top);
+        assert_eq!(uniforms[count - 1][1][3], 1.0);
+        for pair in uniforms[..count].windows(2) {
+            assert_eq!(pair[0][1][3], pair[1][0][3]);
+        }
+        let high = Bands::with_range(200.0, 3000.0, true).unwrap();
+        let (uniforms, count) = band_uniforms(&high);
+        assert_eq!(count, high.bands().len());
+        assert_eq!(uniforms[0][0][3], 0.0);
+        assert_ne!(uniforms[0][2][..3], [r, g, b]);
     }
 
     #[test]
