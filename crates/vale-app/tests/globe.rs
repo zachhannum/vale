@@ -13373,3 +13373,153 @@ fn each_mode_paints_a_range_with_no_sea_or_no_land() {
         eprintln!("{min}..{max}: no change from {still:?}");
     }
 }
+
+/// The levels of each tile of a heightmap, with the base level in a tile
+/// that has no memory.
+fn tile_levels(map: &vale_terrain::Heightmap) -> Vec<Vec<u16>> {
+    let side = map.face_size().div_ceil(map.tile_size());
+    let len = map.tile_size() * map.tile_size();
+    (0..vale_terrain::FACES * side * side)
+        .map(|i| {
+            map.tile(i)
+                .map_or_else(|| vec![map.base(); len], <[u16]>::to_vec)
+        })
+        .collect()
+}
+
+/// The tiles of `now` that differ from `want`, as keys.
+fn differing_tiles(
+    map: &vale_terrain::Heightmap,
+    now: &[Vec<u16>],
+    want: &[Vec<u16>],
+) -> Vec<(usize, usize, usize)> {
+    (0..now.len())
+        .filter(|&i| now[i] != want[i])
+        .map(|i| map.tile_key(i))
+        .collect()
+}
+
+/// The heightmap of the globe equals `want`, and the project file holds
+/// the same tiles.
+fn assert_tiles(h: &Harness<'static, AppState>, want: &[Vec<u16>], what: &str) {
+    let state = h.state();
+    let map = &state.globe.map;
+    let wrong = differing_tiles(map, &tile_levels(map), want);
+    assert!(wrong.is_empty(), "{what}: tiles {wrong:?} differ");
+    let session = state.session.as_ref().unwrap();
+    session.wait_for_save();
+    let file = session.load_map(&state.doc.project.rasters()[0]).unwrap();
+    let wrong = differing_tiles(map, &tile_levels(&file), want);
+    assert!(
+        wrong.is_empty(),
+        "{what}: tiles {wrong:?} of the file differ"
+    );
+}
+
+/// The globe on the screen equals the globe after a new upload of the
+/// heightmap.
+fn assert_canvas_matches_map(h: &mut Harness<'static, AppState>, what: &str) {
+    settle_canvas(h);
+    let shown = lines::canvas_image(h);
+    h.state_mut().globe.map.mark_reset();
+    settle_canvas(h);
+    let fresh = lines::canvas_image(h);
+    let wrong = shown
+        .pixels()
+        .zip(fresh.pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(wrong, 0, "{what}: {wrong} pixels differ from a new upload");
+}
+
+/// A stroke of `mode` along an arc from `lon0`, across many tiles.
+fn stroke_across_tiles(h: &mut Harness<'static, AppState>, mode: Mode, lon0: f64) {
+    h.state_mut().globe.brush.mode = mode;
+    h.run_steps(2);
+    let world_km = h.state().globe.world_km;
+    h.state_mut().globe.pen_down();
+    for i in 0..=40 {
+        let t = f64::from(i) / 40.0;
+        let (lon, lat) = (lon0 + 30.0 * t, 10.0 * (std::f64::consts::PI * t).sin());
+        let sample = vale_app::globe::brush::Sample {
+            dir: Some(lonlat_to_dir(lon, lat)),
+            flow: 0.5,
+            radius: 250.0 / world_km,
+        };
+        h.state_mut()
+            .globe
+            .pen_sample(sample, std::time::Instant::now());
+        h.step();
+    }
+    h.state_mut().globe.pen_up();
+    settle(h);
+    h.state_mut().save_tick(false, std::time::Instant::now());
+    h.state().session.as_ref().unwrap().wait_for_save();
+    h.run_steps(2);
+}
+
+/// An undo, or with `redo` a redo, of the project file.
+fn file_step(h: &mut Harness<'static, AppState>, redo: bool) {
+    if redo {
+        h.state_mut().redo();
+    } else {
+        h.state_mut().undo();
+    }
+    for _ in 0..50 {
+        h.state_mut().save_tick(false, std::time::Instant::now());
+        h.step();
+        if !h.state().stepping() && !h.state().globe.busy() {
+            break;
+        }
+    }
+    h.run_steps(3);
+}
+
+/// The readback at the end of a stroke brings back each tile of its
+/// rectangle, so the strokes, their undo, and their redo keep the heights,
+/// in the heightmap, in the project file, and on the globe.
+#[test]
+#[ignore = "gpu"]
+fn strokes_across_tiles_keep_their_heights_through_undo_and_redo() {
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state();
+    state.session = Some(Session::open(&dir.path().join("project.gpkg"), &mut state.doc).unwrap());
+    let spec = RasterSpec {
+        name: "Height".to_string(),
+        unit: vale_store::HEIGHT_UNIT.to_string(),
+        min: -6000.0,
+        max: 6000.0,
+        face_size: 2048,
+    };
+    let id = state.add_raster(spec).unwrap();
+    state.select(Some(LayerRef::Raster(id)));
+    state.save_waiting().unwrap();
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state, (1400.0, 1000.0), 1.0, setup);
+    h.set_render_every_step(true);
+    load(&mut h);
+    h.state_mut().globe.tool = Tool::Brush;
+    h.state_mut().globe.set_zoom(2.0);
+    h.state_mut().globe.view.rot = GlobeView::centered(0.0, 0.0).rot;
+
+    let before = tile_levels(&h.state().globe.map);
+    stroke_across_tiles(&mut h, Mode::Raise, -20.0);
+    let first = tile_levels(&h.state().globe.map);
+    assert_ne!(first, before, "the stroke changes the heightmap");
+    assert_tiles(&h, &first, "after the first stroke");
+    stroke_across_tiles(&mut h, Mode::Erode, -5.0);
+    let second = tile_levels(&h.state().globe.map);
+    assert_tiles(&h, &second, "after the second stroke");
+
+    file_step(&mut h, false);
+    assert_tiles(&h, &first, "after an undo");
+    assert_canvas_matches_map(&mut h, "after an undo");
+    file_step(&mut h, false);
+    assert_tiles(&h, &before, "after two undos");
+    file_step(&mut h, true);
+    assert_tiles(&h, &first, "after a redo");
+    file_step(&mut h, true);
+    assert_tiles(&h, &second, "after two redos");
+    assert_canvas_matches_map(&mut h, "after two redos");
+}
