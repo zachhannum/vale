@@ -165,12 +165,20 @@ jobs:
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
           mkdir -p target/emulator
           "$sdk/sdkmanager" --install emulator platform-tools "$image" > /dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$sdk/avdmanager" create avd -n tablet -k "$image" -d pixel_tablet
+          ls "$ANDROID_AVD_HOME"
           "$ANDROID_HOME/emulator/emulator" -avd tablet -no-window -gpu swiftshader_indirect \
             -no-snapshot -noaudio -no-boot-anim > target/emulator/emulator.log 2>&1 &
+          emulator=$!
           adb="$ANDROID_HOME/platform-tools/adb"
-          timeout 600 "$adb" wait-for-device
-          timeout 600 sh -c "until [ \"\$('$adb' shell getprop sys.boot_completed | tr -d '\r')\" = 1 ]; do sleep 5; done"
+          for i in $(seq 120); do
+            kill -0 "$emulator" 2> /dev/null || { cat target/emulator/emulator.log; exit 1; }
+            [ "$("$adb" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ] && break
+            sleep 5
+          done
+          [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = 1 ] || { tail -n 50 target/emulator/emulator.log; exit 1; }
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
       - name: Start the app
