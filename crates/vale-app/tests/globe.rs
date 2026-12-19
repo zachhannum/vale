@@ -13523,3 +13523,58 @@ fn strokes_across_tiles_keep_their_heights_through_undo_and_redo() {
     assert_tiles(&h, &second, "after two redos");
     assert_canvas_matches_map(&mut h, "after two redos");
 }
+
+/// Makes sure that the coarse levels of the smooth field keep the mean of
+/// the ground. A tail of texels one level above sea level, with less than
+/// half of the texels raised, is sea at each level. A far zoom reads the
+/// coarse levels. `VALE_SCREENSHOTS` saves the far and the near view.
+#[test]
+#[ignore = "gpu"]
+fn a_far_zoom_keeps_a_sparse_tail_of_raised_texels_below_the_coast() {
+    let _gpu = one_gpu_test();
+    let mut h = gpu_harness_of(render_state(), 1.0, 4096);
+    show_as(h.state_mut(), RasterDisplay::Bands);
+    hide_rivers(h.state_mut());
+    h.state_mut().globe.preview.graticule = false;
+    let elevation = Elevation::default();
+    let sea = elevation.level(0.0);
+    let land = h
+        .state()
+        .globe
+        .map
+        .bands
+        .color_at(elevation.meters(sea + 1));
+    let map = &mut h.state_mut().globe.map;
+    let n = map.face_size();
+    let middle = lonlat_to_dir(4.0, 0.0);
+    for face in 0..6 {
+        for y in 0..n {
+            for x in 0..n {
+                let a = angle(map.texel_dir(face, x, y), middle).to_degrees() / 12.0;
+                // Up to 35 % of the texels one level above sea level.
+                let p = 0.35 * (-a * a).exp();
+                let mut z = ((face * n + y) * n + x) as u64;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+                let r = ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64;
+                map.set(face, x, y, sea + u16::from(r < p));
+            }
+        }
+    }
+    for zoom in [1.0, 16.0] {
+        let globe = &mut h.state_mut().globe;
+        globe.view = GlobeView::centered(4.0, 0.0);
+        globe.view.zoom = zoom;
+        load(&mut h);
+        screenshot::save(&mut h, &format!("sparse-tail-zoom-{zoom}"));
+    }
+    let globe = &mut h.state_mut().globe;
+    globe.view.zoom = 1.0;
+    load(&mut h);
+    let img = canvas_image(&mut h);
+    let raised = img
+        .pixels()
+        .filter(|p| close([p[0], p[1], p[2]], land))
+        .count();
+    assert!(raised < 20, "{raised} pixels of land");
+}

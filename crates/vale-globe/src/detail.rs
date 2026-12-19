@@ -22,7 +22,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use vale_sphere::{Point, Projection, ProjectionSpec};
 use vale_store::RasterId;
 use vale_terrain::{
-    FACES, Heightmap, TILE_SIZE, TexelRect, face_dir, face_of, level_size, max_level, unwarp, warp,
+    FACES, Heightmap, TILE_SIZE, TexelRect, block_mean, face_dir, face_of, level_size, max_level,
+    unwarp, warp,
 };
 
 use crate::frame::{FrameDraw, FramePlace};
@@ -163,8 +164,7 @@ fn next_rect(rect: TexelRect, face_size: u32) -> TexelRect {
 }
 
 /// The texels of the next level under the texels of a rectangle of a
-/// level. Each is the rounded mean of 2 by 2 texels, as in
-/// `smooth::next_level`.
+/// level. Each is the mean of 2 by 2 texels, as in `smooth::next_level`.
 fn next_block(data: &[u16], rect: TexelRect, face_size: u32) -> (TexelRect, Vec<u16>) {
     let next = next_rect(rect, face_size);
     let width = rect.x1 - rect.x0;
@@ -176,7 +176,7 @@ fn next_block(data: &[u16], rect: TexelRect, face_size: u32) -> (TexelRect, Vec<
                 let (sx, sy) = (2 * x + bx - rect.x0, 2 * y + by - rect.y0);
                 sum += u32::from(data[sy * width + sx]);
             }
-            out.push(((sum + 2) / 4) as u16);
+            out.push(block_mean(sum, 4, x, y));
         }
     }
     (next, out)
