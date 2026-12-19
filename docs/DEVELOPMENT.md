@@ -51,6 +51,9 @@ cargo run --release -p vale-app -- --project path/to/world.gpkg --export-heightm
 | `--ramp-editor` | Open the editor of a new ramp. With `--layout pad`, it opens on the page of the color ramps of the active raster layer |
 | `--import-ramp <FILE>` | Add the blocks of color of this legend image to the color ramps, and give the selected raster layer one band for each block |
 | `--import-heightmap <FILE>` | Import this equirectangular PNG or TIFF heightmap into the globe |
+| `--fit` | With `--screenshot`, leave the fit of `--import-heightmap` open |
+| `--fit-points <BLACK,SEA,WHITE>` | With `--fit`, put the black point, sea level, and the white point at these greys, in percent |
+| `--fit-form` | With `--screenshot`, show the form of a new height layer with the image of `--import-heightmap`, before the fit |
 | `--export-heightmap <FILE>` | Export the first height layer of the project file of `--project` to this file, and exit. The extension picks the format: `.tif` or `.tiff` for a GeoTIFF, `.png` for a grayscale PNG, and `.r16` or `.raw` for raw 16-bit levels |
 | `--export-bits <BITS>` | With `--export-heightmap`, the bits of a sample: `8` for a PNG, `16`, or `32` for a GeoTIFF of values. The default is `16` |
 | `--export-size <WxH>` | With `--export-heightmap`, the width and the height of the image, for example `2000x1000` |

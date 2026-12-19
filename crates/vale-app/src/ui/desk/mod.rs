@@ -164,6 +164,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     modes::draw(&ctx, state, &rects);
     view_control::popover(&ctx, state, &rects);
     menu::draw(&ctx, state, &rects);
+    crate::ui::pad::height_fit::desk(&ctx, state, &rects);
     sheets::draw(&ctx, state, &rects);
     docking::draw(&ctx, state, &rects);
     if let Some(rect) = canvas {

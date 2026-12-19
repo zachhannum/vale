@@ -55,6 +55,7 @@ pub mod frame_break;
 pub mod furniture;
 pub mod geometry;
 pub mod grid_labels;
+pub mod height_fit;
 pub mod height_range;
 pub mod label_text;
 pub mod labels;
@@ -431,6 +432,9 @@ pub enum Panel {
     Labels,
     /// The open page of the atlas.
     Pages,
+    /// The fit of an imported heightmap. It is open while the fit is.
+    #[value(skip)]
+    Fit,
 }
 
 impl Panel {
@@ -445,6 +449,7 @@ impl Panel {
             Panel::Projection => "pad-projection",
             Panel::Labels => "pad-labels",
             Panel::Pages => "pad-pages",
+            Panel::Fit => "pad-fit",
         }
     }
 
@@ -534,6 +539,10 @@ pub struct PadState {
     pub dock_ui: dock_ui::DockUi<Panel>,
     /// The edit of the elevation range of a height layer.
     pub range: Option<height_range::RangeEdit>,
+    /// The range on the card of the fit of a heightmap.
+    pub fit: Option<height_fit::FitDraft>,
+    /// The card of the fit of a heightmap in the last frame.
+    pub fit_card: Option<Rect>,
     /// The selection of the Atlas in the last frame.
     pub atlas_selection: Option<crate::ui::atlas::AtlasSelection>,
     /// The tab of the frame of the Atlas in the last frame.
@@ -872,7 +881,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     select::drop_focus(&ctx, state);
     state.pad.collections_rect = None;
     state.pad.collections_button = None;
+    height_fit::sync_panel(state);
     dock_ui::show(&ctx, state, &mut controls, &rects, &mut footer);
+    height_fit::pad(&ctx, state, &mut controls);
     super::new_feature::keep_in_view(&ctx, state, &rects);
     expire_notes(&ctx, state);
     let room = raster::CardRoom::pad(&rects);
@@ -2321,6 +2332,7 @@ pub fn panel_name(state: &AppState, panel: Panel) -> &'static str {
         Panel::Projection => atlas::FRAME_TABS[1],
         Panel::Labels => atlas::FRAME_TABS[3],
         Panel::Pages => panels_menu::PAGES,
+        Panel::Fit => height_fit::TITLE,
     }
 }
 
@@ -2335,6 +2347,7 @@ pub fn panel_icon(panel: Panel) -> Icon {
         Panel::Projection => Icon::Projection,
         Panel::Labels => Icon::Tag,
         Panel::Pages => Icon::Pages,
+        Panel::Fit => Icon::Raster,
     }
 }
 
@@ -2421,6 +2434,9 @@ pub struct HeadParts {
 
 /// Finds the page that a panel shows, and closes a page that is gone.
 pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
+    if panel == Panel::Fit {
+        return height_fit::head(state);
+    }
     if state.pad.workspace == Workspace::Atlas
         && let Some(head) = atlas::head(state, panel)
     {
@@ -4766,7 +4782,7 @@ pub const NOTE_TIME: f64 = 6.0;
 /// for the raster layer `layer` of the panel. A note with no warning goes
 /// away after `NOTE_TIME`. `expire_notes` removes a note after its panel
 /// closes.
-fn note_text(
+pub(super) fn note_text(
     ui: &mut egui::Ui,
     progress: Option<String>,
     note: &mut Option<Note>,
