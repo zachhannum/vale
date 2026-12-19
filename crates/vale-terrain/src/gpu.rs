@@ -2698,6 +2698,12 @@ impl GpuHeightmap {
     }
 }
 
+/// The alignment of the start of each part in the buffer of a readback. DX12
+/// copies a part with an offset that is not a multiple of 512 through a
+/// buffer of its own, and that copy writes over the texels of the parts
+/// beside it.
+const PART_ALIGN: usize = 512;
+
 /// Adds a copy of a rectangle of the tiles of `pool` to `enc`, for a read on
 /// the CPU.
 pub(crate) fn read_rect(
@@ -2707,52 +2713,67 @@ pub(crate) fn read_rect(
     face: u32,
     rect: TexelRect,
 ) -> Readback {
-    let (width, height) = (rect.x1 - rect.x0, rect.y1 - rect.y0);
-    let row_bytes = (width * 2).next_multiple_of(ROW_ALIGN);
+    let mut parts = Vec::new();
+    let mut size = 0;
+    for (tx, ty, part) in pool.tiles_in(0, rect) {
+        if let Some(slot) = pool.slot(0, face as usize, tx, ty) {
+            let row_bytes = ((part.x1 - part.x0) * 2).next_multiple_of(ROW_ALIGN);
+            let offset = size;
+            size = (offset + row_bytes * (part.y1 - part.y0)).next_multiple_of(PART_ALIGN);
+            parts.push((
+                slot,
+                Part {
+                    rect: part,
+                    offset,
+                    row_bytes,
+                },
+            ));
+        }
+    }
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("heightmap readback"),
-        size: (row_bytes * height) as u64,
+        size: size.max(PART_ALIGN) as u64,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let mut holes = Vec::new();
-    for (tx, ty, part) in pool.tiles_in(0, rect) {
-        let Some(slot) = pool.slot(0, face as usize, tx, ty) else {
-            holes.push(part);
-            continue;
-        };
-        let offset = (part.y0 - rect.y0) * row_bytes + (part.x0 - rect.x0) * 2;
+    for (slot, part) in &parts {
         enc.copy_texture_to_buffer(
-            pool.texels(slot, part.x0, part.y0),
+            pool.texels(*slot, part.rect.x0, part.rect.y0),
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
-                    offset: offset as u64,
-                    bytes_per_row: Some(row_bytes as u32),
+                    offset: part.offset as u64,
+                    bytes_per_row: Some(part.row_bytes as u32),
                     rows_per_image: None,
                 },
             },
-            extent(part),
+            extent(part.rect),
         );
     }
     Readback {
         buffer,
         rect,
-        row_bytes,
         base: pool.base(),
-        holes,
+        parts: parts.into_iter().map(|(_, part)| part).collect(),
     }
+}
+
+/// A rectangle of texels in the buffer of a readback, row by row from
+/// `offset`, with rows of `row_bytes`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Part {
+    rect: TexelRect,
+    offset: usize,
+    row_bytes: usize,
 }
 
 /// Texels on their way from the GPU.
 pub struct Readback {
     buffer: wgpu::Buffer,
     rect: TexelRect,
-    row_bytes: usize,
+    /// The level of each texel of `rect` in no part.
     base: u16,
-    /// The parts of the rectangle in tiles that have no memory. The buffer
-    /// holds no level for them.
-    holes: Vec<TexelRect>,
+    parts: Vec<Part>,
 }
 
 impl Readback {
@@ -2762,9 +2783,12 @@ impl Readback {
         Readback {
             buffer,
             rect,
-            row_bytes,
             base: 0,
-            holes: Vec::new(),
+            parts: vec![Part {
+                rect,
+                offset: 0,
+                row_bytes,
+            }],
         }
     }
 
@@ -2775,11 +2799,9 @@ impl Readback {
         let Readback {
             buffer,
             rect,
-            row_bytes,
             base,
-            holes,
+            parts,
         } = self;
-        let width = rect.x1 - rect.x0;
         let mapped = buffer.clone();
         buffer.map_async(wgpu::MapMode::Read, .., move |result| {
             if result.is_err() {
@@ -2788,20 +2810,93 @@ impl Readback {
             let Ok(bytes) = mapped.get_mapped_range(..) else {
                 return;
             };
-            let mut levels: Vec<u16> = bytes
-                .chunks(row_bytes)
-                .flat_map(|row| row[..width * 2].as_chunks::<2>().0)
-                .map(|pair| u16::from_le_bytes(*pair))
-                .collect();
+            let levels = assemble(rect, base, &parts, &bytes);
             drop(bytes);
             mapped.unmap();
-            for hole in holes {
-                for y in hole.y0..hole.y1 {
-                    let row = (y - rect.y0) * width;
-                    levels[row + hole.x0 - rect.x0..row + hole.x1 - rect.x0].fill(base);
-                }
-            }
             done(levels);
         });
+    }
+}
+
+/// The levels of `rect` row by row, from the parts in `bytes`, and `base`
+/// outside the parts.
+fn assemble(rect: TexelRect, base: u16, parts: &[Part], bytes: &[u8]) -> Vec<u16> {
+    let width = rect.x1 - rect.x0;
+    let mut levels = vec![base; width * (rect.y1 - rect.y0)];
+    for part in parts {
+        let part_width = part.rect.x1 - part.rect.x0;
+        for y in part.rect.y0..part.rect.y1 {
+            let from = part.offset + (y - part.rect.y0) * part.row_bytes;
+            let row = &bytes[from..from + part_width * 2];
+            let to = (y - rect.y0) * width + part.rect.x0 - rect.x0;
+            let pairs = row.as_chunks::<2>().0;
+            for (level, pair) in levels[to..to + part_width].iter_mut().zip(pairs) {
+                *level = u16::from_le_bytes(*pair);
+            }
+        }
+    }
+    levels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bytes of a part at `offset`, with the level of each texel from
+    /// `code`, and 0xffff in the padding of each row.
+    fn put(bytes: &mut Vec<u8>, part: &Part, code: impl Fn(usize, usize) -> u16) {
+        let rows = part.rect.y1 - part.rect.y0;
+        bytes.resize(part.offset + part.row_bytes * rows, 0xff);
+        for y in part.rect.y0..part.rect.y1 {
+            for x in part.rect.x0..part.rect.x1 {
+                let at = part.offset + (y - part.rect.y0) * part.row_bytes + (x - part.rect.x0) * 2;
+                bytes[at..at + 2].copy_from_slice(&code(x, y).to_le_bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn assemble_puts_each_part_in_its_place_and_base_in_the_holes() {
+        let rect = TexelRect {
+            x0: 3,
+            y0: 5,
+            x1: 13,
+            y1: 9,
+        };
+        let code = |x: usize, y: usize| (y * 100 + x) as u16;
+        let left = Part {
+            rect: TexelRect {
+                x0: 3,
+                y0: 5,
+                x1: 8,
+                y1: 9,
+            },
+            offset: 0,
+            row_bytes: ROW_ALIGN,
+        };
+        let right = Part {
+            rect: TexelRect {
+                x0: 8,
+                y0: 5,
+                x1: 13,
+                y1: 7,
+            },
+            offset: PART_ALIGN * 3,
+            row_bytes: ROW_ALIGN,
+        };
+        let mut bytes = Vec::new();
+        put(&mut bytes, &left, code);
+        put(&mut bytes, &right, code);
+        let levels = assemble(rect, 7, &[left, right], &bytes);
+        for y in rect.y0..rect.y1 {
+            for x in rect.x0..rect.x1 {
+                let want = if x >= 8 && y >= 7 { 7 } else { code(x, y) };
+                assert_eq!(
+                    levels[(y - rect.y0) * 10 + x - rect.x0],
+                    want,
+                    "x {x} y {y}"
+                );
+            }
+        }
     }
 }

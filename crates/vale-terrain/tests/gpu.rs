@@ -50,7 +50,11 @@ struct Gpu {
 fn gpu() -> &'static Gpu {
     static GPU: OnceLock<Gpu> = OnceLock::new();
     GPU.get_or_init(|| {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if let Some(backends) = wgpu::Backends::from_env() {
+            descriptor.backends = backends;
+        }
+        let instance = wgpu::Instance::new(descriptor);
         let request = |force_fallback_adapter| {
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 force_fallback_adapter,
@@ -281,6 +285,59 @@ fn stamp(center: V3, radius: f64, hardness: f64, mode: Mode) -> Stamp {
         invert: false,
         inlet: vale_terrain::Inlet::default(),
         limits: Limits::default(),
+    }
+}
+
+/// A read of a rectangle that spans tiles and starts at no tile edge, as
+/// the read at the end of a stroke does. Each texel of each tile comes back.
+#[test]
+#[ignore = "gpu"]
+fn read_rect_across_tiles_from_any_corner() {
+    let gpu = gpu();
+    let n = 4 * TILE_SIZE;
+    let map = GpuHeightmap::new(&gpu.device, n as u32);
+    map.clear(&gpu.queue, 1234);
+    let code = |x: usize, y: usize| (y * 257 + x * 3 + 1) as u16;
+    let data: Vec<u16> = (0..n)
+        .flat_map(|y| (0..n).map(move |x| code(x, y)))
+        .collect();
+    map.upload(&gpu.queue, 2, full(n), &data);
+    let rects = [
+        TexelRect {
+            x0: 17,
+            y0: 40,
+            x1: 3 * TILE_SIZE + 9,
+            y1: 2 * TILE_SIZE + 77,
+        },
+        TexelRect {
+            x0: TILE_SIZE - 1,
+            y0: 1,
+            x1: 4 * TILE_SIZE,
+            y1: 3 * TILE_SIZE + 1,
+        },
+        TexelRect {
+            x0: 101,
+            y0: TILE_SIZE + 33,
+            x1: 2 * TILE_SIZE + 1,
+            y1: 4 * TILE_SIZE,
+        },
+    ];
+    for rect in rects {
+        let read = &gpu.read(&map, rect)[2];
+        let width = rect.x1 - rect.x0;
+        let wrong: Vec<_> = read
+            .iter()
+            .enumerate()
+            .map(|(i, &level)| (rect.x0 + i % width, rect.y0 + i / width, level))
+            .filter(|&(x, y, level)| level != code(x, y))
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "{rect:?}: {} of {} texels are wrong, the first at {:?}",
+            wrong.len(),
+            read.len(),
+            &wrong[..wrong.len().min(4)],
+        );
     }
 }
 
