@@ -1005,6 +1005,143 @@ fn the_brush_cells_are_on_for_a_selected_raster_layer_only() {
     assert_eq!(h.state().globe.brush.mode, Mode::Warp);
 }
 
+/// Taps the off cell `name`, and returns the reason that it shows.
+fn why_off(h: &mut Pad, name: &str) -> String {
+    assert!(disabled(h, name), "{name} is on");
+    assert!(control(h, name).is_none(), "{name} takes a tap");
+    let at = h.get_by_label(name).rect().center();
+    finger_tap(h, at);
+    let card = h.state().pad.flyouts.tip_rect.expect("no reason");
+    let texts = painted_texts(h).into_iter();
+    let reasons: Vec<String> = texts
+        .filter(|t| card.contains_rect(t.1))
+        .map(|t| t.0)
+        .collect();
+    assert_eq!(reasons.len(), 1, "{name}: {reasons:?}");
+    reasons[0].clone()
+}
+
+fn select_named(h: &mut Pad, name: &str) {
+    let layers = h.state().doc.project.layers();
+    let layer = layers.iter().find(|l| l.name == name).unwrap();
+    let layer = match layer.kind {
+        LayerKind::Raster(id) => LayerRef::Raster(id),
+        LayerKind::Vector(_) => LayerRef::Vector(layer.id),
+        LayerKind::Image(id) => LayerRef::Image(id),
+    };
+    h.state_mut().select(Some(layer));
+    h.run_steps(2);
+}
+
+fn rain() -> vale_app::ui::RasterSpec {
+    vale_app::ui::RasterSpec {
+        name: "Rain".to_string(),
+        unit: "mm".to_string(),
+        min: 0.0,
+        max: 4000.0,
+        face_size: 256,
+    }
+}
+
+#[test]
+fn a_tap_on_an_off_brush_cell_says_to_select_a_layer_that_it_edits() {
+    for size in BOARDS {
+        let mut h = pad(size);
+        select_named(&mut h, "Rivers");
+        let tool = h.state().globe.tool;
+        assert_eq!(why_off(&mut h, TERRAIN), "Select a height layer");
+        assert_eq!(why_off(&mut h, SCULPT), "Select a raster layer");
+        assert_eq!(h.state().globe.tool, tool, "{size:?}");
+        assert_eq!(h.state().globe.brush.mode, Mode::Raise);
+        assert_eq!(h.state().pad.flyouts.open, None);
+    }
+}
+
+#[test]
+fn a_tap_on_an_off_brush_cell_says_to_add_a_layer_that_it_edits() {
+    let mut h = empty_pad(BOARDS[0]);
+    assert!(h.state().doc.project.rasters().is_empty());
+    assert_eq!(why_off(&mut h, SCULPT), "Add a raster layer");
+    assert_eq!(why_off(&mut h, TERRAIN), "Add a height layer");
+    h.state_mut().add_raster(rain()).unwrap();
+    h.run_steps(2);
+    assert!(control(&h, SCULPT).is_some());
+    assert_eq!(why_off(&mut h, TERRAIN), "Add a height layer");
+    h.state_mut().add_height();
+    select_named(&mut h, "Rain");
+    assert_eq!(why_off(&mut h, TERRAIN), "Select a height layer");
+}
+
+#[test]
+fn a_tap_on_an_off_cell_of_a_hidden_layer_says_to_show_it() {
+    let mut h = pad(BOARDS[0]);
+    let id = h.state().doc.project.rasters()[0].id;
+    let layer = h.state().doc.project.raster_layer(id).unwrap().id;
+    h.state_mut().set_layer_visible(layer, false);
+    h.run_steps(2);
+    assert_eq!(why_off(&mut h, SCULPT), "Show the layer");
+    assert_eq!(why_off(&mut h, TERRAIN), "Show the layer");
+
+    select_named(&mut h, "Rivers");
+    assert!(control(&h, VECTOR).is_some());
+    let rivers = h
+        .state()
+        .doc
+        .project
+        .layers()
+        .iter()
+        .find(|l| l.name == "Rivers");
+    let rivers = rivers.unwrap().id;
+    h.state_mut().set_layer_visible(rivers, false);
+    h.run_steps(2);
+    assert_eq!(why_off(&mut h, VECTOR), "Show the layer");
+}
+
+#[test]
+fn a_tap_on_an_off_cell_of_a_layer_of_no_checked_collection_says_to_check_one() {
+    let mut h = pad(BOARDS[0]);
+    let world = h.state().doc.project.world_collection();
+    assert!(h.state_mut().check_collection(world, false));
+    h.run_steps(2);
+    assert_eq!(why_off(&mut h, SCULPT), "Check a collection of the layer");
+}
+
+#[test]
+fn a_tap_on_an_off_vector_cell_says_to_select_or_add_a_vector_layer() {
+    let mut h = pad(BOARDS[0]);
+    assert_eq!(why_off(&mut h, VECTOR), "Select a vector layer");
+    let vectors: Vec<_> = (h.state().doc.project.layers().iter())
+        .filter(|l| matches!(l.kind, LayerKind::Vector(_)))
+        .map(|l| l.id)
+        .collect();
+    assert!(!vectors.is_empty());
+    for id in vectors {
+        assert!(h.state_mut().remove_layer(id));
+    }
+    h.run_steps(2);
+    assert_eq!(why_off(&mut h, VECTOR), "Add a vector layer");
+}
+
+#[test]
+fn the_reason_of_an_off_cell_goes_after_its_time_and_at_a_tap_elsewhere() {
+    let mut h = pad(BOARDS[0]);
+    select_named(&mut h, "Rivers");
+    let reason = why_off(&mut h, TERRAIN);
+    let shows = |h: &Pad| {
+        let shown = painted_texts(h).iter().any(|t| t.0 == reason);
+        assert_eq!(shown, h.state().pad.flyouts.tip_rect.is_some());
+        shown
+    };
+    let steps = (vale_app::ui::pad::flyout::WHY_TIME * 4.0) as usize + 1;
+    h.run_steps(steps);
+    assert!(!shows(&h));
+
+    assert_eq!(why_off(&mut h, TERRAIN), reason);
+    let elsewhere = h.state().globe.rect.center();
+    finger_tap(&mut h, elsewhere);
+    assert!(!shows(&h));
+}
+
 /// Opens the form of a new raster layer from the Layers panel.
 fn open_raster_form(h: &mut Pad) {
     if control(h, "Back to Layers").is_some() {

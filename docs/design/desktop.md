@@ -18,6 +18,7 @@ The rail works as the tool column of the iPad. From the top, it holds the tool c
 - The brush cell opens the mode list, with recent modes, a search field, and the groups Sculpt, Land, and Sea floor.
 - The panel of a tool holds all of its settings, and a pin on a slider puts it on the rail.
 - "Brush settings" and B open the Tool panel. Measure of the Atlas workspace has a Tool panel too.
+- A click on a disabled cell of the rail or on a disabled mode of the mode list shows the reason in a tooltip, as on the iPad.
 - A cell that opens a list opens it beside the rail, for example "Merge…", Selectable, and the polygon mode. The card of a held stroke is at the bottom of the canvas.
 - A right click on Snap opens the Snap panel beside the Tool panel.
 - "Toolbox" in the Tools menu opens the Toolbox panel beside Layers.

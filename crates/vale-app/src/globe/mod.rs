@@ -2979,6 +2979,12 @@ impl Globe {
         }
     }
 
+    /// Sets the largest face that the device can show, as `attach` does.
+    #[doc(hidden)]
+    pub fn limit_face_size(&mut self, limit: usize) {
+        self.max_face_size = limit;
+    }
+
     /// Connects the globe to the renderer of the UI. A face is not larger
     /// than the largest texture of the device.
     pub fn attach(&mut self, render_state: &egui_wgpu::RenderState) {

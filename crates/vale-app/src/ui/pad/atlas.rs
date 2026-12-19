@@ -742,7 +742,7 @@ pub(crate) fn tool_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut
     ] {
         let active = state.atlas.tool == tool;
         let flyouts = &mut state.pad.flyouts;
-        if super::flyout::tool(ui, controls, flyouts, None, name, label, icon, active, true) {
+        if super::flyout::tool(ui, controls, flyouts, None, name, label, icon, active, None) {
             state.atlas.tool = tool;
         }
     }
@@ -764,7 +764,7 @@ fn frame_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) 
         label,
         Icon::Frame,
         active,
-        true,
+        None,
     ) {
         if active {
             flyouts.toggle(Flyout::Frame);
@@ -810,7 +810,7 @@ fn furniture_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contro
         face.name(),
         kind_icon(face),
         active,
-        true,
+        None,
     ) {
         if active {
             flyouts.toggle(Flyout::Furniture);
