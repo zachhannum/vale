@@ -1418,6 +1418,10 @@ impl Mountains {
         let under = self.ground.rough_at(x, y);
         let setting = self.area.height_m;
         let top = relief_of(setting, self.elevation.max, under);
+        // Ground at the top of the range has no room for relief.
+        if top <= 0.0 {
+            return old_m;
+        }
         // A narrow area has short rivers and too little relief of its own,
         // so its relief rises to the relief of its massifs, and a wide area
         // with too much relief comes down to them.
@@ -1888,5 +1892,20 @@ mod tests {
         let (most, at_top) = highest(200.0, 3000.0, 7000.0);
         assert!(most < 3000.0, "{most}");
         assert_eq!(at_top, 0);
+    }
+
+    #[test]
+    fn the_mountains_keep_ground_at_the_top_of_the_range() {
+        let mut map = Heightmap::new(512, u16::MAX);
+        let mountains = Mountains::new(area(5), &map);
+        map.begin_stroke();
+        map.mountains(&mountains);
+        map.end_stroke();
+        let n = map.face_size() as i64;
+        let low = (0..FACES)
+            .flat_map(|f| (0..n * n).map(move |k| (f, k % n, k / n)))
+            .map(|(f, x, y)| map.get(f, x, y))
+            .min();
+        assert_eq!(low, Some(u16::MAX));
     }
 }
