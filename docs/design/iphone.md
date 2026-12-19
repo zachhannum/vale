@@ -5,7 +5,7 @@ The iPhone layout is the compact layout of the iPad, below 600 points wide, with
 - In portrait, the tool column is the card of the tools at the bottom.
 - "Paint with finger" is on at first. On a phone with Apple Pencil, such as iPhone Duo, the pen also paints, with pressure.
 - A second finger before or during a finger stroke ends it, and the two fingers turn and zoom the globe. A finger stroke has no pressure, and the Brush panel has no pressure settings.
-- The selection panel and the Attributes panel are sheets.
+- The selection panel, the Attributes panel, and the panel "Fit heightmap" are sheets.
 - The form of a new point is a card below the top row, titled "New" and the layer name, with Cancel and Add. Cancel removes the point. The globe turns so the point shows between the card and the keyboard.
 - In landscape, the width is 600 points or more, so the phone has the tool column and the dock.
 
