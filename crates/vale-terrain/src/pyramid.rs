@@ -46,10 +46,12 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(at * 2.0 - 1.0, 0.0, 1.0);
 }
 
-// The rounded mean of the 2 by 2 block of the level before, on the face.
+// The mean of the 2 by 2 block of the level before, on the face, rounded
+// as `block_mean` of `smooth.rs` rounds it.
 @fragment
 fn fs_main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<u32> {
-    let p = vec2<i32>(at.xy) * 2;
+    let texel = vec2<i32>(at.xy);
+    let p = texel * 2;
     let size = i32(build.size);
     var sum = 0u;
     var count = 0u;
@@ -60,7 +62,10 @@ fn fs_main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<u32> {
             count += 1u;
         }
     }
-    return vec4<u32>((sum + count / 2u) / count, 0u, 0u, 0u);
+    let rest = sum % count;
+    let odd = u32(texel.x + texel.y) & 1u;
+    let up = 2u * rest > count || (2u * rest == count && odd == 1u);
+    return vec4<u32>(sum / count + u32(up), 0u, 0u, 0u);
 }
 ";
 

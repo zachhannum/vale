@@ -1,8 +1,8 @@
 //! The smooth display of a raster layer: a pyramid of coarser copies of the
 //! map, and the blend of two of them at a fractional level.
 //!
-//! Level 0 is the map. Each texel of level `k` is the rounded mean of a 2 by
-//! 2 block of level `k - 1`. A level halves the face size and rounds down, as
+//! Level 0 is the map. Each texel of level `k` is the mean of a 2 by 2 block
+//! of level `k - 1`, as `block_mean` rounds it. A level halves the face size and rounds down, as
 //! the mip levels of a texture do. `field.wgsl` reads the same values on the
 //! GPU. The value at a place is the uniform cubic B-spline of the 4 by 4
 //! texels around it.
@@ -51,6 +51,18 @@ pub fn pyramid_bytes(face_size: u32) -> u64 {
         * (FACES * size_of::<u16>()) as u64
 }
 
+/// The mean of `count` texels with the sum `sum`, rounded to the nearest
+/// level, for the texel `x`, `y` of the next level. A mean halfway between
+/// two levels goes up on the texels where `x + y` is odd and down on the
+/// others. Each level rounds the levels of the level before, so a rule that
+/// always goes up would raise the coarse levels by a part of a level for
+/// each level.
+pub fn block_mean(sum: u32, count: u32, x: usize, y: usize) -> u16 {
+    let (low, rest) = (sum / count, sum % count);
+    let up = 2 * rest > count || (2 * rest == count && (x + y) % 2 == 1);
+    (low + u32::from(up)) as u16
+}
+
 /// The texels of the next level of one face of `size` texels. A block that
 /// goes past the face takes the mean of its texels on the face.
 pub fn next_level(face: &[u16], size: usize) -> Vec<u16> {
@@ -66,7 +78,7 @@ pub fn next_level(face: &[u16], size: usize) -> Vec<u16> {
                     count += 1;
                 }
             }
-            out.push(((sum + count / 2) / count) as u16);
+            out.push(block_mean(sum, count, x, y));
         }
     }
     out
@@ -490,7 +502,9 @@ impl LocalPyramid {
         let mut data = Vec::new();
         self.map.read_reduced(face, rect, self.factor, &mut data);
         let (mut w, mut h) = (rect.x1 - rect.x0, rect.y1 - rect.y0);
-        for _ in 0..level {
+        for k in 1..=level {
+            // The first texel of the block at level `k`.
+            let (gx, gy) = (x0 << (level - k), y0 << (level - k));
             let mut next = Vec::with_capacity(w * h / 4);
             for y in (0..h).step_by(2) {
                 for x in (0..w).step_by(2) {
@@ -498,7 +512,7 @@ impl LocalPyramid {
                         + u32::from(data[y * w + x + 1])
                         + u32::from(data[(y + 1) * w + x])
                         + u32::from(data[(y + 1) * w + x + 1]);
-                    next.push(((sum + 2) / 4) as u16);
+                    next.push(block_mean(sum, 4, gx + x / 2, gy + y / 2));
                 }
             }
             (data, w, h) = (next, w / 2, h / 2);
@@ -618,7 +632,7 @@ mod tests {
                             .iter()
                             .map(|&(bx, by)| u32::from(p.get(k - 1, face, 2 * x + bx, 2 * y + by)))
                             .sum();
-                        assert_eq!(u32::from(p.get(k, face, x, y)), (sum + 2) / 4);
+                        assert_eq!(p.get(k, face, x, y), block_mean(sum, 4, x, y));
                     }
                 }
             }
