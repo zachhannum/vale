@@ -31,8 +31,8 @@ use vale_app::ui::pad::{
     ADD_HEIGHT, ADD_LAYER, CLEAR_PATH, DESELECT, EXPORT_LAYER, GRATICULE, IMPORT_HEIGHTMAP,
     ISLAND_FIDELITY, LAYER_NAME, LINE, LayerRef, MEASURE, MOUNTAINS_BASINS, MOUNTAINS_PLATEAU,
     MOUNTAINS_VALLEYS, MOUNTAINS_VARIANCE, ModeGroup, NEW_GEOJSON, NEW_HEIGHTMAP, NEW_IMAGE,
-    NEW_RASTER, NO_RASTER, OPACITY, PANELS, POLYGON, PROJECTION, Page, Panel, RECENTER, RESET,
-    SCULPT, SMOOTHING, SNAP, SNAP_DISTANCE, SNAPPING, TERRAIN, TERRAIN_BALANCE, TERRAIN_FIT,
+    NEW_RASTER, OPACITY, PANELS, POLYGON, PROJECTION, Page, Panel, RECENTER, RESET, SCULPT,
+    SMOOTHING, SNAP, SNAP_DISTANCE, SNAPPING, TERRAIN, TERRAIN_BALANCE, TERRAIN_FIT,
     TERRAIN_FIT_SWITCH, TOOLBOX, VECTOR, VIEW, VIEWS, WORLD_PROPERTIES, WORLDS, WORLDS_ROW,
     brush_size_text, collection::collection_row, panels_menu, readout_line, readout_text, theme,
 };
@@ -26732,7 +26732,9 @@ fn a_new_world_opens_the_layers_panel_with_its_empty_state() {
         h.state_mut().run_action(Action::NewWorld(World::default()));
         h.run_steps(3);
         assert!(h.state().pad.shows(Panel::Layers), "{size:?}");
-        assert!(h.query_by_label(NO_RASTER).is_some(), "{size:?}");
+        assert!(h.state().doc.project.layers().is_empty());
+        assert!(control(&h, ADD_HEIGHT).is_some(), "{size:?}");
+        screenshot::save(&mut h, &format!("pad-new-world-{}", size.0));
 
         tap(&mut h, ADD_HEIGHT);
         let form = h.state().raster_form.as_ref().expect("no raster form");

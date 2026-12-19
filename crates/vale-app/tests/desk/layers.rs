@@ -10,7 +10,7 @@ use vale_app::ui::pad::list::DESELECT_ALL;
 use vale_app::ui::pad::manage::MANAGE_COLLECTIONS;
 use vale_app::ui::pad::{
     ADD_HEIGHT, ADD_LAYER, DELETE_LAYERS, LAYER_NAME, LayerRef, NEW_GEOJSON, NEW_HEIGHTMAP,
-    NEW_IMAGE, NEW_RASTER, NO_RASTER, Page,
+    NEW_IMAGE, NEW_RASTER, Page,
 };
 use vale_app::ui::select::{FOCUS_NEW, NO_SELECTION};
 use vale_app::ui::{Action, raster_form};
@@ -420,7 +420,8 @@ fn a_new_world_opens_the_layers_panel_with_its_empty_state() {
         .run_action(Action::NewWorld(vale_store::World::default()));
     h.run_steps(3);
     assert!(docks::visible(h.state(), PanelId::Layers));
-    assert!(painted_texts(&h).iter().any(|t| t == NO_RASTER));
+    assert!(control(&h, ADD_HEIGHT).is_some());
+    crate::screenshot::save(&mut h, "desk-new-world");
 
     click(&mut h, ADD_HEIGHT);
     let form = h.state().raster_form.as_ref().expect("no raster form");
