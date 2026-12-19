@@ -18,7 +18,7 @@ Only the active layer in the globe workspace holds all its tiles at full size. O
 
 ### New raster layer
 
-The form has the presets "Height", "Precipitation", "Temperature", "Pressure", and "Custom", and it opens on "Custom". A preset fills the name, the unit, the value range, and the face size. Only "Height" changes what the app does, because its unit is `m`. A new layer that is not a height layer starts at the lowest value of its range.
+The form has the presets "Height", "Precipitation", "Temperature", "Pressure", and "Custom", and it opens on "Height". A preset fills the name, the unit, the value range, and the face size. Only a height layer changes what the app does. A height layer has the unit `m`: the preset "Height", or another preset with the unit `m`. A new layer that is not a height layer starts at the lowest value of its range. If the form rejects a value, an error is below the field. After you add the layer, the app selects it.
 
 The source is "Empty" or "Image file", a PNG or TIFF. For an image, you set the layer values of its darkest and brightest levels, and the levels between map linearly.
 
