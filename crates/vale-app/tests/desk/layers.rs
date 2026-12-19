@@ -267,6 +267,40 @@ fn a_color_row_of_the_page_of_a_layer_opens_the_color_picker() {
 }
 
 #[test]
+fn the_form_shows_a_preview_of_a_heightmap_with_its_elevations() {
+    use vale_app::ui::pad::height_fit::extent_text;
+    let dir = tempfile::tempdir().unwrap();
+    let grey = crate::images::half_red(64, 32);
+    let png = crate::images::write_png(&dir.path().join("relief.png"), &grey);
+    let mut h = desk();
+    h.state_mut().form_face_size = Some(64);
+    click(&mut h, ADD_LAYER);
+    click_label(&mut h, NEW_HEIGHTMAP);
+    h.state_mut().actions.clear();
+    h.state_mut().run_action(Action::ImportHeightmap(png));
+    h.run_steps(2);
+    let text = |h: &Desk| {
+        let form = h.state().raster_form.as_ref().unwrap();
+        extent_text(&form.first_fit().unwrap()).unwrap()
+    };
+    assert!(h.query_by_label(raster_form::PREVIEW).is_some());
+    assert!(h.query_by_label(&text(&h)).is_some());
+    // The line follows the range.
+    let before = text(&h);
+    h.state_mut().raster_form.as_mut().unwrap().max = "3000".into();
+    h.run_steps(2);
+    assert_ne!(text(&h), before);
+    assert!(h.query_by_label(&text(&h)).is_some());
+    // An empty layer and a layer of another kind have no preview.
+    click_label(&mut h, raster_form::SOURCES[0]);
+    assert!(h.query_by_label(raster_form::PREVIEW).is_none());
+    click_label(&mut h, raster_form::SOURCES[1]);
+    assert!(h.query_by_label(raster_form::PREVIEW).is_some());
+    click_label(&mut h, raster_form::PRESETS[raster_form::CUSTOM].name);
+    assert!(h.query_by_label(raster_form::PREVIEW).is_none());
+}
+
+#[test]
 fn the_heightmap_row_opens_the_form_and_adjust_heightmap_opens_the_fit() {
     let dir = tempfile::tempdir().unwrap();
     let grey = crate::images::solid(64, 32, [100, 100, 100]);

@@ -27265,6 +27265,50 @@ fn the_fit_shows_the_elevations_of_the_image() {
 }
 
 #[test]
+fn the_form_shows_a_preview_of_a_heightmap_with_its_elevations() {
+    use vale_app::ui::pad::height_fit::{EXTENT, extent_text};
+    let path = heightmap_file("pad-preview.png", 256, 128);
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let mut h = empty_pad(size);
+        open_panel(&mut h, "Layers");
+        form_with_image(&mut h, PRESETS[raster_form::HEIGHT].name, path.clone());
+        let adjust = control(&h, raster_form::ADJUST);
+        assert!(adjust.is_some(), "{what}");
+        let text = |h: &Pad| {
+            let form = h.state().raster_form.as_ref().unwrap();
+            extent_text(&form.first_fit().unwrap()).unwrap()
+        };
+        assert!(text(&h).starts_with(EXTENT), "{what}");
+        assert!(h.query_by_label(raster_form::PREVIEW).is_some(), "{what}");
+        assert!(h.query_by_label(&text(&h)).is_some(), "{what}");
+        // The line follows the range.
+        let before = text(&h);
+        h.state_mut().raster_form.as_mut().unwrap().max = "3000".into();
+        h.run_steps(2);
+        assert_ne!(text(&h), before, "{what}");
+        assert!(h.query_by_label(&text(&h)).is_some(), "{what}");
+        // An empty layer and a layer of another kind have no preview.
+        tap(&mut h, raster_form::SOURCES[0]);
+        assert!(h.query_by_label(raster_form::PREVIEW).is_none(), "{what}");
+        tap(&mut h, raster_form::SOURCES[1]);
+        assert!(h.query_by_label(raster_form::PREVIEW).is_some(), "{what}");
+        tap(&mut h, "Custom");
+        assert!(h.query_by_label(raster_form::PREVIEW).is_none(), "{what}");
+        // During the read of the image, the space of the preview is there
+        // with no line.
+        tap(&mut h, PRESETS[raster_form::HEIGHT].name);
+        let form = h.state_mut().raster_form.as_mut().unwrap();
+        form.set_image(path.clone());
+        h.run_steps(2);
+        assert!(h.query_by_label(raster_form::PREVIEW).is_some(), "{what}");
+        assert!(h.query_by_label_contains(EXTENT).is_none(), "{what}");
+        // The rows below the preview keep their place.
+        assert_eq!(control(&h, raster_form::ADJUST), adjust, "{what}");
+    }
+}
+
+#[test]
 fn each_way_in_reaches_the_fit() {
     let back = format!("Back to {}", raster_form::TITLE);
     let path = heightmap_file("pad-way-in.png", 256, 128);
