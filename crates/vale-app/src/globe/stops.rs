@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use vale_store::{RasterId, Smoothing};
-use vale_terrain::{Bands, Heightmap, LocalPyramid, SEA_LEVEL, smoothing_level};
+use vale_terrain::{Bands, Elevation, Heightmap, LocalPyramid, smoothing_level};
 
 use super::line::simplify;
 use super::math::{V3, add, angle, cross, dot, length, normalize, scale};
@@ -30,15 +30,25 @@ const TOLERANCE: f64 = 0.1;
 /// The halvings of a step that finds no line.
 const RETRIES: usize = 4;
 
-/// The sea of a raster layer: the level of sea level and the blend depth
-/// of the smoothing, both from 0 to 1 of the range of the layer. `None`: the
-/// layer has no stop at sea level.
+/// The sea of a raster layer: the coastline and the blend depth of the
+/// smoothing, both from 0 to 1 of the range of the layer. `None`: the layer
+/// has no stop at sea level.
 pub fn sea_of(bands: &Bands, smoothing: Smoothing) -> Option<(f64, f64)> {
-    bands.sea()?;
+    let coast = bands.coast_limit()? / 65535.0;
     let range = bands.max() - bands.min();
     let depth = f64::from(smoothing.blend_depth) / range;
-    let level = f64::from(bands.level(SEA_LEVEL)) / 65535.0;
-    (range > 0.0).then_some((level, depth))
+    (range > 0.0).then_some((coast, depth))
+}
+
+/// The coastline of the range of a raster layer, from 0 to 1 of the range.
+/// The ground below it is sea. It is below 0 if the range has no sea, and
+/// above 1 if the range has no land.
+pub fn coast_of(bands: &Bands) -> f64 {
+    let range = Elevation {
+        min: bands.min(),
+        max: bands.max(),
+    };
+    range.coast() / 65535.0
 }
 
 /// The levels of the field that the display shows for a raster layer: the

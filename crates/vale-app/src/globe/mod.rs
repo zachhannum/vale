@@ -15,9 +15,9 @@ use vale_store::{
 use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
     ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, LinePlan, MarginPlan, MarginStroke, Mode,
-    PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, SEA_LEVEL, ScarpStroke,
-    SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, TrenchSide, Window, WindowHeights,
-    hotspot_windows, margin_window, max_level, reduced_cap, reduced_face_size, trench_window,
+    PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, ScarpStroke, SeamountStroke, Stamp,
+    TexelRect, Trench, TrenchLine, TrenchSide, Window, WindowHeights, hotspot_windows,
+    margin_window, max_level, reduced_cap, reduced_face_size, trench_window,
 };
 
 pub mod area;
@@ -89,7 +89,7 @@ use preview::{Preview, band_uniforms, line_uniforms};
 use rivers::{Rivers, choose_window};
 use snap::{Highlight, Run, SnapSettings, Targets, Tracer};
 use stats::Stats;
-use stops::{Lod, StopTargets, sea_of};
+use stops::{Lod, StopTargets, coast_of, sea_of};
 use stroke_test::StrokeTest;
 use view::{Camera, GlobeView};
 use zoom_test::ZoomTest;
@@ -1987,7 +1987,7 @@ struct StopKey {
     id: RasterId,
     key: MapKey,
     edits: u64,
-    levels: Vec<u16>,
+    levels: Vec<f64>,
     smoothing: Smoothing,
     sea: Option<(f64, f64)>,
 }
@@ -3233,7 +3233,7 @@ impl Globe {
                 id,
                 key,
                 edits: self.edits,
-                levels: bands.stops().iter().map(|s| bands.level(s.value)).collect(),
+                levels: (0..bands.stops().len()).map(|i| bands.limit(i)).collect(),
                 smoothing,
                 sea: sea_of(bands, smoothing),
             });
@@ -3250,7 +3250,7 @@ impl Globe {
                         true => &self.map,
                         false => self.display_map(key.id).expect("a drawn layer"),
                     };
-                    let levels = key.levels.iter().map(|&l| f64::from(l) / 65535.0);
+                    let levels = key.levels.iter().map(|&l| l / 65535.0);
                     let face_size = key.key.face_size;
                     let snapshot = map.snapshot();
                     let (smoothing, sea) = (key.smoothing, key.sea);
@@ -6072,9 +6072,7 @@ impl Globe {
         let pixels_per_point = canvas.pixels_per_point;
         let scale = point_scale(pixels_per_point, frame);
         let rivers = layer.and_then(|layer| layer.rivers);
-        let sea = layer.map_or(0.0, |layer| {
-            f32::from(layer.bands.level(SEA_LEVEL)) / 65535.0
-        });
+        let sea = layer.map_or(0.0, |layer| coast_of(layer.bands) as f32);
         let window = self.window.as_deref();
         let window = window.filter(|_| rivers.is_some() && layer.is_some_and(|l| l.window));
         let (window, cell) = match window.map(ChannelWindow::window) {
@@ -6093,11 +6091,11 @@ impl Globe {
         };
         let (bands, band_count) = match layer {
             Some(layer) => band_uniforms(layer.bands),
-            None => ([[[0.0; 4]; 3]; vale_terrain::MAX_BANDS], 0),
+            None => ([[[0.0; 4]; 3]; preview::BAND_SLOTS], 0),
         };
         let lines = match layer {
             Some(layer) if layer.lines => line_uniforms(layer.bands, scale),
-            _ => [[[0.0; 4]; 2]; vale_terrain::MAX_BANDS + 1],
+            _ => [[[0.0; 4]; 2]; preview::LINE_SLOTS],
         };
         let color = |c: eframe::egui::Color32| {
             let [r, g, b] = [c.r(), c.g(), c.b()].map(|c| f32::from(c) / 255.0);

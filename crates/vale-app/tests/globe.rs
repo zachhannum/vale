@@ -1413,9 +1413,25 @@ fn the_ramp_has_separate_colors_above_and_below_sea_level() {
         let [r, g, b] = color_at(&mut h, meters);
         assert!(r >= 98 && g <= 2 && b <= 2, "{meters}: {:?}", [r, g, b]);
     }
-    // A height at sea level is land.
+    // Ground at 0 m is sea.
     let [r, _, b] = color_at(&mut h, 0.0);
-    assert!(r >= 98 && b <= 2);
+    assert!(r <= 2 && b >= 98, "{:?}", [r, b]);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_range_from_0_m_draws_level_0_as_a_flat_sea() {
+    let _gpu = one_gpu_test();
+    let mut h = preview_harness();
+    let bands = Bands::with_range(0.0, 3000.0, true).unwrap();
+    let land = bands.bands()[0].color;
+    h.state_mut().globe.map.bands = bands;
+    h.state_mut().globe.map.fill(0);
+    let sea = middle(&mut h);
+    assert!(close(sea, vale_terrain::FLAT_SEA), "{sea:?}");
+    h.state_mut().globe.map.fill(1);
+    let ground = middle(&mut h);
+    assert!(close(ground, land), "{ground:?}");
 }
 
 #[test]
