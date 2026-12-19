@@ -3238,6 +3238,9 @@ impl AppState {
     /// project file. Returns `false` if the save failed. The world then
     /// stays open.
     pub fn save_now(&mut self) -> bool {
+        // The file never gets the raw levels of a fit, or a new layer with
+        // no heightmap.
+        self.cancel_height_fit();
         self.commit_new_feature();
         self.pass_step_selection();
         // The undo or the redo that runs ends before the save.

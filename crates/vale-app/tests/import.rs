@@ -1045,6 +1045,21 @@ fn cancel_removes_a_new_layer() {
 }
 
 #[test]
+fn a_save_that_leaves_the_world_cancels_the_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = file_state(&dir);
+    state.add_height();
+    let path = write_png("leave.png", WIDTH, HEIGHT);
+    state.import_new_height = true;
+    state.run_action(Action::ImportHeightmap(path));
+    assert!(state.height_fit.is_some());
+    assert!(state.save_now());
+    assert!(state.height_fit.is_none());
+    assert!(state.globe.fitting().is_none());
+    assert_eq!(state.doc.project.rasters().len(), 1);
+}
+
+#[test]
 #[ignore = "gpu"]
 fn the_preview_of_the_fit_draws_the_picture_of_done() {
     let _gpu = one_gpu_test();
