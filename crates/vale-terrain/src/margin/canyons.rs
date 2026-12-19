@@ -91,10 +91,12 @@ pub(super) struct Grid<'a> {
     pub shelf_m: f64,
     /// The branching of the Erode brush, from 0 to 1.
     pub branching: f64,
+    /// The elevation of the lowest level of land, in meters.
+    pub land_m: f32,
 }
 
 /// Cuts the canyons into `heights`, in meters. `amount` from 0 to 1 sets
-/// the rate. The ground above the sea level does not change.
+/// the rate. The land does not change.
 pub(super) fn carve(grid: &Grid, heights: &mut [f32], amount: f64) {
     let n = heights.len();
     let side = grid.side;
@@ -141,7 +143,7 @@ pub(super) fn carve(grid: &Grid, heights: &mut [f32], amount: f64) {
     for i in 0..n {
         heights[i] += rough[i];
     }
-    let wet = |i: usize| grid.weights[i] > 0.0 && start[i] < 0.0;
+    let wet = |i: usize| grid.weights[i] > 0.0 && start[i] < grid.land_m;
     // The water of each cell from the slope of the ground before the
     // canyons.
     let area = (grid.cell_km * grid.cell_km) as f32;

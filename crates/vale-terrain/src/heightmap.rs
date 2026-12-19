@@ -1023,13 +1023,22 @@ impl Heightmap {
         if old == elevation {
             return Some(false);
         }
+        // If the new range has sea and land, each texel stays on its side of
+        // the coast.
+        let (old_sea, new_sea) = (old.sea_level(), elevation.sea_level());
+        let sides = elevation.has_sea() && elevation.has_land();
         let table: Vec<u16> = (0..=u16::MAX)
             .map(|level| {
                 let m = old.meters(level);
-                elevation.level(match mode {
+                let new = elevation.level(match mode {
                     RangeMode::Keep => m,
                     RangeMode::Stretch => stretch(old, elevation, m),
-                })
+                });
+                match (sides, u32::from(level) < old_sea) {
+                    (false, _) => new,
+                    (true, true) => new.min((new_sea - 1) as u16),
+                    (true, false) => new.max(new_sea as u16),
+                }
             })
             .collect();
         let mut changed = false;
@@ -3826,7 +3835,7 @@ mod tests {
     #[test]
     fn carve_does_not_lower_land_below_sea_level() {
         let mut map = valley();
-        let sea = Elevation::default().level(SEA_LEVEL);
+        let sea = Elevation::default().sea_level() as u16;
         let before = face_levels(&map);
         // The river is about 1300 steps above the sea at this place. The
         // bed of the smallest channel is a quarter of the strength deep.
@@ -3848,7 +3857,7 @@ mod tests {
     #[test]
     fn carve_leaves_the_sea_and_ground_far_from_a_river() {
         let mut map = valley();
-        let sea = Elevation::default().level(SEA_LEVEL);
+        let sea = Elevation::default().sea_level() as u16;
         let before = face_levels(&map);
         // The brush covers the mouth of the river and the sea next to it.
         map.stamp(&carve(-30.0, RIVER_LAT, 0.05));
@@ -4308,7 +4317,7 @@ mod tests {
     #[test]
     fn ridge_does_not_change_the_sea_floor() {
         let mut map = valley();
-        let sea = Elevation::default().level(SEA_LEVEL);
+        let sea = Elevation::default().sea_level() as u16;
         let before = face_levels(&map);
         // The brush covers the mouth of the river and the sea next to it.
         map.stamp(&ridge(-30.0, RIVER_LAT, 0.05));
@@ -4353,7 +4362,7 @@ mod tests {
     fn ridge_without_channels_raises_the_land_as_raise_does() {
         let mut map = valley();
         map.set_channels(None);
-        let sea = Elevation::default().level(SEA_LEVEL);
+        let sea = Elevation::default().sea_level() as u16;
         let before = face_levels(&map);
         let stamp = ridge(-30.0, RIVER_LAT, 0.05);
         map.stamp(&stamp);
@@ -4500,7 +4509,7 @@ mod tests {
 
     #[test]
     fn deposit_does_not_lower_ground_and_does_not_change_the_sea_floor() {
-        let sea = Elevation::default().level(SEA_LEVEL);
+        let sea = Elevation::default().sea_level() as u16;
         // The brush covers the mouth of the river and the sea next to it.
         for (mut map, lat) in [(valley(), RIVER_LAT), (basin(), 0.0)] {
             let before = face_levels(&map);
@@ -5857,7 +5866,7 @@ mod tests {
         for (place, center) in warp_places() {
             let mut map = ground_at(n, 20.0);
             let old = f64::from(map.get(0, 0, 0));
-            let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+            let sea = f64::from(Elevation::default().sea_level());
             let stamp = coast_stamp(n, center);
             let plan = map.stamp_plan(&stamp);
             let octaves = noise_octaves(plan.stamp.scale, n);
@@ -5927,7 +5936,7 @@ mod tests {
         };
         let mut map = ground_at(n, 20.0);
         let start = f64::from(map.get(0, 0, 0));
-        let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+        let sea = f64::from(Elevation::default().sea_level());
         let plan = map.stamp_plan(&stamp);
         let octaves = noise_octaves(plan.stamp.scale, n);
         map.begin_stroke();
@@ -5981,7 +5990,7 @@ mod tests {
         let n = map.face_size();
         let plan = map.stamp_plan(stamp);
         let octaves = noise_octaves(plan.stamp.scale, n);
-        let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+        let sea = f64::from(Elevation::default().sea_level());
         let channels = map.channels().map(|c| &**c);
         let window = map.window().map(|w| &**w);
         let mut targets = Vec::new();
@@ -6032,7 +6041,7 @@ mod tests {
             let falloff = Falloff::new(0, &plan.stamp, n);
             map.stamp(&stamp);
             let after = face_levels(&map);
-            let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+            let sea = f64::from(Elevation::default().sea_level());
             let mut cut = 0;
             for (i, target) in targets {
                 let amount = falloff.texel(i % n, i / n, &map.flat).unwrap_or(0.0);
@@ -6186,7 +6195,7 @@ mod tests {
             lower: 1.0,
             ..inlet_stamp(kind, lon, 0.2)
         });
-        let sea = Elevation::default().level(SEA_LEVEL);
+        let sea = Elevation::default().sea_level() as u16;
         let high = Elevation::default().level(300.0);
         let pairs = before.iter().zip(face_levels(&map));
         let (mut flooded, mut cut) = (0, 0);
@@ -6250,7 +6259,7 @@ mod tests {
         set_block(&mut map, 0, block(16, 30, 24, 34), -10.0);
         let rects = map.fill_coast_holes();
         assert!(!rects.is_empty());
-        assert_eq!(map.get(0, 62, 62), e.level(SEA_LEVEL));
+        assert_eq!(map.get(0, 62, 62), e.sea_level() as u16);
         assert_eq!(map.get(0, 20, 32), e.level(-10.0));
         // One undo step takes back the stroke and the fill.
         assert!(map.end_stroke());
@@ -6283,8 +6292,8 @@ mod tests {
         map.set(0, 127, 40, e.level(-10.0));
         map.set(face, x, y, e.level(-10.0));
         map.fill_coast_holes();
-        assert_eq!(map.get(0, 127, 40), e.level(SEA_LEVEL));
-        assert_eq!(map.texel(face, x, y), e.level(SEA_LEVEL));
+        assert_eq!(map.get(0, 127, 40), e.sea_level() as u16);
+        assert_eq!(map.texel(face, x, y), e.sea_level() as u16);
         map.end_stroke();
 
         // New water beside water of the next face stays.
@@ -7131,7 +7140,7 @@ mod tests {
     /// A face of 64 texels with a ramp along x: `sea + (x - 32) * 30` on
     /// each row. The ramp crosses sea level at the face center.
     fn terrace_ramp() -> (Heightmap, f64) {
-        let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+        let sea = f64::from(Elevation::default().sea_level());
         let mut map = Heightmap::with_tile_size(64, 16, sea as u16);
         let rect = TexelRect {
             x0: 0,
@@ -7211,7 +7220,7 @@ mod tests {
 
     #[test]
     fn terrace_does_not_move_a_texel_across_sea_level() {
-        let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+        let sea = f64::from(Elevation::default().sea_level());
         for old in [
             sea - 900.0,
             sea - 300.0,
@@ -7238,7 +7247,7 @@ mod tests {
     /// A face of 64 texels with ridges along y. Each row has sharp crests
     /// at each multiple of 16 and valleys between them, with straight slopes.
     fn shape_ridges() -> (Heightmap, f64) {
-        let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+        let sea = f64::from(Elevation::default().sea_level());
         let mut map = Heightmap::with_tile_size(64, 16, sea as u16);
         let row: Vec<u16> = (0..64)
             .map(|x: i64| (sea + 1000.0 + 125.0 * ((x % 16) - 8).abs() as f64) as u16)
@@ -7318,13 +7327,16 @@ mod tests {
 
     #[test]
     fn shape_does_not_move_a_texel_across_sea_level() {
-        let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+        let sea = f64::from(Elevation::default().sea_level());
         // Ridges that cross sea level, so that the curve of a texel crosses it.
+        // The texels at 0 m are sea.
         for value in [-1.0, 1.0] {
             let mut map = Heightmap::with_tile_size(64, 16, sea as u16);
             let row: Vec<u16> = (0..64)
-                .map(|x: i64| (sea - 500.0 + 125.0 * ((x % 16) - 8).abs() as f64) as u16)
+                .map(|x: i64| (sea - 501.0 + 125.0 * ((x % 16) - 8).abs() as f64) as u16)
                 .collect();
+            let zero = Elevation::default().level(SEA_LEVEL);
+            assert!(row.contains(&zero));
             map.store_rect(0, face_rect(64), &row.repeat(64));
             let before = all_levels(&map);
             shape_stroke(&mut map, &shape(value));
@@ -7353,7 +7365,7 @@ mod tests {
         // column. The valleys fall to the sea in the south, so the rivers run
         // along them, and each slope falls along the rows.
         let n = 256;
-        let sea = f64::from(Elevation::default().level(SEA_LEVEL));
+        let sea = f64::from(Elevation::default().sea_level());
         let map = ground(n, |face, x, y, p| {
             if face != 0 || p[0] < 0.5 {
                 return (sea - 1000.0) as u16;
@@ -7541,6 +7553,37 @@ mod tests {
     }
 
     #[test]
+    fn set_range_keeps_each_texel_on_its_side_of_the_coast() {
+        let range = |min, max| Elevation::new(min, max).unwrap();
+        for (old, new) in [
+            (Elevation::default(), range(-3000.0, 3000.0)),
+            (Elevation::default(), range(-11000.0, 9000.0)),
+            (range(-3000.0, 3000.0), Elevation::default()),
+            (Elevation::default(), range(0.0, 3000.0)),
+        ] {
+            let sea = old.sea_level() as u16;
+            for mode in [RangeMode::Keep, RangeMode::Stretch] {
+                let mut map = Heightmap::with_tile_size(64, 32, sea - 1);
+                let levels = [sea.saturating_sub(2), sea - 1, sea, sea + 1, sea + 2];
+                for (x, &level) in levels.iter().enumerate() {
+                    map.set(0, x, 5, level);
+                }
+                assert!(map.set_range(new, mode).is_some());
+                let new_sea = new.sea_level() as u16;
+                assert!(map.base() < new_sea, "{old:?} {new:?} {mode:?}");
+                for (x, &level) in levels.iter().enumerate() {
+                    let now = map.get(0, x as i64, 5);
+                    assert_eq!(
+                        level < sea,
+                        now < new_sea,
+                        "{old:?} {new:?} {mode:?} {level}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn stretch_maps_linearly_when_a_range_has_no_sea() {
         let range = |min, max| Elevation::new(min, max).unwrap();
         let default = Elevation::default();
@@ -7595,7 +7638,7 @@ mod tests {
 
     #[test]
     fn ridge_raises_land_at_sea_level() {
-        let sea = Elevation::default().level(SEA_LEVEL);
+        let sea = Elevation::default().sea_level() as u16;
         let center = lonlat_to_dir(10.0, 5.0);
         for (level, raised) in [(sea, true), (sea - 1, false)] {
             let mut map = Heightmap::new(64, level);

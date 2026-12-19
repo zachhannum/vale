@@ -1366,7 +1366,8 @@ fn coasts(
     let eroded_m: Vec<f64> = eroded.iter().map(|&l| elevation.meters(l)).collect();
     let mut m = eroded_m.clone();
     let cap: Vec<f64> = lifted.iter().map(|&l| elevation.meters(l)).collect();
-    let mut sea: Vec<bool> = m.iter().map(|&h| h < 0.0).collect();
+    let sea_level = elevation.sea_level();
+    let mut sea: Vec<bool> = eroded.iter().map(|&l| u32::from(l) < sea_level).collect();
     // A hollow under the sea level that does not reach the open sea fills
     // with sediment to a low plain.
     let open = open_sea(&sea, side);

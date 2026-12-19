@@ -2010,7 +2010,7 @@ impl TrenchPlan {
     /// stroke: the level of `TOP_M` or below.
     pub(crate) fn sea_levels(&self) -> (f64, f64) {
         let per_m = 1.0 / self.elevation.meters_per_level();
-        let sea = (-self.elevation.min * per_m).ceil();
+        let sea = f64::from(self.elevation.sea_level());
         let top = ((TOP_M - self.elevation.min) * per_m).floor();
         (sea, top)
     }
@@ -3384,7 +3384,7 @@ mod tests {
             levels(&map)
         };
         let (raw, eroded) = (lay_eroded(0.0), lay_eroded(1.0));
-        let sea = meters_to_level(0.0);
+        let sea = Elevation::default().sea_level() as u16;
         let (mut dropped, mut above) = (0.0, 0);
         for (&a, &b) in raw.iter().zip(&eroded) {
             if a < sea {

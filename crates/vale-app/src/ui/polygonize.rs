@@ -71,6 +71,10 @@ pub struct RunBands {
     names: Vec<String>,
     /// The index of the limit at sea level, for the split.
     sea: Option<usize>,
+    /// The coastline in levels, the level of the limit at sea level.
+    coast: Option<f64>,
+    /// Level 0 is a flat sea, as `Bands::flat_sea`. It is in no band.
+    flat_sea: bool,
 }
 
 impl RunBands {
@@ -87,6 +91,8 @@ impl RunBands {
                 colors: bands.colors().to_vec(),
                 names: bands.names().to_vec(),
                 sea: bands.sea(),
+                coast: bands.coast_limit(),
+                flat_sea: bands.flat_sea(),
             });
         };
         if !(step > 0.0 && step.is_finite() && base.is_finite()) {
@@ -129,6 +135,8 @@ impl RunBands {
             colors,
             names: Vec::new(),
             sea,
+            coast: bands.coast_limit(),
+            flat_sea: bands.flat_sea(),
         })
     }
 
@@ -212,13 +220,19 @@ pub fn limit_fields(height: bool) -> (&'static str, &'static str) {
     }
 }
 
-/// The level of each inner limit of `bands`, as a fraction of a level.
+/// The level of each limit that the trace splits at, as a fraction of a
+/// level: the inner limits of `bands`, with the limit at sea level at the
+/// coastline. A flat sea adds its coastline first, so the first traced band
+/// is the flat sea.
 pub fn limit_levels(bands: &RunBands) -> Vec<f64> {
     let limits = &bands.limits;
     let span = bands.max - bands.min;
-    (limits[1..limits.len() - 1].iter())
-        .map(|v| (v - bands.min) / span * 65535.0)
-        .collect()
+    let inner = (1..limits.len() - 1).map(|i| match bands.coast {
+        Some(coast) if Some(i) == bands.sea => coast,
+        _ => (limits[i] - bands.min) / span * 65535.0,
+    });
+    let sea = bands.flat_sea.then_some(0.5);
+    sea.into_iter().chain(inner).collect()
 }
 
 /// The polygons of one band.
@@ -271,14 +285,15 @@ pub fn outputs(
     };
     let contours = polygonize(map, &limit_levels(bands), trace, &traced)?;
     // The polygons of the bands, on all cores. Each thread takes the next
-    // band that no thread has.
+    // band that no thread has. The flat sea is in no band.
+    let skip = usize::from(bands.flat_sea);
     let count = contours.bands_len();
-    let next = AtomicUsize::new(0);
+    let next = AtomicUsize::new(skip);
     let done = AtomicUsize::new(0);
     let polygons: Vec<Mutex<Vec<Vec<Vec<LonLat>>>>> =
         (0..count).map(|_| Mutex::new(Vec::new())).collect();
     std::thread::scope(|s| {
-        for _ in 0..MAKE_THREADS.min(count) {
+        for _ in 0..MAKE_THREADS.min(count - skip) {
             s.spawn(|| {
                 loop {
                     let k = next.fetch_add(1, Ordering::Relaxed);
@@ -288,7 +303,8 @@ pub fn outputs(
                     let made = band_polygons(&contours, k);
                     *polygons[k].lock().expect("polygons") = made;
                     let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
-                    progress(TRACE_SHARE + (1.0 - TRACE_SHARE) * finished as f64 / count as f64);
+                    let share = finished as f64 / (count - skip) as f64;
+                    progress(TRACE_SHARE + (1.0 - TRACE_SHARE) * share);
                 }
             });
         }
@@ -308,7 +324,7 @@ pub fn outputs(
     if let Some((_, below)) = &names.split {
         out.insert(0, layer(below));
     }
-    for (k, polygons) in polygons.into_iter().enumerate() {
+    for (k, polygons) in polygons.into_iter().skip(skip).enumerate() {
         let polygons = polygons.into_inner().expect("polygons");
         if polygons.is_empty() {
             continue;
@@ -902,5 +918,53 @@ mod tests {
     fn the_time_text_has_ms_below_a_second() {
         assert_eq!(time_text(Duration::from_millis(250)), "250 ms");
         assert_eq!(time_text(Duration::from_millis(1250)), "1.2 s");
+    }
+
+    #[test]
+    fn the_sea_limit_of_a_run_is_the_coast() {
+        let bands = Bands::default();
+        let coast = bands.coast_limit().unwrap();
+        let interval = Levels::Interval {
+            step: 1000.0,
+            base: 0.0,
+        };
+        for levels in [Levels::Stops, interval] {
+            let run = RunBands::of(&bands, levels).unwrap();
+            let sea = run.sea.unwrap();
+            assert_eq!(limit_levels(&run)[sea - 1], coast);
+        }
+        let flat = Bands::with_range(0.0, 3000.0, true).unwrap();
+        let run = RunBands::of(&flat, Levels::Stops).unwrap();
+        let levels = limit_levels(&run);
+        assert_eq!(levels[0], 0.5);
+        assert_eq!(levels.len(), run.len());
+    }
+
+    #[test]
+    fn a_flat_sea_is_in_no_band() {
+        let bands = Bands::with_range(0.0, 3000.0, true).unwrap();
+        let run = RunBands::of(&bands, Levels::Stops).unwrap();
+        let mut map = Heightmap::new(16, 0);
+        for y in 4..12 {
+            for x in 4..12 {
+                map.set(0, x, y, 1);
+            }
+        }
+        let trace = Trace {
+            sigma: 0.0,
+            tolerance: 0.0,
+        };
+        let names = Names {
+            above: "Land".to_owned(),
+            split: None,
+        };
+        let stop = AtomicBool::new(false);
+        let out = outputs(&map, &run, true, trace, &names, &|_| {}, &stop).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].bands, [0]);
+        let Geometry::Polygons(polygons) = &out[0].features[0].geometry else {
+            panic!("polygons");
+        };
+        assert_eq!(polygons.len(), 1);
     }
 }

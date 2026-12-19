@@ -40,14 +40,14 @@ The Rivers page has three session settings, which are not in the project file: R
 
 ## Elevation range
 
-Each height layer maps its 16-bit levels onto its own range, from its lowest elevation at level 0 to its highest at level 65,535. The default is -6,000 m to 6,000 m. Each end is at most 30,000 m from 0 m, and the highest elevation is at least 1 m above the lowest. Each end is 0 m or at least 1 m from 0 m. A range can have no sea, for example 0 m to 3,000 m or 200 m to 3,000 m, or no land, for example -6,000 m to 0 m. Ground at 0 m is land, so with a lowest elevation of 0 m, level 0 is land at sea level. The Raster record holds the range as its value range, and each terrain function uses it.
+Each height layer maps its 16-bit levels onto its own range, from its lowest elevation at level 0 to its highest at level 65,535. The default is -6,000 m to 6,000 m. Each end is at most 30,000 m from 0 m, and the highest elevation is at least 1 m above the lowest. Each end is 0 m or at least 1 m from 0 m. Land is ground above 0 m, and sea is ground at 0 m or below. The level nearest 0 m is sea, and the coast is halfway between it and the next level. A range from 0 m, for example 0 m to 3,000 m, has a flat sea at level 0. A range above 0 m, for example 200 m to 3,000 m, has no sea, and a range that ends at 0 m, for example -6,000 m to 0 m, has no land. The Raster record holds the range as its value range, and each terrain function uses it.
 
 The preset "Height" has the fields Lowest and Highest. A new height layer starts at -2,500 m, or at the nearest end of its range if -2,500 m is outside it.
 
 The row "Elevation range" opens a page with Lowest, Highest, and two modes:
 
 - Keep elevations, the default. Each pixel keeps its elevation, or gets the nearest end of the new range. The stops outside the new range go.
-- Stretch terrain. The depths and the heights scale to the new ends, and the coast stays at 0 m. If one of the two ranges has no sea or no land, the levels keep their place between the ends. The stops move with the terrain, so each place keeps its color.
+- Stretch terrain. The depths and the heights scale to the new ends, and the coast stays at 0 m. In both modes, a place on a range with sea and land stays on its side of the coast. If one of the two ranges has no sea or no land, the levels keep their place between the ends. The stops move with the terrain, so each place keeps its color.
 
 "Apply range" applies the change in one undo step, with the tiles and the stops. If the tiles are larger than the undo limit, the change has no undo step, and the page warns first. After a change, the rivers start again, and a running erosion or basin job stops.
 
@@ -57,7 +57,7 @@ A shader shows a raster layer as stepped tints, live while you paint. Polygonize
 
 ### Color stops and bands
 
-A color stop is a value. A band goes from one stop to the next, owns the stop at its lower edge, and has a color and an optional name. A layer has at most 32 bands. On a height layer, sea level is a fixed stop at 0 m. The stops and the display belong to the layer. The displays are:
+A color stop is a value. A band goes from one stop to the next, owns the stop at its lower edge, and has a color and an optional name. A layer has at most 32 bands. On a height layer, sea level is a fixed stop at 0 m, and the band below it owns it. The flat sea of a range from 0 m is in no band. It has a fixed shallow sea color and no line, and Polygonize makes no feature for it. The stops and the display belong to the layer. The displays are:
 
 - Bands fills each band with its color.
 - Gradient blends between the middles of the bands. Sea level is a hard edge.

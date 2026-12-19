@@ -94,23 +94,18 @@ pub(crate) const STEPS: [(i64, i64); 8] = [
 /// The distance to each neighbor of `STEPS`, in cells.
 pub(crate) const RUNS: [f64; 8] = [1.0, 1.0, 1.0, 1.0, SQRT_2, SQRT_2, SQRT_2, SQRT_2];
 
-/// The level of sea level at the default elevation range.
+/// The lowest level of land at the default elevation range.
 #[cfg(test)]
 pub(crate) fn sea() -> u16 {
-    Elevation::default().level(0.0)
+    Elevation::default().sea_level() as u16
 }
 
-/// The lowest level that is not a way out for water. It is sea level in a
-/// range with sea, and 1 in a range with no sea, so that the cells at level 0
-/// are the ways out. In a range with no land, no cell is land.
+/// The lowest level that is not a way out for water. It is the lowest level
+/// of land in a range with sea, and 1 in a range with no sea, so that the
+/// cells at level 0 are the ways out. In a range with no land, no cell is
+/// land.
 pub(crate) fn outlet_level(elevation: Elevation) -> u32 {
-    if !elevation.has_land() {
-        65536
-    } else if !elevation.has_sea() {
-        1
-    } else {
-        elevation.sea_level()
-    }
+    elevation.sea_level().max(1)
 }
 
 /// The equal-angle coordinate at the center of cell `i` of `m`. The cell can
@@ -999,13 +994,9 @@ impl Rivers {
         let level = |k: usize| f64::from(filled[cell(k)]);
         let area_of = |k: usize| f64::from(area[cell(k)]);
         // The level of the place after node `k`. Water that leaves the grid
-        // keeps the level of its node. An ocean is at sea level, and a way out
-        // in a range with no sea is at level 0.
-        let ocean = if elevation.has_sea() {
-            f64::from(elevation.sea_level())
-        } else {
-            0.0
-        };
+        // keeps the level of its node. An ocean is at the highest level of
+        // sea, and a way out in a range with no sea is at level 0.
+        let ocean = f64::from(elevation.sea_level().saturating_sub(1));
         let after = |k: usize| match self.down[k] as usize {
             down if down < count => level(down),
             _ if receiver[cell(k)] == OUT => level(k),
@@ -2550,7 +2541,7 @@ pub(crate) fn unit(key: u32, seed: u32) -> f64 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::cube::Elevation;
+    use crate::cube::{DEFAULT_ELEV_MAX, DEFAULT_ELEV_MIN, Elevation};
     use crate::math::{angle, dir_to_lonlat, lonlat_to_dir};
 
     pub(crate) const WORLD_KM: f64 = 6371.0;
@@ -2999,6 +2990,39 @@ pub(crate) mod tests {
                 assert_eq!(heights.level(face, x, y), 0, "{min}..{max}");
             }
             assert!(channel_map(&heights, WORLD_KM).has_rivers());
+        }
+    }
+
+    #[test]
+    fn rivers_end_at_the_ground_at_0_m() {
+        let m = 64;
+        for (min, max) in [(DEFAULT_ELEV_MIN, DEFAULT_ELEV_MAX), (0.0, 3000.0)] {
+            let range = Elevation::new(min, max).unwrap();
+            // Hills, with ground at 0 m east of longitude 100.
+            let mut heights = CoarseHeights::from_fn(m, |d| {
+                let (lon, lat) = dir_to_lonlat(d);
+                range.level(if lon > 100.0 {
+                    0.0
+                } else {
+                    1000.0 + 8.0 * (100.0 - lon).abs() + 5.0 * lat.abs()
+                })
+            });
+            heights.elevation = range;
+            let flow = FlowMap::new(&heights);
+            let zero = range.level(0.0);
+            let rivers: Vec<_> = cells(m)
+                .filter(|&(f, x, y)| flow.is_river(f, x, y))
+                .collect();
+            assert!(!rivers.is_empty(), "{min}..{max}");
+            for &start in &rivers {
+                assert!(heights.level(start.0, start.1, start.2) > zero);
+                let path = path(&flow, start);
+                let (face, x, y) = path[path.len() - 1];
+                assert_eq!(heights.level(face, x, y), zero, "{min}..{max}");
+            }
+            for (face, x, y) in cells(m).filter(|&(f, x, y)| heights.level(f, x, y) == zero) {
+                assert_eq!(flow.receiver(face, x, y), None, "{min}..{max}");
+            }
         }
     }
 

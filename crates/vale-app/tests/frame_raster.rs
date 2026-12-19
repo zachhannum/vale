@@ -459,6 +459,32 @@ fn a_band_color_of_a_map_shows_in_the_frames_of_that_map_only() {
     assert_eq!(record.display, RasterDisplay::Grey);
 }
 
+#[test]
+#[ignore = "gpu"]
+fn a_frame_draws_ground_at_0_m_in_a_sea_color() {
+    let _gpu = one_gpu_test();
+    let (mut h, height) = atlas(0);
+    let frame = open_frame(&h);
+    let at = screen(&h, anchor(&frame.shape)) + eframe::egui::vec2(23.0, 17.0);
+    let layer = h.state().doc.project.raster_layer(height).unwrap().id;
+    let state = h.state_mut();
+    state.edit_map_raster(frame.map, layer, height, |s| {
+        s.set_raster_display(height, RasterDisplay::Bands);
+    });
+    let bands = state.globe.bands_mut(height).unwrap();
+    let sea = bands.sea().unwrap();
+    let (below, above) = (bands.colors()[sea - 1], bands.colors()[sea]);
+    let level = vale_terrain::Elevation {
+        min: bands.min(),
+        max: bands.max(),
+    }
+    .level(0.0);
+    state.globe.raster_map_mut(height).unwrap().fill(level);
+    let got = pixel(&mut h, at);
+    near(got, below, "the sea below 0 m");
+    assert_ne!(got, above);
+}
+
 /// The red values of a row of pixels of the screen.
 fn row(h: &mut App, from: Pos2, count: u32) -> Vec<u8> {
     h.remove_cursor();

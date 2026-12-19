@@ -78,11 +78,12 @@ struct Uniforms {
     // The value range of a raster mask, from 0 to 1: the lower limit, the
     // upper limit, then 1 for each limit that the range has.
     range: vec4<f32>,
-    // The bands, from the lowest to the highest.
-    bands: array<Band, 32>,
+    // The bands, from the lowest to the highest. The size is `BAND_SLOTS`
+    // of `preview.rs`.
+    bands: array<Band, 33>,
     // The lines of the stops, from the lowest stop to the highest. There is
-    // one stop more than there are bands.
-    lines: array<StopLine, 33>,
+    // one slot more than there are bands. The size is `LINE_SLOTS`.
+    lines: array<StopLine, 34>,
 }
 
 const MODE_GREYSCALE: i32 = 0;

@@ -51,8 +51,8 @@ mod zonal;
 
 pub use abyssal::{AbyssalHills, AbyssalPlan, AbyssalStroke};
 pub use bands::{
-    Area, Band, Bands, MAX_BANDS, MIN_BAND, Part, RampColors, Rgb, Round, SEA_LEVEL, SERIES, Stop,
-    StopLine, default_interval, sample_ramp, sea_colors,
+    Area, Band, Bands, FLAT_SEA, MAX_BANDS, MIN_BAND, Part, RampColors, Rgb, Round, SEA_LEVEL,
+    SERIES, Stop, StopLine, default_interval, sample_ramp, sea_colors,
 };
 pub use basin::{BASIN_DENSITY_KM, BasinCut, BasinLine, BasinSpec, basin, basin_until};
 pub use channel::{

@@ -87,9 +87,9 @@ impl Elevation {
         Elevation::fault(self.min, self.max).is_none()
     }
 
-    /// Whether the range has ground below 0 m.
+    /// Whether the range has ground at 0 m or below.
     pub fn has_sea(self) -> bool {
-        self.min < 0.0
+        self.min <= 0.0
     }
 
     /// Whether the range has ground above 0 m.
@@ -113,14 +113,21 @@ impl Elevation {
         (self.max - self.min) / 65535.0
     }
 
-    /// The lowest level of land. A level below it is sea. It is 0 if the
-    /// range has no sea, and 65,536 if all of the range is below 0 m.
+    /// The lowest level of land. The level nearest 0 m and each level below
+    /// it are sea. It is 0 if the range has no sea, and 65,536 if the range
+    /// has no land.
     pub fn sea_level(self) -> u32 {
-        if self.max < 0.0 {
-            65536
+        if self.min > 0.0 {
+            0
         } else {
-            u32::from(self.level(0.0))
+            u32::from(self.level(0.0)) + 1
         }
+    }
+
+    /// The coastline, the level halfway between the highest level of sea
+    /// and the lowest level of land.
+    pub fn coast(self) -> f64 {
+        f64::from(self.sea_level()) - 0.5
     }
 }
 
@@ -252,14 +259,32 @@ mod tests {
     }
 
     #[test]
-    fn sea_level_is_the_lowest_level_of_land() {
+    fn the_level_nearest_0_m_is_sea_and_the_next_is_land() {
         let at = |min, max| Elevation::new(min, max).unwrap().sea_level();
-        assert_eq!(at(0.0, 3000.0), 0);
+        assert_eq!(at(0.0, 3000.0), 1);
         assert_eq!(at(200.0, 3000.0), 0);
-        assert_eq!(at(-6000.0, 0.0), 65535);
+        assert_eq!(at(-6000.0, 0.0), 65536);
         assert_eq!(at(-6000.0, -200.0), 65536);
         let range = Elevation::default();
-        assert_eq!(range.sea_level(), u32::from(range.level(0.0)));
+        assert_eq!(range.sea_level(), u32::from(range.level(0.0)) + 1);
+        for (min, max) in [
+            (-6000.0, 6000.0),
+            (0.0, 3000.0),
+            (200.0, 3000.0),
+            (-6000.0, 0.0),
+        ] {
+            let range = Elevation::new(min, max).unwrap();
+            let sea = range.sea_level();
+            assert_eq!(range.has_sea(), sea > 0, "{min}..{max}");
+            assert_eq!(range.has_land(), sea < 65536, "{min}..{max}");
+            if range.has_sea() {
+                assert!(u32::from(range.level(0.0)) < sea, "{min}..{max}");
+            }
+            if range.has_land() {
+                assert!(range.meters(sea as u16) > 0.0, "{min}..{max}");
+            }
+            assert_eq!(range.coast(), f64::from(sea) - 0.5);
+        }
     }
 
     #[test]
