@@ -5605,6 +5605,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     pad::motion::set_instant(ui.ctx(), state.headless || state.reduce_motion);
     pad::theme::set_text_scale(state.text_size.scale());
     pad::theme::add_fonts(ui.ctx());
+    pad::widgets::keypad_keys(ui.ctx());
     let queue = state.globe.pen.queue.as_ref();
     let switches = queue.map(|queue| queue.take_switches()).unwrap_or_default();
     // The pen does not paint while the eyedropper is on.

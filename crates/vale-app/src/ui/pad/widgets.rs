@@ -1580,6 +1580,9 @@ pub(super) struct KeyEdit {
     pub(super) changed: bool,
     /// The field shows the keypad in its own place.
     pub(super) placed: bool,
+    /// The text that Escape gives back to a field that takes each key as it
+    /// comes. A field with none takes the text when the keypad closes.
+    pub(super) original: Option<String>,
 }
 
 fn keypad_id() -> egui::Id {
@@ -1597,6 +1600,116 @@ pub(super) fn set_key_edit(ctx: &egui::Context, edit: Option<KeyEdit>) {
         }
         None => data.remove::<KeyEdit>(keypad_id()),
     });
+}
+
+/// The key of the text that a field takes when its keypad closes.
+pub(super) fn typed_id(field: egui::Id) -> egui::Id {
+    field.with("typed")
+}
+
+/// The text that the field `field` takes, because its keypad closed with a
+/// key of the keyboard.
+fn take_typed(ctx: &egui::Context, field: egui::Id) -> Option<String> {
+    ctx.data_mut(|data| data.remove_temp::<String>(typed_id(field)))
+}
+
+impl KeyEdit {
+    /// Applies a key. Returns true if the key closes the keypad.
+    fn press(&mut self, key: Key) -> bool {
+        match key {
+            Key::Char(c) => {
+                if self.fresh {
+                    self.text.clear();
+                }
+                if self.text.chars().count() < self.keys.max_chars() {
+                    self.text.push(c);
+                }
+            }
+            Key::Delete => {
+                if self.fresh {
+                    self.text.clear();
+                }
+                self.text.pop();
+            }
+            Key::Done => return true,
+        }
+        self.fresh = false;
+        self.changed = true;
+        false
+    }
+}
+
+impl Keys {
+    /// The key of a typed character, if the keypad has it.
+    fn key_of(self, c: char) -> Option<Key> {
+        match self {
+            Keys::Hex if c.is_ascii_hexdigit() => Some(Key::Char(c.to_ascii_uppercase())),
+            Keys::Number if c.is_ascii_digit() || c == '-' || c == '.' => Some(Key::Char(c)),
+            _ => None,
+        }
+    }
+}
+
+/// Applies the keys of a physical keyboard to the open keypad. The keys of
+/// the keypad type, Delete removes the last character, Return is Done, and
+/// Escape closes the keypad with no change. The keys leave the input, so no
+/// shortcut runs them. A key with Command or Control stays.
+pub fn keypad_keys(ctx: &egui::Context) {
+    let Some(mut edit) = key_edit(ctx) else {
+        return;
+    };
+    let mut keys = Vec::new();
+    let mut escape = false;
+    ctx.input_mut(|i| {
+        i.events.retain(|event| match event {
+            egui::Event::Text(text) => {
+                keys.extend(text.chars().filter_map(|c| edit.keys.key_of(c)));
+                false
+            }
+            egui::Event::Key { key, modifiers, .. }
+                if !modifiers.command && !modifiers.ctrl && *key != egui::Key::BrowserBack =>
+            {
+                let pressed = matches!(event, egui::Event::Key { pressed: true, .. });
+                match key {
+                    _ if !pressed => {}
+                    egui::Key::Backspace | egui::Key::Delete => keys.push(Key::Delete),
+                    egui::Key::Enter => keys.push(Key::Done),
+                    egui::Key::Escape => escape = true,
+                    _ => {}
+                }
+                false
+            }
+            _ => true,
+        });
+    });
+    if escape {
+        let field = edit.field;
+        let typed = edit.original.filter(|_| !edit.fresh);
+        ctx.data_mut(|data| match typed {
+            Some(original) => {
+                data.insert_temp(typed_id(field), original);
+            }
+            None => data.remove::<String>(typed_id(field)),
+        });
+        set_key_edit(ctx, None);
+        ctx.request_repaint();
+        return;
+    }
+    if keys.is_empty() {
+        return;
+    }
+    ctx.request_repaint();
+    for key in keys {
+        if edit.press(key) {
+            if !edit.fresh {
+                let (field, text) = (edit.field, edit.text);
+                ctx.data_mut(|data| data.insert_temp(typed_id(field), text));
+            }
+            set_key_edit(ctx, None);
+            return;
+        }
+    }
+    set_key_edit(ctx, Some(edit));
 }
 
 /// Keeps the place of the field whose keypad is open, for this frame. A
@@ -1694,6 +1807,7 @@ pub fn key_field_at(
                 fresh: true,
                 changed: false,
                 placed: false,
+                original: Some(shown.to_owned()),
             }),
         };
         set_key_edit(&ctx, edit.clone());
@@ -1701,7 +1815,7 @@ pub fn key_field_at(
     if edit.is_some() {
         set_keypad_field_rect(&ctx, field);
     }
-    let mut out = None;
+    let mut out = take_typed(&ctx, id).filter(|_| edit.is_none());
     match edit_menu(ui, controls, id, field) {
         Some(EditAction::Copy) => {
             let text = edit.as_ref().map_or(shown, |edit| edit.text.as_str());
@@ -1850,25 +1964,7 @@ pub fn keypad(ui: &mut egui::Ui, controls: &mut Controls, height: f32) -> bool {
             if !resp.clicked() {
                 continue;
             }
-            match key {
-                Key::Char(c) => {
-                    if edit.fresh {
-                        edit.text.clear();
-                    }
-                    if edit.text.chars().count() < edit.keys.max_chars() {
-                        edit.text.push(c);
-                    }
-                }
-                Key::Delete => {
-                    if edit.fresh {
-                        edit.text.clear();
-                    }
-                    edit.text.pop();
-                }
-                Key::Done => done = true,
-            }
-            edit.fresh = false;
-            edit.changed = true;
+            done |= edit.press(key);
             ctx.request_repaint();
         }
     }

@@ -1006,6 +1006,7 @@ impl<'a> Number<'a> {
                     fresh: true,
                     changed: false,
                     placed: self.keypad,
+                    original: None,
                 }),
             };
             widgets::set_key_edit(&ctx, edit.clone());
@@ -1015,7 +1016,7 @@ impl<'a> Number<'a> {
         }
         // The text of the open keypad, kept for the frame in which it
         // closes.
-        let typed_id = id.with("typed");
+        let typed_id = widgets::typed_id(id);
         let mut out = None;
         match &edit {
             Some(edit) if !edit.fresh => {
