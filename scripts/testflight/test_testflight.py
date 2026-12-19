@@ -152,6 +152,18 @@ class DailyText(unittest.TestCase):
         self.assertTrue(text.startswith("Daily build of main at commit abc1234."))
         self.assertIn("can be unstable", text)
 
+    def test_the_daily_text_lists_the_changes_with_no_pr_numbers(self):
+        text = testflight.daily_text("abc1234", "Changes since the last daily build:\n\n- Add a brush (#2)\n")
+        self.assertTrue(text.startswith("Daily build of main at commit abc1234."))
+        self.assertTrue(text.endswith("Changes since the last daily build:\n\n- Add a brush"))
+
+    def test_a_long_daily_text_stops_inside_the_limit(self):
+        changes = "\n".join(f"- Change number {i} of many" for i in range(400))
+        text = testflight.daily_text("abc1234", changes)
+        self.assertLessEqual(len(text), testflight.NOTES_LIMIT)
+        self.assertTrue(text.startswith("Daily build of main at commit abc1234."))
+        self.assertTrue(text.endswith("\n…"))
+
 
 class AddToGroup(unittest.TestCase):
     def test_adds_the_build_to_the_group_and_submits_it(self):

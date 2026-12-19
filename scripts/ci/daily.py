@@ -5,6 +5,7 @@ Usage:
   daily.py changed --sha SHA
   daily.py desktop --sha SHA --dir DIR
   daily.py ios-record --bundle-id ID --sha SHA --version V --build B
+  daily.py ios-notes --sha SHA
   daily.py ios-announce --bundle-id ID
   daily.py android --sha SHA --dir DIR
 
@@ -14,7 +15,8 @@ not from commit SHA, `ios=true` if the iOS daily is not from it, and
 `desktop` puts the files in DIR, the desktop builds of commit SHA, in the
 pre-release `dailies`, and moves its tag to the commit. `ios-record` records
 the TestFlight build of commit SHA that `ios-app.yml` gave to the daily
-TestFlight group. `ios-announce` asks App Store Connect for the builds of the
+TestFlight group. `ios-notes` prints the changes from the last daily build
+that the testers have to commit SHA, for the "What to Test" text. `ios-announce` asks App Store Connect for the builds of the
 daily group, and it posts each build that Apple approved and that is not posted.
 `android` puts the file in DIR, the APK of commit SHA, in the pre-release
 `dailies`.
@@ -172,6 +174,10 @@ def ios_record(args):
     print(f"Build {args.build} of commit {args.sha[:7]} waits for Beta App Review.")
 
 
+def ios_notes(args):
+    sys.stdout.write(changes(subjects(read_state(release_body()).get("ios_posted"), args.sha)))
+
+
 # The external build states of a build that the testers can install.
 APPROVED = {"BETA_APPROVED", "IN_BETA_TESTING"}
 # The commit in the "What to Test" text of a daily build.
@@ -288,6 +294,9 @@ def main():
     r.add_argument("--version", required=True)
     r.add_argument("--build", required=True)
     r.set_defaults(run=ios_record)
+    i = commands.add_parser("ios-notes")
+    i.add_argument("--sha", required=True)
+    i.set_defaults(run=ios_notes)
     a = commands.add_parser("ios-announce")
     a.add_argument("--bundle-id", required=True)
     a.set_defaults(run=ios_announce)
