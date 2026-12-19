@@ -8,7 +8,7 @@ Usage:
   testflight.py next-build --bundle-id ID
   testflight.py comment --app APP --state STATE --version V --build B --sha SHA --pr N
   testflight.py notes --bundle-id ID --version V --build B --sha SHA [--pr N]
-                      [--notes-file FILE | --daily] [--external [--group NAME] [--exclude-group NAME]
+                      [--notes-file FILE] [--daily] [--external [--group NAME] [--exclude-group NAME]
                       [--hold-during-review]]
   testflight.py expire --bundle-id ID --version V
   testflight.py beta-state --bundle-id ID --version V [--group NAME] [--exclude-group NAME]
@@ -18,7 +18,8 @@ Usage:
 `comment` reads GITHUB_REPOSITORY, and `gh` reads GH_TOKEN. `next-build`,
 `notes`, `expire`, `beta-state`, and `daily-group` read ASC_KEY_PATH, ASC_KEY_ID, and ASC_ISSUER_ID, which
 describe an App Store Connect API key. For a PR, `notes` reads PR_TITLE and
-PR_BODY. `release-notes` reads the history of the git repository.
+PR_BODY. With `--daily`, the notes file holds the changes of the daily build.
+`release-notes` reads the history of the git repository.
 """
 
 import argparse
@@ -356,11 +357,13 @@ def find_external_group(connect, app, name, exclude=""):
 DAILY_PREFIX = "Daily build of main at commit "
 
 
-def daily_text(commit):
-    return (
+def daily_text(commit, changes=""):
+    """Makes the "What to Test" text of a daily build, with the changes since the last daily build."""
+    text = (
         f"{DAILY_PREFIX}{commit}. It has the newest changes, and it can be unstable. "
         "A change can break a feature or a project file. Keep a copy of your projects."
     )
+    return testflight_text(f"{text}\n\n{changes.strip()}" if changes.strip() else text)
 
 
 def external_state(connect, build_id):
@@ -518,11 +521,14 @@ def notes(args):
     """
     connect = Connect()
     app = app_id(connect, args.bundle_id)
+    given = ""
     if args.notes_file:
         with open(args.notes_file) as file:
-            text = testflight_text(file.read())
-    elif args.daily:
-        text = daily_text(args.sha[:7])
+            given = file.read()
+    if args.daily:
+        text = daily_text(args.sha[:7], given)
+    elif args.notes_file:
+        text = testflight_text(given)
     else:
         text = what_to_test(args.pr, os.environ.get("PR_TITLE", ""), os.environ.get("PR_BODY", ""), args.sha)
 
