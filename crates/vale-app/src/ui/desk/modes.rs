@@ -9,7 +9,7 @@ use super::rail::Edge;
 use crate::globe::Tool;
 use crate::ui::AppState;
 use crate::ui::pad::icons::{self, Icon};
-use crate::ui::pad::{ModeGroup, SCULPT_MODES, TERRAIN_MODES, TERRAIN_SECTIONS};
+use crate::ui::pad::{SCULPT_MODES, TERRAIN_MODES, TERRAIN_SECTIONS};
 use vale_shell::pad::theme;
 
 /// The number of recent modes that the list keeps.
@@ -213,9 +213,9 @@ pub fn choose(state: &mut AppState, mode: Mode) {
     modes.query.clear();
 }
 
-/// A mode can paint now: a mode of Land and Sea floor needs a height layer.
+/// A mode can paint now.
 fn enabled(state: &AppState, mode: Mode) -> bool {
-    ModeGroup::of(mode) == ModeGroup::Sculpt || state.globe.is_height()
+    state.blocks().brush(mode).is_none()
 }
 
 /// The search field.

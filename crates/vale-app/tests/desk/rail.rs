@@ -91,7 +91,9 @@ fn the_brush_cell_opens_the_mode_list() {
 
 #[test]
 fn a_mode_from_the_list_is_recorded_as_recent() {
-    let mut h = desk();
+    let mut s = state();
+    s.add_height();
+    let mut h = desk_with(s, WINDOW);
     h.state_mut().globe.tool = Tool::Brush;
     h.state_mut().desk.modes.open = true;
     h.run_steps(2);

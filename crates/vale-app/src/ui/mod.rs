@@ -44,6 +44,7 @@ use crate::workcopy;
 use browser::Dialog;
 
 pub mod atlas;
+pub mod block;
 pub mod browser;
 pub mod budget;
 pub mod collection_choice;
@@ -1125,25 +1126,16 @@ impl AppState {
         if globe.stroke_testing() {
             return false;
         }
-        let kind = [
-            (globe.lineable, GeometryKind::Line),
-            (globe.fillable, GeometryKind::Polygon),
-            (globe.pointable, GeometryKind::Point),
-        ]
-        .into_iter()
-        .find_map(|(able, kind)| able.then_some(kind));
-        let (paintable, height) = (globe.paintable, globe.is_height());
+        let blocks = self.blocks();
+        let globe = &mut self.globe;
         let (tool, brush, line) = (&mut globe.tool, &mut globe.brush, &mut globe.line);
         let mut changed = self.tools.observe(*tool, brush, line);
         if self.workspace != Workspace::Globe {
             return changed;
         }
         let available = |choice: Choice| match choice {
-            Choice::Brush(mode) => paintable && (height || !brush::needs_height(mode)),
-            Choice::Tool(t) if pad::VECTOR_TOOLS.iter().any(|v| v.tool == t) => {
-                kind.is_some_and(|kind| pad::vector_tools(kind).iter().any(|v| v.tool == t))
-            }
-            Choice::Tool(_) => true,
+            Choice::Brush(mode) => blocks.brush(mode).is_none(),
+            Choice::Tool(t) => blocks.tool(t).is_none(),
         };
         for &switch in switches {
             changed |= self.tools.switch(switch, tool, brush, line, available);
@@ -1152,7 +1144,7 @@ impl AppState {
     }
 
     pub fn sync_globe(&mut self) {
-        let (project, globe) = (&self.doc.project, &mut self.globe);
+        let project = &self.doc.project;
         let gone = match self.selected_layer {
             Some(LayerRef::Raster(id)) => project.raster(id).is_none(),
             Some(LayerRef::Image(id)) => project.image(id).is_none(),
@@ -1162,6 +1154,9 @@ impl AppState {
         if gone {
             self.selected_layer = None;
         }
+        let paintable = self.raster_target().is_ok();
+        let vector = self.vector_target().ok();
+        let (project, globe) = (&self.doc.project, &mut self.globe);
         globe.set_images(project.images());
         let item = |layer: &Layer| match layer.kind {
             LayerKind::Image(id) => {
@@ -1195,16 +1190,10 @@ impl AppState {
             Some(LayerRef::Raster(id)) => Some(id).filter(|id| globe.holds(*id)),
             _ => None,
         };
-        let shows = |id: &RasterId| {
-            let item =
-                |item: &StackItem| matches!(item, StackItem::Raster { id: of, .. } if of == id);
-            stack.iter().any(item)
-        };
         // The selected raster layer keeps its whole heightmap for the brush
         // while it is hidden. With no selected raster layer, the last one
         // keeps it.
         let active = selected;
-        let paintable = selected.is_some_and(|id| shows(&id));
         let height = match selected.and_then(|id| project.raster(id)) {
             Some(raster) => is_height(raster),
             None => globe.is_height(),
@@ -1222,17 +1211,10 @@ impl AppState {
             globe.activate(active);
         }
         globe.set_paintable(paintable);
-        let drawn = match self.selected_layer {
-            Some(LayerRef::Vector(id)) => project
-                .layer(id)
-                .filter(|l| l.visible)
-                .map(|l| (id, l.kind)),
-            _ => None,
-        };
-        let kind = |k: GeometryKind| drawn.filter(|d| d.1 == LayerKind::Vector(k));
+        let kind = |k: GeometryKind| vector.filter(|d| d.1 == k);
         let (line, polygon) = (kind(GeometryKind::Line), kind(GeometryKind::Polygon));
         let point = kind(GeometryKind::Point);
-        globe.draw_layer = line.or(polygon).or(point).map(|d| d.0);
+        globe.draw_layer = vector.map(|d| d.0);
         globe.lineable = line.is_some();
         let fit = |raster: &&Raster| is_height(raster) && globe.holds(raster.id);
         let fit_layer = project.rasters().iter().find(fit).map(|raster| raster.id);

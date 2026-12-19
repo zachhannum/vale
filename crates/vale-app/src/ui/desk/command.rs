@@ -458,7 +458,6 @@ impl Command {
 
     /// True if the command can act now.
     pub fn enabled(self, state: &AppState) -> bool {
-        let globe = &state.globe;
         let world = state.workspace == Workspace::Globe;
         match self {
             Command::Save => state.session.is_some(),
@@ -470,11 +469,13 @@ impl Command {
             Command::ClosePath => state.measuring(),
             Command::Tool(tool) if !Tool::of(state.workspace).contains(&tool) => false,
             Command::Tool(Tool::Raise | Tool::Lower | Tool::Smooth | Tool::Flatten) => {
-                globe.paintable
+                state.blocks().raster().is_none()
             }
-            Command::Tool(Tool::Line) if world => globe.lineable,
-            Command::Tool(Tool::Point) if world => globe.pointable,
-            Command::Tool(Tool::Vertex) if world => globe.lineable || globe.fillable,
+            Command::Tool(Tool::Line) if world => state.blocks().tool(GlobeTool::Line).is_none(),
+            Command::Tool(Tool::Point) if world => state.blocks().tool(GlobeTool::Point).is_none(),
+            Command::Tool(Tool::Vertex) if world => {
+                state.blocks().tool(GlobeTool::Vertex).is_none()
+            }
             Command::BrushPanel => docks::show(state).panel(docks::PanelId::Tool),
             Command::Toolbox => world,
             _ => true,

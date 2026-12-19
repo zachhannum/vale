@@ -29,7 +29,7 @@ use crate::globe::brush::{
     OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
     RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
     SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
-    TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
+    TRENCH_GAP_KM, WARP_KM, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::sweep;
@@ -226,6 +226,7 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
                 select::view_menu(ui, state);
                 ui.separator();
                 // With no layer for the tool, the tool is Pan.
+                let blocks = state.blocks();
                 let globe = &mut state.globe;
                 let (paintable, lineable) = (globe.paintable, globe.lineable);
                 let pan = !globe.brushing()
@@ -236,7 +237,9 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
                     globe.tool = Tool::Pan;
                 }
                 let brush = egui::Button::selectable(globe.brushing(), "Brush");
-                if ui.add_enabled(paintable, brush).clicked() {
+                let why = blocks.raster().map_or("", |b| b.text());
+                let resp = ui.add_enabled(paintable, brush).on_disabled_hover_text(why);
+                if resp.clicked() {
                     globe.tool = Tool::Brush;
                 }
                 // A polygon layer has the polygon tool in the place of the
@@ -250,7 +253,12 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
                 };
                 let draw = egui::Button::selectable(globe.editing() && globe.tool == tool, name);
                 let able = lineable || globe.fillable || globe.pointable;
-                if ui.add_enabled(able, draw).clicked() {
+                let why = blocks.tool(tool).map_or("", |b| b.text());
+                if ui
+                    .add_enabled(able, draw)
+                    .on_disabled_hover_text(why)
+                    .clicked()
+                {
                     globe.tool = tool;
                 }
                 if globe.fillable {
@@ -1571,8 +1579,8 @@ pub fn brush(ui: &mut egui::Ui, state: &mut AppState) {
         .show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading("Brush");
-                let height = state.globe.is_height();
-                brush_modes(ui, &mut state.globe.brush.mode, height);
+                let blocks = state.blocks();
+                brush_modes(ui, &mut state.globe.brush.mode, &blocks);
                 ui.add_space(6.0);
                 brush_size(ui, state);
                 brush_limits(ui, state);
@@ -1583,7 +1591,7 @@ pub fn brush(ui: &mut egui::Ui, state: &mut AppState) {
 
 /// The buttons of the brush modes. Without `height`, the modes that need
 /// heights in meters are off.
-fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
+fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, blocks: &super::block::Blocks) {
     ui.horizontal_wrapped(|ui| {
         for (mode, name) in [
             (Mode::Raise, "Raise"),
@@ -1619,10 +1627,12 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::Hotspot, HOTSPOT),
         ] {
             let button = egui::Button::selectable(*current == mode, name);
-            if ui
-                .add_enabled(height || !needs_height(mode), button)
-                .clicked()
-            {
+            let block = blocks.brush(mode);
+            let mut resp = ui.add_enabled(block.is_none(), button);
+            if let Some(block) = block {
+                resp = resp.on_disabled_hover_text(block.text());
+            }
+            if resp.clicked() {
                 *current = mode;
             }
         }

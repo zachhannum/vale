@@ -340,7 +340,7 @@ impl ModeGroup {
             .unwrap_or(0)
     }
 
-    fn first(self) -> Mode {
+    pub fn first(self) -> Mode {
         self.modes()[0].2
     }
 }
@@ -830,8 +830,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     if !state.globe.brushing() || state.globe.brush.mode != Mode::Flatten {
         state.globe.pick_level = false;
     }
+    let blocks = state.blocks();
     let flyouts = &mut state.pad.flyouts;
-    if !state.globe.paintable && matches!(flyouts.open, Some(Flyout::Brush(_))) {
+    if let Some(Flyout::Brush(group)) = flyouts.open
+        && blocks.brush(group.first()).is_some()
+    {
         flyouts.open = None;
     }
     let one_tool = vector_kind(&state.globe).is_none_or(|k| vector_tools(k).len() < 2);
@@ -5423,12 +5426,12 @@ fn brush_flyout(
     rects: &Rects,
     group: ModeGroup,
 ) {
+    let blocks = state.blocks();
     let globe = &mut state.globe;
-    let height = globe.is_height();
     let modes = group.modes();
     let sections = group.sections();
     let row = |&(name, icon, mode): &(&'static str, Icon, Mode)| {
-        Choice::new(name, icon, height || !needs_height(mode))
+        Choice::new(name, icon, blocks.brush(mode).is_none())
     };
     let current = modes.iter().position(|m| m.2 == globe.brush.mode);
     let backdrop = globe.backdrop();
