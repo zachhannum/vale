@@ -241,6 +241,20 @@ pub enum Read {
     Failed(String),
 }
 
+/// The field of an error of the form. The error is below the field.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Field {
+    Name,
+    /// The two values of the range.
+    Range,
+    Image,
+    /// The values of the darkest and the brightest level.
+    Values,
+    Collection,
+    /// The Add button: another import runs.
+    Add,
+}
+
 /// What the user did on the form in one frame.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Did {
@@ -251,14 +265,14 @@ enum Did {
 
 impl RasterForm {
     /// The form of a new raster layer for the world of the app. It starts
-    /// with the custom preset.
+    /// with the height preset.
     pub fn open(state: &AppState) -> RasterForm {
         let limit = state.globe.max_face_size();
         let flag = state.form_face_size.map(|size| size.min(limit));
         let mut form = RasterForm {
             name: String::new(),
             given: String::new(),
-            preset: CUSTOM,
+            preset: HEIGHT,
             unit: String::new(),
             min: String::new(),
             max: String::new(),
@@ -274,13 +288,23 @@ impl RasterForm {
             collection: None,
             picking: false,
         };
-        form.set_preset(CUSTOM, state);
+        form.set_preset(HEIGHT, state);
         form
     }
 
-    /// True if the layer of the form is a height in meters.
+    /// True if the layer of the form is a height in meters: the height
+    /// preset, or another preset with the unit of a height.
     pub fn height(&self) -> bool {
-        self.preset == HEIGHT
+        self.preset == HEIGHT || self.unit.trim() == HEIGHT_UNIT
+    }
+
+    /// The labels of the two values of the range. A height has the labels
+    /// of its errors.
+    pub fn range_labels(&self) -> [&'static str; 2] {
+        match self.height() {
+            true => [LOWEST, HIGHEST],
+            false => [MINIMUM, MAXIMUM],
+        }
     }
 
     /// Sets the preset. It gives the unit, the range, and the face size. A
@@ -380,28 +404,33 @@ impl RasterForm {
 
     /// The text that tells what is wrong with the form.
     pub fn note(&self) -> Option<String> {
+        self.fault().map(|(_, text)| text)
+    }
+
+    /// What is wrong with the form: the field, and its error.
+    pub fn fault(&self) -> Option<(Field, String)> {
         if self.name.trim().is_empty() {
-            return Some("Enter a name.".into());
-        }
-        if self.range().is_none() && self.height() {
-            let error = match (number(&self.min), number(&self.max)) {
-                (Some(min), Some(max)) => range_error(min, max),
-                _ => None,
-            };
-            return Some(error.unwrap_or(NOT_A_NUMBER).into());
+            return Some((Field::Name, "Enter a name.".into()));
         }
         if self.range().is_none() {
-            return Some("Maximum must be greater than minimum.".into());
+            let (min, max) = (number(&self.min), number(&self.max));
+            let error = match (min, max) {
+                (Some(min), Some(max)) if self.height() => range_error(min, max),
+                (Some(_), Some(_)) => Some("Maximum must be greater than minimum."),
+                _ => None,
+            };
+            return Some((Field::Range, error.unwrap_or(NOT_A_NUMBER).into()));
         }
         if !self.from_file {
             return None;
         }
+        let image = |text: &str| Some((Field::Image, text.to_string()));
         match &self.image {
-            None => Some("Choose an image.".into()),
-            Some((_, Read::Reading)) => Some("Reading image…".into()),
-            Some((_, Read::Failed(text))) => Some(text.clone()),
+            None => image("Choose an image."),
+            Some((_, Read::Reading)) => image("Reading image…"),
+            Some((_, Read::Failed(text))) => image(text),
             Some((_, Read::Ready(_))) if self.mapping().is_none() => {
-                Some("Enter a value for each level.".into())
+                Some((Field::Values, "Enter a value for each level.".into()))
             }
             Some((_, Read::Ready(_))) => None,
         }
@@ -465,7 +494,11 @@ fn finish(state: &mut AppState, mut form: RasterForm, did: Did) -> Option<LayerR
                 None => None,
             };
             match added {
-                Some(id) => Some(LayerRef::Raster(id)),
+                Some(id) => {
+                    // The brush edits the new layer.
+                    state.globe.tool = crate::globe::Tool::Brush;
+                    Some(LayerRef::Raster(id))
+                }
                 None => {
                     state.raster_form = Some(form);
                     None
@@ -479,13 +512,19 @@ fn finish(state: &mut AppState, mut form: RasterForm, did: Did) -> Option<LayerR
     }
 }
 
-/// The note of the form, with the import that runs.
-fn form_note(form: &RasterForm, state: &AppState) -> Option<String> {
+/// The error of the form, with the import that runs.
+fn form_note(form: &RasterForm, state: &AppState) -> Option<(Field, String)> {
     let busy = form.from_file && state.globe.importing();
     let taken = !state.collection_choice_is_valid(form.collection.as_ref());
-    form.note()
-        .or_else(|| busy.then(|| "Wait for the import to end.".to_string()))
-        .or_else(|| taken.then(|| COLLECTION_NAME_TAKEN.to_string()))
+    form.fault()
+        .or_else(|| busy.then(|| (Field::Add, "Wait for the import to end.".to_string())))
+        .or_else(|| taken.then(|| (Field::Collection, COLLECTION_NAME_TAKEN.to_string())))
+}
+
+/// The error of `field`, from the values of the form now.
+fn field_error(form: &RasterForm, state: &AppState, field: Field) -> Option<String> {
+    let (at, text) = form_note(form, state)?;
+    (at == field).then_some(text)
 }
 
 /// The form in the desktop layout.
@@ -499,6 +538,14 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
     let world = state.doc.project.world.clone();
     let modal = egui::Modal::new(egui::Id::new("raster-form")).show(ctx, |ui| {
         ui.set_width(340.0);
+        // The error of `field`, below it.
+        let error = |ui: &mut egui::Ui, form: &RasterForm, field: Field| {
+            if let Some(text) = field_error(form, state, field) {
+                ui.label("");
+                ui.colored_label(ui.visuals().warn_fg_color, text);
+                ui.end_row();
+            }
+        };
         ui.heading(TITLE);
         ui.add_space(6.0);
         egui::Grid::new("raster-form-grid")
@@ -508,6 +555,7 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
                 ui.label("Name");
                 ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(f32::INFINITY));
                 ui.end_row();
+                error(ui, &form, Field::Name);
 
                 ui.label(KIND);
                 ui.horizontal_wrapped(|ui| {
@@ -520,7 +568,7 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
                 });
                 ui.end_row();
 
-                if form.height() {
+                if form.preset == HEIGHT {
                     for (label, text) in [(LOWEST, &mut form.min), (HIGHEST, &mut form.max)] {
                         ui.label(label);
                         ui.horizontal(|ui| {
@@ -529,19 +577,22 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
                         });
                         ui.end_row();
                     }
+                    error(ui, &form, Field::Range);
                     ui.label(LEVEL_STEP);
                     ui.label(form.level_step().unwrap_or_else(|| "–".into()));
                     ui.end_row();
                 } else {
+                    let [low, high] = form.range_labels();
                     for (label, text) in [
                         (UNIT, &mut form.unit),
-                        (MINIMUM, &mut form.min),
-                        (MAXIMUM, &mut form.max),
+                        (low, &mut form.min),
+                        (high, &mut form.max),
                     ] {
                         ui.label(label);
                         ui.add(egui::TextEdit::singleline(text).desired_width(90.0));
                         ui.end_row();
                     }
+                    error(ui, &form, Field::Range);
                 }
 
                 ui.label(SOURCE);
@@ -569,6 +620,7 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
                         }
                     });
                     ui.end_row();
+                    error(ui, &form, Field::Image);
                     if let Some(probe) = form.probe() {
                         let bits = probe.image.bits;
                         let (darkest, brightest) = probe.levels;
@@ -594,6 +646,7 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
                             });
                             ui.end_row();
                         }
+                        error(ui, &form, Field::Values);
                     }
                 }
 
@@ -610,8 +663,9 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
             });
         collection_choice::desktop(ui, state, "raster-form", &mut form.collection);
         let note = form_note(&form, state);
-        if let Some(note) = &note {
-            ui.colored_label(ui.visuals().warn_fg_color, note);
+        let below = [Field::Collection, Field::Add];
+        if let Some((_, text)) = note.as_ref().filter(|(at, _)| below.contains(at)) {
+            ui.colored_label(ui.visuals().warn_fg_color, text);
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -680,6 +734,12 @@ pub fn sheet(
     };
     let rows = 1.0 + kind_rows + 1.0 + file_rows + form.sizes.len() as f32 + 2.0;
     let mut body = 2.0 * TOUCH + rows * panel_row() + 3.0 * GROUP_GAP + LABEL + BUTTON_GAP + BOTTOM;
+    // The error of a field, below the field.
+    let error = |ui: &mut egui::Ui, form: &RasterForm, state: &AppState, field: Field| {
+        if let Some(text) = field_error(form, state, field) {
+            widgets::form_note(ui, &text, NOTE);
+        }
+    };
     if note.is_some() {
         body += NOTE;
     }
@@ -754,12 +814,14 @@ pub fn sheet(
                 ui.add_space(GROUP_GAP);
                 let valid = !form.name.trim().is_empty();
                 widgets::text_field(ui, controls, NAME, "Name", None, &mut form.name, valid);
-                if form.height() {
+                error(ui, &form, state, Field::Name);
+                if form.preset == HEIGHT {
                     let range_ok = form.range().is_some();
                     let unit = Some(HEIGHT_UNIT);
                     for (name, text) in [(LOWEST, &mut form.min), (HIGHEST, &mut form.max)] {
                         widgets::text_field(ui, controls, name, name, unit, text, range_ok);
                     }
+                    error(ui, &form, state, Field::Range);
                     let step = form.level_step().unwrap_or_else(|| "–".into());
                     widgets::value_row(ui, LEVEL_STEP, &step);
                 } else {
@@ -767,9 +829,14 @@ pub fn sheet(
                     widgets::text_field(ui, controls, UNIT, UNIT, None, &mut form.unit, true);
                     let unit = form.unit.trim().to_string();
                     let unit = Some(unit.as_str()).filter(|unit| !unit.is_empty());
-                    for (name, text) in [(MINIMUM, &mut form.min), (MAXIMUM, &mut form.max)] {
-                        widgets::text_field(ui, controls, name, name, unit, text, range_ok);
+                    let [low, high] = form.range_labels();
+                    for (name, label, text) in [
+                        (MINIMUM, low, &mut form.min),
+                        (MAXIMUM, high, &mut form.max),
+                    ] {
+                        widgets::text_field(ui, controls, name, label, unit, text, range_ok);
                     }
+                    error(ui, &form, state, Field::Range);
                 }
                 ui.add_space(GROUP_GAP);
 
@@ -782,6 +849,7 @@ pub fn sheet(
                     let file = form.image.as_ref().map(|(path, _)| file_name(path));
                     let file = file.as_deref().unwrap_or("None");
                     choose |= widgets::open_row(ui, controls, IMAGE, file).clicked();
+                    error(ui, &form, state, Field::Image);
                 }
                 if let Some(probe) = form.probe() {
                     let bits = probe.image.bits;
@@ -796,6 +864,7 @@ pub fn sheet(
                         let valid = number(text).is_some();
                         widgets::text_field(ui, controls, name, "Value", unit, text, valid);
                     }
+                    error(ui, &form, state, Field::Values);
                 }
                 ui.add_space(GROUP_GAP);
 
@@ -819,11 +888,10 @@ pub fn sheet(
                 }
                 let choice = form.collection.clone();
                 form.picking = collection_choice::row(ui, state, controls, choice.as_ref());
-                if let Some(note) = &note {
-                    widgets::form_note(ui, note, NOTE);
-                }
+                error(ui, &form, state, Field::Collection);
+                error(ui, &form, state, Field::Add);
                 ui.add_space(BUTTON_GAP);
-                let enabled = note.is_none();
+                let enabled = form_note(&form, state).is_none();
                 if widgets::accent_row(ui, controls, ADD, enabled).clicked() {
                     did = Did::Add;
                 }

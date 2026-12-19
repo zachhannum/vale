@@ -873,6 +873,7 @@ fn the_layers_panel_adds_selects_and_hides_raster_layers() {
         tap(&mut h, "Back to Layers");
         tap(&mut h, ADD_LAYER);
         tap(&mut h, NEW_RASTER);
+        tap(&mut h, "Custom");
         form_tap(&mut h, raster_form::ADD);
         tap(&mut h, "Back to Layers");
         let second = h.state().doc.project.rasters()[1].id;
@@ -1028,7 +1029,8 @@ fn a_new_raster_layer_has_the_picked_face_size() {
             (form.sizes.as_slice(), form.face_size),
             (&[64, 1024, 2048, 4096, 8192][..], 64)
         );
-        assert_eq!((form.name.as_str(), form.height()), ("Raster", false));
+        // The form opens on the height preset.
+        assert_eq!((form.name.as_str(), form.height()), ("Height", true));
         check_controls(&h, &format!("{what} with the form of a raster layer"));
         for size in [64, 1024, 2048, 4096, 8192] {
             assert!(
@@ -1053,10 +1055,10 @@ fn a_new_raster_layer_has_the_picked_face_size() {
 
         // The next layer has the size that is on at first.
         open_raster_form(&mut h);
-        assert_eq!(h.state().raster_form.as_ref().unwrap().name, "Raster 2");
+        assert_eq!(h.state().raster_form.as_ref().unwrap().name, "Height 2");
         form_tap(&mut h, raster_form::ADD);
         let second = h.state().doc.project.rasters()[1].clone();
-        assert_eq!(raster_name(&h, second.id), "Raster 2");
+        assert_eq!(raster_name(&h, second.id), "Height 2");
         assert_eq!(second.face_size, 64);
         let state = h.state();
         assert_eq!(state.globe.raster_map(second.id).unwrap().face_size(), 64);
@@ -1077,11 +1079,11 @@ fn the_form_offers_four_face_sizes_and_the_preset_gives_the_default() {
         let mut h = empty_pad(size);
         open_panel(&mut h, "Layers");
         open_raster_form(&mut h);
-        // The form opens on the custom preset.
+        // The form opens on the height preset.
         let form = h.state().raster_form.clone().unwrap();
         assert_eq!(form.sizes, [1024, 2048, 4096, 8192], "{what}");
-        assert_eq!(PRESETS[form.preset].name, "Custom");
-        assert_eq!(form.face_size, 2048, "{what}");
+        assert_eq!(PRESETS[form.preset].name, "Height");
+        assert_eq!(form.face_size, 8192, "{what}");
         check_controls(&h, &format!("{what} with the four face sizes"));
         let screen = h.state().pad.rects.unwrap().screen;
         for preset in PRESETS {
@@ -1273,16 +1275,8 @@ fn the_form_adds_a_raster_layer_of_another_unit() {
         h.state_mut().form_face_size = Some(64);
         open_panel(&mut h, "Layers");
         open_raster_form(&mut h);
-        // The form opens on the custom preset, with a plain value.
-        let form = h.state().raster_form.clone().unwrap();
-        assert_eq!((form.name.as_str(), form.height()), ("Raster", false));
-        assert_eq!(
-            (form.unit.as_str(), form.min.as_str(), form.max.as_str()),
-            ("", "0", "100")
-        );
-        // The height layer of the world has the name Height. A height has
-        // a fixed unit and a fixed range.
-        tap(&mut h, "Height");
+        // The form opens on the height preset. The height layer of the
+        // world has the name Height. A height has a fixed unit.
         assert_eq!(h.state().raster_form.as_ref().unwrap().name, "Height 2");
         for name in [
             raster_form::UNIT,
@@ -1291,6 +1285,14 @@ fn the_form_adds_a_raster_layer_of_another_unit() {
         ] {
             assert!(control(&h, name).is_none(), "{what}: {name}");
         }
+        // The custom preset has a plain value.
+        tap(&mut h, "Custom");
+        let form = h.state().raster_form.clone().unwrap();
+        assert_eq!((form.name.as_str(), form.height()), ("Raster", false));
+        assert_eq!(
+            (form.unit.as_str(), form.min.as_str(), form.max.as_str()),
+            ("", "0", "100")
+        );
         tap(&mut h, "Precipitation");
         let form = h.state().raster_form.clone().unwrap();
         assert_eq!(
@@ -1314,10 +1316,11 @@ fn the_form_adds_a_raster_layer_of_another_unit() {
         // The form does not add a layer with an empty range.
         type_text(&mut h, raster_form::MAXIMUM, "0");
         assert!(control(&h, raster_form::ADD).is_none(), "{what}");
-        assert!(
-            h.query_by_label("Maximum must be greater than minimum.")
-                .is_some()
-        );
+        // The error is below the field.
+        let error = text_rect(&h, "Maximum must be greater than minimum.");
+        let field = control(&h, raster_form::MAXIMUM).unwrap();
+        assert!(error.top() >= field.bottom() - 0.5, "{what}");
+        assert!(error.top() <= field.bottom() + 24.0, "{what}");
         type_text(&mut h, raster_form::MAXIMUM, "2500");
         // A plain value has no unit.
         type_text(&mut h, raster_form::UNIT, " ");
@@ -1344,6 +1347,57 @@ fn the_form_adds_a_raster_layer_of_another_unit() {
             &h,
             &format!("{what} with the panel of another raster layer"),
         );
+    }
+}
+
+/// The rectangle of the text `text`.
+fn text_rect(h: &Pad, text: &str) -> Rect {
+    let node = h.get_by_label(text);
+    let bounds = node.accesskit_node().raw_bounds().unwrap();
+    Rect::from_min_max(
+        pos2(bounds.x0 as f32, bounds.y0 as f32),
+        pos2(bounds.x1 as f32, bounds.y1 as f32),
+    )
+}
+
+#[test]
+fn a_custom_layer_with_the_unit_m_is_a_height_layer() {
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let mut h = empty_pad(size);
+        h.state_mut().form_face_size = Some(64);
+        // A vector tool is on before the add.
+        h.state_mut().globe.tool = vale_app::globe::Tool::Polygon;
+        open_panel(&mut h, "Layers");
+        open_raster_form(&mut h);
+        tap(&mut h, "Custom");
+        type_text(&mut h, raster_form::UNIT, "m");
+        assert!(h.state().raster_form.as_ref().unwrap().height(), "{what}");
+        // A height range that the form rejects has an error below the field.
+        type_text(&mut h, raster_form::MAXIMUM, "40000");
+        assert!(control(&h, raster_form::ADD).is_none(), "{what}");
+        let error = text_rect(&h, vale_app::ui::HIGHEST_TOO_HIGH);
+        let field = control(&h, raster_form::MAXIMUM).unwrap();
+        assert!(error.top() >= field.bottom() - 0.5, "{what}");
+        assert!(error.top() <= field.bottom() + 24.0, "{what}");
+
+        type_text(&mut h, raster_form::MINIMUM, "-6000");
+        type_text(&mut h, raster_form::MAXIMUM, "6000");
+        form_tap(&mut h, raster_form::ADD);
+        assert!(h.state().raster_form.is_none(), "{what}");
+        let raster = h.state().doc.project.rasters()[0].clone();
+        assert!(vale_app::ui::is_height(&raster), "{what}");
+        assert_eq!((raster.value_min, raster.value_max), (-6000.0, 6000.0));
+        let state = h.state();
+        assert_eq!(state.selected_layer, Some(LayerRef::Raster(raster.id)));
+        assert_eq!(state.globe.raster(), Some(raster.id));
+        assert!(state.globe.is_height(), "{what}");
+        // The brush edits the new layer.
+        assert_eq!(state.globe.tool, vale_app::globe::Tool::Brush);
+        assert!(state.globe.brushing(), "{what}");
+        for name in [SCULPT, TERRAIN] {
+            assert!(control(&h, name).is_some(), "{what}: {name}");
+        }
     }
 }
 
@@ -24801,6 +24855,7 @@ fn each_form_that_makes_a_layer_has_a_collection_row() {
         h.state_mut().pad.add = false;
         h.run_steps(2);
         open_raster_form(&mut h);
+        form_scroll_to(&mut h, COLLECTION);
         assert!(control(&h, COLLECTION).is_some(), "{what}: raster form");
         h.state_mut().raster_form = None;
         h.run_steps(2);
@@ -24965,7 +25020,7 @@ fn the_collection_row_and_its_picker_have_touch_size_controls() {
         h.state_mut().pad.add = false;
         h.run_steps(2);
         open_raster_form(&mut h);
-        tap(&mut h, COLLECTION);
+        form_tap(&mut h, COLLECTION);
         assert!(h.state().raster_form.as_ref().unwrap().picking, "{what}");
         check_controls(&h, &format!("{what} with the picker of the raster form"));
     }
