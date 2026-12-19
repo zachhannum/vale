@@ -252,6 +252,12 @@ Once a day, the workflow "Dailies" (`daily.yml`) gives the newest builds of `mai
 
 Each daily build goes to the Discord channel `#dailies`, with the commits since the last daily build. Apple must approve a TestFlight build before the testers can install it. Each hour, the workflow `testflight-announce.yml` asks App Store Connect for the builds of the daily group. It posts each build that Apple approved and that is not posted, oldest first. This includes a build that you add to the group by hand. To make the dailies at once, start the workflow from the Actions tab.
 
+The channel `#dailies` has one pinned message for each platform: desktop, iPad and iPhone, and Android. After each post of a daily build, CI changes the pinned message of that platform to show the same build. If the change fails, the post still succeeds, and the run shows a warning. Only the webhook of `#dailies` can change the pinned messages. If you change that webhook, make the pinned messages again:
+
+1. Run `DISCORD_WEBHOOK=<webhook of #dailies> scripts/ci/discord.py make-pins`. It posts three messages and prints their IDs.
+2. Pin the three messages in Discord, and unpin the old ones.
+3. Set the variable `DISCORD_DAILY_PINS` to the printed text, with `gh variable set DISCORD_DAILY_PINS --body '<text>'`.
+
 A daily build has the newest changes, and it can be unstable. The notes of "Dailies", the "What to Test" text, and each post say so. The disk image is notarized. The Windows build has no signature, so Windows SmartScreen shows a warning when you open it. To open it, click "More info", and then "Run anyway".
 
 The notes of "Dailies" hold the state of the dailies in a hidden marker. Do not remove the marker.
@@ -261,6 +267,7 @@ These settings of the repository configure the dailies:
 - `TESTFLIGHT_DAILY_GROUP`: the variable with the name of the daily TestFlight group.
 - `TESTFLIGHT_DAILY_LINK`: the variable with the public link of that group.
 - `DISCORD_DAILIES_WEBHOOK`: the secret with the webhook of `#dailies`.
+- `DISCORD_DAILY_PINS`: the variable with the IDs of the pinned messages of `#dailies`.
 - The secrets of the Vale key, in "Get a PR build on Android". Without them, each Android daily has another signature, and it does not install over the one before it.
 
 ## Make a beta release

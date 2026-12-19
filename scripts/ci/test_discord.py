@@ -1,4 +1,8 @@
+import io
+import os
 import unittest
+import urllib.error
+from unittest import mock
 
 import discord
 
@@ -53,6 +57,46 @@ class Android(unittest.TestCase):
         embed = discord.message("daily-android", "abc1234", "- Add a brush", link)["embeds"][0]
         self.assertEqual(embed["title"], "Daily build of Vale for Android, commit abc1234")
         self.assertIn(f"[Android (Vale-android.apk)]({link})", embed["description"])
+
+
+class Pins(unittest.TestCase):
+    PINS = '{"daily-desktop": "11", "daily-ios": "22", "daily-android": "33"}'
+
+    def test_each_daily_kind_finds_its_pinned_message(self):
+        self.assertEqual(discord.pinned("daily-desktop", self.PINS), "11")
+        self.assertEqual(discord.pinned("daily-ios", self.PINS), "22")
+        self.assertEqual(discord.pinned("daily-android", self.PINS), "33")
+
+    def test_a_release_or_no_pins_has_no_pinned_message(self):
+        self.assertIsNone(discord.pinned("ios", self.PINS))
+        self.assertIsNone(discord.pinned("daily-ios", ""))
+        self.assertIsNone(discord.pinned("daily-ios", '{"daily-ios": "../x"}'))
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.assertIsNone(discord.pinned("daily-ios", "not json"))
+
+    def test_a_post_changes_the_pinned_message_to_the_same_build(self):
+        body = discord.message("daily-ios", "abc1234", "- Add a brush", "https://testflight.apple.com/join/x")
+        with (
+            mock.patch.dict(os.environ, {"DISCORD_PINS": self.PINS}),
+            mock.patch.object(discord, "send") as send,
+            mock.patch("sys.stdout", io.StringIO()),
+        ):
+            discord.edit_pin("https://hook", "daily-ios", body)
+        method, url, edit = send.call_args.args
+        self.assertEqual((method, url), ("PATCH", "https://hook/messages/22"))
+        self.assertEqual(edit["embeds"], body["embeds"])
+        self.assertEqual(edit["content"], "")
+
+    def test_a_failed_change_is_only_a_warning(self):
+        error = urllib.error.HTTPError("u", 404, "Not Found", {}, io.BytesIO(b"Unknown Message"))
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"DISCORD_PINS": self.PINS}),
+            mock.patch.object(discord, "send", side_effect=error),
+            mock.patch("sys.stdout", out),
+        ):
+            discord.edit_pin("https://hook", "daily-desktop", discord.message("daily-desktop", "abc1234", "", "x"))
+        self.assertIn("::warning::", out.getvalue())
 
 
 if __name__ == "__main__":
