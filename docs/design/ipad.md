@@ -78,6 +78,7 @@ Controls:
 - A setting that you judge by eye is a slider, for example size, flow, or opacity. A setting that is a quantity is a stepper, for example a height in meters, a width in points, a count, or the seed.
 - A touch on a slider track does not move it. A drag moves the value by the distance of the drag, and a bubble shows the value.
 - A tap on the value of a slider or stepper opens a keypad in a card beside the panel. The typed value is clamped to the range.
+- While a keypad is open, a physical keyboard types in its field. Delete removes the last character, Return is Done, and Escape closes the keypad with no change.
 
 Colors:
 
