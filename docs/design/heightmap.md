@@ -2,7 +2,7 @@
 
 ## Heightmap
 
-A heightmap is a raster layer of values with meters as its unit. Other raster layers, for example precipitation, have the same store, brush, and preview. A new world has no raster layer. A layer of classes, such as a number for each biome, is not in version 1.
+A heightmap is a raster layer of values with meters as its unit. Other raster layers, for example precipitation, have the same store, brush, and preview. A new world has no raster layer, and it opens with the Layers panel open. In a world with no layer, the Layers panel shows only the button "Add height layer…", which opens the new raster layer form with the Height preset. A layer of classes, such as a number for each biome, is not in version 1.
 
 Each raster layer with the unit `m` is a height layer. The world does not mark one as its height. Sea level, the rivers, and the brush modes that move ground work on a height layer only. An operation that needs a height takes a layer as its input.
 

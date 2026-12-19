@@ -3346,6 +3346,11 @@ impl AppState {
         self.doc.set_project(Project::new(world));
         self.globe.clear();
         self.start_world();
+        // The first step of a new world is a height layer.
+        self.workspace = Workspace::Globe;
+        self.pad.workspace = Workspace::Globe;
+        self.pad.docks.world.open(pad::Panel::Layers);
+        desk::docks::open(self, desk::docks::PanelId::Layers);
         if let Some(path) = path {
             match self.open_session(&path, None) {
                 Ok(session) => self.session = Some(session),

@@ -4443,12 +4443,20 @@ fn layer_id(state: &AppState, layer: LayerRef) -> Option<LayerId> {
     }
 }
 
+/// The button of the Layers panel of a world with no layer. It opens the
+/// new raster layer form with the Height preset.
+pub const ADD_HEIGHT: &str = "Add height layer…";
+
 fn layer_list(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     ui.spacing_mut().item_spacing.y = 0.0;
     if state.doc.project.layers().is_empty() {
         state.pad.cards = collection::Cards::default();
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(NO_LAYERS).color(theme::mute()));
+        ui.add_space(8.0);
+        if widgets::button_cells(ui, controls, &[(ADD_HEIGHT, ADD_HEIGHT)]).is_some() {
+            let mut form = RasterForm::open(state);
+            form.set_preset(raster_form::HEIGHT, state);
+            state.raster_form = Some(form);
+        }
         return;
     }
     collection::cards(ui, state, controls, collection::View::Globe);
