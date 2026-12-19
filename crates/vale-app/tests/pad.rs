@@ -15497,37 +15497,33 @@ fn an_image_layer_comes_from_a_png_a_tiff_or_a_psd_with_alpha() {
 }
 
 #[test]
-fn a_brush_with_an_image_layer_offers_to_convert_it_to_a_height_layer() {
-    use vale_app::ui::brush_notice::{CONVERT, TEXT};
+fn the_panel_of_an_image_layer_converts_it_to_a_height_layer() {
+    use vale_app::ui::pad::CONVERT_IMAGE;
     let dir = tempfile::tempdir().unwrap();
     let file = images::write_png(&dir.path().join("plates.png"), &images::half_red(64, 32));
     for size in [BOARDS[0], BOARDS[3]] {
         let what = format!("{size:?}");
         let mut h = empty_pad(size);
+        open_panel(&mut h, "Layers");
         h.state_mut()
             .run_action(Action::ImportImageLayer(file.clone()));
         h.run_steps(2);
         let image = h.state().doc.project.images()[0].id;
-        assert_eq!(h.state().selected_image(), Some(image), "{what}");
-        h.state_mut().pad.layer = None;
-        h.run_steps(2);
-        let tool = h.state().globe.tool;
-        quick_tap(&mut h, vale_app::ui::pad::TERRAIN);
-        assert_eq!(h.state().globe.tool, tool, "{what}: no brush");
-        assert!(h.query_by_label(TEXT).is_some(), "{what}");
-        let button = control(&h, CONVERT).unwrap_or_else(|| panic!("{what}: no button"));
-        assert!(button.height() >= 44.0, "{what}: {button:?}");
-        screenshot::save(&mut h, &format!("pad-brush-notice-{}", size.0));
-        tap(&mut h, CONVERT);
+        assert_eq!(h.state().pad.layer, Some(LayerRef::Image(image)), "{what}");
+        scroll_to(&mut h, CONVERT_IMAGE);
+        tap(&mut h, CONVERT_IMAGE);
         let action = h.state_mut().actions.pop();
         assert_eq!(action, Some(Action::ConvertImageLayer(image)), "{what}");
         h.state_mut().run_action(action.unwrap());
         h.run_steps(2);
-        assert!(h.query_by_label(TEXT).is_none(), "{what}");
-        let raster = h.state().selected_raster().expect("the new layer");
         assert!(h.state().doc.project.images().is_empty(), "{what}");
-        assert!(h.state().globe.holds(raster), "{what}");
-        // The brush paints the new layer.
+        let raster = h.state().selected_raster().expect("the new layer");
+        assert_eq!(
+            h.state().pad.layer,
+            Some(LayerRef::Raster(raster)),
+            "{what}"
+        );
+        // A brush paints the new layer.
         quick_tap(&mut h, vale_app::ui::pad::TERRAIN);
         assert_eq!(h.state().globe.tool, Tool::Brush, "{what}");
     }

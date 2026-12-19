@@ -45,7 +45,6 @@ use browser::Dialog;
 
 pub mod atlas;
 pub mod browser;
-pub mod brush_notice;
 pub mod budget;
 pub mod collection_choice;
 pub mod desk;
@@ -719,8 +718,6 @@ pub struct AppState {
     pub import_collection: Option<collection_choice::CollectionChoice>,
     /// The next import of a heightmap opens the form of a new height layer.
     pub import_new_height: bool,
-    /// The brush cell of the open brush notice.
-    pub brush_notice: Option<egui::Rect>,
     /// The collection of the image layer of `image_import`.
     image_collection: Option<collection_choice::CollectionChoice>,
     /// The map that the globe shows, or `None` for the checked collections
@@ -978,7 +975,6 @@ impl AppState {
             image_import: None,
             import_collection: None,
             import_new_height: false,
-            brush_notice: None,
             image_collection: None,
             globe_map: None,
             checks_before: None,

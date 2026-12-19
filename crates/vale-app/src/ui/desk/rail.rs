@@ -278,16 +278,13 @@ fn vector_cell(
 /// The brush cell: the profile of the current mode. A click chooses the
 /// brush and opens or closes the mode list.
 fn brush_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
-    let image = state.selected_image().is_some();
     let globe = &mut state.globe;
     let (label, icon) = pad::mode_face(globe.brush.mode);
     let active = globe.brushing();
-    let enabled = globe.paintable || image;
+    let enabled = globe.paintable;
     let resp = widgets::tool_cell(ui, controls, BRUSH, label, icon, active, enabled);
     state.desk.rail.brush_cell = Some(resp.rect);
-    if resp.clicked() && image {
-        crate::ui::brush_notice::open(state, resp.rect);
-    } else if resp.clicked() {
+    if resp.clicked() {
         globe.tool = Tool::Brush;
         let modes = &mut state.desk.modes;
         modes.open = !modes.open;

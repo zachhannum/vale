@@ -246,38 +246,8 @@ fn a_color_row_of_the_page_of_a_layer_opens_the_color_picker() {
 }
 
 #[test]
-fn a_brush_with_an_image_layer_offers_to_convert_it_to_a_height_layer() {
-    use vale_app::ui::brush_notice::{CONVERT, TEXT};
-    let dir = tempfile::tempdir().unwrap();
-    let picture = crate::images::half_red(64, 32);
-    let png = crate::images::write_png(&dir.path().join("plates.png"), &picture);
-    let mut h = desk();
-    h.state_mut().run_action(Action::ImportImageLayer(png));
-    h.run_steps(2);
-    let image = h.state().doc.project.images()[0].id;
-    // The panel of the layer has its own button.
-    h.state_mut().pad.layer = None;
-    h.run_steps(2);
-    let brush = h.state().desk.rail.brush_cell.expect("the brush cell");
-    click_at(&mut h, brush, egui::Modifiers::NONE);
-    assert_ne!(h.state().globe.tool, Tool::Brush);
-    assert!(!h.state().desk.modes.open);
-    assert!(h.query_by_label(TEXT).is_some());
-    crate::screenshot::save(&mut h, "desk-brush-notice");
-    click_label(&mut h, CONVERT);
-    let action = h.state_mut().actions.pop();
-    assert_eq!(action, Some(Action::ConvertImageLayer(image)));
-    h.state_mut().run_action(action.unwrap());
-    h.run_steps(2);
-    assert!(h.state().doc.project.images().is_empty());
-    assert!(h.state().selected_raster().is_some());
-    click_at(&mut h, brush, egui::Modifiers::NONE);
-    assert_eq!(h.state().globe.tool, Tool::Brush);
-}
-
-#[test]
 fn the_panel_of_an_image_layer_converts_it_to_a_height_layer() {
-    use vale_app::ui::brush_notice::CONVERT;
+    use vale_app::ui::pad::CONVERT_IMAGE as CONVERT;
     let dir = tempfile::tempdir().unwrap();
     let picture = crate::images::half_red(64, 32);
     let png = crate::images::write_png(&dir.path().join("plates.png"), &picture);
