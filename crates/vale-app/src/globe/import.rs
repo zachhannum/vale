@@ -65,53 +65,6 @@ pub enum Source {
         image: Greyscale,
         mapping: Mapping,
     },
-    /// The PNG tiles of an image layer: the column, the row, and the PNG of
-    /// each tile of its full size. The luma of each pixel is its level, and
-    /// the alpha does not count.
-    Tiles {
-        name: String,
-        width: u32,
-        height: u32,
-        tiles: Vec<(u32, u32, Vec<u8>)>,
-    },
-}
-
-impl Source {
-    /// The file name of the source, with its extension.
-    pub fn name(&self) -> String {
-        match self {
-            Source::Path(path) => file_name(path),
-            Source::Image { name, .. } | Source::Tiles { name, .. } => name.clone(),
-        }
-    }
-}
-
-/// The Rec. 709 luma weights, in parts of 10,000.
-const LUMA: [u32; 3] = [2126, 7152, 722];
-
-/// Puts the PNG tiles of an image together as one greyscale image.
-fn from_tiles(width: u32, height: u32, tiles: &[(u32, u32, Vec<u8>)]) -> Result<Greyscale, String> {
-    let (w, h) = (width as usize, height as usize);
-    let mut levels = vec![0; w * h];
-    let size = vale_store::IMAGE_TILE_SIZE as usize;
-    for (column, row, png) in tiles {
-        let (tw, _, rgba) = vale_store::decode_tile(png).map_err(|e| e.to_string())?;
-        let (x0, y0) = (*column as usize * size, *row as usize * size);
-        for (i, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
-            let (x, y) = (x0 + i % tw as usize, y0 + i / tw as usize);
-            if x >= w || y >= h {
-                continue;
-            }
-            let sum: u32 = (0..3).map(|c| LUMA[c] * u32::from(pixel[c])).sum();
-            levels[y * w + x] = ((sum + 5000) / 10_000) as u16 * 257;
-        }
-    }
-    Ok(Greyscale {
-        width: w,
-        height: h,
-        levels,
-        bits: 8,
-    })
 }
 
 /// A straight line from the levels of an image to the values of a layer.
@@ -222,7 +175,10 @@ pub(super) enum Step {
 impl Job {
     /// Starts the worker. It makes faces of `face_size` texels.
     pub fn start(source: Source, face_size: usize) -> Job {
-        let name = source.name();
+        let name = match &source {
+            Source::Path(path) => file_name(path),
+            Source::Image { name, .. } => name.clone(),
+        };
         // The channel has no buffer, so the worker holds one face at most.
         let (tx, rx) = mpsc::sync_channel(0);
         let worker_name = name.clone();
@@ -245,18 +201,6 @@ impl Job {
                     }
                     image
                 }
-                Source::Tiles {
-                    width,
-                    height,
-                    tiles,
-                    ..
-                } => match from_tiles(width, height, &tiles) {
-                    Ok(image) => image,
-                    Err(e) => {
-                        let _ = tx.send(Msg::Failed(e));
-                        return;
-                    }
-                },
             };
             let (width, height) = (image.width, image.height);
             let Some(src) = Equirect::new(width, height, image.levels) else {
@@ -330,30 +274,6 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_tiles_of_an_image_make_one_greyscale_image() {
-        let size = vale_store::IMAGE_TILE_SIZE;
-        let tile = |rgba: [u8; 4]| rgba.repeat((size * 2) as usize);
-        // A wide image of two tiles, one row high: grey, then pure red.
-        let tiles = vec![
-            (
-                0,
-                0,
-                vale_store::encode_tile(size, 2, &tile([10, 10, 10, 0])),
-            ),
-            (
-                1,
-                0,
-                vale_store::encode_tile(1, 2, &[255, 0, 0, 255, 255, 0, 0, 255]),
-            ),
-        ];
-        let image = from_tiles(size + 1, 2, &tiles).unwrap();
-        assert_eq!((image.width, image.height), (size as usize + 1, 2));
-        assert_eq!(image.levels[0], 10 * 257);
-        assert_eq!(image.levels[size as usize], 54 * 257);
-        assert_eq!(image.levels[2 * size as usize + 1], 54 * 257);
-    }
 
     #[test]
     fn the_mapping_is_a_straight_line_that_clamps() {

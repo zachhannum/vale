@@ -126,8 +126,6 @@ pub enum Action {
     /// Adds an image layer with the colors and the transparency of this
     /// PNG, TIFF, or PSD file.
     ImportImageLayer(PathBuf),
-    /// Converts an image layer to a height layer.
-    ConvertImageLayer(ImageId),
     /// Asks for a GeoJSON file to add to the vector layers.
     GeoJsonDialog,
     /// Adds the features of this GeoJSON file as vector layers, one for
@@ -1598,25 +1596,12 @@ impl AppState {
         source: Source,
         choice: Option<&CollectionChoice>,
     ) -> Option<RasterId> {
-        self.add_raster_with(spec, source, choice, |_, _| {})
-    }
-
-    /// `add_raster_from_in`. `place` changes the project after the new
-    /// layer, in the same undo step.
-    fn add_raster_with(
-        &mut self,
-        spec: RasterSpec,
-        source: Source,
-        choice: Option<&CollectionChoice>,
-        place: impl FnOnce(&mut Self, RasterId),
-    ) -> Option<RasterId> {
         if self.globe.importing() {
             return None;
         }
         self.import_note = None;
         self.save_edit();
         let id = self.new_raster_in(spec, choice)?;
-        place(self, id);
         self.import_layer = Some(id);
         self.pad.layer = Some(LayerRef::Raster(id));
         if self.headless {
@@ -1629,82 +1614,6 @@ impl AppState {
         }
         self.poll_import();
         Some(id)
-    }
-
-    /// The PNG tiles of the full size of an image of `(width, height)`
-    /// pixels: the column, the row, and the PNG of each tile.
-    fn image_tiles_of(
-        &self,
-        id: ImageId,
-        (width, height): (u32, u32),
-    ) -> Result<Vec<(u32, u32, Vec<u8>)>, StoreError> {
-        let size = vale_store::IMAGE_TILE_SIZE;
-        let (columns, rows) = (width.div_ceil(size), height.div_ceil(size));
-        let mut tiles = Vec::new();
-        for row in 0..rows {
-            for column in 0..columns {
-                let blob = match &self.session {
-                    Some(session) => session.load_image_tile(id, 0, column, row)?,
-                    None => self.image_tiles.get(&(id, 0, column, row)).cloned(),
-                };
-                tiles.extend(blob.map(|png| (column, row, png)));
-            }
-        }
-        Ok(tiles)
-    }
-
-    /// Converts an image layer to a height layer, as one undo step. The new
-    /// layer takes the place, the name, and the collections of the image
-    /// layer. The luma of each pixel is its level: black is the lowest
-    /// elevation of the layer, and white the highest. Returns `None` while
-    /// another import runs, or if the project has no such image.
-    pub fn convert_image_layer(&mut self, id: ImageId) -> Option<RasterId> {
-        let project = &self.doc.project;
-        let (layer, image) = (project.image_layer(id)?.clone(), project.image(id)?.clone());
-        if self.globe.importing() || self.image_import.is_some() {
-            let text = format!("Cannot convert {}: an import runs", layer.name);
-            self.note_image(Note::new(text, true, None), Some(id));
-            return None;
-        }
-        let tiles = match self.image_tiles_of(id, (image.width, image.height)) {
-            Ok(tiles) => tiles,
-            Err(e) => {
-                let text = format!("Cannot convert {}: {e}", layer.name);
-                self.note_image(Note::new(text, true, None), Some(id));
-                return None;
-            }
-        };
-        let source = Source::Tiles {
-            name: layer.name.clone(),
-            width: image.width,
-            height: image.height,
-            tiles,
-        };
-        let collections: Vec<(CollectionId, usize)> = (project.collections_of(layer.id).iter())
-            .filter_map(|c| Some((c.id, c.layers.iter().position(|l| *l == layer.id)?)))
-            .collect();
-        let order = project.layers().iter().position(|l| l.id == layer.id);
-        let choice = collections
-            .first()
-            .map(|(c, _)| CollectionChoice::Existing(*c));
-        let spec = RasterSpec::height(&self.raster_name(&layer.name), self.globe.new_face_size());
-        self.add_raster_with(spec, source, choice.as_ref(), |state, raster| {
-            let project = &mut state.doc.project;
-            if let Some(new) = project.raster_layer(raster).map(|l| l.id) {
-                for (collection, index) in &collections {
-                    project.set_in_collection(*collection, new, true);
-                    project.move_in_collection(*collection, new, *index);
-                }
-                if let Some(order) = order {
-                    project.move_layer(new, order);
-                }
-            }
-            state.drop_layer(layer.id);
-            state.select(Some(LayerRef::Raster(raster)));
-            state.pad.layer = Some(LayerRef::Raster(raster));
-            state.sync_globe();
-            state.touch();
-        })
     }
 
     /// Moves the result of the read of the image to the form of a new
@@ -5407,7 +5316,6 @@ impl AppState {
                 // A second import gets its refusal from the globe, and the
                 // first import keeps its layer.
                 let choice = self.import_collection.take();
-                let has_height = self.doc.project.rasters().iter().any(is_height);
                 if std::mem::take(&mut self.import_new_height) {
                     // The form of a new height layer opens with the image.
                     let mut form = raster_form::RasterForm::open(self);
@@ -5418,7 +5326,7 @@ impl AppState {
                     return;
                 }
                 if !self.globe.importing() {
-                    let new = !has_height;
+                    let new = !self.doc.project.rasters().iter().any(is_height);
                     let id = self.select_height_in(choice.as_ref());
                     self.import_layer = Some(id);
                     if new {
@@ -5442,9 +5350,6 @@ impl AppState {
                 if self.headless {
                     self.pump_images(true);
                 }
-            }
-            Action::ConvertImageLayer(id) => {
-                self.convert_image_layer(id);
             }
             Action::ImportGeoJson(path) => {
                 let name = file_name(&path);

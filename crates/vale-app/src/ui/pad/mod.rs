@@ -382,9 +382,6 @@ pub const NEW_RASTER: &str = "Raster…";
 /// The row of the menu of the new layers that adds an image layer from a
 /// file.
 pub const NEW_IMAGE: &str = "Reference image…";
-/// The button of the panel of an image layer that converts it to a height
-/// layer.
-pub const CONVERT_IMAGE: &str = "Convert to height layer";
 /// The row of the menu of the new layers that adds vector layers from a
 /// GeoJSON file.
 pub const NEW_GEOJSON: &str = "GeoJSON…";
@@ -4925,10 +4922,6 @@ fn image_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, 
     });
     ui.add_space(12.0);
     copy_style::open_row(ui, state, controls);
-    let free = !state.globe.importing() && state.image_import.is_none();
-    if widgets::button_row(ui, controls, CONVERT_IMAGE, free).clicked() {
-        state.actions.push(Action::ConvertImageLayer(id));
-    }
     image_note(ui, state, Some(id));
 }
 

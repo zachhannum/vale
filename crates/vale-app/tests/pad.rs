@@ -15497,39 +15497,6 @@ fn an_image_layer_comes_from_a_png_a_tiff_or_a_psd_with_alpha() {
 }
 
 #[test]
-fn the_panel_of_an_image_layer_converts_it_to_a_height_layer() {
-    use vale_app::ui::pad::CONVERT_IMAGE;
-    let dir = tempfile::tempdir().unwrap();
-    let file = images::write_png(&dir.path().join("plates.png"), &images::half_red(64, 32));
-    for size in [BOARDS[0], BOARDS[3]] {
-        let what = format!("{size:?}");
-        let mut h = empty_pad(size);
-        open_panel(&mut h, "Layers");
-        h.state_mut()
-            .run_action(Action::ImportImageLayer(file.clone()));
-        h.run_steps(2);
-        let image = h.state().doc.project.images()[0].id;
-        assert_eq!(h.state().pad.layer, Some(LayerRef::Image(image)), "{what}");
-        scroll_to(&mut h, CONVERT_IMAGE);
-        tap(&mut h, CONVERT_IMAGE);
-        let action = h.state_mut().actions.pop();
-        assert_eq!(action, Some(Action::ConvertImageLayer(image)), "{what}");
-        h.state_mut().run_action(action.unwrap());
-        h.run_steps(2);
-        assert!(h.state().doc.project.images().is_empty(), "{what}");
-        let raster = h.state().selected_raster().expect("the new layer");
-        assert_eq!(
-            h.state().pad.layer,
-            Some(LayerRef::Raster(raster)),
-            "{what}"
-        );
-        // A brush paints the new layer.
-        quick_tap(&mut h, vale_app::ui::pad::TERRAIN);
-        assert_eq!(h.state().globe.tool, Tool::Brush, "{what}");
-    }
-}
-
-#[test]
 fn the_panel_of_an_image_layer_works_with_a_finger() {
     use vale_store::BlendMode;
     let dir = tempfile::tempdir().unwrap();

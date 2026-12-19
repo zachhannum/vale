@@ -2421,52 +2421,6 @@ fn the_removal_of_an_image_layer_is_one_undo_step() {
 }
 
 #[test]
-fn the_conversion_of_an_image_layer_to_a_height_layer_is_one_undo_step() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("project.gpkg");
-    let mut state = AppState::new(Document::empty()).unwrap();
-    state.headless = true;
-    state.session = Some(Session::open(&path, &mut state.doc).unwrap());
-    // Two tiles wide, so the levels come from more than one tile.
-    let grey = images::solid(512, 256, [100, 100, 100]);
-    let file = images::write_png(&dir.path().join("plates.png"), &grey);
-    state.run_action(vale_app::ui::Action::ImportImageLayer(file));
-    let id = state.doc.project.images()[0].id;
-    let image_layer = state.doc.project.image_layer(id).unwrap().id;
-    let index = |state: &AppState, layer| {
-        let layers = state.doc.project.layers();
-        layers.iter().position(|l| l.id == layer).unwrap()
-    };
-    let at = index(&state, image_layer);
-    let layers = state.doc.project.layers().len();
-    state.run_action(vale_app::ui::Action::ConvertImageLayer(id));
-
-    let project = &state.doc.project;
-    assert!(project.images().is_empty());
-    let raster = project.rasters()[0].id;
-    let layer = project.raster_layer(raster).unwrap();
-    assert_eq!(layer.name, "plates");
-    assert_eq!(
-        (project.layers().len(), index(&state, layer.id)),
-        (layers, at)
-    );
-    assert_eq!(state.selected_raster(), Some(raster));
-    let map = state.globe.raster_map(raster).unwrap();
-    let face = map.face_size() as i64;
-    assert_eq!(map.get(0, face / 2, face / 2), 100 * 257);
-
-    state.undo();
-    assert_eq!(state.doc.project.images()[0].id, id);
-    assert!(state.doc.project.rasters().is_empty());
-    assert_eq!(index(&state, image_layer), at);
-    let session = state.session.as_ref().unwrap();
-    assert!(session.load_image_tile(id, 0, 1, 0).unwrap().is_some());
-    state.redo();
-    assert!(state.doc.project.images().is_empty());
-    assert_eq!(state.doc.project.rasters()[0].id, raster);
-}
-
-#[test]
 fn a_raster_style_of_version_2_takes_the_lines_the_smoothing_and_the_hillshade_of_its_record() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.gpkg");

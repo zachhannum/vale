@@ -246,22 +246,6 @@ fn a_color_row_of_the_page_of_a_layer_opens_the_color_picker() {
 }
 
 #[test]
-fn the_panel_of_an_image_layer_converts_it_to_a_height_layer() {
-    use vale_app::ui::pad::CONVERT_IMAGE as CONVERT;
-    let dir = tempfile::tempdir().unwrap();
-    let picture = crate::images::half_red(64, 32);
-    let png = crate::images::write_png(&dir.path().join("plates.png"), &picture);
-    let mut h = select_desk();
-    h.state_mut().run_action(Action::ImportImageLayer(png));
-    h.run_steps(2);
-    let image = h.state().doc.project.images()[0].id;
-    h.state_mut().pad.layer = Some(LayerRef::Image(image));
-    h.run_steps(3);
-    click(&mut h, CONVERT);
-    assert_eq!(h.state().actions, [Action::ConvertImageLayer(image)]);
-}
-
-#[test]
 fn the_heightmap_row_opens_the_form_of_a_height_layer_with_the_image() {
     let dir = tempfile::tempdir().unwrap();
     let grey = crate::images::solid(64, 32, [100, 100, 100]);
