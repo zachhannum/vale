@@ -159,16 +159,22 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - name: Start the emulator
+        run: |
+          image="system-images;android-35;google_apis;x86_64"
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
+          mkdir -p target/emulator
+          yes | "$sdk/sdkmanager" --install emulator platform-tools "$image" > /dev/null
+          echo no | "$sdk/avdmanager" create avd -n tablet -k "$image" -d pixel_tablet
+          "$ANDROID_HOME/emulator/emulator" -avd tablet -no-window -gpu swiftshader_indirect \
+            -no-snapshot -noaudio -no-boot-anim > target/emulator/emulator.log 2>&1 &
+          adb="$ANDROID_HOME/platform-tools/adb"
+          timeout 600 "$adb" wait-for-device
+          timeout 600 sh -c "until [ \"\$('$adb' shell getprop sys.boot_completed | tr -d '\r')\" = 1 ]; do sleep 5; done"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
       - name: Start the app
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_tablet
-          disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: scripts/ci/android-emulator.sh crates/vale-app/android/app/build/outputs/apk/release/app-release.apk target/emulator 30
+        run: scripts/ci/android-emulator.sh crates/vale-app/android/app/build/outputs/apk/release/app-release.apk target/emulator 30
 
       - name: Keep the log and the screenshot
         if: always()
