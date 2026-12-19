@@ -2202,10 +2202,10 @@ fn margin_profile(at: MarginPlace, p: vec3<f32>, old: f32) -> f32 {
 // before the stroke and its level `now`. The steps are those of
 // `MarginPlan::level`.
 fn margin_level(p: vec3<f32>, start: f32, now: f32) -> f32 {
-    let old_m = elevation_low() + start / levels_per_m();
-    if old_m >= 0.0 {
+    if start >= f32(group.sea) {
         return now;
     }
+    let old_m = elevation_low() + start / levels_per_m();
     let m = margin_pass();
     let k = 2.0 * asin(min(0.5 * length(p - m.stamp), 1.0)) / m.radius;
     if k >= 1.0 {

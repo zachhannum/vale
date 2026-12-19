@@ -11,7 +11,6 @@ use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::f64::consts::FRAC_PI_2;
 use std::hash::{BuildHasherDefault, Hasher};
 
-use crate::bands::SEA_LEVEL;
 use crate::cube::{face_dir, unwarp};
 use crate::heightmap::Heightmap;
 use crate::math::{V3, add, angle, dot, length, scale};
@@ -82,9 +81,10 @@ pub struct RouteSpec {
     pub terrain: f64,
 }
 
-/// Whether a direction is in the sea or in a river of the heightmap.
+/// Whether a direction is in the sea or in a river of the heightmap. Ground
+/// at 0 m is sea.
 pub fn is_water(map: &Heightmap, d: V3) -> bool {
-    if map.bands.value(map.sample(d)) < SEA_LEVEL {
+    if u32::from(map.sample(d)) < map.elevation().sea_level() {
         return true;
     }
     map.channels().is_some_and(|channels| {
@@ -723,6 +723,15 @@ mod tests {
 
     fn dry(_: V3) -> bool {
         false
+    }
+
+    #[test]
+    fn ground_at_0_m_is_water() {
+        let e = Elevation::default();
+        let map = Heightmap::new(8, e.level(0.0));
+        assert!(is_water(&map, lonlat_to_dir(10.0, 5.0)));
+        let map = Heightmap::new(8, e.sea_level() as u16);
+        assert!(!is_water(&map, lonlat_to_dir(10.0, 5.0)));
     }
 
     fn height(map: &Heightmap, d: V3) -> f64 {

@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::cube::{DEFAULT_ELEV_MAX, DEFAULT_ELEV_MIN};
+use crate::cube::{DEFAULT_ELEV_MAX, DEFAULT_ELEV_MIN, Elevation};
 
 pub type Rgb = [u8; 3];
 
@@ -19,6 +19,8 @@ const SIDE_BANDS: usize = 4;
 /// The default colors below sea level, from the deepest to the shallowest,
 /// with even spacing over the bands.
 const SEA_PALETTE: [Rgb; 2] = [[16, 44, 92], [190, 222, 240]];
+/// The color of the flat sea of a range of heights that starts at 0 m.
+pub const FLAT_SEA: Rgb = SEA_PALETTE[1];
 /// The default colors above sea level, from the lowest to the highest, with
 /// even spacing over the bands.
 const LAND_PALETTE: [Rgb; 4] = [
@@ -359,6 +361,34 @@ impl Bands {
             .then(|| self.stops.partition_point(|s| s.value < SEA_LEVEL))
     }
 
+    /// The coastline in levels, if the bands have a sea split. It is
+    /// halfway between the highest level of sea and the lowest level of
+    /// land.
+    pub fn coast_limit(&self) -> Option<f64> {
+        self.split.then(|| {
+            Elevation {
+                min: self.min,
+                max: self.max,
+            }
+            .coast()
+        })
+    }
+
+    /// The level of the stop at `index`. The stop at sea level is at the
+    /// coastline.
+    pub fn limit(&self, index: usize) -> f64 {
+        match self.coast_limit() {
+            Some(coast) if Some(index) == self.sea() => coast,
+            _ => f64::from(self.level(self.stops[index].value)),
+        }
+    }
+
+    /// Whether the range of heights starts at 0 m. Its level 0 is a flat sea
+    /// with the color `FLAT_SEA`.
+    pub fn flat_sea(&self) -> bool {
+        self.sea && self.min == SEA_LEVEL
+    }
+
     /// Whether the stop at `index` is an end of the range.
     fn end(&self, index: usize) -> bool {
         index == 0 || index + 1 == self.stops.len()
@@ -370,15 +400,21 @@ impl Bands {
     }
 
     /// The color of the smooth preview at a value. A value out of the range
-    /// gets the color of the nearest end.
+    /// gets the color of the nearest end. Sea level is sea.
     pub fn color_at(&self, value: f64) -> Rgb {
+        if self.flat_sea() && value <= SEA_LEVEL {
+            return FLAT_SEA;
+        }
         if value.is_nan() || value <= self.min {
             return self.colors[0];
         }
         if value >= self.max {
             return self.colors[self.colors.len() - 1];
         }
-        let i = self.stops.partition_point(|s| s.value <= value) - 1;
+        let mut i = self.stops.partition_point(|s| s.value <= value) - 1;
+        if self.split && value == SEA_LEVEL {
+            i -= 1;
+        }
         self.band(i).gradient_at(value)
     }
 
@@ -1558,6 +1594,28 @@ mod tests {
     }
 
     #[test]
+    fn sea_level_takes_the_color_of_the_sea() {
+        let bands = Bands::with_range(DEFAULT_ELEV_MIN, DEFAULT_ELEV_MAX, true).unwrap();
+        let sea = bands.sea().unwrap();
+        assert_eq!(bands.color_at(SEA_LEVEL), bands.colors()[sea - 1]);
+        assert!(!bands.flat_sea());
+        let coast = Elevation::default().coast();
+        assert_eq!(bands.coast_limit(), Some(coast));
+        assert_eq!(bands.limit(sea), coast);
+        let above = bands.stops()[sea + 1].value;
+        assert_eq!(bands.limit(sea + 1), f64::from(bands.level(above)));
+        let flat = Bands::with_range(0.0, 3000.0, true).unwrap();
+        assert!(flat.flat_sea());
+        assert_eq!(flat.coast_limit(), None);
+        assert_eq!(flat.color_at(SEA_LEVEL), FLAT_SEA);
+        assert_ne!(flat.color_at(1.0), FLAT_SEA);
+        let high = Bands::with_range(200.0, 3000.0, true).unwrap();
+        assert!(!high.flat_sea());
+        assert_ne!(high.color_at(200.0), FLAT_SEA);
+        assert!(!Bands::with_range(0.0, 3000.0, false).unwrap().flat_sea());
+    }
+
+    #[test]
     fn gradient_blends_between_middles_flat_at_ends_hard_at_sea() {
         // Bands of 10, 30, 10 and 20 with sea level at 0.
         let stops = plain(&[-40.0, -30.0, 0.0, 10.0, 30.0]);
@@ -1583,7 +1641,7 @@ mod tests {
         assert_eq!(steps[1].top, [80, 160, 40]);
         assert_eq!(bands.color_at(-1e-9), [80, 160, 40]);
         assert_eq!(steps[2].bottom, [200, 0, 100]);
-        assert_eq!(bands.color_at(SEA_LEVEL), [200, 0, 100]);
+        assert_eq!(bands.color_at(SEA_LEVEL), [80, 160, 40]);
         assert_eq!(bands.color_at(5.0), [200, 0, 100]);
         // From the middle at 5 to the middle at 20: the edge at 10 is a third
         // of the way.

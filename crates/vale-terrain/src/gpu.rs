@@ -2630,6 +2630,7 @@ impl GpuHeightmap {
                 face: face as u32,
                 mode: 19,
                 size: self.face_size as i32,
+                sea: field.elevation.sea_level(),
                 origin: [rect.x0 as i32, rect.y0 as i32],
                 limits: packed(spec.limits),
                 elevation: elevation_values(field.elevation),

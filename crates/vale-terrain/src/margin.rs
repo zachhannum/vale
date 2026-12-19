@@ -197,6 +197,12 @@ fn to_meters(elevation: Elevation, level: f64) -> f64 {
     elevation.min + level * elevation.meters_per_level()
 }
 
+/// The elevation of the lowest level of land, in meters. Ground at it or
+/// above is land.
+fn land_m(elevation: Elevation) -> f64 {
+    to_meters(elevation, f64::from(elevation.sea_level()))
+}
+
 fn to_level(elevation: Elevation, m: f64) -> f64 {
     (m - elevation.min) / elevation.meters_per_level()
 }
@@ -299,7 +305,7 @@ impl MarginInputs {
             let at = plane.dir((k % size) as f64, (k / size) as f64);
             to_meters(elevation, f64::from(nearest_level(map, at)))
         });
-        let land: Vec<bool> = levels.iter().map(|&m| m >= 0.0).collect();
+        let land: Vec<bool> = levels.iter().map(|&m| m >= land_m(elevation)).collect();
         let pieces = coast_segments(map, &plane, &land);
         MarginInputs {
             spec,
@@ -338,7 +344,7 @@ impl MarginInputs {
         let floor_m = floor_m
             .unwrap_or_else(|| floor_of(&spec, &levels))
             .min(deep);
-        let land: Vec<bool> = levels.iter().map(|&m| m >= 0.0).collect();
+        let land: Vec<bool> = levels.iter().map(|&m| m >= land_m(elevation)).collect();
         // The coast, and the shelf edge: the line where the painted ground
         // crosses the edge depth.
         let exact = reach_km(&spec, floor_m) / (cell * km);
@@ -540,7 +546,7 @@ fn coast_segments(map: &Heightmap, plane: &Plane, land: &[bool]) -> Pieces {
                 for x in rect.x0..rect.x1.min(n - 1) {
                     let is_land = |dx: usize, dy: usize| {
                         let level = map.get(face, (x + dx) as i64, (y + dy) as i64);
-                        to_meters(elevation, f64::from(level)) >= 0.0
+                        u32::from(level) >= elevation.sea_level()
                     };
                     let land = [is_land(0, 0), is_land(1, 0), is_land(1, 1), is_land(0, 1)];
                     if land.iter().all(|&l| l) || land.iter().all(|&l| !l) {
@@ -1181,7 +1187,7 @@ impl MarginPlan {
     fn level_with(&self, start: u16, now: u16, p: V3, relief: bool) -> u16 {
         let old = f64::from(start);
         let elevation = self.field.elevation;
-        if to_meters(elevation, old) >= 0.0 {
+        if u32::from(start) >= elevation.sea_level() {
             return now;
         }
         let chord = length(add(p, scale(self.center, -1.0)));
@@ -1296,6 +1302,7 @@ pub fn erode_margin(erosion: &mut Erosion, plans: &[MarginPlan], amount: f64) ->
         seed: spec.seed,
         shelf_m: spec.shelf_m,
         branching: erosion.branching(),
+        land_m: land_m(elevation) as f32,
     };
     canyons::carve(&grid, &mut heights, amount);
     let kept: Vec<u16> = margin
@@ -1595,13 +1602,11 @@ mod tests {
             );
             let after = levels(&map);
             for (a, b) in after.iter().zip(&before) {
-                if to_meters(Elevation::default(), f64::from(*b)) > 0.0 {
+                let sea = Elevation::default().sea_level();
+                if u32::from(*b) >= sea {
                     assert_eq!(a, b, "the land changed");
                 } else {
-                    assert!(
-                        to_meters(Elevation::default(), f64::from(*a)) <= 0.0,
-                        "the sea became land"
-                    );
+                    assert!(u32::from(*a) < sea, "the sea became land");
                 }
             }
             // The shelf is on the sea side of the coast, wherever the land is.
@@ -1613,7 +1618,7 @@ mod tests {
     }
 
     #[test]
-    fn the_margin_keeps_the_ground_at_sea_level() {
+    fn the_ground_at_sea_level_stays_sea() {
         let n = 256;
         let mut map = painted(n, |lon, lat| rough(0.0, lon, lat).min(0.0));
         // A range with a level at exactly 0 m.
@@ -1627,11 +1632,14 @@ mod tests {
         paint(&mut map, spec(), (2.0, -8.0), (2.0, 8.0), 0.05);
         let after = levels(&map);
         assert!(after != before);
+        let mut changed = 0;
         for (a, b) in after.iter().zip(&before) {
             if to_meters(range, f64::from(*b)) == 0.0 {
-                assert_eq!(a, b, "the ground at sea level changed");
+                assert!(a <= b, "the ground at sea level rose");
+                changed += usize::from(a != b);
             }
         }
+        assert!(changed > 0);
     }
 
     #[test]
@@ -1768,7 +1776,7 @@ mod tests {
         let (before, map, drop) = eroded(2048);
         let (old, new) = (levels(&before), levels(&map));
         for (a, b) in new.iter().zip(&old) {
-            if to_meters(Elevation::default(), f64::from(*b)) > 0.0 {
+            if u32::from(*b) >= Elevation::default().sea_level() {
                 assert_eq!(a, b, "the land changed");
             }
         }

@@ -1103,8 +1103,8 @@ fn erode_with(
         .chain
         .as_ref()
         .map_or_else(Elevation::default, |c| c.elevation);
-    // The cast saturates, so a range with no sea or no land gets an end.
-    let sea = level_of_m(elevation, 0.0).ceil() as u16;
+    // A range with no land keeps each level.
+    let sea = elevation.sea_level().min(65535) as u16;
     erosion.set_limits(Limits {
         floor: limits.floor.max(sea),
         ..limits

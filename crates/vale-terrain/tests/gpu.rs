@@ -1174,7 +1174,7 @@ fn gpu_ridge_matches_cpu_for_one_stamp() {
 #[test]
 #[ignore = "gpu"]
 fn gpu_ridge_matches_cpu_at_sea_level() {
-    let sea = Elevation::default().level(0.0);
+    let sea = Elevation::default().sea_level() as u16;
     let center = lonlat_to_dir(1.3, 0.7);
     for (level, raised) in [(sea, true), (sea - 1, false)] {
         let mut cpu = Heightmap::new(256, level);
@@ -4906,6 +4906,26 @@ fn gpu_margin_matches_cpu_across_a_face_edge() {
     let centers = seamount_line((43.0, -10.0), (49.0, 10.0), 30);
     let run = margin_run(&start, margin_spec(), &centers, 0.05);
     assert_margin("across a face edge", &run, &[0, 2]);
+}
+
+/// Ground at 0 m is sea, so the margin changes it on the GPU as on the CPU.
+#[test]
+#[ignore = "gpu"]
+fn gpu_margin_matches_cpu_at_0_m() {
+    let e = vale_terrain::Elevation::default();
+    let start = ground(256, |d| {
+        let (east, lat) = (d[1].atan2(d[0]).to_degrees(), d[2].asin().to_degrees());
+        let bend = 3.0 * (lat / 9.0).sin();
+        let m = match east - (-10.0 + bend) {
+            x if x < 0.0 => 200.0,
+            x if x < 4.0 => 0.0,
+            _ => -4500.0,
+        };
+        e.level(m)
+    });
+    let centers = seamount_line((-7.0, -20.0), (-7.0, 20.0), 40);
+    let run = margin_run(&start, margin_spec(), &centers, 0.05);
+    assert_margin("ground at 0 m", &run, &[0]);
 }
 
 /// A long stroke reads more than one distance field, and a batch holds the
