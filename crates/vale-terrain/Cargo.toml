@@ -18,8 +18,13 @@ vale-gpu-time = { workspace = true, optional = true }
 [dev-dependencies]
 image.workspace = true
 pollster.workspace = true
+tiff.workspace = true
 wgpu = { workspace = true, features = ["vulkan", "metal", "gles"] }
 
 [[test]]
 name = "gpu"
+required-features = ["gpu"]
+
+[[example]]
+name = "transport_look"
 required-features = ["gpu"]

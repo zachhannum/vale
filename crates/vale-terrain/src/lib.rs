@@ -46,6 +46,9 @@ mod smooth;
 mod swatch;
 #[cfg(feature = "gpu")]
 mod tiles;
+mod transport;
+#[cfg(feature = "gpu")]
+mod transport_gpu;
 mod trench;
 mod zonal;
 
@@ -137,6 +140,12 @@ pub use smooth::{
 pub use swatch::swatches;
 #[cfg(feature = "gpu")]
 pub use tiles::{GpuTiles, TILES_WGSL, tiles_layout};
+pub use transport::{
+    Transport, TransportParams, TransportState, range_window, solve as solve_transport,
+    step as transport_step,
+};
+#[cfg(feature = "gpu")]
+pub use transport_gpu::GpuTransport;
 pub use trench::{
     ARC_ERODE_RATE, ARC_ERODE_STEPS, FarSide, MAX_TRENCH_RADIUS, TRENCH_BEND_RANGE, TRENCH_DIP_DEG,
     TRENCH_GAP_KM_RANGE, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, arc_front_km,

@@ -4303,6 +4303,7 @@ dependencies = [
  "bytemuck",
  "image",
  "pollster 0.4.0",
+ "tiff",
  "tracing",
  "vale-gpu-time",
  "wgpu",

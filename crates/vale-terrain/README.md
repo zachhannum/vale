@@ -15,3 +15,24 @@ The painted floor is on the left, and a GEBCO region at the same cell size is on
 The scale of the app is a world radius of 6,371 km and a face of 8,192 texels. Each mode has the default settings of the app. The Margin mode paints along the outer edge of a shelf. The Trench mode has its arc on, and its stroke is an arc of a circle of 1,500 km over abyssal hills and seamounts on the incoming plate. The hills are painted along arcs that follow the trench.
 
 The command uses `curl` to fetch each GEBCO region that is not in `target/gebco/look` yet. The Ocean ridge mode and the Seamounts mode take a few minutes each.
+
+## Pictures of the geomorphological transport
+
+The module `transport` is a prototype of the stochastic geomorphological transport of McDonald and Cordonnier (2026). Water, sediment, and the velocity of the water move as Monte Carlo samples along streamlines, and the model erodes and deposits with them. It has no UI.
+
+This command runs 1000 steps on a window of 512 cells of 30 m for seeds 1, 2, and 3, and prints the time of a step on the GPU:
+
+```sh
+DISPLAY=:99 cargo run --release -p vale-terrain --features gpu --example transport_look -- 1 2 3
+```
+
+The pictures go to `target/transport-look`. The ground is a range above a plain that falls to the south edge. Variables of the form `TRANSPORT_<FIELD>` change a field of `TransportParams`, and the top of `examples/transport_look.rs` lists the other variables.
+
+These commands make the pictures of a real braided river, the Tasman River in New Zealand, and of a real meandering river, the Mississippi River near Greenville, from the Copernicus GLO-30 DEM at the same cell size:
+
+```sh
+TRANSPORT_SHADE=12 TRANSPORT_REAL=-43.86,170.15 cargo run --release -p vale-terrain --features gpu --example transport_look
+TRANSPORT_REAL=33.35,-91.15 cargo run --release -p vale-terrain --features gpu --example transport_look
+```
+
+The command uses `curl` to fetch each tile that is not in `target/copernicus` yet.
