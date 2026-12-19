@@ -111,7 +111,7 @@ These rules apply to the dock:
 
 The Panels button opens the Panels menu. It has a tile for each panel of the workspace, and a tinted tile is an open panel. A tap on a tile opens, fronts, or closes the panel. "Close all" closes each pane. "Reset layout" closes each pane, restores the defaults, and forgets the closed panels.
 
-The World workspace has the tiles Layers, Attributes, Toolbox, Brush, and Snap. The Atlas workspace has the group Selection, with Properties, Projection, Layers, and Labels, and the group Atlas, with Pages, Attributes, Brush, and Snap. The section "Maps and the atlas" of `atlas.md` gives the panels of the Atlas workspace.
+The World workspace has the tiles Layers, Attributes, Toolbox, Brush, and Snap. The panel "Fit heightmap" of `import.md` has no tile. It opens when a fit starts and goes when the fit ends. The Atlas workspace has the group Selection, with Properties, Projection, Layers, and Labels, and the group Atlas, with Pages, Attributes, Brush, and Snap. The section "Maps and the atlas" of `atlas.md` gives the panels of the Atlas workspace.
 
 On a compact screen, the dock is the sheet. The sheet shows the panels of all panes as one row of tabs, one panel at a time. Below 450 points, the sheet grows out of the card of the tools, which stays as its footer. The panes of the dock stay as they are, so a wider screen shows them again.
 

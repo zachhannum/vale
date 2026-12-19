@@ -316,6 +316,18 @@ pub struct Args {
     /// layer. A world with no height layer gets one.
     #[arg(long, value_name = "FILE")]
     pub import_heightmap: Option<PathBuf>,
+    /// Headless: leave the fit of `--import-heightmap` open, with its first
+    /// guess.
+    #[arg(long, requires = "import_heightmap")]
+    pub fit: bool,
+    /// Headless: show the form of a new height layer with the image of
+    /// `--import-heightmap`, before the fit.
+    #[arg(long, requires = "import_heightmap", conflicts_with = "fit")]
+    pub fit_form: bool,
+    /// Headless: with `--fit`, put the black point, sea level, and the
+    /// white point at these greys, in percent.
+    #[arg(long, value_name = "BLACK,SEA,WHITE", requires = "fit")]
+    pub fit_points: Option<String>,
     /// Add the blocks of color of this legend image to the color ramps,
     /// and give the selected raster layer one band for each block.
     #[arg(long, value_name = "FILE")]
@@ -886,6 +898,37 @@ fn apply_heightmap(args: &Args, state: &mut AppState, wait: bool) -> anyhow::Res
     };
     if !wait {
         state.actions.push(Action::ImportHeightmap(path.clone()));
+        return Ok(());
+    }
+    if args.fit_form {
+        state.import_new_height = true;
+        state.run_action(Action::ImportHeightmap(path.clone()));
+        return Ok(());
+    }
+    if args.fit {
+        state.run_action(Action::ImportHeightmap(path.clone()));
+        if state.height_fit.is_none() {
+            bail!(
+                "the import of {} opened no fit: {}",
+                path.display(),
+                state.status
+            );
+        }
+        if let Some(points) = &args.fit_points {
+            let grey = |text: &str| {
+                let percent: f64 = text.trim().parse().ok()?;
+                Some((percent.clamp(0.0, 100.0) / 100.0 * 65535.0).round() as u16)
+            };
+            let greys: Vec<Option<u16>> = points.split(',').map(grey).collect();
+            let [Some(black), Some(sea), Some(white)] = greys[..] else {
+                bail!("--fit-points takes three percents: BLACK,SEA,WHITE");
+            };
+            state.set_fit_white(u16::MAX);
+            state.set_fit_black(0);
+            state.set_fit_sea(sea);
+            state.set_fit_black(black);
+            state.set_fit_white(white);
+        }
         return Ok(());
     }
     state.import_note = None;

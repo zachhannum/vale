@@ -1174,6 +1174,214 @@ impl<'a> Number<'a> {
     }
 }
 
+/// The drag of a knob of [`Knobs`].
+#[derive(Clone, Copy)]
+struct KnobDrag {
+    knob: usize,
+    /// The place of the knob on the track, from 0 to 1.
+    place: f64,
+    /// The name of the speed, if it is slower than full speed.
+    note: Option<&'static str>,
+}
+
+/// A slider with several knobs on one track, such as the black point, sea
+/// level, and the white point of an image. The knobs keep their order. A
+/// drag moves the knob nearest to the press as a drag moves the knob of a
+/// slider: by the distance of the drag, and more slowly away from the
+/// track. During the drag, the bubble shows the name and the value.
+pub struct Knobs<'a> {
+    name: &'a str,
+    /// The name and the value of each knob, in order.
+    knobs: &'a [(&'a str, f64)],
+    range: (f64, f64),
+    text: Option<Box<dyn Fn(f64) -> String + 'a>>,
+    enabled: bool,
+}
+
+impl<'a> Knobs<'a> {
+    pub fn new(name: &'a str, knobs: &'a [(&'a str, f64)], range: (f64, f64)) -> Self {
+        Self {
+            name,
+            knobs,
+            range,
+            text: None,
+            enabled: true,
+        }
+    }
+
+    /// The text of a value in the bubble.
+    pub fn text(mut self, text: impl Fn(f64) -> String + 'a) -> Self {
+        self.text = Some(Box::new(text));
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// The place of a value on the track, from 0 to 1.
+    fn place(&self, value: f64) -> f64 {
+        let (lo, hi) = self.range;
+        ((value - lo) / (hi - lo)).clamp(0.0, 1.0)
+    }
+
+    /// The x of each end of the travel of a knob on `track`.
+    pub fn ends(track: Rect) -> (f32, f32) {
+        let inset = track_inset(track);
+        (track.left() + inset, track.right() - inset)
+    }
+
+    /// The x of a place from 0 to 1 on `track`.
+    pub fn x_of(track: Rect, place: f32) -> f32 {
+        let (left, right) = Self::ends(track);
+        left + place * (right - left)
+    }
+
+    /// Adds the knobs on `track`. `area` takes the touches: the track and
+    /// the room above it. `paint` paints the track and the room under the
+    /// knobs, with the values after the drag of this frame. Returns the
+    /// knob and its new value while a drag moves it. A drag that starts up
+    /// or down away from the knobs scrolls the panel.
+    pub fn show(
+        self,
+        ui: &mut egui::Ui,
+        controls: &mut Controls,
+        area: Rect,
+        track: Rect,
+        paint: impl FnOnce(&egui::Ui, &[f64]),
+    ) -> Option<(usize, f64)> {
+        let enabled = self.enabled;
+        let y = track.center().y;
+        let (left, right) = Self::ends(track);
+        let xs: Vec<f32> = (self.knobs.iter())
+            .map(|(_, v)| Self::x_of(track, self.place(*v) as f32))
+            .collect();
+        // Each knob is a control of its own, for the touch and for the
+        // screen reader. The track below them takes the press.
+        let id = ui.id().with(self.name);
+        for (i, (name, value)) in self.knobs.iter().enumerate() {
+            let rect =
+                Rect::from_center_size(pos2(xs[i], y), vec2(TOUCH, TOUCH.max(track.height())));
+            if enabled {
+                widgets::push(ui, controls, rect, name);
+            }
+            let knob = ui.interact(rect, id.with(i), Sense::hover());
+            knob.widget_info(|| egui::WidgetInfo::slider(enabled, *value, *name));
+        }
+        let sense = if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let resp = ui.interact(area, id, sense);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, enabled, self.name));
+        let out = self.drag(ui, &resp, &xs, right - left, y);
+        let mut values: Vec<f64> = self.knobs.iter().map(|(_, v)| *v).collect();
+        if let Some((i, v)) = out {
+            values[i] = v;
+        }
+        paint(ui, &values);
+        let drag = ui
+            .data(|d| d.get_temp::<KnobDrag>(resp.id.with("drag")))
+            .filter(|_| resp.dragged());
+        for (i, value) in values.iter().enumerate() {
+            let x = Self::x_of(track, self.place(*value) as f32);
+            let held = drag.is_some_and(|d| d.knob == i);
+            if enabled {
+                vale_shell::pad::number::paint_knob(ui, resp.id.with(i), track, x, held);
+            }
+        }
+        if let Some(drag) = drag {
+            let (name, _) = self.knobs[drag.knob];
+            let value = values[drag.knob];
+            let mut number = Number::new(self.name, value, self.range.0..=self.range.1);
+            if let Some(text) = &self.text {
+                number = number.text(text);
+            }
+            number.bubble_named(ui, value, Some(name), drag.note, area);
+        }
+        out
+    }
+
+    /// The knob of a press at `from` that moved by `moved`: the nearest.
+    /// Of knobs at one place, a move to the right takes the last, and a
+    /// move to the left takes the first, so the knob can move.
+    fn pick(xs: &[f32], from: f32, moved: f32) -> Option<usize> {
+        let near = xs
+            .iter()
+            .map(|x| (x - from).abs())
+            .fold(f32::INFINITY, f32::min);
+        let mut tied = (0..xs.len()).filter(|&i| (xs[i] - from).abs() <= near + 0.5);
+        match moved >= 0.0 {
+            true => tied.next_back(),
+            false => tied.next(),
+        }
+    }
+
+    /// Moves a knob with a drag on `resp`, between the knobs next to it.
+    /// `length` is the travel of a knob, and `y` is the middle of the
+    /// track.
+    fn drag(
+        &self,
+        ui: &egui::Ui,
+        resp: &egui::Response,
+        xs: &[f32],
+        length: f32,
+        y: f32,
+    ) -> Option<(usize, f64)> {
+        let id = resp.id.with("drag");
+        let origin = ui.input(|i| i.pointer.press_origin());
+        let started = widgets::take_drag(ui, resp, |moved| {
+            let from = origin.unwrap_or_default();
+            let near = xs.iter().any(|x| (x - from.x).abs() <= TOUCH / 2.0);
+            near || moved.x.abs() > moved.y.abs()
+        });
+        if started {
+            let from = origin.unwrap_or_default();
+            let latest = ui.input(|i| i.pointer.latest_pos()).unwrap_or(from);
+            if let Some(knob) = Self::pick(xs, from.x, latest.x - from.x) {
+                let place = self.place(self.knobs[knob].1);
+                let drag = KnobDrag {
+                    knob,
+                    place,
+                    note: None,
+                };
+                ui.data_mut(|data| data.insert_temp(id, drag));
+            }
+        }
+        let drag: KnobDrag = ui.data(|data| data.get_temp(id))?;
+        if !resp.dragged() && !started {
+            if resp.drag_stopped() {
+                ui.data_mut(|data| data.remove::<KnobDrag>(id));
+            }
+            return None;
+        }
+        let pos = (resp.interact_pointer_pos()).or_else(|| ui.input(|i| i.pointer.latest_pos()))?;
+        // The first frame of a drag counts the move from the touch.
+        let last = match origin {
+            Some(origin) if started => origin,
+            _ => pos - resp.drag_delta(),
+        };
+        let (speed, note) = speed((pos.y - y).abs());
+        let i = drag.knob;
+        let low = i
+            .checked_sub(1)
+            .map_or(0.0, |j| self.place(self.knobs[j].1));
+        let high = (self.knobs.get(i + 1)).map_or(1.0, |(_, v)| self.place(*v));
+        let moved = f64::from((pos.x - last.x) / length.max(1.0)) * speed;
+        let place = (drag.place + moved).max(low).min(high);
+        let drag = KnobDrag {
+            place,
+            note,
+            ..drag
+        };
+        ui.data_mut(|data| data.insert_temp(id, drag));
+        let (lo, hi) = self.range;
+        Some((i, lo + place * (hi - lo)))
+    }
+}
+
 /// The decimals of a step, if it has 3 or fewer.
 fn exact_decimals(step: f64) -> Option<usize> {
     (0..4).find(|d| {
@@ -1494,6 +1702,16 @@ mod tests {
         assert_eq!(list.step_from(5.0, true), Some(10.0));
         assert_eq!(list.step_from(5.0, false), Some(1.0));
         assert_eq!(list.parse("12"), Some(10.0));
+    }
+
+    #[test]
+    fn a_press_takes_the_nearest_knob_that_can_move_its_way() {
+        let xs = [10.0, 50.0, 50.0, 90.0];
+        assert_eq!(Knobs::pick(&xs, 12.0, 5.0), Some(0));
+        assert_eq!(Knobs::pick(&xs, 80.0, -5.0), Some(3));
+        // Of the two knobs at one place, the right one moves right.
+        assert_eq!(Knobs::pick(&xs, 50.0, 5.0), Some(2));
+        assert_eq!(Knobs::pick(&xs, 50.0, -5.0), Some(1));
     }
 
     #[test]

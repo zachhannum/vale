@@ -343,7 +343,7 @@ pub fn show<H: SheetHost>(
     host.placed(panel, above);
     if let Some(out) = out {
         if out.close {
-            host.dock_mut().close(panel);
+            host.close(panel);
             host.dock_ui_mut().menu = None;
         } else if let Some(tab) = out.focus {
             let dock = host.dock_mut();

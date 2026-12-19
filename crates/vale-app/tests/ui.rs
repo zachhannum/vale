@@ -2164,6 +2164,49 @@ fn a_desktop_filter_warns_of_an_unknown_raster_layer() {
 }
 
 #[test]
+fn the_desktop_form_shows_a_preview_of_a_heightmap_with_its_elevations() {
+    use vale_app::ui::pad::height_fit::extent_text;
+    use vale_app::ui::raster_form::{self, RasterForm};
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/app/test-raster-file");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("desktop-preview.png");
+    let pixels: Vec<u16> = (0..64 * 32).map(|i| (i % 64) as u16 * 1000).collect();
+    let image = image::ImageBuffer::<image::Luma<u16>, _>::from_raw(64, 32, pixels).unwrap();
+    image.save(&path).unwrap();
+
+    let mut h = globe_harness();
+    let state = h.state_mut();
+    state.form_face_size = Some(64);
+    state.raster_form = Some(RasterForm::open(state));
+    h.run_steps(10);
+    // An empty height layer has no preview.
+    assert!(h.query_by_label(raster_form::PREVIEW).is_none());
+    h.get_by_label(raster_form::SOURCES[1]).click();
+    h.run_steps(2);
+    h.state_mut().actions.clear();
+    h.state_mut().run_action(Action::RasterImage(path));
+    h.run_steps(2);
+    let text = |h: &Harness<'_, AppState>| {
+        let form = h.state().raster_form.as_ref().unwrap();
+        extent_text(&form.first_fit().unwrap()).unwrap()
+    };
+    assert!(h.query_by_label(raster_form::PREVIEW).is_some());
+    assert!(h.query_by_label(&text(&h)).is_some());
+    // The line follows the range.
+    let before = text(&h);
+    h.state_mut().raster_form.as_mut().unwrap().max = "3000".into();
+    h.run_steps(2);
+    assert_ne!(text(&h), before);
+    assert!(h.query_by_label(&text(&h)).is_some());
+    // A layer of another kind has no preview.
+    h.get_by_label(raster_form::PRESETS[raster_form::CUSTOM].name)
+        .click();
+    h.run_steps(2);
+    assert!(h.query_by_label(raster_form::PREVIEW).is_none());
+}
+
+#[test]
 fn the_desktop_form_makes_a_raster_layer_from_an_image_file() {
     use vale_app::ui::raster_form::{self, RasterForm};
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2185,6 +2228,10 @@ fn the_desktop_form_makes_a_raster_layer_from_an_image_file() {
     state.raster_form = Some(RasterForm::open(state));
     // The modal takes clicks after it fades in.
     h.run_steps(10);
+    // The image of a height layer goes through the fit.
+    h.get_by_label(raster_form::PRESETS[raster_form::CUSTOM].name)
+        .click();
+    h.run_steps(2);
     h.get_by_label(raster_form::SOURCES[1]).click();
     h.run_steps(2);
     // A form with no image opens the file picker at once.

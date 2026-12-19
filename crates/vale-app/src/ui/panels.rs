@@ -397,6 +397,7 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
                     selected_layer(ui, state);
                 });
                 manage_window(ui.ctx(), state);
+                super::pad::height_fit::window(ui.ctx(), state);
                 ui.separator();
                 let mut flat = state.globe.world_view == WorldView::Flat;
                 if ui.toggle_value(&mut flat, "Flat").changed() {

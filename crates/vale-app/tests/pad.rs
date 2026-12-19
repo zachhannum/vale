@@ -2261,7 +2261,12 @@ fn a_tap_on_a_selected_layer_makes_it_the_active_layer() {
 
 /// Writes a 16-bit greyscale PNG with a slope from west to east.
 fn heightmap_file(name: &str, width: u32, height: u32) -> std::path::PathBuf {
+    // Each call has a folder of its own, so a test does not read a file
+    // that another test writes.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/app/test-import");
+    let dir = dir.join(call.to_string());
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
     let level = |x: u32, _| image::Luma([(x * 65535 / width) as u16]);
@@ -2291,8 +2296,8 @@ fn the_height_panel_asks_for_a_heightmap_file() {
 fn the_height_panel_shows_the_warning_of_a_wrong_aspect_ratio() {
     let path = heightmap_file("pad-ratio.png", 300, 200);
     for size in BOARDS {
-        // In a world with no height layer, a dropped heightmap makes the
-        // Height layer and opens its panel.
+        // In a world with no height layer, the import makes the Height
+        // layer, and the card of the fit shows the warning.
         let mut h = empty_pad(size);
         open_panel(&mut h, "Layers");
         assert!(control(&h, "Open Height").is_none());
@@ -2354,10 +2359,11 @@ fn the_note_of_an_import_shows_only_in_the_panel_of_its_layer_and_goes_away() {
     h.state_mut()
         .run_action(Action::ImportHeightmap(path.clone()));
     let start = std::time::Instant::now();
-    while h.state().globe.busy() {
+    while h.state().height_fit.is_none() {
         assert!(start.elapsed().as_secs() < 30, "the import did not end");
         h.step();
     }
+    h.state_mut().finish_height_fit().unwrap();
     h.run_steps(2);
     let note = |h: &Pad| h.query_by_label_contains("Imported pad-note.png").is_some();
     assert!(note(&h));
@@ -15360,6 +15366,8 @@ fn the_form_reads_the_darkest_and_the_brightest_level_of_an_image() {
         ] {
             assert!(control(&h, name).is_some(), "{what}: {name}");
         }
+        // Only a height layer from an image has the fit.
+        assert!(control(&h, raster_form::ADJUST).is_none(), "{what}");
         // The tap on the image row opens the file picker again.
         tap(&mut h, raster_form::IMAGE);
         assert_eq!(h.state().actions, [Action::RasterImageDialog]);
@@ -15386,7 +15394,11 @@ fn an_image_makes_a_layer_of_each_kind_with_its_levels_at_the_ends_of_the_range(
     let mut h = empty_pad(BOARDS[0]);
     open_panel(&mut h, "Layers");
     let path = band_image("kinds.png", 1000, 60000, true);
-    for (index, preset) in PRESETS.iter().enumerate() {
+    // The image of a height layer goes through the fit.
+    let kinds = PRESETS
+        .iter()
+        .filter(|p| p.unit != vale_app::ui::HEIGHT_UNIT);
+    for (index, preset) in kinds.enumerate() {
         form_with_image(&mut h, preset.name, path.clone());
         let form = h.state().raster_form.clone().unwrap();
         let (min, max) = preset.range;
@@ -15540,23 +15552,21 @@ fn the_heightmap_row_opens_the_form_of_a_height_layer_with_the_image() {
         h.state_mut()
             .run_action(Action::ImportHeightmap(path.clone()));
         h.run_steps(2);
-        // Nothing changes before the form adds the layer.
-        assert_eq!(h.state().doc.project.rasters().len(), rasters, "{what}");
+        // The form has the name of the file, and the face size, the
+        // collection, and the range of a new layer.
         let form = h.state().raster_form.clone().expect("the form");
-        assert_eq!(form.preset, raster_form::HEIGHT, "{what}");
-        assert!(form.probe().is_some(), "{what}: the image");
-        assert!(control(&h, raster_form::DARKEST_VALUE).is_some(), "{what}");
-        screenshot::save(&mut h, &format!("pad-heightmap-form-{}", size.0));
-        form_tap(&mut h, raster_form::ADD);
-        h.run_steps(2);
+        assert!(form.fits(), "{what}");
+        assert_eq!((form.name.as_str(), form.face_size), ("pad-new-height", 64));
+        assert_eq!(h.state().doc.project.rasters().len(), rasters, "{what}");
+        form_tap(&mut h, raster_form::ADJUST);
         let state = h.state();
         let project = &state.doc.project;
         assert_eq!(project.rasters().len(), rasters + 1, "{what}");
         let new = project.rasters().last().unwrap().clone();
-        assert_eq!(new.unit, "m", "{what}");
+        assert_eq!((new.unit.as_str(), new.face_size), ("m", 64), "{what}");
         assert_eq!(state.selected_raster(), Some(new.id), "{what}");
-        let name = if painted { "Height 2" } else { "Height" };
-        assert_eq!(project.raster_layer(new.id).unwrap().name, name, "{what}");
+        let fit = state.height_fit.as_ref().expect("the fit");
+        assert_eq!((fit.raster, fit.new_layer), (new.id, true), "{what}");
     }
 }
 #[test]
@@ -26740,4 +26750,598 @@ fn a_new_world_opens_the_layers_panel_with_its_empty_state() {
         let form = h.state().raster_form.as_ref().expect("no raster form");
         assert!(form.height(), "{size:?}");
     }
+}
+
+/// A world with a painted Height layer of a small heightmap, and the fit
+/// of an imported slope from black in the west to white in the east.
+fn fit_pad(size: (f32, f32)) -> (Pad, RasterId) {
+    let path = heightmap_file("pad-fit.png", 256, 128);
+    let mut h = empty_pad(size);
+    h.state_mut().globe.set_face_size(64);
+    h.state_mut().add_height();
+    let level = Elevation::default().level(100.0);
+    h.state_mut().globe.map.set(0, 0, 0, level);
+    h.run_steps(2);
+    h.state_mut().run_action(Action::ImportHeightmap(path));
+    h.run_steps(3);
+    let id = h.state().height_fit.as_ref().expect("the fit").raster;
+    (h, id)
+}
+
+/// The input of the open fit.
+fn fit_input(h: &Pad) -> vale_app::globe::level_fit::FitInput {
+    h.state().height_fit.as_ref().expect("the fit").fit.input
+}
+
+/// The card of the fit.
+fn fit_card(h: &Pad) -> Rect {
+    h.state().pad.fit_card.expect("the card of the fit")
+}
+
+/// Scrolls the card of the fit until the control `name` is inside it.
+fn fit_scroll_to(h: &mut Pad, name: &str) {
+    for _ in 0..8 {
+        let card = fit_card(h);
+        let inside = |r: Rect| card.shrink2(vec2(0.0, 30.0)).contains_rect(r);
+        if control(h, name).is_some_and(inside) {
+            return;
+        }
+        let from = pos2(card.left() + 6.0, card.bottom() - 30.0);
+        drag(
+            h,
+            from,
+            from - vec2(0.0, (card.height() / 2.0).min(200.0)),
+            None,
+        );
+    }
+}
+
+/// A tap on a control of the card of the fit.
+fn fit_tap(h: &mut Pad, name: &str) {
+    fit_scroll_to(h, name);
+    quick_tap(h, name);
+}
+
+/// A place on the globe that no panel and no card covers.
+fn globe_spot(h: &Pad) -> Pos2 {
+    let rect = h.state().globe.rect;
+    let mut at = rect.center();
+    let card = h.state().pad.fit_card;
+    for panel in h.state().pad.panels.iter().map(|(_, r)| *r).chain(card) {
+        if panel.contains(at) && panel.width() > rect.width() * 0.6 {
+            // A card at the bottom of a compact screen.
+            at.y = panel.top() - 24.0;
+        } else if panel.contains(at) {
+            at.x = panel.left() - 80.0;
+        }
+    }
+    assert!(h.state().globe.unproject(at).is_some(), "{at:?}");
+    at
+}
+
+/// A drag of a finger from `from` along `moves`, one frame for each move.
+fn finger_drag(h: &mut Pad, from: Pos2, moves: &[egui::Vec2]) {
+    touch(h, egui::TouchPhase::Start, from, None);
+    h.step();
+    let mut at = from;
+    for &step in moves {
+        at += step;
+        touch(h, egui::TouchPhase::Move, at, None);
+        h.step();
+    }
+    touch(h, egui::TouchPhase::End, at, None);
+    h.run_steps(3);
+}
+
+#[test]
+fn the_fit_card_shows_the_slider_with_its_three_handles_beside_the_globe() {
+    use vale_app::ui::pad::height_fit::{BLACK, CANCEL, DONE, PICK, SEA, WHITE};
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let (mut h, _) = fit_pad(size);
+        let card = fit_card(&h);
+        let screen = h.state().pad.rects.unwrap().screen;
+        if size == BOARDS[0] {
+            // The card is at the side of the globe.
+            assert!(!card.contains(h.state().globe.rect.center()), "{what}");
+        } else {
+            // On a compact screen, the card is at the bottom.
+            assert!(card.bottom() <= screen.bottom() - BANDS.1, "{what}");
+            assert!(card.height() <= screen.height() / 2.0 + 1.0, "{what}");
+        }
+        for name in [SEA, BLACK, WHITE] {
+            let rect = control(&h, name).unwrap_or_else(|| panic!("{what}: no {name}"));
+            assert!(card.contains_rect(rect), "{what}: {name} is {rect:?}");
+            assert!(rect.height() >= 44.0, "{what}: {name} is {rect:?}");
+        }
+        // The handles keep their order.
+        let x = |name: &str| control(&h, name).unwrap().center().x;
+        assert!(x(BLACK) < x(SEA) && x(SEA) < x(WHITE), "{what}");
+        assert!(h.query_by_label(vale_app::ui::raster_form::TITLE).is_none());
+        if size == BOARDS[0] {
+            check_controls(&h, &format!("{what} with the fit"));
+        }
+        screenshot::save(&mut h, &format!("pad-fit-{}", size.0));
+        for name in [
+            "Increase Black elevation",
+            "Increase Sea level grey",
+            PICK,
+            "Decrease White elevation",
+            "Increase Lowest layer elevation",
+            "Decrease Highest layer elevation",
+            DONE,
+            CANCEL,
+        ] {
+            fit_scroll_to(&mut h, name);
+            let rect = control(&h, name).unwrap_or_else(|| panic!("{what}: no {name}"));
+            assert!(
+                fit_card(&h).contains_rect(rect),
+                "{what}: {name} is {rect:?}"
+            );
+            assert!(rect.height() >= 44.0, "{what}: {name} is {rect:?}");
+        }
+    }
+}
+
+#[test]
+fn a_drag_of_each_handle_changes_the_preview_before_the_release() {
+    use vale_app::ui::pad::height_fit::{BLACK, SEA, WHITE};
+    type Grey = fn(&vale_app::globe::level_fit::FitInput) -> u16;
+    let handles: [(&str, f32, Grey); 3] = [
+        (BLACK, 20.0, |i| i.black),
+        (SEA, 20.0, |i| i.sea),
+        (WHITE, -20.0, |i| i.white),
+    ];
+    for (name, dx, grey) in handles {
+        let (mut h, id) = fit_pad(BOARDS[0]);
+        let texels = raster_texels(&h, id);
+        let (uniform, before) = (h.state().globe.fit_uniform(), grey(&fit_input(&h)));
+        let from = control(&h, name).unwrap().center();
+        touch(&mut h, egui::TouchPhase::Start, from, None);
+        h.step();
+        for i in 1..=4 {
+            let at = from + vec2(dx * i as f32, 0.0);
+            touch(&mut h, egui::TouchPhase::Move, at, None);
+            h.step();
+        }
+        let after = grey(&fit_input(&h));
+        assert_eq!(after > before, dx > 0.0, "{name}: {before} {after}");
+        assert_ne!(after, before, "{name}");
+        assert_ne!(h.state().globe.fit_uniform(), uniform, "{name}");
+        touch(
+            &mut h,
+            egui::TouchPhase::End,
+            from + vec2(4.0 * dx, 0.0),
+            None,
+        );
+        h.run_steps(3);
+        assert_eq!(raster_texels(&h, id), texels, "{name}");
+        // The handle follows the finger.
+        let moved = control(&h, name).unwrap().center().x - from.x;
+        assert!((moved - 4.0 * dx).abs() < 4.0, "{name}: {moved}");
+    }
+}
+
+#[test]
+fn a_drag_away_from_the_track_moves_the_handle_less() {
+    use vale_app::ui::pad::height_fit::SEA;
+    let (mut h, _) = fit_pad(BOARDS[0]);
+    let start = fit_input(&h).sea;
+    let from = control(&h, SEA).unwrap().center();
+    finger_drag(&mut h, from, &[vec2(40.0, 0.0), vec2(40.0, 0.0)]);
+    let plain = fit_input(&h).sea - start;
+    h.state_mut().set_fit_sea(start);
+    h.run_steps(2);
+    // Far below the track, the drag is fine.
+    let steps = [
+        vec2(0.0, 100.0),
+        vec2(0.0, 100.0),
+        vec2(40.0, 0.0),
+        vec2(40.0, 0.0),
+    ];
+    finger_drag(&mut h, from, &steps);
+    let fine = fit_input(&h).sea - start;
+    assert!(fine > 0 && fine * 4 < plain, "{fine} {plain}");
+}
+
+#[test]
+fn the_steppers_change_the_elevations_and_stop_at_the_range() {
+    let (mut h, _) = fit_pad(BOARDS[0]);
+    let uniform = h.state().globe.fit_uniform();
+    h.state_mut().set_fit_black_m(-20.0);
+    h.state_mut().set_fit_white_m(20.0);
+    h.run_steps(2);
+    fit_tap(&mut h, "Increase Black elevation");
+    assert_eq!(fit_input(&h).black_m, -10.0);
+    assert_ne!(h.state().globe.fit_uniform(), uniform);
+    quick_tap(&mut h, "Increase Black elevation");
+    assert_eq!(fit_input(&h).black_m, 0.0);
+    // The black point is at 0 m or lower.
+    assert!(disabled(&h, "Increase Black elevation"));
+    fit_tap(&mut h, "Decrease White elevation");
+    quick_tap(&mut h, "Decrease White elevation");
+    assert_eq!(fit_input(&h).white_m, 0.0);
+    assert!(disabled(&h, "Decrease White elevation"));
+    // The white point stops at the top of the range.
+    let max = h.state().height_fit.as_ref().unwrap().fit.range.max;
+    h.state_mut().set_fit_white_m(max - 10.0);
+    h.run_steps(2);
+    fit_tap(&mut h, "Increase White elevation");
+    assert_eq!(fit_input(&h).white_m, max);
+    assert!(disabled(&h, "Increase White elevation"));
+    // The sea level stepper moves sea level by a tenth of a percent.
+    let sea = fit_input(&h).sea;
+    fit_tap(&mut h, "Increase Sea level grey");
+    let step = f64::from(fit_input(&h).sea) - f64::from(sea);
+    assert!((step - 65.535).abs() < 1.0, "{step}");
+}
+
+#[test]
+fn the_range_steppers_set_the_range_and_show_an_error() {
+    use vale_app::ui::pad::height_fit::{DONE, HIGHEST_FIELD, LOWEST_FIELD};
+    let (mut h, _) = fit_pad(BOARDS[0]);
+    let range = h.state().height_fit.as_ref().unwrap().fit.range;
+    fit_tap(&mut h, "Increase Highest layer elevation");
+    let now = h.state().height_fit.as_ref().unwrap().fit.range;
+    assert_eq!((now.min, now.max), (range.min, range.max + 100.0));
+    fit_scroll_to(&mut h, LOWEST_FIELD);
+    type_value(&mut h, LOWEST_FIELD, "9000");
+    let text = vale_app::ui::HIGHEST_NOT_ABOVE;
+    assert!(h.query_by_label_contains(text).is_some());
+    let kept = h.state().height_fit.as_ref().unwrap().fit.range;
+    assert_eq!(kept, now);
+    assert!(disabled(&h, DONE));
+    fit_scroll_to(&mut h, HIGHEST_FIELD);
+    type_value(&mut h, HIGHEST_FIELD, "9500");
+    let now = h.state().height_fit.as_ref().unwrap().fit.range;
+    assert_eq!((now.min, now.max), (9000.0, 9500.0));
+    assert!(h.query_by_label_contains(text).is_none());
+}
+
+#[test]
+fn the_eyedropper_arms_the_pick_and_a_tap_on_the_globe_sets_sea_level() {
+    use vale_app::ui::pad::height_fit::PICK;
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let (mut h, id) = fit_pad(size);
+        fit_tap(&mut h, PICK);
+        assert!(h.state().height_fit.as_ref().unwrap().picking, "{what}");
+        let at = globe_spot(&h);
+        let dir = h.state().globe.unproject(at).unwrap();
+        let grey = h.state().globe.raster_map(id).unwrap().sample(dir);
+        assert_ne!(grey, fit_input(&h).sea, "{what}");
+        touch(&mut h, egui::TouchPhase::Start, at, None);
+        h.step();
+        touch(&mut h, egui::TouchPhase::End, at, None);
+        h.run_steps(3);
+        assert_eq!(fit_input(&h).sea, grey, "{what}");
+        assert!(!h.state().height_fit.as_ref().unwrap().picking, "{what}");
+    }
+}
+
+#[test]
+fn the_globe_turns_and_zooms_while_the_fit_is_open() {
+    let (mut h, id) = fit_pad(BOARDS[0]);
+    let texels = raster_texels(&h, id);
+    let at = globe_spot(&h);
+    assert!(!fit_card(&h).contains(at));
+    let before = h.state().globe.view;
+    drag(&mut h, at, at + vec2(60.0, 0.0), None);
+    let turned = h.state().globe.view;
+    assert_ne!(turned.rot, before.rot);
+    // Two fingers that move apart zoom.
+    let finger = |h: &mut Pad, id: u64, phase: egui::TouchPhase, pos: Pos2| {
+        h.event(egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(id),
+            phase,
+            pos,
+            force: None,
+        });
+    };
+    let (a, b) = (at - vec2(40.0, 0.0), at + vec2(40.0, 0.0));
+    let (a2, b2) = (a - vec2(40.0, 0.0), b + vec2(40.0, 0.0));
+    finger(&mut h, 1, egui::TouchPhase::Start, a);
+    finger(&mut h, 2, egui::TouchPhase::Start, b);
+    h.step();
+    finger(&mut h, 1, egui::TouchPhase::Move, a2);
+    finger(&mut h, 2, egui::TouchPhase::Move, b2);
+    h.step();
+    finger(&mut h, 1, egui::TouchPhase::End, a2);
+    finger(&mut h, 2, egui::TouchPhase::End, b2);
+    h.run_steps(3);
+    assert!(
+        h.state().globe.view.zoom > turned.zoom * 1.5,
+        "a pinch zooms"
+    );
+    assert_eq!(raster_texels(&h, id), texels);
+    assert!(h.state().height_fit.is_some());
+}
+
+#[test]
+fn done_and_cancel_end_the_fit_of_a_layer_that_has_a_heightmap() {
+    use vale_app::ui::pad::height_fit::{CANCEL, DONE};
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        // The fit of an existing layer has no Back button.
+        let (mut h, id) = fit_pad(size);
+        let back = format!("Back to {}", raster_form::TITLE);
+        assert!(control(&h, &back).is_none(), "{what}");
+        // Cancel puts back the heightmap from before the import.
+        fit_tap(&mut h, CANCEL);
+        assert!(h.state().height_fit.is_none(), "{what}");
+        assert!(h.state().pad.fit_card.is_none(), "{what}");
+        let map = h.state().globe.raster_map(id).unwrap();
+        let level = Elevation::default().level(100.0);
+        assert_eq!(map.get(0, 0, 0), level, "{what}");
+        // The close button of the sheet is a cancel too.
+        if size == BOARDS[3] {
+            let (mut h, _) = fit_pad(size);
+            tap(
+                &mut h,
+                &format!("Close {}", vale_app::ui::pad::height_fit::TITLE),
+            );
+            assert!(h.state().height_fit.is_none(), "{what}");
+            assert!(!h.state().pad.dock().is_open(Panel::Fit), "{what}");
+        }
+        // Done writes the levels of the fit.
+        let (mut h, id) = fit_pad(size);
+        let texels = raster_texels(&h, id);
+        h.state_mut().set_fit_black_m(-10.0);
+        fit_tap(&mut h, "Increase Black elevation");
+        fit_tap(&mut h, DONE);
+        assert!(h.state().height_fit.is_none(), "{what}");
+        assert!(h.state().doc.project.raster(id).is_some(), "{what}");
+        assert_ne!(raster_texels(&h, id), texels, "{what}");
+    }
+}
+
+/// The form of a new height layer with the image of the menu row
+/// "Heightmap…", in a world with no raster layer.
+fn heightmap_form(size: (f32, f32)) -> Pad {
+    let path = heightmap_file("pad-new-height.png", 512, 256);
+    let mut h = empty_pad(size);
+    h.state_mut().form_face_size = Some(64);
+    open_panel(&mut h, "Layers");
+    tap(&mut h, ADD_LAYER);
+    scroll_menu_to(&mut h, NEW_HEIGHTMAP);
+    tap(&mut h, NEW_HEIGHTMAP);
+    let action = h.state_mut().actions.pop();
+    assert_eq!(action, Some(Action::ImportHeightmapDialog));
+    h.state_mut().run_action(Action::ImportHeightmap(path));
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn back_cancel_and_done_on_the_fit_of_a_new_layer() {
+    use vale_app::ui::pad::height_fit::{CANCEL, DONE};
+    let back = format!("Back to {}", raster_form::TITLE);
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let mut h = heightmap_form(size);
+        form_tap(&mut h, raster_form::ADJUST);
+        assert_eq!(h.state().doc.project.rasters().len(), 1, "{what}");
+        assert!(h.state().raster_form.is_none(), "{what}");
+        // Back gives the form again with its values, and no layer.
+        tap(&mut h, &back);
+        assert!(h.state().height_fit.is_none(), "{what}");
+        assert!(h.state().doc.project.rasters().is_empty(), "{what}");
+        let form = h.state().raster_form.clone().expect("the form");
+        assert_eq!(form.name, "pad-new-height", "{what}");
+        assert!(form.fits() && form.face_size == 64, "{what}");
+
+        // Cancel closes the fit and the form, and the layer goes.
+        form_tap(&mut h, raster_form::ADJUST);
+        fit_tap(&mut h, CANCEL);
+        assert!(h.state().height_fit.is_none(), "{what}");
+        assert!(h.state().raster_form.is_none(), "{what}");
+        assert!(h.state().doc.project.rasters().is_empty(), "{what}");
+
+        // Done keeps the layer, and it is selected.
+        let mut h = heightmap_form(size);
+        form_tap(&mut h, raster_form::ADJUST);
+        let id = h.state().height_fit.as_ref().unwrap().raster;
+        fit_tap(&mut h, DONE);
+        let state = h.state();
+        assert!(
+            state.height_fit.is_none() && state.fit_form.is_none(),
+            "{what}"
+        );
+        assert_eq!(state.selected_raster(), Some(id), "{what}");
+        assert_eq!(state.pad.layer, Some(LayerRef::Raster(id)), "{what}");
+        assert_eq!(raster_name(&h, id), "pad-new-height", "{what}");
+    }
+}
+
+#[test]
+fn the_fit_shows_at_once_with_the_progress_of_the_read() {
+    use vale_app::ui::pad::height_fit::{READING, SEA};
+    let mut h = heightmap_form(BOARDS[0]);
+    h.state_mut().headless = false;
+    form_tap(&mut h, raster_form::ADJUST);
+    // The card shows before the read ends, with the progress in the place
+    // of the histogram.
+    assert!(h.state().fit_pending().is_some());
+    assert!(h.state().height_fit.is_none());
+    assert!(h.state().pad.fit_card.is_some());
+    assert!(h.query_by_label(READING).is_some());
+    assert!(control(&h, SEA).is_none());
+    let start = std::time::Instant::now();
+    while h.state().height_fit.is_none() {
+        assert!(start.elapsed().as_secs() < 30, "the read did not end");
+        h.step();
+    }
+    h.run_steps(2);
+    assert!(h.query_by_label(READING).is_none());
+    assert!(control(&h, SEA).is_some());
+}
+
+#[test]
+fn the_fit_is_a_panel_that_hides_and_comes_back_with_the_fit_open() {
+    use vale_app::ui::pad::dock_ui::{SHOW_DOCK, move_name};
+    use vale_app::ui::pad::height_fit::{SEA, TITLE};
+    // On an iPad, a swipe on the header hides the dock, and the tab at the
+    // edge brings it back.
+    let (mut h, _) = fit_pad(BOARDS[0]);
+    assert!(h.state().pad.dock().shows(Panel::Fit));
+    assert!(panel(&h, Panel::Fit).is_some());
+    drag_header(&mut h, &move_name(TITLE), vec2(240.0, 10.0));
+    assert!(h.state().pad.docks.world.collapsed);
+    assert!(h.state().height_fit.is_some() && h.state().globe.fitting().is_some());
+    assert!(panel(&h, Panel::Fit).is_none());
+    // The globe turns while the panel is away.
+    let at = h.state().globe.rect.center();
+    let before = h.state().globe.view;
+    drag(&mut h, at, at + vec2(60.0, 0.0), None);
+    assert_ne!(h.state().globe.view.rot, before.rot);
+    tap(&mut h, SHOW_DOCK);
+    assert!(panel(&h, Panel::Fit).is_some());
+    assert!(control(&h, SEA).is_some());
+    // On a phone, the sheet goes down and comes up again.
+    let (mut h, _) = fit_pad(BOARDS[3]);
+    assert_eq!(h.state().pad.sheet_panel(), Some(Panel::Fit));
+    lower_sheet(&mut h);
+    assert!(h.state().height_fit.is_some());
+    assert!(control(&h, SEA).is_none());
+    sheet_up(&mut h);
+    assert_eq!(h.state().pad.sheet_panel(), Some(Panel::Fit));
+    fit_scroll_to(&mut h, SEA);
+    assert!(control(&h, SEA).is_some());
+    // The end of the fit takes the panel out of the dock.
+    h.state_mut().cancel_height_fit();
+    h.run_steps(3);
+    assert!(!h.state().pad.dock().is_open(Panel::Fit));
+    assert!(!h.state().pad.docks.text().contains("fit"));
+}
+
+#[test]
+fn the_panel_of_the_fit_hides_while_the_pick_is_armed() {
+    use vale_app::ui::pad::height_fit::{PICK, PICK_CANCEL};
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let (mut h, id) = fit_pad(size);
+        fit_tap(&mut h, PICK);
+        h.run_steps(30);
+        // The panel goes away, and the bar of the pick shows.
+        let shown = |h: &Pad| control(h, PICK).is_some();
+        assert!(!shown(&h), "{what}");
+        assert!(control(&h, PICK_CANCEL).is_some(), "{what}");
+        let at = globe_spot(&h);
+        let dir = h.state().globe.unproject(at).unwrap();
+        let grey = h.state().globe.raster_map(id).unwrap().sample(dir);
+        touch(&mut h, egui::TouchPhase::Start, at, None);
+        h.step();
+        touch(&mut h, egui::TouchPhase::End, at, None);
+        h.run_steps(30);
+        assert_eq!(fit_input(&h).sea, grey, "{what}");
+        // The panel comes back after the tap.
+        assert!(control(&h, PICK_CANCEL).is_none(), "{what}");
+        assert!(shown(&h), "{what}");
+        // Cancel ends the pick, and the panel comes back.
+        fit_tap(&mut h, PICK);
+        h.run_steps(30);
+        assert!(!shown(&h), "{what}");
+        tap(&mut h, PICK_CANCEL);
+        h.run_steps(30);
+        assert!(!h.state().height_fit.as_ref().unwrap().picking, "{what}");
+        assert!(shown(&h), "{what}");
+    }
+}
+
+#[test]
+fn the_fit_shows_the_elevations_of_the_image() {
+    use vale_app::ui::pad::height_fit::{EXTENT, extent_text};
+    let (mut h, _) = fit_pad(BOARDS[0]);
+    let text = |h: &Pad| extent_text(&h.state().height_fit.as_ref().unwrap().fit).unwrap();
+    assert!(text(&h).starts_with(EXTENT));
+    assert!(h.query_by_label(&text(&h)).is_some());
+    // The line follows the levels.
+    let before = text(&h);
+    h.state_mut().set_fit_white_m(1000.0);
+    h.run_steps(2);
+    assert_ne!(text(&h), before);
+    assert!(h.query_by_label(&text(&h)).is_some());
+}
+
+#[test]
+fn the_form_shows_a_preview_of_a_heightmap_with_its_elevations() {
+    use vale_app::ui::pad::height_fit::{EXTENT, extent_text};
+    let path = heightmap_file("pad-preview.png", 256, 128);
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let mut h = empty_pad(size);
+        open_panel(&mut h, "Layers");
+        form_with_image(&mut h, PRESETS[raster_form::HEIGHT].name, path.clone());
+        let adjust = control(&h, raster_form::ADJUST);
+        assert!(adjust.is_some(), "{what}");
+        let text = |h: &Pad| {
+            let form = h.state().raster_form.as_ref().unwrap();
+            extent_text(&form.first_fit().unwrap()).unwrap()
+        };
+        assert!(text(&h).starts_with(EXTENT), "{what}");
+        assert!(h.query_by_label(raster_form::PREVIEW).is_some(), "{what}");
+        assert!(h.query_by_label(&text(&h)).is_some(), "{what}");
+        // The line follows the range.
+        let before = text(&h);
+        h.state_mut().raster_form.as_mut().unwrap().max = "3000".into();
+        h.run_steps(2);
+        assert_ne!(text(&h), before, "{what}");
+        assert!(h.query_by_label(&text(&h)).is_some(), "{what}");
+        // An empty layer and a layer of another kind have no preview.
+        tap(&mut h, raster_form::SOURCES[0]);
+        assert!(h.query_by_label(raster_form::PREVIEW).is_none(), "{what}");
+        tap(&mut h, raster_form::SOURCES[1]);
+        assert!(h.query_by_label(raster_form::PREVIEW).is_some(), "{what}");
+        tap(&mut h, "Custom");
+        assert!(h.query_by_label(raster_form::PREVIEW).is_none(), "{what}");
+        // During the read of the image, the space of the preview is there
+        // with no line.
+        tap(&mut h, PRESETS[raster_form::HEIGHT].name);
+        let form = h.state_mut().raster_form.as_mut().unwrap();
+        form.set_image(path.clone());
+        h.run_steps(2);
+        assert!(h.query_by_label(raster_form::PREVIEW).is_some(), "{what}");
+        assert!(h.query_by_label_contains(EXTENT).is_none(), "{what}");
+        // The rows below the preview keep their place.
+        assert_eq!(control(&h, raster_form::ADJUST), adjust, "{what}");
+    }
+}
+
+#[test]
+fn each_way_in_reaches_the_fit() {
+    let back = format!("Back to {}", raster_form::TITLE);
+    let path = heightmap_file("pad-way-in.png", 256, 128);
+    // The row "Heightmap…" of the menu of the new layers.
+    let mut h = heightmap_form(BOARDS[0]);
+    assert!(control(&h, raster_form::DARKEST_VALUE).is_none());
+    form_tap(&mut h, raster_form::ADJUST);
+    assert!(h.state().height_fit.is_some() && control(&h, &back).is_some());
+    // A file on the window.
+    let mut h = empty_pad(BOARDS[0]);
+    h.state_mut().form_face_size = Some(64);
+    h.state_mut().drop_heightmap(path.clone());
+    h.run_steps(2);
+    assert!(h.state().raster_form.as_ref().is_some_and(|f| f.fits()));
+    form_tap(&mut h, raster_form::ADJUST);
+    assert!(h.state().height_fit.is_some() && control(&h, &back).is_some());
+    // "Choose image…" in the form of a new raster layer with the height
+    // preset.
+    let mut h = empty_pad(BOARDS[0]);
+    open_panel(&mut h, "Layers");
+    form_with_image(&mut h, PRESETS[raster_form::HEIGHT].name, path.clone());
+    assert!(control(&h, raster_form::DARKEST_VALUE).is_none());
+    assert!(control(&h, raster_form::ADJUST).is_some());
+    // An empty height layer has no fit.
+    tap(&mut h, raster_form::SOURCES[0]);
+    assert!(control(&h, raster_form::ADJUST).is_none());
+    tap(&mut h, raster_form::SOURCES[1]);
+    assert!(h.state().actions.is_empty());
+    form_scroll_to(&mut h, raster_form::ADD);
+    assert!(control(&h, raster_form::ADD).is_some());
+    form_tap(&mut h, raster_form::ADJUST);
+    assert!(h.state().height_fit.is_some() && control(&h, &back).is_some());
+    // "Import heightmap…" of a height layer opens the fit with no form.
+    let (h, _) = fit_pad(BOARDS[0]);
+    assert!(h.state().fit_form.is_none() && control(&h, &back).is_none());
 }

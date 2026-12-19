@@ -1,7 +1,7 @@
 //! The form that adds a raster layer to the world.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use eframe::egui::{self, Rect, pos2, vec2};
 use vale_store::World;
@@ -13,13 +13,18 @@ use super::pad::geometry::{GAP, MARGIN, ROW, Rects, TOUCH};
 use super::pad::theme;
 use super::pad::widgets::{self, BODY_PAD, Controls, panel_row};
 use super::{Action, AppState, HEIGHT_UNIT, LayerRef, NOT_A_NUMBER, RasterSpec, range_error};
-use crate::globe::import::{Mapping, Probe, Source, file_name};
+use crate::globe::import::{Mapping, Preview, Probe, Source, file_name};
+use crate::globe::level_fit::{LevelFit, preview_bands};
 use crate::world;
 
 /// The title of the form.
 pub const TITLE: &str = "New raster layer";
 /// The control that adds the layer of the form.
 pub const ADD: &str = "Add";
+/// The row of a height layer from an image that opens the fit.
+pub const ADJUST: &str = "Adjust heightmap…";
+/// The error of Add and of Adjust heightmap while another fit is open.
+pub const FIT_OPEN: &str = "Finish the open fit first.";
 /// The hint of a new collection with a name that is blank or taken.
 pub const COLLECTION_NAME_TAKEN: &str = "Give the new collection a name that no collection has.";
 pub const NAME: &str = "Raster name";
@@ -45,6 +50,8 @@ pub const BRIGHTEST_LEVEL: &str = "Brightest level";
 /// The fields of the layer values of the darkest and the brightest level.
 pub const DARKEST_VALUE: &str = "Darkest value";
 pub const BRIGHTEST_VALUE: &str = "Brightest value";
+/// The name of the preview of a height layer from an image.
+pub const PREVIEW: &str = "Heightmap preview";
 
 /// The first values of a new raster layer of one kind.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -114,6 +121,10 @@ const LABEL: f32 = 28.0;
 const BOTTOM: f32 = 16.0;
 /// The ID of the card of the form in the iPad layout.
 const CARD: &str = "raster-form";
+/// The space above and below the preview of a heightmap.
+const PREVIEW_GAP: f32 = 8.0;
+/// The width of the preview of a heightmap in the plain desktop layout.
+const PLAIN_PREVIEW: f32 = 220.0;
 
 /// The face sizes that the form offers, in ascending order. `flag` is the
 /// face size of `--face-size`, and `limit` is the largest face size that the
@@ -230,6 +241,28 @@ pub struct RasterForm {
     pub collection: Option<CollectionChoice>,
     /// The card shows the picker of the Collection row.
     pub picking: bool,
+    /// The texture of the preview of a height layer from an image.
+    thumb: Option<Thumb>,
+}
+
+/// The texture of a preview, with the image and the range that it shows.
+#[derive(Clone)]
+struct Thumb {
+    probe: Weak<Probe>,
+    range: Elevation,
+    texture: egui::TextureHandle,
+}
+
+impl PartialEq for Thumb {
+    fn eq(&self, other: &Thumb) -> bool {
+        self.probe.ptr_eq(&other.probe) && self.range == other.range
+    }
+}
+
+impl std::fmt::Debug for Thumb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Thumb").field("range", &self.range).finish()
+    }
 }
 
 /// The read of the image of the form.
@@ -261,6 +294,8 @@ enum Did {
     Nothing,
     Close,
     Add,
+    /// Makes the layer and opens the fit of its image.
+    Adjust,
 }
 
 impl RasterForm {
@@ -287,6 +322,7 @@ impl RasterForm {
             fresh: true,
             collection: None,
             picking: false,
+            thumb: None,
         };
         form.set_preset(HEIGHT, state);
         form
@@ -296,6 +332,12 @@ impl RasterForm {
     /// preset, or another preset with the unit of a height.
     pub fn height(&self) -> bool {
         self.preset == HEIGHT || self.unit.trim() == HEIGHT_UNIT
+    }
+
+    /// True if the image of the layer goes through the fit of a
+    /// heightmap: a height layer from an image file.
+    pub fn fits(&self) -> bool {
+        self.height() && self.from_file
     }
 
     /// The labels of the two values of the range. A height has the labels
@@ -371,6 +413,23 @@ impl RasterForm {
         }
     }
 
+    /// The fit that Add gives the image of a height layer: the first guess
+    /// in the range of the form. `None`: the form has no image, or a wrong
+    /// range.
+    pub fn first_fit(&self) -> Option<LevelFit> {
+        let probe = self.probe().filter(|_| self.fits())?;
+        let (min, max) = self.range()?;
+        let range = Elevation::new(min, max)?;
+        Some(LevelFit::new(probe.histogram.clone(), range))
+    }
+
+    /// True if the form shows the preview of its image: a height layer
+    /// from an image that it reads or that it read.
+    pub fn shows_preview(&self) -> bool {
+        let read = matches!(&self.image, Some((_, Read::Reading | Read::Ready(_))));
+        self.fits() && read
+    }
+
     /// The line from the levels of the image to the values of the layer.
     /// `None`: the form has no image, or a wrong value.
     pub fn mapping(&self) -> Option<Mapping> {
@@ -427,6 +486,8 @@ impl RasterForm {
         let image = |text: &str| Some((Field::Image, text.to_string()));
         match &self.image {
             None => image("Choose an image."),
+            // The fit reads the image.
+            Some((_, Read::Reading | Read::Ready(_))) if self.fits() => None,
             Some((_, Read::Reading)) => image("Reading image…"),
             Some((_, Read::Failed(text))) => image(text),
             Some((_, Read::Ready(_))) if self.mapping().is_none() => {
@@ -440,6 +501,7 @@ impl RasterForm {
     /// `take`: moves the image out of the form.
     fn source(&mut self) -> Option<Source> {
         let mapping = self.mapping()?;
+        self.thumb = None;
         let (path, read) = self.image.take()?;
         let Read::Ready(probe) = read else {
             return None;
@@ -473,6 +535,74 @@ impl RasterForm {
     }
 }
 
+/// The colors of a preview with a fit: the color of the ramp of the range
+/// at the elevation of each pixel.
+pub fn preview_image(preview: &Preview, fit: &LevelFit) -> egui::ColorImage {
+    let bands = preview_bands(fit.range);
+    let pixels = preview.levels.iter().map(|&grey| {
+        let [r, g, b] = bands.color_at(fit.elevation(grey));
+        egui::Color32::from_rgb(r, g, b)
+    });
+    egui::ColorImage::new([preview.width, preview.height], pixels.collect())
+}
+
+/// Shows the preview of the image of a height layer, `width` wide and 2:1,
+/// in the colors of the first fit. During the read of the image, the space
+/// of the preview is empty, with a spinner. Returns the line of the
+/// elevations below it, or `None` if the form shows no preview.
+fn preview_ui(
+    ui: &mut egui::Ui,
+    form: &mut RasterForm,
+    width: f32,
+    radius: f32,
+    fill: egui::Color32,
+) -> Option<String> {
+    if !form.shows_preview() {
+        return None;
+    }
+    let reading = matches!(form.image, Some((_, Read::Reading)));
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, width / 2.0), egui::Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, PREVIEW));
+    let ready = match &form.image {
+        Some((_, Read::Ready(probe))) => Some(probe.clone()),
+        _ => None,
+    };
+    let fit = form.first_fit();
+    let (Some(probe), Some(fit)) = (ready, fit) else {
+        ui.painter().rect_filled(rect, radius, fill);
+        if reading {
+            let spin = Rect::from_center_size(rect.center(), vec2(24.0, 24.0));
+            egui::Spinner::new().paint_at(ui, spin);
+        }
+        return Some(String::new());
+    };
+    let fresh = form.thumb.as_ref().is_none_or(|thumb| {
+        !thumb.probe.ptr_eq(&Arc::downgrade(&probe)) || thumb.range != fit.range
+    });
+    if fresh {
+        let image = preview_image(&probe.preview, &fit);
+        let options = egui::TextureOptions::LINEAR;
+        let texture = match form.thumb.take() {
+            Some(mut thumb) => {
+                thumb.texture.set(image, options);
+                thumb.texture
+            }
+            None => ui.ctx().load_texture(PREVIEW, image, options),
+        };
+        form.thumb = Some(Thumb {
+            probe: Arc::downgrade(&probe),
+            range: fit.range,
+            texture,
+        });
+    }
+    if let Some(thumb) = &form.thumb {
+        egui::Image::new((thumb.texture.id(), rect.size()))
+            .corner_radius(radius)
+            .paint_at(ui, rect);
+    }
+    Some(super::pad::height_fit::extent_text(&fit).unwrap_or_default())
+}
+
 /// The meters of one level of a height layer, as a text.
 pub fn level_step_text(range: Elevation) -> String {
     format!("{:.2} m", range.meters_per_level())
@@ -483,6 +613,16 @@ pub fn level_step_text(range: Elevation) -> String {
 fn finish(state: &mut AppState, mut form: RasterForm, did: Did) -> Option<LayerRef> {
     match did {
         Did::Close => None,
+        Did::Add if form.fits() => match state.start_form_fit(form, false) {
+            Ok(id) => {
+                state.globe.tool = crate::globe::Tool::Brush;
+                Some(LayerRef::Raster(id))
+            }
+            Err(form) => {
+                state.raster_form = Some(*form);
+                None
+            }
+        },
         Did::Add => {
             let added = match form.spec() {
                 // Another import keeps the image in the form.
@@ -505,6 +645,12 @@ fn finish(state: &mut AppState, mut form: RasterForm, did: Did) -> Option<LayerR
                 }
             }
         }
+        Did::Adjust => {
+            if let Err(form) = state.start_form_fit(form, true) {
+                state.raster_form = Some(*form);
+            }
+            None
+        }
         Did::Nothing => {
             state.raster_form = Some(form);
             None
@@ -515,9 +661,12 @@ fn finish(state: &mut AppState, mut form: RasterForm, did: Did) -> Option<LayerR
 /// The error of the form, with the import that runs.
 fn form_note(form: &RasterForm, state: &AppState) -> Option<(Field, String)> {
     let busy = form.from_file && state.globe.importing();
+    // One fit is open at a time.
+    let fitting = form.fits() && (state.height_fit.is_some() || state.globe.fitting().is_some());
     let taken = !state.collection_choice_is_valid(form.collection.as_ref());
     form.fault()
         .or_else(|| busy.then(|| (Field::Add, "Wait for the import to end.".to_string())))
+        .or_else(|| fitting.then(|| (Field::Add, FIT_OPEN.to_string())))
         .or_else(|| taken.then(|| (Field::Collection, COLLECTION_NAME_TAKEN.to_string())))
 }
 
@@ -621,7 +770,24 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
                     });
                     ui.end_row();
                     error(ui, &form, Field::Image);
-                    if let Some(probe) = form.probe() {
+                    if form.shows_preview() {
+                        ui.label("");
+                        let fill = ui.visuals().extreme_bg_color;
+                        ui.vertical(|ui| {
+                            let line = preview_ui(ui, &mut form, PLAIN_PREVIEW, 4.0, fill);
+                            ui.weak(line.unwrap_or_default());
+                        });
+                        ui.end_row();
+                    }
+                    if form.fits() {
+                        ui.label("");
+                        let enabled = form_note(&form, state).is_none();
+                        if ui.add_enabled(enabled, egui::Button::new(ADJUST)).clicked() {
+                            did = Did::Adjust;
+                        }
+                        ui.end_row();
+                    }
+                    if let Some(probe) = form.probe().filter(|_| !form.fits()) {
                         let bits = probe.image.bits;
                         let (darkest, brightest) = probe.levels;
                         let unit = form.unit.trim().to_string();
@@ -669,8 +835,10 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let add = egui::Button::new(ADD);
-            if ui.add_enabled(note.is_none(), add).clicked() {
+            if ui
+                .add_enabled(note.is_none(), egui::Button::new(ADD))
+                .clicked()
+            {
                 did = Did::Add;
             }
             if ui.button("Cancel").clicked() {
@@ -727,13 +895,17 @@ pub fn sheet(
     // height of the rows, and each later frame has the height of the frame
     // before it.
     let kind_rows = 3.0;
-    let file_rows = match (form.from_file, form.probe().is_some()) {
+    let file_rows = match (form.from_file, form.probe().is_some() && !form.fits()) {
         (false, _) => 0.0,
+        (true, false) if form.fits() => 2.0,
         (true, false) => 1.0,
         (true, true) => 5.0,
     };
     let rows = 1.0 + kind_rows + 1.0 + file_rows + form.sizes.len() as f32 + 2.0;
     let mut body = 2.0 * TOUCH + rows * panel_row() + 3.0 * GROUP_GAP + LABEL + BUTTON_GAP + BOTTOM;
+    if form.shows_preview() {
+        body += (WIDTH - 2.0 * BODY_PAD) / 2.0 + NOTE + 2.0 * PREVIEW_GAP + 4.0;
+    }
     // The error of a field, below the field.
     let error = |ui: &mut egui::Ui, form: &RasterForm, state: &AppState, field: Field| {
         if let Some(text) = field_error(form, state, field) {
@@ -851,7 +1023,34 @@ pub fn sheet(
                     choose |= widgets::open_row(ui, controls, IMAGE, file).clicked();
                     error(ui, &form, state, Field::Image);
                 }
-                if let Some(probe) = form.probe() {
+                if form.shows_preview() {
+                    ui.add_space(PREVIEW_GAP);
+                    let width = ui.available_width();
+                    let (radius, fill) = (theme::TILE_RADIUS, theme::field());
+                    let line = preview_ui(ui, &mut form, width, radius, fill);
+                    ui.add_space(4.0);
+                    let (rect, resp) = widgets::row_rect_of(ui, NOTE);
+                    if let Some(text) = line.filter(|text| !text.is_empty()) {
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text)
+                        });
+                        ui.painter().text(
+                            rect.left_center(),
+                            egui::Align2::LEFT_CENTER,
+                            &text,
+                            theme::body(),
+                            theme::mute(),
+                        );
+                    }
+                    ui.add_space(PREVIEW_GAP);
+                }
+                if form.fits() {
+                    let enabled = form_note(&form, state).is_none();
+                    if widgets::open_row_enabled(ui, controls, ADJUST, "", enabled).clicked() {
+                        did = Did::Adjust;
+                    }
+                }
+                if let Some(probe) = form.probe().filter(|_| !form.fits()) {
                     let bits = probe.image.bits;
                     let (darkest, brightest) = probe.levels;
                     let unit = form.unit.trim().to_string();
@@ -984,5 +1183,32 @@ mod tests {
             ("Height", "m")
         );
         assert_eq!(PRESETS[CUSTOM].name, "Custom");
+    }
+
+    #[test]
+    fn the_preview_has_the_ramp_colors_of_the_first_guess() {
+        use crate::globe::level_fit::{first_guess, histogram};
+        // A flat ocean at black, and land up to white.
+        let levels = vec![0, 0, 0, 0, 0, 0, 30000, 65535];
+        let preview = Preview {
+            width: 4,
+            height: 2,
+            levels: levels.clone(),
+        };
+        let range = Elevation::new(-2000.0, 8000.0).unwrap();
+        let fit = LevelFit::new(histogram(&levels), range);
+        assert_eq!(fit.input, first_guess(&fit.histogram, range));
+        let image = preview_image(&preview, &fit);
+        assert_eq!(image.size, [4, 2]);
+        let bands = preview_bands(range);
+        let color = |m: f64| {
+            let [r, g, b] = bands.color_at(m);
+            egui::Color32::from_rgb(r, g, b)
+        };
+        // Black is at sea level, and white is at the white point.
+        assert_eq!(image.pixels[0], color(0.0));
+        assert_eq!(image.pixels[7], color(fit.elevation(65535)));
+        assert_eq!(image.pixels[6], color(fit.elevation(30000)));
+        assert_ne!(image.pixels[0], image.pixels[7]);
     }
 }

@@ -61,6 +61,7 @@ pub mod frame_masks;
 pub mod frame_tiles;
 pub mod globe;
 pub mod gradient;
+pub mod height_fit;
 pub mod inspector;
 pub mod map_on_globe;
 pub mod map_texture;
@@ -711,6 +712,12 @@ pub struct AppState {
     pub symbol_note: Option<Note>,
     /// The raster layers of the last import and of the last export.
     pub import_layer: Option<RasterId>,
+    /// The fit of an imported heightmap that is open.
+    pub height_fit: Option<height_fit::HeightFit>,
+    /// The import that runs with a fit.
+    fit_import: Option<height_fit::PendingFit>,
+    /// The form of the new height layer of the fit, for Back.
+    pub fit_form: Option<raster_form::RasterForm>,
     /// The import of a new image layer that runs.
     pub image_import: Option<ImageImport>,
     /// The collection of the layers of the next import.
@@ -971,6 +978,9 @@ impl AppState {
             ramp_draft: None,
             symbol_note: None,
             import_layer: None,
+            height_fit: None,
+            fit_form: None,
+            fit_import: None,
             image_import: None,
             import_collection: None,
             import_new_height: false,
@@ -3230,6 +3240,9 @@ impl AppState {
     /// project file. Returns `false` if the save failed. The world then
     /// stays open.
     pub fn save_now(&mut self) -> bool {
+        // The file never gets the raw levels of a fit, or a new layer with
+        // no heightmap.
+        self.cancel_height_fit();
         self.commit_new_feature();
         self.pass_step_selection();
         // The undo or the redo that runs ends before the save.
@@ -4685,6 +4698,16 @@ impl AppState {
     /// Moves the result of an import of a heightmap to the status text.
     pub fn poll_import(&mut self) {
         if let Some(result) = self.globe.take_import_result() {
+            match &result {
+                Ok(info) if self.globe.fitting().is_some() => {
+                    if !self.open_height_fit(info.histogram.clone()) {
+                        return;
+                    }
+                }
+                // A refusal leaves the import that runs.
+                _ if !self.globe.importing() && !self.end_pending_fit() => return,
+                _ => {}
+            }
             self.note_import(result);
         }
     }
@@ -5303,33 +5326,8 @@ impl AppState {
                 // A second import gets its refusal from the globe, and the
                 // first import keeps its layer.
                 let choice = self.import_collection.take();
-                if std::mem::take(&mut self.import_new_height) {
-                    // The form of a new height layer opens with the image.
-                    let mut form = raster_form::RasterForm::open(self);
-                    form.set_preset(raster_form::HEIGHT, self);
-                    form.collection = choice;
-                    self.raster_form = Some(form);
-                    self.run_action(Action::RasterImage(path));
-                    return;
-                }
-                if !self.globe.importing() {
-                    let new = !self.doc.project.rasters().iter().any(is_height);
-                    let id = self.select_height_in(choice.as_ref());
-                    self.import_layer = Some(id);
-                    if new {
-                        // The panel of the new layer shows the result.
-                        self.pad.layer = Some(LayerRef::Raster(id));
-                    }
-                }
-                if self.headless {
-                    // The layer of the import has its whole heightmap.
-                    self.pump_layers(true);
-                }
-                self.globe.start_import(path);
-                if self.headless {
-                    self.globe.wait_import();
-                }
-                self.poll_import();
+                let new = std::mem::take(&mut self.import_new_height);
+                self.start_height_fit(path, new, choice.as_ref());
             }
             Action::ImportImageLayer(path) => {
                 self.start_image_import(path);

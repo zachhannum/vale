@@ -2,7 +2,7 @@
 //! thread.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use vale_import::{Greyscale, raster};
 use vale_terrain::{Equirect, FACES};
@@ -16,6 +16,8 @@ pub struct Imported {
     pub height: usize,
     /// The image is twice as wide as it is tall.
     pub two_to_one: bool,
+    /// The number of pixels of each level of the whole image.
+    pub histogram: Arc<[u32]>,
 }
 
 impl Imported {
@@ -109,6 +111,65 @@ pub struct Probe {
     pub image: Greyscale,
     /// The darkest level and the brightest level of the image.
     pub levels: (u16, u16),
+    /// The number of pixels of each level of the image.
+    pub histogram: Arc<[u32]>,
+    /// A small copy of the image, for the preview of a fit.
+    pub preview: Preview,
+}
+
+/// The width of the preview of an image, at most.
+pub const PREVIEW_WIDTH: usize = 512;
+
+/// A small 2:1 copy of the levels of an image, row by row from the north.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preview {
+    pub width: usize,
+    pub height: usize,
+    pub levels: Vec<u16>,
+}
+
+/// The preview of an image: 2:1, at most `PREVIEW_WIDTH` wide, and not
+/// wider than the image. Each pixel is the mean of the pixels of the image
+/// that it covers.
+pub fn preview(image: &Greyscale) -> Preview {
+    let width = image.width.clamp(2, PREVIEW_WIDTH) & !1;
+    let height = width / 2;
+    let (w, h) = (image.width, image.height);
+    let mut levels = Vec::with_capacity(width * height);
+    if w == 0 || h == 0 || image.levels.len() < w * h {
+        levels.resize(width * height, 0);
+        return Preview {
+            width,
+            height,
+            levels,
+        };
+    }
+    // The pixels of the image from `a` to `b`, with at least one.
+    let span = |i: usize, n: usize, of: usize| {
+        let a = i * of / n;
+        a..(((i + 1) * of / n).max(a + 1)).min(of)
+    };
+    for y in 0..height {
+        let rows = span(y, height, h);
+        for x in 0..width {
+            let cols = span(x, width, w);
+            let (mut sum, mut count) = (0u64, 0u64);
+            for row in rows.clone() {
+                let line = &image.levels[row * w..(row + 1) * w];
+                sum += line[cols.clone()]
+                    .iter()
+                    .map(|&l| u64::from(l))
+                    .sum::<u64>();
+                count += cols.len() as u64;
+            }
+            levels.push(((sum + count / 2) / count.max(1)) as u16);
+        }
+    }
+    Preview {
+        width,
+        height,
+        levels,
+    }
 }
 
 /// The read of an image file on a worker thread, before an import.
@@ -123,7 +184,12 @@ impl ProbeJob {
             let probe = raster::read_file(&path)
                 .map_err(|e| e.to_string())
                 .and_then(|image| match image.range() {
-                    Some(levels) => Ok(Probe { image, levels }),
+                    Some(levels) => Ok(Probe {
+                        histogram: super::level_fit::histogram(&image.levels),
+                        preview: preview(&image),
+                        image,
+                        levels,
+                    }),
                     None => Err(format!("{} has no pixels", file_name(&path))),
                 });
             // The send fails when the app dropped the job.
@@ -160,6 +226,25 @@ pub(super) struct Job {
     pub info: Option<Imported>,
     /// The number of faces that the heightmap has.
     pub faces: usize,
+    /// The heightmap has some of the texels of the import.
+    pub started: bool,
+    /// The face that goes into the heightmap over several frames.
+    pub part: Option<Part>,
+}
+
+/// A face that goes into the heightmap a band of rows at a time.
+pub(super) struct Part {
+    pub face: usize,
+    pub levels: Vec<u16>,
+    /// The first row that is not in the heightmap.
+    pub row: usize,
+}
+
+impl Part {
+    /// The share of the face that is in the heightmap, from 0 to 1.
+    pub fn fraction(&self) -> f32 {
+        self.row as f32 / self.levels.len().isqrt().max(1) as f32
+    }
 }
 
 /// One step of a job.
@@ -203,6 +288,7 @@ impl Job {
                 }
             };
             let (width, height) = (image.width, image.height);
+            let histogram = super::level_fit::histogram(&image.levels);
             let Some(src) = Equirect::new(width, height, image.levels) else {
                 let _ = tx.send(Msg::Failed(format!("{worker_name} has no pixels")));
                 return;
@@ -212,6 +298,7 @@ impl Job {
                 width,
                 height,
                 two_to_one: src.is_two_to_one(),
+                histogram,
             };
             if tx.send(Msg::Read(info)).is_err() {
                 return;
@@ -234,6 +321,8 @@ impl Job {
             rx,
             info: None,
             faces: 0,
+            started: false,
+            part: None,
         }
     }
 
@@ -323,5 +412,42 @@ mod tests {
         };
         let table = m.table();
         assert_eq!((table[0], table[65535]), (65535, 0));
+    }
+
+    fn image(width: usize, height: usize, level: impl Fn(usize, usize) -> u16) -> Greyscale {
+        let levels = (0..width * height)
+            .map(|i| level(i % width, i / width))
+            .collect();
+        Greyscale {
+            width,
+            height,
+            levels,
+            bits: 16,
+        }
+    }
+
+    #[test]
+    fn the_preview_is_a_small_2_to_1_mean_of_the_image() {
+        // A large image becomes 512 × 256. Its west half is at 1,000 and
+        // its east half at 3,000.
+        let big = image(2048, 1024, |x, _| if x < 1024 { 1000 } else { 3000 });
+        let p = preview(&big);
+        assert_eq!((p.width, p.height, p.levels.len()), (512, 256, 512 * 256));
+        assert_eq!(
+            (p.levels[0], p.levels[255], p.levels[256]),
+            (1000, 1000, 3000)
+        );
+        assert_eq!(p.levels[512 * 256 - 1], 3000);
+        // Each pixel of the preview of a 1,024 × 512 image is the mean of
+        // 2 × 2 pixels.
+        let p = preview(&image(1024, 512, |x, y| ((x + y) % 2) as u16 * 100));
+        assert_eq!((p.width, p.height), (512, 256));
+        assert!(p.levels.iter().all(|&l| l == 50));
+        // An image that is not 2:1 becomes 2:1, and an image smaller than
+        // 512 keeps its width.
+        let tall = image(300, 300, |_, _| 7);
+        let p = preview(&tall);
+        assert_eq!((p.width, p.height), (300, 150));
+        assert!(p.levels.iter().all(|&l| l == 7));
     }
 }

@@ -33,6 +33,7 @@ pub mod image;
 pub mod import;
 pub mod island;
 pub mod islands;
+pub mod level_fit;
 pub mod line;
 pub mod mask;
 pub mod merge;
@@ -184,6 +185,17 @@ const LINE_TEXELS_PER_FRAME: usize = 1 << 19;
 /// GPU work of one frame is small, and the frames of the UI do not wait for
 /// a large plan.
 const RIDGE_PIECE_TEXELS: usize = 1 << 19;
+
+/// An import puts at most about this number of texels into the heightmap
+/// in one frame.
+const IMPORT_TEXELS_PER_FRAME: usize = 1 << 22;
+
+/// The rows of a face of `n` texels that an import puts into the heightmap
+/// in one frame: whole rows of tiles, one row of tiles at least.
+fn import_rows(n: usize, tile: usize) -> usize {
+    let rows = IMPORT_TEXELS_PER_FRAME / n.max(1);
+    (rows / tile * tile).max(tile)
+}
 
 /// A stroke that starts closer to the line of a held ocean ridge than this
 /// many radii of the ridge draws a fracture zone of it.
@@ -1952,6 +1964,13 @@ pub struct Globe {
     import_target: Option<RasterId>,
     /// The result of the last import, until the UI takes it.
     import_result: Option<ImportResult>,
+    /// The import that runs opens a fit at its end.
+    import_fit: bool,
+    /// The fit that is open: the raster layer, which holds the levels of the
+    /// image in an open stroke, and its bands from before the fit.
+    fitting: Option<(RasterId, Bands)>,
+    /// The fit of the layer under fit for the shader.
+    fit_uniform: Option<level_fit::FitUniform>,
     /// The export that runs.
     export: Option<export::Job>,
     /// The result of the last export, until the UI takes it.
@@ -2091,6 +2110,9 @@ impl Globe {
             import: None,
             import_target: None,
             import_result: None,
+            import_fit: false,
+            fitting: None,
+            fit_uniform: None,
             export: None,
             export_result: None,
             edits: 0,
@@ -2220,6 +2242,9 @@ impl Globe {
     /// stroke or an import that runs ends with no result, and the brush then
     /// paints no raster layer.
     pub fn remove_raster(&mut self, id: RasterId) {
+        if self.fitting() == Some(id) {
+            self.cancel_fit();
+        }
         if self.pending == Some(Some(id)) {
             self.pending = None;
         }
@@ -2299,7 +2324,8 @@ impl Globe {
     /// True while a stroke or an import of `map` is not complete.
     fn switch_blocked(&self) -> bool {
         let import = self.import.is_some() && self.import_target == self.raster;
-        self.stroke.is_some() || !self.inputs.is_empty() || self.test.is_some() || import
+        let fit = self.fitting.is_some();
+        self.stroke.is_some() || !self.inputs.is_empty() || self.test.is_some() || import || fit
     }
 
     /// True if the globe does not have the whole heightmap of the layer.
@@ -2534,7 +2560,9 @@ impl Globe {
     /// The heightmap of each raster layer that has its whole heightmap in
     /// the main memory, for a save.
     pub fn raster_maps(&mut self) -> Vec<(RasterId, &mut Heightmap)> {
-        let shown = self.raster.map(|id| (id, &mut self.map));
+        let fitting = self.fitting.as_ref().map(|(id, _)| *id);
+        let shown = self.raster.filter(|id| Some(*id) != fitting);
+        let shown = shown.map(|id| (id, &mut self.map));
         let layers = self.layers.iter_mut();
         let others = layers.filter_map(|layer| Some((layer.id, layer.full.as_mut()?)));
         shown.into_iter().chain(others).collect()
@@ -2903,6 +2931,8 @@ impl Globe {
         self.map.mark_reset();
         self.import = None;
         self.import_result = None;
+        self.fitting = None;
+        self.fit_uniform = None;
         self.reset_state();
         self.begin_full();
     }
@@ -3773,6 +3803,7 @@ impl Globe {
             || self.test.is_some()
             || self.uploading()
             || self.import.is_some()
+            || self.fitting.is_some()
     }
 
     /// The count of the strokes and the imports that changed the heightmap.
@@ -4051,7 +4082,9 @@ impl Globe {
                     self.rivers.update(&self.map, face, rect);
                 }
             }
-            if changes.reset || !changes.rects.is_empty() {
+            // The rivers of an import follow its last band of rows.
+            let importing = self.import.as_ref().is_some_and(|job| job.started);
+            if (changes.reset || !changes.rects.is_empty()) && !importing {
                 self.request_rivers();
             }
         }
@@ -4194,6 +4227,86 @@ impl Globe {
         let face_size = layer.map_or(self.map.face_size(), |layer| layer.face_size);
         self.import = Some(Job::start(source, face_size));
         self.import_target = target;
+        self.import_fit = false;
+    }
+
+    /// Starts the import of an image file into a raster layer, with a fit at
+    /// its end. The levels of the image stay in an open stroke until
+    /// `finish_fit` or `cancel_fit`.
+    pub fn start_fit_import(&mut self, target: Option<RasterId>, path: PathBuf) {
+        if self.fitting.is_some() {
+            let name = import::file_name(&path);
+            self.import_result = Some(Err(format!("Cannot import {name}: a fit is open")));
+            return;
+        }
+        let running = self.import.is_some();
+        self.start_import_into(target, Source::Path(path));
+        self.import_fit = !running;
+    }
+
+    /// The raster layer of the fit that is open.
+    pub fn fitting(&self) -> Option<RasterId> {
+        self.fitting.as_ref().map(|(id, _)| *id)
+    }
+
+    /// The fit that the shader applies to the layer under fit.
+    pub fn fit_uniform(&self) -> Option<level_fit::FitUniform> {
+        self.fit_uniform
+    }
+
+    /// Shows the layer under fit with `uniform`, from `LevelFit::uniform`,
+    /// in the elevation range `range`, with the bands of
+    /// `level_fit::preview_bands`. An invalid range keeps the range.
+    pub fn set_fit(&mut self, uniform: level_fit::FitUniform, range: Elevation) {
+        if self.fitting.is_none() {
+            return;
+        }
+        if range.min.is_finite() && range.max.is_finite() && range.min < range.max {
+            self.map.bands = level_fit::preview_bands(range);
+        }
+        self.fit_uniform = Some(uniform);
+    }
+
+    /// Ends the fit that is open. Each level of the image becomes the level
+    /// at its index in `table`, the layer gets the elevation range `range`,
+    /// and the import with its fit becomes one undo step. Returns `false`
+    /// with no fit or an invalid range.
+    pub fn finish_fit(&mut self, table: &[u16], range: Elevation) -> bool {
+        let Some((_, old)) = &self.fitting else {
+            return false;
+        };
+        let Some(bands) = old.with_range_kept(range.min, range.max) else {
+            return false;
+        };
+        let new_range = (old.min(), old.max()) != (range.min, range.max);
+        self.map.map_levels(table);
+        self.map.bands = bands;
+        self.map.end_stroke();
+        if new_range && self.memory_undo {
+            // The undo steps in memory hold levels of the old range.
+            self.map.set_undo_steps(false);
+            self.map.set_undo_steps(true);
+        }
+        self.edits += 1;
+        self.fitting = None;
+        self.fit_uniform = None;
+        self.request_rivers();
+        true
+    }
+
+    /// Closes the fit that is open, and puts back the heightmap and the
+    /// bands from before the import. The undo and redo steps stay as they
+    /// are.
+    pub fn cancel_fit(&mut self) {
+        let Some((_, bands)) = self.fitting.take() else {
+            return;
+        };
+        self.fit_uniform = None;
+        self.map.cancel_stroke();
+        self.map.bands = bands;
+        // The import started after a save.
+        self.map.clear_changes();
+        self.map.mark_reset();
     }
 
     pub fn importing(&self) -> bool {
@@ -4203,6 +4316,15 @@ impl Globe {
     /// The text that tells how far the import is, or `None` with no import.
     pub fn import_progress(&self) -> Option<String> {
         self.import.as_ref().map(Job::progress)
+    }
+
+    /// How far the import is, from 0 to 1: the part of the faces that it
+    /// stored. `None` with no import.
+    pub fn import_fraction(&self) -> Option<f32> {
+        (self.import.as_ref()).map(|job| {
+            let part = job.part.as_ref().map_or(0.0, import::Part::fraction);
+            (job.faces as f32 + part) / FACES as f32
+        })
     }
 
     /// Waits for the end of the import. If a stroke is not complete, the call
@@ -4232,34 +4354,55 @@ impl Globe {
                 return;
             };
             // Before the worker has the file, it sends no face.
-            if job.info.is_some() && job.faces == 0 && !idle {
+            if job.info.is_some() && !job.started && !idle {
                 return;
             }
-            match job.next(block) {
-                Step::Wait => return,
-                Step::Read => {}
-                Step::Face(face, levels) => {
-                    if job.faces == 0 {
-                        self.map.begin_stroke();
+            let mut part = match job.part.take() {
+                Some(part) => part,
+                None => match job.next(block) {
+                    Step::Wait => return,
+                    Step::Read => continue,
+                    Step::Face(face, levels) => import::Part {
+                        face,
+                        levels,
+                        row: 0,
+                    },
+                    Step::Failed(text) => {
+                        // The faces that arrived go back out of the heightmap.
+                        if job.started {
+                            self.map.cancel_stroke();
+                        }
+                        self.import = None;
+                        self.import_result = Some(Err(text));
+                        continue;
                     }
-                    self.map.store_face(face, &levels);
-                    job.faces += 1;
-                    if job.faces == FACES {
-                        self.edits += u64::from(self.map.end_stroke());
-                        self.import_result = self.import.take().and_then(|job| job.info).map(Ok);
-                    }
-                    if !block {
-                        return;
-                    }
+                },
+            };
+            if !job.started {
+                self.map.begin_stroke();
+                job.started = true;
+            }
+            // One frame takes a band of rows, so that the frame stays short.
+            let n = self.map.face_size();
+            let end = (part.row + import_rows(n, self.map.tile_size())).min(n);
+            let rows = &part.levels[part.row * n..end * n];
+            self.map.store_rows(part.face, part.row, rows);
+            part.row = end;
+            if end < n {
+                job.part = Some(part);
+            } else {
+                job.faces += 1;
+            }
+            if job.faces == FACES {
+                let fit = std::mem::take(&mut self.import_fit);
+                match self.import_target.or(self.raster).filter(|_| fit) {
+                    Some(id) => self.fitting = Some((id, self.map.bands.clone())),
+                    None => self.edits += u64::from(self.map.end_stroke()),
                 }
-                Step::Failed(text) => {
-                    // The faces that arrived go back out of the heightmap.
-                    if job.faces > 0 {
-                        self.map.cancel_stroke();
-                    }
-                    self.import = None;
-                    self.import_result = Some(Err(text));
-                }
+                self.import_result = self.import.take().and_then(|job| job.info).map(Ok);
+            }
+            if !block {
+                return;
             }
         }
     }
@@ -4686,7 +4829,7 @@ impl Globe {
                         break;
                     }
                     // The import has the undo entry of the heightmap.
-                    if self.import.as_ref().is_some_and(|job| job.faces > 0) {
+                    if self.import.as_ref().is_some_and(|job| job.started) {
                         break;
                     }
                     self.strokes += 1;
@@ -6071,7 +6214,10 @@ impl Globe {
         };
         let pixels_per_point = canvas.pixels_per_point;
         let scale = point_scale(pixels_per_point, frame);
-        let rivers = layer.and_then(|layer| layer.rivers);
+        let fit = layer.and_then(|layer| layer.fit);
+        let rivers = layer
+            .and_then(|layer| layer.rivers)
+            .filter(|_| fit.is_none());
         let sea = layer.map_or(0.0, |layer| coast_of(layer.bands) as f32);
         let window = self.window.as_deref();
         let window = window.filter(|_| rivers.is_some() && layer.is_some_and(|l| l.window));
@@ -6137,7 +6283,12 @@ impl Globe {
                 self.preview.river_width * scale,
                 self.preview.river_opacity,
             ],
-            layer: [layer.map_or(1.0, |layer| layer.opacity), 0.0, 0.0, 0.0],
+            layer: [
+                layer.map_or(1.0, |layer| layer.opacity),
+                0.0,
+                if fit.is_some() { 1.0 } else { 0.0 },
+                0.0,
+            ],
             shade: match layer {
                 Some(layer) => {
                     let radius_m = self.world_km * 1000.0;
@@ -6179,7 +6330,9 @@ impl Globe {
                     };
                     let lod = lod.min(f64::from(max));
                     let [land, sea_lod, depth] = [lod.land, lod.sea_lod, lod.depth];
-                    [land as f32, max as f32, sea_lod as f32, depth as f32]
+                    // The raw levels of an image under fit have no sea blend.
+                    let depth = if fit.is_some() { -1.0 } else { depth as f32 };
+                    [land as f32, max as f32, sea_lod as f32, depth]
                 }
                 None => [0.0, 0.0, 0.0, -1.0],
             },
@@ -6190,9 +6343,20 @@ impl Globe {
                 [cos as f32, sin as f32, blend as f32, 0.0]
             },
             range: [0.0; 4],
+            fit_greys: fit.map_or([0.0; 4], |fit| fit[0]),
+            fit: fit.map_or([0.0; 4], |fit| fit[1]),
             bands,
             lines,
         }
+    }
+
+    /// The fit that a pass of the heightmap `key` applies: the fit of the
+    /// layer under fit, for its full heightmap.
+    fn fit_of(&self, key: MapKey) -> Option<level_fit::FitUniform> {
+        let fitting = self.fitting().filter(|id| Some(*id) == self.raster);
+        fitting
+            .and(self.fit_uniform)
+            .filter(|_| Some(key) == self.full)
     }
 
     /// The heightmap on the GPU that the globe draws a raster layer from:
@@ -6307,6 +6471,7 @@ impl Globe {
                             window: false,
                             lines: look.lines,
                             blend: look.look.blend,
+                            fit: self.fit_of(key),
                         };
                         shown.push(FrameLayer::Raster(layer));
                     }
@@ -6339,6 +6504,7 @@ impl Globe {
                 image: None,
                 rivers: false,
                 lines: layer.lines
+                    && layer.fit.is_none()
                     && layer.display == RasterDisplay::Bands
                     && layer.bands.stops().iter().any(|stop| stop.line.on),
                 clip,
@@ -6529,6 +6695,7 @@ impl Globe {
             window: false,
             lines,
             blend: BlendMode::Normal,
+            fit: self.fit_of(key),
         };
         let [.., w, h] = frame.rect;
         let mut uniforms = self.uniforms(canvas, Some(&layer), false, Some(&frame.place));
@@ -6877,6 +7044,7 @@ impl Globe {
             window: key.kind == MapKind::Full,
             lines,
             blend: BlendMode::Normal,
+            fit: self.fit_of(key),
         };
         Some((draw, *mask))
     }
@@ -6927,6 +7095,7 @@ impl Globe {
                     window: true,
                     lines: true,
                     blend: BlendMode::Normal,
+                    fit: self.fit_of(key),
                 }));
             }
             Some(stack) => {
@@ -6976,6 +7145,7 @@ impl Globe {
                                     window: key.kind == MapKind::Full,
                                     lines,
                                     blend,
+                                    fit: self.fit_of(key),
                                 }));
                             }
                         }
@@ -7021,8 +7191,9 @@ impl Globe {
                 pass: Pass::Layer(layer.key.layer),
                 source: Some(layer.key),
                 image: None,
-                rivers: layer.rivers.is_some(),
+                rivers: layer.rivers.is_some() && layer.fit.is_none(),
                 lines: layer.lines
+                    && layer.fit.is_none()
                     && layer.display == RasterDisplay::Bands
                     && layer.bands.stops().iter().any(|stop| stop.line.on),
                 clip,
@@ -7241,6 +7412,8 @@ struct LayerDraw<'a> {
     /// The pass draws the lines of the stops.
     lines: bool,
     blend: BlendMode,
+    /// The fit of an imported heightmap that the pass applies to the levels.
+    fit: Option<level_fit::FitUniform>,
 }
 
 /// One image layer in a frame.
