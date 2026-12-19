@@ -4,12 +4,19 @@
 Usage:
   discord.py post --kind {ios,desktop} --tag vX.Y.Z --notes-file FILE --link URL
   discord.py post --kind {daily-ios,daily-android,daily-desktop} --commit SHA --notes-file FILE --link URL
+  discord.py make-pins
 
 `post` reads the URL of the webhook of the channel from DISCORD_WEBHOOK. For
 `desktop` and `daily-desktop`, the link is the page of the GitHub Release.
 For `ios` and `daily-ios`, it is the public link of the external TestFlight
 group. For `daily-android`, it is the link of the APK in the pre-release
 `dailies`.
+
+After the post of a daily build, `post` changes the pinned message of the
+platform to show the same build. DISCORD_PINS holds the IDs of the pinned
+messages, as a JSON object from the kind to the message ID. The webhook that
+posted a message is the only one that can change it. `make-pins` posts one
+message for each daily kind with DISCORD_WEBHOOK, and prints the JSON object.
 """
 
 import argparse
@@ -62,6 +69,61 @@ def message(kind, version, notes, link):
     return {"username": "Vale", "embeds": [embed], "allowed_mentions": {"parse": []}}
 
 
+PIN_PLACEHOLDER = "The latest daily build of Vale for {platform} goes here."
+PIN_PLATFORMS = {"daily-desktop": "macOS, Windows, and Linux", "daily-ios": "iPad and iPhone", "daily-android": "Android"}
+USER_AGENT = "vale-ci (release post, 1.0)"
+
+
+def send(method, url, body):
+    """Sends a request to a webhook, and returns the response body."""
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode(),
+        method=method,
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return response.read()
+
+
+def pinned(kind, pins):
+    """Returns the ID of the pinned message of the kind from the JSON text of DISCORD_PINS, or None."""
+    if not kind.startswith("daily-") or not pins.strip():
+        return None
+    try:
+        value = json.loads(pins).get(kind)
+    except (ValueError, AttributeError):
+        print("::warning::DISCORD_PINS is not a JSON object.")
+        return None
+    return str(value) if value and re.match(r"^\d+$", str(value)) else None
+
+
+def edit_pin(url, kind, body):
+    """Changes the pinned message of the kind to the body. A failure is only a warning."""
+    message_id = pinned(kind, os.environ.get("DISCORD_PINS", ""))
+    if not message_id:
+        return
+    edit = {key: body[key] for key in ("embeds", "allowed_mentions")} | {"content": ""}
+    try:
+        send("PATCH", f"{url}/messages/{message_id}", edit)
+    except (urllib.error.URLError, OSError) as error:
+        detail = error.read().decode(errors="replace") if isinstance(error, urllib.error.HTTPError) else error
+        print(f"::warning::Discord did not change the pinned message of {kind}: {detail}")
+        return
+    print(f"Changed the pinned message of {kind}.")
+
+
+def make_pins(args):
+    url = os.environ.get("DISCORD_WEBHOOK", "")
+    if not url:
+        sys.exit("DISCORD_WEBHOOK is not set.")
+    pins = {}
+    for kind, platform in PIN_PLATFORMS.items():
+        body = {"username": "Vale", "content": PIN_PLACEHOLDER.format(platform=platform), "allowed_mentions": {"parse": []}}
+        pins[kind] = json.loads(send("POST", f"{url}?wait=true", body))["id"]
+    print(json.dumps(pins))
+
+
 def post(args):
     url = os.environ.get("DISCORD_WEBHOOK", "")
     if not url:
@@ -77,18 +139,12 @@ def post(args):
         version = found.group(1)
     with open(args.notes_file) as file:
         body = message(args.kind, version, file.read(), args.link)
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode(),
-        method="POST",
-        headers={"Content-Type": "application/json", "User-Agent": "vale-ci (release post, 1.0)"},
-    )
     try:
-        with urllib.request.urlopen(request, timeout=30):
-            pass
+        send("POST", url, body)
     except urllib.error.HTTPError as error:
         sys.exit(f"Discord refused the post with status {error.code}:\n{error.read().decode(errors='replace')}")
     print(f"Posted {version} to the {args.kind} channel.")
+    edit_pin(url, args.kind, body)
 
 
 def main():
@@ -101,6 +157,7 @@ def main():
     p.add_argument("--notes-file", required=True)
     p.add_argument("--link", required=True)
     p.set_defaults(run=post)
+    commands.add_parser("make-pins").set_defaults(run=make_pins)
     args = parser.parse_args()
     args.run(args)
 
