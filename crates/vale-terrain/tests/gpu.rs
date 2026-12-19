@@ -5690,7 +5690,7 @@ fn gpu_scarp_matches_cpu_for_the_pieces_of_a_stroke_after_the_pen_goes_up() {
         );
     }
     let mut plans = Vec::new();
-    while let Some(plan) = stroke.next() {
+    while let Some(plan) = stroke.plan_later() {
         plans.extend(plan.pieces(1 << 14, true));
     }
     let count = plans.len();

@@ -259,6 +259,8 @@ Scarp drops the ground along a fault under the stroke. It is a line brush. The t
 
 The change reaches 2 brush radii from the line at most.
 
+A stroke with a large brush on a large heightmap shows after the pen goes up, as a hotspot track does. The GPU then lays the scarp in small parts, one part in each frame, and the app shows "Drawing…" with its progress. A brush is large when the area of the change around one point holds more than 131,072 texels.
+
 #### Island chain
 
 Island chain lays a chain of islands along the stroke. The islands are the high parts of a drowned mountain ridge, not volcanoes. It is a line brush. When the pen goes up, a worker makes the chain, and its erosion follows. Until the chain goes into the heightmap, the progress capsule has a Cancel button. Cancel, or a tap with two fingers, puts back the ground with no undo step. The mode has no shader.

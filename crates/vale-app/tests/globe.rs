@@ -4948,8 +4948,6 @@ fn a_scarp_shows_while_you_paint_and_one_undo_puts_back_the_ground() {
 #[test]
 #[ignore = "gpu"]
 fn a_scarp_stroke_gives_the_levels_of_the_cpu_stroke() {
-    use vale_app::globe::brush::Stroke;
-    use vale_terrain::{Heightmap, ScarpStroke};
     let _gpu = one_gpu_test();
     let mut h = scarp_harness(7);
     let brush = &mut h.state_mut().globe.brush;
@@ -4966,35 +4964,106 @@ fn a_scarp_stroke_gives_the_levels_of_the_cpu_stroke() {
     h.step();
     settle(&mut h);
     let app = all_levels(&h);
+    let cpu = cpu_scarp(&h, &samples, false);
+    let lowered = cpu.iter().zip(&before).filter(|(a, b)| a < b).count();
+    assert!(lowered > 100, "{lowered}");
+    let worst = app.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(worst.unwrap() <= 2, "{worst:?}");
+}
+
+/// A scarp stroke of a large brush changes nothing while the pen is down.
+/// After the pen goes up, the app shows that it draws the scarp, and the
+/// levels are those of the CPU stroke with its plans after the last point.
+#[test]
+#[ignore = "gpu"]
+fn a_large_scarp_stroke_shows_after_the_pen_goes_up() {
+    use vale_app::globe::Finish;
+    let _gpu = one_gpu_test();
+    let mut h = gpu_harness_of(render_state(), 1.0, 1024);
+    let globe = &mut h.state_mut().globe;
+    globe.view = GlobeView::centered(0.0, 0.0);
+    globe.tool = Tool::Brush;
+    globe.finish_show = std::time::Duration::ZERO;
+    choose_mode(&mut h, Mode::Scarp);
+    h.state_mut().doc.project.world.seed = 7;
+    h.run_steps(2);
+    let before = all_levels(&h);
+    let before_image = canvas_image(&mut h);
+    let samples = ridge_samples_of(0.15);
+    h.state_mut().globe.pen_down();
+    for &sample in &samples {
+        let globe = &mut h.state_mut().globe;
+        globe.pen_sample(sample, std::time::Instant::now());
+        h.step();
+    }
+    assert!(canvas_image(&mut h).as_raw() == before_image.as_raw());
+    h.state_mut().globe.pen_up();
+    h.step();
+    let mut drawing = 0;
+    for _ in 0..400 {
+        if let Some(Finish::Drawing(share)) = h.state().globe.finishing() {
+            assert!((0.0..=1.0).contains(&share), "{share}");
+            drawing += 1;
+        }
+        h.step();
+        if !h.state().globe.busy() {
+            break;
+        }
+    }
+    assert!(drawing > 2, "{drawing} frames of drawing");
+    settle(&mut h);
+    let app = all_levels(&h);
+    let cpu = cpu_scarp(&h, &samples, true);
+    let lowered = cpu.iter().zip(&before).filter(|(a, b)| a < b).count();
+    assert!(lowered > 1000, "{lowered}");
+    let worst = app.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(worst.unwrap() <= 2, "{worst:?}");
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before);
+}
+
+/// The levels of a scarp stroke of the brush of `h` through `samples`, on
+/// the CPU, from the ground at the base level. With `later`, the plans come
+/// after the last point.
+fn cpu_scarp(
+    h: &Harness<'static, AppState>,
+    samples: &[vale_app::globe::brush::Sample],
+    later: bool,
+) -> Vec<u16> {
+    use vale_app::globe::brush::Stroke;
+    use vale_terrain::{Heightmap, ScarpStroke};
 
     // The same stroke on the CPU.
     let globe = &h.state().globe;
     let (brush, n) = (globe.brush, globe.map.face_size());
     let mut stamps = Vec::new();
     let mut stroke = Stroke::default();
-    for &sample in &samples {
+    for &sample in samples {
         stroke.add_sample(&brush, n, sample, |_| 0, &mut stamps);
     }
     stroke.finish(&brush, n, &mut stamps);
     let spec = brush.scarp_spec(globe.world_km, globe.world_seed);
-    assert_eq!((spec.seed, spec.steps, spec.scars), (7, 3, true));
+    assert_eq!(spec.seed, 7);
     let mut cpu = Heightmap::new(n, globe.map.base());
     let mut scarp = ScarpStroke::new(spec, n, cpu.elevation());
     cpu.begin_stroke();
     for s in &stamps {
-        let plan = scarp.stamp(&cpu, s.center, s.radius, s.hardness, s.flow);
+        if later {
+            scarp.add(&cpu, s.center, s.radius, s.hardness, s.flow);
+        } else {
+            let plan = scarp.stamp(&cpu, s.center, s.radius, s.hardness, s.flow);
+            cpu.scarp(&plan);
+        }
+    }
+    while let Some(plan) = later.then(|| scarp.plan_later()).flatten() {
         cpu.scarp(&plan);
     }
     cpu.end_stroke();
-
     let texels = (0..6 * n * n).map(|i| (i / (n * n), i % n, i / n % n));
-    let cpu: Vec<u16> = texels
+    texels
         .map(|(face, x, y)| cpu.get(face, x as i64, y as i64))
-        .collect();
-    let lowered = cpu.iter().zip(&before).filter(|(a, b)| a < b).count();
-    assert!(lowered > 100, "{lowered}");
-    let worst = app.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).max();
-    assert!(worst.unwrap() <= 2, "{worst:?}");
+        .collect()
 }
 
 /// A harness in the abyssal hills mode on the empty world. The hillshade
@@ -13205,6 +13274,93 @@ fn manual_frame_times_of_an_area_stroke() {
         h.state_mut().globe.discard_held();
         h.run_steps(5);
     }
+}
+
+/// Prints the frame times of a Scarp stroke of three seconds at 120 samples
+/// a second, on a project with faces of 8,192 texels, with a small brush
+/// and with a brush that covers a large part of the globe, and the time
+/// from pen up until the stroke is done. If
+/// `VALE_TRACE_DIR` names a folder, a trace of the strokes goes there.
+#[test]
+#[ignore = "manual"]
+fn manual_frame_times_of_a_large_scarp_stroke() {
+    use std::time::{Duration, Instant};
+    let _gpu = one_gpu_test();
+    vale_app::trace::install();
+    if let Some(dir) = std::env::var_os("VALE_TRACE_DIR") {
+        let path = vale_app::trace::start(std::path::Path::new(&dir)).unwrap();
+        println!("trace: {}", path.display());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = large_project(dir.path());
+    h.state_mut().globe.set_rivers_sync(false);
+    {
+        let globe = &mut h.state_mut().globe;
+        globe.view = GlobeView::centered(0.0, 0.0);
+        globe.tool = Tool::Brush;
+        globe.brush.mode = Mode::Scarp;
+    }
+    h.run_steps(3);
+    let world_km = h.state().globe.world_km;
+    // The first stroke builds the shaders, and its times do not count.
+    let strokes = [
+        ("warm-up", 60.0, 4.0),
+        ("small", 60.0, 4.0),
+        ("large", 900.0, 60.0),
+    ];
+    for (name, radius_km, span) in strokes {
+        let rate = 120.0;
+        let count = (rate * 3.0) as usize;
+        let place = |i: usize| {
+            let t = i as f64 / count as f64;
+            lonlat_to_dir(span * (t - 0.5), 0.2 * span * (t - 0.5))
+        };
+        let mut frames: Vec<f64> = Vec::new();
+        h.state_mut().globe.pen_down();
+        let start = Instant::now();
+        let mut sent = 0;
+        while sent < count {
+            let due = ((start.elapsed().as_secs_f64() * rate) as usize + 1).min(count);
+            for i in sent..due {
+                let sample = vale_app::globe::brush::Sample {
+                    dir: Some(place(i)),
+                    flow: 0.5,
+                    radius: radius_km / world_km,
+                };
+                h.state_mut().globe.pen_sample(sample, Instant::now());
+            }
+            sent = due;
+            let at = Instant::now();
+            h.step();
+            frames.push(at.elapsed().as_secs_f64() * 1000.0);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let paint_ms = start.elapsed().as_secs_f64() * 1000.0;
+        h.state_mut().globe.pen_up();
+        let at = Instant::now();
+        let mut after: f64 = 0.0;
+        for _ in 0..2000 {
+            let f = Instant::now();
+            h.step();
+            after = after.max(f.elapsed().as_secs_f64() * 1000.0);
+            if !h.state().globe.busy() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let done = at.elapsed().as_secs_f64() * 1000.0;
+        let mean = frames.iter().sum::<f64>() / frames.len() as f64;
+        let worst = frames.iter().cloned().fold(0.0, f64::max);
+        let slow = frames.iter().filter(|&&f| f > 16.0).count();
+        println!(
+            "{name} scarp ({radius_km} km): {} frames in {paint_ms:.0} ms, mean {mean:.1} ms, \
+             worst {worst:.1} ms, {slow} over 16 ms; done {done:.0} ms after pen up, worst \
+             frame {after:.1} ms",
+            frames.len()
+        );
+        h.run_steps(5);
+    }
+    vale_app::trace::stop();
 }
 
 /// Saves a picture of an Add stroke and a Subtract stroke on a held area of

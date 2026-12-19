@@ -202,7 +202,7 @@ impl ScarpStroke {
         plans
     }
 
-    /// Adds a pen sample as `stamp` does, with no plan. `next` makes the
+    /// Adds a pen sample as `stamp` does, with no plan. `plan_later` makes the
     /// plans later.
     pub fn add(&mut self, map: &Heightmap, center: V3, radius: f64, hardness: f64, flow: f64) {
         self.push(map, center, radius, hardness, flow);
@@ -210,7 +210,7 @@ impl ScarpStroke {
 
     /// The plan of the points after the plans so far, or `None` if the
     /// plans cover the line.
-    pub fn next(&mut self) -> Option<ScarpPlan> {
+    pub fn plan_later(&mut self) -> Option<ScarpPlan> {
         (self.from < self.len()).then(|| self.next_plan())
     }
 
@@ -997,7 +997,7 @@ mod tests {
         assert_eq!(levels(&a), before);
     }
 
-    /// Lays a stroke after its last point, with the plans of `next`. With
+    /// Lays a stroke after its last point, with the plans of `plan_later`. With
     /// `texels`, each plan goes in the pieces of that size.
     fn paint_later(map: &mut Heightmap, points: &[V3], texels: Option<usize>) {
         let mut stroke = ScarpStroke::new(spec(), map.face_size(), map.elevation());
@@ -1005,7 +1005,7 @@ mod tests {
         for &p in points {
             stroke.add(map, p, 0.05, 0.5, 1.0);
         }
-        while let Some(plan) = stroke.next() {
+        while let Some(plan) = stroke.plan_later() {
             match texels {
                 Some(texels) => plan.pieces(texels, true).iter().for_each(|p| {
                     map.scarp(p);
