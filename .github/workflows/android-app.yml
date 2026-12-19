@@ -164,7 +164,7 @@ jobs:
           image="system-images;android-35;google_apis;x86_64"
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
           mkdir -p target/emulator
-          yes | "$sdk/sdkmanager" --install emulator platform-tools "$image" > /dev/null
+          "$sdk/sdkmanager" --install emulator platform-tools "$image" > /dev/null
           echo no | "$sdk/avdmanager" create avd -n tablet -k "$image" -d pixel_tablet
           "$ANDROID_HOME/emulator/emulator" -avd tablet -no-window -gpu swiftshader_indirect \
             -no-snapshot -noaudio -no-boot-anim > target/emulator/emulator.log 2>&1 &
