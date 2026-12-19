@@ -1334,14 +1334,24 @@ impl Heightmap {
     /// Replaces one whole face, row by row, and marks it as changed. In a
     /// stroke, the old tiles go into the undo entry.
     pub fn store_face(&mut self, face: usize, levels: &[u16]) {
-        let full = TexelRect {
+        self.store_rows(face, 0, levels);
+    }
+
+    /// Replaces whole rows of one face from row `y0`, and marks them as
+    /// changed. `levels` holds the rows, one after the other. In a stroke,
+    /// the old tiles go into the undo entry.
+    pub fn store_rows(&mut self, face: usize, y0: usize, levels: &[u16]) {
+        if levels.is_empty() {
+            return;
+        }
+        let rect = TexelRect {
             x0: 0,
-            y0: 0,
+            y0,
             x1: self.n,
-            y1: self.n,
+            y1: y0 + levels.len() / self.n,
         };
-        self.store_rect(face, full, levels);
-        self.mark_dirty(face, full);
+        self.store_rect(face, rect, levels);
+        self.mark_dirty(face, rect);
     }
 
     /// The texels of a rectangle that can go past the face edges, row by row.
