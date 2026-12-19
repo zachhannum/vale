@@ -112,12 +112,7 @@ impl eframe::App for ValeApp {
         // One image fills the globe, so the last one wins. The form of a
         // new raster layer takes it when the form reads a file.
         if let Some(path) = heightmaps.into_iter().next_back() {
-            let form = state.raster_form.as_ref();
-            if form.is_some_and(|form| form.from_file) {
-                state.run_action(Action::RasterImage(path));
-            } else {
-                state.run_action(Action::ImportHeightmap(path));
-            }
+            state.drop_heightmap(path);
         }
 
         for path in self.picked.take() {

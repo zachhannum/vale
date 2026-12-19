@@ -198,6 +198,10 @@ pub fn show(
         }
         return;
     }
+    // The card of the fit of a heightmap takes the place of the sheet.
+    if super::height_fit::shown(state) {
+        return;
+    }
     if !shell::begin(ctx, state) {
         return;
     }

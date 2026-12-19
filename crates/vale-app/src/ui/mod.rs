@@ -716,6 +716,8 @@ pub struct AppState {
     pub height_fit: Option<height_fit::HeightFit>,
     /// The import that runs with a fit.
     fit_import: Option<height_fit::PendingFit>,
+    /// The form of the new height layer of the fit, for Back.
+    pub fit_form: Option<raster_form::RasterForm>,
     /// The import of a new image layer that runs.
     pub image_import: Option<ImageImport>,
     /// The collection of the layers of the next import.
@@ -977,6 +979,7 @@ impl AppState {
             symbol_note: None,
             import_layer: None,
             height_fit: None,
+            fit_form: None,
             fit_import: None,
             image_import: None,
             import_collection: None,

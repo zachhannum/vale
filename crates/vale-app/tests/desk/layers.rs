@@ -267,17 +267,22 @@ fn a_color_row_of_the_page_of_a_layer_opens_the_color_picker() {
 }
 
 #[test]
-fn the_heightmap_row_makes_a_height_layer_with_the_fit_open() {
+fn the_heightmap_row_opens_the_form_and_next_opens_the_fit() {
     let dir = tempfile::tempdir().unwrap();
     let grey = crate::images::solid(64, 32, [100, 100, 100]);
     let png = crate::images::write_png(&dir.path().join("relief.png"), &grey);
     let mut h = desk();
+    h.state_mut().form_face_size = Some(64);
     click(&mut h, ADD_LAYER);
     click_label(&mut h, NEW_HEIGHTMAP);
     let action = h.state_mut().actions.pop();
     assert_eq!(action, Some(Action::ImportHeightmapDialog));
     h.state_mut().run_action(Action::ImportHeightmap(png));
     h.run_steps(2);
+    let form = h.state().raster_form.as_ref().expect("the form");
+    assert!(form.fits() && form.name == "relief");
+    assert!(h.query_by_label(raster_form::ADD).is_none());
+    click_label(&mut h, raster_form::NEXT);
     let state = h.state();
     let fit = state.height_fit.as_ref().expect("the fit");
     assert!(fit.new_layer);
@@ -431,36 +436,50 @@ fn a_new_world_opens_the_layers_panel_with_its_empty_state() {
 }
 
 /// The desktop layout with the fit of an imported heightmap open in a new
-/// height layer.
+/// height layer, after Next on the form.
 fn fit_desk() -> (Desk, RasterId) {
     let dir = tempfile::tempdir().unwrap();
     let grey = crate::images::solid(64, 32, [100, 100, 100]);
     let png = crate::images::write_png(&dir.path().join("relief.png"), &grey);
     let mut h = desk();
-    h.state_mut().import_new_height = true;
-    h.state_mut().run_action(Action::ImportHeightmap(png));
+    h.state_mut().form_face_size = Some(64);
+    h.state_mut().drop_heightmap(png);
     h.run_steps(3);
+    click_label(&mut h, raster_form::NEXT);
     let id = h.state().height_fit.as_ref().expect("the fit").raster;
     (h, id)
 }
 
 #[test]
-fn the_fit_page_shows_the_slider_and_ends_with_done_or_cancel() {
-    use vale_app::ui::pad::height_fit::{BLACK, CANCEL, DONE, SEA, WHITE};
+fn the_fit_card_shows_the_slider_and_ends_with_back_done_or_cancel() {
+    use vale_app::ui::pad::height_fit::{BLACK, CANCEL, DONE, PICK, SEA, WHITE};
+    let back = format!("Back to {}", raster_form::TITLE);
     let (mut h, id) = fit_desk();
-    assert_eq!(h.state().pad.page, Some(Page::Fit));
-    for name in [BLACK, SEA, WHITE, DONE, CANCEL] {
-        assert!(control(&h, name).is_some(), "no {name}");
+    // The card is at the side of the globe, and no panel shows the fit.
+    let card = h.state().pad.fit_card.expect("the card");
+    assert!(!card.contains(h.state().globe.rect.center()));
+    assert_eq!(h.state().pad.page, None);
+    for name in [BLACK, SEA, WHITE, PICK, DONE, CANCEL, back.as_str()] {
+        assert!(h.query_by_label(name).is_some(), "no {name}");
     }
     crate::screenshot::save(&mut h, "desk-fit");
-    click(&mut h, DONE);
+    click_label(&mut h, DONE);
     assert!(h.state().height_fit.is_none());
-    assert_eq!(h.state().pad.page, None);
     assert!(h.state().doc.project.raster(id).is_some());
+    assert_eq!(h.state().selected_raster(), Some(id));
 
     // Cancel removes the layer that the import made.
     let (mut h, id) = fit_desk();
-    click(&mut h, CANCEL);
+    click_label(&mut h, CANCEL);
+    assert!(h.state().height_fit.is_none());
+    assert!(h.state().raster_form.is_none());
+    assert!(h.state().doc.project.raster(id).is_none());
+
+    // Back gives the form again, with no layer.
+    let (mut h, id) = fit_desk();
+    click_label(&mut h, &back);
     assert!(h.state().height_fit.is_none());
     assert!(h.state().doc.project.raster(id).is_none());
+    let form = h.state().raster_form.as_ref().expect("the form");
+    assert_eq!(form.name, "relief");
 }

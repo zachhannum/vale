@@ -988,9 +988,16 @@ fn a_cancel_during_the_read_closes_the_fit_when_it_ends() {
     let mut state = file_state(&dir);
     state.add_height();
     let path = write_png("pending-cancel.png", WIDTH, HEIGHT);
+    // The file opens the form of a new height layer, and Next starts the
+    // fit.
+    state.form_face_size = Some(64);
     state.import_new_height = true;
-    state.headless = false;
     state.run_action(Action::ImportHeightmap(path));
+    assert_eq!(state.doc.project.rasters().len(), 1);
+    let form = state.raster_form.take().expect("the form");
+    assert!(form.fits());
+    state.headless = false;
+    state.start_form_fit(form).unwrap();
     assert!(state.fit_pending().is_some());
     assert_eq!(state.doc.project.rasters().len(), 2);
     state.cancel_height_fit();
@@ -1107,6 +1114,15 @@ fn cancel_puts_back_the_old_heightmap_and_keeps_the_steps() {
     assert!(texels(state.globe.raster_map(id).unwrap()) != old);
 }
 
+/// Opens the form of a new height layer with the file, and Next on it.
+fn new_layer_fit(state: &mut AppState, path: std::path::PathBuf) {
+    state.form_face_size = Some(64);
+    state.import_new_height = true;
+    state.run_action(Action::ImportHeightmap(path));
+    let form = state.raster_form.take().expect("the form");
+    state.start_form_fit(form).unwrap();
+}
+
 #[test]
 fn cancel_removes_a_new_layer() {
     let dir = tempfile::tempdir().unwrap();
@@ -1114,8 +1130,7 @@ fn cancel_removes_a_new_layer() {
     let id = state.add_height();
     let undo = state.can_undo();
     let path = write_png("new-layer.png", WIDTH, HEIGHT);
-    state.import_new_height = true;
-    state.run_action(Action::ImportHeightmap(path));
+    new_layer_fit(&mut state, path);
     let fit = state.height_fit.clone().unwrap();
     assert!(fit.new_layer && fit.raster != id);
     let layer = state.doc.project.raster_layer(fit.raster).unwrap();
@@ -1137,8 +1152,7 @@ fn a_save_that_leaves_the_world_cancels_the_fit() {
     let mut state = file_state(&dir);
     state.add_height();
     let path = write_png("leave.png", WIDTH, HEIGHT);
-    state.import_new_height = true;
-    state.run_action(Action::ImportHeightmap(path));
+    new_layer_fit(&mut state, path);
     assert!(state.height_fit.is_some());
     assert!(state.save_now());
     assert!(state.height_fit.is_none());

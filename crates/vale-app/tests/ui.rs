@@ -2185,6 +2185,10 @@ fn the_desktop_form_makes_a_raster_layer_from_an_image_file() {
     state.raster_form = Some(RasterForm::open(state));
     // The modal takes clicks after it fades in.
     h.run_steps(10);
+    // The image of a height layer goes through the fit.
+    h.get_by_label(raster_form::PRESETS[raster_form::CUSTOM].name)
+        .click();
+    h.run_steps(2);
     h.get_by_label(raster_form::SOURCES[1]).click();
     h.run_steps(2);
     // A form with no image opens the file picker at once.

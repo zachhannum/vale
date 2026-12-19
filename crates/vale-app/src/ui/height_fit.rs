@@ -8,7 +8,8 @@ use vale_store::RasterId;
 use vale_terrain::Elevation;
 
 use super::collection_choice::CollectionChoice;
-use super::{AppState, LayerRef, RasterSpec, is_height, range_error};
+use super::raster_form::{self, RasterForm};
+use super::{AppState, LayerRef, is_height, range_error};
 use crate::globe::level_fit::{FitInput, LevelFit};
 use crate::globe::math::V3;
 use crate::{raster_style, session};
@@ -37,8 +38,8 @@ pub(super) struct PendingFit {
 
 impl AppState {
     /// Imports a heightmap file into a height layer, with a fit. `new`:
-    /// the import makes a new height layer, named from the file, in the
-    /// collection of `choice`. Else it goes into the height layer of
+    /// the form of a new height layer opens with the file, and its Next
+    /// button starts the fit. Else the file goes into the height layer of
     /// `select_height_in`. While another import runs or a fit is open, the
     /// import is refused.
     pub(super) fn start_height_fit(
@@ -47,34 +48,90 @@ impl AppState {
         new: bool,
         choice: Option<&CollectionChoice>,
     ) {
-        if self.globe.importing() || self.globe.fitting().is_some() {
+        if self.globe.importing() || self.globe.fitting().is_some() || self.fit_pending().is_some()
+        {
             // The globe gives the refusal.
             self.globe.start_fit_import(self.globe.raster(), path);
             self.poll_import();
             return;
         }
-        self.save_edit();
-        let (id, new_layer) = if new {
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            let stem = match stem.trim() {
-                "" => super::HEIGHT_NAME,
-                stem => stem,
-            };
-            let name = self.raster_name(stem);
-            let spec = RasterSpec::height(&name, self.globe.new_face_size());
-            let id = self
-                .new_raster_in(spec, choice)
-                .expect("the range of a height");
-            (id, true)
-        } else {
-            let height = |r: &&vale_store::Raster| is_height(r) && self.globe.holds(r.id);
-            let new = !self.doc.project.rasters().iter().any(|r| height(&r));
-            (self.select_height_in(choice), new)
-        };
-        if new_layer {
-            // The panel of the new layer shows the fit.
-            self.pad.layer = Some(LayerRef::Raster(id));
+        if new {
+            self.open_heightmap_form(path, choice);
+            return;
         }
+        self.save_edit();
+        let height = |r: &&vale_store::Raster| is_height(r) && self.globe.holds(r.id);
+        let new_layer = !self.doc.project.rasters().iter().any(|r| height(&r));
+        let id = self.select_height_in(choice);
+        self.fit_form = None;
+        self.begin_fit(id, path, new_layer);
+    }
+
+    /// Takes a heightmap file that the user dropped on the window. The form
+    /// of a new raster layer that reads a file takes it. Else the form of a
+    /// new height layer opens with it.
+    pub fn drop_heightmap(&mut self, path: PathBuf) {
+        if self.raster_form.as_ref().is_some_and(|form| form.from_file) {
+            self.run_action(super::Action::RasterImage(path));
+        } else {
+            self.import_new_height = true;
+            self.run_action(super::Action::ImportHeightmap(path));
+        }
+    }
+
+    /// Opens the form of a new height layer with the image of `path`. The
+    /// layer gets the name of the file.
+    fn open_heightmap_form(&mut self, path: PathBuf, choice: Option<&CollectionChoice>) {
+        let mut form = RasterForm::open(self);
+        form.set_preset(raster_form::HEIGHT, self);
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if !stem.trim().is_empty() {
+            form.name = self.raster_name(stem.trim());
+        }
+        form.collection = choice.cloned();
+        self.raster_form = Some(form);
+        self.run_action(super::Action::RasterImage(path));
+    }
+
+    /// Makes the layer of the form of a new height layer and starts the
+    /// fit of its image. Back on the fit gives the form again. Returns the
+    /// form if the layer cannot start.
+    pub fn start_form_fit(&mut self, form: RasterForm) -> Result<(), Box<RasterForm>> {
+        let path = form.image.as_ref().map(|(path, _)| path.clone());
+        let (Some(spec), Some(path)) = (form.spec().filter(|_| form.fits()), path) else {
+            return Err(Box::new(form));
+        };
+        if self.globe.importing() || self.globe.fitting().is_some() {
+            return Err(Box::new(form));
+        }
+        self.import_note = None;
+        self.save_edit();
+        let Some(id) = self.new_raster_in(spec, form.collection.as_ref()) else {
+            return Err(Box::new(form));
+        };
+        self.fit_form = Some(form);
+        self.begin_fit(id, path, true);
+        Ok(())
+    }
+
+    /// Closes the fit and the layer that it made, and opens the form of
+    /// the layer again with its values.
+    pub fn back_height_fit(&mut self) {
+        let Some(form) = self.fit_form.take() else {
+            return;
+        };
+        self.cancel_height_fit();
+        // The read of the image stopped when the form closed.
+        if let Some((path, raster_form::Read::Reading)) = &form.image {
+            self.raster_probe = Some(crate::globe::import::ProbeJob::start(path.clone()));
+        }
+        self.raster_form = Some(form);
+        self.poll_probe(self.headless);
+    }
+
+    /// Starts the read of the image at `path` into the height layer `id`,
+    /// with a fit. `new_layer`: the import made the layer.
+    fn begin_fit(&mut self, id: RasterId, path: PathBuf, new_layer: bool) {
         self.import_layer = Some(id);
         self.fit_import = Some(PendingFit {
             raster: id,
@@ -122,14 +179,6 @@ impl AppState {
             new_layer: pending.new_layer,
         });
         self.push_fit();
-        // The panel of the layer shows the fit.
-        match self.layout {
-            super::Layout::Pad => self.pad.open(super::pad::Panel::Layers),
-            super::Layout::Desktop => {
-                super::desk::docks::open(self, super::desk::docks::PanelId::Layers);
-            }
-            super::Layout::Plain => {}
-        }
         true
     }
 
@@ -142,6 +191,9 @@ impl AppState {
         if pending.canceled && pending.new_layer {
             self.drop_raster(pending.raster);
             self.sync_globe();
+        }
+        if !pending.canceled {
+            self.fit_form = None;
         }
         !pending.canceled
     }
@@ -267,6 +319,10 @@ impl AppState {
             return Err("No fit is open.".into());
         }
         self.height_fit = None;
+        // The panel of a new layer shows it.
+        if self.fit_form.take().is_some() {
+            self.pad.layer = Some(LayerRef::Raster(id));
+        }
         let project = &mut self.doc.project;
         if let Some((record, map)) = project.raster_mut(id).zip(self.globe.raster_map(id)) {
             session::sync_record(record, map);
@@ -283,6 +339,7 @@ impl AppState {
     /// stay as they are.
     /// During the import, the fit closes when the import ends.
     pub fn cancel_height_fit(&mut self) {
+        self.fit_form = None;
         let Some(fit) = self.height_fit.take() else {
             if let Some(pending) = &mut self.fit_import {
                 pending.canceled = true;

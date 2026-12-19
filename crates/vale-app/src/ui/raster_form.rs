@@ -20,6 +20,8 @@ use crate::world;
 pub const TITLE: &str = "New raster layer";
 /// The control that adds the layer of the form.
 pub const ADD: &str = "Add";
+/// The button of a height layer from an image: it opens the fit.
+pub const NEXT: &str = "Next";
 /// The hint of a new collection with a name that is blank or taken.
 pub const COLLECTION_NAME_TAKEN: &str = "Give the new collection a name that no collection has.";
 pub const NAME: &str = "Raster name";
@@ -261,6 +263,8 @@ enum Did {
     Nothing,
     Close,
     Add,
+    /// Makes the layer and opens the fit of its image.
+    Next,
 }
 
 impl RasterForm {
@@ -296,6 +300,12 @@ impl RasterForm {
     /// preset, or another preset with the unit of a height.
     pub fn height(&self) -> bool {
         self.preset == HEIGHT || self.unit.trim() == HEIGHT_UNIT
+    }
+
+    /// True if the image of the layer goes through the fit of a
+    /// heightmap: a height layer from an image file.
+    pub fn fits(&self) -> bool {
+        self.height() && self.from_file
     }
 
     /// The labels of the two values of the range. A height has the labels
@@ -427,6 +437,8 @@ impl RasterForm {
         let image = |text: &str| Some((Field::Image, text.to_string()));
         match &self.image {
             None => image("Choose an image."),
+            // The fit reads the image.
+            Some((_, Read::Reading | Read::Ready(_))) if self.fits() => None,
             Some((_, Read::Reading)) => image("Reading image…"),
             Some((_, Read::Failed(text))) => image(text),
             Some((_, Read::Ready(_))) if self.mapping().is_none() => {
@@ -504,6 +516,12 @@ fn finish(state: &mut AppState, mut form: RasterForm, did: Did) -> Option<LayerR
                     None
                 }
             }
+        }
+        Did::Next => {
+            if let Err(form) = state.start_form_fit(form) {
+                state.raster_form = Some(*form);
+            }
+            None
         }
         Did::Nothing => {
             state.raster_form = Some(form);
@@ -621,7 +639,7 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
                     });
                     ui.end_row();
                     error(ui, &form, Field::Image);
-                    if let Some(probe) = form.probe() {
+                    if let Some(probe) = form.probe().filter(|_| !form.fits()) {
                         let bits = probe.image.bits;
                         let (darkest, brightest) = probe.levels;
                         let unit = form.unit.trim().to_string();
@@ -669,9 +687,15 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let add = egui::Button::new(ADD);
-            if ui.add_enabled(note.is_none(), add).clicked() {
-                did = Did::Add;
+            let (name, next) = match form.fits() {
+                true => (NEXT, Did::Next),
+                false => (ADD, Did::Add),
+            };
+            if ui
+                .add_enabled(note.is_none(), egui::Button::new(name))
+                .clicked()
+            {
+                did = next;
             }
             if ui.button("Cancel").clicked() {
                 did = Did::Close;
@@ -727,7 +751,7 @@ pub fn sheet(
     // height of the rows, and each later frame has the height of the frame
     // before it.
     let kind_rows = 3.0;
-    let file_rows = match (form.from_file, form.probe().is_some()) {
+    let file_rows = match (form.from_file, form.probe().is_some() && !form.fits()) {
         (false, _) => 0.0,
         (true, false) => 1.0,
         (true, true) => 5.0,
@@ -851,7 +875,7 @@ pub fn sheet(
                     choose |= widgets::open_row(ui, controls, IMAGE, file).clicked();
                     error(ui, &form, state, Field::Image);
                 }
-                if let Some(probe) = form.probe() {
+                if let Some(probe) = form.probe().filter(|_| !form.fits()) {
                     let bits = probe.image.bits;
                     let (darkest, brightest) = probe.levels;
                     let unit = form.unit.trim().to_string();
@@ -892,8 +916,12 @@ pub fn sheet(
                 error(ui, &form, state, Field::Add);
                 ui.add_space(BUTTON_GAP);
                 let enabled = form_note(&form, state).is_none();
-                if widgets::accent_row(ui, controls, ADD, enabled).clicked() {
-                    did = Did::Add;
+                let (name, next) = match form.fits() {
+                    true => (NEXT, Did::Next),
+                    false => (ADD, Did::Add),
+                };
+                if widgets::accent_row(ui, controls, name, enabled).clicked() {
+                    did = next;
                 }
                 ui.add_space(BOTTOM);
             });
