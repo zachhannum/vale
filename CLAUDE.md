@@ -42,6 +42,12 @@ This command builds the app and starts it on a connected iPad:
 scripts/app-ipad.sh
 ```
 
+This command builds the app and starts it on a connected Android tablet:
+
+```sh
+scripts/app-android.sh
+```
+
 This command runs the labeler demo, which labels Natural Earth data and writes a PNG:
 
 ```sh

@@ -6,14 +6,18 @@ Usage:
   daily.py desktop --sha SHA --dir DIR
   daily.py ios-record --bundle-id ID --sha SHA --version V --build B
   daily.py ios-announce --bundle-id ID
+  daily.py android --sha SHA --dir DIR
 
 `changed` writes `desktop=true` to GITHUB_OUTPUT if the desktop dailies are
-not from commit SHA, and `ios=true` if the iOS daily is not from it.
+not from commit SHA, `ios=true` if the iOS daily is not from it, and
+`android=true` if the Android daily is not from it.
 `desktop` puts the files in DIR, the desktop builds of commit SHA, in the
 pre-release `dailies`, and moves its tag to the commit. `ios-record` records
 the TestFlight build of commit SHA that `ios-app.yml` gave to the daily
 TestFlight group. `ios-announce` asks App Store Connect for the builds of the
 daily group, and it posts each build that Apple approved and that is not posted.
+`android` puts the file in DIR, the APK of commit SHA, in the pre-release
+`dailies`.
 
 The notes of the pre-release `dailies` hold the state of the daily builds in a
 hidden marker, so each command does its work one time for each build.
@@ -39,6 +43,7 @@ import testflight  # noqa: E402
 
 TAG = "dailies"
 FILES = ("Vale-macos.dmg", "Vale-windows.exe", "Vale-linux.tar.gz")
+ANDROID_FILE = "Vale-android.apk"
 MARKER = re.compile(r"<!-- daily-state (\{.*?\}) -->")
 WARNING = (
     "The daily builds of `main`. They have the newest changes, and they can be unstable. "
@@ -61,13 +66,19 @@ def render(state, link=""):
     if state.get("ios_posted"):
         line = f"iPad and iPhone: TestFlight build {state['ios_posted_build']} of commit {state['ios_posted'][:7]}"
         lines.append(line + (f", at {link}." if link else "."))
+    if state.get("android"):
+        lines.append(f"Android: commit {state['android'][:7]}, in {ANDROID_FILE}.")
     lines += ["", f"<!-- daily-state {json.dumps(state, sort_keys=True)} -->"]
     return "\n".join(lines) + "\n"
 
 
 def outdated(state, sha):
     """Returns the parts of the dailies that are not from the commit."""
-    return {"desktop": state.get("desktop") != sha, "ios": sha not in (state.get("ios_commit"), state.get("ios_posted"))}
+    return {
+        "desktop": state.get("desktop") != sha,
+        "ios": sha not in (state.get("ios_commit"), state.get("ios_posted")),
+        "android": state.get("android") != sha,
+    }
 
 
 def changed(args):
@@ -248,6 +259,19 @@ def ios_announce(args):
         print(f"Build {number} of commit {commit} is on Discord.")
 
 
+def android(args):
+    apk = Path(args.dir) / ANDROID_FILE
+    if not apk.is_file():
+        sys.exit(f"The folder {args.dir} has no {ANDROID_FILE}.")
+    repo = os.environ["GH_REPO"]
+    state = read_state(ensure_release(args.sha))
+    run("gh", "release", "upload", TAG, str(apk), "--clobber")
+    notes = changes(subjects(state.get("android"), args.sha))
+    update({"android": args.sha}, os.environ.get("DAILY_LINK", ""))
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    post("daily-android", args.sha, notes, f"{server}/{repo}/releases/download/{TAG}/{ANDROID_FILE}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -267,6 +291,10 @@ def main():
     a = commands.add_parser("ios-announce")
     a.add_argument("--bundle-id", required=True)
     a.set_defaults(run=ios_announce)
+    n = commands.add_parser("android")
+    n.add_argument("--sha", required=True)
+    n.add_argument("--dir", required=True)
+    n.set_defaults(run=android)
     args = parser.parse_args()
     args.run(args)
 

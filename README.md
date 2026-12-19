@@ -20,6 +20,7 @@ Vale is in active development. The app works, and most of the core workflow is i
 ## Try the beta
 
 - iPad and iPhone: join the TestFlight beta at https://testflight.apple.com/join/uB5hwKm7.
+- Android tablets: download `Vale-android.apk` from the pre-release "Dailies", and open it on the tablet. It is a daily build.
 - macOS, Windows, and Linux: download the files of the latest release at https://github.com/zachhannum/vale/releases/latest.
 - Daily builds of the newest changes, which can be unstable: join https://testflight.apple.com/join/yzWeY8pE on iPad and iPhone, or download the files of the pre-release "Dailies" at https://github.com/zachhannum/vale/releases/tag/dailies.
 
@@ -40,7 +41,7 @@ The first time, the app opens on a start screen. Click "New world…" to make a 
 ## Documents
 
 - `docs/USER-GUIDE.md` describes the features of the app and how to use them.
-- `docs/DEVELOPMENT.md` describes the command-line flags, the iPad and TestFlight builds, the performance traces, and the tests.
+- `docs/DEVELOPMENT.md` describes the command-line flags, the iPad and TestFlight builds, the Android builds, the performance traces, and the tests.
 - `docs/DESIGN.md` is the design of Vale, with an index of the topic files in `docs/design/`.
 - `docs/EXPRESSIONS.md` describes the expression language of the labels and the styles.
 - `AI-POLICY.md` describes how Vale uses AI and the rules for contributions that use AI.

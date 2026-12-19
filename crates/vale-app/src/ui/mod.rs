@@ -412,7 +412,7 @@ pub enum Layout {
 
 impl Default for Layout {
     fn default() -> Layout {
-        if cfg!(target_os = "ios") {
+        if cfg!(any(target_os = "ios", target_os = "android")) {
             Layout::Pad
         } else {
             Layout::Plain
@@ -5666,6 +5666,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         draw_waiting(ui, state);
         state.frames += 1;
         return;
+    }
+    if state.layout == Layout::Pad {
+        pad::back_key(ui.ctx(), state);
     }
     if state.screen == Screen::Browser {
         if state.layout == Layout::Desktop {

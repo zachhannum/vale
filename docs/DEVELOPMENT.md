@@ -175,12 +175,80 @@ You can also open the file in Perfetto, at ui.perfetto.dev.
 
 The job `testflight` in `.github/workflows/ios-app.yml` does the work, with `scripts/testflight/testflight.py`.
 
+## Run on Android
+
+You need Linux or a Mac, with JDK 21 or later, the Android SDK, and an Android tablet with Android 10 or later.
+
+Do these steps one time, on the computer:
+
+1. Install the Android SDK, for example with Android Studio. Set `ANDROID_HOME` to its folder.
+2. Install the NDK and the Rust tools:
+
+   ```sh
+   "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "ndk;30.0.16248370"
+   rustup target add aarch64-linux-android
+   cargo install cargo-ndk
+   ```
+
+   The NDK version is `ndkVersion` in `crates/vale-app/android/app/build.gradle.kts`.
+
+Do these steps one time, on the tablet:
+
+1. Open Settings, then "About tablet". Tap "Build number" seven times.
+2. Open Settings, then "System", then "Developer options". Turn on "USB debugging".
+3. Connect the tablet to the computer with a USB cable. If the tablet asks "Allow USB debugging?", tap Allow.
+
+Then connect the tablet and run this script:
+
+```sh
+scripts/app-android.sh
+```
+
+The script builds the app, installs it on the tablet, and starts it. It prints four steps. The first build takes a few minutes, because it makes PROJ for Android.
+
+The debug key of the computer signs the build of the script, and the Vale key signs the builds of CI. Android does not install a build over a build with another signature. If the install fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, remove Vale from the tablet, and run the script again. The removal deletes the projects on the tablet. To sign the build of the script with the Vale key, set the four `VALE_KEY*` variables of the next section.
+
+The Android target is in `crates/vale-app/android`. It is a Gradle project. `build-rust.sh` builds the Rust library `vale-android` with `cargo-ndk`, and Gradle runs it before each build. `toolchain.cmake` tells the PROJ build which NDK to use. The Java class `MainActivity` sends the window insets and the back gesture to the library.
+
+## Get a PR build on Android
+
+CI builds an APK for each PR that changes the app and for each push to `main`. A comment on the PR links the APK of its newest commit. GitHub keeps the APK for 14 days. To download it, you must be signed in to GitHub.
+
+The Vale key signs the APKs of CI, so each build installs over the one before it and keeps the projects. Do these steps one time to make the key:
+
+1. Make the key:
+
+   ```sh
+   keytool -genkeypair -v -keystore vale.jks -alias vale -keyalg RSA -keysize 4096 -validity 10000
+   ```
+
+   Keep `vale.jks` and its passwords in a safe place. A build with another key does not install over the builds of this key.
+2. In the GitHub repository, add these Actions secrets:
+   - `ANDROID_KEYSTORE`: the file `vale.jks` in base64, from `base64 -w0 vale.jks`.
+   - `ANDROID_KEYSTORE_PASSWORD`: the password of the keystore.
+   - `ANDROID_KEY_ALIAS`: the alias of the key, for example `vale`.
+   - `ANDROID_KEY_PASSWORD`: the password of the key.
+
+Without the key, the debug key of the CI runner signs the APK. That key changes with each run, so remove Vale from the tablet before you install the next build. A PR from a fork gets no secrets, so its APK always has the debug key.
+
+To build an APK with the Vale key on your computer, set `VALE_KEYSTORE` to the path of `vale.jks`, and set `VALE_KEYSTORE_PASSWORD`, `VALE_KEY_ALIAS`, and `VALE_KEY_PASSWORD`.
+
+Do these steps one time, on each tablet:
+
+1. Open the APK on the tablet, for example from the download in the browser.
+2. If Android says that the browser cannot install apps, tap Settings, and turn on "Allow from this source". Then go back, and tap Install.
+
+The version of a PR build is `0.1.<PR>`, as on TestFlight. A build of `main` has the workspace version. The version code is the count of minutes from the start of 2026 to the build, so a newer build always has a higher code. Android does not install a build with a lower code over a build with a higher code.
+
+The job `android` in `.github/workflows/android-app.yml` does the work.
+
 ## Dailies
 
-Once a day, the workflow "Dailies" (`daily.yml`) gives the newest builds of `main` to the testers. The workflow builds each part that is not at the newest commit of `main`, so a part that failed is built again in the next run. If both parts are at the newest commit, the workflow does nothing. For each part, it does these things:
+Once a day, the workflow "Dailies" (`daily.yml`) gives the newest builds of `main` to the testers. The workflow builds each part that is not at the newest commit of `main`, so a part that failed is built again in the next run. If all parts are at the newest commit, the workflow does nothing. For each part, it does these things:
 
 - It builds the desktop app and puts the files in the pre-release "Dailies", with the tag `dailies`. The links of the files do not change, for example `https://github.com/zachhannum/vale/releases/download/dailies/Vale-macos.dmg`.
 - It builds the iOS app from the same commit, uploads it to TestFlight, adds it to the daily TestFlight group, and submits it to Beta App Review. While another build waits for Beta App Review or is in review, the workflow holds the new build: it does not go to the group, and the next run builds and submits again. Each hour, the workflow `testflight-announce.yml` gives the newest daily build to the group and to Beta App Review if the upload job did not. It holds the build in the same way.
+- It builds the Android APK from the same commit and puts it in the pre-release "Dailies" as `Vale-android.apk`. Its link does not change.
 
 Each daily build goes to the Discord channel `#dailies`, with the commits since the last daily build. Apple must approve a TestFlight build before the testers can install it. Each hour, the workflow `testflight-announce.yml` asks App Store Connect for the builds of the daily group. It posts each build that Apple approved and that is not posted, oldest first. This includes a build that you add to the group by hand. To make the dailies at once, start the workflow from the Actions tab.
 
@@ -193,6 +261,7 @@ These settings of the repository configure the dailies:
 - `TESTFLIGHT_DAILY_GROUP`: the variable with the name of the daily TestFlight group.
 - `TESTFLIGHT_DAILY_LINK`: the variable with the public link of that group.
 - `DISCORD_DAILIES_WEBHOOK`: the secret with the webhook of `#dailies`.
+- The secrets of the Vale key, in "Get a PR build on Android". Without them, each Android daily has another signature, and it does not install over the one before it.
 
 ## Make a beta release
 

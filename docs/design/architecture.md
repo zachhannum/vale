@@ -61,6 +61,7 @@ Data moves from left to right. The terrain crate writes the heightmap to the sto
 | shell | Pad theme, touch widgets, working copy, resume file, and iOS lifecycle |
 | gpu-time | GPU time of render passes for the performance trace |
 | app | egui shell, tools, panels, and the map pipeline |
+| android | The library that the Android app loads |
 
 Each crate name has the prefix `vale-`, for example `vale-labeler`. The plain name `vale` is taken on crates.io. The binary of the app crate is `vale-app`. The crate `vale-labeler-demo` is the command-line demo of the labeler, and it is not published.
 

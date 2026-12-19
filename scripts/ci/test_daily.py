@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import daily
@@ -47,12 +49,45 @@ class Record(unittest.TestCase):
         save.assert_not_called()
 
 
+class Android(unittest.TestCase):
+    @mock.patch.dict("os.environ", {"GH_REPO": "o/vale"})
+    def test_puts_the_apk_in_the_dailies_and_posts_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / daily.ANDROID_FILE).write_bytes(b"apk")
+            args = mock.Mock(sha="abc1234def", dir=folder)
+            with (
+                mock.patch("daily.ensure_release", return_value=daily.render({"desktop": "abc1234def"})),
+                mock.patch("daily.release_body", return_value=daily.render({"desktop": "abc1234def"})),
+                mock.patch("daily.run") as run,
+                mock.patch("daily.save") as save,
+                mock.patch("daily.post") as post,
+            ):
+                daily.android(args)
+        self.assertEqual(run.call_args[0][:3], ("gh", "release", "upload"))
+        self.assertEqual(save.call_args[0][0]["android"], "abc1234def")
+        self.assertEqual(post.call_args[0][0], "daily-android")
+        self.assertTrue(post.call_args[0][3].endswith("/o/vale/releases/download/dailies/Vale-android.apk"))
+
+    def test_a_missing_apk_stops(self):
+        with tempfile.TemporaryDirectory() as folder, self.assertRaises(SystemExit):
+            daily.android(mock.Mock(sha="abc", dir=folder))
+
+    def test_the_notes_name_the_android_build(self):
+        notes = daily.render({"android": "abc1234def"})
+        self.assertIn("Android: commit abc1234, in Vale-android.apk.", notes)
+
+
 class Outdated(unittest.TestCase):
     def test_a_new_commit_needs_both_parts(self):
-        self.assertEqual(daily.outdated({}, "abc"), {"desktop": True, "ios": True})
+        self.assertEqual(daily.outdated({}, "abc"), {"desktop": True, "ios": True, "android": True})
 
     def test_a_failed_ios_part_is_built_again(self):
-        self.assertEqual(daily.outdated({"desktop": "abc"}, "abc"), {"desktop": False, "ios": True})
+        self.assertEqual(
+            daily.outdated({"desktop": "abc", "android": "abc"}, "abc"), {"desktop": False, "ios": True, "android": False}
+        )
+
+    def test_a_recorded_android_build_is_up_to_date(self):
+        self.assertFalse(daily.outdated({"android": "abc"}, "abc")["android"])
 
     def test_a_recorded_or_posted_ios_build_is_up_to_date(self):
         self.assertFalse(daily.outdated({"desktop": "abc", "ios_commit": "abc"}, "abc")["ios"])
