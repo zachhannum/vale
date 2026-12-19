@@ -117,6 +117,27 @@ fn new_raster_opens_the_raster_form_as_a_sheet_of_the_window() {
 }
 
 #[test]
+fn the_raster_form_opens_on_height_and_selects_the_new_layer_for_the_brush() {
+    let mut st = state();
+    st.globe.tool = Tool::Polygon;
+    st.form_face_size = Some(64);
+    let mut h = desk_with(st, WINDOW);
+    click(&mut h, ADD_LAYER);
+    click_label(&mut h, NEW_RASTER);
+    let form = h.state().raster_form.clone().unwrap();
+    assert_eq!(form.preset, raster_form::HEIGHT);
+    assert!(form.height());
+    click_label(&mut h, raster_form::ADD);
+    let state = h.state();
+    assert!(state.raster_form.is_none());
+    let id = state.doc.project.rasters().last().unwrap().id;
+    assert_eq!(state.selected_layer, Some(LayerRef::Raster(id)));
+    assert_eq!(state.globe.raster(), Some(id));
+    assert_eq!(state.globe.tool, Tool::Brush);
+    assert!(state.globe.brushing());
+}
+
+#[test]
 fn the_collections_button_opens_its_popover() {
     let mut h = desk();
     click(&mut h, COLLECTION_MENU);

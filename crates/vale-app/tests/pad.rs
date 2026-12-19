@@ -1366,6 +1366,8 @@ fn a_custom_layer_with_the_unit_m_is_a_height_layer() {
         let what = format!("{size:?}");
         let mut h = empty_pad(size);
         h.state_mut().form_face_size = Some(64);
+        // A vector tool is on before the add.
+        h.state_mut().globe.tool = vale_app::globe::Tool::Polygon;
         open_panel(&mut h, "Layers");
         open_raster_form(&mut h);
         tap(&mut h, "Custom");
@@ -1390,6 +1392,12 @@ fn a_custom_layer_with_the_unit_m_is_a_height_layer() {
         assert_eq!(state.selected_layer, Some(LayerRef::Raster(raster.id)));
         assert_eq!(state.globe.raster(), Some(raster.id));
         assert!(state.globe.is_height(), "{what}");
+        // The brush edits the new layer.
+        assert_eq!(state.globe.tool, vale_app::globe::Tool::Brush);
+        assert!(state.globe.brushing(), "{what}");
+        for name in [SCULPT, TERRAIN] {
+            assert!(control(&h, name).is_some(), "{what}: {name}");
+        }
     }
 }
 

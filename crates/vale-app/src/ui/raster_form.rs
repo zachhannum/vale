@@ -494,7 +494,11 @@ fn finish(state: &mut AppState, mut form: RasterForm, did: Did) -> Option<LayerR
                 None => None,
             };
             match added {
-                Some(id) => Some(LayerRef::Raster(id)),
+                Some(id) => {
+                    // The brush edits the new layer.
+                    state.globe.tool = crate::globe::Tool::Brush;
+                    Some(LayerRef::Raster(id))
+                }
                 None => {
                     state.raster_form = Some(form);
                     None
