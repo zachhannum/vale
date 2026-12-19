@@ -75,11 +75,11 @@ impl eframe::App for ValeApp {
     }
 
     #[cfg(target_os = "ios")]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let Some(queue) = self.state.borrow().globe.pen.queue.clone() else {
             return;
         };
-        let modifiers = raw_input.modifiers;
+        let modifiers = ctx.input(|i| i.modifiers);
         let events = &mut raw_input.events;
         if self
             .pointer
