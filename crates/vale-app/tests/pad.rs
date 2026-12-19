@@ -10246,6 +10246,40 @@ fn the_ramp_card_offers_spacing_by_area_under_new() {
 }
 
 #[test]
+fn the_ramp_card_scrolls_on_a_short_screen() {
+    use vale_app::ui::pad::raster::COLOR_RAMPS;
+    let mut h = painted_pad((1194.0, 480.0));
+    open_height(&mut h);
+    open_stops(&mut h);
+    scroll_to_row(&mut h, COLOR_RAMPS);
+    tap(&mut h, COLOR_RAMPS);
+    scroll_to_control(&mut h, "Viridis");
+    tap(&mut h, "Viridis");
+    tap(&mut h, "New");
+    tap(&mut h, "Area");
+    let make = |h: &Pad| {
+        let card = h.state().pad.style.ramp_card.unwrap();
+        (h.state().pad.controls.iter())
+            .find(|c| c.name.starts_with("Make ") && card.contains_rect(c.rect))
+            .map(|c| c.name.clone())
+    };
+    assert_eq!(make(&h), None);
+    for _ in 0..8 {
+        if make(&h).is_some() {
+            break;
+        }
+        let card = h.state().pad.style.ramp_card.unwrap();
+        let from = card.left_top() + vec2(30.0, 30.0);
+        drag(&mut h, from, from - vec2(0.0, 80.0), None);
+    }
+    let name = make(&h).expect("the card scrolls to its button");
+    let before = h.state().globe.map.bands.clone();
+    tap(&mut h, &name);
+    assert_eq!(h.state().pad.style.ramp_card, None);
+    assert_ne!(h.state().globe.map.bands.stops(), before.stops());
+}
+
+#[test]
 fn an_imported_ramp_stays_in_the_list_and_applies_from_its_card() {
     use vale_app::ui::pad::raster::{
         BAND_COUNT, COLOR_RAMPS, DELETE_RAMP, EDIT_RAMP, IMPORT_RAMP, REVERSE_RAMP,

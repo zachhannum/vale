@@ -1746,6 +1746,8 @@ pub fn ramp_card(
     let size = text.size().y + 12.0 + choice + rows as f32 * panel_row() + balance + 2.0 * CARD_PAD;
     let at = pos2(row.left() + 40.0, row.center().y);
     let (rect, origin) = place(room, panel, at, row, size);
+    // The card scrolls only if what it shows does not fit on the screen.
+    let fits = rect.height() >= size - 0.5;
     let touched = ctx
         .input(|i| i.pointer.interact_pos())
         .and_then(|pos| ctx.layer_id_at(pos));
@@ -1776,71 +1778,80 @@ pub fn ramp_card(
         let layout = egui::Layout::top_down(egui::Align::Min);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
         let ui = &mut ui;
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        let (place, _) = ui.allocate_exact_size(text.size(), Sense::hover());
-        ui.painter().galley(place.min, text, theme::mute());
-        ui.add_space(12.0);
-        if scoped {
-            let (row, _) = ui.allocate_exact_size(vec2(inner.width(), panel_row()), Sense::hover());
-            let field = Rect::from_center_size(row.center(), vec2(row.width(), TOUCH));
-            let active = Some(usize::from(all));
-            let enabled = |i: usize| i == 1 || known.is_some();
-            let picked = widgets::segmented_at(ui, controls, field, &SCOPE_NAMES, active, enabled);
-            new_all = picked.map(|i| i == 1);
-            ui.add_space(8.0);
-        }
-        if split {
-            let active = PARTS.iter().position(|p| *p == part);
-            let picked = widgets::choice_row(ui, controls, RAMP_PART, &PART_NAMES, active);
-            new_part = picked.map(|i| PARTS[i]);
-            ui.add_space(8.0);
-        }
-        if raster {
-            let active = Some(usize::from(new_stops));
-            let picked = widgets::choice_row(ui, controls, STOPS, &STOP_NAMES, active);
-            new_new = picked.map(|i| i == 1);
-            ui.add_space(8.0);
-        }
-        if let Some((made, range)) = &count {
-            let range = *range.start() as f64..=*range.end() as f64;
-            new_count = Number::new(BAND_COUNT, *made as f64, range)
-                .step(1.0)
-                .enabled(!none)
-                .stepper(ui, controls)
-                .map(|v| v.round() as usize);
-            let active = Some(usize::from(area));
-            let picked = widgets::choice_row(ui, controls, SPACING, &SPACING_NAMES, active);
-            new_area = picked.map(|i| i == 1);
-            ui.add_space(8.0);
-        }
-        if let Some((round, interval, range, balance)) = &spacing {
-            let active = ROUNDS.iter().position(|r| r == round);
-            let picked = widgets::choice_row(ui, controls, ROUND_TO, &ROUND_NAMES, active);
-            new_round = picked.map(|i| ROUNDS[i]);
-            ui.add_space(8.0);
-            new_interval = Number::new(INTERVAL, *interval, range.clone())
-                .nice()
-                .unit(unit.as_deref().unwrap_or(""))
-                .enabled(!none)
-                .stepper(ui, controls)
-                .filter(|v| *v > 0.0);
-            new_balance = Number::new(BALANCE, *balance, 0.0..=1.0)
-                .step(0.05)
-                .ticks(&BALANCE_ENDS)
-                .no_field()
-                .enabled(!none)
-                .slider(ui, controls);
-        }
-        let (name, choice) = &button;
-        let on = !(none && matches!(choice, RampChoice::Apply(_)));
-        if widgets::button_row_in(ui, controls, name, on, theme::accent()).clicked() {
-            chosen = Some(*choice);
-        }
-        if let Some((name, choice)) = other
-            && widgets::button_row_in(ui, controls, name, true, theme::text_color()).clicked()
-        {
-            chosen = Some(choice);
-        }
+        let scroll = egui::ScrollArea::vertical()
+            .id_salt("pad-ramp-scroll")
+            .vscroll(!fits)
+            .max_height(inner.height())
+            .auto_shrink([false, true]);
+        scroll.show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            let (place, _) = ui.allocate_exact_size(text.size(), Sense::hover());
+            ui.painter().galley(place.min, text, theme::mute());
+            ui.add_space(12.0);
+            if scoped {
+                let (row, _) =
+                    ui.allocate_exact_size(vec2(inner.width(), panel_row()), Sense::hover());
+                let field = Rect::from_center_size(row.center(), vec2(row.width(), TOUCH));
+                let active = Some(usize::from(all));
+                let enabled = |i: usize| i == 1 || known.is_some();
+                let picked =
+                    widgets::segmented_at(ui, controls, field, &SCOPE_NAMES, active, enabled);
+                new_all = picked.map(|i| i == 1);
+                ui.add_space(8.0);
+            }
+            if split {
+                let active = PARTS.iter().position(|p| *p == part);
+                let picked = widgets::choice_row(ui, controls, RAMP_PART, &PART_NAMES, active);
+                new_part = picked.map(|i| PARTS[i]);
+                ui.add_space(8.0);
+            }
+            if raster {
+                let active = Some(usize::from(new_stops));
+                let picked = widgets::choice_row(ui, controls, STOPS, &STOP_NAMES, active);
+                new_new = picked.map(|i| i == 1);
+                ui.add_space(8.0);
+            }
+            if let Some((made, range)) = &count {
+                let range = *range.start() as f64..=*range.end() as f64;
+                new_count = Number::new(BAND_COUNT, *made as f64, range)
+                    .step(1.0)
+                    .enabled(!none)
+                    .stepper(ui, controls)
+                    .map(|v| v.round() as usize);
+                let active = Some(usize::from(area));
+                let picked = widgets::choice_row(ui, controls, SPACING, &SPACING_NAMES, active);
+                new_area = picked.map(|i| i == 1);
+                ui.add_space(8.0);
+            }
+            if let Some((round, interval, range, balance)) = &spacing {
+                let active = ROUNDS.iter().position(|r| r == round);
+                let picked = widgets::choice_row(ui, controls, ROUND_TO, &ROUND_NAMES, active);
+                new_round = picked.map(|i| ROUNDS[i]);
+                ui.add_space(8.0);
+                new_interval = Number::new(INTERVAL, *interval, range.clone())
+                    .nice()
+                    .unit(unit.as_deref().unwrap_or(""))
+                    .enabled(!none)
+                    .stepper(ui, controls)
+                    .filter(|v| *v > 0.0);
+                new_balance = Number::new(BALANCE, *balance, 0.0..=1.0)
+                    .step(0.05)
+                    .ticks(&BALANCE_ENDS)
+                    .no_field()
+                    .enabled(!none)
+                    .slider(ui, controls);
+            }
+            let (name, choice) = &button;
+            let on = !(none && matches!(choice, RampChoice::Apply(_)));
+            if widgets::button_row_in(ui, controls, name, on, theme::accent()).clicked() {
+                chosen = Some(*choice);
+            }
+            if let Some((name, choice)) = other
+                && widgets::button_row_in(ui, controls, name, true, theme::text_color()).clicked()
+            {
+                chosen = Some(choice);
+            }
+        });
     });
     if new_part.is_some() {
         state.pad.style.ramp_part = new_part;
