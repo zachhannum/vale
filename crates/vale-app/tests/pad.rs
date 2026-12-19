@@ -1079,11 +1079,11 @@ fn the_form_offers_four_face_sizes_and_the_preset_gives_the_default() {
         let mut h = empty_pad(size);
         open_panel(&mut h, "Layers");
         open_raster_form(&mut h);
-        // The form opens on the custom preset.
+        // The form opens on the height preset.
         let form = h.state().raster_form.clone().unwrap();
         assert_eq!(form.sizes, [1024, 2048, 4096, 8192], "{what}");
-        assert_eq!(PRESETS[form.preset].name, "Custom");
-        assert_eq!(form.face_size, 2048, "{what}");
+        assert_eq!(PRESETS[form.preset].name, "Height");
+        assert_eq!(form.face_size, 8192, "{what}");
         check_controls(&h, &format!("{what} with the four face sizes"));
         let screen = h.state().pad.rects.unwrap().screen;
         for preset in PRESETS {
@@ -24823,6 +24823,7 @@ fn each_form_that_makes_a_layer_has_a_collection_row() {
         h.state_mut().pad.add = false;
         h.run_steps(2);
         open_raster_form(&mut h);
+        form_scroll_to(&mut h, COLLECTION);
         assert!(control(&h, COLLECTION).is_some(), "{what}: raster form");
         h.state_mut().raster_form = None;
         h.run_steps(2);
@@ -24987,7 +24988,7 @@ fn the_collection_row_and_its_picker_have_touch_size_controls() {
         h.state_mut().pad.add = false;
         h.run_steps(2);
         open_raster_form(&mut h);
-        tap(&mut h, COLLECTION);
+        form_tap(&mut h, COLLECTION);
         assert!(h.state().raster_form.as_ref().unwrap().picking, "{what}");
         check_controls(&h, &format!("{what} with the picker of the raster form"));
     }
