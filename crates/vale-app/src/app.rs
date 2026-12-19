@@ -62,6 +62,8 @@ struct ValeApp {
     /// The reader of the camera region and the folding region.
     #[cfg(target_os = "ios")]
     reserved: Option<vale_shell::reserved::uikit::Reader>,
+    #[cfg(target_os = "ios")]
+    pointer: crate::pen::pointer::TouchPointer,
     /// Writes the actions and the caches of the app to the log file.
     probe: crate::log_file::Probe,
 }
@@ -70,6 +72,31 @@ impl eframe::App for ValeApp {
     #[cfg(target_os = "android")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         crate::android::raw_input(ctx, raw_input);
+    }
+
+    #[cfg(target_os = "ios")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let Some(queue) = self.state.borrow().globe.pen.queue.clone() else {
+            return;
+        };
+        let modifiers = ctx.input(|i| i.modifiers);
+        let events = &mut raw_input.events;
+        if self
+            .pointer
+            .rewrite(events, modifiers, |id| queue.is_pen(id))
+        {
+            crate::log_file::write("pointer: the pen took the pointer from another touch");
+        }
+        for event in events.iter() {
+            if let egui::Event::Touch {
+                id,
+                phase: egui::TouchPhase::End | egui::TouchPhase::Cancel,
+                ..
+            } = event
+            {
+                queue.end(id.0);
+            }
+        }
     }
 
     /// On Android, eframe saves when the app goes to the background, and the
@@ -432,6 +459,8 @@ pub fn run_window(
         _keyboard: None,
         #[cfg(target_os = "ios")]
         reserved: None,
+        #[cfg(target_os = "ios")]
+        pointer: Default::default(),
         probe: Default::default(),
     };
     eframe::run_native(
