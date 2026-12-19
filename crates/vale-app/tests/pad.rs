@@ -2354,10 +2354,11 @@ fn the_note_of_an_import_shows_only_in_the_panel_of_its_layer_and_goes_away() {
     h.state_mut()
         .run_action(Action::ImportHeightmap(path.clone()));
     let start = std::time::Instant::now();
-    while h.state().globe.busy() {
+    while h.state().height_fit.is_none() {
         assert!(start.elapsed().as_secs() < 30, "the import did not end");
         h.step();
     }
+    h.state_mut().finish_height_fit().unwrap();
     h.run_steps(2);
     let note = |h: &Pad| h.query_by_label_contains("Imported pad-note.png").is_some();
     assert!(note(&h));
@@ -15519,7 +15520,7 @@ fn the_menu_of_the_new_layers_asks_for_the_file_of_an_image_layer() {
 }
 
 #[test]
-fn the_heightmap_row_opens_the_form_of_a_height_layer_with_the_image() {
+fn the_heightmap_row_makes_a_height_layer_with_the_fit_open() {
     let path = heightmap_file("pad-new-height.png", 512, 256);
     for (size, painted) in [(BOARDS[0], true), (BOARDS[0], false), (BOARDS[3], true)] {
         let what = format!("{size:?} {painted}");
@@ -15540,23 +15541,16 @@ fn the_heightmap_row_opens_the_form_of_a_height_layer_with_the_image() {
         h.state_mut()
             .run_action(Action::ImportHeightmap(path.clone()));
         h.run_steps(2);
-        // Nothing changes before the form adds the layer.
-        assert_eq!(h.state().doc.project.rasters().len(), rasters, "{what}");
-        let form = h.state().raster_form.clone().expect("the form");
-        assert_eq!(form.preset, raster_form::HEIGHT, "{what}");
-        assert!(form.probe().is_some(), "{what}: the image");
-        assert!(control(&h, raster_form::DARKEST_VALUE).is_some(), "{what}");
-        screenshot::save(&mut h, &format!("pad-heightmap-form-{}", size.0));
-        form_tap(&mut h, raster_form::ADD);
-        h.run_steps(2);
         let state = h.state();
         let project = &state.doc.project;
         assert_eq!(project.rasters().len(), rasters + 1, "{what}");
         let new = project.rasters().last().unwrap().clone();
         assert_eq!(new.unit, "m", "{what}");
         assert_eq!(state.selected_raster(), Some(new.id), "{what}");
-        let name = if painted { "Height 2" } else { "Height" };
-        assert_eq!(project.raster_layer(new.id).unwrap().name, name, "{what}");
+        let name = project.raster_layer(new.id).unwrap().name.clone();
+        assert_eq!(name, "pad-new-height", "{what}");
+        let fit = state.height_fit.as_ref().expect("the fit");
+        assert_eq!((fit.raster, fit.new_layer), (new.id, true), "{what}");
     }
 }
 #[test]

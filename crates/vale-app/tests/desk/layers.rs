@@ -267,7 +267,7 @@ fn a_color_row_of_the_page_of_a_layer_opens_the_color_picker() {
 }
 
 #[test]
-fn the_heightmap_row_opens_the_form_of_a_height_layer_with_the_image() {
+fn the_heightmap_row_makes_a_height_layer_with_the_fit_open() {
     let dir = tempfile::tempdir().unwrap();
     let grey = crate::images::solid(64, 32, [100, 100, 100]);
     let png = crate::images::write_png(&dir.path().join("relief.png"), &grey);
@@ -278,10 +278,12 @@ fn the_heightmap_row_opens_the_form_of_a_height_layer_with_the_image() {
     assert_eq!(action, Some(Action::ImportHeightmapDialog));
     h.state_mut().run_action(Action::ImportHeightmap(png));
     h.run_steps(2);
-    let form = h.state().raster_form.clone().expect("the form");
-    assert_eq!(form.preset, raster_form::HEIGHT);
-    assert!(form.probe().is_some());
-    crate::screenshot::save(&mut h, "desk-heightmap-form");
+    let state = h.state();
+    let fit = state.height_fit.as_ref().expect("the fit");
+    assert!(fit.new_layer);
+    let layer = state.doc.project.raster_layer(fit.raster).unwrap();
+    assert_eq!(layer.name, "relief");
+    assert!(state.raster_form.is_none());
 }
 
 #[test]

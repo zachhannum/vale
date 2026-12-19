@@ -2171,7 +2171,13 @@ pub(super) fn canvas_input(
     let shown = state.shown_raster().map(|raster| raster.id);
     let globe = &mut state.globe;
     let map = shown.and_then(|id| globe.display_map(id));
-    let value = |(dir, map): (_, &vale_terrain::Heightmap)| map.bands.value(map.sample(dir));
+    // The heightmap under fit holds the greys of the image.
+    let fit = (state.height_fit.as_ref()).filter(|fit| Some(fit.raster) == shown);
+    let value = |(dir, map): (_, &vale_terrain::Heightmap)| {
+        let level = map.sample(dir);
+        let level = fit.map_or(level, |fit| fit.fit.level(level));
+        map.bands.value(level)
+    };
     state.cursor_value = cursor.zip(map).map(value);
     Some(rect)
 }

@@ -8,13 +8,15 @@ use egui_kittest::kittest::Queryable;
 use vale_app::cli::{Args, apply_globe, apply_import};
 use vale_app::document::Document;
 use vale_app::globe::import::Imported;
+use vale_app::globe::level_fit::{FitInput, MID_GREY};
 use vale_app::globe::view::GlobeView;
 use vale_app::globe::{Globe, Tool};
 use vale_app::headless;
+use vale_app::session::Session;
 use vale_app::ui::{Action, AppState, draw};
 use vale_import::raster;
 use vale_store::{RasterDisplay, RasterId};
-use vale_terrain::{Equirect, FACES, Heightmap, TexelRect};
+use vale_terrain::{Elevation, Equirect, FACES, Heightmap, TexelRect};
 
 const WIDTH: usize = 512;
 const HEIGHT: usize = 256;
@@ -161,6 +163,7 @@ fn the_worker_imports_the_image_in_frames() {
         width: WIDTH,
         height: HEIGHT,
         two_to_one: true,
+        histogram: vale_app::globe::level_fit::histogram(&hill_levels(WIDTH, HEIGHT)),
     };
     assert_eq!(imported.message(), "Imported frames.png (512 × 256)");
     assert_eq!(globe.take_import_result(), Some(Ok(imported)));
@@ -370,6 +373,16 @@ fn an_import_during_a_stroke_waits_for_the_stroke() {
     );
 }
 
+/// Ends the open fit with each grey at its own level.
+fn identity_done(state: &mut AppState) {
+    state.set_fit_input(FitInput {
+        sea: MID_GREY,
+        black_m: -6000.0,
+        white_m: 6000.0,
+    });
+    state.finish_height_fit().unwrap();
+}
+
 /// A state with no window, on the globe, with a small heightmap.
 fn state() -> AppState {
     let mut state = AppState::new(Document::empty()).unwrap();
@@ -415,6 +428,7 @@ fn a_16_bit_image_comes_in_with_no_loss_and_no_seam() {
         let mut state = state();
         state.run_action(Action::ImportHeightmap(path.clone()));
         assert!(state.status.starts_with("Imported"), "{}", state.status);
+        identity_done(&mut state);
         let map = &state.globe.map;
         let mut worst = 0.0f64;
         for face in 0..FACES {
@@ -437,7 +451,6 @@ fn a_16_bit_image_comes_in_with_no_loss_and_no_seam() {
 #[test]
 fn an_import_maps_the_levels_to_the_range_of_the_layer() {
     use vale_app::ui::{LayerRef, RasterSpec};
-    use vale_terrain::Elevation;
     // The north half is level 0, and the south half is level 65,535.
     let levels = image_levels(WIDTH, HEIGHT, |_, lat| if lat > 0.0 { 0 } else { u16::MAX });
     let png = save_png("range.png", WIDTH, HEIGHT, levels);
@@ -448,6 +461,13 @@ fn an_import_maps_the_levels_to_the_range_of_the_layer() {
     state.select(Some(LayerRef::Raster(id)));
     state.run_action(Action::ImportHeightmap(png));
     assert!(state.status.starts_with("Imported"), "{}", state.status);
+    // The image has a spike at black, and black is sea level at first.
+    state.set_fit_input(FitInput {
+        sea: MID_GREY,
+        black_m: -11000.0,
+        white_m: 9000.0,
+    });
+    state.finish_height_fit().unwrap();
     assert_eq!(state.doc.project.rasters().len(), 1);
     let map = state.globe.raster_map(id).unwrap();
     assert_eq!(map.elevation(), range);
@@ -490,6 +510,7 @@ fn an_image_of_one_level_gives_that_level_at_each_texel() {
     for path in [png, tiff] {
         let mut state = state();
         state.run_action(Action::ImportHeightmap(path));
+        identity_done(&mut state);
         assert!(texels(&state.globe.map).iter().all(|&l| l == LEVEL));
     }
 }
@@ -502,6 +523,7 @@ fn no_seam_shows_on_the_globe_after_an_import() {
     let path = write_png("seam.png", WIDTH, HEIGHT);
     let mut h = gpu_harness();
     h.state_mut().run_action(Action::ImportHeightmap(path));
+    identity_done(h.state_mut());
     show_as(h.state_mut(), RasterDisplay::Grey);
     let globe = &mut h.state_mut().globe;
     globe.preview.graticule = false;
@@ -559,6 +581,9 @@ fn a_stroke_paints_on_the_imported_map() {
     let mut h = gpu_harness();
     let empty = texels(&h.state().globe.map);
     h.state_mut().run_action(Action::ImportHeightmap(path));
+    h.state_mut().globe.wait_import();
+    h.state_mut().poll_import();
+    identity_done(h.state_mut());
     settle(&mut h);
     let imported = texels(&h.state().globe.map);
     assert!(imported != empty);
@@ -607,6 +632,7 @@ fn a_wrong_aspect_ratio_gives_a_warning() {
     assert!(s.import_note.as_ref().unwrap().warning);
     assert!(s.globe.map.allocated_tiles() > 0);
     assert!(h.query_by_label_contains("not 2:1").is_some());
+    h.state_mut().finish_height_fit().unwrap();
 
     let path = write_png("ratio-good.png", WIDTH, HEIGHT);
     h.state_mut().run_action(Action::ImportHeightmap(path));
@@ -626,6 +652,7 @@ fn a_file_that_is_not_an_image_gives_a_warning_and_no_change() {
     let mut h = desktop(state());
     let path = write_png("before-text.png", WIDTH, HEIGHT);
     h.state_mut().run_action(Action::ImportHeightmap(path));
+    h.state_mut().finish_height_fit().unwrap();
     let before = texels(&h.state().globe.map);
     assert!(h.state_mut().globe.undo());
     assert!(!h.state().globe.can_undo());
@@ -737,7 +764,7 @@ fn the_screenshot_shows_the_imported_heightmap() {
 /// and the next start shows the same globe.
 #[test]
 fn an_imported_heightmap_opens_again_from_the_project_file() {
-    use vale_app::session::{SAVE_DELAY, Session};
+    use vale_app::session::SAVE_DELAY;
 
     let png = write_png("project.png", WIDTH, HEIGHT);
     let dir = tempfile::tempdir().unwrap();
@@ -781,4 +808,283 @@ fn an_imported_heightmap_opens_again_from_the_project_file() {
     assert_eq!(next.map.bands, globe.map.bands);
     assert!(texels(&next.map) == texels(&globe.map), "the texels differ");
     assert!(!next.busy() && !next.can_undo());
+}
+
+/// An image with a flat ocean at grey `sea` in its north half, and `hills`
+/// above the ocean in its south half.
+fn ocean_levels(sea: u16) -> Vec<u16> {
+    let hills = hill_levels(WIDTH, HEIGHT);
+    let half = WIDTH * HEIGHT / 2;
+    let land = |l: u16| sea + ((u32::from(l) * u32::from(u16::MAX - sea)) / 65535) as u16;
+    let mut levels = vec![sea; half];
+    levels.extend(hills[half..].iter().map(|&l| land(l).max(sea + 1)));
+    levels
+}
+
+/// A state with a project file.
+fn file_state(dir: &tempfile::TempDir) -> AppState {
+    let mut state = state();
+    let path = dir.path().join("project.gpkg");
+    state.session = Some(Session::open(&path, &mut state.doc).unwrap());
+    state
+}
+
+#[test]
+fn an_import_opens_a_fit_with_the_histogram_of_the_image() {
+    let path = write_png("histogram.png", WIDTH, HEIGHT);
+    let mut state = state();
+    state.run_action(Action::ImportHeightmap(path));
+    let fit = state.height_fit.clone().expect("the fit");
+    let total: u64 = fit.fit.histogram.iter().map(|&n| u64::from(n)).sum();
+    assert_eq!(total, (WIDTH * HEIGHT) as u64);
+    assert_eq!(state.globe.fitting(), Some(fit.raster));
+    // The world had no height layer.
+    assert!(state.globe.busy() && fit.new_layer && !fit.picking);
+    assert_eq!(fit.fit.range, Elevation::new(-6000.0, 6000.0).unwrap());
+    assert_eq!(state.globe.fit_uniform(), Some(fit.fit.uniform()));
+}
+
+#[test]
+fn the_first_guess_puts_a_flat_ocean_at_sea_level() {
+    let png = save_png("ocean.png", WIDTH, HEIGHT, ocean_levels(9000));
+    let mut state = state();
+    state.run_action(Action::ImportHeightmap(png));
+    let input = state.height_fit.as_ref().unwrap().fit.input;
+    assert_eq!(input.sea, 9000);
+    assert_eq!((input.black_m, input.white_m), (0.0, 6000.0));
+
+    let png = write_png("no-ocean.png", WIDTH, HEIGHT);
+    let mut state = self::state();
+    state.run_action(Action::ImportHeightmap(png));
+    let input = state.height_fit.as_ref().unwrap().fit.input;
+    assert_eq!(input.sea, MID_GREY);
+    assert_eq!((input.black_m, input.white_m), (-6000.0, 6000.0));
+}
+
+#[test]
+fn black_at_0_m_goes_into_a_layer_with_a_sea_floor() {
+    // The north half is black, and the south half is white.
+    let levels = image_levels(WIDTH, HEIGHT, |_, lat| if lat > 0.0 { 0 } else { u16::MAX });
+    let png = save_png("black-sea.png", WIDTH, HEIGHT, levels);
+    let mut state = state();
+    state.run_action(Action::ImportHeightmap(png));
+    state.set_fit_input(FitInput {
+        sea: 0,
+        black_m: 0.0,
+        white_m: 4000.0,
+    });
+    let id = state.height_fit.as_ref().unwrap().raster;
+    state.finish_height_fit().unwrap();
+    assert!(state.height_fit.is_none() && state.globe.fitting().is_none());
+    let range = Elevation::new(-6000.0, 6000.0).unwrap();
+    let map = state.globe.raster_map(id).unwrap();
+    assert_eq!(map.elevation(), range);
+    assert_eq!(map.sample(lonlat_dir(0.0, 80.0)), range.level(0.0));
+    assert_eq!(map.sample(lonlat_dir(0.0, -80.0)), range.level(4000.0));
+}
+
+#[test]
+fn the_pick_makes_the_grey_under_the_press_sea_level() {
+    let path = write_png("pick.png", WIDTH, HEIGHT);
+    let mut state = state();
+    state.run_action(Action::ImportHeightmap(path));
+    state.set_fit_picking(true);
+    let dir = lonlat_dir(30.0, 20.0);
+    assert!(state.fit_pick(dir));
+    let fit = state.height_fit.as_ref().unwrap();
+    assert_eq!(fit.fit.input.sea, state.globe.map.sample(dir));
+    assert_ne!(fit.fit.input.sea, MID_GREY);
+    assert!(!fit.picking);
+    assert_eq!(state.globe.fit_uniform(), Some(fit.fit.uniform()));
+}
+
+#[test]
+fn an_elevation_outside_the_range_clips() {
+    let path = write_png("clip.png", WIDTH, HEIGHT);
+    let mut state = state();
+    state.run_action(Action::ImportHeightmap(path));
+    assert_eq!(state.height_fit.as_ref().unwrap().fit.clip(), (None, None));
+    state.set_fit_black(-9000.0);
+    state.set_fit_white(8000.0);
+    let fit = state.height_fit.clone().unwrap().fit;
+    let (low, high) = fit.clip();
+    let (low, high) = (low.unwrap(), high.unwrap());
+    assert!(low > 0 && high < u16::MAX && low < high);
+    state.finish_height_fit().unwrap();
+    let levels = texels(&state.globe.map);
+    let (min, max) = (levels.iter().min().unwrap(), levels.iter().max().unwrap());
+    assert_eq!((*min, *max), (0, u16::MAX));
+}
+
+#[test]
+fn a_drag_past_the_range_and_back_loses_no_level() {
+    let path = write_png("drag.png", WIDTH, HEIGHT);
+    let mut direct = state();
+    direct.run_action(Action::ImportHeightmap(path.clone()));
+    direct.finish_height_fit().unwrap();
+    let mut dragged = state();
+    dragged.run_action(Action::ImportHeightmap(path));
+    let before = texels(&dragged.globe.map);
+    for m in [-7000.0, -9000.0, -12000.0, -6000.0] {
+        dragged.set_fit_black(m);
+    }
+    dragged.set_fit_range(-1000.0, 1000.0).unwrap();
+    dragged.set_fit_range(-6000.0, 6000.0).unwrap();
+    // The preview changes, and the stored levels do not.
+    assert!(texels(&dragged.globe.map) == before);
+    dragged.finish_height_fit().unwrap();
+    assert!(texels(&dragged.globe.map) == texels(&direct.globe.map));
+}
+
+#[test]
+fn a_setter_changes_the_preview_and_not_the_tiles() {
+    let path = write_png("preview.png", WIDTH, HEIGHT);
+    let mut state = state();
+    state.run_action(Action::ImportHeightmap(path));
+    let tiles = texels(&state.globe.map);
+    let uniform = state.globe.fit_uniform().unwrap();
+    state.set_fit_white(3000.0);
+    assert_ne!(state.globe.fit_uniform().unwrap(), uniform);
+    state.set_fit_sea(1000);
+    assert_eq!(state.globe.fit_uniform().unwrap()[0], 1000.0 / 65535.0);
+    assert_eq!(
+        state.set_fit_range(10.0, 5.0),
+        Err(vale_app::ui::HIGHEST_NOT_ABOVE)
+    );
+    state.set_fit_range(-2000.0, 8000.0).unwrap();
+    let map = &state.globe.map;
+    assert_eq!(map.elevation(), Elevation::new(-2000.0, 8000.0).unwrap());
+    assert!(texels(map) == tiles);
+    // The record keeps its range until the fit ends.
+    let id = state.height_fit.as_ref().unwrap().raster;
+    let record = state.doc.project.raster(id).unwrap();
+    assert_eq!((record.value_min, record.value_max), (-6000.0, 6000.0));
+}
+
+#[test]
+fn done_writes_the_levels_and_the_range_as_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = file_state(&dir);
+    let id = state.add_height();
+    let old = texels(state.globe.raster_map(id).unwrap());
+    let path = write_png("undo.png", WIDTH, HEIGHT);
+    state.run_action(Action::ImportHeightmap(path));
+    state.set_fit_range(-8000.0, 4000.0).unwrap();
+    state.finish_height_fit().unwrap();
+    let new = texels(state.globe.raster_map(id).unwrap());
+    let range = |state: &AppState| {
+        let record = state.doc.project.raster(id).unwrap();
+        let map = state.globe.raster_map(id).unwrap().elevation();
+        ((record.value_min, record.value_max), (map.min, map.max))
+    };
+    assert_eq!(range(&state), ((-8000.0, 4000.0), (-8000.0, 4000.0)));
+    assert!(new != old);
+
+    state.undo();
+    assert_eq!(range(&state), ((-6000.0, 6000.0), (-6000.0, 6000.0)));
+    assert!(texels(state.globe.raster_map(id).unwrap()) == old);
+    state.redo();
+    assert_eq!(range(&state), ((-8000.0, 4000.0), (-8000.0, 4000.0)));
+    assert!(texels(state.globe.raster_map(id).unwrap()) == new);
+    // The step before the import is the new layer.
+    state.undo();
+    state.undo();
+    assert!(state.doc.project.rasters().is_empty());
+}
+
+#[test]
+fn cancel_puts_back_the_old_heightmap_and_keeps_the_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = file_state(&dir);
+    let id = state.add_height();
+    for (name, sea) in [("cancel-a.png", 3000), ("cancel-b.png", 9000)] {
+        let path = save_png(name, WIDTH, HEIGHT, ocean_levels(sea));
+        state.run_action(Action::ImportHeightmap(path));
+        state.finish_height_fit().unwrap();
+    }
+    state.undo();
+    let old = texels(state.globe.raster_map(id).unwrap());
+    assert!(state.can_undo() && state.can_redo());
+    let saves = state.session.as_ref().unwrap().saves();
+
+    let path = write_png("cancel-c.png", WIDTH, HEIGHT);
+    state.run_action(Action::ImportHeightmap(path));
+    assert!(texels(state.globe.raster_map(id).unwrap()) != old);
+    state.cancel_height_fit();
+    assert!(state.height_fit.is_none() && !state.globe.busy());
+    assert!(texels(state.globe.raster_map(id).unwrap()) == old);
+    assert!(state.can_undo() && state.can_redo());
+    assert_eq!(state.session.as_ref().unwrap().saves(), saves);
+    assert!(!state.globe.map.has_changes());
+    state.redo();
+    assert!(texels(state.globe.raster_map(id).unwrap()) != old);
+}
+
+#[test]
+fn cancel_removes_a_new_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = file_state(&dir);
+    let id = state.add_height();
+    let undo = state.can_undo();
+    let path = write_png("new-layer.png", WIDTH, HEIGHT);
+    state.import_new_height = true;
+    state.run_action(Action::ImportHeightmap(path));
+    let fit = state.height_fit.clone().unwrap();
+    assert!(fit.new_layer && fit.raster != id);
+    let layer = state.doc.project.raster_layer(fit.raster).unwrap();
+    assert_eq!(layer.name, "new-layer");
+    assert_eq!(state.doc.project.rasters().len(), 2);
+    state.cancel_height_fit();
+    assert_eq!(state.doc.project.rasters().len(), 1);
+    assert!(state.globe.raster_map(fit.raster).is_none());
+    state.save_waiting().unwrap();
+    assert_eq!(state.can_undo(), undo);
+    assert!(!state.can_redo());
+    state.undo();
+    assert!(state.doc.project.rasters().is_empty());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_preview_of_the_fit_draws_the_picture_of_done() {
+    let _gpu = one_gpu_test();
+    let path = write_png("fit-preview.png", WIDTH, HEIGHT);
+    let mut h = gpu_harness();
+    h.state_mut().run_action(Action::ImportHeightmap(path));
+    h.state_mut().globe.wait_import();
+    h.state_mut().poll_import();
+    h.state_mut().set_fit_input(FitInput {
+        sea: 20000,
+        black_m: -3000.0,
+        white_m: 5000.0,
+    });
+    h.state_mut().set_fit_range(-4000.0, 4000.0).unwrap();
+    h.state_mut().globe.preview.graticule = false;
+    h.run_steps(4);
+    assert!(h.state().globe.fitting().is_some());
+    let preview = canvas_image(&mut h);
+    h.state_mut().finish_height_fit().unwrap();
+    settle(&mut h);
+    let done = canvas_image(&mut h);
+    assert_eq!(preview.dimensions(), done.dimensions());
+    // The window of the fit covers the top left of the preview.
+    let top = preview.height() / 2;
+    let diffs: Vec<u8> = (preview.enumerate_pixels().zip(done.pixels()))
+        .filter(|((_, y, _), _)| *y >= top)
+        .map(|((_, _, a), b)| (a, b))
+        .map(|(a, b)| (0..3).map(|i| a.0[i].abs_diff(b.0[i])).max().unwrap())
+        .collect();
+    let far = diffs.iter().filter(|&&d| d > 3).count();
+    let worst = diffs.iter().max().unwrap();
+    assert!(
+        far * 1000 <= diffs.len(),
+        "{far} of {} differ, by {worst}",
+        diffs.len()
+    );
+    // The globe shows the relief, not a plain color.
+    let distinct = preview
+        .pixels()
+        .map(|p| p.0)
+        .collect::<std::collections::HashSet<_>>();
+    assert!(distinct.len() > 50, "{}", distinct.len());
 }

@@ -2,7 +2,7 @@
 //! thread.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use vale_import::{Greyscale, raster};
 use vale_terrain::{Equirect, FACES};
@@ -16,6 +16,8 @@ pub struct Imported {
     pub height: usize,
     /// The image is twice as wide as it is tall.
     pub two_to_one: bool,
+    /// The number of pixels of each level of the whole image.
+    pub histogram: Arc<[u32]>,
 }
 
 impl Imported {
@@ -203,6 +205,7 @@ impl Job {
                 }
             };
             let (width, height) = (image.width, image.height);
+            let histogram = super::level_fit::histogram(&image.levels);
             let Some(src) = Equirect::new(width, height, image.levels) else {
                 let _ = tx.send(Msg::Failed(format!("{worker_name} has no pixels")));
                 return;
@@ -212,6 +215,7 @@ impl Job {
                 width,
                 height,
                 two_to_one: src.is_two_to_one(),
+                histogram,
             };
             if tx.send(Msg::Read(info)).is_err() {
                 return;
