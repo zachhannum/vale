@@ -198,27 +198,22 @@ pub fn paint_histogram(
     let x_of = |v: f64| bars.left() + ((v - min) / (max - min)) as f32 * bars.width();
     if let Some(bins) = bins {
         let count = (bars.width() / COLUMN).floor().max(1.0) as usize;
-        let n = bins.len() as f64;
-        let place = |v: f64| (v - bands.min()) / (bands.max() - bands.min()) * n;
-        // The columns reach the edges of the bins of the two ends.
-        let (from, to) = (place(min).floor(), (place(max).floor() + 1.0).min(n));
-        let cols = crate::areas::columns_between(bins, count, from, to);
+        let cols = crate::areas::columns(bins, bands, count, min, max);
         // The values out of the range of a layer sit at its two ends, so the
         // columns at the ends do not set the scale.
+        let area = |c: &crate::areas::Column| c.area;
         let inner = cols.get(1..count.saturating_sub(1)).unwrap_or(&[]);
-        let most = match inner.iter().copied().fold(0.0, f64::max) {
-            0.0 => cols.iter().copied().fold(0.0, f64::max),
+        let most = match inner.iter().map(area).fold(0.0, f64::max) {
+            0.0 => cols.iter().map(area).fold(0.0, f64::max),
             most => most,
         };
         let list = bands.bands();
         let width = bars.width() / count as f32;
-        for (c, &area) in cols.iter().enumerate() {
+        for (c, col) in cols.iter().enumerate() {
+            let (area, band) = (col.area, col.band);
             if area <= 0.0 || most <= 0.0 {
                 continue;
             }
-            let v = min + (c as f64 + 0.5) / count as f64 * (max - min);
-            let band = bands.stops().partition_point(|s| s.value <= v);
-            let band = band.clamp(1, list.len()) - 1;
             let mut color = cell_color(bands, &list[band], display);
             if selected.is_some_and(|s| s & 1 << band == 0) {
                 color = color.gamma_multiply(0.25);

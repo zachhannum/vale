@@ -18,8 +18,8 @@ use vale_terrain::{Bands, Heightmap, level_areas};
 
 use crate::atlas::{FrameTarget, contains, frame_transform, shape_bbox};
 
-/// The number of level bins.
-pub const AREA_BINS: usize = 4096;
+/// The number of level bins: one bin for each level.
+pub const AREA_BINS: usize = 1 << 16;
 /// The largest face that the worker reads, in texels.
 const MOST_FACE: usize = 1024;
 
@@ -302,40 +302,103 @@ pub fn frame_levels(map: &Heightmap, key: &FrameKey) -> FrameBins {
     out
 }
 
-/// The place of a value in the bins, from 0 to the number of bins.
-fn bin_place(bins: &[f64], bands: &Bands, value: f64) -> f64 {
-    let t = (value - bands.min()) / (bands.max() - bands.min());
-    t.clamp(0.0, 1.0) * bins.len() as f64
+/// The area of the bins below each place: the sums of the bins from the
+/// lowest bin.
+struct Below(Vec<f64>);
+
+impl Below {
+    fn new(bins: &[f64]) -> Below {
+        let mut sum = 0.0;
+        let mut below = vec![0.0];
+        below.extend(bins.iter().map(|b| {
+            sum += b;
+            sum
+        }));
+        Below(below)
+    }
+
+    /// The area below `place`. The bin at the place counts by the part of it
+    /// below the place.
+    fn at(&self, place: f64) -> f64 {
+        let n = self.0.len() - 1;
+        let place = place.clamp(0.0, n as f64);
+        let whole = (place.floor() as usize).min(n);
+        let part = match self.0.get(whole + 1) {
+            Some(next) => (next - self.0[whole]) * (place - whole as f64),
+            None => 0.0,
+        };
+        self.0[whole] + part
+    }
 }
 
-/// The area of the bins below a place. The bin at the place counts by the
-/// part of it below the place.
-fn area_below(bins: &[f64], place: f64) -> f64 {
-    let whole = (place.floor() as usize).min(bins.len());
-    let part = bins.get(whole).map_or(0.0, |b| b * (place - whole as f64));
-    bins[..whole].iter().sum::<f64>() + part
+/// The place of each stop in the bins. A stop starts at the bin of its
+/// level, as on the map, and the last stop is at the end of the bins.
+fn stop_places(bins: &[f64], bands: &Bands) -> Vec<f64> {
+    let n = bins.len() as f64;
+    let stops = bands.stops();
+    (stops.iter().enumerate())
+        .map(|(i, s)| match i {
+            0 => 0.0,
+            _ if i + 1 == stops.len() => n,
+            _ => f64::from(bands.level(s.value)) * n / 65536.0,
+        })
+        .collect()
+}
+
+/// The place of a value in the bins, from 0 to the number of bins. The bin
+/// of a level holds the values that round to the level.
+fn value_place(bins: &[f64], bands: &Bands, value: f64) -> f64 {
+    let t = ((value - bands.min()) / (bands.max() - bands.min())).clamp(0.0, 1.0);
+    (t * 65535.0 + 0.5) * bins.len() as f64 / 65536.0
 }
 
 /// The area of each band, from the lowest band.
 pub fn band_areas(bins: &[f64], bands: &Bands) -> Vec<f64> {
-    let below: Vec<f64> = (bands.stops().iter())
-        .map(|s| area_below(bins, bin_place(bins, bands, s.value)))
-        .collect();
-    below.windows(2).map(|w| (w[1] - w[0]).max(0.0)).collect()
+    let below = Below::new(bins);
+    let places = stop_places(bins, bands);
+    (places.windows(2))
+        .map(|w| (below.at(w[1]) - below.at(w[0])).max(0.0))
+        .collect()
 }
 
-/// The area of each of `count` columns of even width in value, from the
-/// lowest value.
-pub fn columns(bins: &[f64], count: usize) -> Vec<f64> {
-    columns_between(bins, count, 0.0, bins.len() as f64)
+/// A column of the histogram.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Column {
+    /// The area in the column.
+    pub area: f64,
+    /// The band with the most area in the column.
+    pub band: usize,
 }
 
-/// `columns` from the place `from` in the bins to the place `to`.
-pub fn columns_between(bins: &[f64], count: usize, from: f64, to: f64) -> Vec<f64> {
-    let below: Vec<f64> = (0..=count)
-        .map(|c| area_below(bins, from + c as f64 / count as f64 * (to - from)))
-        .collect();
-    below.windows(2).map(|w| (w[1] - w[0]).max(0.0)).collect()
+/// `count` columns of even width in value from `min` to `max`, from the
+/// lowest value. The two end columns reach the edges of their bins.
+pub fn columns(bins: &[f64], bands: &Bands, count: usize, min: f64, max: f64) -> Vec<Column> {
+    let n = bins.len() as f64;
+    let below = Below::new(bins);
+    let places = stop_places(bins, bands);
+    let from = value_place(bins, bands, min).floor();
+    let to = (value_place(bins, bands, max).floor() + 1.0).min(n);
+    let edge = |c: usize| from + c as f64 / count as f64 * (to - from);
+    (0..count)
+        .map(|c| {
+            let (a, b) = (edge(c), edge(c + 1));
+            let area = (below.at(b) - below.at(a)).max(0.0);
+            let in_band = |k: usize| below.at(b.min(places[k + 1])) - below.at(a.max(places[k]));
+            let center = (a + b) / 2.0;
+            let mut band = places
+                .partition_point(|&p| p <= center)
+                .clamp(1, places.len() - 1)
+                - 1;
+            let mut most = 0.0;
+            for k in 0..places.len() - 1 {
+                let part = in_band(k);
+                if part > most {
+                    (band, most) = (k, part);
+                }
+            }
+            Column { area, band }
+        })
+        .collect()
 }
 
 /// The share of `part` in `total`, as a whole percent. A share under one
@@ -373,7 +436,9 @@ mod tests {
         let bins = [1.0, 2.0, 3.0, 4.0];
         let areas = band_areas(&bins, &bands(&[37.5]));
         assert_eq!(areas, vec![2.0, 8.0]);
-        let areas = band_areas(&bins, &bands(&[25.0, 50.0, 75.0]));
+        // Stops at the levels of the edges of the bins.
+        let edges = [16384, 32768, 49152].map(|level| f64::from(level) / 65535.0 * 100.0);
+        let areas = band_areas(&bins, &bands(&edges));
         assert_eq!(areas, vec![1.0, 2.0, 3.0, 4.0]);
     }
 
@@ -436,10 +501,57 @@ mod tests {
     fn columns_keep_the_total_area() {
         let bins: Vec<f64> = (0..AREA_BINS).map(|i| (i % 7) as f64).collect();
         let total: f64 = bins.iter().sum();
+        let bands = bands(&[50.0]);
         for count in [1, 3, 154, 5000] {
-            let cols = columns(&bins, count);
+            let cols = columns(&bins, &bands, count, 0.0, 100.0);
             assert_eq!(cols.len(), count);
-            assert!((cols.iter().sum::<f64>() - total).abs() < 1e-6 * total);
+            let sum: f64 = cols.iter().map(|c| c.area).sum();
+            assert!((sum - total).abs() < 1e-6 * total);
         }
+    }
+
+    /// The default range of heights, with all of the area at `value`.
+    fn heights_at(value: f64) -> (Bands, Vec<f64>) {
+        let bands = Bands::with_range(-10000.0, 6000.0, true).unwrap();
+        let mut bins = vec![0.0; AREA_BINS];
+        bins[usize::from(bands.level(value))] = 1.0;
+        (bands, bins)
+    }
+
+    #[test]
+    fn the_area_at_a_stop_is_in_the_band_above_it() {
+        let (bands, bins) = heights_at(0.0);
+        let sea = bands.sea().unwrap();
+        let areas = band_areas(&bins, &bands);
+        assert_eq!(areas[sea], 1.0, "{areas:?}");
+
+        let (bands, bins) = heights_at(6000.0);
+        let areas = band_areas(&bins, &bands);
+        assert_eq!(areas.last(), Some(&1.0), "{areas:?}");
+    }
+
+    #[test]
+    fn the_column_at_sea_level_has_the_land_band_at_each_width() {
+        let (bands, bins) = heights_at(0.0);
+        let sea = bands.sea().unwrap();
+        for count in 1..400 {
+            let cols = columns(&bins, &bands, count, -10000.0, 6000.0);
+            let col = cols.iter().find(|c| c.area > 0.0).unwrap();
+            assert_eq!(col.band, sea, "{count} columns");
+        }
+    }
+
+    #[test]
+    fn a_column_has_the_band_with_the_most_area() {
+        // One column, centered on the stop at 50.
+        let bands = bands(&[50.0]);
+        let mut bins = vec![0.0; AREA_BINS];
+        bins[usize::from(bands.level(10.0))] = 3.0;
+        bins[usize::from(bands.level(90.0))] = 1.0;
+        let cols = columns(&bins, &bands, 1, 0.0, 100.0);
+        assert_eq!(cols, vec![Column { area: 4.0, band: 0 }]);
+        bins[usize::from(bands.level(90.0))] = 5.0;
+        let cols = columns(&bins, &bands, 1, 0.0, 100.0);
+        assert_eq!(cols, vec![Column { area: 8.0, band: 1 }]);
     }
 }
