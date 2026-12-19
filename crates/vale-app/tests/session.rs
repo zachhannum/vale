@@ -1432,7 +1432,7 @@ fn a_whole_heightmap_that_does_not_fit_in_the_memory_does_not_load() {
     let why = state.blocks().brush(Mode::Raise);
     assert_eq!(
         why.map(Block::text),
-        Some("Not enough memory to paint the layer.")
+        Some("Not enough memory to paint the layer")
     );
 
     // With enough memory, the layer loads.
@@ -1502,7 +1502,7 @@ fn the_brush_layer_loads_its_tiles_from_the_working_copy_and_paints_on() {
     assert_eq!(state.globe.raster(), Some(a));
     assert!(state.globe.busy() && !state.globe.paintable);
     let why = state.blocks().brush(Mode::Raise);
-    assert_eq!(why.map(Block::text), Some("The layer is loading."));
+    assert_eq!(why.map(Block::text), Some("The layer is loading"));
     assert!(!state.can_undo());
     state.pump_layers(false);
     assert!(state.loading_layer() && state.globe.raster() == Some(a));
@@ -3063,7 +3063,7 @@ fn a_raster_layer_that_the_device_cannot_show_turns_the_brush_off() {
     let why = state.blocks().brush(Mode::Raise);
     assert_eq!(
         why.map(Block::text),
-        Some("This device cannot show the layer.")
+        Some("This device cannot show the layer")
     );
     assert!(!state.globe.paintable);
 }

@@ -1048,8 +1048,8 @@ fn a_tap_on_an_off_brush_cell_says_to_select_a_layer_that_it_edits() {
         let mut h = pad(size);
         select_named(&mut h, "Rivers");
         let tool = h.state().globe.tool;
-        assert_eq!(why_off(&mut h, TERRAIN), "Select a height layer.");
-        assert_eq!(why_off(&mut h, SCULPT), "Select a raster layer.");
+        assert_eq!(why_off(&mut h, TERRAIN), "Select a height layer");
+        assert_eq!(why_off(&mut h, SCULPT), "Select a raster layer");
         assert_eq!(h.state().globe.tool, tool, "{size:?}");
         assert_eq!(h.state().globe.brush.mode, Mode::Raise);
         assert_eq!(h.state().pad.flyouts.open, None);
@@ -1060,15 +1060,15 @@ fn a_tap_on_an_off_brush_cell_says_to_select_a_layer_that_it_edits() {
 fn a_tap_on_an_off_brush_cell_says_to_add_a_layer_that_it_edits() {
     let mut h = empty_pad(BOARDS[0]);
     assert!(h.state().doc.project.rasters().is_empty());
-    assert_eq!(why_off(&mut h, SCULPT), "Add a raster layer.");
-    assert_eq!(why_off(&mut h, TERRAIN), "Add a height layer.");
+    assert_eq!(why_off(&mut h, SCULPT), "Add a raster layer");
+    assert_eq!(why_off(&mut h, TERRAIN), "Add a height layer");
     h.state_mut().add_raster(rain()).unwrap();
     h.run_steps(2);
     assert!(control(&h, SCULPT).is_some());
-    assert_eq!(why_off(&mut h, TERRAIN), "Add a height layer.");
+    assert_eq!(why_off(&mut h, TERRAIN), "Add a height layer");
     h.state_mut().add_height();
     select_named(&mut h, "Rain");
-    assert_eq!(why_off(&mut h, TERRAIN), "Select a height layer.");
+    assert_eq!(why_off(&mut h, TERRAIN), "Select a height layer");
 }
 
 #[test]
@@ -1078,8 +1078,8 @@ fn a_tap_on_an_off_cell_of_a_hidden_layer_says_to_show_it() {
     let layer = h.state().doc.project.raster_layer(id).unwrap().id;
     h.state_mut().set_layer_visible(layer, false);
     h.run_steps(2);
-    assert_eq!(why_off(&mut h, SCULPT), "Show the layer.");
-    assert_eq!(why_off(&mut h, TERRAIN), "Show the layer.");
+    assert_eq!(why_off(&mut h, SCULPT), "Show the layer");
+    assert_eq!(why_off(&mut h, TERRAIN), "Show the layer");
 
     select_named(&mut h, "Rivers");
     assert!(control(&h, VECTOR).is_some());
@@ -1093,7 +1093,7 @@ fn a_tap_on_an_off_cell_of_a_hidden_layer_says_to_show_it() {
     let rivers = rivers.unwrap().id;
     h.state_mut().set_layer_visible(rivers, false);
     h.run_steps(2);
-    assert_eq!(why_off(&mut h, VECTOR), "Show the layer.");
+    assert_eq!(why_off(&mut h, VECTOR), "Show the layer");
 }
 
 #[test]
@@ -1102,13 +1102,13 @@ fn a_tap_on_an_off_cell_of_a_layer_of_no_checked_collection_says_to_check_one() 
     let world = h.state().doc.project.world_collection();
     assert!(h.state_mut().check_collection(world, false));
     h.run_steps(2);
-    assert_eq!(why_off(&mut h, SCULPT), "Check a collection of the layer.");
+    assert_eq!(why_off(&mut h, SCULPT), "Check a collection of the layer");
 }
 
 #[test]
 fn a_tap_on_an_off_vector_cell_says_to_select_or_add_a_vector_layer() {
     let mut h = pad(BOARDS[0]);
-    assert_eq!(why_off(&mut h, VECTOR), "Select a vector layer.");
+    assert_eq!(why_off(&mut h, VECTOR), "Select a vector layer");
     let vectors: Vec<_> = (h.state().doc.project.layers().iter())
         .filter(|l| matches!(l.kind, LayerKind::Vector(_)))
         .map(|l| l.id)
@@ -1118,7 +1118,7 @@ fn a_tap_on_an_off_vector_cell_says_to_select_or_add_a_vector_layer() {
         assert!(h.state_mut().remove_layer(id));
     }
     h.run_steps(2);
-    assert_eq!(why_off(&mut h, VECTOR), "Add a vector layer.");
+    assert_eq!(why_off(&mut h, VECTOR), "Add a vector layer");
 }
 
 #[test]

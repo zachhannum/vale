@@ -38,7 +38,7 @@ These rules apply to the layout:
 
 The tool column:
 
-- From the top, it holds the tool cells, a divider, and the controls of the active tool. A hold on a cell shows its name. A tap on a disabled cell shows the reason in the same place for three seconds, for example "Select a height layer." The reason names the step that turns the cell on. One check gives the state of each cell and its reason.
+- From the top, it holds the tool cells, a divider, and the controls of the active tool. A hold on a cell shows its name. A tap on a disabled cell shows the reason in the same place for three seconds, for example "Select a height layer" The reason names the step that turns the cell on. One check gives the state of each cell and its reason.
 - The World workspace has six tool cells: Sculpt, Terrain, Vector, Select, Pan, and Measure. They are the same for each layer selection.
 - The Atlas workspace has seven tool cells: Frame, Furniture, Select, Vertex, Pan, Move, and Measure. Pan is the default. The Frame cell lists the Frame tool and "Map from region". The Furniture cell lists Text, Legend, Color key, Scale bar, and North arrow. The top row adds no frames and no furniture.
 - The controls of a tool are vertical sliders and cells. In a short window, the sliders lose their labels, then move to the Brush panel. The Brush button is the last control, with Deselect above it while features are selected. A hold on Snap opens the Snap panel.

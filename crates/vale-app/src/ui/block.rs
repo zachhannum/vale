@@ -57,25 +57,25 @@ impl Block {
     pub fn text(self) -> &'static str {
         use Need::*;
         match self {
-            Block::Add(Raster) => "Add a raster layer.",
-            Block::Add(Height) => "Add a height layer.",
-            Block::Add(Vector) => "Add a vector layer.",
-            Block::Add(Line) => "Add a line layer.",
-            Block::Add(Polygon) => "Add a polygon layer.",
-            Block::Add(Point) => "Add a point layer.",
-            Block::Add(LineOrPolygon) => "Add a line or polygon layer.",
-            Block::Select(Raster) => "Select a raster layer.",
-            Block::Select(Height) => "Select a height layer.",
-            Block::Select(Vector) => "Select a vector layer.",
-            Block::Select(Line) => "Select a line layer.",
-            Block::Select(Polygon) => "Select a polygon layer.",
-            Block::Select(Point) => "Select a point layer.",
-            Block::Select(LineOrPolygon) => "Select a line or polygon layer.",
-            Block::Hidden => "Show the layer.",
-            Block::Unchecked => "Check a collection of the layer.",
-            Block::Unsupported => "This device cannot show the layer.",
-            Block::Loading => "The layer is loading.",
-            Block::NoMemory => "Not enough memory to paint the layer.",
+            Block::Add(Raster) => "Add a raster layer",
+            Block::Add(Height) => "Add a height layer",
+            Block::Add(Vector) => "Add a vector layer",
+            Block::Add(Line) => "Add a line layer",
+            Block::Add(Polygon) => "Add a polygon layer",
+            Block::Add(Point) => "Add a point layer",
+            Block::Add(LineOrPolygon) => "Add a line or polygon layer",
+            Block::Select(Raster) => "Select a raster layer",
+            Block::Select(Height) => "Select a height layer",
+            Block::Select(Vector) => "Select a vector layer",
+            Block::Select(Line) => "Select a line layer",
+            Block::Select(Polygon) => "Select a polygon layer",
+            Block::Select(Point) => "Select a point layer",
+            Block::Select(LineOrPolygon) => "Select a line or polygon layer",
+            Block::Hidden => "Show the layer",
+            Block::Unchecked => "Check a collection of the layer",
+            Block::Unsupported => "This device cannot show the layer",
+            Block::Loading => "The layer is loading",
+            Block::NoMemory => "Not enough memory to paint the layer",
         }
     }
 }
@@ -258,7 +258,7 @@ mod tests {
     use crate::ui::pad::ModeGroup;
 
     #[test]
-    fn each_reason_is_one_sentence() {
+    fn each_reason_is_one_phrase_with_no_period() {
         use Need::*;
         let needs = [Raster, Height, Vector, Line, Polygon, Point, LineOrPolygon];
         let mut blocks: Vec<Block> = needs.iter().map(|n| Block::Add(*n)).collect();
@@ -272,9 +272,8 @@ mod tests {
         ]);
         for block in blocks {
             let text = block.text();
-            assert!(text.ends_with('.'), "{text}");
+            assert!(!text.contains('.'), "{text}");
             assert!(text.starts_with(char::is_uppercase), "{text}");
-            assert_eq!(text.matches('.').count(), 1, "{text}");
         }
     }
 

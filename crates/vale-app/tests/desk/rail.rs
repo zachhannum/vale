@@ -295,17 +295,17 @@ fn why_off(h: &mut Desk, name: &str) -> String {
 #[test]
 fn a_click_on_an_off_rail_cell_says_which_layer_to_select_or_add() {
     let mut h = desk();
-    assert_eq!(why_off(&mut h, rail::BRUSH), "Add a raster layer.");
+    assert_eq!(why_off(&mut h, rail::BRUSH), "Add a raster layer");
     h.state_mut().add_height();
     h.run_steps(2);
     select_named(&mut h, "Rivers");
-    assert_eq!(why_off(&mut h, rail::BRUSH), "Select a raster layer.");
-    assert_eq!(why_off(&mut h, "Polygon"), "Select a polygon layer.");
-    assert_eq!(why_off(&mut h, "Point"), "Select a point layer.");
+    assert_eq!(why_off(&mut h, rail::BRUSH), "Select a raster layer");
+    assert_eq!(why_off(&mut h, "Polygon"), "Select a polygon layer");
+    assert_eq!(why_off(&mut h, "Point"), "Select a point layer");
     select_named(&mut h, "Land");
-    assert_eq!(why_off(&mut h, "Line"), "Select a line layer.");
+    assert_eq!(why_off(&mut h, "Line"), "Select a line layer");
     select_named(&mut h, "Places");
-    assert_eq!(why_off(&mut h, "Vertex"), "Select a line or polygon layer.");
+    assert_eq!(why_off(&mut h, "Vertex"), "Select a line or polygon layer");
     let rivers = h
         .state()
         .doc
@@ -316,7 +316,7 @@ fn a_click_on_an_off_rail_cell_says_which_layer_to_select_or_add() {
     let rivers = rivers.unwrap().id;
     assert!(h.state_mut().remove_layer(rivers));
     h.run_steps(2);
-    assert_eq!(why_off(&mut h, "Line"), "Add a line layer.");
+    assert_eq!(why_off(&mut h, "Line"), "Add a line layer");
 }
 
 #[test]
@@ -342,7 +342,7 @@ fn a_click_on_an_off_mode_says_to_select_a_height_layer() {
     let rect = row.rect();
     let texts = click_off(&mut h, rect);
     assert!(
-        texts.iter().any(|t| t == "Select a height layer."),
+        texts.iter().any(|t| t == "Select a height layer"),
         "{texts:?}"
     );
     assert_eq!(h.state().globe.brush.mode, Mode::Raise);
@@ -354,6 +354,6 @@ fn a_click_on_an_off_mode_says_to_select_a_height_layer() {
     assert!(
         !painted_texts(&h)
             .iter()
-            .any(|t| t == "Select a height layer.")
+            .any(|t| t == "Select a height layer")
     );
 }
