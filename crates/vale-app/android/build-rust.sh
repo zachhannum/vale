@@ -5,6 +5,9 @@ set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
 : "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to the folder of the Android NDK.}"
+# VALE_ANDROID_ABI chooses the ABI. The default is arm64-v8a.
+abi="${VALE_ANDROID_ABI:-arm64-v8a}"
+export VALE_ANDROID_ABI="$abi"
 export CMAKE_TOOLCHAIN_FILE="$here/toolchain.cmake"
 cd "$root"
-exec cargo ndk -t arm64-v8a -P 29 -o "$here/app/src/main/jniLibs" build --release -p vale-android
+exec cargo ndk -t "$abi" -P 29 -o "$here/app/src/main/jniLibs" build --release -p vale-android

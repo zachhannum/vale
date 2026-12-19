@@ -7,6 +7,8 @@ val valeVersionName = providers.gradleProperty("valeVersionName").getOrElse("0.0
 val valeVersionCode = providers.gradleProperty("valeVersionCode").getOrElse("1").toInt()
 // The Vale key signs a release build. Without it, the debug key signs it.
 val keystore = providers.environmentVariable("VALE_KEYSTORE").orNull
+// The ABI of the native library. The emulator of CI uses x86_64.
+val valeAbi = providers.gradleProperty("valeAbi").getOrElse("arm64-v8a")
 
 android {
     namespace = "dev.vale.app"
@@ -20,7 +22,7 @@ android {
         versionCode = valeVersionCode
         versionName = valeVersionName
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters += valeAbi
         }
     }
 
@@ -64,6 +66,7 @@ val copyIcon by tasks.registering(Copy::class) {
 
 val buildRust by tasks.registering(Exec::class) {
     commandLine("../build-rust.sh")
+    environment("VALE_ANDROID_ABI", valeAbi)
 }
 
 tasks.named("preBuild") {
