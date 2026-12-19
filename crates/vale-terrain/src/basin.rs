@@ -935,7 +935,13 @@ pub fn basin_until(
             on_river(map.texel_dir(face, x, y))
         };
         fill_texels(&mut data, &before, width, &raise, &sink, spec.uplift);
-        cap_texels(&mut data, &before, width, &raise, elevation.sea_level());
+        cap_texels(
+            &mut data,
+            &before,
+            width,
+            &raise,
+            elevation.sea_level().min(65535) as u16,
+        );
         rects.push((face, rect, data));
     }
     Some(BasinCut {

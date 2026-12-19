@@ -54,7 +54,7 @@ impl RangeEdit {
     }
 
     /// The range of the fields. `None`: a field is not a number, or the
-    /// range does not hold sea level.
+    /// range breaks the rule of `Elevation::fault`.
     pub fn range(&self) -> Option<Elevation> {
         let number = |text: &str| text.trim().replace(',', "").parse::<f64>().ok();
         Elevation::new(number(&self.min)?, number(&self.max)?)

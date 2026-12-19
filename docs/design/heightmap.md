@@ -34,20 +34,20 @@ The readout shows the value of the active raster layer, or else of the top visib
 
 The globe and the flat view draw the rivers and the lakes of each visible height layer as a preview, not as features. A map frame draws no lakes. The Rivers switch of a layer shows them. It is off in a new layer, and the project keeps the switch.
 
-`vale-terrain` fills the pits of a coarse copy of the heightmap and routes the flow downhill. A cell with enough land upstream is a river, and a filled pit is a lake. A worker thread computes them again after each stroke and each undo. The Deposit mode reads the same fill levels. A close view of the active layer shows more small rivers.
+`vale-terrain` fills the pits of a coarse copy of the heightmap and routes the flow downhill. A cell with enough land upstream is a river, and a filled pit is a lake. In a range with no sea, the rivers end at level 0. A range with no land has no rivers. A worker thread computes them again after each stroke and each undo. The Deposit mode reads the same fill levels. A close view of the active layer shows more small rivers.
 
 The Rivers page has three session settings, which are not in the project file: River width, River opacity, and Smallest lake.
 
 ## Elevation range
 
-Each height layer maps its 16-bit levels onto its own range, from its lowest elevation at level 0 to its highest at level 65,535. The default is -6,000 m to 6,000 m. The range must hold sea level: the lowest elevation is at most -100 m, the highest is at least 100 m, and each end is at most 30,000 m from 0 m. The Raster record holds the range as its value range, and each terrain function uses it.
+Each height layer maps its 16-bit levels onto its own range, from its lowest elevation at level 0 to its highest at level 65,535. The default is -6,000 m to 6,000 m. Each end is at most 30,000 m from 0 m, and the highest elevation is at least 1 m above the lowest. Each end is 0 m or at least 1 m from 0 m. A range can have no sea, for example 0 m to 3,000 m or 200 m to 3,000 m, or no land, for example -6,000 m to 0 m. Ground at 0 m is land, so with a lowest elevation of 0 m, level 0 is land at sea level. The Raster record holds the range as its value range, and each terrain function uses it.
 
-The preset "Height" has the fields Lowest and Highest. A new height layer starts at -2,500 m, or at its lowest elevation if that is higher.
+The preset "Height" has the fields Lowest and Highest. A new height layer starts at -2,500 m, or at the nearest end of its range if -2,500 m is outside it.
 
 The row "Elevation range" opens a page with Lowest, Highest, and two modes:
 
 - Keep elevations, the default. Each pixel keeps its elevation, or gets the nearest end of the new range. The stops outside the new range go.
-- Stretch terrain. The depths and the heights scale to the new ends, and the coast stays at 0 m. The stops move with the terrain, so each place keeps its color.
+- Stretch terrain. The depths and the heights scale to the new ends, and the coast stays at 0 m. If one of the two ranges has no sea or no land, the levels keep their place between the ends. The stops move with the terrain, so each place keeps its color.
 
 "Apply range" applies the change in one undo step, with the tiles and the stops. If the tiles are larger than the undo limit, the change has no undo step, and the page warns first. After a change, the rivers start again, and a running erosion or basin job stops.
 

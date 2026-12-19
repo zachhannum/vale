@@ -2586,10 +2586,22 @@ fn a_new_height_layer_has_its_range_and_the_stops_of_the_range() {
     assert!(range.meters(map.base()) < 0.0);
     let stops = map.bands.stops();
     assert!(stops.iter().any(|s| s.value == 0.0));
-    // A height layer must hold sea level.
+    // A range with no sea starts as land at sea level, with no sea stop.
     let mut state = state;
-    let bad = Elevation {
+    let land = Elevation {
         min: 0.0,
+        max: 100.0,
+    };
+    let id = state
+        .add_raster(RasterSpec::height_in("Land", 64, land))
+        .unwrap();
+    let map = state.globe.raster_map(id).unwrap();
+    assert_eq!(map.base(), 0);
+    assert_eq!(map.elevation().meters(map.base()), 0.0);
+    assert!(map.bands.sea().is_none());
+    // An end under 1 m from 0 m is refused.
+    let bad = Elevation {
+        min: 0.5,
         max: 100.0,
     };
     assert!(
@@ -2663,9 +2675,9 @@ fn a_range_change_is_one_undo_step_with_the_tiles_and_the_stops() {
     assert_eq!(layer_texels(&state, id), old_texels);
     assert_eq!(state.doc.project.raster(id).unwrap().stops, old_stops);
 
-    // A range that does not hold sea level changes nothing.
+    // An invalid range changes nothing.
     let bad = Elevation {
-        min: 50.0,
+        min: 0.5,
         max: 6000.0,
     };
     assert!(state.set_raster_range(id, bad, stretch).is_err());
@@ -3007,4 +3019,25 @@ fn an_undo_in_the_window_ends_in_a_later_frame() {
     }
     assert_eq!(state.doc.project.world.name, name);
     assert!(state.can_redo());
+}
+
+#[test]
+fn a_height_layer_gets_its_sea_level_back_after_a_range_with_no_sea() {
+    let modes = [
+        vale_terrain::RangeMode::Keep,
+        vale_terrain::RangeMode::Stretch,
+    ];
+    for (first, mode) in [0.0, 200.0].into_iter().flat_map(|f| modes.map(|m| (f, m))) {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, id) = peak_world(&dir.path().join("project.gpkg"));
+        let land = Elevation::new(first, 3000.0).unwrap();
+        assert_eq!(state.set_raster_range(id, land, mode), Ok(true));
+        let sea = Elevation::new(-1000.0, 3000.0).unwrap();
+        assert_eq!(state.set_raster_range(id, sea, mode), Ok(true));
+        let bands = &state.globe.raster_map(id).unwrap().bands;
+        let at = bands.sea().expect("a sea stop");
+        assert_eq!(bands.stops()[at].value, 0.0, "{first} {mode:?}");
+        let raster = state.doc.project.raster(id).unwrap();
+        assert!(raster.stops.iter().any(|s| s.value == 0.0));
+    }
 }

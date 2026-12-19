@@ -108,14 +108,13 @@ pub const FACE_SIZE: usize = 1024;
 /// The face size of the app in a window.
 pub const WINDOW_FACE_SIZE: usize = 8192;
 
-/// The elevation of a new height layer, in meters. A range with a higher
-/// lowest elevation starts at its lowest elevation.
+/// The elevation of a new height layer, in meters.
 pub const START_ELEVATION: f64 = -2500.0;
 
-/// The level of a new height layer with this range: `START_ELEVATION`, in
-/// the range and below sea level.
+/// The level of a new height layer with this range: `START_ELEVATION`,
+/// clamped into the range.
 pub fn start_level(range: Elevation) -> u16 {
-    range.level(START_ELEVATION.clamp(range.min, -1.0))
+    range.level(START_ELEVATION)
 }
 
 /// The largest face size of the reduced copy of a raster layer at first.
@@ -7283,6 +7282,18 @@ mod tests {
 
     use super::*;
     use math::lonlat_to_dir;
+
+    #[test]
+    fn a_new_height_layer_starts_at_the_start_elevation_in_its_range() {
+        let start = |min, max| start_level(Elevation::new(min, max).unwrap());
+        let range = Elevation::default();
+        assert_eq!(start(range.min, range.max), range.level(START_ELEVATION));
+        assert_eq!(start(0.0, 3000.0), 0);
+        assert_eq!(start(200.0, 3000.0), 0);
+        assert_eq!(start(-1000.0, 1000.0), 0);
+        let deep = Elevation::new(-6000.0, -200.0).unwrap();
+        assert_eq!(start(deep.min, deep.max), deep.level(START_ELEVATION));
+    }
 
     #[test]
     fn the_teeth_of_a_trench_are_on_the_side_of_the_overriding_plate() {

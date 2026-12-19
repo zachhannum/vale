@@ -97,7 +97,20 @@ pub(crate) const RUNS: [f64; 8] = [1.0, 1.0, 1.0, 1.0, SQRT_2, SQRT_2, SQRT_2, S
 /// The level of sea level at the default elevation range.
 #[cfg(test)]
 pub(crate) fn sea() -> u16 {
-    Elevation::default().sea_level()
+    Elevation::default().level(0.0)
+}
+
+/// The lowest level that is not a way out for water. It is sea level in a
+/// range with sea, and 1 in a range with no sea, so that the cells at level 0
+/// are the ways out. In a range with no land, no cell is land.
+pub(crate) fn outlet_level(elevation: Elevation) -> u32 {
+    if !elevation.has_land() {
+        65536
+    } else if !elevation.has_sea() {
+        1
+    } else {
+        elevation.sea_level()
+    }
 }
 
 /// The equal-angle coordinate at the center of cell `i` of `m`. The cell can
@@ -337,11 +350,14 @@ pub(crate) struct Drain {
 /// in the filled land. A way out is an ocean cell or the end of the grid.
 /// `inflow` gives water from outside the grid: a cell and a solid angle. A
 /// cell below the level `sea` is ocean.
-pub(crate) fn drain(grid: &impl Grid, levels: &[u16], inflow: &[(usize, f64)], sea: u16) -> Drain {
+pub(crate) fn drain(grid: &impl Grid, levels: &[u16], inflow: &[(usize, f64)], sea: u32) -> Drain {
     let count = levels.len();
-    let is_land = |i: usize| levels[i] >= sea;
+    let is_land = |i: usize| u32::from(levels[i]) >= sea;
     let mut receiver = vec![NONE; count];
-    let lands = levels.iter().filter(|&&level| level >= sea).count();
+    let lands = levels
+        .iter()
+        .filter(|&&level| u32::from(level) >= sea)
+        .count();
 
     // The heap gives the lowest cell first. Of two cells at one level, it
     // gives first the cell that came in first. Thus a flat drains to the
@@ -533,7 +549,8 @@ pub struct FlowMap {
 }
 
 impl FlowMap {
-    /// A world with no ocean or no land has no flow.
+    /// A world with no way out or no land has no flow. In a range with no
+    /// sea, the cells at level 0 are the ways out.
     pub fn new(heights: &CoarseHeights) -> FlowMap {
         FlowMap::with_lake_area(heights, LAKE_MIN_AREA)
     }
@@ -545,7 +562,7 @@ impl FlowMap {
             m: heights.m,
             solid: solid_angles(heights.m),
         };
-        let sea = heights.elevation.sea_level();
+        let sea = outlet_level(heights.elevation);
         let flow = drain(&grid, &heights.levels, &[], sea);
         let fill = fill_levels(&grid, &heights.levels, &flow, RIVER_MIN_AREA);
         let lakes = lake_levels(&grid, &heights.levels, &flow.filled, sea, lake_area);
@@ -982,11 +999,17 @@ impl Rivers {
         let level = |k: usize| f64::from(filled[cell(k)]);
         let area_of = |k: usize| f64::from(area[cell(k)]);
         // The level of the place after node `k`. Water that leaves the grid
-        // keeps the level of its node. An ocean is at sea level.
+        // keeps the level of its node. An ocean is at sea level, and a way out
+        // in a range with no sea is at level 0.
+        let ocean = if elevation.has_sea() {
+            f64::from(elevation.sea_level())
+        } else {
+            0.0
+        };
         let after = |k: usize| match self.down[k] as usize {
             down if down < count => level(down),
             _ if receiver[cell(k)] == OUT => level(k),
-            _ => f64::from(elevation.sea_level()),
+            _ => ocean,
         };
         // The slope at each node, over 2 nodes up and 2 nodes down.
         let plains: Vec<f64> = (0..count)
@@ -1809,7 +1832,7 @@ impl WindowFlow {
             &window,
             &heights.levels,
             &inflow,
-            heights.elevation.sea_level(),
+            outlet_level(heights.elevation),
         );
         let min_area = window.river_min_area();
         let fill = fill_levels(&window, &heights.levels, &flow, min_area);
@@ -2947,6 +2970,74 @@ pub(crate) mod tests {
             assert_eq!(channels.size(), 2 * m);
             assert!(!channels.has_rivers());
             assert!(channels.bytes() == ChannelMap::empty(2 * m).bytes());
+        }
+    }
+
+    #[test]
+    fn a_range_with_no_sea_drains_to_its_lowest_level() {
+        let m = 64;
+        for (min, max) in [(0.0, 3000.0), (200.0, 3000.0)] {
+            let range = Elevation::new(min, max).unwrap();
+            // Hills, with low ground at level 0 east of longitude 100.
+            let mut heights = CoarseHeights::from_fn(m, |d| {
+                let (lon, lat) = dir_to_lonlat(d);
+                range.level(if lon > 100.0 {
+                    min
+                } else {
+                    min + 1000.0 + 8.0 * (100.0 - lon).abs() + 5.0 * lat.abs()
+                })
+            });
+            heights.elevation = range;
+            let flow = FlowMap::new(&heights);
+            let rivers: Vec<_> = cells(m)
+                .filter(|&(f, x, y)| flow.is_river(f, x, y))
+                .collect();
+            assert!(!rivers.is_empty(), "{min}..{max}");
+            for &start in &rivers {
+                let path = path(&flow, start);
+                let (face, x, y) = path[path.len() - 1];
+                assert_eq!(heights.level(face, x, y), 0, "{min}..{max}");
+            }
+            assert!(channel_map(&heights, WORLD_KM).has_rivers());
+        }
+    }
+
+    #[test]
+    fn the_lines_of_a_plain_at_sea_level_fit_the_gpu_buffers() {
+        // A world of flat land at 0 m that drains to one hole of sea.
+        let m = FLOW_SIZE;
+        let range = Elevation::new(-1000.0, 3000.0).unwrap();
+        let hole = lonlat_to_dir(0.0, 0.0);
+        let mut heights = CoarseHeights::from_fn(m, |d| {
+            range.level(if angle(d, hole) < 0.05 { -800.0 } else { 0.0 })
+        });
+        heights.elevation = range;
+        let channels = channel_map(&heights, WORLD_KM);
+        let (lines, straight) = (
+            channels.lines().to_gpu(),
+            channels.straight_lines().to_gpu(),
+        );
+        let limit = 128 << 20;
+        let curves = 4 * (lines.curves.len() + straight.curves.len());
+        assert!(curves <= limit, "{curves}");
+        let index = 4 * (lines.index.len() + straight.index.len() + (1 << 21));
+        assert!(index <= limit, "{index}");
+    }
+
+    #[test]
+    fn a_range_with_no_land_has_no_rivers() {
+        let m = 32;
+        for (min, max) in [(-6000.0, 0.0), (-6000.0, -200.0)] {
+            let range = Elevation::new(min, max).unwrap();
+            let mut heights = CoarseHeights::from_fn(m, |d| {
+                range.level(max - 1500.0 - 1500.0 * (5.0 * d[0]).sin() * d[2])
+            });
+            heights.elevation = range;
+            let flow = FlowMap::new(&heights);
+            for (face, x, y) in cells(m) {
+                assert_eq!(flow.receiver(face, x, y), None);
+            }
+            assert!(!channel_map(&heights, WORLD_KM).has_rivers());
         }
     }
 

@@ -1203,10 +1203,12 @@ fn the_height_preset_sets_the_elevation_range() {
     assert!(texts.iter().any(|t| t == "0.18 m"), "{texts:?}");
     check_controls(&h, "the form of a height layer");
 
-    // A range that does not hold sea level is refused.
-    type_text(&mut h, raster_form::LOWEST, "50");
+    // A range with no sea is valid. An end under 1 m from 0 m is refused.
+    type_text(&mut h, raster_form::LOWEST, "0");
+    assert!(h.query_by_label(vale_app::ui::LOWEST_NEAR_ZERO).is_none());
+    type_text(&mut h, raster_form::LOWEST, "0.5");
     assert!(control(&h, raster_form::ADD).is_none());
-    assert!(h.query_by_label(vale_app::ui::LOWEST_TOO_HIGH).is_some());
+    assert!(h.query_by_label(vale_app::ui::LOWEST_NEAR_ZERO).is_some());
     type_text(&mut h, raster_form::LOWEST, "-31000");
     assert!(control(&h, raster_form::ADD).is_none());
     assert!(h.query_by_label(vale_app::ui::LOWEST_TOO_LOW).is_some());
@@ -25331,7 +25333,7 @@ fn the_range_page_of_a_height_layer_applies_keep_and_stretch() {
         // Keep elevations is first and on. The range of the layer changes
         // nothing.
         assert!(disabled(&h, APPLY), "{what}");
-        type_text(&mut h, LOWEST_FIELD, "50");
+        type_text(&mut h, LOWEST_FIELD, "0.5");
         assert!(disabled(&h, APPLY), "{what}");
 
         // Keep elevations: the peak stops at the new highest elevation.
@@ -26347,4 +26349,37 @@ fn the_export_forms_on_the_outer_screen_of_iphone_duo_keep_out_of_the_camera() {
         h.run_steps(3);
         check_duo_controls(&h, safe, Some(camera), &format!("{pose} export"));
     }
+}
+
+/// The steps of a crash: a layer of flat land at 0 m gets sea below it
+/// again, and the Lower brush makes a hole of sea that the whole world
+/// drains to.
+#[test]
+#[ignore = "gpu"]
+fn a_plain_at_sea_level_that_drains_to_one_hole_paints() {
+    let mut state = state();
+    state.globe.set_face_size(2048);
+    state.add_height();
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state, (1194.0, 834.0), 1.0, setup);
+    h.set_render_every_step(true);
+    h.run_steps(3);
+    let id = h.state().doc.project.rasters()[0].id;
+    let keep = vale_terrain::RangeMode::Keep;
+    for (min, max) in [(0.0, 3000.0), (-1000.0, 3000.0)] {
+        let range = vale_terrain::Elevation::new(min, max).unwrap();
+        h.state_mut().set_raster_range(id, range, keep).unwrap();
+        settle(&mut h);
+    }
+    h.state_mut().globe.tool = Tool::Brush;
+    h.state_mut().globe.brush.mode = Mode::Lower;
+    h.run_steps(2);
+    let c = h.state().globe.rect.center();
+    drag(&mut h, c - vec2(60.0, 0.0), c + vec2(60.0, 0.0), Some(1.0));
+    settle(&mut h);
+    h.state_mut().select(None);
+    settle(&mut h);
+    h.state_mut().select(Some(LayerRef::Raster(id)));
+    settle(&mut h);
+    assert!(h.state().globe.map.bands.sea().is_some());
 }

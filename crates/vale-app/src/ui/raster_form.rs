@@ -93,8 +93,7 @@ pub const PRESETS: [Preset; 5] = [
     },
 ];
 /// The index of the height preset. Its unit is fixed, because the sea, the
-/// rivers, and some brush modes need heights in meters, and its range must
-/// hold sea level.
+/// rivers, and some brush modes need heights in meters.
 pub const HEIGHT: usize = 0;
 /// The index of the preset with no unit.
 pub const CUSTOM: usize = 4;
@@ -362,7 +361,8 @@ impl RasterForm {
     }
 
     /// The value range of the layer. `None`: a text is not a number, the
-    /// range is empty, or the range of a height does not hold sea level.
+    /// range is empty, or the range of a height breaks the rule of
+    /// `Elevation::fault`.
     fn range(&self) -> Option<(f64, f64)> {
         let (min, max) = (number(&self.min)?, number(&self.max)?);
         if self.height() {

@@ -18,11 +18,11 @@ pub(crate) fn lake_levels(
     grid: &impl Grid,
     levels: &[u16],
     filled: &[u16],
-    sea: u16,
+    sea: u32,
     min_area: f64,
 ) -> Vec<u16> {
     let count = levels.len();
-    let raised = |i: usize| levels[i] >= sea && filled[i] > levels[i];
+    let raised = |i: usize| u32::from(levels[i]) >= sea && filled[i] > levels[i];
     let mut lakes = vec![0u16; count];
     let mut seen = vec![false; count];
     let mut group = Vec::new();
@@ -58,7 +58,7 @@ pub(crate) fn lake_levels(
     // A land cell beside a lake is at or above the level of that lake, or
     // the flood would have raised it or drained the lake through it.
     let mut shore = lakes.clone();
-    for i in (0..count).filter(|&i| lakes[i] == 0 && levels[i] >= sea) {
+    for i in (0..count).filter(|&i| lakes[i] == 0 && u32::from(levels[i]) >= sea) {
         let beside = grid.neighbors(i).into_iter().filter_map(|j| {
             let level = *lakes.get(j as usize)?;
             (level > 0).then_some(level)
@@ -248,7 +248,7 @@ mod tests {
             m,
             solid: solid_angles(m),
         };
-        let flow = drain(&grid, &heights.levels, &[], sea());
+        let flow = drain(&grid, &heights.levels, &[], sea().into());
         let raised: Vec<usize> = (0..heights.levels.len())
             .filter(|&i| flow.filled[i] > heights.levels[i])
             .collect();
@@ -266,7 +266,7 @@ mod tests {
         // Each half is below the limit, and the whole lake is above it.
         let limit = 0.75 * area(None);
         assert!(area(Some(face_a)) < limit && area(Some(face_b)) < limit);
-        let lakes = lake_levels(&grid, &heights.levels, &flow.filled, sea(), limit);
+        let lakes = lake_levels(&grid, &heights.levels, &flow.filled, sea().into(), limit);
         let rim = Elevation::default().level(800.0);
         for i in raised {
             assert_eq!(lakes[i], rim);

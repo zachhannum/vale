@@ -8,7 +8,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 use std::sync::Arc;
 
 use crate::abyssal::AbyssalPlan;
-use crate::bands::{Bands, SEA_LEVEL};
+use crate::bands::Bands;
 use crate::basin::BasinCut;
 use crate::channel::{
     ChannelCut, ChannelLines, ChannelShape, REFERENCE_AREA_KM2, SMALLEST_STEP, channel_size,
@@ -355,6 +355,13 @@ impl Inlet {
 /// effect at each relief setting.
 pub const NOISE_RELIEF_M: f64 = 2000.0;
 
+/// The level of 0 m in `elevation`, and the levels of `NOISE_RELIEF_M`, for
+/// the relief of the noise mode. The level of 0 m can be out of the range.
+pub(crate) fn noise_relief(elevation: Elevation) -> (f64, f64) {
+    let per_level = elevation.meters_per_level();
+    (-elevation.min / per_level, NOISE_RELIEF_M / per_level)
+}
+
 /// The most octaves of the noise mode.
 pub const NOISE_OCTAVES: u32 = 8;
 
@@ -572,18 +579,15 @@ pub enum RangeMode {
     Keep,
     /// The depths scale from the old lowest elevation to the new one, and
     /// the heights scale from the old highest elevation to the new one. The
-    /// coast stays at 0 m.
+    /// coast stays at 0 m. If a range does not hold sea level, the
+    /// elevations move with the whole range.
     Stretch,
 }
 
 /// The elevation `m` of the range `old` in the range `new` with
-/// `RangeMode::Stretch`. Both ranges hold 0 m.
+/// `RangeMode::Stretch`.
 fn stretch(old: Elevation, new: Elevation, m: f64) -> f64 {
-    if m < 0.0 {
-        m * new.min / old.min
-    } else {
-        m * new.max / old.max
-    }
+    crate::bands::stretched((old.min, old.max), (new.min, new.max), m)
 }
 
 /// One undo or redo step: the base level and the tiles that one stroke
@@ -1369,7 +1373,9 @@ impl Heightmap {
         let Some(saved) = &self.stroke else {
             return Vec::new();
         };
-        let sea = self.elevation().level(SEA_LEVEL);
+        let Ok(sea) = u16::try_from(self.elevation().sea_level()) else {
+            return Vec::new();
+        };
         let (t, n) = (self.tile, self.n as i64);
         let changed: Vec<usize> = {
             let mut list: Vec<usize> = saved.tiles.keys().copied().collect();
@@ -1726,7 +1732,7 @@ impl Heightmap {
         };
         let face_size = self.n;
         let elevation = self.elevation();
-        let sea = f64::from(elevation.level(SEA_LEVEL));
+        let sea = f64::from(elevation.sea_level());
         let channel_size = channels.as_ref().map_or(0.0, |c| c.size() as f64);
         let n = self.n as f64;
         let cut = ChannelCut {
@@ -1751,7 +1757,7 @@ impl Heightmap {
             Some(lines.lowered(bin, p, old, rate, &cut))
         };
         let octaves = mode_octaves(stamp.mode, stamp.scale, self.n);
-        let relief_span = f64::from(elevation.level(SEA_LEVEL + NOISE_RELIEF_M)) - sea;
+        let (relief_base, relief_span) = noise_relief(elevation);
         // The ridge height at a texel. The window comes first. With no
         // channel map, no river is near, so the ridge has its full height.
         let ridge = |x: usize, y: usize, fu: f64, fv: f64| {
@@ -1876,7 +1882,7 @@ impl Heightmap {
                             Mode::Noise => {
                                 let p = face_dir(face, fu, fv);
                                 let value = fractal(p, stamp, octaves);
-                                let height = ((old - sea) / relief_span).clamp(0.0, 1.0);
+                                let height = ((old - relief_base) / relief_span).clamp(0.0, 1.0);
                                 let relief = stamp.relief.clamp(0.0, 1.0);
                                 let gain = 1.0 - relief + relief * height;
                                 let size = if value > 0.0 {
@@ -1916,7 +1922,7 @@ impl Heightmap {
                                 new.round().max(old.min(sea))
                             }
                             Mode::Ridge => {
-                                if old <= sea {
+                                if old < sea {
                                     continue;
                                 }
                                 let Some(ridge) = ridge(x, y, fu, fv) else {
@@ -2953,6 +2959,7 @@ fn save_tile(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bands::{MIN_BAND, SEA_LEVEL};
     use crate::channel::{ChannelLines, channel_size};
     use crate::flow::tests::equator_valley;
     use crate::flow::{
@@ -4135,7 +4142,7 @@ mod tests {
         };
         let window = Window::centered(river, n, 1, 256);
         let heights = WindowHeights::new(&map, window);
-        let flow = drain(&window, &heights.levels, &[], sea());
+        let flow = drain(&window, &heights.levels, &[], sea().into());
         let main = main_river(&lines, river);
         let (mut starts, mut steps) = (0, 0);
         for i in 0..window.cells * window.cells {
@@ -4309,7 +4316,7 @@ mod tests {
         assert!(after != before);
         for (new, old) in after.iter().zip(&before) {
             assert!(new >= old);
-            assert!(*old > sea || new == old);
+            assert!(*old >= sea || new == old);
         }
     }
 
@@ -4359,7 +4366,7 @@ mod tests {
         let raised = face_levels(&raised);
         assert!(after != before);
         for ((new, old), raised) in after.iter().zip(&before).zip(&raised) {
-            assert_eq!(new, if *old > sea { raised } else { old });
+            assert_eq!(new, if *old >= sea { raised } else { old });
         }
     }
 
@@ -4652,7 +4659,7 @@ mod tests {
         for mode in modes {
             // The coastline mode changes only ground near sea level.
             let base = match mode {
-                Mode::Coastline => Elevation::default().sea_level(),
+                Mode::Coastline => Elevation::default().level(0.0),
                 _ => 20_000,
             };
             let mut map = Heightmap::with_tile_size(64, 16, base);
@@ -7433,7 +7440,7 @@ mod tests {
 
     #[test]
     fn a_raise_of_1000_m_on_a_narrow_range_raises_1000_m() {
-        let mut map = Heightmap::new(64, Elevation::default().sea_level());
+        let mut map = Heightmap::new(64, Elevation::default().level(0.0));
         assert!(map.set_range(narrow(), RangeMode::Keep).is_some());
         let range = map.elevation();
         assert_eq!(range, narrow());
@@ -7451,7 +7458,7 @@ mod tests {
     #[test]
     fn keep_keeps_the_meters_and_clamps_to_the_ends() {
         let old = Elevation::default();
-        let mut map = Heightmap::with_tile_size(64, 32, old.sea_level());
+        let mut map = Heightmap::with_tile_size(64, 32, old.level(0.0));
         let meters = [-5000.0, -2999.0, -1234.5, 0.3, 2500.0, 5900.0];
         for (x, &m) in meters.iter().enumerate() {
             map.set(0, 3 * x, 5, old.level(m));
@@ -7516,7 +7523,7 @@ mod tests {
             assert!((got - m).abs() < half + 0.1, "{m}: {got}");
         }
         // Land stays land, and sea stays sea.
-        for level in [old.sea_level() - 1, old.sea_level(), old.sea_level() + 1] {
+        for level in [old.level(0.0) - 1, old.level(0.0), old.level(0.0) + 1] {
             let m = old.meters(level);
             let n = stretch(old, new, m);
             assert_eq!(m < 0.0, n < 0.0, "{m}");
@@ -7524,12 +7531,81 @@ mod tests {
         assert_eq!(
             map.set_range(
                 Elevation {
-                    min: 0.0,
-                    max: 100.0
+                    min: 3000.0,
+                    max: 200.0
                 },
                 RangeMode::Keep
             ),
             None
         );
+    }
+
+    #[test]
+    fn stretch_maps_linearly_when_a_range_has_no_sea() {
+        let range = |min, max| Elevation::new(min, max).unwrap();
+        let default = Elevation::default();
+        for (old, new) in [
+            (default, range(0.0, 3000.0)),
+            (range(0.0, 3000.0), default),
+            (range(-6000.0, 0.0), range(-3000.0, 3000.0)),
+            (default, range(200.0, 3000.0)),
+            (range(200.0, 3000.0), range(-6000.0, -200.0)),
+        ] {
+            let at = |m: f64| stretch(old, new, m);
+            assert_eq!((at(old.min), at(old.max)), (new.min, new.max));
+            let steps: Vec<f64> = (0..=100)
+                .map(|i| at(old.min + f64::from(i) / 100.0 * (old.max - old.min)))
+                .collect();
+            assert!(steps.iter().all(|m| m.is_finite()));
+            assert!(steps.is_sorted(), "{old:?} {new:?}");
+            // Each stop moves with the terrain, so each place keeps its color.
+            let bands = Bands::default().with_range_kept(old.min, old.max).unwrap();
+            let moved = bands.with_range_stretched(new.min, new.max).unwrap();
+            let values = |b: &Bands| b.stops().iter().map(|s| s.value).collect::<Vec<_>>();
+            let expected: Vec<f64> = values(&bands).iter().map(|&m| at(m)).collect();
+            let got = values(&moved);
+            for m in got {
+                let near = expected.iter().any(|e| (e - m).abs() < MIN_BAND);
+                assert!(near || m == SEA_LEVEL, "{old:?} {new:?}: {m}");
+            }
+        }
+    }
+
+    #[test]
+    fn noise_changes_a_range_with_no_sea_without_jumps() {
+        let center = lonlat_to_dir(10.0, 5.0);
+        for (min, max) in [(2000.0, 5000.0), (-6000.0, -200.0)] {
+            let mut map = Heightmap::new(64, 0);
+            let range = Elevation::new(min, max).unwrap();
+            assert!(map.set_range(range, RangeMode::Keep).is_some());
+            let before = all_levels(&map);
+            assert!(before.iter().all(|&level| level == 0));
+            map.stamp(&Stamp {
+                strength: 300.0,
+                lower: 300.0,
+                relief: 0.5,
+                ..noise_stamp(center, 0.3)
+            });
+            let after = all_levels(&map);
+            assert!(after != before, "{min}..{max}");
+            let top = range.level(min + 400.0);
+            assert!(after.iter().all(|&level| level <= top), "{min}..{max}");
+        }
+    }
+
+    #[test]
+    fn ridge_raises_land_at_sea_level() {
+        let sea = Elevation::default().level(SEA_LEVEL);
+        let center = lonlat_to_dir(10.0, 5.0);
+        for (level, raised) in [(sea, true), (sea - 1, false)] {
+            let mut map = Heightmap::new(64, level);
+            map.set_channels(None);
+            let before = all_levels(&map);
+            map.stamp(&Stamp {
+                mode: Mode::Ridge,
+                ..raise(center, 0.2)
+            });
+            assert_eq!(all_levels(&map) != before, raised, "{level}");
+        }
     }
 }
