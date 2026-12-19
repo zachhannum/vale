@@ -214,7 +214,7 @@ The Android target is in `crates/vale-app/android`. It is a Gradle project. `bui
 
 CI builds an APK for each PR that changes the app and for each push to `main`. A comment on the PR links the APK of its newest commit. GitHub keeps the APK for 14 days. To download it, you must be signed in to GitHub.
 
-CI also builds the app for x86_64 and starts it in an Android emulator of a tablet with Android 15. The job fails if the app is not running 30 seconds after it starts. The artifact `android-emulator` holds the logcat and a screenshot. To build for x86_64 on your computer, add `-PvaleAbi=x86_64` to the Gradle command.
+CI also builds the app for x86_64 and starts it in an Android emulator of a tablet with Android 15. The job taps "New world…" and "Create world". It fails if the app stops, or if the middle of the screen does not show the globe. The artifact `android-emulator` holds the logcat and a screenshot of each step. The taps are for the Pixel Tablet in landscape. To build for x86_64 on your computer, add `-PvaleAbi=x86_64` to the Gradle command.
 
 The Vale key signs the APKs of CI, so each build installs over the one before it and keeps the projects. Do these steps one time to make the key:
 

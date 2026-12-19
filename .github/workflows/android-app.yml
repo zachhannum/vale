@@ -122,7 +122,7 @@ jobs:
           fi
 
   # The runner has KVM, so the x86_64 emulator runs at full speed. The job
-  # keeps the logcat and a screenshot as the artifact `android-emulator`.
+  # keeps the logcat and the screenshots as the artifact `android-emulator`.
   emulator:
     name: Start the app in an emulator
     runs-on: ubuntu-24.04
@@ -182,7 +182,7 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
       - name: Start the app
-        run: scripts/ci/android-emulator.sh crates/vale-app/android/app/build/outputs/apk/release/app-release.apk target/emulator 30
+        run: scripts/ci/android-emulator.sh crates/vale-app/android/app/build/outputs/apk/release/app-release.apk target/emulator
 
       - name: Keep the log and the screenshot
         if: always()
