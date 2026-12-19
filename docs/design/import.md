@@ -34,7 +34,7 @@ The fit maps the greys of the image to elevations, as a Levels tool does:
 
 The fit is a straight line on each side of sea level: from Black to the sea level grey, and from the sea level grey to White. The elevations always stay inside the range of the layer.
 
-The first guess comes from the histogram. If the darkest grey is a tall spike, which is a flat ocean, that grey is Black and sea level at 0 m, and White is 6,000 m. Else Black is -6,000 m, mid grey is sea level, and White is 6,000 m.
+The first guess comes from the histogram. If the darkest grey is a tall spike, which is a flat ocean, that grey is Black and sea level at 0 m, and White is the highest elevation of the range. Else Black is the lowest elevation of the range, mid grey is sea level, and White is the highest elevation. In the fit, an elevation of Black or White at an end of the range follows that end when Lowest or Highest changes.
 
 While the fit is open, the tiles keep the greys of the image, and the shader of the globe applies the fit. The globe shows the result with the hillshade of the layer and the default ramp of a height layer, stretched to the range of the fit, and you can turn and zoom it. After "Done", a layer that had a heightmap keeps its own stops, moved to the new range. A cancel puts back its stops. You cannot paint, undo, or redo. "Done" writes the mapped levels and the range into the layer, and the layer is selected. The import, the fit, and the range are one undo step, unless the replaced tiles are larger than the undo limit. A cancel leaves the undo and redo steps as they are. A save that closes the world cancels the fit.
 
