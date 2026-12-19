@@ -10,4 +10,5 @@ abi="${VALE_ANDROID_ABI:-arm64-v8a}"
 export VALE_ANDROID_ABI="$abi"
 export CMAKE_TOOLCHAIN_FILE="$here/toolchain.cmake"
 cd "$root"
-exec cargo ndk -t "$abi" -P 29 -o "$here/app/src/main/jniLibs" build --release -p vale-android
+# The library needs libc++_shared.so of the NDK. The flag puts it beside the library.
+exec cargo ndk -t "$abi" -P 29 --link-libcxx-shared -o "$here/app/src/main/jniLibs" build --release -p vale-android
