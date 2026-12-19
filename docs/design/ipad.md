@@ -8,6 +8,8 @@ The shell is egui on all platforms. The core crates have no UI dependency, so al
 
 On iPad, winit gives only 120 pen samples per second, with no hover and no tilt. Thus a UIKit gesture recognizer reads the pen below egui: the coalesced touches (240 samples per second), the tilt, and the hover. It does not take the touches from winit. The canvas reads the pen from the recognizer, egui handles the pen only on the panels, and fingers come through egui. While the pen is down, each other touch is a palm.
 
+egui-winit gives the egui pointer to the first touch on the screen. A palm can touch the screen before the pen, so on iPad the pen takes the pointer from a finger or a palm. Thus one pen tap on a button clicks it while a hand rests on the screen.
+
 A double tap or a squeeze of the Apple Pencil switches between the current tool and the last tool, and each brush mode counts as a tool. The app follows the Pencil setting of the system. With "Switch between current tool and eraser", the switch goes to the opposite mode where one exists, for example Raise and Lower, or Add and Subtract of the area cell.
 
 Each tool and each brush mode keeps its own settings. The pressure settings and the snap settings are shared. The app keeps the tool settings, the current tool, and the brush mode in `tools.txt`, in the folder of the app state, not in the project file. The snap targets of each layer are in the project file.
