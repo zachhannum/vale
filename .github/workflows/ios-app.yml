@@ -129,10 +129,10 @@ jobs:
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      # The release notes need the history and the tags.
+      # The notes of a release or a daily build need the history and the tags.
       - uses: actions/checkout@v4
         with:
-          fetch-depth: ${{ inputs.release != '' && '0' || '1' }}
+          fetch-depth: ${{ (inputs.release != '' || inputs.daily) && '0' || '1' }}
 
       - name: Find the Xcode project
         run: scripts/ci/ios-app.sh "${{ inputs.app }}" >> "$GITHUB_ENV"
@@ -270,8 +270,9 @@ jobs:
             --version "${{ steps.version.outputs.version }}" --build "${{ steps.version.outputs.build }}"
 
       # A release build goes to the external group, with the release notes as
-      # the "What to Test" text. A daily build goes to the daily group, but
-      # not while another build waits for Beta App Review or is in review.
+      # the "What to Test" text. A daily build goes to the daily group, with
+      # the changes since the last daily build that the testers have, but not
+      # while another build waits for Beta App Review or is in review.
       - name: Wait for Apple and set the "What to Test" text
         id: notes
         if: env.ASC_KEY_P8 != ''
@@ -284,7 +285,8 @@ jobs:
             scripts/testflight/testflight.py release-notes --tag "$RELEASE" > "$RUNNER_TEMP/notes.md"
             set -- --notes-file "$RUNNER_TEMP/notes.md" --external --group "$EXTERNAL_GROUP" --exclude-group "$DAILY_GROUP"
           elif [ "$DAILY" = true ]; then
-            set -- --daily --external --group "$DAILY_GROUP" --hold-during-review
+            scripts/ci/daily.py ios-notes --sha "$SHA" > "$RUNNER_TEMP/notes.md" || : > "$RUNNER_TEMP/notes.md"
+            set -- --daily --notes-file "$RUNNER_TEMP/notes.md" --external --group "$DAILY_GROUP" --hold-during-review
           fi
           scripts/testflight/testflight.py notes --bundle-id "${{ steps.app.outputs.bundle_id }}" \
             --sha "$SHA" "$@" \

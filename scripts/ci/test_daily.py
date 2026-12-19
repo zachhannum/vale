@@ -49,6 +49,19 @@ class Record(unittest.TestCase):
         save.assert_not_called()
 
 
+class IosNotes(unittest.TestCase):
+    def test_lists_the_changes_since_the_last_posted_build(self):
+        body = daily.render({"ios_posted": "old", "ios_posted_build": "2290"})
+        with (
+            mock.patch("daily.release_body", return_value=body),
+            mock.patch("daily.subjects", return_value=["Add a brush (#2)"]) as subjects,
+            mock.patch("sys.stdout") as out,
+        ):
+            daily.ios_notes(mock.Mock(sha="abc1234def"))
+        subjects.assert_called_once_with("old", "abc1234def")
+        out.write.assert_called_once_with("Changes since the last daily build:\n\n- Add a brush (#2)")
+
+
 class Android(unittest.TestCase):
     @mock.patch.dict("os.environ", {"GH_REPO": "o/vale"})
     def test_puts_the_apk_in_the_dailies_and_posts_it(self):
@@ -130,6 +143,11 @@ class Approved(unittest.TestCase):
             _build("2233", "BETA_APPROVED", "2026-12-17T19:00:00Z", daily.testflight.daily_text("056ed48")),
         )
         self.assertEqual(daily.approved(page, set()), [("2233", "056ed48"), ("2252", "c299429")])
+
+    def test_finds_the_commit_of_a_text_with_changes(self):
+        text = daily.testflight.daily_text("c299429", "Changes since the last daily build:\n\n- Fix commit abcdef0 (#5)")
+        page = _page(_build("2252", "BETA_APPROVED", "2026-12-18T16:00:00Z", text))
+        self.assertEqual(daily.approved(page, set()), [("2252", "c299429")])
 
     def test_skips_a_posted_build(self):
         page = _page(_build("2233", "BETA_APPROVED", "2026-12-17T19:00:00Z", daily.testflight.daily_text("056ed48")))
