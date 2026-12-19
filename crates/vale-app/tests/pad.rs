@@ -2261,7 +2261,12 @@ fn a_tap_on_a_selected_layer_makes_it_the_active_layer() {
 
 /// Writes a 16-bit greyscale PNG with a slope from west to east.
 fn heightmap_file(name: &str, width: u32, height: u32) -> std::path::PathBuf {
+    // Each call has a folder of its own, so a test does not read a file
+    // that another test writes.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/app/test-import");
+    let dir = dir.join(call.to_string());
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
     let level = |x: u32, _| image::Luma([(x * 65535 / width) as u16]);
@@ -27000,7 +27005,6 @@ fn the_eyedropper_arms_the_pick_and_a_tap_on_the_globe_sets_sea_level() {
         fit_tap(&mut h, PICK);
         assert!(h.state().height_fit.as_ref().unwrap().picking, "{what}");
         let at = globe_spot(&h);
-        assert!(!fit_card(&h).contains(at), "{what}");
         let dir = h.state().globe.unproject(at).unwrap();
         let grey = h.state().globe.raster_map(id).unwrap().sample(dir);
         assert_ne!(grey, fit_input(&h).sea, "{what}");
@@ -27068,13 +27072,16 @@ fn done_and_cancel_end_the_fit_of_a_layer_that_has_a_heightmap() {
         let map = h.state().globe.raster_map(id).unwrap();
         let level = Elevation::default().level(100.0);
         assert_eq!(map.get(0, 0, 0), level, "{what}");
-        // The close button is a cancel too.
-        let (mut h, _) = fit_pad(size);
-        tap(
-            &mut h,
-            &format!("Close {}", vale_app::ui::pad::height_fit::TITLE),
-        );
-        assert!(h.state().height_fit.is_none(), "{what}");
+        // The close button of the sheet is a cancel too.
+        if size == BOARDS[3] {
+            let (mut h, _) = fit_pad(size);
+            tap(
+                &mut h,
+                &format!("Close {}", vale_app::ui::pad::height_fit::TITLE),
+            );
+            assert!(h.state().height_fit.is_none(), "{what}");
+            assert!(!h.state().pad.dock().is_open(Panel::Fit), "{what}");
+        }
         // Done writes the levels of the fit.
         let (mut h, id) = fit_pad(size);
         let texels = raster_texels(&h, id);
@@ -27166,6 +27173,93 @@ fn the_fit_shows_at_once_with_the_progress_of_the_read() {
     h.run_steps(2);
     assert!(h.query_by_label(READING).is_none());
     assert!(control(&h, SEA).is_some());
+}
+
+#[test]
+fn the_fit_is_a_panel_that_hides_and_comes_back_with_the_fit_open() {
+    use vale_app::ui::pad::dock_ui::{SHOW_DOCK, move_name};
+    use vale_app::ui::pad::height_fit::{SEA, TITLE};
+    // On an iPad, a swipe on the header hides the dock, and the tab at the
+    // edge brings it back.
+    let (mut h, _) = fit_pad(BOARDS[0]);
+    assert!(h.state().pad.dock().shows(Panel::Fit));
+    assert!(panel(&h, Panel::Fit).is_some());
+    drag_header(&mut h, &move_name(TITLE), vec2(240.0, 10.0));
+    assert!(h.state().pad.docks.world.collapsed);
+    assert!(h.state().height_fit.is_some() && h.state().globe.fitting().is_some());
+    assert!(panel(&h, Panel::Fit).is_none());
+    // The globe turns while the panel is away.
+    let at = h.state().globe.rect.center();
+    let before = h.state().globe.view;
+    drag(&mut h, at, at + vec2(60.0, 0.0), None);
+    assert_ne!(h.state().globe.view.rot, before.rot);
+    tap(&mut h, SHOW_DOCK);
+    assert!(panel(&h, Panel::Fit).is_some());
+    assert!(control(&h, SEA).is_some());
+    // On a phone, the sheet goes down and comes up again.
+    let (mut h, _) = fit_pad(BOARDS[3]);
+    assert_eq!(h.state().pad.sheet_panel(), Some(Panel::Fit));
+    lower_sheet(&mut h);
+    assert!(h.state().height_fit.is_some());
+    assert!(control(&h, SEA).is_none());
+    sheet_up(&mut h);
+    assert_eq!(h.state().pad.sheet_panel(), Some(Panel::Fit));
+    fit_scroll_to(&mut h, SEA);
+    assert!(control(&h, SEA).is_some());
+    // The end of the fit takes the panel out of the dock.
+    h.state_mut().cancel_height_fit();
+    h.run_steps(3);
+    assert!(!h.state().pad.dock().is_open(Panel::Fit));
+    assert!(!h.state().pad.docks.text().contains("fit"));
+}
+
+#[test]
+fn the_panel_of_the_fit_hides_while_the_pick_is_armed() {
+    use vale_app::ui::pad::height_fit::{PICK, PICK_CANCEL};
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let (mut h, id) = fit_pad(size);
+        fit_tap(&mut h, PICK);
+        h.run_steps(30);
+        // The panel goes away, and the bar of the pick shows.
+        let shown = |h: &Pad| control(h, PICK).is_some();
+        assert!(!shown(&h), "{what}");
+        assert!(control(&h, PICK_CANCEL).is_some(), "{what}");
+        let at = globe_spot(&h);
+        let dir = h.state().globe.unproject(at).unwrap();
+        let grey = h.state().globe.raster_map(id).unwrap().sample(dir);
+        touch(&mut h, egui::TouchPhase::Start, at, None);
+        h.step();
+        touch(&mut h, egui::TouchPhase::End, at, None);
+        h.run_steps(30);
+        assert_eq!(fit_input(&h).sea, grey, "{what}");
+        // The panel comes back after the tap.
+        assert!(control(&h, PICK_CANCEL).is_none(), "{what}");
+        assert!(shown(&h), "{what}");
+        // Cancel ends the pick, and the panel comes back.
+        fit_tap(&mut h, PICK);
+        h.run_steps(30);
+        assert!(!shown(&h), "{what}");
+        tap(&mut h, PICK_CANCEL);
+        h.run_steps(30);
+        assert!(!h.state().height_fit.as_ref().unwrap().picking, "{what}");
+        assert!(shown(&h), "{what}");
+    }
+}
+
+#[test]
+fn the_fit_shows_the_elevations_of_the_image() {
+    use vale_app::ui::pad::height_fit::{EXTENT, extent_text};
+    let (mut h, _) = fit_pad(BOARDS[0]);
+    let text = |h: &Pad| extent_text(&h.state().height_fit.as_ref().unwrap().fit).unwrap();
+    assert!(text(&h).starts_with(EXTENT));
+    assert!(h.query_by_label(&text(&h)).is_some());
+    // The line follows the levels.
+    let before = text(&h);
+    h.state_mut().set_fit_white_m(1000.0);
+    h.run_steps(2);
+    assert_ne!(text(&h), before);
+    assert!(h.query_by_label(&text(&h)).is_some());
 }
 
 #[test]

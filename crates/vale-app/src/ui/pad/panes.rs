@@ -88,7 +88,18 @@ impl Docks {
             if dock.collapsed {
                 lines.push(format!("{key} collapsed"));
             }
-            for pane in dock.user_panes() {
+            // The panel of a fit is open only while the fit is.
+            for mut pane in dock.user_panes() {
+                if let Some(i) = pane.tabs.iter().position(|t| *t == Panel::Fit) {
+                    pane.tabs.remove(i);
+                    if pane.active > i {
+                        pane.active -= 1;
+                    }
+                    pane.active = pane.active.min(pane.tabs.len().saturating_sub(1));
+                }
+                if pane.tabs.is_empty() {
+                    continue;
+                }
                 let active = pane.active;
                 let names: Vec<&str> = pane.tabs.iter().map(|t| name(*t)).collect();
                 let height = pane.height.map_or("auto".to_owned(), |h| h.to_string());
@@ -98,8 +109,11 @@ impl Docks {
                     names.join(",")
                 ));
             }
-            if !dock.closed.is_empty() {
-                let names: Vec<&str> = dock.closed.iter().map(|t| name(*t)).collect();
+            let closed: Vec<Panel> = (dock.closed.iter().copied())
+                .filter(|t| *t != Panel::Fit)
+                .collect();
+            if !closed.is_empty() {
+                let names: Vec<&str> = closed.iter().map(|t| name(*t)).collect();
                 lines.push(format!("{key} closed {}", names.join(",")));
             }
         }

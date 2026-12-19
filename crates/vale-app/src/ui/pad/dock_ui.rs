@@ -115,7 +115,11 @@ impl DockHost for AppState {
     }
 
     fn close(&mut self, panel: Panel) {
-        self.pad.close(panel);
+        match panel {
+            // The close of the panel of a fit is a cancel.
+            Panel::Fit => super::height_fit::cancel(self),
+            _ => self.pad.close(panel),
+        }
     }
 
     fn placed(&mut self, panel: Panel, rect: Rect) {
@@ -183,7 +187,8 @@ pub fn show(
     rects: &Rects,
     footer: Footer<'_>,
 ) {
-    let away = eyedropper::active(ctx);
+    // The pick of sea level of a fit hides the dock and the sheet too.
+    let away = eyedropper::active(ctx) || super::height_fit::picking(state);
     state.pad.dock_ui.away = away;
     if rects.class != WidthClass::Compact {
         let screen = rects.screen;
@@ -196,10 +201,6 @@ pub fn show(
         if away && shown {
             eyedropper::hold(ctx);
         }
-        return;
-    }
-    // The card of the fit of a heightmap takes the place of the sheet.
-    if super::height_fit::shown(state) {
         return;
     }
     if !shell::begin(ctx, state) {

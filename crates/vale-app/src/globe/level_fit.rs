@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use vale_terrain::Elevation;
+use vale_terrain::{Bands, Elevation};
 
 /// The number of grey levels of an image.
 pub const GREYS: usize = 1 << 16;
@@ -113,6 +113,15 @@ impl LevelFit {
         (0..=u16::MAX).map(|grey| self.level(grey)).collect()
     }
 
+    /// The elevations of the darkest grey and of the brightest grey that
+    /// have pixels. `None` for an image with no pixel.
+    pub fn extent(&self) -> Option<(f64, f64)> {
+        let used = || self.histogram.iter().enumerate().filter(|(_, n)| **n > 0);
+        let (dark, _) = used().next()?;
+        let (bright, _) = used().next_back()?;
+        Some((self.elevation(dark as u16), self.elevation(bright as u16)))
+    }
+
     /// The fit for the globe shader.
     pub fn uniform(&self) -> FitUniform {
         let Elevation { min, max } = self.range;
@@ -131,6 +140,15 @@ impl LevelFit {
             ],
         ]
     }
+}
+
+/// The bands of the preview of a fit: the default bands of a height layer,
+/// stretched to `range`.
+pub fn preview_bands(range: Elevation) -> Bands {
+    let bands = Bands::default();
+    bands
+        .with_range_stretched(range.min, range.max)
+        .unwrap_or(bands)
 }
 
 /// The input that a fit starts with, inside `range`. An image with a flat
@@ -299,6 +317,33 @@ mod tests {
         assert_eq!(typed.within(land), input(0, 10, 20, 500.0, 3000.0));
         let sea = Elevation::new(-3000.0, -500.0).unwrap();
         assert_eq!(typed.within(sea), input(0, 10, 20, -2000.0, -500.0));
+    }
+
+    #[test]
+    fn the_extent_is_the_elevation_of_the_darkest_and_the_brightest_pixel() {
+        let mut f = fit(input(1000, 3000, 41000, -500.0, 4000.0));
+        f.histogram = histogram(&[2000, 22000, 30000, 2000]);
+        assert_eq!(f.extent(), Some((-250.0, 4000.0 * 27000.0 / 38000.0)));
+        // A grey outside the black and white points is flat.
+        f.histogram = histogram(&[0, 500, 60000]);
+        assert_eq!(f.extent(), Some((-500.0, 4000.0)));
+        // The extent follows the input and the range.
+        f.input = input(1000, 3000, 41000, -200.0, 1000.0);
+        assert_eq!(f.extent(), Some((-200.0, 1000.0)));
+        f.histogram = histogram(&[]);
+        assert_eq!(f.extent(), None);
+    }
+
+    #[test]
+    fn the_preview_bands_are_the_default_bands_in_the_range() {
+        let wide = Elevation::new(-6000.0, 6000.0).unwrap();
+        let low = Elevation::new(-3000.0, 2000.0).unwrap();
+        let stretched = Bands::default().with_range_stretched(-3000.0, 2000.0);
+        assert_eq!(Some(preview_bands(low)), stretched);
+        let bands = preview_bands(low);
+        assert_eq!((bands.min(), bands.max()), (-3000.0, 2000.0));
+        assert_eq!(bands.colors(), Bands::default().colors());
+        assert_eq!(preview_bands(wide), Bands::default());
     }
 
     #[test]

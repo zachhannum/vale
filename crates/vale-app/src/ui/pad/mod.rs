@@ -432,6 +432,9 @@ pub enum Panel {
     Labels,
     /// The open page of the atlas.
     Pages,
+    /// The fit of an imported heightmap. It is open while the fit is.
+    #[value(skip)]
+    Fit,
 }
 
 impl Panel {
@@ -446,6 +449,7 @@ impl Panel {
             Panel::Projection => "pad-projection",
             Panel::Labels => "pad-labels",
             Panel::Pages => "pad-pages",
+            Panel::Fit => "pad-fit",
         }
     }
 
@@ -877,10 +881,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     select::drop_focus(&ctx, state);
     state.pad.collections_rect = None;
     state.pad.collections_button = None;
+    height_fit::sync_panel(state);
     dock_ui::show(&ctx, state, &mut controls, &rects, &mut footer);
+    height_fit::pad(&ctx, state, &mut controls);
     super::new_feature::keep_in_view(&ctx, state, &rects);
-    // The card of the fit shows the note of the import.
-    height_fit::pad(&ctx, state, &mut controls, &rects);
     expire_notes(&ctx, state);
     let room = raster::CardRoom::pad(&rects);
     raster::band_card(&ctx, state, &mut controls, &room);
@@ -2328,6 +2332,7 @@ pub fn panel_name(state: &AppState, panel: Panel) -> &'static str {
         Panel::Projection => atlas::FRAME_TABS[1],
         Panel::Labels => atlas::FRAME_TABS[3],
         Panel::Pages => panels_menu::PAGES,
+        Panel::Fit => height_fit::TITLE,
     }
 }
 
@@ -2342,6 +2347,7 @@ pub fn panel_icon(panel: Panel) -> Icon {
         Panel::Projection => Icon::Projection,
         Panel::Labels => Icon::Tag,
         Panel::Pages => Icon::Pages,
+        Panel::Fit => Icon::Raster,
     }
 }
 
@@ -2428,6 +2434,9 @@ pub struct HeadParts {
 
 /// Finds the page that a panel shows, and closes a page that is gone.
 pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
+    if panel == Panel::Fit {
+        return height_fit::head(state);
+    }
     if state.pad.workspace == Workspace::Atlas
         && let Some(head) = atlas::head(state, panel)
     {

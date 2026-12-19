@@ -13,7 +13,7 @@ use vale_app::globe::view::GlobeView;
 use vale_app::globe::{Globe, Tool};
 use vale_app::headless;
 use vale_app::session::Session;
-use vale_app::ui::{Action, AppState, draw};
+use vale_app::ui::{Action, AppState, LayerRef, Layout, draw};
 use vale_import::raster;
 use vale_store::{RasterDisplay, RasterId};
 use vale_terrain::{Elevation, Equirect, FACES, Heightmap, TexelRect};
@@ -1176,7 +1176,8 @@ fn the_preview_of_the_fit_draws_the_picture_of_done() {
         black_m: -3000.0,
         white_m: 5000.0,
     });
-    h.state_mut().set_fit_range(-4000.0, 4000.0).unwrap();
+    // The preview has the default bands. The layer keeps its own, which
+    // are the default bands in the default range.
     h.state_mut().globe.preview.graticule = false;
     h.run_steps(4);
     assert!(h.state().globe.fitting().is_some());
@@ -1186,9 +1187,9 @@ fn the_preview_of_the_fit_draws_the_picture_of_done() {
     let done = canvas_image(&mut h);
     assert_eq!(preview.dimensions(), done.dimensions());
     // The window of the fit covers the top left of the preview.
-    let top = preview.height() / 2;
+    let (top, left) = (preview.height() * 6 / 10, preview.width() * 6 / 10);
     let diffs: Vec<u8> = (preview.enumerate_pixels().zip(done.pixels()))
-        .filter(|((_, y, _), _)| *y >= top)
+        .filter(|((x, y, _), _)| *y >= top || *x >= left)
         .map(|((_, _, a), b)| (a, b))
         .map(|(a, b)| (0..3).map(|i| a.0[i].abs_diff(b.0[i])).max().unwrap())
         .collect();
@@ -1205,4 +1206,180 @@ fn the_preview_of_the_fit_draws_the_picture_of_done() {
         .map(|p| p.0)
         .collect::<std::collections::HashSet<_>>();
     assert!(distinct.len() > 50, "{}", distinct.len());
+}
+
+/// A harness of the app with a project file. The app runs as with a
+/// window: the reads run on threads, and each frame takes a part.
+fn app_harness(state: AppState, size: (f32, f32)) -> Harness<'static, AppState> {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(size.0, size.1))
+        .with_pixels_per_point(1.0)
+        .build_ui_state(|ui, state: &mut AppState| draw(ui, state), state);
+    h.state_mut().headless = false;
+    h.run_steps(2);
+    h
+}
+
+/// Runs frames, with the save of the app after each, until `done`, for
+/// `LIMIT` at most. Returns `done`.
+fn run_until(h: &mut Harness<'static, AppState>, done: impl Fn(&AppState) -> bool) -> bool {
+    let start = Instant::now();
+    while !done(h.state()) {
+        if start.elapsed() > LIMIT {
+            return false;
+        }
+        h.step();
+        h.state_mut().save_tick(false, Instant::now());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    true
+}
+
+/// A tap of a finger on the pad control `name`.
+fn pad_tap(h: &mut Harness<'static, AppState>, name: &str) {
+    let controls = &h.state().pad.controls;
+    let rect = controls.iter().find(|c| c.name == name).map(|c| c.rect);
+    let pos = rect
+        .unwrap_or_else(|| panic!("no control `{name}`"))
+        .center();
+    for phase in [egui::TouchPhase::Start, egui::TouchPhase::End] {
+        h.event(egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(1),
+            phase,
+            pos,
+            force: None,
+        });
+        h.event(egui::Event::PointerMoved(pos));
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: phase == egui::TouchPhase::Start,
+            modifiers: egui::Modifiers::NONE,
+        });
+        if phase == egui::TouchPhase::End {
+            h.event(egui::Event::PointerGone);
+        }
+        h.step();
+    }
+    h.run_steps(2);
+}
+
+/// Next on the form of a new height layer, in a tall window so the button
+/// shows with no scroll.
+fn tap_next(h: &mut Harness<'static, AppState>) {
+    use vale_app::ui::raster_form::NEXT;
+    if h.state().layout == Layout::Pad {
+        pad_tap(h, NEXT);
+        return;
+    }
+    // The modal of the plain layout takes clicks after it fades in.
+    h.run_steps(10);
+    let pos = h.get_by_label(NEXT).rect().center();
+    button(h, pos, true);
+    h.step();
+    button(h, pos, false);
+    h.run_steps(3);
+}
+
+#[test]
+fn next_on_the_form_opens_the_fit_in_the_app() {
+    for layout in [Layout::Pad, Layout::Desktop, Layout::Plain] {
+        for painted in [false, true] {
+            let what = format!("{layout:?}, painted: {painted}");
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = file_state(&dir);
+            state.set_layout(layout);
+            if painted {
+                let id = state.add_height();
+                state
+                    .globe
+                    .map
+                    .set(0, 3, 3, Elevation::default().level(300.0));
+                state.select(Some(LayerRef::Raster(id)));
+            }
+            let mut h = app_harness(state, (1194.0, 1800.0));
+            h.state_mut().form_face_size = Some(FACE_SIZE);
+            h.state_mut().import_new_height = true;
+            let path = write_png(&format!("app-next-{painted}.png"), WIDTH, HEIGHT);
+            h.state_mut().run_action(Action::ImportHeightmap(path));
+            let read = |s: &AppState| s.raster_form.as_ref().is_some_and(|f| f.spec().is_some());
+            assert!(run_until(&mut h, read), "{what}: the form read the image");
+            h.run_steps(2);
+            assert!(h.state().raster_form.as_ref().unwrap().fits(), "{what}");
+            tap_next(&mut h);
+            assert!(h.state().raster_form.is_none(), "{what}");
+            let fit = |s: &AppState| s.height_fit.is_some();
+            assert!(run_until(&mut h, fit), "{what}: the fit opened");
+            let layer = h.state().height_fit.as_ref().unwrap().raster;
+            assert_eq!(h.state().globe.fitting(), Some(layer), "{what}");
+            assert_eq!(
+                h.state().doc.project.rasters().len(),
+                1 + usize::from(painted)
+            );
+            h.run_steps(2);
+            let done = vale_app::ui::pad::height_fit::DONE;
+            assert!(h.query_by_label(done).is_some(), "{what}");
+        }
+    }
+}
+
+#[test]
+fn next_is_off_while_another_fit_is_open() {
+    use vale_app::ui::raster_form::{self, FIT_OPEN, RasterForm};
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = file_state(&dir);
+    state.set_layout(Layout::Pad);
+    state.add_height();
+    state.run_action(Action::ImportHeightmap(write_png(
+        "open-fit.png",
+        WIDTH,
+        HEIGHT,
+    )));
+    assert!(state.height_fit.is_some());
+    let mut h = app_harness(state, (1194.0, 1800.0));
+    let state = h.state_mut();
+    state.form_face_size = Some(FACE_SIZE);
+    let mut form = RasterForm::open(state);
+    form.set_preset(raster_form::HEIGHT, state);
+    state.raster_form = Some(form);
+    let path = write_png("second-fit.png", WIDTH, HEIGHT);
+    h.state_mut().run_action(Action::RasterImage(path));
+    let read = |s: &AppState| s.raster_form.as_ref().is_some_and(|f| f.fits());
+    assert!(run_until(&mut h, read));
+    h.run_steps(3);
+    assert!(h.query_by_label(FIT_OPEN).is_some());
+    let form = h.state_mut().raster_form.take().unwrap();
+    assert!(h.state_mut().start_form_fit(form).is_err());
+}
+
+#[test]
+fn the_preview_has_the_default_bands_and_the_layer_keeps_its_own() {
+    use vale_app::globe::level_fit::preview_bands;
+    let mut state = state();
+    let id = state.add_height();
+    state.globe.map.bands.add(55.0).unwrap();
+    let own = state.globe.map.bands.clone();
+    for done in [false, true] {
+        let path = write_png(&format!("bands-{done}.png"), WIDTH, HEIGHT);
+        state.run_action(Action::ImportHeightmap(path));
+        let range = state.height_fit.as_ref().unwrap().fit.range;
+        assert_eq!(state.globe.map.bands, preview_bands(range));
+        // The preview follows the range.
+        state.set_fit_range(-3000.0, 2000.0).unwrap();
+        let range = Elevation::new(-3000.0, 2000.0).unwrap();
+        assert_eq!(state.globe.map.bands, preview_bands(range));
+        assert_ne!(state.globe.map.bands, own);
+        match done {
+            false => {
+                state.cancel_height_fit();
+                assert_eq!(state.globe.raster_map(id).unwrap().bands, own);
+            }
+            true => {
+                state.finish_height_fit().unwrap();
+                let kept = own.with_range_kept(-3000.0, 2000.0).unwrap();
+                assert_eq!(state.globe.raster_map(id).unwrap().bands, kept);
+            }
+        }
+    }
 }

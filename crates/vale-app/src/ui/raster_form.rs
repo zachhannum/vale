@@ -22,6 +22,8 @@ pub const TITLE: &str = "New raster layer";
 pub const ADD: &str = "Add";
 /// The button of a height layer from an image: it opens the fit.
 pub const NEXT: &str = "Next";
+/// The error of Next while another fit is open.
+pub const FIT_OPEN: &str = "Finish the open fit first.";
 /// The hint of a new collection with a name that is blank or taken.
 pub const COLLECTION_NAME_TAKEN: &str = "Give the new collection a name that no collection has.";
 pub const NAME: &str = "Raster name";
@@ -533,9 +535,12 @@ fn finish(state: &mut AppState, mut form: RasterForm, did: Did) -> Option<LayerR
 /// The error of the form, with the import that runs.
 fn form_note(form: &RasterForm, state: &AppState) -> Option<(Field, String)> {
     let busy = form.from_file && state.globe.importing();
+    // One fit is open at a time.
+    let fitting = form.fits() && (state.height_fit.is_some() || state.globe.fitting().is_some());
     let taken = !state.collection_choice_is_valid(form.collection.as_ref());
     form.fault()
         .or_else(|| busy.then(|| (Field::Add, "Wait for the import to end.".to_string())))
+        .or_else(|| fitting.then(|| (Field::Add, FIT_OPEN.to_string())))
         .or_else(|| taken.then(|| (Field::Collection, COLLECTION_NAME_TAKEN.to_string())))
 }
 

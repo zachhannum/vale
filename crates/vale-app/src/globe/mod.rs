@@ -4242,13 +4242,14 @@ impl Globe {
     }
 
     /// Shows the layer under fit with `uniform`, from `LevelFit::uniform`,
-    /// in the elevation range `range`. An invalid range keeps the range.
+    /// in the elevation range `range`, with the bands of
+    /// `level_fit::preview_bands`. An invalid range keeps the range.
     pub fn set_fit(&mut self, uniform: level_fit::FitUniform, range: Elevation) {
-        let Some((_, bands)) = &self.fitting else {
+        if self.fitting.is_none() {
             return;
-        };
-        if let Some(bands) = bands.with_range_kept(range.min, range.max) {
-            self.map.bands = bands;
+        }
+        if range.min.is_finite() && range.max.is_finite() && range.min < range.max {
+            self.map.bands = level_fit::preview_bands(range);
         }
         self.fit_uniform = Some(uniform);
     }

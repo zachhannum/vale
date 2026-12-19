@@ -1,16 +1,17 @@
-//! The card of the fit of an imported heightmap: the levels slider over the
-//! histogram of the image, the steppers of the black point, sea level, and
-//! the white point, the range of the layer, and Done and Cancel. The card
-//! is at the side of the globe, so the globe turns, zooms, and takes the
-//! tap of the eyedropper. On a compact screen, the card is at the bottom.
-//! The plain layout shows the same values in a window.
+//! The fit of an imported heightmap: the levels slider over the histogram
+//! of the image, the steppers of the black point, sea level, and the white
+//! point, the range of the layer, and Done and Cancel. In the iPad layout,
+//! the fit is a panel of the dock, or of the sheet on a compact screen. The
+//! desktop layout shows it in a card at the side of the globe, and the
+//! plain layout in a window.
 
 use eframe::egui::{self, Color32, Order, Rect, Sense, pos2, vec2};
 use vale_shell::pad::metrics::{self, Density};
 use vale_shell::pad::number::track_height;
 use vale_terrain::{Bands, ELEV_LIMIT, Elevation};
 
-use super::geometry::{GAP, MARGIN, ROW, Rects, TOUCH, WidthClass};
+use super::Panel;
+use super::geometry::{GAP, MARGIN, PAD, ROW, TOUCH};
 use super::icons::Icon;
 use super::number::{Knobs, Number};
 use super::theme;
@@ -32,20 +33,25 @@ pub const SEA_FIELD: &str = "Sea level grey";
 pub const WHITE_FIELD: &str = "White elevation";
 pub const LOWEST_FIELD: &str = "Lowest layer elevation";
 pub const HIGHEST_FIELD: &str = "Highest layer elevation";
+/// The start of the line of the elevations of the image.
+pub const EXTENT: &str = "Heightmap from";
 /// The eyedropper button of the sea level row.
 pub const PICK: &str = "Pick sea level";
 pub const DONE: &str = "Done";
 pub const CANCEL: &str = "Cancel";
 /// The text of the progress of the read of the image.
 pub const READING: &str = "Reading image…";
+/// The bar at the top of the screen while a tap on the globe picks sea
+/// level, and the name of its Cancel button.
+pub const PICK_HINT: &str = "Tap the globe at sea level.";
+pub const PICK_CANCEL: &str = "Cancel pick";
+const PICK_BAR: &str = "pad-fit-pick";
+const PICK_BAR_WIDTH: f32 = 340.0;
 
 /// The name of the card.
 const KEY: &str = "pad-fit-card";
-/// The width of the card beside the globe.
-const CARD_WIDTH: f32 = 360.0;
+/// The width of the card in the desktop layout.
 const DESK_WIDTH: f32 = 320.0;
-/// The most of the height of a compact screen that the card takes.
-const COMPACT_SHARE: f32 = 0.5;
 /// The space between the histogram and the track.
 const BAR_GAP: f32 = 4.0;
 /// The width of a column of the histogram.
@@ -128,15 +134,13 @@ pub fn ramp_color(fit: &LevelFit, bands: &Bands, grey: u16) -> Color32 {
     }
 }
 
-/// The bands of the layer of the fit, for the colors of the track.
-fn layer_bands(state: &AppState, range: Elevation) -> Bands {
-    let raster = (state.height_fit.as_ref().map(|f| f.raster))
-        .or_else(|| state.fit_pending())
-        .and_then(|id| state.doc.project.raster(id));
-    match raster {
-        Some(raster) => crate::session::bands_of(raster),
-        None => Bands::with_range(range.min, range.max, true).unwrap_or_default(),
-    }
+/// The text of the elevations of the darkest and the brightest pixel of
+/// the image with the fit. `None` for an image with no pixel.
+pub fn extent_text(fit: &LevelFit) -> Option<String> {
+    let (low, high) = fit.extent()?;
+    let span = fit.range.max - fit.range.min;
+    let text = |m: f64| crate::world::value_text(m, span, HEIGHT_UNIT);
+    Some(format!("{EXTENT} {} to {}", text(low), text(high)))
 }
 
 /// The range that the layer of the fit has, during the read of the image.
@@ -200,6 +204,21 @@ fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     }
     ui.add_space(8.0);
     levels(ui, state, controls, fit.as_ref(), range);
+    // The elevations of the image with the levels of this frame.
+    let now = state.height_fit.as_ref().map(|f| f.fit.clone());
+    if let Some(text) = now.as_ref().and_then(extent_text) {
+        ui.add_space(6.0);
+        let (rect, _) = widgets::row_rect_of(ui, NOTE);
+        let resp = ui.interact(rect, ui.id().with(EXTENT), Sense::hover());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
+        ui.painter().text(
+            rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            &text,
+            theme::body(),
+            theme::mute(),
+        );
+    }
     ui.add_space(8.0);
 
     let zero = 0.0f64.clamp(range.min, range.max);
@@ -327,7 +346,7 @@ fn levels(
         progress(ui, bars, track, state.globe.import_fraction());
         return;
     };
-    let bands = layer_bands(state, range);
+    let bands = crate::globe::level_fit::preview_bands(range);
     let input = fit.input;
     let knobs = [
         (BLACK, f64::from(input.black)),
@@ -528,68 +547,104 @@ fn card(
     rect
 }
 
-/// The place of the card in the iPad layout: beside the panels at the
-/// right of the globe, or at the bottom of a compact screen.
-fn pad_place(panels: &[Rect], rects: &Rects, height: f32) -> Rect {
-    let (screen, bands) = (rects.screen, rects.bands);
-    let left = screen.left() + bands.left + MARGIN;
-    if rects.class == WidthClass::Compact {
-        // Beside the rail, the card ends at the left of the rail.
-        let right = match rects.rail {
-            true => rects.tools.left() - super::geometry::ROW_GAP,
-            false => screen.right() - bands.right - MARGIN,
-        };
-        // Above the rows of the tools.
-        let bar = [rects.bar, rects.footer]
-            .into_iter()
-            .flatten()
-            .map(|r| r.top() - GAP);
-        let bottom = bar.fold(screen.bottom() - bands.bottom - MARGIN, f32::min);
-        let most = (screen.height() * COMPACT_SHARE).max(ROW);
-        let top = bottom - height.min(most);
-        return Rect::from_min_max(pos2(left, top), pos2(right, bottom));
-    }
-    let dock = rects.dock;
-    let mut right = dock.right();
-    for panel in panels {
-        let beside = panel.right() > dock.left() && panel.bottom() > dock.top();
-        if beside && panel.left() < right {
-            right = panel.left() - GAP;
-        }
-    }
-    if right - left < CARD_WIDTH {
-        // With no room beside the panels, the card covers them.
-        right = dock.right();
-    }
-    let width = CARD_WIDTH.min(right - left);
-    let (mut top, mut bottom) = (dock.top(), dock.bottom());
-    // The card keeps clear of the tools and of the card of the brush.
-    let column = Rect::from_x_y_ranges(right - width..=right, top..=bottom);
-    for cards in [Some(rects.tools), rects.brush].into_iter().flatten() {
-        if !cards.intersects(column) {
-            continue;
-        }
-        match cards.center().y < column.center().y {
-            true => top = top.max(cards.bottom() + GAP),
-            false => bottom = bottom.min(cards.top() - GAP),
-        }
-    }
-    let height = height.min((bottom - top).max(ROW));
-    Rect::from_min_size(pos2(right - width, top), vec2(width, height))
+/// The head of the panel of the fit in the dock: the title row, with Back
+/// to the form of the new layer, and the body.
+pub(super) fn head(state: &AppState) -> super::Head {
+    let back = state.fit_form.is_some().then_some(raster_form::TITLE);
+    super::PageParts::new(KEY, TITLE, back).head(
+        Panel::Fit,
+        |state| {
+            state.back_height_fit();
+            state.pad.fit = None;
+        },
+        |_, _, _| {},
+        body,
+    )
 }
 
-/// The card in the iPad layout.
-pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
-    state.pad.fit_card = None;
-    if !shown(state) {
-        state.pad.fit = None;
-        return;
+/// True while a tap on the globe picks the grey of sea level.
+pub fn picking(state: &AppState) -> bool {
+    state.height_fit.as_ref().is_some_and(|fit| fit.picking)
+}
+
+/// Opens the panel of the fit in the dock when a fit starts, and takes it
+/// out of the dock when the fit ends. A panel that a pane menu or "Close
+/// all" took out comes back while the fit is open.
+pub fn sync_panel(state: &mut AppState) {
+    let open = shown(state);
+    let dock = state.pad.dock_mut();
+    if open && !dock.is_open(Panel::Fit) {
+        dock.open_new(Panel::Fit);
+        state.pad.sheet.offset = 0.0;
+    } else if !open && dock.is_open(Panel::Fit) {
+        dock.close(Panel::Fit);
+        dock.closed.retain(|p| *p != Panel::Fit);
     }
-    let panels: Vec<Rect> = state.pad.panels.iter().map(|(_, r)| *r).collect();
-    let rect = card(ctx, state, controls, |height| {
-        pad_place(&panels, rects, height)
-    });
-    state.pad.fit_card = Some(rect);
+}
+
+/// The parts of the fit in the iPad layout outside the dock: the place of
+/// its panel, and the bar of the pick of sea level while the dock is away.
+pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls) {
+    let placed = state.pad.panels.iter().find(|(p, _)| *p == Panel::Fit);
+    state.pad.fit_card = placed.map(|(_, rect)| *rect);
+    if picking(state) && pick_bar(ctx, controls) {
+        state.set_fit_picking(false);
+    }
+}
+
+/// The bar at the top of the screen during the pick of sea level, with its
+/// Cancel button. Returns true if Cancel was tapped.
+fn pick_bar(ctx: &egui::Context, controls: &mut Controls) -> bool {
+    let screen = ctx.viewport_rect();
+    let bands = super::geometry::bands(ctx);
+    let width = PICK_BAR_WIDTH.min(screen.width() - 2.0 * MARGIN);
+    let bar = Rect::from_min_size(
+        pos2(screen.center().x - width / 2.0, screen.top() + bands.top),
+        vec2(width, ROW),
+    );
+    let mut cancel = false;
+    let radius = theme::CARD_RADIUS.into();
+    let backdrop = widgets::backdrop(ctx);
+    widgets::card(
+        ctx,
+        backdrop,
+        PICK_BAR,
+        bar,
+        Order::Foreground,
+        radius,
+        |ui| {
+            let rect = ui.max_rect();
+            ui.painter().text(
+                pos2(rect.left() + GAP, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                PICK_HINT,
+                theme::body(),
+                theme::text_color(),
+            );
+            let button = Rect::from_min_max(
+                pos2(rect.right() - PAD - 2.0 * TOUCH, rect.top() + PAD),
+                pos2(rect.right() - PAD, rect.bottom() - PAD),
+            );
+            let resp = widgets::hit(
+                ui,
+                controls,
+                button,
+                PICK_CANCEL,
+                Sense::click(),
+                true,
+                None,
+            );
+            cancel = resp.clicked();
+            ui.painter().text(
+                button.center(),
+                egui::Align2::CENTER_CENTER,
+                CANCEL,
+                theme::body(),
+                theme::accent(),
+            );
+        },
+    );
+    cancel
 }
 
 /// The card in the desktop layout, at the right of the free part of the
@@ -662,6 +717,9 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                 ui.add(meters(&mut max));
                 ui.end_row();
             });
+            if let Some(text) = state.height_fit.as_ref().and_then(|f| extent_text(&f.fit)) {
+                ui.label(text);
+            }
             ui.checkbox(&mut picking, PICK);
             if let Some(error) = draft.range_error.or(draft.error.as_deref()) {
                 ui.colored_label(ui.visuals().warn_fg_color, error);
