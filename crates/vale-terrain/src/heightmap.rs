@@ -1070,6 +1070,41 @@ impl Heightmap {
         Some(changed)
     }
 
+    /// Gives each level the level at its index in `table`, which has 65,536
+    /// entries. The base level and each tile with memory change. Inside a
+    /// stroke, the stroke saves the old tiles. Returns whether a level
+    /// changed.
+    pub fn map_levels(&mut self, table: &[u16]) -> bool {
+        assert_eq!(table.len(), 1 << 16, "a level table has 65,536 entries");
+        let mut changed = false;
+        let base = table[usize::from(self.base)];
+        if base != self.base {
+            self.base = base;
+            self.changed_all = true;
+            changed = true;
+        }
+        for index in 0..self.tiles.len() {
+            let tile = &self.tiles[index];
+            let Some(levels) = tile else {
+                continue;
+            };
+            if levels.iter().all(|&l| table[usize::from(l)] == l) {
+                continue;
+            }
+            save_tile(&mut self.stroke, &mut self.changed, index, tile);
+            let tile = self.tiles[index].as_mut().expect("the tile has memory");
+            for level in Arc::make_mut(tile).iter_mut() {
+                *level = table[usize::from(*level)];
+            }
+            changed = true;
+        }
+        if changed {
+            self.mark_all_dirty();
+            self.reset = true;
+        }
+        changed
+    }
+
     /// The texel index for an equal-angle coordinate.
     fn index(&self, s: f64) -> usize {
         texel_index(self.n, s)
@@ -4893,6 +4928,30 @@ mod tests {
         assert_eq!(changed(&map), [4, 95]);
         assert_eq!(map.tile(95).unwrap()[255], 7);
         assert_eq!(map.allocated().collect::<Vec<_>>(), [4, 95]);
+    }
+
+    #[test]
+    fn mapped_levels_in_a_stroke_are_one_undo_step_and_a_cancel_puts_them_back() {
+        let mut map = Heightmap::new(64, 100);
+        map.set(0, 5, 5, 200);
+        map.clear_changes();
+        let table: Vec<u16> = (0..=u16::MAX).map(|l| l.saturating_mul(2)).collect();
+
+        map.begin_stroke();
+        assert!(map.map_levels(&table));
+        assert_eq!((map.texel(0, 5, 5), map.texel(1, 0, 0)), (400, 200));
+        map.cancel_stroke();
+        assert_eq!((map.texel(0, 5, 5), map.texel(1, 0, 0)), (200, 100));
+        assert!(!map.can_undo());
+
+        map.begin_stroke();
+        map.map_levels(&table);
+        assert!(map.end_stroke());
+        assert!(map.undo());
+        assert_eq!((map.texel(0, 5, 5), map.texel(1, 0, 0)), (200, 100));
+        assert!(!map.can_undo());
+        assert!(map.redo());
+        assert_eq!((map.texel(0, 5, 5), map.texel(1, 0, 0)), (400, 200));
     }
 
     #[test]
