@@ -714,6 +714,8 @@ pub struct AppState {
     pub image_import: Option<ImageImport>,
     /// The collection of the layers of the next import.
     pub import_collection: Option<collection_choice::CollectionChoice>,
+    /// The next import of a heightmap opens the form of a new height layer.
+    pub import_new_height: bool,
     /// The collection of the image layer of `image_import`.
     image_collection: Option<collection_choice::CollectionChoice>,
     /// The map that the globe shows, or `None` for the checked collections
@@ -970,6 +972,7 @@ impl AppState {
             import_layer: None,
             image_import: None,
             import_collection: None,
+            import_new_height: false,
             image_collection: None,
             globe_map: None,
             checks_before: None,
@@ -5313,6 +5316,15 @@ impl AppState {
                 // A second import gets its refusal from the globe, and the
                 // first import keeps its layer.
                 let choice = self.import_collection.take();
+                if std::mem::take(&mut self.import_new_height) {
+                    // The form of a new height layer opens with the image.
+                    let mut form = raster_form::RasterForm::open(self);
+                    form.set_preset(raster_form::HEIGHT, self);
+                    form.collection = choice;
+                    self.raster_form = Some(form);
+                    self.run_action(Action::RasterImage(path));
+                    return;
+                }
                 if !self.globe.importing() {
                     let new = !self.doc.project.rasters().iter().any(is_height);
                     let id = self.select_height_in(choice.as_ref());

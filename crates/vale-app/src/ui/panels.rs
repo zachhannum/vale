@@ -407,6 +407,7 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.separator();
                 let import = egui::Button::new("Import heightmap…");
                 if ui.add_enabled(!state.globe.busy(), import).clicked() {
+                    state.import_new_height = false;
                     state.actions.push(Action::ImportHeightmapDialog);
                 }
                 let export = egui::Button::new(EXPORT_LAYER);
@@ -676,7 +677,7 @@ pub const LAYERS_MENU: &str = "Layers";
 /// The button that opens the form of a new raster layer.
 pub const ADD_RASTER: &str = "Add raster…";
 /// The button that adds an image layer from a file.
-pub const ADD_IMAGE: &str = "Add image…";
+pub const ADD_IMAGE: &str = "Add reference image…";
 /// The button that adds vector layers from a GeoJSON file.
 pub const ADD_GEOJSON: &str = "Add GeoJSON…";
 /// The field of the Layers menu with the name of the selected layer.

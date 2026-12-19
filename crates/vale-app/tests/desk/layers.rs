@@ -92,13 +92,13 @@ fn the_add_button_opens_the_menu_of_the_new_layers() {
         NEW_RASTER,
         NEW_IMAGE,
         NEW_GEOJSON,
+        NEW_HEIGHTMAP,
     ] {
         assert!(h.query_by_label(name).is_some(), "{name}");
     }
     let menu = h.state().pad.add_rect.expect("the menu");
     assert!(menu.left() >= left.right(), "beside the panel: {menu:?}");
     crate::screenshot::save(&mut h, "desk-add-menu");
-    // A world with no height layer imports one.
     assert!(h.query_by_label(NEW_HEIGHTMAP).is_some());
 
     let count = h.state().doc.project.layers().len();
@@ -243,6 +243,24 @@ fn a_color_row_of_the_page_of_a_layer_opens_the_color_picker() {
     h.run_steps(3);
     click(&mut h, FILL_COLOR);
     assert!(h.state().pad.color_page.open.is_some());
+}
+
+#[test]
+fn the_heightmap_row_opens_the_form_of_a_height_layer_with_the_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let grey = crate::images::solid(64, 32, [100, 100, 100]);
+    let png = crate::images::write_png(&dir.path().join("relief.png"), &grey);
+    let mut h = desk();
+    click(&mut h, ADD_LAYER);
+    click_label(&mut h, NEW_HEIGHTMAP);
+    let action = h.state_mut().actions.pop();
+    assert_eq!(action, Some(Action::ImportHeightmapDialog));
+    h.state_mut().run_action(Action::ImportHeightmap(png));
+    h.run_steps(2);
+    let form = h.state().raster_form.clone().expect("the form");
+    assert_eq!(form.preset, raster_form::HEIGHT);
+    assert!(form.probe().is_some());
+    crate::screenshot::save(&mut h, "desk-heightmap-form");
 }
 
 #[test]
