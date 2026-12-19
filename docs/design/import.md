@@ -29,7 +29,7 @@ While the fit is open, the tiles keep the levels of the image, and the shader of
 
 The labels of the menu name the kind of the layer: "Heightmap…" and "Reference image…". The UI calls an image layer a reference image, because you cannot paint on it.
 
-The form of a new raster layer that is not a height layer can take its levels from an image file. The form maps the darkest and the brightest level of the image to two values in the layer.
+The form of a new raster layer can take its levels from an image file, for each kind of raster layer. The form maps the darkest and the brightest level of the image to two values in the layer.
 
 ## Image layers
 
