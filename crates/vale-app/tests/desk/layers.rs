@@ -429,3 +429,38 @@ fn a_new_world_opens_the_layers_panel_with_its_empty_state() {
     let form = h.state().raster_form.as_ref().expect("no raster form");
     assert!(form.height());
 }
+
+/// The desktop layout with the fit of an imported heightmap open in a new
+/// height layer.
+fn fit_desk() -> (Desk, RasterId) {
+    let dir = tempfile::tempdir().unwrap();
+    let grey = crate::images::solid(64, 32, [100, 100, 100]);
+    let png = crate::images::write_png(&dir.path().join("relief.png"), &grey);
+    let mut h = desk();
+    h.state_mut().import_new_height = true;
+    h.state_mut().run_action(Action::ImportHeightmap(png));
+    h.run_steps(3);
+    let id = h.state().height_fit.as_ref().expect("the fit").raster;
+    (h, id)
+}
+
+#[test]
+fn the_fit_page_shows_the_slider_and_ends_with_done_or_cancel() {
+    use vale_app::ui::pad::height_fit::{BLACK, CANCEL, DONE, SEA, WHITE};
+    let (mut h, id) = fit_desk();
+    assert_eq!(h.state().pad.page, Some(Page::Fit));
+    for name in [BLACK, SEA, WHITE, DONE, CANCEL] {
+        assert!(control(&h, name).is_some(), "no {name}");
+    }
+    crate::screenshot::save(&mut h, "desk-fit");
+    click(&mut h, DONE);
+    assert!(h.state().height_fit.is_none());
+    assert_eq!(h.state().pad.page, None);
+    assert!(h.state().doc.project.raster(id).is_some());
+
+    // Cancel removes the layer that the import made.
+    let (mut h, id) = fit_desk();
+    click(&mut h, CANCEL);
+    assert!(h.state().height_fit.is_none());
+    assert!(h.state().doc.project.raster(id).is_none());
+}

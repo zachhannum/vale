@@ -316,6 +316,10 @@ pub struct Args {
     /// layer. A world with no height layer gets one.
     #[arg(long, value_name = "FILE")]
     pub import_heightmap: Option<PathBuf>,
+    /// Headless: leave the fit of `--import-heightmap` open, with its first
+    /// guess.
+    #[arg(long, requires = "import_heightmap")]
+    pub fit: bool,
     /// Add the blocks of color of this legend image to the color ramps,
     /// and give the selected raster layer one band for each block.
     #[arg(long, value_name = "FILE")]
@@ -886,6 +890,17 @@ fn apply_heightmap(args: &Args, state: &mut AppState, wait: bool) -> anyhow::Res
     };
     if !wait {
         state.actions.push(Action::ImportHeightmap(path.clone()));
+        return Ok(());
+    }
+    if args.fit {
+        state.run_action(Action::ImportHeightmap(path.clone()));
+        if state.height_fit.is_none() {
+            bail!(
+                "the import of {} opened no fit: {}",
+                path.display(),
+                state.status
+            );
+        }
         return Ok(());
     }
     state.import_note = None;

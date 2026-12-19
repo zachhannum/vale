@@ -55,6 +55,7 @@ pub mod frame_break;
 pub mod furniture;
 pub mod geometry;
 pub mod grid_labels;
+pub mod height_fit;
 pub mod height_range;
 pub mod label_text;
 pub mod labels;
@@ -486,6 +487,8 @@ pub enum Page {
     Blend,
     /// The elevation range of a height layer.
     Range,
+    /// The fit of an imported heightmap, while it is open.
+    Fit,
     /// The field with this index.
     Field(usize),
     NewField,
@@ -534,6 +537,8 @@ pub struct PadState {
     pub dock_ui: dock_ui::DockUi<Panel>,
     /// The edit of the elevation range of a height layer.
     pub range: Option<height_range::RangeEdit>,
+    /// The fields of the page of the fit of a heightmap.
+    pub fit: Option<height_fit::FitDraft>,
     /// The selection of the Atlas in the last frame.
     pub atlas_selection: Option<crate::ui::atlas::AtlasSelection>,
     /// The tab of the frame of the Atlas in the last frame.
@@ -2426,6 +2431,11 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
     {
         return head;
     }
+    // The panel of the layer under fit shows the fit until it ends.
+    if let Some(fit) = &state.height_fit {
+        state.pad.layer = Some(LayerRef::Raster(fit.raster));
+        state.pad.page = Some(Page::Fit);
+    }
     let shown = state.pad.layer.and_then(|layer| state.layer_of(layer));
     let name = shown.map(|layer| layer.name.clone());
     let field_count = shown.map_or(0, |layer| layer.fields.len());
@@ -2481,6 +2491,7 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
             ),
         ) => true,
         (Some(LayerRef::Image(_)), Some(Page::Blend)) => true,
+        (Some(LayerRef::Raster(_)), Some(Page::Fit)) => state.height_fit.is_some(),
         (
             Some(LayerRef::Vector(_)),
             Some(
@@ -2571,6 +2582,9 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         }
         (Panel::Layers, Some(LayerRef::Raster(_))) if page == Some(Page::Range) => {
             ("pad-range", height_range::RANGE, Some(name))
+        }
+        (Panel::Layers, Some(LayerRef::Raster(_))) if page == Some(Page::Fit) => {
+            ("pad-fit", height_fit::TITLE, Some(name))
         }
         (Panel::Layers, Some(LayerRef::Raster(_))) => (
             "pad-layer",
@@ -2790,6 +2804,8 @@ pub(super) fn panel_title(
     if back && page == Some(Page::Ramps) {
         let vector = matches!(layer, Some(LayerRef::Vector(_)));
         state.pad.page = Some(if vector { Page::Classify } else { Page::Stops });
+    } else if back && page == Some(Page::Fit) {
+        height_fit::cancel(state);
     } else if back && matches!(page, Some(Page::RampLabels(_))) {
         state.pad.page = Some(Page::Ramps);
     } else if back && page == Some(Page::RampEditor) {
@@ -2926,6 +2942,7 @@ pub(super) fn panel_body(
             Some(Page::Rivers) => raster::rivers_body(ui, state, controls, id),
             Some(Page::Blend) => raster::blend_body(ui, state, controls, id),
             Some(Page::Range) => height_range::body(ui, state, controls, id),
+            Some(Page::Fit) => height_fit::body(ui, state, controls),
             _ => raster_body(ui, state, controls, id),
         },
         (Panel::Layers, Some(LayerRef::Image(id))) => match page {
@@ -4766,7 +4783,7 @@ pub const NOTE_TIME: f64 = 6.0;
 /// for the raster layer `layer` of the panel. A note with no warning goes
 /// away after `NOTE_TIME`. `expire_notes` removes a note after its panel
 /// closes.
-fn note_text(
+pub(super) fn note_text(
     ui: &mut egui::Ui,
     progress: Option<String>,
     note: &mut Option<Note>,

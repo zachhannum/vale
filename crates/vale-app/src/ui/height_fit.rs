@@ -104,6 +104,14 @@ impl AppState {
             new_layer,
         });
         self.push_fit();
+        // The panel of the layer shows the fit.
+        match self.layout {
+            super::Layout::Pad => self.pad.open(super::pad::Panel::Layers),
+            super::Layout::Desktop => {
+                super::desk::docks::open(self, super::desk::docks::PanelId::Layers);
+            }
+            super::Layout::Plain => {}
+        }
     }
 
     /// Gives the globe the fit, for the preview.

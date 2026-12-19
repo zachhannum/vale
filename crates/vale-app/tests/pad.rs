@@ -26735,3 +26735,200 @@ fn a_new_world_opens_the_layers_panel_with_its_empty_state() {
         assert!(form.height(), "{size:?}");
     }
 }
+
+/// A world with a painted Height layer of a small heightmap, and the fit
+/// of an imported slope from black in the west to white in the east.
+fn fit_pad(size: (f32, f32)) -> (Pad, RasterId) {
+    let path = heightmap_file("pad-fit.png", 256, 128);
+    let mut h = empty_pad(size);
+    h.state_mut().globe.set_face_size(64);
+    h.state_mut().add_height();
+    let level = Elevation::default().level(100.0);
+    h.state_mut().globe.map.set(0, 0, 0, level);
+    h.run_steps(2);
+    h.state_mut().run_action(Action::ImportHeightmap(path));
+    h.run_steps(3);
+    let id = h.state().height_fit.as_ref().expect("the fit").raster;
+    (h, id)
+}
+
+/// The input of the open fit.
+fn fit_input(h: &Pad) -> vale_app::globe::level_fit::FitInput {
+    h.state().height_fit.as_ref().expect("the fit").fit.input
+}
+
+/// A place on the globe to the left of the panels.
+fn globe_spot(h: &Pad) -> Pos2 {
+    let rect = h.state().globe.rect;
+    let mut at = rect.center();
+    for (_, panel) in &h.state().pad.panels {
+        if panel.contains(at) {
+            at.x = panel.left() - 80.0;
+        }
+    }
+    assert!(h.state().globe.unproject(at).is_some(), "{at:?}");
+    at
+}
+
+#[test]
+fn the_fit_page_shows_the_slider_with_its_three_handles() {
+    use vale_app::ui::pad::height_fit::{BLACK, BLACK_FIELD, SEA, SEA_FIELD, WHITE, WHITE_FIELD};
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let (mut h, _) = fit_pad(size);
+        assert_eq!(h.state().pad.page, Some(Page::Fit), "{what}");
+        assert!(h.state().pad.shows(Panel::Layers), "{what}");
+        sheet_up(&mut h);
+        let card = panel(&h, Panel::Layers).unwrap();
+        for name in [SEA, BLACK, WHITE, BLACK_FIELD, SEA_FIELD, WHITE_FIELD] {
+            scroll_to(&mut h, name);
+            let rect = control(&h, name).unwrap_or_else(|| panic!("{what}: no {name}"));
+            assert!(card.contains_rect(rect), "{what}: {name} is {rect:?}");
+            assert!(rect.height() >= 44.0, "{what}: {name} is {rect:?}");
+        }
+        check_controls(&h, &format!("{what} with the fit"));
+        screenshot::save(&mut h, &format!("pad-fit-{}", size.0));
+    }
+}
+
+#[test]
+fn a_drag_of_the_sea_handle_changes_the_preview_before_the_release() {
+    use vale_app::ui::pad::height_fit::SEA;
+    let (mut h, id) = fit_pad(BOARDS[0]);
+    let texels = raster_texels(&h, id);
+    let (uniform, sea) = (h.state().globe.fit_uniform(), fit_input(&h).sea);
+    let from = control(&h, SEA).unwrap().center();
+    touch(&mut h, egui::TouchPhase::Start, from, None);
+    h.step();
+    for i in 1..=4 {
+        let at = from + vec2(20.0 * i as f32, 0.0);
+        touch(&mut h, egui::TouchPhase::Move, at, None);
+        h.step();
+    }
+    assert!(fit_input(&h).sea > sea, "{sea}");
+    assert_ne!(h.state().globe.fit_uniform(), uniform);
+    touch(&mut h, egui::TouchPhase::End, from + vec2(80.0, 0.0), None);
+    h.run_steps(3);
+    assert_eq!(raster_texels(&h, id), texels);
+}
+
+#[test]
+fn a_typed_value_changes_the_fit() {
+    use vale_app::ui::pad::height_fit::{BLACK_FIELD, SEA_FIELD, WHITE_FIELD};
+    let (mut h, _) = fit_pad(BOARDS[0]);
+    let uniform = h.state().globe.fit_uniform();
+    type_text(&mut h, BLACK_FIELD, "-1000");
+    assert_eq!(fit_input(&h).black_m, -1000.0);
+    assert_ne!(h.state().globe.fit_uniform(), uniform);
+    type_text(&mut h, WHITE_FIELD, "4500");
+    assert_eq!(fit_input(&h).white_m, 4500.0);
+    type_text(&mut h, SEA_FIELD, "25");
+    assert_eq!(fit_input(&h).sea, 16384);
+}
+
+#[test]
+fn the_layer_fields_set_the_range_and_show_an_error() {
+    use vale_app::ui::pad::height_fit::{DONE, HIGHEST_FIELD, LOWEST_FIELD};
+    let (mut h, _) = fit_pad(BOARDS[0]);
+    scroll_to(&mut h, LOWEST_FIELD);
+    type_text(&mut h, LOWEST_FIELD, "-2000");
+    type_text(&mut h, HIGHEST_FIELD, "3000");
+    let range = h.state().height_fit.as_ref().unwrap().fit.range;
+    assert_eq!((range.min, range.max), (-2000.0, 3000.0));
+    type_text(&mut h, HIGHEST_FIELD, "-3000");
+    let text = vale_app::ui::HIGHEST_NOT_ABOVE;
+    assert!(h.query_by_label_contains(text).is_some());
+    let range = h.state().height_fit.as_ref().unwrap().fit.range;
+    assert_eq!((range.min, range.max), (-2000.0, 3000.0));
+    assert!(disabled(&h, DONE));
+}
+
+#[test]
+fn the_globe_turns_and_zooms_while_the_fit_is_open() {
+    let (mut h, id) = fit_pad(BOARDS[0]);
+    let texels = raster_texels(&h, id);
+    let at = globe_spot(&h);
+    let before = h.state().globe.view;
+    drag(&mut h, at, at + vec2(60.0, 0.0), None);
+    let turned = h.state().globe.view;
+    assert_ne!(turned.rot, before.rot);
+    // Two fingers that move apart zoom.
+    let finger = |h: &mut Pad, id: u64, phase: egui::TouchPhase, pos: Pos2| {
+        h.event(egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(id),
+            phase,
+            pos,
+            force: None,
+        });
+    };
+    let (a, b) = (at - vec2(40.0, 0.0), at + vec2(40.0, 0.0));
+    let (a2, b2) = (a - vec2(40.0, 0.0), b + vec2(40.0, 0.0));
+    finger(&mut h, 1, egui::TouchPhase::Start, a);
+    finger(&mut h, 2, egui::TouchPhase::Start, b);
+    h.step();
+    finger(&mut h, 1, egui::TouchPhase::Move, a2);
+    finger(&mut h, 2, egui::TouchPhase::Move, b2);
+    h.step();
+    finger(&mut h, 1, egui::TouchPhase::End, a2);
+    finger(&mut h, 2, egui::TouchPhase::End, b2);
+    h.run_steps(3);
+    assert!(
+        h.state().globe.view.zoom > turned.zoom * 1.5,
+        "a pinch zooms"
+    );
+    assert_eq!(raster_texels(&h, id), texels);
+    assert!(h.state().height_fit.is_some());
+}
+
+#[test]
+fn a_tap_with_the_pick_on_makes_the_grey_under_it_sea_level() {
+    use vale_app::ui::pad::height_fit::PICK;
+    let (mut h, id) = fit_pad(BOARDS[0]);
+    scroll_to(&mut h, PICK);
+    tap(&mut h, PICK);
+    assert!(h.state().height_fit.as_ref().unwrap().picking);
+    let at = globe_spot(&h);
+    let dir = h.state().globe.unproject(at).unwrap();
+    let grey = h.state().globe.raster_map(id).unwrap().sample(dir);
+    assert_ne!(grey, fit_input(&h).sea);
+    touch(&mut h, egui::TouchPhase::Start, at, None);
+    h.step();
+    touch(&mut h, egui::TouchPhase::End, at, None);
+    h.run_steps(3);
+    assert_eq!(fit_input(&h).sea, grey);
+    assert!(!h.state().height_fit.as_ref().unwrap().picking);
+}
+
+#[test]
+fn done_and_cancel_end_the_fit_from_the_page() {
+    use vale_app::ui::pad::height_fit::{CANCEL, DONE};
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        // Cancel puts back the heightmap from before the import.
+        let (mut h, id) = fit_pad(size);
+        scroll_to(&mut h, CANCEL);
+        tap(&mut h, CANCEL);
+        assert!(h.state().height_fit.is_none(), "{what}");
+        assert_eq!(h.state().pad.page, None, "{what}");
+        let map = h.state().globe.raster_map(id).unwrap();
+        assert_eq!(
+            map.get(0, 0, 0),
+            Elevation::default().level(100.0),
+            "{what}"
+        );
+        // The back button is a cancel too.
+        let (mut h, _) = fit_pad(size);
+        tap(&mut h, "Back to Height");
+        assert!(h.state().height_fit.is_none(), "{what}");
+        // Done writes the levels of the fit.
+        let (mut h, id) = fit_pad(size);
+        let texels = raster_texels(&h, id);
+        type_text(&mut h, vale_app::ui::pad::height_fit::BLACK_FIELD, "0");
+        scroll_to(&mut h, DONE);
+        tap(&mut h, DONE);
+        assert!(h.state().height_fit.is_none(), "{what}");
+        assert_eq!(h.state().pad.page, None, "{what}");
+        assert_ne!(raster_texels(&h, id), texels, "{what}");
+    }
+}

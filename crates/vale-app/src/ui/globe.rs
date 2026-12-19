@@ -192,6 +192,56 @@ fn hover_input(globe: &mut Globe, events: &[(egui::Pos2, PenEvent)]) {
     }
 }
 
+/// Takes the events of the pen queue, in egui points, and `true` if the pen
+/// comes from a queue.
+fn pen_queue(ui: &egui::Ui, globe: &mut Globe) -> (Vec<(egui::Pos2, PenEvent)>, bool) {
+    // The queue gives view points. A zoom of the UI changes the egui points.
+    let zoom = ui.ctx().zoom_factor();
+    let queue = globe.pen.queue.as_ref().map(|queue| queue.take());
+    let from_queue = queue.is_some();
+    let queue: Vec<(egui::Pos2, PenEvent)> = queue
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| (egui::pos2(e.pos[0] / zoom, e.pos[1] / zoom), e))
+        .collect();
+    for (_, event) in &queue {
+        if event.phase == PenPhase::Down && event.touch != 0 {
+            globe.nav.add_pen(event.touch);
+        }
+    }
+    (queue, from_queue)
+}
+
+/// Reads the canvas while the fit of a heightmap is open. Nothing paints,
+/// and a drag and a pinch move the view. While the pick is on, a tap makes
+/// the grey under it the grey of sea level.
+fn fit_input(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    resp: &egui::Response,
+    state: &mut AppState,
+) -> Painting {
+    let globe = &mut state.globe;
+    let (queue, from_queue) = pen_queue(ui, globe);
+    hover_input(globe, &queue);
+    if globe.input.pen.take().is_some() || std::mem::take(&mut globe.input.mouse) {
+        release(globe);
+        globe.pen.stats.up();
+    }
+    globe.input.finger = None;
+    let tap = tap_input(ui, rect, resp, globe, &queue, from_queue);
+    // No brush ring shows.
+    globe.input.pos = None;
+    let picking = state.height_fit.as_ref().is_some_and(|fit| fit.picking);
+    if let Some(dir) = tap
+        .filter(|_| picking)
+        .and_then(|pos| state.globe.unproject(pos))
+    {
+        state.fit_pick(dir);
+    }
+    Painting::default()
+}
+
 /// Reads the pen and the mouse for the brush and the line tool. In the
 /// brush tool, a pen and the primary mouse button paint a raster layer that
 /// the brush can paint. In the line tool, they draw a line in the selected
@@ -207,20 +257,7 @@ fn brush_input(
     now: Instant,
     stepping: bool,
 ) -> Painting {
-    // The queue gives view points. A zoom of the UI changes the egui points.
-    let zoom = ui.ctx().zoom_factor();
-    let queue = globe.pen.queue.as_ref().map(|queue| queue.take());
-    let from_queue = queue.is_some();
-    let queue: Vec<(egui::Pos2, PenEvent)> = queue
-        .unwrap_or_default()
-        .into_iter()
-        .map(|e| (egui::pos2(e.pos[0] / zoom, e.pos[1] / zoom), e))
-        .collect();
-    for (_, event) in &queue {
-        if event.phase == PenPhase::Down && event.touch != 0 {
-            globe.nav.add_pen(event.touch);
-        }
-    }
+    let (queue, from_queue) = pen_queue(ui, globe);
     hover_input(globe, &queue);
     let brushing = globe.brushing() && globe.format.is_some();
     if !(brushing || globe.stroking() || globe.placing()) || globe.importing() || stepping {
@@ -409,6 +446,22 @@ fn measure_input(
     queue: &[(egui::Pos2, PenEvent)],
     from_queue: bool,
 ) {
+    if let Some(pos) = tap_input(ui, rect, resp, globe, queue, from_queue) {
+        globe.measure_tap(pos);
+    }
+}
+
+/// Reads a tap of a pen, a click, or a tap of one finger on the canvas, and
+/// returns its place. A drag is not a tap. The pointer shows while nothing
+/// is down.
+fn tap_input(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    resp: &egui::Response,
+    globe: &mut Globe,
+    queue: &[(egui::Pos2, PenEvent)],
+    from_queue: bool,
+) -> Option<egui::Pos2> {
     let mut tap = None;
     for (pos, event) in queue {
         let press = &mut globe.measure_press;
@@ -426,13 +479,11 @@ fn measure_input(
     let is_pen = |id, force| nav.is_pen(id, force);
     let press = &mut globe.measure_press;
     tap = press_input(ui, resp, press, on, is_pen, from_queue, touching).or(tap);
-    if let Some(pos) = tap {
-        globe.measure_tap(pos);
-    }
     let down = globe.measure_press.is_down() || globe.nav.touching();
     let down = down || ui.input(|i| i.pointer.any_down());
     let hover = globe.pen.hover.filter(|pos| on_canvas(ui, rect, *pos));
     globe.input.pos = resp.hover_pos().or(hover).filter(|_| !down);
+    tap
 }
 
 /// Reads the pen, the touches, and the mouse for the Select tool. A pen
@@ -2123,8 +2174,11 @@ pub(super) fn canvas_input(
     }
     state.refresh_vertex_handles();
     let stepping = state.stepping();
+    let painting = match state.height_fit.is_some() {
+        true => fit_input(ui, rect, &resp, state),
+        false => brush_input(ui, rect, &resp, &mut state.globe, now, stepping),
+    };
     let globe = &mut state.globe;
-    let painting = brush_input(ui, rect, &resp, globe, now, stepping);
     match globe.world_view {
         WorldView::Globe => globe.nav.update(ui, rect, &resp, &mut globe.view, painting),
         WorldView::Flat => {
