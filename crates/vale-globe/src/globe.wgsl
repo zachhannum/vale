@@ -232,7 +232,7 @@ fn lake_level(d: vec3<f32>) -> f32 {
 // channel texels of the window, and the size of that river from 0 to 255.
 // The third number is 1 if the window covers the direction, and 0 if not.
 // Each of the first two is a blend of the 4 texels around the place, as in
-// `stamp.wgsl` of `vale-terrain`.
+// `stamp/rivers.wgsl` of `vale-terrain`.
 fn window_river(d: vec3<f32>) -> vec3<f32> {
     if u.window.x < 0.5 {
         return vec3<f32>(0.0);
@@ -264,7 +264,7 @@ fn window_river(d: vec3<f32>) -> vec3<f32> {
 // The distance from a world direction to the nearest river of the channel
 // map in channel texels, and the size of that river from 0 to 255. The
 // distance is a blend of the 4 texels around the place, and the size is the
-// largest of the 4, as in `stamp.wgsl` of `vale-terrain`.
+// largest of the 4, as in `stamp/rivers.wgsl` of `vale-terrain`.
 fn map_river(d: vec3<f32>) -> vec2<f32> {
     let p = place(d);
     let f = p.at * u.flat.y - 0.5;

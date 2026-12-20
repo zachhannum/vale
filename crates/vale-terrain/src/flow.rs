@@ -508,7 +508,7 @@ pub(crate) fn fill_levels(
 
 /// The blend of the fill levels of the 4 cells around a place, as a whole
 /// number. `fill` has `m` by `m` cells in row order. `x` and `y` are in
-/// cells, and a cell center is at a whole number. `stamp.wgsl` has the same
+/// cells, and a cell center is at a whole number. `stamp/rivers.wgsl` has the same
 /// steps.
 fn fill_at(fill: &[u16], m: usize, x: f64, y: f64) -> f64 {
     let last = (m - 1) as f64;
@@ -1094,7 +1094,7 @@ const EMPTY: [u8; TEXEL] = [255, 0, 255, 0];
 /// The depth of the valley of a river at a place, from 0 to 1. `distance` is
 /// the distance to the river in channel texels. `flow` is the size of the
 /// river from 0 to 255. A large river has a wide and deep valley.
-/// `stamp.wgsl` has the same steps.
+/// `stamp/rivers.wgsl` has the same steps.
 pub fn valley_depth(distance: f64, flow: f64) -> f64 {
     if flow <= 0.0 {
         return 0.0;
@@ -1123,7 +1123,7 @@ pub const RIDGE_REACH: f64 = CHANNEL_REACH;
 
 /// The height of the ridge at a place with the 4 bytes of a channel texel,
 /// after a blend, from 0 to 1. The height grows with the distance to the
-/// nearest river. `stamp.wgsl` has the same steps.
+/// nearest river. `stamp/rivers.wgsl` has the same steps.
 fn ridge_height(texel: [f64; TEXEL]) -> f64 {
     texel[0] / 255.0
 }
@@ -1200,7 +1200,7 @@ fn draw_line(data: &mut [u8], size: usize, a: (f64, f64), b: (f64, f64), flow: u
 }
 
 /// The blend of 4 values around a place. `tx` and `ty` are the place from
-/// the first value to the others, from 0 to 1. `stamp.wgsl` has the same
+/// the first value to the others, from 0 to 1. `stamp/rivers.wgsl` has the same
 /// steps.
 fn blend(values: [f64; 4], tx: f64, ty: f64) -> f64 {
     let [a, b, c, d] = values;
@@ -1367,7 +1367,7 @@ impl ChannelMap {
     /// The depth of the deepest valley at a place, from 0 to 1. `u` and `v`
     /// are in channel texels, and a texel center is at a whole number. The
     /// bytes are a blend of the 4 texels around the place, so a small change
-    /// of the place gives a small change of the depth. `stamp.wgsl` has the
+    /// of the place gives a small change of the depth. `stamp/rivers.wgsl` has the
     /// same steps.
     pub fn valley(&self, face: usize, u: f64, v: f64) -> f64 {
         let (texels, tx, ty) = self.around(face, u, v);
@@ -1974,7 +1974,7 @@ impl ChannelWindow {
 
     /// The depth of the deepest valley at a place that `Window::covers`,
     /// from 0 to 1. `u` and `v` are in channel texels, and a texel center is
-    /// at a whole number. `stamp.wgsl` has the same steps.
+    /// at a whole number. `stamp/rivers.wgsl` has the same steps.
     pub fn valley(&self, u: f64, v: f64) -> Option<f64> {
         self.window.covers(u, v).then(|| deepest(self.around(u, v)))
     }

@@ -1,0 +1,311 @@
+//! The unit tests of the globe.
+
+use eframe::egui::Vec2;
+use vale_store::{Geometry, GeometryKind, Hillshade, LonLat};
+
+use super::*;
+use draw::{TOOTH_HEIGHT, toothed};
+use math::lonlat_to_dir;
+use paint::{light, point_scale};
+
+#[test]
+fn a_new_height_layer_starts_at_the_start_elevation_in_its_range() {
+    let start = |min, max| start_level(Elevation::new(min, max).unwrap());
+    let range = Elevation::default();
+    assert_eq!(start(range.min, range.max), range.level(START_ELEVATION));
+    assert_eq!(start(0.0, 3000.0), 0);
+    assert_eq!(start(200.0, 3000.0), 0);
+    assert_eq!(start(-1000.0, 1000.0), 0);
+    let deep = Elevation::new(-6000.0, -200.0).unwrap();
+    assert_eq!(start(deep.min, deep.max), deep.level(START_ELEVATION));
+}
+
+#[test]
+fn the_teeth_of_a_trench_are_on_the_side_of_the_overriding_plate() {
+    // A line to the right of the screen and then down, in short steps.
+    let mut line: Vec<Pos2> = (0..=50).map(|i| Pos2::new(2.0 * i as f32, 0.0)).collect();
+    line.extend((1..=50).map(|i| Pos2::new(100.0, 2.0 * i as f32)));
+    let left = toothed(&line, true);
+    assert_eq!(left.teeth.len(), 7);
+    let middle = |t: [Pos2; 3]| t[0].lerp(t[1], 0.5);
+    // The spacing is even around the corner.
+    assert_eq!(middle(left.teeth[0]), Pos2::new(14.0, 0.0));
+    assert_eq!(middle(left.teeth[4]), Pos2::new(100.0, 26.0));
+    // Left of a line to the right is up, and left of a line down is to
+    // the right of the screen.
+    assert_eq!(left.teeth[0][2], Pos2::new(14.0, -TOOTH_HEIGHT));
+    assert_eq!(left.teeth[4][2], Pos2::new(100.0 + TOOTH_HEIGHT, 26.0));
+    let right = toothed(&line, false);
+    assert_eq!(right.teeth[0][2], Pos2::new(14.0, TOOTH_HEIGHT));
+    assert_eq!(right.teeth[4][2], Pos2::new(100.0 - TOOTH_HEIGHT, 26.0));
+    // The outline is one path: it goes out to each tip and back, and no
+    // point of the line lies under the base of a tooth.
+    let outline = &left.outline;
+    assert_eq!(outline[0], line[0]);
+    assert_eq!(outline[outline.len() - 1], line[line.len() - 1]);
+    for tooth in &left.teeth {
+        let i = outline.iter().position(|&p| p == tooth[0]).unwrap();
+        assert_eq!(&outline[i..i + 3], &[tooth[0], tooth[2], tooth[1]]);
+    }
+    assert!(
+        outline
+            .iter()
+            .all(|p| line.contains(p) || left.teeth.iter().any(|t| t.contains(p)))
+    );
+    let base = |p: &Pos2| p.y == 0.0 && p.x > 8.5 && p.x < 19.5;
+    assert!(!outline.iter().any(base));
+}
+
+#[test]
+fn the_pieces_of_a_ridge_plan_are_small_parts_of_its_rectangles() {
+    let brush = BrushSettings::default();
+    let n = 8192;
+    let mut line = RidgeLine::new(brush.ridge_spec(0.1, 6371.0, 7), n, Elevation::default());
+    for i in 0..=30 {
+        line.push(lonlat_to_dir(f64::from(i), 0.0), 1.0);
+    }
+    let LineOp::Ridge(plan) = BrushLine::Ridge(line).plan(0).0 else {
+        unreachable!();
+    };
+    let texels = |r: TexelRect| (r.x1 - r.x0) * (r.y1 - r.y0);
+    let whole: usize = plan.rects.iter().flatten().map(|&r| texels(r)).sum();
+    assert!(whole > 4 * RIDGE_PIECE_TEXELS, "{whole}");
+    let pieces: Vec<_> = line_pieces(&*plan, |p| &mut p.line, true).collect();
+    assert!(pieces.len() > 4, "{}", pieces.len());
+    let mut parts: Vec<(usize, TexelRect)> = Vec::new();
+    for piece in &pieces {
+        let rects: Vec<_> = piece.rects.iter().enumerate().collect();
+        let rects: Vec<_> = rects.into_iter().filter(|(_, r)| r.is_some()).collect();
+        assert_eq!(rects.len(), 1);
+        let (face, rect) = (rects[0].0, rects[0].1.unwrap());
+        let whole = plan.rects[face].unwrap();
+        assert!(texels(rect) <= RIDGE_PIECE_TEXELS);
+        assert!(rect.x0 >= whole.x0 && rect.x1 <= whole.x1);
+        assert!(rect.y0 >= whole.y0 && rect.y1 <= whole.y1);
+        let overlaps = |(f, r): &(usize, TexelRect)| {
+            *f == face && r.x0 < rect.x1 && rect.x0 < r.x1 && r.y0 < rect.y1 && rect.y0 < r.y1
+        };
+        assert!(!parts.iter().any(overlaps));
+        parts.push((face, rect));
+    }
+}
+
+#[test]
+fn a_frame_scales_the_widths_by_the_page() {
+    let frame = |pixels_per_page_point| FramePlace {
+        center: [0.0; 2],
+        map_center: [0.0; 2],
+        units_to_pixels: 1.0,
+        rotation: 0.0,
+        points_per_radian: 1.0,
+        pixels_per_page_point,
+    };
+    assert_eq!(point_scale(2.0, None), 2.0);
+    assert_eq!(point_scale(2.0, Some(&frame(0.5))), 0.5);
+    assert_eq!(point_scale(2.0, Some(&frame(3.0))), 3.0);
+}
+use snap::LayerTargets;
+use snap::tests::{layer, pen};
+
+#[test]
+fn the_default_light_is_from_the_northwest_and_45_degrees_up() {
+    let [east, north, up, exaggeration] = light(&Hillshade::default());
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    assert!(near(east, -0.5), "{east}");
+    assert!(near(north, 0.5), "{north}");
+    assert!(near(up, std::f32::consts::FRAC_1_SQRT_2), "{up}");
+    assert_eq!(exaggeration, 1.0);
+}
+
+#[test]
+fn a_stroke_from_an_outline_with_reshape_on_shows_its_feature() {
+    let square = vec![vec![
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+        [0.0, 0.0],
+    ]];
+    let areas = layer(
+        9,
+        GeometryKind::Polygon,
+        vec![Geometry::Polygons(vec![square])],
+    );
+    let uuid = areas.features[0].uuid();
+    let built = Arc::new(LayerTargets::build(areas.id, &areas));
+    let mut globe = Globe {
+        rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0 / 0.45)),
+        view: GlobeView::centered(5.0, 0.0),
+        draw_layer: Some(LayerId(9)),
+        fillable: true,
+        tool: Tool::Polygon,
+        ..Globe::default()
+    };
+    globe.set_targets(Some(Arc::new(Targets::new(vec![built], Vec::new()))));
+    globe.snap.targets = snap::TargetSet::every(globe.vector_targets().unwrap());
+    let stroke = |globe: &mut Globe, lon: f64, lat: f64| {
+        globe.line_down();
+        globe.line_sample(Pos2::ZERO, Some(lonlat_to_dir(lon, lat)), 1.0);
+        let reshape = globe.reshape_preview();
+        globe.line_up();
+        globe.take_line();
+        reshape
+    };
+    assert_eq!(stroke(&mut globe, 5.0, 0.2), None);
+    globe.line.reshape = true;
+    assert_eq!(stroke(&mut globe, 5.0, 0.2), Some(uuid));
+    assert_eq!(stroke(&mut globe, 5.0, 5.0), None);
+}
+
+#[test]
+fn a_stroke_of_the_polygon_brush_shows_its_band_and_does_not_snap() {
+    let ours = layer(9, GeometryKind::Polygon, Vec::new());
+    let built = Arc::new(LayerTargets::build(ours.id, &ours));
+    let mut globe = Globe {
+        rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0 / 0.45)),
+        view: GlobeView::centered(5.0, 0.0),
+        draw_layer: Some(LayerId(9)),
+        fillable: true,
+        tool: Tool::PolygonBrush,
+        ..Globe::default()
+    };
+    globe.set_targets(Some(Arc::new(Targets::new(vec![built], Vec::new()))));
+    globe.line.brush_size = 10.0;
+    assert!(globe.sweeping() && globe.stroking());
+    globe.line_down();
+    globe.line_keys(true, false);
+    assert_eq!(globe.stroke_mode(), Some(PolygonMode::Add));
+    globe.line_sample(Pos2::new(10.0, 10.0), Some(lonlat_to_dir(5.0, 0.0)), 1.0);
+    globe.line_sample(Pos2::new(20.0, 10.0), Some(lonlat_to_dir(6.0, 0.0)), 0.5);
+    let band = globe.sweep_preview().expect("a band");
+    assert_eq!(
+        band,
+        vec![(Pos2::new(10.0, 10.0), 10.0), (Pos2::new(20.0, 10.0), 5.0)]
+    );
+    assert!(globe.snap_highlight().is_none());
+    globe.line_up();
+    let stroke = globe.take_line().expect("a stroke");
+    assert!(stroke.sweep);
+    assert_eq!(stroke.pressure, vec![1.0, 0.5]);
+    assert_eq!(stroke.mode, PolygonMode::Add);
+}
+
+#[test]
+fn a_subtract_stroke_of_the_polygon_brush_shows_no_band() {
+    let mut globe = Globe {
+        rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0 / 0.45)),
+        view: GlobeView::centered(5.0, 0.0),
+        draw_layer: Some(LayerId(9)),
+        fillable: true,
+        tool: Tool::PolygonBrush,
+        ..Globe::default()
+    };
+    for (option, band) in [(false, true), (true, false)] {
+        globe.line_down();
+        globe.line_keys(false, option);
+        globe.line_sample(Pos2::new(10.0, 10.0), Some(lonlat_to_dir(5.0, 0.0)), 1.0);
+        globe.line_sample(Pos2::new(20.0, 10.0), Some(lonlat_to_dir(6.0, 0.0)), 0.5);
+        assert_eq!(globe.sweep_preview().is_some(), band);
+        assert_eq!(globe.erase_stroke().is_some(), !band);
+        if let Some((dirs, pressure, _)) = globe.erase_stroke() {
+            assert_eq!((dirs.len(), pressure), (2, &[1.0, 0.5][..]));
+        }
+        globe.line_up();
+        assert!(globe.erase_stroke().is_none());
+    }
+}
+
+#[test]
+fn a_hover_shows_where_the_stroke_starts() {
+    let line = |id: u32, part: Vec<LonLat>| {
+        layer(id, GeometryKind::Line, vec![Geometry::Lines(vec![part])])
+    };
+    let ours = line(9, vec![[0.0, 0.0], [10.0, 0.0]]);
+    let other = line(1, vec![[0.0, 5.0], [5.0, 5.0], [10.0, 5.0]]);
+    let built = [&ours, &other].map(|l| Arc::new(LayerTargets::build(l.id, l)));
+    let mut globe = Globe {
+        rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0 / 0.45)),
+        view: GlobeView::centered(5.0, 0.0),
+        draw_layer: Some(LayerId(9)),
+        lineable: true,
+        tool: Tool::Line,
+        ..Globe::default()
+    };
+    globe.set_targets(Some(Arc::new(Targets::new(built.to_vec(), Vec::new()))));
+    globe.snap.targets = snap::TargetSet::every(globe.vector_targets().unwrap());
+    let at =
+        |globe: &Globe, lon: f64, lat: f64| globe.view.project(globe.rect, lonlat_to_dir(lon, lat));
+    let lit = |globe: &mut Globe, lon: f64, lat: f64| {
+        globe.input.pos = at(globe, lon, lat);
+        globe.snap_highlight().and_then(|h| h.point)
+    };
+    let near = |p: Option<V3>, lon: f64, lat: f64| {
+        p.is_some_and(|p| angle(p, lonlat_to_dir(lon, lat)) < 1e-9)
+    };
+    // Near the end of a line in the layer: the stroke extends it.
+    assert!(near(lit(&mut globe, 10.5, 0.5), 10.0, 0.0));
+    // Near a vertex of another layer: the start snaps to it.
+    assert!(near(lit(&mut globe, 5.3, 5.3), 5.0, 5.0));
+    // Far from each target.
+    assert_eq!(lit(&mut globe, 5.0, 20.0), None);
+    // With snapping off, only the end of a line shows.
+    globe.snap.on = false;
+    assert_eq!(lit(&mut globe, 5.3, 5.3), None);
+    assert!(near(lit(&mut globe, 10.5, 0.5), 10.0, 0.0));
+    // While the stroke starts at that end, the end shows.
+    globe.line_down();
+    globe.line_sample(Pos2::ZERO, Some(lonlat_to_dir(10.5, 0.5)), 1.0);
+    assert!(near(
+        globe.snap_highlight().and_then(|h| h.point),
+        10.0,
+        0.0
+    ));
+}
+
+#[test]
+fn the_highlight_shows_the_traced_span() {
+    let part = (0..=10).map(|i| [3.0 * f64::from(i), 0.0]).collect();
+    let river = layer(1, GeometryKind::Line, vec![Geometry::Lines(vec![part])]);
+    let targets = Targets::new(
+        vec![Arc::new(LayerTargets::build(river.id, &river))],
+        Vec::new(),
+    );
+    // A globe of 300 points radius.
+    let mut globe = Globe {
+        rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0 / 0.45)),
+        view: GlobeView::centered(15.0, 0.0),
+        draw_layer: Some(LayerId(9)),
+        lineable: true,
+        tool: Tool::Line,
+        ..Globe::default()
+    };
+    globe.set_targets(Some(Arc::new(targets)));
+    globe.snap.targets = snap::TargetSet::every(globe.vector_targets().unwrap());
+    globe.line_down();
+    let samples = pen(&[[0.0, 6.0], [4.0, 0.0], [20.0, 0.0], [24.0, 8.0]], 0.0);
+    let mut traced = false;
+    let mut left = false;
+    for &p in &samples {
+        globe.line_sample(Pos2::ZERO, Some(p), 1.0);
+        let lit = globe.snap_highlight().filter(|h| h.span.len() > 1);
+        if let Some(h) = lit {
+            traced = true;
+            assert!(h.point.is_some());
+            assert!(h.span.iter().all(|d| d[2].abs() < 1e-9));
+        } else if traced {
+            left = true;
+        }
+    }
+    assert!(traced, "no highlight while the stroke traces");
+    assert!(left, "the highlight stays after the stroke leaves");
+    assert!(globe.snap_highlight().is_none());
+    globe.line_up();
+    assert!(globe.snap_highlight().is_none());
+    let stroke = globe.take_line().expect("a stroke");
+    assert!(
+        stroke
+            .runs
+            .iter()
+            .any(|r| matches!(r, Run::Traced(v) if v.len() > 1))
+    );
+}
