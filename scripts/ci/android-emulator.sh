@@ -1,8 +1,8 @@
 #!/bin/sh
 # Installs the APK on the running emulator, starts the app, makes a new
 # world, and keeps the logcat and a screenshot of each step in the output
-# folder. The script fails if the app stops, or if the middle of the screen
-# does not show the globe.
+# folder. The script fails if the app stops, or if the screen does not show
+# the globe.
 #
 # The taps are for the emulator of a Pixel Tablet in landscape, 2560 x 1600
 # pixels at a scale of 2.
@@ -44,19 +44,39 @@ sleep 20
 shot 1-start
 check "start"
 
-echo "Tap New world"
-adb shell input tap 2404 120
-sleep 5
-shot 2-new-world
-check "New world"
+# Taps x, y until the pixel px, py does not have the color of the background,
+# and then keeps a screenshot. Android can lose a tap while it finishes its
+# boot, so the function taps again if the screen does not change. Each tap
+# has 60 seconds.
+# Usage: tap_until <step> <screenshot> <x> <y> <px> <py>
+tap_until() {
+    for try in 1 2 3; do
+        echo "Tap $1"
+        adb shell input tap "$3" "$4"
+        for i in $(seq 12); do
+            sleep 5
+            check "$1"
+            adb exec-out screencap > "$out/screen.raw"
+            if python3 "$here/android-globe.py" "$out/screen.raw" "$5" "$6"; then
+                rm "$out/screen.raw"
+                shot "$2"
+                return 0
+            fi
+        done
+    done
+    shot "$2"
+    return 1
+}
 
-echo "Tap Create world"
-adb shell input tap 1280 936
-sleep 40
-shot 3-globe
-check "Create world"
+# The button "Create world" of the dialog is at 1280, 936.
+tap_until "New world" 2-new-world 2404 120 1280 936 || {
+    echo "::error::The dialog New world did not open."
+    exit 1
+}
 
-adb exec-out screencap > "$out/globe.raw"
-python3 "$here/android-globe.py" "$out/globe.raw" || exit 1
-rm "$out/globe.raw"
+# The point 1280, 1200 is on the globe and below the dialog.
+tap_until "Create world" 3-globe 1280 936 1280 1200 || {
+    echo "::error::The middle of the screen does not show the globe."
+    exit 1
+}
 echo "The app made a world and shows the globe."
