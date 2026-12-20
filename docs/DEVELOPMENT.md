@@ -148,9 +148,9 @@ A PR from a fork gets no secrets. CI then makes the archive with no signature an
 
 All builds have the same bundle ID, so a new build installs over the old one and keeps the app data. A TestFlight build stops after 90 days.
 
-The app writes a log to `vale-log.txt` in its Documents folder. The Files app shows the file under "On My iPad > Vale" or "On My iPhone > Vale". The log holds the warnings and the errors, the panics, the normal exit, the memory use, the changes of the thermal state, and the changes between the foreground and the background. If the app closes with no crash notice, send this file.
+The app writes a log to `vale-log.txt` in its Documents folder. The Files app shows the file under "On My iPad > Vale" or "On My iPhone > Vale". The log holds the warnings and the errors, the panics, the normal exit, the memory use, the changes of the thermal state, the changes between the foreground and the background, and the time of each step of the open of a world. If the app closes with no crash notice, send this file.
 
-On the desktop, the app window writes `vale-log.txt` in the folder of the projects. A run with no window, for example a screenshot, does not write it. The log holds the warnings and the errors, the panics, and the exit. These are the folders:
+On the desktop, the app window writes `vale-log.txt` in the folder of the projects. A run with no window, for example a screenshot, does not write it. The log holds the warnings and the errors, the panics, the time of each step of the open of a world, and the exit. These are the folders:
 
 | Platform | Folder |
 |---|---|
@@ -342,6 +342,12 @@ The tests that read pixels from a GPU render have the attribute `#[ignore = "gpu
 ```sh
 cargo test -p vale-app -- --ignored --skip manual_
 cargo test -p vale-terrain --features gpu --test gpu -- --ignored
+```
+
+This command opens a project with a height layer of 8,192 texels on a face three times, and prints the time of each step of the open. The first run makes the project in `target/tmp/open`. To open another project file, set `VALE_OPEN_PROJECT` to its path.
+
+```sh
+DISPLAY=:99 cargo test --release -p vale-app --test open -- --ignored --nocapture manual_open_times
 ```
 
 On Linux, the GPU tests can use Lavapipe, the software Vulkan driver of Mesa. Set `VALE_SCREENSHOTS=1` to save the pictures of the UI tests in `target/app`.

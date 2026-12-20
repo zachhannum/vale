@@ -39,6 +39,7 @@ pub mod mask;
 pub mod measure;
 pub mod memory;
 pub mod neighbors;
+pub mod open_times;
 pub mod page_snap;
 pub mod pen;
 pub mod pick;
