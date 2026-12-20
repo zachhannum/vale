@@ -20,7 +20,10 @@ const PAD: f32 = theme::ROW_INSET;
 /// The space between the edge of the card and a heading.
 const HEADING_LEFT: f32 = 14.0;
 const TILE_GAP: f32 = 8.0;
+/// The most tiles in a row.
 const COLUMNS: usize = 4;
+/// The least space at each side of the name of a tile.
+const NAME_PAD: f32 = 4.0;
 /// The height of a tile.
 const TILE: f32 = 78.0;
 /// The height of the heading of a group.
@@ -70,12 +73,38 @@ pub struct Place {
     pub button: Option<Rect>,
 }
 
-/// The height of the menu with these groups.
-pub fn height<P>(groups: &[TileGroup<P>]) -> f32 {
+/// The number of tiles in a row of a menu `width` wide: four, or fewer if
+/// a name does not fit in its tile.
+fn columns<P>(ctx: &egui::Context, width: f32, groups: &[TileGroup<P>]) -> usize {
+    let name = groups
+        .iter()
+        .flat_map(|g| &g.tiles)
+        .map(|t| {
+            ctx.fonts_mut(|f| f.layout_no_wrap(t.name.to_owned(), theme::hint(), theme::mute()))
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    let inner = width - 2.0 * PAD;
+    (1..=COLUMNS)
+        .rev()
+        .find(|&c| tile_width(inner, c) >= name + 2.0 * NAME_PAD)
+        .unwrap_or(1)
+}
+
+/// The width of a tile in a row of `columns` tiles in `inner`.
+fn tile_width(inner: f32, columns: usize) -> f32 {
+    (inner - (columns - 1) as f32 * TILE_GAP) / columns as f32
+}
+
+/// The height of the menu `width` wide with these groups. `width` leaves
+/// out the band of the system at the edge of the screen.
+pub fn height<P>(ctx: &egui::Context, width: f32, groups: &[TileGroup<P>]) -> f32 {
+    let columns = columns(ctx, width, groups);
     let tiles: f32 = groups
         .iter()
         .map(|g| {
-            let rows = g.tiles.len().div_ceil(COLUMNS) as f32;
+            let rows = g.tiles.len().div_ceil(columns) as f32;
             heading(g) + rows * TILE + (rows - 1.0).max(0.0) * TILE_GAP + TILE_GAP
         })
         .sum();
@@ -119,7 +148,8 @@ pub fn show<P: Copy>(
         radius,
         origin,
         |ui| {
-            let width = (inner.width() - (COLUMNS - 1) as f32 * TILE_GAP) / COLUMNS as f32;
+            let columns = columns(ctx, inner.width() + 2.0 * PAD, groups);
+            let width = tile_width(inner.width(), columns);
             let mut top = inner.top();
             for group in groups {
                 if !group.heading.is_empty() {
@@ -135,7 +165,7 @@ pub fn show<P: Copy>(
                 }
                 top += heading(group);
                 for (index, tile) in group.tiles.iter().enumerate() {
-                    let (row, column) = (index / COLUMNS, index % COLUMNS);
+                    let (row, column) = (index / columns, index % columns);
                     let min = pos2(
                         inner.left() + column as f32 * (width + TILE_GAP),
                         top + row as f32 * (TILE + TILE_GAP),
@@ -145,7 +175,7 @@ pub fn show<P: Copy>(
                         pick = Some(Pick::Tile(*tile));
                     }
                 }
-                let rows = group.tiles.len().div_ceil(COLUMNS) as f32;
+                let rows = group.tiles.len().div_ceil(columns) as f32;
                 top += rows * TILE + (rows - 1.0).max(0.0) * TILE_GAP + TILE_GAP;
             }
             let half = (inner.width() - TILE_GAP) / 2.0;
@@ -240,21 +270,53 @@ mod tests {
             .collect()
     }
 
+    /// Runs `f` in a frame, where the fonts exist.
+    fn in_frame(mut f: impl FnMut(&egui::Context)) {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| f(ui.ctx()));
+        out.textures_delta.clear();
+    }
+
     #[test]
     fn a_group_with_no_heading_has_no_heading_row() {
-        let named = [TileGroup {
-            heading: "World",
-            tiles: tiles(5),
-        }];
-        let bare = [TileGroup {
-            heading: "",
-            tiles: tiles(5),
-        }];
-        assert_eq!(height(&named) - height(&bare), HEADING);
-        // Two rows of four columns.
-        assert_eq!(
-            height(&bare),
-            PAD + 2.0 * TILE + 2.0 * TILE_GAP + PANEL_ROW + PAD
-        );
+        in_frame(|ctx| {
+            let named = [TileGroup {
+                heading: "World",
+                tiles: tiles(5),
+            }];
+            let bare = [TileGroup {
+                heading: "",
+                tiles: tiles(5),
+            }];
+            let h = |g: &[TileGroup<usize>]| height(ctx, WIDTH, g);
+            assert_eq!(h(&named) - h(&bare), HEADING);
+            // Two rows of four columns.
+            assert_eq!(
+                h(&bare),
+                PAD + 2.0 * TILE + 2.0 * TILE_GAP + PANEL_ROW + PAD
+            );
+        });
+    }
+
+    #[test]
+    fn a_long_name_makes_fewer_columns() {
+        in_frame(|ctx| {
+            let mut group = TileGroup {
+                heading: "",
+                tiles: tiles(5),
+            };
+            assert_eq!(columns(ctx, WIDTH, std::slice::from_ref(&group)), COLUMNS);
+            group.tiles[0].name = "Attributes and more";
+            let fewer = columns(ctx, WIDTH, std::slice::from_ref(&group));
+            assert!(fewer < COLUMNS);
+            let inner = WIDTH - 2.0 * PAD;
+            let name = ctx
+                .fonts_mut(|f| {
+                    f.layout_no_wrap(group.tiles[0].name.into(), theme::hint(), theme::mute())
+                })
+                .size()
+                .x;
+            assert!(tile_width(inner, fewer) >= name + 2.0 * NAME_PAD);
+        });
     }
 }

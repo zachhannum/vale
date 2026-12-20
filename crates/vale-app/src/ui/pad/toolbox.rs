@@ -178,29 +178,78 @@ fn grid_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     }
 }
 
-/// The number of tiles in a row of the grid, and the gap between them.
+/// The most tiles in a row of the grid, and the gap between them.
 const COLUMNS: usize = 3;
 const GAP: f32 = 8.0;
 /// The size of the icon of a tile.
 const TILE_ICON: f32 = 32.0;
+/// The space between the icon and the name of a tile.
+const ICON_GAP: f32 = 10.0;
+/// The space at the sides of the name of a tile, and the least space above
+/// and below its icon and name.
+const TILE_PAD: f32 = 6.0;
 
-/// The square tiles of the operations `ops`, `COLUMNS` to a row. Returns
-/// the name of the tapped operation.
+/// The number of tiles in a row `width` wide: `COLUMNS`, or fewer if a word
+/// of a name does not fit in a tile.
+fn columns(ui: &egui::Ui, width: f32, ops: &[(&'static str, Icon)]) -> usize {
+    let word = ops
+        .iter()
+        .flat_map(|(name, _)| name.split_whitespace())
+        .map(|w| {
+            ui.fonts_mut(|f| f.layout_no_wrap(w.to_owned(), theme::body(), theme::text_color()))
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    (1..=COLUMNS)
+        .rev()
+        .find(|&c| side(width, c) - 2.0 * TILE_PAD >= word)
+        .unwrap_or(1)
+}
+
+/// The width of a tile in a row of `columns` tiles.
+fn side(width: f32, columns: usize) -> f32 {
+    ((width - GAP * (columns - 1) as f32) / columns as f32).floor()
+}
+
+/// The tiles of the operations `ops`, in rows of `COLUMNS` or fewer. A tile
+/// is square, or taller if its name needs more lines. Returns the name of
+/// the tapped operation.
 fn tiles(
     ui: &mut egui::Ui,
     controls: &mut Controls,
     ops: &[(&'static str, Icon)],
 ) -> Option<&'static str> {
     let width = ui.available_width();
-    let side = ((width - GAP * (COLUMNS - 1) as f32) / COLUMNS as f32).floor();
-    let rows = ops.len().div_ceil(COLUMNS);
-    let height = rows as f32 * side + rows.saturating_sub(1) as f32 * GAP;
+    let columns = columns(ui, width, ops);
+    let side = side(width, columns);
+    let text = theme::body();
+    let line = ui.fonts_mut(|f| f.row_height(&text));
+    let ready_color = |name| widgets::fade(theme::text_color(), exists(name));
+    let galleys: Vec<_> = ops
+        .iter()
+        .map(|&(name, _)| {
+            let job = name_job(name, text.clone(), ready_color(name), side - 2.0 * TILE_PAD);
+            ui.painter().layout_job(job)
+        })
+        .collect();
+    // The icon and the name sit together in the middle of the tile.
+    let block =
+        |g: &std::sync::Arc<egui::Galley>| TILE_ICON + ICON_GAP + g.rows.len().max(1) as f32 * line;
+    let tall = galleys.iter().map(block).fold(0.0, f32::max);
+    let height_of_tile = side.max(tall + 2.0 * TILE_PAD);
+    let rows = ops.len().div_ceil(columns);
+    let height = rows as f32 * height_of_tile + rows.saturating_sub(1) as f32 * GAP;
     let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let mut tapped = None;
-    for (index, &(name, icon)) in ops.iter().enumerate() {
-        let (row, column) = (index / COLUMNS, index % COLUMNS);
-        let min = area.min + vec2(column as f32, row as f32) * (side + GAP);
-        let rect = Rect::from_min_size(min, vec2(side, side));
+    for (index, (&(name, icon), galley)) in ops.iter().zip(galleys).enumerate() {
+        let (row, column) = (index / columns, index % columns);
+        let min = area.min
+            + vec2(
+                column as f32 * (side + GAP),
+                row as f32 * (height_of_tile + GAP),
+            );
+        let rect = Rect::from_min_size(min, vec2(side, height_of_tile));
         let ready = exists(name);
         let resp = widgets::hit(ui, controls, rect, name, Sense::click(), ready, None);
         let start = widgets::press_start(ui);
@@ -210,26 +259,13 @@ fn tiles(
         };
         let painter = ui.painter();
         painter.rect_filled(rect, theme::TILE_RADIUS, widgets::fade(fill, ready));
-        let text = theme::body();
-        let job = name_job(
-            name,
-            text.clone(),
-            widgets::fade(theme::text_color(), ready),
-            side - 12.0,
-        );
-        let galley = painter.layout_job(job);
-        let lines = galley.rows.len().max(1) as f32;
-        // The icon and the name sit together in the middle of the tile.
-        let line = ui.fonts_mut(|f| f.row_height(&text));
-        let block = TILE_ICON + 10.0 + lines * line;
-        let top = rect.center().y - block / 2.0;
+        let top = rect.center().y - block(&galley) / 2.0;
         let square = Rect::from_center_size(
             pos2(rect.center().x, top + TILE_ICON / 2.0),
             vec2(TILE_ICON, TILE_ICON),
         );
-        let color = widgets::fade(theme::text_color(), ready);
-        icons::paint(painter, square, icon, TILE_ICON, color);
-        let at = pos2(rect.center().x, top + TILE_ICON + 10.0);
+        icons::paint(painter, square, icon, TILE_ICON, ready_color(name));
+        let at = pos2(rect.center().x, top + TILE_ICON + ICON_GAP);
         painter.galley(at, galley, theme::text_color());
         widgets::press_end(ui, &resp, start);
         if resp.clicked() {

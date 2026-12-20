@@ -41,6 +41,46 @@ fn panel_text_follows_the_text_size_of_the_system() {
     }
 }
 
+#[test]
+fn the_names_fit_on_an_iphone_with_the_largest_text() {
+    use vale_app::text_size::TextSize;
+    use vale_app::ui::pad::theme;
+    let mut h = phone_pad();
+    h.state_mut().text_size = TextSize::Accessibility5;
+    h.state_mut().pad.close(Panel::Layers);
+    h.run_steps(3);
+    let width = |h: &Pad, text: &str, font: egui::FontId| {
+        h.ctx
+            .fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE))
+            .size()
+    };
+    // The capsule of the scale bar holds the bar and its labels.
+    let scale = h.state().pad.scale_rect.unwrap();
+    assert!(
+        scale.height() >= 4.0 + 2.0 + width(&h, "0", theme::small()).y,
+        "{scale:?}"
+    );
+    // Each tile of the Panels menu holds its name.
+    h.state_mut().pad.panels_menu = true;
+    h.run_steps(3);
+    let menu = h.state().pad.panels_menu_rect.unwrap();
+    for name in ["Layers", "Attributes", "Toolbox", "Brush"] {
+        let tile = control(&h, name).unwrap();
+        assert!(menu.contains_rect(tile), "{name}");
+        assert!(tile.width() >= width(&h, name, theme::hint()).x, "{name}");
+    }
+    // Each word of a tile of the Toolbox fits in the tile.
+    h.state_mut().pad.panels_menu = false;
+    h.state_mut().pad.open(Panel::Toolbox);
+    h.run_steps(3);
+    let tile = control(&h, "Polygonize").unwrap();
+    assert!(
+        tile.width() >= width(&h, "Polygonize", theme::body()).x,
+        "{tile:?}"
+    );
+    check_controls(&h, "the Toolbox with the largest text");
+}
+
 /// Writes an image of the brush panel in the ocean ridge mode, for a person
 /// to look at.
 #[test]

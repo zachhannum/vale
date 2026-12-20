@@ -20,6 +20,11 @@ pub const PLACE_TIME: Duration = Duration::from_secs(1);
 pub const PLACE_HEIGHT: f32 = 34.0;
 /// The space between the card of the place and the card below it.
 const PLACE_GAP: f32 = 6.0;
+/// The least space above and below the text of a capsule.
+const CAPSULE_PAD: f32 = 6.0;
+/// The height of the bar of the scale bar, and the space below it.
+const BAR: f32 = 4.0;
+const BAR_GAP: f32 = 2.0;
 /// The space at the sides of a text in a card of the readout.
 pub(super) const READOUT_PAD: f32 = 12.0;
 /// The space between the divider of the readout and the scale bar.
@@ -56,6 +61,22 @@ pub(super) fn mono_width(ctx: &egui::Context, text: &str) -> f32 {
 
 /// Paints a text in the monospace font at the left of `place`, at its
 /// middle.
+/// The height of a capsule with `content` points of text: `PLACE_HEIGHT`,
+/// or more for a large text size.
+fn capsule_height(content: f32) -> f32 {
+    PLACE_HEIGHT.max(content + 2.0 * CAPSULE_PAD)
+}
+
+/// The height of a capsule with a line of text in the monospace font.
+pub(super) fn line_height(ctx: &egui::Context) -> f32 {
+    capsule_height(ctx.fonts_mut(|f| f.row_height(&theme::mono())))
+}
+
+/// The height of the scale bar and its labels.
+fn scale_content(ctx: &egui::Context) -> f32 {
+    BAR + BAR_GAP + ctx.fonts_mut(|f| f.row_height(&theme::small()))
+}
+
 pub(super) fn paint_line(ui: &egui::Ui, place: Rect, text: &str) {
     let painter = ui.painter_at(place.expand(2.0));
     let at = pos2(place.left(), place.center().y);
@@ -147,7 +168,8 @@ fn scale_overlay(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
     state.pad.place_rect = None;
     if let Some(scale) = scale {
         let width = (scale_width(ctx, scale) + 2.0 * READOUT_PAD).min(room);
-        let rect = Rect::from_min_size(pos2(left, top), vec2(width, PLACE_HEIGHT));
+        let height = capsule_height(scale_content(ctx));
+        let rect = Rect::from_min_size(pos2(left, top), vec2(width, height));
         top = rect.bottom() + PLACE_GAP;
         // An open sheet covers the capsules of the canvas.
         if rects.sheet.is_some_and(|s| s.intersects(rect)) {
@@ -198,7 +220,7 @@ pub(super) fn text_capsule(
     sheet: Option<Rect>,
 ) -> Option<Rect> {
     let width = (mono_width(ctx, text) + 2.0 * READOUT_PAD).min(room);
-    let rect = Rect::from_min_size(at, vec2(width, PLACE_HEIGHT));
+    let rect = Rect::from_min_size(at, vec2(width, line_height(ctx)));
     if sheet.is_some_and(|s| s.intersects(rect)) {
         return None;
     }
@@ -236,8 +258,9 @@ fn place_card(ctx: &egui::Context, state: &mut AppState, band: Rect, card: Rect)
     // The place is at the right of the readout, on its middle line.
     let left = card.right() + PLACE_GAP;
     let width = width.min(band.right() - left);
-    let top = card.center().y - PLACE_HEIGHT / 2.0;
-    let rect = Rect::from_min_size(pos2(left, top), vec2(width, PLACE_HEIGHT));
+    let height = line_height(ctx);
+    let top = card.center().y - height / 2.0;
+    let rect = Rect::from_min_size(pos2(left, top), vec2(width, height));
     state.pad.place_rect = Some(rect);
     widgets::card(
         ctx,
@@ -297,7 +320,8 @@ fn scale_width(ctx: &egui::Context, scale: crate::scale_bar::ReadoutScale) -> f3
 /// it. `at` is the left end, at the middle of the bar and the labels.
 fn paint_scale(ui: &egui::Ui, at: egui::Pos2, card: Rect, scale: crate::scale_bar::ReadoutScale) {
     let painter = ui.painter_at(card);
-    let bar = Rect::from_min_size(pos2(at.x, at.y - 9.0), vec2(scale.length as f32, 4.0));
+    let top = at.y - scale_content(ui.ctx()) / 2.0;
+    let bar = Rect::from_min_size(pos2(at.x, top), vec2(scale.length as f32, BAR));
     let part = bar.width() / 4.0;
     for i in 0..4 {
         let fill = if i % 2 == 0 {
@@ -309,7 +333,7 @@ fn paint_scale(ui: &egui::Ui, at: egui::Pos2, card: Rect, scale: crate::scale_ba
         let rect = Rect::from_min_max(pos2(x, bar.top()), pos2(x + part, bar.bottom()));
         painter.rect_filled(rect, 0.0, fill);
     }
-    let labels = bar.bottom() + 2.0;
+    let labels = bar.bottom() + BAR_GAP;
     let font = theme::small();
     let zero = pos2(bar.left(), labels);
     painter.text(zero, Align2::LEFT_TOP, "0", font.clone(), theme::mute());
