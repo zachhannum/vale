@@ -166,16 +166,12 @@ fn the_top_row_and_the_panels_match_the_landscape_board() {
         pos2(844.0, layers.bottom() + vale_app::ui::pad::panes::BAR)
     );
     assert_eq!(brush.width(), 340.0);
-    // Toolbox opens below the Brush pane, which gets shorter.
+    // The dock has no room for a third pane of five rows, so Toolbox opens
+    // as a tab of the Brush pane.
     toolbox(&mut h);
-    let layers = panel(&h, Panel::Layers).unwrap();
-    let brush = panel(&h, Panel::Brush).unwrap();
-    assert_eq!(brush.top(), layers.bottom() + vale_app::ui::pad::panes::BAR);
     let toolbox = panel(&h, Panel::Toolbox).unwrap();
-    assert_eq!(
-        toolbox.top(),
-        panel(&h, Panel::Brush).unwrap().bottom() + vale_app::ui::pad::panes::BAR
-    );
+    assert_eq!(toolbox.min, brush.min);
+    assert!(panel(&h, Panel::Brush).is_none());
     assert!(panel(&h, Panel::Layers).is_some());
 }
 
