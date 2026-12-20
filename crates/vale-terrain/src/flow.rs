@@ -207,17 +207,21 @@ pub struct CoarseHeights {
 }
 
 impl CoarseHeights {
+    /// The cells of a heightmap. Each row of cells is on one of the
+    /// threads of the device.
     pub fn new(map: &Heightmap) -> CoarseHeights {
         let m = CoarseHeights::size_for(map.face_size());
-        let mut heights = CoarseHeights {
+        let rows = crate::margin::par_map(FACES * m, |row| {
+            let (face, cy) = (row / m, row % m);
+            (0..m)
+                .map(|cx| cell_level(map, m, face, cx, cy))
+                .collect::<Vec<u16>>()
+        });
+        CoarseHeights {
             m,
-            levels: vec![map.base(); FACES * m * m],
+            levels: rows.concat(),
             elevation: map.elevation(),
-        };
-        for (face, rect) in map.allocated_rects() {
-            heights.update(map, face, rect);
         }
-        heights
     }
 
     /// Makes `m` by `m` cells on each face. `level` gives the level at the
@@ -266,26 +270,33 @@ impl CoarseHeights {
             return;
         }
         let (m, n) = (self.m, map.face_size());
-        // The texels of cell `c` along one axis that the mean reads.
-        let lattice = |c: usize| {
-            let (from, to) = (c * n / m, (c + 1) * n / m);
-            let count = (to - from).min(4);
-            (0..count).map(move |i| (from + (2 * i + 1) * (to - from) / (2 * count)) as i64)
-        };
         let cells = |t0: usize, t1: usize| t0 * m / n..=((t1 - 1) * m / n).min(m - 1);
         for cy in cells(rect.y0, rect.y1) {
             for cx in cells(rect.x0, rect.x1) {
-                let (mut sum, mut count) = (0u32, 0u32);
-                for y in lattice(cy) {
-                    for x in lattice(cx) {
-                        sum += u32::from(map.get(face, x, y));
-                        count += 1;
-                    }
-                }
-                self.levels[(face * m + cy) * m + cx] = ((sum + count / 2) / count) as u16;
+                self.levels[(face * m + cy) * m + cx] = cell_level(map, m, face, cx, cy);
             }
         }
     }
+}
+
+/// The mean level of 16 texels at most of a cell of `m` by `m` cells on a
+/// face.
+fn cell_level(map: &Heightmap, m: usize, face: usize, cx: usize, cy: usize) -> u16 {
+    let n = map.face_size();
+    // The texels of cell `c` along one axis that the mean reads.
+    let lattice = |c: usize| {
+        let (from, to) = (c * n / m, (c + 1) * n / m);
+        let count = (to - from).min(4);
+        (0..count).map(move |i| (from + (2 * i + 1) * (to - from) / (2 * count)) as i64)
+    };
+    let (mut sum, mut count) = (0u32, 0u32);
+    for y in lattice(cy) {
+        for x in lattice(cx) {
+            sum += u32::from(map.get(face, x, y));
+            count += 1;
+        }
+    }
+    ((sum + count / 2) / count) as u16
 }
 
 /// The cells that the water flows on.
@@ -2797,6 +2808,35 @@ pub(crate) mod tests {
             }
             100.0 + 20.0 * x as f64 + 300.0 * across
         })
+    }
+
+    #[test]
+    fn the_cells_of_a_heightmap_are_the_means_of_its_tiles() {
+        for n in [1000, 2048] {
+            let mut map = Heightmap::new(n, 300);
+            for (i, face) in [0, 2, 5].into_iter().enumerate() {
+                let rect = TexelRect {
+                    x0: 100 * i + 3,
+                    y0: 7,
+                    x1: 100 * i + 610,
+                    y1: 515,
+                };
+                let area = (rect.x1 - rect.x0) * (rect.y1 - rect.y0);
+                let texels = (0..area).map(|t| (t * 7919 % 60_000) as u16);
+                map.store_rect(face, rect, &texels.collect::<Vec<_>>());
+            }
+            // The cells of the tiles one by one.
+            let m = CoarseHeights::size_for(n);
+            let mut each = CoarseHeights {
+                m,
+                levels: vec![map.base(); FACES * m * m],
+                elevation: map.elevation(),
+            };
+            for (face, rect) in map.allocated_rects() {
+                each.update(&map, face, rect);
+            }
+            assert!(CoarseHeights::new(&map).levels == each.levels, "{n}");
+        }
     }
 
     #[test]
