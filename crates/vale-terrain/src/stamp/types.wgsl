@@ -134,10 +134,10 @@ const SHAPE = 15u;
 // The start set of the tiles holds the levels from the start of the stroke.
 const PAINT = 16u;
 const COASTLINE = 24u;
-// The same numbers as `COAST_SPREAD` and `COAST_EDGE` in `heightmap.rs`.
+// The same numbers as `COAST_SPREAD` and `COAST_EDGE` in `heightmap/noise.rs`.
 const COAST_SPREAD = 2.0;
 const COAST_EDGE = 1.0;
-// The same number as `COAST_GAIN` in `heightmap.rs`.
+// The same number as `COAST_GAIN` in `heightmap/noise.rs`.
 const COAST_GAIN = 0.65;
 // `INLET_REFERENCE_KM2` over `REFERENCE_AREA_KM2`, and `INLET_LEAST_WIDTH`.
 const INLET_REFERENCE = 0.1;
@@ -162,7 +162,7 @@ const HOTSPOT = 20u;
 const TRENCH = 22u;
 const SCARP = 23u;
 
-// The same number as `WARP_MARGIN` in `heightmap.rs`.
+// The same number as `WARP_MARGIN` in `heightmap/noise.rs`.
 const WARP_MARGIN = 3.0;
 
 @group(0) @binding(0) var<uniform> group: Group;

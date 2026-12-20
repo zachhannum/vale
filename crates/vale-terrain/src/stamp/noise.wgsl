@@ -1,5 +1,5 @@
 // A hash of a lattice point. The steps are those of `hash` in
-// `heightmap.rs`, and the bits are the same.
+// `heightmap/noise.rs`, and the bits are the same.
 fn hash(i: vec3<u32>, seed: u32) -> u32 {
     var h = seed ^ 0x9e3779b9u ^ (i.x * 0x8da6b343u) ^ (i.y * 0xd8163841u) ^ (i.z * 0xcb1ab31fu);
     h ^= h >> 16u;
@@ -17,7 +17,7 @@ fn lattice_noise(i: vec3<u32>, seed: u32) -> vec3<f32> {
 }
 
 // A noise vector at a point. The steps are those of `noise3` in
-// `heightmap.rs`.
+// `heightmap/noise.rs`.
 fn noise3(p: vec3<f32>, seed: u32) -> vec3<f32> {
     let cell = floor(p);
     // A cell below zero has the bits of its whole number, as in Rust.
@@ -186,7 +186,7 @@ fn push_level(stamp: Stamp, at: vec2<i32>, old: f32) -> f32 {
 }
 
 // The change of a texel at `level` that moves the shore by `shift`, as
-// `coast_change` in `heightmap.rs`.
+// `coast_change` in `heightmap/noise.rs`.
 fn coast_change(level: f32, sea: f32, shift: f32) -> f32 {
     let off = level - (sea - shift);
     let spread = select(COAST_EDGE, COAST_SPREAD, off * shift > 0.0);
@@ -195,13 +195,14 @@ fn coast_change(level: f32, sea: f32, shift: f32) -> f32 {
 }
 
 // The fractal noise of a noise stamp at a unit direction. The steps are
-// those of `fractal` in `heightmap.rs`.
+// those of `fractal` in `heightmap/noise.rs`.
 fn fractal(at: vec3<f32>, stamp: Stamp) -> f32 {
     return fractal_with(at, stamp, 0.5);
 }
 
 // The fractal noise of `fractal`, where the weight of each octave is `gain`
-// times the weight of the one before it, as `fractal_with` in `heightmap.rs`.
+// times the weight of the one before it, as `fractal_with` in
+// `heightmap/noise.rs`.
 fn fractal_with(at: vec3<f32>, stamp: Stamp, gain: f32) -> f32 {
     var p = at;
     if stamp.grain > 0.0 {

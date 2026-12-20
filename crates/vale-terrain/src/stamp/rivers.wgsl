@@ -603,7 +603,7 @@ fn channel_drop(at: vec2<i32>) -> f32 {
 
 // The same numbers as `COVERAGE_BAND`, `COVERAGE_SAMPLES`,
 // `SMALL_BRUSH_SAMPLES`, `SMALL_BRUSH`, and `COVERAGE_REACH` in
-// `heightmap.rs`.
+// `heightmap/noise.rs`.
 const COVERAGE_BAND = 8.0;
 const COVERAGE_SAMPLES = 4;
 const SMALL_BRUSH_SAMPLES = 8;
