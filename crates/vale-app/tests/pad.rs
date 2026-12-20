@@ -4577,6 +4577,43 @@ fn a_tap_on_the_size_value_opens_the_keypad_and_a_typed_size_sets_it() {
     assert!((km(&h) - 1000.0).abs() < 0.01, "{}", km(&h));
 }
 
+/// Types `text` on a physical keyboard and presses `keys`.
+fn keyboard(h: &mut Pad, text: &str, keys: &[egui::Key]) {
+    h.event(egui::Event::Text(text.into()));
+    for &key in keys {
+        h.key_press(key);
+    }
+    h.run_steps(3);
+}
+
+#[test]
+fn a_physical_keyboard_types_in_the_keypad() {
+    use egui::Key::{Backspace, Enter, Escape};
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    let km = |h: &Pad| {
+        let globe = &h.state().globe;
+        let world_km = h.state().doc.project.world.radius_km;
+        globe.brush.radius_km(globe.radius(), world_km)
+    };
+    let name = "Brush size value";
+    let key = format!("{name} 1");
+    tap(&mut h, name);
+    keyboard(&mut h, "10005", &[Backspace]);
+    assert!(control(&h, &key).is_some());
+    keyboard(&mut h, "", &[Enter]);
+    assert!(control(&h, &key).is_none());
+    assert!((km(&h) - 1000.0).abs() < 0.01, "{}", km(&h));
+
+    // Escape closes the keypad with no change, and only the keypad.
+    tap(&mut h, name);
+    keyboard(&mut h, "7", &[]);
+    keyboard(&mut h, "", &[Escape]);
+    assert!(control(&h, &key).is_none());
+    assert!((km(&h) - 1000.0).abs() < 0.01, "{}", km(&h));
+    assert!(control(&h, name).is_some());
+}
+
 #[test]
 fn a_tap_outside_the_keypad_closes_it_and_keeps_the_typed_value() {
     let mut h = pad(BOARDS[0]);

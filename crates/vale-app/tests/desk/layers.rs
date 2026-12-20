@@ -383,6 +383,47 @@ fn the_band_card_the_reset_card_and_the_ramp_card_open() {
     assert!(h.state().pad.style.ramp_card.is_some(), "the ramp card");
 }
 
+#[test]
+fn a_physical_keyboard_types_in_the_keypad_of_the_stop_value() {
+    use vale_app::ui::pad::raster::STOP_VALUE;
+    let (mut h, _) = height_page();
+    h.state_mut().pad.page = Some(Page::Stops);
+    h.run_steps(1);
+    h.state_mut().areas.poll(true);
+    h.run_steps(3);
+    click(&mut h, "Stop 1");
+    // The band card is outside the panels, so its controls are found by
+    // their labels.
+    let card = |h: &Desk, name: &str| h.query_by_label(name).map(|n| n.rect());
+    let keyboard = |h: &mut Desk, text: &str, key: egui::Key| {
+        h.event(egui::Event::Text(text.into()));
+        h.key_press(key);
+        h.run_steps(3);
+    };
+    let key = format!("{STOP_VALUE} 7");
+    let field = card(&h, STOP_VALUE).expect("no stop value");
+    click_at(&mut h, field, egui::Modifiers::NONE);
+    assert!(card(&h, &key).is_some(), "no keypad");
+    keyboard(&mut h, "-30001", egui::Key::Backspace);
+    keyboard(&mut h, "", egui::Key::Enter);
+    assert!(card(&h, &key).is_none());
+    let values = |h: &Desk| -> Vec<f64> {
+        let stops = h.state().globe.map.bands.stops();
+        stops.iter().map(|stop| stop.value).collect()
+    };
+    let typed = values(&h);
+    assert!(typed.contains(&-3000.0), "{typed:?}");
+
+    click_at(&mut h, field, egui::Modifiers::NONE);
+    // The field takes each key as it comes, and Escape gives back the value.
+    h.event(egui::Event::Text("5".into()));
+    h.run_steps(3);
+    assert_ne!(values(&h), typed);
+    keyboard(&mut h, "", egui::Key::Escape);
+    assert!(card(&h, &key).is_none());
+    assert_eq!(values(&h), typed);
+}
+
 /// Saves the pages of the Layers panel and its menus, for a person to look
 /// at.
 #[test]
