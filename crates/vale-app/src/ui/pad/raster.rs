@@ -166,6 +166,8 @@ pub struct StyleState {
     ramp_anchor: Option<Rect>,
     /// The card of a ramp in the last frame.
     pub ramp_card: Option<Rect>,
+    /// The height of the contents of the card of a ramp in the last frame.
+    ramp_height: Option<f32>,
     /// The list of the ramps. A row is the index of a ramp.
     pub ramp_list: list::ListState<usize>,
     /// The part of the bands that the user chose on the card of a ramp.
@@ -1614,6 +1616,7 @@ pub fn ramp_card(
         (state.pad.style.ramp, state.pad.style.ramp_anchor.take())
     else {
         state.pad.style.ramp = None;
+        state.pad.style.ramp_height = None;
         // The keypad of a stepper closes with the card.
         let field = widgets::keypad_field(ctx);
         if [BAND_COUNT, INTERVAL]
@@ -1743,7 +1746,8 @@ pub fn ramp_card(
         Some(_) => panel_row() + widgets::TICK_NAMES,
         None => 0.0,
     };
-    let size = text.size().y + 12.0 + choice + rows as f32 * panel_row() + balance + 2.0 * CARD_PAD;
+    let guess = text.size().y + 12.0 + choice + rows as f32 * panel_row() + balance;
+    let size = state.pad.style.ramp_height.unwrap_or(guess) + 2.0 * CARD_PAD;
     let at = pos2(row.left() + 40.0, row.center().y);
     let (rect, origin) = place(room, panel, at, row, size);
     // The card scrolls only if what it shows does not fit on the screen.
@@ -1768,6 +1772,7 @@ pub fn ramp_card(
     let mut new_round = None;
     let mut new_interval = None;
     let mut new_balance = None;
+    let mut measured = None;
     let radius = theme::CARD_RADIUS.into();
     let key = "pad-ramp";
     let backdrop = state.globe.backdrop();
@@ -1783,7 +1788,7 @@ pub fn ramp_card(
             .vscroll(!fits)
             .max_height(inner.height())
             .auto_shrink([false, true]);
-        scroll.show(ui, |ui| {
+        let shown = scroll.show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             let (place, _) = ui.allocate_exact_size(text.size(), Sense::hover());
             ui.painter().galley(place.min, text, theme::mute());
@@ -1852,7 +1857,16 @@ pub fn ramp_card(
                 chosen = Some(choice);
             }
         });
+        measured = Some(shown.content_size.y);
     });
+    // The card follows the height of what it shows.
+    if let Some(height) = measured {
+        let style = &mut state.pad.style;
+        if style.ramp_height.is_none_or(|h| (h - height).abs() > 0.5) {
+            style.ramp_height = Some(height);
+            ctx.request_repaint();
+        }
+    }
     if new_part.is_some() {
         state.pad.style.ramp_part = new_part;
     }
