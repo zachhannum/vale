@@ -75,6 +75,20 @@ const VOLCANO_SLOT_BYTES: u32 = if SEAMOUNT_BYTES > (PLATEAU_FLOATS * 4) as u32 
 /// 5.5 times.
 const UNION_LIMIT: usize = 8;
 
+const STAMP_WGSL: &str = concat!(
+    include_str!("stamp/types.wgsl"),
+    include_str!("stamp/rivers.wgsl"),
+    include_str!("stamp/noise.wgsl"),
+    include_str!("stamp/ridge_common.wgsl"),
+    include_str!("stamp/seafloor.wgsl"),
+    include_str!("stamp/ridge.wgsl"),
+    include_str!("stamp/range.wgsl"),
+    include_str!("stamp/trench.wgsl"),
+    include_str!("stamp/volcano.wgsl"),
+    include_str!("stamp/plateau.wgsl"),
+    include_str!("stamp/main.wgsl"),
+);
+
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Uint;
 /// The format of the drop textures: the drop and the rise of a cell.
 const DROP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Uint;
@@ -85,7 +99,7 @@ const CHANNEL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 /// in bytes.
 pub(crate) const ROW_ALIGN: usize = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
 
-/// The values of one stamp on one face. The layout matches `stamp.wgsl`.
+/// The values of one stamp on one face. The layout matches `stamp/types.wgsl`.
 ///
 /// The brush can be a few texels wide on a face of 8192 texels. A 32-bit
 /// cosine cannot hold such a small angle. Thus the values that need 64 bits
@@ -204,7 +218,7 @@ impl FaceStamp {
     }
 }
 
-/// The stamps of one group on one face. The layout matches `stamp.wgsl`.
+/// The stamps of one group on one face. The layout matches `stamp/types.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Uniforms {
@@ -350,7 +364,7 @@ impl BindParts {
 }
 
 /// The settings and the segments of one ocean ridge plan. The layout matches
-/// `stamp.wgsl`.
+/// `stamp/types.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct RidgeUniforms {
@@ -438,12 +452,12 @@ struct RidgeUniforms {
     excluded: [i32; GUIDE_EXCLUDED],
 }
 
-// The segments start at the offset of the array of `stamp.wgsl`: 44 numbers
+// The segments start at the offset of the array of `stamp/types.wgsl`: 44 numbers
 // of 4 bytes, a multiple of 16.
 const _: () = assert!(std::mem::offset_of!(RidgeUniforms, segments) == 44 * 4);
 
 /// One guide of an ocean ridge. The layout matches `RidgeGuide` in
-/// `stamp.wgsl`.
+/// `stamp/types.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct GuideUniforms {
@@ -718,9 +732,7 @@ impl StampPipeline {
         let tiles_layout = tiles_layout(device);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("stamp"),
-            source: wgpu::ShaderSource::Wgsl(
-                format!("{TILES_WGSL}\n{}", include_str!("stamp.wgsl")).into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(format!("{TILES_WGSL}\n{STAMP_WGSL}").into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("stamp"),
@@ -2574,7 +2586,7 @@ impl GpuHeightmap {
         let spec = &plan.spec;
         let half = 0.5 * field.size as f64 * field.cell;
         let (c, e, n, s) = (field.center, field.east, field.north, plan.center);
-        // The order is that of `MarginPass` in `stamp.wgsl`.
+        // The order is that of `MarginPass` in `stamp/seafloor.wgsl`.
         let geometry = [
             c[0],
             c[1],

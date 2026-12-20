@@ -4,7 +4,7 @@
 //! offsets at seeded places, and gives values that change along a stroke.
 //! The bends and the values are noise at the direction of a texel, in the
 //! space of the sphere, so the floor away from the line has no stripes. The
-//! shader has the same steps in `stamp.wgsl`.
+//! shader has the same steps in `stamp/noise.wgsl`.
 
 use crate::heightmap::{hash, noise3};
 use crate::line::{smoothstep, unit};
