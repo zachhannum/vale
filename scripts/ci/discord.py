@@ -98,8 +98,12 @@ def pinned(kind, pins):
     return str(value) if value and re.match(r"^\d+$", str(value)) else None
 
 
-def edit_pin(url, kind, body):
-    """Changes the pinned message of the kind to the body. A failure is only a warning."""
+def edit_pin(url, kind, body, post_id=None):
+    """Changes the pinned message of the kind to the body. A failure is only a warning.
+
+    POST_ID is the ID of the new post. If the pinned message does not exist, the
+    warning names the post, so that you can pin it and put its ID in DISCORD_DAILY_PINS.
+    """
     message_id = pinned(kind, os.environ.get("DISCORD_PINS", ""))
     if not message_id:
         return
@@ -109,6 +113,11 @@ def edit_pin(url, kind, body):
     except (urllib.error.URLError, OSError) as error:
         detail = error.read().decode(errors="replace") if isinstance(error, urllib.error.HTTPError) else error
         print(f"::warning::Discord did not change the pinned message of {kind}: {detail}")
+        if isinstance(error, urllib.error.HTTPError) and error.code == 404:
+            print(
+                f"::warning::The message {message_id} of {kind} in DISCORD_DAILY_PINS does not exist. "
+                f"Pin the new post {post_id or ''} in #dailies, and put its ID in DISCORD_DAILY_PINS."
+            )
         return
     print(f"Changed the pinned message of {kind}.")
 
@@ -140,11 +149,15 @@ def post(args):
     with open(args.notes_file) as file:
         body = message(args.kind, version, file.read(), args.link)
     try:
-        send("POST", url, body)
+        posted = send("POST", f"{url}?wait=true", body)
     except urllib.error.HTTPError as error:
         sys.exit(f"Discord refused the post with status {error.code}:\n{error.read().decode(errors='replace')}")
-    print(f"Posted {version} to the {args.kind} channel.")
-    edit_pin(url, args.kind, body)
+    try:
+        post_id = json.loads(posted)["id"]
+    except (ValueError, KeyError, TypeError):
+        post_id = None
+    print(f"Posted {version} to the {args.kind} channel as message {post_id}.")
+    edit_pin(url, args.kind, body, post_id)
 
 
 def main():
