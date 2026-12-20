@@ -114,17 +114,8 @@ pub fn editor(
     }
     let mut edit = Edit::default();
 
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEAD), Sense::hover());
-    ui.painter().text(
-        pos2(row.left(), row.center().y),
-        Align2::LEFT_CENTER,
-        heading,
-        theme::title(),
-        theme::text_color(),
-    );
     let views = [BLOCKS, CODE];
-    let w = widgets::small_segments_width(ui, &views);
-    let seg = Rect::from_min_size(pos2(row.right() - w, row.center().y - 19.0), vec2(w, 38.0));
+    let seg = view_row(ui, heading, &views);
     if let Some(i) = widgets::small_segments(ui, controls, seg, &views, usize::from(st.code)) {
         st.code = i == 1;
         st.typed = current.to_owned();
@@ -931,6 +922,33 @@ fn function_chips(
         }
     }
     chosen
+}
+
+/// Allocates a row with `heading` at the left and room for the segments of
+/// `views` at the right, or below the heading if both do not fit. Returns
+/// the rect of the segments.
+pub fn view_row(ui: &mut egui::Ui, heading: &str, views: &[&str]) -> Rect {
+    let w = widgets::small_segments_width(ui, views);
+    let gap = widgets::text_width(ui, heading, theme::title()) + widgets::LABEL_GAP;
+    let title = ui.fonts_mut(|f| f.row_height(&theme::title()));
+    let spec = widgets::RowSpec {
+        line: HEAD,
+        label_line: title + 8.0,
+        ..widgets::RowSpec::new(gap, w)
+    };
+    let row = widgets::row_layout(ui, spec);
+    ui.painter().text(
+        row.label.left_center(),
+        Align2::LEFT_CENTER,
+        heading,
+        theme::title(),
+        theme::text_color(),
+    );
+    let room = match row.stacked {
+        true => row.control,
+        false => row.control.with_min_x(row.control.right() - w),
+    };
+    Rect::from_center_size(room.center(), vec2(room.width(), 38.0))
 }
 
 #[cfg(test)]

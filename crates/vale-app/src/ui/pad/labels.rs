@@ -18,7 +18,7 @@ use super::label_text;
 use super::list::{self, ListState};
 use super::number::Number;
 use super::text_style::{self, TextEdit, TextEvent, TextSpec};
-use super::widgets::{self, Controls, panel_row};
+use super::widgets::{self, Controls};
 use super::{Head, PageButtons, PageParts, Panel, theme};
 use crate::fonts;
 use crate::ui::atlas::{ClassColor, ClassPage, ClassSegment};
@@ -1792,7 +1792,7 @@ fn stacked_lines_section(
         let active = (vale_style::StackAlign::ALL.iter())
             .position(|a| *a == class.stack_align)
             .unwrap_or(1);
-        if let Some(k) = segment_row(ui, controls, ALIGNMENT, &names, active) {
+        if let Some(k) = widgets::segment_row(ui, controls, (ALIGNMENT, &names, &names), active) {
             let align = vale_style::StackAlign::ALL[k];
             state.label_class_step(map, layer, i, |c| c.stack_align = align);
         }
@@ -1819,49 +1819,21 @@ fn short_field_row(
     (name, label): (&str, &str),
     text: &mut String,
 ) -> egui::Response {
-    let (row, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), panel_row()),
-        egui::Sense::hover(),
-    );
-    let at = pos2(row.left(), row.center().y);
+    let gap = widgets::text_width(ui, label, theme::body()) + widgets::LABEL_GAP;
+    let row = widgets::row_layout(ui, widgets::RowSpec::new(gap, SHORT_FIELD));
     (ui.painter()).text(
-        at,
+        row.label.left_center(),
         Align2::LEFT_CENTER,
         label,
         theme::body(),
         theme::text_color(),
     );
-    let field = Rect::from_min_size(
-        pos2(row.right() - SHORT_FIELD, row.center().y - TOUCH / 2.0),
-        vec2(SHORT_FIELD, TOUCH),
-    );
+    let room = match row.stacked {
+        true => row.control,
+        false => row.control.with_min_x(row.control.right() - SHORT_FIELD),
+    };
+    let field = Rect::from_center_size(room.center(), vec2(room.width(), TOUCH));
     widgets::field_at(ui, controls, field, name, None, text, true, theme::body())
-}
-
-/// A row with `label` at the left and a small segmented control of
-/// `choices` at the right. Returns the choice that the user tapped.
-fn segment_row(
-    ui: &mut egui::Ui,
-    controls: &mut Controls,
-    label: &str,
-    choices: &[&str],
-    active: usize,
-) -> Option<usize> {
-    let (row, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), panel_row()),
-        egui::Sense::hover(),
-    );
-    let at = pos2(row.left(), row.center().y);
-    (ui.painter()).text(
-        at,
-        Align2::LEFT_CENTER,
-        label,
-        theme::body(),
-        theme::text_color(),
-    );
-    let w = widgets::small_segments_width(ui, choices);
-    let seg = Rect::from_min_size(pos2(row.right() - w, row.center().y - 18.0), vec2(w, 36.0));
-    widgets::small_segments(ui, controls, seg, choices, active)
 }
 
 /// The space between two fields of a row of the Abbreviations page.

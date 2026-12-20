@@ -833,7 +833,10 @@ pub fn option_row(
     lines: &[String],
     on: bool,
 ) -> Response {
-    let (rect, _) = row_rect(ui);
+    // The lines are 15 points apart, or more for a large text size.
+    let step = ui.fonts_mut(|f| f.row_height(&theme::small())).max(15.0);
+    let height = panel_row().max(step * lines.len() as f32 + 8.0);
+    let (rect, _) = row_rect_of(ui, height);
     let resp = hit(ui, controls, rect, name, Sense::click(), true, Some(on));
     if on || resp.is_pointer_button_down_on() {
         let back = rect.shrink2(vec2(0.0, HIGHLIGHT_INSET));
@@ -853,10 +856,14 @@ pub fn option_row(
     ui.painter()
         .text(at, Align2::LEFT_CENTER, title, theme::body(), color);
     // The lines are labels, so a screen reader and a test can read them.
-    let step = 15.0;
+    // They start after the title.
+    let title_end = 38.0 + text_width(ui, title, theme::body()) + 12.0;
     let top = rect.center().y - step * lines.len() as f32 / 2.0;
     for (index, line) in lines.iter().enumerate() {
-        let min = pos2(rect.left() + 110.0, top + index as f32 * step);
+        let min = pos2(
+            rect.left() + title_end.max(110.0),
+            top + index as f32 * step,
+        );
         let place = Rect::from_min_max(min, pos2(rect.right() - 12.0, min.y + step));
         let text = egui::RichText::new(line).font(theme::small()).color(color);
         let layout = egui::Layout::right_to_left(egui::Align::Center);
@@ -872,6 +879,37 @@ pub const FORM_LABEL: f32 = 92.0;
 
 /// The height of a row of a form with plain fields.
 pub const PLAIN_ROW: f32 = 34.0;
+/// The least width of the field of a row of a form.
+const FORM_FIELD: f32 = 120.0;
+
+/// Allocates a row of a form with `label` in the muted color, `inset` from
+/// the left, and room for a control at least `control` wide, in a column
+/// at least `column` from the left. The control goes below the label if
+/// both do not fit on one line. In the desktop layout, the control always
+/// starts at `column`.
+fn label_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    inset: f32,
+    (control, column): (f32, f32),
+    line: f32,
+) -> RowLayout {
+    use vale_shell::pad::metrics::{Density, density};
+    let width = match density() {
+        Density::Pad => inset + text_width(ui, label, theme::body()) + LABEL_GAP,
+        Density::Desk => 0.0,
+    };
+    let spec = RowSpec {
+        column,
+        line,
+        ..RowSpec::new(width, control)
+    };
+    let row = row_layout(ui, spec);
+    let at = pos2(row.label.left() + inset, row.label.center().y);
+    ui.painter()
+        .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
+    row
+}
 
 /// The id of the switch of `set_plain_fields`.
 fn plain_id() -> egui::Id {
@@ -915,30 +953,32 @@ pub fn plain_fields(ctx: &egui::Context) -> bool {
 /// One row of a form: the label at the left, and the place of the control
 /// at the right. The controls of all rows have the same left edge.
 fn form_row(ui: &mut egui::Ui, label: &str) -> Rect {
+    form_row_of(ui, label, FORM_FIELD)
+}
+
+/// A `form_row` with a control at least `control` wide. If the label and
+/// the control do not fit on one line, the control is below the label.
+fn form_row_of(ui: &mut egui::Ui, label: &str, control: f32) -> Rect {
     if plain_fields(ui.ctx()) {
-        let size = vec2(ui.available_width(), PLAIN_ROW);
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        note_row(ui, rect);
-        let at = pos2(rect.left() + plain_inset(ui.ctx()), rect.center().y);
-        let painter = ui.painter();
-        painter.text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
+        let inset = plain_inset(ui.ctx());
+        let row = label_row(ui, label, inset, (control, FORM_LABEL), PLAIN_ROW);
+        let rect = row.rect;
         let rows = plain_rows(ui.ctx());
-        if rows.is_some() && plain_inset(ui.ctx()) > 0.0 {
+        if rows.is_some() && inset > 0.0 {
             let y = rect.top();
             let line = [pos2(rect.left() + 12.0, y), pos2(rect.right() - 12.0, y)];
-            painter.line_segment(line, egui::Stroke::new(1.0, theme::divider()));
+            let stroke = egui::Stroke::new(1.0, theme::divider());
+            ui.painter().line_segment(line, stroke);
         }
         let rows = rows.map_or(rect, |r| r.union(rect));
         ui.ctx().data_mut(|d| d.insert_temp(plain_rows_id(), rows));
-        return Rect::from_min_max(pos2(rect.left() + FORM_LABEL, rect.top()), rect.max);
+        return row.control;
     }
-    let (rect, _) = row_rect(ui);
-    let at = pos2(rect.left(), rect.center().y);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
+    let row = label_row(ui, label, 0.0, (control, FORM_LABEL), panel_row());
+    let c = row.control;
     Rect::from_min_max(
-        pos2(rect.left() + FORM_LABEL, rect.center().y - touch() / 2.0),
-        pos2(rect.right(), rect.center().y + touch() / 2.0),
+        pos2(c.left(), c.center().y - touch() / 2.0),
+        pos2(c.right(), c.center().y + touch() / 2.0),
     )
 }
 
@@ -962,11 +1002,16 @@ pub fn value_row(ui: &mut egui::Ui, label: &str, value: &str) {
 
 /// A row with a fact that the user cannot change: the label at the left
 /// and the value in the muted color at the right.
+/// If both do not fit on one line, the value is on a line below.
 pub fn detail_row(ui: &mut egui::Ui, label: &str, value: &str) {
-    let (rect, resp) = row_rect(ui);
+    let gap = text_width(ui, label, theme::body()) + 2.0 + LABEL_GAP;
+    let need = text_width(ui, value, theme::body()) + 2.0;
+    let row = row_layout(ui, RowSpec::new(gap, need));
+    let rect = row.rect;
+    let resp = ui.interact(rect, ui.id().with(("detail", label)), Sense::hover());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
     let painter = ui.painter().with_clip_rect(rect);
-    let at = pos2(rect.left() + 2.0, rect.center().y);
+    let at = pos2(rect.left() + 2.0, row.label.center().y);
     painter.text(
         at,
         Align2::LEFT_CENTER,
@@ -974,7 +1019,7 @@ pub fn detail_row(ui: &mut egui::Ui, label: &str, value: &str) {
         theme::body(),
         theme::text_color(),
     );
-    let at = pos2(rect.right() - 2.0, rect.center().y);
+    let at = pos2(rect.right() - 2.0, row.control.center().y);
     painter.text(
         at,
         Align2::RIGHT_CENTER,
@@ -1753,13 +1798,11 @@ pub fn key_field(
     let (field, right) = match keys {
         Keys::Hex => (form_row(ui, label), false),
         Keys::Number => {
-            let (rect, _) = row_rect(ui);
-            let at = pos2(rect.left(), rect.center().y);
-            ui.painter()
-                .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
+            let row = label_row(ui, label, 0.0, (FORM_VALUE, 0.0), panel_row());
+            let c = row.control;
             let field = Rect::from_min_max(
-                pos2(rect.right() - FORM_VALUE, rect.center().y - touch() / 2.0),
-                pos2(rect.right(), rect.center().y + touch() / 2.0),
+                pos2(c.right() - FORM_VALUE, c.center().y - touch() / 2.0),
+                pos2(c.right(), c.center().y + touch() / 2.0),
             );
             (field, true)
         }
@@ -2016,18 +2059,9 @@ pub fn choice_row_named(
     names: &[&str],
     active: Option<usize>,
 ) -> Option<usize> {
-    let beside = (ui.available_width() - FORM_LABEL) / choices.len().max(1) as f32;
     let need = (choices.iter()).fold(touch(), |w, c| w.max(label_segment_width(ui, c)));
-    let field = if beside >= need {
-        form_row(ui, label)
-    } else {
-        let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-        let at = pos2(top.left(), top.center().y);
-        ui.painter()
-            .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
-        let (row, _) = row_rect(ui);
-        Rect::from_center_size(row.center(), vec2(row.width(), touch()))
-    };
+    let control = need * choices.len() as f32;
+    let field = form_row_of(ui, label, control);
     segmented_named_at(ui, controls, field, choices, names, active, |_| true)
 }
 
@@ -2457,13 +2491,11 @@ pub fn value_field(
     text: &mut String,
     valid: bool,
 ) -> Response {
-    let (rect, _) = row_rect(ui);
-    let at = pos2(rect.left(), rect.center().y);
-    ui.painter()
-        .text(at, Align2::LEFT_CENTER, label, theme::body(), theme::mute());
+    let row = label_row(ui, label, 0.0, (FORM_VALUE, 0.0), panel_row());
+    let c = row.control;
     let field = Rect::from_min_max(
-        pos2(rect.right() - FORM_VALUE, rect.center().y - TOUCH / 2.0),
-        pos2(rect.right(), rect.center().y + TOUCH / 2.0),
+        pos2(c.right() - FORM_VALUE, c.center().y - TOUCH / 2.0),
+        pos2(c.right(), c.center().y + TOUCH / 2.0),
     );
     let id = ui.id().with(name);
     if ui.memory(|memory| memory.has_focus(id)) {

@@ -203,6 +203,9 @@ fn action_row(ui: &mut egui::Ui, controls: &mut Controls, name: &str, color: Col
     resp.clicked()
 }
 
+/// The width of the Decimal places stepper.
+const STEPPER: f32 = 124.0;
+
 /// The Decimal places stepper: minus, the count, and plus. No count means
 /// no rounding.
 fn places_row(
@@ -211,18 +214,19 @@ fn places_row(
     places: Option<i32>,
 ) -> Option<Option<i32>> {
     popover::divider(ui);
-    let (row, _) = widgets::row_rect(ui);
+    let label = widgets::text_width(ui, DECIMAL_PLACES, theme::body()) + widgets::LABEL_GAP;
+    let row = widgets::row_layout(ui, widgets::RowSpec::new(label, STEPPER));
     let painter = ui.painter();
     painter.text(
-        pos2(row.left(), row.center().y),
+        row.label.left_center(),
         Align2::LEFT_CENTER,
         DECIMAL_PLACES,
         theme::body(),
         theme::text_color(),
     );
     let track = Rect::from_min_size(
-        pos2(row.right() - 124.0, row.center().y - 18.0),
-        vec2(124.0, 36.0),
+        pos2(row.control.right() - STEPPER, row.control.center().y - 18.0),
+        vec2(STEPPER, 36.0),
     );
     painter.rect_filled(track, theme::capsule(track), theme::track());
     let value = places.map_or("–".to_owned(), |p| p.to_string());
@@ -280,18 +284,7 @@ fn segments_row(
     active: usize,
 ) -> Option<usize> {
     popover::divider(ui);
-    let (row, _) = widgets::row_rect(ui);
-    let at = pos2(row.left(), row.center().y);
-    (ui.painter()).text(
-        at,
-        Align2::LEFT_CENTER,
-        title,
-        theme::body(),
-        theme::text_color(),
-    );
-    let w = widgets::small_segments_width(ui, labels);
-    let seg = Rect::from_min_size(pos2(row.right() - w, row.center().y - 18.0), vec2(w, 36.0));
-    widgets::small_segments(ui, controls, seg, labels, active)
+    widgets::segment_row(ui, controls, (title, labels, labels), active)
 }
 
 fn main_page(
@@ -351,7 +344,7 @@ fn main_page(
     if matches!(kind, Some(FieldType::Text) | None) {
         let cases = [Case::AsIs, Case::Upper, Case::Lower, Case::Title];
         let active = cases.iter().position(|c| *c == format.case).unwrap_or(0);
-        if let Some(i) = segment_row(ui, controls, CASE, &CASES, active) {
+        if let Some(i) = segments_row(ui, controls, CASE, &CASES, active) {
             out = Some(Action::Format(
                 FieldFormat {
                     case: cases[i],
@@ -392,29 +385,6 @@ fn main_page(
     out
 }
 
-/// A row with a name and small segments of `choices` at its right.
-fn segment_row(
-    ui: &mut egui::Ui,
-    controls: &mut Controls,
-    label: &str,
-    choices: &[&str],
-    active: usize,
-) -> Option<usize> {
-    popover::divider(ui);
-    let (row, _) = widgets::row_rect(ui);
-    let at = pos2(row.left(), row.center().y);
-    ui.painter().text(
-        at,
-        Align2::LEFT_CENTER,
-        label,
-        theme::body(),
-        theme::text_color(),
-    );
-    let w = widgets::small_segments_width(ui, choices);
-    let seg = Rect::from_min_size(pos2(row.right() - w, row.center().y - 18.0), vec2(w, 36.0));
-    widgets::small_segments(ui, controls, seg, choices, active)
-}
-
 /// The contents of the popover of page value `name` with `options`: the
 /// name and the value of the page, the format of the scale and of the
 /// date, Cut, Copy, and Remove value.
@@ -451,7 +421,7 @@ pub fn page_contents(
         "scale" => {
             let relative = option(0) == "relative";
             let active = usize::from(relative);
-            if let Some(i) = segment_row(ui, controls, FORMAT, &SCALE_FORMATS, active) {
+            if let Some(i) = segments_row(ui, controls, FORMAT, &SCALE_FORMATS, active) {
                 out = Some(match i {
                     0 => vec!["fraction".to_owned()],
                     _ => vec!["relative".to_owned(), "cm".to_owned()],
@@ -459,7 +429,7 @@ pub fn page_contents(
             }
             if relative {
                 let active = usize::from(option(1) == "in");
-                if let Some(i) = segment_row(ui, controls, PAGE_UNIT, &PAGE_UNITS, active) {
+                if let Some(i) = segments_row(ui, controls, PAGE_UNIT, &PAGE_UNITS, active) {
                     let unit = if i == 0 { "cm" } else { "in" };
                     out = Some(vec!["relative".to_owned(), unit.to_owned()]);
                 }
@@ -467,7 +437,7 @@ pub fn page_contents(
         }
         "date" => {
             let active = usize::from(option(0) == "iso");
-            if let Some(i) = segment_row(ui, controls, FORMAT, &DATE_FORMATS, active) {
+            if let Some(i) = segments_row(ui, controls, FORMAT, &DATE_FORMATS, active) {
                 let format = if i == 0 { "long" } else { "iso" };
                 out = Some(vec![format.to_owned()]);
             }

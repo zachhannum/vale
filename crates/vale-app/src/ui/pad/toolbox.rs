@@ -344,27 +344,25 @@ fn orient_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls)
 /// The row of the output of an operation: a new layer, which no operation
 /// makes yet, or an edit of the input in place.
 fn output_row(ui: &mut egui::Ui, controls: &mut Controls) {
-    let (row, _) = widgets::row_rect(ui);
-    let at = pos2(row.left(), row.center().y);
+    let choices = [NEW_LAYER, EDIT_IN_PLACE];
+    let widest = (choices.iter())
+        .map(|c| widgets::text_width(ui, c, theme::body()))
+        .fold(0.0, f32::max);
+    let width = 2.0 * (widest + 28.0);
+    let gap = widgets::text_width(ui, OUTPUT, theme::body()) + widgets::LABEL_GAP;
+    let row = widgets::row_layout(ui, widgets::RowSpec::new(gap, width));
     (ui.painter()).text(
-        at,
+        row.label.left_center(),
         Align2::LEFT_CENTER,
         OUTPUT,
         theme::body(),
         theme::text_color(),
     );
-    let choices = [NEW_LAYER, EDIT_IN_PLACE];
-    let widest = (choices.iter())
-        .map(|c| {
-            ui.fonts_mut(|f| f.layout_no_wrap(c.to_string(), theme::body(), theme::text_color()))
-        })
-        .map(|g| g.size().x)
-        .fold(0.0, f32::max);
-    let width = (2.0 * (widest + 28.0)).min(row.width() - 80.0);
-    let field = Rect::from_min_max(
-        pos2(row.right() - width, row.center().y - TOUCH / 2.0),
-        pos2(row.right(), row.center().y + TOUCH / 2.0),
-    );
+    let room = match row.stacked {
+        true => row.control,
+        false => row.control.with_min_x(row.control.right() - width),
+    };
+    let field = Rect::from_center_size(room.center(), vec2(room.width(), TOUCH));
     widgets::segmented_at(ui, controls, field, &choices, Some(1), |i| i == 1);
 }
 

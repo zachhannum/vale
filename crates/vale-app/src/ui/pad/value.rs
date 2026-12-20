@@ -111,14 +111,19 @@ pub fn editor(
     }
     let mut edit = Edit::default();
 
-    let (row, _) = widgets::row_rect(ui);
-    let at = pos2(row.left(), row.center().y);
-    (ui.painter()).text(at, Align2::LEFT_CENTER, name, theme::body(), theme::mute());
     let views = [BLOCKS, CODE];
     let names = view_names(name);
     let names = [names[0].as_str(), names[1].as_str()];
     let w = widgets::small_segments_width(ui, &views);
-    let seg = Rect::from_min_size(pos2(row.right() - w, row.center().y - 19.0), vec2(w, 38.0));
+    let gap = widgets::text_width(ui, name, theme::body()) + widgets::LABEL_GAP;
+    let row = widgets::row_layout(ui, widgets::RowSpec::new(gap, w));
+    let at = row.label.left_center();
+    (ui.painter()).text(at, Align2::LEFT_CENTER, name, theme::body(), theme::mute());
+    let room = match row.stacked {
+        true => row.control,
+        false => row.control.with_min_x(row.control.right() - w),
+    };
+    let seg = Rect::from_center_size(room.center(), vec2(room.width(), 38.0));
     let named = (&views[..], &names[..]);
     if let Some(i) = widgets::small_segments_named(ui, controls, seg, named, usize::from(st.code)) {
         st.code = i == 1;

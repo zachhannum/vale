@@ -172,21 +172,35 @@ pub fn block(
         changed = Some(true);
     }
 
-    // The result otherwise.
-    let size = vec2(inner.width(), TOUCH + 2.0 * SPACE);
+    // The result otherwise, below the word if both do not fit on one line.
+    let word = widgets::text_width(&child, OTHERWISE, theme::body());
+    let one_line = widgets::fits_one_line(inner.width(), word + 3.0 * SPACE, 0.0, RESULT);
+    let label = match one_line {
+        true => 0.0,
+        false => widgets::stack_label(child.ctx()),
+    };
+    let size = vec2(inner.width(), label + TOUCH + 2.0 * SPACE);
     let (row, _) = child.allocate_exact_size(size, Sense::hover());
     let painter = child.painter();
     painter.rect_filled(row, inner_radius(), Color32::from_white_alpha(10));
-    let at = pos2(row.left() + SPACE, row.center().y);
+    let line = Rect::from_min_max(pos2(row.left(), row.top() + label), row.max);
+    let word_y = match one_line {
+        true => line.center().y,
+        false => row.top() + SPACE + label / 2.0,
+    };
     let word = painter.text(
-        at,
+        pos2(row.left() + SPACE, word_y),
         Align2::LEFT_CENTER,
         OTHERWISE,
         theme::body(),
         theme::mute(),
     );
+    let left = match one_line {
+        true => word.right() + SPACE,
+        false => row.left() + SPACE,
+    };
     let place = Rect::from_min_size(
-        pos2(word.right() + SPACE, row.center().y - TOUCH / 2.0),
+        pos2(left, line.center().y - TOUCH / 2.0),
         vec2(RESULT, TOUCH),
     );
     let name = result_name(None);

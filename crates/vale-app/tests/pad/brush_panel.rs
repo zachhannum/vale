@@ -592,3 +592,38 @@ fn a_drag_away_from_the_track_moves_the_handle_less() {
     let fine = fit_input(&h).sea - start;
     assert!(fine > 0 && fine * 4 < plain, "{fine} {plain}");
 }
+
+#[test]
+fn a_slider_puts_its_track_below_the_label_when_both_do_not_fit() {
+    use vale_app::strip;
+    use vale_app::text_size::TextSize;
+    use vale_app::ui::pad::number::MIN_TRACK;
+    use vale_app::ui::pad::{TERRAIN_MODES, slider_name};
+    let mode = TERRAIN_MODES.iter().find(|m| m.0 == "Trench").unwrap().2;
+    for (size, stacked) in [(TextSize::Large, false), (TextSize::Accessibility5, true)] {
+        let mut h = phone_pad();
+        h.state_mut()
+            .globe
+            .map
+            .set(0, 0, 0, Elevation::default().level(100.0));
+        h.state_mut().text_size = size;
+        h.state_mut().globe.brush.mode = mode;
+        h.state_mut().pad.open(Panel::Brush);
+        h.run_steps(3);
+        sheet_up(&mut h);
+        let mut seen = 0;
+        for s in strip::sliders(mode, true) {
+            let name = slider_name(s);
+            let (Some(body), Some(pin)) = (control(&h, name), control(&h, &format!("{name} pin")))
+            else {
+                continue;
+            };
+            seen += 1;
+            assert!(!body.intersects(pin), "{size:?}: {name}");
+            assert!(body.width() >= MIN_TRACK, "{size:?}: {name} {body:?}");
+            assert_eq!(pin.bottom() <= body.top(), stacked, "{size:?}: {name}");
+        }
+        assert!(seen >= 2, "{size:?}");
+        check_controls(&h, &format!("{size:?} Trench"));
+    }
+}

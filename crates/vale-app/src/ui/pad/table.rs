@@ -67,6 +67,9 @@ struct Actions {
     mode: Option<bool>,
 }
 
+/// The least width of the filter field beside the mode.
+const MIN_FILTER: f32 = 120.0;
+
 /// The page: the filter and the mode, the header, and the rows. It fills
 /// the panel, and only the rows scroll.
 pub fn page(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
@@ -90,17 +93,33 @@ pub fn page(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     let mut act = Actions::default();
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
-    // The filter, with the count at its right end, and the mode.
-    let size = vec2(ui.available_width(), panel_row());
-    let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    // The filter, with the count at its right end, and the mode. The mode
+    // goes on a line below the filter if the filter is too narrow.
     let labels = [ALL, SELECTED];
     let seg_width = widgets::segments_width(ui, &labels);
-    let seg = Rect::from_min_max(pos2(row.right() - seg_width, row.top()), row.max);
+    let width = ui.available_width();
+    let one_line = widgets::fits_one_line(width, MIN_FILTER + GAP / 2.0, 0.0, seg_width);
+    let lines = if one_line { 1.0 } else { 2.0 };
+    let size = vec2(width, lines * panel_row());
+    let (whole, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let row = Rect::from_min_size(whole.min, vec2(width, panel_row()));
+    let seg_line = match one_line {
+        true => row,
+        false => row.translate(vec2(0.0, panel_row())),
+    };
+    let seg = Rect::from_min_max(
+        pos2(seg_line.right() - seg_width, seg_line.top()),
+        seg_line.max,
+    );
     let child = ui.new_child(egui::UiBuilder::new().max_rect(seg.translate(vec2(0.0, -PAD))));
     let items = [(ALL, true), (SELECTED, true)];
     let active = usize::from(table.selected_only);
     act.mode = widgets::segments(&child, controls, &items, active).map(|i| i == 1);
-    let field = Rect::from_min_max(row.min, pos2(seg.left() - GAP / 2.0, row.bottom()));
+    let right = match one_line {
+        true => seg.left() - GAP / 2.0,
+        false => row.right(),
+    };
+    let field = Rect::from_min_max(row.min, pos2(right, row.bottom()));
     let field = field.shrink2(vec2(0.0, (panel_row() - TOUCH) / 2.0));
     let valid = table.rows.error().is_none();
     let count = count_text(rows.len(), layer.features.len(), 0);

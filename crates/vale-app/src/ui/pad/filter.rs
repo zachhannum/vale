@@ -14,7 +14,7 @@ use vale_style::expr::{Stat, Unit};
 use super::expression;
 use super::geometry::TOUCH;
 use super::icons::{self, Icon};
-use super::label_text::{BLOCKS, CODE};
+use super::label_text::{BLOCKS, CODE, view_row};
 use super::list;
 use super::popover;
 use super::theme;
@@ -81,8 +81,6 @@ const MENU_VALUES: usize = 60;
 const CONTROL: f32 = TOUCH;
 /// The space between the controls of a row, and around them.
 const SPACE: f32 = 8.0;
-/// The height of the row of the heading and the views.
-const HEAD: f32 = 48.0;
 /// The width of the menu of a control.
 const MENU_WIDTH: f32 = 300.0;
 
@@ -267,19 +265,8 @@ fn editor_in(
     }
     let mut edit = Edit::default();
 
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEAD), Sense::hover());
-    let at = pos2(row.left(), row.center().y);
-    let heading = super::rules::FILTER;
-    (ui.painter()).text(
-        at,
-        Align2::LEFT_CENTER,
-        heading,
-        theme::title(),
-        theme::text_color(),
-    );
     let views = [BLOCKS, CODE];
-    let w = widgets::small_segments_width(ui, &views);
-    let seg = Rect::from_min_size(pos2(row.right() - w, row.center().y - 19.0), vec2(w, 38.0));
+    let seg = view_row(ui, super::rules::FILTER, &views);
     let named = (&views[..], &VIEWS[..]);
     if let Some(i) = widgets::small_segments_named(ui, controls, seg, named, usize::from(st.code)) {
         st.code = i == 1;

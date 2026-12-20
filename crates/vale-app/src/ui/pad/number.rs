@@ -25,6 +25,9 @@ const BUBBLE_WIDTH: f32 = 112.0;
 pub const LABEL_COLUMN: f32 = 96.0;
 /// The width of the value field at the right of a row.
 const VALUE_WIDTH: f32 = 84.0;
+/// The least length of the track of a slider row. A shorter row puts the
+/// track below the label.
+pub const MIN_TRACK: f32 = 96.0;
 /// A desktop slider row narrower than this has the narrow label column and
 /// value field.
 const NARROW_ROW: f32 = 280.0;
@@ -34,9 +37,13 @@ const NARROW_VALUE: f32 = 56.0;
 const NARROW_LABEL: f32 = 64.0;
 
 /// The width and the height of the value box of a slider row at the density.
+/// On the iPad, the width grows with the text size, so the field holds
+/// the same text at each size.
 fn value_box() -> (f32, f32) {
     match vale_shell::pad::metrics::density() {
-        vale_shell::pad::metrics::Density::Pad => (VALUE_WIDTH, HEIGHT),
+        vale_shell::pad::metrics::Density::Pad => {
+            ((VALUE_WIDTH * theme::text_scale()).round(), HEIGHT)
+        }
         vale_shell::pad::metrics::Density::Desk => (72.0, 24.0),
     }
 }
@@ -397,25 +404,46 @@ impl<'a> Number<'a> {
         } else {
             TICK_NAMES
         };
-        let size = vec2(ui.available_width(), widgets::slider_height() + names);
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let row = rect.with_max_y(rect.top() + widgets::slider_height());
-        widgets::note_row(ui, row);
+        let width = ui.available_width();
         let (value_width, value_height) = value_box();
         // A narrow desktop panel, such as the left dock, gives the track
         // more of the row.
         let narrow = vale_shell::pad::metrics::density() == vale_shell::pad::metrics::Density::Desk
-            && row.width() < NARROW_ROW;
+            && width < NARROW_ROW;
         let (value_width, label_column) = match narrow {
             true => (NARROW_VALUE, NARROW_LABEL),
             false => (value_width, LABEL_COLUMN),
         };
-        let cell_height = vale_shell::pad::metrics::touch();
-        let y = row.center().y;
         let text = fade(widgets::row_label_color(), enabled);
         let label = ui
             .painter()
             .layout_no_wrap(self.label.to_owned(), theme::body(), text);
+        let room = if self.pin.is_some() { 16.0 + PIN } else { 16.0 };
+        let label_width = match self.label.is_empty() {
+            true => 0.0,
+            false => label.size().x + room,
+        };
+        let field_width = if self.field { value_width + 8.0 } else { 0.0 };
+        let one = widgets::fits_one_line(width, label_width, label_column, MIN_TRACK + field_width);
+        // A track that does not fit beside the label goes below it. The
+        // label of a slider with a pin is a button, so its line is a touch
+        // high.
+        let head = match (one, self.pin.is_some()) {
+            (true, _) => 0.0,
+            (false, true) => vale_shell::pad::metrics::touch(),
+            (false, false) => widgets::stack_label(ui.ctx()),
+        };
+        let size = vec2(width, head + widgets::slider_height() + names);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let row = Rect::from_min_size(
+            rect.min + vec2(0.0, head),
+            vec2(width, widgets::slider_height()),
+        );
+        let head = rect.with_max_y(row.top());
+        widgets::note_row(ui, rect.with_max_y(row.bottom()));
+        let cell_height = vale_shell::pad::metrics::touch();
+        let y = row.center().y;
+        let label_y = if one { y } else { head.center().y };
         let field = if self.field {
             Rect::from_min_max(
                 pos2(row.right() - value_width, y - cell_height / 2.0),
@@ -424,15 +452,18 @@ impl<'a> Number<'a> {
         } else {
             Rect::from_min_max(pos2(row.right(), y), pos2(row.right(), y))
         };
-        let room = if self.pin.is_some() { 16.0 + PIN } else { 16.0 };
-        let start = if self.label.is_empty() {
+        let start = if self.label.is_empty() || !one {
             row.left()
         } else {
-            row.left() + (label.size().x + room).max(label_column)
+            row.left() + label_width.max(label_column)
         };
         // The label of a slider with a pin is the button of the pin.
-        let cell = row.with_max_x(start - 4.0);
-        let body = if self.pin.is_some() {
+        let pin_end = if one { start } else { row.left() + label_width };
+        let cell = match one {
+            true => row.with_max_x(start - 4.0),
+            false => head.with_max_x(pin_end - 4.0),
+        };
+        let body = if self.pin.is_some() && one {
             row.with_min_x(cell.right()).with_max_x(field.left())
         } else {
             row.with_max_x(field.left())
@@ -450,7 +481,8 @@ impl<'a> Number<'a> {
                 ui.painter()
                     .rect_filled(back, theme::row_radius(back), theme::raise());
             }
-            let at = Rect::from_center_size(pos2(start - 8.0 - PIN / 2.0, y), vec2(PIN, PIN));
+            let at =
+                Rect::from_center_size(pos2(pin_end - 8.0 - PIN / 2.0, label_y), vec2(PIN, PIN));
             let color = if on {
                 theme::accent()
             } else {
@@ -490,7 +522,7 @@ impl<'a> Number<'a> {
             held,
         );
         let painter = ui.painter();
-        let at = pos2(row.left(), y - label.size().y / 2.0);
+        let at = pos2(row.left(), label_y - label.size().y / 2.0);
         painter.galley(at, label, text);
         for (tick, name) in self.ticks {
             let active = (tick - value).abs() <= tick.abs() * 1e-9;
