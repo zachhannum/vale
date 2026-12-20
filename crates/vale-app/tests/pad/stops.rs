@@ -1803,6 +1803,50 @@ fn the_cancel_button_stops_an_island_chain_with_no_change() {
 
 #[test]
 #[ignore = "gpu"]
+fn the_globe_turns_and_zooms_while_an_island_chain_erodes() {
+    use vale_app::globe::Finish;
+    let _gpu = one_gpu_test();
+    let mut h = island_chain_pad((1194.0, 834.0));
+    island_chain_waits(&mut h);
+    let c = h.state().globe.rect.center();
+    let before = h.state().globe.view;
+    drag(&mut h, c, c + vec2(60.0, 0.0), None);
+    let turned = h.state().globe.view;
+    assert_ne!(turned.rot, before.rot);
+    let finger = |h: &mut Pad, id: u64, phase: egui::TouchPhase, pos: Pos2| {
+        h.event(egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(id),
+            phase,
+            pos,
+            force: None,
+        });
+    };
+    let (a, b) = (c - vec2(40.0, 0.0), c + vec2(40.0, 0.0));
+    let (a2, b2) = (a - vec2(40.0, 0.0), b + vec2(40.0, 0.0));
+    finger(&mut h, 1, egui::TouchPhase::Start, a);
+    finger(&mut h, 2, egui::TouchPhase::Start, b);
+    h.step();
+    finger(&mut h, 1, egui::TouchPhase::Move, a2);
+    finger(&mut h, 2, egui::TouchPhase::Move, b2);
+    h.step();
+    finger(&mut h, 1, egui::TouchPhase::End, a2);
+    finger(&mut h, 2, egui::TouchPhase::End, b2);
+    h.run_steps(3);
+    assert!(
+        h.state().globe.view.zoom > turned.zoom * 1.5,
+        "a pinch zooms"
+    );
+    // The work goes on, and its capsule shows.
+    assert_eq!(h.state().globe.finishing(), Some(Finish::Eroding));
+    assert!(control(&h, panels::CANCEL_FINISH).is_some());
+    h.state_mut().globe.hold_island_erosion(false);
+    settle(&mut h);
+    assert!(h.state().globe.finishing().is_none());
+}
+
+#[test]
+#[ignore = "gpu"]
 fn a_tap_of_two_fingers_stops_an_island_chain_with_no_change() {
     let _gpu = one_gpu_test();
     let mut h = island_chain_pad((1194.0, 834.0));
