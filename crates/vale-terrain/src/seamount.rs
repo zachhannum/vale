@@ -856,16 +856,20 @@ impl SeamountStroke {
                 angle(v.center(), center) < far + v.reach()
             })
             .collect();
+        let mut grew = vec![false; self.volcanoes.len()];
+        for &i in &changed {
+            grew[i] = true;
+        }
         near.sort_by(|&a, &b| {
             let (va, vb) = (&self.volcanoes[a], &self.volcanoes[b]);
-            let rank = |i: usize| !changed.contains(&i);
+            let rank = |i: usize| !grew[i];
             rank(a)
                 .cmp(&rank(b))
                 .then(vb.height().total_cmp(&va.height()))
                 .then(a.cmp(&b))
         });
         near.truncate(PLAN_VOLCANOES);
-        plan.grown = near.iter().filter(|i| changed.contains(i)).count();
+        plan.grown = near.iter().filter(|&&i| grew[i]).count();
         near[..plan.grown].sort_unstable();
         near[plan.grown..].sort_unstable();
         plan.volcanoes = near.into_iter().map(|i| self.volcanoes[i]).collect();
