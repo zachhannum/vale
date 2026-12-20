@@ -34,6 +34,7 @@ use crate::image_layer::{ImageImport, ImageTiles, ImportStep};
 use crate::mask::MaskedLayer;
 use crate::measure::{self, Measure};
 use crate::memory;
+use crate::open_times::OpenTimes;
 use crate::pipeline::{Composed, Pipeline};
 use crate::projects::{self, Location, Locations};
 use crate::raster_style;
@@ -627,6 +628,9 @@ struct Opened {
     session: Session,
     doc: Document,
     maps: Vec<(RasterId, Heightmap)>,
+    times: OpenTimes,
+    /// The end of the thread.
+    read: Instant,
 }
 
 /// Opens a project file into `doc` and reads the heightmap of the picture
@@ -636,13 +640,22 @@ fn open_project(
     work_dir: Option<&Path>,
     files: &dyn Files,
     mut doc: Document,
+    mut times: OpenTimes,
 ) -> Result<Opened, StoreError> {
+    let started = Instant::now();
     let session = match work_dir {
         Some(dir) => Session::open_copy(path, dir, files, &mut doc)?,
         None => Session::open(path, &mut doc)?,
     };
-    let maps = session.load_display_maps()?;
-    Ok(Opened { session, doc, maps })
+    times.file = started.elapsed();
+    let maps = session.load_display_maps_timed(&mut times)?;
+    Ok(Opened {
+        session,
+        doc,
+        maps,
+        times,
+        read: Instant::now(),
+    })
 }
 
 pub struct AppState {
@@ -870,6 +883,8 @@ pub struct AppState {
     pub export_strips: u64,
     /// The project file that a thread opens.
     opening: Option<Opening>,
+    /// The time of each step of the last open of a project file.
+    pub open_times: Option<OpenTimes>,
     /// The project file that waits for its download before it opens.
     pub waiting: Option<Waiting>,
     /// The time of the last look at the file of the open project.
@@ -1045,6 +1060,7 @@ impl AppState {
             export_waits: 0,
             export_strips: 0,
             opening: None,
+            open_times: None,
             waiting: None,
             watched_at: None,
             saved_edits: 0,
@@ -3602,18 +3618,20 @@ impl AppState {
         if self.opening.is_some() || !self.save_now() {
             return;
         }
+        let times = OpenTimes::new();
         let work_dir = self.projects.work_dir(path);
         let doc = self.doc.clone();
         let files = self.files.for_thread().filter(|_| !self.headless);
         let Some(files) = files else {
-            let opened = open_project(path, work_dir.as_deref(), self.files.as_ref(), doc);
+            let files = self.files.as_ref();
+            let opened = open_project(path, work_dir.as_deref(), files, doc, times);
             self.end_open(opened, view);
             return;
         };
         let (send, done) = mpsc::sync_channel(1);
         let at = path.to_path_buf();
         std::thread::spawn(move || {
-            let opened = open_project(&at, work_dir.as_deref(), files.as_ref(), doc);
+            let opened = open_project(&at, work_dir.as_deref(), files.as_ref(), doc, times);
             let _ = send.send(opened);
         });
         self.opening = Some(Opening {
@@ -3627,6 +3645,7 @@ impl AppState {
     /// thread opened. Returns `true` while the thread reads the file.
     pub fn poll_open(&mut self) -> bool {
         let Some(opening) = &self.opening else {
+            self.track_open();
             return false;
         };
         // No frame of the globe waits for a shader compile.
@@ -3652,8 +3671,35 @@ impl AppState {
     }
 
     /// Shows the world of a project file that opened, or the error.
+    /// Takes the time of the last steps of the last open, and writes the
+    /// times to the log when each step is done.
+    fn track_open(&mut self) {
+        let Some(times) = self.open_times.as_mut().filter(|times| !times.done()) else {
+            return;
+        };
+        let since = Some(times.started.elapsed());
+        if times.shown.is_none() && self.globe.shown() {
+            times.shown = since;
+        }
+        if times.uploaded.is_none() && !self.globe.loading() {
+            times.uploaded = since;
+        }
+        if times.rivers.is_none() && !self.globe.rivers_pending() {
+            times.rivers = since;
+        }
+        if times.done() {
+            crate::log_file::write(&times.to_string());
+        }
+    }
+
     fn end_open(&mut self, opened: Result<Opened, StoreError>, view: Option<resume::View>) {
-        let Opened { session, doc, maps } = match opened {
+        let Opened {
+            session,
+            doc,
+            maps,
+            mut times,
+            read,
+        } = match opened {
             Ok(opened) => opened,
             Err(e) => {
                 self.status = format!("Could not open world: {e}");
@@ -3671,6 +3717,8 @@ impl AppState {
         {
             self.status = format!("{}. {warning}", self.status);
         }
+        let started = Instant::now();
+        times.wait = started - read;
         self.open_rasters(maps);
         self.note_lost_rasters();
         self.session = Some(session);
@@ -3681,6 +3729,8 @@ impl AppState {
         if let Some(view) = view {
             self.show_view(view);
         }
+        times.globe = started.elapsed();
+        self.open_times = Some(times);
     }
 
     /// The number of strokes of the brush and of edits of the vector tools.

@@ -19,6 +19,7 @@ use crate::files::Files;
 use crate::globe::detail::{self, DetailRequest};
 use crate::globe::view::GlobeView;
 use crate::globe::{DISPLAY_CAP, reduce_tile, thumbnail};
+use crate::open_times::OpenTimes;
 use crate::raster_style::{
     self, load_image_styles, load_raster_styles, store_image_styles, store_raster_styles,
 };
@@ -542,9 +543,18 @@ impl Session {
     /// whole heightmap of a layer with a face of `DISPLAY_CAP` or less, or
     /// else the reduced heightmap.
     pub fn load_display_maps(&self) -> Result<Vec<(RasterId, Heightmap)>, StoreError> {
+        self.load_display_maps_timed(&mut OpenTimes::new())
+    }
+
+    /// The heightmaps of `load_display_maps`. This adds the time of the
+    /// read, the decode, and the reduction to `times`.
+    pub fn load_display_maps_timed(
+        &self,
+        times: &mut OpenTimes,
+    ) -> Result<Vec<(RasterId, Heightmap)>, StoreError> {
         let rasters = self.saved.rasters().iter();
         rasters
-            .map(|raster| Ok((raster.id, self.load_display_map(raster)?)))
+            .map(|raster| Ok((raster.id, self.display_map_timed(raster, times)?)))
             .collect()
     }
 
@@ -552,6 +562,14 @@ impl Session {
     /// reduced heightmap comes from the tiles one by one, so the main memory
     /// does not hold the whole heightmap.
     pub fn load_display_map(&self, raster: &Raster) -> Result<Heightmap, StoreError> {
+        self.display_map_timed(raster, &mut OpenTimes::new())
+    }
+
+    fn display_map_timed(
+        &self,
+        raster: &Raster,
+        times: &mut OpenTimes,
+    ) -> Result<Heightmap, StoreError> {
         let face_size = raster.face_size as usize;
         if raster.face_size <= DISPLAY_CAP {
             return self.load_map(raster);
@@ -562,14 +580,21 @@ impl Session {
         map.bands = whole.bands;
         let factor = raster.face_size.div_ceil(reduced as u32) as usize;
         let tile = vale_store::TILE_SIZE;
-        self.file().load_tiles(raster, |key, pixels| {
-            let (face, column, row) = (key.face as usize, key.column as usize, key.row as usize);
-            let base = map.base();
+        let base = map.base();
+        let reduce = |key: vale_store::TileKey, pixels: Vec<u16>| {
+            let (column, row) = (key.column as usize, key.row as usize);
             let block = reduce_tile(Some(&pixels), base, tile, face_size, factor, column, row);
-            if let Some((rect, data)) = block.filter(|_| face < FACES) {
-                map.store_rect(face, rect, &data);
+            block.filter(|_| usize::from(key.face) < FACES)
+        };
+        let read = self.file().map_tiles(raster, reduce, |key, block| {
+            if let Some((rect, data)) = block {
+                map.store_rect(usize::from(key.face), rect, &data);
             }
         })?;
+        times.read += read.read;
+        times.decode += read.decode;
+        times.reduce += read.work;
+        times.tiles += read.total;
         map.clear_changes();
         Ok(map)
     }

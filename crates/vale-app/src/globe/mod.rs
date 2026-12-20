@@ -127,6 +127,8 @@ pub fn start_level(range: Elevation) -> u16 {
 pub const DISPLAY_CAP: u32 = 2048;
 /// The smallest of the largest face sizes of a reduced copy.
 const DISPLAY_CAP_MIN: u32 = 512;
+/// The face size of the first copy of a layer that shows.
+const PREVIEW_FACE: u32 = DISPLAY_CAP_MIN;
 /// The memory of the GPU for the reduced copies of all raster layers, in
 /// bytes.
 pub const DISPLAY_BUDGET: u64 = 256 << 20;

@@ -18,6 +18,9 @@ pub(super) struct DisplayCopy {
     /// The copy got each texel one time. The globe does not draw a copy
     /// before that.
     pub(super) loaded: bool,
+    /// The first copy of a layer with a face of `PREVIEW_FACE`. It goes to
+    /// the GPU in one frame, and a copy of the cap takes its place.
+    pub(super) preview: bool,
 }
 
 impl DisplayCopy {

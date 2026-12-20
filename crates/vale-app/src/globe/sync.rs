@@ -229,9 +229,15 @@ impl Globe {
             let Some(copy) = &mut layer.copy else {
                 continue;
             };
-            let sent = copy.uploads.send(map, copy.key, &self.link, room, first);
-            room = room.saturating_sub(sent);
-            first &= sent == 0;
+            // A preview goes in one frame, with no budget.
+            if copy.preview && !copy.loaded {
+                copy.uploads
+                    .send(map, copy.key, &self.link, usize::MAX, true);
+            } else {
+                let sent = copy.uploads.send(map, copy.key, &self.link, room, first);
+                room = room.saturating_sub(sent);
+                first &= sent == 0;
+            }
             copy.loaded |= copy.uploads.is_empty();
             if copy.loaded {
                 layer.old_copy = None;

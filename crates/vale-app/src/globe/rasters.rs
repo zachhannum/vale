@@ -16,7 +16,9 @@ use super::draw::{PictureLayer, RasterMask, StackItem};
 use super::layer::{DisplayCopy, Layer, LayerRivers, copy_pyramid, reduce_map};
 use super::rivers::Rivers;
 use super::stops::{Lod, sea_of};
-use super::{DISPLAY_CAP, DISPLAY_CAP_MIN, Globe, NO_MAP, WorldView, start_level, vtiles};
+use super::{
+    DISPLAY_CAP, DISPLAY_CAP_MIN, Globe, NO_MAP, PREVIEW_FACE, WorldView, start_level, vtiles,
+};
 
 impl Globe {
     /// The heightmap of a globe with no raster layer.
@@ -651,6 +653,12 @@ impl Globe {
             if old == size {
                 continue;
             }
+            // A preview stays until it shows.
+            if layer.copy.as_ref().is_some_and(|c| c.preview && !c.loaded) && size.is_some() {
+                continue;
+            }
+            let preview = layer.copy.is_none() && size.is_some_and(|size| size > PREVIEW_FACE);
+            let size = size.map(|size| if preview { PREVIEW_FACE } else { size });
             // A loaded copy of another size stays until its new copy is
             // ready. One copy at a time has two sizes.
             let keep = layer
@@ -674,6 +682,7 @@ impl Globe {
                     },
                     uploads: Uploads::default(),
                     loaded: false,
+                    preview,
                 };
                 let fresh = Changes {
                     reset: true,
@@ -702,6 +711,16 @@ impl Globe {
     /// its renderer are ready.
     pub fn pipelines_ready(&self) -> bool {
         self.format.is_none() || self.link.ready()
+    }
+
+    /// `true`: each visible raster layer shows on the globe, at full or at
+    /// reduced resolution.
+    pub fn shown(&self) -> bool {
+        let waits = |layer: &Layer| {
+            let copy = layer.copy.as_ref();
+            copy.is_some_and(|copy| !copy.loaded && layer.old_copy.is_none())
+        };
+        self.format.is_none() || !self.layers.iter().any(waits)
     }
 
     /// True while a visible raster layer waits for the texels of its

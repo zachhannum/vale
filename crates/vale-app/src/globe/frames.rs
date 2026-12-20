@@ -523,13 +523,12 @@ impl Globe {
     /// The face size of the copy that a frame reads a raster layer from
     /// when it has no detail map.
     fn copy_face(&self, id: RasterId) -> u32 {
-        if let Some(key) = self.source(id) {
-            return key.face_size;
-        }
         let map = self.layer(id).map(|layer| layer.display(&self.map));
-        map.map_or(1, |map| {
+        let cap = map.map_or(1, |map| {
             reduced_face_size(map.face_size() as u32, self.display_cap)
-        })
+        });
+        // A preview does not ask for detail maps.
+        self.source(id).map_or(cap, |key| key.face_size.max(cap))
     }
 
     /// New tiles of detail maps that the project file must give, for the
