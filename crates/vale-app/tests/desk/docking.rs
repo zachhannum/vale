@@ -282,3 +282,113 @@ fn a_dock_slides_and_fades_and_with_reduce_motion_only_fades() {
         assert!(h.state().desk.rects.unwrap().left_dock.is_none());
     }
 }
+
+#[test]
+fn a_resize_does_not_turn_the_globe() {
+    let mut h = two_in_the_right_dock();
+    let view = h.state().globe.view;
+    // The inner edge of the right dock, away from the line between the
+    // panels.
+    let right = h.state().desk.rects.unwrap().right_dock.unwrap();
+    let edge = right.left_center() - vec2(0.0, 150.0);
+    drag_to(&mut h, edge, edge - vec2(80.0, 0.0));
+    release(&mut h, edge - vec2(80.0, 0.0));
+    assert_eq!(h.state().globe.view, view, "the edge of the dock");
+    // The line between two panels.
+    let (top, bottom) = (stack(&h, Side::Right, 0), stack(&h, Side::Right, 1));
+    let line = pos2(top.center().x, (top.bottom() + bottom.top()) / 2.0);
+    drag_to(&mut h, line, line + vec2(-60.0, 100.0));
+    release(&mut h, line + vec2(-60.0, 100.0));
+    assert_eq!(h.state().globe.view, view, "the line between two panels");
+}
+
+#[test]
+fn a_drag_of_an_edge_or_a_corner_resizes_a_floating_panel() {
+    let mut s = state();
+    let rect = Rect::from_min_size(pos2(600.0, 200.0), docks::FLOAT_SIZE);
+    s.desk.docks.model.drop(PanelId::Snap, Drop::Float(rect));
+    let mut h = desk_with(s, WINDOW);
+    let view = h.state().globe.view;
+    let corner = rect.right_bottom() - vec2(3.0, 3.0);
+    pointer(&mut h, egui::Event::PointerMoved(corner));
+    h.run_steps(1);
+    let cursor = h.output().platform_output.cursor_icon;
+    assert_eq!(cursor, egui::CursorIcon::ResizeNwSe);
+    drag_to(&mut h, corner, corner + vec2(60.0, 40.0));
+    release(&mut h, corner + vec2(60.0, 40.0));
+    let r = h.state().desk.docks.model.floats[0].rect;
+    assert_eq!(r.min, rect.min);
+    assert!((r.width() - (rect.width() + 60.0)).abs() < 1.0, "{r:?}");
+    assert!((r.height() - (rect.height() + 40.0)).abs() < 1.0, "{r:?}");
+
+    let left = pos2(r.left() + 2.0, r.center().y);
+    drag_to(&mut h, left, left - vec2(50.0, 0.0));
+    release(&mut h, left - vec2(50.0, 0.0));
+    let after = h.state().desk.docks.model.floats[0].rect;
+    assert!((after.left() - (r.left() - 50.0)).abs() < 1.0, "{after:?}");
+    assert_eq!(after.right(), r.right());
+    assert_eq!(h.state().globe.view, view, "the globe stays");
+    assert_eq!(h.state().desk.docking.drag, None, "a resize is not a move");
+}
+
+/// A desk with the brush on a height layer. The brush paints only with a
+/// texture format.
+fn brushing() -> Desk {
+    let mut h = desk();
+    h.state_mut().add_height();
+    h.state_mut().globe.tool = vale_app::globe::Tool::Brush;
+    h.state_mut().globe.format = Some(eframe::wgpu::TextureFormat::Bgra8Unorm);
+    h.run_steps(3);
+    assert!(h.state().globe.brushing());
+    h
+}
+
+/// Drags from `from` across the globe to `to`, and returns true if the brush
+/// painted on the way.
+fn paints_on_the_way(h: &mut Desk, from: Pos2, to: Pos2) -> bool {
+    let mut painted = false;
+    pointer(h, egui::Event::PointerMoved(from));
+    pointer(h, button(from, true));
+    for k in 1..=8 {
+        let pos = from + (to - from) * (k as f32 / 8.0);
+        pointer(h, egui::Event::PointerMoved(pos));
+        painted |= h.state().globe.input.mouse;
+    }
+    release(h, to);
+    painted || h.state().can_undo()
+}
+
+#[test]
+fn a_drag_of_a_panel_across_the_globe_does_not_paint() {
+    let mut h = brushing();
+    let globe = h.state().desk.rects.unwrap().free.center();
+    let mut sanity = brushing();
+    assert!(
+        paints_on_the_way(&mut sanity, globe, globe + vec2(40.0, 0.0)),
+        "the brush paints"
+    );
+    // The tab of a docked panel.
+    let layers = stack(&h, Side::Left, 0);
+    let tab = layers.min + vec2(24.0, TAB_STRIP / 2.0);
+    assert!(!paints_on_the_way(&mut h, tab, globe), "a docked tab");
+    // The header and each edge of a floating panel.
+    let rect = h.state().desk.docks.model.floats[0].rect;
+    let head = pos2(rect.right() - 60.0, rect.top() + 4.0);
+    assert!(
+        !paints_on_the_way(&mut h, head, globe - vec2(200.0, 0.0)),
+        "a float header"
+    );
+    let rect = h.state().desk.docks.model.floats[0].rect;
+    let left = pos2(rect.left() + 1.0, rect.center().y);
+    assert!(
+        !paints_on_the_way(&mut h, left, left - vec2(60.0, 0.0)),
+        "a float edge"
+    );
+    // The inner edge of a dock.
+    let right = h.state().desk.rects.unwrap().right_dock.unwrap();
+    let edge = right.left_center() - vec2(0.0, 150.0);
+    assert!(
+        !paints_on_the_way(&mut h, edge, edge - vec2(80.0, 0.0)),
+        "a dock edge"
+    );
+}

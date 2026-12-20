@@ -767,6 +767,7 @@ pub fn edges(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
             _ => "desk_right_edge",
         };
         part(ctx, id, grip, |ui| {
+            block(ui, grip);
             let resp = ui.interact(grip, ui.id().with("grip"), Sense::drag());
             if resp.hovered() || resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -1000,8 +1001,13 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
             .show(ctx, |ui| {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                     paint_surface(ui.painter(), rect);
+                    block(ui, rect);
                     ui.allocate_rect(rect, Sense::click_and_drag());
                     after = draw_stack(ui, state, &float.stack, Place::Float(i), rect, &show);
+                    if drag.is_none() {
+                        let folded = rect.height() < float.rect.height();
+                        float_grips(ui, state, i, float.rect, folded);
+                    }
                 });
             });
         placed.floats.push((i, rect, after));
@@ -1038,6 +1044,93 @@ fn float_rect(state: &AppState, stack: &Stack, rect: Rect, show: &Show) -> Rect 
         true => Rect::from_min_size(rect.min, vec2(rect.width(), TAB_STRIP)),
         false => rect,
     }
+}
+
+/// The width of the band inside the edge of a float that the pointer drags
+/// to resize the float.
+const FLOAT_GRIP: f32 = 6.0;
+/// The size of the corner of a float that resizes both ways.
+const FLOAT_CORNER: f32 = 14.0;
+
+/// The edges and the lower corners of the float at index `i`. A drag of an
+/// edge or a corner resizes the float, down to [`MIN_WIDTH`] and
+/// [`MIN_STACK`]. A folded float resizes only its width.
+fn float_grips(ui: &mut egui::Ui, state: &mut AppState, i: usize, rect: Rect, folded: bool) {
+    use egui::CursorIcon as C;
+    let shown = match folded {
+        true => Rect::from_min_size(rect.min, vec2(rect.width(), TAB_STRIP)),
+        false => rect,
+    };
+    let (g, c) = (FLOAT_GRIP, FLOAT_CORNER);
+    // Each grip: its rectangle, its cursor, and the sides that it moves:
+    // left, right, and bottom.
+    let mut grips = vec![
+        (
+            Rect::from_min_max(shown.left_top(), pos2(shown.left() + g, shown.bottom())),
+            C::ResizeHorizontal,
+            (true, false, false),
+        ),
+        (
+            Rect::from_min_max(pos2(shown.right() - g, shown.top()), shown.right_bottom()),
+            C::ResizeHorizontal,
+            (false, true, false),
+        ),
+    ];
+    if !folded {
+        grips.extend([
+            (
+                Rect::from_min_max(pos2(rect.left(), rect.bottom() - g), rect.right_bottom()),
+                C::ResizeVertical,
+                (false, false, true),
+            ),
+            (
+                Rect::from_min_max(
+                    pos2(rect.left(), rect.bottom() - c),
+                    pos2(rect.left() + c, rect.bottom()),
+                ),
+                C::ResizeNeSw,
+                (true, false, true),
+            ),
+            (
+                Rect::from_min_max(rect.right_bottom() - vec2(c, c), rect.right_bottom()),
+                C::ResizeNwSe,
+                (false, true, true),
+            ),
+        ]);
+    }
+    for (k, (grip, cursor, (left, right, bottom))) in grips.into_iter().enumerate() {
+        let id = egui::Id::new(("desk_float_grip", i, k));
+        let resp = ui.interact(grip, id, Sense::drag());
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(cursor);
+        }
+        let d = resp.drag_delta();
+        if d == egui::Vec2::ZERO {
+            continue;
+        }
+        let Some(float) = state.desk.docks.model.floats.get_mut(i) else {
+            return;
+        };
+        float.rect = resize_float(float.rect, d, left, right, bottom);
+    }
+}
+
+/// The rectangle of a float after a drag of `d` that moves its left side,
+/// its right side, or its bottom.
+pub fn resize_float(r: Rect, d: egui::Vec2, left: bool, right: bool, bottom: bool) -> Rect {
+    let mut r = r;
+    if left {
+        let x = (r.left() + d.x).clamp(r.right() - MAX_WIDTH, r.right() - MIN_WIDTH);
+        r.min.x = x;
+    }
+    if right {
+        let x = (r.right() + d.x).clamp(r.left() + MIN_WIDTH, r.left() + MAX_WIDTH);
+        r.max.x = x;
+    }
+    if bottom {
+        r.max.y = (r.bottom() + d.y).max(r.top() + MIN_STACK);
+    }
+    r
 }
 
 /// The lines between the stacks of a dock that do not fold. A drag of a
@@ -1252,7 +1345,17 @@ fn draw_body(
 /// Paints the surface of a dock, and keeps the pointer off the canvas below.
 pub fn surface(ui: &mut egui::Ui, _state: &AppState, rect: Rect) {
     paint_surface(ui.painter(), rect);
+    block(ui, rect);
     ui.allocate_rect(rect, Sense::click_and_drag());
+}
+
+/// Keeps a press at the edge of `rect` off the canvas below. egui also
+/// gives a press to the layers below a widget that does not cover the
+/// circle of its search radius around the pointer, so this widget is
+/// larger than `rect` by that radius.
+pub fn block(ui: &mut egui::Ui, rect: Rect) {
+    let radius = ui.style().interaction.interact_radius;
+    ui.interact(rect.expand(radius), ui.id().with("block"), Sense::hover());
 }
 
 /// Paints a dock or a floating stack: its shadow, its glass, and its rim.
@@ -1348,6 +1451,19 @@ mod tests {
         assert!((a + b - 2.0).abs() < 1e-4);
         let [a, b] = resize_pair([200.0, 200.0], [1.0, 1.0], 1000.0);
         assert!((b / (a + b) * 400.0 - MIN_STACK).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_float_resizes_between_its_limits() {
+        let r = Rect::from_min_size(pos2(100.0, 100.0), vec2(300.0, 360.0));
+        let wider = resize_float(r, vec2(40.0, 20.0), false, true, true);
+        assert_eq!(wider, Rect::from_min_size(r.min, vec2(340.0, 380.0)));
+        let left = resize_float(r, vec2(-30.0, 0.0), true, false, false);
+        assert_eq!((left.left(), left.right()), (70.0, 400.0));
+        let small = resize_float(r, vec2(-900.0, -900.0), false, true, true);
+        assert_eq!(small.size(), vec2(MIN_WIDTH, MIN_STACK));
+        let wide = resize_float(r, vec2(900.0, 0.0), false, true, false);
+        assert_eq!(wide.width(), MAX_WIDTH);
     }
 
     #[test]
