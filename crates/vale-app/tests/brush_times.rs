@@ -108,6 +108,25 @@ fn harness() -> Harness<'static, AppState> {
     h
 }
 
+/// A hash of the levels of all the texels of `map`.
+fn texel_hash(map: &vale_terrain::Heightmap) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let n = map.face_size();
+    let mut hasher = std::hash::DefaultHasher::new();
+    let mut levels = Vec::new();
+    for face in 0..vale_terrain::FACES {
+        let rect = vale_terrain::TexelRect {
+            x0: 0,
+            y0: 0,
+            x1: n,
+            y1: n,
+        };
+        map.read_rect(face, rect, &mut levels);
+        levels.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 /// The frame times of a phase, in milliseconds, and its length.
 #[derive(Default)]
 struct Phase {
@@ -196,7 +215,8 @@ fn paint(h: &mut Harness<'static, AppState>, radius: f64) -> Phase {
 
 /// Prints the times of a stroke of each brush mode at its largest radius:
 /// the frames while the pen paints, the work after pen up, Apply for a held
-/// stroke, and the undo. `VALE_MODES` limits the modes to a list of names,
+/// stroke, and the undo. It also prints a hash of the texels after the
+/// stroke, so two versions of a mode can be compared. `VALE_MODES` limits the modes to a list of names,
 /// for example `Raise,Island`.
 #[test]
 #[ignore = "manual"]
@@ -262,6 +282,7 @@ fn manual_times_of_each_mode_at_its_largest_radius() {
             run_until(&mut h, |s| !s.globe.busy())
         });
         let changed = h.state().globe.edits() != edits;
+        let texels = texel_hash(&h.state().globe.map);
         let rivers = run_until(&mut h, |s| !s.globe.rivers_pending());
         let at = Instant::now();
         let undone = changed && h.state_mut().globe.undo();
@@ -270,7 +291,8 @@ fn manual_times_of_each_mode_at_its_largest_radius() {
         run_until(&mut h, |s| !s.globe.rivers_pending());
         let km = radius * h.state().globe.world_km;
         eprintln!(
-            "MODE {name} radius {radius:.3} rad ({km:.0} km), changed {changed}\n  \
+            "MODE {name} radius {radius:.3} rad ({km:.0} km), changed {changed}, texels \
+             {texels:016x}\n  \
              paint {}\n  after pen up {}\n  apply {}\n  rivers {}\n  undo call {undo_call:.0} ms, \
              undone {undone}, then {}",
             painting.text(),

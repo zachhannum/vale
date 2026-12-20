@@ -11,8 +11,8 @@ use vale_store::{ImageId, LayerId, LonLat, RasterId, Smoothing, Uuid};
 use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
     ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, LinePlan, MarginPlan, MarginStroke, Mode,
-    PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, ScarpStroke, SeamountStroke, Stamp,
-    TexelRect, Trench, TrenchLine, Window,
+    PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, ScarpStroke, SeamountPlan,
+    SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, Window,
 };
 
 pub mod area;
@@ -1097,7 +1097,10 @@ impl SeaStroke {
             let plan = match &mut self.brush {
                 SeaBrush::Seamounts(stroke) => {
                     let plan = stroke.stamp(map, center, radius, hardness, flow);
-                    (!plan.is_empty()).then(|| SeaOp::Seamounts(Box::new(plan)))
+                    let parts = seamount_parts(plan, FRAME_VOLCANO_TEXELS).into_iter();
+                    let ops = parts.map(|part| (SeaOp::Seamounts(Box::new(part)), time));
+                    self.plans.extend(ops);
+                    None
                 }
                 SeaBrush::Abyssal(stroke) => {
                     let plan = stroke.stamp(center, radius, hardness, flow);
@@ -1148,6 +1151,57 @@ impl SeaStroke {
     }
 }
 
+/// The most texels times volcanoes of seamount plans that go to the GPU in
+/// one frame, and in one part of a plan.
+const FRAME_VOLCANO_TEXELS: u64 = 50_000_000;
+
+/// Splits a seamount plan into parts of rows of one face, each with at
+/// most `budget` texels times volcanoes, or one row. A texel of a part gets
+/// the level that it gets from the whole plan, because the level of a texel
+/// follows from the volcanoes of the plan and the ground from before the
+/// stroke.
+fn seamount_parts(plan: SeamountPlan, budget: u64) -> Vec<SeamountPlan> {
+    if plan.is_empty() {
+        return Vec::new();
+    }
+    let volcanoes = plan.volcanoes.len().max(1) as u64;
+    if rect_texels(&plan.rects) * volcanoes <= budget {
+        return vec![plan];
+    }
+    let mut parts = Vec::new();
+    for (face, rect) in plan.rects.iter().enumerate() {
+        let Some(rect) = *rect else { continue };
+        let width = (rect.x1 - rect.x0).max(1) as u64;
+        let rows = (budget / (width * volcanoes)).max(1) as usize;
+        for y0 in (rect.y0..rect.y1).step_by(rows) {
+            let mut rects = [None; FACES];
+            rects[face] = Some(TexelRect {
+                y0,
+                y1: (y0 + rows).min(rect.y1),
+                ..rect
+            });
+            parts.push(SeamountPlan {
+                rects,
+                ..plan.clone()
+            });
+        }
+    }
+    parts
+}
+
+/// The cost of a sea plan for the GPU, in texels of a stamp. The seamount
+/// plans of one frame cost `brush::FRAME_TEXELS` at most.
+fn sea_texels(plan: &SeaOp) -> u64 {
+    let texels = rect_texels(plan.rects());
+    match plan {
+        SeaOp::Seamounts(plan) => {
+            let volcanoes = plan.volcanoes.len().max(1) as u64;
+            texels * volcanoes * brush::FRAME_TEXELS / FRAME_VOLCANO_TEXELS
+        }
+        _ => texels,
+    }
+}
+
 /// The number of texels in the rectangles of a plan.
 fn rect_texels(rects: &[Option<TexelRect>; FACES]) -> u64 {
     let rects = rects.iter().flatten();
@@ -1186,6 +1240,9 @@ struct Active {
     /// The number of rectangles that the GPU has not given back. `None`: the
     /// stroke did not ask for its texels yet.
     reading: Option<usize>,
+    /// The texels that the GPU gave back and that wait for the heightmap,
+    /// with the number of their rows that it has.
+    stored: VecDeque<(usize, TexelRect, Vec<u16>, usize)>,
     /// The time of the first frame with the pen up and no held stroke.
     finishing: Option<Instant>,
     /// The stamps follow the rivers of the start of the stroke, so new

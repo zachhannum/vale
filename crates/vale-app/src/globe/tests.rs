@@ -9,6 +9,49 @@ use math::lonlat_to_dir;
 use paint::{light, point_scale};
 
 #[test]
+fn the_parts_of_a_seamount_plan_give_the_texels_of_the_whole_plan() {
+    let n = 256;
+    let elevation = Elevation::default();
+    let floor = Heightmap::new(n, elevation.level(-4000.0));
+    let spec = vale_terrain::Seamounts {
+        density: 50.0,
+        height_m: 1500.0,
+        age_myr: 60.0,
+        world_km: 1000.0,
+        seed: 7,
+        limits: vale_terrain::Limits::default(),
+    };
+    let mut stroke = SeamountStroke::new(spec, n);
+    let plan = stroke.stamp(&floor, lonlat_to_dir(0.0, 0.0), 0.3, 0.5, 1.0);
+    let budget = rect_texels(&plan.rects) * plan.volcanoes.len() as u64 / 7;
+    let parts = seamount_parts(plan.clone(), budget);
+    assert!(parts.len() >= 7, "{} parts", parts.len());
+    for part in &parts {
+        let cost = rect_texels(&part.rects) * part.volcanoes.len() as u64;
+        assert!(cost <= budget, "{cost} > {budget}");
+    }
+    let (mut whole, mut split) = (floor.snapshot(), floor.snapshot());
+    assert!(whole.seamounts(&plan) > 0);
+    for part in &parts {
+        split.seamounts(part);
+    }
+    let all = TexelRect {
+        x0: 0,
+        y0: 0,
+        x1: n,
+        y1: n,
+    };
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for face in 0..FACES {
+        whole.read_rect(face, all, &mut a);
+        split.read_rect(face, all, &mut b);
+        assert!(a == b, "face {face}");
+    }
+    // A plan under the budget stays whole.
+    assert_eq!(seamount_parts(plan, u64::MAX).len(), 1);
+}
+
+#[test]
 fn a_new_height_layer_starts_at_the_start_elevation_in_its_range() {
     let start = |min, max| start_level(Elevation::new(min, max).unwrap());
     let range = Elevation::default();

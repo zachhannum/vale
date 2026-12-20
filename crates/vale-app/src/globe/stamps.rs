@@ -13,7 +13,7 @@ use super::brush::{FRAME_PASSES, FRAME_TEXELS, plan_texels};
 use super::draw::union;
 use super::paint::{LayerDraw, light, point_scale};
 use super::stops::{Lod, coast_of, sea_of};
-use super::{Canvas, Globe, Mountaining, NO_MAP, WorldView, level_fit, rect_texels};
+use super::{Canvas, Globe, Mountaining, NO_MAP, WorldView, level_fit, rect_texels, sea_texels};
 
 impl Globe {
     /// Sends the stamps of this frame to the GPU. After the last stamp of a
@@ -44,18 +44,21 @@ impl Globe {
         }
         if let Some(sea) = &mut active.sea {
             sea.poll(now);
-            let (mut passes, mut texels, mut count) = (0, 0, 0);
+            let (mut passes, mut cost, mut texels, mut count) = (0, 0, 0, 0);
             while let Some((plan, _)) = sea.plans.front() {
                 let more = plan.rects().iter().flatten().count();
-                let more_texels = rect_texels(plan.rects());
-                let full = passes + more > FRAME_PASSES || texels + more_texels > FRAME_TEXELS;
+                let more_cost = sea_texels(plan);
+                let full = passes + more > FRAME_PASSES || cost + more_cost > FRAME_TEXELS;
                 if full && count > 0 {
                     break;
                 }
                 let Some((plan, time)) = sea.plans.pop_front() else {
                     break;
                 };
-                (passes, texels, count) = (passes + more, texels + more_texels, count + 1);
+                passes += more;
+                cost += more_cost;
+                texels += rect_texels(plan.rects());
+                count += 1;
                 for (touched, rect) in active.touched.iter_mut().zip(plan.rects()) {
                     if let Some(rect) = *rect {
                         *touched = Some(union(*touched, rect));

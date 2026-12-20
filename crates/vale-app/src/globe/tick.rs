@@ -1,17 +1,21 @@
 //! The step of the globe in each frame, with its events, its tests, and its inputs.
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use vale_globe::compile;
 use vale_globe::gpu::{Changes, Event, Op};
 use vale_globe::math::V3;
-use vale_terrain::{FACES, Mode};
+use vale_terrain::{FACES, Mode, TexelRect};
 
 use super::brush::{Sample, Stroke, set_world};
 use super::{
     Active, Basining, BrushLine, Eroding, FRACTURE_REACH, Globe, Held, HeldSpec, Input, Islanding,
     Mountaining, Ridging, SeaStroke, Tool, Uplifting, brush, builds_area, line_of,
 };
+
+/// The most texels that the heightmap takes from a readback in one frame.
+const STORE_TEXELS: usize = 4_000_000;
 
 impl Globe {
     /// Runs the brush for one frame. `now` is the start of the frame. Returns
@@ -85,49 +89,82 @@ impl Globe {
                     let Some(active) = self.stroke.as_mut().filter(|a| a.id == stroke) else {
                         continue;
                     };
-                    let _span = tracing::info_span!(
-                        "globe.texels",
-                        face,
-                        width = rect.x1 - rect.x0,
-                        height = rect.y1 - rect.y0
-                    )
-                    .entered();
-                    // Only the tiles that the stroke changed go to the
-                    // rivers, the reduced heightmap, and the reduced copy
-                    // of the layer.
-                    let face = face as usize;
-                    let changed = tracing::info_span!("heightmap.store_rect")
-                        .in_scope(|| self.map.store_rect_changed(face, rect, &data));
-                    tracing::info_span!("rivers.update", tiles = changed.len()).in_scope(|| {
-                        for &rect in &changed {
-                            self.rivers.update(&self.map, face, rect);
-                        }
-                    });
-                    let budget = self.uploads.budget;
-                    let stored = Changes {
-                        reset: false,
-                        rects: changed.into_iter().map(|rect| (face, rect)).collect(),
-                    };
-                    let layer = self.layers.iter_mut().find(|l| Some(l.id) == self.raster);
-                    if let Some(layer) = layer {
-                        let _span = tracing::info_span!("layer.changed").entered();
-                        layer.changed(Some(&self.map), &stored, budget);
-                    }
-                    let left = active.reading.get_or_insert(1);
-                    *left -= 1;
-                    if *left == 0 {
-                        // The fill marks its tiles as changed, so the next
-                        // frame sends them to the GPU and the rivers.
-                        if active.fills_holes {
-                            let _span = tracing::info_span!("heightmap.fill_coast_holes").entered();
-                            self.map.fill_coast_holes();
-                        }
-                        self.request_rivers();
-                        let _span = tracing::info_span!("heightmap.end_stroke").entered();
-                        self.edits += u64::from(self.map.end_stroke());
-                        self.stroke = None;
-                    }
+                    active.stored.push_back((face as usize, rect, data, 0));
                 }
+            }
+        }
+        self.store_texels();
+    }
+
+    /// Puts rows of the texels that the GPU gave back into the heightmap,
+    /// `STORE_TEXELS` of them in one frame at most. After the last row of
+    /// the stroke, ends the stroke.
+    fn store_texels(&mut self) {
+        let Some(active) = self.stroke.as_mut() else {
+            return;
+        };
+        let mut budget = STORE_TEXELS;
+        while budget > 0 {
+            let Some((face, rect, data, row)) = active.stored.front_mut() else {
+                break;
+            };
+            let (face, width) = (*face, rect.x1 - rect.x0);
+            let rows = (budget / width.max(1)).max(1).min(rect.y1 - rect.y0 - *row);
+            let part = TexelRect {
+                y0: rect.y0 + *row,
+                y1: rect.y0 + *row + rows,
+                ..*rect
+            };
+            let levels = &data[*row * width..(*row + rows) * width];
+            *row += rows;
+            budget = budget.saturating_sub(rows * width);
+            let _span = tracing::info_span!(
+                "globe.texels",
+                face,
+                width = part.x1 - part.x0,
+                height = part.y1 - part.y0
+            )
+            .entered();
+            // Only the tiles that the stroke changed go to the rivers, the
+            // reduced heightmap, and the reduced copy of the layer.
+            let changed = tracing::info_span!("heightmap.store_rect")
+                .in_scope(|| self.map.store_rect_changed(face, part, levels));
+            let done = *row == rect.y1 - rect.y0;
+            if done {
+                active.stored.pop_front();
+            }
+            tracing::info_span!("rivers.update", tiles = changed.len()).in_scope(|| {
+                for &rect in &changed {
+                    self.rivers.update(&self.map, face, rect);
+                }
+            });
+            let budget = self.uploads.budget;
+            let stored = Changes {
+                reset: false,
+                rects: changed.into_iter().map(|rect| (face, rect)).collect(),
+            };
+            let layer = self.layers.iter_mut().find(|l| Some(l.id) == self.raster);
+            if let Some(layer) = layer {
+                let _span = tracing::info_span!("layer.changed").entered();
+                layer.changed(Some(&self.map), &stored, budget);
+            }
+            if !done {
+                continue;
+            }
+            let left = active.reading.get_or_insert(1);
+            *left -= 1;
+            if *left == 0 {
+                // The fill marks its tiles as changed, so the next frame
+                // sends them to the GPU and the rivers.
+                if active.fills_holes {
+                    let _span = tracing::info_span!("heightmap.fill_coast_holes").entered();
+                    self.map.fill_coast_holes();
+                }
+                self.request_rivers();
+                let _span = tracing::info_span!("heightmap.end_stroke").entered();
+                self.edits += u64::from(self.map.end_stroke());
+                self.stroke = None;
+                return;
             }
         }
     }
@@ -341,6 +378,7 @@ impl Globe {
                         held: None,
                         ended: false,
                         reading: None,
+                        stored: VecDeque::new(),
                         finishing: None,
                         keeps_rivers: self.brush.mode == Mode::Coastline
                             && self.brush.inlet_kind != vale_terrain::InletKind::None,
