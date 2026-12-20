@@ -26,14 +26,14 @@ pub use collection::{Collection, CollectionId, WORLD_COLLECTION};
 pub use fill::{FillKind, FillPattern};
 pub use gpkg::{
     FORMAT_VERSION, ProjectFile, Restored, SaveStats, StoreError, Summary, Thumbnail, TileChanges,
-    TileKey, TileReader, backup_path, read_project, settle, summary,
+    TileKey, TileReader, TileTimes, backup_path, read_project, settle, summary,
 };
 pub use image_tile::{IMAGE_TILE_SIZE, decode_tile, encode_tile, image_levels, level_size};
 pub use scale_bar::{
     DivisionSpacing, ScaleBarItem, ScaleBarKind, ScaleFit, ScalePosition, ScaleUnit, TickFrequency,
     UnitLabelStyle, UnitPosition,
 };
-pub use tile::TILE_SIZE;
+pub use tile::{TILE_SIZE, parallel_map};
 pub use undo::{StepSelection, UNDO_LIMIT};
 
 /// A color as red, green, and blue.

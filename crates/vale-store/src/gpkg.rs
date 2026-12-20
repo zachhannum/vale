@@ -197,6 +197,36 @@ struct TileRect {
     rows: std::ops::Range<usize>,
 }
 
+/// The time of the steps of a read of tiles. The steps overlap, and the
+/// time of a step is the sum of the time on each thread.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TileTimes {
+    /// The read of the rows from the file.
+    pub read: std::time::Duration,
+    /// The decode of the pixels.
+    pub decode: std::time::Duration,
+    /// The work on the pixels of each tile after the decode.
+    pub work: std::time::Duration,
+    /// The time from the start to the end of the read.
+    pub total: std::time::Duration,
+}
+
+/// A sum of times from several threads.
+#[derive(Default)]
+struct TimeSum(std::sync::atomic::AtomicU64);
+
+impl TimeSum {
+    fn add(&self, from: std::time::Instant) {
+        let nanos = from.elapsed().as_nanos() as u64;
+        self.0
+            .fetch_add(nanos, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn get(&self) -> std::time::Duration {
+        std::time::Duration::from_nanos(self.0.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 /// Reads the tiles of a raster in key order: each tile, or the tiles of a
 /// rectangle of one face.
 fn read_tiles(
@@ -205,6 +235,56 @@ fn read_tiles(
     rect: Option<TileRect>,
     tile: &mut dyn FnMut(TileKey, Vec<u16>),
 ) -> Result<(), StoreError> {
+    let mut failed = None;
+    let times = [TimeSum::default(), TimeSum::default()];
+    read_blobs(conn, raster, rect, &mut |batch| {
+        for (key, pixels) in decode_batch(batch, &|_, pixels| pixels, &times) {
+            match pixels {
+                Ok(pixels) => tile(key, pixels),
+                Err(e) => {
+                    failed = Some(e);
+                    return false;
+                }
+            }
+        }
+        true
+    })?;
+    failed.map_or(Ok(()), Err)
+}
+
+/// The tiles of a batch of blobs, each through `f`, decoded on the threads
+/// of the machine. This adds the time of the decode and of `f` to `times`.
+fn decode_batch<R: Send>(
+    batch: Vec<(TileKey, Vec<u8>)>,
+    f: &(dyn Fn(TileKey, Vec<u16>) -> R + Sync),
+    times: &[TimeSum; 2],
+) -> Vec<(TileKey, Result<R, StoreError>)> {
+    let pixels = tile::parallel_map(&batch, |(key, blob)| {
+        let started = std::time::Instant::now();
+        let pixels = tile::decode(blob);
+        times[0].add(started);
+        let started = std::time::Instant::now();
+        let out = pixels
+            .map(|pixels| f(*key, pixels))
+            .ok_or_else(|| corrupt(format!("the pixels of raster tile {key:?}")));
+        times[1].add(started);
+        out
+    });
+    batch.into_iter().map(|(key, _)| key).zip(pixels).collect()
+}
+
+/// Reads the blobs of the tiles of a raster in key order, and gives them to
+/// `batch` in batches of `TILE_BATCH` tiles or less. The read stops when
+/// `batch` returns `false`. Returns the time of the read, without the time
+/// in `batch`.
+fn read_blobs(
+    conn: &Connection,
+    raster: &Raster,
+    rect: Option<TileRect>,
+    batch: &mut dyn FnMut(Vec<(TileKey, Vec<u8>)>) -> bool,
+) -> Result<std::time::Duration, StoreError> {
+    let mut read = std::time::Duration::ZERO;
+    let mut started = std::time::Instant::now();
     let per_side = (raster.face_size as usize).div_ceil(TILE_SIZE) as u32;
     let mut rows = conn.prepare(
         "SELECT level, face, tile_column, tile_row, data FROM vale_raster_tile
@@ -223,7 +303,7 @@ fn read_tiles(
         )
     });
     let mut rows = rows.query(params![raster.id.0, face, r0, r1, c0, c1])?;
-    let mut batch: Vec<(TileKey, Vec<u8>)> = Vec::new();
+    let mut blobs: Vec<(TileKey, Vec<u8>)> = Vec::new();
     loop {
         let row = rows.next()?;
         if let Some(r) = row {
@@ -243,20 +323,53 @@ fn read_tiles(
                 column: column as u32,
                 row: tile_row as u32,
             };
-            batch.push((key, r.get(4)?));
+            blobs.push((key, r.get(4)?));
         }
-        if batch.len() == TILE_BATCH || row.is_none() {
-            let pixels = tile::parallel_map(&batch, |(_, blob)| tile::decode(blob));
-            for ((key, _), pixels) in batch.drain(..).zip(pixels) {
-                let pixels =
-                    pixels.ok_or_else(|| corrupt(format!("the pixels of raster tile {key:?}")))?;
-                tile(key, pixels);
+        if blobs.len() == TILE_BATCH || (row.is_none() && !blobs.is_empty()) {
+            read += started.elapsed();
+            if !batch(std::mem::take(&mut blobs)) {
+                return Ok(read);
             }
+            started = std::time::Instant::now();
         }
         if row.is_none() {
-            return Ok(());
+            return Ok(read + started.elapsed());
         }
     }
+}
+
+/// Reads the tiles of a raster in key order, and gives `f` of each tile to
+/// `tile`. Threads decode the tiles and run `f` while the next tiles
+/// come from the file.
+fn map_tiles<R: Send>(
+    conn: &Connection,
+    raster: &Raster,
+    f: &(dyn Fn(TileKey, Vec<u16>) -> R + Sync),
+    tile: &mut (dyn FnMut(TileKey, R) + Send),
+) -> Result<TileTimes, StoreError> {
+    let started = std::time::Instant::now();
+    let times = [TimeSum::default(), TimeSum::default()];
+    let times = &times;
+    std::thread::scope(|scope| {
+        let (send, blobs) = std::sync::mpsc::sync_channel::<Vec<(TileKey, Vec<u8>)>>(1);
+        let worker = scope.spawn(move || -> Result<(), StoreError> {
+            for batch in blobs {
+                for (key, out) in decode_batch(batch, f, times) {
+                    tile(key, out?);
+                }
+            }
+            Ok(())
+        });
+        let read = read_blobs(conn, raster, None, &mut |batch| send.send(batch).is_ok());
+        drop(send);
+        worker.join().expect("the thread of the decode")?;
+        Ok(TileTimes {
+            read: read?,
+            decode: times[0].get(),
+            work: times[1].get(),
+            total: started.elapsed(),
+        })
+    })
 }
 
 /// A read-only connection to a project file. A thread reads the tiles of a
@@ -740,6 +853,18 @@ impl ProjectFile {
         mut tile: impl FnMut(TileKey, Vec<u16>),
     ) -> Result<(), StoreError> {
         read_tiles(&self.conn, raster, None, &mut tile)
+    }
+
+    /// Reads each tile of a raster, in key order, and gives `f` of each
+    /// tile to `tile`. Threads decode the tiles and run `f` while the next
+    /// tiles come from the file. Returns the time of each step.
+    pub fn map_tiles<R: Send>(
+        &self,
+        raster: &Raster,
+        f: impl Fn(TileKey, Vec<u16>) -> R + Sync,
+        mut tile: impl FnMut(TileKey, R) + Send,
+    ) -> Result<TileTimes, StoreError> {
+        map_tiles(&self.conn, raster, &f, &mut tile)
     }
 
     /// Writes tiles of an image as `(level, column, row, png)`, in one
@@ -4633,6 +4758,47 @@ mod tests {
             .map(|(c, r)| (key(2, c, r), pixels((r * 8 + c) as usize)))
             .into();
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn a_map_of_the_tiles_gives_each_tile_in_key_order_as_a_load_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, height, _) = rasters();
+        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
+        // More tiles than one batch holds.
+        let painted: Vec<_> = (0..TILE_BATCH as u32 + 44)
+            .map(|i| (key((i % 6) as u8, i % 32, i / 32), pixels(i as usize)))
+            .collect();
+        file.save_tiles(&project, &[put(height, &painted, vec![])])
+            .unwrap();
+        let raster = project.raster(height).unwrap();
+        let mut loaded = Vec::new();
+        file.load_tiles(raster, |k, p| loaded.push((k, p))).unwrap();
+        let mut mapped = Vec::new();
+        let sum = |_: TileKey, p: Vec<u16>| (p.iter().map(|&v| u64::from(v)).sum::<u64>(), p);
+        let times = file
+            .map_tiles(raster, sum, |k, (total, p)| mapped.push((k, total, p)))
+            .unwrap();
+        assert_eq!(loaded.len(), painted.len());
+        let keys = |tiles: &[(TileKey, Vec<u16>)]| tiles.iter().map(|t| t.0).collect::<Vec<_>>();
+        let mut sorted = keys(&painted);
+        sorted.sort_by_key(|k| (k.level, k.face, k.row, k.column));
+        assert_eq!(keys(&loaded), sorted);
+        for ((k, total, p), (key, pixels)) in mapped.into_iter().zip(&loaded) {
+            assert_eq!((k, &p), (*key, pixels));
+            assert_eq!(total, pixels.iter().map(|&v| u64::from(v)).sum::<u64>());
+        }
+        assert!(times.total >= times.read);
+
+        // A damaged tile is an error.
+        file.conn
+            .execute(
+                "UPDATE vale_raster_tile SET data = x'0102' WHERE tile_row = 5",
+                [],
+            )
+            .unwrap();
+        let error = file.map_tiles(raster, |_, p| p, |_, _| {}).unwrap_err();
+        assert!(error.to_string().contains("pixels"), "{error}");
     }
 
     #[test]

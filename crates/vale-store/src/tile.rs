@@ -5,11 +5,10 @@
 //! pixel is from the pixel to its left, and for the first column from the
 //! pixel above. Ground is smooth, so most differences are small.
 
-use std::io::{Read, Write};
+use std::io::Write;
 
-use flate2::Compression;
-use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
+use flate2::{Compression, Decompress, FlushDecompress, Status};
 
 /// The side of a tile, in pixels.
 pub const TILE_SIZE: usize = 256;
@@ -39,20 +38,27 @@ pub fn decode(blob: &[u8]) -> Option<Vec<u16>> {
     if codec != DELTA_DEFLATE {
         return None;
     }
-    let mut planes = Vec::with_capacity(2 * PIXELS);
     // One more byte than a tile has, so that a longer stream fails.
-    DeflateDecoder::new(stream)
-        .take(2 * PIXELS as u64 + 1)
-        .read_to_end(&mut planes)
+    let mut planes = Vec::with_capacity(2 * PIXELS + 1);
+    let status = Decompress::new(false)
+        .decompress_vec(stream, &mut planes, FlushDecompress::Finish)
         .ok()?;
-    if planes.len() != 2 * PIXELS {
+    if status != Status::StreamEnd || planes.len() != 2 * PIXELS {
         return None;
     }
     let (low, high) = planes.split_at(PIXELS);
     let mut pixels = vec![0u16; PIXELS];
-    for i in 0..PIXELS {
-        let delta = u16::from_le_bytes([low[i], high[i]]);
-        pixels[i] = delta.wrapping_add(before(&pixels, i));
+    let mut above = 0u16;
+    let rows = pixels.as_chunks_mut::<TILE_SIZE>().0.iter_mut();
+    let deltas = low.as_chunks::<TILE_SIZE>().0.iter();
+    let deltas = deltas.zip(high.as_chunks::<TILE_SIZE>().0);
+    for (row, (low, high)) in rows.zip(deltas) {
+        let mut left = above;
+        for ((pixel, &l), &h) in row.iter_mut().zip(low).zip(high) {
+            left = u16::from_le_bytes([l, h]).wrapping_add(left);
+            *pixel = left;
+        }
+        above = row[0];
     }
     Some(pixels)
 }
