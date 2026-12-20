@@ -17,11 +17,12 @@ use vale_terrain::reduced_face_size;
 
 use super::draw::{RasterMask, StackItem};
 use super::layer::Layer;
-use super::stops::{Lod, sea_of};
-use super::{
-    CAPTURE_TARGET, Canvas, DETAIL_TIME, FRAME_TARGET, FrameLayer, Globe, ImageDraw, LayerDraw,
-    MASK_CAPTURE_TARGET, ViewPlace, mask_range, memory_map, point_scale, run_target,
+use super::paint::{
+    CAPTURE_TARGET, FRAME_TARGET, FrameLayer, ImageDraw, LayerDraw, MASK_CAPTURE_TARGET,
+    mask_range, memory_map, point_scale, run_target,
 };
+use super::stops::{Lod, sea_of};
+use super::{Canvas, DETAIL_TIME, Globe, ViewPlace};
 
 impl Globe {
     /// The heightmaps on the GPU for the callbacks of one frame of the UI.
