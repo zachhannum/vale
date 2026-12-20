@@ -160,6 +160,8 @@ On the desktop, the app window writes `vale-log.txt` in the folder of the projec
 
 On Windows, if the main thread panics, the app shows a dialog with the panic and the path of the log, and then the app stops.
 
+The log holds no name of the user. The home folder shows as `~`, and the name of a user in a path shows as `<user>`. When the app opens a log, it also removes the names from the old lines.
+
 On Windows, the window uses DX12, or GL if no DX12 adapter is found. The Windows build links DXC, the shader compiler of DX12, into the exe. To use another backend, set `WGPU_BACKEND`, for example to `vulkan`.
 
 To record a performance trace on the iPad, turn on "Debug" at the bottom of the toolbox, and tap "Start trace". Do the slow action, and then tap "Stop trace". The app writes the trace to `vale-trace-<time>.json` in the same folder as the log. The trace holds the time of each frame, of the brush work, of the saves and the undo steps, and of the GPU work. It also holds the thermal state of the device. When the thermal state rises, iOS slows the device. If the GPU has timestamp queries, the trace also holds the GPU time of each render pass. The GPUs of the iPad, the iPhone, and the Macs with Apple silicon have them. The GPU time of a copy is not in the trace. On the desktop, set `VALE_TRACE_DIR` to a folder to record a trace of the whole run. This command prints a summary of a trace:

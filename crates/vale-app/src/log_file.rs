@@ -5,6 +5,9 @@
 //! exit. It also holds the actions of the app and the memory at each one.
 //! On iOS, it holds the memory use and the changes between the foreground
 //! and the background.
+//!
+//! The log holds no name of the user: the home folder shows as `~`, and the
+//! name of a user in a path shows as `<user>`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fs::{File, OpenOptions};
@@ -25,6 +28,7 @@ pub const MAX_LEN: u64 = 1 << 20;
 
 pub struct LogFile {
     start: Instant,
+    scrub: Scrub,
     inner: Mutex<Inner>,
 }
 
@@ -39,6 +43,18 @@ struct Inner {
 impl LogFile {
     /// Opens the file to add lines at its end.
     pub fn open(path: &Path) -> io::Result<LogFile> {
+        LogFile::open_with(path, Scrub::from_env())
+    }
+
+    /// Opens the file with `scrub`, and removes the names of the user from
+    /// the lines that are in it.
+    fn open_with(path: &Path, scrub: Scrub) -> io::Result<LogFile> {
+        if let Ok(old) = std::fs::read_to_string(path) {
+            let new = scrub.text(&old);
+            if new != old {
+                std::fs::write(path, new)?;
+            }
+        }
         let (file, len) = open_trimmed(path)?;
         let inner = Inner {
             path: path.to_path_buf(),
@@ -49,6 +65,7 @@ impl LogFile {
         };
         Ok(LogFile {
             start: Instant::now(),
+            scrub,
             inner: Mutex::new(inner),
         })
     }
@@ -56,10 +73,11 @@ impl LogFile {
     /// Writes one line with the time. A line that is the same as the line
     /// before it is counted, not written.
     pub fn write(&self, text: &str) {
+        let text = &self.scrub.text(text);
         let Ok(mut inner) = self.inner.lock() else {
             return;
         };
-        if inner.last.as_deref() == Some(text) {
+        if inner.last.as_deref() == Some(text.as_str()) {
             inner.repeats += 1;
             return;
         }
@@ -72,7 +90,7 @@ impl LogFile {
             self.put(&mut inner, &repeats);
         }
         self.put(&mut inner, text);
-        inner.last = Some(text.to_string());
+        inner.last = Some(text.clone());
     }
 
     fn put(&self, inner: &mut Inner, text: &str) {
@@ -92,6 +110,109 @@ impl LogFile {
             inner.len = len;
         }
     }
+}
+
+/// Takes the name of the user out of the text of the log.
+#[derive(Clone, Debug, Default)]
+struct Scrub {
+    /// The home folder, which shows as `~`.
+    home: Option<String>,
+    /// The name of the user, which shows as `<user>` where it is a whole
+    /// part of a path.
+    user: Option<String>,
+}
+
+/// The folders of the users. The part of a path after one of them is the
+/// name of a user.
+const USER_FOLDERS: [&str; 3] = ["/users/", "\\users\\", "/home/"];
+
+impl Scrub {
+    fn from_env() -> Scrub {
+        let var = |key| std::env::var(key).ok().filter(|v| !v.is_empty());
+        Scrub {
+            home: var("HOME").or_else(|| var("USERPROFILE")),
+            user: var("USER")
+                .or_else(|| var("USERNAME"))
+                .or_else(|| var("LOGNAME")),
+        }
+    }
+
+    fn text(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        let home = self
+            .home
+            .as_deref()
+            .map(|h| h.trim_end_matches(['/', '\\']));
+        if let Some(home) = home.filter(|h| !h.is_empty()) {
+            for form in [
+                home.to_string(),
+                home.replace('\\', "/"),
+                home.replace('/', "\\"),
+            ] {
+                out = replace(&out, &form, "~", |text, start, end| {
+                    is_boundary(text[end..].chars().next()).then_some((start, end))
+                });
+            }
+        }
+        for folder in USER_FOLDERS {
+            out = replace(&out, folder, "<user>", |text, _, end| {
+                let rest = &text[end..];
+                let part = rest.find(is_end).unwrap_or(rest.len());
+                let name = &rest[..part];
+                (!name.is_empty() && name != "<user>").then_some((end, end + part))
+            });
+        }
+        if let Some(user) = self.user.as_deref().filter(|u| u.chars().count() >= 2) {
+            out = replace(&out, user, "<user>", |text, start, end| {
+                let before = text[..start].chars().next_back();
+                let after = text[end..].chars().next();
+                (matches!(before, Some('/' | '\\')) && is_boundary(after)).then_some((start, end))
+            });
+        }
+        out
+    }
+}
+
+/// A character that ends a part of a path in the text of the log.
+fn is_end(c: char) -> bool {
+    matches!(
+        c,
+        '/' | '\\' | '\'' | '"' | '`' | ':' | ';' | ',' | ')' | ']' | '>' | '\n' | '\r'
+    )
+}
+
+/// The end of the text, or a character that ends a word or a part of a path.
+fn is_boundary(c: Option<char>) -> bool {
+    c.is_none_or(|c| is_end(c) || c.is_whitespace())
+}
+
+/// Finds each match of `pattern` in `text`, with any case of the ASCII
+/// letters. For each match from `start` to `end`, `range` gives the part of
+/// the text to replace with `with`, or `None` to keep the text.
+fn replace(
+    text: &str,
+    pattern: &str,
+    with: &str,
+    range: impl Fn(&str, usize, usize) -> Option<(usize, usize)>,
+) -> String {
+    let lower = text.to_ascii_lowercase();
+    let pattern = pattern.to_ascii_lowercase();
+    let step = pattern.chars().next().map_or(1, char::len_utf8);
+    let mut out = String::new();
+    let (mut last, mut from) = (0, 0);
+    while let Some(i) = lower[from..].find(&pattern) {
+        let start = from + i;
+        match range(text, start, start + pattern.len()) {
+            Some((a, b)) => {
+                out.push_str(&text[last..a]);
+                out.push_str(with);
+                (last, from) = (b, b);
+            }
+            None => from = start + step,
+        }
+    }
+    out.push_str(&text[last..]);
+    out
 }
 
 /// Opens the file for appending. If the file is larger than `MAX_LEN`, it
@@ -716,6 +837,64 @@ mod tests {
         let lines = lines(&path);
         assert!(lines[0].starts_with("old line "), "{}", lines[0]);
         assert!(lines.last().unwrap().ends_with("new"));
+    }
+
+    fn scrub() -> Scrub {
+        Scrub {
+            home: Some("C:\\Users\\Ana Lee".into()),
+            user: Some("ana".into()),
+        }
+    }
+
+    #[test]
+    fn the_home_folder_shows_as_a_tilde() {
+        let scrub = scrub();
+        assert_eq!(
+            scrub.text("trace start C:\\Users\\Ana Lee\\AppData\\Roaming\\Vale\\t.json"),
+            "trace start ~\\AppData\\Roaming\\Vale\\t.json"
+        );
+        assert_eq!(scrub.text("open c:/users/ana lee/x.gpkg"), "open ~/x.gpkg");
+        let unix = Scrub {
+            home: Some("/home/ana/".into()),
+            user: None,
+        };
+        assert_eq!(unix.text("no file /home/ana"), "no file ~");
+        assert_eq!(unix.text("/home/anabel/x"), "/home/<user>/x");
+    }
+
+    #[test]
+    fn the_name_of_a_user_in_a_path_shows_as_user() {
+        let scrub = Scrub::default();
+        assert_eq!(
+            scrub.text("panic at /Users/someone/src/main.rs:4: no"),
+            "panic at /Users/<user>/src/main.rs:4: no"
+        );
+        assert_eq!(
+            scrub.text("'C:\\Users\\Bo Ek\\a' and /home/cy: gone"),
+            "'C:\\Users\\<user>\\a' and /home/<user>: gone"
+        );
+        assert_eq!(scrub.text("no users here"), "no users here");
+    }
+
+    #[test]
+    fn the_name_of_the_user_shows_as_user_only_as_a_part_of_a_path() {
+        let scrub = scrub();
+        assert_eq!(scrub.text("D:\\Ana\\maps"), "D:\\<user>\\maps");
+        assert_eq!(scrub.text("/mnt/ana"), "/mnt/<user>");
+        assert_eq!(scrub.text("banana ana /anatomy"), "banana ana /anatomy");
+    }
+
+    #[test]
+    fn the_log_holds_no_name_of_the_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::fs::write(&path, "old C:\\Users\\Ana Lee\\Vale\n").unwrap();
+        let log = LogFile::open_with(&path, scrub()).unwrap();
+        log.write("new C:\\Users\\Ana Lee\\Vale");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("Ana"), "{text}");
+        assert!(text.starts_with("old ~\\Vale\n"), "{text}");
+        assert!(text.ends_with("s new ~\\Vale\n"), "{text}");
     }
 
     #[test]
