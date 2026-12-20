@@ -102,7 +102,7 @@ Each pane has a header with its tabs, a chevron, and the action of its panel. A 
 
 These rules apply to the dock:
 
-- A new pane opens at the bottom. A pane stays open until you close it, with its place, height, and tabs. A tap on the canvas closes no pane.
+- A panel that opens goes into a new pane at the bottom if each pane keeps a header and five rows, and a folded pane keeps its header. Else the panel opens as a tab of the last pane. A pane stays open until you close it, with its place, height, and tabs. A tap on the canvas closes no pane.
 - A long press on a tab opens "Close", "Collapse pane" or "Expand pane", and "Move to new pane". A tap on the open tab or the chevron folds the pane.
 - A selection opens one pane at most, and it never closes a pane. It does not change the tab that shows, does not show a hidden dock, and does not open a panel that you closed. Only the tile of a closed panel opens it again.
 - A drag of the bar sets the height of a pane, up to its content. A drag of a header moves the pane, and a drag of a tab moves it to another pane or to a new pane.

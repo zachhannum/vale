@@ -356,9 +356,10 @@ fn the_panels_button_and_the_frame_pane_fit_on_each_screen() {
 fn a_drag_on_the_rows_scrolls_a_short_layers_pane() {
     use vale_app::ui::pad::Panel;
     let mut h = inset_pad(BOARDS[0]);
-    for panel in [Panel::Layers, Panel::Pages, Panel::Attributes] {
-        h.state_mut().pad.dock_mut().open(panel);
-    }
+    let dock = h.state_mut().pad.dock_mut();
+    dock.open(Panel::Layers);
+    dock.open_new(Panel::Pages);
+    dock.open_new(Panel::Attributes);
     h.run_steps(3);
     // The pane is too short for its rows.
     assert!(control(&h, "Layer Land").is_none());
