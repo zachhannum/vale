@@ -167,9 +167,27 @@ fn a_world_shows_at_a_reduced_size_before_its_full_size() {
     assert_eq!(h.state().globe.display_face_size(id), Some(2048));
 }
 
+/// A setup of wgpu that prefers a GPU of the machine to a software
+/// renderer, as the app does.
+fn hardware_setup() -> eframe::egui_wgpu::WgpuSetup {
+    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew, wgpu::DeviceType};
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, _surface| {
+        let rank = |a: &&_| match eframe::egui_wgpu::wgpu::Adapter::get_info(a).device_type {
+            DeviceType::DiscreteGpu => 0,
+            DeviceType::IntegratedGpu => 1,
+            DeviceType::Cpu => 3,
+            _ => 2,
+        };
+        let best = adapters.iter().min_by_key(rank);
+        best.cloned().ok_or_else(|| "No adapter found".to_owned())
+    }));
+    WgpuSetup::CreateNew(setup)
+}
+
 /// Prints the time of each step of the open of a project file with a
-/// height layer of 8,192 texels on a face, as in the app. With
-/// `VALE_OPEN_PROJECT`, it opens that project file.
+/// height layer of 8,192 texels on a face, as in the app, on the GPU of the
+/// machine. With `VALE_OPEN_PROJECT`, it opens that project file.
 #[test]
 #[ignore = "manual"]
 fn manual_open_times_of_a_large_world() {
@@ -181,12 +199,7 @@ fn manual_open_times_of_a_large_world() {
     for run in 0..3 {
         let mut state = AppState::new(Document::empty()).unwrap();
         state.headless = false;
-        let mut h = headless::ui_harness(
-            state,
-            (1440.0, 900.0),
-            1.0,
-            egui_kittest::wgpu::default_wgpu_setup(),
-        );
+        let mut h = headless::ui_harness(state, (1440.0, 900.0), 1.0, hardware_setup());
         // The app has no wait, and its rivers come from a worker.
         h.state_mut().globe.set_rivers_sync(false);
         h.set_render_every_step(true);
