@@ -74,8 +74,9 @@ fn ground_m(d: V3) -> f64 {
     sea + (land - sea) * t
 }
 
-/// A harness with a height layer of `FACE` texels on a face, with its
-/// rivers on, and the ground of `ground_m` on face 0.
+/// A harness on the hardware GPU with a height layer of `FACE` texels on a
+/// face, with its rivers on, and the ground of `ground_m` on face 0. The
+/// workers run on their threads, as in the app.
 fn harness() -> Harness<'static, AppState> {
     let mut state = AppState::new(Document::sample()).unwrap();
     state.headless = true;
@@ -90,7 +91,6 @@ fn harness() -> Harness<'static, AppState> {
     globe.preview.graticule = false;
     globe.view = GlobeView::centered(0.0, 0.0);
     globe.tool = Tool::Brush;
-    globe.set_rivers_sync(false);
     let start = Instant::now();
     let elevation = Elevation::default();
     for y in 0..FACE {
@@ -100,8 +100,9 @@ fn harness() -> Harness<'static, AppState> {
         }
     }
     eprintln!("ground in {:.1} s", start.elapsed().as_secs_f64());
-    let setup = egui_kittest::wgpu::default_wgpu_setup();
-    let mut h = headless::ui_harness(state, (1194.0, 834.0), 1.0, setup);
+    let mut h = headless::ui_harness(state, (1194.0, 834.0), 1.0, headless::hardware_setup());
+    // The app in a window runs its workers on their threads.
+    h.state_mut().globe.set_rivers_sync(false);
     h.set_render_every_step(true);
     h.run_steps(3);
     h
