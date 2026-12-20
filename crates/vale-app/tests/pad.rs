@@ -68,6 +68,7 @@ mod pad {
     mod maps;
     mod mask;
     mod measure;
+    mod pencil;
     mod phone;
     mod picker;
     mod points;

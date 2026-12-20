@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui::Pos2;
 
+pub mod pointer;
 #[cfg(target_os = "ios")]
 pub mod uikit;
 
@@ -56,7 +57,12 @@ pub enum PenSwitch {
 struct Queued {
     events: Vec<PenEvent>,
     switches: Vec<PenSwitch>,
+    /// The touch ids of the pen strokes that egui did not end.
+    pens: Vec<u64>,
 }
+
+/// The most touch ids of the pen that the queue keeps.
+const PENS: usize = 16;
 
 /// The pen events and the pen switches that wait for the canvas.
 #[derive(Clone, Default)]
@@ -65,7 +71,27 @@ pub struct PenQueue(Arc<Mutex<Queued>>);
 impl PenQueue {
     pub fn push(&self, events: impl IntoIterator<Item = PenEvent>) {
         if let Ok(mut queue) = self.0.lock() {
-            queue.events.extend(events);
+            for event in events {
+                if event.phase == PenPhase::Down {
+                    if queue.pens.len() == PENS {
+                        queue.pens.remove(0);
+                    }
+                    queue.pens.push(event.touch);
+                }
+                queue.events.push(event);
+            }
+        }
+    }
+
+    /// True if touch `id` is a stroke of the pen that egui did not end.
+    pub fn is_pen(&self, id: u64) -> bool {
+        self.0.lock().is_ok_and(|q| q.pens.contains(&id))
+    }
+
+    /// Forgets touch `id`, after its end in egui.
+    pub fn end(&self, id: u64) {
+        if let Ok(mut queue) = self.0.lock() {
+            queue.pens.retain(|pen| *pen != id);
         }
     }
 
@@ -259,6 +285,22 @@ mod tests {
         };
         queue.clone().push([event, event]);
         assert_eq!(queue.take().len(), 2);
+        assert!(!queue.is_pen(7));
+        let down = PenEvent {
+            phase: PenPhase::Down,
+            touch: 7,
+            ..event
+        };
+        queue.push([down]);
+        // The pen is up in the queue before egui reads the end of the touch.
+        queue.push([PenEvent {
+            phase: PenPhase::Up,
+            ..down
+        }]);
+        assert!(queue.is_pen(7));
+        queue.end(7);
+        assert!(!queue.is_pen(7));
+        queue.take();
         assert!(queue.take().is_empty());
         queue.push_switch(PenSwitch::Last);
         assert_eq!(queue.take_switches(), [PenSwitch::Last]);
