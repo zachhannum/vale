@@ -1,0 +1,282 @@
+//! The times of each brush mode at its largest radius on a height layer of
+//! 8,192 texels on a face.
+
+use std::time::{Duration, Instant};
+
+use egui_kittest::Harness;
+use vale_app::document::Document;
+use vale_app::globe::Tool;
+use vale_app::globe::brush::Sample;
+use vale_app::globe::math::{V3, lonlat_to_dir};
+use vale_app::globe::view::GlobeView;
+use vale_app::headless;
+use vale_app::ui::AppState;
+use vale_terrain::{
+    Elevation, ISLANDS_RIDGE, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Mode,
+    SWELL_REACH,
+};
+
+/// The face size of the layer.
+const FACE: usize = 8192;
+/// The longest wait for one phase of a stroke.
+const LIMIT: Duration = Duration::from_secs(600);
+
+/// The largest brush radius of a mode, in radians, as the brush of the app
+/// has it.
+fn max_radius(mode: Mode) -> f64 {
+    match mode {
+        Mode::OceanRidge => MAX_RIDGE_RADIUS,
+        Mode::Hotspot => MAX_RIDGE_RADIUS / SWELL_REACH,
+        Mode::IslandChain => MAX_RIDGE_RADIUS / ISLANDS_RIDGE,
+        Mode::Trench => MAX_TRENCH_RADIUS,
+        _ => MAX_BRUSH_RADIUS,
+    }
+}
+
+fn value_noise(p: V3) -> f64 {
+    let cell = p.map(f64::floor);
+    let corner = |dx: f64, dy: f64, dz: f64| {
+        let [x, y, z] = [cell[0] + dx, cell[1] + dy, cell[2] + dz].map(|v| v as i64 as u32);
+        let mut v =
+            x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ z.wrapping_mul(83_492_791);
+        v ^= v >> 13;
+        v = v.wrapping_mul(0x5bd1_e995);
+        f64::from((v ^ (v >> 15)) & 0xffff) / 32767.5 - 1.0
+    };
+    let [tx, ty, tz] = [0, 1, 2].map(|i| {
+        let t = p[i] - cell[i];
+        t * t * (3.0 - 2.0 * t)
+    });
+    let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    let x00 = lerp(corner(0.0, 0.0, 0.0), corner(1.0, 0.0, 0.0), tx);
+    let x10 = lerp(corner(0.0, 1.0, 0.0), corner(1.0, 1.0, 0.0), tx);
+    let x01 = lerp(corner(0.0, 0.0, 1.0), corner(1.0, 0.0, 1.0), tx);
+    let x11 = lerp(corner(0.0, 1.0, 1.0), corner(1.0, 1.0, 1.0), tx);
+    lerp(lerp(x00, x10, ty), lerp(x01, x11, ty), tz)
+}
+
+/// Hills of 6 sizes, from -1 to 1. The largest hills are `1 / scale`
+/// radians wide.
+fn hills(d: V3, scale: f64) -> f64 {
+    let octave = |i: i32| value_noise(d.map(|v| v * scale * f64::from(1 << i))) / f64::from(1 << i);
+    (0..6).map(octave).sum::<f64>() / 1.97
+}
+
+/// The ground of face 0, in meters: land with hills to the west of a coast
+/// near the meridian 0, and deep sea floor to the east.
+fn ground_m(d: V3) -> f64 {
+    let lon = d[1].atan2(d[0]).to_degrees();
+    let coast = lon + 6.0 * hills(d, 3.0);
+    let t = (0.5 - coast / 6.0).clamp(0.0, 1.0);
+    let t = t * t * (3.0 - 2.0 * t);
+    let land = 900.0 + 1100.0 * hills(d, 10.0);
+    let sea = -4000.0 + 600.0 * hills(d, 10.0);
+    sea + (land - sea) * t
+}
+
+/// A harness with a height layer of `FACE` texels on a face, with its
+/// rivers on, and the ground of `ground_m` on face 0.
+fn harness() -> Harness<'static, AppState> {
+    let mut state = AppState::new(Document::sample()).unwrap();
+    state.headless = true;
+    let ids: Vec<_> = state.doc.project.layers().iter().map(|l| l.id).collect();
+    for id in ids {
+        state.doc.set_visible(id, false);
+    }
+    state.globe.set_face_size(FACE);
+    let id = state.add_height();
+    state.set_raster_rivers(id, true);
+    let globe = &mut state.globe;
+    globe.preview.graticule = false;
+    globe.view = GlobeView::centered(0.0, 0.0);
+    globe.tool = Tool::Brush;
+    globe.set_rivers_sync(false);
+    let start = Instant::now();
+    let elevation = Elevation::default();
+    for y in 0..FACE {
+        for x in 0..FACE {
+            let d = globe.map.texel_dir(0, x, y);
+            globe.map.set(0, x, y, elevation.level(ground_m(d)));
+        }
+    }
+    eprintln!("ground in {:.1} s", start.elapsed().as_secs_f64());
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state, (1194.0, 834.0), 1.0, setup);
+    h.set_render_every_step(true);
+    h.run_steps(3);
+    h
+}
+
+/// The frame times of a phase, in milliseconds, and its length.
+#[derive(Default)]
+struct Phase {
+    frames: Vec<f64>,
+    total: f64,
+    timed_out: bool,
+}
+
+impl Phase {
+    fn worst(&self) -> f64 {
+        self.frames.iter().copied().fold(0.0, f64::max)
+    }
+
+    fn median(&self) -> f64 {
+        let mut f = self.frames.clone();
+        f.sort_by(f64::total_cmp);
+        f.get(f.len() / 2).copied().unwrap_or(0.0)
+    }
+
+    fn slow(&self) -> usize {
+        self.frames.iter().filter(|&&f| f > 33.0).count()
+    }
+
+    fn text(&self) -> String {
+        format!(
+            "{:.2} s{} (frames {}, median {:.0} ms, worst {:.0} ms, {} over 33 ms)",
+            self.total / 1000.0,
+            if self.timed_out { " TIMED OUT" } else { "" },
+            self.frames.len(),
+            self.median(),
+            self.worst(),
+            self.slow()
+        )
+    }
+}
+
+/// Runs 3 frames, so the work of the last change can start, and then frames
+/// until `done` is true, or for `LIMIT`.
+fn run_until(h: &mut Harness<'static, AppState>, done: impl Fn(&AppState) -> bool) -> Phase {
+    let start = Instant::now();
+    let mut phase = Phase::default();
+    while phase.frames.len() < 3 || !done(h.state()) {
+        if start.elapsed() > LIMIT {
+            phase.timed_out = true;
+            break;
+        }
+        let at = Instant::now();
+        h.step();
+        phase.frames.push(at.elapsed().as_secs_f64() * 1000.0);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    phase.total = start.elapsed().as_secs_f64() * 1000.0;
+    phase
+}
+
+/// Paints a stroke of 2 seconds along the equator from 10° west to 10° east,
+/// with a pen that gives a sample each 1/120 s.
+fn paint(h: &mut Harness<'static, AppState>, radius: f64) -> Phase {
+    let rate = 120.0;
+    let count = 240;
+    let place = |i: usize| lonlat_to_dir(-10.0 + 20.0 * i as f64 / (count - 1) as f64, 0.0);
+    let mut phase = Phase::default();
+    h.state_mut().globe.pen_down();
+    let start = Instant::now();
+    let mut sent = 0;
+    while sent < count {
+        let due = ((start.elapsed().as_secs_f64() * rate) as usize + 1).min(count);
+        for i in sent..due {
+            let sample = Sample {
+                dir: Some(place(i)),
+                flow: 0.5,
+                radius,
+            };
+            h.state_mut().globe.pen_sample(sample, Instant::now());
+        }
+        sent = due;
+        let at = Instant::now();
+        h.step();
+        phase.frames.push(at.elapsed().as_secs_f64() * 1000.0);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    h.state_mut().globe.pen_up();
+    phase.total = start.elapsed().as_secs_f64() * 1000.0;
+    phase
+}
+
+/// Prints the times of a stroke of each brush mode at its largest radius:
+/// the frames while the pen paints, the work after pen up, Apply for a held
+/// stroke, and the undo. `VALE_MODES` limits the modes to a list of names,
+/// for example `Raise,Island`.
+#[test]
+#[ignore = "manual"]
+fn manual_times_of_each_mode_at_its_largest_radius() {
+    use Mode::*;
+    let modes = [
+        Raise,
+        Lower,
+        Smooth,
+        Flatten,
+        Paint,
+        Terrace,
+        Shape,
+        Carve,
+        Ridge,
+        Deposit,
+        Erode,
+        Weather,
+        Uplift,
+        Warp,
+        OceanRidge,
+        Range,
+        Mountains,
+        Island,
+        Compress,
+        Push,
+        Noise,
+        Basin,
+        Seamounts,
+        AbyssalHills,
+        Margin,
+        Hotspot,
+        IslandChain,
+        Plateau,
+        Trench,
+        Scarp,
+        Coastline,
+    ];
+    let only = std::env::var("VALE_MODES").ok();
+    let mut h = harness();
+    let rivers = run_until(&mut h, |s| !s.globe.rivers_pending());
+    eprintln!("first rivers {}", rivers.text());
+    for mode in modes {
+        let name = format!("{mode:?}");
+        if only
+            .as_ref()
+            .is_some_and(|o| !o.split(',').any(|m| m == name))
+        {
+            continue;
+        }
+        h.state_mut().globe.brush.mode = mode;
+        h.run_steps(2);
+        run_until(&mut h, |s| !s.globe.rivers_pending());
+        let radius = max_radius(mode);
+        let edits = h.state().globe.edits();
+        let painting = paint(&mut h, radius);
+        let finish = run_until(&mut h, |s| {
+            !s.globe.busy() || (s.globe.holding().is_some() && s.globe.held_idle())
+        });
+        let held = h.state().globe.holding().is_some();
+        let apply = held.then(|| {
+            h.state_mut().globe.apply_held();
+            run_until(&mut h, |s| !s.globe.busy())
+        });
+        let changed = h.state().globe.edits() != edits;
+        let rivers = run_until(&mut h, |s| !s.globe.rivers_pending());
+        let at = Instant::now();
+        let undone = changed && h.state_mut().globe.undo();
+        let undo_call = at.elapsed().as_secs_f64() * 1000.0;
+        let undo = run_until(&mut h, |s| !s.globe.busy());
+        run_until(&mut h, |s| !s.globe.rivers_pending());
+        let km = radius * h.state().globe.world_km;
+        eprintln!(
+            "MODE {name} radius {radius:.3} rad ({km:.0} km), changed {changed}\n  \
+             paint {}\n  after pen up {}\n  apply {}\n  rivers {}\n  undo call {undo_call:.0} ms, \
+             undone {undone}, then {}",
+            painting.text(),
+            finish.text(),
+            apply.map_or("none".to_string(), |a| a.text()),
+            rivers.text(),
+            undo.text(),
+        );
+    }
+}
