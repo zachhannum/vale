@@ -219,7 +219,7 @@ The Android target is in `crates/vale-app/android`. It is a Gradle project. `bui
 
 CI builds an APK for each PR that changes the app and for each push to `main`. A comment on the PR links the APK of its newest commit. GitHub keeps the APK for 14 days. To download it, you must be signed in to GitHub.
 
-CI also builds the app for x86_64 and starts it in an Android emulator of a tablet with Android 15. The job taps "New world…" and "Create world". It fails if the app stops, or if the middle of the screen does not show the globe. The artifact `android-emulator` holds the logcat and a screenshot of each step. The taps are for the Pixel Tablet in landscape. To build for x86_64 on your computer, add `-PvaleAbi=x86_64` to the Gradle command.
+CI also builds the app for x86_64 and starts it in an Android emulator of a tablet with Android 15. The job taps "New world…" and "Create world". It fails if the app stops, or if the middle of the screen does not show the globe. The artifact `android-emulator` holds the logcat and a screenshot of each step. The taps are for the Pixel Tablet in landscape. The workflow "Dailies" does not start the emulator, because CI on `main` already tests the same commit. To build for x86_64 on your computer, add `-PvaleAbi=x86_64` to the Gradle command.
 
 The Vale key signs the APKs of CI, so each build installs over the one before it and keeps the projects. Do these steps one time to make the key:
 
@@ -257,9 +257,17 @@ Once a day, the workflow "Dailies" (`daily.yml`) gives the newest builds of `mai
 - It builds the iOS app from the same commit, uploads it to TestFlight, adds it to the daily TestFlight group, and submits it to Beta App Review. While another build waits for Beta App Review or is in review, the workflow holds the new build: it does not go to the group, and the next run builds and submits again. Each hour, the workflow `testflight-announce.yml` gives the newest daily build to the group and to Beta App Review if the upload job did not. It holds the build in the same way.
 - It builds the Android APK from the same commit and puts it in the pre-release "Dailies" as `Vale-android.apk`. Its link does not change.
 
-Each daily build goes to the Discord channel `#dailies`, with the commits since the last daily build. Apple must approve a TestFlight build before the testers can install it. Each hour, the workflow `testflight-announce.yml` asks App Store Connect for the builds of the daily group. It posts each build that Apple approved and that is not posted, oldest first. This includes a build that you add to the group by hand. To make the dailies at once, start the workflow from the Actions tab.
+Each daily build goes to the Discord channel `#dailies`, with the commits since the last daily build. Apple must approve a TestFlight build before the testers can install it. Each hour, the workflow `testflight-announce.yml` asks App Store Connect for the builds of the daily group. It posts each build that Apple approved and that is not posted, oldest first. This includes a build that you add to the group by hand. GitHub delays scheduled runs by hours and drops some of them, so `daily.yml` starts four times a day. A run when `main` did not change does nothing. To make the dailies at once, start the workflow from the Actions tab.
 
-The channel `#dailies` has one pinned message for each platform: desktop, iPad and iPhone, and Android. After each post of a daily build, CI changes the pinned message of that platform to show the same build. If the change fails, the post still succeeds, and the run shows a warning. Only the webhook of `#dailies` can change the pinned messages. If you change that webhook, make the pinned messages again:
+The channel `#dailies` has one pinned message for each platform: desktop, iPad and iPhone, and Android. After each post of a daily build, CI changes the pinned message of that platform to show the same build. If the change fails, the post still succeeds, and the run shows a warning. Only the webhook of `#dailies` can change the pinned messages, so each pinned message must be a message that this webhook posted. Any daily post works.
+
+If someone deletes or unpins the pinned message of a platform, do these steps:
+
+1. In `#dailies`, find the newest daily post of that platform, and copy its message ID.
+2. Pin that post.
+3. In the variable `DISCORD_DAILY_PINS`, change the ID of that platform to the copied ID.
+
+If you change the webhook of `#dailies`, the old posts cannot change. Make the pinned messages again:
 
 1. Run `DISCORD_WEBHOOK=<webhook of #dailies> scripts/ci/discord.py make-pins`. It posts three messages and prints their IDs.
 2. Pin the three messages in Discord, and unpin the old ones.

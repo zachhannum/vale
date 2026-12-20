@@ -95,8 +95,10 @@ class Pins(unittest.TestCase):
             mock.patch.object(discord, "send", side_effect=error),
             mock.patch("sys.stdout", out),
         ):
-            discord.edit_pin("https://hook", "daily-desktop", discord.message("daily-desktop", "abc1234", "", "x"))
+            discord.edit_pin("https://hook", "daily-desktop", discord.message("daily-desktop", "abc1234", "", "x"), "99")
         self.assertIn("::warning::", out.getvalue())
+        self.assertIn("The message 11 of daily-desktop in DISCORD_DAILY_PINS does not exist.", out.getvalue())
+        self.assertIn("Pin the new post 99 in #dailies", out.getvalue())
 
 
 if __name__ == "__main__":

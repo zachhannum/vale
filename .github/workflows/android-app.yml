@@ -5,9 +5,14 @@ name: Android app
 # APK. If the secret ANDROID_KEYSTORE is set, its key signs the APK, so each
 # build installs over the one before it. If not, for example on a PR from a
 # fork, the debug key of the runner signs it. A second job starts the app in
-# an Android emulator.
+# an Android emulator, if the input `emulator` is true.
 on:
   workflow_call:
+    inputs:
+      emulator:
+        description: Start the app in an Android emulator.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -125,6 +130,7 @@ jobs:
   # keeps the logcat and the screenshots as the artifact `android-emulator`.
   emulator:
     name: Start the app in an emulator
+    if: inputs.emulator
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
