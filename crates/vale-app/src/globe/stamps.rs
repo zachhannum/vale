@@ -5,8 +5,7 @@ use std::time::Instant;
 use vale_globe::frame::FramePlace;
 use vale_globe::gpu::{LayerKey, MapKey, MapKind, Op, Uniforms};
 use vale_globe::math::V3;
-use vale_globe::preview;
-use vale_globe::preview::{band_uniforms, line_uniforms};
+use vale_globe::preview::{self, band_uniforms, line_uniforms};
 use vale_store::RasterId;
 use vale_terrain::{ChannelWindow, TexelRect, max_level};
 

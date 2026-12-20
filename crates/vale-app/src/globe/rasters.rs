@@ -3,8 +3,7 @@
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
-use eframe::egui_wgpu;
-use eframe::egui_wgpu::wgpu;
+use eframe::egui_wgpu::{self, wgpu};
 use vale_globe::flat::FlatView;
 use vale_globe::gpu::{Changes, LayerKey, MapKey, MapKind, Uploads};
 use vale_globe::math::V3;
