@@ -30,6 +30,8 @@ Vale keeps the layout of its width in each pose:
 - The outer screen in landscape and the inner screen in both orientations have the iPad layout, with the tool column and the dock.
 - In Split View, Vale has half of the inner screen, so it has the iPhone layout with the rail.
 
+On the inner screen in landscape and on the outer screen in landscape, the dock has room for one pane, so the panels open as tabs.
+
 When the device is partly folded, the system reserves a folding region along the hinge. The parts of the layout keep out of it, so a fold changes the layout only a little:
 
 - In landscape, the canvas is the left part, and the dock is in the right part. A dock wider than the right part gets narrower during the fold.

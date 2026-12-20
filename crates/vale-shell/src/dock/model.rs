@@ -23,6 +23,9 @@ pub const NAMES_WIDTH: f32 = 420.0;
 pub const BAR: f32 = 24.0;
 /// A pane is never shorter than its header and two rows.
 pub const PANE_MIN: f32 = ROW + 2.0 * 48.0;
+/// A panel that opens gets a new pane only if each pane keeps its header
+/// and five rows.
+pub const PANE_NEW: f32 = ROW + 5.0 * 48.0;
 
 /// A group of panels that share one pane. A panel of a group that opens
 /// goes into the pane of an open panel of its group.
@@ -209,6 +212,14 @@ impl<P: PanelId> Dock<P> {
         self.panes.len() <= 1 || need <= self.room
     }
 
+    /// The room holds one more pane, and each unfolded pane keeps
+    /// `PANE_NEW`.
+    fn has_room_for_new(&self) -> bool {
+        let least = |p: &Pane<P>| if p.folded { ROW } else { PANE_NEW };
+        let need: f32 = self.panes.iter().map(|p| least(p) + BAR).sum();
+        self.panes.is_empty() || need + PANE_NEW + BAR <= self.room
+    }
+
     /// The pane of a panel is folded.
     pub fn folded(&self, panel: P) -> bool {
         self.find(panel).is_some_and(|(i, _)| self.panes[i].folded)
@@ -262,8 +273,8 @@ impl<P: PanelId> Dock<P> {
 
     /// Shows a panel. An open panel becomes the open tab of its pane. A
     /// closed grouped panel joins the pane of the other panels of its
-    /// group. Another closed panel opens in a new pane at the bottom, or,
-    /// with no room for a new pane, as a tab of the last pane. The pane of
+    /// group. Another closed panel opens in a new pane at the bottom if each
+    /// pane keeps `PANE_NEW`, and else as a tab of the last pane. The pane of
     /// the panel opens if it is folded.
     fn place(&mut self, panel: P) {
         self.add(panel);
@@ -295,6 +306,13 @@ impl<P: PanelId> Dock<P> {
                 .map_or(0, |p| p + 1);
             pane.tabs.insert(at, panel);
             pane.active = at;
+            return;
+        }
+        if !self.has_room_for_new()
+            && let Some(last) = self.panes.last_mut()
+        {
+            last.tabs.push(panel);
+            last.active = last.tabs.len() - 1;
             return;
         }
         self.panes.push(Pane::new(panel));
@@ -982,5 +1000,62 @@ mod tests {
         assert!(d.sheet_panel().is_some());
         d.close_all();
         assert_eq!(d.sheet(), None);
+    }
+
+    #[test]
+    fn a_panel_opens_in_a_new_pane_only_if_each_pane_keeps_five_rows() {
+        let mut d = dock(&[&[Panel::Layers]]);
+        d.keep_in(3.0 * (PANE_NEW + BAR));
+        d.open(Panel::Toolbox);
+        d.open(Panel::Brush);
+        assert_eq!(
+            tabs(&d),
+            vec![
+                vec![Panel::Layers],
+                vec![Panel::Toolbox],
+                vec![Panel::Brush]
+            ]
+        );
+        // With no room for a fourth pane, the panel is a tab of the last
+        // pane.
+        d.open(Panel::Snap);
+        assert_eq!(
+            tabs(&d),
+            vec![
+                vec![Panel::Layers],
+                vec![Panel::Toolbox],
+                vec![Panel::Brush, Panel::Snap]
+            ]
+        );
+        assert!(d.shows(Panel::Snap));
+        // The tab stays a tab when the dock gets taller.
+        d.keep_in(10_000.0);
+        assert_eq!(d.panes.len(), 3);
+        assert_eq!(d.panes[2].tabs, vec![Panel::Brush, Panel::Snap]);
+    }
+
+    #[test]
+    fn a_folded_pane_keeps_only_its_header_for_a_new_pane() {
+        let mut d = dock(&[&[Panel::Layers], &[Panel::Toolbox]]);
+        d.panes[0].folded = true;
+        d.keep_in(ROW + 2.0 * PANE_NEW + 3.0 * BAR);
+        d.open(Panel::Brush);
+        assert_eq!(d.panes.len(), 3);
+        d.panes[0].folded = false;
+        d.open(Panel::Snap);
+        assert_eq!(d.panes.len(), 3);
+        assert_eq!(d.panes[2].tabs, vec![Panel::Brush, Panel::Snap]);
+    }
+
+    #[test]
+    fn move_to_new_pane_makes_a_pane_in_a_short_dock() {
+        let mut d = dock(&[&[Panel::Layers, Panel::Toolbox]]);
+        d.keep_in(PANE_NEW + BAR);
+        d.open(Panel::Brush);
+        assert_eq!(d.panes.len(), 1);
+        d.open_new(Panel::Brush);
+        assert_eq!(d.panes.len(), 2);
+        d.move_tab(Panel::Toolbox, Drop::Split { at: 2 });
+        assert_eq!(d.panes.len(), 3);
     }
 }
