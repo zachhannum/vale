@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Fails if the middle of a raw Android screenshot has the color of the left edge.
+"""Fails if a pixel of a raw Android screenshot has the color of the left edge.
 
 The input is the output of `adb exec-out screencap`: a header of 16 bytes
-with the width and the height, and then RGBA pixels. The globe workspace
+with the width and the height, and then RGBA pixels. The pixel is at x, y,
+or in the middle of the screen if no point is given. The globe workspace
 shows the globe in the middle of the screen, on the background.
+
+Usage: android-globe.py <raw screenshot> [x y]
 """
 
 import struct
@@ -18,10 +21,13 @@ def pixel(x, y):
     return data[i : i + 3]
 
 
+if len(sys.argv) == 4:
+    x, y = int(sys.argv[2]), int(sys.argv[3])
+else:
+    x, y = width // 2, height // 2
 corner = pixel(20, height // 2)
-center = pixel(width // 2, height // 2)
-distance = max(abs(a - b) for a, b in zip(corner, center))
-print(f"Screen {width} x {height}: center {tuple(center)}, left edge {tuple(corner)}")
+point = pixel(x, y)
+distance = max(abs(a - b) for a, b in zip(corner, point))
+print(f"Screen {width} x {height}: ({x}, {y}) {tuple(point)}, left edge {tuple(corner)}")
 if distance < 16:
-    print("::error::The middle of the screen does not show the globe.")
     sys.exit(1)
