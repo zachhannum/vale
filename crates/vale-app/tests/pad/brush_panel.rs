@@ -619,7 +619,7 @@ fn a_slider_puts_its_track_below_the_label_when_both_do_not_fit() {
                 continue;
             };
             seen += 1;
-            assert!(!body.intersects(pin), "{size:?}: {name}");
+            assert!(!body.intersect(pin).is_positive(), "{size:?}: {name}");
             assert!(body.width() >= MIN_TRACK, "{size:?}: {name} {body:?}");
             assert_eq!(pin.bottom() <= body.top(), stacked, "{size:?}: {name}");
         }
