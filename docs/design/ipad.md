@@ -124,4 +124,4 @@ The chrome moves on springs, as iPadOS moves its controls. A spring that gets a 
 
 When Reduce Motion is on, each value goes to its target at once. Headless renders and the tests do the same.
 
-The text of the UI follows the system setting Larger Text, up to the first accessibility size, because the panels have a fixed width. The text of the maps and the pages does not change.
+The text of the UI follows the system setting Larger Text, up to the first accessibility size, because the panels have a fixed width. The text of the maps and the pages does not change. If the label of a row and its control do not fit on one line, the control goes on a line below the label, at the full width. A slider needs a track of at least 96 points, and its value field grows with the text. A grid of tiles, such as the Panels menu or the Toolbox, has fewer columns if a name does not fit in a tile. A capsule of the canvas gets taller to hold its text.

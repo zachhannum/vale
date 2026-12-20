@@ -101,20 +101,20 @@ pub fn show(
     groups: &[Group],
 ) {
     let collapsed = state.pad.dock().collapsed;
-    let size = vec2(PANELS_MENU_WIDTH + rects.bands.right, menu::height(groups));
-    let rect = Rect::from_min_size(pos2(rects.screen.right() - size.x, rects.column_top), size);
     // On a compact screen, the menu floats at the right of the popover
     // room, below the top row and clear of the rail.
     let rect = match rects.class {
         WidthClass::Compact => {
             let room = geometry::popover_room(rects, rects.actions);
             let width = PANELS_MENU_WIDTH.min(room.width());
-            Rect::from_min_size(
-                pos2(room.right() - width, rects.column_top),
-                vec2(width, size.y),
-            )
+            let size = vec2(width, menu::height(ctx, width, groups));
+            Rect::from_min_size(pos2(room.right() - width, rects.column_top), size)
         }
-        _ => rect,
+        _ => {
+            let height = menu::height(ctx, PANELS_MENU_WIDTH, groups);
+            let size = vec2(PANELS_MENU_WIDTH + rects.bands.right, height);
+            Rect::from_min_size(pos2(rects.screen.right() - size.x, rects.column_top), size)
+        }
     };
     let room = Rect::from_x_y_ranges(
         rects.screen.x_range(),

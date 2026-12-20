@@ -128,7 +128,7 @@ fn harness(panels: &[Panel]) -> Harness<'static, App> {
             dock::show(ctx, app, &mut controls, &area(), true);
             dock::handle(ctx, app, &mut controls, &area());
             if app.menu {
-                let size = vec2(menu::WIDTH, menu::height(&groups(app)));
+                let size = vec2(menu::WIDTH, menu::height(ctx, menu::WIDTH, &groups(app)));
                 let place = Place {
                     rect: Rect::from_min_size(pos2(SCREEN.right() - size.x, 90.0), size),
                     screen: SCREEN,

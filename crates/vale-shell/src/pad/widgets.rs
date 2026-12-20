@@ -234,6 +234,117 @@ pub fn row_rect_of(ui: &mut egui::Ui, height: f32) -> (Rect, Response) {
     (rect, resp)
 }
 
+/// The least space between the label of a row and its control.
+pub const LABEL_GAP: f32 = 12.0;
+
+/// The widths and the heights of a row with a label and a control.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowSpec {
+    /// The width of the label, with the space after it.
+    pub label: f32,
+    /// The least width of the label column, so the controls of a form line
+    /// up.
+    pub column: f32,
+    /// The least width of the control.
+    pub control: f32,
+    /// The height of the line of the control.
+    pub line: f32,
+    /// The height below the line of the control, such as the names of the
+    /// ticks of a slider.
+    pub below: f32,
+    /// The height of the line of the label when the control is below it.
+    /// Zero gives `stack_label`.
+    pub label_line: f32,
+}
+
+impl RowSpec {
+    /// A row `panel_row()` high with a label `label` wide, with the gap
+    /// after it, and a control at least `control` wide.
+    pub fn new(label: f32, control: f32) -> Self {
+        RowSpec {
+            label,
+            column: 0.0,
+            control,
+            line: panel_row(),
+            below: 0.0,
+            label_line: 0.0,
+        }
+    }
+}
+
+/// The parts of a row from `row_layout`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowLayout {
+    /// The whole row.
+    pub rect: Rect,
+    /// The label. On one line, it is the label column.
+    pub label: Rect,
+    /// The room of the control: the rest of the line, or the full width of
+    /// the line below the label.
+    pub control: Rect,
+    /// True if the control is on a line below the label.
+    pub stacked: bool,
+}
+
+/// True if a label `label` wide, in a column at least `column` wide, and a
+/// control `control` wide fit on one line `width` wide. The desktop layout
+/// always has one line.
+pub fn fits_one_line(width: f32, label: f32, column: f32, control: f32) -> bool {
+    metrics::density() == Density::Desk || label <= 0.0 || label.max(column) + control <= width
+}
+
+/// The height of the line of a label above its control.
+pub fn stack_label(ctx: &egui::Context) -> f32 {
+    let row = ctx.fonts_mut(|f| f.row_height(&theme::body()));
+    (row + 8.0).max(28.0)
+}
+
+/// The height of the row `spec` in a width of `width`.
+pub fn row_height(ctx: &egui::Context, width: f32, spec: &RowSpec) -> f32 {
+    let lines = spec.line + spec.below;
+    if fits_one_line(width, spec.label, spec.column, spec.control) {
+        lines
+    } else {
+        label_line(ctx, spec) + lines
+    }
+}
+
+fn label_line(ctx: &egui::Context, spec: &RowSpec) -> f32 {
+    if spec.label_line > 0.0 {
+        spec.label_line
+    } else {
+        stack_label(ctx)
+    }
+}
+
+/// Allocates a row the width of `ui` with a label and a control, and adds it
+/// to the groups. If the label and the control do not fit on one line, the
+/// control goes on a line below the label, at the full width.
+pub fn row_layout(ui: &mut egui::Ui, spec: RowSpec) -> RowLayout {
+    let width = ui.available_width();
+    let height = row_height(ui.ctx(), width, &spec);
+    let (rect, _) = row_rect_of(ui, height);
+    if fits_one_line(width, spec.label, spec.column, spec.control) {
+        let split = rect.left() + spec.label.max(spec.column);
+        let line = rect.top()..=rect.top() + spec.line;
+        RowLayout {
+            rect,
+            label: Rect::from_x_y_ranges(rect.left()..=split, line.clone()),
+            control: Rect::from_x_y_ranges(split..=rect.right(), line),
+            stacked: false,
+        }
+    } else {
+        let label = Rect::from_min_size(rect.min, vec2(width, label_line(ui.ctx(), &spec)));
+        let control = Rect::from_min_size(label.left_bottom(), vec2(width, spec.line));
+        RowLayout {
+            rect,
+            label,
+            control,
+            stacked: true,
+        }
+    }
+}
+
 /// The height of a row of a list, such as the layers, at the density.
 pub fn list_row() -> f32 {
     match metrics::density() {
@@ -841,20 +952,21 @@ pub fn segment_row(
     (label, labels, names): (&str, &[&str], &[&str]),
     active: usize,
 ) -> Option<usize> {
-    let (rect, _) = row_rect(ui);
-    let at = pos2(rect.left(), rect.center().y);
+    let w = small_segments_width(ui, labels);
+    let gap = text_width(ui, label, theme::body()) + LABEL_GAP;
+    let row = row_layout(ui, RowSpec::new(gap, w));
     ui.painter().text(
-        at,
+        row.label.left_center(),
         Align2::LEFT_CENTER,
         label,
         theme::body(),
         theme::text_color(),
     );
-    let w = small_segments_width(ui, labels);
-    let seg = Rect::from_min_size(
-        pos2(rect.right() - w, rect.center().y - 18.0),
-        vec2(w, 36.0),
-    );
+    let room = match row.stacked {
+        true => row.control,
+        false => row.control.with_min_x(row.control.right() - w),
+    };
+    let seg = Rect::from_center_size(room.center(), vec2(room.width(), 36.0));
     small_segments_named(ui, controls, seg, (labels, names), active)
 }
 
@@ -1578,19 +1690,20 @@ pub fn switch_row_enabled(
     on: &mut bool,
     enabled: bool,
 ) -> bool {
-    let (rect, _) = row_rect(ui);
+    let gap = text_width(ui, label, theme::body()) + LABEL_GAP;
+    let row = row_layout(ui, RowSpec::new(gap, switch_size().x));
+    let rect = row.rect;
     let resp = hit(ui, controls, rect, name, Sense::click(), enabled, Some(*on));
     let changed = resp.clicked();
     if changed {
         *on = !*on;
     }
-    let y = rect.center().y;
     let mut track = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     if !enabled {
         track.multiply_opacity(theme::OFF);
     }
-    paint_switch(&track, resp.id, pos2(rect.right(), y), *on);
-    let at = pos2(rect.left(), y);
+    paint_switch(&track, resp.id, row.control.right_center(), *on);
+    let at = row.label.left_center();
     let color = fade(row_label_color(), enabled);
     ui.painter()
         .text(at, Align2::LEFT_CENTER, label, theme::body(), color);
@@ -1750,5 +1863,46 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(inner, rect);
         assert!(ctx.layer_id_at(rect.center()).is_some());
+    }
+
+    /// The layout of a row with a label 100 wide and a control 150 wide in
+    /// a ui `width` wide.
+    fn layout(width: f32) -> RowLayout {
+        let ctx = egui::Context::default();
+        let mut layout = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(width);
+            layout = Some(row_layout(ui, RowSpec::new(100.0, 150.0)));
+        });
+        out.textures_delta.clear();
+        layout.unwrap()
+    }
+
+    #[test]
+    fn a_row_that_fits_has_one_line() {
+        let row = layout(300.0);
+        assert!(!row.stacked);
+        assert_eq!(row.rect.height(), PANEL_ROW);
+        assert_eq!(row.label.right(), row.control.left());
+        assert_eq!(row.control.right(), row.rect.right());
+        assert_eq!(row.control.height(), PANEL_ROW);
+    }
+
+    #[test]
+    fn a_narrow_row_puts_the_control_below_the_label() {
+        let row = layout(200.0);
+        assert!(row.stacked);
+        assert_eq!(row.label.bottom(), row.control.top());
+        assert_eq!(row.control.width(), row.rect.width());
+        assert_eq!(row.control.height(), PANEL_ROW);
+        assert_eq!(row.rect.height(), row.label.height() + PANEL_ROW);
+    }
+
+    #[test]
+    fn the_desktop_never_stacks_a_row() {
+        metrics::set_density(Density::Desk);
+        let row = layout(200.0);
+        metrics::set_density(Density::Pad);
+        assert!(!row.stacked);
     }
 }
