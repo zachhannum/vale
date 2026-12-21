@@ -25,7 +25,7 @@ use crate::heightmap::{Heightmap, Limits, hash, noise3};
 use crate::line::{
     LinePlace, LinePlan, LinePoint, REACH, StrokeLine, bump, noise1, smoothstep, unit,
 };
-use crate::margin::circle_window;
+use crate::margin::island_cell_window;
 use crate::math::{V3, scale};
 
 /// The brush radius of the app on a world of the size of the Earth, in
@@ -1194,12 +1194,13 @@ impl Heightmap {
 }
 
 /// The windows of the erosion of a finished island chain: one window for
-/// each group of islands, with cells as small as `circle_window` gives
+/// each group of islands, with cells as small as `island_cell_window` gives
 /// them. The groups are far apart, so no two windows change the same
 /// ground.
 pub fn island_chain_windows(line: &IslandLine, face_size: usize) -> Vec<Window> {
+    let ridge = line.spec.ridge();
     (line.groups().iter())
-        .map(|group| circle_window(&group.circles, face_size))
+        .map(|group| island_cell_window(&group.circles, face_size, ridge))
         .collect()
 }
 

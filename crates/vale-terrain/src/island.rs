@@ -20,7 +20,7 @@ use crate::islands::{
     rough_part, sill_m, surface_m,
 };
 use crate::line::{smoothstep, unit};
-use crate::margin::circle_window;
+use crate::margin::island_cell_window;
 use crate::math::{V3, add, angle, normalize, scale};
 
 /// The range of the setting of how closely the coast follows the paint,
@@ -654,7 +654,7 @@ impl Heightmap {
 
 /// The window of the erosion of an island.
 pub fn island_window(island: &Island, face_size: usize) -> Window {
-    circle_window(&island.circles(), face_size)
+    island_cell_window(&island.circles(), face_size, island.r)
 }
 
 /// Erodes a laid island and shapes its coasts, as `erode_island_chain`.

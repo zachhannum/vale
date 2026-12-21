@@ -1227,6 +1227,34 @@ pub fn margin_window(plans: &[MarginPlan], face_size: usize) -> Window {
 /// The window of the cells of an erosion under circles, each a center and a
 /// radius in radians, as `margin_window`. There is one circle at least.
 pub(crate) fn circle_window(circles: &[(V3, f64)], face_size: usize) -> Window {
+    sized_window(circles, face_size, MARGIN_CELLS, None)
+}
+
+/// The largest number of cells across the half-width of an island ridge in
+/// the erosion window of islands.
+pub(crate) const RIDGE_CELLS: usize = 128;
+
+/// The largest number of cells along one side of the erosion window of
+/// islands.
+pub(crate) const ISLAND_CELLS: usize = 576;
+
+/// The window of the erosion of islands under circles, as `circle_window`.
+/// The cells are larger where the ridge, of half-width `ridge` in radians,
+/// has more than `RIDGE_CELLS` cells across it, or the window has more than
+/// `ISLAND_CELLS` cells along a side.
+pub(crate) fn island_cell_window(circles: &[(V3, f64)], face_size: usize, ridge: f64) -> Window {
+    sized_window(circles, face_size, ISLAND_CELLS, Some(ridge))
+}
+
+/// The window of `circle_window`. The cell doubles while the window has
+/// more than `most` cells along a side, or while the ridge of half-width
+/// `ridge` has more than `RIDGE_CELLS` cells across it.
+fn sized_window(
+    circles: &[(V3, f64)],
+    face_size: usize,
+    most: usize,
+    ridge: Option<f64>,
+) -> Window {
     let n = face_size;
     let sum = circles.iter().fold([0.0; 3], |sum, c| add(sum, c.0));
     let center = normalize(sum);
@@ -1235,8 +1263,13 @@ pub(crate) fn circle_window(circles: &[(V3, f64)], face_size: usize) -> Window {
         .map(|&(c, r)| dot(c, center).clamp(-1.0, 1.0).acos() + r)
         .fold(0.0, f64::max);
     let texels = 2.0 * reach * n as f64 / FRAC_PI_2 * (1.0 + ERODE_ROOM);
+    let ridge_texels = ridge.map_or(0.0, |r| r * n as f64 / FRAC_PI_2);
     let mut cell = 1;
-    while (texels / cell as f64).ceil() as usize > MARGIN_CELLS && 2 * cell <= n / 8 {
+    while ((texels / cell as f64).ceil() as usize > MARGIN_CELLS
+        || (texels / cell as f64).ceil() as usize > most
+        || ridge_texels / cell as f64 > RIDGE_CELLS as f64)
+        && 2 * cell <= n / 8
+    {
         cell *= 2;
     }
     let cells = MARGIN_CELLS
@@ -1337,6 +1370,44 @@ mod tests {
     use crate::math::{angle, lonlat_to_dir};
 
     const KM: f64 = 6371.0;
+
+    /// Circles along the equator from `from` to `to` degrees, with radius
+    /// `radius` in radians.
+    fn circles(from: f64, to: f64, radius: f64) -> Vec<(V3, f64)> {
+        (0..=8)
+            .map(|k| {
+                let lon = from + (to - from) * f64::from(k) / 8.0;
+                (lonlat_to_dir(lon, 0.0), radius)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_island_window_under_the_caps_is_the_circle_window() {
+        let n = 8192;
+        let texel = FRAC_PI_2 / n as f64;
+        let c = circles(-1.0, 1.0, 30.0 * texel);
+        let window = island_cell_window(&c, n, RIDGE_CELLS as f64 * texel);
+        assert_eq!(window.cell, 1);
+        assert_eq!(window, circle_window(&c, n));
+    }
+
+    #[test]
+    fn an_island_window_over_the_caps_has_larger_cells() {
+        let n = 8192;
+        let texel = FRAC_PI_2 / n as f64;
+        // A wide ridge.
+        let c = circles(-1.0, 1.0, 30.0 * texel);
+        let ridge = 261.0 * texel;
+        let window = island_cell_window(&c, n, ridge);
+        assert_eq!(window.cell, 4);
+        assert!(ridge / texel / window.cell as f64 <= RIDGE_CELLS as f64);
+        // A long window.
+        let c = circles(-10.0, 10.0, 400.0 * texel);
+        let window = island_cell_window(&c, n, 98.0 * texel);
+        assert!(window.cell > circle_window(&c, n).cell);
+        assert!(window.cells <= ISLAND_CELLS + 2);
+    }
 
     fn spec() -> Margin {
         Margin {
