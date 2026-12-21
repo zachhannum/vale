@@ -141,6 +141,40 @@ mod tests {
     }
 
     #[test]
+    fn an_inverted_mountains_stroke_on_flat_ground_gives_the_negative_change() {
+        use crate::globe::island::{Painter, ReliefArea};
+        use crate::globe::islands::{assert_negative_change, with_texels};
+        // The ground has room for the mountains above and below it.
+        let ground = Heightmap::new(N, Elevation::default().level(0.0));
+        let rings = band(&stroke(0.0, 6.0), RADIUS);
+        let lay = |invert: Option<Limits>| {
+            let mut painter = Painter::new(true);
+            painter.begin(ground.snapshot());
+            painter.request(
+                Some(ReliefArea::Mountains(area(&rings), invert)),
+                Step::Last,
+            );
+            let mut results = Vec::new();
+            while let Some(texels) = painter.poll() {
+                results.push(texels);
+            }
+            (with_texels(&ground, &results), painter.peak())
+        };
+        let ((plain, _), (inverted, lowest)) = (lay(None), lay(Some(Limits::default())));
+        assert_negative_change(&ground, &plain, &inverted);
+        // The peak of an inverted area is its lowest texel.
+        let mut low = u16::MAX;
+        for face in 0..FACES {
+            for y in 0..N as i64 {
+                for x in 0..N as i64 {
+                    low = low.min(inverted.get(face, x, y));
+                }
+            }
+        }
+        assert_eq!(lowest, Some(low));
+    }
+
+    #[test]
     fn a_result_gives_the_highest_texel_that_differs_from_the_ground() {
         for sync in [true, false] {
             let mut mountaineer = Mountaineer::new(sync);

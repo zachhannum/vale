@@ -585,6 +585,16 @@ fn another_mode_applies_the_held_mountains_area_first() {
 
 #[test]
 #[ignore = "gpu"]
+fn an_inverted_mountains_stroke_on_flat_ground_gives_the_negative_change() {
+    let _gpu = one_gpu_test();
+    let mut h = mountains_harness(7);
+    // The ground has room below it for the mountains.
+    h.state_mut().globe.brush.mountains_height_m = 1500.0;
+    assert_inverted_stroke(&mut h, |h| applied_mountains(h, 0.0, 20.0));
+}
+
+#[test]
+#[ignore = "gpu"]
 fn two_equal_mountains_strokes_give_equal_results() {
     let _gpu = one_gpu_test();
     let mut h = mountains_harness(7);
@@ -668,6 +678,13 @@ fn the_desktop_shows_discard_and_apply_while_a_mountains_area_is_held() {
     // The capsule shows the peak of the held area.
     let peak = h.state().globe.held_peak_m().unwrap();
     let text = vale_app::ui::panels::peak_text(peak);
+    assert!(h.query_all_by_label(&text).next().is_some(), "{text}");
+    // An inverted area shows its lowest elevation.
+    h.state_mut().globe.brush.mountains_inverted = true;
+    wait_held(&mut h);
+    let lowest = h.state().globe.held_peak_m().unwrap();
+    assert!(lowest < vale_app::globe::START_ELEVATION, "{lowest}");
+    let text = vale_app::ui::panels::lowest_text(lowest);
     assert!(h.query_all_by_label(&text).next().is_some(), "{text}");
     h.get_by_label("Apply").click();
     for _ in 0..400 {
@@ -887,6 +904,19 @@ fn another_mode_applies_the_held_island_area_first() {
     h.run_steps(2);
     assert!(all_levels(&h) == before);
     assert!(!h.state().globe.can_undo());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn an_inverted_island_stroke_on_flat_ground_gives_the_negative_change() {
+    let _gpu = one_gpu_test();
+    let mut h = island_area_harness(7);
+    // The ground has room below it for the island.
+    h.state_mut().globe.brush.island_height_m = 500.0;
+    assert_inverted_stroke(&mut h, |h| {
+        island_area_stroke(h, 0.0, 20.0);
+        apply_island_area(h)
+    });
 }
 
 #[test]

@@ -673,6 +673,17 @@ fn two_equal_uplift_strokes_on_equal_ground_give_equal_results() {
 
 #[test]
 #[ignore = "gpu"]
+fn an_inverted_uplift_stroke_on_flat_ground_gives_the_negative_change() {
+    let _gpu = one_gpu_test();
+    let mut h = uplift_harness();
+    // The ground has room below it for the uplift.
+    h.state_mut().globe.brush.strength_m = 1000.0;
+    h.state_mut().globe.brush.erosion = 0.5;
+    assert_inverted_stroke(&mut h, uplift_stroke);
+}
+
+#[test]
+#[ignore = "gpu"]
 fn painting_does_not_wait_for_an_uplift_erosion_step() {
     const N: usize = 2048;
     let _gpu = one_gpu_test();

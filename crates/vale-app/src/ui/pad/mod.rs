@@ -3438,6 +3438,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
                 .label("Land")
                 .default(BrushSettings::default().islands_land);
             apply(number.slider(ui, controls), &mut brush.islands_land);
+            invert_row(ui, controls, brush);
             seed_stepper(ui, controls, &mut state.doc.project.world.seed);
         }
         Mode::Margin => {
@@ -3541,6 +3542,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     }
     if mode == Mode::Range {
         row(ui, controls, state, Slider::Spacing);
+        invert_row(ui, controls, &mut state.globe.brush);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
     if mode == Mode::Seamounts {
@@ -3581,6 +3583,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             let number = percent(name, *value).label(label).default(default);
             apply(number.slider(ui, controls), value);
         }
+        invert_row(ui, controls, brush);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
     if mode == Mode::Compress {
@@ -3604,6 +3607,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             .label(panels::ISLAND_FIDELITY)
             .default(BrushSettings::default().island_follow);
         apply(number.slider(ui, controls), &mut brush.island_follow);
+        invert_row(ui, controls, brush);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
     if mode == Mode::Plateau {
@@ -3699,6 +3703,9 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             .unit("°")
             .nice();
         apply(number.stepper(ui, controls), &mut brush.talus_deg);
+    }
+    if mode == Mode::Uplift {
+        invert_row(ui, controls, brush);
     }
     widgets::group_break(ui);
     let range = brush.value_range;
@@ -4260,6 +4267,13 @@ fn level<'a>(name: &'a str, value: f64, (min, max): (f64, f64), unit: &'a str) -
         .step(span / LIMIT_STEPS)
         .unit(unit)
         .text(move |value| world::value_text(value, span, unit))
+}
+
+/// The Invert setting of a land mode that has one.
+fn invert_row(ui: &mut egui::Ui, controls: &mut Controls, brush: &mut BrushSettings) {
+    if let Some(inverted) = brush.land_inverted_mut() {
+        widgets::switch_row(ui, controls, "Brush invert", "Invert", inverted);
+    }
 }
 
 /// The seed of the warp mode, the noise mode, the range mode, and the basin
@@ -4991,7 +5005,7 @@ pub(crate) fn held_card<'a>(
     }
     // The stroke follows the settings.
     let spinner = globe.held_updating();
-    let peak = globe.held_peak_m().map(panels::peak_text);
+    let peak = panels::held_peak_text(globe);
     let mut buttons = vec![(panels::DISCARD, theme::warn())];
     if globe.holding() == Some(Mode::Trench) {
         buttons.push((panels::FLIP_SIDE, theme::raise()));

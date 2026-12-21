@@ -950,6 +950,28 @@ fn the_brush_panel_of_the_push_mode_has_no_strength() {
 }
 
 #[test]
+fn the_modes_that_add_relief_have_the_invert_switch() {
+    let mut h = pad(BOARDS[1]);
+    tap(&mut h, "Brush settings");
+    for name in ["Mountains", "Range", "Uplift", "Island", "Island chain"] {
+        choose_mode(&mut h, name);
+        scroll_brush_to(&mut h, "Brush invert");
+        assert!(!switch_is_on(&h, "Brush invert"), "{name}");
+        tap(&mut h, "Brush invert");
+        assert!(h.state().globe.brush.land_inverted(), "{name}");
+        assert!(switch_is_on(&h, "Brush invert"), "{name}");
+        check_controls(&h, name);
+    }
+    let brush = &h.state().globe.brush;
+    assert!(brush.mountains_inverted && brush.range_inverted && brush.uplift_inverted);
+    assert!(brush.island_inverted && brush.islands_inverted);
+    for name in ["Raise", "Ridge", "Basin", "Deposit"] {
+        choose_mode(&mut h, name);
+        assert!(control(&h, "Brush invert").is_none(), "{name}");
+    }
+}
+
+#[test]
 fn the_brush_panel_of_the_noise_mode_has_its_settings() {
     // The portrait iPad has the height for all the rows of the mode.
     let mut h = pad(BOARDS[1]);

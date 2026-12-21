@@ -262,6 +262,31 @@ fn the_brush_panel_has_the_noise_mode_and_its_settings() {
 }
 
 #[test]
+fn the_modes_that_add_relief_have_the_invert_setting() {
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    for mode in [
+        Mode::Mountains,
+        Mode::Range,
+        Mode::Uplift,
+        Mode::Island,
+        Mode::IslandChain,
+    ] {
+        h.state_mut().globe.brush.mode = mode;
+        h.run_steps(2);
+        assert!(!h.state().globe.brush.land_inverted(), "{mode:?}");
+        h.get_by_label("Invert").click();
+        h.run_steps(2);
+        assert!(h.state().globe.brush.land_inverted(), "{mode:?}");
+    }
+    for mode in [Mode::Raise, Mode::Ridge, Mode::Basin, Mode::Deposit] {
+        h.state_mut().globe.brush.mode = mode;
+        h.run_steps(2);
+        assert!(h.query_all_by_label("Invert").next().is_none(), "{mode:?}");
+    }
+}
+
+#[test]
 fn the_brush_panel_has_the_floor_and_the_ceiling() {
     use egui::accesskit::Role;
     for mode in ["Raise", "Erode", "Warp", "Push"] {

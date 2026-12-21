@@ -1,10 +1,13 @@
 //! The erode, the uplift, and the held strokes of the globe.
 
 use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
 use std::time::Instant;
 
 use vale_globe::gpu::Op;
-use vale_terrain::{ErodeBrush, Mode, RidgeLine, Stamp, TrenchLine, WindowHeights};
+use vale_terrain::{
+    ErodeBrush, ErodeStep, Limits, Mode, RidgeLine, Stamp, TrenchLine, WindowHeights,
+};
 
 use super::draw::union;
 use super::erode::{Ground, Lift, brush_window, erode_window, near_side};
@@ -12,6 +15,13 @@ use super::{
     Basining, BrushLine, ERODE_RATE, ERODE_SECONDS, ERODE_SYNC_SECONDS, Finish, Globe, HOLD_SETTLE,
     Held, HeldSpec, Ridging, Tool, UPLIFT_ERODE_RATE, UPLIFT_WEATHER_EVERY, restore,
 };
+
+/// `step` inverted with `limits`, as `ErodeStep::inverted`. A step from
+/// the worker has no other owner.
+pub(super) fn inverted_step(step: Arc<ErodeStep>, limits: Limits) -> Arc<ErodeStep> {
+    let step = Arc::into_inner(step).expect("a step from the worker has one owner");
+    Arc::new(step.inverted(limits))
+}
 
 impl Globe {
     /// Sends the erode step that arrived to the GPU. Then asks for the next
@@ -109,6 +119,12 @@ impl Globe {
                         *touched = Some(union(*touched, rect));
                     }
                 }
+                // The worker erodes the plain uplift, and the stamps of an
+                // inverted stroke lower the ground. Thus each step inverts.
+                let step = match uplift.asked.first().filter(|s| s.strength < 0.0) {
+                    Some(stamp) => inverted_step(step, stamp.limits),
+                    None => step,
+                };
                 let stroke = active.id;
                 self.link.push(tag, Op::Erode { stroke, step });
             }
@@ -160,14 +176,20 @@ impl Globe {
             first.radius / cell
         });
         let rate = erosion * UPLIFT_ERODE_RATE * (cells / 16.0).sqrt() * stamps.len() as f64;
-        let limits = self.brush.limits();
+        // The worker erodes the plain uplift with no limits, and the limits
+        // apply to each inverted step.
+        let limits = if first.strength < 0.0 {
+            Limits::default()
+        } else {
+            first.limits
+        };
         self.eroder.set_rain(self.world_rain);
         self.eroder
             .set_branching(self.world_seed, self.brush.branching);
         self.eroder.set_deposition(self.brush.deposition);
         self.eroder
             .set_channel(self.brush.channel_shape(self.world_km));
-        let lift = Lift::Raise(stamps[0].strength);
+        let lift = Lift::Raise(stamps[0].strength.abs());
         self.eroder.request(brushes.collect(), rate, lift, limits);
         uplift.asked = stamps;
     }
@@ -429,7 +451,7 @@ impl Globe {
             self.islander.cancel();
             let (km, seed) = (self.world_km, self.world_seed);
             let spec = match &paint.settings {
-                Some(area) => HeldSpec::island(area),
+                Some((area, invert)) => HeldSpec::island(area, invert.is_some()),
                 None => HeldSpec::area(Mode::Island, &self.brush, km, seed),
             };
             (paint.eroding, paint.eroded) = (false, false);

@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
-use vale_terrain::{FACES, Heightmap, TexelRect};
+use vale_terrain::{FACES, Heightmap, Limits, TexelRect};
 
-use super::islands::{ChainTexels, joined, texels_of};
+use super::islands::{ChainTexels, inverted, inverted_level, joined, texels_of};
 use super::line::DEFAULT_SMOOTHING;
 use super::math::{V3, scale};
 use super::polygon::{MIN_AREA, dirs, overlay, signed_area};
@@ -301,6 +301,12 @@ pub trait AreaBrush: Sized + Send + Sync + 'static {
     /// The area of `rings` with the settings of `settings`.
     fn with_rings(settings: &Self::Area, rings: &Self::Area) -> Self::Area;
 
+    /// The limits of an inverted area, as `islands::inverted`, or `None`.
+    /// The relief of an inverted area has no limits.
+    fn invert(_area: &Self::Area) -> Option<Limits> {
+        None
+    }
+
     /// Lays the relief on `work` over `old`, the relief that `work` holds.
     /// With `fresh`, it lays each part. `ground` holds the ground from
     /// before the first stroke. Returns the texels that changed.
@@ -346,6 +352,9 @@ struct Build<B: AreaBrush> {
     redo: Vec<Kept<B>>,
     /// The number of strokes that keep their relief.
     cap: usize,
+    /// The limits of the last area if it is inverted. `work` holds the
+    /// plain relief, and the texels that go out are inverted.
+    invert: Option<Limits>,
 }
 
 impl<B: AreaBrush> Build<B> {
@@ -359,14 +368,24 @@ impl<B: AreaBrush> Build<B> {
             strokes: Vec::new(),
             redo: Vec::new(),
             cap,
+            invert: None,
         }
+    }
+
+    /// Builds as `build`, and inverts the texels of an inverted area.
+    fn run(&mut self, area: Option<B::Area>, step: Step) -> ChainTexels {
+        if let Some(area) = &area {
+            self.invert = B::invert(area);
+        }
+        let texels = self.build(area, step);
+        inverted(texels, &self.ground, self.invert)
     }
 
     /// Builds the relief of `area` and lays the parts that changed. An
     /// area of `None` puts back the ground. For an undo or a redo, `area`
     /// has the settings of the brush, and the area goes back to the stroke
     /// before, or on to the next stroke. Returns the texels that changed.
-    fn run(&mut self, area: Option<B::Area>, step: Step) -> ChainTexels {
+    fn build(&mut self, area: Option<B::Area>, step: Step) -> ChainTexels {
         match step {
             Step::Undo | Step::Redo => {
                 let (from, to) = match step {
@@ -465,7 +484,8 @@ impl<B: AreaBrush> Build<B> {
         Some(Arc::new(B::grow(area, &self.ground, base.as_deref())))
     }
 
-    /// The highest texel of `work` that differs from the ground.
+    /// The highest texel of `work` that differs from the ground, or the
+    /// lowest inverted texel of an inverted area.
     fn peak(&self) -> Option<u16> {
         let (mut work, mut ground) = (Vec::new(), Vec::new());
         let mut peak = None;
@@ -476,9 +496,16 @@ impl<B: AreaBrush> Build<B> {
             self.work.read_rect(face, rect, &mut work);
             self.ground.read_rect(face, rect, &mut ground);
             for (&w, &g) in work.iter().zip(&ground) {
-                if w != g {
-                    peak = peak.max(Some(w));
+                if w == g {
+                    continue;
                 }
+                peak = match self.invert {
+                    None => peak.max(Some(w)),
+                    Some(limits) => {
+                        let low = inverted_level(w, g, limits);
+                        Some(peak.map_or(low, |p: u16| p.min(low)))
+                    }
+                };
             }
         }
         peak
@@ -530,7 +557,7 @@ enum Job<B: AreaBrush> {
 }
 
 /// A result of the worker: the number of its area, the number of its
-/// request, the texels that changed, and the highest level of the relief.
+/// request, the texels that changed, and the peak of the relief.
 type Result = (u64, u64, ChainTexels, Option<u16>);
 
 pub struct AreaWorker<B: AreaBrush> {
@@ -549,7 +576,7 @@ pub struct AreaWorker<B: AreaBrush> {
     /// The number of the last request, and of the last result that arrived.
     request: u64,
     arrived: u64,
-    /// The highest level of the relief of the last result that arrived.
+    /// The peak of the relief of the last result that arrived.
     peak: Option<u16>,
     /// The area has a ground.
     begun: bool,
@@ -686,9 +713,9 @@ impl<B: AreaBrush> AreaWorker<B> {
         None
     }
 
-    /// The highest level of the relief in the last result that arrived:
-    /// the highest texel that differs from the ground from before the
-    /// first stroke, or `None` if no texel differs.
+    /// The peak of the relief in the last result that arrived: the highest
+    /// texel that differs from the ground from before the first stroke, or
+    /// the lowest texel of an inverted area. `None` if no texel differs.
     pub fn peak(&self) -> Option<u16> {
         self.peak
     }

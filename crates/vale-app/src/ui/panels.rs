@@ -131,6 +131,22 @@ pub const READY: &str = "Ready";
 pub fn peak_text(meters: f64) -> String {
     format!("Peak {meters:.0} m")
 }
+
+/// The lowest elevation of an inverted held mountains area, in meters.
+pub fn lowest_text(meters: f64) -> String {
+    format!("Lowest {meters:.0} m")
+}
+
+/// The text of the peak of the held mountains area of `globe`.
+pub fn held_peak_text(globe: &crate::globe::Globe) -> Option<String> {
+    let meters = globe.held_peak_m()?;
+    Some(if globe.brush.mountains_inverted {
+        lowest_text(meters)
+    } else {
+        peak_text(meters)
+    })
+}
+
 /// The state on the canvas of a stroke that works after the pen goes up.
 pub const DRAWING: &str = "Drawing…";
 pub const ERODING: &str = "Eroding…";
@@ -1951,6 +1967,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         number::slider("Land", &mut brush.islands_land, 0.0..=1.0)
             .percent()
             .show(ui);
+        invert_row(ui, brush);
         seed(ui, state);
     } else if globe.brush.mode == Mode::Margin {
         let brush = &mut globe.brush;
@@ -2198,6 +2215,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .log()
             .suffix(" km")
             .show(ui);
+        invert_row(ui, &mut globe.brush);
         seed(ui, state);
     }
     let globe = &mut state.globe;
@@ -2227,6 +2245,9 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         number::slider(ISLAND_FIDELITY, &mut globe.brush.island_follow, 0.0..=1.0)
             .percent()
             .show(ui);
+    }
+    if matches!(globe.brush.mode, Mode::Mountains | Mode::Island) {
+        invert_row(ui, &mut globe.brush);
     }
     if matches!(
         state.globe.brush.mode,
@@ -2338,6 +2359,16 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .range(TALUS_DEG)
             .suffix("°")
             .show(ui);
+    }
+    if globe.brush.mode == Mode::Uplift {
+        invert_row(ui, &mut globe.brush);
+    }
+}
+
+/// The Invert setting of a land mode that has one.
+fn invert_row(ui: &mut egui::Ui, brush: &mut crate::globe::brush::BrushSettings) {
+    if let Some(inverted) = brush.land_inverted_mut() {
+        ui.checkbox(inverted, "Invert");
     }
 }
 
