@@ -27,6 +27,10 @@ impl Globe {
             self.pump_export(false);
             return zooming || self.import.is_some() || self.export.is_some();
         }
+        if self.link.gpu_failed() {
+            self.stop_after_gpu_failure();
+            return false;
+        }
         // The count comes first. A result that arrives after this line makes
         // one more frame.
         let in_flight = self.link.busy.any();
@@ -64,6 +68,27 @@ impl Globe {
         let busy = (self.busy() && !self.held_idle()) || self.loading() || self.details_loading();
         let compiling = compile::compiling();
         zooming || in_flight || busy || compiling || self.rivers.pending() || self.export.is_some()
+    }
+
+    /// After a failure, the GPU heightmap and its readbacks are not valid,
+    /// so the open stroke ends with no change and the brush stops. The CPU
+    /// heightmap keeps the strokes before the failure.
+    fn stop_after_gpu_failure(&mut self) {
+        if !self.gpu_failed {
+            self.gpu_failed = true;
+            tracing::error!(
+                stroke = self.stroke.as_ref().map(|a| a.id),
+                "the GPU failed: the open stroke is cancelled, and the brush stops"
+            );
+            self.stroke = None;
+            self.map.cancel_stroke();
+        }
+        self.inputs.clear();
+    }
+
+    /// Acts as if a command buffer failed on the GPU.
+    pub fn fail_gpu_for_test(&self) {
+        self.link.fail_gpu_for_test();
     }
 
     #[tracing::instrument(name = "globe.read_events", skip_all)]

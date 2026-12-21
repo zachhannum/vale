@@ -736,10 +736,17 @@ impl crate::Queue for Queue {
 
             let extra_command_buffer = {
                 let fence_sync = Arc::clone(&signal_fence.sync);
-                let block = block2::RcBlock::new(move |_cmd_buf| {
+                let block = block2::RcBlock::new(
+                    move |cmd_buf: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                    // Vale: the failure is marked before the fence value.
+                    // SAFETY: Metal calls the handler with the command buffer.
+                    if unsafe { cmd_buf.as_ref() }.status() == MTLCommandBufferStatus::Error {
+                        crate::mark_command_buffer_failed();
+                    }
                     *fence_sync.0.lock() = signal_value;
                     fence_sync.1.notify_all();
-                });
+                },
+                );
 
                 let raw = match command_buffers.last() {
                     Some(&cmd_buf) => cmd_buf.raw.clone(),
@@ -1274,7 +1281,12 @@ impl Fence {
         let pending_command_buffers = self.pending_command_buffers.read();
         for &(value, ref cmd_buf) in pending_command_buffers.iter() {
             match cmd_buf.status() {
-                MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error => {
+                MTLCommandBufferStatus::Completed => {
+                    max_value = value;
+                }
+                MTLCommandBufferStatus::Error => {
+                    // Vale: the failure is marked before the fence value.
+                    crate::mark_command_buffer_failed();
                     max_value = value;
                 }
                 _ => {}

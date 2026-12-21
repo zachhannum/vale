@@ -3717,6 +3717,8 @@ pub struct Link {
     /// The memory of the reduced copies on the GPU, with the epoch of the
     /// frame that the GPU prepared last.
     copy_bytes: Arc<Mutex<(u64, u64, u64)>>,
+    /// A test sets it in place of a failure of the GPU.
+    failed: Arc<AtomicBool>,
 }
 
 impl Link {
@@ -3730,8 +3732,21 @@ impl Link {
             busy: Arc::default(),
             ready: Arc::default(),
             copy_bytes: Arc::default(),
+            failed: Arc::default(),
         };
         (link, receiver)
+    }
+
+    /// True after a command buffer failed on the GPU. After a failure, iOS
+    /// ignores each later command buffer, and a readback gives texels that
+    /// the GPU did not write.
+    pub fn gpu_failed(&self) -> bool {
+        self.failed.load(Ordering::SeqCst) || wgpu::hal::command_buffer_failed()
+    }
+
+    /// Acts as if a command buffer failed on the GPU.
+    pub fn fail_gpu_for_test(&self) {
+        self.failed.store(true, Ordering::SeqCst);
     }
 
     /// True when the core pipelines of the globe are ready.
@@ -4025,7 +4040,13 @@ impl Batch<'_> {
         }
         for (stroke, face, rect, readback) in self.readbacks.drain(..) {
             let (events, token) = (self.link.events.clone(), self.link.busy.token());
+            let failed = self.link.failed.clone();
             readback.map(move |data| {
+                // The flag of wgpu-hal is set before the end of the failed
+                // command buffer, so it is set here.
+                if failed.load(Ordering::SeqCst) || wgpu::hal::command_buffer_failed() {
+                    return;
+                }
                 let _ = events.send(Event::Texels {
                     stroke,
                     face,

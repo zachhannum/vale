@@ -283,6 +283,22 @@ mod validation_canary;
 #[cfg(feature = "validation_canary")]
 pub use validation_canary::{ValidationCanary, VALIDATION_CANARY};
 
+/// Vale: set when a command buffer of this process fails on the GPU.
+static COMMAND_BUFFER_FAILED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Vale: whether a command buffer of this process failed on the GPU. Only the
+/// Metal backend sets it. It is set before wgpu sees the end of the failed
+/// command buffer, so a `map_async` callback of that submit sees it.
+pub fn command_buffer_failed() -> bool {
+    COMMAND_BUFFER_FAILED.load(core::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg_attr(not(metal), allow(dead_code))]
+pub(crate) fn mark_command_buffer_failed() {
+    COMMAND_BUFFER_FAILED.store(true, core::sync::atomic::Ordering::SeqCst);
+}
+
 pub(crate) use dynamic::impl_dyn_resource;
 pub use dynamic::{
     DynAccelerationStructure, DynAcquiredSurfaceTexture, DynAdapter, DynBindGroup,

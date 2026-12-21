@@ -1993,6 +1993,7 @@ fn log_failure(cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>) {
             if cmd_buf.status() != MTLCommandBufferStatus::Error {
                 return;
             }
+            crate::mark_command_buffer_failed();
             let label = cmd_buf.label().map_or(String::new(), |l| l.to_string());
             let Some(error) = cmd_buf.error() else {
                 log::error!("metal: command buffer {label:?} failed with no error");

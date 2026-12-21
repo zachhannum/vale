@@ -1580,6 +1580,8 @@ pub struct Globe {
     pub uploads: Uploads,
     link: Link,
     events: mpsc::Receiver<Event>,
+    /// A command buffer failed on the GPU. The brush no longer runs.
+    gpu_failed: bool,
     /// Pen input that waits for the stroke before it.
     inputs: VecDeque<Input>,
     /// The pen went down while the stroke before it finished, and the
@@ -1749,6 +1751,7 @@ impl Globe {
             uploads: Uploads::default(),
             link,
             events,
+            gpu_failed: false,
             inputs: VecDeque::new(),
             refused: false,
             finish_show: FINISH_SHOW,

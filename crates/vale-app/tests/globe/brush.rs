@@ -918,6 +918,72 @@ fn stroke_across_tiles(h: &mut Harness<'static, AppState>, mode: Mode, lon0: f64
     h.run_steps(2);
 }
 
+/// A harness with a project file that holds one height layer, with the
+/// brush on and the globe near the stroke of `stroke_across_tiles`.
+fn tiles_harness(dir: &std::path::Path) -> Harness<'static, AppState> {
+    let mut state = state();
+    state.session = Some(Session::open(&dir.join("project.gpkg"), &mut state.doc).unwrap());
+    let spec = RasterSpec {
+        name: "Height".to_string(),
+        unit: vale_store::HEIGHT_UNIT.to_string(),
+        min: -6000.0,
+        max: 6000.0,
+        face_size: 2048,
+    };
+    let id = state.add_raster(spec).unwrap();
+    state.select(Some(LayerRef::Raster(id)));
+    state.save_waiting().unwrap();
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state, (1400.0, 1000.0), 1.0, setup);
+    h.set_render_every_step(true);
+    load(&mut h);
+    h.state_mut().globe.tool = Tool::Brush;
+    h.state_mut().globe.set_zoom(2.0);
+    h.state_mut().globe.view.rot = GlobeView::centered(0.0, 0.0).rot;
+    h
+}
+
+/// After a command buffer fails on the GPU, the stroke that waits for its
+/// texels ends with no change, the brush stops, and the heightmap and the
+/// project file keep the strokes before the failure.
+#[test]
+#[ignore = "gpu"]
+fn a_gpu_failure_keeps_the_heightmap_and_the_file() {
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = tiles_harness(dir.path());
+    let before = tile_levels(&h.state().globe.map);
+    stroke_across_tiles(&mut h, Mode::Raise, -20.0);
+    let first = tile_levels(&h.state().globe.map);
+    assert_ne!(first, before, "the stroke changes the heightmap");
+
+    // The pen goes up, the readback goes to the GPU, and then the GPU fails.
+    h.state_mut().globe.brush.mode = Mode::Raise;
+    h.run_steps(2);
+    let world_km = h.state().globe.world_km;
+    h.state_mut().globe.pen_down();
+    for i in 0..=10 {
+        let sample = vale_app::globe::brush::Sample {
+            dir: Some(lonlat_to_dir(-5.0 + f64::from(i), 0.0)),
+            flow: 0.5,
+            radius: 250.0 / world_km,
+        };
+        h.state_mut()
+            .globe
+            .pen_sample(sample, std::time::Instant::now());
+        h.step();
+    }
+    h.state_mut().globe.pen_up();
+    h.step();
+    h.state().globe.fail_gpu_for_test();
+    settle(&mut h);
+    h.state_mut().save_tick(false, std::time::Instant::now());
+    assert_tiles(&h, &first, "after a GPU failure");
+
+    stroke_across_tiles(&mut h, Mode::Raise, 0.0);
+    assert_tiles(&h, &first, "after a stroke that follows a GPU failure");
+}
+
 /// An undo, or with `redo` a redo, of the project file.
 fn file_step(h: &mut Harness<'static, AppState>, redo: bool) {
     if redo {
@@ -943,25 +1009,7 @@ fn file_step(h: &mut Harness<'static, AppState>, redo: bool) {
 fn strokes_across_tiles_keep_their_heights_through_undo_and_redo() {
     let _gpu = one_gpu_test();
     let dir = tempfile::tempdir().unwrap();
-    let mut state = state();
-    state.session = Some(Session::open(&dir.path().join("project.gpkg"), &mut state.doc).unwrap());
-    let spec = RasterSpec {
-        name: "Height".to_string(),
-        unit: vale_store::HEIGHT_UNIT.to_string(),
-        min: -6000.0,
-        max: 6000.0,
-        face_size: 2048,
-    };
-    let id = state.add_raster(spec).unwrap();
-    state.select(Some(LayerRef::Raster(id)));
-    state.save_waiting().unwrap();
-    let setup = egui_kittest::wgpu::default_wgpu_setup();
-    let mut h = headless::ui_harness(state, (1400.0, 1000.0), 1.0, setup);
-    h.set_render_every_step(true);
-    load(&mut h);
-    h.state_mut().globe.tool = Tool::Brush;
-    h.state_mut().globe.set_zoom(2.0);
-    h.state_mut().globe.view.rot = GlobeView::centered(0.0, 0.0).rot;
+    let mut h = tiles_harness(dir.path());
 
     let before = tile_levels(&h.state().globe.map);
     stroke_across_tiles(&mut h, Mode::Raise, -20.0);
