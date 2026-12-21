@@ -19,6 +19,7 @@ use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::heightmap::{Heightmap, TexelRect};
 use crate::lake::{LAKE_MIN_AREA, bordered, lake_at, lake_levels};
 use crate::math::{V3, add, angle, length, normalize, scale};
+use crate::queue::FloodQueue;
 
 /// The largest number of flow cells along one side of a face.
 pub const FLOW_SIZE: usize = 512;
@@ -300,7 +301,7 @@ fn cell_level(map: &Heightmap, m: usize, face: usize, cx: usize, cy: usize) -> u
 }
 
 /// The cells that the water flows on.
-pub(crate) trait Grid {
+pub(crate) trait Grid: Sync {
     /// The 8 neighbors of a cell, in the order of `STEPS`. A neighbor past
     /// the end of the grid is `NONE`.
     fn neighbors(&self, i: usize) -> [u32; 8];
@@ -2084,6 +2085,14 @@ pub(crate) struct Link {
     pub(crate) run: f64,
 }
 
+/// The place of the links of a cell in the pools of a `Routing`.
+#[derive(Clone, Copy, Default)]
+struct Span {
+    first: u32,
+    pool: u16,
+    count: u16,
+}
+
 /// The flow of the water over the inside cells of a grid.
 ///
 /// The route fills the pits with a Priority-Flood from the seeds, with a
@@ -2111,10 +2120,13 @@ pub(crate) struct Routing {
     parent: Vec<u32>,
     /// The number of seeds. They are first in `order`.
     pub(crate) rivers: usize,
-    /// The first link of each cell and the number of its links.
-    span: Vec<(u32, u8)>,
-    pub(crate) links: Vec<Link>,
-    heap: BinaryHeap<Low>,
+    /// The pool and the first link of each cell, and the number of its
+    /// links.
+    span: Vec<Span>,
+    /// The links of the cells that one thread computed, and in the last pool
+    /// the links that depend on the water.
+    pools: Vec<Vec<Link>>,
+    queue: FloodQueue,
     /// A factor of the channel water of each cell, or empty for 1.
     pub(crate) channel_scale: Vec<f64>,
     /// Whether each cell sends all its water to one neighbor, as `drain`
@@ -2132,9 +2144,9 @@ impl Routing {
             rank: vec![NONE; count],
             parent: vec![NONE; count],
             rivers: 0,
-            span: vec![(0, 0); count],
-            links: Vec::with_capacity(count * 2),
-            heap: BinaryHeap::with_capacity(count),
+            span: vec![Span::default(); count],
+            pools: Vec::new(),
+            queue: FloodQueue::new(),
             channel_scale: Vec::new(),
             single: false,
         }
@@ -2151,8 +2163,11 @@ impl Routing {
     /// The receivers of a cell. A cell that the flood does not reach has
     /// none.
     pub(crate) fn links(&self, i: usize) -> &[Link] {
-        let (first, count) = self.span[i];
-        &self.links[first as usize..first as usize + count as usize]
+        let Span { pool, first, count } = self.span[i];
+        if count == 0 {
+            return &[];
+        }
+        &self.pools[pool as usize][first as usize..first as usize + count as usize]
     }
 
     /// The receiver with the largest part of the water of a cell.
@@ -2220,27 +2235,25 @@ impl Routing {
     pub(crate) fn refill(&mut self, grid: &impl Grid, inside: &[bool], levels: &[f64]) {
         self.filled.copy_from_slice(levels);
         let mut reached = vec![false; levels.len()];
-        let mut pushes = 0;
+        let queue = &mut self.queue;
+        queue.clear();
         for &c in &self.order[..self.rivers] {
-            let c = c as usize;
-            reached[c] = true;
-            self.heap.push(Low(levels[c], pushes, c));
-            pushes += 1;
+            reached[c as usize] = true;
+            queue.push(levels[c as usize], c);
         }
-        while let Some(Low(level, _, i)) = self.heap.pop() {
-            for j in grid.neighbors(i) {
-                let j = j as usize;
-                if j == NONE as usize || !inside[j] || reached[j] {
+        while let Some((level, i)) = queue.pop() {
+            for j in grid.neighbors(i as usize) {
+                if j == NONE || !inside[j as usize] || reached[j as usize] {
                     continue;
                 }
+                let j = j as usize;
                 reached[j] = true;
                 self.filled[j] = if levels[j] > level {
                     levels[j]
                 } else {
                     level.next_up()
                 };
-                self.heap.push(Low(self.filled[j], pushes, j));
-                pushes += 1;
+                queue.push(self.filled[j], j as u32);
             }
         }
     }
@@ -2285,86 +2298,118 @@ impl Routing {
         let rank = &self.rank;
         self.order.sort_by_key(|&c| rank[c as usize]);
         self.rank.fill(NONE);
-        let mut pushes = 0;
+        self.queue.clear();
         for (k, &c) in self.order.iter().enumerate() {
             self.rank[c as usize] = k as u32;
-            self.heap.push(Low(levels[c as usize], pushes, c as usize));
-            pushes += 1;
+            self.queue.push(levels[c as usize], c);
         }
-        while let Some(Low(level, _, i)) = self.heap.pop() {
+        while let Some((level, cell)) = self.queue.pop() {
+            let i = cell as usize;
             if self.rank[i] == NONE {
                 self.rank[i] = self.order.len() as u32;
-                self.order.push(i as u32);
+                self.order.push(cell);
             }
             for j in grid.neighbors(i) {
-                let j = j as usize;
-                if j == NONE as usize || !inside[j] || self.parent[j] != NONE {
+                if j == NONE || !inside[j as usize] || self.parent[j as usize] != NONE {
                     continue;
                 }
-                self.parent[j] = i as u32;
+                let j = j as usize;
+                self.parent[j] = cell;
                 self.filled[j] = if levels[j] > level {
                     levels[j]
                 } else {
                     level.next_up()
                 };
-                self.heap.push(Low(self.filled[j], pushes, j));
-                pushes += 1;
+                self.queue.push(self.filled[j], j as u32);
             }
         }
     }
 
+    /// Computes the links of each cell that does not depend on the water, on
+    /// all threads: the one receiver in the single mode, and else the spread
+    /// of a hillslope cell. Each cell gets them as if it had no channel.
+    fn link(&mut self, grid: &impl Grid) {
+        let ranges = crate::par::ranges(self.span.len());
+        let mut pools = std::mem::take(&mut self.pools);
+        pools.resize_with(ranges.len() + 1, Vec::new);
+        let mut spans = std::mem::take(&mut self.span);
+        let this = &*self;
+        let size = ranges.first().map_or(1, |r| r.len());
+        let work = |pool: usize, links: &mut Vec<Link>, spans: &mut [Span]| {
+            links.clear();
+            for (k, span) in spans.iter_mut().enumerate() {
+                let i = pool * size + k;
+                let first = links.len();
+                if this.rank[i] != NONE {
+                    if (this.rank[i] as usize) < this.rivers {
+                        let to = this.parent[i];
+                        let run = run_to(grid, i, to);
+                        let weight = 1.0;
+                        links.push(Link { to, weight, run });
+                    } else if this.single {
+                        let (to, run) = this.scattered_receiver(grid, i);
+                        let weight = 1.0;
+                        links.push(Link { to, weight, run });
+                    } else {
+                        this.spread(grid, i, links);
+                    }
+                }
+                *span = Span {
+                    pool: pool as u16,
+                    first: first as u32,
+                    count: (links.len() - first) as u16,
+                };
+            }
+        };
+        if ranges.len() == 1 {
+            work(0, &mut pools[0], &mut spans);
+        } else {
+            std::thread::scope(|scope| {
+                let parts = spans.chunks_mut(size).zip(&mut pools);
+                for (pool, (spans, links)) in parts.enumerate() {
+                    let work = &work;
+                    scope.spawn(move || work(pool, links, spans));
+                }
+            });
+        }
+        if let Some(last) = pools.last_mut() {
+            last.clear();
+        }
+        self.span = spans;
+        self.pools = pools;
+    }
+
     fn accumulate(&mut self, grid: &impl Grid, water: &[f64], channel_water: f64, seed: u32) {
-        self.links.clear();
+        self.link(grid);
         self.water.fill(0.0);
         self.channel.fill(false);
-        self.span.fill((0, 0));
         for &i in &self.order {
             self.water[i as usize] = water[i as usize];
         }
+        let last = self.pools.len() - 1;
         for k in (0..self.order.len()).rev() {
             let i = self.order[k] as usize;
-            let first = self.links.len();
             let a = self.water[i];
+            let scale = self.channel_scale.get(i);
             if k < self.rivers {
-                let to = self.parent[i];
-                let run = run_to(grid, i, to);
-                self.links.push(Link {
-                    to,
-                    weight: 1.0,
-                    run,
-                });
                 self.channel[i] = true;
-            } else if self.single {
-                let (to, run) = self.scattered_receiver(grid, i);
-                self.links.push(Link {
-                    to,
-                    weight: 1.0,
-                    run,
-                });
-                self.channel[i] = a
-                    >= self
-                        .channel_scale
-                        .get(i)
-                        .map_or(channel_water, |s| channel_water * s);
-            } else if a
-                >= self
-                    .channel_scale
-                    .get(i)
-                    .map_or(channel_water, |s| channel_water * s)
-            {
-                let (to, run) = self.channel_receiver(grid, i, seed);
-                self.links.push(Link {
-                    to,
-                    weight: 1.0,
-                    run,
-                });
+            } else if a >= scale.map_or(channel_water, |s| channel_water * s) {
                 self.channel[i] = true;
-            } else {
-                self.spread(grid, i);
+                if !self.single {
+                    let (to, run) = self.channel_receiver(grid, i, seed);
+                    let first = self.pools[last].len() as u32;
+                    let weight = 1.0;
+                    self.pools[last].push(Link { to, weight, run });
+                    self.span[i] = Span {
+                        pool: last as u16,
+                        first,
+                        count: 1,
+                    };
+                }
             }
-            let count = self.links.len() - first;
-            self.span[i] = (first as u32, count as u8);
-            for link in &self.links[first..] {
+            let Span { pool, first, count } = self.span[i];
+            let links = &self.pools[pool as usize];
+            for link in &links[first as usize..first as usize + count as usize] {
                 if link.to != OUT {
                     self.water[link.to as usize] += a * link.weight;
                 }
@@ -2459,10 +2504,11 @@ impl Routing {
         }
     }
 
-    /// Spreads the water of a hillslope cell over its lower neighbors, by
-    /// the slope to the power `SPREAD` times the contour length.
-    fn spread(&mut self, grid: &impl Grid, i: usize) {
-        let first = self.links.len();
+    /// Adds the links that spread the water of a hillslope cell over its
+    /// lower neighbors, by the slope to the power `SPREAD` times the contour
+    /// length.
+    fn spread(&self, grid: &impl Grid, i: usize, links: &mut Vec<Link>) {
+        let first = links.len();
         let mut total = 0.0;
         for (k, &j) in grid.neighbors(i).iter().enumerate() {
             if !self.is_below(i, j) {
@@ -2472,19 +2518,17 @@ impl Routing {
             let weight = ((self.filled[i] - self.filled[j as usize]) / run).powf(SPREAD) * contour;
             total += weight;
             // Next to a cube corner, one cell can be two neighbors.
-            match self.links[first..].iter_mut().find(|l| l.to == j) {
+            match links[first..].iter_mut().find(|l| l.to == j) {
                 Some(link) => link.weight += weight,
-                None => self.links.push(Link { to: j, weight, run }),
+                None => links.push(Link { to: j, weight, run }),
             }
         }
         if total > 0.0 {
-            self.links[first..]
-                .iter_mut()
-                .for_each(|l| l.weight /= total);
+            links[first..].iter_mut().for_each(|l| l.weight /= total);
         } else {
-            self.links.truncate(first);
+            links.truncate(first);
             let to = self.parent[i];
-            self.links.push(Link {
+            links.push(Link {
                 to,
                 weight: 1.0,
                 run: run_to(grid, i, to),
@@ -2530,18 +2574,16 @@ pub(crate) fn route_noise(
         return levels.to_vec();
     }
     let amount = 2.0 * branching.min(1.0) * ROUTE_NOISE * ROUTE_CELLS;
-    (0..levels.len())
-        .map(|i| {
-            let near = grid.neighbors(i);
-            let level = levels[i];
-            let at = |k: usize| match near[k] {
-                NONE => level,
-                j => levels[j as usize],
-            };
-            let (dx, dy) = ((at(0) - at(1)) * 0.5, (at(2) - at(3)) * 0.5);
-            level + amount * dx.hypot(dy) * f64::from(noise[i])
-        })
-        .collect()
+    crate::par::cells(levels.len(), |i| {
+        let near = grid.neighbors(i);
+        let level = levels[i];
+        let at = |k: usize| match near[k] {
+            NONE => level,
+            j => levels[j as usize],
+        };
+        let (dx, dy) = ((at(0) - at(1)) * 0.5, (at(2) - at(3)) * 0.5);
+        level + amount * dx.hypot(dy) * f64::from(noise[i])
+    })
 }
 
 /// A fixed number from 0 to less than 1 for a key and a seed.

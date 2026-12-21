@@ -77,7 +77,12 @@ pub(crate) fn hash(ix: u32, iy: u32, iz: u32, seed: u32) -> u32 {
 /// point with whole coordinates has a vector from `hash`, and the noise
 /// changes smoothly between the 8 lattice points around the point.
 pub(crate) fn noise3(p: V3, seed: u32) -> V3 {
-    let cell = p.map(f64::floor);
+    // The floor of each part. A call of `f64::floor` takes as long as the
+    // rest of a lattice point.
+    let cell = p.map(|v| {
+        let whole = v as i64 as f64;
+        if whole > v { whole - 1.0 } else { whole }
+    });
     let [ix, iy, iz] = cell.map(|c| c as i32 as u32);
     let [tx, ty, tz] = [0, 1, 2].map(|k| {
         let t = p[k] - cell[k];

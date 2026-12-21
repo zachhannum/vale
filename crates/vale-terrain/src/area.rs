@@ -5,6 +5,7 @@
 use crate::cube::FACES;
 use crate::heightmap::{Heightmap, TexelRect};
 use crate::math::{V3, add, cross, dot, normalize, scale};
+use crate::par;
 
 /// A plane tangent to the sphere at the middle of the area. A place has
 /// the angles from the middle to the east and to the north.
@@ -229,23 +230,39 @@ pub(crate) fn fill(
 
 /// The largest value within `reach` cells along each axis of a grid.
 pub(crate) fn max_filter(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f64> {
-    let mut rows = vec![f64::MIN; v.len()];
-    for j in 0..ny {
-        for i in 0..nx {
-            let (a, b) = (i.saturating_sub(reach), (i + reach).min(nx - 1));
-            rows[j * nx + i] = v[j * nx + a..=j * nx + b]
-                .iter()
-                .fold(f64::MIN, |m, &x| m.max(x));
+    let largest = |v: &[f64], width: usize| {
+        let mut out = vec![f64::MIN; v.len()];
+        par::rows(&mut out, width, |j, row| {
+            max_1d(&v[j * width..][..width], reach, row);
+        });
+        out
+    };
+    transposed(&largest(&transposed(&largest(v, nx), nx), ny), ny)
+}
+
+/// A grid with rows of `nx` cells, with its columns as rows.
+fn transposed(v: &[f64], nx: usize) -> Vec<f64> {
+    let ny = v.len() / nx;
+    par::cells(v.len(), |k| v[(k % ny) * nx + k / ny])
+}
+
+/// The largest value of `v` within `reach` cells of each cell.
+fn max_1d(v: &[f64], reach: usize, out: &mut [f64]) {
+    let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+    let mut next = 0;
+    for (i, out) in out.iter_mut().enumerate() {
+        while next < v.len() && next <= i + reach {
+            while queue.back().is_some_and(|&q| v[q] <= v[next]) {
+                queue.pop_back();
+            }
+            queue.push_back(next);
+            next += 1;
         }
-    }
-    let mut out = vec![f64::MIN; v.len()];
-    for j in 0..ny {
-        for i in 0..nx {
-            let (a, b) = (j.saturating_sub(reach), (j + reach).min(ny - 1));
-            out[j * nx + i] = (a..=b).fold(f64::MIN, |m, jj| m.max(rows[jj * nx + i]));
+        while queue.front().is_some_and(|&q| q + reach < i) {
+            queue.pop_front();
         }
+        *out = queue.front().map_or(f64::MIN, |&q| v[q]);
     }
-    out
 }
 
 /// The distance of each cell of a grid to the nearest cell of the other
@@ -254,28 +271,28 @@ pub(crate) fn max_filter(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f
 /// 2012). Its slope has no kinks along the diagonals.
 pub(crate) fn euclid(inside: &[bool], nx: usize, ny: usize) -> Vec<f64> {
     let to = |kind: bool| {
-        let mut d: Vec<f64> = (inside.iter())
-            .map(|&i| if i == kind { 0.0 } else { f64::INFINITY })
-            .collect();
-        for j in 0..ny {
-            let row = squared_1d(&d[j * nx..(j + 1) * nx]);
-            d[j * nx..(j + 1) * nx].copy_from_slice(&row);
-        }
-        for i in 0..nx {
-            let col: Vec<f64> = (0..ny).map(|j| d[j * nx + i]).collect();
-            for (j, v) in squared_1d(&col).into_iter().enumerate() {
-                d[j * nx + i] = v;
+        let squared = |mut d: Vec<f64>, width: usize| {
+            par::rows(&mut d, width, |_, row| {
+                let squared = squared_1d(row);
+                row.copy_from_slice(&squared);
+            });
+            d
+        };
+        let far = |k: usize| {
+            if inside[k] == kind {
+                0.0
+            } else {
+                f64::INFINITY
             }
-        }
-        d
+        };
+        let rows = squared(par::cells(nx * ny, far), nx);
+        transposed(&squared(transposed(&rows, nx), ny), ny)
     };
     let (to_in, to_out) = (to(true), to(false));
-    (0..nx * ny)
-        .map(|k| {
-            let d2 = if inside[k] { to_out[k] } else { to_in[k] };
-            (d2.sqrt() - 0.5).clamp(0.5, 1e9)
-        })
-        .collect()
+    par::cells(nx * ny, |k| {
+        let d2 = if inside[k] { to_out[k] } else { to_in[k] };
+        (d2.sqrt() - 0.5).clamp(0.5, 1e9)
+    })
 }
 
 /// The squared distance of each cell of a row to the nearest cell of `f`,
@@ -389,6 +406,9 @@ pub(crate) fn chamfer(inside: &[bool], nx: usize, ny: usize) -> Vec<f64> {
     d
 }
 
+/// The rows of texels that a thread lays at a time.
+const LAY_ROWS: usize = 8;
+
 impl Heightmap {
     /// Lays a brush over the texels of `rects`, in threads. `level_of`
     /// takes the level of a texel from before the stroke, or from `ground`
@@ -413,8 +433,6 @@ impl Heightmap {
         ground: Option<&Heightmap>,
         level_of: impl Fn(u16, V3) -> Option<u16> + Sync,
     ) -> (usize, [Option<TexelRect>; FACES]) {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let level_of = &level_of;
         let mut changed = 0;
         let mut touched: [Option<TexelRect>; FACES] = [None; FACES];
         for face in 0..FACES {
@@ -440,34 +458,26 @@ impl Heightmap {
                     (!merged.is_empty()).then_some((y, merged))
                 })
                 .collect();
-            let chunk = rows.len().div_ceil(threads).max(1);
             let map = &*self;
-            let sets: Vec<Vec<(usize, usize, u16)>> = std::thread::scope(|scope| {
-                let handles: Vec<_> = (rows.chunks(chunk))
-                    .map(|rows| {
-                        scope.spawn(move || {
-                            let mut out = Vec::new();
-                            for (y, spans) in rows {
-                                let y = *y;
-                                for x in spans.iter().flat_map(|&(x0, x1)| x0..x1) {
-                                    let p = map.texel_dir(face, x, y);
-                                    let start = match ground {
-                                        Some(g) => g.get(face, x as i64, y as i64),
-                                        None => map.level_before(face, x, y),
-                                    };
-                                    let Some(new) = level_of(start, p) else {
-                                        continue;
-                                    };
-                                    if new != map.get(face, x as i64, y as i64) {
-                                        out.push((x, y, new));
-                                    }
-                                }
-                            }
-                            out
-                        })
-                    })
-                    .collect();
-                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            let sets = par::tasks(rows.len().div_ceil(LAY_ROWS), |k| {
+                let mut out = Vec::new();
+                for (y, spans) in rows.iter().skip(k * LAY_ROWS).take(LAY_ROWS) {
+                    let y = *y;
+                    for x in spans.iter().flat_map(|&(x0, x1)| x0..x1) {
+                        let p = map.texel_dir(face, x, y);
+                        let start = match ground {
+                            Some(g) => g.get(face, x as i64, y as i64),
+                            None => map.level_before(face, x, y),
+                        };
+                        let Some(new) = level_of(start, p) else {
+                            continue;
+                        };
+                        if new != map.get(face, x as i64, y as i64) {
+                            out.push((x, y, new));
+                        }
+                    }
+                }
+                out
             });
             for (x, y, level) in sets.into_iter().flatten() {
                 self.set(face, x, y, level);

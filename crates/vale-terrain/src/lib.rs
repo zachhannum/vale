@@ -30,11 +30,13 @@ mod line_field;
 mod margin;
 pub mod math;
 mod mountains;
+mod par;
 mod patch;
 mod plateau;
 mod polygonize;
 #[cfg(feature = "gpu")]
 mod pyramid;
+mod queue;
 mod rain;
 mod range;
 mod reduce;

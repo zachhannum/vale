@@ -1,0 +1,129 @@
+//! Work on all threads. The results do not depend on the number of threads.
+
+/// The least number of cells for one thread. The start of a thread takes
+/// longer than the work on fewer cells.
+const LEAST: usize = 4096;
+
+/// The number of threads of the machine.
+pub(crate) fn threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// The number of cells of one thread for work on `count` cells.
+fn part(count: usize, least: usize) -> usize {
+    count.div_ceil(threads()).max(least).max(1)
+}
+
+/// The values of `f` for the numbers from 0 to `count`, in order. Each
+/// value is a large piece of work, so each thread takes one value at a time.
+pub(crate) fn tasks<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if k >= count {
+                return done;
+            }
+            done.push((k, f(k)));
+        }
+    };
+    let workers = threads().min(count);
+    let mut done = if workers < 2 {
+        work()
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
+            (handles.into_iter())
+                .flat_map(|h| h.join().expect("a worker thread panicked"))
+                .collect()
+        })
+    };
+    done.sort_unstable_by_key(|(k, _)| *k);
+    done.into_iter().map(|(_, value)| value).collect()
+}
+
+/// The values of `f` for the cells from 0 to `count`, in order.
+pub(crate) fn cells<T: Send + Copy + Default>(
+    count: usize,
+    f: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    let mut out = vec![T::default(); count];
+    fill(&mut out, f);
+    out
+}
+
+/// Sets each cell of `out` to the value of `f`.
+pub(crate) fn fill<T: Send>(out: &mut [T], f: impl Fn(usize) -> T + Sync) {
+    chunks(out, 1, LEAST, |from, chunk| {
+        for (k, value) in chunk.iter_mut().enumerate() {
+            *value = f(from + k);
+        }
+    });
+}
+
+/// Calls `f` with the number and the cells of each row of `width` cells.
+pub(crate) fn rows<T: Send>(data: &mut [T], width: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+    let width = width.max(1);
+    chunks(data, width, LEAST, |from, chunk| {
+        for (k, row) in chunk.chunks_mut(width).enumerate() {
+            f(from / width + k, row);
+        }
+    });
+}
+
+/// Splits `data` into one part for each thread, each of whole groups of
+/// `group` cells and at least `least` cells. Calls `f` with the first cell
+/// and the cells of each part.
+pub(crate) fn chunks<T: Send>(
+    data: &mut [T],
+    group: usize,
+    least: usize,
+    f: impl Fn(usize, &mut [T]) + Sync,
+) {
+    let size = part(data.len(), least).div_ceil(group) * group;
+    if data.len() <= size {
+        if !data.is_empty() {
+            f(0, data);
+        }
+        return;
+    }
+    let f = &f;
+    std::thread::scope(|scope| {
+        for (k, chunk) in data.chunks_mut(size).enumerate() {
+            scope.spawn(move || f(k * size, chunk));
+        }
+    });
+}
+
+/// The ranges of the numbers below `count`, one for each thread.
+pub(crate) fn ranges(count: usize) -> Vec<std::ops::Range<usize>> {
+    let size = part(count, LEAST);
+    (0..count)
+        .step_by(size)
+        .map(|from| from..(from + size).min(count))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_values_are_in_order() {
+        for count in [0, 1, LEAST, 100_003] {
+            let want: Vec<usize> = (0..count).map(|k| 3 * k).collect();
+            assert!(cells(count, |k| 3 * k) == want);
+            assert!(ranges(count).into_iter().flatten().eq(0..count));
+        }
+        assert_eq!(
+            tasks(40, |k| k * k),
+            (0..40).map(|k| k * k).collect::<Vec<_>>()
+        );
+        let mut data = vec![0; 7 * 5001];
+        rows(&mut data, 7, |y, row| {
+            row.iter_mut().enumerate().for_each(|(x, v)| *v = 7 * y + x);
+        });
+        assert!(data.into_iter().eq(0..7 * 5001));
+    }
+}

@@ -985,6 +985,8 @@ pub struct Erosion {
     outlet: u16,
     /// The flow of the last step.
     flow: Option<Routing>,
+    /// The flow of the last step near the brushes. Only its memory is of use.
+    near_flow: Option<Routing>,
     /// Whether `levels` changed after `flow`.
     stale: bool,
     limits: Limits,
@@ -1151,6 +1153,7 @@ impl Erosion {
                 .min()
                 .map_or(0, |&lowest| lowest.saturating_add(1)),
             flow: None,
+            near_flow: None,
             stale: true,
             limits: Limits::default(),
             channel: ChannelShape::default(),
@@ -1866,6 +1869,19 @@ impl Erosion {
         near: bool,
         deposition: f64,
     ) -> ErodeStep {
+        let weights = self.weights(brushes);
+        self.step_under(&weights, brushes, rate, near, deposition)
+    }
+
+    /// The step of `step_on` with the `weights` of the brushes.
+    fn step_under(
+        &mut self,
+        weights: &Weights,
+        brushes: &[ErodeBrush],
+        rate: f64,
+        near: bool,
+        deposition: f64,
+    ) -> ErodeStep {
         let mut step = ErodeStep {
             grid: self.grid(),
             drops: vec![0; self.heights.len()],
@@ -1883,11 +1899,11 @@ impl Erosion {
             cells: weights,
             spans,
             hits,
-        } = self.weights(brushes);
+        } = weights;
         if spans.iter().all(Option::is_none) {
             return step;
         }
-        let near = (near && matches!(self.cells, Cells::Window { .. })).then(|| self.near(&spans));
+        let near = (near && matches!(self.cells, Cells::Window { .. })).then(|| self.near(spans));
         let side = self.side;
         let box_cells = |(x0, y0, width, height): (usize, usize, usize, usize)| {
             (y0..y0 + height).flat_map(move |y| (0..width).map(move |x| y * side + x0 + x))
@@ -1933,7 +1949,9 @@ impl Erosion {
                         }
                     }
                 }
-                let mut flow = Routing::new(levels.len());
+                let mut flow = (self.near_flow.take())
+                    .filter(|flow| flow.water.len() == levels.len())
+                    .unwrap_or_else(|| Routing::new(levels.len()));
                 self.route_on(&grid, Some(width), &levels, &[], &rain, &mut flow);
                 self.flow = None;
                 (flow, Some((x0, y0, width)))
@@ -1965,12 +1983,12 @@ impl Erosion {
                 rate,
                 min_area: self.min_area,
                 limits,
-                weights: &weights,
+                weights,
             };
             let count = flow.water.len();
-            let mut work = DepositWork::new(&flow, &cell, &weights, &self.heights);
+            let mut work = DepositWork::new(&flow, &cell, weights, &self.heights);
             for _ in 0..DEPOSIT_STEPS {
-                self.lower(&flow, &cell, &weights, rate, DEPOSIT_STEPS);
+                self.lower(&flow, &cell, weights, rate, DEPOSIT_STEPS);
                 let heights = &mut self.heights;
                 match (&self.cells, place) {
                     (Cells::Window { window, solid, .. }, Some((x0, y0, width))) => {
@@ -1994,10 +2012,12 @@ impl Erosion {
                 }
             }
         } else {
-            self.lower(&flow, &cell, &weights, rate, 1);
+            self.lower(&flow, &cell, weights, rate, 1);
         }
         if place.is_none() {
             self.flow = Some(flow);
+        } else {
+            self.near_flow = Some(flow);
         }
 
         // A cell goes down by whole levels. The rest stays in `heights`.
@@ -2022,7 +2042,7 @@ impl Erosion {
             }
         }
         if self.stale {
-            step.rects = self.rects(brushes, &hits);
+            step.rects = self.rects(brushes, hits);
         }
         step
     }
@@ -2047,6 +2067,37 @@ impl Erosion {
         self.steps_with(brushes, rate, count, 0.0)
     }
 
+    /// Runs `count` steps with no deposits, each with the strength `rate`.
+    /// After each step, the cells of `fixed` go back to their levels in
+    /// `back`, so no step cuts them.
+    pub(crate) fn cut_steps(
+        &mut self,
+        brushes: &[ErodeBrush],
+        rate: f64,
+        count: usize,
+        fixed: &[bool],
+        back: &[u16],
+    ) {
+        let weights = self.weights(brushes);
+        for _ in 0..count {
+            self.step_under(&weights, brushes, rate, true, 0.0);
+            for (row, span) in weights.spans.iter().enumerate() {
+                let Some((first, last)) = *span else {
+                    continue;
+                };
+                for i in row * self.side + first..=row * self.side + last {
+                    if fixed[i] && weights.cells[i] > 0.0 {
+                        self.heights[i] = f32::from(back[i]);
+                        if self.levels[i] != back[i] {
+                            self.levels[i] = back[i];
+                            self.stale = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn steps_with(
         &mut self,
         brushes: &[ErodeBrush],
@@ -2055,9 +2106,11 @@ impl Erosion {
         deposition: f64,
     ) -> ErodeStep {
         let count = count.max(1);
-        let mut sum = self.step_on(brushes, rate / count as f64, true, deposition);
+        let weights = self.weights(brushes);
+        let rate = rate / count as f64;
+        let mut sum = self.step_under(&weights, brushes, rate, true, deposition);
         for _ in 1..count {
-            let step = self.step_on(brushes, rate / count as f64, true, deposition);
+            let step = self.step_under(&weights, brushes, rate, true, deposition);
             for (sum, drop) in sum.drops.iter_mut().zip(&step.drops) {
                 *sum += drop;
             }

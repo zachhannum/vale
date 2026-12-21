@@ -866,7 +866,7 @@ mod tests {
         assert_eq!(a.order, b.order);
         assert_eq!(a.filled, b.filled);
         assert_eq!(a.water, b.water);
-        assert_eq!(a.links, b.links);
+        assert!((0..N * N).all(|i| a.links(i) == b.links(i)));
         let mut run = scene.evolution();
         run.erodibility = 0.5;
         run.hill_erodibility = 0.5;
