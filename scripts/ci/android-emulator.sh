@@ -40,9 +40,24 @@ adb shell wm density >> "$out/device.txt"
 adb install -r "$apk" || exit 1
 adb logcat -c
 adb shell am start -W -n "$package/.MainActivity"
-sleep 20
+
+# Waits up to 120 seconds for the first frame of the app.
+drawn=no
+for i in $(seq 24); do
+    sleep 5
+    check "start"
+    adb exec-out screencap > "$out/screen.raw"
+    if python3 "$here/android-globe.py" "$out/screen.raw" drawn; then
+        drawn=yes
+        break
+    fi
+done
+rm -f "$out/screen.raw"
 shot 1-start
-check "start"
+if [ "$drawn" = no ]; then
+    echo "::error::The app did not draw a frame."
+    exit 1
+fi
 
 # Taps x, y until the pixel px, py does not have the color of the background,
 # and then keeps a screenshot. Android can lose a tap while it finishes its
