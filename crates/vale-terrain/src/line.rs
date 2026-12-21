@@ -95,7 +95,7 @@ impl LineSegment {
     }
 
     /// The distance from a direction to the piece, in radians.
-    fn distance(&self, p: V3) -> f64 {
+    pub(crate) fn distance(&self, p: V3) -> f64 {
         let (a, b) = self.ends();
         if dot(p, cross(self.n, a)) < 0.0 {
             angle(p, a)
@@ -330,6 +330,13 @@ impl StrokeLine {
         (dir, tangent, a.flow + (b.flow - a.flow) * t)
     }
 
+    /// The largest flow of the points up to a distance along the line, in
+    /// radians.
+    pub(crate) fn most_flow(&self, u: f64) -> f64 {
+        let points = self.points.iter().take_while(|point| point.u <= u);
+        points.map(|point| point.flow).fold(0.0, f64::max)
+    }
+
     /// The distance from a direction to the line, and the distance along the
     /// line of the nearest place, in radians. The line has a round end at
     /// each end.
@@ -504,7 +511,7 @@ fn rect_circles(n: usize, rects: &[Option<TexelRect>; FACES]) -> Vec<(V3, f64)> 
 /// A circle around a rectangle of a face: its center and its radius. The
 /// sides of a rectangle are great circles, so the corner that is farthest
 /// from the center gives the radius.
-fn rect_circle(n: usize, face: usize, rect: TexelRect) -> (V3, f64) {
+pub(crate) fn rect_circle(n: usize, face: usize, rect: TexelRect) -> (V3, f64) {
     let flat = |x: usize| unwarp(x as f64 / n as f64 * 2.0 - 1.0);
     let corners = [
         (rect.x0, rect.y0),

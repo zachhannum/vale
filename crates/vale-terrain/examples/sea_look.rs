@@ -112,16 +112,16 @@ use std::sync::Arc;
 
 use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
-    AbyssalHills, AbyssalStroke, CHANNEL_WIDTH_KM, ChannelShape, Elevation, Erosion, FLOODPLAIN_KM,
+    AbyssalHills, AbyssalStroke, CHANNEL_WIDTH_KM, ChainWork, ChannelShape, Elevation, Erosion, FLOODPLAIN_KM,
     FarSide, HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING,
     HOTSPOT_SPEED_MM, Heightmap, Hotspot, HotspotLine, ISLANDS_HEIGHT_M, ISLANDS_LAND,
     ISLANDS_RADIUS_KM, IslandErosion, IslandLine, Islands, LINE_SPACING, Limits, MAX_RIDGE_RADIUS,
     MAX_TRENCH_RADIUS, Margin, MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau,
     PlateauStroke, Rain, RangeMode, Ridge, RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, SWELL_REACH,
     Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench, TrenchLine, TrenchMargin, TrenchSide,
-    Window, WindowHeights, erode_island_chain, erode_islands, erode_margin, erode_trench,
-    hotspot_windows, island_chain_fine_windows, island_chain_windows, margin_window, refine_island,
-    refine_island_chain, trench_window,
+    Window, WindowHeights, erode_islands, erode_margin, erode_trench,
+    hotspot_windows, margin_window, refine_island,
+    trench_window,
 };
 use vale_terrain::{
     CoarseHeights, FJORD_DEPTH_M, FJORD_REACH_M, FJORD_WIDTH_KM, FlowMap, Inlet, InletKind,
@@ -1356,10 +1356,15 @@ fn passes(reach: f64, step: f64) -> Vec<(f64, f64)> {
 fn erosion(map: &Heightmap, window: Window, seed: u32) -> Erosion {
     let mut erosion = Erosion::window_alone(&WindowHeights::new(map, window));
     erosion.set_limits(Limits::default());
+    set_erosion(&mut erosion, seed);
+    erosion
+}
+
+/// Sets the rain, the channels, and the branching of `erosion`.
+fn set_erosion(erosion: &mut Erosion, seed: u32) {
     erosion.set_rain(Rain::default());
     erosion.set_channel(ChannelShape::new(CHANNEL_WIDTH_KM, FLOODPLAIN_KM, KM));
     erosion.set_branching(seed, 0.5);
-    erosion
 }
 
 /// The strokes of the modes, with the seed of the strokes.
@@ -1693,7 +1698,7 @@ impl Strokes {
     /// of the middle, on a floor at -4,000 m, at `size` times the default
     /// brush radius.
     fn island_chain(&self, places: &[(f64, f64)], land: f64, size: f64) -> Heightmap {
-        let mut map = flat(-4000.0);
+        let map = flat(-4000.0);
         let spec = Islands {
             radius: size * ISLANDS_RADIUS_KM / KM,
             height_m: ISLANDS_HEIGHT_M,
@@ -1706,51 +1711,9 @@ impl Strokes {
         for p in path(places, LINE_SPACING * spec.radius) {
             line.push(p, FLOW);
         }
-        line.finish(&map);
-        let start = map.snapshot();
-        map.begin_stroke();
-        let mut from = 0;
-        while from < line.len() {
-            let plan = line.plan(from);
-            map.island_chain(&plan);
-            from = plan.end;
-        }
-        // The erosion reads the laid chain.
-        let steps: Vec<_> = (island_chain_windows(&line, FACE).into_iter().enumerate())
-            .map(|(k, window)| {
-                let mut erosion = erosion(&map, window, self.seed);
-                let before = WindowHeights::new(&start, window);
-                erode_island_chain(&mut erosion, &before, &line, k, EROSION)
-            })
-            .collect();
-        let laid = map.snapshot();
-        for step in &steps {
-            map.erode(step);
-        }
-        let t = std::time::Instant::now();
-        let fine = island_chain_fine_windows(&line, FACE);
-        let steps: Vec<_> = (fine.into_iter().enumerate())
-            .filter_map(|(k, window)| {
-                let window = window?;
-                let mut erosion = erosion(&map, window, self.seed);
-                let before = WindowHeights::new(&start, window);
-                let laid = WindowHeights::new(&laid, window);
-                Some(refine_island_chain(
-                    &mut erosion,
-                    &before,
-                    &laid,
-                    &line,
-                    k,
-                    EROSION,
-                ))
-            })
-            .collect();
-        for step in &steps {
-            map.erode(step);
-        }
-        eprintln!("fine pass {:.2} s", t.elapsed().as_secs_f64());
-        map.end_stroke();
-        map
+        let seed = self.seed;
+        let work = ChainWork::new(map, EROSION, move |cells| set_erosion(cells, seed));
+        work.finish(&line, |_| {}, |_, _| {}).0
     }
 
     /// The island brush on a ring of places in kilometers, scaled by
