@@ -3,17 +3,18 @@
 
 use eframe::egui::{self, Rect};
 use egui_kittest::kittest::Queryable;
+use vale_app::build_info::BuildInfo;
 use vale_app::globe::WorldView;
 use vale_app::projects::Locations;
 use vale_app::session::Session;
 use vale_app::ui::desk::command::{Command, Item, Menu};
 use vale_app::ui::desk::menu::{ITEM, MENU_PAD};
 use vale_app::ui::desk::{Platform, Theme, frame, sheets, view_control};
-use vale_app::ui::export_form;
 use vale_app::ui::pad::readout::SAVE_FAILED;
 use vale_app::ui::pad::{GRATICULE, PROJECTION, RECENTER, RESET};
 use vale_app::ui::world_form::{self, FormMode};
 use vale_app::ui::{Action, Workspace};
+use vale_app::ui::{about, export_form};
 use vale_shell::pad::widgets::HIGHLIGHT_INSET;
 
 use crate::{Desk, WINDOW, desk, desk_with, painted_texts, state};
@@ -398,6 +399,7 @@ fn manual_the_menus_in_both_themes() {
                 Menu::View => "Hide left dock",
                 Menu::Tools => "Measure",
                 Menu::Panels => "Reset panels",
+                Menu::Help => Command::About.name(),
             };
             let file = format!("menu-{}", menu.name().to_lowercase());
             shot(
@@ -639,4 +641,31 @@ fn export_layer_opens_the_layer_export_form_as_a_sheet() {
     h.get_by_label(form::CANCEL).click();
     h.run_steps(3);
     assert!(h.state().raster_export_form.is_none());
+}
+
+#[test]
+fn the_help_menu_opens_the_about_card() {
+    let mut s = state();
+    s.desk.platform = Platform::Linux;
+    s.desk.menu.toggle();
+    s.desk.menu.menu = Some(Menu::Help);
+    let mut h = desk_with(s, WINDOW);
+    click(&mut h, Command::About.name());
+    assert!(h.state().about);
+    let card = h.ctx.memory(|m| m.area_rect(egui::Id::new(about::CARD)));
+    let card = card.expect("the About card");
+    let rects = h.state().desk.rects.unwrap();
+    assert!(card.top() > rects.title_bar.bottom(), "{card:?}");
+    assert!((card.center().x - WINDOW.0 / 2.0).abs() < 1.0, "{card:?}");
+
+    let info = BuildInfo::current();
+    let texts = painted_texts(&h);
+    for text in [&info.version, &info.build, &info.commit] {
+        assert!(texts.contains(text), "{text} {texts:?}");
+    }
+    click(&mut h, about::COPY_VERSION);
+    assert_eq!(vale_app::clipboard::get(), Some(info.line()));
+    click(&mut h, about::SHOW_LOG);
+    assert_eq!(h.state().actions.last(), Some(&Action::ShowLog));
+    assert!(h.query_by_label(about::SHARE_LOG).is_none());
 }

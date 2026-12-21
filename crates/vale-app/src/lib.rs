@@ -28,6 +28,8 @@ pub mod image_layer;
 pub mod keyboard;
 pub mod labels;
 #[cfg(target_os = "ios")]
+pub mod share_sheet;
+#[cfg(target_os = "ios")]
 pub use vale_shell::lifecycle;
 pub mod lod;
 pub mod log_file;

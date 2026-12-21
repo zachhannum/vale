@@ -11,7 +11,8 @@ use super::menu;
 use crate::ui::pad::geometry::ROW;
 use crate::ui::pad::readout;
 use crate::ui::{
-    Action, AppState, export_form, raster_export_form, raster_form, settings_page, world_form,
+    Action, AppState, about, export_form, raster_export_form, raster_form, settings_page,
+    world_form,
 };
 
 /// The title of the list of the worlds.
@@ -43,6 +44,9 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
         place(rects, width, height)
     });
     settings_page::sheet(ctx, state, &mut controls, screen, |width, height| {
+        place(rects, width, height)
+    });
+    about::sheet(ctx, state, &mut controls, screen, |width, height| {
         place(rects, width, height)
     });
     export_form::sheet(ctx, state, &mut controls, screen, false, 0.0, |body| {

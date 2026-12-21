@@ -49,6 +49,7 @@ cargo run --release -p vale-app -- --project path/to/world.gpkg --export-heightm
 | `--layer-export-format <FORMAT>` | With `--layer-export-form`, the format of the form: `geotiff16`, `geotiff32`, `png16`, `png8`, or `r16` |
 | `--layer-export-values <VALUES>` | With `--layer-export-form`, the values of the form: `layer`, `data`, or `MIN,MAX` |
 | `--layer-export-bounds <W,E,S,N>` | With `--layer-export-form`, a custom region of the form, in degrees |
+| `--about` | Open the About card |
 | `--ramp-editor` | Open the editor of a new ramp. With `--layout pad`, it opens on the page of the color ramps of the active raster layer |
 | `--import-ramp <FILE>` | Add the blocks of color of this legend image to the color ramps, and give the selected raster layer one band for each block |
 | `--import-heightmap <FILE>` | Import this equirectangular PNG or TIFF heightmap into the globe |

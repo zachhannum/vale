@@ -247,6 +247,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     let top = ctx.content_rect().top() + TITLE_BAR + MARGIN;
     world_form::window(&ctx, state, top);
     settings_page::window(&ctx, state, top);
+    crate::ui::about::window(&ctx, state, top);
 }
 
 /// A row that the pointer can click, with its name for the tests.

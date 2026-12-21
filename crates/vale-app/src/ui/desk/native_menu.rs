@@ -122,11 +122,12 @@ mod mac {
     pub fn install(ctx: &egui::Context, state: &mut AppState) {
         let bar = Bar::new();
         let app = Submenu::new("Vale", true);
+        let about = MenuItem::new(Command::About.name(), true, None);
         let settings = Command::Settings;
         let accel = settings.key().and_then(accelerator);
         let settings_item = MenuItem::new(settings.name(), true, accel);
         let _ = app.append_items(&[
-            &PredefinedMenuItem::about(None, None),
+            &about,
             &PredefinedMenuItem::separator(),
             &settings_item,
             &PredefinedMenuItem::separator(),
@@ -137,8 +138,12 @@ mod mac {
             &PredefinedMenuItem::quit(None),
         ]);
         let _ = bar.append(&app);
-        let mut entries = vec![(settings, Entry::Plain(settings_item))];
-        for menu in Menu::ALL {
+        let mut entries = vec![
+            (Command::About, Entry::Plain(about)),
+            (settings, Entry::Plain(settings_item)),
+        ];
+        // The app menu has the item of the Help menu.
+        for menu in Menu::ALL.into_iter().filter(|m| *m != Menu::Help) {
             let sub = Submenu::new(menu.name(), true);
             // The menu bar has no list of the worlds. "Open world…" opens it.
             for item in items(menu) {

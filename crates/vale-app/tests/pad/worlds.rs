@@ -1,5 +1,8 @@
 //! The world menu and the world form.
 
+use vale_app::build_info::BuildInfo;
+use vale_app::ui::about;
+
 use crate::*;
 
 #[test]
@@ -246,5 +249,35 @@ fn a_new_world_opens_the_layers_panel_with_its_empty_state() {
         tap(&mut h, ADD_HEIGHT);
         let form = h.state().raster_form.as_ref().expect("no raster form");
         assert!(form.height(), "{size:?}");
+    }
+}
+
+#[test]
+fn the_world_menu_opens_the_about_card() {
+    for size in BOARDS {
+        let mut h = pad(size);
+        h.state_mut().share_exports = true;
+        open_worlds(&mut h);
+        tap(&mut h, about::TITLE);
+        assert!(h.state().pad.worlds.is_none());
+        assert!(h.state().about, "{size:?}");
+        let info = BuildInfo::current();
+        let texts: Vec<String> = painted_texts(&h).into_iter().map(|(t, _)| t).collect();
+        for text in [&info.version, &info.build, &info.commit] {
+            assert!(texts.contains(text), "{size:?}: {text} {texts:?}");
+        }
+        for name in [about::COPY_VERSION, about::SHARE_LOG] {
+            assert!(control(&h, name).is_some(), "{size:?}: {name}");
+        }
+        assert!(control(&h, about::SHOW_LOG).is_none());
+
+        tap(&mut h, about::COPY_VERSION);
+        assert_eq!(vale_app::clipboard::get(), Some(info.line()));
+        tap(&mut h, about::SHARE_LOG);
+        let share = control(&h, about::SHARE_LOG).unwrap();
+        assert_eq!(h.state().actions.last(), Some(&Action::ShareLog(share)));
+
+        tap(&mut h, &format!("Close {}", about::TITLE));
+        assert!(!h.state().about, "{size:?}");
     }
 }

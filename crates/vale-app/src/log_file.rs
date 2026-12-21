@@ -307,6 +307,36 @@ pub fn path() -> Option<PathBuf> {
     Some(inner.path.clone())
 }
 
+/// The log file and the newest finished trace in its folder, for a bug
+/// report.
+pub fn files_to_share() -> Vec<PathBuf> {
+    let Some(path) = path() else {
+        return Vec::new();
+    };
+    let trace = path.parent().and_then(crate::trace::latest);
+    std::iter::once(path).chain(trace).collect()
+}
+
+/// Shows the log file in the file manager of the system.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub fn show() -> io::Result<()> {
+    let path = path().ok_or_else(|| io::Error::other("the app has no log file"))?;
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = std::process::Command::new("open");
+        command.arg("-R").arg(&path);
+        command
+    } else if cfg!(target_os = "windows") {
+        let mut command = std::process::Command::new("explorer");
+        command.arg(format!("/select,{}", path.display()));
+        command
+    } else {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(path.parent().unwrap_or(&path));
+        command
+    };
+    command.spawn().map(|_| ())
+}
+
 /// Writes one line to the log file of the app, if the app has one.
 pub fn write(text: &str) {
     if let Some(log) = LOG.get() {
