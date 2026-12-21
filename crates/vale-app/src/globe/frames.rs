@@ -256,6 +256,9 @@ impl Globe {
     /// frame if the frame shows the layer.
     pub fn mask_ready(&self, frame: &FrameDraw, mask: &RasterMask) -> bool {
         let id = mask.raster;
+        if self.loading_raster(id) {
+            return false;
+        }
         let copy = self.layer(id).and_then(|layer| layer.copy.as_ref());
         let texels = match self.draws_full(id) {
             true => !self.uploading(),
@@ -575,7 +578,8 @@ impl Globe {
         let mut rasters = frame.rasters().filter(|(id, _)| self.copied(*id));
         let copies = rasters.all(|(id, _)| {
             let copy = self.layer(id).and_then(|layer| layer.copy.as_ref());
-            self.draws_full(id) || copy.is_some_and(|copy| copy.loaded)
+            let drawn = self.draws_full(id) || copy.is_some_and(|copy| copy.loaded);
+            drawn && !self.loading_raster(id)
         });
         let mut images = frame.images().filter(|id| self.image_visible(*id));
         let images = images.all(|id| self.image_source(id).is_some());

@@ -13,7 +13,7 @@ The settings show values in the unit of the active raster layer. On a height lay
 
 One stroke is one undo step, and the step holds only the tiles that the stroke changed. With a project file, the step is in the undo log of the file. With no project file, the steps are in memory, up to 256 MB, and the oldest steps go first.
 
-Some modes do most of their work after the pen goes up. A card at the bottom of the canvas then shows its state: Drawing, Eroding, or Finishing. While the card shows, a new pen stroke does nothing.
+Some modes do most of their work after the pen goes up. A card at the bottom of the canvas then shows its state: Drawing, Eroding, or Finishing. The same card shows "Loading layers…" while a world opens. While the card shows, a new pen stroke does nothing.
 
 The brush stamps in a wgpu shader of `vale-terrain`. At the end of a stroke, the app reads the changed texels back into the heightmap of `vale-terrain`, which stays the document. The CPU stamp is the reference, and the tests compare the GPU result with it.
 

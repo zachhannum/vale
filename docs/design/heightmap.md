@@ -16,6 +16,8 @@ The Raster record stores the face size, the pixels along the edge of a face. The
 
 Only the active layer in the globe workspace holds all its tiles at full size. Other layers show a smaller copy, and load full tiles only for the visible part of the world. If the device cannot hold a layer, the app does not show it and names it, and the file keeps its data.
 
+A world opens in the editor before its raster layers have their tiles. A thread reads the tiles from the file, and each layer fills in on the globe while the thread reads it. The faces in the middle of the last view come first. A card at the bottom of the canvas shows "Loading layers…" with the part that is loaded. Until a layer is loaded, the brush, the elevation range, Polygonize, and the values of the layer wait. Its rivers start when its last tile is in. Undo and redo wait for each layer. A save writes no tile of a layer that loads.
+
 ### New raster layer
 
 The form has the presets "Height", "Precipitation", "Temperature", "Pressure", and "Custom", and it opens on "Height". A preset fills the name, the unit, the value range, and the face size. Only a height layer changes what the app does. A height layer has the unit `m`: the preset "Height", or another preset with the unit `m`. A new layer that is not a height layer starts at the lowest value of its range. If the form rejects a value, an error is below the field. After you add the layer, the app selects it, and the brush is the tool.

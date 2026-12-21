@@ -16,7 +16,9 @@ use super::draw::{PictureLayer, RasterMask, StackItem};
 use super::layer::{DisplayCopy, Layer, LayerRivers, copy_pyramid, reduce_map};
 use super::rivers::Rivers;
 use super::stops::{Lod, sea_of};
-use super::{DISPLAY_CAP, DISPLAY_CAP_MIN, Globe, NO_MAP, WorldView, start_level, vtiles};
+use super::{
+    DISPLAY_CAP, DISPLAY_CAP_MIN, Globe, LoadBlock, NO_MAP, WorldView, start_level, vtiles,
+};
 
 impl Globe {
     /// The heightmap of a globe with no raster layer.
@@ -192,10 +194,11 @@ impl Globe {
         self.stroke.is_some() || !self.inputs.is_empty() || self.test.is_some() || import || fit
     }
 
-    /// True if the globe does not have the whole heightmap of the layer.
+    /// True if the globe does not have the whole heightmap of the layer,
+    /// or the layer loads.
     fn needs_full(&self, id: Option<RasterId>) -> bool {
         let layer = id.and_then(|id| self.layer(id));
-        layer.is_some_and(|layer| layer.full.is_none())
+        layer.is_some_and(|layer| layer.full.is_none() || layer.loading)
     }
 
     /// The raster layer that waits for its whole heightmap from the project
@@ -203,7 +206,9 @@ impl Globe {
     /// while a stroke or an import runs.
     pub fn load_request(&self) -> Option<(RasterId, usize)> {
         let id = self.pending.flatten().filter(|_| !self.switch_blocked())?;
-        let layer = self.layer(id).filter(|layer| layer.full.is_none())?;
+        let layer = self
+            .layer(id)
+            .filter(|layer| layer.full.is_none() && !layer.loading)?;
         Some((id, layer.face_size))
     }
 
@@ -328,12 +333,14 @@ impl Globe {
     }
 
     /// The whole heightmap of a raster layer. `None`: the globe does not
-    /// hold the layer, or the project file holds its tiles.
+    /// hold the layer, the project file holds its tiles, or the layer
+    /// loads.
     pub fn raster_map(&self, id: RasterId) -> Option<&Heightmap> {
         if self.raster == Some(id) {
             return Some(&self.map);
         }
-        self.layer(id).and_then(|layer| layer.full.as_ref())
+        let layer = self.layer(id).filter(|layer| !layer.loading);
+        layer.and_then(|layer| layer.full.as_ref())
     }
 
     /// The whole heightmap of a raster layer. A change goes to the GPU in
@@ -342,7 +349,8 @@ impl Globe {
         if self.raster == Some(id) {
             return Some(&mut self.map);
         }
-        self.layer_mut(id).and_then(|layer| layer.full.as_mut())
+        let layer = self.layer_mut(id).filter(|layer| !layer.loading);
+        layer.and_then(|layer| layer.full.as_mut())
     }
 
     /// The heightmap of the picture of a raster layer: the whole heightmap
@@ -355,8 +363,12 @@ impl Globe {
     /// The heightmap that the expressions read for a raster layer: the
     /// reduced heightmap of a layer with a face larger than `DISPLAY_CAP`,
     /// or else the whole heightmap. It does not change when the brush
-    /// gives back the whole heightmap outside the globe workspace.
+    /// gives back the whole heightmap outside the globe workspace. `None`
+    /// while the layer loads.
     pub fn value_map(&self, id: RasterId) -> Option<&Heightmap> {
+        if self.loading_raster(id) {
+            return None;
+        }
         let reduced = self.layer(id).and_then(|layer| layer.reduced.as_ref());
         reduced.or_else(|| self.raster_map(id))
     }
@@ -388,6 +400,7 @@ impl Globe {
         };
         reduced.set_undo_steps(false);
         layer.edits = detail::next_edits();
+        layer.loading = false;
         let changes = Changes {
             reset: true,
             rects: Vec::new(),
@@ -428,8 +441,66 @@ impl Globe {
         let shown = self.raster.filter(|id| Some(*id) != fitting);
         let shown = shown.map(|id| (id, &mut self.map));
         let layers = self.layers.iter_mut();
+        let layers = layers.filter(|layer| !layer.loading);
         let others = layers.filter_map(|layer| Some((layer.id, layer.full.as_mut()?)));
         shown.into_iter().chain(others).collect()
+    }
+
+    /// Marks a raster layer as one that loads. Its heightmap holds the
+    /// base level until its blocks come with `load_block`.
+    pub fn set_loading(&mut self, id: RasterId) {
+        if let Some(layer) = self.layer_mut(id) {
+            layer.loading = true;
+            layer.rivers = None;
+        }
+    }
+
+    /// True if the globe makes the rivers of a raster layer that the brush
+    /// does not paint.
+    pub fn has_layer_rivers(&self, id: RasterId) -> bool {
+        self.layer(id).is_some_and(|layer| layer.rivers.is_some())
+    }
+
+    /// True while a raster layer loads.
+    pub fn loading_raster(&self, id: RasterId) -> bool {
+        self.layer(id).is_some_and(|layer| layer.loading)
+    }
+
+    /// True while a raster layer loads.
+    pub fn streaming(&self) -> bool {
+        self.layers.iter().any(|layer| layer.loading)
+    }
+
+    /// Puts a block from the project file into a raster layer that loads.
+    /// Returns false if the layer does not load, for example after its
+    /// heightmap was replaced.
+    pub fn load_block(&mut self, id: RasterId, block: &LoadBlock) -> bool {
+        let budget = self.uploads.budget;
+        let face = match block {
+            LoadBlock::Tile { face, .. } | LoadBlock::Rect { face, .. } => *face,
+        };
+        let Some(layer) = self.layer_mut(id).filter(|l| l.loading && face < FACES) else {
+            return false;
+        };
+        layer.load_block(block, budget);
+        true
+    }
+
+    /// Ends the load of a raster layer. Its rivers start, and the brush can
+    /// paint it.
+    pub fn end_loading(&mut self, id: RasterId) {
+        let Some(layer) = self.layer_mut(id).filter(|layer| layer.loading) else {
+            return;
+        };
+        layer.loading = false;
+        layer.edits = detail::next_edits();
+        self.forget_fields();
+        self.sync_rivers();
+        if !self.streaming() {
+            self.display_cap = self.first_cap();
+            self.sync_copies();
+        }
+        self.switch_if_idle();
     }
 
     /// The visible layers of the picture, from the bottom: the heightmap
@@ -455,8 +526,10 @@ impl Globe {
         let lake_area = self.lake_area();
         for at in 0..self.layers.len() {
             let layer = &self.layers[at];
-            let wanted =
-                layer.height && self.shows_rivers(layer.id) && Some(layer.id) != self.raster;
+            let wanted = layer.height
+                && !layer.loading
+                && self.shows_rivers(layer.id)
+                && Some(layer.id) != self.raster;
             let wanted = wanted && self.format.is_some();
             if wanted == layer.rivers.is_some() {
                 continue;
@@ -704,11 +777,23 @@ impl Globe {
         self.format.is_none() || self.link.ready()
     }
 
+    /// `true`: each visible raster layer shows on the globe, at full or at
+    /// reduced resolution.
+    pub fn shown(&self) -> bool {
+        let waits = |layer: &Layer| {
+            let copy = layer.copy.as_ref();
+            copy.is_some_and(|copy| !copy.loaded && layer.old_copy.is_none())
+        };
+        self.format.is_none() || !self.layers.iter().any(waits)
+    }
+
     /// True while a visible raster layer waits for the texels of its
-    /// reduced copy.
+    /// reduced copy, or a raster layer loads.
     pub fn loading(&self) -> bool {
         let copies = self.layers.iter().filter_map(|layer| layer.copy.as_ref());
-        let waits = copies.into_iter().any(|copy| !copy.loaded);
+        let waits = copies
+            .into_iter()
+            .any(|copy| !copy.loaded || !copy.uploads.is_empty());
         let wrong = |layer: &Layer| {
             let size = reduced_face_size(
                 layer.display(&self.map).face_size() as u32,
@@ -720,7 +805,8 @@ impl Globe {
                 .is_some_and(|copy| copy.key.face_size != size)
         };
         let images = self.images_loading();
-        self.format.is_some() && (waits || images || self.layers.iter().any(wrong))
+        let copies = waits || images || self.layers.iter().any(wrong);
+        (self.format.is_some() && copies) || self.streaming()
     }
 
     /// The memory of the channel maps of the rivers of the layers on the GPU

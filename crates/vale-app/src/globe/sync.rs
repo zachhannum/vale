@@ -232,7 +232,9 @@ impl Globe {
             let sent = copy.uploads.send(map, copy.key, &self.link, room, first);
             room = room.saturating_sub(sent);
             first &= sent == 0;
-            copy.loaded |= copy.uploads.is_empty();
+            // The copy of a layer that loads shows its texels as they come.
+            // The first send gives the GPU the base level.
+            copy.loaded |= copy.uploads.is_empty() || layer.loading;
             if copy.loaded {
                 layer.old_copy = None;
             }

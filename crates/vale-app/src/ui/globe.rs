@@ -2067,9 +2067,10 @@ fn map_card(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
 /// the Undo river button.
 fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
     use super::panels::{APPLY, DISCARD, FLIP_SIDE, READY, UPDATING, peak_text};
+    let loading = state.open_progress();
     let globe = &mut state.globe;
     if globe.holding().is_none() {
-        return finish_state(ui, globe, rect);
+        return finish_state(ui, globe, rect, loading);
     }
     let at = rect.center_bottom() - egui::vec2(0.0, 24.0);
     egui::Area::new(egui::Id::new("held-buttons"))
@@ -2107,12 +2108,16 @@ fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
 /// The state of a stroke that works after the pen goes up, at the bottom of
 /// the canvas: a spinner, the state, the progress of a line that goes to
 /// the GPU, and the Cancel button of a stroke that can stop.
-fn finish_state(ui: &egui::Ui, globe: &mut Globe, rect: egui::Rect) {
-    use super::panels::{CANCEL_FINISH, DRAWING, ERODING, FINISHING};
-    let Some(finish) = globe.finishing() else {
-        return;
+/// The state of a stroke that finishes at the bottom of the canvas, or
+/// else the part of the layers of a world that opens that `loading` gives.
+fn finish_state(ui: &egui::Ui, globe: &mut Globe, rect: egui::Rect, loading: Option<f32>) {
+    use super::panels::{CANCEL_FINISH, DRAWING, ERODING, FINISHING, LOADING_LAYERS};
+    let finish = match (globe.finishing(), loading) {
+        (Some(finish), _) => Some(finish),
+        (None, Some(_)) => None,
+        (None, None) => return,
     };
-    let cancel = globe.can_cancel_finish();
+    let cancel = finish.is_some() && globe.can_cancel_finish();
     let mut canceled = false;
     let at = rect.center_bottom() - egui::vec2(0.0, 24.0);
     egui::Area::new(egui::Id::new("finish-state"))
@@ -2124,13 +2129,20 @@ fn finish_state(ui: &egui::Ui, globe: &mut Globe, rect: egui::Rect) {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new());
+                    let bar = |ui: &mut egui::Ui, share| {
+                        ui.add(egui::ProgressBar::new(share).desired_width(96.0));
+                    };
                     match finish {
-                        Finish::Drawing(share) => {
+                        Some(Finish::Drawing(share)) => {
                             ui.label(DRAWING);
-                            ui.add(egui::ProgressBar::new(share).desired_width(96.0));
+                            bar(ui, share);
                         }
-                        Finish::Eroding => _ = ui.label(ERODING),
-                        Finish::Finishing => _ = ui.label(FINISHING),
+                        Some(Finish::Eroding) => _ = ui.label(ERODING),
+                        Some(Finish::Finishing) => _ = ui.label(FINISHING),
+                        None => {
+                            ui.label(LOADING_LAYERS);
+                            bar(ui, loading.unwrap_or(0.0));
+                        }
                     }
                     canceled = cancel && ui.button(CANCEL_FINISH).clicked();
                 });
