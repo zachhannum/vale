@@ -120,13 +120,16 @@ use vale_terrain::{
     PlateauStroke, Rain, RangeMode, Ridge, RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, SWELL_REACH,
     Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench, TrenchLine, TrenchMargin, TrenchSide,
     Window, WindowHeights, erode_island_chain, erode_islands, erode_margin, erode_trench,
-    hotspot_windows, island_chain_windows, margin_window, trench_window,
+    hotspot_windows, island_chain_fine_windows, island_chain_windows, margin_window, refine_island,
+    refine_island_chain, trench_window,
 };
 use vale_terrain::{
     CoarseHeights, FJORD_DEPTH_M, FJORD_REACH_M, FJORD_WIDTH_KM, FlowMap, Inlet, InletKind,
     RIA_DEPTH_M, RIA_REACH_M, RIA_WIDTH_KM, window_channels,
 };
-use vale_terrain::{ISLAND_FOLLOW, Island, IslandArea, erode_island, island_window};
+use vale_terrain::{
+    ISLAND_FOLLOW, Island, IslandArea, erode_island, island_fine_window, island_window,
+};
 use vale_terrain::{
     MOUNTAINS_HEIGHT_M, MountainArea, Mountains, erode_mountains, mountains_window,
 };
@@ -1720,9 +1723,32 @@ impl Strokes {
                 erode_island_chain(&mut erosion, &before, &line, k, EROSION)
             })
             .collect();
+        let laid = map.snapshot();
         for step in &steps {
             map.erode(step);
         }
+        let t = std::time::Instant::now();
+        let fine = island_chain_fine_windows(&line, FACE);
+        let steps: Vec<_> = (fine.into_iter().enumerate())
+            .filter_map(|(k, window)| {
+                let window = window?;
+                let mut erosion = erosion(&map, window, self.seed);
+                let before = WindowHeights::new(&start, window);
+                let laid = WindowHeights::new(&laid, window);
+                Some(refine_island_chain(
+                    &mut erosion,
+                    &before,
+                    &laid,
+                    &line,
+                    k,
+                    EROSION,
+                ))
+            })
+            .collect();
+        for step in &steps {
+            map.erode(step);
+        }
+        eprintln!("fine pass {:.2} s", t.elapsed().as_secs_f64());
         map.end_stroke();
         map
     }
@@ -1760,7 +1786,14 @@ impl Strokes {
             let mut erosion = erosion(&map, window, self.seed);
             let before = WindowHeights::new(&start, window);
             let step = erode_island(&mut erosion, &before, &island, EROSION);
+            let laid = map.snapshot();
             map.erode(&step);
+            if let Some(window) = island_fine_window(&island, FACE) {
+                let mut fine = self::erosion(&map, window, self.seed);
+                let before = WindowHeights::new(&start, window);
+                let laid = WindowHeights::new(&laid, window);
+                map.erode(&refine_island(&mut fine, &before, &laid, &island, EROSION));
+            }
         }
         let t_erode = t.elapsed().as_secs_f64() - t_new - t_lay;
         map.end_stroke();

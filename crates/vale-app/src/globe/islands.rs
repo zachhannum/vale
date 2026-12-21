@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 
 use vale_terrain::{
-    ChannelShape, ErodeStep, Erosion, FACES, Heightmap, Island, IslandArea, IslandLine, Rain,
-    TexelRect, WindowHeights, erode_island, erode_island_chain, island_chain_windows,
-    island_window,
+    ChannelShape, ErodeStep, Erosion, FACES, Heightmap, Island, IslandArea, IslandLine, Limits,
+    Rain, TexelRect, WindowHeights, erode_island, erode_island_chain, island_chain_fine_windows,
+    island_chain_windows, island_fine_window, island_window, refine_island, refine_island_chain,
 };
 
 use super::area::Lent;
@@ -138,40 +138,36 @@ pub fn island_chain(
     let limits = line.spec().limits;
     let erode = |k: usize| -> ErodeStep {
         let mut cells = Erosion::window_alone(&WindowHeights::new(&ground, windows[k]));
-        cells.set_limits(limits);
-        cells.set_rain(erosion.rain);
-        cells.set_channel(erosion.channel);
-        let (seed, branching) = erosion.branching;
-        cells.set_branching(seed, branching);
+        set_erosion(&mut cells, limits, erosion);
         let before = WindowHeights::new(&start, windows[k]);
         erode_island_chain(&mut cells, &before, &line, k, erosion.amount)
     };
     // The windows do not share ground, so the threads erode them at once.
-    let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
-    let next = AtomicUsize::new(0);
-    let mut steps: Vec<(usize, ErodeStep)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.min(windows.len()))
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let k = next.fetch_add(1, Ordering::Relaxed);
-                        if k >= windows.len() {
-                            return done;
-                        }
-                        done.push((k, erode(k)));
-                    }
-                })
-            })
-            .collect();
-        let steps = workers.into_iter().map(|w| w.join().unwrap_or_default());
-        steps.flatten().collect()
-    });
-    steps.sort_by_key(|(k, _)| *k);
+    let steps = on_threads(windows.len(), erode);
     let mut eroded: [Option<TexelRect>; FACES] = [None; FACES];
-    for (_, step) in &steps {
+    for step in &steps {
         map.erode(step);
         eroded = joined(eroded, step.rects());
+    }
+    // The fine pass adds the valleys that are smaller than the cells.
+    let fine = island_chain_fine_windows(&line, n);
+    if fine.iter().any(Option::is_some) {
+        let coarse = map.snapshot();
+        let refine = |k: usize| -> Option<ErodeStep> {
+            let window = fine[k]?;
+            let mut cells = Erosion::window_alone(&WindowHeights::new(&coarse, window));
+            set_erosion(&mut cells, limits, erosion);
+            let before = WindowHeights::new(&start, window);
+            let laid = WindowHeights::new(&ground, window);
+            let amount = erosion.amount;
+            Some(refine_island_chain(
+                &mut cells, &before, &laid, &line, k, amount,
+            ))
+        };
+        for step in on_threads(fine.len(), refine).iter().flatten() {
+            map.erode(step);
+            eroded = joined(eroded, step.rects());
+        }
     }
     texels_of(&map, eroded)
 }
@@ -195,16 +191,62 @@ pub fn erode_laid_island(
     erosion: ChainErosion,
 ) -> ChainTexels {
     let window = island_window(island, map.face_size());
+    let limits = island.area().limits;
     let mut cells = Erosion::window_alone(&WindowHeights::new(&map, window));
-    cells.set_limits(island.area().limits);
+    set_erosion(&mut cells, limits, erosion);
+    let before = WindowHeights::new(start, window);
+    let step = erode_island(&mut cells, &before, island, erosion.amount);
+    let laid = map.snapshot();
+    map.erode(&step);
+    let mut eroded = step.rects();
+    // The fine pass adds the valleys that are smaller than the cells.
+    if let Some(window) = island_fine_window(island, map.face_size()) {
+        let mut cells = Erosion::window_alone(&WindowHeights::new(&map, window));
+        set_erosion(&mut cells, limits, erosion);
+        let before = WindowHeights::new(start, window);
+        let laid = WindowHeights::new(&laid, window);
+        let step = refine_island(&mut cells, &before, &laid, island, erosion.amount);
+        map.erode(&step);
+        eroded = joined(eroded, step.rects());
+    }
+    texels_of(&map, eroded)
+}
+
+/// Sets the limits and the settings of the erosion of `cells`.
+fn set_erosion(cells: &mut Erosion, limits: Limits, erosion: ChainErosion) {
+    cells.set_limits(limits);
     cells.set_rain(erosion.rain);
     cells.set_channel(erosion.channel);
     let (seed, branching) = erosion.branching;
     cells.set_branching(seed, branching);
-    let before = WindowHeights::new(start, window);
-    let step = erode_island(&mut cells, &before, island, erosion.amount);
-    map.erode(&step);
-    texels_of(&map, step.rects())
+}
+
+/// The results of `f` for each number below `count`, in order, computed on
+/// all threads.
+fn on_threads<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads.min(count))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let k = next.fetch_add(1, Ordering::Relaxed);
+                        if k >= count {
+                            return done;
+                        }
+                        done.push((k, f(k)));
+                    }
+                })
+            })
+            .collect();
+        (workers.into_iter())
+            .flat_map(|w| w.join().unwrap_or_default())
+            .collect()
+    });
+    done.sort_by_key(|(k, _)| *k);
+    done.into_iter().map(|(_, t)| t).collect()
 }
 
 /// Does the work of a request. `laid` gets the texels of a laid chain.

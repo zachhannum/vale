@@ -17,10 +17,10 @@ use crate::islands::{
     ISLANDS_RIDGE, LOWLAND_M, MASSIF_ANGLE, MASSIF_LENGTH, MASSIF_OFF, MASSIF_WIDTH, MASSIFS,
     Massif, SALT_BLOCK, SALT_HILLS, SALT_MASSIF, SALT_SILL, SALT_WARP, SILL_SIZE, Shaping, WARP,
     WARP_SIZE, brushes_of, erode_and_shape, fractal_with, hardness, massifs_m, outline, pedestal_m,
-    rough_part, sill_m, surface_m,
+    refine, rough_part, sill_m, surface_m,
 };
 use crate::line::{smoothstep, unit};
-use crate::margin::island_cell_window;
+use crate::margin::{circle_window, island_cell_window};
 use crate::math::{V3, add, angle, normalize, scale};
 
 /// The range of the setting of how closely the coast follows the paint,
@@ -657,6 +657,13 @@ pub fn island_window(island: &Island, face_size: usize) -> Window {
     island_cell_window(&island.circles(), face_size, island.r)
 }
 
+/// The window of the fine pass of an island, or `None` where the cells of
+/// `island_window` are as small as the cells of the fine pass.
+pub fn island_fine_window(island: &Island, face_size: usize) -> Option<Window> {
+    let fine = circle_window(&island.circles(), face_size);
+    (fine != island_window(island, face_size)).then_some(fine)
+}
+
 /// Erodes a laid island and shapes its coasts, as `erode_island_chain`.
 /// `erosion` holds the cells of the ground with the island laid on it, in
 /// the window of `island_window`, and `before` holds the cells of the same
@@ -669,19 +676,44 @@ pub fn erode_island(
     amount: f64,
 ) -> ErodeStep {
     let brushes = brushes_of(&island.circles());
-    let r = island.r;
-    let shaping = Shaping {
+    erode_and_shape(erosion, before, &brushes, shaping(island), amount, |dir| {
+        place(island, dir)
+    })
+}
+
+/// Adds the fine valleys to an eroded island, as `refine_island_chain`, in
+/// the window of `island_fine_window`.
+pub fn refine_island(
+    erosion: &mut Erosion,
+    before: &WindowHeights,
+    laid: &WindowHeights,
+    island: &Island,
+    amount: f64,
+) -> ErodeStep {
+    let brushes = brushes_of(&island.circles());
+    refine(
+        erosion,
+        before,
+        laid,
+        &brushes,
+        shaping(island),
+        amount,
+        |dir| place(island, dir),
+    )
+}
+
+fn shaping(island: &Island) -> Shaping {
+    Shaping {
         elevation: island.elevation,
         limits: island.area.limits,
-        r,
+        r: island.r,
         world_km: island.area.world_km,
         size: 1.0,
-    };
-    erode_and_shape(erosion, before, &brushes, shaping, amount, |dir| {
-        island
-            .covers(dir)
-            .then(|| (true, hardness(dir, r, island.seed)))
-    })
+    }
+}
+
+fn place(island: &Island, dir: V3) -> Option<(bool, f64)> {
+    (island.covers(dir)).then(|| (true, hardness(dir, island.r, island.seed)))
 }
 
 #[cfg(test)]
@@ -729,7 +761,15 @@ mod tests {
             erosion.set_limits(Limits::default());
             let before = WindowHeights::new(&start, window);
             let step = erode_island(&mut erosion, &before, &island, 0.5);
+            let laid = map.snapshot();
             map.erode(&step);
+            if let Some(window) = island_fine_window(&island, map.face_size()) {
+                let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
+                erosion.set_limits(Limits::default());
+                let before = WindowHeights::new(&start, window);
+                let laid = WindowHeights::new(&laid, window);
+                map.erode(&refine_island(&mut erosion, &before, &laid, &island, 0.5));
+            }
         }
         map.end_stroke();
         (island, map)
