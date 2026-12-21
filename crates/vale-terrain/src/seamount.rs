@@ -24,8 +24,8 @@ pub const PLAN_VOLCANOES: usize = 1024;
 /// to this many texels on a side.
 const SPLIT_TEXELS: usize = 16;
 
-/// The moat grid has at most this many cells across the brush.
-const MOAT_CAP: f64 = 64.0;
+/// A cell of the moat grid is at most this part of the brush radius.
+const MOAT_RADIUS: f64 = 0.125;
 /// A cell of the moat grid is at most this part of the flexural length.
 const MOAT_FLEX: f64 = 0.25;
 /// The moat patch of a plan has at most this many nodes on a side.
@@ -1191,17 +1191,17 @@ impl MoatGrid {
     }
 }
 
-/// The stride of the moat grid of a stroke: the moat grid has at most
-/// `MOAT_CAP` cells across a brush with a radius in radians, and a cell is
-/// at most `MOAT_FLEX` of the flexural length.
+/// The stride of the moat grid of a stroke with a radius in radians: a cell
+/// is at most `MOAT_RADIUS` of the radius and `MOAT_FLEX` of the flexural
+/// length.
 fn moat_stride(spec: &Seamounts, n: usize, radius: f64) -> usize {
     let step = FRAC_PI_2 / n as f64;
-    let across = (2.0 * radius / step / MOAT_CAP).ceil();
+    let cap = (MOAT_RADIUS * radius / step).ceil();
     let te = elastic_km(spec.age_myr) * 1000.0;
     let rigidity = YOUNG * te.powi(3) / (12.0 * (1.0 - POISSON * POISSON));
     let flex_m = (rigidity / ((MANTLE - WATER) * GRAVITY)).powf(0.25);
     let flex = 1.6 * flex_m / (spec.world_km * 1000.0) / step;
-    across.min((MOAT_FLEX * flex).floor()).max(1.0) as usize
+    cap.min((MOAT_FLEX * flex).floor()).max(1.0) as usize
 }
 
 impl SeamountStroke {
@@ -2595,17 +2595,18 @@ mod tests {
         out
     }
 
-    /// Under the cap of cells, the moat grid has a node at each texel, and
-    /// each texel gets the level of all the volcanoes of the stroke.
+    /// With a small radius, the moat grid has a node at each texel, and each
+    /// texel gets the level of all the volcanoes of the stroke.
     #[test]
-    fn a_stroke_under_the_cap_gives_the_levels_of_all_its_volcanoes() {
+    fn a_small_stroke_gives_the_levels_of_all_its_volcanoes() {
         let spec = Seamounts {
+            density: 200.0,
             height_m: 900.0,
             ..spec()
         };
-        let radius = 0.03;
+        let radius = 0.012;
         assert_eq!(moat_stride(&spec, N, radius), 1);
-        let centers = line((9.0, 4.5), (11.0, 5.5), 12);
+        let centers = line((8.0, 4.0), (12.0, 6.0), 24);
         let mut map = slope();
         let stroke = paint(&mut map, spec, &centers, radius);
         let levels = levels_of_all(&map, &stroke, lonlat_to_dir(10.0, 5.0), 0.1);
@@ -2620,8 +2621,8 @@ mod tests {
         assert!(changed > 1000, "{changed} texels changed");
     }
 
-    /// With a coarse moat grid, each texel stays near the level of all the
-    /// volcanoes of the stroke.
+    /// With a coarse moat grid, each texel stays within 4 m of the level of
+    /// all the volcanoes of the stroke.
     #[test]
     fn a_coarse_moat_grid_stays_near_the_moat_of_each_volcano() {
         let spec = Seamounts {
@@ -2639,7 +2640,7 @@ mod tests {
             .map(|&(got, want, _, _)| (i32::from(got) - i32::from(want)).abs())
             .max()
             .unwrap();
-        assert!(worst <= 2, "{worst} levels");
+        assert!(f64::from(worst) <= 4.0 * LEVELS_PER_M, "{worst} levels");
     }
 
     /// A volcano changes nothing past its extent, so each texel has the

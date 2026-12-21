@@ -192,7 +192,7 @@ Seamounts grows volcanoes on the sea floor. The volcanoes are the points of a se
 
 A stroke grows each volcano with its center under the brush toward its full height. A second stroke over the same place grows the same volcanoes and adds no new ones. The change reaches 1 brush radius past the brush at most.
 
-The stroke keeps the sum of the moats on a grid. A cell of the grid is 1 texel at a small radius. At a large radius, the grid has at most 64 cells across the brush, and a cell is at most a quarter of the flexural length (the scale of the bend). A Catmull-Rom curve (a smooth curve through the nodes) gives the moat between the nodes. A worker thread makes the plans of the stamps, and each plan lists the volcanoes that reach each bin of 16 by 16 texels.
+The stroke keeps the sum of the moats on a grid. A cell of the grid is 1 texel at a small radius. At a large radius, a cell is at most an eighth of the brush radius and a quarter of the flexural length (the scale of the bend). A Catmull-Rom curve (a smooth curve through the nodes) gives the moat between the nodes. A worker thread makes the plans of the stamps, and each plan lists the volcanoes that reach each bin of 16 by 16 texels.
 
 - Density is the number of seamounts for each 10,000 km².
 - Height takes the place of Strength. It is the characteristic height of the size distribution.
