@@ -104,6 +104,9 @@ const V_CAP = 56u;
 const V_RIM = 57u;
 const V_LAGOON = 58u;
 const V_EXTENT = 59u;
+// The numbers before the nodes of a moat patch.
+const MOAT_HEADER = 8;
+const BIN_TEXELS = 16;
 const V_SHORE = 60u;
 const V_REEF = 61u;
 const V_CONVEX = 62u;
@@ -480,15 +483,64 @@ fn volcano_moat(v: u32, p: vec3<f32>) -> f32 {
     return moat * (1.0 - smooth_between(0.6 * reach, reach, d));
 }
 
+// The weights of the 4 nodes of a Catmull-Rom curve at `t` from 0 to 1
+// between the middle two.
+fn catmull_rom(t: f32) -> vec4<f32> {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    return vec4<f32>(
+        -0.5 * t3 + t2 - 0.5 * t,
+        1.5 * t3 - 2.5 * t2 + 1.0,
+        -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+        0.5 * t3 - 0.5 * t2,
+    );
+}
+
+// The moat of a seamount plan at a texel, from the moat patch after the
+// volcanoes of the plan. The steps are those of `MoatPatch::sample`.
+fn seamount_moat(at: vec2<i32>) -> f32 {
+    let base = group.count * VOLCANO_FLOATS;
+    let x0 = i32(volcanoes[base]);
+    let y0 = i32(volcanoes[base + 1u]);
+    let w = i32(volcanoes[base + 2u]);
+    let s = i32(volcanoes[base + 4u]);
+    if w == 0 {
+        return 0.0;
+    }
+    let i = at.x / s;
+    let j = at.y / s;
+    let wx = catmull_rom(f32(at.x - i * s) / f32(s));
+    let wy = catmull_rom(f32(at.y - j * s) / f32(s));
+    let first = base + u32(MOAT_HEADER);
+    var sum = 0.0;
+    for (var b = 0; b < 4; b++) {
+        let row = first + u32((j - 1 + b - y0) * w + (i - 1 - x0));
+        let across = wx.x * volcanoes[row] + wx.y * volcanoes[row + 1u]
+            + wx.z * volcanoes[row + 2u] + wx.w * volcanoes[row + 3u];
+        sum += wy[b] * across;
+    }
+    return sum;
+}
+
 // The level of a texel after a seamount pass, from its level from before
 // the stroke. The steps are those of `SeamountPlan::level`.
 fn seamounts_level(at: vec2<i32>) -> f32 {
     let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
     let p = normalize(texel_dir(group.face, at));
+    // The volcanoes of the bin of the texel, from the bins after the moat
+    // patch. The steps are those of `PlanBins`.
+    let base = group.count * VOLCANO_FLOATS;
+    let bins = base + u32(MOAT_HEADER) + u32(volcanoes[base + 2u] * volcanoes[base + 3u]);
+    let bin_x = at.x / BIN_TEXELS - i32(volcanoes[base + 5u]);
+    let bin_y = at.y / BIN_TEXELS - i32(volcanoes[base + 6u]);
+    let bin = bins + u32(bin_y * i32(volcanoes[base + 7u]) + bin_x);
+    let first = bins + u32(volcanoes[bin]);
+    let last = bins + u32(volcanoes[bin + 1u]);
     var sum = 0.0;
-    for (var v = 0u; v < group.count; v++) {
-        sum += volcano(v, V_GROWTH) * (volcano_edifice(v, p) - volcano_moat(v, p));
+    for (var k = first; k < last; k++) {
+        let v = u32(volcanoes[k]);
+        sum += volcano(v, V_GROWTH) * volcano_edifice(v, p);
     }
-    return limited(start, clamp(floor(start + sum + 0.5), 0.0, 65535.0));
+    return limited(start, clamp(floor(start + sum - seamount_moat(at) + 0.5), 0.0, 65535.0));
 }
 

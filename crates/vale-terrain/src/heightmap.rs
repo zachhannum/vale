@@ -23,7 +23,7 @@ use crate::math::{V3, add, angle, cross, dot, length, normalize, scale};
 use crate::range::RangePlan;
 use crate::ridge::RidgePlan;
 use crate::scarp::ScarpPlan;
-use crate::seamount::{SeamountPlan, Volcano};
+use crate::seamount::SeamountPlan;
 use crate::trench::TrenchPlan;
 
 mod features;
