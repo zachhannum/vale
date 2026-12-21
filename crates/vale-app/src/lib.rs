@@ -4,6 +4,7 @@ pub mod app;
 pub mod areas;
 pub mod atlas;
 pub mod atlas_export;
+pub mod build_info;
 pub mod classify;
 pub mod cli;
 pub mod clipboard;

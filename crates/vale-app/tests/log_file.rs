@@ -12,6 +12,7 @@ const CHILD: &str = "VALE_LOG_FILE_CHILD";
 
 fn child(path: &Path) {
     log_file::install(path).unwrap();
+    assert_eq!(log_file::path().as_deref(), Some(path));
     log::warn!("a warning");
     log::info!("an info");
     let _ = std::panic::catch_unwind(|| panic!("a panic"));
@@ -38,7 +39,14 @@ fn the_log_gets_the_warnings_the_panics_and_the_exit() {
 
     let text = std::fs::read_to_string(&path).unwrap();
     let lines: Vec<&str> = text.lines().collect();
-    assert!(lines[0].contains("start, version"), "{text}");
+    let info = vale_app::build_info::BuildInfo::current();
+    let start = format!(
+        "start, {}, {}, {}",
+        info.line(),
+        vale_app::build_info::platform(),
+        vale_app::build_info::device()
+    );
+    assert!(lines[0].ends_with(&start), "{text}");
     assert!(text.contains("WARN log_file: a warning"), "{text}");
     assert!(!text.contains("an info"), "{text}");
     let panic = lines
@@ -89,7 +97,7 @@ fn the_desktop_log_is_in_the_folder_of_the_projects() {
     assert_eq!(path.file_name().unwrap(), log_file::FILE_NAME);
     let text = std::fs::read_to_string(path).unwrap();
     assert!(
-        text.lines().next().unwrap().contains("start, version"),
+        text.lines().next().unwrap().contains("start, Vale "),
         "{text}"
     );
     assert!(text.contains("desktop line"), "{text}");
