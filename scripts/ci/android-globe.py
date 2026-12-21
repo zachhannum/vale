@@ -6,7 +6,10 @@ with the width and the height, and then RGBA pixels. The pixel is at x, y,
 or in the middle of the screen if no point is given. The globe workspace
 shows the globe in the middle of the screen, on the background.
 
-Usage: android-globe.py <raw screenshot> [x y]
+With `drawn`, the script fails if the left edge is black. The splash screen
+is black, and the background of the app is not.
+
+Usage: android-globe.py <raw screenshot> [x y | drawn]
 """
 
 import struct
@@ -21,6 +24,10 @@ def pixel(x, y):
     return data[i : i + 3]
 
 
+if sys.argv[2:] == ["drawn"]:
+    edge = pixel(20, height // 2)
+    print(f"Screen {width} x {height}: left edge {tuple(edge)}")
+    sys.exit(1 if max(edge) == 0 else 0)
 if len(sys.argv) == 4:
     x, y = int(sys.argv[2]), int(sys.argv[3])
 else:

@@ -170,7 +170,12 @@ jobs:
           image="system-images;android-35;google_apis;x86_64"
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
           mkdir -p target/emulator
-          "$sdk/sdkmanager" --install emulator platform-tools "$image" > /dev/null
+          # A download fails sometimes, so the step tries it three times.
+          for try in 1 2 3; do
+            "$sdk/sdkmanager" --install emulator platform-tools "$image" > /dev/null || true
+            [ -x "$ANDROID_HOME/emulator/emulator" ] && [ -d "$ANDROID_HOME/system-images/android-35/google_apis/x86_64" ] && break
+            sleep 10
+          done
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$sdk/avdmanager" create avd -n tablet -k "$image" -d pixel_tablet
