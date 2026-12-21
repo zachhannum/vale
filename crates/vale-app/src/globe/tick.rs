@@ -493,6 +493,7 @@ impl Globe {
                 Input::Up => {
                     if let Some(active) = self.stroke.as_mut().filter(|a| !a.ended) {
                         active.ended = true;
+                        tracing::info!(stroke = active.id, "stroke.up");
                         let map = &self.map;
                         let mut stamps = Vec::new();
                         active

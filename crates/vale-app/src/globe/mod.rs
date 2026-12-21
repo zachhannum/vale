@@ -1172,6 +1172,13 @@ impl SeaStroke {
             };
             worker.send(stamp, time);
         }
+        tracing::info!(
+            pending = self.pending.len(),
+            at_worker = worker.times.len(),
+            plans = self.plans.len(),
+            bytes = queued,
+            "seamounts.queue"
+        );
     }
 
     /// Adds the plans of the margin stamps whose fields are ready.
@@ -1231,7 +1238,18 @@ impl SeamountWorker {
         let (plans_out, plans) = mpsc::channel();
         std::thread::spawn(move || {
             for s in stamps_in {
-                let plans = stroke.stamp(&map, s.center, s.radius, s.hardness, s.flow);
+                let span = tracing::info_span!(
+                    "seamounts.plan",
+                    plans = tracing::field::Empty,
+                    volcanoes = tracing::field::Empty
+                );
+                let plans = span.in_scope(|| {
+                    let plans = stroke.stamp(&map, s.center, s.radius, s.hardness, s.flow);
+                    let volcanoes: usize = plans.iter().map(|p| p.volcanoes.len()).sum();
+                    span.record("plans", plans.len());
+                    span.record("volcanoes", volcanoes);
+                    plans
+                });
                 if plans_out.send(plans).is_err() {
                     break;
                 }
