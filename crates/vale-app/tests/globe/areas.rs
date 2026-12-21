@@ -1132,3 +1132,90 @@ fn manual_frame_times_of_an_area_stroke() {
         h.run_steps(5);
     }
 }
+
+/// Prints the frame times of a Scarp stroke of three seconds at 120 samples
+/// a second, on a project with faces of 8,192 texels, with a small brush
+/// and with the largest brush, and the time from pen up until the stroke
+/// is done. If
+/// `VALE_TRACE_DIR` names a folder, a trace of the strokes goes there.
+#[test]
+#[ignore = "manual"]
+fn manual_frame_times_of_a_large_scarp_stroke() {
+    use std::time::{Duration, Instant};
+    let _gpu = one_gpu_test();
+    vale_app::trace::install();
+    if let Some(dir) = std::env::var_os("VALE_TRACE_DIR") {
+        let path = vale_app::trace::start(std::path::Path::new(&dir)).unwrap();
+        println!("trace: {}", path.display());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = large_project(dir.path());
+    h.state_mut().globe.set_rivers_sync(false);
+    {
+        let globe = &mut h.state_mut().globe;
+        globe.view = GlobeView::centered(0.0, 0.0);
+        globe.tool = Tool::Brush;
+        globe.brush.mode = Mode::Scarp;
+    }
+    h.run_steps(3);
+    let world_km = h.state().globe.world_km;
+    // The first stroke builds the shaders, and its times do not count.
+    let strokes = [
+        ("warm-up", 60.0, 4.0),
+        ("small", 60.0, 4.0),
+        ("largest", vale_terrain::SCARP_RADIUS_KM, 20.0),
+    ];
+    for (name, radius_km, span) in strokes {
+        let rate = 120.0;
+        let count = (rate * 3.0) as usize;
+        let place = |i: usize| {
+            let t = i as f64 / count as f64;
+            lonlat_to_dir(span * (t - 0.5), 0.2 * span * (t - 0.5))
+        };
+        let mut frames: Vec<f64> = Vec::new();
+        h.state_mut().globe.pen_down();
+        let start = Instant::now();
+        let mut sent = 0;
+        while sent < count {
+            let due = ((start.elapsed().as_secs_f64() * rate) as usize + 1).min(count);
+            for i in sent..due {
+                let sample = vale_app::globe::brush::Sample {
+                    dir: Some(place(i)),
+                    flow: 0.5,
+                    radius: radius_km / world_km,
+                };
+                h.state_mut().globe.pen_sample(sample, Instant::now());
+            }
+            sent = due;
+            let at = Instant::now();
+            h.step();
+            frames.push(at.elapsed().as_secs_f64() * 1000.0);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let paint_ms = start.elapsed().as_secs_f64() * 1000.0;
+        h.state_mut().globe.pen_up();
+        let at = Instant::now();
+        let mut after: f64 = 0.0;
+        for _ in 0..2000 {
+            let f = Instant::now();
+            h.step();
+            after = after.max(f.elapsed().as_secs_f64() * 1000.0);
+            if !h.state().globe.busy() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let done = at.elapsed().as_secs_f64() * 1000.0;
+        let mean = frames.iter().sum::<f64>() / frames.len() as f64;
+        let worst = frames.iter().cloned().fold(0.0, f64::max);
+        let slow = frames.iter().filter(|&&f| f > 16.0).count();
+        println!(
+            "{name} scarp ({radius_km} km): {} frames in {paint_ms:.0} ms, mean {mean:.1} ms, \
+             worst {worst:.1} ms, {slow} over 16 ms; done {done:.0} ms after pen up, worst \
+             frame {after:.1} ms",
+            frames.len()
+        );
+        h.run_steps(5);
+    }
+    vale_app::trace::stop();
+}

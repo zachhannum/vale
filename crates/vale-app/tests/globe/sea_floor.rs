@@ -719,8 +719,6 @@ fn a_scarp_shows_while_you_paint_and_one_undo_puts_back_the_ground() {
 #[test]
 #[ignore = "gpu"]
 fn a_scarp_stroke_gives_the_levels_of_the_cpu_stroke() {
-    use vale_app::globe::brush::Stroke;
-    use vale_terrain::{Heightmap, ScarpStroke};
     let _gpu = one_gpu_test();
     let mut h = scarp_harness(7);
     let brush = &mut h.state_mut().globe.brush;
@@ -737,18 +735,73 @@ fn a_scarp_stroke_gives_the_levels_of_the_cpu_stroke() {
     h.step();
     settle(&mut h);
     let app = all_levels(&h);
+    let cpu = cpu_scarp(&h, &samples);
+    let lowered = cpu.iter().zip(&before).filter(|(a, b)| a < b).count();
+    assert!(lowered > 100, "{lowered}");
+    let worst = app.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(worst.unwrap() <= 2, "{worst:?}");
+}
+
+/// A scarp stroke of the largest brush shows while the pen is down, also
+/// when the pen is faster than the GPU. The levels are those of the CPU
+/// stroke, and one undo puts back the ground.
+#[test]
+#[ignore = "gpu"]
+fn a_scarp_stroke_of_the_largest_brush_shows_while_you_paint() {
+    let _gpu = one_gpu_test();
+    let mut h = gpu_harness_of(render_state(), 1.0, 1024);
+    let globe = &mut h.state_mut().globe;
+    globe.view = GlobeView::centered(0.0, 0.0);
+    globe.tool = Tool::Brush;
+    choose_mode(&mut h, Mode::Scarp);
+    h.state_mut().doc.project.world.seed = 7;
+    h.run_steps(2);
+    let before = all_levels(&h);
+    let before_image = canvas_image(&mut h);
+    let samples = ridge_samples_of(0.15);
+    // The pen is faster than the GPU: all samples come in one frame.
+    h.state_mut().globe.pen_down();
+    for &sample in &samples {
+        let globe = &mut h.state_mut().globe;
+        globe.pen_sample(sample, std::time::Instant::now());
+    }
+    h.run_steps(2);
+    assert!(canvas_image(&mut h).as_raw() != before_image.as_raw());
+    h.state_mut().globe.pen_up();
+    h.step();
+    settle(&mut h);
+    let app = all_levels(&h);
+    let cpu = cpu_scarp(&h, &samples);
+    let lowered = cpu.iter().zip(&before).filter(|(a, b)| a < b).count();
+    assert!(lowered > 1000, "{lowered}");
+    let worst = app.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(worst.unwrap() <= 2, "{worst:?}");
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before);
+}
+
+/// The levels of a scarp stroke of the brush of `h` through `samples`, on
+/// the CPU, from the ground at the base level, with one plan for each
+/// stamp.
+fn cpu_scarp(
+    h: &Harness<'static, AppState>,
+    samples: &[vale_app::globe::brush::Sample],
+) -> Vec<u16> {
+    use vale_app::globe::brush::Stroke;
+    use vale_terrain::{Heightmap, ScarpStroke};
 
     // The same stroke on the CPU.
     let globe = &h.state().globe;
     let (brush, n) = (globe.brush, globe.map.face_size());
     let mut stamps = Vec::new();
     let mut stroke = Stroke::default();
-    for &sample in &samples {
+    for &sample in samples {
         stroke.add_sample(&brush, n, sample, |_| 0, &mut stamps);
     }
     stroke.finish(&brush, n, &mut stamps);
     let spec = brush.scarp_spec(globe.world_km, globe.world_seed);
-    assert_eq!((spec.seed, spec.steps, spec.scars), (7, 3, true));
+    assert_eq!(spec.seed, 7);
     let mut cpu = Heightmap::new(n, globe.map.base());
     let mut scarp = ScarpStroke::new(spec, n, cpu.elevation());
     cpu.begin_stroke();
@@ -757,15 +810,10 @@ fn a_scarp_stroke_gives_the_levels_of_the_cpu_stroke() {
         cpu.scarp(&plan);
     }
     cpu.end_stroke();
-
     let texels = (0..6 * n * n).map(|i| (i / (n * n), i % n, i / n % n));
-    let cpu: Vec<u16> = texels
+    texels
         .map(|(face, x, y)| cpu.get(face, x as i64, y as i64))
-        .collect();
-    let lowered = cpu.iter().zip(&before).filter(|(a, b)| a < b).count();
-    assert!(lowered > 100, "{lowered}");
-    let worst = app.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).max();
-    assert!(worst.unwrap() <= 2, "{worst:?}");
+        .collect()
 }
 
 /// A harness in the abyssal hills mode on the empty world. The hillshade

@@ -257,7 +257,7 @@ Scarp drops the ground along a fault under the stroke. It is a line brush. The t
 - Slide scars adds amphitheaters on the face, with debris aprons below them.
 - Seed.
 
-The change reaches 2 brush radii from the line at most.
+The brush radius is 150 km at most, and so is the width. The change reaches 2 brush radii from the line at most.
 
 #### Island chain
 

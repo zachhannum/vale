@@ -2197,7 +2197,7 @@ fn the_scarp_mode_is_in_the_terrain_cell_and_has_its_settings() {
         ("Brush strength", "90000", 6000.0),
         ("Brush strength", "800", 800.0),
         ("Brush width", "0", 1.0),
-        ("Brush width", "900", 300.0),
+        ("Brush width", "900", 150.0),
         ("Brush width", "45", 45.0),
         ("Brush steps", "0", 1.0),
         ("Brush steps", "9", 5.0),

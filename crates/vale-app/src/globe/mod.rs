@@ -210,6 +210,12 @@ const LINE_TEXELS_PER_FRAME: usize = 1 << 19;
 /// a large plan.
 const RIDGE_PIECE_TEXELS: usize = 1 << 19;
 
+/// A scarp plan goes to the GPU in pieces of at most this number of texels,
+/// and the pieces of one frame have no more. The frame then keeps the frame
+/// rate of a small stroke, and a stroke of the largest brush keeps up with
+/// the pen.
+const SCARP_FRAME_TEXELS: usize = 1 << 16;
+
 /// An import puts at most about this number of texels into the heightmap
 /// in one frame.
 const IMPORT_TEXELS_PER_FRAME: usize = 1 << 22;
@@ -1108,8 +1114,9 @@ impl SeaStroke {
                     (!plan.is_empty()).then(|| SeaOp::Plateau(Box::new(plan)))
                 }
                 SeaBrush::Scarp(stroke) => {
-                    let plan = stroke.stamp(map, center, radius, hardness, flow);
-                    (!plan.is_empty()).then(|| SeaOp::Scarp(Box::new(plan)))
+                    // `lay_scarp` makes the plans.
+                    stroke.add(map, center, radius, hardness, flow);
+                    None
                 }
                 SeaBrush::Margin(stroke) => {
                     // The field of a margin builds on a worker thread, so
@@ -1144,7 +1151,33 @@ impl SeaStroke {
 
     /// Whether a stamp waits for its plan.
     fn waiting(&self) -> bool {
-        matches!(&self.brush, SeaBrush::Margin(stroke) if stroke.is_waiting())
+        match &self.brush {
+            SeaBrush::Margin(stroke) => stroke.is_waiting(),
+            SeaBrush::Scarp(stroke) => stroke.planned() < stroke.len(),
+            _ => false,
+        }
+    }
+
+    /// Adds the pieces of the next plan of a scarp stroke, if no plan waits
+    /// for the GPU. A plan covers up to 16 new points, so the scarp follows
+    /// the pen as fast as the GPU lays it. The levels do not depend on the
+    /// points of each plan.
+    fn lay_scarp(&mut self, time: Instant) {
+        let SeaBrush::Scarp(stroke) = &mut self.brush else {
+            return;
+        };
+        if !self.plans.is_empty() {
+            return;
+        }
+        while let Some(plan) = stroke.plan_next() {
+            let pieces = plan.pieces(SCARP_FRAME_TEXELS, false).into_iter();
+            let pieces = pieces.filter(|p| !p.is_empty());
+            self.plans
+                .extend(pieces.map(|p| (SeaOp::Scarp(Box::new(p)), time)));
+            if !self.plans.is_empty() {
+                break;
+            }
+        }
     }
 }
 

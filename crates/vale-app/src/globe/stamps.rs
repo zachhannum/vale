@@ -14,6 +14,7 @@ use super::draw::union;
 use super::paint::{LayerDraw, light, point_scale};
 use super::stops::{Lod, coast_of, sea_of};
 use super::{Canvas, Globe, Mountaining, NO_MAP, WorldView, level_fit, rect_texels};
+use super::{SCARP_FRAME_TEXELS, SeaBrush};
 
 impl Globe {
     /// Sends the stamps of this frame to the GPU. After the last stamp of a
@@ -44,11 +45,17 @@ impl Globe {
         }
         if let Some(sea) = &mut active.sea {
             sea.poll(now);
+            sea.lay_scarp(active.sampled.unwrap_or(now));
+            let limit = if matches!(sea.brush, SeaBrush::Scarp(_)) {
+                SCARP_FRAME_TEXELS as u64
+            } else {
+                FRAME_TEXELS
+            };
             let (mut passes, mut texels, mut count) = (0, 0, 0);
             while let Some((plan, _)) = sea.plans.front() {
                 let more = plan.rects().iter().flatten().count();
                 let more_texels = rect_texels(plan.rects());
-                let full = passes + more > FRAME_PASSES || texels + more_texels > FRAME_TEXELS;
+                let full = passes + more > FRAME_PASSES || texels + more_texels > limit;
                 if full && count > 0 {
                     break;
                 }

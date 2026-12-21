@@ -15,7 +15,7 @@ use vale_terrain::{
     ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS,
     MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode,
     MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain,
-    RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
+    RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_RADIUS_KM, SCARP_STEPS, SCARP_WIDTH_KM,
     SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
     TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
@@ -1204,6 +1204,7 @@ impl BrushSettings {
             // The ridge under the islands is wider than the brush.
             Mode::IslandChain => MAX_RIDGE_RADIUS / ISLANDS_RIDGE,
             Mode::Trench => MAX_TRENCH_RADIUS,
+            Mode::Scarp => (SCARP_RADIUS_KM / self.world_km).min(MAX_BRUSH_RADIUS),
             _ => MAX_BRUSH_RADIUS,
         }
     }
@@ -2560,6 +2561,20 @@ mod tests {
         brush.plateau_age_myr = 30.0;
         let spec = brush.plateau_spec(6371.0, 7);
         assert_eq!((spec.height_m, spec.age_myr), (8000.0, 30.0));
+    }
+
+    #[test]
+    fn the_scarp_brush_is_150_km_at_most() {
+        let mut brush = BrushSettings {
+            mode: Mode::Scarp,
+            size_points: 160.0,
+            ..BrushSettings::default()
+        };
+        assert!((brush.radius(360.0) * brush.world_km - SCARP_RADIUS_KM).abs() < 1e-9);
+        let range = brush.radius_km_range(360.0, brush.world_km);
+        assert!((*range.end() - SCARP_RADIUS_KM).abs() < 1e-9);
+        brush.size_points = 2.0;
+        assert!(brush.radius(360.0) * brush.world_km < SCARP_RADIUS_KM);
     }
 
     #[test]
