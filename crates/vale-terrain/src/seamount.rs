@@ -419,7 +419,9 @@ impl Volcano {
     pub fn edifice(&self, p: V3) -> f64 {
         let c = self.center();
         let reach = self.reach();
-        if dot(p, c) <= self.get(EXTENT).cos() {
+        let chord = 2.0 * (0.5 * self.get(EXTENT)).sin();
+        let off = sub(p, c);
+        if dot(off, off) >= chord * chord {
             return 0.0;
         }
         let a = self.v3(AXIS);

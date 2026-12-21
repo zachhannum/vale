@@ -5521,6 +5521,28 @@ fn gpu_seamounts_match_cpu_for_a_dense_stroke() {
     assert!(run.difference <= SEAMOUNT_TOLERANCE, "{}", run.difference);
 }
 
+/// A stroke on a world of the size of the Earth with a face of 8,192
+/// texels, as in the app. Its small cones are a small angle on the sphere.
+#[test]
+#[ignore = "gpu"]
+fn gpu_seamounts_match_cpu_at_the_scale_of_the_app() {
+    let km = 6371.0;
+    let start = Heightmap::new(8192, Elevation::default().level(-4000.0));
+    let centers = seamount_line((0.0, 0.0), (0.6, 0.2), 12);
+    let spec = Seamounts {
+        world_km: km,
+        ..seamount_spec(400.0)
+    };
+    let run = seamount_run(&start, spec, &centers, 40.0 / km);
+    let changed: usize = run.changed.iter().sum();
+    eprintln!(
+        "seamounts at the scale of the app: {changed} texels, difference {}",
+        run.difference
+    );
+    assert!(changed > 2000, "{changed} texels changed");
+    assert!(run.difference <= SEAMOUNT_TOLERANCE, "{}", run.difference);
+}
+
 /// A stroke from face 0 to face 2. The edge between them is at 45 degrees
 /// of longitude.
 #[test]

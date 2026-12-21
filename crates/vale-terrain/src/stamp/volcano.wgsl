@@ -420,7 +420,11 @@ fn volcano_island(v: u32, u: f32, w: f32, b: f32) -> f32 {
 fn volcano_edifice(v: u32, p: vec3<f32>) -> f32 {
     let c = volcano_v3(v, V_CENTER);
     let reach = volcano(v, V_REACH);
-    if dot(p, c) <= cos_series(vec2<f32>(volcano(v, V_EXTENT))).x {
+    // The chord keeps its precision at a small extent, and the cosine does
+    // not.
+    let chord = 2.0 * sin_series(vec2<f32>(0.5 * volcano(v, V_EXTENT))).x;
+    let off = p - c;
+    if dot(off, off) >= chord * chord {
         return 0.0;
     }
     let a = volcano_v3(v, V_AXIS);
