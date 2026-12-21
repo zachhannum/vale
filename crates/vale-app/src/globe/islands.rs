@@ -1,16 +1,16 @@
 //! The island chain brush of the globe. A worker thread lays and erodes the
 //! chain of a stroke after the pen goes up, so the brush does not wait for
-//! it. The same worker erodes an island of the Island mode when it is
-//! applied.
+//! it. While the pen draws, a second worker computes the parts of the chain
+//! that the pen left behind. The first worker also erodes an island of the
+//! Island mode when it is applied.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 
 use vale_terrain::{
-    ChannelShape, ErodeStep, Erosion, FACES, Heightmap, Island, IslandArea, IslandLine, Limits,
-    Rain, TexelRect, WindowHeights, erode_island, erode_island_chain, island_chain_fine_windows,
-    island_chain_windows, island_fine_window, island_window, refine_island, refine_island_chain,
+    ChainWork, ChannelShape, Erosion, FACES, Heightmap, Island, IslandArea, IslandLine, Rain,
+    TexelRect, WindowHeights, erode_island, island_fine_window, island_window, refine_island,
 };
 
 use super::area::Lent;
@@ -52,8 +52,9 @@ pub(crate) fn texel_hash(texels: &ChainTexels) -> u64 {
 /// The work of a request.
 #[derive(Clone)]
 pub enum IslandWork {
-    /// The line of an island chain.
-    Chain(IslandLine),
+    /// The line of an island chain, and the work that is done for it. The
+    /// ground of the work takes the place of the map of the request.
+    Chain(Arc<ChainWork>, IslandLine),
     /// The area of an island to lay and erode.
     Island(Box<IslandArea>),
     /// A laid island to erode: the ground from before its first stroke,
@@ -99,76 +100,26 @@ pub(super) fn texels_of(map: &Heightmap, rects: [Option<TexelRect>; FACES]) -> C
         .collect()
 }
 
-/// Finishes `line` on `map`, which holds the ground from before the
-/// stroke, lays the chain, and erodes it. `laid` gets the texels of the
+/// The work of a chain on `map`, which holds the ground from before the
+/// stroke.
+fn chain_work(map: Heightmap, erosion: ChainErosion) -> ChainWork {
+    ChainWork::new(map, erosion.amount, move |cells| {
+        set_erosion(cells, erosion);
+    })
+}
+
+/// Lays the chain of `line` and erodes it. `laid` gets the texels of the
 /// chain before its erosion, so the chain can show while it erodes.
-/// `progress` gets the share of the line that is laid, in thousandths.
+/// `progress` gets the share of the chain that is laid, in thousandths.
 /// Returns the texels that the erosion changed.
-pub fn island_chain(
-    mut map: Heightmap,
-    mut line: IslandLine,
-    erosion: ChainErosion,
+fn island_chain(
+    work: &ChainWork,
+    line: &IslandLine,
     laid: impl FnOnce(ChainTexels),
     progress: &AtomicU32,
 ) -> ChainTexels {
-    progress.store(0, Ordering::Relaxed);
-    let n = map.face_size();
-    line.finish(&map);
-    let start = map.snapshot();
-    map.begin_stroke();
-    let mut rects: [Option<TexelRect>; FACES] = [None; FACES];
-    let mut from = 0;
-    while from < line.len() {
-        let plan = line.plan(from);
-        map.island_chain(&plan);
-        rects = joined(rects, plan.rects);
-        if plan.end <= from {
-            break;
-        }
-        from = plan.end;
-        let share = from as f64 / line.len().max(1) as f64;
-        progress.store((1000.0 * share) as u32, Ordering::Relaxed);
-    }
-    progress.store(1000, Ordering::Relaxed);
-    laid(texels_of(&map, rects));
-    // The erosion reads the laid chain.
-    let ground = map.snapshot();
-
-    let windows = island_chain_windows(&line, n);
-    let limits = line.spec().limits;
-    let erode = |k: usize| -> ErodeStep {
-        let mut cells = Erosion::window_alone(&WindowHeights::new(&ground, windows[k]));
-        set_erosion(&mut cells, limits, erosion);
-        let before = WindowHeights::new(&start, windows[k]);
-        erode_island_chain(&mut cells, &before, &line, k, erosion.amount)
-    };
-    // The windows do not share ground, so the threads erode them at once.
-    let steps = on_threads(windows.len(), erode);
-    let mut eroded: [Option<TexelRect>; FACES] = [None; FACES];
-    for step in &steps {
-        map.erode(step);
-        eroded = joined(eroded, step.rects());
-    }
-    // The fine pass adds the valleys that are smaller than the cells.
-    let fine = island_chain_fine_windows(&line, n);
-    if fine.iter().any(Option::is_some) {
-        let coarse = map.snapshot();
-        let refine = |k: usize| -> Option<ErodeStep> {
-            let window = fine[k]?;
-            let mut cells = Erosion::window_alone(&WindowHeights::new(&coarse, window));
-            set_erosion(&mut cells, limits, erosion);
-            let before = WindowHeights::new(&start, window);
-            let laid = WindowHeights::new(&ground, window);
-            let amount = erosion.amount;
-            Some(refine_island_chain(
-                &mut cells, &before, &laid, &line, k, amount,
-            ))
-        };
-        for step in on_threads(fine.len(), refine).iter().flatten() {
-            map.erode(step);
-            eroded = joined(eroded, step.rects());
-        }
-    }
+    let share = |share: f64| progress.store((1000.0 * share) as u32, Ordering::Relaxed);
+    let (map, eroded) = work.finish(line, share, |map, rects| laid(texels_of(map, rects)));
     texels_of(&map, eroded)
 }
 
@@ -193,7 +144,8 @@ pub fn erode_laid_island(
     let window = island_window(island, map.face_size());
     let limits = island.area().limits;
     let mut cells = Erosion::window_alone(&WindowHeights::new(&map, window));
-    set_erosion(&mut cells, limits, erosion);
+    cells.set_limits(limits);
+    set_erosion(&mut cells, erosion);
     let before = WindowHeights::new(start, window);
     let step = erode_island(&mut cells, &before, island, erosion.amount);
     let laid = map.snapshot();
@@ -202,7 +154,8 @@ pub fn erode_laid_island(
     // The fine pass adds the valleys that are smaller than the cells.
     if let Some(window) = island_fine_window(island, map.face_size()) {
         let mut cells = Erosion::window_alone(&WindowHeights::new(&map, window));
-        set_erosion(&mut cells, limits, erosion);
+        cells.set_limits(limits);
+        set_erosion(&mut cells, erosion);
         let before = WindowHeights::new(start, window);
         let laid = WindowHeights::new(&laid, window);
         let step = refine_island(&mut cells, &before, &laid, island, erosion.amount);
@@ -212,41 +165,12 @@ pub fn erode_laid_island(
     texels_of(&map, eroded)
 }
 
-/// Sets the limits and the settings of the erosion of `cells`.
-fn set_erosion(cells: &mut Erosion, limits: Limits, erosion: ChainErosion) {
-    cells.set_limits(limits);
+/// Sets the settings of the erosion of `cells`.
+fn set_erosion(cells: &mut Erosion, erosion: ChainErosion) {
     cells.set_rain(erosion.rain);
     cells.set_channel(erosion.channel);
     let (seed, branching) = erosion.branching;
     cells.set_branching(seed, branching);
-}
-
-/// The results of `f` for each number below `count`, in order, computed on
-/// all threads.
-fn on_threads<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
-    let next = AtomicUsize::new(0);
-    let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.min(count))
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let k = next.fetch_add(1, Ordering::Relaxed);
-                        if k >= count {
-                            return done;
-                        }
-                        done.push((k, f(k)));
-                    }
-                })
-            })
-            .collect();
-        (workers.into_iter())
-            .flat_map(|w| w.join().unwrap_or_default())
-            .collect()
-    });
-    done.sort_by_key(|(k, _)| *k);
-    done.into_iter().map(|(_, t)| t).collect()
 }
 
 /// Does the work of a request. `laid` gets the texels of a laid chain.
@@ -258,7 +182,7 @@ fn compute(
     progress: &AtomicU32,
 ) -> ChainTexels {
     match work {
-        IslandWork::Chain(line) => island_chain(map, line, erosion, laid, progress),
+        IslandWork::Chain(work, line) => island_chain(&work, &line, laid, progress),
         IslandWork::Island(area) => {
             progress.store(1000, Ordering::Relaxed);
             island_erosion(map, *area, erosion)
@@ -276,6 +200,40 @@ fn compute(
 /// A result of the worker: the number of its request, whether it is the
 /// last result of the request, and its texels.
 type Result = (u64, bool, ChainTexels);
+
+/// The work for the stroke that the pen draws.
+struct Early {
+    work: Arc<ChainWork>,
+    erosion: ChainErosion,
+    /// Ends the early work.
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Early {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// A line for the early worker: the work and its stop.
+type EarlyJob = (Arc<ChainWork>, IslandLine, Arc<AtomicBool>);
+
+/// Lets the calling thread run at a lower priority than the other threads,
+/// so its work does not slow the frames. The threads that it starts get the
+/// same priority.
+fn background() {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    // SAFETY: the call changes only the class of the calling thread.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0);
+    }
+    #[cfg(target_os = "linux")]
+    // SAFETY: the call changes only the nice value of the calling thread.
+    unsafe {
+        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+        libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+    }
+}
 
 pub struct Islander {
     /// A request computes its result on the thread that asks, so the result
@@ -299,6 +257,9 @@ pub struct Islander {
     /// a test sees the stroke before its end.
     hold_last: bool,
     last: Option<ChainTexels>,
+    early: Option<Early>,
+    /// The lines of the early worker. It starts at the first line.
+    early_jobs: Option<mpsc::Sender<EarlyJob>>,
 }
 
 impl Islander {
@@ -315,6 +276,8 @@ impl Islander {
             waiting: false,
             hold_last: false,
             last: None,
+            early: None,
+            early_jobs: None,
         }
     }
 
@@ -328,10 +291,57 @@ impl Islander {
         self.sync = sync;
     }
 
-    /// Asks for the island chain of `line` on `map`. The result of a request
+    /// Starts the early work of a stroke on `map`, which holds the ground
+    /// from before the stroke. With `sync`, there is no early work.
+    pub fn begin(&mut self, map: impl FnOnce() -> Heightmap, erosion: ChainErosion) {
+        self.early = (!self.sync).then(|| Early {
+            work: Arc::new(chain_work(map(), erosion)),
+            erosion,
+            stop: Arc::default(),
+        });
+    }
+
+    /// Computes the parts of the chain of `line` that new points do not
+    /// change, on a worker. `line` is the line of the stroke of `begin` so
+    /// far.
+    pub fn early(&mut self, line: &IslandLine) {
+        let Some(early) = &self.early else { return };
+        let jobs = self.early_jobs.get_or_insert_with(|| {
+            let (jobs, queue) = mpsc::channel::<EarlyJob>();
+            let work = move || {
+                background();
+                while let Ok(mut job) = queue.recv() {
+                    while let Ok(next) = queue.try_recv() {
+                        job = next;
+                    }
+                    let (work, line, stop) = job;
+                    tracing::info_span!("island_chain.early")
+                        .in_scope(|| work.early(&line, || stop.load(Ordering::Relaxed)));
+                }
+            };
+            std::thread::Builder::new()
+                .name("vale-islands-early".to_string())
+                .spawn(work)
+                .expect("the system can start a thread");
+            jobs
+        });
+        let _ = jobs.send((early.work.clone(), line.clone(), early.stop.clone()));
+    }
+
+    /// Drops the early work of a stroke that did not end.
+    pub fn drop_early(&mut self) {
+        self.early = None;
+    }
+
+    /// Asks for the island chain of `line` on `map`. The early work of the
+    /// stroke makes it faster and does not change it. The result of a request
     /// before this one does not arrive.
     pub fn request(&mut self, map: Heightmap, line: IslandLine, erosion: ChainErosion) {
-        self.ask(map, IslandWork::Chain(line), erosion);
+        let work = (self.early.take())
+            .filter(|early| early.erosion == erosion && early.work.ground().same_tiles(&map))
+            .map(|early| early.work.clone())
+            .unwrap_or_else(|| Arc::new(chain_work(map.snapshot(), erosion)));
+        self.ask(map, IslandWork::Chain(work, line), erosion);
     }
 
     /// Asks for the erosion of the island of `area` on `map`, which holds
@@ -433,6 +443,7 @@ impl Islander {
         self.newest.store(self.request, Ordering::Relaxed);
         self.waiting = false;
         self.last = None;
+        self.early = None;
     }
 }
 
@@ -506,13 +517,61 @@ mod tests {
         assert!(a == b);
     }
 
+    /// The first `count` points of `line`.
+    fn part_of_line(count: i32) -> IslandLine {
+        let mut part = IslandLine::new(line().spec(), N);
+        for k in 0..count {
+            part.push(lonlat_to_dir(-20.0 + f64::from(k), 0.0), 1.0);
+        }
+        part
+    }
+
+    #[test]
+    fn early_work_gives_the_chain_of_a_request_without_it() {
+        let mut late = Islander::new(false);
+        late.request(ground(), line(), erosion());
+        let want = wait(&mut late);
+        for pause in [0, 1, 200] {
+            let mut islander = Islander::new(false);
+            let map = ground();
+            islander.begin(|| map.snapshot(), erosion());
+            for count in [20, 30, 41] {
+                islander.early(&part_of_line(count));
+                std::thread::sleep(Duration::from_millis(pause));
+            }
+            islander.request(map, line(), erosion());
+            assert!(wait(&mut islander) == want, "{pause}");
+        }
+    }
+
+    #[test]
+    fn early_work_on_other_ground_or_settings_is_dropped() {
+        let mut late = Islander::new(true);
+        late.request(ground(), line(), erosion());
+        let want = wait(&mut late);
+        let other = ChainErosion {
+            amount: 0.9,
+            ..erosion()
+        };
+        let high = Heightmap::new(N, Elevation::default().level(-1000.0));
+        for (map, erosion_of) in [(ground(), other), (high, erosion())] {
+            let mut islander = Islander::new(false);
+            islander.begin(|| map, erosion_of);
+            islander.early(&line());
+            std::thread::sleep(Duration::from_millis(200));
+            islander.request(ground(), line(), erosion());
+            assert!(wait(&mut islander) == want);
+        }
+    }
+
     /// The texels of a chain at a radius of few texels are those of a
     /// known run, bit for bit.
     #[test]
     fn the_texels_of_a_chain_are_unchanged() {
         let progress = AtomicU32::new(0);
         let mut laid = Vec::new();
-        let eroded = island_chain(ground(), line(), erosion(), |t| laid = t, &progress);
+        let work = chain_work(ground(), erosion());
+        let eroded = island_chain(&work, &line(), |t| laid = t, &progress);
         assert_eq!(
             [texel_hash(&laid), texel_hash(&eroded)],
             [0x70f3_e2f9_c75d_9197, 0x3a75_b7eb_9864_347f]

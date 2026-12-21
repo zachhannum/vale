@@ -31,9 +31,7 @@ use crate::cube::{Elevation, FACES};
 use crate::erode::{ErodeBrush, ErodeStep, Erosion};
 use crate::flow::{Window, WindowHeights};
 use crate::heightmap::{Heightmap, Limits, floor, hash, noise3, noise3x};
-use crate::line::{
-    LinePoint, REACH, StrokeLine, bump, noise1, smoothstep, unit,
-};
+use crate::line::{LinePoint, REACH, StrokeLine, bump, noise1, smoothstep, unit};
 use crate::math::{V3, scale};
 
 /// The brush radius of the app on a world of the size of the Earth, in
@@ -422,7 +420,9 @@ impl IslandLine {
 
     /// Whether the line has a chain from `finish`.
     pub fn is_finished(&self) -> bool {
-        self.chain.as_ref().is_some_and(|c| c.fixed == f64::INFINITY)
+        self.chain
+            .as_ref()
+            .is_some_and(|c| c.fixed == f64::INFINITY)
     }
 
     /// Places the blocks of the chain on the line. `map` holds the ground
@@ -502,8 +502,8 @@ impl IslandLine {
         while k < 4096 {
             if s >= stretch_end {
                 raise(&mut slots[stretch_from..], self.spec.land, &mut missing);
-                if let Some(b) = (slots[stretch_from..].iter_mut())
-                    .find(|b| b.land && b.part >= 1.0)
+                if let Some(b) =
+                    (slots[stretch_from..].iter_mut()).find(|b| b.land && b.part >= 1.0)
                 {
                     let d = unit(hash(stretch, seed, SALT_STRETCH, 1));
                     b.block.top = Some(if stretch == 1 {
@@ -618,7 +618,10 @@ impl IslandLine {
         for slot in slots.iter().filter(|s| s.row < length + 0.2 * r) {
             let mut b = slot.block;
             // A flow below the largest flow so far makes the block smaller.
-            let flow = self.line.frame((b.start + 0.5 * b.length).clamp(0.0, length)).2;
+            let flow = self
+                .line
+                .frame((b.start + 0.5 * b.length).clamp(0.0, length))
+                .2;
             let most = self.line.most_flow(b.start + b.length).max(flow).max(1e-9);
             let part = slot.part * (flow / most);
             let end = b.start + b.length;
@@ -1942,7 +1945,9 @@ mod tests {
             work.early(&line(spec(4, ISLANDS_LAND)), || {
                 calls.fetch_add(1, Ordering::Relaxed) >= stop
             });
-            let map = work.finish(&line(spec(4, ISLANDS_LAND)), |_| {}, |_, _| {}).0;
+            let map = work
+                .finish(&line(spec(4, ISLANDS_LAND)), |_| {}, |_, _| {})
+                .0;
             assert!(levels(&map) == levels(&late), "{stop}");
         }
     }

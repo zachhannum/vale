@@ -988,7 +988,8 @@ impl Basining {
 }
 
 /// The line of an island chain stroke. After the pen goes up, the worker
-/// lays and erodes the chain, and its texels go to the GPU.
+/// lays and erodes the chain, and its texels go to the GPU. While the pen
+/// draws, the early worker does a part of that work.
 struct Islanding {
     line: IslandLine,
     /// The place of each point of the line.
@@ -997,6 +998,8 @@ struct Islanding {
     /// stroke.
     amount: f64,
     branching: f64,
+    /// The length of the line that went to the early worker, in radians.
+    early: f64,
     /// The line went to the worker.
     asked: bool,
     /// The texels of the laid chain went to the GPU.
@@ -1012,6 +1015,7 @@ impl Islanding {
             points: Vec::new(),
             amount: brush.erosion.clamp(0.0, 1.0),
             branching: brush.branching,
+            early: 0.0,
             asked: false,
             laid: false,
             done: false,

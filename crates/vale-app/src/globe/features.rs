@@ -15,6 +15,10 @@ use super::{
     AREA_GAP, BrushLine, Globe, LINE_TEXELS_PER_FRAME, Ridging, area, line_pieces, restore,
 };
 
+/// The early work of an island chain goes on each time the line is this many
+/// brush radii longer.
+const EARLY_STEP: f64 = 0.25;
+
 impl Globe {
     /// Sends the ocean ridge, the range, or the trench of the new points of
     /// the line to the GPU. Each plan goes with the ground from before the
@@ -509,17 +513,38 @@ impl Globe {
         basin.done = true;
     }
 
-    /// After the pen of an island chain stroke goes up, sends the line to the
-    /// worker. Sends the texels of the laid chain to the GPU when they
+    /// While the pen of an island chain stroke draws, sends the line so far to
+    /// the early worker, each time it is `EARLY_STEP` brush radii longer.
+    /// After the pen goes up, sends the line to the worker. Sends the texels of the laid chain to the GPU when they
     /// arrive, and then the texels of its erosion.
     pub(super) fn island_chain(&mut self) {
         let tag = self.tag();
         let Some(active) = &mut self.stroke else {
+            self.islander.drop_early();
             return;
         };
-        let Some(island) = active.island.as_mut().filter(|i| active.ended && !i.done) else {
+        let Some(island) = active.island.as_mut().filter(|i| !i.done) else {
             return;
         };
+        let erosion = ChainErosion {
+            amount: island.amount,
+            rain: self.world_rain,
+            channel: self.brush.channel_shape(self.world_km),
+            branching: (self.world_seed, island.branching),
+        };
+        if !active.ended {
+            let length = island.line.length();
+            if length - island.early > EARLY_STEP * island.line.spec().radius {
+                if island.early == 0.0 {
+                    // The heightmap holds the ground from before the stroke.
+                    let map = &self.map;
+                    self.islander.begin(|| map.snapshot(), erosion);
+                }
+                island.early = length;
+                self.islander.early(&island.line);
+            }
+            return;
+        }
         if !island.asked {
             if island.line.len() < 2 {
                 island.done = true;
@@ -527,12 +552,6 @@ impl Globe {
             }
             // The heightmap holds the ground from before the stroke.
             let map = tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
-            let erosion = ChainErosion {
-                amount: island.amount,
-                rain: self.world_rain,
-                channel: self.brush.channel_shape(self.world_km),
-                branching: (self.world_seed, island.branching),
-            };
             self.islander.request(map, island.line.clone(), erosion);
             island.asked = true;
         }

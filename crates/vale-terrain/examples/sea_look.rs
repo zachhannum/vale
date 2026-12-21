@@ -112,16 +112,15 @@ use std::sync::Arc;
 
 use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
-    AbyssalHills, AbyssalStroke, CHANNEL_WIDTH_KM, ChainWork, ChannelShape, Elevation, Erosion, FLOODPLAIN_KM,
-    FarSide, HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING,
-    HOTSPOT_SPEED_MM, Heightmap, Hotspot, HotspotLine, ISLANDS_HEIGHT_M, ISLANDS_LAND,
-    ISLANDS_RADIUS_KM, IslandErosion, IslandLine, Islands, LINE_SPACING, Limits, MAX_RIDGE_RADIUS,
-    MAX_TRENCH_RADIUS, Margin, MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau,
-    PlateauStroke, Rain, RangeMode, Ridge, RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, SWELL_REACH,
-    Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench, TrenchLine, TrenchMargin, TrenchSide,
-    Window, WindowHeights, erode_islands, erode_margin, erode_trench,
-    hotspot_windows, margin_window, refine_island,
-    trench_window,
+    AbyssalHills, AbyssalStroke, CHANNEL_WIDTH_KM, ChainWork, ChannelShape, Elevation, Erosion,
+    FLOODPLAIN_KM, FarSide, HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM,
+    HOTSPOT_SPACING, HOTSPOT_SPEED_MM, Heightmap, Hotspot, HotspotLine, ISLANDS_HEIGHT_M,
+    ISLANDS_LAND, ISLANDS_RADIUS_KM, IslandErosion, IslandLine, Islands, LINE_SPACING, Limits,
+    MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M,
+    Patch, Plateau, PlateauStroke, Rain, RangeMode, Ridge, RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM,
+    SWELL_REACH, Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench, TrenchLine, TrenchMargin,
+    TrenchSide, Window, WindowHeights, erode_islands, erode_margin, erode_trench, hotspot_windows,
+    margin_window, refine_island, trench_window,
 };
 use vale_terrain::{
     CoarseHeights, FJORD_DEPTH_M, FJORD_REACH_M, FJORD_WIDTH_KM, FlowMap, Inlet, InletKind,
