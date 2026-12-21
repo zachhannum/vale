@@ -9,6 +9,23 @@ The brush is a circle on the sphere with a radius in kilometers and a soft edge.
 
 A pen sets the flow from pressure. A mouse uses a fixed flow. The brush size follows the zoom unless you lock it. The size lock holds the radius as an angle on the sphere.
 
+Each mode has a largest radius, its cap. The cap is a distance on a world of the size of the Earth, and it comes from the size of the real feature of the mode. On a smaller world, the cap is an angle on the sphere: the angle that the mode can paint. The brush ring and the size controls stop at the cap.
+
+| Mode | Cap on the Earth | Largest angle |
+| --- | --- | --- |
+| Raise, Lower, Smooth, Flatten, Paint, Noise, Warp, Push | 1,911 km | 0.3 rad |
+| Erode, Uplift, Terrace, Shape, Island, Abyssal hills | 500 km | 0.3 rad |
+| Weather | 200 km | 0.3 rad |
+| Carve, Ridge, Deposit, Coastline, Range, Mountains, Seamounts, Margin | 300 km | 0.3 rad |
+| Compress | 250 km | 0.3 rad |
+| Basin | 400 km | 0.3 rad |
+| Plateau | 750 km | 0.3 rad |
+| Scarp | 150 km | 0.3 rad |
+| Ocean ridge | 1,529 km | 0.24 rad |
+| Hotspot track | 400 km | 0.096 rad |
+| Island chain | 200 km | 0.15 rad |
+| Trench | 250 km | 0.08 rad |
+
 The settings show values in the unit of the active raster layer. On a height layer, the strength is in meters. On another layer, the strength is the same share of the value range. The modes that need heights in meters are in the Terrain cell, and they work only on a height layer.
 
 One stroke is one undo step, and the step holds only the tiles that the stroke changed. With a project file, the step is in the undo log of the file. With no project file, the steps are in memory, up to 256 MB, and the oldest steps go first.
