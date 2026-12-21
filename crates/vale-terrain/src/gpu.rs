@@ -29,7 +29,7 @@ use crate::plateau::{PLATEAU_FLOATS, PlateauPlan};
 use crate::range::RangePlan;
 use crate::ridge::{GUIDE_EXCLUDED, GUIDE_SAMPLES, MAX_RIDGE_GUIDES, RIDGE_HILL_LENGTH, RidgePlan};
 use crate::scarp::{LINE_RADIUS, ScarpPlan};
-use crate::seamount::{PLAN_VOLCANOES, SeamountPlan, VOLCANO_FLOATS};
+use crate::seamount::{GRID_FLOATS, PLAN_VOLCANOES, SeamountPlan, VOLCANO_FLOATS};
 use crate::tiles::{Pool, TILES_WGSL, tiles_layout};
 use crate::trench::{FarSide, TrenchMargin, TrenchPlan, arc_front_km};
 
@@ -56,8 +56,9 @@ const DROP_CELLS: usize = if MARGIN_CELLS > WINDOW_CELLS {
 /// The bytes of the distance field of a margin pass.
 const MARGIN_FIELD_BYTES: u32 = (FIELD_CELLS * FIELD_CELLS * FIELD_FLOATS * 4) as u32;
 
-/// The bytes of the volcanoes of one seamount plan.
-const SEAMOUNT_BYTES: u32 = (PLAN_VOLCANOES * VOLCANO_FLOATS * 4) as u32;
+/// The bytes of the volcanoes of one seamount plan, and then of the grids
+/// of its faces.
+const SEAMOUNT_BYTES: u32 = ((PLAN_VOLCANOES * VOLCANO_FLOATS + FACES * GRID_FLOATS) * 4) as u32;
 
 /// The size of a slot of the volcano buffer: a seamounts plan or a plateau
 /// plan.
@@ -234,13 +235,17 @@ struct Uniforms {
     /// 1 if the carve mode, the ridge mode, or the deposit mode has a
     /// window, and 0 if not. In an erode pass, 1 if the cells of the step are the cells of a window.
     window_on: u32,
-    /// The first texel, the face, and the cell size of the window.
+    /// The first texel, the face, and the cell size of the window. In a
+    /// seamounts pass, `window_cell` is the side of a cell of the grid, in
+    /// texels.
     window_origin: [i32; 2],
     window_face: u32,
     window_cell: u32,
     /// The texel of the face at the first texel of the render target.
     origin: [i32; 2],
-    /// The number of cells of an erode pass along one side of a face.
+    /// The number of cells of an erode pass along one side of a face. In a
+    /// seamounts pass, the place of the grid of the face in the floats of
+    /// the volcano slot.
     cells: u32,
     /// The limits of the stamps of the group or of the erode pass. The low
     /// 16 bits are the floor, and the high 16 bits are the ceiling.
@@ -2306,6 +2311,14 @@ impl GpuHeightmap {
                 bytemuck::cast_slice(&floats),
             );
         }
+        // The grids follow the room of `PLAN_VOLCANOES` volcanoes.
+        let (grids, places) = plan.grids();
+        let grid_start = PLAN_VOLCANOES * VOLCANO_FLOATS;
+        queue.write_buffer(
+            &self.volcanoes,
+            u64::from(volcano_offset) + (grid_start * 4) as u64,
+            bytemuck::cast_slice(&grids),
+        );
         let state = &mut *self.state();
         let touched = plan.rects.iter().enumerate();
         let touched: Vec<_> = touched
@@ -2316,6 +2329,7 @@ impl GpuHeightmap {
         }
         for (slot, (face, rect)) in (first_slot..).zip(touched) {
             let offset = slot * self.slot_size;
+            let (grid, cell) = places[face].expect("a grid for each rectangle");
             let uniforms = Uniforms {
                 face: face as u32,
                 mode: 17,
@@ -2323,6 +2337,8 @@ impl GpuHeightmap {
                 count: plan.volcanoes.len() as u32,
                 origin: [rect.x0 as i32, rect.y0 as i32],
                 limits: packed(plan.limits),
+                cells: (grid_start + grid) as u32,
+                window_cell: cell as u32,
                 ..bytemuck::Zeroable::zeroed()
             };
             let used = size_of::<Uniforms>() - GROUP_STAMPS * size_of::<FaceStamp>();

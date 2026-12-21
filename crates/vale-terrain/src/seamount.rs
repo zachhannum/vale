@@ -21,6 +21,17 @@ pub const VOLCANO_FLOATS: usize = 64;
 /// The largest number of volcanoes in one plan.
 pub const PLAN_VOLCANOES: usize = 256;
 
+/// The most cells along one side of the grid of a face rectangle of a
+/// seamount plan.
+pub const GRID_CELLS: usize = 16;
+
+/// The floats of the volcanoes of one cell of a grid. Each float holds 16
+/// bits, one for each volcano, as a whole number.
+pub const GRID_WORDS: usize = PLAN_VOLCANOES / 16;
+
+/// The floats of the grid of one face rectangle.
+pub const GRID_FLOATS: usize = GRID_CELLS * GRID_CELLS * GRID_WORDS;
+
 /// The settings of a seamounts stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Seamounts {
@@ -409,6 +420,21 @@ impl Volcano {
         self.edifice(p) - self.moat(p)
     }
 
+    /// An angle from the center past which the edifice of a volcano of
+    /// cones is 0. The profile of a cone is 0 past `APRON` times its
+    /// outline and its rift star at their largest. The stretch and the
+    /// place of each cone move that distance. The angle has a part more
+    /// for the rounding of the 32-bit numbers of the GPU.
+    fn cone_extent(&self) -> f64 {
+        let outline = 1.0 + (0..3).map(|k| self.get(OUTLINE + k).abs()).sum::<f64>();
+        let star = 1.0 + self.get(RIFT_SIZE).abs() * self.get(SHIELD).abs() * self.rifts() as f64;
+        let far = (0..self.cones())
+            .map(|i| self.get(CONE_OFFSET + i).hypot(self.get(CONE_SIDE + i)))
+            .fold(0.0, f64::max);
+        let base = APRON * outline * star * self.get(STRETCH).max(1.0) + far;
+        (1.05 * base * self.get(RADIUS)).min(1.0).asin()
+    }
+
     /// The edifice at a unit direction at full growth, in 16-bit steps.
     pub fn edifice(&self, p: V3) -> f64 {
         let c = self.center();
@@ -726,6 +752,51 @@ impl SeamountPlan {
     /// The volcanoes as 32-bit numbers, `VOLCANO_FLOATS` for each.
     pub fn floats(&self) -> Vec<f32> {
         self.volcanoes.iter().flat_map(|v| v.0).collect()
+    }
+
+    /// The grid of the volcanoes that reach each cell of the rectangle of
+    /// each face, for the GPU. Returns the floats of the grids, one after
+    /// the other in the order of the faces, and for each face with a
+    /// rectangle, the place of its grid in the floats and the side of a
+    /// cell in texels. A cell has the bit of each volcano whose change can
+    /// reach a texel of the cell. A volcano changes nothing past its reach,
+    /// so the sum over the volcanoes of a cell is the sum over all of them.
+    pub fn grids(&self) -> (Vec<f32>, [Option<(usize, usize)>; FACES]) {
+        let n = self.face_size;
+        let flat = |i: usize| unwarp((i as f64 + 0.5) / n as f64 * 2.0 - 1.0);
+        // A margin for the rounding of the 32-bit test on the GPU.
+        let margin = 4.0 * FRAC_PI_2 / n as f64;
+        let reach = |v: &Volcano| v.reach().max(v.get(EXTENT)) + margin;
+        let mut floats = Vec::new();
+        let mut places = [None; FACES];
+        for (face, rect) in self.rects.iter().enumerate() {
+            let Some(rect) = rect else { continue };
+            let (w, h) = (rect.x1 - rect.x0, rect.y1 - rect.y0);
+            let cell = w.max(h).div_ceil(GRID_CELLS).max(1);
+            places[face] = Some((floats.len(), cell));
+            let start = floats.len();
+            floats.resize(start + GRID_FLOATS, 0.0);
+            for cy in 0..h.div_ceil(cell) {
+                for cx in 0..w.div_ceil(cell) {
+                    let (x0, y0) = (rect.x0 + cx * cell, rect.y0 + cy * cell);
+                    let (x1, y1) = ((x0 + cell).min(rect.x1), (y0 + cell).min(rect.y1));
+                    let dir = |x: usize, y: usize| face_dir(face, flat(x), flat(y));
+                    let middle = dir((x0 + x1) / 2, (y0 + y1) / 2);
+                    let corners = [(x0, y0), (x1 - 1, y1 - 1), (x0, y1 - 1), (x1 - 1, y0)];
+                    let far = corners
+                        .map(|(x, y)| angle(middle, dir(x, y)))
+                        .into_iter()
+                        .fold(0.0, f64::max);
+                    let words = start + (cy * GRID_CELLS + cx) * GRID_WORDS;
+                    for (i, v) in self.volcanoes.iter().enumerate() {
+                        if angle(v.center(), middle) < reach(v) + far {
+                            floats[words + i / 16] += f32::from(1u16 << (i % 16));
+                        }
+                    }
+                }
+            }
+        }
+        (floats, places)
     }
 
     /// The level of a texel at unit direction `p` with level `start` from
@@ -1300,7 +1371,8 @@ fn volcano(
     put(&mut v, FLEX, moat_m * levels_per_m);
     put(&mut v, FLEX_LENGTH, 1.6 * flex_m / (km * 1000.0));
     put(&mut v, REACH, reach);
-    put(&mut v, EXTENT, reach);
+    let cone = Volcano(v).cone_extent();
+    put(&mut v, EXTENT, cone.min(reach));
     v[CAP] = NO_CAP;
     Some(Volcano(v))
 }
@@ -1888,6 +1960,93 @@ mod tests {
         let flat = Heightmap::new(256, test_level(-3000.0));
         let floor = sea_floor(&flat, center, 0.1);
         assert!(dot(floor.fabric, north) > 0.999);
+    }
+
+    #[test]
+    fn the_edifice_of_a_seamount_is_0_past_its_extent() {
+        let spec = Seamounts {
+            density: 400.0,
+            height_m: 1500.0,
+            ..spec()
+        };
+        let all = volcanoes(&spec, 0.3);
+        assert!(all.len() > 100, "{}", all.len());
+        let tight = all
+            .iter()
+            .filter(|v| v.get(EXTENT) < 0.5 * v.reach())
+            .count();
+        assert!(tight > all.len() / 2, "{tight} of {}", all.len());
+        for v in &all {
+            let (c, a) = (v.center(), v.v3(AXIS));
+            let b = cross(c, a);
+            let extent = v.get(EXTENT);
+            assert!(extent <= v.reach());
+            let mut inside = 0.0f64;
+            for i in 0..360 {
+                let theta = (i as f64).to_radians();
+                let dir = |angle: f64| {
+                    let (s, k) = (angle.sin(), angle.cos());
+                    let (st, ct) = theta.sin_cos();
+                    normalize(std::array::from_fn(|j| {
+                        c[j] * k + (a[j] * ct + b[j] * st) * s
+                    }))
+                };
+                for step in 0..8 {
+                    let angle = extent * (1.0 + 0.1 * step as f64);
+                    assert_eq!(v.edifice(dir(angle)), 0.0);
+                }
+                inside = inside.max(v.edifice(dir(0.3 * extent)));
+            }
+            assert!(inside > 0.0);
+        }
+    }
+
+    #[test]
+    fn the_volcanoes_of_the_cell_of_a_texel_give_its_level() {
+        let n = 256;
+        let map = Heightmap::new(n, test_level(-4000.0));
+        let spec = Seamounts {
+            density: 400.0,
+            height_m: 1500.0,
+            ..spec()
+        };
+        // At the middle of a face, and near a corner of the cube, where the
+        // plan has a rectangle on three faces.
+        for center in [lonlat_to_dir(0.0, 0.0), lonlat_to_dir(45.0, 35.0)] {
+            let mut stroke = SeamountStroke::new(spec, n);
+            let plan = stroke.stamp(&map, center, 0.3, 0.5, 1.0);
+            assert!(plan.volcanoes.len() > 32, "{}", plan.volcanoes.len());
+            let (grids, places) = plan.grids();
+            assert!(
+                grids
+                    .iter()
+                    .all(|&f| f.fract() == 0.0 && (0.0..65536.0).contains(&f))
+            );
+            let mut cut = 0;
+            for (face, rect) in plan.rects.iter().enumerate() {
+                let Some(rect) = rect else { continue };
+                let (grid, cell) = places[face].expect("a grid");
+                for y in rect.y0..rect.y1 {
+                    for x in rect.x0..rect.x1 {
+                        let (cx, cy) = ((x - rect.x0) / cell, (y - rect.y0) / cell);
+                        let words = grid + (cy * GRID_CELLS + cx) * GRID_WORDS;
+                        let near: Vec<Volcano> = (plan.volcanoes.iter().enumerate())
+                            .filter(|(i, _)| (grids[words + i / 16] as u32) & (1 << (i % 16)) != 0)
+                            .map(|(_, v)| *v)
+                            .collect();
+                        cut += plan.volcanoes.len() - near.len();
+                        let p = map.texel_dir(face, x, y);
+                        let start = map.texel(face, x, y);
+                        assert_eq!(plan.level_of(&near, start, p), plan.level(start, p));
+                    }
+                }
+            }
+            // The grid leaves out most volcanoes of most texels.
+            let texels: usize = (plan.rects.iter().flatten())
+                .map(|r| (r.x1 - r.x0) * (r.y1 - r.y0))
+                .sum();
+            assert!(cut > texels * plan.volcanoes.len() / 2, "{cut}");
+        }
     }
 
     fn paint(map: &mut Heightmap, spec: Seamounts, centers: &[V3], radius: f64) -> SeamountStroke {

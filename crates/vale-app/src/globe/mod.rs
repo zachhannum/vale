@@ -1153,7 +1153,7 @@ impl SeaStroke {
 
 /// The most texels times volcanoes of seamount plans that go to the GPU in
 /// one frame, and in one part of a plan.
-const FRAME_VOLCANO_TEXELS: u64 = 50_000_000;
+const FRAME_VOLCANO_TEXELS: u64 = 1_500_000_000;
 
 /// Splits a seamount plan into parts of rows of one face, each with at
 /// most `budget` texels times volcanoes, or one row. A texel of a part gets

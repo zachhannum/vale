@@ -71,13 +71,16 @@ struct Group {
     // 1 if the carve mode, the ridge mode, or the deposit mode has a window,
     // and 0 if not. In an erode pass, 1 if the cells of the step are the cells of a window.
     window_on: u32,
-    // The first texel, the face, and the cell size of the window.
+    // The first texel, the face, and the cell size of the window. In a
+    // seamounts pass, `window_cell` is the side of a cell of the grid, in
+    // texels.
     window_origin: vec2<i32>,
     window_face: u32,
     window_cell: u32,
     // The texel of the face at the first texel of the render target.
     origin: vec2<i32>,
-    // The number of cells of an erode pass along one side of a face.
+    // The number of cells of an erode pass along one side of a face. In a
+    // seamounts pass, the place of the grid of the face in `volcanoes`.
     cells: u32,
     // The limits of the stamps of the group or of the erode pass. The low 16
     // bits are the floor, and the high 16 bits are the ceiling.

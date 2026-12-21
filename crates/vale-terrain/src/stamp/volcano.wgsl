@@ -16,6 +16,8 @@ fn limited(old: f32, next: f32) -> f32 {
 // for `FOOT`, `SLIDE_APRON` for `APRON`, and a `CONE_` prefix for the
 // lumps, and the places in `Volcano`.
 const VOLCANO_FLOATS = 64u;
+const GRID_CELLS = 16u;
+const GRID_WORDS = 16u;
 const RIFT_WIDTH = 0.3;
 const CONE_FOOT = 0.35;
 const SLIDE_APRON = 1.9;
@@ -481,9 +483,18 @@ fn volcano_moat(v: u32, p: vec3<f32>) -> f32 {
 fn seamounts_level(at: vec2<i32>) -> f32 {
     let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
     let p = normalize(texel_dir(group.face, at));
+    // Only the volcanoes of the cell of the grid can change the texel. Each
+    // float of the cell holds the bits of 16 volcanoes, in their order.
+    let cell = vec2<u32>(at - group.origin) / group.window_cell;
+    let words = group.cells + (cell.y * GRID_CELLS + cell.x) * GRID_WORDS;
     var sum = 0.0;
-    for (var v = 0u; v < group.count; v++) {
-        sum += volcano(v, V_GROWTH) * (volcano_edifice(v, p) - volcano_moat(v, p));
+    for (var w = 0u; w < GRID_WORDS; w++) {
+        var bits = u32(volcanoes[words + w]);
+        while bits != 0u {
+            let v = w * 16u + countTrailingZeros(bits);
+            bits &= bits - 1u;
+            sum += volcano(v, V_GROWTH) * (volcano_edifice(v, p) - volcano_moat(v, p));
+        }
     }
     return limited(start, clamp(floor(start + sum + 0.5), 0.0, 65535.0));
 }
