@@ -499,21 +499,9 @@ impl<B: AreaBrush> Build<B> {
 
     /// The highest texel of `work` that differs from the ground.
     fn peak(&self) -> Option<u16> {
-        let (mut work, mut ground) = (Vec::new(), Vec::new());
-        let mut peak = None;
-        for (face, rect) in self.laid.iter().enumerate() {
-            let Some(rect) = *rect else { continue };
-            work.clear();
-            ground.clear();
-            self.work.read_rect(face, rect, &mut work);
-            self.ground.read_rect(face, rect, &mut ground);
-            for (&w, &g) in work.iter().zip(&ground) {
-                if w != g {
-                    peak = peak.max(Some(w));
-                }
-            }
-        }
-        peak
+        (self.laid.iter().enumerate())
+            .filter_map(|(face, rect)| self.work.highest_change(&self.ground, face, (*rect)?))
+            .max()
     }
 
     /// Lays `relief`, or the ground with `None`, over the relief that

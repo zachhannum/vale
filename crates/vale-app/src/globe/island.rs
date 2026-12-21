@@ -35,7 +35,8 @@ impl AreaBrush for Island {
         }
     }
 
-    /// Puts back the ground under the old island, and lays the island.
+    /// Lays the island, and puts back the ground where only the old island
+    /// was.
     fn lay(
         &self,
         work: &mut Heightmap,
@@ -44,14 +45,7 @@ impl AreaBrush for Island {
         ground: &Heightmap,
         stop: Stop,
     ) -> Option<[Option<TexelRect>; FACES]> {
-        let mut rects = [None; FACES];
-        if let Some(old) = old {
-            rects = old.rects(work);
-            for (face, rect, data) in texels_of(ground, rects) {
-                work.store_rect(face, rect, &data);
-            }
-        }
-        Some(joined(rects, work.island_until(self, Some(ground), stop)?))
+        work.island_until(self, old, Some(ground), stop)
     }
 }
 

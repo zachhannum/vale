@@ -7,7 +7,7 @@
 //! end, the rivers and the waves of the island chain shape it once
 //! (`erode_island`).
 
-use crate::area::{AreaGrid, bilinear, euclid, max_filter};
+use crate::area::{AreaGrid, bilinear, euclid, flood, max_filter};
 use crate::cube::{Elevation, FACES};
 use crate::erode::{ErodeStep, Erosion};
 use crate::flow::{Window, WindowHeights};
@@ -531,13 +531,21 @@ impl Island {
         let n = (3.5 * fractal_with(p, COAST_SIZE * r, seed ^ SALT_COAST, 4, 0)).clamp(-1.0, 1.0);
         // Bays along the lines where a second noise is zero, on some
         // stretches of the coast.
-        let line = noise3x(scale(p, 1.0 / (INLET_SIZE * r)), seed ^ SALT_COAST ^ 1);
-        let inlet =
-            (1.0 - 2.5 * line.abs()).max(0.0) * (1.0 - smoothstep(0.3 * r, INLET_END * r, d));
-        let patch = noise3x(scale(p, 1.0 / (2.0 * r)), seed ^ SALT_COAST ^ 2);
+        let coastal = 1.0 - smoothstep(0.3 * r, INLET_END * r, d);
+        let stretch = if coastal > 0.0 {
+            let patch = noise3x(scale(p, 1.0 / (2.0 * r)), seed ^ SALT_COAST ^ 2);
+            smoothstep(-0.1, 0.25, patch)
+        } else {
+            0.0
+        };
         // The inlets keep their depth, so a loose coast has no more lakes
         // cut off from the sea.
-        let inlet = inlet * smoothstep(-0.1, 0.25, patch) * self.loose.min(1.0);
+        let inlet = if stretch > 0.0 {
+            let line = noise3x(scale(p, 1.0 / (INLET_SIZE * r)), seed ^ SALT_COAST ^ 1);
+            (1.0 - 2.5 * line.abs()).max(0.0) * coastal * stretch * self.loose.min(1.0)
+        } else {
+            0.0
+        };
         let whole = smoothstep(COAST_HALF.0 * r, COAST_HALF.1 * r, half);
         let shift = (COAST * half).min(COAST_MOST * r) * whole * (n * self.loose - inlet);
         let painted = d;
@@ -566,43 +574,26 @@ impl Island {
         // The sea that a flood from the edge of the grid and from the sea
         // outside the paint reaches.
         let sea = |k: usize| places[k].0 < 1.0;
-        let mut open = vec![false; nx * ny];
-        let mut todo: Vec<usize> = (0..nx * ny)
-            .filter(|&k| {
-                let (i, j) = (k % nx, k / nx);
-                let border = i == 0 || j == 0 || i == nx - 1 || j == ny - 1;
-                sea(k) && (border || places[k].1 < -LAKE_OPEN * self.r)
-            })
-            .collect();
-        for &k in &todo {
-            open[k] = true;
-        }
-        while let Some(k) = todo.pop() {
+        let mut open: Vec<bool> = par::cells(nx * ny, |k| {
             let (i, j) = (k % nx, k / nx);
-            let next = [
-                (i > 0).then(|| k - 1),
-                (i + 1 < nx).then(|| k + 1),
-                (j > 0).then(|| k - nx),
-                (j + 1 < ny).then(|| k + nx),
-            ];
-            for q in next.into_iter().flatten() {
-                if !open[q] && sea(q) {
-                    open[q] = true;
-                    todo.push(q);
-                }
-            }
-        }
+            let border = i == 0 || j == 0 || i == nx - 1 || j == ny - 1;
+            sea(k) && (border || places[k].1 < -LAKE_OPEN * self.r)
+        });
+        let start = (0..nx * ny).filter(|&k| open[k]).collect();
+        flood(start, (nx, ny), |k| {
+            let new = !open[k] && sea(k);
+            open[k] |= new;
+            new
+        });
         // Each lake grows by one place, so the land covers it between the
         // places of the grid.
         let lake = |i: usize, j: usize| sea(j * nx + i) && !open[j * nx + i];
-        (0..nx * ny)
-            .map(|k| {
-                let (i, j) = (k % nx, k / nx);
-                let near = (j.saturating_sub(1)..=(j + 1).min(ny - 1))
-                    .any(|j| (i.saturating_sub(1)..=(i + 1).min(nx - 1)).any(|i| lake(i, j)));
-                if near { 1.0 } else { 0.0 }
-            })
-            .collect()
+        par::cells(nx * ny, |k| {
+            let (i, j) = (k % nx, k / nx);
+            let near = (j.saturating_sub(1)..=(j + 1).min(ny - 1))
+                .any(|j| (i.saturating_sub(1)..=(i + 1).min(nx - 1)).any(|i| lake(i, j)));
+            if near { 1.0 } else { 0.0 }
+        })
     }
 
     /// The level of a texel at unit direction `p` with level `start` from
@@ -648,22 +639,13 @@ fn pieces(signed: &[f64], nx: usize, ny: usize) -> (Vec<u32>, usize) {
             continue;
         }
         piece[start] = count as u32;
-        let mut todo = vec![start];
-        while let Some(k) = todo.pop() {
-            let (i, j) = (k % nx, k / nx);
-            let next = [
-                (i > 0).then(|| k - 1),
-                (i + 1 < nx).then(|| k + 1),
-                (j > 0).then(|| k - nx),
-                (j + 1 < ny).then(|| k + nx),
-            ];
-            for q in next.into_iter().flatten() {
-                if signed[q] > 0.0 && piece[q] == u32::MAX {
-                    piece[q] = count as u32;
-                    todo.push(q);
-                }
+        flood(vec![start], (nx, ny), |k| {
+            let new = signed[k] > 0.0 && piece[k] == u32::MAX;
+            if new {
+                piece[k] = count as u32;
             }
-        }
+            new
+        });
         count += 1;
     }
     (piece, count)
@@ -680,20 +662,25 @@ impl Heightmap {
         island: &Island,
         ground: Option<&Heightmap>,
     ) -> [Option<TexelRect>; FACES] {
-        self.island_until(island, ground, &|| false)
+        self.island_until(island, None, ground, &|| false)
             .expect("the island does not stop")
     }
 
-    /// Lays an island, as `island` does, and stops when `stop` returns
-    /// true. An island that stops gives `None`, and it can leave a part of
+    /// Lays an island, as `island` does, over the island `old` that this
+    /// map holds on `ground`, and stops when `stop` returns true. An island that stops gives `None`, and it can leave a part of
     /// its texels laid.
     pub fn island_until(
         &mut self,
         island: &Island,
+        old: Option<&Island>,
         ground: Option<&Heightmap>,
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<[Option<TexelRect>; FACES]> {
-        let rects = [island.rects(self)];
+        // The new island leaves the ground at the texels that only the old
+        // one can change.
+        let rects: Vec<_> = (old.into_iter().chain([island]))
+            .map(|i| i.rects(self))
+            .collect();
         let level_of = |start, p| island.level_of(start, p);
         self.lay_over_until(&rects, ground, level_of, stop)
             .map(|(_, touched)| touched)
