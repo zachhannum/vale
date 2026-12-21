@@ -925,8 +925,9 @@ fn near_rect(spans: &[Option<(usize, usize)>], side: usize) -> (usize, usize, us
 }
 
 /// The smallest part of the rectangle `near` that holds its cells that are
-/// not `fixed` and the cells next to them, on cells with `side` cells along
-/// one side: the first cell and the size.
+/// not `fixed` and the 2 cells around them, on cells with `side` cells along
+/// one side: the first cell and the size. The water leaves at the first of
+/// the 2 cells, and the slope there needs the second.
 fn open_rect(
     near: (usize, usize, usize, usize),
     fixed: &[bool],
@@ -948,10 +949,10 @@ fn open_rect(
         return None;
     }
     let (x, y) = (
-        xs.0.saturating_sub(1).max(x0),
-        ys.0.saturating_sub(1).max(y0),
+        xs.0.saturating_sub(2).max(x0),
+        ys.0.saturating_sub(2).max(y0),
     );
-    let (x1, y1) = ((xs.1 + 2).min(x0 + width), (ys.1 + 2).min(y0 + height));
+    let (x1, y1) = ((xs.1 + 3).min(x0 + width), (ys.1 + 3).min(y0 + height));
     Some((x, y, x1 - x, y1 - y))
 }
 
@@ -2134,7 +2135,8 @@ impl Erosion {
             return;
         }
         let side = self.side;
-        let Some((x0, y0, width, height)) = open_rect(self.near(&spans), fixed, side) else {
+        let near = self.near(&spans);
+        let Some((x0, y0, width, height)) = open_rect(near, fixed, side) else {
             return;
         };
         let cell = |k: u32| (y0 + k as usize / width) * side + x0 + k as usize % width;
@@ -2190,7 +2192,13 @@ impl Erosion {
                 let rain = if self.rain.is_even() {
                     Vec::new()
                 } else {
-                    self.rain_of(x0, y0, width, height)
+                    // The blend of the rain starts at the first cell, so it
+                    // is that of the full rectangle.
+                    let all = self.rain_of(near.0, near.1, near.2, near.3);
+                    par::cells(cells, |k| {
+                        let (x, y) = (x0 + k % width - near.0, y0 + k / width - near.1);
+                        all[y * near.2 + x]
+                    })
                 };
                 water = par::cells(cells, |k| {
                     if !inside[k] {
