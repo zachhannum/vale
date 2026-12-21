@@ -1686,7 +1686,7 @@ fn brush_size<'a>(
         number = number.default(*range.end());
     } else if brush.lock.is_none() {
         let points = BrushSettings::default().size_points;
-        number = number.default(brush_radius(points, globe_radius) * world_km);
+        number = number.default((brush_radius(points, globe_radius) * world_km).min(*range.end()));
     }
     if let Some(km) = control(number) {
         state.globe.brush.set_radius_km(km, globe_radius, world_km);
