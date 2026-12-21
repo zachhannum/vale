@@ -350,7 +350,9 @@ impl Heightmap {
                                 old + (mean - old) * amount.min(1.0)
                             }
                         };
-                        let new = new.round().clamp(0.0, 65535.0);
+                        // The change rounds half away from zero, so a
+                        // negative change mirrors a positive one.
+                        let new = (old + (new - old).round()).clamp(0.0, 65535.0);
                         let new = stamp.limits.apply(old, new) as u16;
                         if new == old_level {
                             continue;

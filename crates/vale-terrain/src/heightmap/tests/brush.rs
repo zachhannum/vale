@@ -34,7 +34,7 @@ fn stamp_results_do_not_change() {
             }
         }
     }
-    assert_eq!(sum, 18151904666013036291);
+    assert_eq!(sum, 14032406197763737156);
 }
 
 /// The rise of each texel column of face 0 after a raise stroke of
