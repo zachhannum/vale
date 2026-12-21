@@ -15,7 +15,7 @@ use vale_store::{
     StoreError, World,
 };
 use vale_style::LabelClass;
-use vale_terrain::{Bands, Elevation, Heightmap, Mode, RangeMode};
+use vale_terrain::{Bands, Elevation, FACES, Heightmap, Mode, RangeMode};
 
 use crate::atlas_export::{ExportOptions, ExportStep, PdfExport};
 use crate::document::{Document, Target, Tracked};
@@ -539,7 +539,8 @@ fn save_session(
         true => session.start_save(project, &mut globe.raster_maps())?,
         false => session.flush(project, &mut globe.raster_maps())?,
     }
-    let held = |raster: &Raster| globe.holds(raster.id);
+    // A layer that loads waits for the next save.
+    let held = |raster: &Raster| globe.holds(raster.id) && !globe.loading_raster(raster.id);
     if project.rasters().iter().all(held) {
         let view = globe.view;
         let layers = || {
@@ -613,7 +614,54 @@ struct Opening {
     path: PathBuf,
     /// The view of the last run, for the project of the last run.
     view: Option<resume::View>,
-    done: mpsc::Receiver<Result<Opened, StoreError>>,
+    done: mpsc::Receiver<OpenMsg>,
+    /// Tells the thread to stop.
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// A message of the thread of an open: the project, and then the blocks
+/// of the raster layers.
+enum OpenMsg {
+    Opened(Box<Result<Opened, StoreError>>),
+    Stream(session::Streamed),
+}
+
+/// The raster layers of a world that opened, as their blocks come from the
+/// thread of the open.
+struct Stream {
+    done: Option<mpsc::Receiver<OpenMsg>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// The rows of tiles that came, and of all the layers that load.
+    rows: usize,
+    total: usize,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        // A thread that waits to send wakes up when the receiver goes.
+        drop(self.done.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The faces of the cube in the order that a stream reads them: the face
+/// in the middle of the view first.
+fn face_order(view: Option<&resume::View>) -> [usize; FACES] {
+    let mut faces = [0, 1, 2, 3, 4, 5];
+    if let Some(view) = view {
+        let middle = view.globe.rot.inv_mul_vec([0.0, 0.0, 1.0]);
+        let near = |face: usize| {
+            let center = vale_terrain::face_dir(face, 0.0, 0.0);
+            -(0..3).map(|i| center[i] * middle[i]).sum::<f64>()
+        };
+        faces.sort_by(|a, b| near(*a).total_cmp(&near(*b)));
+    }
+    faces
 }
 
 /// A project file in a sync service that waits for its current version.
@@ -623,18 +671,18 @@ pub struct Waiting {
     pub view: Option<resume::View>,
 }
 
-/// A project file that opened, with the heightmaps of `open_rasters`.
+/// A project file that opened. The heightmaps of its raster layers come
+/// after it.
 struct Opened {
     session: Session,
     doc: Document,
-    maps: Vec<(RasterId, Heightmap)>,
     times: OpenTimes,
-    /// The end of the thread.
+    /// The end of the read of the project.
     read: Instant,
 }
 
-/// Opens a project file into `doc` and reads the heightmap of the picture
-/// of each raster layer. `work_dir`: the folder of the working copy.
+/// Opens a project file into `doc`. `work_dir`: the folder of the working
+/// copy.
 fn open_project(
     path: &Path,
     work_dir: Option<&Path>,
@@ -648,11 +696,9 @@ fn open_project(
         None => Session::open(path, &mut doc)?,
     };
     times.file = started.elapsed();
-    let maps = session.load_display_maps_timed(&mut times)?;
     Ok(Opened {
         session,
         doc,
-        maps,
         times,
         read: Instant::now(),
     })
@@ -885,6 +931,12 @@ pub struct AppState {
     opening: Option<Opening>,
     /// The time of each step of the last open of a project file.
     pub open_times: Option<OpenTimes>,
+    /// The raster layers of the world that opens, from the thread of the
+    /// open.
+    stream: Option<Stream>,
+    /// Tests hold the blocks of the stream while this is true.
+    #[doc(hidden)]
+    pub stream_paused: bool,
     /// The project file that waits for its download before it opens.
     pub waiting: Option<Waiting>,
     /// The time of the last look at the file of the open project.
@@ -1061,6 +1113,8 @@ impl AppState {
             export_strips: 0,
             opening: None,
             open_times: None,
+            stream: None,
+            stream_paused: false,
             waiting: None,
             watched_at: None,
             saved_edits: 0,
@@ -1313,6 +1367,22 @@ impl AppState {
     ///
     /// A heightmap is the whole heightmap of its layer, or the reduced
     /// heightmap of `Session::load_display_maps`.
+    /// Puts each raster layer of a world that opens into the globe, with
+    /// each texel at the base level, and marks it as one that loads.
+    fn open_streaming(&mut self, rasters: &[Raster]) {
+        self.globe.clear();
+        self.loader = None;
+        for raster in rasters {
+            let Ok(map) = Session::empty_display_map(raster) else {
+                continue;
+            };
+            if add_loaded(&mut self.globe, raster, map) {
+                self.globe.set_loading(raster.id);
+            }
+        }
+        self.sync_globe();
+    }
+
     pub fn open_rasters(&mut self, maps: Vec<(RasterId, Heightmap)>) {
         self.globe.clear();
         self.loader = None;
@@ -1736,6 +1806,9 @@ impl AppState {
         }
         if self.globe.busy() || self.globe.importing() {
             return Err("Wait for the brush to finish.".into());
+        }
+        if self.globe.loading_raster(id) {
+            return Err(format!("{}.", block::Block::Loading.text()));
         }
         self.save_edit();
         if let Some(map) = self.globe.raster_map_mut(id) {
@@ -2800,7 +2873,9 @@ impl AppState {
         }
         match &self.session {
             Some(_) if self.globe.holding().is_some() => self.globe.can_undo(),
-            Some(session) if self.file_log() => !self.globe.busy() && session.can_undo(),
+            Some(session) if self.file_log() => {
+                !self.globe.busy() && !self.globe.streaming() && session.can_undo()
+            }
             _ => self.globe.can_undo(),
         }
     }
@@ -2811,7 +2886,9 @@ impl AppState {
         }
         match &self.session {
             Some(_) if self.globe.holding().is_some() => self.globe.can_redo(),
-            Some(session) if self.file_log() => !self.globe.busy() && session.can_redo(),
+            Some(session) if self.file_log() => {
+                !self.globe.busy() && !self.globe.streaming() && session.can_redo()
+            }
             _ => self.globe.can_redo(),
         }
     }
@@ -2997,7 +3074,7 @@ impl AppState {
         if let Some(wait) = since.and_then(|since| SOURCE_WATCH.checked_sub(since)) {
             return Some(wait).filter(|wait| !wait.is_zero());
         }
-        if hold || self.opening.is_some() || self.globe.busy() {
+        if hold || self.opening.is_some() || self.stream.is_some() || self.globe.busy() {
             return Some(SOURCE_WATCH);
         }
         self.watched_at = Some(now);
@@ -3027,6 +3104,7 @@ impl AppState {
     /// view. `discard`: the changes that the file does not hold go away.
     fn reload_from_source(&mut self, discard: bool) {
         let view = self.resume_now().view;
+        self.stream = None;
         let Some(session) = self.session.take() else {
             return;
         };
@@ -3368,6 +3446,7 @@ impl AppState {
         if !self.save_now() {
             return;
         }
+        self.stream = None;
         self.session = None;
         self.status = format!("Created {}", world.name);
         let dir = self.projects.new_world_dir();
@@ -3407,6 +3486,7 @@ impl AppState {
         if !self.save_now() {
             return;
         }
+        self.stream = None;
         self.session = None;
         self.world_form = None;
         self.raster_form = None;
@@ -3618,26 +3698,49 @@ impl AppState {
         if self.opening.is_some() || !self.save_now() {
             return;
         }
+        self.stream = None;
         let times = OpenTimes::new();
         let work_dir = self.projects.work_dir(path);
         let doc = self.doc.clone();
+        let faces = face_order(view.as_ref());
         let files = self.files.for_thread().filter(|_| !self.headless);
         let Some(files) = files else {
             let files = self.files.as_ref();
             let opened = open_project(path, work_dir.as_deref(), files, doc, times);
+            let ok = opened.is_ok();
             self.end_open(opened, view);
+            if ok {
+                self.stream_now(faces);
+            }
             return;
         };
-        let (send, done) = mpsc::sync_channel(1);
+        let (send, done) = mpsc::sync_channel(16);
+        let stop = Arc::new(AtomicBool::new(false));
         let at = path.to_path_buf();
-        std::thread::spawn(move || {
+        let max_face = self.globe.max_face_size() as u32;
+        let thread_stop = stop.clone();
+        let thread = std::thread::spawn(move || {
             let opened = open_project(&at, work_dir.as_deref(), files.as_ref(), doc, times);
-            let _ = send.send(opened);
+            let stream = opened.as_ref().ok().map(|opened| {
+                let session = &opened.session;
+                (session.database().to_path_buf(), session.rasters())
+            });
+            if send.send(OpenMsg::Opened(Box::new(opened))).is_err() {
+                return;
+            }
+            let Some((database, mut rasters)) = stream else {
+                return;
+            };
+            rasters.retain(|raster| raster.face_size <= max_face);
+            let mut sink = |msg| send.send(OpenMsg::Stream(msg)).is_ok();
+            Session::stream_display_maps(&database, &rasters, faces, &thread_stop, &mut sink);
         });
         self.opening = Some(Opening {
             path: path.to_path_buf(),
             view,
             done,
+            stop,
+            thread: Some(thread),
         });
     }
 
@@ -3653,15 +3756,140 @@ impl AppState {
             return true;
         }
         let opened = match opening.done.try_recv() {
-            Ok(opened) => opened,
+            Ok(OpenMsg::Opened(opened)) => *opened,
+            Ok(OpenMsg::Stream(_)) | Err(mpsc::TryRecvError::Disconnected) => Err(
+                StoreError::Corrupt("the open of the file stopped".to_string()),
+            ),
             Err(mpsc::TryRecvError::Empty) => return true,
-            Err(mpsc::TryRecvError::Disconnected) => Err(StoreError::Corrupt(
-                "the open of the file stopped".to_string(),
-            )),
         };
-        let view = self.opening.take().and_then(|opening| opening.view);
-        self.end_open(opened, view);
+        let Some(opening) = self.opening.take() else {
+            return false;
+        };
+        let ok = opened.is_ok();
+        self.end_open(opened, opening.view);
+        if ok {
+            self.stream = Some(Stream {
+                done: Some(opening.done),
+                stop: opening.stop,
+                thread: opening.thread,
+                rows: 0,
+                total: self.stream_rows(),
+            });
+        }
         false
+    }
+
+    /// The rows of tiles of the raster layers that load.
+    fn stream_rows(&self) -> usize {
+        let rasters = self.doc.project.rasters().iter();
+        let loading = rasters.filter(|raster| self.globe.loading_raster(raster.id));
+        let rows =
+            |raster: &Raster| FACES * (raster.face_size as usize).div_ceil(vale_store::TILE_SIZE);
+        loading.map(rows).sum()
+    }
+
+    /// Reads the raster layers that load on this thread, for a run with no
+    /// window.
+    fn stream_now(&mut self, faces: [usize; FACES]) {
+        let Some(database) = self.session.as_ref().map(|s| s.database().to_path_buf()) else {
+            return;
+        };
+        let rasters = self.doc.project.rasters().iter();
+        let rasters: Vec<Raster> = rasters
+            .filter(|raster| self.globe.loading_raster(raster.id))
+            .cloned()
+            .collect();
+        let stop = AtomicBool::new(false);
+        Session::stream_display_maps(&database, &rasters, faces, &stop, &mut |msg| {
+            self.apply_streamed(msg);
+            true
+        });
+    }
+
+    /// Call this in each frame. It puts the blocks that came from the
+    /// thread of the open into the raster layers, for a short time, or
+    /// with `all` until the end of the stream. Returns `true` while the
+    /// stream runs.
+    pub fn pump_stream(&mut self, all: bool) -> bool {
+        let started = Instant::now();
+        loop {
+            if self.stream_paused {
+                return self.stream.is_some();
+            }
+            let Some(done) = self.stream.as_ref().and_then(|s| s.done.as_ref()) else {
+                return false;
+            };
+            let msg = match all {
+                true => done.recv().ok(),
+                false => match done.try_recv() {
+                    Ok(msg) => Some(msg),
+                    Err(mpsc::TryRecvError::Empty) => return true,
+                    Err(mpsc::TryRecvError::Disconnected) => None,
+                },
+            };
+            let Some(OpenMsg::Stream(msg)) = msg else {
+                self.stream = None;
+                return false;
+            };
+            if let session::Streamed::Blocks { rows, .. } = &msg
+                && let Some(stream) = &mut self.stream
+            {
+                stream.rows += rows;
+            }
+            if self.apply_streamed(msg) {
+                self.stream = None;
+                return false;
+            }
+            if !all && started.elapsed() > LOAD_TIME {
+                return true;
+            }
+        }
+    }
+
+    /// Puts a message of the stream into the globe. Returns `true` at the
+    /// end of the stream.
+    fn apply_streamed(&mut self, msg: session::Streamed) -> bool {
+        use session::Streamed;
+        match msg {
+            Streamed::Blocks { id, blocks, .. } => {
+                let started = Instant::now();
+                for block in &blocks {
+                    self.globe.load_block(id, block);
+                }
+                if let Some(times) = &mut self.open_times {
+                    times.apply += started.elapsed();
+                }
+                false
+            }
+            Streamed::Loaded(id, Ok(())) => {
+                self.globe.end_loading(id);
+                self.sync_globe();
+                false
+            }
+            Streamed::Loaded(id, Err(e)) => {
+                let name = self.doc.project.raster_layer(id).map(|l| l.name.clone());
+                let name = name.unwrap_or_default();
+                self.status = format!("Could not load {name}: {e}");
+                false
+            }
+            Streamed::Done(read) => {
+                if let Some(times) = &mut self.open_times {
+                    times.read = read.read;
+                    times.decode = read.decode;
+                    times.reduce = read.work;
+                    times.tiles = read.total;
+                    times.loaded = Some(times.started.elapsed());
+                }
+                true
+            }
+        }
+    }
+
+    /// The part of the raster layers of a world that opens that came from
+    /// the file. `None`: no layer loads.
+    pub fn open_progress(&self) -> Option<f32> {
+        let stream = self.stream.as_ref()?;
+        Some((stream.rows as f32 / stream.total.max(1) as f32).min(1.0))
     }
 
     /// The name of the project file that a thread opens.
@@ -3681,10 +3909,11 @@ impl AppState {
         if times.shown.is_none() && self.globe.shown() {
             times.shown = since;
         }
-        if times.uploaded.is_none() && !self.globe.loading() {
+        let loaded = times.loaded.is_some();
+        if loaded && times.uploaded.is_none() && !self.globe.loading() {
             times.uploaded = since;
         }
-        if times.rivers.is_none() && !self.globe.rivers_pending() {
+        if loaded && times.rivers.is_none() && !self.globe.rivers_pending() {
             times.rivers = since;
         }
         if times.done() {
@@ -3696,7 +3925,6 @@ impl AppState {
         let Opened {
             session,
             doc,
-            maps,
             mut times,
             read,
         } = match opened {
@@ -3719,7 +3947,7 @@ impl AppState {
         }
         let started = Instant::now();
         times.wait = started - read;
-        self.open_rasters(maps);
+        self.open_streaming(&session.rasters());
         self.note_lost_rasters();
         self.session = Some(session);
         self.start_world();
@@ -5678,6 +5906,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     state.poll_atlas_export(Some(ui));
     export_thumbs::poll(ui, state);
     if state.atlas_export.is_some() {
+        ui.ctx().request_repaint();
+    }
+    if state.pump_stream(state.headless) {
         ui.ctx().request_repaint();
     }
     state.pump_layers(state.headless);

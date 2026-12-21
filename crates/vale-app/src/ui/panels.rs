@@ -135,6 +135,9 @@ pub fn peak_text(meters: f64) -> String {
 pub const DRAWING: &str = "Drawing…";
 pub const ERODING: &str = "Eroding…";
 pub const FINISHING: &str = "Finishing…";
+/// The state on the canvas while the layers of a world that opened come
+/// from the file.
+pub const LOADING_LAYERS: &str = "Loading layers…";
 /// The button on the canvas that stops an island chain before it is done.
 pub const CANCEL_FINISH: &str = "Cancel";
 

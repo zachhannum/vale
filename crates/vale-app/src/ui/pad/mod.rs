@@ -5137,17 +5137,21 @@ fn finish_card(
     controls: &mut Controls,
     room: flyout::Room,
 ) {
-    let Some(finish) = state.globe.finishing() else {
-        return;
+    // A stroke that finishes comes before the load of the layers.
+    let (text, share, cancel) = match (state.globe.finishing(), state.open_progress()) {
+        (Some(finish), _) => {
+            let (text, share) = match finish {
+                Finish::Drawing(share) => (panels::DRAWING, Some(share)),
+                Finish::Eroding => (panels::ERODING, None),
+                Finish::Finishing => (panels::FINISHING, None),
+            };
+            (text, share, state.globe.can_cancel_finish())
+        }
+        (None, Some(share)) => (panels::LOADING_LAYERS, Some(share), false),
+        (None, None) => return,
     };
-    let cancel = state.globe.can_cancel_finish();
     let button = if cancel { HELD_BUTTON + PAD } else { 0.0 };
     let mut canceled = false;
-    let (text, share) = match finish {
-        Finish::Drawing(share) => (panels::DRAWING, Some(share)),
-        Finish::Eroding => (panels::ERODING, None),
-        Finish::Finishing => (panels::FINISHING, None),
-    };
     let lead = 24.0;
     let text_width = ctx.fonts_mut(|fonts| {
         let galley = fonts.layout_no_wrap(text.to_string(), theme::body(), theme::mute());

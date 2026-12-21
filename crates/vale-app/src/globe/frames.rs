@@ -256,10 +256,13 @@ impl Globe {
     /// frame if the frame shows the layer.
     pub fn mask_ready(&self, frame: &FrameDraw, mask: &RasterMask) -> bool {
         let id = mask.raster;
+        if self.loading_raster(id) {
+            return false;
+        }
         let copy = self.layer(id).and_then(|layer| layer.copy.as_ref());
         let texels = match self.draws_full(id) {
             true => !self.uploading(),
-            false => copy.is_some_and(|copy| copy.loaded && !copy.preview),
+            false => copy.is_some_and(|copy| copy.loaded),
         };
         let details = frame.raster_look(id).is_none() || self.details.ready(frame.id);
         self.format.is_some() && texels && details
@@ -523,12 +526,13 @@ impl Globe {
     /// The face size of the copy that a frame reads a raster layer from
     /// when it has no detail map.
     fn copy_face(&self, id: RasterId) -> u32 {
+        if let Some(key) = self.source(id) {
+            return key.face_size;
+        }
         let map = self.layer(id).map(|layer| layer.display(&self.map));
-        let cap = map.map_or(1, |map| {
+        map.map_or(1, |map| {
             reduced_face_size(map.face_size() as u32, self.display_cap)
-        });
-        // A preview does not ask for detail maps.
-        self.source(id).map_or(cap, |key| key.face_size.max(cap))
+        })
     }
 
     /// New tiles of detail maps that the project file must give, for the
@@ -574,7 +578,8 @@ impl Globe {
         let mut rasters = frame.rasters().filter(|(id, _)| self.copied(*id));
         let copies = rasters.all(|(id, _)| {
             let copy = self.layer(id).and_then(|layer| layer.copy.as_ref());
-            self.draws_full(id) || copy.is_some_and(|copy| copy.loaded && !copy.preview)
+            let drawn = self.draws_full(id) || copy.is_some_and(|copy| copy.loaded);
+            drawn && !self.loading_raster(id)
         });
         let mut images = frame.images().filter(|id| self.image_visible(*id));
         let images = images.all(|id| self.image_source(id).is_some());

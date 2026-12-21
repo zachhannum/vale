@@ -229,16 +229,12 @@ impl Globe {
             let Some(copy) = &mut layer.copy else {
                 continue;
             };
-            // A preview goes in one frame, with no budget.
-            if copy.preview && !copy.loaded {
-                copy.uploads
-                    .send(map, copy.key, &self.link, usize::MAX, true);
-            } else {
-                let sent = copy.uploads.send(map, copy.key, &self.link, room, first);
-                room = room.saturating_sub(sent);
-                first &= sent == 0;
-            }
-            copy.loaded |= copy.uploads.is_empty();
+            let sent = copy.uploads.send(map, copy.key, &self.link, room, first);
+            room = room.saturating_sub(sent);
+            first &= sent == 0;
+            // The copy of a layer that loads shows its texels as they come.
+            // The first send gives the GPU the base level.
+            copy.loaded |= copy.uploads.is_empty() || layer.loading;
             if copy.loaded {
                 layer.old_copy = None;
             }

@@ -7,8 +7,8 @@ use vale_globe::gpu::{Changes, MapKey, Uploads};
 use vale_store::RasterId;
 use vale_terrain::{ChannelMap, FACES, Heightmap, Pyramid, TexelRect, reduced_face_size};
 
-use super::DISPLAY_CAP;
 use super::rivers::Rivers;
+use super::{DISPLAY_CAP, LoadBlock};
 
 /// The reduced copy of a raster layer on the GPU. The globe draws it.
 pub(super) struct DisplayCopy {
@@ -18,9 +18,6 @@ pub(super) struct DisplayCopy {
     /// The copy got each texel one time. The globe does not draw a copy
     /// before that.
     pub(super) loaded: bool,
-    /// The first copy of a layer with a face of `PREVIEW_FACE`. It goes to
-    /// the GPU in one frame, and a copy of the cap takes its place.
-    pub(super) preview: bool,
 }
 
 impl DisplayCopy {
@@ -98,6 +95,9 @@ pub(super) struct Layer {
     pub(super) rivers: Option<LayerRivers>,
     /// The number of the texels, from `detail::next_edits`.
     pub(super) edits: u64,
+    /// The heightmap gets its tiles from the file in blocks, and holds
+    /// the base level where no block came yet.
+    pub(super) loading: bool,
 }
 
 /// The number of texels of a heightmap along one side of a texel of its
@@ -201,6 +201,7 @@ impl Layer {
             old_copy: None,
             rivers: None,
             edits: detail::next_edits(),
+            loading: false,
         }
     }
 
@@ -304,5 +305,34 @@ impl Layer {
             rects: vec![(face, rect)],
         };
         Layer::display_changed(&mut self.copy, &mut self.rivers, reduced, &changes, budget);
+    }
+
+    /// Puts one block from the file into the heightmap of a layer that
+    /// loads. A tile goes into the whole heightmap, and a rectangle goes
+    /// into the reduced heightmap. Neither is marked for a save.
+    pub(super) fn load_block(&mut self, block: &LoadBlock, budget: usize) {
+        match (block, &mut self.full, &mut self.reduced) {
+            (
+                LoadBlock::Tile {
+                    face,
+                    column,
+                    row,
+                    pixels,
+                },
+                Some(full),
+                None,
+            ) => {
+                full.load_tile(*face, *column, *row, pixels);
+            }
+            (LoadBlock::Rect { face, rect, data }, None, Some(reduced)) => {
+                reduced.store_rect(*face, *rect, data);
+                let changes = Changes {
+                    reset: false,
+                    rects: vec![(*face, *rect)],
+                };
+                Layer::display_changed(&mut self.copy, &mut self.rivers, reduced, &changes, budget);
+            }
+            _ => {}
+        }
     }
 }

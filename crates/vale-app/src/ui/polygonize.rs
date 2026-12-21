@@ -569,6 +569,10 @@ impl AppState {
     /// True if "Polygonize" can run on its input.
     pub fn can_polygonize(&mut self) -> bool {
         let idle = self.polygonize.job.is_none() && !self.globe.busy();
+        let loading = self
+            .polygonize_input()
+            .is_some_and(|id| self.globe.loading_raster(id));
+        let idle = idle && !loading;
         let named = self.collection_choice_is_valid(self.polygonize.collection.as_ref());
         idle && named && self.polygonize_bands().is_some()
     }

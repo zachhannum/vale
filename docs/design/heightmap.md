@@ -14,7 +14,9 @@ A raster layer is a 16-bit greyscale cube map with equal-angle spacing, so a pix
 
 The Raster record stores the face size, the pixels along the edge of a face. The choices are 1,024, 2,048, 4,096, and 8,192. The default is 8,192 for a height layer, so a regional map uses the same layer as the world map, and 2,048 for others. The form offers only the sizes that the device holds. A change of the face size later resamples the painted tiles in one undo step.
 
-Only the active layer in the globe workspace holds all its tiles at full size. Other layers show a smaller copy, and load full tiles only for the visible part of the world. When a world opens, each layer shows a copy of 512 texels on a face until its smaller copy is on the GPU. If the device cannot hold a layer, the app does not show it and names it, and the file keeps its data.
+Only the active layer in the globe workspace holds all its tiles at full size. Other layers show a smaller copy, and load full tiles only for the visible part of the world. If the device cannot hold a layer, the app does not show it and names it, and the file keeps its data.
+
+A world opens in the editor before its raster layers have their tiles. A thread reads the tiles from the file, and each layer fills in on the globe while the thread reads it. The faces in the middle of the last view come first. A card at the bottom of the canvas shows "Loading layers…" with the part that is loaded. Until a layer is loaded, the brush, the elevation range, Polygonize, and the values of the layer wait. Its rivers start when its last tile is in. Undo and redo wait for each layer. A save writes no tile of a layer that loads.
 
 ### New raster layer
 

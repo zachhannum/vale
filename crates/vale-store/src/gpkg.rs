@@ -286,12 +286,21 @@ fn read_blobs(
     let mut read = std::time::Duration::ZERO;
     let mut started = std::time::Instant::now();
     let per_side = (raster.face_size as usize).div_ceil(TILE_SIZE) as u32;
-    let mut rows = conn.prepare(
-        "SELECT level, face, tile_column, tile_row, data FROM vale_raster_tile
-         WHERE raster_id = ?1 AND (?2 IS NULL OR (level = 0 AND face = ?2
-           AND tile_row >= ?3 AND tile_row < ?4 AND tile_column >= ?5 AND tile_column < ?6))
-         ORDER BY level, face, tile_row, tile_column",
-    )?;
+    // Each case has its own query, so that the search uses the key.
+    let mut rows = conn.prepare(match rect {
+        None => {
+            "SELECT level, face, tile_column, tile_row, data FROM vale_raster_tile
+             WHERE raster_id = ?1 AND ?2 IS NULL AND ?3 IS NULL AND ?4 IS NULL
+               AND ?5 IS NULL AND ?6 IS NULL
+             ORDER BY level, face, tile_row, tile_column"
+        }
+        Some(_) => {
+            "SELECT level, face, tile_column, tile_row, data FROM vale_raster_tile
+             WHERE raster_id = ?1 AND level = 0 AND face = ?2
+               AND tile_row >= ?3 AND tile_row < ?4 AND tile_column >= ?5 AND tile_column < ?6
+             ORDER BY level, face, tile_row, tile_column"
+        }
+    })?;
     let n = |v: usize| Some(v as i64);
     let (face, r0, r1, c0, c1) = rect.map_or((None, None, None, None, None), |r| {
         (

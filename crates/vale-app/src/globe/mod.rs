@@ -127,8 +127,25 @@ pub fn start_level(range: Elevation) -> u16 {
 pub const DISPLAY_CAP: u32 = 2048;
 /// The smallest of the largest face sizes of a reduced copy.
 const DISPLAY_CAP_MIN: u32 = 512;
-/// The face size of the first copy of a layer that shows.
-const PREVIEW_FACE: u32 = DISPLAY_CAP_MIN;
+/// A part of the heightmap of a raster layer that comes from the project
+/// file while the world opens.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoadBlock {
+    /// One tile of a whole heightmap with a face of `DISPLAY_CAP` or less.
+    Tile {
+        face: usize,
+        column: usize,
+        row: usize,
+        pixels: Vec<u16>,
+    },
+    /// A rectangle of the reduced heightmap of a larger layer.
+    Rect {
+        face: usize,
+        rect: TexelRect,
+        data: Vec<u16>,
+    },
+}
+
 /// The memory of the GPU for the reduced copies of all raster layers, in
 /// bytes.
 pub const DISPLAY_BUDGET: u64 = 256 << 20;

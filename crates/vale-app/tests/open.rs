@@ -3,12 +3,15 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use eframe::egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use vale_app::document::Document;
 use vale_app::headless;
 use vale_app::session::Session;
-use vale_app::ui::{Action, AppState, RasterSpec};
+use vale_app::ui::{Action, AppState, Layout, RasterSpec, Screen, draw, panels};
 use vale_store::{RasterId, TILE_SIZE};
-use vale_terrain::{FACES, Heightmap, TexelRect};
+use vale_terrain::{Elevation, FACES, Heightmap, RangeMode, TexelRect};
 
 /// Texels along one side of a face of the height layer.
 const FACE: usize = 8192;
@@ -55,30 +58,56 @@ fn large_world() -> PathBuf {
     path
 }
 
+/// Texels along one side of a face of the small layer of `small_world`.
+const SMALL_FACE: usize = 1024;
+
 /// A project file at `path` with a height layer of `FACE` texels on a face
-/// and ground on parts of two faces. Returns the layer and its heightmap.
-fn small_world(path: &Path) -> (RasterId, Heightmap) {
+/// with rivers, and a height layer of `SMALL_FACE` texels on a face. Each
+/// has ground on parts of two faces. Returns each layer and its heightmap.
+fn small_world(path: &Path) -> Vec<(RasterId, Heightmap)> {
     let mut state = AppState::new(Document::empty()).unwrap();
     state.headless = true;
     state.session = Some(Session::open(path, &mut state.doc).unwrap());
-    let id = state
-        .add_raster(RasterSpec::height("Height", FACE))
-        .unwrap();
-    let map = state.globe.raster_map_mut(id).expect("the brush layer");
-    for (face, x0, y0) in [(1, 300, 2000), (4, 7000, 5)] {
-        let rect = TexelRect {
-            x0,
-            y0,
-            x1: x0 + 900,
-            y1: y0 + 700,
-        };
-        let texels =
-            (0..900 * 700).map(|i| world_level(map.texel_dir(face, x0 + i % 900, y0 + i / 900)));
-        map.store_rect(face, rect, &texels.collect::<Vec<u16>>());
+    let mut layers = Vec::new();
+    for (name, face_size) in [("Height", FACE), ("Small", SMALL_FACE)] {
+        let id = state
+            .add_raster(RasterSpec::height(name, face_size))
+            .unwrap();
+        state.set_raster_rivers(id, true);
+        let map = state.globe.raster_map_mut(id).expect("the brush layer");
+        let side = face_size / 10;
+        for (face, x0, y0) in [
+            (1, face_size / 30, face_size / 4),
+            (4, face_size * 6 / 7, 5),
+        ] {
+            let rect = TexelRect {
+                x0,
+                y0,
+                x1: x0 + side,
+                y1: y0 + side,
+            };
+            let texel = |i: usize| world_level(map.texel_dir(face, x0 + i % side, y0 + i / side));
+            map.store_rect(
+                face,
+                rect,
+                &(0..side * side).map(texel).collect::<Vec<u16>>(),
+            );
+        }
+        layers.push((id, map.snapshot()));
     }
-    let whole = map.snapshot();
     state.save_waiting().unwrap();
-    (id, whole)
+    layers
+}
+
+/// The texels of the picture of each layer of `small_world` in `state`
+/// are the texels of its heightmap, or of its reduced heightmap.
+fn assert_same_heights(state: &AppState, layers: &[(RasterId, Heightmap)]) {
+    for (id, whole) in layers {
+        let size = whole.face_size().min(2048);
+        let shown = state.globe.display_map(*id).unwrap();
+        assert_eq!(shown.face_size(), size);
+        assert!(reduced_texels(shown, size) == reduced_texels(whole, size));
+    }
 }
 
 /// The key and the blob of each tile of a project file.
@@ -122,49 +151,134 @@ fn reduced_texels(map: &Heightmap, size: usize) -> Vec<u16> {
 fn a_world_opens_with_the_same_heights_and_the_same_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("project.gpkg");
-    let (id, whole) = small_world(&path);
+    let layers = small_world(&path);
     let tiles = tile_rows(&path);
     assert!(tiles.len() > 20, "{}", tiles.len());
 
     let mut state = AppState::new(Document::empty()).unwrap();
     state.headless = true;
     state.run_action(Action::OpenWorld(path.clone()));
-    let reduced = state.globe.display_map(id).unwrap();
-    assert_eq!(reduced.face_size(), 2048);
-    assert!(reduced_texels(reduced, 2048) == reduced_texels(&whole, 2048));
+    assert!(!state.globe.streaming());
+    assert_same_heights(&state, &layers);
     state.save_waiting().unwrap();
     drop(state);
     assert!(tile_rows(&path) == tiles);
 }
 
-/// The globe draws a copy of 512 texels on a face, and then the copy of
-/// 2,048 texels takes its place.
+/// Runs the open of a world with a window until its layers are loaded.
+fn load(state: &mut AppState) {
+    let started = Instant::now();
+    while state.poll_open() || state.pump_stream(false) {
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(started.elapsed().as_secs() < 60, "the world did not load");
+    }
+}
+
 #[test]
-#[ignore = "gpu"]
-fn a_world_shows_at_a_reduced_size_before_its_full_size() {
+fn a_thread_streams_the_layers_with_the_same_heights() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("project.gpkg");
-    let (id, _) = small_world(&path);
+    let layers = small_world(&path);
+    let tiles = tile_rows(&path);
     let mut state = AppState::new(Document::empty()).unwrap();
     state.headless = false;
+    state.run_action(Action::OpenWorld(path.clone()));
+    assert!(state.session.is_none());
+    load(&mut state);
+    assert!(state.session.is_some());
+    assert!(!state.globe.streaming());
+    assert_same_heights(&state, &layers);
+    assert!(state.open_times.as_ref().unwrap().loaded.is_some());
+    state.save_waiting().unwrap();
+    drop(state);
+    assert!(tile_rows(&path) == tiles);
+}
+
+#[test]
+fn the_editor_shows_while_the_layers_load_in_both_layouts() {
+    for layout in [Layout::Pad, Layout::Desktop] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.gpkg");
+        let layers = small_world(&path);
+        let tiles = tile_rows(&path);
+        let mut state = AppState::new(Document::empty()).unwrap();
+        state.set_layout(layout);
+        state.headless = false;
+        state.stream_paused = true;
+        let mut h = Harness::builder()
+            .with_size(vec2(1194.0, 834.0))
+            .with_pixels_per_point(1.0)
+            .build_ui_state(|ui, state: &mut AppState| draw(ui, state), state);
+        h.run_steps(2);
+        h.state_mut().run_action(Action::OpenWorld(path.clone()));
+        let started = Instant::now();
+        while h.state().session.is_none() {
+            h.step();
+            std::thread::sleep(Duration::from_millis(1));
+            assert!(started.elapsed().as_secs() < 60, "the world did not open");
+        }
+        h.run_steps(2);
+        assert_eq!(h.state().screen, Screen::Editor);
+        h.get_by_label(panels::LOADING_LAYERS);
+        let (id, _) = layers[0];
+        let state = h.state_mut();
+        assert!(state.globe.loading_raster(id));
+        assert!(state.globe.value_map(id).is_none());
+        assert!(!state.can_undo());
+        let range = Elevation::new(-3000.0, 3000.0).unwrap();
+        let refused = state.set_raster_range(id, range, RangeMode::Stretch);
+        assert_eq!(refused, Err("The layer is loading.".to_string()));
+        // A save during the load writes no tile.
+        assert!(state.save_now());
+        assert!(tile_rows(&path) == tiles);
+
+        h.state_mut().stream_paused = false;
+        let started = Instant::now();
+        while h.state().globe.streaming() {
+            h.step();
+            assert!(started.elapsed().as_secs() < 60, "the layers did not load");
+        }
+        h.run_steps(2);
+        assert!(h.query_by_label(panels::LOADING_LAYERS).is_none());
+        assert_same_heights(h.state(), &layers);
+    }
+}
+
+/// The editor shows the globe before the layers have their tiles, and the
+/// rivers wait for the end of the load.
+#[test]
+#[ignore = "gpu"]
+fn a_world_shows_before_its_layers_are_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let layers = small_world(&path);
+    let state = AppState::new(Document::empty()).unwrap();
     let setup = egui_kittest::wgpu::default_wgpu_setup();
     let mut h = headless::ui_harness(state, (800.0, 600.0), 1.0, setup);
+    // The app reads the file on a thread, and its rivers come from a worker.
+    h.state_mut().headless = false;
+    h.state_mut().stream_paused = true;
     h.state_mut().globe.set_rivers_sync(false);
     h.run_steps(2);
     h.state_mut().run_action(Action::OpenWorld(path));
     let started = Instant::now();
-    while !h.state().globe.shown() || h.state().session.is_none() {
+    while h.state().session.is_none() {
         h.step();
-        assert!(started.elapsed().as_secs() < 60, "the world did not show");
+        assert!(started.elapsed().as_secs() < 60, "the world did not open");
     }
-    assert_eq!(h.state().globe.display_face_size(id), Some(512));
-    assert!(h.state().globe.loading());
-    while h.state().globe.loading() {
+    h.run_steps(3);
+    let globe = &h.state().globe;
+    assert!(globe.shown() && globe.streaming() && globe.loading());
+    assert!(!globe.has_layer_rivers(layers[0].0));
+
+    h.state_mut().stream_paused = false;
+    while h.state().globe.loading() || h.state().globe.rivers_pending() {
         h.step();
-        assert!(h.state().globe.shown());
-        assert!(started.elapsed().as_secs() < 60, "the copy did not load");
+        assert!(started.elapsed().as_secs() < 60, "the layers did not load");
     }
-    assert_eq!(h.state().globe.display_face_size(id), Some(2048));
+    assert_eq!(h.state().globe.display_face_size(layers[0].0), Some(2048));
+    assert!(h.state().globe.has_layer_rivers(layers[0].0));
+    assert_same_heights(h.state(), &layers);
 }
 
 /// A setup of wgpu that prefers a GPU of the machine to a software
@@ -197,10 +311,11 @@ fn manual_open_times_of_a_large_world() {
     }
     let path = std::env::var_os("VALE_OPEN_PROJECT").map_or_else(large_world, PathBuf::from);
     for run in 0..3 {
-        let mut state = AppState::new(Document::empty()).unwrap();
-        state.headless = false;
+        let state = AppState::new(Document::empty()).unwrap();
         let mut h = headless::ui_harness(state, (1440.0, 900.0), 1.0, hardware_setup());
-        // The app has no wait, and its rivers come from a worker.
+        // The app reads the file on a thread, and its rivers come from a
+        // worker.
+        h.state_mut().headless = false;
         h.state_mut().globe.set_rivers_sync(false);
         h.set_render_every_step(true);
         h.run_steps(3);

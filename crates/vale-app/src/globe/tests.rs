@@ -309,3 +309,40 @@ fn the_highlight_shows_the_traced_span() {
             .any(|r| matches!(r, Run::Traced(v) if v.len() > 1))
     );
 }
+
+#[test]
+fn a_layer_that_loads_takes_blocks_until_its_map_is_replaced() {
+    let id = RasterId(3);
+    let mut globe = Globe::with_face_size(64);
+    let reduced = || Heightmap::new(2048, 1000);
+    assert!(globe.add_reduced(id, reduced(), 8192, true));
+    globe.set_loading(id);
+    assert!(globe.streaming() && globe.loading_raster(id));
+    assert!(globe.value_map(id).is_none());
+    let rect = TexelRect {
+        x0: 0,
+        y0: 0,
+        x1: 64,
+        y1: 64,
+    };
+    let block = |face, level| LoadBlock::Rect {
+        face,
+        rect,
+        data: vec![level; 64 * 64],
+    };
+    assert!(globe.load_block(id, &block(2, 5000)));
+    assert_eq!(globe.display_map(id).unwrap().get(2, 10, 10), 5000);
+    assert!(!globe.load_block(RasterId(4), &block(2, 5000)));
+
+    // The end of the load gives the map to the readers.
+    globe.end_loading(id);
+    assert!(!globe.streaming());
+    assert_eq!(globe.value_map(id).unwrap().get(2, 10, 10), 5000);
+
+    // A map that replaces the map of a layer that loads takes no block.
+    globe.set_loading(id);
+    globe.set_reduced(id, reduced());
+    assert!(!globe.loading_raster(id));
+    assert!(!globe.load_block(id, &block(3, 7000)));
+    assert_eq!(globe.display_map(id).unwrap().get(3, 10, 10), 1000);
+}

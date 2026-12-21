@@ -3,10 +3,11 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-/// The time of each step of the open of a project file. The read, the
-/// decode, and the reduction of the tiles overlap on several threads, and
-/// each has the sum of its time on each thread. The last steps have the
-/// time from the start of the open.
+/// The time of each step of the open of a project file. The editor shows
+/// after the read of the project, and the tiles of the raster layers come
+/// after that. The read, the decode, and the reduction of the tiles overlap
+/// on several threads, and each has the sum of its time on each thread.
+/// The last steps have the time from the start of the open.
 #[derive(Clone, Debug)]
 pub struct OpenTimes {
     pub started: Instant,
@@ -21,14 +22,18 @@ pub struct OpenTimes {
     pub reduce: Duration,
     /// The time from the start to the end of the read of the tiles.
     pub tiles: Duration,
-    /// The time from the end of the thread to the frame that takes its
-    /// result.
+    /// The time on the UI thread that puts the tiles into the layers.
+    pub apply: Duration,
+    /// The time from the end of the read of the project to the frame that
+    /// takes it.
     pub wait: Duration,
     /// The setup of the globe on the UI thread.
     pub globe: Duration,
-    /// Each visible raster layer shows on the globe.
+    /// The editor shows the globe.
     pub shown: Option<Duration>,
-    /// Each picture of a raster layer is on the GPU at its full size.
+    /// Each raster layer has its tiles.
+    pub loaded: Option<Duration>,
+    /// Each picture of a raster layer is on the GPU.
     pub uploaded: Option<Duration>,
     /// The rivers of each layer are ready.
     pub rivers: Option<Duration>,
@@ -44,9 +49,11 @@ impl OpenTimes {
             decode: zero,
             reduce: zero,
             tiles: zero,
+            apply: zero,
             wait: zero,
             globe: zero,
             shown: None,
+            loaded: None,
             uploaded: None,
             rivers: None,
         }
@@ -54,7 +61,8 @@ impl OpenTimes {
 
     /// `true`: each step has its time.
     pub fn done(&self) -> bool {
-        self.shown.is_some() && self.uploaded.is_some() && self.rivers.is_some()
+        let last = [self.shown, self.loaded, self.uploaded, self.rivers];
+        last.iter().all(Option::is_some)
     }
 }
 
@@ -70,17 +78,19 @@ impl fmt::Display for OpenTimes {
         let since = |d: Option<Duration>| d.map_or("-".to_string(), |d| format!("{:.0}", ms(d)));
         write!(
             f,
-            "open times in ms: file {:.0}, tiles {:.0} (read {:.0}, decode {:.0}, \
-             reduce {:.0}), wait {:.0}, globe {:.0}; since the start: shown {}, \
+            "open times in ms: file {:.0}, wait {:.0}, globe {:.0}, tiles {:.0} (read {:.0}, \
+             decode {:.0}, reduce {:.0}, apply {:.0}); since the start: shown {}, loaded {}, \
              uploaded {}, rivers {}",
             ms(self.file),
+            ms(self.wait),
+            ms(self.globe),
             ms(self.tiles),
             ms(self.read),
             ms(self.decode),
             ms(self.reduce),
-            ms(self.wait),
-            ms(self.globe),
+            ms(self.apply),
             since(self.shown),
+            since(self.loaded),
             since(self.uploaded),
             since(self.rivers),
         )

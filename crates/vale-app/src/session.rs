@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use vale_store::{
     ImageId, Project, ProjectFile, Raster, RasterId, Restored, SaveStats, StepSelection,
-    StoreError, TileChanges, TileKey, TileReader,
+    StoreError, TileChanges, TileKey, TileReader, TileTimes,
 };
 use vale_terrain::{Bands, FACES, Heightmap, Stop, StopLine, reduced_face_size};
 
@@ -18,8 +18,7 @@ use crate::document::{Document, Tracked};
 use crate::files::Files;
 use crate::globe::detail::{self, DetailRequest};
 use crate::globe::view::GlobeView;
-use crate::globe::{DISPLAY_CAP, reduce_tile, thumbnail};
-use crate::open_times::OpenTimes;
+use crate::globe::{DISPLAY_CAP, LoadBlock, reduce_tile, thumbnail};
 use crate::raster_style::{
     self, load_image_styles, load_raster_styles, store_image_styles, store_raster_styles,
 };
@@ -196,6 +195,82 @@ pub struct Session {
     /// The selection that the last undo or redo put back. `None`: the step
     /// had no selection.
     pub restored_selection: Option<StepSelection>,
+}
+
+/// A message of `Session::stream_display_maps`.
+#[derive(Debug)]
+pub enum Streamed {
+    /// Blocks of a raster layer, from `rows` rows of tiles of one face.
+    Blocks {
+        id: RasterId,
+        blocks: Vec<LoadBlock>,
+        rows: usize,
+    },
+    /// The end of a raster layer. An error stops its load.
+    Loaded(RasterId, Result<(), StoreError>),
+    /// The end of the stream, with the time of the read of the tiles.
+    Done(TileTimes),
+}
+
+/// The number of tiles in one read of a stream, at most.
+const STREAM_TILES: usize = 256;
+
+/// Streams the blocks of one raster layer. Returns false if the stream
+/// stops.
+fn stream_raster(
+    reader: &TileReader,
+    raster: &Raster,
+    faces: [usize; FACES],
+    stop: &AtomicBool,
+    times: &mut TileTimes,
+    sink: &mut dyn FnMut(Streamed) -> bool,
+) -> Result<bool, StoreError> {
+    let face_size = raster.face_size as usize;
+    let tile = vale_store::TILE_SIZE;
+    let per_side = face_size.div_ceil(tile);
+    let rows = (STREAM_TILES / per_side).max(1);
+    let whole = raster.face_size <= DISPLAY_CAP;
+    let reduced = reduced_face_size(raster.face_size, DISPLAY_CAP) as usize;
+    let factor = face_size.div_ceil(reduced);
+    let base = raster.base;
+    let block = |key: TileKey, pixels: Vec<u16>| {
+        let (face, column, row) = (usize::from(key.face), key.column as usize, key.row as usize);
+        if whole {
+            return Some(LoadBlock::Tile {
+                face,
+                column,
+                row,
+                pixels,
+            });
+        }
+        let block = reduce_tile(Some(&pixels), base, tile, face_size, factor, column, row);
+        block.map(|(rect, data)| LoadBlock::Rect { face, rect, data })
+    };
+    for face in faces {
+        for row in (0..per_side).step_by(rows) {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(false);
+            }
+            let mut blocks = Vec::new();
+            let end = (row + rows).min(per_side);
+            let read = reader.map_rect(raster, face, 0..per_side, row..end, block, |_, b| {
+                blocks.extend(b);
+            })?;
+            add_times(times, read);
+            let (id, rows) = (raster.id, end - row);
+            if !sink(Streamed::Blocks { id, blocks, rows }) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn add_times(sum: &mut TileTimes, more: TileTimes) {
+    sum.read += more.read;
+    sum.decode += more.decode;
+    sum.work += more.work;
+    sum.total += more.total;
 }
 
 impl Session {
@@ -543,18 +618,9 @@ impl Session {
     /// whole heightmap of a layer with a face of `DISPLAY_CAP` or less, or
     /// else the reduced heightmap.
     pub fn load_display_maps(&self) -> Result<Vec<(RasterId, Heightmap)>, StoreError> {
-        self.load_display_maps_timed(&mut OpenTimes::new())
-    }
-
-    /// The heightmaps of `load_display_maps`. This adds the time of the
-    /// read, the decode, and the reduction to `times`.
-    pub fn load_display_maps_timed(
-        &self,
-        times: &mut OpenTimes,
-    ) -> Result<Vec<(RasterId, Heightmap)>, StoreError> {
         let rasters = self.saved.rasters().iter();
         rasters
-            .map(|raster| Ok((raster.id, self.display_map_timed(raster, times)?)))
+            .map(|raster| Ok((raster.id, self.load_display_map(raster)?)))
             .collect()
     }
 
@@ -562,14 +628,6 @@ impl Session {
     /// reduced heightmap comes from the tiles one by one, so the main memory
     /// does not hold the whole heightmap.
     pub fn load_display_map(&self, raster: &Raster) -> Result<Heightmap, StoreError> {
-        self.display_map_timed(raster, &mut OpenTimes::new())
-    }
-
-    fn display_map_timed(
-        &self,
-        raster: &Raster,
-        times: &mut OpenTimes,
-    ) -> Result<Heightmap, StoreError> {
         let face_size = raster.face_size as usize;
         if raster.face_size <= DISPLAY_CAP {
             return self.load_map(raster);
@@ -586,17 +644,78 @@ impl Session {
             let block = reduce_tile(Some(&pixels), base, tile, face_size, factor, column, row);
             block.filter(|_| usize::from(key.face) < FACES)
         };
-        let read = self.file().map_tiles(raster, reduce, |key, block| {
+        self.file().map_tiles(raster, reduce, |key, block| {
             if let Some((rect, data)) = block {
                 map.store_rect(usize::from(key.face), rect, &data);
             }
         })?;
-        times.read += read.read;
-        times.decode += read.decode;
-        times.reduce += read.work;
-        times.tiles += read.total;
         map.clear_changes();
         Ok(map)
+    }
+
+    /// The raster layers of the file as it is saved.
+    pub fn rasters(&self) -> Vec<Raster> {
+        self.saved.rasters().to_vec()
+    }
+
+    /// The heightmap of the picture of a raster layer with each texel at
+    /// the base level, as `load_display_map` makes it before its tiles.
+    pub fn empty_display_map(raster: &Raster) -> Result<Heightmap, StoreError> {
+        let whole = Session::empty_map(raster)?;
+        if raster.face_size <= DISPLAY_CAP {
+            return Ok(whole);
+        }
+        let reduced = reduced_face_size(raster.face_size, DISPLAY_CAP) as usize;
+        let mut map = Heightmap::new(reduced, whole.base());
+        map.bands = whole.bands;
+        Ok(map)
+    }
+
+    /// Reads the heightmaps of the pictures of raster layers from a
+    /// database with a connection of its own, as `load_display_maps` makes
+    /// them, and gives them to `sink` in blocks. The faces come in the
+    /// order of `faces`. Each read holds a few hundred tiles, so a save
+    /// waits for one read at most. The stream ends when `stop` is true or
+    /// `sink` returns false.
+    pub fn stream_display_maps(
+        database: &Path,
+        rasters: &[Raster],
+        faces: [usize; FACES],
+        stop: &AtomicBool,
+        sink: &mut dyn FnMut(Streamed) -> bool,
+    ) {
+        let mut times = TileTimes::default();
+        let reader = match TileReader::open(database) {
+            Ok(reader) => Some(reader),
+            Err(e) => {
+                let text = e.to_string();
+                for raster in rasters {
+                    let error = StoreError::Corrupt(text.clone());
+                    if !sink(Streamed::Loaded(raster.id, Err(error))) {
+                        return;
+                    }
+                }
+                None
+            }
+        };
+        for raster in rasters.iter().filter(|_| reader.is_some()) {
+            let reader = reader.as_ref().expect("an open reader");
+            let result = stream_raster(reader, raster, faces, stop, &mut times, sink);
+            match result {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(e) => {
+                    if !sink(Streamed::Loaded(raster.id, Err(e))) {
+                        return;
+                    }
+                    continue;
+                }
+            }
+            if !sink(Streamed::Loaded(raster.id, Ok(()))) {
+                return;
+            }
+        }
+        sink(Streamed::Done(times));
     }
 
     /// The heightmap of one raster layer of the file.
