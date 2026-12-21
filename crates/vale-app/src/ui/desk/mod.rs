@@ -137,6 +137,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     vale_shell::pad::widgets::set_backdrop(&ctx, state.globe.backdrop());
     native_menu::poll(&ctx, state);
     keys::handle(&ctx, state);
+    // A press anywhere takes the focus from the layer list. A click on a
+    // layer row gives it back.
+    if ctx.input(|i| i.pointer.any_pressed()) {
+        state.pad.cards.focus = false;
+    }
     state.pad.panels.clear();
     state.pad.flyouts.begin_frame();
     state.pad.add_button = None;
@@ -173,6 +178,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     view_control::popover(&ctx, state, &rects);
     menu::draw(&ctx, state, &rects);
     crate::ui::pad::height_fit::desk(&ctx, state, &rects);
+    menu::layer_menu(&ctx, state);
     sheets::draw(&ctx, state, &rects);
     docking::draw(&ctx, state, &rects);
     if let Some(rect) = canvas {

@@ -11,7 +11,7 @@ The canvas fills the window, and the rest of the UI floats above it:
 - The rail at the left edge of the canvas holds the tools.
 - The view control at the lower right holds Globe or Flat, View, zoom out, and zoom in. View opens the View popover of the iPad.
 
-A click with Command or Ctrl selects a layer row, as a swipe to the right does on the iPad.
+A click with Command or Ctrl selects a layer row, as a swipe to the right does on the iPad. A right-click on a layer row opens a menu with "Rename layer" and "Delete layer", in place of the swipe to the left. A click on a layer row gives the focus to the layer list, and a click in another place takes it away. While the list has the focus, Delete or Backspace deletes the selected rows, or the selected layer if no row is selected. Each delete is one undo step.
 
 The rail works as the tool column of the iPad. From the top, it holds the tool cells, a divider, the control cells of the active tool, the pinned sliders, a divider, undo, and redo. Undo and redo are on the rail because a pen user often has no keyboard. You can drag the rail to another edge of the canvas.
 

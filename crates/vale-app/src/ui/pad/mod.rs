@@ -4450,7 +4450,7 @@ fn image_note(ui: &mut egui::Ui, state: &mut AppState, layer: Option<ImageId>) {
 }
 
 /// The ID of the layer of a panel.
-fn layer_id(state: &AppState, layer: LayerRef) -> Option<LayerId> {
+pub(in crate::ui) fn layer_id(state: &AppState, layer: LayerRef) -> Option<LayerId> {
     let project = &state.doc.project;
     match layer {
         LayerRef::Vector(id) => Some(id),
@@ -4480,6 +4480,10 @@ fn layer_list(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) 
 
 /// The name of the header button that deletes the selected layers.
 pub const DELETE_LAYERS: &str = "Delete layers";
+
+/// The items of the menu of a layer row on the desktop.
+pub const RENAME_LAYER: &str = "Rename layer";
+pub use crate::ui::panels::DELETE_LAYER;
 
 /// Does the action of a header button of the selected layers. "Select
 /// all" selects each row that takes touch, in each card.

@@ -14,7 +14,8 @@ use super::Platform;
 use super::command::{Command, Item, Menu};
 use super::geometry::{MARGIN, Rects, SURFACE_RADIUS};
 use crate::session::{WorldFile, worlds_of};
-use crate::ui::{Action, AppState};
+use crate::ui::pad::{DELETE_LAYER, RENAME_LAYER};
+use crate::ui::{Action, AppState, Workspace};
 
 /// The state of the menus.
 #[derive(Default)]
@@ -105,6 +106,53 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
             rects.title_bar.bottom() + MARGIN,
         );
         show(ctx, state, origin);
+    }
+}
+
+/// The width of the menu of a layer row.
+const LAYER_MENU_WIDTH: f32 = 180.0;
+
+/// Draws the menu of a layer row that a right-click opened, at the
+/// pointer. A press outside it, Escape, or a click on an item closes it.
+pub fn layer_menu(ctx: &egui::Context, state: &mut AppState) {
+    let Some(open) = state.pad.cards.menu else {
+        return;
+    };
+    let name = state.doc.project.layer(open.layer).map(|l| l.name.clone());
+    let Some(name) = name.filter(|_| state.workspace == Workspace::Globe) else {
+        state.pad.cards.menu = None;
+        return;
+    };
+    let size = vec2(LAYER_MENU_WIDTH, 2.0 * MENU_PAD + 2.0 * ITEM);
+    let screen = ctx.content_rect();
+    let min = open.at.min(screen.max - size - vec2(MARGIN, MARGIN));
+    let rect = Rect::from_min_size(min, size);
+    let outside = ctx.input(|i| {
+        i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p))
+    });
+    if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        state.pad.cards.menu = None;
+        return;
+    }
+    let mut controls = Controls::default();
+    let mut picked = None;
+    card(ctx, "desk-layer-menu", rect, open.at, |ui| {
+        for label in [RENAME_LAYER, DELETE_LAYER] {
+            if item(ui, &mut controls, label, label, true, false).clicked() {
+                picked = Some(label);
+            }
+        }
+    });
+    let Some(label) = picked else {
+        return;
+    };
+    state.pad.cards.menu = None;
+    let list = state.pad.cards.lists.entry(open.card).or_default();
+    list.clear_for_change();
+    if label == RENAME_LAYER {
+        list.rename = Some((open.layer, name));
+    } else {
+        state.remove_layer(open.layer);
     }
 }
 
