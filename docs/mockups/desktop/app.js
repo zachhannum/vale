@@ -99,6 +99,7 @@ function shell(o) {
     <div class="slab dock2" style="left:${M}px;top:${TB}px;bottom:${M}px;width:${LW}px">${o.left}</div>
     <div class="slab dock2" style="left:${1440 - M - RW}px;top:${TB}px;bottom:${M}px;width:${RW}px">${o.right}</div>
     ${o.bottom ? `<div class="slab dock2" style="left:${vis.x}px;width:${vis.w}px;bottom:${M}px;height:${o.bottomH}px">${o.bottom}</div>` : ""}`;
+  W.querySelectorAll(".slab .dh").forEach(closeButton);
   return vis;
 }
 const WORLD_TOOLS = ["hand", "|", "sculpt*", "|", "line", "polygon*", "point", "|", "select", "vertex", "split", "|", "measure"];
@@ -106,6 +107,11 @@ const VIEW = flat => `<span class="ib sm${flat ? "" : " on"}">${ic("globe")}</sp
 // The tab strip of the Layers panel, with the collections button and the add button at its right end.
 const LAYERS_STRIP = `<div class="dh"><span class="dt on">Layers</span><span class="grow"></span><span class="ib sm">${ic("coll")}</span><span class="ib sm">${ic("plus")}</span></div>`;
 const LAYERS_PANEL = (active, shown) => `${LAYERS_STRIP}<div style="padding:2px 0">${layerRows(active, shown)}</div>`;
+
+// The close button at the right end of the header of a panel. A back row has no tabs and no close button.
+function closeButton(dh) {
+  if (dh.querySelector(".dt") && !dh.querySelector(".x")) dh.insertAdjacentHTML("beforeend", `<span class="ib sm x">${ic("close")}</span>`);
+}
 
 // A row with a label and a value, in a group of a dock panel.
 const vrow = (label, val, menu) => `<div class="vrow"><span class="vl">${label}</span><span class="vv">${val}</span>${menu ? `<span class="t3">${ic("down", "sm")}</span>` : ""}</div>`;

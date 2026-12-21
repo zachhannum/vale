@@ -970,6 +970,8 @@ pub struct AppState {
     tools_saved: Option<String>,
     /// The text of the docks of the iPad layout in the projects folder.
     panels_saved: Option<String>,
+    /// The text of the desktop docks in the state folder.
+    desk_panels_saved: Option<String>,
     /// Cuts the polygons of a Subtract stroke of the Polygon brush while
     /// the pen is down.
     pub eraser: sweep::Eraser,
@@ -1130,6 +1132,7 @@ impl AppState {
             tools: Tools::default(),
             tools_saved: None,
             panels_saved: None,
+            desk_panels_saved: None,
             eraser: sweep::Eraser::default(),
             erasing: None,
         };
@@ -3237,6 +3240,11 @@ impl AppState {
             let _ = pad::panes::write(dir, &panels);
             self.panels_saved = Some(panels);
         }
+        let desk = self.desk.docks.text();
+        if self.desk_panels_saved.as_ref() != Some(&desk) {
+            let _ = desk::docks::write(dir, &desk);
+            self.desk_panels_saved = Some(desk);
+        }
     }
 
     /// The text of the settings of the tools.
@@ -3253,7 +3261,8 @@ impl AppState {
             || self.projects.state_dir().is_none()
             || (self.resume.as_ref() == Some(&self.resume_now())
                 && self.tools_saved.as_ref() == Some(&self.tools_now())
-                && self.panels_saved.as_ref() == Some(&self.pad.docks.text()))
+                && self.panels_saved.as_ref() == Some(&self.pad.docks.text())
+                && self.desk_panels_saved.as_ref() == Some(&self.desk.docks.text()))
         {
             return None;
         }
@@ -3282,6 +3291,10 @@ impl AppState {
         if let Some(text) = self.projects.state_dir().and_then(pad::panes::read) {
             self.pad.docks.load(&text);
             self.panels_saved = Some(self.pad.docks.text());
+        }
+        if let Some(text) = self.projects.state_dir().and_then(desk::docks::read) {
+            self.desk.docks.load(&text);
+            self.desk_panels_saved = Some(self.desk.docks.text());
         }
         let Some(resume) = self.projects.state_dir().and_then(Resume::read) else {
             return;

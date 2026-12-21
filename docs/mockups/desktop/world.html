@@ -26,22 +26,45 @@ function screen() {
   shell({ space: "world", tools: brushTools(), controls: AREA_CELL(1), pinned: brushPinned(), view: VIEW(0), canvas: globe, left: LAYERS_PANEL(), right: brushPanel() });
 }
 
-/* A drag of the Layers panel by its tab. Every drop target shows, and the one under the pointer is lit: a split below the Mountains panel. */
+/* The Layers panel itself, at its full size, follows the pointer at its tab. The arrow is the pointer. */
+function draggedLayers(x, y) {
+  W.querySelectorAll(".slab")[0].style.display = "none";
+  W.insertAdjacentHTML("beforeend", `<div class="slab dock2 dragged" style="left:${x - 30}px;top:${y - 17}px;width:${L.LW}px;height:${900 - L.TB - L.M}px">${LAYERS_PANEL()}</div>
+    <svg style="position:absolute;left:${x}px;top:${y}px;z-index:30" width="18" height="22" viewBox="0 0 18 22"><path d="M2 2l12 9-5.5 1.2L6 18z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>`);
+  W.querySelectorAll(".dragged .dh").forEach(closeButton);
+}
+
+/* A drag of the Layers panel by its tab. No target shows but the one under the pointer: an accent line at the top edge of
+   the Attributes panel, where Layers will dock between Mountains and Attributes. */
 function dockDrag() {
   screen();
-  const [left, right] = W.querySelectorAll(".slab");
-  left.style.display = "none";
-  const groups = right.querySelectorAll(".group");
-  groups[3].remove(); groups[2].remove();
-  right.querySelector(".dh").insertAdjacentHTML("beforeend", `<span class="tabslot">Tab</span>`);
-  right.querySelector(".grow").outerHTML = `<div class="split2"><div class="dh"><span class="dt on">${ic("layers", "sm")}&nbsp;Layers</span></div></div>`;
-  const rb = right.getBoundingClientRect();
+  const right = W.querySelectorAll(".slab")[1], foot = right.querySelector(".foot").getBoundingClientRect();
+  const y = foot.top - 4;
+  W.insertAdjacentHTML("beforeend", `<div class="dropline" style="left:${foot.left + 8}px;width:${foot.width - 16}px;top:${y - 1.5}px;height:3px"></div>`);
+  draggedLayers(foot.left + 30, y + 2);
+}
+
+/* A drag of the Layers panel over the header of the Mountains panel: an accent outline around the group, and a highlight of
+   its tab bar. Layers will join the group as a tab. */
+function dockTab() {
+  screen();
+  const right = W.querySelectorAll(".slab")[1], rb = right.getBoundingClientRect(), foot = right.querySelector(".foot").getBoundingClientRect();
+  W.insertAdjacentHTML("beforeend", `<div class="dropgroup" style="left:${rb.left + 4}px;top:${rb.top + 4}px;width:${rb.width - 8}px;height:${foot.top - rb.top - 8}px"><div class="bar"></div></div>`);
+  draggedLayers(rb.left + 60, rb.top + 26);
+}
+
+/* The Panels menu from the menu button. A tick marks an open panel. The pointer is on the inner edge of the left dock,
+   where a drag sets the width of the dock. */
+function panelsMenu() {
+  screen();
+  const left = W.querySelectorAll(".slab")[0].getBoundingClientRect();
+  const mi = (n, on, k = "") => `<div class="mi${on === 2 ? " on" : ""}"><span style="width:18px;display:inline-flex">${on ? ic("check", "sm") : ""}</span>${n}${k ? `<span class="k">${k}</span>` : ""}</div>`;
+  const names = ["World", "Edit", "View", "Tools", "Panels"];
   W.insertAdjacentHTML("beforeend", `
-    <div class="zone2" style="left:6px;top:46px;bottom:6px;width:40px">${ic("panelL")}</div>
-    <div class="zone2" style="left:60px;right:${1440 - rb.left + 12}px;bottom:6px;height:40px">${ic("panelB")}</div>
-    <div class="zone2 float" style="left:520px;top:520px;width:300px;height:180px">Float</div>
-    <div class="glass ghost flex" style="left:${rb.left + 40}px;top:640px;height:30px;padding:0 12px 0 10px;gap:7px">${ic("layers", "sm")}<b style="font-weight:600">Layers</b></div>
-    <svg style="position:absolute;left:${rb.left + 28}px;top:620px;z-index:30" width="18" height="22" viewBox="0 0 18 22"><path d="M2 2l12 9-5.5 1.2L6 18z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>`);
+    <div class="glass card menu2" style="left:6px;top:46px;width:160px">${names.map(n => `<div class="mi${n === "Panels" ? " on" : ""}">${n}</div>`).join("")}</div>
+    <div class="glass card menu2" style="left:172px;top:${46 + 4 * 28}px;width:220px">${mi("Layers", 1)}${mi("Toolbox", 0)}${mi("Tool", 1)}${mi("Attributes", 2)}${mi("Snap", 0)}${mi("Table", 0)}<div class="ms"></div>${mi("Reset panels", 0)}</div>
+    <div class="redge" style="left:${left.right - 1.5}px;top:${left.top + 20}px;height:${left.height - 40}px"></div>
+    <svg style="position:absolute;left:${left.right - 11}px;top:520px;z-index:30" width="22" height="14" viewBox="0 0 22 14"><path d="M1 7l5-5v3h10V2l5 5-5 5V9H6v3z" fill="#fff" stroke="#000" stroke-width="1" stroke-linejoin="round"/></svg>`);
 }
 
 /* The list of the brush modes, open from the brush cell of the rail, at its right. Recent modes come first. */
@@ -91,5 +114,5 @@ function layerPage() {
       <div class="dh"><span class="dt on">Attributes</span><span class="grow"></span><span class="ib sm">${ic("text")}</span></div><div class="t3" style="padding:8px 14px">Select a feature to see its attributes.</div>`,
   });
 }
-document.fonts.load("italic 15px InstSerif").then(() => document.fonts.load("600 12px Inst")).then(() => ({ "#dock": dockDrag, "#modes": modes, "#select": selectScreen, "#layer": layerPage }[location.hash] || screen)());
+document.fonts.load("italic 15px InstSerif").then(() => document.fonts.load("600 12px Inst")).then(() => ({ "#dock": dockDrag, "#docktab": dockTab, "#panels": panelsMenu, "#modes": modes, "#select": selectScreen, "#layer": layerPage }[location.hash] || screen)());
 </script></body></html>

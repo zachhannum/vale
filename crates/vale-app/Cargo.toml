@@ -51,10 +51,12 @@ winit = { version = "0.30.13", default-features = false, features = ["android-ga
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
+    "NSAccessibility",
     "NSResponder",
     "NSToolbar",
     "NSView",
     "NSWindow",
+    "NSWorkspace",
 ] }
 muda = { version = "0.17", default-features = false }
 
