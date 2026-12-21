@@ -1273,7 +1273,7 @@ fn chain_brushes(line: &IslandLine, part: usize) -> Vec<ErodeBrush> {
 fn chain_shaping(
     line: &IslandLine,
     part: usize,
-) -> Option<(Shaping, impl Fn(V3) -> Option<(bool, f64)> + Sync)> {
+) -> Option<(Shaping, impl Fn(V3) -> CellPlace + Sync)> {
     let own = line.groups().get(part).map_or((0.0, 0.0), |g| g.own);
     let chain = line.chain.clone()?;
     let plan = line.plan_all();
@@ -1291,6 +1291,10 @@ fn chain_shaping(
     };
     Some((shaping, place))
 }
+
+/// Whether a cell is the brush's to change and the hardness of its rock,
+/// or `None` for a cell that is not.
+type CellPlace = Option<(bool, f64)>;
 
 /// The settings of `erode_and_shape`.
 pub(crate) struct Shaping {
