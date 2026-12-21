@@ -1997,11 +1997,20 @@ fn log_failure(cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>) {
                 log::error!("metal: command buffer {label:?} failed with no error");
                 return;
             };
+            // SAFETY: both methods take no arguments and return a
+            // `CFTimeInterval`, which is an `f64`.
+            let ran: f64 = unsafe {
+                let end: f64 = objc2::msg_send![cmd_buf, GPUEndTime];
+                let start: f64 = objc2::msg_send![cmd_buf, GPUStartTime];
+                end - start
+            };
             let mut text = format!(
-                "metal: command buffer {label:?} failed: {} (domain {}, code {})",
+                "metal: command buffer {label:?} failed: {} (domain {}, code {}); \
+                 GPU ran {:.3} s",
                 error.localizedDescription(),
                 error.domain(),
-                error.code()
+                error.code(),
+                ran
             );
             // SAFETY: the key is a static string of Metal.
             let key = unsafe { objc2_metal::MTLCommandBufferEncoderInfoErrorKey };
@@ -2021,7 +2030,12 @@ fn log_failure(cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>) {
                     objc2_metal::MTLCommandEncoderErrorState::Faulted => "faulted",
                     _ => "unknown",
                 };
-                text.push_str(&format!("; encoder {:?} {state}", info.label().to_string()));
+                // The label can be NULL, though the binding says that it is not.
+                // SAFETY: `label` takes no arguments and returns a string or NULL.
+                let label: Option<Retained<NSString>> =
+                    unsafe { objc2::msg_send![info, label] };
+                let label = label.map_or(String::new(), |l| l.to_string());
+                text.push_str(&format!("; encoder {label:?} {state}"));
             }
             log::error!("{text}");
         },

@@ -9,5 +9,5 @@ The change writes the error of each Metal command buffer that fails to the `log`
 To upgrade wgpu, apply these changes to the new version of `wgpu-hal`:
 
 1. In `src/metal/command.rs`, `begin_encoding` makes the command buffer from an `MTLCommandBufferDescriptor` with the error option `EncoderExecutionStatus`, and it keeps the setting of retained references.
-2. `begin_encoding` calls the new function `log_failure` on the command buffer. `log_failure` adds a completed handler. If the status of the command buffer is `Error`, the handler writes one line at the level `error`: the label of the command buffer, the description, the domain, and the code of the error, and the label and the error state of each encoder.
+2. `begin_encoding` calls the new function `log_failure` on the command buffer. `log_failure` adds a completed handler. If the status of the command buffer is `Error`, the handler writes one line at the level `error`: the label of the command buffer, the description, the domain, and the code of the error, the time that the GPU ran the command buffer, and the label and the error state of each encoder. The handler reads the label of an encoder as a string or NULL.
 3. In `Cargo.toml`, `objc2-foundation` also has the features `NSArray`, `NSDictionary`, and `NSEnumerator`.

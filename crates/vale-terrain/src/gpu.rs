@@ -1573,7 +1573,7 @@ impl GpuHeightmap {
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
             if copy_last {
-                self.draw("stamp", enc, state, i, rect, [offset, 0, 0]);
+                self.draw("stamp", None, enc, state, i, rect, [offset, 0, 0]);
             } else {
                 self.pass("stamp", queue, enc, state, face, rect, [offset, 0, 0]);
             }
@@ -1600,8 +1600,25 @@ impl GpuHeightmap {
         rect: TexelRect,
         offsets: [u32; 3],
     ) {
+        self.labeled_pass(name, None, queue, enc, state, face, rect, offsets);
+    }
+
+    /// Adds one pass as `pass` does, with `label` as the label of the render
+    /// pass in place of `name`.
+    #[allow(clippy::too_many_arguments)]
+    fn labeled_pass(
+        &self,
+        name: &'static str,
+        label: Option<&str>,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        state: &mut State,
+        face: usize,
+        rect: TexelRect,
+        offsets: [u32; 3],
+    ) {
         self.ensure(queue, state, face, rect);
-        self.draw(name, enc, state, 0, rect, offsets);
+        self.draw(name, label, enc, state, 0, rect, offsets);
         self.copy(enc, state, 0, face, rect);
     }
 
@@ -1679,10 +1696,13 @@ impl GpuHeightmap {
 
     /// Adds one pass to `enc` that draws a rectangle of one face to the
     /// render target `target`. `offsets` are the places of the uniforms of
-    /// the pass, of the ridge plan, and of the volcanoes.
+    /// the pass, of the ridge plan, and of the volcanoes. `label` is the
+    /// label of the render pass, or `name` if it is `None`.
+    #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
         name: &'static str,
+        label: Option<&str>,
         enc: &mut wgpu::CommandEncoder,
         state: &mut State,
         target: usize,
@@ -1693,7 +1713,7 @@ impl GpuHeightmap {
         let scratch = self.scratch(&mut state.scratch[target], rect);
         let time = vale_gpu_time::pass(&self.device, name);
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(name),
+            label: Some(label.unwrap_or(name)),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &scratch.view,
                 depth_slice: None,
@@ -2319,6 +2339,22 @@ impl GpuHeightmap {
         for &(face, rect) in &touched {
             self.keep_start(queue, enc, state, face, rect);
         }
+        // The label names the plan, so that a GPU error names the pass.
+        let bins = &plan.bins;
+        let widest = bins.starts.windows(2).map(|p| p[1] - p[0]).max();
+        let label = format!(
+            "seamounts v{} bins {}x{} at {},{} n{} widest {} moat {}x{} by {}",
+            plan.volcanoes.len(),
+            bins.w,
+            (bins.starts.len().max(1) - 1) / bins.w.max(1),
+            bins.x0,
+            bins.y0,
+            bins.numbers.len(),
+            widest.unwrap_or(0),
+            plan.moat.w,
+            plan.moat.h,
+            plan.moat.stride,
+        );
         for (slot, (face, rect)) in (first_slot..).zip(touched) {
             let offset = slot * self.slot_size;
             let uniforms = Uniforms {
@@ -2336,8 +2372,10 @@ impl GpuHeightmap {
                 u64::from(offset),
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
-            self.pass(
+            let label = format!("{label} face {face} rect {rect:?}");
+            self.labeled_pass(
                 "seamounts",
+                Some(&label),
                 queue,
                 enc,
                 state,
