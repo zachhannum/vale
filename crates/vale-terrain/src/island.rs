@@ -161,6 +161,17 @@ impl Island {
     /// Builds the island of an area. `map` holds the ground from before
     /// the stroke.
     pub fn new(area: IslandArea, map: &Heightmap) -> Island {
+        Island::new_until(area, map, &|| false).expect("the island does not stop")
+    }
+
+    /// Builds the island, as `new` does, and stops when `stop` returns
+    /// true. `stop` is called between the steps of the work. An island that
+    /// stops is `None`.
+    pub fn new_until(
+        area: IslandArea,
+        map: &Heightmap,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Island> {
         let area = IslandArea {
             height_m: area
                 .height_m
@@ -186,6 +197,9 @@ impl Island {
             }
             cell
         });
+        if stop() {
+            return None;
+        }
         let (nx, ny) = grid.size;
         let reach_cells = (HALF_REACH * r / grid.cell).round() as usize;
         let half = max_filter(&grid.signed, nx, ny, reach_cells);
@@ -234,9 +248,15 @@ impl Island {
             extent,
             elevation: map.elevation(),
         };
+        if stop() {
+            return None;
+        }
         island.fill = island.lake_fill();
+        if stop() {
+            return None;
+        }
         island.place_massifs();
-        island
+        Some(island)
     }
 
     /// The settings, inside their limits.
@@ -660,9 +680,23 @@ impl Heightmap {
         island: &Island,
         ground: Option<&Heightmap>,
     ) -> [Option<TexelRect>; FACES] {
+        self.island_until(island, ground, &|| false)
+            .expect("the island does not stop")
+    }
+
+    /// Lays an island, as `island` does, and stops when `stop` returns
+    /// true. An island that stops gives `None`, and it can leave a part of
+    /// its texels laid.
+    pub fn island_until(
+        &mut self,
+        island: &Island,
+        ground: Option<&Heightmap>,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<[Option<TexelRect>; FACES]> {
         let rects = [island.rects(self)];
-        self.lay_over(&rects, ground, |start, p| island.level_of(start, p))
-            .1
+        let level_of = |start, p| island.level_of(start, p);
+        self.lay_over_until(&rects, ground, level_of, stop)
+            .map(|(_, touched)| touched)
     }
 }
 

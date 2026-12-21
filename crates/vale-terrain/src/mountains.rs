@@ -618,6 +618,18 @@ impl Mountains {
     /// Near the change, the flood runs again, and the new rivers join the
     /// old ones.
     pub fn grow(area: MountainArea, map: &Heightmap, old: Option<&Mountains>) -> Mountains {
+        Mountains::grow_until(area, map, old, &|| false).expect("the mountains do not stop")
+    }
+
+    /// Grows the mountains, as `grow` does, and stops when `stop` returns
+    /// true. `stop` is called between the steps of the work. Mountains that
+    /// stop are `None`.
+    pub fn grow_until(
+        area: MountainArea,
+        map: &Heightmap,
+        old: Option<&Mountains>,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Mountains> {
         let area = MountainArea {
             height_m: area
                 .height_m
@@ -673,6 +685,9 @@ impl Mountains {
             signed[k] + wobble
         });
 
+        if stop() {
+            return None;
+        }
         // The half-width of the area near each point: the largest distance
         // to the foot within the full width, smoothed.
         let full_cells = (FULL_WIDTH * s / cell).round() as usize;
@@ -692,6 +707,9 @@ impl Mountains {
             let jv = (2.0 * unit(hash(h, 1, 0, 0)) - 1.0) * JITTER;
             (x0 + (i as f64 + ju) * cell, y0 + (j as f64 + jv) * cell)
         });
+        if stop() {
+            return None;
+        }
         let depth = depth_of(&foot, nx, ny, cell, s);
         // The low basins between the ranges: seeded outlets inside the foot,
         // each with a long pull along the edge.
@@ -840,6 +858,9 @@ impl Mountains {
                 }
             }
         }
+        if stop() {
+            return None;
+        }
         let weight: Vec<f64> = par::cells(n, |k| {
             let (x, y) = pos[k];
             if low_sink[k] {
@@ -932,6 +953,9 @@ impl Mountains {
         // with any part of the high zone that no inner basin reached.
         let mut done = vec![false; n];
         for stage in 0..2 {
+            if stop() {
+                return None;
+            }
             let mut heap = BinaryHeap::new();
             for k in 0..n {
                 let seed_here = if stage == 0 {
@@ -987,6 +1011,9 @@ impl Mountains {
                     }
                 }
             }
+        }
+        if stop() {
+            return None;
         }
         // The drainage areas, from the heads down: a node adds its area to
         // the node below it after all the nodes above it.
@@ -1138,6 +1165,9 @@ impl Mountains {
             };
         }
 
+        if stop() {
+            return None;
+        }
         // The beds, with each node moved toward the nodes above and below
         // it, so the beds bend smoothly.
         let mut main_up = vec![usize::MAX; n];
@@ -1294,6 +1324,9 @@ impl Mountains {
             area,
         };
 
+        if stop() {
+            return None;
+        }
         // The heights have a fixed scale, so that more paint does not
         // change the heights far from it. A range as wide as the Alps has
         // about the height of the setting, and a soft cap keeps a wider
@@ -1302,7 +1335,7 @@ impl Mountains {
         mountains.scale = BED_SCALE * h / CALIBRATION_M;
         mountains.hill *= (h / HILL_FULL_M).min(1.0);
         mountains.find_peaks();
-        mountains
+        Some(mountains)
     }
 
     /// Finds the highest relief near each place: the relief over the
@@ -1617,9 +1650,8 @@ impl Heightmap {
     /// Lays mountains on the ground from before the stroke, in the parts of
     /// `changes` only. Returns the number of texels that changed.
     pub fn mountain_changes(&mut self, mountains: &Mountains, changes: &MountainChanges) -> usize {
-        let mut changed = 0;
-        self.mountains_over(mountains, changes, None, &mut changed);
-        changed
+        self.mountains_over(mountains, changes, None, &|| false)
+            .map_or(0, |(changed, _)| changed)
     }
 
     /// Lays mountains on `ground`, in the parts of `changes` only. `ground`
@@ -1632,8 +1664,22 @@ impl Heightmap {
         changes: &MountainChanges,
         ground: &Heightmap,
     ) -> [Option<TexelRect>; FACES] {
-        let mut changed = 0;
-        self.mountains_over(mountains, changes, Some(ground), &mut changed)
+        self.mountain_changes_until(mountains, changes, ground, &|| false)
+            .expect("the mountains do not stop")
+    }
+
+    /// Lays mountains, as `mountain_changes_over` does, and stops when
+    /// `stop` returns true. Mountains that stop give `None`, and they can
+    /// leave a part of their texels laid.
+    pub fn mountain_changes_until(
+        &mut self,
+        mountains: &Mountains,
+        changes: &MountainChanges,
+        ground: &Heightmap,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<[Option<TexelRect>; FACES]> {
+        self.mountains_over(mountains, changes, Some(ground), stop)
+            .map(|(_, touched)| touched)
     }
 
     fn mountains_over(
@@ -1641,15 +1687,17 @@ impl Heightmap {
         mountains: &Mountains,
         changes: &MountainChanges,
         ground: Option<&Heightmap>,
-        changed: &mut usize,
-    ) -> [Option<TexelRect>; FACES] {
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<(usize, [Option<TexelRect>; FACES])> {
         let rects: Vec<_> = (changes.rects.iter())
             .map(|&r| mountains.rects_of(self, r))
             .collect();
-        let (count, touched) =
-            self.lay_over(&rects, ground, |start, p| mountains.level_of(start, p));
-        *changed += count;
-        touched
+        self.lay_over_until(
+            &rects,
+            ground,
+            |start, p| mountains.level_of(start, p),
+            stop,
+        )
     }
 }
 

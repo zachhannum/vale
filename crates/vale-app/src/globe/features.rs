@@ -181,7 +181,7 @@ impl Globe {
     /// that arrived to the GPU. When the worker is idle and the area
     /// changed, asks for the relief of the area, at most each `AREA_GAP`.
     /// After the pen goes up, asks for the last area when its band holds
-    /// each point. After a change of the settings, asks for a build of the
+    /// each point. It does not wait for a build that is out. After a change of the settings, asks for a build of the
     /// whole area.
     pub(super) fn mountains(&mut self, now: Instant) {
         let tag = self.tag();
@@ -201,7 +201,8 @@ impl Globe {
                 self.link.push(tag, Op::Upload { face, rect, data });
             }
         }
-        if !self.mountaineer.idle() {
+        let last_waits = active.ended && !mountains.last;
+        if !self.mountaineer.idle() && !last_waits {
             return;
         }
         let (km, seed) = (self.world_km, self.world_seed);

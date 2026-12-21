@@ -409,22 +409,29 @@ pub(crate) fn chamfer(inside: &[bool], nx: usize, ny: usize) -> Vec<f64> {
 /// The rows of texels that a thread lays at a time.
 const LAY_ROWS: usize = 8;
 
+/// True when the caller does not need the result of the work any more. It
+/// stays true.
+pub(crate) type Stop<'a> = &'a (dyn Fn() -> bool + Sync);
+
 impl Heightmap {
     /// Lays a brush over the texels of `rects`, in threads. `level_of`
     /// takes the level of a texel from before the stroke, or from `ground`
     /// if it is given, and the unit direction of the texel, and gives its
     /// new level. Returns the number of texels that changed and the
-    /// rectangle of each face that holds them.
-    pub(crate) fn lay_over(
+    /// rectangle of each face that holds them. When `stop` returns true, the
+    /// lay stops and gives `None`, and it can leave a part of its texels
+    /// laid.
+    pub(crate) fn lay_over_until(
         &mut self,
         rects: &[[Option<TexelRect>; FACES]],
         ground: Option<&Heightmap>,
         level_of: impl Fn(u16, V3) -> u16 + Sync,
-    ) -> (usize, [Option<TexelRect>; FACES]) {
-        self.lay_some(rects, ground, |start, p| Some(level_of(start, p)))
+        stop: Stop,
+    ) -> Option<(usize, [Option<TexelRect>; FACES])> {
+        self.lay_some_until(rects, ground, |start, p| Some(level_of(start, p)), stop)
     }
 
-    /// Lays a brush as `lay_over` does. A texel for which `level_of` gives
+    /// Lays a brush as `lay_over_until` does, with no stop. A texel for which `level_of` gives
     /// `None` keeps its level. A texel in more than one rectangle is laid
     /// one time.
     pub(crate) fn lay_some(
@@ -433,6 +440,18 @@ impl Heightmap {
         ground: Option<&Heightmap>,
         level_of: impl Fn(u16, V3) -> Option<u16> + Sync,
     ) -> (usize, [Option<TexelRect>; FACES]) {
+        self.lay_some_until(rects, ground, level_of, &|| false)
+            .expect("the brush does not stop")
+    }
+
+    /// Lays a brush as `lay_some` does, and stops as `lay_over_until` does.
+    fn lay_some_until(
+        &mut self,
+        rects: &[[Option<TexelRect>; FACES]],
+        ground: Option<&Heightmap>,
+        level_of: impl Fn(u16, V3) -> Option<u16> + Sync,
+        stop: Stop,
+    ) -> Option<(usize, [Option<TexelRect>; FACES])> {
         let mut changed = 0;
         let mut touched: [Option<TexelRect>; FACES] = [None; FACES];
         for face in 0..FACES {
@@ -461,6 +480,9 @@ impl Heightmap {
             let map = &*self;
             let sets = par::tasks(rows.len().div_ceil(LAY_ROWS), |k| {
                 let mut out = Vec::new();
+                if stop() {
+                    return out;
+                }
                 for (y, spans) in rows.iter().skip(k * LAY_ROWS).take(LAY_ROWS) {
                     let y = *y;
                     for x in spans.iter().flat_map(|&(x0, x1)| x0..x1) {
@@ -479,6 +501,9 @@ impl Heightmap {
                 }
                 out
             });
+            if stop() {
+                return None;
+            }
             for (x, y, level) in sets.into_iter().flatten() {
                 self.set(face, x, y, level);
                 changed += 1;
@@ -494,7 +519,7 @@ impl Heightmap {
                 });
             }
         }
-        (changed, touched)
+        Some((changed, touched))
     }
 }
 
