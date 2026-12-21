@@ -263,7 +263,7 @@ fn the_screenshots_show_the_export_row() {
 }
 
 #[test]
-fn the_world_menu_ends_with_export_in_both_workspaces() {
+fn the_world_menu_ends_with_export_and_about_in_both_workspaces() {
     for size in BOARDS {
         for workspace in [Workspace::Globe, Workspace::Atlas] {
             let mut h = pad(size);
@@ -291,14 +291,20 @@ fn the_world_menu_ends_with_export_in_both_workspaces() {
             let export =
                 control(&h, EXPORT).unwrap_or_else(|| panic!("{size:?} {workspace:?}: no Export"));
             assert!(menu.contains_rect(export), "{size:?} {workspace:?}");
-            let rows = h
-                .state()
-                .pad
-                .controls
-                .iter()
-                .filter(|c| menu.contains_rect(c.rect));
-            let last = rows.map(|c| c.rect.top()).fold(0.0, f32::max);
-            assert_eq!(export.top(), last, "{size:?} {workspace:?}");
+            // "About Vale" is the last row, after Export. The menu covers
+            // the tools, so only the rows of the menu count.
+            let about = control(&h, vale_app::ui::about::TITLE).unwrap();
+            let rows = [
+                NEW_WORLD,
+                WORLD_PROPERTIES,
+                vale_app::ui::settings_page::SETTINGS,
+                EXPORT,
+            ];
+            for name in rows {
+                let row = control(&h, name).unwrap_or_else(|| panic!("{size:?}: no {name}"));
+                assert!(row.bottom() <= about.top(), "{size:?} {workspace:?} {name}");
+            }
+            assert!(menu.contains_rect(about), "{size:?} {workspace:?}");
             assert!(export.top() > control(&h, WORLD_PROPERTIES).unwrap().bottom());
             tap(&mut h, EXPORT);
             assert!(h.state().export_form.is_some(), "{size:?} {workspace:?}");
