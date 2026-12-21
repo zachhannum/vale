@@ -1096,8 +1096,12 @@ impl SeaStroke {
             let (center, radius, hardness, flow) = (s.center, s.radius, s.hardness, s.flow);
             let plan = match &mut self.brush {
                 SeaBrush::Seamounts(stroke) => {
-                    let plan = stroke.stamp(map, center, radius, hardness, flow);
-                    (!plan.is_empty()).then(|| SeaOp::Seamounts(Box::new(plan)))
+                    let plans = stroke.stamp(map, center, radius, hardness, flow);
+                    let ops = plans
+                        .into_iter()
+                        .map(|p| (SeaOp::Seamounts(Box::new(p)), time));
+                    self.plans.extend(ops);
+                    None
                 }
                 SeaBrush::Abyssal(stroke) => {
                     let plan = stroke.stamp(center, radius, hardness, flow);

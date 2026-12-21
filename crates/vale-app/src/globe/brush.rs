@@ -1203,15 +1203,7 @@ impl BrushSettings {
 
     /// The largest brush radius of the mode, in radians.
     fn max_radius(&self) -> f64 {
-        match self.mode {
-            Mode::OceanRidge => MAX_RIDGE_RADIUS,
-            // The swell of a hotspot track is wider than the brush.
-            Mode::Hotspot => MAX_RIDGE_RADIUS / SWELL_REACH,
-            // The ridge under the islands is wider than the brush.
-            Mode::IslandChain => MAX_RIDGE_RADIUS / ISLANDS_RIDGE,
-            Mode::Trench => MAX_TRENCH_RADIUS,
-            _ => MAX_BRUSH_RADIUS,
-        }
+        max_radius(self.mode, self.world_km)
     }
 
     /// The brush radius on screen, in points.
@@ -1269,6 +1261,63 @@ impl BrushSettings {
             }
         }
     }
+}
+
+/// The radius of the Earth, in kilometers.
+pub const EARTH_KM: f64 = 6371.0;
+
+/// The largest brush radius of a mode on a world of the size of the Earth,
+/// in kilometers. The size of the feature of the mode sets it.
+pub fn max_radius_km(mode: Mode) -> f64 {
+    match mode {
+        Mode::Raise
+        | Mode::Lower
+        | Mode::Smooth
+        | Mode::Flatten
+        | Mode::Paint
+        | Mode::Noise
+        | Mode::Warp
+        | Mode::Push => MAX_BRUSH_RADIUS * EARTH_KM,
+        Mode::Erode => 1000.0,
+        Mode::Uplift => 500.0,
+        Mode::Weather => 500.0,
+        Mode::Terrace | Mode::Shape => 500.0,
+        Mode::Carve | Mode::Ridge | Mode::Deposit => 300.0,
+        Mode::Coastline => 300.0,
+        Mode::Compress => 1000.0,
+        Mode::Range | Mode::Mountains => 300.0,
+        Mode::Island => 500.0,
+        Mode::Basin => 400.0,
+        Mode::Plateau => 750.0,
+        Mode::Seamounts => 300.0,
+        Mode::AbyssalHills => 500.0,
+        Mode::Margin => 300.0,
+        // The ridge has the limit of any brush.
+        Mode::OceanRidge => f64::INFINITY,
+        Mode::Hotspot => 400.0,
+        Mode::IslandChain => 200.0,
+        Mode::Trench => MAX_TRENCH_RADIUS * EARTH_KM,
+        Mode::Scarp => 150.0,
+    }
+}
+
+/// The largest radius in radians that the stroke of a mode can paint.
+fn limit_radius(mode: Mode) -> f64 {
+    match mode {
+        Mode::OceanRidge => MAX_RIDGE_RADIUS,
+        // The swell of a hotspot track is wider than the brush.
+        Mode::Hotspot => MAX_RIDGE_RADIUS / SWELL_REACH,
+        // The ridge under the islands is wider than the brush.
+        Mode::IslandChain => MAX_RIDGE_RADIUS / ISLANDS_RIDGE,
+        Mode::Trench => MAX_TRENCH_RADIUS,
+        _ => MAX_BRUSH_RADIUS,
+    }
+}
+
+/// The largest brush radius of a mode, in radians. `world_km` is the radius
+/// of the world.
+pub fn max_radius(mode: Mode, world_km: f64) -> f64 {
+    (max_radius_km(mode) / world_km).min(limit_radius(mode))
 }
 
 /// The radius of a brush that follows the zoom, as an angle on the sphere in
@@ -2331,6 +2380,78 @@ mod tests {
     }
 
     #[test]
+    fn each_mode_stops_at_its_cap_on_the_earth_and_on_a_small_world() {
+        let general = MAX_BRUSH_RADIUS * EARTH_KM;
+        let caps = [
+            (Mode::Raise, general, MAX_BRUSH_RADIUS),
+            (Mode::Lower, general, MAX_BRUSH_RADIUS),
+            (Mode::Smooth, general, MAX_BRUSH_RADIUS),
+            (Mode::Flatten, general, MAX_BRUSH_RADIUS),
+            (Mode::Paint, general, MAX_BRUSH_RADIUS),
+            (Mode::Noise, general, MAX_BRUSH_RADIUS),
+            (Mode::Warp, general, MAX_BRUSH_RADIUS),
+            (Mode::Push, general, MAX_BRUSH_RADIUS),
+            (Mode::Erode, 1000.0, MAX_BRUSH_RADIUS),
+            (Mode::Uplift, 500.0, MAX_BRUSH_RADIUS),
+            (Mode::Weather, 500.0, MAX_BRUSH_RADIUS),
+            (Mode::Terrace, 500.0, MAX_BRUSH_RADIUS),
+            (Mode::Shape, 500.0, MAX_BRUSH_RADIUS),
+            (Mode::Carve, 300.0, MAX_BRUSH_RADIUS),
+            (Mode::Ridge, 300.0, MAX_BRUSH_RADIUS),
+            (Mode::Deposit, 300.0, MAX_BRUSH_RADIUS),
+            (Mode::Coastline, 300.0, MAX_BRUSH_RADIUS),
+            (Mode::Compress, 1000.0, MAX_BRUSH_RADIUS),
+            (Mode::Range, 300.0, MAX_BRUSH_RADIUS),
+            (Mode::Mountains, 300.0, MAX_BRUSH_RADIUS),
+            (Mode::Island, 500.0, MAX_BRUSH_RADIUS),
+            (Mode::Basin, 400.0, MAX_BRUSH_RADIUS),
+            (Mode::Plateau, 750.0, MAX_BRUSH_RADIUS),
+            (Mode::Seamounts, 300.0, MAX_BRUSH_RADIUS),
+            (Mode::AbyssalHills, 500.0, MAX_BRUSH_RADIUS),
+            (Mode::Margin, 300.0, MAX_BRUSH_RADIUS),
+            (Mode::OceanRidge, f64::INFINITY, MAX_BRUSH_RADIUS),
+            (Mode::Hotspot, 400.0, MAX_RIDGE_RADIUS / SWELL_REACH),
+            (Mode::IslandChain, 200.0, MAX_RIDGE_RADIUS / ISLANDS_RIDGE),
+            (
+                Mode::Trench,
+                MAX_TRENCH_RADIUS * EARTH_KM,
+                MAX_TRENCH_RADIUS,
+            ),
+            (Mode::Scarp, 150.0, MAX_BRUSH_RADIUS),
+        ];
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9 * b.max(1.0);
+        for (mode, km, limit) in caps {
+            for world_km in [EARTH_KM, 200.0] {
+                let brush = BrushSettings {
+                    mode,
+                    world_km,
+                    lock: Some(10.0),
+                    size_points: *SIZE_POINTS.end(),
+                    ..BrushSettings::default()
+                };
+                // On the Earth, the cap in kilometers holds. On a small
+                // world, the cap in radians holds.
+                let cap = (km / world_km).min(limit);
+                assert!(cap <= limit, "{mode:?}");
+                assert!(close(brush.radius(360.0), cap), "{mode:?} {world_km}");
+                let range = brush.radius_km_range(360.0, world_km);
+                assert!(close(*range.end(), cap * world_km), "{mode:?} {world_km}");
+                // A brush that follows the zoom stops at the same cap.
+                let free = BrushSettings {
+                    lock: None,
+                    ..brush
+                };
+                assert!(free.radius(1.0) <= cap + 1e-12, "{mode:?} {world_km}");
+                let range = free.radius_km_range(1.0, world_km);
+                assert!(*range.end() <= cap * world_km + 1e-9, "{mode:?}");
+            }
+            let earth = (km / EARTH_KM).min(limit);
+            assert!(close(max_radius(mode, EARTH_KM), earth), "{mode:?}");
+            assert_eq!(max_radius(mode, 200.0), limit, "{mode:?}");
+        }
+    }
+
+    #[test]
     fn the_ocean_ridge_radius_stops_at_its_limit() {
         let mut brush = BrushSettings {
             mode: Mode::OceanRidge,
@@ -2406,9 +2527,9 @@ mod tests {
         assert_eq!(spec.height_m, HOTSPOT_HEIGHT_RANGE.0);
         assert_eq!(spec.spacing, HOTSPOT_SPACING_RANGE.0);
         assert_eq!(spec.chain_age_myr, HOTSPOT_CHAIN_AGE_RANGE.0);
-        // The swell of the largest brush is as wide as the widest ridge.
+        // The size stops at the cap of the mode.
         brush.lock = Some(1.0);
-        assert_eq!(brush.radius(360.0), MAX_RIDGE_RADIUS / SWELL_REACH);
+        assert_eq!(brush.radius(360.0), max_radius(Mode::Hotspot, EARTH_KM));
     }
 
     #[test]
@@ -2454,7 +2575,7 @@ mod tests {
         let spec = brush.islands_spec(radius, 6371.0, 7);
         assert_eq!((spec.height_m, spec.land), (ISLANDS_HEIGHT_RANGE.0, 0.0));
         brush.lock = Some(1.0);
-        assert_eq!(brush.radius(360.0), MAX_RIDGE_RADIUS / ISLANDS_RIDGE);
+        assert_eq!(brush.radius(360.0), max_radius(Mode::IslandChain, EARTH_KM));
     }
 
     #[test]

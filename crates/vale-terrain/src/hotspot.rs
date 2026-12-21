@@ -25,8 +25,8 @@ use crate::margin::{circle_window, smooth_min};
 use crate::math::{V3, add, angle, cross, dot, normalize, scale};
 use crate::rain::Rain;
 use crate::seamount::{
-    BREAK, CAP, FLEX, GROWTH, HEIGHT, LAGOON, NO_CAP, PEDESTAL_ALONG, PLAN_VOLCANOES, REEF, RIM,
-    SHORE, Volcano, draw, gdh1_age, gdh1_depth, shield_volcano,
+    BREAK, CAP, FLEX, GROWTH, HEIGHT, LAGOON, NO_CAP, PEDESTAL_ALONG, REEF, RIM, SHORE, Volcano,
+    draw, gdh1_age, gdh1_depth, shield_volcano,
 };
 
 /// The brush radius of the app on a world of the size of the Earth, in
@@ -36,6 +36,8 @@ pub const HOTSPOT_RADIUS_KM: f64 = 200.0;
 
 /// The swell of the hotspot reaches this many brush radii from the line.
 pub const SWELL_REACH: f64 = 2.5;
+/// The most volcanoes in the plan of a hotspot track.
+const HOTSPOT_VOLCANOES: usize = 256;
 
 /// The default summit of the tallest volcano of the group at the hotspot,
 /// in meters above sea level, and the range of the setting. Mauna Kea rises
@@ -360,7 +362,7 @@ pub struct HotspotPlan {
     pub line: LinePlan,
     pub(crate) chain: Option<Arc<Chain>>,
     /// Each volcano that reaches a rectangle of the plan, in the order of
-    /// the chain. There are `PLAN_VOLCANOES` at most.
+    /// the chain. There are `HOTSPOT_VOLCANOES` at most.
     pub volcanoes: Vec<Volcano>,
 }
 
@@ -894,7 +896,7 @@ impl HotspotLine {
 
     /// The plan for the points from `from` on, as `StrokeLine::plan`.
     pub fn plan(&self, from: usize) -> HotspotPlan {
-        self.wrap(self.line.plan(from), PLAN_VOLCANOES)
+        self.wrap(self.line.plan(from), HOTSPOT_VOLCANOES)
     }
 
     /// The plan of the whole line, with each volcano.

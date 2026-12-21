@@ -215,7 +215,7 @@ pub fn ui_harness_on(
 
 /// A wgpu setup that takes a hardware GPU before a software adapter.
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-fn hardware_setup() -> eframe::egui_wgpu::WgpuSetup {
+pub fn hardware_setup() -> eframe::egui_wgpu::WgpuSetup {
     use eframe::egui_wgpu::{WgpuSetup, wgpu};
     let WgpuSetup::CreateNew(mut setup) = egui_kittest::wgpu::default_wgpu_setup() else {
         unreachable!("the default setup makes a new instance");
