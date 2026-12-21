@@ -111,7 +111,10 @@
 //! `seamounts` and `plateau` in kilometers, 150 km if it is not set. Their
 //! strokes grow with the radius. The variable `SEA_LOOK_AT` sets the center
 //! of the picture in kilometers east and north and its cell in meters, for
-//! example `0,0,6000`.
+//! example `0,0,6000`. The variables `SEA_LOOK_DENSITY`, `SEA_LOOK_HEIGHT`,
+//! and `SEA_LOOK_AGE` set the Density, the Height in meters, and the Age in
+//! millions of years of the mode `seamounts`: 50, 400 m, and 60 if they are
+//! not set.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1418,9 +1421,9 @@ impl Strokes {
     fn seamounts(&self) -> Heightmap {
         let mut map = flat(-4500.0);
         let spec = Seamounts {
-            density: 50.0,
-            height_m: 400.0,
-            age_myr: 60.0,
+            density: env_or("SEA_LOOK_DENSITY", 50.0),
+            height_m: env_or("SEA_LOOK_HEIGHT", 400.0),
+            age_myr: env_or("SEA_LOOK_AGE", 60.0),
             world_km: KM,
             seed: self.seed,
             limits: Limits::default(),
