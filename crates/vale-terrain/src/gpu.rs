@@ -1693,7 +1693,7 @@ impl GpuHeightmap {
         let scratch = self.scratch(&mut state.scratch[target], rect);
         let time = vale_gpu_time::pass(&self.device, name);
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("stamp"),
+            label: Some(name),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &scratch.view,
                 depth_slice: None,
