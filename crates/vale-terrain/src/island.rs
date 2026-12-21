@@ -678,7 +678,7 @@ pub fn island_fine_window(island: &Island, face_size: usize) -> Option<Window> {
     (fine != island_window(island, face_size)).then_some(fine)
 }
 
-/// Erodes a laid island and shapes its coasts, as `erode_island_chain`.
+/// Erodes a laid island and shapes its coasts.
 /// `erosion` holds the cells of the ground with the island laid on it, in
 /// the window of `island_window`, and `before` holds the cells of the same
 /// window from before the stroke. `amount` from 0 to 1 sets the rate of the
@@ -695,8 +695,7 @@ pub fn erode_island(
     })
 }
 
-/// Adds the fine valleys to an eroded island, as `refine_island_chain`, in
-/// the window of `island_fine_window`.
+/// Adds the fine valleys to an eroded island, in the window of `island_fine_window`.
 pub fn refine_island(
     erosion: &mut Erosion,
     before: &WindowHeights,
