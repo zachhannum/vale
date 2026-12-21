@@ -17,7 +17,9 @@
 //! whole stroke before the first erosion.
 //!
 //! A range stroke lays the Range mode along the path and erodes it with
-//! `erode_range`, with a ridge spacing of 30 km.
+//! `erode_range`, with a ridge spacing of 30 km. `RANGE_TEXELS` sets the
+//! spacing in texels instead. The range line raises a spacing below its
+//! lowest spacing to the lowest spacing.
 //!
 //! ```sh
 //! cargo run --release -p vale-terrain --example erode_lab -- target/erode-lab [variants…]
@@ -381,7 +383,9 @@ fn paint_range(map: &mut Heightmap, radius_texels: f64, cells: f64, erode: bool)
     let spec = RangeSpec {
         radius,
         height: STRENGTH_M / Elevation::default().meters_per_level(),
-        spacing: RANGE_SPACING_KM / WORLD_KM,
+        spacing: std::env::var("RANGE_TEXELS").map_or(RANGE_SPACING_KM / WORLD_KM, |t| {
+            t.parse::<f64>().unwrap() * FRAC_PI_2 / N as f64
+        }),
         seed: seed(),
         limits: Limits::default(),
     };

@@ -1563,13 +1563,13 @@ fn the_brush_panel_has_the_sliders_of_the_range_mode() {
         assert!(row_of(&h, row).is_none(), "{row}");
     }
     // The spacing goes from one end of its range to the other. On a small
-    // world, the lowest spacing is six pixels of the layer.
+    // world, the lowest spacing is three pixels of the layer.
     assert_eq!(h.state().globe.brush.range_spacing_km, 30.0);
     h.state_mut().doc.project.world.radius_km = 400.0;
     h.run_steps(2);
     slide_to_end(&mut h, "Brush spacing", false);
     let face = h.state().globe.map.face_size() as f64;
-    let lowest = 6.0 * std::f64::consts::FRAC_PI_2 / face * 400.0;
+    let lowest = 3.0 * std::f64::consts::FRAC_PI_2 / face * 400.0;
     assert!(lowest < 5.0, "{lowest}");
     assert!((h.state().globe.brush.range_spacing_km - lowest).abs() < 1e-9);
     slide_to_end(&mut h, "Brush spacing", true);

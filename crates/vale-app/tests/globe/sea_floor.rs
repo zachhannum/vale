@@ -2030,12 +2030,12 @@ fn the_brush_panel_has_the_range_mode_and_its_sliders() {
     let s = h.state();
     assert_eq!(s.globe.brush.range_spacing_km, 120.0);
     assert_eq!(s.doc.project.world.seed, 42);
-    // On a small world, the lowest spacing is six pixels of the layer.
+    // On a small world, the lowest spacing is three pixels of the layer.
     h.state_mut().doc.project.world.radius_km = 400.0;
     h.run_steps(2);
     set_slider(&mut h, "Spacing", 0.1);
     let face = h.state().globe.map.face_size() as f64;
-    let lowest = 6.0 * std::f64::consts::FRAC_PI_2 / face * 400.0;
+    let lowest = 3.0 * std::f64::consts::FRAC_PI_2 / face * 400.0;
     assert!(lowest < 5.0, "{lowest}");
     assert!((h.state().globe.brush.range_spacing_km - lowest).abs() < 1e-9);
 }

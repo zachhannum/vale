@@ -2272,7 +2272,7 @@ mod tests {
         for (face, world_km) in [(1024, 400.0), (4096, 6371.0), (16384, 6371.0)] {
             let limits = range_spacing_limits(face, world_km);
             let lowest = *limits.start();
-            assert_eq!(lowest, 6.0 * FRAC_PI_2 / face as f64 * world_km);
+            assert_eq!(lowest, 3.0 * FRAC_PI_2 / face as f64 * world_km);
             assert_eq!(*limits.end(), RANGE_MAX_SPACING_KM);
             let brush = BrushSettings {
                 mode: Mode::Range,

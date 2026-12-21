@@ -59,7 +59,7 @@ const CORE_SHARE: f64 = 0.55;
 const BASE: f64 = 0.2;
 
 /// The smallest ridge spacing, in texel steps.
-const MIN_SPACING: f64 = 6.0;
+const MIN_SPACING: f64 = 3.0;
 
 /// The largest ridge spacing, as a part of the brush radius.
 const MAX_SPACING: f64 = 0.5;
