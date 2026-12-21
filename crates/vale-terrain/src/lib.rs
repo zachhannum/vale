@@ -94,12 +94,13 @@ pub use hotspot::{
     hotspot_window, hotspot_windows,
 };
 pub use island::{
-    ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, Island, IslandArea, erode_island, island_window,
+    ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, Island, IslandArea, erode_island, island_fine_window,
+    island_window, refine_island,
 };
 pub use islands::{
     ISLANDS_ERODE_RATE, ISLANDS_ERODE_STEPS, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND,
     ISLANDS_RADIUS_KM, ISLANDS_REACH, ISLANDS_RIDGE, IslandLine, IslandPlan, Islands,
-    erode_island_chain, island_chain_windows,
+    erode_island_chain, island_chain_fine_windows, island_chain_windows, refine_island_chain,
 };
 pub use lake::LAKE_MIN_AREA;
 pub use line::{LINE_SEGMENTS, LINE_SPACING, LinePlan, LineSegment, StrokeLine};

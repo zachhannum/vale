@@ -394,6 +394,43 @@ mod tests {
         panic!("the erosion did not arrive");
     }
 
+    /// The texels of an eroded island at a size of few texels are those of
+    /// a known run, bit for bit.
+    #[test]
+    fn the_texels_of_an_island_are_unchanged() {
+        let rings = areas().pop().unwrap_or_default();
+        let eroded = crate::globe::islands::island_erosion(ground(), area(&rings), erosion());
+        assert_eq!(
+            crate::globe::islands::texel_hash(&eroded),
+            0xb9b6_3bdf_0655_8e76
+        );
+    }
+
+    #[test]
+    fn a_lent_island_erodes_as_a_new_one_does() {
+        let rings = areas().pop().unwrap_or_default();
+        let mut islander = Islander::new(true);
+        islander.request_island(ground(), area(&rings), erosion());
+        let want = eroded(&mut islander);
+        for sync in [true, false] {
+            let mut painter = Painter::new(sync);
+            assert!(painter.lend().is_none());
+            painter.begin(ground());
+            painter.request(Some(ReliefArea::Island(area(&rings))), Step::Last);
+            for _ in 0..4000 {
+                if painter.idle() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            while painter.poll().is_some() {}
+            let lent = painter.lend().expect("the worker lends its last build");
+            assert!(matches!(&*lent.relief, Relief::Island(i) if *i.area() == area(&rings)));
+            islander.request_laid_island(lent, erosion());
+            assert!(eroded(&mut islander) == want);
+        }
+    }
+
     #[test]
     fn the_worker_erodes_an_island_as_a_sync_request_does() {
         let rings = areas().pop().unwrap_or_default();

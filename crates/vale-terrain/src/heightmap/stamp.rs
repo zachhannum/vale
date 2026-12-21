@@ -384,6 +384,8 @@ impl Heightmap {
             let Some(rect) = rect else { continue };
             assert!(rect.x1 <= n && rect.y1 <= n, "the face size");
             let before = changed;
+            let nets = net_drops(step, n, face, rect);
+            let width = rect.x1 - rect.x0;
             for ty in rect.y0 / t..=(rect.y1 - 1) / t {
                 for tx in rect.x0 / t..=(rect.x1 - 1) / t {
                     let index = (face * self.per_side + ty) * self.per_side + tx;
@@ -391,7 +393,7 @@ impl Heightmap {
                     let mut texels = Texels::Shared(tile.as_deref());
                     for y in rect.y0.max(ty * t)..rect.y1.min((ty + 1) * t) {
                         for x in rect.x0.max(tx * t)..rect.x1.min((tx + 1) * t) {
-                            let drop = step.net_at(n, face, x, y);
+                            let drop = f64::from(nets[(y - rect.y0) * width + x - rect.x0]);
                             if drop == 0.0 {
                                 continue;
                             }
@@ -529,4 +531,34 @@ impl Heightmap {
             None => self.texel(face, x, y),
         }
     }
+}
+
+/// The smallest number of texels of a rectangle for which `net_drops`
+/// uses threads.
+const THREAD_TEXELS: usize = 1 << 16;
+
+/// The net drops of `step` at the texels of `rect` on `face`, row by row.
+/// A large rectangle uses all threads.
+fn net_drops(step: &ErodeStep, n: usize, face: usize, rect: TexelRect) -> Vec<i32> {
+    let rows: Vec<usize> = (rect.y0..rect.y1).collect();
+    let nets = move |ys: &[usize]| {
+        let mut out = Vec::with_capacity(ys.len() * (rect.x1 - rect.x0));
+        for &y in ys {
+            out.extend((rect.x0..rect.x1).map(|x| step.net_at(n, face, x, y) as i32));
+        }
+        out
+    };
+    if rows.len() * (rect.x1 - rect.x0) < THREAD_TEXELS {
+        return nets(&rows);
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
+    let chunk = rows.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (rows.chunks(chunk))
+            .map(|ys| scope.spawn(move || nets(ys)))
+            .collect();
+        (handles.into_iter())
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    })
 }

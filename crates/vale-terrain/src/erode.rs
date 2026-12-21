@@ -1639,6 +1639,47 @@ impl Erosion {
         }
     }
 
+    /// Whether each cell is under the brushes and `keep` holds for its
+    /// direction, computed on all threads.
+    pub(crate) fn cells_where(
+        &self,
+        brushes: &[ErodeBrush],
+        keep: impl Fn(V3) -> bool + Sync,
+    ) -> Vec<bool> {
+        let side = self.side;
+        let mut cells = Vec::new();
+        self.cells_under(brushes, |_, row, x, _| cells.push((row, x)));
+        cells.sort_unstable();
+        cells.dedup();
+        let first = self.faces().start;
+        let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
+        let chunk = cells.len().div_ceil(threads).max(1);
+        let kept: Vec<Vec<usize>> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (cells.chunks(chunk))
+                .map(|part| {
+                    let keep = &keep;
+                    scope.spawn(move || {
+                        (part.iter())
+                            .filter(|&&(row, x)| {
+                                let face = first + row / side;
+                                keep(face_dir(face, self.flat_u[x], self.flat_v[row % side]))
+                            })
+                            .map(|&(row, x)| row * side + x)
+                            .collect()
+                    })
+                })
+                .collect();
+            (workers.into_iter())
+                .map(|w| w.join().expect("a worker thread panicked"))
+                .collect()
+        });
+        let mut out = vec![false; self.levels.len()];
+        for i in kept.into_iter().flatten() {
+            out[i] = true;
+        }
+        out
+    }
+
     /// The change of the cells from the levels `before`, as one step: each
     /// cell drops by the levels that it is lower now. The step changes the
     /// texels under the brushes.

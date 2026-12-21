@@ -41,6 +41,11 @@
 //! the Island mode on a painted blob, on a painted area with two arms, on
 //! the blob at 0.45 times its size, and on the blob at 2.5 times its size.
 //! The mode `islandlaid` is `island` without its erosion.
+//! The modes `islandcap` and `islandcapmid` are the Island chain mode
+//! along a stroke of 2,200 km, at the largest brush radius of 200 km and
+//! at half of it. The modes `islandhuge` and `islandhugemid` are the Island
+//! mode on the area that a brush of 500 km and of 250 km paints along the
+//! same stroke.
 //! The modes `islandmid`, `islandlong`, `islandhook`, `islandpeninsulas`,
 //! `islandlagoon`, and `islandtwo` are islands of the size of the Island
 //! chain: the blob at 0.3 times its size, a long thin island, a hooked
@@ -115,13 +120,16 @@ use vale_terrain::{
     PlateauStroke, Rain, RangeMode, Ridge, RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, SWELL_REACH,
     Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench, TrenchLine, TrenchMargin, TrenchSide,
     Window, WindowHeights, erode_island_chain, erode_islands, erode_margin, erode_trench,
-    hotspot_windows, island_chain_windows, margin_window, trench_window,
+    hotspot_windows, island_chain_fine_windows, island_chain_windows, margin_window, refine_island,
+    refine_island_chain, trench_window,
 };
 use vale_terrain::{
     CoarseHeights, FJORD_DEPTH_M, FJORD_REACH_M, FJORD_WIDTH_KM, FlowMap, Inlet, InletKind,
     RIA_DEPTH_M, RIA_REACH_M, RIA_WIDTH_KM, window_channels,
 };
-use vale_terrain::{ISLAND_FOLLOW, Island, IslandArea, erode_island, island_window};
+use vale_terrain::{
+    ISLAND_FOLLOW, Island, IslandArea, erode_island, island_fine_window, island_window,
+};
 use vale_terrain::{
     MOUNTAINS_HEIGHT_M, MountainArea, Mountains, erode_mountains, mountains_window,
 };
@@ -157,7 +165,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 53] = [
+const MODES: [(&str, Region); 57] = [
     ("coastbase", Region("maine", -68.6, 44.0)),
     ("coastline", Region("maine", -68.6, 44.0)),
     ("coastria", Region("galicia", -8.8, 42.5)),
@@ -202,6 +210,10 @@ const MODES: [(&str, Region); 53] = [
     ("islandsmall", Region("corsica", 9.1, 42.1)),
     ("islandtiny", Region("mauritius", 57.57, -20.28)),
     ("islandlarge", Region("madagascar", 46.9, -19.0)),
+    ("islandcap", Region("lesser-sunda", 119.0, -8.7)),
+    ("islandcapmid", Region("lesser-sunda", 119.0, -8.7)),
+    ("islandhuge", Region("madagascar", 46.9, -19.0)),
+    ("islandhugemid", Region("madagascar", 46.9, -19.0)),
     ("islandlaid", Region("crete", 24.9, 35.2)),
     ("tibet", Region("tibet", 87.0, 32.5)),
     ("tibetnear", Region("everest", 86.9, 28.6)),
@@ -253,6 +265,27 @@ const SHORT_STROKE: [(f64, f64); 2] = [(-75.0, 0.0), (75.0, 0.0)];
 /// default brush radius.
 const BIG_STROKE: [(f64, f64); 2] = [(-225.0, 0.0), (225.0, 0.0)];
 const BIG: f64 = 3.0;
+/// The stroke of the modes `islandcap` and `islandhuge`: a line of
+/// 2,200 km, 20 degrees of the equator.
+const LONG_STROKE: [(f64, f64); 2] = [(-1100.0, 0.0), (1100.0, 0.0)];
+/// The largest brush radius of the Island chain mode and of the Island
+/// mode, in kilometers.
+const CHAIN_CAP_KM: f64 = 200.0;
+const ISLAND_CAP_KM: f64 = 500.0;
+
+/// The area that a brush of `radius_km` paints along `LONG_STROKE`.
+fn long_band(radius_km: f64) -> Vec<(f64, f64)> {
+    let half = LONG_STROKE[1].0;
+    let arc = |from: f64, x: f64| {
+        (0..=12).map(move |k| {
+            let a = from + std::f64::consts::PI * f64::from(k) / 12.0;
+            (x + radius_km * a.cos(), radius_km * a.sin())
+        })
+    };
+    let east = arc(-std::f64::consts::FRAC_PI_2, half);
+    let west = arc(std::f64::consts::FRAC_PI_2, -half);
+    east.chain(west).collect()
+}
 
 /// The stroke of the mountain modes, in kilometers east and north of the
 /// middle: a gentle arc of 1,500 km.
@@ -811,6 +844,8 @@ fn scale_of(mode: &str) -> (usize, f64) {
         || mode == "islandarc"
         || mode == "islandbig"
         || mode == "islandlarge"
+        || mode.starts_with("islandcap")
+        || mode.starts_with("islandhuge")
         || mode.ends_with("far")
     {
         (CHAIN_STRIDE, CHAIN_CELL_M)
@@ -1076,6 +1111,14 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         "islandarc" => s.island_chain(&ARC_STROKE, 0.9, 1.0),
         "islandshort" => s.island_chain(&SHORT_STROKE, ISLANDS_LAND, 1.0),
         "islandbig" => s.island_chain(&BIG_STROKE, ISLANDS_LAND, BIG),
+        "islandcap" => s.island_chain(&LONG_STROKE, ISLANDS_LAND, CHAIN_CAP_KM / ISLANDS_RADIUS_KM),
+        "islandcapmid" => s.island_chain(
+            &LONG_STROKE,
+            ISLANDS_LAND,
+            0.5 * CHAIN_CAP_KM / ISLANDS_RADIUS_KM,
+        ),
+        "islandhuge" => s.island_rings(&[long_band(ISLAND_CAP_KM)], true),
+        "islandhugemid" => s.island_rings(&[long_band(0.5 * ISLAND_CAP_KM)], true),
         "area" | "areafar" => s.mountains(&[band_ring()]),
         "areabranch" => s.mountains(&[ring_of(&BRANCH_RING)]),
         "areablob" | "areabasins" => s.mountains(&[ring_of(&BLOB_RING)]),
@@ -1680,9 +1723,32 @@ impl Strokes {
                 erode_island_chain(&mut erosion, &before, &line, k, EROSION)
             })
             .collect();
+        let laid = map.snapshot();
         for step in &steps {
             map.erode(step);
         }
+        let t = std::time::Instant::now();
+        let fine = island_chain_fine_windows(&line, FACE);
+        let steps: Vec<_> = (fine.into_iter().enumerate())
+            .filter_map(|(k, window)| {
+                let window = window?;
+                let mut erosion = erosion(&map, window, self.seed);
+                let before = WindowHeights::new(&start, window);
+                let laid = WindowHeights::new(&laid, window);
+                Some(refine_island_chain(
+                    &mut erosion,
+                    &before,
+                    &laid,
+                    &line,
+                    k,
+                    EROSION,
+                ))
+            })
+            .collect();
+        for step in &steps {
+            map.erode(step);
+        }
+        eprintln!("fine pass {:.2} s", t.elapsed().as_secs_f64());
         map.end_stroke();
         map
     }
@@ -1720,7 +1786,14 @@ impl Strokes {
             let mut erosion = erosion(&map, window, self.seed);
             let before = WindowHeights::new(&start, window);
             let step = erode_island(&mut erosion, &before, &island, EROSION);
+            let laid = map.snapshot();
             map.erode(&step);
+            if let Some(window) = island_fine_window(&island, FACE) {
+                let mut fine = self::erosion(&map, window, self.seed);
+                let before = WindowHeights::new(&start, window);
+                let laid = WindowHeights::new(&laid, window);
+                map.erode(&refine_island(&mut fine, &before, &laid, &island, EROSION));
+            }
         }
         let t_erode = t.elapsed().as_secs_f64() - t_new - t_lay;
         map.end_stroke();

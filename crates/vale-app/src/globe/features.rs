@@ -8,6 +8,7 @@ use vale_terrain::{Mode, WindowHeights, hotspot_windows, margin_window, trench_w
 
 use super::draw::union;
 use super::erode::{Ground, Lift, near_side, range_window};
+use super::island::Relief;
 use super::islands::ChainErosion;
 use super::mountains::Step as MountainStep;
 use super::{
@@ -284,15 +285,27 @@ impl Globe {
                 anchor,
                 ..settings
             };
-            // The heightmap holds the ground from before the first stroke.
-            let map = tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
             let erosion = ChainErosion {
                 amount: self.brush.erosion.clamp(0.0, 1.0),
                 rain: self.world_rain,
                 channel: self.brush.channel_shape(self.world_km),
                 branching: (self.world_seed, self.brush.branching),
             };
-            self.islander.request_island(map, area, erosion);
+            // The worker of the area holds the island of this area laid.
+            let lent = self
+                .mountaineer
+                .lend()
+                .filter(|l| matches!(&*l.relief, Relief::Island(island) if *island.area() == area));
+            match lent {
+                Some(lent) => self.islander.request_laid_island(lent, erosion),
+                None => {
+                    // The heightmap holds the ground from before the first
+                    // stroke.
+                    let map =
+                        tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
+                    self.islander.request_island(map, area, erosion);
+                }
+            }
             paint.eroding = true;
         }
         while let Some((last, texels)) = self.islander.poll() {

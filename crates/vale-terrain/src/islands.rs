@@ -25,7 +25,7 @@ use crate::heightmap::{Heightmap, Limits, hash, noise3};
 use crate::line::{
     LinePlace, LinePlan, LinePoint, REACH, StrokeLine, bump, noise1, smoothstep, unit,
 };
-use crate::margin::circle_window;
+use crate::margin::{circle_window, island_cell_window};
 use crate::math::{V3, scale};
 
 /// The brush radius of the app on a world of the size of the Earth, in
@@ -51,6 +51,10 @@ pub const ISLANDS_LAND: f64 = 0.55;
 /// The number of erode steps and the rate of the erosion of a chain.
 pub const ISLANDS_ERODE_STEPS: usize = 25;
 pub const ISLANDS_ERODE_RATE: f64 = 10.0;
+
+/// The number of steps of the fine pass. The steps together have the rate
+/// of the erosion of the chain.
+pub const ISLANDS_FINE_STEPS: usize = 2;
 
 /// The depth of the crest of the pedestal under the chain, in meters. It
 /// changes along the chain between these depths, over about `SILL_SIZE`
@@ -1184,35 +1188,36 @@ impl Heightmap {
     pub fn island_chain(&mut self, plan: &IslandPlan) -> usize {
         let n = self.face_size();
         assert_eq!(plan.face_size, n, "the face size of the plan");
-        let mut changed = 0;
-        for (face, rect) in plan.rects.into_iter().enumerate() {
-            let Some(rect) = rect else { continue };
-            for y in rect.y0..rect.y1 {
-                for x in rect.x0..rect.x1 {
-                    let p = self.texel_dir(face, x, y);
-                    let LinePlace::On(at) = plan.line.place(p) else {
-                        continue;
-                    };
-                    let start = self.level_before(face, x, y);
-                    let new = plan.level_of(start, at, p);
-                    if new != self.get(face, x as i64, y as i64) {
-                        self.set(face, x, y, new);
-                        changed += 1;
-                    }
-                }
-            }
-        }
+        let (changed, _) =
+            self.lay_some(&[plan.rects], None, |start, p| match plan.line.place(p) {
+                LinePlace::On(at) => Some(plan.level_of(start, at, p)),
+                _ => None,
+            });
         changed
     }
 }
 
 /// The windows of the erosion of a finished island chain: one window for
-/// each group of islands, with cells as small as `circle_window` gives
+/// each group of islands, with cells as small as `island_cell_window` gives
 /// them. The groups are far apart, so no two windows change the same
 /// ground.
 pub fn island_chain_windows(line: &IslandLine, face_size: usize) -> Vec<Window> {
+    let ridge = line.spec.ridge();
     (line.groups().iter())
-        .map(|group| circle_window(&group.circles, face_size))
+        .map(|group| island_cell_window(&group.circles, face_size, ridge))
+        .collect()
+}
+
+/// The windows of the fine pass of a finished island chain, in the order of
+/// `island_chain_windows`: a window of the cells of the texels, or `None`
+/// where the cells of `island_chain_windows` are already that small.
+pub fn island_chain_fine_windows(line: &IslandLine, face_size: usize) -> Vec<Option<Window>> {
+    let ridge = line.spec.ridge();
+    (line.groups().iter())
+        .map(|group| {
+            let fine = circle_window(&group.circles, face_size);
+            (fine != island_cell_window(&group.circles, face_size, ridge)).then_some(fine)
+        })
         .collect()
 }
 
@@ -1231,14 +1236,46 @@ pub fn erode_island_chain(
     part: usize,
     amount: f64,
 ) -> ErodeStep {
-    let groups = line.groups();
-    let brushes = groups
-        .get(part)
-        .map_or_else(Vec::new, |g| brushes_of(&g.circles));
-    let own = groups.get(part).map_or((0.0, 0.0), |g| g.own);
-    let Some(chain) = line.chain.clone() else {
+    let brushes = chain_brushes(line, part);
+    let Some((shaping, place)) = chain_shaping(line, part) else {
         return erosion.drops_since(erosion.levels(), &brushes);
     };
+    erode_and_shape(erosion, before, &brushes, shaping, amount, place)
+}
+
+/// Adds the fine valleys to an eroded island chain. `erosion` holds the
+/// cells of the eroded ground in window `part` of
+/// `island_chain_fine_windows`, `laid` the cells with the chain laid on
+/// the ground, and `before` the cells from before the stroke. Returns the
+/// drops from the eroded levels.
+pub fn refine_island_chain(
+    erosion: &mut Erosion,
+    before: &WindowHeights,
+    laid: &WindowHeights,
+    line: &IslandLine,
+    part: usize,
+    amount: f64,
+) -> ErodeStep {
+    let brushes = chain_brushes(line, part);
+    let Some((shaping, place)) = chain_shaping(line, part) else {
+        return erosion.drops_since(erosion.levels(), &brushes);
+    };
+    refine(erosion, before, laid, &brushes, shaping, amount, place)
+}
+
+fn chain_brushes(line: &IslandLine, part: usize) -> Vec<ErodeBrush> {
+    (line.groups().get(part)).map_or_else(Vec::new, |g| brushes_of(&g.circles))
+}
+
+/// The settings of the erosion of group `part` of a chain, and the place
+/// of a direction as `erode_and_shape` takes it, or `None` for a line with
+/// no chain.
+fn chain_shaping(
+    line: &IslandLine,
+    part: usize,
+) -> Option<(Shaping, impl Fn(V3) -> CellPlace + Sync)> {
+    let own = line.groups().get(part).map_or((0.0, 0.0), |g| g.own);
+    let chain = line.chain.clone()?;
     let plan = line.plan_all();
     let r = line.spec.ridge();
     let shaping = Shaping {
@@ -1248,18 +1285,16 @@ pub fn erode_island_chain(
         world_km: line.spec.world_km,
         size: line.spec.radius * line.spec.world_km / ISLANDS_RADIUS_KM,
     };
-    erode_and_shape(
-        erosion,
-        before,
-        &brushes,
-        shaping,
-        amount,
-        |dir| match plan.line.place(dir) {
-            LinePlace::On(at) => Some((at.u >= own.0 && at.u < own.1, chain.hardness(dir, r))),
-            _ => None,
-        },
-    )
+    let place = move |dir| match plan.line.place(dir) {
+        LinePlace::On(at) => Some((at.u >= own.0 && at.u < own.1, chain.hardness(dir, r))),
+        _ => None,
+    };
+    Some((shaping, place))
 }
+
+/// Whether a cell is the brush's to change and the hardness of its rock,
+/// or `None` for a cell that is not.
+type CellPlace = Option<(bool, f64)>;
 
 /// The settings of `erode_and_shape`.
 pub(crate) struct Shaping {
@@ -1344,6 +1379,44 @@ pub(crate) fn erode_and_shape(
     }
     erosion.set_limits(limits);
     erosion.drops_since_to(&lifted, &shaped, brushes)
+}
+
+/// Runs `ISLANDS_FINE_STEPS` erode steps on the cells of eroded islands,
+/// with the rate that `erode_and_shape` gives its steps together, and returns the drops from the eroded
+/// levels. `laid` holds the cells with the islands laid on the ground, and
+/// `before` the cells from before the stroke. Only the cells that the
+/// islands raised and that are the brush's to change can change.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn refine(
+    erosion: &mut Erosion,
+    before: &WindowHeights,
+    laid: &WindowHeights,
+    brushes: &[ErodeBrush],
+    shaping: Shaping,
+    amount: f64,
+    place: impl Fn(V3) -> Option<(bool, f64)> + Sync,
+) -> ErodeStep {
+    let start = erosion.levels().to_vec();
+    if amount <= 0.0 {
+        return erosion.drops_since(&start, brushes);
+    }
+    let own = erosion.cells_where(brushes, |dir| place(dir).is_some_and(|(own, _)| own));
+    let fixed: Vec<bool> = (laid.levels.iter().zip(&before.levels).zip(own))
+        .map(|((&laid, &start), own)| laid <= start || !own)
+        .collect();
+    let low = shaping.elevation.level(LOWSTAND_M);
+    erosion.set_limits(Limits {
+        floor: shaping.limits.floor.max(low),
+        ..shaping.limits
+    });
+    let cells = shaping.r / erosion.cell_angle();
+    let rate = amount * ISLANDS_ERODE_RATE * (cells / 16.0).sqrt() / ISLANDS_FINE_STEPS as f64;
+    for _ in 0..ISLANDS_FINE_STEPS {
+        erosion.steps_without_deposits(brushes, rate, 1);
+        erosion.lift_cells(brushes, |i, _, _| fixed[i].then_some(start[i]));
+    }
+    erosion.set_limits(shaping.limits);
+    erosion.drops_since(&start, brushes)
 }
 
 /// The levels of the cells after the sea of now drowns the eroded ground
@@ -1647,9 +1720,16 @@ mod tests {
 
     /// A line along the equator from longitude -12 to 12.
     fn line(spec: Islands) -> IslandLine {
-        let mut line = IslandLine::new(spec, N);
-        for i in 0..=240 {
-            line.push(lonlat_to_dir(-12.0 + 0.1 * f64::from(i), 0.0), 1.0);
+        line_on(spec, N, 12.0)
+    }
+
+    /// A line along the equator from `-half` to `half` degrees, on a
+    /// heightmap of face size `n`.
+    fn line_on(spec: Islands, n: usize, half: f64) -> IslandLine {
+        let mut line = IslandLine::new(spec, n);
+        let count = (20.0 * half).round() as u32;
+        for i in 0..=count {
+            line.push(lonlat_to_dir(-half + 0.1 * f64::from(i), 0.0), 1.0);
         }
         line
     }
@@ -1673,7 +1753,7 @@ mod tests {
             from = plan.end;
         }
         let windows = if erode {
-            island_chain_windows(line, N)
+            island_chain_windows(line, map.face_size())
         } else {
             Vec::new()
         };
@@ -1683,6 +1763,32 @@ mod tests {
                 erosion.set_limits(Limits::default());
                 let before = WindowHeights::new(&start, window);
                 erode_island_chain(&mut erosion, &before, line, k, 0.5)
+            })
+            .collect();
+        let laid = map.snapshot();
+        for step in &steps {
+            map.erode(step);
+        }
+        let fine = if erode {
+            island_chain_fine_windows(line, map.face_size())
+        } else {
+            Vec::new()
+        };
+        let steps: Vec<ErodeStep> = (fine.into_iter().enumerate())
+            .filter_map(|(k, window)| {
+                let window = window?;
+                let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
+                erosion.set_limits(Limits::default());
+                let before = WindowHeights::new(&start, window);
+                let laid = WindowHeights::new(&laid, window);
+                Some(refine_island_chain(
+                    &mut erosion,
+                    &before,
+                    &laid,
+                    line,
+                    k,
+                    0.5,
+                ))
             })
             .collect();
         for step in &steps {
@@ -1712,6 +1818,28 @@ mod tests {
         assert!(levels(&a) == levels(&b));
         assert!(land(&a) > 0);
         let c = lay(&mut line(spec(4, ISLANDS_LAND)));
+        assert!(levels(&a) != levels(&c));
+    }
+
+    #[test]
+    fn equal_strokes_over_the_cap_of_cells_give_equal_results() {
+        // A ridge of more than `RIDGE_CELLS` texels.
+        let n = 1024;
+        let wide = |seed: u32| {
+            let spec = Islands {
+                radius: 0.15,
+                ..spec(seed, ISLANDS_LAND)
+            };
+            line_on(spec, n, 4.0)
+        };
+        let floor = || Heightmap::new(n, Elevation::default().level(FLOOR_M));
+        let mut first = wide(3);
+        let a = lay_on(&mut first, floor(), true);
+        assert!(island_chain_windows(&first, n).iter().all(|w| w.cell > 1));
+        let b = lay_on(&mut wide(3), floor(), true);
+        assert!(levels(&a) == levels(&b));
+        assert!(land(&a) > 0);
+        let c = lay_on(&mut wide(4), floor(), true);
         assert!(levels(&a) != levels(&c));
     }
 
