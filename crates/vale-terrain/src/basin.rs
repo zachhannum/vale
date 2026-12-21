@@ -1881,9 +1881,9 @@ fn flow_noises(window: &Window, branching: f64, seed: u32) -> Vec<f32> {
     }
     let side = window.cells;
     let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
-    (0..side * side)
-        .map(|i| flow_noise(window.cell_dir(i % side, i / side), cell, seed))
-        .collect()
+    par_cells(side * side, |i| {
+        flow_noise(window.cell_dir(i % side, i / side), cell, seed)
+    })
 }
 
 /// The cells of one level of a basin.
@@ -1946,7 +1946,7 @@ impl Level {
         basin: &Basin,
         window: Window,
         part: f64,
-        rough: impl Fn(V3, f64) -> f64,
+        rough: impl Fn(V3, f64) -> f64 + Sync,
     ) -> Level {
         let (side, coarse) = (window.cells, self.window.cells);
         let ratio = self.window.cell as f64 / window.cell as f64;
@@ -2010,19 +2010,17 @@ impl Level {
         // The rough ground is a part of the relief near each cell, so it seeds
         // gullies at the scale of the cells.
         let base: Vec<f64> = (0..side * side).map(|i| old[i] + change[i]).collect();
-        let mut levels: Vec<f64> = (0..side * side)
-            .map(|i| {
-                if !inside[i] {
-                    return old[i];
-                }
-                let near = window.neighbors(i).into_iter().filter(|&j| j != NONE);
-                let (low, high) = near.fold((base[i], base[i]), |(lo, hi), j| {
-                    (lo.min(base[j as usize]), hi.max(base[j as usize]))
-                });
-                let p = window.cell_dir(i % side, i / side);
-                base[i] + part * (high - low) * rough(p, 2.0 * cell)
-            })
-            .collect();
+        let mut levels: Vec<f64> = par_cells(side * side, |i| {
+            if !inside[i] {
+                return old[i];
+            }
+            let near = window.neighbors(i).into_iter().filter(|&j| j != NONE);
+            let (low, high) = near.fold((base[i], base[i]), |(lo, hi), j| {
+                (lo.min(base[j as usize]), hi.max(base[j as usize]))
+            });
+            let p = window.cell_dir(i % side, i / side);
+            base[i] + part * (high - low) * rough(p, 2.0 * cell)
+        });
         // The finer levels add channels with less water, by the Erosion
         // setting, down to `GULLY_CELLS` cells.
         let unit = window.solid_angle(side / 2 * side + side / 2);
@@ -2281,16 +2279,14 @@ impl Level {
         // The smallest channels need more or less water from place to
         // place, by up to `GULLY_VARY` times, so the gullies are denser in
         // some places than in others.
-        let channel_scale: Vec<f64> = (0..self.levels.len())
-            .map(|i| {
-                let side = self.window.cells;
-                let p = self.window.cell_dir(i % side, i / side);
-                let seed = self.seed ^ SALT_GULLY;
-                let n = noise3(scale(p, 1.5 / basin.radius), seed)[0]
-                    + 0.5 * noise3(scale(p, 3.0 / basin.radius), seed.wrapping_add(1))[0];
-                GULLY_VARY.powf((n / 0.75).clamp(-1.0, 1.0))
-            })
-            .collect();
+        let channel_scale: Vec<f64> = par_cells(self.levels.len(), |i| {
+            let side = self.window.cells;
+            let p = self.window.cell_dir(i % side, i / side);
+            let seed = self.seed ^ SALT_GULLY;
+            let n = noise3(scale(p, 1.5 / basin.radius), seed)[0]
+                + 0.5 * noise3(scale(p, 3.0 / basin.radius), seed.wrapping_add(1))[0];
+            GULLY_VARY.powf((n / 0.75).clamp(-1.0, 1.0))
+        });
         let mut routing = Routing::new(self.levels.len());
         routing.channel_scale = channel_scale.clone();
         self.route_into(&mut routing, &water, channel_water);
@@ -2355,15 +2351,13 @@ impl Level {
         // Hard and soft rock: a smooth noise of about the half-width and one
         // smaller octave changes the erodibility by up to `ROCK` times.
         let side = self.window.cells;
-        let rock: Vec<f64> = (0..self.levels.len())
-            .map(|i| {
-                let p = self.window.cell_dir(i % side, i / side);
-                let seed = self.seed ^ SALT_ROCK;
-                let n = noise3(scale(p, 1.0 / basin.radius), seed)[0]
-                    + 0.5 * noise3(scale(p, 2.0 / basin.radius), seed.wrapping_add(1))[0];
-                ROCK.powf((n / 0.75).clamp(-1.0, 1.0))
-            })
-            .collect();
+        let rock: Vec<f64> = par_cells(self.levels.len(), |i| {
+            let p = self.window.cell_dir(i % side, i / side);
+            let seed = self.seed ^ SALT_ROCK;
+            let n = noise3(scale(p, 1.0 / basin.radius), seed)[0]
+                + 0.5 * noise3(scale(p, 2.0 / basin.radius), seed.wrapping_add(1))[0];
+            ROCK.powf((n / 0.75).clamp(-1.0, 1.0))
+        });
         let old = self.old.clone();
         let top: Vec<f64> = (0..old.len())
             .map(|i| {
@@ -2376,9 +2370,8 @@ impl Level {
             .collect();
         let side: Vec<f64> = old.iter().map(|&o| o.max(self.sea)).collect();
         let unit = self.unit();
-        let cell_area: Vec<f64> = (0..self.levels.len())
-            .map(|i| self.window.solid_angle(i) / unit)
-            .collect();
+        let cell_area: Vec<f64> =
+            par_cells(self.levels.len(), |i| self.window.solid_angle(i) / unit);
         let run = Evolution {
             rivers: &rivers,
             uplift: &uplift,
@@ -3086,6 +3079,25 @@ fn basin_rects(window: &Window, inside: &[bool], n: usize) -> Vec<(usize, TexelR
         }
     }
     rects
+}
+
+/// The values of `f` for the cells from 0 to `count`, in order, computed
+/// on all threads.
+fn par_cells<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let chunk = count.div_ceil(threads).max(1);
+    let f = &f;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..count)
+            .step_by(chunk)
+            .map(|from| {
+                scope.spawn(move || (from..(from + chunk).min(count)).map(f).collect::<Vec<T>>())
+            })
+            .collect();
+        (handles.into_iter())
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    })
 }
 
 #[cfg(test)]
