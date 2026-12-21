@@ -19,10 +19,10 @@ use crate::globe::brush::{
     BRANCHING, CHANNEL_KM, COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS,
     DEPOSITION, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND,
     HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
-    INLET_WIDTH_KM, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
-    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
-    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
-    TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
+    INLET_WIDTH_KM, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
+    RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED,
+    SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM,
+    needs_height, range_spacing_limits, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -3890,6 +3890,8 @@ pub(super) fn brush_slider(
     } else {
         let unit = state.shown_unit().to_string();
         let defaults = BrushSettings::default();
+        let spacing_limits =
+            range_spacing_limits(state.globe.map.face_size(), state.globe.world_km);
         let brush = &mut state.globe.brush;
         let project = &mut state.doc.project;
         // A height in meters as a value of the layer.
@@ -4079,7 +4081,7 @@ pub(super) fn brush_slider(
                 set(number, &mut brush.hotspot_spacing);
             }
             Slider::Spacing => {
-                let number = km(brush.range_spacing_km, RANGE_SPACING_KM)
+                let number = km(brush.range_spacing_km, spacing_limits)
                     .log()
                     .default(defaults.range_spacing_km);
                 set(number, &mut brush.range_spacing_km);

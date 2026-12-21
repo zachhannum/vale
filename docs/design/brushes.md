@@ -138,7 +138,7 @@ Range makes a mountain belt from one stroke. It is a line brush, and the belt sh
 While you paint, the worker of Uplift erodes the belt, so the rivers run along the belt and leave it through saddles.
 
 - Height takes the place of Strength and sets the height of the core.
-- Spacing is the mean distance between two bands of ridges.
+- Spacing is the mean distance between two bands of ridges. The lowest spacing is three pixels of the layer, so each ridge is a few pixels wide. The highest spacing is 300 km.
 - Erosion, Wind, and Rain shadow work as for Uplift.
 - Seed.
 
