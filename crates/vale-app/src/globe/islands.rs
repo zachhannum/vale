@@ -13,6 +13,9 @@ use vale_terrain::{
     island_window,
 };
 
+use super::area::Lent;
+use super::island::Relief;
+
 /// The settings of the erosion of an island chain.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChainErosion {
@@ -53,6 +56,9 @@ pub enum IslandWork {
     Chain(IslandLine),
     /// The area of an island to lay and erode.
     Island(Box<IslandArea>),
+    /// A laid island to erode: the ground from before its first stroke,
+    /// and the island. The map of the request holds the laid island.
+    Laid(Arc<(Heightmap, Arc<Relief>)>),
 }
 
 /// A request to the worker: its number, the ground, the work, and the
@@ -177,15 +183,26 @@ pub fn island_erosion(mut map: Heightmap, area: IslandArea, erosion: ChainErosio
     let island = Island::new(area, &map);
     let start = map.snapshot();
     map.island(&island, None);
-    let window = island_window(&island, map.face_size());
+    erode_laid_island(map, &start, &island, erosion)
+}
+
+/// Erodes the island on `map`, which holds the island laid on `start`.
+/// Returns the texels that the erosion changed.
+pub fn erode_laid_island(
+    mut map: Heightmap,
+    start: &Heightmap,
+    island: &Island,
+    erosion: ChainErosion,
+) -> ChainTexels {
+    let window = island_window(island, map.face_size());
     let mut cells = Erosion::window_alone(&WindowHeights::new(&map, window));
     cells.set_limits(island.area().limits);
     cells.set_rain(erosion.rain);
     cells.set_channel(erosion.channel);
     let (seed, branching) = erosion.branching;
     cells.set_branching(seed, branching);
-    let before = WindowHeights::new(&start, window);
-    let step = erode_island(&mut cells, &before, &island, erosion.amount);
+    let before = WindowHeights::new(start, window);
+    let step = erode_island(&mut cells, &before, island, erosion.amount);
     map.erode(&step);
     texels_of(&map, step.rects())
 }
@@ -203,6 +220,13 @@ fn compute(
         IslandWork::Island(area) => {
             progress.store(1000, Ordering::Relaxed);
             island_erosion(map, *area, erosion)
+        }
+        IslandWork::Laid(laid) => {
+            progress.store(1000, Ordering::Relaxed);
+            match &*laid.1 {
+                Relief::Island(island) => erode_laid_island(map, &laid.0, island, erosion),
+                _ => Vec::new(),
+            }
         }
     }
 }
@@ -273,6 +297,13 @@ impl Islander {
     /// result of a request before this one does not arrive.
     pub fn request_island(&mut self, map: Heightmap, area: IslandArea, erosion: ChainErosion) {
         self.ask(map, IslandWork::Island(Box::new(area)), erosion);
+    }
+
+    /// Asks for the erosion of the island of the last build of a painted
+    /// area, as `request_island` does with the area of that build.
+    pub fn request_laid_island(&mut self, lent: Lent<Relief>, erosion: ChainErosion) {
+        let laid = IslandWork::Laid(Arc::new((lent.ground, lent.relief)));
+        self.ask(lent.work, laid, erosion);
     }
 
     fn ask(&mut self, map: Heightmap, work: IslandWork, erosion: ChainErosion) {

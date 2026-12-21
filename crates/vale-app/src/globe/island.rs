@@ -407,6 +407,31 @@ mod tests {
     }
 
     #[test]
+    fn a_lent_island_erodes_as_a_new_one_does() {
+        let rings = areas().pop().unwrap_or_default();
+        let mut islander = Islander::new(true);
+        islander.request_island(ground(), area(&rings), erosion());
+        let want = eroded(&mut islander);
+        for sync in [true, false] {
+            let mut painter = Painter::new(sync);
+            assert!(painter.lend().is_none());
+            painter.begin(ground());
+            painter.request(Some(ReliefArea::Island(area(&rings))), Step::Last);
+            for _ in 0..4000 {
+                if painter.idle() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            while painter.poll().is_some() {}
+            let lent = painter.lend().expect("the worker lends its last build");
+            assert!(matches!(&*lent.relief, Relief::Island(i) if *i.area() == area(&rings)));
+            islander.request_laid_island(lent, erosion());
+            assert!(eroded(&mut islander) == want);
+        }
+    }
+
+    #[test]
     fn the_worker_erodes_an_island_as_a_sync_request_does() {
         let rings = areas().pop().unwrap_or_default();
         let mut results = Vec::new();

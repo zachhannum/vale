@@ -465,6 +465,16 @@ impl<B: AreaBrush> Build<B> {
         Some(Arc::new(B::grow(area, &self.ground, base.as_deref())))
     }
 
+    /// The ground, the ground with the relief of the last build, and that
+    /// relief.
+    fn lend(&self) -> Option<Lent<B>> {
+        Some(Lent {
+            ground: self.ground.snapshot(),
+            work: self.work.snapshot(),
+            relief: self.old.clone()?,
+        })
+    }
+
     /// The highest texel of `work` that differs from the ground.
     fn peak(&self) -> Option<u16> {
         let (mut work, mut ground) = (Vec::new(), Vec::new());
@@ -521,8 +531,20 @@ pub enum Step {
     Redo,
 }
 
+/// The state of the last build of an area, for work that reads it.
+pub struct Lent<B> {
+    /// The ground from before the first stroke of the area.
+    pub ground: Heightmap,
+    /// The ground with the relief.
+    pub work: Heightmap,
+    /// The relief of the last build.
+    pub relief: Arc<B>,
+}
+
 /// A request to the worker. Each has the number of its area.
 enum Job<B: AreaBrush> {
+    /// The state of the last build of an area.
+    Lend(u64, mpsc::Sender<Option<Lent<B>>>),
     /// A new area on this ground.
     Begin(u64, Box<Heightmap>, usize),
     /// The newest area, with the number of the request, and its kind.
@@ -644,6 +666,12 @@ impl<B: AreaBrush> AreaWorker<B> {
                                 let current = newest.load(Ordering::Relaxed) == area;
                                 build = current.then(|| (area, Build::new(*ground, cap)));
                             }
+                            Job::Lend(area, reply) => {
+                                let lent = (build.as_ref())
+                                    .filter(|(of, _)| *of == area)
+                                    .and_then(|(_, b)| b.lend());
+                                let _ = reply.send(lent);
+                            }
                             // A newer request in the batch holds the
                             // changes of this one.
                             Job::Build(_, _, _, Step::Part) if k + 1 < count => {}
@@ -684,6 +712,21 @@ impl<B: AreaBrush> AreaWorker<B> {
             }
         }
         None
+    }
+
+    /// The state of the last build of the area, after the result of the
+    /// last request arrived. `None` while a request waits, or with no
+    /// area or no build.
+    pub fn lend(&mut self) -> Option<Lent<B>> {
+        if !self.begun || !self.idle() {
+            return None;
+        }
+        if self.sync {
+            return self.build.as_ref()?.lend();
+        }
+        let (reply, answer) = mpsc::channel();
+        self.send(Job::Lend(self.area, reply));
+        answer.recv().ok().flatten()
     }
 
     /// The highest level of the relief in the last result that arrived:
