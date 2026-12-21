@@ -25,7 +25,6 @@
 use std::collections::BinaryHeap;
 use std::f64::consts::{FRAC_PI_2, SQRT_2};
 
-use crate::area::transposed;
 use crate::basin_evolve::{Area, Evolution, evolve, route_branching};
 use crate::channel::{ChannelCurve, ChannelCut, ChannelLines, ChannelShape, channel_size};
 use crate::erode::Erosion;
@@ -1028,6 +1027,7 @@ impl Basin<'_> {
             seed: self.seed,
             branching: spec.branching,
             noise: flow_noises(&window, spec.branching, self.seed),
+            first: None,
         };
         let span = ((LOCAL * self.radius / cell).round() as usize).max(1);
 
@@ -1946,6 +1946,8 @@ struct Level {
     /// empty with no branching.
     branching: f64,
     noise: Vec<f32>,
+    /// The first flow of `evolve`, if it is there.
+    first: Option<Routing>,
 }
 
 impl Level {
@@ -2130,6 +2132,7 @@ impl Level {
                 seed: self.seed,
                 branching: self.branching,
                 noise: flow_noises(&window, self.branching, self.seed),
+                first: None,
             }
         })
     }
@@ -2141,7 +2144,7 @@ impl Level {
         let unit = self.unit();
         let cells = GULLY_CELLS * GULLY_RANGE.powf(1.0 - 2.0 * basin.spec.erosion);
         let gully = (self.gully / STAGE).max(cells * unit);
-        let (levels, gully, frozen) = std::thread::scope(|scope| {
+        let (levels, frozen, first) = std::thread::scope(|scope| {
             let routing = scope.spawn(|| self.route_with(self.gully / unit));
             // Rough ground of the size of a few cells turns the new channels.
             let side = self.window.cells;
@@ -2172,6 +2175,7 @@ impl Level {
                     levels[i] += rough[i];
                 }
             }
+            let first = self.first_route(basin, &levels, gully);
             let routing = routing.join().expect("a worker thread panicked");
             let threshold = FROZEN * self.gully / unit;
             let frozen = (0..self.levels.len())
@@ -2183,12 +2187,13 @@ impl Level {
                         && routing.water[i] >= threshold
                 })
                 .collect();
-            (levels, gully, frozen)
+            (levels, frozen, first)
         });
         Level {
             levels,
             gully,
             frozen,
+            first: Some(first),
             ..self
         }
     }
@@ -2242,24 +2247,40 @@ impl Level {
     fn route_with(&self, channel: f64) -> Routing {
         let mut routing = Routing::new(self.levels.len());
         let water = self.water();
-        self.route_into(&mut routing, &water, channel);
+        self.route_into(&mut routing, &self.levels, &water, channel);
         routing
     }
 
-    /// Routes the water on the levels plus the noise of the flow.
-    fn route_into(&self, routing: &mut Routing, water: &[f64], channel: f64) {
+    /// The flow of the water on `levels` at the start of `evolve`, with
+    /// `gully` as the water of the smallest channel.
+    fn first_route(&self, basin: &Basin, levels: &[f64], gully: f64) -> Routing {
+        // The smallest channels need more or less water from place to
+        // place, by up to `GULLY_VARY` times, so the gullies are denser in
+        // some places than in others.
+        let channel_scale: Vec<f64> = par::cells(self.levels.len(), |i| {
+            if !self.inside[i] {
+                return 1.0;
+            }
+            let side = self.window.cells;
+            let p = self.window.cell_dir(i % side, i / side);
+            let seed = self.seed ^ SALT_GULLY;
+            let n = noise3x(scale(p, 1.5 / basin.radius), seed)
+                + 0.5 * noise3x(scale(p, 3.0 / basin.radius), seed.wrapping_add(1));
+            GULLY_VARY.powf((n / 0.75).clamp(-1.0, 1.0))
+        });
+        let mut routing = Routing::new(levels.len());
+        routing.channel_scale = channel_scale;
+        self.route_into(&mut routing, levels, &self.water(), gully / self.unit());
+        routing
+    }
+
+    /// Routes the water on `levels` plus the noise of the flow.
+    fn route_into(&self, routing: &mut Routing, levels: &[f64], water: &[f64], channel: f64) {
         let area = self.area();
         let noise = (&self.noise[..], self.branching);
         let seeds = area.seeds();
         route_branching(
-            &area,
-            routing,
-            &seeds,
-            &self.levels,
-            noise,
-            water,
-            channel,
-            self.seed,
+            &area, routing, &seeds, levels, noise, water, channel, self.seed,
         );
     }
 
@@ -2285,23 +2306,10 @@ impl Level {
         // channel cells with χ below the part `front` of them in `time`: those
         // channels cut down to graded profiles, and the divides keep the start
         // surface. Hillslopes erode less, so the valleys stay narrow.
-        // The smallest channels need more or less water from place to
-        // place, by up to `GULLY_VARY` times, so the gullies are denser in
-        // some places than in others.
-        let channel_scale: Vec<f64> = par::cells(self.levels.len(), |i| {
-            if !self.inside[i] {
-                return 1.0;
-            }
-            let side = self.window.cells;
-            let p = self.window.cell_dir(i % side, i / side);
-            let seed = self.seed ^ SALT_GULLY;
-            let n = noise3x(scale(p, 1.5 / basin.radius), seed)
-                + 0.5 * noise3x(scale(p, 3.0 / basin.radius), seed.wrapping_add(1));
-            GULLY_VARY.powf((n / 0.75).clamp(-1.0, 1.0))
-        });
-        let mut routing = Routing::new(self.levels.len());
-        routing.channel_scale = channel_scale;
-        self.route_into(&mut routing, &water, channel_water);
+        let routing = match self.first.take() {
+            Some(routing) => routing,
+            None => self.first_route(basin, &self.levels, self.gully),
+        };
         let mut chi = vec![0.0; self.levels.len()];
         let mut chis = Vec::new();
         let mut frozen = vec![false; self.levels.len()];
@@ -2962,13 +2970,14 @@ fn blur(field: &[f64], mask: &[bool], side: usize, span: usize) -> Vec<f64> {
         return field.to_vec();
     };
     let (width, height) = (x1 - x0, y1 - y0);
-    let at = |k: usize| (y0 + k / width) * side + x0 + k % width;
+    // The boxes hold the columns of the rectangle as rows, so the sums along
+    // the rows come first.
+    let at = |k: usize| (y0 + k % height) * side + x0 + k / height;
     let boxes = |value: &(dyn Fn(usize) -> f64 + Sync)| {
         let mut field = par::cells(width * height, |k| value(at(k)));
         for _ in 0..3 {
-            let across = box_sums(&field, width, span);
-            let down = box_sums(&transposed(&across, width), height, span);
-            field = transposed(&down, height);
+            let across = box_sums(&field, height, span);
+            field = box_sums(&across, width, span);
         }
         field
     };
@@ -2977,7 +2986,7 @@ fn blur(field: &[f64], mask: &[bool], side: usize, span: usize) -> Vec<f64> {
     let mut out = field.to_vec();
     par::rows(&mut out[y0 * side..y1 * side], side, |y, row| {
         for (x, value) in row[x0..x1].iter_mut().enumerate() {
-            let k = y * width + x;
+            let k = x * height + y;
             if weight[k] > 1e-9 {
                 *value = sum[k] / weight[k];
             }
@@ -3019,19 +3028,42 @@ fn bounds_of(mask: &[bool], side: usize, room: usize) -> Option<[usize; 4]> {
     ])
 }
 
-/// The sum of a field over `span` cells to each side along each row.
-fn box_sums(field: &[f64], side: usize, span: usize) -> Vec<f64> {
+/// The sum of a field over `span` cells to each side along each column of a
+/// grid with rows of `width` cells. The columns of the grid are the rows of
+/// the result.
+fn box_sums(field: &[f64], width: usize, span: usize) -> Vec<f64> {
+    /// The columns that go through the grid together.
+    const COLUMNS: usize = 16;
+    let height = field.len() / width;
     let mut out = vec![0.0; field.len()];
-    par::rows(&mut out, side, |y, row| {
-        let mut prefix = vec![0.0; side + 1];
-        for (k, value) in field[y * side..][..side].iter().enumerate() {
-            prefix[k + 1] = prefix[k] + value;
-        }
-        for (k, out) in row.iter_mut().enumerate() {
-            let (lo, hi) = (k.saturating_sub(span), (k + span + 1).min(side));
-            *out = prefix[hi] - prefix[lo];
-        }
-    });
+    par::chunks(
+        &mut out,
+        COLUMNS * height,
+        COLUMNS * height,
+        |from, part| {
+            let first = from / height;
+            // The sums of the cells of each column before each row.
+            let mut sums = vec![[0.0; COLUMNS]; height + 1];
+            for (n, columns) in part.chunks_mut(COLUMNS * height).enumerate() {
+                let first = first + n * COLUMNS;
+                let count = columns.len() / height;
+                for y in 0..height {
+                    let row = &field[y * width + first..][..count];
+                    let mut next = sums[y];
+                    for (sum, value) in next.iter_mut().zip(row) {
+                        *sum += value;
+                    }
+                    sums[y + 1] = next;
+                }
+                for (x, column) in columns.chunks_mut(height).enumerate() {
+                    for (y, out) in column.iter_mut().enumerate() {
+                        let (lo, hi) = (y.saturating_sub(span), (y + span + 1).min(height));
+                        *out = sums[hi][x] - sums[lo][x];
+                    }
+                }
+            }
+        },
+    );
     out
 }
 
