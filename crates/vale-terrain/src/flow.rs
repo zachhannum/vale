@@ -1740,7 +1740,6 @@ impl WindowHeights {
         let face = window.face;
         let n = map.face_size() as i64;
         let cells = window.cells as i64;
-        let mut levels = Vec::with_capacity(window.cells * window.cells);
         let row = |y: i64| {
             (0..n)
                 .contains(&y)
@@ -1750,14 +1749,14 @@ impl WindowHeights {
             Some(row) if (0..n).contains(&x) => row.get(x as usize),
             _ => map.get(face, x, y),
         };
-        for cy in 0..cells {
+        let read = |cy: i64, levels: &mut Vec<u16>| {
             let y = window.y0 + cy * cell;
             if cell == 1 {
                 // The part of the row on the face is one read.
                 let (x0, x1) = (window.x0.clamp(0, n), (window.x0 + cells).clamp(0, n));
                 if !(0..n).contains(&y) || x0 == x1 {
                     levels.extend((0..cells).map(|cx| map.get(face, window.x0 + cx, y)));
-                    continue;
+                    return;
                 }
                 levels.extend((window.x0..x0).map(|x| map.get(face, x, y)));
                 let rect = TexelRect {
@@ -1766,9 +1765,9 @@ impl WindowHeights {
                     x1: x1 as usize,
                     y1: y as usize + 1,
                 };
-                map.read_rect(face, rect, &mut levels);
+                map.read_rect(face, rect, levels);
                 levels.extend((x1..window.x0 + cells).map(|x| map.get(face, x, y)));
-                continue;
+                return;
             }
             let (near, far) = (cell / 4, cell * 3 / 4);
             let (top, bottom) = (row(y + near), row(y + far));
@@ -1782,7 +1781,17 @@ impl WindowHeights {
                     + level(&bottom, far, far);
                 levels.push(((sum + 2) / 4) as u16);
             }
-        }
+        };
+        const ROWS: usize = 32;
+        let levels = crate::par::tasks(window.cells.div_ceil(ROWS), |part| {
+            let rows = part * ROWS..((part + 1) * ROWS).min(window.cells);
+            let mut levels = Vec::with_capacity(rows.len() * window.cells);
+            for cy in rows {
+                read(cy as i64, &mut levels);
+            }
+            levels
+        })
+        .concat();
         WindowHeights {
             window,
             levels,

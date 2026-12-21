@@ -62,6 +62,15 @@ pub(crate) fn tasks<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec
     done.into_iter().map(|(_, value)| value).collect()
 }
 
+/// The values of `a` and `b`, which run at the same time.
+pub(crate) fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
+    std::thread::scope(|scope| {
+        let a = scope.spawn(a);
+        let b = b();
+        (a.join().expect("a worker thread panicked"), b)
+    })
+}
+
 /// The values of `f` for the cells from 0 to `count`, in order.
 pub(crate) fn cells<T: Send + Copy + Default>(
     count: usize,

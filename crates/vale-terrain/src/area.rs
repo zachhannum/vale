@@ -242,8 +242,24 @@ pub(crate) fn max_filter(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f
 
 /// A grid with rows of `nx` cells, with its columns as rows.
 pub(crate) fn transposed<T: Copy + Default + Send + Sync>(v: &[T], nx: usize) -> Vec<T> {
+    /// The side of a square of cells that fits in the cache.
+    const BLOCK: usize = 16;
     let ny = v.len() / nx;
-    par::cells(v.len(), |k| v[(k % ny) * nx + k / ny])
+    let mut out = vec![T::default(); v.len()];
+    if out.is_empty() {
+        return out;
+    }
+    par::chunks(&mut out, BLOCK * ny, BLOCK * ny, |from, rows| {
+        let first = from / ny;
+        for y0 in (0..ny).step_by(BLOCK) {
+            for (k, row) in rows.chunks_mut(ny).enumerate() {
+                for (y, value) in (y0..).zip(&mut row[y0..(y0 + BLOCK).min(ny)]) {
+                    *value = v[y * nx + first + k];
+                }
+            }
+        }
+    });
+    out
 }
 
 /// The largest value of `v` within `reach` cells of each cell.

@@ -22,7 +22,6 @@
 //! of the coarser level keep their levels. Last, the rivers are cut into
 //! the texels as thin channels.
 
-use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::f64::consts::{FRAC_PI_2, SQRT_2};
 
@@ -574,10 +573,9 @@ pub fn basin_until(
     let elevation = map.elevation();
     let sea = f64::from(elevation.sea_level());
     let land = |p: V3| f64::from(map.sample(p)) >= sea;
-    let old = WindowHeights::new(map, window);
+    let (old, to_edge) = par::both(|| WindowHeights::new(map, window), || bounds.distances());
     // Each part of the area with no drawn river takes the main stem of the
     // water on the old ground as its river.
-    let to_edge = bounds.distances();
     let mut mask: Vec<bool> = (0..count)
         .map(|i| to_edge[i] >= HALF_DIAGONAL && f64::from(old.levels[i]) >= sea)
         .collect();
@@ -734,10 +732,8 @@ pub fn basin_until(
     let routing = grid.route(&basin);
     let unit = grid.unit();
     let fine_count = grid.levels.len();
-    let receiver: Vec<u32> = (0..fine_count)
-        .map(|i| routing.primary(i).unwrap_or(NONE))
-        .collect();
-    let area: Vec<f32> = routing.water.iter().map(|&a| (a * unit) as f32).collect();
+    let receiver: Vec<u32> = par::cells(fine_count, |i| routing.primary(i).unwrap_or(NONE));
+    let area: Vec<f32> = par::cells(fine_count, |i| (routing.water[i] * unit) as f32);
     let mut curve_area = area.clone();
     for &c in grid.chains.iter().flatten() {
         curve_area[c] = 0.0;
@@ -798,15 +794,13 @@ pub fn basin_until(
     // The texels take the change of the finest level, and rough ground below
     // its cell size.
     let fine_side = grid.window.cells;
-    let change: Vec<f64> = (0..fine_count)
-        .map(|i| {
-            if grid.inside[i] {
-                grid.levels[i] - grid.old[i]
-            } else {
-                0.0
-            }
-        })
-        .collect();
+    let change: Vec<f64> = par::cells(fine_count, |i| {
+        if grid.inside[i] {
+            grid.levels[i] - grid.old[i]
+        } else {
+            0.0
+        }
+    });
     let texel_size = FRAC_PI_2 / n as f64;
     // The relief of the finest level between each cell and its neighbors.
     let fine_relief: Vec<f64> = par::cells(fine_count, |i| {
@@ -878,9 +872,9 @@ pub fn basin_until(
     };
 
     // The cells that hold the water of a lake.
-    let pond: Vec<bool> = (0..fine_count)
-        .map(|i| routing.is_routed(i) && routing.filled[i] > grid.levels[i] + RIVER_STEP)
-        .collect();
+    let pond: Vec<bool> = par::cells(fine_count, |i| {
+        routing.is_routed(i) && routing.filled[i] > grid.levels[i] + RIVER_STEP
+    });
     let in_pond = |p: V3| {
         grid.window.place(p).is_some_and(|(u, v)| {
             let at = |c: f64| (c.floor().max(0.0) as usize).min(fine_side - 1);
@@ -1252,9 +1246,13 @@ fn coarser(window: &Window, factor: usize) -> Window {
 fn area_edge(rings: &[Vec<V3>], window: &Window, old: &[f64], sea: f64) -> (Vec<f64>, Vec<f64>) {
     let count = old.len();
     let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
-    let to_edge = AreaGrid::new(rings, window).distances();
-    let sea_cells: Vec<usize> = (0..count).filter(|&i| old[i] < sea).collect();
-    let to_sea = river_distances(window, &sea_cells, &vec![true; count], cell);
+    let (to_edge, to_sea) = par::both(
+        || AreaGrid::new(rings, window).distances(),
+        || {
+            let sea_cells: Vec<usize> = (0..count).filter(|&i| old[i] < sea).collect();
+            river_distances(window, &sea_cells, &vec![true; count], cell)
+        },
+    );
     let edge = (to_edge.iter().zip(&to_sea))
         .map(|(&e, &d)| (e * cell).min(d - 0.5 * cell))
         .collect();
@@ -1991,145 +1989,149 @@ impl Level {
             })
             .collect();
         let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
-        let change = up(&change);
-        let distance = up(&self.distance);
-        let mut along = up(&self.along);
-        let edge = up(&self.edge);
-        let side_edge = up(&self.side_edge);
-        let relief = up(&self.relief);
-        let last = coarse as i64 - 1;
-        let mut near: Vec<usize> = par::cells(count, |i| {
-            let (u, v) = place(i);
-            let at = |a: f64| (a.floor() as i64).clamp(0, last) as usize;
-            self.near[at(v) * coarse + at(u)]
-        });
-        let used: Vec<bool> = self.chains.iter().map(|c| !c.is_empty()).collect();
-        let (chains, ends) = river_chains(basin.rivers, &window, &used);
-        let old: Vec<f64> = WindowHeights::new(basin.map, window)
-            .levels
-            .iter()
-            .map(|&l| f64::from(l))
-            .collect();
-        let reach = basin.radius / cell;
-        // The outlets stay at the places of the outlets of this level.
-        let coarse_outlets: Vec<V3> = (self.outlets.iter())
-            .map(|&o| self.window.cell_dir(o % coarse, o / coarse))
-            .collect();
-        let given = (&coarse_outlets[..], ratio + 1.0);
-        let (inside, outlets) =
-            area_cells(&window, &edge, &chains, &old, basin.sea, reach, Some(given));
-        // The rough ground is a part of the relief near each cell, so it seeds
-        // gullies at the scale of the cells.
-        let base: Vec<f64> = (0..side * side).map(|i| old[i] + change[i]).collect();
-        let mut levels: Vec<f64> = par::cells(side * side, |i| {
-            if !inside[i] {
-                return old[i];
-            }
-            let near = window.neighbors(i).into_iter().filter(|&j| j != NONE);
-            let (low, high) = near.fold((base[i], base[i]), |(lo, hi), j| {
-                (lo.min(base[j as usize]), hi.max(base[j as usize]))
-            });
-            let p = window.cell_dir(i % side, i / side);
-            base[i] + part * (high - low) * rough(p, 2.0 * cell)
-        });
-        // The finer levels add channels with less water, by the Erosion
-        // setting, down to `GULLY_CELLS` cells.
-        let unit = window.solid_angle(side / 2 * side + side / 2);
-        let cells = GULLY_CELLS * GULLY_RANGE.powf(1.0 - 2.0 * basin.spec.erosion);
-        let gully = (self.gully / STAGE).max(cells * unit).min(basin.min_area);
-        // Each river keeps the profile of the coarser level, and its cut
-        // stays at or below the lowest old ground upstream of it. The deposit
-        // on its bed lies on top. A tributary ends above the river that it
-        // joins.
-        let mut bed = vec![0.0; side * side];
-        for (k, chain) in chains.iter().enumerate() {
-            if chain.is_empty() {
-                continue;
-            }
-            let profile = self.profile_of(k, &|_, c| self.levels[c] - self.bed[c]);
-            let deposit = self.profile_of(k, &|_, c| self.bed[c]);
-            let mut low = f64::MAX;
-            for &c in chain {
-                // The place along the river. Near another river, the
-                // coarser cells hold the places along that river.
-                let (u, v) = place(c);
-                if bilinear_cells(coarse, u, v)
-                    .iter()
-                    .any(|&j| self.near[j] != k)
-                {
-                    let p = window.cell_dir(c % side, c / side);
-                    along[c] = basin.rivers[k].line.nearest(p).1;
-                }
-                near[c] = k;
-                let around = window.neighbors(c);
-                let around = around
-                    .iter()
-                    .filter(|&&j| j != NONE)
-                    .map(|&j| old[j as usize]);
-                low = low.min(around.fold(old[c], f64::min));
-                let lift = profile_at(&self.lifts[k], along[c]);
-                bed[c] = profile_at(&deposit, along[c]);
-                levels[c] = profile_at(&profile, along[c]).min(low.max(self.sea) + lift) + bed[c];
-            }
-            downhill_one(&mut levels, chain, ends[k]);
-        }
-        // The large channels of this level keep their levels on the finer
-        // level: in each of their cells, the finer cell with the lowest
-        // ground.
-        let mut frozen = Vec::new();
-        {
-            let routing = self.route_with(self.gully / self.unit());
-            let threshold = FROZEN * self.gully / self.unit();
-            let mut best: Vec<usize> = vec![usize::MAX; coarse * coarse];
-            for i in (0..side * side).filter(|&i| inside[i]) {
+        std::thread::scope(|scope| {
+            let routing = scope.spawn(|| self.route_with(self.gully / self.unit()));
+            let change = up(&change);
+            let distance = up(&self.distance);
+            let mut along = up(&self.along);
+            let edge = up(&self.edge);
+            let side_edge = up(&self.side_edge);
+            let relief = up(&self.relief);
+            let last = coarse as i64 - 1;
+            let mut near: Vec<usize> = par::cells(count, |i| {
                 let (u, v) = place(i);
-                if u < 0.0 || v < 0.0 || u >= coarse as f64 || v >= coarse as f64 {
+                let at = |a: f64| (a.floor() as i64).clamp(0, last) as usize;
+                self.near[at(v) * coarse + at(u)]
+            });
+            let used: Vec<bool> = self.chains.iter().map(|c| !c.is_empty()).collect();
+            let (chains, ends) = river_chains(basin.rivers, &window, &used);
+            let old: Vec<f64> = WindowHeights::new(basin.map, window)
+                .levels
+                .iter()
+                .map(|&l| f64::from(l))
+                .collect();
+            let reach = basin.radius / cell;
+            // The outlets stay at the places of the outlets of this level.
+            let coarse_outlets: Vec<V3> = (self.outlets.iter())
+                .map(|&o| self.window.cell_dir(o % coarse, o / coarse))
+                .collect();
+            let given = (&coarse_outlets[..], ratio + 1.0);
+            let (inside, outlets) =
+                area_cells(&window, &edge, &chains, &old, basin.sea, reach, Some(given));
+            // The rough ground is a part of the relief near each cell, so it seeds
+            // gullies at the scale of the cells.
+            let base: Vec<f64> = (0..side * side).map(|i| old[i] + change[i]).collect();
+            let mut levels: Vec<f64> = par::cells(side * side, |i| {
+                if !inside[i] {
+                    return old[i];
+                }
+                let near = window.neighbors(i).into_iter().filter(|&j| j != NONE);
+                let (low, high) = near.fold((base[i], base[i]), |(lo, hi), j| {
+                    (lo.min(base[j as usize]), hi.max(base[j as usize]))
+                });
+                let p = window.cell_dir(i % side, i / side);
+                base[i] + part * (high - low) * rough(p, 2.0 * cell)
+            });
+            // The finer levels add channels with less water, by the Erosion
+            // setting, down to `GULLY_CELLS` cells.
+            let unit = window.solid_angle(side / 2 * side + side / 2);
+            let cells = GULLY_CELLS * GULLY_RANGE.powf(1.0 - 2.0 * basin.spec.erosion);
+            let gully = (self.gully / STAGE).max(cells * unit).min(basin.min_area);
+            // Each river keeps the profile of the coarser level, and its cut
+            // stays at or below the lowest old ground upstream of it. The deposit
+            // on its bed lies on top. A tributary ends above the river that it
+            // joins.
+            let mut bed = vec![0.0; side * side];
+            for (k, chain) in chains.iter().enumerate() {
+                if chain.is_empty() {
                     continue;
                 }
-                let c = v as usize * coarse + u as usize;
-                if !self.inside[c] || routing.is_river(c) || routing.water[c] < threshold {
-                    continue;
+                let profile = self.profile_of(k, &|_, c| self.levels[c] - self.bed[c]);
+                let deposit = self.profile_of(k, &|_, c| self.bed[c]);
+                let mut low = f64::MAX;
+                for &c in chain {
+                    // The place along the river. Near another river, the
+                    // coarser cells hold the places along that river.
+                    let (u, v) = place(c);
+                    if bilinear_cells(coarse, u, v)
+                        .iter()
+                        .any(|&j| self.near[j] != k)
+                    {
+                        let p = window.cell_dir(c % side, c / side);
+                        along[c] = basin.rivers[k].line.nearest(p).1;
+                    }
+                    near[c] = k;
+                    let around = window.neighbors(c);
+                    let around = around
+                        .iter()
+                        .filter(|&&j| j != NONE)
+                        .map(|&j| old[j as usize]);
+                    low = low.min(around.fold(old[c], f64::min));
+                    let lift = profile_at(&self.lifts[k], along[c]);
+                    bed[c] = profile_at(&deposit, along[c]);
+                    levels[c] =
+                        profile_at(&profile, along[c]).min(low.max(self.sea) + lift) + bed[c];
                 }
-                if best[c] == usize::MAX || base[i] < base[best[c]] {
-                    best[c] = i;
+                downhill_one(&mut levels, chain, ends[k]);
+            }
+            // The large channels of this level keep their levels on the finer
+            // level: in each of their cells, the finer cell with the lowest
+            // ground.
+            let mut frozen = Vec::new();
+            {
+                let routing = routing.join().expect("a worker thread panicked");
+                let threshold = FROZEN * self.gully / self.unit();
+                let mut best: Vec<usize> = vec![usize::MAX; coarse * coarse];
+                for i in (0..side * side).filter(|&i| inside[i]) {
+                    let (u, v) = place(i);
+                    if u < 0.0 || v < 0.0 || u >= coarse as f64 || v >= coarse as f64 {
+                        continue;
+                    }
+                    let c = v as usize * coarse + u as usize;
+                    if !self.inside[c] || routing.is_river(c) || routing.water[c] < threshold {
+                        continue;
+                    }
+                    if best[c] == usize::MAX || base[i] < base[best[c]] {
+                        best[c] = i;
+                    }
+                }
+                let on_chain: std::collections::HashSet<usize> =
+                    chains.iter().flatten().copied().collect();
+                for &i in best.iter().filter(|&&i| i != usize::MAX) {
+                    if !on_chain.contains(&i) && !outlets.contains(&i) {
+                        levels[i] = base[i];
+                        frozen.push(i);
+                    }
                 }
             }
-            let on_chain: std::collections::HashSet<usize> =
-                chains.iter().flatten().copied().collect();
-            for &i in best.iter().filter(|&&i| i != usize::MAX) {
-                if !on_chain.contains(&i) && !outlets.contains(&i) {
-                    levels[i] = base[i];
-                    frozen.push(i);
-                }
+            for &o in &outlets {
+                levels[o] = old[o];
             }
-        }
-        for &o in &outlets {
-            levels[o] = old[o];
-        }
-        Level {
-            window,
-            inside,
-            chains,
-            ends,
-            outlets,
-            near,
-            distance,
-            along,
-            edge,
-            rain: up(&self.rain),
-            old,
-            levels,
-            relief,
-            gully,
-            lifts: self.lifts.clone(),
-            side_edge,
-            frozen,
-            bed,
-            sea: self.sea,
-            seed: self.seed,
-            branching: self.branching,
-            noise: flow_noises(&window, self.branching, self.seed),
-        }
+            Level {
+                window,
+                inside,
+                chains,
+                ends,
+                outlets,
+                near,
+                distance,
+                along,
+                edge,
+                rain: up(&self.rain),
+                old,
+                levels,
+                relief,
+                gully,
+                lifts: self.lifts.clone(),
+                side_edge,
+                frozen,
+                bed,
+                sea: self.sea,
+                seed: self.seed,
+                branching: self.branching,
+                noise: flow_noises(&window, self.branching, self.seed),
+            }
+        })
     }
 
     /// The level on the same cells with channels of `STAGE` times less
@@ -2139,46 +2141,50 @@ impl Level {
         let unit = self.unit();
         let cells = GULLY_CELLS * GULLY_RANGE.powf(1.0 - 2.0 * basin.spec.erosion);
         let gully = (self.gully / STAGE).max(cells * unit);
-        let routing = self.route_with(self.gully / unit);
-        let threshold = FROZEN * self.gully / unit;
-        let frozen = (0..self.levels.len())
-            .filter(|&i| {
-                self.inside[i]
-                    && routing.is_routed(i)
-                    && !routing.is_river(i)
-                    && routing.channel[i]
-                    && routing.water[i] >= threshold
-            })
-            .collect();
-        // Rough ground of the size of a few cells turns the new channels.
-        let side = self.window.cells;
-        let mut levels = self.levels.clone();
-        {
-            let fixed = (self.chains.iter().flatten()).chain(&self.outlets).copied();
-            let salt = crate::flow::mix(self.seed ^ gully.to_bits() as u32);
-            let mut free = self.inside.clone();
-            for c in fixed {
-                free[c] = false;
-            }
-            let rough = par::cells(levels.len(), |i| {
-                if !free[i] {
-                    return 0.0;
+        let (levels, gully, frozen) = std::thread::scope(|scope| {
+            let routing = scope.spawn(|| self.route_with(self.gully / unit));
+            // Rough ground of the size of a few cells turns the new channels.
+            let side = self.window.cells;
+            let mut levels = self.levels.clone();
+            {
+                let fixed = (self.chains.iter().flatten()).chain(&self.outlets).copied();
+                let salt = crate::flow::mix(self.seed ^ gully.to_bits() as u32);
+                let mut free = self.inside.clone();
+                for c in fixed {
+                    free[c] = false;
                 }
-                let near = self.window.neighbors(i).into_iter().filter(|&j| j != NONE);
-                let (low, high) = near.fold((self.levels[i], self.levels[i]), |(lo, hi), j| {
-                    (
-                        lo.min(self.levels[j as usize]),
-                        hi.max(self.levels[j as usize]),
-                    )
+                let rough = par::cells(levels.len(), |i| {
+                    if !free[i] {
+                        return 0.0;
+                    }
+                    let near = self.window.neighbors(i).into_iter().filter(|&j| j != NONE);
+                    let (low, high) = near.fold((self.levels[i], self.levels[i]), |(lo, hi), j| {
+                        (
+                            lo.min(self.levels[j as usize]),
+                            hi.max(self.levels[j as usize]),
+                        )
+                    });
+                    let p = self.window.cell_dir(i % side, i / side);
+                    let cell = FRAC_PI_2 * self.window.cell as f64 / self.window.face_size as f64;
+                    STAGE_ROUGH * (high - low) * fractal(p, 3.0 * cell, salt) * basin.gap(p)
                 });
-                let p = self.window.cell_dir(i % side, i / side);
-                let cell = FRAC_PI_2 * self.window.cell as f64 / self.window.face_size as f64;
-                STAGE_ROUGH * (high - low) * fractal(p, 3.0 * cell, salt) * basin.gap(p)
-            });
-            for i in (0..levels.len()).filter(|&i| free[i]) {
-                levels[i] += rough[i];
+                for i in (0..levels.len()).filter(|&i| free[i]) {
+                    levels[i] += rough[i];
+                }
             }
-        }
+            let routing = routing.join().expect("a worker thread panicked");
+            let threshold = FROZEN * self.gully / unit;
+            let frozen = (0..self.levels.len())
+                .filter(|&i| {
+                    self.inside[i]
+                        && routing.is_routed(i)
+                        && !routing.is_river(i)
+                        && routing.channel[i]
+                        && routing.water[i] >= threshold
+                })
+                .collect();
+            (levels, gully, frozen)
+        });
         Level {
             levels,
             gully,
@@ -2791,9 +2797,12 @@ impl AreaGrid {
         let mut nearest = vec![u32::MAX; count];
         let mut heap = BinaryHeap::new();
         let mut pushes = 0u32;
-        for i in 0..count {
+        let places = par::cells(count, |i| {
             let (u, v) = center(i);
-            if let Some((d, k)) = self.nearest(u, v) {
+            self.nearest(u, v)
+        });
+        for (i, place) in places.into_iter().enumerate() {
+            if let Some((d, k)) = place {
                 distance[i] = d;
                 nearest[i] = k;
                 heap.push(Low(d, pushes, i));
@@ -2821,13 +2830,11 @@ impl AreaGrid {
                 }
             }
         }
-        (0..count)
-            .map(|i| {
-                let (u, v) = center(i);
-                let d = if inside[i] { distance[i] } else { -distance[i] };
-                d.min(window_border(side, u, v))
-            })
-            .collect()
+        par::cells(count, |i| {
+            let (u, v) = center(i);
+            let d = if inside[i] { distance[i] } else { -distance[i] };
+            d.min(window_border(side, u, v))
+        })
     }
 
     /// The part of a river inside the area and on `land`, from its first
@@ -2885,7 +2892,16 @@ fn river_distances(window: &Window, chain: &[usize], inside: &[bool], cell: f64)
     let mut queue = FloodQueue::new();
     for &c in chain {
         distance[c] = 0.0;
-        queue.push(0.0, c as u32);
+    }
+    for &c in chain {
+        // A cell of the start with only such cells around it gives nothing.
+        let near = window.neighbors(c);
+        if near
+            .iter()
+            .any(|&j| j != NONE && inside[j as usize] && distance[j as usize] > 0.0)
+        {
+            queue.push(0.0, c as u32);
+        }
     }
     while let Some((d, i)) = queue.pop() {
         let i = i as usize;
@@ -2959,9 +2975,14 @@ fn blur(field: &[f64], mask: &[bool], side: usize, span: usize) -> Vec<f64> {
     let sum = boxes(&|i| if mask[i] { field[i] } else { 0.0 });
     let weight = boxes(&|i| if mask[i] { 1.0 } else { 0.0 });
     let mut out = field.to_vec();
-    for k in (0..width * height).filter(|&k| weight[k] > 1e-9) {
-        out[at(k)] = sum[k] / weight[k];
-    }
+    par::rows(&mut out[y0 * side..y1 * side], side, |y, row| {
+        for (x, value) in row[x0..x1].iter_mut().enumerate() {
+            let k = y * width + x;
+            if weight[k] > 1e-9 {
+                *value = sum[k] / weight[k];
+            }
+        }
+    });
     out
 }
 
@@ -3033,14 +3054,7 @@ fn fill_texels(
         let border = x == 0 || y == 0 || x + 1 == width || y + 1 == height;
         border || start[k] == before[k] || sink(k)
     });
-    // The lowest texel comes first, and of two texels at one level, the
-    // texel that went in first.
-    let mut heap = BinaryHeap::new();
-    let mut pushes = 0u64;
-    let mut key = |level: u16| {
-        pushes += 1;
-        u64::from(level) << 32 | pushes
-    };
+    let mut queue = LevelQueue::new(data.len());
     // A texel with no open texel next to it gives the flood nothing.
     let open = par::cells(data.len(), |k| {
         let (x, y) = (k % width, k / width);
@@ -3049,10 +3063,9 @@ fn fill_texels(
         done[k] && rows.any(|v| done[v * width..][columns.clone()].contains(&false))
     });
     for k in (0..data.len()).filter(|&k| open[k]) {
-        heap.push(Reverse((key(data[k]), k as u32)));
+        queue.push(data[k], k);
     }
-    while let Some(Reverse((at, k))) = heap.pop() {
-        let (level, k) = ((at >> 32) as u16, k as usize);
+    while let Some((level, k)) = queue.pop() {
         let (x, y) = ((k % width) as i64, (k / width) as i64);
         for (dx, dy) in crate::flow::STEPS {
             let (u, v) = (x + dx, y + dy);
@@ -3068,8 +3081,51 @@ fn fill_texels(
                 let cap = if uplift { u16::MAX } else { before[j] };
                 data[j] = level.min(cap).max(data[j]);
             }
-            heap.push(Reverse((key(data[j]), j as u32)));
+            queue.push(data[j], j);
         }
+    }
+}
+
+/// A queue of texels. The lowest texel comes first, and of two texels at one
+/// level, the texel that went in first. A texel goes in one time at most.
+struct LevelQueue {
+    /// The first and the last texel of each level.
+    ends: Vec<(u32, u32)>,
+    /// The texel after each texel at the same level.
+    after: Vec<u32>,
+    /// No texel in the queue is below this level.
+    low: usize,
+}
+
+impl LevelQueue {
+    /// A queue for texels with a number less than `count`.
+    fn new(count: usize) -> LevelQueue {
+        LevelQueue {
+            ends: vec![(NONE, NONE); 1 << 16],
+            after: vec![NONE; count],
+            low: 1 << 16,
+        }
+    }
+
+    fn push(&mut self, level: u16, k: usize) {
+        let level = usize::from(level);
+        let (first, last) = &mut self.ends[level];
+        if *first == NONE {
+            *first = k as u32;
+        } else {
+            self.after[*last as usize] = k as u32;
+        }
+        *last = k as u32;
+        self.low = self.low.min(level);
+    }
+
+    fn pop(&mut self) -> Option<(u16, usize)> {
+        while self.ends.get(self.low)?.0 == NONE {
+            self.low += 1;
+        }
+        let k = self.ends[self.low].0 as usize;
+        self.ends[self.low].0 = self.after[k];
+        Some((self.low as u16, k))
     }
 }
 
