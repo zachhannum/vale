@@ -215,62 +215,103 @@ pub enum Streamed {
 /// The number of tiles in one read of a stream, at most.
 const STREAM_TILES: usize = 256;
 
-/// Streams the blocks of one raster layer. Returns false if the stream
-/// stops.
-fn stream_raster(
-    reader: &TileReader,
-    raster: &Raster,
-    faces: [usize; FACES],
-    stop: &AtomicBool,
-    times: &mut TileTimes,
-    sink: &mut dyn FnMut(Streamed) -> bool,
-) -> Result<bool, StoreError> {
-    let face_size = raster.face_size as usize;
-    let tile = vale_store::TILE_SIZE;
-    let per_side = face_size.div_ceil(tile);
-    let rows = (STREAM_TILES / per_side).max(1);
-    let whole = raster.face_size <= DISPLAY_CAP;
-    let reduced = reduced_face_size(raster.face_size, DISPLAY_CAP) as usize;
-    let factor = face_size.div_ceil(reduced);
-    let base = raster.base;
-    let block = |key: TileKey, pixels: Vec<u16>| {
-        let (face, column, row) = (usize::from(key.face), key.column as usize, key.row as usize);
-        if whole {
-            return Some(LoadBlock::Tile {
-                face,
-                column,
-                row,
-                pixels,
-            });
-        }
-        let block = reduce_tile(Some(&pixels), base, tile, face_size, factor, column, row);
-        block.map(|(rect, data)| LoadBlock::Rect { face, rect, data })
-    };
-    for face in faces {
-        for row in (0..per_side).step_by(rows) {
-            if stop.load(Ordering::Relaxed) {
-                return Ok(false);
-            }
-            let mut blocks = Vec::new();
-            let end = (row + rows).min(per_side);
-            let read = reader.map_rect(raster, face, 0..per_side, row..end, block, |_, b| {
-                blocks.extend(b);
-            })?;
-            add_times(times, read);
-            let (id, rows) = (raster.id, end - row);
-            if !sink(Streamed::Blocks { id, blocks, rows }) {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
+/// A part of a stream from the thread that reads the file.
+enum Chunk {
+    /// The blobs of `rows` rows of tiles of raster `at`, and the time of
+    /// their read.
+    Blobs {
+        at: usize,
+        blobs: Vec<(TileKey, Vec<u8>)>,
+        rows: usize,
+        read: Duration,
+    },
+    /// The end of raster `at`. An error stops its read.
+    End {
+        at: usize,
+        result: Result<(), StoreError>,
+    },
 }
 
-fn add_times(sum: &mut TileTimes, more: TileTimes) {
-    sum.read += more.read;
-    sum.decode += more.decode;
-    sum.work += more.work;
-    sum.total += more.total;
+/// Reads the blobs of the tiles of each raster, a few rows of tiles of
+/// one face at a time, and sends them to `send`. Stops when `stop` is
+/// true or the receiver is gone.
+fn read_chunks(
+    database: &Path,
+    rasters: &[Raster],
+    faces: [usize; FACES],
+    stop: &AtomicBool,
+    send: mpsc::SyncSender<Chunk>,
+) {
+    let reader = TileReader::open(database).map_err(|e| e.to_string());
+    for (at, raster) in rasters.iter().enumerate() {
+        let per_side = (raster.face_size as usize).div_ceil(vale_store::TILE_SIZE);
+        let step = (STREAM_TILES / per_side).max(1);
+        let read = || -> Result<bool, StoreError> {
+            let reader = reader
+                .as_ref()
+                .map_err(|e| StoreError::Corrupt(e.clone()))?;
+            for face in faces {
+                for row in (0..per_side).step_by(step) {
+                    if stop.load(Ordering::Relaxed) {
+                        return Ok(false);
+                    }
+                    let started = Instant::now();
+                    let end = (row + step).min(per_side);
+                    let blobs = reader.read_rect(raster, face, 0..per_side, row..end)?;
+                    let read = started.elapsed();
+                    let rows = end - row;
+                    if send
+                        .send(Chunk::Blobs {
+                            at,
+                            blobs,
+                            rows,
+                            read,
+                        })
+                        .is_err()
+                    {
+                        return Ok(false);
+                    }
+                }
+            }
+            Ok(true)
+        };
+        let result = match read() {
+            Ok(false) => return,
+            Ok(true) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if send.send(Chunk::End { at, result }).is_err() {
+            return;
+        }
+    }
+}
+
+/// The block of the heightmap of the picture of a raster layer that one
+/// tile of the file gives, as `Session::load_display_map` makes it.
+fn tile_block(raster: &Raster, key: TileKey, pixels: Vec<u16>) -> Option<LoadBlock> {
+    let face_size = raster.face_size as usize;
+    let (face, column, row) = (usize::from(key.face), key.column as usize, key.row as usize);
+    if raster.face_size <= DISPLAY_CAP {
+        return Some(LoadBlock::Tile {
+            face,
+            column,
+            row,
+            pixels,
+        });
+    }
+    let reduced = reduced_face_size(raster.face_size, DISPLAY_CAP) as usize;
+    let factor = face_size.div_ceil(reduced);
+    let tile = vale_store::TILE_SIZE;
+    let block = reduce_tile(
+        Some(&pixels),
+        raster.base,
+        tile,
+        face_size,
+        factor,
+        column,
+        row,
+    );
+    block.map(|(rect, data)| LoadBlock::Rect { face, rect, data })
 }
 
 impl Session {
@@ -674,9 +715,10 @@ impl Session {
     /// Reads the heightmaps of the pictures of raster layers from a
     /// database with a connection of its own, as `load_display_maps` makes
     /// them, and gives them to `sink` in blocks. The faces come in the
-    /// order of `faces`. Each read holds a few hundred tiles, so a save
-    /// waits for one read at most. The stream ends when `stop` is true or
-    /// `sink` returns false.
+    /// order of `faces`. A thread reads a few hundred tiles at a time, so a
+    /// save waits for one read at most, and the threads of the machine
+    /// decode them while it reads the next ones. The stream ends when
+    /// `stop` is true or `sink` returns false.
     pub fn stream_display_maps(
         database: &Path,
         rasters: &[Raster],
@@ -684,38 +726,47 @@ impl Session {
         stop: &AtomicBool,
         sink: &mut dyn FnMut(Streamed) -> bool,
     ) {
+        let started = Instant::now();
         let mut times = TileTimes::default();
-        let reader = match TileReader::open(database) {
-            Ok(reader) => Some(reader),
-            Err(e) => {
-                let text = e.to_string();
-                for raster in rasters {
-                    let error = StoreError::Corrupt(text.clone());
-                    if !sink(Streamed::Loaded(raster.id, Err(error))) {
-                        return;
+        std::thread::scope(|scope| {
+            let (send, chunks) = mpsc::sync_channel(2);
+            scope.spawn(move || read_chunks(database, rasters, faces, stop, send));
+            // A layer with an error takes no more blocks.
+            let mut failed = vec![false; rasters.len()];
+            // A return drops the receiver, and the thread of the read ends.
+            for chunk in chunks {
+                let msg = match chunk {
+                    Chunk::Blobs { at, .. } | Chunk::End { at, .. } if failed[at] => continue,
+                    Chunk::Blobs {
+                        at,
+                        blobs,
+                        rows,
+                        read,
+                    } => {
+                        times.read += read;
+                        let raster = &rasters[at];
+                        let block = |key, pixels| tile_block(raster, key, pixels);
+                        match vale_store::decode_blobs(blobs, block, &mut times) {
+                            Ok(tiles) => {
+                                let blocks = tiles.into_iter().filter_map(|(_, b)| b).collect();
+                                let id = raster.id;
+                                Streamed::Blocks { id, blocks, rows }
+                            }
+                            Err(e) => {
+                                failed[at] = true;
+                                Streamed::Loaded(raster.id, Err(e))
+                            }
+                        }
                     }
-                }
-                None
-            }
-        };
-        for raster in rasters.iter().filter(|_| reader.is_some()) {
-            let reader = reader.as_ref().expect("an open reader");
-            let result = stream_raster(reader, raster, faces, stop, &mut times, sink);
-            match result {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(e) => {
-                    if !sink(Streamed::Loaded(raster.id, Err(e))) {
-                        return;
-                    }
-                    continue;
+                    Chunk::End { at, result } => Streamed::Loaded(rasters[at].id, result),
+                };
+                if !sink(msg) {
+                    return;
                 }
             }
-            if !sink(Streamed::Loaded(raster.id, Ok(()))) {
-                return;
-            }
-        }
-        sink(Streamed::Done(times));
+            times.total = started.elapsed();
+            sink(Streamed::Done(times));
+        });
     }
 
     /// The heightmap of one raster layer of the file.

@@ -26,7 +26,7 @@ pub use collection::{Collection, CollectionId, WORLD_COLLECTION};
 pub use fill::{FillKind, FillPattern};
 pub use gpkg::{
     FORMAT_VERSION, ProjectFile, Restored, SaveStats, StoreError, Summary, Thumbnail, TileChanges,
-    TileKey, TileReader, TileTimes, backup_path, read_project, settle, summary,
+    TileKey, TileReader, TileTimes, backup_path, decode_blobs, read_project, settle, summary,
 };
 pub use image_tile::{IMAGE_TILE_SIZE, decode_tile, encode_tile, image_levels, level_size};
 pub use scale_bar::{

@@ -273,6 +273,24 @@ fn decode_batch<R: Send>(
     batch.into_iter().map(|(key, _)| key).zip(pixels).collect()
 }
 
+/// Decodes the blobs of `TileReader::read_rect` on the threads of the
+/// machine, and gives `f` of each tile, in order. This adds the time of the
+/// decode and of `f` to `times`.
+pub fn decode_blobs<R: Send>(
+    blobs: Vec<(TileKey, Vec<u8>)>,
+    f: impl Fn(TileKey, Vec<u16>) -> R + Sync,
+    times: &mut TileTimes,
+) -> Result<Vec<(TileKey, R)>, StoreError> {
+    let sums = [TimeSum::default(), TimeSum::default()];
+    let tiles = decode_batch(blobs, &f, &sums);
+    times.decode += sums[0].get();
+    times.work += sums[1].get();
+    tiles
+        .into_iter()
+        .map(|(key, out)| Ok((key, out?)))
+        .collect()
+}
+
 /// Reads the blobs of the tiles of a raster in key order, and gives them to
 /// `batch` in batches of `TILE_BATCH` tiles or less. The read stops when
 /// `batch` returns `false`. Returns the time of the read, without the time
@@ -353,7 +371,6 @@ fn read_blobs(
 fn map_tiles<R: Send>(
     conn: &Connection,
     raster: &Raster,
-    rect: Option<TileRect>,
     f: &(dyn Fn(TileKey, Vec<u16>) -> R + Sync),
     tile: &mut (dyn FnMut(TileKey, R) + Send),
 ) -> Result<TileTimes, StoreError> {
@@ -370,7 +387,7 @@ fn map_tiles<R: Send>(
             }
             Ok(())
         });
-        let read = read_blobs(conn, raster, rect, &mut |batch| send.send(batch).is_ok());
+        let read = read_blobs(conn, raster, None, &mut |batch| send.send(batch).is_ok());
         drop(send);
         worker.join().expect("the thread of the decode")?;
         Ok(TileTimes {
@@ -413,25 +430,27 @@ impl TileReader {
         read_tiles(&self.conn, raster, Some(rect), &mut tile)
     }
 
-    /// Reads the tiles of one face of a raster in a rectangle of tile
-    /// columns and tile rows, in key order, and gives `f` of each tile to
-    /// `tile`, as `ProjectFile::map_tiles` does.
-    #[allow(clippy::too_many_arguments)]
-    pub fn map_rect<R: Send>(
+    /// The blobs of the tiles of one face of a raster in a rectangle of
+    /// tile columns and tile rows, in key order, for `decode_blobs`. The
+    /// read holds the file for one query only.
+    pub fn read_rect(
         &self,
         raster: &Raster,
         face: usize,
         columns: std::ops::Range<usize>,
         rows: std::ops::Range<usize>,
-        f: impl Fn(TileKey, Vec<u16>) -> R + Sync,
-        mut tile: impl FnMut(TileKey, R) + Send,
-    ) -> Result<TileTimes, StoreError> {
+    ) -> Result<Vec<(TileKey, Vec<u8>)>, StoreError> {
         let rect = TileRect {
             face,
             columns,
             rows,
         };
-        map_tiles(&self.conn, raster, Some(rect), &f, &mut tile)
+        let mut blobs = Vec::new();
+        read_blobs(&self.conn, raster, Some(rect), &mut |batch| {
+            blobs.extend(batch);
+            true
+        })?;
+        Ok(blobs)
     }
 
     /// Reads the tiles of one face of a raster in a rectangle of tile
@@ -895,7 +914,7 @@ impl ProjectFile {
         f: impl Fn(TileKey, Vec<u16>) -> R + Sync,
         mut tile: impl FnMut(TileKey, R) + Send,
     ) -> Result<TileTimes, StoreError> {
-        map_tiles(&self.conn, raster, None, &f, &mut tile)
+        map_tiles(&self.conn, raster, &f, &mut tile)
     }
 
     /// Writes tiles of an image as `(level, column, row, png)`, in one
@@ -4790,12 +4809,11 @@ mod tests {
             .into();
         assert_eq!(got, expected);
 
-        // A map of the same rectangle gives the same tiles.
-        let mut mapped = Vec::new();
-        reader
-            .map_rect(raster, 2, 2..4, 3..5, |_, p| p, |k, p| mapped.push((k, p)))
-            .unwrap();
-        assert_eq!(mapped, expected);
+        // The blobs of the same rectangle give the same tiles.
+        let blobs = reader.read_rect(raster, 2, 2..4, 3..5).unwrap();
+        let mut times = TileTimes::default();
+        let decoded = decode_blobs(blobs, |_, p| p, &mut times).unwrap();
+        assert_eq!(decoded, expected);
     }
 
     #[test]
