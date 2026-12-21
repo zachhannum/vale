@@ -1989,6 +1989,38 @@ mod tests {
         assert!(!same(&a, &b), "the second stroke grows them");
     }
 
+    /// A hash of the texels of each face.
+    fn texel_hash(map: &Heightmap) -> u64 {
+        let n = map.face_size() as i64;
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for f in 0..FACES {
+            for y in 0..n {
+                for x in 0..n {
+                    for byte in map.get(f, x, y).to_le_bytes() {
+                        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+                    }
+                }
+            }
+        }
+        hash
+    }
+
+    #[test]
+    fn a_stroke_with_more_volcanoes_than_a_plan_gives_the_same_texels() {
+        let mut map = slope();
+        let dense = Seamounts {
+            density: 500.0,
+            ..spec()
+        };
+        let stroke = paint(&mut map, dense, &line((6.0, 2.0), (14.0, 8.0), 40), 0.08);
+        assert!(
+            stroke.volcanoes.len() > PLAN_VOLCANOES,
+            "{}",
+            stroke.volcanoes.len()
+        );
+        assert_eq!(texel_hash(&map), 14_028_130_624_254_584_512);
+    }
+
     #[test]
     fn one_undo_puts_back_the_ground() {
         let mut map = slope();
