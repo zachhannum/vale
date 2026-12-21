@@ -1985,6 +1985,7 @@ impl Drop for super::CommandBuffer {
 fn log_failure(cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>) {
     use alloc::string::{String, ToString as _};
     use objc2_metal::MTLCommandBufferEncoderInfo as _;
+    use objc2_metal::MTLCommandBufferError;
     let block = block2::RcBlock::new(
         |cmd_buf: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
             // SAFETY: Metal calls the handler with the command buffer.
@@ -1997,6 +1998,17 @@ fn log_failure(cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>) {
                 log::error!("metal: command buffer {label:?} failed with no error");
                 return;
             };
+            // After an error, iOS ignores each later command buffer of the
+            // app. Only the first of these is logged, so that they do not
+            // push the first error out of the log.
+            static IGNORED: atomic::AtomicBool = atomic::AtomicBool::new(false);
+            let ignored = MTLCommandBufferError::AccessRevoked.0 as isize;
+            if error.domain().to_string() == "MTLCommandBufferErrorDomain"
+                && error.code() == ignored
+                && IGNORED.swap(true, atomic::Ordering::Relaxed)
+            {
+                return;
+            }
             // SAFETY: both methods take no arguments and return a
             // `CFTimeInterval`, which is an `f64`.
             let ran: f64 = unsafe {
