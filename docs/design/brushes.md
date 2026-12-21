@@ -278,7 +278,7 @@ The change reaches 2 brush radii from the line at most.
 
 Island chain lays a chain of islands along the stroke. The islands are the high parts of a drowned mountain ridge, not volcanoes. It is a line brush. When the pen goes up, a worker makes the chain, and its erosion follows. Until the chain goes into the heightmap, the progress capsule has a Cancel button. Cancel, or a tap with two fingers, puts back the ground with no undo step. The mode has no shader.
 
-The chain is made of seeded blocks along the line, each the body of one island or shoal, with sea gaps between them. The islands have massifs and lowland, on a ridge under the sea. Rivers erode the land, and then waves wear the coast by the hardness of its rock.
+The chain is made of seeded blocks along the line, each the body of one island or shoal, with sea gaps between them. The islands have massifs and lowland, on a ridge under the sea. Rivers erode the land, and then waves wear the coast by the hardness of its rock. The erosion runs on a grid of cells with at most 128 cells across the ridge and 576 cells along a side of the grid. Thus the cells of a large chain or island are larger than the texels, and the laid relief keeps the detail of the texels.
 
 - Land is the part of the length of the blocks that rises above the sea. At high values the islands overlap into long islands.
 - Height is the height of the highest peak above sea level.
