@@ -6,32 +6,17 @@ use std::time::{Duration, Instant};
 use egui_kittest::Harness;
 use vale_app::document::Document;
 use vale_app::globe::Tool;
-use vale_app::globe::brush::Sample;
+use vale_app::globe::brush::{Sample, max_radius};
 use vale_app::globe::math::{V3, lonlat_to_dir};
 use vale_app::globe::view::GlobeView;
 use vale_app::headless;
 use vale_app::ui::AppState;
-use vale_terrain::{
-    Elevation, ISLANDS_RIDGE, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Mode,
-    SWELL_REACH,
-};
+use vale_terrain::{Elevation, Mode};
 
 /// The face size of the layer.
 const FACE: usize = 8192;
 /// The longest wait for one phase of a stroke.
 const LIMIT: Duration = Duration::from_secs(600);
-
-/// The largest brush radius of a mode, in radians, as the brush of the app
-/// has it.
-fn max_radius(mode: Mode) -> f64 {
-    match mode {
-        Mode::OceanRidge => MAX_RIDGE_RADIUS,
-        Mode::Hotspot => MAX_RIDGE_RADIUS / SWELL_REACH,
-        Mode::IslandChain => MAX_RIDGE_RADIUS / ISLANDS_RIDGE,
-        Mode::Trench => MAX_TRENCH_RADIUS,
-        _ => MAX_BRUSH_RADIUS,
-    }
-}
 
 fn value_noise(p: V3) -> f64 {
     let cell = p.map(f64::floor);
@@ -250,7 +235,7 @@ fn manual_times_of_each_mode_at_its_largest_radius() {
         h.state_mut().globe.brush.mode = mode;
         h.run_steps(2);
         run_until(&mut h, |s| !s.globe.rivers_pending());
-        let radius = max_radius(mode);
+        let radius = max_radius(mode, h.state().globe.world_km);
         let edits = h.state().globe.edits();
         let painting = paint(&mut h, radius);
         let finish = run_until(&mut h, |s| {
