@@ -1655,22 +1655,26 @@ impl Window {
     }
 }
 
+/// The neighbors of a cell on a rectangle of cells.
+pub(crate) fn box_neighbors(width: usize, height: usize, i: usize) -> [u32; 8] {
+    // A division of 32 bits takes less time than one of 64 bits.
+    let (cell, w, h) = (i as u32, width as u32, height as u32);
+    let (x, y) = (cell % w, cell / w);
+    if x > 0 && y > 0 && x + 1 < w && y + 1 < h {
+        return STEPS.map(|(dx, dy)| cell.wrapping_add((dx + dy * i64::from(w)) as u32));
+    }
+    STEPS.map(|(dx, dy)| {
+        let (x, y) = (i64::from(x) + dx, i64::from(y) + dy);
+        if x < 0 || y < 0 || x >= i64::from(w) || y >= i64::from(h) {
+            return NONE;
+        }
+        (y * i64::from(w) + x) as u32
+    })
+}
+
 impl Grid for Window {
     fn neighbors(&self, i: usize) -> [u32; 8] {
-        // A division of 32 bits takes less time than one of 64 bits.
-        let (cell, n) = (i as u32, self.cells as u32);
-        let (x, y) = (cell % n, cell / n);
-        if x > 0 && y > 0 && x + 1 < n && y + 1 < n {
-            return STEPS.map(|(dx, dy)| cell.wrapping_add((dx + dy * i64::from(n)) as u32));
-        }
-        let (x, y, n) = (i64::from(x), i64::from(y), i64::from(n));
-        STEPS.map(|(dx, dy)| {
-            let (x, y) = (x + dx, y + dy);
-            if x < 0 || y < 0 || x >= n || y >= n {
-                return NONE;
-            }
-            (y * n + x) as u32
-        })
+        box_neighbors(self.cells, self.cells, i)
     }
 
     /// The key comes from the place of the cell on the face.

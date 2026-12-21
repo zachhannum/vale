@@ -13,11 +13,12 @@ use crate::channel::{ChannelCut, ChannelLines, ChannelShape};
 use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::flow::{
     CoarseHeights, CubeGrid, FlowMap, Grid, NONE, OUT, RIVER_MIN_AREA, RIVER_MIN_CELLS, RUNS,
-    Routing, STEPS, Window, WindowHeights, cell_past_edge, drop_curves, flow_noise, index_corners,
-    index_dir, route_noise, solid_angles,
+    Routing, Window, WindowHeights, box_neighbors, cell_past_edge, drop_curves, flow_noise,
+    index_corners, index_dir, route_noise, solid_angles,
 };
 use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, TexelRect, brush_rect, falloff};
 use crate::math::{V3, dot};
+use crate::par;
 use crate::rain::{Rain, TRACE_SPACING};
 
 /// The number of cells at each side of a window where the effect of the
@@ -402,15 +403,7 @@ impl BoxGrid<'_> {
 
 impl Grid for BoxGrid<'_> {
     fn neighbors(&self, i: usize) -> [u32; 8] {
-        let (w, h) = (self.width as i64, self.height as i64);
-        let (x, y) = ((i % self.width) as i64, (i / self.width) as i64);
-        STEPS.map(|(dx, dy)| {
-            let (x, y) = (x + dx, y + dy);
-            if x < 0 || y < 0 || x >= w || y >= h {
-                return NONE;
-            }
-            (y * w + x) as u32
-        })
+        box_neighbors(self.width, self.height, i)
     }
 
     fn key(&self, i: usize) -> u32 {
@@ -2067,35 +2060,102 @@ impl Erosion {
         self.steps_with(brushes, rate, count, 0.0)
     }
 
-    /// Runs `count` steps with no deposits, each with the strength `rate`.
-    /// After each step, the cells of `fixed` go back to their levels in
-    /// `back`, so no step cuts them.
+    /// Runs `count` steps with no deposits, each with the strength `rate`, in
+    /// a window. No step changes the cells of `fixed`, and the water leaves
+    /// at them. Thus the time of a step follows the number of the other
+    /// cells.
     pub(crate) fn cut_steps(
         &mut self,
         brushes: &[ErodeBrush],
         rate: f64,
         count: usize,
         fixed: &[bool],
-        back: &[u16],
     ) {
         let weights = self.weights(brushes);
-        for _ in 0..count {
-            self.step_under(&weights, brushes, rate, true, 0.0);
-            for (row, span) in weights.spans.iter().enumerate() {
-                let Some((first, last)) = *span else {
-                    continue;
+        if weights.spans.iter().all(Option::is_none) || !matches!(self.cells, Cells::Window { .. })
+        {
+            return;
+        }
+        let (x0, y0, width, height) = self.near(&weights.spans);
+        let side = self.side;
+        let cell = |k: u32| (y0 + k as usize / width) * side + x0 + k as usize % width;
+        let cells = width * height;
+        if self.routes() {
+            self.fill_route((0..cells as u32).map(cell));
+        }
+        let mut routing = Routing::new(cells);
+        routing.set_single(true);
+        // With no branching, the seed does not change the flow.
+        let seed = if self.routes() { self.route_seed } else { 0 };
+        let open: Vec<bool> = par::cells(cells, |k| !fixed[cell(k as u32)]);
+        let mut water = Vec::new();
+        let (mut inside, mut seeds, mut own) = (Vec::new(), Vec::new(), Vec::new());
+        for step in 0..count {
+            let Cells::Window { window, solid, .. } = &self.cells else {
+                return;
+            };
+            let grid = BoxGrid {
+                window,
+                solid,
+                x0,
+                y0,
+                width,
+                height,
+            };
+            if step == 0 {
+                // The open cells and the fixed cells next to them. The water
+                // leaves at a fixed cell and at the sides of the rectangle.
+                inside = par::cells(cells, |k| {
+                    open[k] || (grid.neighbors(k).iter()).any(|&j| j != NONE && open[j as usize])
+                });
+                let at_side = |k: usize| {
+                    let (x, y) = (k % width, k / width);
+                    x == 0 || y == 0 || x + 1 == width || y + 1 == height
                 };
-                for i in row * self.side + first..=row * self.side + last {
-                    if fixed[i] && weights.cells[i] > 0.0 {
-                        self.heights[i] = f32::from(back[i]);
-                        if self.levels[i] != back[i] {
-                            self.levels[i] = back[i];
-                            self.stale = true;
+                seeds = (0..cells)
+                    .filter(|&k| inside[k] && (!open[k] || at_side(k)))
+                    .map(|k| (k, OUT))
+                    .collect();
+                own = (0..cells as u32).filter(|&k| open[k as usize]).collect();
+            }
+            if step == 0 || !self.rain.is_even() {
+                let rain = if self.rain.is_even() {
+                    Vec::new()
+                } else {
+                    self.rain_of(x0, y0, width, height)
+                };
+                water = par::cells(cells, |k| {
+                    if !inside[k] {
+                        0.0
+                    } else if rain.is_empty() {
+                        grid.solid_angle(k)
+                    } else {
+                        Rainy {
+                            grid: &grid,
+                            rain: &rain,
                         }
+                        .solid_angle(k)
                     }
-                }
+                });
+            }
+            let levels: Vec<f64> = par::cells(cells, |k| f64::from(self.levels[cell(k as u32)]));
+            let levels = if self.routes() {
+                let noise: Vec<f32> = par::cells(cells, |k| self.route[cell(k as u32)]);
+                route_noise(&grid, &levels, &noise, self.branching)
+            } else {
+                levels
+            };
+            routing.route(&grid, &inside, &seeds, &levels, &water, self.min_area, seed);
+            self.lower(&routing, &cell, &weights.cells, rate, 1);
+            // A cell goes down by whole levels. The rest stays in `heights`.
+            for &k in &own {
+                let i = cell(k);
+                let level = self.heights[i].round() as u16;
+                self.levels[i] = self.levels[i].min(level);
             }
         }
+        self.flow = None;
+        self.stale = true;
     }
 
     fn steps_with(

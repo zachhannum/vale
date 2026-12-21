@@ -34,7 +34,7 @@ use crate::flow::{
     CoarseHeights, Grid, Low, NONE, OUT, Routing, WINDOW_CELLS, Window, WindowHeights, flow_noise,
     level_curves,
 };
-use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, hash, noise3};
+use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, hash, noise3x};
 use crate::line::StrokeLine;
 use crate::math::{V3, add, angle, cross, dot, normalize, scale};
 use crate::par;
@@ -1111,7 +1111,7 @@ impl Basin<'_> {
             }
             let octave = |k: u32| {
                 let size = f64::from(1u32 << k);
-                noise3(scale(dirs[i], size / wavelength), self.seed.wrapping_add(k))[0] / size
+                noise3x(scale(dirs[i], size / wavelength), self.seed.wrapping_add(k)) / size
             };
             let noise = NOISE * start.relief[i] * (0..octaves).map(octave).sum::<f64>();
             if spec.uplift {
@@ -1881,7 +1881,7 @@ pub(crate) fn fractal(p: V3, size: f64, seed: u32) -> f64 {
         .map(|k| {
             let scale_k = f64::from(1u32 << k);
             let salt = seed.wrapping_add(0x9e37 * (k + 7));
-            noise3(scale(p, scale_k / size), salt)[0] / scale_k
+            noise3x(scale(p, scale_k / size), salt) / scale_k
         })
         .sum::<f64>()
         / 1.75
@@ -2289,8 +2289,8 @@ impl Level {
             let side = self.window.cells;
             let p = self.window.cell_dir(i % side, i / side);
             let seed = self.seed ^ SALT_GULLY;
-            let n = noise3(scale(p, 1.5 / basin.radius), seed)[0]
-                + 0.5 * noise3(scale(p, 3.0 / basin.radius), seed.wrapping_add(1))[0];
+            let n = noise3x(scale(p, 1.5 / basin.radius), seed)
+                + 0.5 * noise3x(scale(p, 3.0 / basin.radius), seed.wrapping_add(1));
             GULLY_VARY.powf((n / 0.75).clamp(-1.0, 1.0))
         });
         let mut routing = Routing::new(self.levels.len());
@@ -2361,8 +2361,8 @@ impl Level {
             }
             let p = self.window.cell_dir(i % side, i / side);
             let seed = self.seed ^ SALT_ROCK;
-            let n = noise3(scale(p, 1.0 / basin.radius), seed)[0]
-                + 0.5 * noise3(scale(p, 2.0 / basin.radius), seed.wrapping_add(1))[0];
+            let n = noise3x(scale(p, 1.0 / basin.radius), seed)
+                + 0.5 * noise3x(scale(p, 2.0 / basin.radius), seed.wrapping_add(1));
             ROCK.powf((n / 0.75).clamp(-1.0, 1.0))
         });
         let old = &self.old;

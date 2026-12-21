@@ -44,8 +44,8 @@ use noise::{
 #[cfg(test)]
 use noise::{WARP_MARGIN, coast_level, noise_octaves};
 pub(crate) use noise::{
-    brush_rect, coast_gain, coast_target, falloff, fractal, fractal_with, hash, inlet_curves,
-    mode_octaves, noise_relief, noise3, shape_level, terrace_level,
+    brush_rect, coast_gain, coast_target, falloff, floor, fractal, fractal_with, hash,
+    inlet_curves, mode_octaves, noise_relief, noise3, noise3x, shape_level, terrace_level,
 };
 #[cfg(feature = "gpu")]
 pub(crate) use noise::{grain_axis, inlet_ring};

@@ -11,17 +11,18 @@ use crate::area::{AreaGrid, bilinear, euclid, max_filter};
 use crate::cube::{Elevation, FACES};
 use crate::erode::{ErodeStep, Erosion};
 use crate::flow::{Window, WindowHeights};
-use crate::heightmap::{Heightmap, Limits, TexelRect, hash, noise3};
+use crate::heightmap::{Heightmap, Limits, TexelRect, hash, noise3, noise3x};
 use crate::islands::{
     FOOTHILLS, HILL_LENGTH, HILL_M, HILLS, ISLAND_LEVEL, ISLANDS_HEIGHT_RANGE, ISLANDS_RADIUS_KM,
     ISLANDS_RIDGE, LOWLAND_M, MASSIF_ANGLE, MASSIF_LENGTH, MASSIF_OFF, MASSIF_WIDTH, MASSIFS,
-    Massif, SALT_BLOCK, SALT_HILLS, SALT_MASSIF, SALT_SILL, SALT_WARP, SILL_SIZE, Shaping, WARP,
-    WARP_SIZE, brushes_of, erode_and_shape, fractal_with, hardness, massifs_m, outline, pedestal_m,
-    refine, rough_part, sill_m, surface_m,
+    Massif, OUTLINE_FROM, SALT_BLOCK, SALT_HILLS, SALT_MASSIF, SALT_SILL, SALT_WARP, SILL_SIZE,
+    Shaping, WARP, WARP_SIZE, brushes_of, erode_and_shape, fractal_with, hardness, massifs_m,
+    outline, pedestal_m, refine, rough_part, sill_m, surface_m,
 };
 use crate::line::{smoothstep, unit};
 use crate::margin::{circle_window, island_cell_window};
 use crate::math::{V3, add, angle, normalize, scale};
+use crate::par;
 
 /// The range of the setting of how closely the coast follows the paint,
 /// and its default.
@@ -146,6 +147,9 @@ pub struct Island {
     /// changes past the edge, in radians.
     pedestal: f64,
     reach: f64,
+    /// The distance outside the painted edge past which no place is part of
+    /// the island, with the bend and the warp of the plane.
+    past: f64,
     /// The middle of the area and the largest angle from it to a changed
     /// place.
     middle: V3,
@@ -203,6 +207,13 @@ impl Island {
         // A strong bend has longer waves, so it does not fold the shape.
         let bend = BEND * r * small * loose;
         let bend_size = BEND_SIZE * r * small * (0.75 * loose).max(1.0);
+        // The bend has a part of 1 and a part of 0.4 along each axis, and the
+        // warp has a part of 1. Two cells are more than the blend of the
+        // distances changes them.
+        let past = reach
+            + COAST_MOST * loose * r
+            + std::f64::consts::SQRT_2 * (1.4 * bend + WARP * r)
+            + 2.0 * grid.cell;
         let mut island = Island {
             area,
             grid,
@@ -218,6 +229,7 @@ impl Island {
             massif_reach: 0.0,
             pedestal,
             reach,
+            past,
             middle,
             extent,
             elevation: map.elevation(),
@@ -242,9 +254,15 @@ impl Island {
         bilinear(&self.half, g.origin, g.cell, g.size, x, y)
     }
 
+    /// The exact distance to the painted edge at a place of the plane.
+    fn far_xy(&self, x: f64, y: f64) -> f64 {
+        let g = &self.grid;
+        bilinear(&self.far, g.origin, g.cell, g.size, x, y)
+    }
+
     /// The top of the footprint at unit direction `p`.
     fn top(&self, p: V3) -> f64 {
-        let n = noise3(scale(p, 1.0 / (TOP_SIZE * self.r)), self.seed ^ SALT_BLOCK)[0];
+        let n = noise3x(scale(p, 1.0 / (TOP_SIZE * self.r)), self.seed ^ SALT_BLOCK);
         ISLAND_LEVEL.0 + (ISLAND_LEVEL.1 - ISLAND_LEVEL.0) * (0.5 + 0.5 * n).clamp(0.0, 1.0)
     }
 
@@ -402,8 +420,12 @@ impl Island {
             let out = d + (far.min(0.0) - d) * smoothstep(0.0, 0.15 * r, -d);
             (1.0 + out / (FALL_OUT * r)).max(0.0)
         };
-        let rough = rough_part(p, r, seed);
-        let f = f + k * (outline(f, p, r, seed, rough) - f);
+        // The outline of the reach has no noise.
+        let f = if f > OUTLINE_FROM && k > 0.0 {
+            f + k * (outline(f, p, r, seed, rough_part(p, r, seed)) - f)
+        } else {
+            f
+        };
         // The bays and the capes move the coast only in a band inside the
         // paint, and inland of it the ground is land.
         let f = f.max((1.0 + (painted - COAST_BAND * r) / (0.2 * r)).min(1.1));
@@ -426,16 +448,26 @@ impl Island {
         } else {
             f
         };
-        // The pedestal under the island.
-        let along = noise3(scale(p, 1.0 / (SILL_SIZE * r)), seed ^ SALT_SILL)[0];
-        let sill = sill_m(along, p, r, seed);
         // The exact distance gives the pedestal smooth slopes.
         let out = (-far / self.pedestal).clamp(0.0, 1.0);
         let edge = 1.0 - smoothstep(self.pedestal, self.reach, -far);
         let part = (1.0 - out).powf(2.2) * edge;
-        let pedestal = pedestal_m(old_m, sill, part, p, r, seed);
+        if edge <= 0.0 || (part <= 0.0 && f <= 0.0) {
+            return old_m;
+        }
+        // The pedestal under the island.
+        let pedestal = || {
+            let along = noise3x(scale(p, 1.0 / (SILL_SIZE * r)), seed ^ SALT_SILL);
+            let sill = sill_m(along, p, r, seed);
+            pedestal_m(old_m, sill, part, p, r, seed)
+        };
         // A massif can reach the coast, and there the coast is steep.
-        let mountains = self.mountains_xy(x, y) * smoothstep(0.85, 1.08, f);
+        let coast = smoothstep(0.85, 1.08, f);
+        let mountains = if coast > 0.0 {
+            self.mountains_xy(x, y) * coast
+        } else {
+            0.0
+        };
         let top = surface_m(f, mountains, pedestal, p, r, seed);
         old_m + (top - old_m).max(0.0) * edge
     }
@@ -447,15 +479,23 @@ impl Island {
     fn shape(&self, p: V3) -> Option<(f64, f64, f64, f64, f64, f64, f64)> {
         let (r, seed) = (self.r, self.seed);
         let (x0, y0) = self.grid.plane.to_plane(p);
+        if self.far_xy(x0, y0) < -self.past {
+            return None;
+        }
         let (x, y) = (x0, y0);
         // A large bend of the plane breaks up the straight runs and the
         // corners of the paint. The bend is smooth, so no part breaks off.
         let b = |k: u32| {
             let q = scale(p, 1.0 / (self.bend_size));
-            noise3(q, seed ^ SALT_BEND ^ k)[0]
-                + 0.4 * noise3(scale(q, 2.3), seed ^ SALT_BEND ^ (k + 2))[0]
+            noise3x(q, seed ^ SALT_BEND ^ k)
+                + 0.4 * noise3x(scale(q, 2.3), seed ^ SALT_BEND ^ (k + 2))
         };
         let (x, y) = (x + self.bend * b(0), y + self.bend * b(1));
+        let warped = std::f64::consts::SQRT_2 * WARP * r;
+        let coast = COAST_MOST * self.loose * r;
+        if self.far_xy(x, y) < -self.reach - coast - warped - 2.0 * self.grid.cell {
+            return None;
+        }
         // The outline noise and the warp are weaker where the island is
         // thin, so thin parts and small islands stay whole.
         let half = self.half_xy(x, y);
@@ -463,26 +503,18 @@ impl Island {
         let w = noise3(scale(p, 1.0 / (WARP_SIZE * r)), seed ^ SALT_WARP);
         let warp = WARP * r * (0.4 + 0.6 * k);
         let d = self.signed_xy(x + warp * w[0], y + warp * w[1]);
-        let g = &self.grid;
-        let far = bilinear(
-            &self.far,
-            g.origin,
-            g.cell,
-            g.size,
-            x + warp * w[0],
-            y + warp * w[1],
-        );
-        if far < -self.reach - COAST_MOST * self.loose * r {
+        let far = self.far_xy(x + warp * w[0], y + warp * w[1]);
+        if far < -self.reach - coast {
             return None;
         }
         // Large bays, capes, and peninsulas move the coast from the paint.
         let n = (3.5 * fractal_with(p, COAST_SIZE * r, seed ^ SALT_COAST, 4, 0)).clamp(-1.0, 1.0);
         // Bays along the lines where a second noise is zero, on some
         // stretches of the coast.
-        let line = noise3(scale(p, 1.0 / (INLET_SIZE * r)), seed ^ SALT_COAST ^ 1)[0];
+        let line = noise3x(scale(p, 1.0 / (INLET_SIZE * r)), seed ^ SALT_COAST ^ 1);
         let inlet =
             (1.0 - 2.5 * line.abs()).max(0.0) * (1.0 - smoothstep(0.3 * r, INLET_END * r, d));
-        let patch = noise3(scale(p, 1.0 / (2.0 * r)), seed ^ SALT_COAST ^ 2)[0];
+        let patch = noise3x(scale(p, 1.0 / (2.0 * r)), seed ^ SALT_COAST ^ 2);
         // The inlets keep their depth, so a loose coast has no more lakes
         // cut off from the sea.
         let inlet = inlet * smoothstep(-0.1, 0.25, patch) * self.loose.min(1.0);
@@ -503,31 +535,13 @@ impl Island {
     fn lake_fill(&self) -> Vec<f64> {
         let g = &self.grid;
         let (nx, ny) = g.size;
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let rows: Vec<usize> = (0..ny).collect();
-        let chunk = ny.div_ceil(threads).max(1);
         // The footprint and the distance to the painted edge at each place
         // of the grid.
-        let places: Vec<(f64, f64)> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (rows.chunks(chunk))
-                .map(|js| {
-                    scope.spawn(move || {
-                        let mut out = Vec::with_capacity(js.len() * nx);
-                        for &j in js {
-                            for i in 0..nx {
-                                let x = g.origin.0 + i as f64 * g.cell;
-                                let y = g.origin.1 + j as f64 * g.cell;
-                                let foot = self.footprint(g.plane.dir_at(x, y));
-                                out.push(foot.map_or((0.0, -1.0), |s| (s.2, s.3)));
-                            }
-                        }
-                        out
-                    })
-                })
-                .collect();
-            (handles.into_iter())
-                .flat_map(|h| h.join().unwrap())
-                .collect()
+        let places: Vec<(f64, f64)> = par::cells(nx * ny, |k| {
+            let x = g.origin.0 + (k % nx) as f64 * g.cell;
+            let y = g.origin.1 + (k / nx) as f64 * g.cell;
+            let foot = self.footprint(g.plane.dir_at(x, y));
+            foot.map_or((0.0, -1.0), |s| (s.2, s.3))
         });
         // The sea that a flood from the edge of the grid and from the sea
         // outside the paint reaches.

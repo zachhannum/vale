@@ -16,12 +16,12 @@
 
 use std::cell::Cell;
 use std::f64::consts::FRAC_PI_2;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use crate::cube::{Elevation, FACES};
 use crate::erode::{ErodeBrush, ErodeStep, Erosion};
 use crate::flow::{Window, WindowHeights};
-use crate::heightmap::{Heightmap, Limits, hash, noise3};
+use crate::heightmap::{Heightmap, Limits, floor, hash, noise3, noise3x};
 use crate::line::{
     LinePlace, LinePlan, LinePoint, REACH, StrokeLine, bump, noise1, smoothstep, unit,
 };
@@ -769,10 +769,6 @@ impl Chain {
 
         // The pedestal under the chain.
         let out = across.abs() / r;
-        // The depth of the crest changes along the chain and across it, in
-        // patches.
-        let along = noise1(at.u / (SILL_SIZE * r), SALT_SILL, 0, self.seed).0;
-        let sill = sill_m(along, p, r, self.seed);
         // The flanks of the ridge are steep at the top and gentle at the
         // foot.
         // The crest and the flanks change their width along the chain.
@@ -781,8 +777,20 @@ impl Chain {
         let x = ((out - PEDESTAL_IN) / (PEDESTAL_OUT - PEDESTAL_IN)).clamp(0.0, 1.0);
         // Nothing changes near the reach of the brush.
         let edge = 1.0 - smoothstep(PEDESTAL_OUT, REACH - 0.05, at.across.abs() / r);
+        if edge <= 0.0 {
+            return old_m;
+        }
         let part = (1.0 - x).powf(2.2) * end * edge;
-        let pedestal = pedestal_m(old_m, sill, part, p, r, self.seed);
+        // The depth of the crest changes along the chain and across it, in
+        // patches.
+        let pedestal = || {
+            if part <= 0.0 {
+                return old_m;
+            }
+            let along = noise1(at.u / (SILL_SIZE * r), SALT_SILL, 0, self.seed).0;
+            let sill = sill_m(along, p, r, self.seed);
+            pedestal_m(old_m, sill, part, p, r, self.seed)
+        };
 
         // The footprint of the islands: a soft maximum of the blocks, with a
         // smooth noise that gives the outlines bays and peninsulas. The coast
@@ -824,9 +832,13 @@ impl Chain {
         // ground can rise, and ridged noise along its axis gives the crests,
         // the spurs, and the valleys between them. Its foothills reach past
         // its outline and break up into low ridges.
-        let mut mountains = massifs_m(&self.massifs, self.massif_reach, u, across, r, height);
         // A massif can reach the coast, and there the coast is steep.
-        mountains *= smoothstep(0.85, 1.08, f);
+        let coast = smoothstep(0.85, 1.08, f);
+        let mountains = if coast > 0.0 {
+            massifs_m(&self.massifs, self.massif_reach, u, across, r, height) * coast
+        } else {
+            0.0
+        };
 
         let top = surface_m(f, mountains, pedestal, p, r, self.seed);
         old_m + (top - old_m).max(0.0) * edge
@@ -877,10 +889,13 @@ pub(crate) fn pedestal_m(old_m: f64, sill: f64, part: f64, p: V3, r: f64, seed: 
     pedestal
 }
 
+/// The footprint where the noise of the outline begins.
+pub(crate) const OUTLINE_FROM: f64 = 0.05;
+
 /// The footprint `f` with a noise that gives the outlines bays and
 /// peninsulas. The coast is where the footprint is 1.
 pub(crate) fn outline(f: f64, p: V3, r: f64, seed: u32, rough_part: f64) -> f64 {
-    if f <= 0.05 {
+    if f <= OUTLINE_FROM {
         return f;
     }
     // The large sizes are everywhere, and the small ones only on the
@@ -898,7 +913,7 @@ pub(crate) fn outline(f: f64, p: V3, r: f64, seed: u32, rough_part: f64) -> f64 
         false,
     );
     let n = large + 0.75 * rough_part * fine;
-    f + OUTLINE * n * smoothstep(0.05, 0.6, f)
+    f + OUTLINE * n * smoothstep(OUTLINE_FROM, 0.6, f)
 }
 
 /// The height of the massifs at the place `(u, across)` of their frame, in
@@ -937,35 +952,42 @@ pub(crate) fn massifs_m(
     mountains
 }
 
+/// The footprint where the lumps of the lowland begin.
+const LUMPS_FROM: f64 = 1.05;
+
 /// The ground at unit direction `p` from a footprint `f`, the `mountains`
 /// on it, and the `pedestal` under the sea, in meters.
-pub(crate) fn surface_m(f: f64, mountains: f64, pedestal: f64, p: V3, r: f64, seed: u32) -> f64 {
-    // The shallow water around the islands changes its width along the
-    // coast, and gullies cut its outer slope.
-    let wide = (1.6 * rough(p, SHELF_SIZE * r, seed ^ SALT_SHELF, 3, false)).clamp(-1.0, 1.0);
-    let gully = smoothstep(
-        0.45,
-        0.85,
-        rough(p, GULLY_SIZE * r, seed ^ SALT_SHELF ^ 1, 3, true),
-    );
-    if f >= 1.0 || mountains > 0.0 {
+pub(crate) fn surface_m(
+    f: f64,
+    mountains: f64,
+    pedestal: impl FnOnce() -> f64,
+    p: V3,
+    r: f64,
+    seed: u32,
+) -> f64 {
+    if f >= 1.0 {
         // A coastal plain that rises slowly inland, and the massifs on it.
         let plain = 3.0 + (LOWLAND_M - 3.0) * ((f - 1.0) / LOWLAND_RISE).clamp(0.0, 1.0).powf(1.3);
-        let lumps = 0.25 * LOWLAND_M * fractal_with(p, 0.12 * r, seed ^ SALT_RELIEF ^ 7, 4, 0);
         // The lumps grow inland, so they do not break up the coast.
-        let land = plain + lumps.max(-0.5 * plain) * smoothstep(1.05, 1.35, f);
-        let peaks = mountains;
-        let sea = pedestal + (-2.0 - pedestal) * shore(f, wide, gully);
-        if f >= 1.0 {
-            land + peaks
+        let inland = smoothstep(LUMPS_FROM, 1.35, f);
+        let lumps = if inland > 0.0 {
+            0.25 * LOWLAND_M * fractal_with(p, 0.12 * r, seed ^ SALT_RELIEF ^ 7, 4, 0)
         } else {
-            sea.max(sea + peaks)
-        }
-    } else {
-        // Under the sea, the footprint rises from the pedestal to the
-        // coast, so a shoal block is a bank.
-        pedestal + (-2.0 - pedestal) * shore(f, wide, gully)
+            0.0
+        };
+        return plain + lumps.max(-0.5 * plain) * inland + mountains;
     }
+    // Under the sea, the footprint rises from the pedestal to the coast, so a
+    // shoal block is a bank. A massif near the coast rises out of the water.
+    // The shallow water around the islands changes its width along the
+    // coast, and gullies cut its outer slope.
+    let wide = || (1.6 * rough(p, SHELF_SIZE * r, seed ^ SALT_SHELF, 3, false)).clamp(-1.0, 1.0);
+    let gully = || {
+        let line = rough(p, GULLY_SIZE * r, seed ^ SALT_SHELF ^ 1, 3, true);
+        smoothstep(0.45, 0.85, line)
+    };
+    let pedestal = pedestal();
+    pedestal + (-2.0 - pedestal) * shore(f, wide, gully) + mountains.max(0.0)
 }
 
 /// The part of the way from the pedestal to the coast at a footprint `f`:
@@ -973,16 +995,23 @@ pub(crate) fn surface_m(f: f64, mountains: f64, pedestal: f64, p: V3, r: f64, se
 ///
 /// `wide` from -1 to 1 makes the shallow water narrower or wider, and
 /// `gully` from 0 to 1 cuts a gully into the slope below it.
-fn shore(f: f64, wide: f64, gully: f64) -> f64 {
-    let from = SHORE_FROM - SHORE_WIDE * wide;
+fn shore(f: f64, wide: impl FnOnce() -> f64, gully: impl FnOnce() -> f64) -> f64 {
+    let flat = 0.35 * f.clamp(0.0, 1.0);
+    if f <= SHORE_FROM - SHORE_WIDE {
+        return flat;
+    }
+    let from = SHORE_FROM - SHORE_WIDE * wide();
     // With `from` at 1 or more, the shallow water has no width.
     let x = if from < 1.0 {
         smoothstep(from, 1.0, f)
     } else {
         0.0
     };
+    if x <= 0.0 {
+        return flat;
+    }
     let band = 4.0 * x * (1.0 - x);
-    0.35 * f.clamp(0.0, 1.0) + 0.65 * x * x * (1.0 - GULLY * band * gully)
+    flat + 0.65 * x * x * (1.0 - GULLY * band * gully())
 }
 
 /// Ridged multifractal noise at a point of a plane, from 0 to about 1
@@ -999,10 +1028,10 @@ fn ridged(x: f64, y: f64, seed: u32) -> f64 {
     let mut f = 1.0;
     let mut amount = 1.0;
     for i in 0..RIDGE_OCTAVES {
-        let n = noise3(
+        let n = noise3x(
             [x * f, y * f, 0.71 * f64::from(i as u32)],
             seed.wrapping_add(i as u32),
-        )[0];
+        );
         let signal = (1.0 - n.abs()).powi(2) * weight;
         weight = (2.0 * signal).clamp(0.0, 1.0);
         sum += signal * amount;
@@ -1031,7 +1060,7 @@ fn rough(p: V3, size: f64, seed: u32, octaves: usize, folded: bool) -> f64 {
     for i in 0..octaves {
         // Each octave turns, so the octaves do not line up, and the steps
         // between them are not exactly two.
-        let q = turn(scale(p, 1.0 / size), i as u32);
+        let q = turn(scale(p, 1.0 / size), i);
         let n = gradient(q, seed.wrapping_add(i as u32));
         let v = if folded { 1.0 - 2.0 * n.abs() } else { n };
         sum += amount * v;
@@ -1042,40 +1071,67 @@ fn rough(p: V3, size: f64, seed: u32, octaves: usize, folded: bool) -> f64 {
     sum / total
 }
 
+/// The cells of `cells` around a place, the nearest ones first: 0, 1, and 2
+/// are the cell before, at, and after the cell of the place on an axis.
+const CELLS_NEAR: [[u8; 3]; 27] = {
+    let mut near = [[1; 3]; 27];
+    let (mut count, mut away) = (0, 0);
+    while away <= 3 {
+        let mut k = 0;
+        while k < 27 {
+            let cell = [k % 3, k / 3 % 3, k / 9];
+            let off = (cell[0] != 1) as u8 + (cell[1] != 1) as u8 + (cell[2] != 1) as u8;
+            if off == away {
+                near[count] = cell;
+                count += 1;
+            }
+            k += 1;
+        }
+        away += 1;
+    }
+    near
+};
+
 /// Cellular noise at a point, from -1 to 1. Space splits into the cells of
 /// the nearest of seeded points (Voronoi cells), and each cell has a seeded
 /// value. The value blends to that of the next cell over a narrow band at
 /// the edge, and the edges are straight.
 fn cells(p: V3, size: f64, seed: u32) -> f64 {
     let q = scale(p, 1.0 / size);
-    let base = q.map(f64::floor);
-    let [bx, by, bz] = base.map(|c| c as i32);
-    let mut best = (f64::INFINITY, 0.0);
-    let mut next = (f64::INFINITY, 0.0);
-    for dz in -1..=1 {
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let (cx, cy, cz) = (bx + dx, by + dy, bz + dz);
-                let h = hash(cx as u32, cy as u32, cz as u32, seed);
-                let point = [
-                    f64::from(cx) + unit(h),
-                    f64::from(cy) + unit(hash(h, 1, 0, 0)),
-                    f64::from(cz) + unit(hash(h, 2, 0, 0)),
-                ];
-                let d = (0..3)
-                    .map(|k| (q[k] - point[k]).powi(2))
-                    .sum::<f64>()
-                    .sqrt();
-                let value = 2.0 * unit(hash(h, 3, 0, 0)) - 1.0;
-                if d < best.0 {
-                    next = best;
-                    best = (d, value);
-                } else if d < next.0 {
-                    next = (d, value);
-                }
-            }
+    let base = q.map(floor);
+    // The square of the distance along each axis to the cells before, at,
+    // and after the cell of the place. The place in a cell is not nearer.
+    let gaps = [0, 1, 2].map(|k| {
+        let t = q[k] - base[k];
+        [t * t, 0.0, (1.0 - t) * (1.0 - t)]
+    });
+    let base = base.map(|c| c as i32);
+    // The squares of the two shortest distances, and the hash of the cell.
+    let mut best = (f64::INFINITY, 0);
+    let mut next = (f64::INFINITY, 0);
+    for [dx, dy, dz] in CELLS_NEAR {
+        let gap = gaps[0][dx as usize] + gaps[1][dy as usize] + gaps[2][dz as usize];
+        // The part is larger than the rounding.
+        if gap * (1.0 - 1e-9) > next.0 {
+            continue;
+        }
+        let cell = [dx, dy, dz].map(|d| i32::from(d) - 1);
+        let [cx, cy, cz] = [0, 1, 2].map(|k| base[k] + cell[k]);
+        let h = hash(cx as u32, cy as u32, cz as u32, seed);
+        let point = [
+            f64::from(cx) + unit(h),
+            f64::from(cy) + unit(hash(h, 1, 0, 0)),
+            f64::from(cz) + unit(hash(h, 2, 0, 0)),
+        ];
+        let d = (0..3).map(|k| (q[k] - point[k]).powi(2)).sum::<f64>();
+        if d < best.0 {
+            next = best;
+            best = (d, h);
+        } else if d < next.0 {
+            next = (d, h);
         }
     }
+    let [best, next] = [best, next].map(|(d, h)| (d.sqrt(), 2.0 * unit(hash(h, 3, 0, 0)) - 1.0));
     // Half of the difference of the two distances is near the distance to
     // the edge between the two cells.
     let edge = 0.5 * (next.0 - best.0);
@@ -1083,10 +1139,14 @@ fn cells(p: V3, size: f64, seed: u32) -> f64 {
     best.1 + (next.1 - best.1) * k
 }
 
+/// The most octaves of `rough`.
+const TURNS_MOST: usize = 8;
+
 /// A point turned about a seeded axis by an angle that changes with `k`.
-fn turn(p: V3, k: u32) -> V3 {
-    let a = 0.9 + 1.3 * f64::from(k);
-    let (s, c) = a.sin_cos();
+fn turn(p: V3, k: usize) -> V3 {
+    static TURNS: LazyLock<[(f64, f64); TURNS_MOST]> =
+        LazyLock::new(|| std::array::from_fn(|k| (0.9 + 1.3 * k as f64).sin_cos()));
+    let (s, c) = TURNS[k];
     // About the axis (1, 1, 1) / sqrt(3), with the formula of Rodrigues.
     let n = [0.577_350_269_189_625_8; 3];
     let d = n[0] * p[0] + n[1] * p[1] + n[2] * p[2];
@@ -1117,7 +1177,7 @@ fn gradient(p: V3, seed: u32) -> f64 {
         [0.0, 1.0, -1.0],
         [0.0, -1.0, -1.0],
     ];
-    let cell = p.map(f64::floor);
+    let cell = p.map(floor);
     let [ix, iy, iz] = cell.map(|c| c as i32 as u32);
     let t = [0, 1, 2].map(|k| p[k] - cell[k]);
     let fade = |t: f64| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
@@ -1152,7 +1212,7 @@ pub(crate) fn fractal_with(p: V3, size: f64, seed: u32, octaves: usize, ridged: 
     let mut amount = 0.5;
     let mut size = size;
     for i in 0..octaves {
-        let n = noise3(scale(p, 1.0 / size), seed.wrapping_add(i as u32))[0];
+        let n = noise3x(scale(p, 1.0 / size), seed.wrapping_add(i as u32));
         let v = if i < ridged { 0.6 - 1.2 * n.abs() } else { n };
         sum += amount * v;
         amount *= 0.5;
@@ -1355,7 +1415,7 @@ pub(crate) fn erode_and_shape(
         let rate = amount * ISLANDS_ERODE_RATE * (cells / 16.0).sqrt();
         // After each step, the old ground goes back up, so no river cuts it.
         let rate = rate / ISLANDS_ERODE_STEPS as f64;
-        erosion.cut_steps(brushes, rate, ISLANDS_ERODE_STEPS, &old, &lifted);
+        erosion.cut_steps(brushes, rate, ISLANDS_ERODE_STEPS, &old);
     }
     let eroded = erosion.levels().to_vec();
     let cell_km = erosion.cell_angle() * world_km;
@@ -1409,7 +1469,7 @@ pub(crate) fn refine(
     });
     let cells = shaping.r / erosion.cell_angle();
     let rate = amount * ISLANDS_ERODE_RATE * (cells / 16.0).sqrt() / ISLANDS_FINE_STEPS as f64;
-    erosion.cut_steps(brushes, rate, ISLANDS_FINE_STEPS, &fixed, &start);
+    erosion.cut_steps(brushes, rate, ISLANDS_FINE_STEPS, &fixed);
     erosion.set_limits(shaping.limits);
     erosion.drops_since(&start, brushes)
 }

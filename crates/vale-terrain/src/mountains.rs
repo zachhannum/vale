@@ -18,7 +18,7 @@ use crate::area::{AreaGrid, Plane, bilinear, chamfer, max_filter};
 use crate::cube::{Elevation, FACES};
 use crate::erode::{ErodeBrush, ErodeStep, Erosion};
 use crate::flow::Window;
-use crate::heightmap::{Heightmap, Limits, TexelRect, hash, noise3};
+use crate::heightmap::{Heightmap, Limits, TexelRect, hash, noise3x};
 use crate::islands::fractal_with;
 use crate::line::{smoothstep, unit};
 use crate::margin::circle_window;
@@ -602,7 +602,7 @@ impl Bounds {
 
 /// Smooth noise at a place of the plane, from about -1 to 1.
 fn smooth2(x: f64, y: f64, size: f64, seed: u32) -> f64 {
-    noise3([x / size, y / size, 0.37], seed)[0]
+    noise3x([x / size, y / size, 0.37], seed)
 }
 
 impl Mountains {
