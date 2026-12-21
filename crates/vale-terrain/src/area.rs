@@ -401,54 +401,87 @@ impl Heightmap {
         ground: Option<&Heightmap>,
         level_of: impl Fn(u16, V3) -> u16 + Sync,
     ) -> (usize, [Option<TexelRect>; FACES]) {
+        self.lay_some(rects, ground, |start, p| Some(level_of(start, p)))
+    }
+
+    /// Lays a brush as `lay_over` does. A texel for which `level_of` gives
+    /// `None` keeps its level. A texel in more than one rectangle is laid
+    /// one time.
+    pub(crate) fn lay_some(
+        &mut self,
+        rects: &[[Option<TexelRect>; FACES]],
+        ground: Option<&Heightmap>,
+        level_of: impl Fn(u16, V3) -> Option<u16> + Sync,
+    ) -> (usize, [Option<TexelRect>; FACES]) {
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let level_of = &level_of;
         let mut changed = 0;
         let mut touched: [Option<TexelRect>; FACES] = [None; FACES];
-        for face_rects in rects {
-            for (face, &rect) in face_rects.iter().enumerate() {
-                let Some(rect) = rect else { continue };
-                let rows: Vec<usize> = (rect.y0..rect.y1).collect();
-                let chunk = rows.len().div_ceil(threads).max(1);
-                let map = &*self;
-                let sets: Vec<Vec<(usize, usize, u16)>> = std::thread::scope(|scope| {
-                    let handles: Vec<_> = (rows.chunks(chunk))
-                        .map(|ys| {
-                            scope.spawn(move || {
-                                let mut out = Vec::new();
-                                for &y in ys {
-                                    for x in rect.x0..rect.x1 {
-                                        let p = map.texel_dir(face, x, y);
-                                        let start = match ground {
-                                            Some(g) => g.get(face, x as i64, y as i64),
-                                            None => map.level_before(face, x, y),
-                                        };
-                                        let new = level_of(start, p);
-                                        if new != map.get(face, x as i64, y as i64) {
-                                            out.push((x, y, new));
-                                        }
+        for face in 0..FACES {
+            let face_rects: Vec<TexelRect> = rects.iter().filter_map(|r| r[face]).collect();
+            let Some(bounds) = face_rects.iter().copied().reduce(TexelRect::union) else {
+                continue;
+            };
+            // The spans of each row: the merged ranges of the rectangles.
+            let rows: Vec<(usize, Vec<(usize, usize)>)> = (bounds.y0..bounds.y1)
+                .filter_map(|y| {
+                    let mut spans: Vec<(usize, usize)> = (face_rects.iter())
+                        .filter(|r| r.y0 <= y && y < r.y1 && r.x0 < r.x1)
+                        .map(|r| (r.x0, r.x1))
+                        .collect();
+                    spans.sort_unstable();
+                    let mut merged: Vec<(usize, usize)> = Vec::new();
+                    for (x0, x1) in spans {
+                        match merged.last_mut() {
+                            Some(last) if x0 <= last.1 => last.1 = last.1.max(x1),
+                            _ => merged.push((x0, x1)),
+                        }
+                    }
+                    (!merged.is_empty()).then_some((y, merged))
+                })
+                .collect();
+            let chunk = rows.len().div_ceil(threads).max(1);
+            let map = &*self;
+            let sets: Vec<Vec<(usize, usize, u16)>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = (rows.chunks(chunk))
+                    .map(|rows| {
+                        scope.spawn(move || {
+                            let mut out = Vec::new();
+                            for (y, spans) in rows {
+                                let y = *y;
+                                for x in spans.iter().flat_map(|&(x0, x1)| x0..x1) {
+                                    let p = map.texel_dir(face, x, y);
+                                    let start = match ground {
+                                        Some(g) => g.get(face, x as i64, y as i64),
+                                        None => map.level_before(face, x, y),
+                                    };
+                                    let Some(new) = level_of(start, p) else {
+                                        continue;
+                                    };
+                                    if new != map.get(face, x as i64, y as i64) {
+                                        out.push((x, y, new));
                                     }
                                 }
-                                out
-                            })
+                            }
+                            out
                         })
-                        .collect();
-                    handles.into_iter().map(|h| h.join().unwrap()).collect()
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            for (x, y, level) in sets.into_iter().flatten() {
+                self.set(face, x, y, level);
+                changed += 1;
+                let t = TexelRect {
+                    x0: x,
+                    y0: y,
+                    x1: x + 1,
+                    y1: y + 1,
+                };
+                touched[face] = Some(match touched[face] {
+                    Some(old) => TexelRect::union(old, t),
+                    None => t,
                 });
-                for (x, y, level) in sets.into_iter().flatten() {
-                    self.set(face, x, y, level);
-                    changed += 1;
-                    let t = TexelRect {
-                        x0: x,
-                        y0: y,
-                        x1: x + 1,
-                        y1: y + 1,
-                    };
-                    touched[face] = Some(match touched[face] {
-                        Some(old) => TexelRect::union(old, t),
-                        None => t,
-                    });
-                }
             }
         }
         (changed, touched)

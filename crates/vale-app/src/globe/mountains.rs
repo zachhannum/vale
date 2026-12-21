@@ -359,6 +359,45 @@ mod tests {
         assert!(!same(&maps[0], &ground()));
     }
 
+    /// The texels of mountains from two strokes are those of a known run,
+    /// bit for bit.
+    #[test]
+    fn the_texels_of_mountains_are_unchanged() {
+        let first = band(&stroke(0.0, 6.0), RADIUS);
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let more = combine(
+            &first,
+            (&band(&stroke(5.0, 9.0), RADIUS), RADIUS),
+            false,
+            anchor,
+        );
+        let mut mountaineer = Mountaineer::new(true);
+        mountaineer.begin(ground());
+        let mut results = Vec::new();
+        for rings in [&first, &more] {
+            mountaineer.request(Some(area(rings)), Step::Last);
+            results.extend(wait(&mut mountaineer));
+        }
+        let map = after(&results);
+        let all = TexelRect {
+            x0: 0,
+            y0: 0,
+            x1: N,
+            y1: N,
+        };
+        let faces: ChainTexels = (0..FACES)
+            .map(|face| {
+                let mut data = Vec::new();
+                map.read_rect(face, all, &mut data);
+                (face, all, data)
+            })
+            .collect();
+        assert_eq!(
+            crate::globe::islands::texel_hash(&faces),
+            0x022d_5dbd_1044_6ffe
+        );
+    }
+
     #[test]
     fn the_result_of_a_canceled_area_does_not_arrive() {
         let rings = band(&stroke(0.0, 6.0), RADIUS);

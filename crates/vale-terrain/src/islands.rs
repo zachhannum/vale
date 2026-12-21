@@ -1184,24 +1184,11 @@ impl Heightmap {
     pub fn island_chain(&mut self, plan: &IslandPlan) -> usize {
         let n = self.face_size();
         assert_eq!(plan.face_size, n, "the face size of the plan");
-        let mut changed = 0;
-        for (face, rect) in plan.rects.into_iter().enumerate() {
-            let Some(rect) = rect else { continue };
-            for y in rect.y0..rect.y1 {
-                for x in rect.x0..rect.x1 {
-                    let p = self.texel_dir(face, x, y);
-                    let LinePlace::On(at) = plan.line.place(p) else {
-                        continue;
-                    };
-                    let start = self.level_before(face, x, y);
-                    let new = plan.level_of(start, at, p);
-                    if new != self.get(face, x as i64, y as i64) {
-                        self.set(face, x, y, new);
-                        changed += 1;
-                    }
-                }
-            }
-        }
+        let (changed, _) =
+            self.lay_some(&[plan.rects], None, |start, p| match plan.line.place(p) {
+                LinePlace::On(at) => Some(plan.level_of(start, at, p)),
+                _ => None,
+            });
         changed
     }
 }

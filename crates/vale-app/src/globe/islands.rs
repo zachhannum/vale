@@ -27,6 +27,25 @@ pub struct ChainErosion {
 /// The texels of an island chain: the face, the rectangle, and its levels.
 pub type ChainTexels = Vec<(usize, TexelRect, Vec<u16>)>;
 
+/// A hash of texels, for tests that compare them with a known run.
+#[cfg(test)]
+pub(crate) fn texel_hash(texels: &ChainTexels) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut add = |v: u64| {
+        hash ^= v;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    };
+    for (face, rect, data) in texels {
+        for v in [*face, rect.x0, rect.y0, rect.x1, rect.y1] {
+            add(v as u64);
+        }
+        for &level in data {
+            add(u64::from(level));
+        }
+    }
+    hash
+}
+
 /// The work of a request.
 #[derive(Clone)]
 pub enum IslandWork {
@@ -412,6 +431,19 @@ mod tests {
         worker.request(ground(), line(), erosion());
         let b = wait(&mut worker);
         assert!(a == b);
+    }
+
+    /// The texels of a chain at a radius of few texels are those of a
+    /// known run, bit for bit.
+    #[test]
+    fn the_texels_of_a_chain_are_unchanged() {
+        let progress = AtomicU32::new(0);
+        let mut laid = Vec::new();
+        let eroded = island_chain(ground(), line(), erosion(), |t| laid = t, &progress);
+        assert_eq!(
+            [texel_hash(&laid), texel_hash(&eroded)],
+            [0x70f3_e2f9_c75d_9197, 0x3a75_b7eb_9864_347f]
+        );
     }
 
     #[test]

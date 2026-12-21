@@ -394,6 +394,18 @@ mod tests {
         panic!("the erosion did not arrive");
     }
 
+    /// The texels of an eroded island at a size of few texels are those of
+    /// a known run, bit for bit.
+    #[test]
+    fn the_texels_of_an_island_are_unchanged() {
+        let rings = areas().pop().unwrap_or_default();
+        let eroded = crate::globe::islands::island_erosion(ground(), area(&rings), erosion());
+        assert_eq!(
+            crate::globe::islands::texel_hash(&eroded),
+            0xb9b6_3bdf_0655_8e76
+        );
+    }
+
     #[test]
     fn the_worker_erodes_an_island_as_a_sync_request_does() {
         let rings = areas().pop().unwrap_or_default();
