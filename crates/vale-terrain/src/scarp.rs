@@ -28,7 +28,10 @@ pub const SCARP_DROP_RANGE: RangeInclusive<f64> = 50.0..=6000.0;
 pub const SCARP_WIDTH_KM: f64 = 20.0;
 
 /// The width of a scarp across the fault, in kilometers.
-pub const SCARP_WIDTH_RANGE: RangeInclusive<f64> = 1.0..=300.0;
+pub const SCARP_WIDTH_RANGE: RangeInclusive<f64> = 1.0..=SCARP_RADIUS_KM;
+
+/// The largest brush radius of a scarp, in kilometers.
+pub const SCARP_RADIUS_KM: f64 = 150.0;
 
 /// The number of parallel faults of a scarp.
 pub const SCARP_STEPS: RangeInclusive<u32> = 1..=5;
@@ -56,6 +59,9 @@ const SIDE_SAMPLES: usize = 8;
 /// line there. The rest comes from the point before it, so the levels change
 /// slowly along the line.
 const SIDE_MIX: f64 = 0.3;
+
+/// The most new points of a plan.
+const NEW_POINTS: usize = 16;
 
 /// The salts of the hashes of the field.
 const SALT_BEND: u32 = 0x5ca7_0001;
@@ -202,6 +208,23 @@ impl ScarpStroke {
         plans
     }
 
+    /// Adds a pen sample as `stamp` does, with no plan. `plan_next` makes
+    /// the plans. The levels do not depend on the points of each plan.
+    pub fn add(&mut self, map: &Heightmap, center: V3, radius: f64, hardness: f64, flow: f64) {
+        self.push(map, center, radius, hardness, flow);
+    }
+
+    /// The plan of the points after the plans so far, or `None` if the
+    /// plans cover the line.
+    pub fn plan_next(&mut self) -> Option<ScarpPlan> {
+        (self.from < self.len()).then(|| self.next_plan())
+    }
+
+    /// The number of points of the line that the plans cover.
+    pub fn planned(&self) -> usize {
+        self.from
+    }
+
     /// Adds a point to the line. The first call makes the line and the seed
     /// of the stroke. The first segment gives the levels of the sides of
     /// its two points, and each later segment gives those of its end.
@@ -209,7 +232,8 @@ impl ScarpStroke {
         let n = self.face_size;
         let step = FRAC_PI_2 / n as f64;
         if self.line.is_none() {
-            let radius = radius.max(4.0 * step).min(MAX_BRUSH_RADIUS / 2.0);
+            let most = (SCARP_RADIUS_KM / self.spec.world_km).min(MAX_BRUSH_RADIUS / 2.0);
+            let radius = radius.min(most).max(4.0 * step);
             self.hardness = hardness.clamp(0.0, 0.999);
             self.line = Some(StrokeLine::new(radius * LINE_RADIUS, n));
             self.seed = place_seed(self.spec.seed, crate::math::normalize(center));
@@ -245,7 +269,7 @@ impl ScarpStroke {
     /// The plan of the points from the end of the plans before it.
     fn next_plan(&mut self) -> ScarpPlan {
         let line = self.line.as_ref().expect("a stamp makes the line");
-        let plan = line.plan(self.from);
+        let plan = line.plan_ahead(self.from, NEW_POINTS);
         self.from = plan.end;
         let radius = line.radius() / LINE_RADIUS;
         let width = self.width(radius);
@@ -306,6 +330,23 @@ fn sides(map: &Heightmap, at: V3, normal: V3, c: f64, radius: f64) -> (f64, f64)
 }
 
 impl ScarpPlan {
+    /// The parts of the plan for the GPU, as `LinePlan::pieces` gives them.
+    pub fn pieces(&self, texels: usize, complete: bool) -> Vec<ScarpPlan> {
+        let pieces = self.line.pieces(texels, complete).into_iter();
+        pieces
+            .map(|line| {
+                let segments = &self.line.segments;
+                let sides = line.segments.iter();
+                let sides = sides.map(|s| self.sides[segments.partition_point(|t| t.u0 < s.u0)]);
+                ScarpPlan {
+                    sides: sides.collect(),
+                    line,
+                    ..self.clone()
+                }
+            })
+            .collect()
+    }
+
     /// Whether the plan changes nothing.
     pub fn is_empty(&self) -> bool {
         self.line.rects.iter().all(Option::is_none)
@@ -952,5 +993,91 @@ mod tests {
         assert_ne!(levels(&a), before);
         assert!(a.undo());
         assert_eq!(levels(&a), before);
+    }
+
+    /// Lays a stroke through `points`. After each point for which `plan`
+    /// is true, and after the last point, the plans of the new points go
+    /// on the map. With `texels`, each plan goes in pieces of that size.
+    fn paint_grouped(
+        map: &mut Heightmap,
+        points: &[V3],
+        plan: impl Fn(usize) -> bool,
+        texels: Option<usize>,
+    ) {
+        let spec = Scarp {
+            steps: 3,
+            scars: true,
+            ..spec()
+        };
+        let mut stroke = ScarpStroke::new(spec, map.face_size(), map.elevation());
+        map.begin_stroke();
+        for (i, &p) in points.iter().enumerate() {
+            stroke.add(map, p, 0.05, 0.5, 1.0);
+            if !plan(i) && i + 1 < points.len() {
+                continue;
+            }
+            while let Some(plan) = stroke.plan_next() {
+                match texels {
+                    Some(texels) => plan.pieces(texels, false).iter().for_each(|p| {
+                        map.scarp(p);
+                    }),
+                    None => {
+                        map.scarp(&plan);
+                    }
+                }
+            }
+        }
+        assert_eq!(stroke.planned(), stroke.len());
+        map.end_stroke();
+    }
+
+    #[test]
+    fn the_brush_radius_is_150_km_at_most() {
+        let line = points((0.0, 0.0), (20.0, 0.0), 21);
+        let at_most = SCARP_RADIUS_KM / WORLD_KM;
+        let mut a = flat(512);
+        let mut b = flat(512);
+        paint(&mut a, spec(), &line, at_most, 1.0);
+        paint(&mut b, spec(), &line, 2.0 * at_most, 1.0);
+        assert!(levels(&a) == levels(&b));
+    }
+
+    #[test]
+    fn the_brush_radius_is_4_texels_at_least_on_a_coarse_map() {
+        // On faces of 32 texels, 4 texels are more than 150 km.
+        let mut map = flat(32);
+        let base = map.base();
+        let line = points((0.0, 0.0), (40.0, 0.0), 11);
+        paint(&mut map, spec(), &line, 1.0, 1.0);
+        assert!(levels(&map).iter().any(|&l| l < base));
+    }
+
+    #[test]
+    fn the_levels_do_not_depend_on_the_points_of_each_plan_or_its_pieces() {
+        let line: Vec<V3> = (0..80)
+            .map(|i| {
+                let t = f64::from(i) / 79.0;
+                lonlat_to_dir(12.0 * t, 4.0 * t * t)
+            })
+            .collect();
+        let mut each = flat(512);
+        let base = each.base();
+        paint_grouped(&mut each, &line, |_| true, None);
+        let each = levels(&each);
+        let low = each.iter().filter(|&&l| l < base - 2000).count();
+        assert!(low > 1000, "{low} texels dropped");
+        let groups: [&dyn Fn(usize) -> bool; 4] = [
+            &|i| i % 3 == 0,
+            &|i| i % 7 == 0,
+            &|i| (i * i) % 11 == 0,
+            &|_| false,
+        ];
+        for (k, group) in groups.into_iter().enumerate() {
+            for texels in [None, Some(4096)] {
+                let mut map = flat(512);
+                paint_grouped(&mut map, &line, group, texels);
+                assert!(levels(&map) == each, "group {k}, pieces {texels:?}");
+            }
+        }
     }
 }

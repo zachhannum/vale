@@ -73,6 +73,22 @@ const SCARP_MIN_WIDTH_TEXELS = 4.0;
 fn scarp_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     let r = ridge.segment;
     let seed = ridge.seed;
+    // The texels that the scarp does not change skip the noise.
+    if at.past2 >= r * r {
+        return old;
+    }
+    let e = sqrt(at.past2) / r;
+    let hard = ridge.range_height;
+    var envelope = 1.0;
+    if e > hard {
+        let k = (e - hard) / (1.0 - hard);
+        envelope = 1.0 - k * k * (3.0 - 2.0 * k);
+    }
+    let side = 1.0 - smooth_between(r, 2.0 * r, abs(at.across));
+    let weight = at.flow * envelope * side;
+    if weight <= 0.0 {
+        return old;
+    }
     let ur = at.cell + at.rest / r;
     let q = p * (1.0 / r);
     let width_seed = seed ^ SALT_SCARP_WIDTH;
@@ -97,21 +113,6 @@ fn scarp_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     let amount = max(old - goal, 0.0);
     let relief = top - goal;
     let s = bend - at.across;
-    if at.past2 >= r * r {
-        return old;
-    }
-    let e = sqrt(at.past2) / r;
-    let hard = ridge.range_height;
-    var envelope = 1.0;
-    if e > hard {
-        let k = (e - hard) / (1.0 - hard);
-        envelope = 1.0 - k * k * (3.0 - 2.0 * k);
-    }
-    let side = 1.0 - smooth_between(r, 2.0 * r, abs(at.across));
-    let weight = at.flow * envelope * side;
-    if weight <= 0.0 {
-        return old;
-    }
     // The faults of the steps, each with a seeded share of the drop.
     let n = u32(ridge.range_spacing);
     let w = width / f32(2u * n - 1u);

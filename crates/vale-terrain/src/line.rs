@@ -389,6 +389,13 @@ impl StrokeLine {
     /// ones. The GPU pass can then lose the parts of the line of the segments
     /// that are not in the plan.
     pub fn plan(&self, from: usize) -> LinePlan {
+        self.plan_ahead(from, 1)
+    }
+
+    /// The plan for the points from `from` on, as `plan` gives it, with up
+    /// to `ahead` new points. The plan covers 16 segments past the segments
+    /// before the new points, or `ahead` new segments if that is more.
+    pub(crate) fn plan_ahead(&self, from: usize, ahead: usize) -> LinePlan {
         let count = self.points.len().saturating_sub(1);
         let mut start = from.saturating_sub(2).min(count);
         if let Some(old) = from.checked_sub(1).and_then(|i| self.points.get(i)) {
@@ -397,7 +404,7 @@ impl StrokeLine {
                 start -= 1;
             }
         }
-        let stop = (start + NEW_SEGMENTS).max(from).min(count);
+        let stop = (start + NEW_SEGMENTS).max(from + ahead - 1).min(count);
         let mut plan = self.plan_of(start, stop);
         // The plans before this one hold the segments before point `from`
         // minus 1 in their new parts.

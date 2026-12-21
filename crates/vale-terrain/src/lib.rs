@@ -123,8 +123,8 @@ pub use ridge::{
 };
 pub use route::{MAX_GRADE, RouteSpec, fit_route, is_water};
 pub use scarp::{
-    SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, Scarp,
-    ScarpPlan, ScarpStroke,
+    SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_RADIUS_KM, SCARP_STEPS, SCARP_WIDTH_KM,
+    SCARP_WIDTH_RANGE, Scarp, ScarpPlan, ScarpStroke,
 };
 pub use seamount::{
     FABRIC_COHERENCE, PLAN_VOLCANOES, SeaFloor, SeamountPlan, SeamountStroke, Seamounts,
