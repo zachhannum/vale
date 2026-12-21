@@ -826,3 +826,19 @@ fn the_terrain_cell_has_the_island_mode_and_its_settings() {
     check_controls(&h, "the Island mode");
     screenshot::save(&mut h, "pad-island");
 }
+
+#[test]
+fn manual_press_a_row_of_a_flyout() {
+    let mut h = pad(BOARDS[0]);
+    open_group(&mut h, ModeGroup::Sculpt);
+    let at = control(&h, "Lower").unwrap().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    screenshot::save(&mut h, "pad-flyout-press");
+}

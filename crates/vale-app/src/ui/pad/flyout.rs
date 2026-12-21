@@ -552,7 +552,8 @@ pub fn show<'a>(
             let inner = rect.shrink2(room.inset());
             let layout = egui::Layout::top_down(egui::Align::Min);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
-            ui.set_clip_rect(inner);
+            // A row highlight reaches past the sides of the rows.
+            ui.set_clip_rect(rect.shrink2(vec2(0.0, inner.top() - rect.top())));
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             egui::ScrollArea::vertical()
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -803,7 +804,8 @@ fn sub_card(
             let inner = rect.shrink2(inset);
             let layout = egui::Layout::top_down(egui::Align::Min);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
-            ui.set_clip_rect(inner);
+            // A row highlight reaches past the sides of the rows.
+            ui.set_clip_rect(rect.shrink2(vec2(0.0, inner.top() - rect.top())));
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             egui::ScrollArea::vertical()
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
