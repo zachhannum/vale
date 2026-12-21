@@ -936,6 +936,9 @@ impl SeamountPlan {
         floats.extend(header);
         floats.extend(m.values.iter().map(|&v| v as f32));
         floats.extend(b.starts.iter().chain(&b.numbers).map(|&n| n as f32));
+        let most =
+            PLAN_VOLCANOES * VOLCANO_FLOATS + MOAT_HEADER + MOAT_SIDE * MOAT_SIDE + BIN_FLOATS;
+        assert!(floats.len() <= most, "the plan fits its slot");
         floats
     }
 
