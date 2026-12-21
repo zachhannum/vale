@@ -1814,6 +1814,41 @@ fn cancel_stops_an_island_chain_with_no_change() {
     assert!(h.query_by_label(CANCEL_FINISH).is_none());
 }
 
+/// The stroke of a worker that starts while the pen draws is the stroke of
+/// the work after the pen goes up, in one undo step.
+#[test]
+#[ignore = "gpu"]
+fn the_early_work_of_an_island_chain_does_not_change_the_stroke() {
+    let _gpu = one_gpu_test();
+    let mut h = island_chain_harness(7);
+    // The line is long next to the brush radius, so it has early work.
+    h.state_mut().globe.brush.size_points = 10.0;
+    h.run_steps(2);
+    let before = all_levels(&h);
+    let late = island_chain_stroke(&mut h);
+    assert!(late != before);
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+
+    h.state_mut().globe.set_rivers_sync(false);
+    for pause in [2, 20] {
+        let pause = std::time::Duration::from_millis(pause);
+        pen_line(&mut h, |_| std::thread::sleep(pause));
+        for _ in 0..4000 {
+            h.step();
+            if !h.state().globe.busy() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(all_levels(&h) == late);
+        assert!(h.state_mut().globe.undo());
+        h.run_steps(2);
+        assert!(all_levels(&h) == before);
+        assert!(!h.state().globe.can_undo());
+    }
+}
+
 #[test]
 #[ignore = "gpu"]
 fn two_equal_island_chain_strokes_give_equal_results() {
