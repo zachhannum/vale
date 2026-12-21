@@ -117,10 +117,10 @@ impl LevelFit {
         Some((self.elevation(dark as u16), self.elevation(bright as u16)))
     }
 
-    /// The fit for the globe shader.
+    /// The fit for the globe shader. A point has the value of its stored
+    /// level, so 0 m is below the coastline of the bands.
     pub fn uniform(&self) -> FitUniform {
-        let Elevation { min, max } = self.range;
-        let value = |m: f64| ((m - min) / (max - min)) as f32;
+        let value = |m: f64| f32::from(self.range.level(m)) / 65535.0;
         let FitInput {
             black, sea, white, ..
         } = self.input;
@@ -345,6 +345,24 @@ mod tests {
     fn the_uniform_gives_the_greys_and_values_of_the_points() {
         let f = fit(input(0, 0, 32768, 0.0, 3000.0));
         let half = 32768.0 / 65535.0;
-        assert_eq!(f.uniform(), [[0.0, 0.0, half, 0.0], [0.5, 0.5, 0.75, 0.0]]);
+        let high = 49151.0 / 65535.0;
+        assert_eq!(
+            f.uniform(),
+            [[0.0, 0.0, half, 0.0], [half, half, high, 0.0]]
+        );
+    }
+
+    #[test]
+    fn the_value_of_0_m_is_below_the_coastline() {
+        // In this range, the plain value of 0 m in f32 is the coastline.
+        let range = Elevation::new(-9500.0, 7825.0).unwrap();
+        let f = LevelFit {
+            input: input(0, 0, u16::MAX, 0.0, 7825.0),
+            range,
+            histogram: histogram(&[]),
+        };
+        let coast = (range.coast() / 65535.0) as f32;
+        assert!(f.uniform()[1][1] < coast);
+        assert!(f.uniform()[1][0] < coast);
     }
 }
