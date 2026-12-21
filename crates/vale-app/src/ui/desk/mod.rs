@@ -146,6 +146,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     state.pad.flyouts.begin_frame();
     state.pad.add_button = None;
     state.pad.collections_button = None;
+    state.pad.workspace = state.workspace;
     let canvas = match state.workspace {
         Workspace::Globe => {
             ui.scope_builder(egui::UiBuilder::new().max_rect(rects.canvas), |ui| {
@@ -168,6 +169,17 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     });
     let mut controls = vale_shell::pad::widgets::Controls::new();
     rail::overlays(&ctx, state, &mut controls);
+    // The card of the map on the globe stays clear of the rail.
+    let mut free = rects.free;
+    if let Some(rail) = state.desk.rail.rect {
+        if rail.width() > rail.height() && rail.top() < free.center().y {
+            free.min.y = free.min.y.max(rail.bottom());
+        } else if rail.left() < free.center().x {
+            free.min.x = free.min.x.max(rail.right());
+        }
+    }
+    crate::ui::pad::map_card::desk(&ctx, state, &mut controls, free);
+    crate::ui::frame_break_pick::desktop_keys(&ctx, state);
     part(&ctx, "desk_view", rects.view_control, |ui| {
         view_control::draw(ui, state, rects.view_control)
     });

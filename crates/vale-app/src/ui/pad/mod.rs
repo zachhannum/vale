@@ -2835,11 +2835,7 @@ pub(super) fn collections_button(
     head: &Head,
     slot: &mut dyn FnMut() -> Rect,
 ) {
-    let list = head.panel == Panel::Layers && head.page.layer.is_none() && head.page.page.is_none();
-    let map_list = head.panel == Panel::Layers
-        && state.workspace == Workspace::Atlas
-        && atlas::layers_map(state).is_some();
-    if (list && state.workspace == Workspace::Globe) || map_list {
+    if has_collections_button(state, head) {
         let at = slot();
         let open = state.pad.collections_menu;
         let name = collection::COLLECTION_MENU;
@@ -2850,6 +2846,16 @@ pub(super) fn collections_button(
         }
         state.pad.collections_button = Some(at);
     }
+}
+
+/// True if the header of the page of `head` has the button of the
+/// collection popover.
+pub(crate) fn has_collections_button(state: &AppState, head: &Head) -> bool {
+    let list = head.panel == Panel::Layers && head.page.layer.is_none() && head.page.page.is_none();
+    let map_list = head.panel == Panel::Layers
+        && state.workspace == Workspace::Atlas
+        && atlas::layers_map(state).is_some();
+    (list && state.workspace == Workspace::Globe) || map_list
 }
 
 /// The collection popover of the map of the Layers tab in the Atlas

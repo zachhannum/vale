@@ -334,7 +334,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         .rect
         .or_else(|| state.pad.panels.first().map(|&(_, rect)| rect));
     if state.pad.shows(Panel::Layers) {
-        raster_cards(&ctx, state, &mut controls, &rects);
+        let room = super::raster::CardRoom::pad(&rects);
+        raster_cards(&ctx, state, &mut controls, &room);
     }
     super::color_page::frame(&ctx, state);
     page_card(&ctx, state, &mut controls, &rects);
@@ -1143,6 +1144,9 @@ pub(super) fn head(state: &mut AppState, panel: Panel) -> Option<Head> {
                 super::frame_break::head(state, id, page)
             } else if let Some(feature) = state.atlas.open_feature() {
                 Some(feature_head(id, feature))
+            } else if state.layout == crate::ui::Layout::Desktop {
+                let rows = crate::ui::desk::atlas::frame_rows;
+                Some(tab_head(panel, "pad-atlas-frame", id, rows))
             } else {
                 Some(tab_head(panel, "pad-atlas-frame", id, frame_tab))
             }
@@ -1407,22 +1411,29 @@ fn feature_rows(
         FrameFeature::Neatline => neatline_rows(ui, state, controls, frame),
         FrameFeature::WorldOutline => world_outline_rows(ui, state, controls, frame),
         FrameFeature::Border => border_rows(ui, state, controls, frame),
-        FrameFeature::ReferenceGrid => {
-            let active = GridColumns::ALL
-                .iter()
-                .position(|c| *c == frame.border.grid_columns);
-            if let Some(i) =
-                widgets::choice_row(ui, controls, GRID_COLUMNS, &GRID_COLUMN_NAMES, active)
-            {
-                atlas::set_grid_columns(state, id, GridColumns::ALL[i]);
-            }
-            let summary = super::grid_labels::summary(&frame.border.grid_text);
-            if widgets::open_row(ui, controls, super::grid_labels::GRID_LABELS, &summary).clicked()
-            {
-                state.atlas.grid = Some(id);
-                state.atlas.grid_page = None;
-            }
-        }
+        FrameFeature::ReferenceGrid => reference_grid_rows(ui, state, controls, frame),
+    }
+}
+
+/// The rows of the reference grid of a frame: the columns, and the row
+/// that opens the Grid labels page.
+pub(crate) fn reference_grid_rows(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    frame: &vale_store::FrameRecord,
+) {
+    let id = frame.id;
+    let active = GridColumns::ALL
+        .iter()
+        .position(|c| *c == frame.border.grid_columns);
+    if let Some(i) = widgets::choice_row(ui, controls, GRID_COLUMNS, &GRID_COLUMN_NAMES, active) {
+        atlas::set_grid_columns(state, id, GridColumns::ALL[i]);
+    }
+    let summary = super::grid_labels::summary(&frame.border.grid_text);
+    if widgets::open_row(ui, controls, super::grid_labels::GRID_LABELS, &summary).clicked() {
+        state.atlas.grid = Some(id);
+        state.atlas.grid_page = None;
     }
 }
 
@@ -2047,8 +2058,12 @@ fn open_raster(state: &AppState) -> Option<(MapId, LayerId, RasterId)> {
 /// The cards of the raster editors of the open raster layer: the band, the
 /// reset, the ramp, and the shade color. For a vector layer, the card of a
 /// ramp of the Classify form.
-fn raster_cards(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
-    let room = &super::raster::CardRoom::pad(rects);
+pub(crate) fn raster_cards(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    controls: &mut Controls,
+    room: &super::raster::CardRoom,
+) {
     let Some((map, layer, raster)) = open_raster(state) else {
         let open = open_layer(state).zip(state.atlas.frame());
         if let Some((layer, frame)) = open

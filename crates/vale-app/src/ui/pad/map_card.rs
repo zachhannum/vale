@@ -28,6 +28,26 @@ pub(super) fn show(
     controls: &mut Controls,
     rects: &Rects,
 ) {
+    let screen = geometry::canvas_part(rects.screen, rects.fold).shrink(geometry::PANEL_GAP);
+    let top = card_top(state, rects);
+    show_in(ctx, state, controls, screen, top);
+}
+
+/// Shows the card in the desktop layout, at the top center of `free`, the
+/// part of the canvas that no dock covers.
+pub fn desk(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, free: Rect) {
+    let screen = free.shrink(geometry::PANEL_GAP);
+    show_in(ctx, state, controls, screen, screen.top());
+}
+
+/// Shows the card at the top center of `screen`, at the height `top`.
+fn show_in(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    controls: &mut Controls,
+    screen: Rect,
+    top: f32,
+) {
     state.pad.map_card = None;
     if state.workspace != Workspace::Globe {
         return;
@@ -36,10 +56,9 @@ pub(super) fn show(
         return;
     };
     if let Some(count) = frame_break_pick::count_text(state) {
-        return pick_card(ctx, state, controls, rects, &count);
+        return pick_card(ctx, state, controls, screen, top, &count);
     }
     let name = (state.doc.project.atlas.map(map)).map_or_else(String::new, |m| m.name.clone());
-    let screen = geometry::canvas_part(rects.screen, rects.fold).shrink(geometry::PANEL_GAP);
     let room = (screen.width() - 2.0 * LEAD - ICON - TOUCH - 2.0 * PAD).max(TOUCH);
     let galley =
         ctx.fonts_mut(|f| f.layout(name.clone(), theme::body(), theme::text_color(), room));
@@ -48,7 +67,6 @@ pub(super) fn show(
         LEAD + ICON + LEAD + text.x.ceil() + TOUCH + PAD,
         (text.y.ceil() + 2.0 * PAD).max(TOUCH) + 2.0 * PAD,
     );
-    let top = card_top(state, rects);
     let left = (screen.center().x - size.x / 2.0).max(screen.left());
     let rect = Rect::from_min_size(pos2(left, top), size);
     state.pad.map_card = Some(rect);
@@ -103,10 +121,10 @@ fn pick_card(
     ctx: &egui::Context,
     state: &mut AppState,
     controls: &mut Controls,
-    rects: &Rects,
+    screen: Rect,
+    top: f32,
     count: &str,
 ) {
-    let screen = geometry::canvas_part(rects.screen, rects.fold).shrink(geometry::PANEL_GAP);
     let width = |text: &str| {
         let galley = ctx
             .fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::body(), theme::text_color()));
@@ -121,7 +139,7 @@ fn pick_card(
         TOUCH + 2.0 * PAD,
     );
     let left = (screen.center().x - size.x / 2.0).max(screen.left());
-    let rect = Rect::from_min_size(pos2(left, card_top(state, rects)), size);
+    let rect = Rect::from_min_size(pos2(left, top), size);
     state.pad.map_card = Some(rect);
     let radius = widgets::card_radius(rect, egui::CornerRadius::from(theme::capsule(rect)));
     let backdrop = widgets::backdrop(ctx);

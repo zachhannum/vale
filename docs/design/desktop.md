@@ -6,7 +6,7 @@ The canvas fills the window, and the rest of the UI floats above it:
 
 - The title bar holds the window buttons, the left dock button, the world menu, the switch between World and Atlas, and the right dock button. The world menu holds the commands of the iPad worlds menu, each with its key: "New world…" (⌘N), "World properties…" (⌘I), Save (⌘S), "All worlds" (⇧⌘O), "Open world…" (⌘O), and "Export…" (⌘E).
 - The left dock holds the Layers panel, or the Pages panel in the Atlas workspace.
-- The right dock holds the panel of the active tool, and the Attributes panel below it. The Attributes panel folds while a brush is the tool, and it opens when you select a feature. In the Atlas workspace, it holds the Frame panel, with the tabs Frame, Projection, Layers, and Labels.
+- The right dock holds the panel of the active tool, and the Attributes panel below it. The Attributes panel folds while a brush is the tool, and it opens when you select a feature. In the Atlas workspace, it holds the Frame panel, with the tabs Frame, Projection, Layers, and Labels. A row that opens an editor opens it in the Frame panel, with a back row, as on the iPad. When the tabs fill the tab strip, the header buttons of a tab are in a row below the tabs.
 - The bottom dock holds the attribute table, with a tab for each vector layer, a filter field, and the switch between All and Selected.
 - The rail at the left edge of the canvas holds the tools.
 - The view control at the lower right holds Globe or Flat, View, zoom out, and zoom in. View opens the View popover of the iPad.
