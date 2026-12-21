@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::abyssal::AbyssalPlan;
@@ -71,6 +71,28 @@ const VOLCANO_SLOT_BYTES: u32 = if SEAMOUNT_BYTES > (PLATEAU_FLOATS * 4) as u32 
 } else {
     (PLATEAU_FLOATS * 4) as u32
 };
+
+/// The bytes at the end of a slot of the volcano buffer that hold the
+/// checks of a seamount pass. The shader writes them, as `seamount_fault`
+/// gives.
+const CHECK_BYTES: u32 = 64;
+
+/// The bytes of the binding of a slot of the volcano buffer.
+const VOLCANO_BINDING_BYTES: u32 = VOLCANO_SLOT_BYTES + CHECK_BYTES;
+
+/// The numbers of the checks of one slot.
+const CHECK_FLOATS: usize = (CHECK_BYTES / 4) as usize;
+
+/// The copy of the checks of the seamount passes for a read on the CPU.
+struct Checks {
+    buffer: wgpu::Buffer,
+    /// Whether a copy or a read of `buffer` is open.
+    busy: Arc<AtomicBool>,
+    /// Whether an encoder holds a copy that no read follows yet.
+    copied: AtomicBool,
+    /// The checks of the last read.
+    seen: Arc<Mutex<Vec<f32>>>,
+}
 
 /// A group stops before the stamp that makes its rectangle on a face larger
 /// than this number of times the largest stamp rectangle on that face. Each
@@ -345,7 +367,7 @@ impl BindParts {
         let mut entries = vec![
             buffer(0, &self.uniforms, size_of::<Uniforms>()),
             buffer(7, &self.ridge_uniforms, size_of::<RidgeUniforms>()),
-            buffer(14, &self.volcanoes, VOLCANO_SLOT_BYTES as usize),
+            buffer(14, &self.volcanoes, VOLCANO_BINDING_BYTES as usize),
             buffer(15, &self.margin_field, MARGIN_FIELD_BYTES as usize),
         ];
         for (i, view) in self.views.iter().enumerate() {
@@ -613,6 +635,8 @@ pub struct GpuHeightmap {
     volcanoes: wgpu::Buffer,
     volcano_slot_size: u32,
     used_seamount_slots: AtomicU32,
+    /// The checks of the seamount passes, for a read on the CPU.
+    checks: Checks,
     /// The distance field of the margin passes, the id of the field that it
     /// holds, and the number of margin passes of the batch.
     margin_field: wgpu::Buffer,
@@ -716,9 +740,9 @@ impl StampPipeline {
                     binding: 14,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
                         has_dynamic_offset: true,
-                        min_binding_size: NonZeroU64::new(u64::from(VOLCANO_SLOT_BYTES)),
+                        min_binding_size: NonZeroU64::new(u64::from(VOLCANO_BINDING_BYTES)),
                     },
                     count: None,
                 },
@@ -907,12 +931,20 @@ impl GpuHeightmap {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let volcano_slot_size = VOLCANO_SLOT_BYTES
+        let volcano_slot_size = VOLCANO_BINDING_BYTES
             .next_multiple_of(device.limits().min_storage_buffer_offset_alignment);
         let volcanoes = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("seamount volcanoes"),
             size: u64::from(volcano_slot_size * SEAMOUNT_SLOTS),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let checks = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("seamount checks"),
+            size: u64::from(CHECK_BYTES * SEAMOUNT_SLOTS),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let margin_field = device.create_buffer(&wgpu::BufferDescriptor {
@@ -991,6 +1023,12 @@ impl GpuHeightmap {
             used_ridge_slots: AtomicU32::new(0),
             volcano_slot_size,
             used_seamount_slots: AtomicU32::new(0),
+            checks: Checks {
+                buffer: checks,
+                busy: Arc::new(AtomicBool::new(false)),
+                copied: AtomicBool::new(false),
+                seen: Arc::new(Mutex::new(Vec::new())),
+            },
             inlets: Mutex::new(Inlets::default()),
             table_base: AtomicU32::new(empty.index.len() as u32),
         }
@@ -1353,6 +1391,80 @@ impl GpuHeightmap {
         for (face, tx, ty) in state.starts.drain(..) {
             state.pool.release_start(queue, face, tx, ty);
         }
+    }
+
+    /// Adds a copy of the checks of the seamount passes to `enc`, if no read
+    /// of them is open. Then call `read_checks` after the submit of `enc`.
+    pub fn copy_checks(&self, enc: &mut wgpu::CommandEncoder) {
+        if self.checks.busy.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        for slot in 0..SEAMOUNT_SLOTS {
+            enc.copy_buffer_to_buffer(
+                &self.volcanoes,
+                u64::from(slot * self.volcano_slot_size + VOLCANO_SLOT_BYTES),
+                &self.checks.buffer,
+                u64::from(slot * CHECK_BYTES),
+                u64::from(CHECK_BYTES),
+            );
+        }
+        self.checks.copied.store(true, Ordering::Release);
+    }
+
+    /// Reads the checks that `copy_checks` copied, and logs each new failed
+    /// check.
+    pub fn read_checks(&self) {
+        if !self.checks.copied.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let buffer = self.checks.buffer.clone();
+        let (busy, seen) = (self.checks.busy.clone(), self.checks.seen.clone());
+        self.checks
+            .buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let range = result
+                    .ok()
+                    .and_then(|()| buffer.slice(..).get_mapped_range().ok());
+                if let Some(range) = range {
+                    let floats: Vec<f32> = bytemuck::cast_slice(&range).to_vec();
+                    drop(range);
+                    buffer.unmap();
+                    let mut seen = seen.lock().expect("no panic holds the lock");
+                    if seen.is_empty() {
+                        log::warn!("seamount checks: on");
+                    }
+                    if *seen != floats {
+                        for (slot, c) in floats.chunks(CHECK_FLOATS).enumerate() {
+                            let old = seen.chunks(CHECK_FLOATS).nth(slot);
+                            if c[0] != 0.0 && old != Some(c) {
+                                log::warn!(
+                                    "seamount checks: slot {slot} failed check {}: count {}, \
+                                     moat {}x{} at {},{} by {}, bins at {},{} w {}, \
+                                     values {} {}, texel {},{} face {}",
+                                    c[1],
+                                    c[2],
+                                    c[5],
+                                    c[6],
+                                    c[3],
+                                    c[4],
+                                    c[7],
+                                    c[8],
+                                    c[9],
+                                    c[10],
+                                    c[11],
+                                    c[12],
+                                    c[13],
+                                    c[14],
+                                    c[15]
+                                );
+                            }
+                        }
+                        *seen = floats;
+                    }
+                }
+                busy.store(false, Ordering::Release);
+            });
     }
 
     /// Starts a batch of stamps. Call it after each submit of an encoder

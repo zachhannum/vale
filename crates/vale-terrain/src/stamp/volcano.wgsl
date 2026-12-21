@@ -107,6 +107,9 @@ const V_EXTENT = 59u;
 // The numbers before the nodes of a moat patch.
 const MOAT_HEADER = 8;
 const BIN_TEXELS = 16;
+const MOAT_SIDE = 192;
+// The numbers at the end of a slot that hold the checks of a seamount pass.
+const CHECK_FLOATS = 16u;
 const V_SHORE = 60u;
 const V_REEF = 61u;
 const V_CONVEX = 62u;
@@ -496,6 +499,26 @@ fn catmull_rom(t: f32) -> vec4<f32> {
     );
 }
 
+// Writes a failed check of a seamount pass at a texel to the end of the
+// slot: 1, the check, the volcano count, the 8 numbers of the moat header,
+// two values of the check, the texel, and the face. A pass with data that
+// does not fit its plan fails a check.
+fn seamount_fault(code: u32, at: vec2<i32>, first: f32, last: f32) {
+    let end = arrayLength(&volcanoes) - CHECK_FLOATS;
+    let base = group.count * VOLCANO_FLOATS;
+    volcanoes[end] = 1.0;
+    volcanoes[end + 1u] = f32(code);
+    volcanoes[end + 2u] = f32(group.count);
+    for (var k = 0u; k < 8u; k++) {
+        volcanoes[end + 3u + k] = select(-1.0, volcanoes[base + k], base + 8u <= end);
+    }
+    volcanoes[end + 11u] = first;
+    volcanoes[end + 12u] = last;
+    volcanoes[end + 13u] = f32(at.x);
+    volcanoes[end + 14u] = f32(at.y);
+    volcanoes[end + 15u] = f32(group.face);
+}
+
 // The moat of a seamount plan at a texel, from the moat patch after the
 // volcanoes of the plan. The steps are those of `MoatPatch::sample`.
 fn seamount_moat(at: vec2<i32>) -> f32 {
@@ -503,12 +526,17 @@ fn seamount_moat(at: vec2<i32>) -> f32 {
     let x0 = i32(volcanoes[base]);
     let y0 = i32(volcanoes[base + 1u]);
     let w = i32(volcanoes[base + 2u]);
+    let h = i32(volcanoes[base + 3u]);
     let s = i32(volcanoes[base + 4u]);
     if w == 0 {
         return 0.0;
     }
-    let i = at.x / s;
-    let j = at.y / s;
+    let i = at.x / max(s, 1);
+    let j = at.y / max(s, 1);
+    if s < 1 || i - 1 - x0 < 0 || i + 2 - x0 >= w || j - 1 - y0 < 0 || j + 2 - y0 >= h {
+        seamount_fault(6u, at, f32(i), f32(j));
+        return 0.0;
+    }
     let wx = catmull_rom(f32(at.x - i * s) / f32(s));
     let wy = catmull_rom(f32(at.y - j * s) / f32(s));
     let first = base + u32(MOAT_HEADER);
@@ -523,23 +551,50 @@ fn seamount_moat(at: vec2<i32>) -> f32 {
 }
 
 // The level of a texel after a seamount pass, from its level from before
-// the stroke. The steps are those of `SeamountPlan::level`.
+// the stroke. The steps are those of `SeamountPlan::level`. A pass with data
+// that does not fit its plan writes a fault and skips the volcanoes.
 fn seamounts_level(at: vec2<i32>) -> f32 {
     let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
     let p = normalize(texel_dir(group.face, at));
     // The volcanoes of the bin of the texel, from the bins after the moat
     // patch. The steps are those of `PlanBins`.
+    let end = arrayLength(&volcanoes) - CHECK_FLOATS;
     let base = group.count * VOLCANO_FLOATS;
-    let bins = base + u32(MOAT_HEADER) + u32(volcanoes[base + 2u] * volcanoes[base + 3u]);
+    if base + u32(MOAT_HEADER) > end {
+        seamount_fault(1u, at, 0.0, 0.0);
+        return start;
+    }
+    let mw = volcanoes[base + 2u];
+    let mh = volcanoes[base + 3u];
+    if !(mw >= 0.0 && mh >= 0.0 && mw * mh <= f32(MOAT_SIDE * MOAT_SIDE)) {
+        seamount_fault(2u, at, mw, mh);
+        return start;
+    }
+    let bins = base + u32(MOAT_HEADER) + u32(mw * mh);
     let bin_x = at.x / BIN_TEXELS - i32(volcanoes[base + 5u]);
     let bin_y = at.y / BIN_TEXELS - i32(volcanoes[base + 6u]);
-    let bin = bins + u32(bin_y * i32(volcanoes[base + 7u]) + bin_x);
-    let first = bins + u32(volcanoes[bin]);
-    let last = bins + u32(volcanoes[bin + 1u]);
+    let bin_w = i32(volcanoes[base + 7u]);
+    if bin_x < 0 || bin_y < 0 || bin_x >= bin_w || bins + u32(bin_y * bin_w + bin_x) + 1u >= end {
+        seamount_fault(3u, at, f32(bin_x), f32(bin_y));
+        return start;
+    }
+    let bin = bins + u32(bin_y * bin_w + bin_x);
+    let a = volcanoes[bin];
+    let b = volcanoes[bin + 1u];
+    if !(a >= 0.0 && b >= a && b - a <= f32(group.count) && f32(bins) + b <= f32(end)) {
+        seamount_fault(4u, at, a, b);
+        return start;
+    }
+    let first = bins + u32(a);
+    let last = bins + u32(b);
     var sum = 0.0;
     for (var k = first; k < last; k++) {
-        let v = u32(volcanoes[k]);
-        sum += volcano(v, V_GROWTH) * volcano_edifice(v, p);
+        let v = volcanoes[k];
+        if !(v >= 0.0 && v < f32(group.count)) {
+            seamount_fault(5u, at, f32(k - first), v);
+            break;
+        }
+        sum += volcano(u32(v), V_GROWTH) * volcano_edifice(u32(v), p);
     }
     return limited(start, clamp(floor(start + sum - seamount_moat(at) + 0.5), 0.0, 65535.0));
 }

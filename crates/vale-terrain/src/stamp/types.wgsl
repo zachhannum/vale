@@ -312,8 +312,9 @@ struct RidgeLine {
 @group(0) @binding(7) var<uniform> ridge: RidgeLine;
 
 // The volcanoes of a seamount pass, `VOLCANO_FLOATS` numbers for each, as
-// in `SeamountPlan::floats`. `group.count` is the number of volcanoes.
-@group(0) @binding(14) var<storage, read> volcanoes: array<f32>;
+// in `SeamountPlan::floats`. `group.count` is the number of volcanoes. The
+// last `CHECK_FLOATS` numbers of a slot hold the checks of a seamount pass.
+@group(0) @binding(14) var<storage, read_write> volcanoes: array<f32>;
 
 // The same number as `WINDOW_MARGIN` in `flow.rs`.
 const WINDOW_MARGIN = 8.0;
