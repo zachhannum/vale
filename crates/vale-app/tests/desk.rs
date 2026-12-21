@@ -5,6 +5,7 @@ mod desk {
     mod atlas;
     mod docking;
     mod frame;
+    mod frame_editors;
     mod geometry;
     mod keys;
     mod layers;

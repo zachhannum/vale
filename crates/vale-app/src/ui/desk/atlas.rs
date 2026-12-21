@@ -7,6 +7,7 @@ use super::{docks, geometry};
 use crate::atlas as math;
 use crate::ui::AppState;
 use crate::ui::atlas::{self, FrameTab};
+use crate::ui::pad::Panel;
 use crate::ui::pad::atlas as pad;
 use crate::ui::pad::widgets::{self, Controls, Keys};
 use vale_shell::pad::theme;
@@ -198,11 +199,13 @@ fn open_page(state: &mut AppState, id: vale_store::PageId) {
     }
 }
 
-/// The Frame panel of the selected map frame: the tabs Frame, Projection,
-/// Layers, and Labels. The Frame tab has the map and the scale at the top.
-pub fn frame_panel(ui: &mut egui::Ui, state: &mut AppState) {
-    let mut controls = Controls::new();
-    let Some(id) = state.atlas.frame() else {
+/// The Frame panel of the selected map frame in `rect`: the tabs Frame,
+/// Projection, Layers, and Labels. Each tab is the page of its iPad panel,
+/// so a row that opens an editor opens it in the panel, with a back row.
+/// The Frame tab has the map and the scale at the top. `strip` is the tab
+/// strip of the stack.
+pub fn frame_panel(ui: &mut egui::Ui, state: &mut AppState, rect: Rect, strip: Rect) {
+    let Some(_) = state.atlas.frame() else {
         title(ui, pad::FRAME_ROW);
         ui.label(
             egui::RichText::new(pad::frame_hint(crate::ui::pad::Panel::Properties))
@@ -211,22 +214,25 @@ pub fn frame_panel(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     };
     if !state.desk.atlas.sections_in_strip {
+        let mut controls = Controls::new();
         let active = active_tab(state);
         if let Some(i) = text_tabs(ui, &mut controls, &pad::FRAME_TABS, active) {
             state.atlas.tab = FRAME_TABS[i];
         }
     }
-    egui::ScrollArea::vertical()
-        .id_salt("desk_frame")
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            super::panels::cards(ui, |ui| match state.atlas.tab {
-                FrameTab::Frame => frame_rows(ui, state, &mut controls, id),
-                FrameTab::Projection => pad::projection_tab(ui, state, &mut controls, id),
-                FrameTab::Layers => pad::layers_tab(ui, state, &mut controls, id),
-                FrameTab::Labels => crate::ui::pad::labels::tab(ui, state, &mut controls, id),
-            })
-        });
+    let panel = match state.atlas.tab {
+        FrameTab::Frame => Panel::Properties,
+        FrameTab::Projection => Panel::Projection,
+        FrameTab::Layers => Panel::Layers,
+        FrameTab::Labels => Panel::Labels,
+    };
+    // The cards of a raster style are beside the panel.
+    if panel == Panel::Layers {
+        state.pad.panels.push((panel, rect));
+    }
+    // The tabs fill the strip of a stack of the Frame panel alone.
+    let strip = (!state.desk.atlas.sections_in_strip).then_some(strip);
+    super::panels::pad_panel_in(ui, state, panel, strip);
 }
 
 /// The tabs of the Frame panel.
@@ -319,7 +325,7 @@ fn text_tabs(
 
 /// The rows of the Frame tab: the map and the scale, the graticule, the
 /// neatline, and the rows that open Position, Border, and Frame break.
-fn frame_rows(
+pub(crate) fn frame_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
@@ -480,7 +486,7 @@ fn position_rows(
 }
 
 /// The rows of Border: the world outline, the border, and the reference
-/// grid.
+/// grid with its labels.
 fn border_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -507,5 +513,8 @@ fn border_rows(
     let name = pad::REFERENCE_GRID;
     if widgets::switch_row(ui, controls, name, name, &mut grid) {
         atlas::set_border_grid(state, id, grid);
+    }
+    if frame.border.grid {
+        pad::reference_grid_rows(ui, state, controls, frame);
     }
 }
