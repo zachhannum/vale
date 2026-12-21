@@ -541,7 +541,15 @@ impl ChainWork {
         let own_place = |dir| Some((is_own(dir)?, 0.0));
         let mut cells = cells_of(laid, part.window);
         let before = WindowHeights::new(&self.ground, part.window);
-        let step = erode_and_shape(&mut cells, &before, &brushes, shaping(), self.amount, place);
+        let step = erode_cells(
+            &mut cells,
+            &before,
+            &brushes,
+            shaping(),
+            self.amount,
+            place,
+            true,
+        );
         // The fine pass adds the valleys that are smaller than the cells.
         let Some(window) = part.fine else {
             return vec![step];
@@ -552,7 +560,7 @@ impl ChainWork {
         let before = WindowHeights::new(&self.ground, window);
         let laid = WindowHeights::new(laid, window);
         let amount = self.amount;
-        let fine = refine(
+        let fine = refine_cells(
             &mut cells,
             &before,
             &laid,
@@ -560,6 +568,7 @@ impl ChainWork {
             shaping(),
             amount,
             own_place,
+            true,
         );
         vec![step, fine]
     }

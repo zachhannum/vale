@@ -924,6 +924,37 @@ fn near_rect(spans: &[Option<(usize, usize)>], side: usize) -> (usize, usize, us
     (x0, y0, x1 - x0 + 1, y1 - y0 + 1)
 }
 
+/// The smallest part of the rectangle `near` that holds its cells that are
+/// not `fixed` and the cells next to them, on cells with `side` cells along
+/// one side: the first cell and the size.
+fn open_rect(
+    near: (usize, usize, usize, usize),
+    fixed: &[bool],
+    side: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    let (x0, y0, width, height) = near;
+    let (mut xs, mut ys) = ((usize::MAX, 0), (usize::MAX, 0));
+    for y in y0..y0 + height {
+        let row = &fixed[y * side + x0..][..width];
+        let (Some(first), Some(last)) =
+            (row.iter().position(|&f| !f), row.iter().rposition(|&f| !f))
+        else {
+            continue;
+        };
+        xs = (xs.0.min(x0 + first), xs.1.max(x0 + last));
+        ys = (ys.0.min(y), y);
+    }
+    if xs.0 == usize::MAX {
+        return None;
+    }
+    let (x, y) = (
+        xs.0.saturating_sub(1).max(x0),
+        ys.0.saturating_sub(1).max(y0),
+    );
+    let (x1, y1) = ((xs.1 + 2).min(x0 + width), (ys.1 + 2).min(y0 + height));
+    Some((x, y, x1 - x, y1 - y))
+}
+
 /// The first cell of the rectangle of the flow of a step with `brushes` on
 /// the cells of `window`, as `Erosion::near` gives it. `None`: no brush has
 /// an effect on a cell.
@@ -2102,8 +2133,10 @@ impl Erosion {
         if spans.iter().all(Option::is_none) {
             return;
         }
-        let (x0, y0, width, height) = self.near(&spans);
         let side = self.side;
+        let Some((x0, y0, width, height)) = open_rect(self.near(&spans), fixed, side) else {
+            return;
+        };
         let cell = |k: u32| (y0 + k as usize / width) * side + x0 + k as usize % width;
         let cells = width * height;
         let mut routing = Routing::new(cells);

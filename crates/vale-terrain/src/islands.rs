@@ -1424,6 +1424,21 @@ pub(crate) fn erode_and_shape(
     amount: f64,
     place: impl Fn(V3) -> Option<(bool, f64)> + Sync,
 ) -> ErodeStep {
+    erode_cells(erosion, before, brushes, shaping, amount, place, false)
+}
+
+/// `erode_and_shape`. With `land_only`, the water leaves the land at the open
+/// sea and does not go on over the sea floor. The drops are nearly the same,
+/// and the work is that of the land.
+fn erode_cells(
+    erosion: &mut Erosion,
+    before: &WindowHeights,
+    brushes: &[ErodeBrush],
+    shaping: Shaping,
+    amount: f64,
+    place: impl Fn(V3) -> Option<(bool, f64)> + Sync,
+    land_only: bool,
+) -> ErodeStep {
     let Shaping {
         elevation,
         limits,
@@ -1451,7 +1466,14 @@ pub(crate) fn erode_and_shape(
         let rate = amount * ISLANDS_ERODE_RATE * (cells / 16.0).sqrt();
         // After each step, the old ground goes back up, so no river cuts it.
         let rate = rate / ISLANDS_ERODE_STEPS as f64;
-        erosion.cut_steps(brushes, rate, ISLANDS_ERODE_STEPS, &old);
+        let mut fixed = old.clone();
+        if land_only {
+            let sea: Vec<bool> = lifted.iter().map(|&l| l < low).collect();
+            for (fixed, open) in fixed.iter_mut().zip(open_sea(&sea, erosion.side())) {
+                *fixed |= open;
+            }
+        }
+        erosion.cut_steps(brushes, rate, ISLANDS_ERODE_STEPS, &fixed);
     }
     let eroded = erosion.levels().to_vec();
     let cell_km = erosion.cell_angle() * world_km;
@@ -1490,14 +1512,32 @@ pub(crate) fn refine(
     amount: f64,
     place: impl Fn(V3) -> Option<(bool, f64)> + Sync,
 ) -> ErodeStep {
+    refine_cells(
+        erosion, before, laid, brushes, shaping, amount, place, false,
+    )
+}
+
+/// `refine`, with `land_only` as `erode_cells` has it.
+#[allow(clippy::too_many_arguments)]
+fn refine_cells(
+    erosion: &mut Erosion,
+    before: &WindowHeights,
+    laid: &WindowHeights,
+    brushes: &[ErodeBrush],
+    shaping: Shaping,
+    amount: f64,
+    place: impl Fn(V3) -> Option<(bool, f64)> + Sync,
+    land_only: bool,
+) -> ErodeStep {
     let start = erosion.levels().to_vec();
     if amount <= 0.0 {
         return erosion.drops_since(&start, brushes);
     }
-    let raised = |i: usize| laid.levels[i] > before.levels[i];
+    let low = shaping.elevation.level(LOWSTAND_M);
+    let raised =
+        |i: usize| laid.levels[i] > before.levels[i] && !(land_only && erosion.levels()[i] < low);
     let own = erosion.cells_under_with(brushes, raised, |dir| Some(place(dir)?.0));
     let fixed: Vec<bool> = own.into_iter().map(|own| own != Some(true)).collect();
-    let low = shaping.elevation.level(LOWSTAND_M);
     erosion.set_limits(Limits {
         floor: shaping.limits.floor.max(low),
         ..shaping.limits
