@@ -183,6 +183,9 @@ const FOOT: f64 = 0.35;
 /// The farthest reach of a debris apron, in base radii.
 const APRON: f64 = 1.9;
 
+/// The extent of a seamount is its size times this margin.
+const EXTENT_MARGIN: f64 = 1.1;
+
 /// The plate: Young's modulus in pascals, Poisson's ratio, the densities of
 /// the mantle, the volcano, and the sea water in kg/m³, and gravity.
 pub(crate) const YOUNG: f64 = 1.0e11;
@@ -1300,6 +1303,7 @@ fn volcano(
         radius *= fit;
         height_m *= fit;
     }
+    let extent = extent * fit.min(1.0);
     let step = FRAC_PI_2 / n as f64;
     if radius < step || height_m * levels_per_m < 1.0 {
         return None;
@@ -1367,7 +1371,9 @@ fn volcano(
     put(&mut v, FLEX, moat_m * levels_per_m);
     put(&mut v, FLEX_LENGTH, 1.6 * flex_m / (km * 1000.0));
     put(&mut v, REACH, reach);
-    put(&mut v, EXTENT, reach);
+    // The edifice is 0 past its extent. The margin covers the curve of the
+    // sphere and the 32-bit numbers of the shader.
+    put(&mut v, EXTENT, (EXTENT_MARGIN * extent).min(reach));
     v[CAP] = NO_CAP;
     Some(Volcano(v))
 }
@@ -2055,6 +2061,52 @@ mod tests {
         };
         assert_eq!(keys(&first), keys(&again));
         assert!(!same(&a, &b), "the second stroke grows them");
+    }
+
+    /// A volcano changes nothing past its extent, so each texel has the
+    /// level that it has with an extent of the full reach.
+    #[test]
+    fn the_extent_of_a_volcano_keeps_each_texel() {
+        let map = slope();
+        let spec = Seamounts {
+            height_m: 900.0,
+            ..spec()
+        };
+        let mut stroke = SeamountStroke::new(spec, N);
+        let mut tighter = 0;
+        for c in line((8.0, 4.0), (12.0, 6.0), 6) {
+            for plan in stroke.stamp(&map, c, 0.06, 0.5, 0.7) {
+                let full: Vec<Volcano> = plan
+                    .volcanoes
+                    .iter()
+                    .map(|v| {
+                        let mut full = *v;
+                        full.0[EXTENT] = full.0[REACH];
+                        full
+                    })
+                    .collect();
+                tighter += plan
+                    .volcanoes
+                    .iter()
+                    .filter(|v| v.get(EXTENT) < v.reach())
+                    .count();
+                for (face, rect) in plan.rects.iter().enumerate() {
+                    let Some(r) = rect else { continue };
+                    for y in r.y0..r.y1 {
+                        for x in r.x0..r.x1 {
+                            let p = map.texel_dir(face, x, y);
+                            let start = map.texel(face, x, y);
+                            assert_eq!(
+                                plan.level_of(&plan.volcanoes, start, p),
+                                plan.level_of(&full, start, p),
+                                "texel {x}, {y} of face {face}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(tighter > 0, "no volcano has a tighter extent");
     }
 
     /// The level of each texel of `texels` after a stroke whose plans hold
