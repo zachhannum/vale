@@ -276,12 +276,16 @@ The change reaches 2 brush radii from the line at most.
 
 #### Island chain
 
-Island chain lays a chain of islands along the stroke. The islands are the high parts of a drowned mountain ridge, not volcanoes. It is a line brush. When the pen goes up, a worker makes the chain, and its erosion follows. Until the chain goes into the heightmap, the progress capsule has a Cancel button. Cancel, or a tap with two fingers, puts back the ground with no undo step. The mode has no shader.
+Island chain lays a chain of islands along the stroke. The islands are the high parts of a drowned mountain ridge, not volcanoes. It is a line brush. While the pen draws, only the line shows, and a worker makes the parts of the chain that the pen left behind. When the pen goes up, a second worker makes the other parts and shows the chain, and the erosion of the last islands follows. Until the chain goes into the heightmap, the progress capsule has a Cancel button. Cancel, or a tap with two fingers, puts back the ground with no undo step. The mode has no shader.
 
-The chain is made of seeded blocks along the line, each the body of one island or shoal, with sea gaps between them. The islands have massifs and lowland, on a ridge under the sea. Rivers erode the land, and then waves wear the coast by the hardness of its rock. The erosion runs on a grid of cells with at most 128 cells across the ridge and 576 cells along a side of the grid. The fine grid has the smallest cells that give at most 2048 cells along a side. If the cells of the erosion are larger, a fine pass follows on the fine grid: 2 erode steps cut the small valleys, with the rate of the full erosion.
+The chain is made of seeded blocks along the line, each the body of one island or shoal, with sea gaps between them. The islands have massifs and lowland, on a ridge under the sea. Rivers erode the land and end at the open sea, and then waves wear the coast by the hardness of its rock. The erosion runs on a grid of cells with at most 128 cells across the ridge and 576 cells along a side of the grid. The fine grid has the smallest cells that give at most 2048 cells along a side. If the cells of the erosion are larger, a fine pass follows on the fine grid: 2 erode steps cut the small valleys, with the rate of the full erosion.
+
+The blocks come from the seed and the start of the line, in stretches of 4 to 8 half-widths of the pedestal under the chain. In each stretch, the largest blocks are land and the largest one is a summit. The end of the line only cuts the chain off, so the blocks that the pen left behind stay. A line that ends before its first summit makes one of its largest block. Where the flow is lower than before, the islands are smaller.
+
+The result depends only on the line, the settings, and the ground, and not on the time of the work. Each part of the work has a key that holds all its inputs. After the pen goes up, a part with an equal key stays, and the worker makes the others again. A part is a tile of 64 texels, or the erosion of a group of islands with no wide strait between them.
 
 - Land is the part of the length of the blocks that rises above the sea. At high values the islands overlap into long islands.
-- Height is the height of the highest peak above sea level.
+- Height is the height of the highest peak above sea level. The first summit has this height, and the summits after it have at least 70 percent of it.
 - Erosion sets the rate of the rivers.
 - Seed.
 
