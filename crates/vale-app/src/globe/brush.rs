@@ -878,6 +878,12 @@ impl BrushSettings {
         }
     }
 
+    /// True if the floor or the ceiling locks the ground at a level: the
+    /// ground is below an active floor or above an active ceiling.
+    pub fn locks(&self, level: u16) -> bool {
+        !self.limits().holds(f64::from(level))
+    }
+
     /// The level of a value of the layer that the brush paints. A value out
     /// of the range gets the nearest end.
     pub fn level(&self, value: f64) -> u16 {

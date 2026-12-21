@@ -2569,9 +2569,19 @@ pub(super) fn paint_canvas(
         let globe_radius = globe.radius();
         let radius = globe.brush.radius(globe_radius);
         let stroke = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(170));
+        // Ground below the floor or above the ceiling does not change.
+        let lock = egui::Stroke::new(2.0, crate::ui::pad::theme::WARN);
+        let locked = |at: egui::Pos2| globe.unproject(at).is_some_and(|dir| globe.locked(dir));
         match globe.world_view {
             WorldView::Globe => {
-                painter.circle_stroke(pos, (radius * globe_radius) as f32, stroke);
+                let r = (radius * globe_radius) as f32;
+                let ring: Vec<egui::Pos2> = (0..RING_POINTS)
+                    .map(|i| {
+                        let a = std::f32::consts::TAU * i as f32 / RING_POINTS as f32;
+                        pos + r * egui::vec2(a.cos(), a.sin())
+                    })
+                    .collect();
+                paint_ring(&painter, &ring, true, locked, stroke, lock);
                 // The ground of an island chain changes past the islands.
                 if globe.brush.mode == Mode::IslandChain {
                     let reach = (ISLANDS_REACH * radius * globe_radius) as f32;
@@ -2585,7 +2595,7 @@ pub(super) fn paint_canvas(
                 let (flat, center) = (&globe.flat, globe.flat.unproject(rect, pos));
                 let lines = center.map(|dir| flat.outline(rect, dir, radius));
                 for line in lines.unwrap_or_default() {
-                    painter.line(line, stroke);
+                    paint_ring(&painter, &line, false, locked, stroke, lock);
                 }
                 if globe.brush.mode == Mode::IslandChain {
                     let faint = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(70));
@@ -2706,6 +2716,44 @@ pub(super) fn paint_canvas(
 
 /// The outline of the area of an area mode, the band of the stroke, and the
 /// rivers of a basin.
+/// The number of points of the brush circle on the globe.
+const RING_POINTS: usize = 64;
+
+/// Draws a line through points. A part of the line over locked ground has
+/// the `lock` stroke.
+fn paint_ring(
+    painter: &egui::Painter,
+    points: &[egui::Pos2],
+    closed: bool,
+    locked: impl Fn(egui::Pos2) -> bool,
+    normal: egui::Stroke,
+    lock: egui::Stroke,
+) {
+    let count = match closed {
+        true => points.len(),
+        false => points.len().saturating_sub(1),
+    };
+    let ends = |i: usize| (points[i], points[(i + 1) % points.len()]);
+    let mut part: Vec<egui::Pos2> = Vec::new();
+    let mut part_locked = false;
+    for i in 0..count {
+        let (a, b) = ends(i);
+        let is_locked = locked(a.lerp(b, 0.5));
+        if part.is_empty() || is_locked != part_locked {
+            if part.len() > 1 {
+                let stroke = if part_locked { lock } else { normal };
+                painter.line(std::mem::take(&mut part), stroke);
+            }
+            part = vec![a];
+            part_locked = is_locked;
+        }
+        part.push(b);
+    }
+    if part.len() > 1 {
+        painter.line(part, if part_locked { lock } else { normal });
+    }
+}
+
 fn area_preview(painter: &egui::Painter, preview: &crate::globe::AreaPreview) {
     let shade = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(90));
     let line = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(220));
