@@ -2,6 +2,7 @@
 
 use vale_terrain::Mode;
 
+use super::math::V3;
 use super::mountains::Step as MountainStep;
 use super::{BrushLine, Globe};
 
@@ -35,6 +36,12 @@ impl Globe {
                 map.set_undo_steps(on);
             }
         }
+    }
+
+    /// True if the floor or the ceiling of the brush locks the ground at a
+    /// point.
+    pub fn locked(&self, dir: V3) -> bool {
+        self.brush.locks(self.map.sample(dir))
     }
 
     /// True if an undo can put back the heightmap from before the last

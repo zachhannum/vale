@@ -283,6 +283,8 @@ impl Globe {
                         mode = ?self.brush.mode,
                         tool = ?self.tool,
                         queued = self.inputs.len() - 1,
+                        floor = ?self.brush.floor_on.then_some(self.brush.floor_m),
+                        ceiling = ?self.brush.ceiling_on.then_some(self.brush.ceiling_m),
                         "stroke.begin"
                     );
                     self.map.begin_stroke();
