@@ -5419,13 +5419,14 @@ fn seamount_run(start: &Heightmap, spec: Seamounts, centers: &[V3], radius: f64)
     let mut enc = gpu.encoder();
     let mut batches = 1;
     for &center in centers {
-        let plan = stroke.stamp(&cpu, center, radius, 0.5, 0.6);
-        cpu.seamounts(&plan);
-        if !map.seamounts(&gpu.queue, &mut enc, &plan) {
-            gpu.submit(std::mem::replace(&mut enc, gpu.encoder()));
-            map.begin_batch();
-            batches += 1;
-            assert!(map.seamounts(&gpu.queue, &mut enc, &plan));
+        for plan in stroke.stamp(&cpu, center, radius, 0.5, 0.6) {
+            cpu.seamounts(&plan);
+            if !map.seamounts(&gpu.queue, &mut enc, &plan) {
+                gpu.submit(std::mem::replace(&mut enc, gpu.encoder()));
+                map.begin_batch();
+                batches += 1;
+                assert!(map.seamounts(&gpu.queue, &mut enc, &plan));
+            }
         }
     }
     gpu.submit(enc);
@@ -5498,6 +5499,25 @@ fn gpu_seamounts_match_cpu_for_a_stroke() {
     );
     assert!(run.batches > 1, "{} batches", run.batches);
     assert!(changed > 8000, "{changed} texels changed");
+    assert!(run.difference <= SEAMOUNT_TOLERANCE, "{}", run.difference);
+}
+
+/// A stroke with many volcanoes in each plan.
+#[test]
+#[ignore = "gpu"]
+fn gpu_seamounts_match_cpu_for_a_dense_stroke() {
+    let start = sea_slope(1024, 10.0, 5.0);
+    let centers = seamount_line((8.0, 4.0), (11.0, 6.0), 8);
+    let spec = Seamounts {
+        density: 500.0,
+        ..seamount_spec(1500.0)
+    };
+    let run = seamount_run(&start, spec, &centers, 0.08);
+    let changed: usize = run.changed.iter().sum();
+    eprintln!(
+        "dense seamounts stroke: {changed} texels, {} batches, difference {}",
+        run.batches, run.difference
+    );
     assert!(run.difference <= SEAMOUNT_TOLERANCE, "{}", run.difference);
 }
 

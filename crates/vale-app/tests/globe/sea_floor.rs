@@ -475,8 +475,9 @@ fn a_seamounts_stroke_gives_the_levels_of_the_cpu_stroke() {
     let mut seamounts = SeamountStroke::new(spec, n);
     cpu.begin_stroke();
     for s in &stamps {
-        let plan = seamounts.stamp(&start, s.center, s.radius, s.hardness, s.flow);
-        cpu.seamounts(&plan);
+        for plan in seamounts.stamp(&start, s.center, s.radius, s.hardness, s.flow) {
+            cpu.seamounts(&plan);
+        }
     }
     cpu.end_stroke();
 

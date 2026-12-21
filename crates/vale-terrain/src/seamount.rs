@@ -19,7 +19,10 @@ use crate::math::{V3, angle, cross, dot, normalize};
 pub const VOLCANO_FLOATS: usize = 64;
 
 /// The largest number of volcanoes in one plan.
-pub const PLAN_VOLCANOES: usize = 256;
+pub const PLAN_VOLCANOES: usize = 1024;
+/// A rectangle of a stamp with more volcanoes than a plan holds splits down
+/// to this many texels on a side.
+const SPLIT_TEXELS: usize = 16;
 
 /// The settings of a seamounts stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -779,7 +782,7 @@ impl SeamountStroke {
 
     /// Grows the volcanoes under a brush with its center at unit direction
     /// `center`, a radius in radians, a hardness, and a flow from 0 to 1.
-    /// `map` holds the ground from before the stroke. Returns the plan of
+    /// `map` holds the ground from before the stroke. Returns the plans of
     /// the texels that change.
     pub fn stamp(
         &mut self,
@@ -788,7 +791,21 @@ impl SeamountStroke {
         radius: f64,
         hardness: f64,
         flow: f64,
-    ) -> SeamountPlan {
+    ) -> Vec<SeamountPlan> {
+        self.stamp_most(map, center, radius, hardness, flow, PLAN_VOLCANOES)
+    }
+
+    /// `stamp` with at most `most` volcanoes in a plan.
+    fn stamp_most(
+        &mut self,
+        map: &Heightmap,
+        center: V3,
+        radius: f64,
+        hardness: f64,
+        flow: f64,
+        most: usize,
+    ) -> Vec<SeamountPlan> {
+        assert_eq!(map.face_size(), self.face_size, "the face size");
         let n = self.face_size;
         let step = FRAC_PI_2 / n as f64;
         let radius = radius.max(2.0 * step);
@@ -831,15 +848,8 @@ impl SeamountStroke {
                 changed.push(index);
             }
         }
-        let mut plan = SeamountPlan {
-            limits: self.spec.limits,
-            face_size: n,
-            rects: [None; FACES],
-            volcanoes: Vec::new(),
-            grown: 0,
-        };
         if changed.is_empty() {
-            return plan;
+            return Vec::new();
         }
         // The texels that a changed volcano reaches.
         let mut far: f64 = 0.0;
@@ -847,19 +857,69 @@ impl SeamountStroke {
             let v = &self.volcanoes[i];
             far = far.max(angle(v.center(), center) + v.reach());
         }
-        plan.rects = std::array::from_fn(|face| brush_rect(n, face, center, far));
-        // Each volcano that reaches the rectangles. The changed ones come
-        // first, then the largest.
-        let mut near: Vec<usize> = (0..self.volcanoes.len())
-            .filter(|&i| {
-                let v = &self.volcanoes[i];
-                angle(v.center(), center) < far + v.reach()
-            })
-            .collect();
+        // The rectangles reach past the circle at their corners.
+        let all: Vec<usize> = (0..self.volcanoes.len()).collect();
         let mut grew = vec![false; self.volcanoes.len()];
         for &i in &changed {
             grew[i] = true;
         }
+        let mut plans = Vec::new();
+        for face in 0..FACES {
+            if let Some(rect) = brush_rect(n, face, center, far) {
+                self.split(map, face, rect, &all, &grew, most, &mut plans);
+            }
+        }
+        plans
+    }
+
+    /// Adds the plans of a rectangle of a face. A rectangle that more than
+    /// `most` volcanoes reach splits in four. `near` holds the volcanoes
+    /// that can reach the rectangle, and `grew` marks the volcanoes that the
+    /// stamp grew.
+    #[allow(clippy::too_many_arguments)]
+    fn split(
+        &self,
+        map: &Heightmap,
+        face: usize,
+        rect: TexelRect,
+        near: &[usize],
+        grew: &[bool],
+        most: usize,
+        plans: &mut Vec<SeamountPlan>,
+    ) {
+        let (x1, y1) = (rect.x1 - 1, rect.y1 - 1);
+        let middle = map.texel_dir(face, (rect.x0 + x1) / 2, (rect.y0 + y1) / 2);
+        let corners = [(rect.x0, rect.y0), (x1, y1), (rect.x0, y1), (x1, rect.y0)];
+        let size = corners
+            .map(|(x, y)| angle(middle, map.texel_dir(face, x, y)))
+            .into_iter()
+            .fold(0.0, f64::max)
+            + 2.0 * FRAC_PI_2 / self.face_size as f64;
+        let mut near: Vec<usize> = near
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let v = &self.volcanoes[i];
+                angle(v.center(), middle) < size + v.reach()
+            })
+            .collect();
+        if !near.iter().any(|&i| grew[i]) {
+            return;
+        }
+        let (w, h) = (rect.x1 - rect.x0, rect.y1 - rect.y0);
+        if near.len() > most && w.max(h) > SPLIT_TEXELS {
+            let (xm, ym) = (rect.x0 + w.div_ceil(2), rect.y0 + h.div_ceil(2));
+            for (x0, x1) in [(rect.x0, xm), (xm, rect.x1)] {
+                for (y0, y1) in [(rect.y0, ym), (ym, rect.y1)] {
+                    if x0 < x1 && y0 < y1 {
+                        let part = TexelRect { x0, y0, x1, y1 };
+                        self.split(map, face, part, &near, grew, most, plans);
+                    }
+                }
+            }
+            return;
+        }
+        // The grown volcanoes come first, then the largest.
         near.sort_by(|&a, &b| {
             let (va, vb) = (&self.volcanoes[a], &self.volcanoes[b]);
             let rank = |i: usize| !grew[i];
@@ -868,12 +928,19 @@ impl SeamountStroke {
                 .then(vb.height().total_cmp(&va.height()))
                 .then(a.cmp(&b))
         });
-        near.truncate(PLAN_VOLCANOES);
-        plan.grown = near.iter().filter(|&&i| grew[i]).count();
-        near[..plan.grown].sort_unstable();
-        near[plan.grown..].sort_unstable();
-        plan.volcanoes = near.into_iter().map(|i| self.volcanoes[i]).collect();
-        plan
+        near.truncate(most);
+        let grown = near.iter().filter(|&&i| grew[i]).count();
+        near[..grown].sort_unstable();
+        near[grown..].sort_unstable();
+        let mut rects = [None; FACES];
+        rects[face] = Some(rect);
+        plans.push(SeamountPlan {
+            limits: self.spec.limits,
+            face_size: self.face_size,
+            rects,
+            volcanoes: near.into_iter().map(|i| self.volcanoes[i]).collect(),
+            grown,
+        });
     }
 }
 
@@ -1894,8 +1961,9 @@ mod tests {
         let mut stroke = SeamountStroke::new(spec, map.face_size());
         map.begin_stroke();
         for &c in centers {
-            let plan = stroke.stamp(map, c, radius, 0.5, 0.6);
-            map.seamounts(&plan);
+            for plan in stroke.stamp(map, c, radius, 0.5, 0.6) {
+                map.seamounts(&plan);
+            }
         }
         map.end_stroke();
         stroke
@@ -1989,36 +2057,88 @@ mod tests {
         assert!(!same(&a, &b), "the second stroke grows them");
     }
 
-    /// A hash of the texels of each face.
-    fn texel_hash(map: &Heightmap) -> u64 {
-        let n = map.face_size() as i64;
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for f in 0..FACES {
-            for y in 0..n {
-                for x in 0..n {
-                    for byte in map.get(f, x, y).to_le_bytes() {
-                        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    /// The level of each texel of `texels` after a stroke whose plans hold
+    /// `most` volcanoes at most and change each texel of their rectangles,
+    /// as the GPU stamp does. Also returns the most plans of one stamp.
+    fn gpu_levels(
+        spec: Seamounts,
+        centers: &[V3],
+        most: usize,
+        texels: &[(usize, usize, usize)],
+    ) -> (Vec<u16>, usize) {
+        let map = slope();
+        let mut stroke = SeamountStroke::new(spec, N);
+        let mut levels: Vec<u16> = texels
+            .iter()
+            .map(|&(f, x, y)| map.get(f, x as i64, y as i64))
+            .collect();
+        let mut most_plans = 0;
+        for &c in centers {
+            let plans = stroke.stamp_most(&map, c, 0.08, 0.5, 0.6, most);
+            most_plans = most_plans.max(plans.len());
+            for plan in plans {
+                for (level, &(f, x, y)) in levels.iter_mut().zip(texels) {
+                    let inside = plan.rects[f]
+                        .is_some_and(|r| (r.x0..r.x1).contains(&x) && (r.y0..r.y1).contains(&y));
+                    if inside {
+                        let start = map.get(f, x as i64, y as i64);
+                        *level = plan.level(start, map.texel_dir(f, x, y));
                     }
                 }
             }
         }
-        hash
+        (levels, most_plans)
+    }
+
+    /// Makes sure that the center of each volcano of a stroke with plans of
+    /// `most` volcanoes has the level of all the volcanoes of the stroke on
+    /// the ground from before the stroke. Returns the most plans of one
+    /// stamp.
+    fn keeps_each_volcano(spec: Seamounts, centers: &[V3], most: usize) -> usize {
+        let map = slope();
+        let stroke = paint(&mut slope(), spec, centers, 0.08);
+        let all = &stroke.volcanoes;
+        let texels: Vec<_> = all.iter().map(|v| map.texel_of(v.center())).collect();
+        let (levels, most_plans) = gpu_levels(spec, centers, most, &texels);
+        let plan = SeamountPlan {
+            limits: spec.limits,
+            face_size: N,
+            rects: [None; FACES],
+            volcanoes: Vec::new(),
+            grown: 0,
+        };
+        for (&(face, x, y), level) in texels.iter().zip(levels) {
+            let p = map.texel_dir(face, x, y);
+            let near: Vec<Volcano> = all
+                .iter()
+                .filter(|w| angle(w.center(), p) < w.reach())
+                .copied()
+                .collect();
+            let start = map.get(face, x as i64, y as i64);
+            assert_eq!(level, plan.level_of(&near, start, p), "{face} {x} {y}");
+        }
+        most_plans
     }
 
     #[test]
-    fn a_stroke_with_more_volcanoes_than_a_plan_gives_the_same_texels() {
-        let mut map = slope();
-        let dense = Seamounts {
-            density: 500.0,
+    fn a_stamp_with_more_volcanoes_than_a_plan_keeps_each_volcano() {
+        let spec = Seamounts {
+            density: 100.0,
             ..spec()
         };
-        let stroke = paint(&mut map, dense, &line((6.0, 2.0), (14.0, 8.0), 40), 0.08);
-        assert!(
-            stroke.volcanoes.len() > PLAN_VOLCANOES,
-            "{}",
-            stroke.volcanoes.len()
-        );
-        assert_eq!(texel_hash(&map), 14_028_130_624_254_584_512);
+        let centers = line((8.0, 4.0), (11.0, 6.0), 8);
+        let most_plans = keeps_each_volcano(spec, &centers, 128);
+        assert!(most_plans > FACES, "{most_plans} plans");
+    }
+
+    #[test]
+    fn a_stamp_keeps_the_volcanoes_in_the_corners_of_its_rectangles() {
+        let spec = Seamounts {
+            density: 100.0,
+            ..spec()
+        };
+        let centers = line((6.0, 2.0), (14.0, 8.0), 12);
+        keeps_each_volcano(spec, &centers, PLAN_VOLCANOES);
     }
 
     #[test]

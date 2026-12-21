@@ -1367,8 +1367,7 @@ impl Strokes {
         let mut stroke = SeamountStroke::new(spec, FACE);
         let plans: Vec<_> = path(&passes(400.0, 160.0), r * STAMP_SPACING)
             .into_iter()
-            .map(|c| stroke.stamp(&map, c, r, HARDNESS, FLOW))
-            .filter(|p| !p.is_empty())
+            .flat_map(|c| stroke.stamp(&map, c, r, HARDNESS, FLOW))
             .collect();
         map.begin_stroke();
         for plan in &plans {
@@ -1537,8 +1536,7 @@ impl Strokes {
         let mut stroke = SeamountStroke::new(spec, FACE);
         map.begin_stroke();
         for &c in &centers {
-            let plan = stroke.stamp(map, c, r, HARDNESS, FLOW);
-            if !plan.is_empty() {
+            for plan in stroke.stamp(map, c, r, HARDNESS, FLOW) {
                 map.seamounts(&plan);
             }
         }
