@@ -346,3 +346,94 @@ fn a_layer_that_loads_takes_blocks_until_its_map_is_replaced() {
     assert!(!globe.load_block(id, &block(3, 7000)));
     assert_eq!(globe.display_map(id).unwrap().get(3, 10, 10), 1000);
 }
+
+/// The plans of a seamounts stroke that wait for the GPU stay under their
+/// limit of bytes and the plans of one stamp, and the stroke makes the
+/// plans of each stamp in its order.
+#[test]
+fn a_seamounts_stroke_holds_few_plans_and_makes_each_plan() {
+    let (n, km, seed, radius) = (1024, 6371.0, 7, 0.1f64);
+    let map = Heightmap::new(n, Elevation::default().level(-4000.0));
+    let brush = BrushSettings {
+        mode: Mode::Seamounts,
+        ..Default::default()
+    };
+    let stamps: Vec<vale_terrain::Stamp> = (0..24)
+        .map(|i| vale_terrain::Stamp {
+            center: lonlat_to_dir(f64::from(i) * 0.12 * radius.to_degrees(), 0.0),
+            radius,
+            hardness: 0.5,
+            flow: 0.5,
+            mode: Mode::Seamounts,
+            level: 0,
+            strength: 0.0,
+            lower: 0.0,
+            talus: 0.0,
+            scale: 0.0,
+            seed,
+            motion: [0.0; 3],
+            ridged: false,
+            relief: 0.0,
+            grain: 0.0,
+            channel: Default::default(),
+            invert: false,
+            inlet: Default::default(),
+            limits: Default::default(),
+        })
+        .collect();
+    // The plans of the stroke with no limit, one stamp at a time.
+    let mut alone = vale_terrain::SeamountStroke::new(brush.seamount_spec(km, seed), n);
+    let mut next = stamps.iter();
+    let mut want = VecDeque::new();
+    let mut one_stamp = 0;
+    let mut check = |plan: vale_terrain::SeamountPlan| {
+        while want.is_empty() {
+            let s = next.next().expect("a stamp for each plan");
+            let plans = alone.stamp(&map, s.center, s.radius, s.hardness, s.flow);
+            let ops: Vec<_> = plans
+                .into_iter()
+                .map(|p| SeaOp::Seamounts(Box::new(p)))
+                .collect();
+            one_stamp = one_stamp.max(ops.iter().map(plan_bytes).sum::<usize>());
+            want.extend(ops.into_iter().map(|op| match op {
+                SeaOp::Seamounts(plan) => *plan,
+                _ => unreachable!(),
+            }));
+        }
+        let b = want.pop_front().unwrap();
+        assert_eq!(
+            (plan.rects, &plan.volcanoes, plan.grown, &plan.moat),
+            (b.rects, &b.volcanoes, b.grown, &b.moat)
+        );
+        one_stamp
+    };
+    let limit = 1 << 20;
+    let mut sea = SeaStroke::of(&brush, km, seed, n).unwrap();
+    sea.queue_bytes = limit;
+    sea.wait = true;
+    let now = Instant::now();
+    let queued =
+        |sea: &SeaStroke| -> usize { sea.plans.iter().map(|(op, _)| plan_bytes(op)).sum() };
+    let (mut most, mut largest) = (0, 0);
+    let mut frame = |sea: &mut SeaStroke, most: &mut usize| {
+        sea.fill(&map);
+        *most = (*most).max(queued(sea));
+        for _ in 0..4 {
+            match sea.plans.pop_front() {
+                Some((SeaOp::Seamounts(plan), _)) => largest = check(*plan),
+                Some(_) => unreachable!(),
+                None => break,
+            }
+        }
+    };
+    for chunk in stamps.chunks(8) {
+        sea.extend(&map, chunk, now);
+        frame(&mut sea, &mut most);
+    }
+    while sea.waiting() || !sea.plans.is_empty() {
+        frame(&mut sea, &mut most);
+    }
+    assert!(next.next().is_none(), "each stamp made its plans");
+    assert!(most >= limit, "the queue held {most} bytes at most");
+    assert!(most <= limit + largest, "{most} bytes");
+}

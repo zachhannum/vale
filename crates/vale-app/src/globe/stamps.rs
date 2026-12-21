@@ -44,6 +44,7 @@ impl Globe {
         }
         if let Some(sea) = &mut active.sea {
             sea.poll(now);
+            sea.fill(&self.map);
             let (mut passes, mut texels, mut count) = (0, 0, 0);
             while let Some((plan, _)) = sea.plans.front() {
                 let more = plan.rects().iter().flatten().count();

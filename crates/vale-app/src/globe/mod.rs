@@ -11,8 +11,8 @@ use vale_store::{ImageId, LayerId, LonLat, RasterId, Smoothing, Uuid};
 use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
     ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, LinePlan, MarginPlan, MarginStroke, Mode,
-    PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, ScarpStroke, SeamountStroke, Stamp,
-    TexelRect, Trench, TrenchLine, Window,
+    PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, ScarpStroke, SeamountPlan,
+    SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, Window,
 };
 
 pub mod area;
@@ -1032,7 +1032,7 @@ impl Islanding {
 
 /// The brush of a sea floor stroke.
 enum SeaBrush {
-    Seamounts(SeamountStroke),
+    Seamounts(Seamounting),
     Abyssal(AbyssalStroke),
     Margin(MarginStroke),
     Plateau(PlateauStroke),
@@ -1046,6 +1046,14 @@ struct SeaStroke {
     /// The plans that wait for the GPU, each with the time of its pen
     /// sample.
     plans: VecDeque<(SeaOp, Instant)>,
+    /// The stamps of a seamounts stroke that wait for room in `plans`, each
+    /// with the time of its pen sample.
+    pending: VecDeque<(Stamp, Instant)>,
+    /// A seamounts stamp goes to the worker while the plans in `plans` take
+    /// fewer bytes than this.
+    queue_bytes: usize,
+    /// `fill` waits for the plans of each seamounts stamp that it sends.
+    wait: bool,
     /// `Some`: the stroke is a margin stroke with erosion.
     erosion: Option<MarginErosion>,
 }
@@ -1070,7 +1078,11 @@ impl SeaStroke {
         let erosion = brush.erosion;
         let brush = match brush.mode {
             Mode::Seamounts => {
-                SeaBrush::Seamounts(SeamountStroke::new(brush.seamount_spec(km, seed), n))
+                let stroke = SeamountStroke::new(brush.seamount_spec(km, seed), n);
+                SeaBrush::Seamounts(Seamounting {
+                    stroke: Some(stroke),
+                    worker: None,
+                })
             }
             Mode::AbyssalHills => {
                 let spec = brush.abyssal_spec(km, seed);
@@ -1089,6 +1101,9 @@ impl SeaStroke {
         Some(SeaStroke {
             brush,
             plans: VecDeque::new(),
+            pending: VecDeque::new(),
+            queue_bytes: SEAMOUNT_QUEUE,
+            wait: false,
             erosion: eroding.then(MarginErosion::default),
         })
     }
@@ -1099,12 +1114,8 @@ impl SeaStroke {
         for s in stamps {
             let (center, radius, hardness, flow) = (s.center, s.radius, s.hardness, s.flow);
             let plan = match &mut self.brush {
-                SeaBrush::Seamounts(stroke) => {
-                    let plans = stroke.stamp(map, center, radius, hardness, flow);
-                    let ops = plans
-                        .into_iter()
-                        .map(|p| (SeaOp::Seamounts(Box::new(p)), time));
-                    self.plans.extend(ops);
+                SeaBrush::Seamounts(_) => {
+                    self.pending.push_back((*s, time));
                     None
                 }
                 SeaBrush::Abyssal(stroke) => {
@@ -1131,6 +1142,38 @@ impl SeaStroke {
         }
     }
 
+    /// Takes the plans that the worker made, and sends it the waiting
+    /// seamounts stamps, in their order, while the plans in `plans` take
+    /// fewer than `queue_bytes` bytes. `map` holds the ground from before
+    /// the stroke.
+    fn fill(&mut self, map: &Heightmap) {
+        let SeaBrush::Seamounts(seamounts) = &mut self.brush else {
+            return;
+        };
+        let worker = seamounts.worker.get_or_insert_with(|| {
+            let stroke = seamounts.stroke.take().expect("the stroke of the worker");
+            SeamountWorker::new(stroke, map.snapshot())
+        });
+        let mut queued: usize = self.plans.iter().map(|(op, _)| plan_bytes(op)).sum();
+        loop {
+            while let Some(plans) = worker.take(self.wait) {
+                let time = worker.times.pop_front().expect("the time of a stamp");
+                for plan in plans {
+                    let op = SeaOp::Seamounts(Box::new(plan));
+                    queued += plan_bytes(&op);
+                    self.plans.push_back((op, time));
+                }
+            }
+            if queued >= self.queue_bytes || worker.times.len() >= SEAMOUNT_WORK {
+                break;
+            }
+            let Some((stamp, time)) = self.pending.pop_front() else {
+                break;
+            };
+            worker.send(stamp, time);
+        }
+    }
+
     /// Adds the plans of the margin stamps whose fields are ready.
     fn poll(&mut self, time: Instant) {
         if let SeaBrush::Margin(stroke) = &mut self.brush {
@@ -1152,7 +1195,84 @@ impl SeaStroke {
 
     /// Whether a stamp waits for its plan.
     fn waiting(&self) -> bool {
-        matches!(&self.brush, SeaBrush::Margin(stroke) if stroke.is_waiting())
+        !self.pending.is_empty()
+            || matches!(&self.brush, SeaBrush::Margin(stroke) if stroke.is_waiting())
+            || matches!(&self.brush, SeaBrush::Seamounts(s) if s.worker.as_ref().is_some_and(|w| !w.times.is_empty()))
+    }
+}
+
+/// The plans of a seamounts stroke that wait for the GPU take this many
+/// bytes at most, and the plans of one more stamp.
+const SEAMOUNT_QUEUE: usize = 64 << 20;
+
+/// The seamounts stamps at the worker, at most.
+const SEAMOUNT_WORK: usize = 2;
+
+/// A seamounts stroke. Its first `fill` moves the stroke to a worker.
+struct Seamounting {
+    stroke: Option<SeamountStroke>,
+    worker: Option<SeamountWorker>,
+}
+
+/// A thread that makes the plans of the stamps of a seamounts stroke, in
+/// order.
+struct SeamountWorker {
+    stamps: mpsc::Sender<Stamp>,
+    plans: mpsc::Receiver<Vec<SeamountPlan>>,
+    /// The time of the pen sample of each stamp at the worker, oldest first.
+    times: VecDeque<Instant>,
+}
+
+impl SeamountWorker {
+    /// Starts the worker of a stroke on `map`, the ground from before the
+    /// stroke.
+    fn new(mut stroke: SeamountStroke, map: Heightmap) -> Self {
+        let (stamps, stamps_in) = mpsc::channel::<Stamp>();
+        let (plans_out, plans) = mpsc::channel();
+        std::thread::spawn(move || {
+            for s in stamps_in {
+                let plans = stroke.stamp(&map, s.center, s.radius, s.hardness, s.flow);
+                if plans_out.send(plans).is_err() {
+                    break;
+                }
+            }
+        });
+        SeamountWorker {
+            stamps,
+            plans,
+            times: VecDeque::new(),
+        }
+    }
+
+    fn send(&mut self, stamp: Stamp, time: Instant) {
+        self.stamps.send(stamp).expect("the seamounts worker");
+        self.times.push_back(time);
+    }
+
+    /// The plans of the oldest stamp at the worker, if they are ready. With
+    /// `wait`, waits for them.
+    fn take(&mut self, wait: bool) -> Option<Vec<SeamountPlan>> {
+        if self.times.is_empty() {
+            return None;
+        }
+        if wait {
+            Some(self.plans.recv().expect("the seamounts worker"))
+        } else {
+            self.plans.try_recv().ok()
+        }
+    }
+}
+
+/// The bytes of the volcanoes and the moat of a seamounts plan.
+fn plan_bytes(op: &SeaOp) -> usize {
+    match op {
+        SeaOp::Seamounts(plan) => {
+            let bins = plan.bins.starts.len() + plan.bins.numbers.len();
+            size_of_val(plan.volcanoes.as_slice())
+                + size_of_val(plan.moat.values.as_slice())
+                + bins * size_of::<u32>()
+        }
+        _ => 0,
     }
 }
 
