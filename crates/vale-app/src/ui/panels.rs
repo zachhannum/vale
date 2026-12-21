@@ -26,10 +26,10 @@ use crate::globe::brush::{
     COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, DEPOSITION, EROSION, FLATTEN_RATE,
     FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
     HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN,
-    OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
-    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
-    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
-    TRENCH_GAP_KM, WARP_KM, shape_text,
+    OPACITY as BRUSH_OPACITY, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
+    RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED,
+    SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM,
+    range_spacing_limits, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::sweep;
@@ -2193,8 +2193,9 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     }
     let globe = &mut state.globe;
     if globe.brush.mode == Mode::Range {
+        let limits = range_spacing_limits(globe.map.face_size(), globe.world_km);
         let spacing = &mut globe.brush.range_spacing_km;
-        number::slider("Spacing", spacing, RANGE_SPACING_KM)
+        number::slider("Spacing", spacing, limits)
             .log()
             .suffix(" km")
             .show(ui);

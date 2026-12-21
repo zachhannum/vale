@@ -69,8 +69,16 @@ pub const RIDGE_HILLS: std::ops::RangeInclusive<f64> = 0.0..=2.0;
 pub const RIDGE_SEGMENT_KM: std::ops::RangeInclusive<f64> = 100.0..=1500.0;
 /// The limits of the offset of the ocean ridge mode, in kilometers.
 pub const RIDGE_OFFSET_KM: std::ops::RangeInclusive<f64> = 0.0..=500.0;
-/// The limits of the ridge spacing of the range mode, in kilometers.
-pub const RANGE_SPACING_KM: std::ops::RangeInclusive<f64> = 5.0..=300.0;
+/// The largest ridge spacing of the range mode, in kilometers.
+pub const RANGE_MAX_SPACING_KM: f64 = 300.0;
+
+/// The limits of the ridge spacing of the range mode, in kilometers, on a
+/// layer with `face_size` pixels along one side of a face and a world with
+/// a radius of `world_km`.
+pub fn range_spacing_limits(face_size: usize, world_km: f64) -> std::ops::RangeInclusive<f64> {
+    let min = vale_terrain::min_range_spacing(face_size) * world_km;
+    min.min(RANGE_MAX_SPACING_KM)..=RANGE_MAX_SPACING_KM
+}
 /// The limits of the density of the basin mode, in kilometers.
 pub const BASIN_DENSITY: std::ops::RangeInclusive<f64> = BASIN_DENSITY_KM.0..=BASIN_DENSITY_KM.1;
 /// The limits of the density of the seamounts mode, in seamounts for each
@@ -2257,6 +2265,27 @@ mod tests {
         assert_eq!(spec.limits, brush.limits());
         assert_eq!(BrushSettings::default().basin_density_km, 20.0);
         assert!(needs_height(Mode::Basin));
+    }
+
+    #[test]
+    fn the_lowest_range_spacing_reaches_the_stroke() {
+        for (face, world_km) in [(1024, 400.0), (4096, 6371.0), (16384, 6371.0)] {
+            let limits = range_spacing_limits(face, world_km);
+            let lowest = *limits.start();
+            assert_eq!(lowest, 6.0 * FRAC_PI_2 / face as f64 * world_km);
+            assert_eq!(*limits.end(), RANGE_MAX_SPACING_KM);
+            let brush = BrushSettings {
+                mode: Mode::Range,
+                range_spacing_km: lowest,
+                ..BrushSettings::default()
+            };
+            let spec = brush.range_spec(0.1, world_km, 1);
+            let line = vale_terrain::RangeLine::new(spec, face);
+            assert!((line.spec().spacing * world_km - lowest).abs() < 1e-9);
+        }
+        // On a coarse layer of a large world, the limits are not empty.
+        let limits = range_spacing_limits(16, 60000.0);
+        assert_eq!(limits, RANGE_MAX_SPACING_KM..=RANGE_MAX_SPACING_KM);
     }
 
     #[test]
