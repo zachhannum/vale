@@ -326,3 +326,5 @@ Compress lowers the ground of a painted area and keeps the shape of its relief. 
 #### Floor and Ceiling
 
 The Brush panel has a Floor setting and a Ceiling setting. Each has a switch and an elevation, and both switches are off at the start. The two limits apply to all the modes. The brush changes only the ground from the floor to the ceiling, and that ground does not go below the floor or above the ceiling. Ground outside the limits does not change. Thus an Uplift stroke with a ceiling gives a plateau. If the floor is above the ceiling, no ground moves.
+
+The brush circle shows the ground that a limit locks. Locked ground is ground below the floor while the floor is on, or ground above the ceiling while the ceiling is on. A part of the circle over locked ground is amber, and the rest of the circle is white. The trace event `stroke.begin` has the floor and the ceiling of the stroke.
