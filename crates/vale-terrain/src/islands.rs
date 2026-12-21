@@ -23,7 +23,6 @@ mod work;
 
 pub use work::ChainWork;
 
-use std::cell::Cell;
 use std::f64::consts::FRAC_PI_2;
 use std::sync::{Arc, LazyLock};
 
@@ -1423,7 +1422,7 @@ pub(crate) fn erode_and_shape(
     brushes: &[ErodeBrush],
     shaping: Shaping,
     amount: f64,
-    place: impl Fn(V3) -> Option<(bool, f64)>,
+    place: impl Fn(V3) -> Option<(bool, f64)> + Sync,
 ) -> ErodeStep {
     let Shaping {
         elevation,
@@ -1438,17 +1437,8 @@ pub(crate) fn erode_and_shape(
         .map(|(&laid, &start)| laid <= start)
         .collect();
     // Whether each cell is on the part of the line of the group, and the
-    // hardness of its rock. The cells already hold the chain, so none
-    // changes.
-    let mine: Vec<Cell<bool>> = erosion.levels().iter().map(|_| Cell::new(false)).collect();
-    let hard: Vec<Cell<f64>> = erosion.levels().iter().map(|_| Cell::new(1.0)).collect();
-    erosion.lift_cells(brushes, |i, dir, _| {
-        if let Some((own, hardness)) = place(dir) {
-            mine[i].set(own);
-            hard[i].set(hardness);
-        }
-        None
-    });
+    // hardness of its rock.
+    let places = erosion.cells_under_with(brushes, |_| true, &place);
     let lifted = erosion.levels().to_vec();
     // The rivers cut down to the sea of the ice age and no lower.
     let low = elevation.level(LOWSTAND_M);
@@ -1465,7 +1455,7 @@ pub(crate) fn erode_and_shape(
     }
     let eroded = erosion.levels().to_vec();
     let cell_km = erosion.cell_angle() * world_km;
-    let hard: Vec<f64> = hard.into_iter().map(Cell::into_inner).collect();
+    let hard: Vec<f64> = places.iter().map(|p| p.map_or(1.0, |(_, h)| h)).collect();
     let mut shaped = coasts(
         &lifted,
         &eroded,
@@ -1477,7 +1467,7 @@ pub(crate) fn erode_and_shape(
         elevation,
     );
     for (i, level) in shaped.iter_mut().enumerate() {
-        if !mine[i].get() || old[i] {
+        if old[i] || !places[i].is_some_and(|(own, _)| own) {
             *level = lifted[i];
         }
     }
@@ -1504,10 +1494,9 @@ pub(crate) fn refine(
     if amount <= 0.0 {
         return erosion.drops_since(&start, brushes);
     }
-    let own = erosion.cells_where(brushes, |dir| place(dir).is_some_and(|(own, _)| own));
-    let fixed: Vec<bool> = (laid.levels.iter().zip(&before.levels).zip(own))
-        .map(|((&laid, &start), own)| laid <= start || !own)
-        .collect();
+    let raised = |i: usize| laid.levels[i] > before.levels[i];
+    let own = erosion.cells_under_with(brushes, raised, |dir| Some(place(dir)?.0));
+    let fixed: Vec<bool> = own.into_iter().map(|own| own != Some(true)).collect();
     let low = shaping.elevation.level(LOWSTAND_M);
     erosion.set_limits(Limits {
         floor: shaping.limits.floor.max(low),
@@ -1667,8 +1656,9 @@ fn waves(
         .map(|(&h, &c)| (h + HEIGHT_HARD * smoothstep(50.0, 800.0, c)).clamp(0.0, 1.0))
         .collect();
     let mut worn = vec![0.0f64; m.len()];
+    let mut open = SeaCount::new(sea, side);
+    let reach = reach.round() as i64;
     for step in 0..WAVE_STEPS {
-        let open = exposure(sea, side, reach);
         let mut through = Vec::new();
         for y in 1..side.saturating_sub(1) {
             for x in 1..side - 1 {
@@ -1680,7 +1670,7 @@ fn waves(
                 if !by_sea {
                     continue;
                 }
-                let energy = smoothstep(WAVE_EXPOSURE.0, WAVE_EXPOSURE.1, open[i]);
+                let energy = smoothstep(WAVE_EXPOSURE.0, WAVE_EXPOSURE.1, open.part(x, y, reach));
                 let soft = (1.0 - rock[i]).powf(2.5);
                 worn[i] += rate * energy * soft;
                 if worn[i] >= 1.0 {
@@ -1688,6 +1678,8 @@ fn waves(
                 }
             }
         }
+        // The cells are in row order.
+        let from = through.first().map_or(side, |i| i / side);
         for i in through {
             sea[i] = true;
             // The platform is deeper where the waves wore through earlier,
@@ -1695,6 +1687,7 @@ fn waves(
             let age = (WAVE_STEPS - step) as f64 / WAVE_STEPS as f64;
             m[i] = WAVE_PLATFORM_M * (1.0 + 5.0 * age);
         }
+        open.update(sea, from);
     }
 }
 
@@ -1770,29 +1763,54 @@ fn distances(mask: &[bool], side: usize, of: bool) -> Vec<f64> {
 /// The part of the cells that are sea in a square of `radius` cells around
 /// each cell.
 fn exposure(sea: &[bool], side: usize, radius: f64) -> Vec<f64> {
+    let open = SeaCount::new(sea, side);
     let r = radius.round() as i64;
-    // A table of sums.
-    let n = side + 1;
-    let mut sum = vec![0u32; n * n];
-    for y in 0..side {
-        for x in 0..side {
-            sum[(y + 1) * n + x + 1] =
-                u32::from(sea[y * side + x]) + sum[y * n + x + 1] + sum[(y + 1) * n + x]
-                    - sum[y * n + x];
+    let cells = (0..side).flat_map(|y| (0..side).map(move |x| (x, y)));
+    cells.map(|(x, y)| open.part(x, y, r)).collect()
+}
+
+/// The number of sea cells before each cell of a square, as a table of
+/// sums.
+struct SeaCount {
+    side: usize,
+    sum: Vec<u32>,
+}
+
+impl SeaCount {
+    fn new(sea: &[bool], side: usize) -> SeaCount {
+        let n = side + 1;
+        let mut count = SeaCount {
+            side,
+            sum: vec![0; n * n],
+        };
+        count.update(sea, 0);
+        count
+    }
+
+    /// Counts again from row `from` on, after a change of the `sea` there.
+    fn update(&mut self, sea: &[bool], from: usize) {
+        let n = self.side + 1;
+        for y in from..self.side {
+            let (above, row) = self.sum[y * n..(y + 2) * n].split_at_mut(n);
+            let mut count = 0;
+            for (x, &sea) in sea[y * self.side..][..self.side].iter().enumerate() {
+                count += u32::from(sea);
+                row[x + 1] = above[x + 1] + count;
+            }
         }
     }
-    let s = side as i64;
-    let mut out = Vec::with_capacity(side * side);
-    for y in 0..s {
-        for x in 0..s {
-            let (x0, y0) = ((x - r).max(0) as usize, (y - r).max(0) as usize);
-            let (x1, y1) = ((x + r + 1).min(s) as usize, (y + r + 1).min(s) as usize);
-            let total = sum[y1 * n + x1] + sum[y0 * n + x0] - sum[y0 * n + x1] - sum[y1 * n + x0];
-            let area = ((x1 - x0) * (y1 - y0)) as f64;
-            out.push(f64::from(total) / area);
-        }
+
+    /// The part of the cells that are sea in a square of `r` cells around a
+    /// cell.
+    fn part(&self, x: usize, y: usize, r: i64) -> f64 {
+        let (n, s) = (self.side + 1, self.side as i64);
+        let (x, y) = (x as i64, y as i64);
+        let (x0, y0) = ((x - r).max(0) as usize, (y - r).max(0) as usize);
+        let (x1, y1) = ((x + r + 1).min(s) as usize, (y + r + 1).min(s) as usize);
+        let sum = &self.sum;
+        let total = sum[y1 * n + x1] + sum[y0 * n + x0] - sum[y0 * n + x1] - sum[y1 * n + x0];
+        f64::from(total) / ((x1 - x0) * (y1 - y0)) as f64
     }
-    out
 }
 
 const _: () = assert!(REACH >= PEDESTAL_OUT + 0.1);

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::*;
 use crate::heightmap::TexelRect;
-use crate::line::{LinePlace, LinePlan, LineSegment, rect_circle};
+use crate::line::{LinePlan, LineSegment, rect_circle};
 use crate::margin::{circle_window, island_cell_window};
 use crate::math::angle;
 use crate::par;
@@ -192,7 +192,7 @@ impl<'a> View<'a> {
                 crate::cube::unwarp((v + 0.5 * side * f64::from(k)) / n as f64 * 2.0 - 1.0)
             };
             let p = crate::cube::face_dir(near.id.0, at(x, k % 3), at(y, k / 3));
-            if let LinePlace::On(at) = plan.place(p) {
+            if let Some(at) = plan.point_near(p) {
                 last = last.max(at.u);
             }
         }
@@ -435,13 +435,11 @@ impl ChainWork {
         for y in rect.y0..rect.y1 {
             for x in rect.x0..rect.x1 {
                 let p = self.ground.texel_dir(face, x, y);
-                places.push(match plan.place(p) {
-                    LinePlace::On(at) => {
-                        u = (u.0.min(at.u), u.1.max(at.u));
-                        Some((at, p))
-                    }
-                    _ => None,
-                });
+                let at = plan.point_near(p);
+                if let Some(at) = &at {
+                    u = (u.0.min(at.u), u.1.max(at.u));
+                }
+                places.push(at.map(|at| (at, p)));
             }
         }
         let (key, part) = view.key(near, u);
@@ -534,10 +532,13 @@ impl ChainWork {
         let near = view.plan.segments.iter();
         let near = near.filter(|s| s.distance(center) < reach);
         let plan = view.plan_of(near.copied().collect());
-        let place = |dir| match plan.place(dir) {
-            LinePlace::On(at) => Some((at.u >= own.0 && at.u < own.1, chain.hardness(dir, r))),
-            _ => None,
+        let is_own = |dir| {
+            let at = plan.point_near(dir)?;
+            Some(at.u >= own.0 && at.u < own.1)
         };
+        let place = |dir| Some((is_own(dir)?, chain.hardness(dir, r)));
+        // The fine pass does not use the hardness.
+        let own_place = |dir| Some((is_own(dir)?, 0.0));
         let mut cells = cells_of(laid, part.window);
         let before = WindowHeights::new(&self.ground, part.window);
         let step = erode_and_shape(&mut cells, &before, &brushes, shaping(), self.amount, place);
@@ -558,7 +559,7 @@ impl ChainWork {
             &brushes,
             shaping(),
             amount,
-            place,
+            own_place,
         );
         vec![step, fine]
     }

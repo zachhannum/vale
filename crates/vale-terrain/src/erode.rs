@@ -1522,6 +1522,26 @@ impl Erosion {
         }
     }
 
+    /// The effect of the brushes at each cell of a window, and the first and
+    /// the last cell of each row with an effect, as `weights` gives them,
+    /// computed on all threads.
+    fn window_weights(&self, brushes: &[ErodeBrush]) -> (Vec<f32>, Vec<Option<(usize, usize)>>) {
+        let side = self.side;
+        let mut weights = vec![0.0f32; self.levels.len()];
+        self.rows_under(brushes, &mut weights, |cell, x, y, weight| {
+            let edge = x.min(y).min(side - 1 - x).min(side - 1 - y);
+            let weight = weight * (edge.min(FADE) as f64 / FADE as f64);
+            *cell = cell.max(weight as f32);
+        });
+        let spans = (weights.chunks(side))
+            .map(|row| {
+                let first = row.iter().position(|&w| w > 0.0)?;
+                Some((first, row.iter().rposition(|&w| w > 0.0)?))
+            })
+            .collect();
+        (weights, spans)
+    }
+
     /// Raises the cells under the brushes, as raise stamps with this
     /// strength raise the texels. The effects of the brushes add up. The
     /// next step has no drop for a cell that only went up.
@@ -1635,45 +1655,49 @@ impl Erosion {
         }
     }
 
-    /// Whether each cell is under the brushes and `keep` holds for its
-    /// direction, computed on all threads.
-    pub(crate) fn cells_where(
+    /// The value of `f` for the direction of each cell of a window that is
+    /// under the brushes and where `wanted` holds for its number, computed on
+    /// all threads. Other cells have `None`.
+    pub(crate) fn cells_under_with<T: Send + Copy>(
         &self,
         brushes: &[ErodeBrush],
-        keep: impl Fn(V3) -> bool + Sync,
-    ) -> Vec<bool> {
-        let side = self.side;
-        let mut cells = Vec::new();
-        self.cells_under(brushes, |_, row, x, _| cells.push((row, x)));
-        cells.sort_unstable();
-        cells.dedup();
-        let first = self.faces().start;
-        let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
-        let chunk = cells.len().div_ceil(threads).max(1);
-        let kept: Vec<Vec<usize>> = std::thread::scope(|scope| {
-            let workers: Vec<_> = (cells.chunks(chunk))
-                .map(|part| {
-                    let keep = &keep;
-                    scope.spawn(move || {
-                        (part.iter())
-                            .filter(|&&(row, x)| {
-                                let face = first + row / side;
-                                keep(face_dir(face, self.flat_u[x], self.flat_v[row % side]))
-                            })
-                            .map(|&(row, x)| row * side + x)
-                            .collect()
-                    })
-                })
-                .collect();
-            (workers.into_iter())
-                .map(|w| w.join().expect("a worker thread panicked"))
-                .collect()
+        wanted: impl Fn(usize) -> bool + Sync,
+        f: impl Fn(V3) -> Option<T> + Sync,
+    ) -> Vec<Option<T>> {
+        let mut out: Vec<(bool, Option<T>)> = vec![(false, None); self.levels.len()];
+        self.rows_under(brushes, &mut out, |cell, _, _, _| cell.0 = true);
+        par::rows(&mut out, self.side, |y, row| {
+            for (x, cell) in row.iter_mut().enumerate() {
+                let i = y * self.side + x;
+                if cell.0 && wanted(i) {
+                    cell.1 = f(self.cell_dir(i));
+                }
+            }
         });
-        let mut out = vec![false; self.levels.len()];
-        for i in kept.into_iter().flatten() {
-            out[i] = true;
-        }
-        out
+        out.into_iter().map(|(_, value)| value).collect()
+    }
+
+    /// Calls `visit` for each cell of a window in the circle of each brush,
+    /// on all threads. It gives the value of the cell in `out`, the column
+    /// and the row of the cell, and the effect of the brush there.
+    fn rows_under<T: Send>(
+        &self,
+        brushes: &[ErodeBrush],
+        out: &mut [T],
+        visit: impl Fn(&mut T, usize, usize, f64) + Sync,
+    ) {
+        let face = self.faces().start;
+        par::rows(out, self.side, |y, row| {
+            let flat = [&self.flat_u[..], &self.flat_v[y..=y]];
+            cells_under(
+                flat,
+                self.side,
+                face..face + 1,
+                false,
+                brushes,
+                |_, _, x, weight| visit(&mut row[x], x, y, weight),
+            );
+        });
     }
 
     /// The change of the cells from the levels `before`, as one step: each
@@ -2071,18 +2095,17 @@ impl Erosion {
         count: usize,
         fixed: &[bool],
     ) {
-        let weights = self.weights(brushes);
-        if weights.spans.iter().all(Option::is_none) || !matches!(self.cells, Cells::Window { .. })
-        {
+        if !matches!(self.cells, Cells::Window { .. }) {
             return;
         }
-        let (x0, y0, width, height) = self.near(&weights.spans);
+        let (weights, spans) = self.window_weights(brushes);
+        if spans.iter().all(Option::is_none) {
+            return;
+        }
+        let (x0, y0, width, height) = self.near(&spans);
         let side = self.side;
         let cell = |k: u32| (y0 + k as usize / width) * side + x0 + k as usize % width;
         let cells = width * height;
-        if self.routes() {
-            self.fill_route((0..cells as u32).map(cell));
-        }
         let mut routing = Routing::new(cells);
         routing.set_single(true);
         // With no branching, the seed does not change the flow.
@@ -2090,6 +2113,7 @@ impl Erosion {
         let open: Vec<bool> = par::cells(cells, |k| !fixed[cell(k as u32)]);
         let mut water = Vec::new();
         let (mut inside, mut seeds, mut own) = (Vec::new(), Vec::new(), Vec::new());
+        let mut noise: Vec<f32> = Vec::new();
         for step in 0..count {
             let Cells::Window { window, solid, .. } = &self.cells else {
                 return;
@@ -2117,6 +2141,17 @@ impl Erosion {
                     .map(|k| (k, OUT))
                     .collect();
                 own = (0..cells as u32).filter(|&k| open[k as usize]).collect();
+                if self.routes() {
+                    // No water goes over the cells that are not inside.
+                    let (angle, seed) = (self.cell_angle(), self.route_seed);
+                    noise = par::cells(cells, |k| {
+                        if inside[k] {
+                            flow_noise(self.cell_dir(cell(k as u32)), angle, seed)
+                        } else {
+                            0.0
+                        }
+                    });
+                }
             }
             if step == 0 || !self.rain.is_even() {
                 let rain = if self.rain.is_even() {
@@ -2140,13 +2175,12 @@ impl Erosion {
             }
             let levels: Vec<f64> = par::cells(cells, |k| f64::from(self.levels[cell(k as u32)]));
             let levels = if self.routes() {
-                let noise: Vec<f32> = par::cells(cells, |k| self.route[cell(k as u32)]);
                 route_noise(&grid, &levels, &noise, self.branching)
             } else {
                 levels
             };
             routing.route(&grid, &inside, &seeds, &levels, &water, self.min_area, seed);
-            self.lower(&routing, &cell, &weights.cells, rate, 1);
+            self.lower(&routing, &cell, &weights, rate, 1);
             // A cell goes down by whole levels. The rest stays in `heights`.
             for &k in &own {
                 let i = cell(k);

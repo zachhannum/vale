@@ -1,14 +1,25 @@
 //! Work on all threads. The results do not depend on the number of threads.
 
+use std::cell::Cell;
 use std::sync::{Mutex, PoisonError};
 
 /// The least number of cells for one thread. The start of a thread takes
 /// longer than the work on fewer cells.
 const LEAST: usize = 4096;
 
-/// The number of threads of the machine.
+thread_local! {
+    /// The number of threads for the work that this thread starts, or 0 for
+    /// all threads of the machine.
+    static SHARE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The number of threads for the work of the calling thread: all threads of
+/// the machine, or in a task of `tasks`, the share of that task.
 pub(crate) fn threads() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get())
+    match SHARE.get() {
+        0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
+        share => share,
+    }
 }
 
 /// The number of cells of one thread for work on `count` cells.
@@ -17,20 +28,24 @@ fn part(count: usize, least: usize) -> usize {
 }
 
 /// The values of `f` for the numbers from 0 to `count`, in order. Each
-/// value is a large piece of work, so each thread takes one value at a time.
+/// value is a large piece of work, so each thread takes one value at a time,
+/// and the values share the threads.
 pub(crate) fn tasks<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = threads().min(count);
+    let share = (threads() / workers.max(1)).max(1);
     let work = || {
+        let before = SHARE.replace(share);
         let mut done = Vec::new();
         loop {
             let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if k >= count {
+                SHARE.set(before);
                 return done;
             }
             done.push((k, f(k)));
         }
     };
-    let workers = threads().min(count);
     let mut done = if workers < 2 {
         work()
     } else {
