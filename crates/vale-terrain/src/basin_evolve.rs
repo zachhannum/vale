@@ -13,6 +13,7 @@
 
 use crate::basin::AREA_EXPONENT;
 use crate::flow::{Grid, NONE, OUT, Routing, SIDES, Window, route_noise, valley_reach};
+use crate::par;
 
 /// A cell is in a lake if the filled level is above its level by more than
 /// this part of the relief.
@@ -152,8 +153,6 @@ pub(crate) struct Evolution<'a> {
     pub(crate) pinned: &'a [usize],
     /// A factor of the erodibility of each cell, or none.
     pub(crate) rock: Option<&'a [f64]>,
-    /// A factor of the channel water of each cell, or none.
-    pub(crate) channel_scale: Option<&'a [f64]>,
     /// The noise of the flow of each cell, and the branching from 0 to 1.
     /// The water follows the levels plus the noise.
     pub(crate) noise: &'a [f32],
@@ -180,18 +179,19 @@ pub(crate) struct Valley<'a> {
 /// river cells take their fixed levels. Gives the volume of the sediment
 /// that leaves the area, in cell areas times levels, or `None` if `stop`
 /// is true before a step.
+///
+/// `routing` gives the memory for the flow and the factors of the channel
+/// water. With `routed`, it is the flow on the levels at the start.
 pub(crate) fn evolve(
     area: &Area,
     run: &Evolution,
+    mut routing: Routing,
+    routed: bool,
     levels: &mut [f64],
     stop: &dyn Fn() -> bool,
 ) -> Option<f64> {
     let count = levels.len();
     let dt = run.dt;
-    let mut routing = Routing::new(count);
-    if let Some(scale) = run.channel_scale {
-        routing.channel_scale = scale.to_vec();
-    }
     let mut lake = vec![false; count];
     let mut river = vec![false; count];
     for &c in area.chains.iter().flatten().chain(area.outlets) {
@@ -206,35 +206,43 @@ pub(crate) fn evolve(
     let free: Vec<usize> = (0..count)
         .filter(|&i| area.inside[i] && !fixed[i])
         .collect();
-    let mut line = Line::new(area.window.cells);
-    let mut held = vec![false; count];
-    let mut start = levels.to_vec();
+    let creep = (run.diffusion > 0.0).then(|| Creep::new(area, run.side));
+    let mut held = fixed.clone();
+    let mut power = vec![0.0; count];
+    let mut start = vec![0.0; count];
     let mut sediment = Sediment::new(count);
     let mut left = 0.0;
     let seeds = area.seeds();
-    for _ in 0..run.steps {
+    for step in 0..run.steps {
         if stop() {
             return None;
         }
         let (water, channel) = (run.water, run.channel_water);
         let noise = (run.noise, run.branching);
-        route_branching(
-            area,
-            &mut routing,
-            &seeds,
-            levels,
-            noise,
-            water,
-            channel,
-            run.seed,
-        );
+        if step > 0 || !routed {
+            route_branching(
+                area,
+                &mut routing,
+                &seeds,
+                levels,
+                noise,
+                water,
+                channel,
+                run.seed,
+            );
+        }
         let (low, high) = free.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &i| {
             (lo.min(levels[i]), hi.max(levels[i]))
         });
         let depth = LAKE_DEPTH * (high - low).max(0.0);
-        start.copy_from_slice(levels);
+        for (start, &i) in start.iter_mut().zip(&routing.order) {
+            *start = levels[i as usize];
+        }
+        par::fill(&mut power[..routing.order.len()], |k| {
+            stream_power(run, &routing, routing.order[k] as usize)
+        });
         // The implicit stream-power step, each cell after its receivers.
-        for &i in &routing.order[routing.rivers..] {
+        for (k, &i) in routing.order.iter().enumerate().skip(routing.rivers) {
             let i = i as usize;
             if fixed[i] {
                 lake[i] = false;
@@ -246,7 +254,7 @@ pub(crate) fn evolve(
                 levels[i] = lifted;
                 continue;
             }
-            let f = stream_power(run, &routing, i);
+            let f = power[k];
             let (mut sum, mut pull) = (0.0, 0.0);
             for link in routing.links(i) {
                 let j = link.to as usize;
@@ -264,6 +272,7 @@ pub(crate) fn evolve(
             &river,
             &lake,
             &start,
+            &power,
             &mut sediment,
             levels,
         );
@@ -272,14 +281,13 @@ pub(crate) fn evolve(
                 levels[i] += dt * run.uplift[i];
             }
         }
-        if run.diffusion > 0.0 {
+        if let Some(creep) = &creep {
             // Creep moves the ground of the hillslopes; the channels keep
             // their beds.
-            for (i, kept) in held.iter_mut().enumerate() {
-                *kept = fixed[i] || routing.channel[i];
+            for &i in &free {
+                held[i] = routing.channel[i];
             }
-            let r = run.diffusion * dt;
-            diffuse(area, &held, run.side, levels, r, &mut line);
+            creep.step(&held, levels, run.diffusion * dt);
         }
         if let Some(ceiling) = run.ceiling {
             for &i in &free {
@@ -328,6 +336,10 @@ pub(crate) struct Sediment {
     deposits: Vec<f64>,
     /// The rise of each cell by the deposits of other cells in this step.
     pub(crate) raised: Vec<f64>,
+    /// The lowest level of the cells that drain to each cell, when the
+    /// sediment of each one went on. It is stale if one of them rose later.
+    donors: Vec<f64>,
+    stale: Vec<bool>,
     floor: Vec<usize>,
     heights: Vec<f64>,
     areas: Vec<f64>,
@@ -339,9 +351,22 @@ impl Sediment {
             load: vec![0.0; count],
             deposits: vec![0.0; count],
             raised: vec![0.0; count],
+            donors: vec![f64::INFINITY; count],
+            stale: vec![false; count],
             floor: Vec::new(),
             heights: Vec::new(),
             areas: Vec::new(),
+        }
+    }
+
+    /// Makes the cells of `order` ready for a new step.
+    fn clear(&mut self, order: &[u32]) {
+        for &i in order {
+            let i = i as usize;
+            self.load[i] = 0.0;
+            self.raised[i] = 0.0;
+            self.donors[i] = f64::INFINITY;
+            self.stale[i] = false;
         }
     }
 }
@@ -367,23 +392,23 @@ fn deposit(
     river: &[bool],
     lake: &[bool],
     start: &[f64],
+    power: &[f64],
     sediment: &mut Sediment,
     levels: &mut [f64],
 ) -> f64 {
     let keep = run.deposition;
-    sediment.load.fill(0.0);
-    sediment.raised.fill(0.0);
+    sediment.clear(&routing.order);
     let mut left = 0.0;
-    for &i in routing.order.iter().rev() {
+    for (k, &i) in routing.order.iter().enumerate().rev() {
         let i = i as usize;
         let mut out = sediment.load[i];
         let a = run.cell_area[i];
         if !fixed[i] {
             let own = levels[i] - sediment.raised[i];
-            out += a * (start[i] + run.dt * run.uplift[i] - own);
+            out += a * (start[k] + run.dt * run.uplift[i] - own);
         }
         {
-            let f = stream_power(run, routing, i);
+            let f = power[k];
             let drop: f64 = routing
                 .links(i)
                 .iter()
@@ -403,7 +428,13 @@ fn deposit(
                         area, inside, &valley, routing, fixed, river, i, kept, sediment, levels,
                     );
                 } else if !fixed[i] {
-                    let rise = (kept / a).min(slope_room(area, routing, lake, levels, i));
+                    let donors = if sediment.stale[i] {
+                        lowest_donor(area, routing, levels, i)
+                    } else {
+                        sediment.donors[i]
+                    };
+                    let rim = if lake[i] { routing.filled[i] } else { f64::MAX };
+                    let rise = (kept / a).min(slope_room(donors, rim, levels[i]));
                     if rise > 0.0 {
                         levels[i] += rise;
                         sediment.deposits[i] += rise;
@@ -416,32 +447,33 @@ fn deposit(
             if link.to == OUT {
                 left += out * link.weight;
             } else {
-                sediment.load[link.to as usize] += out * link.weight;
+                let j = link.to as usize;
+                sediment.load[j] += out * link.weight;
+                sediment.donors[j] = sediment.donors[j].min(levels[i]);
             }
         }
     }
     left
 }
 
-/// How far slope cell `i` can rise with its deposit: up to the lowest cell
-/// that drains to it, so it does not rise above the slope that feeds it, and
-/// in a lake up to the rim of the lake. A cell that no cell drains to has no
-/// room.
-fn slope_room(area: &Area, routing: &Routing, lake: &[bool], levels: &[f64], i: usize) -> f64 {
-    let mut top = if lake[i] { routing.filled[i] } else { f64::MAX };
-    let mut donors = false;
-    for &j in area.window.neighbors(i).iter().filter(|&&j| j != NONE) {
-        let j = j as usize;
-        if routing.links(j).iter().any(|link| link.to as usize == i) {
-            top = top.min(levels[j]);
-            donors = true;
-        }
-    }
-    if donors {
-        (top - levels[i]).max(0.0)
+/// How far a slope cell at `level` can rise with its deposit: up to the
+/// lowest cell that drains to it, so it does not rise above the slope that
+/// feeds it, and in a lake up to the rim of the lake. A cell that no cell
+/// drains to has no room.
+fn slope_room(donors: f64, rim: f64, level: f64) -> f64 {
+    if donors.is_finite() {
+        (rim.min(donors) - level).max(0.0)
     } else {
         0.0
     }
+}
+
+/// The lowest level of the cells that drain to cell `i`. Infinite: no cell
+/// drains to it.
+fn lowest_donor(area: &Area, routing: &Routing, levels: &[f64], i: usize) -> f64 {
+    (area.window.neighbors(i).iter().filter(|&&j| j != NONE))
+        .filter(|&&j| (routing.links(j as usize).iter()).any(|link| link.to as usize == i))
+        .fold(f64::INFINITY, |low, &j| low.min(levels[j as usize]))
 }
 
 /// Spreads the deposit `volume` of channel cell `i` over the floor of its
@@ -509,6 +541,9 @@ pub(crate) fn spread(
             sediment.deposits[c] += rise;
             if c != i {
                 sediment.raised[c] += rise;
+                for link in routing.links(c).iter().filter(|link| link.to != OUT) {
+                    sediment.stale[link.to as usize] = true;
+                }
             }
             fitted += rise * run.cell_area[c];
         }
@@ -566,98 +601,153 @@ fn flat_level(heights: &[f64], areas: &[f64], top: f64, volume: f64) -> f64 {
     top
 }
 
-/// The work rows of `diffuse`.
-struct Line {
-    upper: Vec<f64>,
-    rhs: Vec<f64>,
+/// The number of cells of one part of the diffusion. A thread solves one part
+/// at a time.
+const CREEP_PART: usize = 16_384;
+
+/// The lines of cells along one axis that cross the area. A line has the
+/// cells of the area, the cells between them, and one more cell at each end.
+struct Axis {
+    cells: Vec<u32>,
+    /// The end of each line in `cells`.
+    ends: Vec<usize>,
+    inside: Vec<bool>,
+    outside: Option<Vec<f64>>,
 }
 
-impl Line {
-    fn new(side: usize) -> Line {
-        Line {
-            upper: vec![0.0; side],
-            rhs: vec![0.0; side],
+/// The diffusion of a run, along x and along y.
+struct Creep([Axis; 2]);
+
+impl Creep {
+    fn new(area: &Area, outside: Option<&[f64]>) -> Creep {
+        let side = area.window.cells;
+        Creep([(1, side), (side, 1)].map(|(step, across)| {
+            let (mut cells, mut ends) = (Vec::new(), Vec::new());
+            for line in 0..side {
+                let at = |k: usize| line * across + k * step;
+                let Some(first) = (0..side).position(|k| area.inside[at(k)]) else {
+                    continue;
+                };
+                let last = (0..side).rfind(|&k| area.inside[at(k)]).unwrap_or(first);
+                let line = first.saturating_sub(1)..=(last + 1).min(side - 1);
+                cells.extend(line.map(|k| at(k) as u32));
+                ends.push(cells.len());
+            }
+            Axis {
+                inside: cells.iter().map(|&c| area.inside[c as usize]).collect(),
+                outside: outside.map(|o| cells.iter().map(|&c| o[c as usize]).collect()),
+                cells,
+                ends,
+            }
+        }))
+    }
+
+    /// One step of diffusion with the diffusion number `r`, implicit along x
+    /// and then along y (a locally one-dimensional backward Euler step), so
+    /// it is stable at each `r`. The cells of `fixed` keep their levels. A
+    /// cell outside the area has its level in `outside`, or with none, takes
+    /// no flux.
+    fn step(&self, fixed: &[bool], levels: &mut [f64], r: f64) {
+        for axis in &self.0 {
+            axis.diffuse(fixed, levels, r);
         }
     }
 }
 
-/// One step of diffusion with the diffusion number `r`, implicit along x
-/// and then along y (a locally one-dimensional backward Euler step), so it
-/// is stable at each `r`. The cells of `fixed` keep their levels. A cell
-/// outside the area has its level in `outside`, or with none, takes no flux.
-fn diffuse(
-    area: &Area,
+impl Axis {
+    fn diffuse(&self, fixed: &[bool], levels: &mut [f64], r: f64) {
+        // Each part has whole lines.
+        let parts = self.cells.len().div_ceil(CREEP_PART).max(1);
+        let cut = |part: usize| self.ends.len() * part / parts;
+        let from = |line: usize| if line == 0 { 0 } else { self.ends[line - 1] };
+        let start: &[f64] = levels;
+        let solved = par::tasks(parts, |part| {
+            let lines = cut(part)..cut(part + 1);
+            let first = from(lines.start);
+            let cells = &self.cells[first..from(lines.end)];
+            let mut own: Vec<f64> = cells.iter().map(|&c| start[c as usize]).collect();
+            let held: Vec<bool> = cells.iter().map(|&c| fixed[c as usize]).collect();
+            let mut work = (vec![0.0; own.len()], vec![0.0; own.len()]);
+            for line in lines {
+                let (a, b) = (from(line), from(line + 1));
+                diffuse_row(
+                    &self.inside[a..b],
+                    &held[a - first..b - first],
+                    self.outside.as_ref().map(|o| &o[a..b]),
+                    &mut own[a - first..b - first],
+                    r,
+                    (&mut work.0, &mut work.1),
+                );
+            }
+            own
+        });
+        for (&c, level) in self.cells.iter().zip(solved.into_iter().flatten()) {
+            levels[c as usize] = level;
+        }
+    }
+}
+
+/// One step of diffusion along a row of cells. `work` holds two rows for the
+/// solution.
+fn diffuse_row(
+    inside: &[bool],
     fixed: &[bool],
     outside: Option<&[f64]>,
     levels: &mut [f64],
     r: f64,
-    line: &mut Line,
+    (upper, solved): (&mut [f64], &mut [f64]),
 ) {
-    let side = area.window.cells;
-    let free = |i: usize| area.inside[i] && !fixed[i];
-    let open = |i: usize| outside.is_some() || area.inside[i] || fixed[i];
-    let level = |i: usize, levels: &[f64]| match outside {
-        Some(o) if !area.inside[i] && !fixed[i] => o[i],
-        _ => levels[i],
+    let side = levels.len();
+    let free = |k: usize| inside[k] && !fixed[k];
+    let open = |k: usize| outside.is_some() || inside[k] || fixed[k];
+    let level = |k: usize, levels: &[f64]| match outside {
+        Some(o) if !inside[k] && !fixed[k] => o[k],
+        _ => levels[k],
     };
-    for along_x in [true, false] {
-        let at = |row: usize, k: usize| {
-            if along_x {
-                row * side + k
+    let mut k = 0;
+    while k < side {
+        if !free(k) {
+            k += 1;
+            continue;
+        }
+        // A run of free cells from `a` to `b`, solved with the Thomas
+        // algorithm. A river next to the run is a fixed level, and a cell
+        // outside the area takes no flux.
+        let a = k;
+        while k < side && free(k) {
+            k += 1;
+        }
+        let b = k;
+        let mut lower = 0.0;
+        for m in a..b {
+            let mut diag = 1.0;
+            let mut rhs = levels[m];
+            if m > 0 && open(m - 1) {
+                diag += r;
+                if m == a {
+                    rhs += r * level(m - 1, levels);
+                }
+            }
+            if m + 1 < side && open(m + 1) {
+                diag += r;
+                if m + 1 == b {
+                    rhs += r * level(m + 1, levels);
+                }
+            }
+            let next = if m + 1 < b { -r } else { 0.0 };
+            let (prev_upper, prev) = if m > a {
+                (upper[m - 1], solved[m - 1])
             } else {
-                k * side + row
-            }
-        };
-        for row in 0..side {
-            let mut k = 0;
-            while k < side {
-                if !free(at(row, k)) {
-                    k += 1;
-                    continue;
-                }
-                // A run of free cells from `a` to `b`, solved with the Thomas
-                // algorithm. A river next to the run is a fixed level, and a
-                // cell outside the area takes no flux.
-                let a = k;
-                while k < side && free(at(row, k)) {
-                    k += 1;
-                }
-                let b = k;
-                let mut lower = 0.0;
-                for m in a..b {
-                    let i = at(row, m);
-                    let mut diag = 1.0;
-                    let mut rhs = levels[i];
-                    let left = m > 0 && open(at(row, m - 1));
-                    let right = m + 1 < side && open(at(row, m + 1));
-                    if left {
-                        diag += r;
-                        if m == a {
-                            rhs += r * level(at(row, m - 1), levels);
-                        }
-                    }
-                    if right {
-                        diag += r;
-                        if m + 1 == b {
-                            rhs += r * level(at(row, m + 1), levels);
-                        }
-                    }
-                    let upper = if m + 1 < b { -r } else { 0.0 };
-                    let (prev_upper, prev) = if m > a {
-                        (line.upper[m - 1], line.rhs[m - 1])
-                    } else {
-                        (0.0, 0.0)
-                    };
-                    let denom = diag - lower * prev_upper;
-                    line.upper[m] = upper / denom;
-                    line.rhs[m] = (rhs - lower * prev) / denom;
-                    lower = -r;
-                }
-                levels[at(row, b - 1)] = line.rhs[b - 1];
-                for m in (a..b - 1).rev() {
-                    levels[at(row, m)] = line.rhs[m] - line.upper[m] * levels[at(row, m + 1)];
-                }
-            }
+                (0.0, 0.0)
+            };
+            let denom = diag - lower * prev_upper;
+            upper[m] = next / denom;
+            solved[m] = (rhs - lower * prev) / denom;
+            lower = -r;
+        }
+        levels[b - 1] = solved[b - 1];
+        for m in (a..b - 1).rev() {
+            levels[m] = solved[m] - upper[m] * levels[m + 1];
         }
     }
 }
@@ -769,11 +859,20 @@ mod tests {
                 side: None,
                 pinned: &[],
                 rock: None,
-                channel_scale: None,
                 noise: &[],
                 branching: 0.0,
             }
         }
+    }
+
+    /// Runs `evolve` from the levels, with no flow before it.
+    fn run_all(
+        area: &Area,
+        run: &Evolution,
+        levels: &mut [f64],
+        stop: &dyn Fn() -> bool,
+    ) -> Option<f64> {
+        evolve(area, run, Routing::new(levels.len()), false, levels, stop)
     }
 
     #[test]
@@ -874,8 +973,8 @@ mod tests {
         for deposition in [0.0, 0.5] {
             run.deposition = deposition;
             let (mut x, mut y) = (scene.levels.clone(), scene.levels.clone());
-            let a = evolve(&scene.area(), &run, &mut x, &|| false).unwrap();
-            let b = evolve(&scene.area(), &run, &mut y, &|| false).unwrap();
+            let a = run_all(&scene.area(), &run, &mut x, &|| false).unwrap();
+            let b = run_all(&scene.area(), &run, &mut y, &|| false).unwrap();
             assert_eq!(x, y);
             assert_eq!(a, b);
         }
@@ -895,7 +994,7 @@ mod tests {
             run.deposition = deposition;
             run.seed = seed;
             let mut levels = scene.levels.clone();
-            let left = evolve(&scene.area(), &run, &mut levels, &|| false).unwrap();
+            let left = run_all(&scene.area(), &run, &mut levels, &|| false).unwrap();
             let mut hash = 0xcbf2_9ce4_8422_2325_u64;
             for v in levels.iter().chain([&left]) {
                 hash = (hash ^ v.to_bits()).wrapping_mul(0x100_0000_01b3);
@@ -924,7 +1023,7 @@ mod tests {
         let free: Vec<usize> = (0..count)
             .filter(|&i| area.inside[i] && !fixed[i])
             .collect();
-        let mut line = Line::new(area.window.cells);
+        let creep = Creep::new(area, run.side);
         for _ in 0..run.steps {
             area.route(&mut routing, levels, run.water, run.channel_water, run.seed);
             let (low, high) = free.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &i| {
@@ -963,14 +1062,7 @@ mod tests {
                 levels[i] = (lifted + pull) / (1.0 + sum);
             }
             let held: Vec<bool> = (0..count).map(|i| fixed[i] || routing.channel[i]).collect();
-            diffuse(
-                area,
-                &held,
-                run.side,
-                levels,
-                run.diffusion * run.dt,
-                &mut line,
-            );
+            creep.step(&held, levels, run.diffusion * run.dt);
             if let Some(ceiling) = run.ceiling {
                 for &i in &free {
                     levels[i] = levels[i].min(ceiling[i]);
@@ -992,7 +1084,7 @@ mod tests {
         let mut want = scene.levels.clone();
         plain_evolve(&scene.area(), &run, &mut want);
         let mut levels = scene.levels.clone();
-        evolve(&scene.area(), &run, &mut levels, &|| false).unwrap();
+        run_all(&scene.area(), &run, &mut levels, &|| false).unwrap();
         assert_eq!(levels, want);
     }
 
@@ -1011,14 +1103,16 @@ mod tests {
     ) -> (Vec<f64>, f64) {
         let none = vec![0.0; N * N];
         let mut run = scene.evolution();
-        run.channel_scale = channel_scale;
         run.uplift = &none;
         run.erodibility = 0.5;
         run.hill_erodibility = 0.2;
         run.deposition = g;
         run.steps = steps;
         let mut levels = scene.levels.clone();
-        let left = evolve(&scene.area(), &run, &mut levels, &|| false).unwrap();
+        let mut routing = Routing::new(N * N);
+        routing.channel_scale = channel_scale.unwrap_or(&[]).to_vec();
+        let go = &|| false;
+        let left = evolve(&scene.area(), &run, routing, false, &mut levels, go).unwrap();
         (levels, left)
     }
 
@@ -1094,8 +1188,9 @@ mod tests {
             .collect();
         let mut room = 0;
         for i in (0..N * N).filter(|&i| routing.is_routed(i) && !routing.channel[i]) {
-            let top =
-                scene.levels[i] + slope_room(&scene.area(), &routing, &lake, &scene.levels, i);
+            let donors = lowest_donor(&scene.area(), &routing, &scene.levels, i);
+            let rim = if lake[i] { routing.filled[i] } else { f64::MAX };
+            let top = scene.levels[i] + slope_room(donors, rim, scene.levels[i]);
             for &j in scene.window.neighbors(i).iter().filter(|&&j| j != NONE) {
                 if routing.links(j as usize).iter().any(|l| l.to as usize == i) {
                     assert!(top <= scene.levels[j as usize].max(scene.levels[i]) + 1e-9);
@@ -1218,7 +1313,7 @@ mod tests {
         let scene = Scene::new(N);
         let run = scene.evolution();
         let mut levels = scene.levels.clone();
-        evolve(&scene.area(), &run, &mut levels, &|| false).unwrap();
+        run_all(&scene.area(), &run, &mut levels, &|| false).unwrap();
         for (i, (&new, &old)) in levels.iter().zip(&scene.levels).enumerate() {
             let river = scene.chains.iter().flatten().any(|&c| c == i);
             let want = if scene.inside[i] && !river {
@@ -1239,7 +1334,7 @@ mod tests {
         run.diffusion = 0.3;
         run.ceiling = Some(&scene.levels);
         let mut levels = scene.levels.clone();
-        evolve(&scene.area(), &run, &mut levels, &|| false).unwrap();
+        run_all(&scene.area(), &run, &mut levels, &|| false).unwrap();
         for (i, (&new, &old)) in levels.iter().zip(&scene.levels).enumerate() {
             assert!(new <= old, "cell {i}");
         }
@@ -1253,7 +1348,7 @@ mod tests {
     fn a_stop_ends_the_run() {
         let scene = Scene::new(N);
         let mut levels = scene.levels.clone();
-        assert!(evolve(&scene.area(), &scene.evolution(), &mut levels, &|| true).is_none());
+        assert!(run_all(&scene.area(), &scene.evolution(), &mut levels, &|| true).is_none());
     }
 
     #[test]
@@ -1265,7 +1360,7 @@ mod tests {
         run.dt = 2.0;
         run.steps = 300;
         let mut levels = scene.levels.clone();
-        evolve(&scene.area(), &run, &mut levels, &|| false).unwrap();
+        run_all(&scene.area(), &run, &mut levels, &|| false).unwrap();
         let mut routing = Routing::new(N * N);
         scene
             .area()

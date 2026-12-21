@@ -1,5 +1,7 @@
 //! Work on all threads. The results do not depend on the number of threads.
 
+use std::sync::{Mutex, PoisonError};
+
 /// The least number of cells for one thread. The start of a thread takes
 /// longer than the work on fewer cells.
 const LEAST: usize = 4096;
@@ -33,10 +35,12 @@ pub(crate) fn tasks<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec
         work()
     } else {
         std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
-            (handles.into_iter())
-                .flat_map(|h| h.join().expect("a worker thread panicked"))
-                .collect()
+            let handles: Vec<_> = (1..workers).map(|_| scope.spawn(work)).collect();
+            let mut done = work();
+            for h in handles {
+                done.extend(h.join().expect("a worker thread panicked"));
+            }
+            done
         })
     };
     done.sort_unstable_by_key(|(k, _)| *k);
@@ -72,27 +76,42 @@ pub(crate) fn rows<T: Send>(data: &mut [T], width: usize, f: impl Fn(usize, &mut
     });
 }
 
-/// Splits `data` into one part for each thread, each of whole groups of
-/// `group` cells and at least `least` cells. Calls `f` with the first cell
-/// and the cells of each part.
+/// The parts of `chunks` for each thread. Some parts take longer than
+/// others, so a thread takes the next part when it is done with one.
+const PARTS: usize = 4;
+
+/// Splits `data` into parts of whole groups of `group` cells and at least
+/// `least` cells. Calls `f` with the first cell and the cells of each part.
 pub(crate) fn chunks<T: Send>(
     data: &mut [T],
     group: usize,
     least: usize,
     f: impl Fn(usize, &mut [T]) + Sync,
 ) {
-    let size = part(data.len(), least).div_ceil(group) * group;
+    let size = (data.len().div_ceil(PARTS * threads())).max(least).max(1);
+    let size = size.div_ceil(group) * group;
     if data.len() <= size {
         if !data.is_empty() {
             f(0, data);
         }
         return;
     }
-    let f = &f;
-    std::thread::scope(|scope| {
-        for (k, chunk) in data.chunks_mut(size).enumerate() {
-            scope.spawn(move || f(k * size, chunk));
+    let workers = threads().min(data.len().div_ceil(size));
+    let parts = Mutex::new(data.chunks_mut(size).enumerate());
+    let work = || {
+        loop {
+            let part = parts.lock().unwrap_or_else(PoisonError::into_inner).next();
+            let Some((k, chunk)) = part else {
+                return;
+            };
+            f(k * size, chunk);
         }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(work);
+        }
+        work();
     });
 }
 

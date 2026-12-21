@@ -241,7 +241,7 @@ pub(crate) fn max_filter(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f
 }
 
 /// A grid with rows of `nx` cells, with its columns as rows.
-fn transposed(v: &[f64], nx: usize) -> Vec<f64> {
+pub(crate) fn transposed<T: Copy + Default + Send + Sync>(v: &[T], nx: usize) -> Vec<T> {
     let ny = v.len() / nx;
     par::cells(v.len(), |k| v[(k % ny) * nx + k / ny])
 }
