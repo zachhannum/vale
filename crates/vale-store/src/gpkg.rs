@@ -344,6 +344,7 @@ fn read_blobs(
 fn map_tiles<R: Send>(
     conn: &Connection,
     raster: &Raster,
+    rect: Option<TileRect>,
     f: &(dyn Fn(TileKey, Vec<u16>) -> R + Sync),
     tile: &mut (dyn FnMut(TileKey, R) + Send),
 ) -> Result<TileTimes, StoreError> {
@@ -360,7 +361,7 @@ fn map_tiles<R: Send>(
             }
             Ok(())
         });
-        let read = read_blobs(conn, raster, None, &mut |batch| send.send(batch).is_ok());
+        let read = read_blobs(conn, raster, rect, &mut |batch| send.send(batch).is_ok());
         drop(send);
         worker.join().expect("the thread of the decode")?;
         Ok(TileTimes {
@@ -401,6 +402,27 @@ impl TileReader {
             rows: row..row + 1,
         };
         read_tiles(&self.conn, raster, Some(rect), &mut tile)
+    }
+
+    /// Reads the tiles of one face of a raster in a rectangle of tile
+    /// columns and tile rows, in key order, and gives `f` of each tile to
+    /// `tile`, as `ProjectFile::map_tiles` does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn map_rect<R: Send>(
+        &self,
+        raster: &Raster,
+        face: usize,
+        columns: std::ops::Range<usize>,
+        rows: std::ops::Range<usize>,
+        f: impl Fn(TileKey, Vec<u16>) -> R + Sync,
+        mut tile: impl FnMut(TileKey, R) + Send,
+    ) -> Result<TileTimes, StoreError> {
+        let rect = TileRect {
+            face,
+            columns,
+            rows,
+        };
+        map_tiles(&self.conn, raster, Some(rect), &f, &mut tile)
     }
 
     /// Reads the tiles of one face of a raster in a rectangle of tile
@@ -864,7 +886,7 @@ impl ProjectFile {
         f: impl Fn(TileKey, Vec<u16>) -> R + Sync,
         mut tile: impl FnMut(TileKey, R) + Send,
     ) -> Result<TileTimes, StoreError> {
-        map_tiles(&self.conn, raster, &f, &mut tile)
+        map_tiles(&self.conn, raster, None, &f, &mut tile)
     }
 
     /// Writes tiles of an image as `(level, column, row, png)`, in one
@@ -4758,6 +4780,13 @@ mod tests {
             .map(|(c, r)| (key(2, c, r), pixels((r * 8 + c) as usize)))
             .into();
         assert_eq!(got, expected);
+
+        // A map of the same rectangle gives the same tiles.
+        let mut mapped = Vec::new();
+        reader
+            .map_rect(raster, 2, 2..4, 3..5, |_, p| p, |k, p| mapped.push((k, p)))
+            .unwrap();
+        assert_eq!(mapped, expected);
     }
 
     #[test]
