@@ -22,9 +22,10 @@ use crate::math::{V3, add, scale};
 use crate::seamount::gdh1_depth;
 use crate::trench::noise2;
 
-/// The largest radius of an ocean ridge stroke, in radians. On a world of
-/// the size of the Earth, the ridge is up to 3,060 km wide.
-pub const MAX_RIDGE_RADIUS: f64 = 0.24;
+/// The largest radius of an ocean ridge stroke, in radians: the largest
+/// radius of any brush. On a world of the size of the Earth, the ridge is up
+/// to 3,823 km wide.
+pub const MAX_RIDGE_RADIUS: f64 = crate::heightmap::MAX_BRUSH_RADIUS;
 
 /// The most drawn fracture zones of one ocean ridge line.
 pub const MAX_RIDGE_GUIDES: usize = 16;

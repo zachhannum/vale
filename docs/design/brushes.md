@@ -13,18 +13,16 @@ Each mode has a largest radius, its cap. The cap is a distance on a world of the
 
 | Mode | Cap on the Earth | Largest angle |
 | --- | --- | --- |
-| Raise, Lower, Smooth, Flatten, Paint, Noise, Warp, Push | 1,911 km | 0.3 rad |
-| Erode, Uplift, Terrace, Shape, Island, Abyssal hills | 500 km | 0.3 rad |
-| Weather | 200 km | 0.3 rad |
+| Raise, Lower, Smooth, Flatten, Paint, Noise, Warp, Push, Ocean ridge | 1,911 km | 0.3 rad |
+| Erode, Compress | 1,000 km | 0.3 rad |
+| Uplift, Terrace, Shape, Island, Abyssal hills, Weather | 500 km | 0.3 rad |
 | Carve, Ridge, Deposit, Coastline, Range, Mountains, Seamounts, Margin | 300 km | 0.3 rad |
-| Compress | 250 km | 0.3 rad |
 | Basin | 400 km | 0.3 rad |
 | Plateau | 750 km | 0.3 rad |
 | Scarp | 150 km | 0.3 rad |
-| Ocean ridge | 1,529 km | 0.24 rad |
-| Hotspot track | 400 km | 0.096 rad |
-| Island chain | 200 km | 0.15 rad |
-| Trench | 250 km | 0.08 rad |
+| Hotspot track | 400 km | 0.12 rad |
+| Island chain | 200 km | 0.1875 rad |
+| Trench | 510 km | 0.08 rad |
 
 The settings show values in the unit of the active raster layer. On a height layer, the strength is in meters. On another layer, the strength is the same share of the value range. The modes that need heights in meters are in the Terrain cell, and they work only on a height layer.
 

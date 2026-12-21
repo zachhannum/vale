@@ -1278,12 +1278,13 @@ pub fn max_radius_km(mode: Mode) -> f64 {
         | Mode::Noise
         | Mode::Warp
         | Mode::Push => MAX_BRUSH_RADIUS * EARTH_KM,
-        Mode::Erode | Mode::Uplift => 500.0,
-        Mode::Weather => 200.0,
+        Mode::Erode => 1000.0,
+        Mode::Uplift => 500.0,
+        Mode::Weather => 500.0,
         Mode::Terrace | Mode::Shape => 500.0,
         Mode::Carve | Mode::Ridge | Mode::Deposit => 300.0,
         Mode::Coastline => 300.0,
-        Mode::Compress => 250.0,
+        Mode::Compress => 1000.0,
         Mode::Range | Mode::Mountains => 300.0,
         Mode::Island => 500.0,
         Mode::Basin => 400.0,
@@ -1291,10 +1292,11 @@ pub fn max_radius_km(mode: Mode) -> f64 {
         Mode::Seamounts => 300.0,
         Mode::AbyssalHills => 500.0,
         Mode::Margin => 300.0,
-        Mode::OceanRidge => MAX_RIDGE_RADIUS * EARTH_KM,
+        // The ridge has the limit of any brush.
+        Mode::OceanRidge => f64::INFINITY,
         Mode::Hotspot => 400.0,
         Mode::IslandChain => 200.0,
-        Mode::Trench => 250.0,
+        Mode::Trench => MAX_TRENCH_RADIUS * EARTH_KM,
         Mode::Scarp => 150.0,
     }
 }
@@ -2389,16 +2391,16 @@ mod tests {
             (Mode::Noise, general, MAX_BRUSH_RADIUS),
             (Mode::Warp, general, MAX_BRUSH_RADIUS),
             (Mode::Push, general, MAX_BRUSH_RADIUS),
-            (Mode::Erode, 500.0, MAX_BRUSH_RADIUS),
+            (Mode::Erode, 1000.0, MAX_BRUSH_RADIUS),
             (Mode::Uplift, 500.0, MAX_BRUSH_RADIUS),
-            (Mode::Weather, 200.0, MAX_BRUSH_RADIUS),
+            (Mode::Weather, 500.0, MAX_BRUSH_RADIUS),
             (Mode::Terrace, 500.0, MAX_BRUSH_RADIUS),
             (Mode::Shape, 500.0, MAX_BRUSH_RADIUS),
             (Mode::Carve, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Ridge, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Deposit, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Coastline, 300.0, MAX_BRUSH_RADIUS),
-            (Mode::Compress, 250.0, MAX_BRUSH_RADIUS),
+            (Mode::Compress, 1000.0, MAX_BRUSH_RADIUS),
             (Mode::Range, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Mountains, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Island, 500.0, MAX_BRUSH_RADIUS),
@@ -2407,14 +2409,14 @@ mod tests {
             (Mode::Seamounts, 300.0, MAX_BRUSH_RADIUS),
             (Mode::AbyssalHills, 500.0, MAX_BRUSH_RADIUS),
             (Mode::Margin, 300.0, MAX_BRUSH_RADIUS),
-            (
-                Mode::OceanRidge,
-                MAX_RIDGE_RADIUS * EARTH_KM,
-                MAX_RIDGE_RADIUS,
-            ),
+            (Mode::OceanRidge, f64::INFINITY, MAX_BRUSH_RADIUS),
             (Mode::Hotspot, 400.0, MAX_RIDGE_RADIUS / SWELL_REACH),
             (Mode::IslandChain, 200.0, MAX_RIDGE_RADIUS / ISLANDS_RIDGE),
-            (Mode::Trench, 250.0, MAX_TRENCH_RADIUS),
+            (
+                Mode::Trench,
+                MAX_TRENCH_RADIUS * EARTH_KM,
+                MAX_TRENCH_RADIUS,
+            ),
             (Mode::Scarp, 150.0, MAX_BRUSH_RADIUS),
         ];
         let close = |a: f64, b: f64| (a - b).abs() < 1e-9 * b.max(1.0);
@@ -2443,7 +2445,8 @@ mod tests {
                 let range = free.radius_km_range(1.0, world_km);
                 assert!(*range.end() <= cap * world_km + 1e-9, "{mode:?}");
             }
-            assert!(close(max_radius(mode, EARTH_KM) * EARTH_KM, km), "{mode:?}");
+            let earth = (km / EARTH_KM).min(limit);
+            assert!(close(max_radius(mode, EARTH_KM), earth), "{mode:?}");
             assert_eq!(max_radius(mode, 200.0), limit, "{mode:?}");
         }
     }
