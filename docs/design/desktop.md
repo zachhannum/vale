@@ -57,5 +57,6 @@ These rules apply to the input and the commands:
 - The left mouse button and the pen paint. The middle button, the right button, or Space with the left button turns the globe, and the wheel zooms. The brush outline follows the pointer and a hovering pen.
 - The Settings page is a sheet. "Settings…" (⌘,) in the Edit menu opens it, and on macOS the item is in the app menu.
 - On macOS, the menus are also in the menu bar of the system. On Windows and Linux, a menu button at the left of the title bar opens them, the window buttons are at the right, and the shortcuts use Ctrl in place of Command.
+- "About Vale" opens the About card, in the app menu on macOS and in the Help menu on Windows and Linux. The card shows the version, the build number, and the commit. "Copy version" copies the three as one line, and "Show log" shows the log file in the file manager.
 
 The start screen has a sidebar (Recent, "On this Mac" or "On this computer", iCloud Drive on macOS, "Open file…", and "Settings…") and a grid of the worlds with a search field and "New world…".
