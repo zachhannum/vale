@@ -63,7 +63,9 @@ fn range_level(at: RidgePoint, old: f32) -> f32 {
     }
     let part = range_part(i32(at.cell), at.rest, at.across);
     let ridges = RANGE_BASE + (1.0 - RANGE_BASE) * part;
+    // A negative height lowers the ground by the same levels that the
+    // positive height adds.
     let change = ridge.range_height * at.flow * taper * envelope * ridges;
-    return clamp(old + floor(change + 0.5), 0.0, 65535.0);
+    return clamp(old + sign(change) * floor(abs(change) + 0.5), 0.0, 65535.0);
 }
 

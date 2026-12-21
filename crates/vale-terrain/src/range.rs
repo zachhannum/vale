@@ -86,6 +86,8 @@ pub struct RangeSpec {
     /// The seed of the pattern.
     pub seed: u32,
     pub limits: Limits,
+    /// The stroke lowers the ground by the range that it would add.
+    pub invert: bool,
 }
 
 /// The line of one range stroke.
@@ -303,7 +305,8 @@ impl RangePlan {
         let ridges = BASE + (1.0 - BASE) * self.ridge_part(at.u, at.across);
         let change = spec.height * at.flow * taper * envelope * ridges;
         let old = f64::from(start);
-        let new = (old + (change + 0.5).floor()).clamp(0.0, 65535.0);
+        let sign = if spec.invert { -1.0 } else { 1.0 };
+        let new = (old + sign * (change + 0.5).floor()).clamp(0.0, 65535.0);
         spec.limits.apply(old, new) as u16
     }
 
@@ -369,6 +372,7 @@ mod tests {
             spacing,
             seed: 7,
             limits: Limits::default(),
+            invert: false,
         }
     }
 
@@ -840,6 +844,7 @@ mod tests {
             spacing: 0.04,
             seed,
             limits: Limits::default(),
+            invert: false,
         };
         let window = Window::centered(lonlat_to_dir(0.0, -3.0), n, 1, 224);
         let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
@@ -871,6 +876,55 @@ mod tests {
         }
         map.end_stroke();
         rivers(&map, &plan, (16, n - 32), sea)
+    }
+
+    /// The level of the flat ground of `eroded_range`, with room for the
+    /// range above and below it.
+    const MIDDLE: u16 = 32768;
+
+    /// The levels of all texels after a range stroke with erosion on flat
+    /// ground. The erosion runs on the plain range, and an inverted stroke
+    /// inverts each step.
+    fn eroded_range(n: usize, invert: bool) -> Vec<u16> {
+        let mut map = Heightmap::new(n, MIDDLE);
+        let plain = spec(0.12, 0.04);
+        let window = Window::centered(lonlat_to_dir(0.0, 0.0), n, 1, 128);
+        let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
+        let mut line = RangeLine::new(RangeSpec { invert, ..plain }, n);
+        let mut eroding = RangeLine::new(plain, n);
+        map.begin_stroke();
+        for point in straight_points(line.spec().radius, -12.0, 12.0) {
+            line.push(point, 1.0);
+            eroding.push(point, 1.0);
+        }
+        map.range(&line.plan_between(0.0..line.length()));
+        let step = erode_range(&mut erosion, &eroding, 0.0..eroding.length(), 1.0);
+        map.erode(&if invert {
+            step.inverted(plain.limits)
+        } else {
+            step
+        });
+        map.end_stroke();
+        (0..6)
+            .flat_map(|face| (0..n).flat_map(move |y| (0..n).map(move |x| (face, x, y))))
+            .map(|(face, x, y)| map.get(face, x as i64, y as i64))
+            .collect()
+    }
+
+    #[test]
+    fn an_inverted_range_on_flat_ground_gives_the_negative_change() {
+        let n = 128;
+        let (plain, inverted) = (eroded_range(n, false), eroded_range(n, true));
+        let mut changed = 0;
+        for (i, (&up, &down)) in plain.iter().zip(&inverted).enumerate() {
+            let (up, down) = (
+                i32::from(up) - i32::from(MIDDLE),
+                i32::from(down) - i32::from(MIDDLE),
+            );
+            assert_eq!(down, -up, "texel {i}");
+            changed += usize::from(up != 0);
+        }
+        assert!(changed > 100, "{changed}");
     }
 
     #[test]

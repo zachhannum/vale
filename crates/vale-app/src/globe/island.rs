@@ -3,7 +3,7 @@
 //! no erosion while the pen paints. The island erodes when it is applied.
 
 use vale_terrain::{
-    Compress, CompressArea, FACES, Heightmap, Island, IslandArea, MountainArea, Mountains,
+    Compress, CompressArea, FACES, Heightmap, Island, IslandArea, Limits, MountainArea, Mountains,
     TexelRect,
 };
 
@@ -96,11 +96,13 @@ pub enum Relief {
     Compress(Box<Compress>),
 }
 
-/// The area of a `Relief`, with the settings of its mode.
+/// The area of a `Relief`, with the settings of its mode. The limits of a
+/// Mountains area or an Island area are `Some` if the area is inverted, as
+/// `AreaBrush::invert`.
 #[derive(Clone, Debug)]
 pub enum ReliefArea {
-    Mountains(MountainArea),
-    Island(IslandArea),
+    Mountains(MountainArea, Option<Limits>),
+    Island(IslandArea, Option<Limits>),
     Compress(CompressArea),
 }
 
@@ -109,25 +111,25 @@ impl AreaBrush for Relief {
 
     fn grow(area: ReliefArea, ground: &Heightmap, base: Option<&Relief>) -> Relief {
         match area {
-            ReliefArea::Mountains(area) => {
+            ReliefArea::Mountains(area, _) => {
                 let base = match base {
                     Some(Relief::Mountains(m)) => Some(&**m),
                     _ => None,
                 };
                 Relief::Mountains(Box::new(Mountains::grow(area, ground, base)))
             }
-            ReliefArea::Island(area) => Relief::Island(Box::new(Island::new(area, ground))),
+            ReliefArea::Island(area, _) => Relief::Island(Box::new(Island::new(area, ground))),
             ReliefArea::Compress(area) => Relief::Compress(Box::new(Compress::new(area, ground))),
         }
     }
 
     fn same_settings(a: &ReliefArea, b: &ReliefArea) -> bool {
         match (a, b) {
-            (ReliefArea::Mountains(a), ReliefArea::Mountains(b)) => {
-                <Mountains as AreaBrush>::same_settings(a, b)
+            (ReliefArea::Mountains(a, i), ReliefArea::Mountains(b, j)) => {
+                i == j && <Mountains as AreaBrush>::same_settings(a, b)
             }
-            (ReliefArea::Island(a), ReliefArea::Island(b)) => {
-                <Island as AreaBrush>::same_settings(a, b)
+            (ReliefArea::Island(a, i), ReliefArea::Island(b, j)) => {
+                i == j && <Island as AreaBrush>::same_settings(a, b)
             }
             (ReliefArea::Compress(a), ReliefArea::Compress(b)) => {
                 <Compress as AreaBrush>::same_settings(a, b)
@@ -138,16 +140,23 @@ impl AreaBrush for Relief {
 
     fn with_rings(settings: &ReliefArea, rings: &ReliefArea) -> ReliefArea {
         match (settings, rings) {
-            (ReliefArea::Mountains(s), ReliefArea::Mountains(r)) => {
-                ReliefArea::Mountains(<Mountains as AreaBrush>::with_rings(s, r))
+            (ReliefArea::Mountains(s, invert), ReliefArea::Mountains(r, _)) => {
+                ReliefArea::Mountains(<Mountains as AreaBrush>::with_rings(s, r), *invert)
             }
-            (ReliefArea::Island(s), ReliefArea::Island(r)) => {
-                ReliefArea::Island(<Island as AreaBrush>::with_rings(s, r))
+            (ReliefArea::Island(s, invert), ReliefArea::Island(r, _)) => {
+                ReliefArea::Island(<Island as AreaBrush>::with_rings(s, r), *invert)
             }
             (ReliefArea::Compress(s), ReliefArea::Compress(r)) => {
                 ReliefArea::Compress(<Compress as AreaBrush>::with_rings(s, r))
             }
             _ => rings.clone(),
+        }
+    }
+
+    fn invert(area: &ReliefArea) -> Option<Limits> {
+        match area {
+            ReliefArea::Mountains(_, invert) | ReliefArea::Island(_, invert) => *invert,
+            ReliefArea::Compress(_) => None,
         }
     }
 
@@ -285,6 +294,31 @@ mod tests {
     }
 
     #[test]
+    fn an_inverted_island_stroke_on_flat_ground_gives_the_negative_change() {
+        use crate::globe::islands::{assert_negative_change, island_erosion, with_texels};
+        // The ground has room for the island above and below it.
+        let ground = Heightmap::new(N, Elevation::default().level(0.0));
+        let rings = areas().pop().unwrap_or_default();
+        let lay = |invert: Option<Limits>| {
+            let mut painter = Painter::new(true);
+            painter.begin(ground.snapshot());
+            painter.request(Some(ReliefArea::Island(area(&rings), invert)), Step::Last);
+            let mut laid = Vec::new();
+            while let Some(texels) = painter.poll() {
+                laid.push(texels);
+            }
+            // The island erodes when it is applied.
+            let eroded = island_erosion(ground.snapshot(), area(&rings), invert, erosion());
+            let held = with_texels(&ground, &laid);
+            laid.push(eroded);
+            (held, with_texels(&ground, &laid))
+        };
+        let (plain, inverted) = (lay(None), lay(Some(Limits::default())));
+        assert_negative_change(&ground, &plain.0, &inverted.0);
+        assert_negative_change(&ground, &plain.1, &inverted.1);
+    }
+
+    #[test]
     fn the_strokes_of_an_area_give_one_island_of_the_last_area() {
         let areas = areas();
         let want = direct(area(&areas[2]));
@@ -400,12 +434,12 @@ mod tests {
         let mut results = Vec::new();
         for sync in [true, false] {
             let mut islander = Islander::new(sync);
-            islander.request_island(ground(), area(&rings), erosion());
+            islander.request_island(ground(), area(&rings), None, erosion());
             assert!(islander.pending());
             results.push(eroded(&mut islander));
             assert!(!islander.pending());
             // A canceled request does not arrive.
-            islander.request_island(ground(), area(&rings), erosion());
+            islander.request_island(ground(), area(&rings), None, erosion());
             islander.cancel();
             std::thread::sleep(Duration::from_millis(50));
             assert!(islander.poll().is_none() && !islander.pending());

@@ -93,7 +93,8 @@ struct Group {
     // The angle of one texel step, in radians.
     texel: f32,
     // The width of a channel at its reference area, that area, and the width
-    // of a floodplain, as in `ChannelShape`.
+    // of a floodplain, as in `ChannelShape`. In an erode pass, the fourth
+    // value is the sign of the step.
     channel: vec4<f32>,
     // The lowest and the highest elevation of the heightmap in meters, for
     // the margin, plateau, hotspot, and trench passes. A trench pass gets

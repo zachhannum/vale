@@ -189,9 +189,14 @@ const FLOATS: [Field<f64>; 76] = [
     ("paint_opacity", |b| &mut b.opacity),
 ];
 
-const BOOLS: [Field<bool>; 12] = [
+const BOOLS: [Field<bool>; 17] = [
     ("noise_ridged", |b| &mut b.noise_ridged),
     ("noise_inverted", |b| &mut b.noise_inverted),
+    ("mountains_inverted", |b| &mut b.mountains_inverted),
+    ("range_inverted", |b| &mut b.range_inverted),
+    ("uplift_inverted", |b| &mut b.uplift_inverted),
+    ("island_inverted", |b| &mut b.island_inverted),
+    ("islands_inverted", |b| &mut b.islands_inverted),
     ("floor_on", |b| &mut b.floor_on),
     ("ceiling_on", |b| &mut b.ceiling_on),
     ("ridge_fit", |b| &mut b.ridge_fit),
@@ -947,6 +952,11 @@ mod tests {
         globe.brush.mountains_basins = 0.6;
         globe.brush.mountains_valleys = 0.7;
         globe.brush.mountains_variance = 0.2;
+        globe.brush.mountains_inverted = true;
+        globe.brush.range_inverted = true;
+        globe.brush.uplift_inverted = true;
+        globe.brush.island_inverted = true;
+        globe.brush.islands_inverted = true;
         globe.brush.basin_deposition = 0.35;
         globe.brush.basin_branching = 0.45;
         globe.brush.deposition = 0.15;

@@ -675,6 +675,44 @@ fn uplift_stroke(h: &mut Harness<'static, AppState>) -> Vec<u16> {
     all_levels(h)
 }
 
+/// Asserts that the inverted `stroke` of the mode of `h` on flat ground
+/// lowers each texel by the levels that the plain stroke raises it, that two
+/// equal inverted strokes give equal results, and that each stroke is one
+/// undo step. `stroke` returns the levels after the stroke.
+fn assert_inverted_stroke(
+    h: &mut Harness<'static, AppState>,
+    stroke: impl Fn(&mut Harness<'static, AppState>) -> Vec<u16>,
+) {
+    let before = all_levels(h);
+    let undo = |h: &mut Harness<'static, AppState>| {
+        assert!(h.state_mut().globe.undo());
+        h.run_steps(2);
+        assert!(all_levels(h) == before);
+        assert!(!h.state().globe.can_undo());
+    };
+    let plain = stroke(h);
+    undo(h);
+    let globe = &mut h.state_mut().globe;
+    *globe
+        .brush
+        .land_inverted_mut()
+        .expect("the mode has Invert") = true;
+    let inverted = stroke(h);
+    let mut changed = 0;
+    for (i, ((&old, &up), &down)) in before.iter().zip(&plain).zip(&inverted).enumerate() {
+        let (up, down) = (
+            i32::from(up) - i32::from(old),
+            i32::from(down) - i32::from(old),
+        );
+        assert_eq!(down, -up, "texel {i}");
+        changed += usize::from(up != 0);
+    }
+    assert!(changed > 1000, "{changed}");
+    undo(h);
+    assert!(stroke(h) == inverted);
+    undo(h);
+}
+
 /// Lifts the button at the end of the stroke that `uplift_part` began, after
 /// the rest of its moves. Returns the levels after the stroke.
 fn uplift_stroke_end(h: &mut Harness<'static, AppState>) -> Vec<u16> {

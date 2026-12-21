@@ -384,6 +384,7 @@ fn paint_range(map: &mut Heightmap, radius_texels: f64, cells: f64, erode: bool)
         spacing: RANGE_SPACING_KM / WORLD_KM,
         seed: seed(),
         limits: Limits::default(),
+        invert: false,
     };
     let window_radius = radius.min(cells / RIDGE_CELLS * spec.spacing);
     let ground = map.snapshot();

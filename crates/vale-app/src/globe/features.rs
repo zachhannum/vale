@@ -129,6 +129,10 @@ impl Globe {
             return;
         }
         let all = active.ended && *sent == line.len();
+        let limits = line.spec().limits;
+        let inverted = range.plain.is_some();
+        // The worker erodes the plain line of an inverted stroke.
+        let line = range.plain.as_ref().unwrap_or(&*line);
         let settled = if all { line.length() } else { line.settled() };
         let spec = line.spec();
         if settled - range.lifted >= spec.radius || (all && settled > range.lifted) {
@@ -165,6 +169,11 @@ impl Globe {
             range.lifted = settled;
         } else if all {
             for step in range.held.drain(..) {
+                let step = if inverted {
+                    super::held::inverted_step(step, limits)
+                } else {
+                    step
+                };
                 let stroke = active.id;
                 self.link.push(tag, Op::Erode { stroke, step });
             }
@@ -271,7 +280,7 @@ impl Globe {
         };
         if !paint.eroding {
             let settings = paint.settings.clone();
-            let (Some(anchor), Some(settings)) = (paint.paint.anchor, settings) else {
+            let (Some(anchor), Some((settings, invert))) = (paint.paint.anchor, settings) else {
                 paint.eroded = true;
                 return;
             };
@@ -292,7 +301,7 @@ impl Globe {
                 channel: self.brush.channel_shape(self.world_km),
                 branching: (self.world_seed, self.brush.branching),
             };
-            self.islander.request_island(map, area, erosion);
+            self.islander.request_island(map, area, invert, erosion);
             paint.eroding = true;
         }
         while let Some((last, texels)) = self.islander.poll() {
@@ -520,7 +529,8 @@ impl Globe {
                 channel: self.brush.channel_shape(self.world_km),
                 branching: (self.world_seed, island.branching),
             };
-            self.islander.request(map, island.line.clone(), erosion);
+            self.islander
+                .request(map, island.line.clone(), island.invert, erosion);
             island.asked = true;
         }
         // The laid chain shows at once, and its erosion follows.

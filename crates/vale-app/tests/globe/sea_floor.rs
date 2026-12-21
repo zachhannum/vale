@@ -1728,6 +1728,16 @@ fn island_chain_stroke(h: &mut Harness<'static, AppState>) -> Vec<u16> {
 
 #[test]
 #[ignore = "gpu"]
+fn an_inverted_island_chain_stroke_on_flat_ground_gives_the_negative_change() {
+    let _gpu = one_gpu_test();
+    let mut h = island_chain_harness(7);
+    // The ground has room below it for the chain.
+    h.state_mut().globe.brush.islands_height_m = 500.0;
+    assert_inverted_stroke(&mut h, island_chain_stroke);
+}
+
+#[test]
+#[ignore = "gpu"]
 fn an_island_chain_goes_into_the_heightmap_at_pen_up_as_one_undo_step() {
     let _gpu = one_gpu_test();
     let mut h = island_chain_harness(7);
@@ -1963,6 +1973,16 @@ fn one_undo_puts_back_the_ground_from_before_a_range_stroke() {
     assert!(all_levels(&h) == range.0);
     let image = canvas_image(&mut h);
     assert!(image.as_raw() == range.1.as_raw(), "the render");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn an_inverted_range_stroke_on_flat_ground_gives_the_negative_change() {
+    let _gpu = one_gpu_test();
+    let mut h = range_harness(7, 0.5);
+    // The ground has room below it for the range.
+    h.state_mut().globe.brush.strength_m = 2000.0;
+    assert_inverted_stroke(&mut h, uplift_stroke);
 }
 
 #[test]

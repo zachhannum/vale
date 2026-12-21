@@ -256,6 +256,13 @@ pub struct BrushSettings {
     pub noise_ridged: bool,
     /// The noise mode turns its ridged noise upside down.
     pub noise_inverted: bool,
+    /// A stroke of the mode lowers the ground by the relief that it would
+    /// add.
+    pub mountains_inverted: bool,
+    pub range_inverted: bool,
+    pub uplift_inverted: bool,
+    pub island_inverted: bool,
+    pub islands_inverted: bool,
     /// How much the noise of the noise mode grows with the height above sea
     /// level, from 0 to 1.
     pub noise_relief: f64,
@@ -483,6 +490,11 @@ impl Default for BrushSettings {
             scale_km: 200.0,
             noise_ridged: false,
             noise_inverted: false,
+            mountains_inverted: false,
+            range_inverted: false,
+            uplift_inverted: false,
+            island_inverted: false,
+            islands_inverted: false,
             noise_relief: 0.5,
             noise_grain: 0.0,
             coast_land_m: 300.0,
@@ -988,7 +1000,7 @@ impl BrushSettings {
             land: self.islands_land.clamp(0.0, 1.0),
             world_km,
             seed,
-            limits: self.limits(),
+            limits: self.relief_limits(self.islands_inverted),
         }
     }
 
@@ -1031,6 +1043,42 @@ impl BrushSettings {
         ChannelShape::new(self.channel_km, self.floodplain_km, world_km)
     }
 
+    /// The Invert setting of the mode: true if a stroke lowers the ground
+    /// by the relief that it would add. False for a mode with no Invert.
+    pub fn land_inverted(&self) -> bool {
+        match self.mode {
+            Mode::Mountains => self.mountains_inverted,
+            Mode::Range => self.range_inverted,
+            Mode::Uplift => self.uplift_inverted,
+            Mode::Island => self.island_inverted,
+            Mode::IslandChain => self.islands_inverted,
+            _ => false,
+        }
+    }
+
+    /// The Invert setting of the mode, or `None` for a mode with no Invert.
+    pub fn land_inverted_mut(&mut self) -> Option<&mut bool> {
+        match self.mode {
+            Mode::Mountains => Some(&mut self.mountains_inverted),
+            Mode::Range => Some(&mut self.range_inverted),
+            Mode::Uplift => Some(&mut self.uplift_inverted),
+            Mode::Island => Some(&mut self.island_inverted),
+            Mode::IslandChain => Some(&mut self.islands_inverted),
+            _ => None,
+        }
+    }
+
+    /// The limits of the plain relief of a mode with the Invert setting
+    /// `inverted`. An inverted stroke lays the relief with no limits, and
+    /// the limits apply after it lowers the ground.
+    fn relief_limits(&self, inverted: bool) -> Limits {
+        if inverted {
+            Limits::default()
+        } else {
+            self.limits()
+        }
+    }
+
     /// The settings of a range stroke with this brush radius, in radians.
     /// `world_km` is the radius of the world.
     pub fn range_spec(&self, radius: f64, world_km: f64, seed: u32) -> RangeSpec {
@@ -1040,6 +1088,7 @@ impl BrushSettings {
             spacing: self.range_spacing_km / world_km,
             seed,
             limits: self.limits(),
+            invert: self.range_inverted,
         }
     }
 
@@ -1058,7 +1107,7 @@ impl BrushSettings {
             height_m: clamped(self.mountains_height_m, self.mountains_height_limits()),
             world_km,
             seed,
-            limits: self.limits(),
+            limits: self.relief_limits(self.mountains_inverted),
             plateau: self.mountains_plateau.clamp(0.0, 1.0),
             basins: self.mountains_basins.clamp(0.0, 1.0),
             valleys: self.mountains_valleys.clamp(0.0, 1.0),
@@ -1082,7 +1131,7 @@ impl BrushSettings {
             height_m: clamped(self.island_height_m, self.islands_height_limits()),
             world_km,
             seed,
-            limits: self.limits(),
+            limits: self.relief_limits(self.island_inverted),
             follow: self.island_follow.clamp(low, high),
         }
     }
@@ -1407,8 +1456,14 @@ impl Tip<'_> {
             },
             strength: match self.brush.mode {
                 Mode::Shape => self.brush.shape.clamp(-1.0, 1.0),
+                // An inverted uplift stamp lowers the ground.
                 Mode::Uplift => {
-                    STAMP_SPACING / span
+                    let sign = if self.brush.uplift_inverted {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    sign * STAMP_SPACING / span
                         * strength
                         * (1.0 + UPLIFT_GAIN * self.brush.erosion.clamp(0.0, 1.0))
                 }

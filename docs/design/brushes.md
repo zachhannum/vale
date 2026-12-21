@@ -27,6 +27,13 @@ The modes below share these rules.
 - **Area brush.** The brush paints a band along the smoothed stroke, as the Polygon brush does. The Size slider is the radius of the band, and pen pressure makes it smaller. The area cell has Add and Subtract. The area can have several parts and holes.
 - **Held stroke.** After the pen goes up, the result is held. It shows on the GPU, and the CPU heightmap does not have it yet. The buttons "Discard" and "Apply" show at the bottom of the canvas, with the state "Updating…" or "Ready". A change of the settings lays the result again. "Apply" or the Return key puts the result into the heightmap as one undo step. "Discard", the Escape key, or an undo puts back the ground from before the stroke, with no undo step. Another mode, another tool, another layer, or an import applies the held result first. A held result does not go into the project file until it is applied.
 - **Worker erosion.** The modes that erode run the stream-power erosion of Erode on a worker thread, on a window of cells. Painting does not wait for the worker, and one undo step puts back the ground from before the stroke, with its erosion.
+- **Invert.** Mountains, Range, Uplift, Island, and Island chain have an Invert switch. An inverted stroke lowers the ground by the change that the plain stroke makes on the same ground, and it raises the ground that the plain stroke lowers. The worker erodes the plain result, and each erode step goes the other way. The Floor and the Ceiling apply to the inverted result. The other modes have no Invert, for these reasons:
+  - Raise and Lower are a pair, and so are Ridge and Carve.
+  - Noise has Raise and Lower, and its Ridged noise has its own Invert.
+  - Deposit fills toward the levels of the rivers and the pits. Its opposite is Erode or Carve.
+  - Basin cuts and raises in one stroke around the rivers that you draw. Its opposite puts the rivers on crests, so it is not a watershed.
+  - Coastline, Weather, Warp, Push, Smooth, Shape, Terrace, Flatten, Paint, and Compress move the ground in both directions, keep its mass, or move it toward a level. They add no shape to take away.
+  - The sea modes follow sea level and the age of the floor, and Trench and Scarp already lower the ground.
 - **Not procedural generation.** Wholesale procedural world generation is a non-goal. Each mode changes the ground only near the stroke or inside the painted area. The stroke or the paint sets the place, and the seed sets the pattern there only.
 
 #### Carve
@@ -76,6 +83,7 @@ Uplift raises the land and erodes it in the same stroke. Each stamp raises the g
 - Uplift takes the place of Strength and sets the rate of the uplift.
 - Erosion sets the rate of the erosion. At 0 percent, the result is that of Raise.
 - Angle, Branching, Wind, and Rain shadow work as for Weather and Erode. Uplift has no Deposition, because the deposit buries the new land.
+- Invert.
 
 A slower worker makes other sets of stamps, so two equal strokes can differ in small ways.
 
@@ -126,6 +134,7 @@ While you paint, the worker of Uplift erodes the belt, so the rivers run along t
 - Spacing is the mean distance between two bands of ridges.
 - Erosion, Wind, and Rain shadow work as for Uplift.
 - Seed.
+- Invert.
 
 #### Push
 
@@ -269,12 +278,13 @@ The chain is made of seeded blocks along the line, each the body of one island o
 - Height is the height of the highest peak above sea level.
 - Erosion sets the rate of the rivers.
 - Seed.
+- Invert.
 
 The brush radius is the half-width of the widest islands. The erosion changes only the ground that the chain raised. The ground farther from the line than 2.4 brush radii does not change, and the brush shows a second, fainter ring at that distance.
 
 #### Mountains
 
-Mountains builds a range in a painted area from a network of rivers, while you paint. It is an area brush and a held stroke. A worker builds the mountains from the newest area, on a copy of the ground from before the first stroke, and it lays only the parts where the network changed. While the area is held, an undo takes back the last stroke and a redo paints it again. The held result shows "Peak" and the highest elevation that the strokes changed.
+Mountains builds a range in a painted area from a network of rivers, while you paint. It is an area brush and a held stroke. A worker builds the mountains from the newest area, on a copy of the ground from before the first stroke, and it lays only the parts where the network changed. While the area is held, an undo takes back the last stroke and a redo paints it again. The held result shows "Peak" and the highest elevation that the strokes changed. An inverted result shows "Lowest" and the lowest elevation.
 
 The network is a tree of rivers on a lattice fixed to the first place that you paint. The beds rise upstream with the slope of stream power in balance with uplift, and the ridges form where the slopes of two valleys meet. Inside the area, the mountains replace the ground, and at the foot they blend into it. The relief stands on the roughed-out ground from before, so a front that you roughed out stays.
 
@@ -286,6 +296,7 @@ When you paint more, the rivers far from the change keep their place and height.
 - Plateau puts inner basins in the middle of the area, so it becomes a high plateau with a steep rim.
 - Basins breaks the area into separate ranges with low basins between them.
 - Seed.
+- Invert.
 
 The mode has no Hardness and no erosion. The peaks stay below the top of the elevation range of the layer.
 
@@ -299,6 +310,7 @@ A part painted as one piece stays one piece. The relief is that of an island of 
 - Fidelity sets how closely the coast follows the paint. At 0 percent, large bays and capes move the coast far from the paint, in a band near it.
 - Erosion and Branching work as for Erode.
 - Seed.
+- Invert.
 
 The mode has no Hardness and no Flow.
 

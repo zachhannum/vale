@@ -55,7 +55,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
         // The levels stay in 0 to 65535. A texel does not go past the floor
         // or the ceiling, and a texel outside the limits stays.
         let change = drop_at(at);
-        let drop = floor(max(change.x, channel_drop(at)) - change.y + 0.5);
+        let drop = group.channel.w * floor(max(change.x, channel_drop(at)) - change.y + 0.5);
         if drop != 0.0 {
             value = limited(value, clamp(value - drop, 0.0, 65535.0));
         }
@@ -295,9 +295,10 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
                 change = (stamp.level - old) * min(amount, 1.0);
             }
         }
-        // Round half up, as Rust `round` does for a positive number. The old
-        // level is a whole number, so the rounding of the change is enough.
-        value = clamp(old + floor(change + 0.5), 0.0, 65535.0);
+        // Round the change half away from zero, as Rust `round` does. The
+        // old level is a whole number, so the rounding of the change is
+        // enough.
+        value = clamp(old + sign(change) * floor(abs(change) + 0.5), 0.0, 65535.0);
         if group.mode == CARVE {
             // Land does not go below sea level.
             value = max(value, min(old, f32(group.sea)));

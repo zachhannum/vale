@@ -2404,6 +2404,33 @@ fn with_rises(step: ErodeStep) -> ErodeStep {
 
 #[test]
 #[ignore = "gpu"]
+fn gpu_inverted_erode_step_matches_cpu() {
+    let mut cpu = window_land();
+    let coarse = CoarseHeights::new(&cpu);
+    let mut erosion = Erosion::global(&coarse, cpu.face_size());
+    let brushes = [erode_brush(41.0, 3.0, 0.1), erode_brush(49.0, 6.0, 0.1)];
+    let before = levels(&cpu);
+    let invert = |step: ErodeStep| with_rises(step).inverted(Limits::default());
+    let (difference, changed) = erode_run_with(&mut cpu, &mut erosion, &brushes, 3, invert);
+    eprintln!("inverted erode, largest difference: {difference}, {changed:?}");
+    let after = levels(&cpu);
+    let moved = |up: bool| {
+        let pairs = before.iter().zip(&after);
+        pairs
+            .filter(|&(old, new)| if up { new > old } else { new < old })
+            .count()
+    };
+    assert!(
+        moved(true) > 1000 && moved(false) > 100,
+        "{} {}",
+        moved(true),
+        moved(false)
+    );
+    assert!(difference <= TOLERANCE, "{difference}");
+}
+
+#[test]
+#[ignore = "gpu"]
 fn gpu_erode_with_rises_matches_cpu() {
     let mut cpu = window_land();
     let coarse = CoarseHeights::new(&cpu);
@@ -5004,6 +5031,7 @@ fn range_spec(radius: f64) -> RangeSpec {
         spacing: 0.3 * radius,
         seed: 7,
         limits: Limits::default(),
+        invert: false,
     }
 }
 
@@ -5017,6 +5045,18 @@ fn gpu_range_matches_cpu_for_a_straight_stroke() {
         assert_ridge(&format!("range, straight, radius {radius}"), &run, &[0]);
         assert_eq!(run.skipped, 0);
     }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_inverted_range_matches_cpu() {
+    let start = smooth_ground(256);
+    let spec = RangeSpec {
+        invert: true,
+        ..range_spec(0.1)
+    };
+    let run = ridge_run(&start, spec, &RIDGE_BEND, false, false);
+    assert_ridge("inverted range", &run, &[0, 2]);
 }
 
 #[test]

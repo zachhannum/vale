@@ -256,7 +256,8 @@ struct Uniforms {
     /// The angle of one texel step, in radians.
     texel: f32,
     /// The width of a channel at its reference area, that area, and the
-    /// width of a floodplain, as in `ChannelShape`.
+    /// width of a floodplain, as in `ChannelShape`. In an erode pass, the
+    /// fourth value is the sign of the step.
     channel: [f32; 4],
     /// The lowest and the highest elevation of the heightmap in meters, for
     /// the margin, plateau, hotspot, and trench passes. A trench pass gets
@@ -421,7 +422,8 @@ struct RidgeUniforms {
     /// the back-arc basin. A scarp pass has its hardness as
     /// the height, the number of steps as the spacing, the number of slide
     /// scars along one brush radius as the piece length, the width as
-    /// `crest`, and the drop as `level`. Its `radius` is the radius of the
+    /// `crest`, and the drop as `level`. A negative height of a range pass
+    /// lowers the ground. Its `radius` is the radius of the
     /// line, its `segment` is the brush radius, and its slot of the
     /// volcanoes holds the levels of the sides of each segment. A hotspot
     /// pass has the age of a non-age-progressive chain as the height, or -1.
@@ -1881,7 +1883,10 @@ impl GpuHeightmap {
                 limits: packed(step.limits()),
                 erode_side,
                 texel: (FRAC_PI_2 / f64::from(self.face_size)) as f32,
-                channel: channel_values(step.channel()),
+                channel: {
+                    let [width, reference, floodplain, _] = channel_values(step.channel());
+                    [width, reference, floodplain, step.sign() as f32]
+                },
                 ..bytemuck::Zeroable::zeroed()
             };
             let used = size_of::<Uniforms>() - GROUP_STAMPS * size_of::<FaceStamp>();
@@ -2013,7 +2018,11 @@ impl GpuHeightmap {
             texel: (2.0 * FRAC_PI_4 / f64::from(self.face_size)) as f32,
             sin_reach: (REACH * spec.radius).sin() as f32,
             seed: plan.seed(),
-            range_height: spec.height as f32,
+            range_height: if spec.invert {
+                -spec.height
+            } else {
+                spec.height
+            } as f32,
             range_spacing: spec.spacing as f32,
             range_piece: cell as f32,
             range_tilt: plan.tilt() as f32,

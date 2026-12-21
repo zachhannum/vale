@@ -97,6 +97,7 @@ fn range_line(n: usize, from: (f64, f64), to: (f64, f64)) -> RangeLine {
         spacing: 0.04,
         seed: 7,
         limits: Limits::default(),
+        invert: false,
     };
     let mut line = RangeLine::new(spec, n);
     for i in 0..=20 {

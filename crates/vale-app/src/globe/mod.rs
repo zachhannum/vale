@@ -10,9 +10,9 @@ use eframe::egui_wgpu::wgpu;
 use vale_store::{ImageId, LayerId, LonLat, RasterId, Smoothing, Uuid};
 use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
-    ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, LinePlan, MarginPlan, MarginStroke, Mode,
-    PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, ScarpStroke, SeamountStroke, Stamp,
-    TexelRect, Trench, TrenchLine, Window,
+    ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, Limits, LinePlan, MarginPlan,
+    MarginStroke, Mode, PlateauStroke, Pyramid, Rain, RangeLine, RangeSpec, Ridge, RidgeLine,
+    ScarpStroke, SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, Window,
 };
 
 pub mod area;
@@ -243,10 +243,17 @@ fn relief_area(
     km: f64,
     seed: u32,
 ) -> ReliefArea {
+    let invert = |inverted: bool| inverted.then(|| brush.limits());
     match mode {
-        Mode::Island => ReliefArea::Island(brush.island_area(rings, anchor, km, seed)),
+        Mode::Island => ReliefArea::Island(
+            brush.island_area(rings, anchor, km, seed),
+            invert(brush.island_inverted),
+        ),
         Mode::Compress => ReliefArea::Compress(brush.compress_area(rings, anchor, km)),
-        _ => ReliefArea::Mountains(brush.mountains_area(rings, anchor, km, seed)),
+        _ => ReliefArea::Mountains(
+            brush.mountains_area(rings, anchor, km, seed),
+            invert(brush.mountains_inverted),
+        ),
     }
 }
 
@@ -487,7 +494,12 @@ impl Ridging {
             self.points.push((stamp.center, stamp.flow));
             match &mut self.line {
                 BrushLine::Ridge(line) => line.push(stamp.center, stamp.flow),
-                BrushLine::Range(line) => line.push(stamp.center, stamp.flow),
+                BrushLine::Range(line) => {
+                    line.push(stamp.center, stamp.flow);
+                    if let Some(plain) = self.range.as_mut().and_then(|r| r.plain.as_mut()) {
+                        plain.push(stamp.center, stamp.flow);
+                    }
+                }
                 BrushLine::Hotspot(line) => line.push(stamp.center, stamp.flow),
                 BrushLine::Trench(line) => line.push(stamp.center, stamp.flow),
             }
@@ -565,7 +577,18 @@ fn line_of(brush: &BrushSettings, km: f64, seed: u32, n: usize, radius: f64) -> 
         }
         Mode::Range => {
             let spec = brush.range_spec(radius, km, seed);
-            let range = (brush.erosion > 0.0).then(Ranging::default);
+            let range = (brush.erosion > 0.0).then(|| Ranging {
+                plain: spec.invert.then(|| {
+                    let limits = Limits::default();
+                    let plain = RangeSpec {
+                        invert: false,
+                        limits,
+                        ..spec
+                    };
+                    RangeLine::new(plain, n)
+                }),
+                ..Ranging::default()
+            });
             (BrushLine::Range(RangeLine::new(spec, n)), range, None)
         }
         Mode::Hotspot => {
@@ -612,6 +635,9 @@ struct Ranging {
     window: Option<Window>,
     /// The held steps went to the GPU.
     done: bool,
+    /// The line of an inverted stroke with no Invert and no limits. The
+    /// worker erodes it, and each step inverts.
+    plain: Option<RangeLine>,
 }
 
 /// A stroke that paints the band of an area. The band joins the area from
@@ -761,8 +787,9 @@ struct Mountaining {
     /// undo took back.
     history: Vec<area::Rings>,
     redo: Vec<area::Rings>,
-    /// The settings of the last request of an island.
-    settings: Option<vale_terrain::IslandArea>,
+    /// The settings of the last request of an island, and its limits if it
+    /// is inverted.
+    settings: Option<(vale_terrain::IslandArea, Option<Limits>)>,
     /// The erosion of an applied island went to the worker, and its texels
     /// went to the GPU.
     eroding: bool,
@@ -795,8 +822,8 @@ impl Mountaining {
         seed: u32,
     ) -> ReliefArea {
         let area = relief_area(brush, self.mode, rings, anchor, km, seed);
-        if let ReliefArea::Island(island) = &area {
-            self.settings = Some(island.clone());
+        if let ReliefArea::Island(island, invert) = &area {
+            self.settings = Some((island.clone(), *invert));
         }
         area
     }
@@ -997,6 +1024,8 @@ struct Islanding {
     /// stroke.
     amount: f64,
     branching: f64,
+    /// The limits of an inverted stroke, as `islands::inverted`.
+    invert: Option<Limits>,
     /// The line went to the worker.
     asked: bool,
     /// The texels of the laid chain went to the GPU.
@@ -1012,6 +1041,7 @@ impl Islanding {
             points: Vec::new(),
             amount: brush.erosion.clamp(0.0, 1.0),
             branching: brush.branching,
+            invert: brush.islands_inverted.then(|| brush.limits()),
             asked: false,
             laid: false,
             done: false,
@@ -1227,10 +1257,11 @@ enum HeldSpec {
     Basin(BasinSpec),
     Trench(Trench),
     /// The height, the plateau, the basins, the valleys, and the variance of
-    /// the Mountains mode, and the seed.
-    Mountains([f64; 5], u32),
-    /// The height and the follow setting of the Island mode, and the seed.
-    Island([f64; 2], u32),
+    /// the Mountains mode, the seed, and the Invert setting.
+    Mountains([f64; 5], u32, bool),
+    /// The height and the follow setting of the Island mode, the seed, and
+    /// the Invert setting.
+    Island([f64; 2], u32, bool),
     /// The target, the curve, and the feather of the Compress mode.
     Compress([f64; 3]),
 }
@@ -1243,19 +1274,22 @@ impl HeldSpec {
         HeldSpec::Mountains(
             [a.height_m, a.plateau, a.basins, a.valleys, a.variance],
             seed,
+            brush.mountains_inverted,
         )
     }
 
-    /// The settings of the held area of the Island mode.
-    fn island(area: &vale_terrain::IslandArea) -> HeldSpec {
-        HeldSpec::Island([area.height_m, area.follow], area.seed)
+    /// The settings of the held area of the Island mode, with the Invert
+    /// setting.
+    fn island(area: &vale_terrain::IslandArea, inverted: bool) -> HeldSpec {
+        HeldSpec::Island([area.height_m, area.follow], area.seed, inverted)
     }
 
     /// The settings of the held area of `mode` with this brush.
     fn area(mode: Mode, brush: &BrushSettings, km: f64, seed: u32) -> HeldSpec {
         match mode {
             Mode::Island => {
-                HeldSpec::island(&brush.island_area(Vec::new(), [0.0, 0.0, 1.0], km, seed))
+                let area = brush.island_area(Vec::new(), [0.0, 0.0, 1.0], km, seed);
+                HeldSpec::island(&area, brush.island_inverted)
             }
             Mode::Compress => {
                 let a = brush.compress_area(Vec::new(), [0.0, 0.0, 1.0], km);
