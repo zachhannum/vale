@@ -112,6 +112,12 @@ impl Deref for RangePlan {
     }
 }
 
+/// The smallest ridge spacing on a heightmap with `face_size` texels along
+/// one side of a face, as an angle in radians.
+pub fn min_range_spacing(face_size: usize) -> f64 {
+    MIN_SPACING * FRAC_PI_2 / face_size as f64
+}
+
 impl RangeLine {
     /// Starts a line with no points on a heightmap with `face_size` texels
     /// along one side of a face. The settings go inside their limits.
@@ -121,7 +127,7 @@ impl RangeLine {
         let spacing = spec
             .spacing
             .min(MAX_SPACING * radius)
-            .max(MIN_SPACING * step);
+            .max(min_range_spacing(face_size));
         let spec = RangeSpec {
             radius,
             height: spec.height.clamp(0.0, 65535.0),
@@ -533,6 +539,18 @@ mod tests {
                 "{spacing} {distance}"
             );
         }
+    }
+
+    #[test]
+    fn the_lowest_spacing_keeps_ridges_apart() {
+        let n = 4096;
+        let lowest = min_range_spacing(n);
+        assert_eq!(lowest, MIN_SPACING * FRAC_PI_2 / n as f64);
+        let kept = |spacing| RangeLine::new(spec(0.4, spacing), n).spec().spacing;
+        assert_eq!(kept(lowest), lowest);
+        assert_eq!(kept(0.5 * lowest), lowest);
+        let distance = crest_distance(&pattern(lowest, 7));
+        assert!((distance / lowest - 1.0).abs() < 0.25, "{distance}");
     }
 
     #[test]

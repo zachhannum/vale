@@ -155,4 +155,6 @@ pub use mountains::{
     MOUNTAINS_ERODE_RATE, MOUNTAINS_ERODE_STEPS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE,
     MountainArea, MountainChanges, Mountains, erode_mountains, mountains_window,
 };
-pub use range::{RANGE_ERODE_RATE, RANGE_STEPS, RangeLine, RangePlan, RangeSpec, erode_range};
+pub use range::{
+    RANGE_ERODE_RATE, RANGE_STEPS, RangeLine, RangePlan, RangeSpec, erode_range, min_range_spacing,
+};
