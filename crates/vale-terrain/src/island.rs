@@ -724,7 +724,7 @@ mod tests {
         map.begin_stroke();
         map.island(&island, None);
         if erode {
-            let window = island_window(&island, N);
+            let window = island_window(&island, map.face_size());
             let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
             erosion.set_limits(Limits::default());
             let before = WindowHeights::new(&start, window);
@@ -757,6 +757,23 @@ mod tests {
             rings: vec![ring],
             ..area(3)
         }
+    }
+
+    #[test]
+    fn equal_islands_over_the_cap_of_cells_give_equal_results() {
+        // On a small world, the ridge has more than `RIDGE_CELLS` texels.
+        let n = 1024;
+        let small = |seed: u32| IslandArea {
+            world_km: 600.0,
+            ..area(seed)
+        };
+        let floor = || Heightmap::new(n, Elevation::default().level(FLOOR_M));
+        let (island, a) = lay_on(small(3), floor(), true);
+        assert!(island_window(&island, n).cell > 1);
+        let (_, b) = lay_on(small(3), floor(), true);
+        assert!(levels(&a) == levels(&b));
+        let (_, c) = lay_on(small(4), floor(), true);
+        assert!(levels(&a) != levels(&c));
     }
 
     #[test]

@@ -1635,9 +1635,16 @@ mod tests {
 
     /// A line along the equator from longitude -12 to 12.
     fn line(spec: Islands) -> IslandLine {
-        let mut line = IslandLine::new(spec, N);
-        for i in 0..=240 {
-            line.push(lonlat_to_dir(-12.0 + 0.1 * f64::from(i), 0.0), 1.0);
+        line_on(spec, N, 12.0)
+    }
+
+    /// A line along the equator from `-half` to `half` degrees, on a
+    /// heightmap of face size `n`.
+    fn line_on(spec: Islands, n: usize, half: f64) -> IslandLine {
+        let mut line = IslandLine::new(spec, n);
+        let count = (20.0 * half).round() as u32;
+        for i in 0..=count {
+            line.push(lonlat_to_dir(-half + 0.1 * f64::from(i), 0.0), 1.0);
         }
         line
     }
@@ -1661,7 +1668,7 @@ mod tests {
             from = plan.end;
         }
         let windows = if erode {
-            island_chain_windows(line, N)
+            island_chain_windows(line, map.face_size())
         } else {
             Vec::new()
         };
@@ -1700,6 +1707,28 @@ mod tests {
         assert!(levels(&a) == levels(&b));
         assert!(land(&a) > 0);
         let c = lay(&mut line(spec(4, ISLANDS_LAND)));
+        assert!(levels(&a) != levels(&c));
+    }
+
+    #[test]
+    fn equal_strokes_over_the_cap_of_cells_give_equal_results() {
+        // A ridge of more than `RIDGE_CELLS` texels.
+        let n = 1024;
+        let wide = |seed: u32| {
+            let spec = Islands {
+                radius: 0.15,
+                ..spec(seed, ISLANDS_LAND)
+            };
+            line_on(spec, n, 4.0)
+        };
+        let floor = || Heightmap::new(n, Elevation::default().level(FLOOR_M));
+        let mut first = wide(3);
+        let a = lay_on(&mut first, floor(), true);
+        assert!(island_chain_windows(&first, n).iter().all(|w| w.cell > 1));
+        let b = lay_on(&mut wide(3), floor(), true);
+        assert!(levels(&a) == levels(&b));
+        assert!(land(&a) > 0);
+        let c = lay_on(&mut wide(4), floor(), true);
         assert!(levels(&a) != levels(&c));
     }
 
