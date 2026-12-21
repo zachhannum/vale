@@ -76,9 +76,26 @@ pub struct ErodeStep {
     /// a curve is its drop.
     lines: Option<ChannelLines>,
     channel: ChannelShape,
+    /// The step lowers the ground by its change if 1, and it raises the
+    /// ground by its change if -1.
+    sign: f64,
 }
 
 impl ErodeStep {
+    /// The step with the opposite change and the limits `limits`. On ground
+    /// that no limit stops, a texel goes up by the levels that it goes down
+    /// in the step, and down by the levels that it goes up.
+    pub fn inverted(mut self, limits: Limits) -> ErodeStep {
+        self.sign = -self.sign;
+        self.limits = limits;
+        self
+    }
+
+    /// -1 if the step is inverted, and 1 if not.
+    pub fn sign(&self) -> f64 {
+        self.sign
+    }
+
     /// The limits of the erosion of the step.
     pub fn limits(&self) -> Limits {
         self.limits
@@ -145,7 +162,11 @@ impl ErodeStep {
     /// largest level. Returns `false` and changes nothing if the two steps
     /// have different cells or if a step has channels.
     pub fn merge(&mut self, other: &ErodeStep) -> bool {
-        if self.grid != other.grid || self.lines.is_some() || other.lines.is_some() {
+        if self.grid != other.grid
+            || self.lines.is_some()
+            || other.lines.is_some()
+            || self.sign != other.sign
+        {
             return false;
         }
         for (drop, add) in self.drops.iter_mut().zip(&other.drops) {
@@ -233,6 +254,7 @@ impl ErodeStep {
             hill: Vec::new(),
             lines: None,
             channel: first.map_or(channel, |p| p.channel),
+            sign: first.map_or(1.0, |p| p.sign),
         }
     }
 
@@ -314,10 +336,10 @@ impl ErodeStep {
     }
 
     /// The number of levels that a texel goes down: the drop less the rise,
-    /// rounded half up.
+    /// rounded half up, times the sign.
     pub(crate) fn net_at(&self, n: usize, face: usize, x: usize, y: usize) -> f64 {
         let (drop, rise) = self.change_at(n, face, x, y);
-        (drop - rise + 0.5).floor()
+        self.sign * (drop - rise + 0.5).floor()
     }
 
     /// The blends of the drops and of the rises of the cells around a texel.
@@ -1668,6 +1690,7 @@ impl Erosion {
             hill: Vec::new(),
             lines: None,
             channel: self.channel,
+            sign: 1.0,
         }
     }
 
@@ -1834,6 +1857,7 @@ impl Erosion {
             hill: Vec::new(),
             lines: None,
             channel: self.channel,
+            sign: 1.0,
         };
         if rate.is_nan() || rate <= 0.0 {
             return step;
@@ -2407,6 +2431,7 @@ mod tests {
             hill: Vec::new(),
             lines: None,
             channel: ChannelShape::default(),
+            sign: 1.0,
         }
     }
 
@@ -2483,6 +2508,38 @@ mod tests {
         let mut high = Heightmap::new(n, 65_000);
         assert_eq!(high.erode(&rise(0, 1000)), FACES * n * n);
         assert!(texels(&high).iter().all(|&level| level == 65_535));
+    }
+
+    #[test]
+    fn an_inverted_step_on_flat_ground_gives_the_negative_change() {
+        let (m, n) = (16, 64);
+        let step = || {
+            let rises = (0..FACES * m * m).map(|i| (i * 31 % 300) as u16).collect();
+            step_of(m, n, |i, _| (i * 7919 % 1000) as u16).with_rises(rises)
+        };
+        let mut plain = Heightmap::new(n, 30_000);
+        plain.erode(&step());
+        let mut inverted = Heightmap::new(n, 30_000);
+        inverted.erode(&step().inverted(Limits::default()));
+        let change = |map: &Heightmap| {
+            texels(map)
+                .iter()
+                .map(|&l| i32::from(l) - 30_000)
+                .collect::<Vec<_>>()
+        };
+        let (down, up) = (change(&plain), change(&inverted));
+        assert!(down.iter().filter(|&&d| d != 0).count() > FACES * n * n / 2);
+        for (i, (d, u)) in down.iter().zip(&up).enumerate() {
+            assert_eq!(*u, -d, "texel {i}");
+        }
+    }
+
+    #[test]
+    fn an_inverted_step_does_not_merge_with_a_plain_step() {
+        let (m, n) = (8, 64);
+        let mut plain = step_of(m, n, |_, _| 5);
+        assert!(!plain.merge(&step_of(m, n, |_, _| 5).inverted(Limits::default())));
+        assert!(plain.merge(&step_of(m, n, |_, _| 5)));
     }
 
     #[test]

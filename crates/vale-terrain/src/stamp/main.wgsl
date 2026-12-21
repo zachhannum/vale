@@ -55,7 +55,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
         // The levels stay in 0 to 65535. A texel does not go past the floor
         // or the ceiling, and a texel outside the limits stays.
         let change = drop_at(at);
-        let drop = floor(max(change.x, channel_drop(at)) - change.y + 0.5);
+        let drop = group.channel.w * floor(max(change.x, channel_drop(at)) - change.y + 0.5);
         if drop != 0.0 {
             value = limited(value, clamp(value - drop, 0.0, 65535.0));
         }
