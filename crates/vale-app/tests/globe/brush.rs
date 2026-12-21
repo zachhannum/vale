@@ -1,6 +1,7 @@
 //! The brush, its modes, and its strokes.
 
 use crate::*;
+use vale_app::ui::Layout;
 
 #[test]
 #[ignore = "gpu"]
@@ -981,4 +982,92 @@ fn strokes_across_tiles_keep_their_heights_through_undo_and_redo() {
     file_step(&mut h, true);
     assert_tiles(&h, &second, "after two redos");
     assert_canvas_matches_map(&mut h, "after two redos");
+}
+
+#[test]
+fn the_floor_and_the_ceiling_lock_the_ground_outside_them() {
+    let mut brush = vale_app::globe::brush::BrushSettings::default();
+    let (low, high) = (brush.level(-100.0), brush.level(100.0));
+    assert!(!brush.locks(low) && !brush.locks(high));
+    (brush.floor_on, brush.floor_m) = (true, 0.0);
+    assert!(brush.locks(low) && !brush.locks(high));
+    assert!(!brush.locks(brush.level(0.0)));
+    brush.floor_on = false;
+    (brush.ceiling_on, brush.ceiling_m) = (true, 0.0);
+    assert!(!brush.locks(low) && brush.locks(high));
+}
+
+/// A harness with the wgpu renderer, a height layer, the Brush tool, and
+/// the Raise mode, in `layout` and in a window of `size`.
+fn layout_harness(layout: Layout, size: (f64, f64)) -> Harness<'static, AppState> {
+    let mut state = state();
+    state.globe.set_face_size(BRUSH_FACE_SIZE);
+    add_height(&mut state);
+    state.set_layout(layout);
+    state.globe.tool = Tool::Brush;
+    let mut h = headless::ui_harness_on(state, size, 1.0, render_state());
+    h.set_render_every_step(true);
+    h.run_steps(3);
+    choose_mode(&mut h, vale_terrain::Mode::Raise);
+    h
+}
+
+/// The number of pixels of the frame in the color of the brush circle over
+/// locked ground.
+fn amber_pixels(h: &mut Harness<'static, AppState>) -> usize {
+    let [r, g, b, _] = vale_app::ui::pad::theme::WARN.to_array();
+    let near = |p: &image::Rgba<u8>| {
+        let d = |a: u8, b: u8| (i32::from(a) - i32::from(b)).abs();
+        d(p.0[0], r) + d(p.0[1], g) + d(p.0[2], b) < 40
+    };
+    h.render().unwrap().pixels().filter(|p| near(p)).count()
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_brush_circle_is_amber_over_locked_ground_and_the_trace_has_the_limits() {
+    let _gpu = one_gpu_test();
+    vale_app::trace::install();
+    let layouts = [
+        (Layout::Pad, (1194.0, 834.0)),
+        (Layout::Desktop, (1440.0, 900.0)),
+    ];
+    for (layout, size) in layouts {
+        let what = format!("{layout:?}");
+        let mut h = layout_harness(layout, size);
+        let c = h.state().globe.rect.center();
+        let dir = h.state().globe.unproject(c).unwrap();
+        h.event(egui::Event::PointerMoved(c));
+        h.run_steps(2);
+        assert!(!h.state().globe.locked(dir), "{what}");
+        assert_eq!(amber_pixels(&mut h), 0, "{what}");
+
+        // Ground below the floor and ground above the ceiling.
+        let cases = [(Some(5000.0), None), (None, Some(-8000.0))];
+        for (floor, ceiling) in cases {
+            let what = format!("{what} {floor:?} {ceiling:?}");
+            let brush = &mut h.state_mut().globe.brush;
+            brush.floor_on = floor.is_some();
+            brush.floor_m = floor.unwrap_or(0.0);
+            brush.ceiling_on = ceiling.is_some();
+            brush.ceiling_m = ceiling.unwrap_or(1000.0);
+            h.run_steps(2);
+            assert!(h.state().globe.locked(dir), "{what}");
+            let amber = amber_pixels(&mut h);
+            assert!(amber > 100, "{what}: {amber}");
+            if floor.is_some() {
+                screenshot::save(&mut h, &format!("locked-circle-{layout:?}"));
+            }
+
+            // The trace has the floor and the ceiling of the stroke.
+            let dir = tempfile::tempdir().unwrap();
+            vale_app::trace::start(dir.path()).unwrap();
+            mouse_stroke(&mut h);
+            settle(&mut h);
+            let trace = std::fs::read_to_string(vale_app::trace::stop().unwrap()).unwrap();
+            let begin = trace.lines().find(|l| l.contains("stroke.begin")).unwrap();
+            assert!(begin.contains(&format!("{floor:?}")), "{begin}");
+            assert!(begin.contains(&format!("{ceiling:?}")), "{begin}");
+        }
+    }
 }
