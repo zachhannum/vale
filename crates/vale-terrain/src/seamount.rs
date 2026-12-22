@@ -7,6 +7,7 @@
 //! nothing, and a step adds no new volcanoes where the field has none.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
@@ -40,6 +41,33 @@ const MOAT_TILE: i64 = 32;
 /// The rows of nodes of a tile of the moat grid that one thread adds to at
 /// a time.
 const MOAT_BAND: usize = 2;
+/// A hasher for the keys and the indices of volcanoes.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte) ^ self.0);
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        let h = (value ^ self.0).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = h ^ (h >> 29);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+}
+
+type KeyMap<K, V> = HashMap<K, V, BuildHasherDefault<KeyHasher>>;
+
 /// A tile of the moat grid: its face and its place on the face, in tiles.
 type TileKey = (usize, i64, i64);
 
@@ -284,7 +312,7 @@ pub struct SeamountStroke {
     floor: Option<SeaFloor>,
     volcanoes: Vec<Volcano>,
     /// The index of each volcano in `volcanoes`, by its key in the field.
-    keys: HashMap<u64, usize>,
+    keys: KeyMap<u64, usize>,
     /// The moat grid. The first step sets its stride.
     moat: Option<MoatGrid>,
     /// The number of threads of a step.
@@ -1262,7 +1290,7 @@ impl SeamountStroke {
             face_size,
             floor: None,
             volcanoes: Vec::new(),
-            keys: HashMap::new(),
+            keys: KeyMap::default(),
             moat: None,
             threads: std::thread::available_parallelism().map_or(1, |t| t.get()),
         }
@@ -1316,7 +1344,7 @@ impl SeamountStroke {
             .get_or_insert_with(|| MoatGrid::new(n, moat_stride(&spec, n, first_radius)));
         let rate = f64::from(SEAMOUNT_RATE) * seconds.max(0.0) / places.len() as f64;
         // The growth of each volcano that the step touches, from before it.
-        let mut before: HashMap<usize, f64> = HashMap::new();
+        let mut before: KeyMap<usize, f64> = KeyMap::default();
         let mut touched = Vec::new();
         // The points of the field under each place, with their weights.
         let points = par_map(threads, places, |place| {
@@ -1397,11 +1425,14 @@ impl SeamountStroke {
         }
         moat.add(&moats, threads);
         // The texels that a changed volcano reaches, on each face.
-        let mut rects: [Option<TexelRect>; FACES] = [None; FACES];
-        for &i in &changed {
+        let reached = par_map(threads, &changed, |&i| {
             let v = &self.volcanoes[i];
-            for (face, rect) in rects.iter_mut().enumerate() {
-                if let Some(r) = brush_rect(n, face, v.center(), v.reach()) {
+            std::array::from_fn::<_, FACES, _>(|face| brush_rect(n, face, v.center(), v.reach()))
+        });
+        let mut rects: [Option<TexelRect>; FACES] = [None; FACES];
+        for reached in reached {
+            for (rect, r) in rects.iter_mut().zip(reached) {
+                if let Some(r) = r {
                     *rect = Some(rect.map_or(r, |old| old.union(r)));
                 }
             }
