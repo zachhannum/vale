@@ -159,19 +159,23 @@ Noise adds fractal noise under the brush, so painted ground gets detail. The noi
 
 #### Basin
 
-Basin makes a watershed from a painted area and its rivers, and it adds relief to the ground that is there and erodes it. It is an area brush, and the area cell also has River. A River stroke is a drawn river, and its first point is its source. A drawn river joins an earlier one that it comes near, or it has its outlet where it leaves the area. An area with no drawn river gets a main river from the old ground.
+Basin makes a watershed from a painted area and its rivers, and it adds relief to the ground that is there and erodes it. It is an area brush, and the area cell also has River. A River stroke is a drawn river, and its first point is its source. A drawn river joins an earlier one that it comes near, or it has its outlet where it leaves the area.
+
+A network of streams grows over the area, as in Mountains. A random flood (a growth of the wet cells from a few start cells) goes out from the drawn rivers and the outlets. The old ground guides the flood, so the streams run down it. The divides form where two floods meet. The start surface rises from the outlets up the network, with the slope of stream power, and then the erosion cuts it. Thus the mouths and the large valleys are low, and the divides are high.
+
+A drawn river is optional. A part of the area with no drawn river has no fixed river. Its outlets are the places at the side where the largest streams of the network leave it, so it can have several rivers.
 
 The water leaves the area only at an outlet: the ends of the drawn rivers, the coast, and the low places of the side. A worker makes the basin after each stroke with stream-power erosion and creep. Ground below sea level is outside the basin. The change fades out near the edge of the area, and the ground outside the area does not change. The basin is a held stroke, and while it is held, an undo takes back the last stroke and a redo paints it again.
 
 Each step of the erosion carries the sediment down the rivers. Where the load of a cell is more than its transport capacity, the cell keeps a part of the excess (Musgrave, Kolb, and Mace 1989; Mei, Decaudin, and Hu 2007). A slope keeps its part in place, but not above the slope that drains to it. A stream spreads its part flat over its valley floor, up to the fill level of the Deposit mode. A river does the same, so its bed rises, but not above the river upstream. Thus the valley floors and the plains below high ground fill.
 
-- Height takes the place of Strength and sets the rise of low ground.
+- Height takes the place of Strength and sets the rise of low ground. Near a coast, the rise is smaller, so the coast has a lowland.
 - Density sets the distance between tributaries. Less rain gives fewer tributaries.
-- River cut sets how deep the drawn rivers cut, toward a concave profile.
+- River cut sets how deep the drawn rivers cut, toward a concave profile. With no drawn river, it has no effect.
 - Uplift. With it off, the basin only cuts valleys into the old ground.
 - Erosion sets the gullies of the finer levels, and it is the setting of Uplift.
 - Age goes from young land with sharp crests to old land with round slopes and flat valley floors.
-- Lakes adds lakes behind dams on the streams.
+- Lakes adds lakes behind dams on the streams. A dam stands only in a valley, and it is not above the two sides of the valley.
 - Deposition sets the part of the excess sediment that a cell keeps. At 0 percent, the basin only erodes.
 - Branching works as for Erode. At 0 percent, the basin is the same as with no noise.
 - Seed.

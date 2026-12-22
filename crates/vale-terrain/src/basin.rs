@@ -5,16 +5,17 @@
 //! number of rings, so the area can have several parts and holes. Each
 //! river goes from its source at the first point to its end. A river that
 //! comes near an earlier river joins it as a tributary. Another river has
-//! its own outlet, where the line leaves the area or ends. In each part of
-//! the area with no drawn river, the main stem of the water on the old
-//! ground is the river.
+//! its own outlet, where the line leaves the area or ends. A network of
+//! streams grows from the rivers and the other outlets over the area, and
+//! the start surface rises along it. In a part of the area with no drawn
+//! river, the outlets are the places where the network leaves the part.
 //!
 //! The rivers have fixed levels on concave profiles, at or below the old
 //! ground. The ground of the area evolves with stream-power erosion,
 //! deposition, and hillslope diffusion, on a pyramid of levels from coarse cells to
 //! fine cells. The water drains to the rivers, to the coast, and to the low
 //! places of the side, and the rest of the side is a wall. The start
-//! surface rises by the Height setting over low old ground, and the streams
+//! surface rises by up to the Height setting over low old ground, and the streams
 //! cut into it for a fixed time, so the divides and the large forms of the
 //! old ground stay. Each finer level takes the change of the coarser level
 //! and adds rough ground at its scale, so the gullies of all sizes come from the erosion. Each level adds
@@ -23,9 +24,10 @@
 //! the texels as thin channels.
 
 use std::collections::BinaryHeap;
-use std::f64::consts::{FRAC_PI_2, SQRT_2};
+use std::f64::consts::{FRAC_PI_2, PI, SQRT_2};
 
 use crate::basin_evolve::{Area, Evolution, evolve, route_branching};
+use crate::basin_network::Ground;
 use crate::channel::{ChannelCurve, ChannelCut, ChannelLines, ChannelShape, channel_size};
 use crate::erode::Erosion;
 use crate::flow::{
@@ -93,11 +95,6 @@ const DEPTH_SHARE: f64 = 0.1;
 /// Half of the diagonal of a cell, in cells, with a small margin.
 const HALF_DIAGONAL: f64 = 0.75;
 
-/// The slope from a cell of a traced river to a neighbor counts from 1 -
-/// this to 1 + this times its value, by a fixed random number for each pair
-/// of cells.
-const SCATTER: f64 = 0.3;
-
 /// The smallest drop of the main river from a cell to the next cell, in
 /// 16-bit steps.
 const RIVER_STEP: f64 = 0.01;
@@ -152,9 +149,9 @@ const VALLEY_DEPTH: f64 = 0.6;
 /// surface, so the side meets the old ground and no stream cuts along it.
 const UPLIFT_FADE: f64 = 0.15;
 
-/// The uplift reaches the Height setting at this part of the longest flow
-/// distance from an outlet in the area.
-const UPLIFT_REACH: f64 = 0.5;
+/// The uplift reaches its full height at this part of the half-width from
+/// the coast, so the coast has a lowland.
+const LOWLAND: f64 = 1.0;
 
 /// At the middle age, the diffusion length of each level is this many of its
 /// cells, so creep rounds the crests and the channels at the scale of the
@@ -206,6 +203,10 @@ const LAKE_GAP: f64 = 0.3;
 const LAKE_SPACING: f64 = 1.0;
 const LAKE_DEPTH: f64 = 0.2;
 
+/// A dam needs ground on both sides of its stream that rises by this part of
+/// the height of the dam or more.
+const LAKE_WALL: f64 = 0.3;
+
 /// A lake stands on a stream with this part of the water of a tributary or
 /// more.
 const LAKE_WATER: f64 = 0.25;
@@ -228,27 +229,10 @@ const STAGE_ROUGH: f64 = 0.15;
 /// The erodibility of hard rock is this many times less than the mean, and
 /// of soft rock this many times more.
 const ROCK: f64 = 3.0;
-const SALT_TRACE: u32 = 0x3c6e_f372;
+const SALT_NETWORK: u32 = 0x3c6e_f372;
 
-/// With no drawn river, the noise of the ground that the water flows on is
-/// this part of the relief of the old ground or of the Height setting. The
-/// river goes up while its water is this part of the water of the outlet or
-/// more, and its cells are smoothed over this many cells to each side.
-const TRACE_NOISE: f64 = 0.3;
-const TRACE_SHARE: f64 = 0.03;
-const TRACE_SMOOTH: usize = 2;
-
-/// With no drawn river, the ground that the water flows on falls toward the
-/// outlet by this many times the noise across the area.
-const TRACE_SLOPE: f64 = 2.0;
-
-/// With no drawn river, the ground that the water flows on rises by the
-/// noise toward the edge of the area, over this part of the half-width.
-const TRACE_BAND: f64 = 0.5;
-
-/// A part of the area with no drawn river gets a river if it has this many
-/// cells or more.
-const TRACE_MIN_CELLS: usize = 16;
+/// The size of the bends of the network, in tributary distances.
+const BENDS: f64 = 1.5;
 
 /// A river that comes within this many coarse cells of an earlier river
 /// joins it.
@@ -540,10 +524,8 @@ struct River {
     join: Option<(usize, f64)>,
 }
 
-/// Makes the basin of an area and its rivers on the ground of `map`. In
-/// each part of the area with no drawn river, the main stem of the water on
-/// the old ground is the river. A drawn river that is not in the area is
-/// not used.
+/// Makes the basin of an area and its rivers on the ground of `map`. A
+/// drawn river that is not in the area is not used.
 pub fn basin(map: &Heightmap, line: &BasinLine) -> BasinCut {
     basin_until(map, line, &|| false).expect("the basin does not stop")
 }
@@ -573,33 +555,12 @@ pub fn basin_until(
     let sea = f64::from(elevation.sea_level());
     let land = |p: V3| f64::from(map.sample(p)) >= sea;
     let (old, to_edge) = par::both(|| WindowHeights::new(map, window), || bounds.distances());
-    // Each part of the area with no drawn river takes the main stem of the
-    // water on the old ground as its river.
     let mut mask: Vec<bool> = (0..count)
         .map(|i| to_edge[i] >= HALF_DIAGONAL && f64::from(old.levels[i]) >= sea)
         .collect();
-    let (part_of, sizes) = area_parts(&window, &mask);
-    let mut lines = line.rivers.clone();
-    let drawn = prepare_rivers(&line.rivers, &bounds, &window, land, JOIN * cell);
-    let mut has_river = vec![false; sizes.len()];
-    for river in &drawn {
-        for c in chain_cells(&river.line, &window) {
-            if part_of[c] != NONE {
-                has_river[part_of[c] as usize] = true;
-            }
-        }
-    }
-    for (p, &size) in sizes.iter().enumerate() {
-        if has_river[p] || size < TRACE_MIN_CELLS {
-            continue;
-        }
-        let part: Vec<bool> = part_of.iter().map(|&q| q == p as u32).collect();
-        let start = (&old, &to_edge[..]);
-        lines.extend(trace_river(map, line, &window, start, &part));
-    }
-    let rivers = prepare_rivers(&lines, &bounds, &window, land, JOIN * cell);
+    let rivers = prepare_rivers(&line.rivers, &bounds, &window, land, JOIN * cell);
     let (chains, _) = river_chains(&rivers, &window, &vec![true; rivers.len()]);
-    if !chains.iter().any(|chain| chain.len() >= 2) {
+    if !mask.contains(&true) && !chains.iter().any(|chain| chain.len() >= 2) {
         return Some(BasinCut::default());
     };
     for &c in chains.iter().flatten() {
@@ -638,7 +599,7 @@ pub fn basin_until(
     {
         factor *= 2;
     }
-    let mut grid = basin.first_level(coarser(&window, factor), stop)?;
+    let (mut grid, streams) = basin.first_level(coarser(&window, factor), stop)?;
     grid.evolve(&basin, COARSE_STEPS, 1.0, FRONT, stop)?;
 
     let rough = ROUGH;
@@ -717,7 +678,7 @@ pub fn basin_until(
     grid.drain(spec.uplift);
     if spec.lakes > 0.0 {
         let routing = grid.route(&basin);
-        let length: f64 = rivers.iter().map(|r| r.line.length()).sum();
+        let length = streams + rivers.iter().map(|r| r.line.length()).sum::<f64>();
         let count = (spec.lakes * LAKES * length / density).round() as usize;
         grid.lakes(&routing, count, density, LAKE_WATER * min_water, seed);
     }
@@ -983,8 +944,14 @@ impl Basin<'_> {
     }
 
     /// The first level of the basin on `window`: the old ground with noise,
-    /// the rivers on their concave profiles, and the uplift.
-    fn first_level(&self, window: Window, stop: &(dyn Fn() -> bool + Sync)) -> Option<Level> {
+    /// the rivers on their concave profiles, and the uplift. The second value
+    /// is the length of the main streams of the network that reach no drawn
+    /// river, in radians.
+    fn first_level(
+        &self,
+        window: Window,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<(Level, f64)> {
         let spec = self.spec;
         let side = window.cells;
         let count = side * side;
@@ -994,9 +961,6 @@ impl Basin<'_> {
         let old: Vec<f64> = heights.levels.iter().map(|&l| f64::from(l)).collect();
         let (chains, ends) = river_chains(self.rivers, &window, &self.used);
         let (edge, side_edge) = area_edge(self.rings, &window, &old, self.sea);
-        let reach = self.radius / cell;
-        let (inside, outlets) = area_cells(&window, &edge, &chains, &old, self.sea, reach, None);
-        let places = river_places(self.rivers, &chains, &window, &inside, stop)?;
         let rain = if spec.rain.is_even() {
             vec![1.0; count]
         } else {
@@ -1004,6 +968,29 @@ impl Basin<'_> {
             erosion.set_rain(spec.rain);
             erosion.cell_rain().iter().map(|&r| f64::from(r)).collect()
         };
+        let area = AreaSide::new(&window, &edge, &chains, &old, self.sea);
+        let unit = window.solid_angle(side / 2 * side + side / 2);
+        let water = par::cells(count, |i| window.solid_angle(i) / unit * rain[i]);
+        let ground = Ground {
+            window: &window,
+            inside: &area.inside,
+            old: &old,
+            water: &water,
+            height: spec.height.max(1.0),
+            size: (BENDS * self.density).min(self.radius),
+            seed: self.seed ^ SALT_NETWORK,
+        };
+        let outlets = self.first_outlets(&ground, &area, &chains, &side_edge);
+        // The network of the streams grows from the rivers and the outlets.
+        let seeds: Vec<usize> = chains.iter().flatten().chain(&outlets).copied().collect();
+        let distance = river_distances(&window, &seeds, &area.inside, cell);
+        let network = ground.grow(&seeds, &distance);
+        let to_coast = river_distances(&window, &area.coast, &area.inside, cell);
+        let inside = area.reached(&window, &chains, &outlets);
+        if stop() {
+            return None;
+        }
+        let places = river_places(self.rivers, &chains, &window, &inside, stop)?;
         let mut level = Level {
             window,
             inside,
@@ -1050,11 +1037,18 @@ impl Basin<'_> {
                     .collect()
             })
             .collect();
-        // The relief of the old ground above the floors near each cell.
-        let floor_profiles: Vec<Vec<(f64, f64)>> = (0..level.chains.len())
-            .map(|k| level.profile_of(k, &|m, _| floors[k][m]))
+        // The relief of the old ground above the main streams near each cell.
+        let lowest = |i: usize| {
+            let near = window.neighbors(i);
+            let around = near.iter().filter(|&&j| j != NONE);
+            (around.fold(level.old[i], |m, &j| m.min(level.old[j as usize]))).max(self.sea)
+        };
+        let seed_floors: Vec<(usize, f64)> = (level.chains.iter().flatten().copied())
+            .zip(floors.iter().flatten().copied())
+            .chain(level.outlets.iter().map(|&o| (o, lowest(o))))
             .collect();
-        let floor_level = level.near_level(&floor_profiles, LOCAL * self.radius, span);
+        let (floor, streams) = network.floors(lowest, &seed_floors, &level.outlets);
+        let floor_level = blur(&floor, &level.inside, side, span);
         let smooth_old = blur(&level.old, &around(&level.inside, side, 8), side, 1);
         let old_rise: Vec<f64> = (0..count)
             .map(|i| (smooth_old[i] - floor_level[i]).max(0.0))
@@ -1068,33 +1062,10 @@ impl Basin<'_> {
         // Height setting or more. The uplift fades out at the side of the
         // area, at the coast, and in the mouth. With no uplift, the noise only
         // goes down.
-        // The uplift grows with the distance along the flow from the rivers'
-        // ends, the coast, and the low places of the side, to the full height
-        // at `UPLIFT_REACH` of the longest distance, so the mouths and the
-        // coast stay low and the headwaters stand highest.
-        for (chain, floor) in level.chains.iter().zip(&floors) {
-            for (&c, &f) in chain.iter().zip(floor) {
-                level.levels[c] = f;
-            }
-        }
-        let flow = level.route(self);
-        let mut along = vec![0.0; count];
-        for &i in &flow.order {
-            let i = i as usize;
-            let links = flow.links(i);
-            if let Some(link) = links.iter().max_by(|a, b| a.weight.total_cmp(&b.weight)) {
-                let below = if link.to == OUT {
-                    0.0
-                } else {
-                    along[link.to as usize]
-                };
-                along[i] = below + link.run;
-            }
-        }
-        for &o in &level.outlets {
-            along[o] = 0.0;
-        }
-        let longest = along.iter().copied().fold(1.0, f64::max);
+        // The uplift is the height of the network of the streams, so the
+        // mouths, the coast, and the large streams stay low, and the divides
+        // stand highest.
+        let network = network.heights();
         let wavelength = WAVELENGTH * self.density;
         let octaves = ((wavelength / (SMALLEST_BUMP * cell)).log2().floor() as u32 + 1).max(3);
         let height = spec.height.max(1.0);
@@ -1111,8 +1082,8 @@ impl Basin<'_> {
             if spec.uplift {
                 let fade = smoothstep(start.edge[i] / (UPLIFT_FADE * self.radius));
                 let low = 1.0 - smoothstep(local_relief[i] / height);
-                let reach = smoothstep(along[i] / (UPLIFT_REACH * longest));
-                spec.height * low * fade * reach * self.gap(dirs[i]) + noise
+                let lowland = smoothstep(to_coast[i] / (LOWLAND * self.radius));
+                spec.height * low * fade * lowland * network[i] * self.gap(dirs[i]) + noise
             } else {
                 -noise.abs()
             }
@@ -1178,7 +1149,7 @@ impl Basin<'_> {
         // its water (Leopold and Maddock 1953): near the river, the height
         // of the ground above it is less, by up to `VALLEY_DEPTH` at the
         // river.
-        {
+        if !level.chains.is_empty() {
             let profiles: Vec<Vec<(f64, f64)>> =
                 (0..level.chains.len()).map(|k| level.profile(k)).collect();
             let waters: Vec<Vec<(f64, f64)>> = (0..level.chains.len())
@@ -1213,7 +1184,64 @@ impl Basin<'_> {
             });
         }
 
-        Some(level)
+        Some((level, streams * cell))
+    }
+
+    /// The outlets of the first level. In a part of the area with a river,
+    /// an outlet is a low place of the side where the old ground falls out of
+    /// the area. In another part, the outlets are the exits of the network.
+    fn first_outlets(
+        &self,
+        ground: &Ground,
+        area: &AreaSide,
+        chains: &[Vec<usize>],
+        side_edge: &[f64],
+    ) -> Vec<usize> {
+        let (window, old) = (ground.window, ground.old);
+        let side = window.cells;
+        let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
+        let (part_of, parts) = area_parts(window, &area.inside);
+        let mut has_river = vec![false; parts];
+        for &c in chains.iter().flatten() {
+            has_river[part_of[c] as usize] = true;
+        }
+        let mut coast = vec![Vec::new(); parts];
+        for &i in &area.coast {
+            coast[part_of[i] as usize].push(i);
+        }
+        let mut rim = vec![Vec::new(); parts];
+        for &i in &area.rim {
+            rim[part_of[i] as usize].push(i);
+        }
+        // The lowest place out of the area next to a cell of the side.
+        let out = |i: usize| {
+            (window.neighbors(i).iter())
+                .filter(|&&j| j != NONE && !area.inside[j as usize])
+                .fold(f64::INFINITY, |m, &j| m.min(old[j as usize]))
+        };
+        let reach = self.radius / cell;
+        let mut outlets = area.coast.clone();
+        for p in 0..parts {
+            if has_river[p] {
+                let lowest = |&&c: &&usize| {
+                    rim[p].iter().all(|&d| {
+                        let far = (d % side).abs_diff(c % side).pow(2)
+                            + (d / side).abs_diff(c / side).pow(2);
+                        far as f64 > reach * reach || (old[c], c) <= (old[d], d)
+                    })
+                };
+                outlets.extend(rim[p].iter().filter(|&&c| out(c) < old[c]).filter(lowest));
+                continue;
+            }
+            let mut open = rim[p].clone();
+            open.retain(|&i| out(i) <= old[i]);
+            if open.is_empty() && coast[p].is_empty() {
+                let low = |&&a: &&usize, &&b: &&usize| old[a].total_cmp(&old[b]).then(a.cmp(&b));
+                open.extend(rim[p].iter().min_by(low));
+            }
+            outlets.extend(ground.exits(&open, &coast[p], side_edge, self.radius));
+        }
+        outlets
     }
 }
 
@@ -1259,75 +1287,70 @@ fn area_edge(rings: &[Vec<V3>], window: &Window, old: &[f64], sea: f64) -> (Vec<
     (edge, to_edge.iter().map(|&e| e * cell).collect())
 }
 
-/// The cells of the area and its outlets. The area is the cells inside the
-/// edge with all their texels and the rivers, and of those only the cells
-/// that the rivers and the outlets reach. Each cell next to the sea is an
-/// outlet. A cell at the side of the area where the old ground falls out of
-/// the area is an outlet if it is the lowest cell of the side within `reach`
-/// cells. The rest of the side is a wall. With `given` outlets of a coarser
-/// level and a distance in cells, each outlet is the lowest cell of the side
-/// within that distance of a given outlet.
-fn area_cells(
-    window: &Window,
-    edge: &[f64],
-    chains: &[Vec<usize>],
-    old: &[f64],
-    sea: f64,
-    reach: f64,
-    given: Option<(&[V3], f64)>,
-) -> (Vec<bool>, Vec<usize>) {
-    let side = window.cells;
-    let count = edge.len();
-    let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
-    let mut inside: Vec<bool> = edge.iter().map(|&e| e >= HALF_DIAGONAL * cell).collect();
-    let mut on_chain = vec![false; count];
-    for &c in chains.iter().flatten() {
-        inside[c] = true;
-        on_chain[c] = true;
-    }
-    let mut outlets = Vec::new();
-    let mut rim = Vec::new();
-    let mut falls = Vec::new();
-    // The cells of the sea and the cells next to it. The cells next to the
-    // sea are not inside, as their texels reach the sea.
-    let wet = |j: usize| {
-        old[j] < sea || (window.neighbors(j).iter()).any(|&k| k != NONE && old[k as usize] < sea)
-    };
-    for i in (0..count).filter(|&i| inside[i] && !on_chain[i]) {
-        let near = window.neighbors(i);
-        let out = |j: &&u32| **j == NONE || !inside[**j as usize];
-        if near
-            .iter()
-            .filter(out)
-            .any(|&j| j != NONE && wet(j as usize))
-        {
-            outlets.push(i);
-        } else if near.iter().any(|j| out(&j)) {
-            rim.push(i);
-            if near
-                .iter()
-                .filter(out)
-                .any(|&j| j != NONE && old[j as usize] < old[i])
-            {
-                falls.push(i);
+/// The cells of an area and its side.
+struct AreaSide {
+    /// The cells inside the edge with all their texels, and the rivers.
+    inside: Vec<bool>,
+    /// The cells next to the sea, with no cell of a river. Each is an outlet.
+    coast: Vec<usize>,
+    /// The other cells at the side, with no cell of a river. A cell that is
+    /// not an outlet is a wall.
+    rim: Vec<usize>,
+}
+
+impl AreaSide {
+    fn new(
+        window: &Window,
+        edge: &[f64],
+        chains: &[Vec<usize>],
+        old: &[f64],
+        sea: f64,
+    ) -> AreaSide {
+        let count = edge.len();
+        let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
+        let mut inside: Vec<bool> = edge.iter().map(|&e| e >= HALF_DIAGONAL * cell).collect();
+        let mut on_chain = vec![false; count];
+        for &c in chains.iter().flatten() {
+            inside[c] = true;
+            on_chain[c] = true;
+        }
+        let (mut coast, mut rim) = (Vec::new(), Vec::new());
+        // The cells of the sea and the cells next to it. The cells next to the
+        // sea are not inside, as their texels reach the sea.
+        let wet = |j: usize| {
+            old[j] < sea
+                || (window.neighbors(j).iter()).any(|&k| k != NONE && old[k as usize] < sea)
+        };
+        for i in (0..count).filter(|&i| inside[i] && !on_chain[i]) {
+            let near = window.neighbors(i);
+            let mut out = near.iter().filter(|&&j| j == NONE || !inside[j as usize]);
+            if out.clone().any(|&j| j != NONE && wet(j as usize)) {
+                coast.push(i);
+            } else if out.next().is_some() {
+                rim.push(i);
             }
         }
+        AreaSide { inside, coast, rim }
     }
-    let at = |i: usize| ((i % side) as f64, (i / side) as f64);
-    if let Some((dirs, distance)) = given {
-        let coast = outlets.clone();
+
+    /// The outlets of a finer level: the coast, and for each outlet of `dirs`
+    /// of the coarser level, the lowest cell of the side within `distance`
+    /// cells.
+    fn outlets_near(&self, window: &Window, old: &[f64], dirs: &[V3], distance: f64) -> Vec<usize> {
+        let side = window.cells;
+        let mut outlets = self.coast.clone();
         for &d in dirs {
             let Some((u, v)) = window.place(d) else {
                 continue;
             };
             let near = |&&c: &&usize| {
-                let (x, y) = at(c);
+                let (x, y) = ((c % side) as f64, (c / side) as f64);
                 (x + 0.5 - u).hypot(y + 0.5 - v) <= distance
             };
-            if coast.iter().any(|c| near(&c)) {
+            if self.coast.iter().any(|c| near(&c)) {
                 continue;
             }
-            let low = (rim.iter())
+            let low = (self.rim.iter())
                 .filter(near)
                 .min_by(|&&a, &&b| (old[a], a).partial_cmp(&(old[b], b)).unwrap());
             if let Some(&c) = low
@@ -1336,34 +1359,27 @@ fn area_cells(
                 outlets.push(c);
             }
         }
-        falls.clear();
+        outlets
     }
-    for &c in &falls {
-        let (x, y) = at(c);
-        let lowest = rim.iter().all(|&d| {
-            let (u, v) = at(d);
-            let far = (u - x).powi(2) + (v - y).powi(2) > reach * reach;
-            far || (old[c], c) <= (old[d], d)
-        });
-        if lowest {
-            outlets.push(c);
+
+    /// The cells inside that the rivers and the outlets reach.
+    fn reached(&self, window: &Window, chains: &[Vec<usize>], outlets: &[usize]) -> Vec<bool> {
+        let mut reached = vec![false; self.inside.len()];
+        let mut stack: Vec<usize> = chains.concat();
+        stack.extend(outlets);
+        for &c in &stack {
+            reached[c] = true;
         }
-    }
-    let mut reached = vec![false; count];
-    let mut stack: Vec<usize> = chains.concat();
-    stack.extend(&outlets);
-    for &c in &stack {
-        reached[c] = true;
-    }
-    while let Some(i) = stack.pop() {
-        for j in window.neighbors(i) {
-            if j != NONE && inside[j as usize] && !reached[j as usize] {
-                reached[j as usize] = true;
-                stack.push(j as usize);
+        while let Some(i) = stack.pop() {
+            for j in window.neighbors(i) {
+                if j != NONE && self.inside[j as usize] && !reached[j as usize] {
+                    reached[j as usize] = true;
+                    stack.push(j as usize);
+                }
             }
         }
+        reached
     }
-    (reached, outlets)
 }
 
 /// The cells within this number of cells of the area have a place on a
@@ -1396,7 +1412,7 @@ fn river_places(
     };
     let place = |i: usize| {
         if !near(i) {
-            return (f64::INFINITY, 0, 0.0);
+            return (PI, 0, 0.0);
         }
         let p = window.cell_dir(i % side, i / side);
         match river_of[i] {
@@ -1449,209 +1465,22 @@ fn basin_window(rings: &[Vec<V3>], radius: f64, n: usize) -> Window {
     }
 }
 
-/// The river of a part of the area with no drawn river, from its source to
-/// one cell past its outlet, or `None` if the part has no stream. `area`
-/// holds the cells of the part. The water flows on the old ground, smoothed
-/// a little, with noise of the size of the basin, so flat ground also has a
-/// stream. A flood from the cells next to the part gives the flow, and the
-/// outlet is the place where the most water leaves the part. Then the ground
-/// also falls toward the outlet and rises near the edge of the area, and the
-/// flow goes again, with all the water to the outlet. The river goes up from
-/// the outlet to the neighbor with the most water, while that water is
-/// `TRACE_SHARE` of the water of the outlet or more.
-fn trace_river(
-    map: &Heightmap,
-    line: &BasinLine,
-    window: &Window,
-    (old, edge): (&WindowHeights, &[f64]),
-    area: &[bool],
-) -> Option<StrokeLine> {
-    let spec = line.spec;
-    let side = window.cells;
-    let count = side * side;
-    let levels: Vec<f64> = old.levels.iter().map(|&l| f64::from(l)).collect();
-    // The cells of the area and the cells next to it. The flood and the
-    // blur take no other cell.
-    let near = par::cells(count, |i| {
-        area[i] || (window.neighbors(i).iter()).any(|&j| j != NONE && area[j as usize])
-    });
-    let smooth = blur(&levels, &around(area, side, 8), side, 1);
-    // The noise is a part of the relief of the old ground in the area, and
-    // not more than a part of the Height setting.
-    let mut heights: Vec<f64> = (0..count).filter(|&i| area[i]).map(|i| smooth[i]).collect();
-    if heights.is_empty() {
-        return None;
-    }
-    heights.sort_by(f64::total_cmp);
-    let relief = heights[heights.len() * 9 / 10] - heights[heights.len() / 10];
-    let noise = TRACE_NOISE * spec.height.min(relief.max(0.25 * spec.height)).max(1.0);
-    let seed = spec.seed ^ SALT_TRACE;
-    let mut surface: Vec<f64> = par::cells(count, |i| {
-        if !near[i] {
-            return smooth[i];
-        }
-        let p = window.cell_dir(i % side, i / side);
-        smooth[i] + noise * fractal(p, line.width, seed)
-    });
-    let rain = if spec.rain.is_even() {
-        vec![1.0; count]
-    } else {
-        let mut erosion = Erosion::window_alone(old);
-        erosion.set_rain(spec.rain);
-        erosion.cell_rain()
-    };
-    // The sea next to the area. If the area touches the sea, the river ends
-    // at the sea.
-    let sea = f64::from(map.elevation().sea_level());
-    let coast: Vec<usize> = (0..count)
-        .filter(|&i| near[i] && !area[i] && levels[i] < sea)
-        .collect();
-    // The receiver and the water of each cell of the area, and the water
-    // that each cell outside the area takes from it, from a flood from the
-    // cells next to the area.
-    let drain = |surface: &[f64], only: Option<usize>| {
-        let mut receiver = vec![NONE; count];
-        let mut queued = vec![false; count];
-        let mut filled = surface.to_vec();
-        let mut queue = FloodQueue::new();
-        let mut stack = Vec::new();
-        for i in (0..count).filter(|&i| near[i] && !area[i] && only.is_none_or(|o| o == i)) {
-            queued[i] = true;
-            queue.push(surface[i], i as u32);
-        }
-        while let Some((level, i)) = queue.pop() {
-            let i = i as usize;
-            if area[i] {
-                let mut best = (f64::MIN, NONE);
-                for (k, &j) in window.neighbors(i).iter().enumerate() {
-                    let ju = j as usize;
-                    if j == NONE || !queued[ju] || (area[ju] && receiver[ju] == NONE) {
-                        continue;
-                    }
-                    let run = if k < 4 { 1.0 } else { SQRT_2 };
-                    let slope = (level - filled[ju]) / run;
-                    let score = slope * (1.0 - SCATTER + 2.0 * SCATTER * window.scatter(i, k))
-                        + 1e-9 * window.scatter(i, k);
-                    if score > best.0 {
-                        best = (score, j);
-                    }
-                }
-                receiver[i] = best.1;
-                stack.push(i);
-            }
-            for &j in &window.neighbors(i) {
-                if j != NONE && area[j as usize] && !queued[j as usize] {
-                    let j = j as usize;
-                    queued[j] = true;
-                    filled[j] = surface[j].max(level);
-                    queue.push(filled[j], j as u32);
-                }
-            }
-        }
-        let mut water = vec![0.0; count];
-        for &i in &stack {
-            water[i] = window.solid_angle(i) * f64::from(rain[i]);
-        }
-        let mut exits = vec![0.0; count];
-        for &i in stack.iter().rev() {
-            match receiver[i] {
-                NONE => {}
-                r if area[r as usize] => water[r as usize] += water[i],
-                r => exits[r as usize] += water[i],
-            }
-        }
-        let outlet = if coast.is_empty() {
-            (0..count)
-                .filter(|&i| exits[i] > 0.0)
-                .max_by(|&a, &b| exits[a].total_cmp(&exits[b]))
-        } else {
-            coast.iter().copied().max_by(|&a, &b| {
-                (exits[a].total_cmp(&exits[b])).then(surface[b].total_cmp(&surface[a]))
-            })
-        };
-        (receiver, water, exits, outlet, filled)
-    };
-    let (_, _, _, outlet, _) = drain(&surface, None);
-    let outlet = outlet?;
-    // The hollows fill toward the outlet. Then the ground falls toward the
-    // outlet, so the river crosses the area, and new noise gives the river
-    // its bends across the filled hollows.
-    let (_, _, _, _, filled) = drain(&surface, Some(outlet));
-    let mut reach = area.to_vec();
-    reach[outlet] = true;
-    let to_outlet = river_distances(window, &[outlet], &reach, 1.0);
-    let farthest = (0..count)
-        .filter(|&i| area[i] && to_outlet[i].is_finite())
-        .map(|i| to_outlet[i])
-        .fold(1.0, f64::max);
-    // The ground also rises near the edge of the area away from the outlet,
-    // so the river keeps off the edge.
-    let band = TRACE_BAND * line.width / (FRAC_PI_2 * window.cell as f64 / window.face_size as f64);
-    for i in (0..count).filter(|&i| area[i] && to_outlet[i].is_finite()) {
-        let rim = (1.0 - smoothstep(edge[i] / band)) * smoothstep(to_outlet[i] / band);
-        let p = window.cell_dir(i % side, i / side);
-        let bends = fractal(p, 0.5 * line.width, seed.wrapping_add(1));
-        surface[i] = filled[i] + noise * (TRACE_SLOPE * to_outlet[i] / farthest + rim + bends);
-    }
-    let (receiver, water, exits, outlet, _) = drain(&surface, Some(outlet));
-    let outlet = outlet?;
-    let largest = |of: usize| {
-        (window.neighbors(of).iter())
-            .filter(|&&j| j != NONE && area[j as usize] && receiver[j as usize] == of as u32)
-            .map(|&j| j as usize)
-            .max_by(|&a, &b| water[a].total_cmp(&water[b]))
-    };
-    let mut path = vec![outlet];
-    while let Some(up) = largest(*path.last().expect("the path has cells")) {
-        if water[up] < TRACE_SHARE * exits[outlet] {
-            break;
-        }
-        path.push(up);
-    }
-    if path.len() < 3 {
-        return None;
-    }
-    path.reverse();
-    // The cells of the path, smoothed by a moving mean, and one cell more
-    // past the outlet.
-    let dirs: Vec<V3> = (path.iter())
-        .map(|&i| window.cell_dir(i % side, i / side))
-        .collect();
-    let last = dirs.len() - 1;
-    let mut points: Vec<V3> = (0..=last)
-        .map(|k| {
-            let reach = TRACE_SMOOTH.min(k).min(last - k);
-            normalize((k - reach..=k + reach).fold([0.0; 3], |sum, m| add(sum, dirs[m])))
-        })
-        .collect();
-    points.push(normalize(add(
-        dirs[last],
-        add(dirs[last], scale(dirs[last - 1], -1.0)),
-    )));
-    let mut river = StrokeLine::new(line.width.max(1e-9), line.face_size);
-    for p in points {
-        river.push(p, 1.0);
-    }
-    (river.len() >= 2).then_some(river)
-}
-
 /// The connected parts of the cells of `mask`, with the eight neighbors of
 /// each cell: the part of each cell, or `NONE` off the mask, and the number
-/// of cells of each part.
-fn area_parts(window: &Window, mask: &[bool]) -> (Vec<u32>, Vec<usize>) {
+/// of parts.
+fn area_parts(window: &Window, mask: &[bool]) -> (Vec<u32>, usize) {
     let mut part_of = vec![NONE; mask.len()];
-    let mut sizes = Vec::new();
+    let mut parts = 0;
     let mut stack = Vec::new();
     for start in 0..mask.len() {
         if !mask[start] || part_of[start] != NONE {
             continue;
         }
-        let part = sizes.len() as u32;
-        let mut size = 0;
+        let part = parts as u32;
+        parts += 1;
         part_of[start] = part;
         stack.push(start);
         while let Some(i) = stack.pop() {
-            size += 1;
             for j in window.neighbors(i) {
                 if j != NONE && mask[j as usize] && part_of[j as usize] == NONE {
                     part_of[j as usize] = part;
@@ -1659,9 +1488,8 @@ fn area_parts(window: &Window, mask: &[bool]) -> (Vec<u32>, Vec<usize>) {
                 }
             }
         }
-        sizes.push(size);
     }
-    (part_of, sizes)
+    (part_of, parts)
 }
 
 /// The cells of a river, from its source to its end. Two cells
@@ -1838,9 +1666,10 @@ fn river_chains(rivers: &[River], window: &Window, used: &[bool]) -> (Vec<Vec<us
 }
 
 /// The distance from a direction to the nearest river with cells, the
-/// river, and the distance along it, in radians.
+/// river, and the distance along it, in radians. With no river, the distance
+/// is π.
 fn nearest_river(rivers: &[River], chains: &[Vec<usize>], p: V3) -> (f64, usize, f64) {
-    let mut best = (f64::INFINITY, 0, 0.0);
+    let mut best = (PI, 0, 0.0);
     for (k, river) in rivers.iter().enumerate() {
         if chains[k].is_empty() {
             continue;
@@ -2012,14 +1841,13 @@ impl Level {
                 .iter()
                 .map(|&l| f64::from(l))
                 .collect();
-            let reach = basin.radius / cell;
             // The outlets stay at the places of the outlets of this level.
             let coarse_outlets: Vec<V3> = (self.outlets.iter())
                 .map(|&o| self.window.cell_dir(o % coarse, o / coarse))
                 .collect();
-            let given = (&coarse_outlets[..], ratio + 1.0);
-            let (inside, outlets) =
-                area_cells(&window, &edge, &chains, &old, basin.sea, reach, Some(given));
+            let area = AreaSide::new(&window, &edge, &chains, &old, basin.sea);
+            let outlets = area.outlets_near(&window, &old, &coarse_outlets, ratio + 1.0);
+            let inside = area.reached(&window, &chains, &outlets);
             // The rough ground is a part of the relief near each cell, so it seeds
             // gullies at the scale of the cells.
             let base: Vec<f64> = (0..side * side).map(|i| old[i] + change[i]).collect();
@@ -2451,24 +2279,6 @@ impl Level {
             .collect()
     }
 
-    /// The level of the nearest river near each cell, from a profile of each
-    /// river. The profile is a mean over `width` along the river, and the
-    /// field is a mean over `span` cells across it, so the level does not
-    /// jump past a source or between two rivers.
-    fn near_level(&self, profiles: &[Vec<(f64, f64)>], width: f64, span: usize) -> Vec<f64> {
-        let smooth: Vec<Vec<(f64, f64)>> =
-            profiles.iter().map(|p| smooth_profile(p, width)).collect();
-        let raw: Vec<f64> = par::cells(self.levels.len(), |i| {
-            let k = self.near[i];
-            if smooth[k].is_empty() {
-                self.old[i]
-            } else {
-                profile_at(&smooth[k], self.along[i])
-            }
-        });
-        blur(&raw, &self.inside, self.window.cells, span)
-    }
-
     /// Flattens the floors of the valleys of the low, gentle streams with
     /// `min_water` water or more. The stream with the most water has a floor
     /// of `width` cells, and a floor narrows with the square root of the
@@ -2584,7 +2394,8 @@ impl Level {
     /// Puts up to `count` lakes on the streams with `min_water` water or
     /// more. A lake stands behind a dam across its stream. The dam raises the
     /// ground near a place on the stream to a level above the stream, so the
-    /// valley above the dam holds water.
+    /// valley above the dam holds water. The dam is not above the ground on
+    /// the two sides of the stream, and a place with low sides gets no dam.
     fn lakes(&mut self, routing: &Routing, count: usize, density: f64, min_water: f64, seed: u32) {
         if count == 0 {
             return;
@@ -2602,22 +2413,42 @@ impl Level {
             .filter(|&i| self.distance[i] > LAKE_GAP * density && self.edge[i] > LAKE_GAP * density)
             .collect();
         places.sort_by(|&a, &b| random(a, 1).total_cmp(&random(b, 1)));
-        let mut dams: Vec<usize> = Vec::new();
+        let reach = (dam / cell).ceil() as i64 + 1;
+        // The highest ground on both sides of a place: for each line through
+        // it, the lower of the highest cells of the two sides within the dam.
+        let walls = |i: usize| {
+            let (x, y) = ((i % side) as i64, (i / side) as i64);
+            let highest = |dx: i64, dy: i64| {
+                (1..reach)
+                    .map(|k| (x + k * dx, y + k * dy))
+                    .take_while(|&(u, v)| u.min(v) >= 0 && u.max(v) < side as i64)
+                    .map(|(u, v)| v as usize * side + u as usize)
+                    .take_while(|&j| self.inside[j] && angle(dir(i), dir(j)) < dam)
+                    .fold(f64::MIN, |m, j| m.max(self.levels[j]))
+            };
+            [(1, 0), (0, 1), (1, 1), (1, -1)]
+                .map(|(dx, dy)| highest(dx, dy).min(highest(-dx, -dy)))
+                .into_iter()
+                .fold(f64::MIN, f64::max)
+        };
+        let mut dams: Vec<(usize, f64)> = Vec::new();
         for &i in &places {
             if dams.len() == count {
                 break;
             }
             if dams
                 .iter()
-                .any(|&j| angle(dir(i), dir(j)) < LAKE_SPACING * density)
+                .any(|&(j, _)| angle(dir(i), dir(j)) < LAKE_SPACING * density)
             {
                 continue;
             }
-            dams.push(i);
+            let height = LAKE_DEPTH * self.relief[i] * (0.5 + random(i, 2));
+            let wall = walls(i) - self.levels[i];
+            if wall >= LAKE_WALL * height {
+                dams.push((i, self.levels[i] + height.min(wall)));
+            }
         }
-        let reach = (dam / cell).ceil() as i64 + 1;
-        for &d in &dams {
-            let crest = self.levels[d] + LAKE_DEPTH * self.relief[d] * (0.5 + random(d, 2));
+        for &(d, crest) in &dams {
             let (x, y) = ((d % side) as i64, (d / side) as i64);
             for v in (y - reach).max(0)..=(y + reach).min(side as i64 - 1) {
                 for u in (x - reach).max(0)..=(x + reach).min(side as i64 - 1) {
@@ -2634,21 +2465,6 @@ impl Level {
             }
         }
     }
-}
-
-/// A profile of a river with each level the mean of the levels within
-/// `width` along the line. Past the ends, the level is the level at the end.
-fn smooth_profile(profile: &[(f64, f64)], width: f64) -> Vec<(f64, f64)> {
-    const SAMPLES: usize = 16;
-    profile
-        .iter()
-        .map(|&(u, _)| {
-            let sum: f64 = (0..=SAMPLES)
-                .map(|k| profile_at(profile, u + width * (2.0 * k as f64 / SAMPLES as f64 - 1.0)))
-                .sum();
-            (u, sum / (SAMPLES + 1) as f64)
-        })
-        .collect()
 }
 
 /// The level of a profile of a river at a distance along its line.
@@ -3451,6 +3267,64 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_with_no_valley_gets_no_dam() {
+        // A plain that falls gently to the east.
+        let side = 64;
+        let make = |valley: bool| {
+            let window = Window {
+                face: 0,
+                x0: 0,
+                y0: 0,
+                cell: 1,
+                cells: side,
+                face_size: 4096,
+            };
+            let count = side * side;
+            let levels: Vec<f64> = (0..count)
+                .map(|i| {
+                    let (x, y) = (i % side, i / side);
+                    let sides = if valley { 100.0 } else { 0.0 };
+                    1000.0 - x as f64 + sides * y.abs_diff(32) as f64
+                })
+                .collect();
+            Level {
+                window,
+                inside: vec![true; count],
+                chains: Vec::new(),
+                ends: Vec::new(),
+                outlets: (0..side).map(|y| y * side + side - 1).collect(),
+                near: vec![0; count],
+                distance: vec![PI; count],
+                along: vec![0.0; count],
+                edge: vec![1.0; count],
+                side_edge: vec![1.0; count],
+                rain: vec![1.0; count],
+                old: levels.clone(),
+                levels,
+                relief: vec![1000.0; count],
+                gully: 0.0,
+                lifts: Vec::new(),
+                frozen: Vec::new(),
+                bed: vec![0.0; count],
+                sea: 0.0,
+                seed: 7,
+                branching: 0.0,
+                noise: Vec::new(),
+                first: None,
+            }
+        };
+        let dams = |valley: bool| {
+            let mut level = make(valley);
+            let before = level.levels.clone();
+            let routing = level.route_with(20.0);
+            level.lakes(&routing, 4, 20.0 * FRAC_PI_2 / 4096.0, 20.0, 7);
+            level.levels != before
+        };
+        assert!(dams(true));
+        assert!(!dams(false));
+    }
+
+    #[test]
     fn each_cell_next_to_the_sea_is_an_outlet() {
         // Land rises from a straight coast. The cells next to the sea are not
         // inside, so the outlets are the inside cells next to them.
@@ -3485,7 +3359,11 @@ mod tests {
                 (border * cell).min(to_sea[i] - 0.5 * cell)
             })
             .collect();
-        let (inside, outlets) = area_cells(&window, &edge, &[], &old, sea, 4.0, None);
+        let AreaSide {
+            inside,
+            coast: outlets,
+            ..
+        } = AreaSide::new(&window, &edge, &[], &old, sea);
         let wet = |j: usize| {
             old[j] < sea
                 || (window.neighbors(j).iter()).any(|&k| k != NONE && old[k as usize] < sea)
@@ -3525,46 +3403,71 @@ mod tests {
         }
     }
 
-    /// The points of each river of a basin.
-    fn river_points(cut: &BasinCut) -> Vec<Vec<V3>> {
-        let net = cut.net.as_ref().unwrap();
-        net.rivers.iter().map(|r| r.points().collect()).collect()
-    }
-
-    #[test]
-    fn an_outline_with_no_river_makes_a_basin() {
-        for seed in [7, 20] {
-            let line = BasinLine::new(spec(2.0, seed), &[outline_of(-20.0, 20.0, 2.0)], N);
-            assert!(!line.has_river());
-            let cut = basin(&ground(), &line);
-            assert!(!cut.rects.is_empty());
-            let net = cut.net.unwrap();
-            assert_eq!(net.rivers.len(), 1);
-            let outlet = *net.chains[0].last().unwrap();
-            // Each cell of the area drains to the outlet.
-            for i in (0..net.inside.len()).filter(|&i| net.inside[i]) {
+    /// The outlet that each cell of the area drains to.
+    fn drains_to(net: &BasinNet) -> Vec<usize> {
+        (0..net.inside.len())
+            .filter(|&i| net.inside[i])
+            .map(|i| {
                 let mut at = i;
                 while net.receiver[at] != OUT {
                     let to = net.receiver[at] as usize;
                     assert!(net.inside[to], "cell {at} drains out of the basin");
                     at = to;
                 }
-                assert_eq!(at, outlet, "seed {seed}, cell {i}");
+                at
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_outline_with_no_river_makes_a_network_with_no_fixed_river() {
+        for seed in [7, 20] {
+            let line = BasinLine::new(spec(2.0, seed), &[outline_of(-20.0, 20.0, 2.0)], N);
+            assert!(!line.has_river());
+            let cut = basin(&ground(), &line);
+            assert!(!cut.rects.is_empty());
+            let net = cut.net.unwrap();
+            assert!(net.rivers.is_empty());
+            assert!(net.chains.is_empty());
+            // The area is long, so the streams leave it at more than one
+            // outlet.
+            assert!(net.outlets.len() > 1, "seed {seed}");
+            for outlet in drains_to(&net) {
+                assert!(net.outlets.contains(&outlet), "seed {seed}");
             }
         }
     }
 
     #[test]
-    fn the_traced_river_is_the_same_for_equal_input() {
+    fn the_network_is_the_same_for_equal_input() {
         let line = BasinLine::new(spec(2.0, 7), &[outline_of(-20.0, 20.0, 2.0)], N);
         let map = mountains_of(N);
         let a = basin(&map, &line);
         let b = basin(&map.snapshot(), &line.clone());
         assert!(a.rects == b.rects);
-        assert_eq!(river_points(&a), river_points(&b));
-        // Another seed gives another river on flat ground.
+        // Another seed gives another network on flat ground.
         let flat = |seed| basin(&ground(), &line.with_spec(spec(2.0, seed)));
-        assert_ne!(river_points(&flat(7)), river_points(&flat(8)));
+        assert!(flat(7).rects != flat(8).rects);
+    }
+
+    #[test]
+    fn branching_and_deposition_change_an_area_with_no_river() {
+        let ring = outline_of(-20.0, 20.0, 2.0);
+        let make = |deposition: f64, branching: f64| {
+            let spec = BasinSpec {
+                deposition,
+                branching,
+                ..spec(2.0, 7)
+            };
+            basin(
+                &hills(),
+                &BasinLine::new(spec, std::slice::from_ref(&ring), N),
+            )
+            .rects
+        };
+        let plain = make(0.0, 0.0);
+        assert!(make(0.8, 0.0) != plain);
+        assert!(make(0.0, 0.8) != plain);
     }
 
     #[test]
@@ -3723,7 +3626,7 @@ mod tests {
     }
 
     #[test]
-    fn a_traced_river_ends_at_the_sea_for_each_seed() {
+    fn the_coast_takes_water_for_each_seed() {
         let map = coast();
         // An outline across the coast, with no drawn river.
         let ring: Vec<V3> = (0..120)
@@ -3736,11 +3639,13 @@ mod tests {
             let line = BasinLine::new(spec(4.0, seed), std::slice::from_ref(&ring), N);
             let net = basin(&map, &line).net.unwrap();
             let side = net.window.cells;
-            let &outlet = net.chains[0].last().unwrap();
-            let (lon, _) = dir_to_lonlat(net.window.cell_dir(outlet % side, outlet / side));
+            let at_coast = |o: usize| {
+                let (lon, _) = dir_to_lonlat(net.window.cell_dir(o % side, o / side));
+                (lon - 12.0).abs() < 1.0
+            };
             assert!(
-                (lon - 12.0).abs() < 1.0,
-                "seed {seed}: the outlet is at {lon}"
+                drains_to(&net).into_iter().any(at_coast),
+                "seed {seed}: no water reaches the sea"
             );
         }
     }
@@ -3922,10 +3827,10 @@ mod tests {
             hashes.push(texel_hash(&basin(&map, &line)));
         }
         let want = [
-            0x6880_cec7_5004_1603,
-            0xe18e_5214_587f_7679,
+            0xe842_b487_0d3a_4046,
+            0x03f4_9684_cf15_3ab0,
             0x1dfe_22fb_5f79_5312,
-            0x03d9_13e9_76a4_f8be,
+            0x2d12_1a95_ab17_09bc,
         ];
         assert_eq!(hashes, want);
     }
@@ -4253,22 +4158,21 @@ mod tests {
 
     #[test]
     fn a_line_of_one_point_is_not_a_river() {
-        // A line of one point is not a river, so the area gets its traced
-        // main river.
+        // A line of one point is not a river, so the area is as with no
+        // river.
         let area = BasinLine::new(spec(2.0, 7), &[outline_of(-20.0, 20.0, 0.0)], N);
-        let traced = basin(&ground(), &area);
-        assert_eq!(traced.net.as_ref().unwrap().chains.len(), 1);
+        let plain = basin(&ground(), &area);
+        assert!(plain.net.as_ref().unwrap().chains.is_empty());
         let mut line = area.clone();
         line.push(lonlat_to_dir(0.0, 0.0));
-        assert!(basin(&ground(), &line).rects == traced.rects);
+        assert!(basin(&ground(), &line).rects == plain.rects);
         // A river outside the area is not used either, and an area of no
         // width makes no basin.
         let mut line = area.clone();
         line.push(lonlat_to_dir(30.0, 0.0));
         line.push(lonlat_to_dir(40.0, 0.0));
         let cut = basin(&ground(), &line);
-        assert!(cut.rects == traced.rects);
-        assert_eq!(river_points(&cut), river_points(&traced));
+        assert!(cut.rects == plain.rects);
         let flat = [
             lonlat_to_dir(0.0, 0.0),
             lonlat_to_dir(10.0, 0.0),
@@ -4340,7 +4244,10 @@ mod tests {
             let k = outlets.iter().position(|&o| o == at);
             cells[k.unwrap_or_else(|| panic!("cell {i} drains to {at}"))] += 1;
         }
-        assert!(cells[1] * 10 > cells[0], "{cells:?}");
+        // Each river drains ground beside its own cells.
+        for (k, &drained) in cells.iter().enumerate() {
+            assert!(drained > net.chains[k].len(), "{cells:?}");
+        }
     }
 
     /// A tributary from the north that ends on the main river.
@@ -4507,33 +4414,40 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn each_part_with_no_river_gets_a_main_river() {
-        let rings = [square(-15.0, 0.0, 7.0, true), square(15.0, 0.0, 7.0, false)];
-        let line = BasinLine::new(spec(2.0, 7), &rings, N);
-        let cut = basin(&ground(), &line);
-        let lons = chain_lons(cut.net.as_ref().unwrap());
-        assert_eq!(lons.len(), 2);
-        let west = |chain: &Vec<f64>| chain.iter().all(|&lon| lon < 0.0);
-        let east = |chain: &Vec<f64>| chain.iter().all(|&lon| lon > 0.0);
-        assert!(lons.iter().all(|chain| chain.len() >= 2));
-        assert_eq!(lons.iter().filter(|chain| west(chain)).count(), 1);
-        assert_eq!(lons.iter().filter(|chain| east(chain)).count(), 1);
+    /// The longitude of each outlet of a basin.
+    fn outlet_lons(net: &BasinNet) -> Vec<f64> {
+        let side = net.window.cells;
+        (net.outlets.iter())
+            .map(|&c| dir_to_lonlat(net.window.cell_dir(c % side, c / side)).0)
+            .collect()
     }
 
     #[test]
-    fn a_part_with_a_drawn_river_gets_no_traced_river() {
+    fn each_part_with_no_river_gets_a_network() {
+        let rings = [square(-15.0, 0.0, 7.0, true), square(15.0, 0.0, 7.0, false)];
+        let line = BasinLine::new(spec(2.0, 7), &rings, N);
+        let cut = basin(&ground(), &line);
+        let lons = outlet_lons(cut.net.as_ref().unwrap());
+        assert!(lons.iter().any(|&lon| lon < 0.0));
+        assert!(lons.iter().any(|&lon| lon > 0.0));
+    }
+
+    #[test]
+    fn a_drawn_river_takes_all_the_water_of_its_part_on_flat_ground() {
         let rings = [square(-15.0, 0.0, 7.0, true), square(15.0, 0.0, 7.0, true)];
         let mut line = BasinLine::new(spec(2.0, 7), &rings, N);
         for k in 0..=20 {
             line.push(lonlat_to_dir(-20.0 + 13.0 * f64::from(k) / 20.0, 0.0));
         }
         let cut = basin(&ground(), &line);
-        let lons = chain_lons(cut.net.as_ref().unwrap());
-        // The drawn river is first, and the traced river of the other part
-        // is after it.
-        assert_eq!(lons.len(), 2);
+        let net = cut.net.as_ref().unwrap();
+        // The drawn river is the only river, and the other part has its own
+        // outlets.
+        let lons = chain_lons(net);
+        assert_eq!(lons.len(), 1);
         assert!(lons[0].iter().all(|&lon| lon < 0.0));
-        assert!(lons[1].iter().all(|&lon| lon > 0.0));
+        let outlets = outlet_lons(net);
+        assert!(!outlets.is_empty());
+        assert!(outlets.iter().all(|&lon| lon > 0.0));
     }
 }
