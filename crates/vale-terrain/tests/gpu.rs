@@ -55,6 +55,7 @@ fn gpu() -> &'static Gpu {
         if let Some(backends) = wgpu::Backends::from_env() {
             descriptor.backends = backends;
         }
+        descriptor.backend_options = descriptor.backend_options.with_env();
         let instance = wgpu::Instance::new(descriptor);
         let request = |force_fallback_adapter| {
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -6137,10 +6138,18 @@ fn probe_1075() {
     ] {
         for mode in MODES {
             let mut cpu = start.snapshot();
+            eprintln!("STAGE {name} {mode:?}: make the pipeline");
             let map = gpu.copy_of(&cpu);
+            eprintln!("STAGE read");
             let before = gpu.read_all(&map);
+            eprintln!("STAGE stamp");
             let s = stamp(lonlat_to_dir(1.3, 0.7), 0.1, 0.5, mode);
             gpu.stamp(&map, &mut cpu, &[s]);
+            eprintln!("STAGE wait");
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+            eprintln!("STAGE read again");
             let after = gpu.read_all(&map);
             let pairs = || before.iter().flatten().zip(after.iter().flatten());
             let changed = pairs().filter(|(a, b)| a != b).count();

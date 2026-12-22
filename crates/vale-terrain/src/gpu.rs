@@ -735,9 +735,16 @@ impl StampPipeline {
             ],
         });
         let tiles_layout = tiles_layout(device);
+        // Probe of #1075: takes modes out of the shader.
+        let mut source = format!("{TILES_WGSL}\n{STAMP_WGSL}");
+        if let Ok(off) = std::env::var("VALE_PROBE_OFF") {
+            for mode in off.split(',') {
+                source = source.replace(&format!("if group.mode == {mode} {{"), "if false {");
+            }
+        }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("stamp"),
-            source: wgpu::ShaderSource::Wgsl(format!("{TILES_WGSL}\n{STAMP_WGSL}").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("stamp"),

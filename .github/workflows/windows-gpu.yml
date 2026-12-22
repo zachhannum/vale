@@ -42,13 +42,14 @@ jobs:
         run: cargo test -p vale-terrain --features gpu --test gpu -- --ignored read_rect --test-threads=1 --nocapture
 
   brushes:
-    name: Paint with the brushes on DX12 (${{ matrix.warp }} WARP)
+    name: Paint with the brushes on DX12 (${{ matrix.warp }} WARP, ${{ matrix.compiler }})
     runs-on: windows-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         warp: [system, new]
+        compiler: [staticdxc, fxc]
     steps:
       - uses: actions/checkout@v4
 
@@ -67,6 +68,7 @@ jobs:
         shell: bash
         env:
           WGPU_BACKEND: dx12
+          WGPU_DX12_COMPILER: ${{ matrix.compiler }}
           RUST_BACKTRACE: "1"
         run: |
           cargo test -p vale-terrain --features gpu --test gpu --no-run --message-format=json > build.json
@@ -77,7 +79,7 @@ jobs:
             version=$(curl -s https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/index.json | jq -r '[.versions[] | select(test("-") | not)] | last')
             echo "WARP $version"
             curl -sL -o warp.zip "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$version/microsoft.direct3d.warp.$version.nupkg"
-            unzip -q -o warp.zip -d warp
+            mkdir warp && /c/Windows/System32/tar.exe -xf warp.zip -C warp
             cp warp/build/native/bin/x64/d3d10warp.dll "$(dirname "$exe")/"
           fi
           cd crates/vale-terrain
@@ -93,5 +95,13 @@ jobs:
             timeout 600 "$exe" --ignored --exact --nocapture "$t" 2>&1 || code=$?
             echo "=== $t exit $code"
             [ $code = 0 ] || failed=1
+          done
+          line=OCEAN_RIDGE,ABYSSAL,SCARP,HOTSPOT,TRENCH,RANGE
+          rest=ERODE,SEAMOUNTS,PLATEAU,MARGIN
+          for off in $line $rest TRENCH "$line,$rest" "$line,$rest,WEATHER,WARP,PUSH"; do
+            echo "=== probe without $off"
+            code=0
+            VALE_PROBE_OFF=$off timeout 600 "$exe" --ignored --exact --nocapture probe_1075 2>&1 || code=$?
+            echo "=== probe without $off exit $code"
           done
           exit $failed
