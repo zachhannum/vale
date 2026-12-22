@@ -4,7 +4,7 @@ This is a copy of `winit` 0.30.13 from crates.io, with a small change. The root 
 
 The change gives the iOS backend a scene delegate, as Apple recommends for iPhone Duo. A window takes its screen, its size, and its scale from its window scene. The Return key of the keyboard is the Enter key.
 
-In the Android backend, only a stylus has a force.
+In the Android backend, only a stylus has a force. An app gets no event of its window before the first surface.
 
 ## The change
 
@@ -30,3 +30,4 @@ To upgrade winit, apply these changes to the new version:
 7. In `view.rs`, `handle_insert_text` sends a line break of `insertText:` as the Enter key: `NamedKey::Enter`, `KeyCode::Enter`, and the text `"\r"`. A single-line field of egui then loses the focus on Return, as on the other platforms.
 8. Add the file `src/android_input.rs`, and declare it in `src/lib.rs` as a hidden public module of all platforms. It has the rules for the input of Android, so a test on a computer can run them.
 9. In `src/platform_impl/android/mod.rs`, a touch has a force only if its tool is a stylus or an eraser. `android_input::touch_force` has the rule.
+10. In `src/platform_impl/android/mod.rs`, `single_iteration` drops each window event that comes before the first `Resumed`. `android_input::WindowGate` has the rule.

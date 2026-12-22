@@ -33,3 +33,22 @@ fn a_stylus_has_its_pressure_and_a_finger_has_no_force() {
     assert_eq!(touch_force(true, 0.5), Some(Force::Normalized(0.5)));
     assert_eq!(touch_force(false, 0.5), None);
 }
+
+/// Android can change the configuration before it gives the first surface.
+#[test]
+fn an_event_of_the_window_does_not_reach_the_app_before_the_window() {
+    use winit::android_input::WindowGate;
+    use winit::event::{Event, StartCause, WindowEvent};
+    let focused = Event::<()>::WindowEvent {
+        window_id: winit::window::WindowId::dummy(),
+        event: WindowEvent::Focused(true),
+    };
+    let mut gate = WindowGate::default();
+    assert!(gate.lets_through(&Event::<()>::NewEvents(StartCause::Init)));
+    assert!(!gate.lets_through(&focused));
+    assert!(gate.lets_through(&Event::<()>::Resumed));
+    assert!(gate.lets_through(&focused));
+    // The window stays open for the app while it has no surface.
+    assert!(gate.lets_through(&Event::<()>::Suspended));
+    assert!(gate.lets_through(&focused));
+}
