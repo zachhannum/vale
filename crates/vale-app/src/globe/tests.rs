@@ -426,3 +426,45 @@ fn a_seamounts_stroke_has_one_step_at_a_time_and_one_step_after_the_pen_up() {
         assert!(!sea.waiting() && sea.plans.is_empty());
     }
 }
+
+/// The directions of a circle around a place, in degrees.
+fn circle(lon: f64, lat: f64, radius: f64) -> Vec<V3> {
+    (0..72)
+        .map(|k| (f64::from(k) * 5.0).to_radians().sin_cos())
+        .map(|(s, c)| lonlat_to_dir(lon + radius * c, lat + radius * s))
+        .collect()
+}
+
+#[test]
+fn a_ring_of_a_preview_breaks_at_the_edge_of_the_globe_and_of_the_flat_map() {
+    let mut globe = Globe {
+        rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(600.0)),
+        view: view::GlobeView::centered(0.0, 0.0),
+        ..Globe::default()
+    };
+    let whole = globe.ring_lines(&circle(0.0, 0.0, 10.0));
+    assert_eq!(whole.len(), 1);
+    assert_eq!(whole[0].first(), whole[0].last());
+    assert!(globe.ring_lines(&circle(180.0, 0.0, 10.0)).is_empty());
+
+    // The two ends of the part are on the edge of the globe, and no line
+    // joins them. The ring starts in view and out of view.
+    let radius = globe.radius() as f32;
+    let center = globe.rect.center();
+    for lon in [88.0, -88.0] {
+        let parts = globe.ring_lines(&circle(lon, 0.0, 10.0));
+        assert_eq!(parts.len(), 1, "{lon}");
+        let (first, last) = (parts[0][0], parts[0][parts[0].len() - 1]);
+        for end in [first, last] {
+            assert!((end.distance(center) - radius).abs() < 0.1, "{lon}");
+        }
+        assert!(first.distance(last) > 0.2 * radius, "{lon}");
+    }
+
+    globe.world_view = WorldView::Flat;
+    let parts = globe.ring_lines(&circle(180.0, 0.0, 10.0));
+    assert!(parts.len() > 1);
+    for pair in parts.iter().flat_map(|p| p.windows(2)) {
+        assert!(pair[0].distance(pair[1]) < 0.1 * radius);
+    }
+}
