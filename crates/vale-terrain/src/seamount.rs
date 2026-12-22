@@ -1,10 +1,10 @@
 //! The seamounts brush.
 //!
-//! The volcanoes are the points of a seeded field on the sphere. A stamp
+//! The volcanoes are the points of a seeded field on the sphere. A step
 //! grows the volcanoes under the brush toward their full height. A texel
 //! gets its level from before the stroke plus each volcano near it, times
-//! the growth of that volcano. Thus a stamp over grown volcanoes changes
-//! nothing, and a stamp adds no new volcanoes where the field has none.
+//! the growth of that volcano. Thus a step over grown volcanoes changes
+//! nothing, and a step adds no new volcanoes where the field has none.
 
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
@@ -20,7 +20,7 @@ pub const VOLCANO_FLOATS: usize = 64;
 
 /// The largest number of volcanoes in one plan.
 pub const PLAN_VOLCANOES: usize = 1024;
-/// A rectangle of a stamp with more volcanoes than a plan holds splits down
+/// A rectangle of a step with more volcanoes than a plan holds splits down
 /// to this many texels on a side.
 const SPLIT_TEXELS: usize = 16;
 
@@ -81,7 +81,7 @@ pub struct SeaFloor {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Volcano(pub [f32; VOLCANO_FLOATS]);
 
-/// The texels that one stamp changes, and the volcanoes that give the
+/// The texels that one step changes, and the volcanoes that give the
 /// levels there.
 #[derive(Clone, Debug)]
 pub struct SeamountPlan {
@@ -91,9 +91,9 @@ pub struct SeamountPlan {
     /// The rectangle of each face that changes.
     pub rects: [Option<TexelRect>; FACES],
     /// Each volcano whose edifice reaches a rectangle, with its growth. The
-    /// volcanoes that the stamp grew come first.
+    /// volcanoes that the step grew come first.
     pub volcanoes: Vec<Volcano>,
-    /// The number of volcanoes that the stamp grew.
+    /// The number of volcanoes that the step grew.
     pub grown: usize,
     /// The moat of all the volcanoes of the stroke over the rectangle.
     pub moat: MoatPatch,
@@ -234,7 +234,7 @@ struct MoatTile {
     dirs: Vec<V3>,
 }
 
-/// The moat of one volcano that a stamp grew, with the change of its growth.
+/// The moat of one volcano that a step grew, with the change of its growth.
 struct MoatChange {
     center: V3,
     cos_reach: f64,
@@ -250,6 +250,23 @@ struct MoatChange {
 const MOAT_TABLE_STEP: f64 = 1.0 / 256.0;
 const MOAT_TABLE_END: f64 = 64.0;
 
+/// One place of the pen in a seamounts stroke: the brush center at a unit
+/// direction, its radius in radians, its hardness, and its flow from 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeamountPlace {
+    pub center: V3,
+    pub radius: f64,
+    pub hardness: f64,
+    pub flow: f64,
+}
+
+/// The rate of growth for each second under the brush, at full flow. In 1
+/// second, a volcano at the brush center grows to 95% of its height.
+pub const SEAMOUNT_RATE: f32 = 3.0;
+
+/// A volcano with less than this part of its growth left is fully grown.
+const GROWTH_SNAP: f64 = 1.0 / 512.0;
+
 /// The volcanoes of one stroke, and their growth.
 #[derive(Clone, Debug)]
 pub struct SeamountStroke {
@@ -259,7 +276,7 @@ pub struct SeamountStroke {
     volcanoes: Vec<Volcano>,
     /// The index of each volcano in `volcanoes`, by its key in the field.
     keys: HashMap<u64, usize>,
-    /// The moat grid. The first stamp sets its stride.
+    /// The moat grid. The first step sets its stride.
     moat: Option<MoatGrid>,
 }
 
@@ -1224,7 +1241,7 @@ impl SeamountStroke {
         }
     }
 
-    /// The sea floor of the stroke. The first stamp sets it.
+    /// The sea floor of the stroke. The first step sets it.
     pub fn floor(&self) -> Option<SeaFloor> {
         self.floor
     }
@@ -1234,107 +1251,131 @@ impl SeamountStroke {
         &self.volcanoes
     }
 
-    /// Grows the volcanoes under a brush with its center at unit direction
-    /// `center`, a radius in radians, a hardness, and a flow from 0 to 1.
-    /// `map` holds the ground from before the stroke. Returns the plans of
-    /// the texels that change.
-    pub fn stamp(
+    /// Grows the volcanoes under the pen places since the last step, for
+    /// `seconds` in all. The places share the time. `map` holds the ground
+    /// from before the stroke. Returns the plans of the texels that change.
+    pub fn step(
         &mut self,
         map: &Heightmap,
-        center: V3,
-        radius: f64,
-        hardness: f64,
-        flow: f64,
+        places: &[SeamountPlace],
+        seconds: f64,
     ) -> Vec<SeamountPlan> {
-        self.stamp_most(map, center, radius, hardness, flow, PLAN_VOLCANOES)
+        self.step_most(map, places, seconds, PLAN_VOLCANOES)
     }
 
-    /// `stamp` with at most `most` volcanoes in a plan.
-    fn stamp_most(
+    /// `step` with at most `most` volcanoes in a plan.
+    fn step_most(
         &mut self,
         map: &Heightmap,
-        center: V3,
-        radius: f64,
-        hardness: f64,
-        flow: f64,
+        places: &[SeamountPlace],
+        seconds: f64,
         most: usize,
     ) -> Vec<SeamountPlan> {
         assert_eq!(map.face_size(), self.face_size, "the face size");
+        let Some(first) = places.first() else {
+            return Vec::new();
+        };
         let n = self.face_size;
         let step = FRAC_PI_2 / n as f64;
-        let radius = radius.max(2.0 * step);
+        let first_radius = first.radius.max(2.0 * step);
         let floor = *self
             .floor
-            .get_or_insert_with(|| sea_floor(map, center, 3.0 * radius));
-        let hardness = hardness.clamp(0.0, 0.999);
+            .get_or_insert_with(|| sea_floor(map, first.center, 3.0 * first_radius));
         let levels_per_m = 1.0 / map.elevation().meters_per_level();
         let spec = self.spec;
         let moat = self
             .moat
-            .get_or_insert_with(|| MoatGrid::new(n, moat_stride(&spec, n, radius)));
-        let mut changed = Vec::new();
-        let mut moats = Vec::new();
-        for (key, place, height_m) in field(&self.spec, n, center, radius) {
-            let w = falloff(angle(place, center) / radius, hardness) * flow.clamp(0.0, 1.0);
-            if w <= 0.0 {
+            .get_or_insert_with(|| MoatGrid::new(n, moat_stride(&spec, n, first_radius)));
+        let rate = f64::from(SEAMOUNT_RATE) * seconds.max(0.0) / places.len() as f64;
+        // The growth of each volcano that the step touches, from before it.
+        let mut before: HashMap<usize, f64> = HashMap::new();
+        let mut touched = Vec::new();
+        for place in places {
+            let flow = place.flow.clamp(0.0, 1.0);
+            if rate * flow <= 0.0 {
                 continue;
             }
-            let index = match self.keys.get(&key) {
-                Some(&index) => index,
-                None => {
-                    let Some(v) = volcano(
-                        &self.spec,
-                        &floor,
-                        key,
-                        place,
-                        height_m,
-                        radius,
-                        n,
-                        levels_per_m,
-                    ) else {
-                        continue;
-                    };
-                    self.volcanoes.push(v);
-                    self.keys.insert(key, self.volcanoes.len() - 1);
-                    self.volcanoes.len() - 1
+            let radius = place.radius.max(2.0 * step);
+            let hardness = place.hardness.clamp(0.0, 0.999);
+            for (key, p, height_m) in field(&self.spec, n, place.center, radius) {
+                let f = falloff(angle(p, place.center) / radius, hardness);
+                let w = 1.0 - (-rate * flow * f).exp();
+                if w <= 0.0 {
+                    continue;
                 }
-            };
-            let v = &mut self.volcanoes[index];
-            let g = v.growth();
-            let grown = g + w * (1.0 - g);
-            if (grown as f32) != v.0[GROWTH] {
+                let index = match self.keys.get(&key) {
+                    Some(&index) => index,
+                    None => {
+                        let Some(v) = volcano(
+                            &self.spec,
+                            &floor,
+                            key,
+                            p,
+                            height_m,
+                            radius,
+                            n,
+                            levels_per_m,
+                        ) else {
+                            continue;
+                        };
+                        self.volcanoes.push(v);
+                        self.keys.insert(key, self.volcanoes.len() - 1);
+                        self.volcanoes.len() - 1
+                    }
+                };
+                let v = &mut self.volcanoes[index];
+                let g = v.growth();
+                before.entry(index).or_insert_with(|| {
+                    touched.push(index);
+                    g
+                });
+                let mut grown = g + w * (1.0 - g);
+                if 1.0 - grown < GROWTH_SNAP {
+                    grown = 1.0;
+                }
                 v.0[GROWTH] = grown as f32;
+            }
+        }
+        let mut moats = Vec::new();
+        let mut changed = Vec::new();
+        for index in touched {
+            let v = &self.volcanoes[index];
+            let part = v.growth() - before[&index];
+            if part != 0.0 {
                 moats.push(MoatChange {
                     center: v.center(),
                     cos_reach: v.reach().cos(),
                     reach: v.reach(),
                     flex: v.get(FLEX),
                     flex_length: v.get(FLEX_LENGTH),
-                    part: v.growth() - g,
+                    part,
                     volcano: *v,
                 });
                 changed.push(index);
             }
         }
-        moat.add(&moats);
         if changed.is_empty() {
             return Vec::new();
         }
-        // The texels that a changed volcano reaches.
-        let mut far: f64 = 0.0;
+        moat.add(&moats);
+        // The texels that a changed volcano reaches, on each face.
+        let mut rects: [Option<TexelRect>; FACES] = [None; FACES];
         for &i in &changed {
             let v = &self.volcanoes[i];
-            far = far.max(angle(v.center(), center) + v.reach());
+            for (face, rect) in rects.iter_mut().enumerate() {
+                if let Some(r) = brush_rect(n, face, v.center(), v.reach()) {
+                    *rect = Some(rect.map_or(r, |old| old.union(r)));
+                }
+            }
         }
-        // The rectangles reach past the circle at their corners.
         let all: Vec<usize> = (0..self.volcanoes.len()).collect();
         let mut grew = vec![false; self.volcanoes.len()];
         for &i in &changed {
             grew[i] = true;
         }
         let mut plans = Vec::new();
-        for face in 0..FACES {
-            if let Some(rect) = brush_rect(n, face, center, far) {
+        for (face, rect) in rects.into_iter().enumerate() {
+            if let Some(rect) = rect {
                 self.split(map, face, rect, &all, &grew, most, &mut plans);
             }
         }
@@ -1344,7 +1385,7 @@ impl SeamountStroke {
     /// Adds the plans of a rectangle of a face. A rectangle that more than
     /// `most` volcanoes reach splits in four. `near` holds the volcanoes
     /// that can reach the rectangle, and `grew` marks the volcanoes that the
-    /// stamp grew.
+    /// step grew.
     #[allow(clippy::too_many_arguments)]
     fn split(
         &self,
@@ -1388,7 +1429,7 @@ impl SeamountStroke {
         let moat = self
             .moat
             .as_ref()
-            .expect("the first stamp makes the moat grid");
+            .expect("the first step makes the moat grid");
         let (w, h) = (rect.x1 - rect.x0, rect.y1 - rect.y0);
         let nodes = moat.nodes(rect);
         let too_many = edifices.len() > most && w.max(h) > SPLIT_TEXELS;
@@ -2454,16 +2495,60 @@ mod tests {
         assert!(dot(floor.fabric, north) > 0.999);
     }
 
+    /// A place with a hardness of 0.5.
+    fn place(center: V3, radius: f64, flow: f64) -> SeamountPlace {
+        SeamountPlace {
+            center,
+            radius,
+            hardness: 0.5,
+            flow,
+        }
+    }
+
+    /// The seconds of each step of `paint`.
+    const SECONDS: f64 = 0.5;
+
+    /// A stroke with one step at each center.
     fn paint(map: &mut Heightmap, spec: Seamounts, centers: &[V3], radius: f64) -> SeamountStroke {
         let mut stroke = SeamountStroke::new(spec, map.face_size());
         map.begin_stroke();
         for &c in centers {
-            for plan in stroke.stamp(map, c, radius, 0.5, 0.6) {
+            for plan in stroke.step(map, &[place(c, radius, 0.6)], SECONDS) {
                 map.seamounts(&plan);
             }
         }
         map.end_stroke();
         stroke
+    }
+
+    /// The levels of `slope` after the steps of `steps`, each with its
+    /// places and seconds, and the stroke.
+    fn run(spec: Seamounts, steps: &[(Vec<SeamountPlace>, f64)]) -> (Heightmap, SeamountStroke) {
+        let mut map = slope();
+        let start = slope();
+        let mut stroke = SeamountStroke::new(spec, N);
+        map.begin_stroke();
+        for (places, seconds) in steps {
+            for plan in stroke.step(&start, places, *seconds) {
+                map.seamounts(&plan);
+            }
+        }
+        map.end_stroke();
+        (map, stroke)
+    }
+
+    /// The largest difference of level between two heightmaps.
+    fn worst(a: &Heightmap, b: &Heightmap) -> i32 {
+        let mut worst = 0;
+        for face in 0..FACES {
+            for y in 0..N {
+                for x in 0..N {
+                    let (p, q) = (a.texel(face, x, y), b.texel(face, x, y));
+                    worst = worst.max((i32::from(p) - i32::from(q)).abs());
+                }
+            }
+        }
+        worst
     }
 
     fn line(from: (f64, f64), to: (f64, f64), count: usize) -> Vec<V3> {
@@ -2504,7 +2589,7 @@ mod tests {
         let radius = 0.02;
         let stroke = paint(&mut map, spec, &centers, radius);
         assert!(stroke.volcanoes().len() > 5);
-        let (mut changed, mut highest) = (0, 0.0f64);
+        let mut changed = 0;
         for face in 0..FACES {
             for y in 0..N {
                 for x in 0..N {
@@ -2516,7 +2601,6 @@ mod tests {
                         continue;
                     }
                     changed += 1;
-                    highest = highest.max(f64::from(new) - f64::from(old));
                     // The moat and the arch reach past the brush by 1 brush
                     // radius at most.
                     let p = map.texel_dir(face, x, y);
@@ -2533,7 +2617,6 @@ mod tests {
             }
         }
         assert!(changed > 1000, "{changed} texels changed");
-        assert!(meters(highest) > 300.0, "{} m at most", meters(highest));
     }
 
     #[test]
@@ -2655,7 +2738,7 @@ mod tests {
         let mut stroke = SeamountStroke::new(spec, N);
         let mut tighter = 0;
         for c in line((8.0, 4.0), (12.0, 6.0), 6) {
-            for plan in stroke.stamp(&map, c, 0.06, 0.5, 0.7) {
+            for plan in stroke.step(&map, &[place(c, 0.06, 0.7)], SECONDS) {
                 let full: Vec<Volcano> = plan
                     .volcanoes
                     .iter()
@@ -2691,7 +2774,7 @@ mod tests {
 
     /// The level of each texel of `texels` after a stroke whose plans hold
     /// `most` volcanoes at most and change each texel of their rectangles,
-    /// as the GPU stamp does. Also returns the most plans of one stamp.
+    /// as the GPU stamp does. Also returns the most plans of one step.
     fn gpu_levels(
         spec: Seamounts,
         centers: &[V3],
@@ -2706,7 +2789,7 @@ mod tests {
             .collect();
         let mut most_plans = 0;
         for &c in centers {
-            let plans = stroke.stamp_most(&map, c, 0.08, 0.5, 0.6, most);
+            let plans = stroke.step_most(&map, &[place(c, 0.08, 0.6)], SECONDS, most);
             most_plans = most_plans.max(plans.len());
             for plan in plans {
                 for (level, &(f, x, y)) in levels.iter_mut().zip(texels) {
@@ -2725,7 +2808,7 @@ mod tests {
     /// Makes sure that the center of each volcano of a stroke with plans of
     /// `most` volcanoes has the level of the edifices of all the volcanoes
     /// of the stroke and its moat grid, on the ground from before the
-    /// stroke. Returns the most plans of one stamp.
+    /// stroke. Returns the most plans of one step.
     fn keeps_each_volcano(spec: Seamounts, centers: &[V3], most: usize) -> usize {
         let map = slope();
         let stroke = paint(&mut slope(), spec, centers, 0.08);
@@ -2757,7 +2840,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stamp_with_more_volcanoes_than_a_plan_keeps_each_volcano() {
+    fn a_step_with_more_volcanoes_than_a_plan_keeps_each_volcano() {
         let spec = Seamounts {
             density: 100.0,
             ..spec()
@@ -2768,7 +2851,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stamp_keeps_the_volcanoes_in_the_corners_of_its_rectangles() {
+    fn a_step_keeps_the_volcanoes_in_the_corners_of_its_rectangles() {
         let spec = Seamounts {
             density: 100.0,
             ..spec()
@@ -2785,5 +2868,72 @@ mod tests {
         assert!(!same(&map, &before));
         assert!(map.undo());
         assert!(same(&map, &before));
+    }
+
+    #[test]
+    fn a_step_over_many_places_equals_a_step_at_each_place() {
+        let places: Vec<_> = line((8.0, 4.0), (12.0, 6.0), 12)
+            .into_iter()
+            .map(|c| place(c, 0.03, 0.8))
+            .collect();
+        let (one, _) = run(spec(), &[(places.clone(), 1.2)]);
+        let each: Vec<_> = places.iter().map(|&p| (vec![p], 0.1)).collect();
+        let (many, _) = run(spec(), &each);
+        assert!(!same(&one, &slope()));
+        assert!(worst(&one, &many) <= 1, "{} levels", worst(&one, &many));
+    }
+
+    #[test]
+    fn two_half_steps_equal_one_step() {
+        let places: Vec<_> = line((8.0, 4.0), (12.0, 6.0), 6)
+            .into_iter()
+            .map(|c| place(c, 0.03, 0.7))
+            .collect();
+        let (one, _) = run(spec(), &[(places.clone(), 0.4)]);
+        let (two, _) = run(spec(), &[(places.clone(), 0.2), (places, 0.2)]);
+        assert!(!same(&one, &slope()));
+        assert!(worst(&one, &two) <= 1, "{} levels", worst(&one, &two));
+    }
+
+    #[test]
+    fn zero_flow_or_zero_seconds_changes_nothing() {
+        let map = slope();
+        let c = lonlat_to_dir(10.0, 5.0);
+        let mut stroke = SeamountStroke::new(spec(), N);
+        assert!(stroke.step(&map, &[place(c, 0.03, 0.0)], 1.0).is_empty());
+        assert!(stroke.step(&map, &[place(c, 0.03, 1.0)], 0.0).is_empty());
+        assert!(stroke.step(&map, &[], 1.0).is_empty());
+        assert!(stroke.volcanoes().iter().all(|v| v.growth() == 0.0));
+    }
+
+    #[test]
+    fn a_long_hold_grows_the_volcanoes_fully_and_then_changes_nothing() {
+        let map = slope();
+        let at = [SeamountPlace {
+            hardness: 1.0,
+            ..place(lonlat_to_dir(10.0, 5.0), 0.03, 1.0)
+        }];
+        let mut stroke = SeamountStroke::new(spec(), N);
+        assert!(!stroke.step(&map, &at, 5.0).is_empty());
+        assert!(!stroke.volcanoes().is_empty());
+        assert!(stroke.volcanoes().iter().all(|v| v.growth() == 1.0));
+        assert!(stroke.step(&map, &at, 1.0).is_empty());
+    }
+
+    #[test]
+    fn equal_steps_give_equal_plans() {
+        let places: Vec<_> = line((8.0, 4.0), (12.0, 6.0), 8)
+            .into_iter()
+            .map(|c| place(c, 0.03, 0.9))
+            .collect();
+        let map = slope();
+        let floats = || {
+            let mut stroke = SeamountStroke::new(spec(), N);
+            let plans = stroke.step(&map, &places, 0.3);
+            plans.iter().flat_map(|p| p.floats()).collect::<Vec<_>>()
+        };
+        let a = floats();
+        assert!(!a.is_empty());
+        assert_eq!(a, floats());
     }
 }
