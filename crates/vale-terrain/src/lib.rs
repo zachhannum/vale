@@ -104,7 +104,7 @@ pub use islands::{
     ISLANDS_LAND, ISLANDS_RADIUS_KM, ISLANDS_REACH, ISLANDS_RIDGE, IslandLine, Islands,
 };
 pub use lake::LAKE_MIN_AREA;
-pub use line::{LINE_SEGMENTS, LINE_SPACING, LinePlan, LineSegment, StrokeLine};
+pub use line::{LINE_SEGMENTS, LINE_SPACING, LinePlan, LineSegment, PART_TEXELS, StrokeLine};
 pub use margin::{
     FIELD_CELLS, FIELD_FLOATS, Margin, MarginField, MarginInputs, MarginPlan, MarginStroke,
     SHELF_DEPTH_RANGE, erode_margin, margin_window,

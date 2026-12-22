@@ -230,6 +230,7 @@ impl RidgeLine {
                 segments: Vec::new(),
                 tail: 0..0,
                 done: 0,
+                joint: None,
                 end: 0,
                 length: self.line.length(),
             },

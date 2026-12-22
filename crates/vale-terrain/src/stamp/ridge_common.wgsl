@@ -418,6 +418,15 @@ fn ridge_place(p: vec3<f32>) -> RidgePoint {
         if abs(side) >= ridge.sin_reach {
             continue;
         }
+        // Most segments of a long line end here, before the slow steps.
+        let da = dot(p, s.m0);
+        let db = -dot(p, s.m1);
+        let caps = u32(s.caps);
+        let before = (caps & 1u) != 0u && da < 0.0;
+        let after = (caps & 2u) != 0u && db < 0.0;
+        if !before && !after && (da < 0.0 || db < 0.0) {
+            continue;
+        }
         let across = asin_small(side);
         // The distance to the nearest point of the segment.
         let a = normalize(cross(s.m0, s.n));
@@ -431,22 +440,17 @@ fn ridge_place(p: vec3<f32>) -> RidgePoint {
         if nearest >= reach {
             continue;
         }
-        let da = dot(p, s.m0);
-        let db = -dot(p, s.m1);
-        let caps = u32(s.caps);
         var along = 0.0;
         var distance = nearest;
-        if (caps & 1u) != 0u && da < 0.0 {
+        if before {
             along = 0.0;
-        } else if (caps & 2u) != 0u && db < 0.0 {
+        } else if after {
             along = 1.0;
-        } else if da >= 0.0 && db >= 0.0 {
+        } else {
             if da + db > 0.0 {
                 along = da / (da + db);
             }
             distance = max(abs(across), nearest * nearest / reach);
-        } else {
-            continue;
         }
         if distance < best_distance {
             best_distance = distance;

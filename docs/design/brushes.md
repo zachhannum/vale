@@ -205,6 +205,8 @@ The sea modes get the fabric of the floor, the direction of its hills, from the 
 
 Abyssal hills paints the hills of an Ocean ridge flank on any sea floor, with no ridge. It is a line brush, and the faults run along the stroke and bend with it. The hills go above and below their local mean, so the floor keeps its depth. A second stroke over the same place adds a second field of hills.
 
+While the pen is down, the hills follow it in steps. A step starts when the GPU finished the step before it, and it takes all the points of the line since then. Thus a slow GPU makes fewer steps, and the plans do not queue. The count of the steps does not change the result.
+
 - Rate is the full spreading rate. It sets the height, the width, the spacing, and the length of the hills.
 - Hills scales their height.
 - Scale, Length, Bend, and Fit to map work as for Ocean ridge, with settings of their own.

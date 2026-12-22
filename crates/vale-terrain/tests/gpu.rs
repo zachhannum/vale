@@ -11,8 +11,8 @@ use vale_terrain::{
     MarginStroke, Mode, OuterFlow, PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS,
     RangeLine, RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan,
     SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan,
-    TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide,
-    WINDOW_CELLS, Window, WindowHeights, channel_map, pyramid_layout, tiles_layout,
+    StrokeLine, TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan,
+    TrenchSide, WINDOW_CELLS, Window, WindowHeights, channel_map, pyramid_layout, tiles_layout,
     window_channels,
 };
 
@@ -5748,6 +5748,11 @@ const ABYSSAL_TOLERANCE: u16 = 2;
 /// The result of one abyssal hills stroke on the GPU and on the CPU.
 struct AbyssalRun {
     difference: u16,
+    /// The number of texels that differ by more than the tolerance and that
+    /// are as near to one segment as to another. The 32-bit numbers can pick
+    /// the other segment there. `untied` is the difference without them.
+    ties: usize,
+    untied: u16,
     changed: [usize; FACES],
     batches: usize,
 }
@@ -5786,13 +5791,20 @@ fn abyssal_run_with(
     let mut enc = gpu.encoder();
     let mut batches = 1;
     for &center in centers {
-        let plan = stroke.stamp(center, radius, 0.4, 0.7);
-        cpu.abyssal(&plan);
-        if !map.abyssal(&gpu.queue, &mut enc, &plan) {
-            gpu.submit(std::mem::replace(&mut enc, gpu.encoder()));
-            map.begin_batch();
-            batches += 1;
-            assert!(map.abyssal(&gpu.queue, &mut enc, &plan));
+        stroke.push(PenPlace {
+            center,
+            radius,
+            hardness: 0.4,
+            flow: 0.7,
+        });
+        for plan in stroke.plans() {
+            cpu.abyssal(&plan);
+            if !map.abyssal(&gpu.queue, &mut enc, &plan) {
+                gpu.submit(std::mem::replace(&mut enc, gpu.encoder()));
+                map.begin_batch();
+                batches += 1;
+                assert!(map.abyssal(&gpu.queue, &mut enc, &plan));
+            }
         }
     }
     gpu.submit(enc);
@@ -5806,14 +5818,35 @@ fn abyssal_run_with(
         start.read_rect(face, full(n), &mut before);
         *count = after.iter().zip(&before).filter(|(a, b)| a != b).count();
     }
+    let mut line = StrokeLine::new(radius, n);
+    for &center in centers {
+        line.push(center, 0.7);
+    }
+    let step = std::f64::consts::FRAC_PI_2 / n as f64;
+    let (mut ties, mut untied) = (0, 0);
+    for (face, levels) in faces.iter().enumerate() {
+        for (i, &level) in levels.iter().enumerate() {
+            let (x, y) = (i % n, i / n);
+            let difference = level.abs_diff(cpu.get(face, x as i64, y as i64));
+            if difference > ABYSSAL_TOLERANCE
+                && line.margin(cpu.texel_dir(face, x, y)) < 0.05 * step
+            {
+                ties += 1;
+            } else {
+                untied = untied.max(difference);
+            }
+        }
+    }
     AbyssalRun {
         difference: max_difference(&cpu, &faces),
+        ties,
+        untied,
         changed,
         batches,
     }
 }
 
-/// One plan: a line of two points on a slope.
+/// One step: a line of two points on a slope.
 #[test]
 #[ignore = "gpu"]
 fn gpu_abyssal_hills_match_cpu_for_one_plan() {
@@ -5861,6 +5894,27 @@ fn gpu_abyssal_hills_match_cpu_for_a_curved_stroke() {
     assert!(run.batches > 1, "{} batches", run.batches);
     assert!(changed > 6000, "{changed} texels changed");
     assert!(run.difference <= ABYSSAL_TOLERANCE, "{}", run.difference);
+}
+
+/// A scribble whose rows lie over one another, so the parts of a step hold
+/// old and new segments.
+#[test]
+#[ignore = "gpu"]
+fn gpu_abyssal_hills_match_cpu_for_a_scribble() {
+    let start = sea_slope(1024, 10.0, 5.0);
+    let centers: Vec<V3> = (0..=150)
+        .map(|i| {
+            let (row, part) = (f64::from(i / 25), f64::from(i % 25) / 24.0 - 0.5);
+            let part = if (i / 25) % 2 == 0 { part } else { -part };
+            lonlat_to_dir(10.0 + 7.0 * part, 3.0 + 0.8 * row + 0.37 * part * row)
+        })
+        .collect();
+    let run = abyssal_run(&start, &centers, 0.04);
+    let changed: usize = run.changed.iter().sum();
+    assert!(changed > 6000, "{changed} texels changed");
+    assert!(run.untied <= ABYSSAL_TOLERANCE, "{}", run.untied);
+    // Past a sharp turn, a wedge of texels is as near to both segments.
+    assert!(run.ties < changed / 20, "{} ties of {changed}", run.ties);
 }
 
 /// A stroke from face 0 to face 2. The edge between them is at 45 degrees
@@ -5936,6 +5990,8 @@ fn scarp_run(start: &Heightmap, spec: Scarp, centers: &[V3], radius: f64) -> Aby
     }
     AbyssalRun {
         difference: max_difference(&cpu, &faces),
+        ties: 0,
+        untied: 0,
         changed,
         batches,
     }

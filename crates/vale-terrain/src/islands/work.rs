@@ -146,6 +146,7 @@ impl<'a> View<'a> {
             tail: 0..segments.len(),
             segments,
             done: 0,
+            joint: None,
             end: self.plan.end,
             length: self.plan.length,
         }

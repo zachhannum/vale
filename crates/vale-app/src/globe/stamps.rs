@@ -19,8 +19,9 @@ impl Globe {
     /// Sends the stamps of this frame to the GPU. After the last stamp of a
     /// stroke and the last step of an erode, uplift, seamounts, or
     /// plateau stroke, asks for the texels that the stroke changed.
+    /// `in_flight`: the GPU still works on an earlier frame.
     #[tracing::instrument(name = "globe.send_stamps", skip_all)]
-    pub(super) fn send_stamps(&mut self, now: Instant) {
+    pub(super) fn send_stamps(&mut self, now: Instant, in_flight: bool) {
         let tag = self.tag();
         let Some(active) = &mut self.stroke else {
             return;
@@ -46,6 +47,9 @@ impl Globe {
         if let Some(sea) = &mut active.sea {
             sea.poll(now);
             sea.take_step(sync);
+            if !in_flight {
+                sea.lay_line(active.sampled.unwrap_or(now));
+            }
             let (mut passes, mut texels, mut count) = (0, 0, 0);
             while let Some((plan, _)) = sea.plans.front() {
                 let more = plan.rects().iter().flatten().count();
