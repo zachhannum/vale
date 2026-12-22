@@ -40,3 +40,34 @@ jobs:
         env:
           WGPU_BACKEND: dx12
         run: cargo test -p vale-terrain --features gpu --test gpu -- --ignored read_rect --test-threads=1 --nocapture
+
+  brushes:
+    name: Paint with the brushes on DX12
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: windows-gpu
+
+      - name: Run the brush tests
+        shell: bash
+        env:
+          WGPU_BACKEND: dx12
+        run: >-
+          cargo test -p vale-terrain --features gpu --test gpu --
+          --ignored --test-threads=1 --nocapture
+          for_one_stamp for_one_step for_one_plan
+          gpu_hotspot_matches_cpu_for_a_stroke
+          gpu_margin_matches_cpu_for_a_stroke
+          gpu_range_matches_cpu_for_a_straight_stroke
+          gpu_seamounts_match_cpu_at_the_scale_of_the_app
