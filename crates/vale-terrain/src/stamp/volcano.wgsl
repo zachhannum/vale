@@ -497,18 +497,24 @@ fn catmull_rom(t: f32) -> vec4<f32> {
 }
 
 // The moat of a seamount plan at a texel, from the moat patch after the
-// volcanoes of the plan. The steps are those of `MoatPatch::sample`.
+// volcanoes of the plan. The steps are those of `MoatPatch::sample`. The GPU
+// can run this for texels outside the patch, for example the helper texels
+// past the edge of a pass. The moat of such a texel is 0.
 fn seamount_moat(at: vec2<i32>) -> f32 {
     let base = group.count * VOLCANO_FLOATS;
     let x0 = i32(volcanoes[base]);
     let y0 = i32(volcanoes[base + 1u]);
     let w = i32(volcanoes[base + 2u]);
+    let h = i32(volcanoes[base + 3u]);
     let s = i32(volcanoes[base + 4u]);
-    if w == 0 {
+    if s < 1 {
         return 0.0;
     }
     let i = at.x / s;
     let j = at.y / s;
+    if i - 1 < x0 || i + 2 >= x0 + w || j - 1 < y0 || j + 2 >= y0 + h {
+        return 0.0;
+    }
     let wx = catmull_rom(f32(at.x - i * s) / f32(s));
     let wy = catmull_rom(f32(at.y - j * s) / f32(s));
     let first = base + u32(MOAT_HEADER);
@@ -527,20 +533,45 @@ fn seamount_moat(at: vec2<i32>) -> f32 {
 fn seamounts_level(at: vec2<i32>) -> f32 {
     let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
     let p = normalize(texel_dir(group.face, at));
-    // The volcanoes of the bin of the texel, from the bins after the moat
-    // patch. The steps are those of `PlanBins`.
-    let base = group.count * VOLCANO_FLOATS;
-    let bins = base + u32(MOAT_HEADER) + u32(volcanoes[base + 2u] * volcanoes[base + 3u]);
-    let bin_x = at.x / BIN_TEXELS - i32(volcanoes[base + 5u]);
-    let bin_y = at.y / BIN_TEXELS - i32(volcanoes[base + 6u]);
-    let bin = bins + u32(bin_y * i32(volcanoes[base + 7u]) + bin_x);
-    let first = bins + u32(volcanoes[bin]);
-    let last = bins + u32(volcanoes[bin + 1u]);
-    var sum = 0.0;
-    for (var k = first; k < last; k++) {
-        let v = u32(volcanoes[k]);
-        sum += volcano(v, V_GROWTH) * volcano_edifice(v, p);
-    }
+    let sum = seamounts_edifices(at, p);
     return limited(start, clamp(floor(start + sum - seamount_moat(at) + 0.5), 0.0, 65535.0));
 }
 
+// The sum of growth times edifice of the volcanoes of the bin of a texel,
+// from the bins after the moat patch. The steps are those of `PlanBins`.
+// The GPU can run this for texels outside the bin grid of the plan, for
+// example the helper texels past the edge of a pass. Such a texel has no
+// volcanoes, and so does a bin whose volcanoes are more than `group.count`
+// or reach past the end of the binding. A bin ends at a number that is not
+// a volcano of the plan.
+fn seamounts_edifices(at: vec2<i32>, p: vec3<f32>) -> f32 {
+    let end = arrayLength(&volcanoes);
+    let base = group.count * VOLCANO_FLOATS;
+    let bins = base + u32(MOAT_HEADER) + u32(volcanoes[base + 2u] * volcanoes[base + 3u]);
+    if bins >= end {
+        return 0.0;
+    }
+    let bin_x = at.x / BIN_TEXELS - i32(volcanoes[base + 5u]);
+    let bin_y = at.y / BIN_TEXELS - i32(volcanoes[base + 6u]);
+    let bin_w = i32(volcanoes[base + 7u]);
+    // The first start is the number of bins plus 1.
+    let count = i32(volcanoes[bins]) - 1;
+    let index = bin_y * bin_w + bin_x;
+    if bin_x < 0 || bin_y < 0 || bin_x >= bin_w || index >= count || bins + u32(index) + 1u >= end {
+        return 0.0;
+    }
+    let a = volcanoes[bins + u32(index)];
+    let b = volcanoes[bins + u32(index) + 1u];
+    if !(a >= 0.0 && b >= a && b - a <= f32(group.count) && f32(bins) + b <= f32(end)) {
+        return 0.0;
+    }
+    var sum = 0.0;
+    for (var k = bins + u32(a); k < bins + u32(b); k++) {
+        let v = volcanoes[k];
+        if !(v >= 0.0 && v < f32(group.count)) {
+            break;
+        }
+        sum += volcano(u32(v), V_GROWTH) * volcano_edifice(u32(v), p);
+    }
+    return sum;
+}

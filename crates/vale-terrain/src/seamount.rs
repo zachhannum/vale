@@ -1023,12 +1023,17 @@ impl SeamountPlan {
 impl MoatPatch {
     /// The moat at texel `(x, y)` of the face: a Catmull-Rom curve through
     /// the 4 by 4 nodes around it. At a node, it is the value of the node.
+    /// A texel with nodes outside the patch has a moat of 0.
     pub fn sample(&self, x: usize, y: usize) -> f64 {
-        if self.values.is_empty() {
+        let s = self.stride;
+        if self.values.is_empty() || s < 1 {
             return 0.0;
         }
-        let s = self.stride;
         let (i, j) = ((x / s) as i64, (y / s) as i64);
+        let (w, h) = (self.w as i64, self.h as i64);
+        if i - 1 < self.x0 || i + 2 >= self.x0 + w || j - 1 < self.y0 || j + 2 >= self.y0 + h {
+            return 0.0;
+        }
         let (tx, ty) = (
             (x - (x / s) * s) as f64 / s as f64,
             (y - (y / s) * s) as f64 / s as f64,
