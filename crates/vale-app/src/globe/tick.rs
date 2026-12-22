@@ -86,7 +86,8 @@ impl Globe {
         self.inputs.clear();
     }
 
-    /// Acts as if a command buffer failed on the GPU.
+    /// Makes the next command buffer with a readback act as if it failed on
+    /// the GPU.
     pub fn fail_gpu_for_test(&self) {
         self.link.fail_gpu_for_test();
     }

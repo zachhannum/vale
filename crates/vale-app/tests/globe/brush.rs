@@ -957,7 +957,7 @@ fn a_gpu_failure_keeps_the_heightmap_and_the_file() {
     let first = tile_levels(&h.state().globe.map);
     assert_ne!(first, before, "the stroke changes the heightmap");
 
-    // The pen goes up, the readback goes to the GPU, and then the GPU fails.
+    // The command buffer of the readback at the end of the stroke fails.
     h.state_mut().globe.brush.mode = Mode::Raise;
     h.run_steps(2);
     let world_km = h.state().globe.world_km;
@@ -973,9 +973,8 @@ fn a_gpu_failure_keeps_the_heightmap_and_the_file() {
             .pen_sample(sample, std::time::Instant::now());
         h.step();
     }
-    h.state_mut().globe.pen_up();
-    h.step();
     h.state().globe.fail_gpu_for_test();
+    h.state_mut().globe.pen_up();
     settle(&mut h);
     h.state_mut().save_tick(false, std::time::Instant::now());
     assert_tiles(&h, &first, "after a GPU failure");

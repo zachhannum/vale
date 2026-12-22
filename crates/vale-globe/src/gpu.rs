@@ -3717,8 +3717,13 @@ pub struct Link {
     /// The memory of the reduced copies on the GPU, with the epoch of the
     /// frame that the GPU prepared last.
     copy_bytes: Arc<Mutex<(u64, u64, u64)>>,
-    /// A test sets it in place of a failure of the GPU.
+    /// True after a command buffer with a readback did not run on the GPU.
     failed: Arc<AtomicBool>,
+    /// The last number of a submit with a readback.
+    submits: Arc<AtomicU64>,
+    /// A test sets it, and the next submit with a readback does not copy
+    /// its number.
+    fail_next: Arc<AtomicBool>,
 }
 
 impl Link {
@@ -3733,6 +3738,8 @@ impl Link {
             ready: Arc::default(),
             copy_bytes: Arc::default(),
             failed: Arc::default(),
+            submits: Arc::default(),
+            fail_next: Arc::default(),
         };
         (link, receiver)
     }
@@ -3741,12 +3748,13 @@ impl Link {
     /// ignores each later command buffer, and a readback gives texels that
     /// the GPU did not write.
     pub fn gpu_failed(&self) -> bool {
-        self.failed.load(Ordering::SeqCst) || wgpu::hal::command_buffer_failed()
+        self.failed.load(Ordering::SeqCst)
     }
 
-    /// Acts as if a command buffer failed on the GPU.
+    /// Makes the next command buffer with a readback act as if it failed on
+    /// the GPU.
     pub fn fail_gpu_for_test(&self) {
-        self.failed.store(true, Ordering::SeqCst);
+        self.fail_next.store(true, Ordering::SeqCst);
     }
 
     /// True when the core pipelines of the globe are ready.
@@ -3994,6 +4002,34 @@ struct Batch<'a> {
     passes: Vec<(u64, u32)>,
 }
 
+/// The texels of the readbacks of one submit, which wait for the check of
+/// the submit.
+#[derive(Default)]
+struct Gate {
+    /// True if the command buffer ran, once the check is mapped.
+    valid: Option<bool>,
+    waiting: Vec<Event>,
+}
+
+impl Gate {
+    fn pass(&mut self, event: Event, events: &mpsc::Sender<Event>) {
+        match self.valid {
+            Some(true) => drop(events.send(event)),
+            Some(false) => {}
+            None => self.waiting.push(event),
+        }
+    }
+
+    fn open(&mut self, valid: bool, events: &mpsc::Sender<Event>) {
+        self.valid = Some(valid);
+        for event in self.waiting.drain(..) {
+            if valid {
+                let _ = events.send(event);
+            }
+        }
+    }
+}
+
 impl Batch<'_> {
     fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
         self.encoder.get_or_insert_with(|| {
@@ -4006,9 +4042,10 @@ impl Batch<'_> {
 
     /// Submits the commands and asks for their results.
     fn submit(&mut self) {
-        let Some(encoder) = self.encoder.take() else {
+        let Some(mut encoder) = self.encoder.take() else {
             return;
         };
+        let check = (!self.readbacks.is_empty()).then(|| self.check(&mut encoder));
         tracing::info_span!("gpu.submit").in_scope(|| self.queue.submit([encoder.finish()]));
         let mut stamps = std::mem::take(&mut self.stamps);
         if let Some(heights) = self.heights.filter(|_| !stamps.is_empty()) {
@@ -4031,24 +4068,70 @@ impl Batch<'_> {
                 drop(token);
             });
         }
+        let Some(check) = check else {
+            return;
+        };
+        let gate = Arc::new(Mutex::new(Gate::default()));
         for (stroke, face, rect, readback) in self.readbacks.drain(..) {
             let (events, token) = (self.link.events.clone(), self.link.busy.token());
-            let failed = self.link.failed.clone();
+            let gate = gate.clone();
             readback.map(move |data| {
-                // The flag of wgpu-hal is set before the end of the failed
-                // command buffer, so it is set here.
-                if failed.load(Ordering::SeqCst) || wgpu::hal::command_buffer_failed() {
-                    return;
-                }
-                let _ = events.send(Event::Texels {
+                let event = Event::Texels {
                     stroke,
                     face,
                     rect,
                     data,
-                });
+                };
+                gate.lock()
+                    .expect("no panic holds the lock")
+                    .pass(event, &events);
                 drop(token);
             });
         }
+        let (events, token) = (self.link.events.clone(), self.link.busy.token());
+        let failed = self.link.failed.clone();
+        let (buffer, number) = check;
+        let mapped = buffer.clone();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            let arrived = result.is_ok()
+                && mapped
+                    .get_mapped_range(..)
+                    .is_ok_and(|bytes| bytes[..] == number.to_le_bytes());
+            if !arrived {
+                failed.store(true, Ordering::SeqCst);
+            }
+            let valid = arrived && !failed.load(Ordering::SeqCst);
+            gate.lock()
+                .expect("no panic holds the lock")
+                .open(valid, &events);
+            drop(token);
+        });
+    }
+
+    /// Copies a new number to a mapped buffer at the end of `encoder`, and
+    /// gives the buffer and the number. Metal can count a failed command
+    /// buffer as done, and its readbacks then give bytes that the GPU did
+    /// not write. The number arrives only if the command buffer ran.
+    fn check(&self, encoder: &mut wgpu::CommandEncoder) -> (wgpu::Buffer, u64) {
+        use wgpu::util::DeviceExt;
+        let number = self.link.submits.fetch_add(1, Ordering::SeqCst) + 1;
+        let source = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("readback number"),
+                contents: &number.to_le_bytes(),
+                usage: wgpu::BufferUsages::COPY_SRC,
+            });
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback check"),
+            size: 8,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        if !self.link.fail_next.swap(false, Ordering::SeqCst) {
+            encoder.copy_buffer_to_buffer(&source, 0, &buffer, 0, 8);
+        }
+        (buffer, number)
     }
 
     fn count_passes(&mut self, stroke: u64, passes: u32) {
