@@ -241,6 +241,8 @@ The brush radius is the half-width of the chain. The ground farther from the lin
 
 Plateau raises the body of an oceanic plateau: a wide area of thick crust that stands 2 to 3 km above the floor around it. It makes the body only. Scarps and troughs come from their own modes.
 
+The plateau grows in real time. While the pen is down, a worker makes one step at a time, and each step takes all the pen places since the last step. The plateau fills in and spreads with the time under the brush and with Flow, also while the pen holds still. At half Flow, the first ground rises after 0.08 seconds. The growth does not depend on the speed of the worker. After the pen goes up, one last step runs.
+
 More strokes make the plateau larger. Seeded faults make the outline uneven. A texel takes the profile only where the profile is higher than the ground, so no texel goes down, a stroke that comes again raises nothing, and a stroke next to a plateau joins it with no seam. The top stays below sea level, and ground above sea level does not change.
 
 - Height takes the place of Strength. It is the height of the top above the floor when the plateau forms.
