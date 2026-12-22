@@ -82,6 +82,19 @@ Click "Atlas" in the tool bar to open the pages of the atlas. On iPad, tap "Atla
 - The inspector lists the labels that did not fit.
 - Export pages to one PDF, or to one PNG file for each page. On iPad, "Export…" in the world menu opens the export form. On the desktop, "Export…" in the tool bar or ⌘E opens it. The form has a strip of the pages and a switch for transparent paper. A PDF keeps text selectable. The form shows the page progress, and Cancel export stops the work.
 
+## Settings
+
+The Settings page holds the settings of the app on this computer or this device. A world file does not hold them.
+
+- On Windows and Linux, choose "Settings…" in the Edit menu, or press Ctrl+comma.
+- On macOS, choose "Settings…" in the Vale menu, or press Command+comma.
+- On the iPad and the iPhone, tap "Settings…" in the menu of the worlds.
+- On the start screen, click "Settings…" at the bottom of the sidebar. In the iPad layout, tap the button beside "New world…".
+
+The section Graphics shows the GPU, its driver, and the backend in use. The backend is the system interface that the app uses to draw with the GPU. "Copy GPU info" copies the three values, so that you can paste them into a bug report.
+
+On Windows, "Graphics backend" chooses the backend: Automatic, DirectX 12, Vulkan, or OpenGL. Automatic uses DirectX 12, or OpenGL if the computer has no DirectX 12 adapter. If the app has problems with the driver of your GPU, choose another backend, and then restart Vale. If Vale cannot start with your choice, start it again. It then uses Automatic, and the Settings page opens and tells you.
+
 ## The iPad app
 
 To build the app and start it on an iPad, see "Run on an iPad" in `DEVELOPMENT.md`.

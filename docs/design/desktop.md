@@ -55,6 +55,7 @@ These rules apply to the input and the commands:
 - Delete deletes the selection of the current tool, and Esc clears it or exits an entered frame. In Measure, Return closes the path. In a map frame, ] and [ step through the labels, Return pins a label, and Delete hides it.
 - A form is a sheet of the window, as on the iPad.
 - The left mouse button and the pen paint. The middle button, the right button, or Space with the left button turns the globe, and the wheel zooms. The brush outline follows the pointer and a hovering pen.
+- The Settings page is a sheet. "Settings…" (⌘,) in the Edit menu opens it, and on macOS the item is in the app menu.
 - On macOS, the menus are also in the menu bar of the system. On Windows and Linux, a menu button at the left of the title bar opens them, the window buttons are at the right, and the shortcuts use Ctrl in place of Command.
 
-The start screen has a sidebar (Recent, "On this Mac" or "On this computer", iCloud Drive on macOS, and "Open file…") and a grid of the worlds with a search field and "New world…".
+The start screen has a sidebar (Recent, "On this Mac" or "On this computer", iCloud Drive on macOS, "Open file…", and "Settings…") and a grid of the worlds with a search field and "New world…".

@@ -37,6 +37,7 @@ cargo run --release -p vale-app -- --project path/to/world.gpkg --export-heightm
 | `--look-at <LON,LAT>` | Put this place at the middle of the view, on the globe and on the map |
 | `--zoom <F>` | Zoom factor on the fitted view, on the globe and on the map |
 | `--face-size <N>` | Pixels on one edge of a face of a raster layer that the app makes with no choice from you, for example at an import. The form of a new raster layer also offers this size and starts on it. With no flag, the window uses 8192 and a run without a window uses 1024. A raster layer of a project file keeps its own face size. |
+| `--settings` | Open the Settings page at the start. With `--platform win`, a screenshot shows the choice of the graphics backend. |
 | `--raster-form` | Open the form of a new raster layer at the start |
 | `--export-form` | With `--workspace atlas`, open the export form at the start |
 | `--export-format <FORMAT>` | With `--export-form`, the format of the form: `pdf` or `png` |
@@ -162,7 +163,9 @@ On Windows, if the main thread panics, the app shows a dialog with the panic and
 
 The log holds no name of the user. The home folder shows as `~`, and the name of a user in a path shows as `<user>`. When the app opens a log, it also removes the names from the old lines.
 
-On Windows, the window uses DX12, or GL if no DX12 adapter is found. The Windows build links DXC, the shader compiler of DX12, into the exe. To use another backend, set `WGPU_BACKEND`, for example to `vulkan`.
+On Windows, the window uses DX12, or GL if no DX12 adapter is found. The Windows build links DXC, the shader compiler of DX12, into the exe. To use another backend, change "Graphics backend" on the Settings page, or set `WGPU_BACKEND`, for example to `vulkan`. `WGPU_BACKEND` has priority over the setting.
+
+The settings are in `settings.txt`. On the desktop, the file is in the folder of the log. On the iPad and the iPhone, it is in the Application Support folder, and on Android, it is in the private folder of the app. To go back to the default settings, delete the file. While the app starts with a backend that the user chose, the file `gpu-start.txt` is in the same folder.
 
 To record a performance trace on the iPad, turn on "Debug" at the bottom of the toolbox, and tap "Start trace". Do the slow action, and then tap "Stop trace". The app writes the trace to `vale-trace-<time>.json` in the same folder as the log. The trace holds the time of each frame, of the brush work, of the saves and the undo steps, and of the GPU work. It also holds the thermal state of the device. When the thermal state rises, iOS slows the device. If the GPU has timestamp queries, the trace also holds the GPU time of each render pass. The GPUs of the iPad, the iPhone, and the Macs with Apple silicon have them. The GPU time of a copy is not in the trace. On the desktop, set `VALE_TRACE_DIR` to a folder to record a trace of the whole run. This command prints a summary of a trace:
 
