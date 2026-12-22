@@ -37,8 +37,11 @@
 //! the middle of the picture in km. `PLAIN` puts a range of that many
 //! meters in the north part of the band, above a flat plain in the south
 //! part, with no sea. `UP_RED` set to 1 shows the change with red where the
-//! ground goes up and blue where it goes down. `FROM_NONE` set to 1 shows
-//! the change from the same stroke with no deposition.
+//! ground goes up and blue where it goes down. `LENGTH` sets the length of
+//! the line in km at a radius of 7 km (40), and 0 gives a disc. `FROM_NONE` set to 1 shows
+//! the change from the same stroke with no deposition. `REAL` is the path of
+//! an Esri ASCII grid of real ground in degrees, and the middle of the grid
+//! shows at the same scale in place of the change.
 
 use std::path::PathBuf;
 
@@ -184,6 +187,51 @@ fn dir(x: f64, y: f64) -> V3 {
     lonlat_to_dir(deg(x), deg(y))
 }
 
+/// An Esri ASCII grid of heights in meters.
+struct EsriGrid {
+    columns: usize,
+    rows: usize,
+    /// The latitude of the middle and the size of a cell, in degrees.
+    lat: f64,
+    cell: f64,
+    heights: Vec<f64>,
+}
+
+impl EsriGrid {
+    fn read(path: &str) -> EsriGrid {
+        let text = std::fs::read_to_string(path).expect("the grid of `REAL`");
+        let mut words = text.split_whitespace();
+        let mut head = || {
+            words.next();
+            words.next().unwrap().parse::<f64>().unwrap()
+        };
+        let (columns, rows) = (head() as usize, head() as usize);
+        let (_, south, cell, _) = (head(), head(), head(), head());
+        EsriGrid {
+            columns,
+            rows,
+            lat: south + 0.5 * rows as f64 * cell,
+            cell,
+            heights: words.map(|w| w.parse().unwrap()).collect(),
+        }
+    }
+
+    /// The height at a place in km east and north of the middle, blended
+    /// between the 4 nearest cells.
+    fn at(&self, x: f64, y: f64) -> f64 {
+        let east = deg(x) / self.lat.to_radians().cos() / self.cell;
+        let most = |cells: usize| (cells - 2) as f64;
+        let u = (0.5 * self.columns as f64 + east).clamp(0.0, most(self.columns));
+        let v = (0.5 * self.rows as f64 - deg(y) / self.cell).clamp(0.0, most(self.rows));
+        let (i, j) = (u as usize, v as usize);
+        let (a, b) = (u.fract(), v.fract());
+        let get = |i: usize, j: usize| self.heights[j * self.columns + i];
+        let top = get(i, j) * (1.0 - a) + get(i + 1, j) * a;
+        let bottom = get(i, j + 1) * (1.0 - a) + get(i + 1, j + 1) * a;
+        top * (1.0 - b) + bottom * b
+    }
+}
+
 fn main() {
     let seeds: Vec<u32> = std::env::args()
         .skip(1)
@@ -215,7 +263,7 @@ fn main() {
     // A band of 7 km radius along the line from (0, -6) to (0, 34) km, at
     // the scale of `RADIUS`.
     let radius = 7.0 * size;
-    let (y0, y1) = (-6.0 * size, 34.0 * size);
+    let (y0, y1) = (-6.0 * size, (-6.0 + var("LENGTH", 40.0)) * size);
     let mut ring = Vec::new();
     for k in 0..=40 {
         let a = std::f64::consts::PI * k as f64 / 40.0;
@@ -286,6 +334,20 @@ fn main() {
             }
         }
     };
+
+    // The real ground, with its middle at the middle of the picture.
+    let real = std::env::var("REAL").ok().map(|path| {
+        let grid = EsriGrid::read(&path);
+        let (cx, cy) = (var("CX", 0.0), var("CY", 11.4 * size));
+        let mut map = map.snapshot();
+        for y in n / 2 - half..n / 2 + half {
+            for x in n / 2 - half..n / 2 + half {
+                let (kx, ky) = km(map.texel_dir(0, x, y));
+                map.set(0, x, y, level(grid.at(kx - cx, ky - cy)));
+            }
+        }
+        map
+    });
 
     let gap = 8u32;
     let mut img = RgbImage::from_pixel(
@@ -374,6 +436,10 @@ fn main() {
                 3 * gap + 2 * w as u32,
                 oy,
             );
+            continue;
+        }
+        if let Some(real) = &real {
+            draw(&mut img, real, 3 * gap + 2 * w as u32, oy);
             continue;
         }
         // The change: red where the ground goes down, blue where it goes
