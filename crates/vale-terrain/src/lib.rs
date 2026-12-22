@@ -12,6 +12,7 @@ mod area;
 mod bands;
 mod basin;
 mod basin_evolve;
+mod basin_network;
 mod channel;
 mod compress;
 mod cube;
