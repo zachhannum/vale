@@ -8,9 +8,9 @@ use vale_terrain::{
     CoarseHeights, Elevation, ErodeBrush, ErodeStep, Erosion, FACES, FIELD_WGSL, FLOODPLAINS_KM,
     FlowMap, GROUP_STAMPS, GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine,
     HotspotPlan, Inlet, InletKind, LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin,
-    MarginStroke, Mode, OuterFlow, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine,
-    RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan, SEAMOUNT_SLOTS,
-    STAMP_SLOTS, Scarp, ScarpStroke, SeamountPlace, SeamountStroke, Seamounts, Stamp, StampPlan,
+    MarginStroke, Mode, OuterFlow, PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS,
+    RangeLine, RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan,
+    SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan,
     TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide,
     WINDOW_CELLS, Window, WindowHeights, channel_map, pyramid_layout, tiles_layout,
     window_channels,
@@ -5429,7 +5429,7 @@ fn seamount_run(
     for group in centers.chunks(per_step) {
         let places: Vec<_> = group
             .iter()
-            .map(|&center| SeamountPlace {
+            .map(|&center| PenPlace {
                 center,
                 radius,
                 hardness: 0.5,
@@ -5585,8 +5585,9 @@ fn gpu_seamounts_match_cpu_across_a_face_edge() {
 /// the plateau once, so the differences do not add.
 const PLATEAU_TOLERANCE: u16 = 2;
 
-/// Grows a plateau at stamp centers on `start`, on the CPU and on the GPU,
-/// as one stroke. One `PlateauStroke` makes the plans for both.
+/// Grows a plateau at pen places on `start`, on the CPU and on the GPU, as
+/// one stroke with a step for each place. One `PlateauStroke` makes the plans
+/// for both.
 fn plateau_run(start: &Heightmap, spec: Plateau, centers: &[V3], radius: f64) -> SeamountRun {
     let gpu = gpu();
     let n = start.face_size();
@@ -5604,13 +5605,20 @@ fn plateau_run(start: &Heightmap, spec: Plateau, centers: &[V3], radius: f64) ->
     let mut enc = gpu.encoder();
     let mut batches = 1;
     for &center in centers {
-        let plan = stroke.stamp(&cpu, center, radius, 0.5, 0.7);
-        cpu.plateau(&plan);
-        if !map.plateau(&gpu.queue, &mut enc, &plan) {
-            gpu.submit(std::mem::replace(&mut enc, gpu.encoder()));
-            map.begin_batch();
-            batches += 1;
-            assert!(map.plateau(&gpu.queue, &mut enc, &plan));
+        let place = PenPlace {
+            center,
+            radius,
+            hardness: 0.5,
+            flow: 0.7,
+        };
+        for plan in stroke.step(start, &[place], 0.4) {
+            cpu.plateau(&plan);
+            if !map.plateau(&gpu.queue, &mut enc, &plan) {
+                gpu.submit(std::mem::replace(&mut enc, gpu.encoder()));
+                map.begin_batch();
+                batches += 1;
+                assert!(map.plateau(&gpu.queue, &mut enc, &plan));
+            }
         }
     }
     gpu.submit(enc);
@@ -5643,13 +5651,13 @@ fn plateau_spec() -> Plateau {
 
 #[test]
 #[ignore = "gpu"]
-fn gpu_plateau_matches_cpu_for_one_stamp() {
+fn gpu_plateau_matches_cpu_for_one_step() {
     let start = sea_slope(1024, 10.0, 5.0);
     let center = lonlat_to_dir(10.0, 5.0);
     let run = plateau_run(&start, plateau_spec(), &[center], 0.1);
     let changed: usize = run.changed.iter().sum();
     eprintln!(
-        "one plateau stamp: {changed} texels, difference {}",
+        "one plateau step: {changed} texels, difference {}",
         run.difference
     );
     assert!(changed > 1000, "{changed} texels changed");
@@ -5671,6 +5679,28 @@ fn gpu_plateau_matches_cpu_for_a_stroke() {
     );
     assert!(run.batches > 1, "{} batches", run.batches);
     assert!(changed > 6000, "{changed} texels changed");
+    assert!(run.difference <= PLATEAU_TOLERANCE, "{}", run.difference);
+}
+
+/// A stroke at the largest radius on a world of the size of the Earth with a
+/// face of 8,192 texels, as in the app.
+#[test]
+#[ignore = "gpu"]
+fn gpu_plateau_matches_cpu_at_the_scale_of_the_app() {
+    let km = 6371.0;
+    let start = Heightmap::new(8192, Elevation::default().level(-5000.0));
+    let centers = seamount_line((0.0, 0.0), (1.6, 0.6), 3);
+    let spec = Plateau {
+        world_km: km,
+        ..plateau_spec()
+    };
+    let run = plateau_run(&start, spec, &centers, 750.0 / km);
+    let changed: usize = run.changed.iter().sum();
+    eprintln!(
+        "plateau at the scale of the app: {changed} texels, difference {}",
+        run.difference
+    );
+    assert!(changed > 100_000, "{changed} texels changed");
     assert!(run.difference <= PLATEAU_TOLERANCE, "{}", run.difference);
 }
 

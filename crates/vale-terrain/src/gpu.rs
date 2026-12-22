@@ -25,7 +25,7 @@ use crate::heightmap::{
 use crate::hotspot::HotspotPlan;
 use crate::line::{LINE_SEGMENTS, LinePlan, REACH};
 use crate::margin::{FIELD_CELLS, FIELD_FLOATS, MARGIN_CELLS, MarginPlan};
-use crate::plateau::{PLATEAU_FLOATS, PlateauPlan};
+use crate::plateau::{PLATEAU_DRAW_TEXELS, PLATEAU_FLOATS, PlateauPlan};
 use crate::range::RangePlan;
 use crate::ridge::{GUIDE_EXCLUDED, GUIDE_SAMPLES, MAX_RIDGE_GUIDES, RIDGE_HILL_LENGTH, RidgePlan};
 use crate::scarp::{LINE_RADIUS, ScarpPlan};
@@ -2363,7 +2363,12 @@ impl GpuHeightmap {
         plan: &PlateauPlan,
     ) -> bool {
         assert_eq!(plan.face_size as u32, self.face_size, "the face size");
-        assert!(plan.floats().len() <= PLATEAU_FLOATS, "the grid");
+        assert!(plan.floats().len() <= PLATEAU_FLOATS, "the nodes");
+        let texels = |r: &TexelRect| (r.x1 - r.x0) * (r.y1 - r.y0);
+        assert!(
+            (plan.rects.iter().flatten()).all(|r| texels(r) <= PLATEAU_DRAW_TEXELS),
+            "the texels of a draw"
+        );
         let passes = plan.rects.iter().flatten().count() as u32;
         if passes == 0 {
             return true;

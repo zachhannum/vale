@@ -383,9 +383,9 @@ fn a_seamounts_stroke_has_one_step_at_a_time_and_one_step_after_the_pen_up() {
         .collect();
     let mut sea = SeaStroke::of(&brush, km, seed, n).unwrap();
     let now = Instant::now();
-    let places = |step: Option<(Vec<vale_terrain::SeamountPlace>, f64)>| {
+    let places = |step: Option<(Vec<vale_terrain::PenPlace>, f64)>| {
         let (places, seconds) = step.expect("a step");
-        assert_eq!(seconds, SEAMOUNT_SYNC_SECONDS);
+        assert_eq!(seconds, STEP_SYNC_SECONDS);
         places.len()
     };
     sea.extend(&map, &stamps[..4], now);

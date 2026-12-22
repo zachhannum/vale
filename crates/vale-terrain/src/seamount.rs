@@ -287,10 +287,10 @@ struct MoatChange {
 const MOAT_TABLE_STEP: f64 = 1.0 / 256.0;
 const MOAT_TABLE_END: f64 = 64.0;
 
-/// One place of the pen in a seamounts stroke: the brush center at a unit
+/// One place of the pen in a seamounts or a plateau stroke: the brush center at a unit
 /// direction, its radius in radians, its hardness, and its flow from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SeamountPlace {
+pub struct PenPlace {
     pub center: V3,
     pub radius: f64,
     pub hardness: f64,
@@ -1317,7 +1317,7 @@ impl SeamountStroke {
     pub fn step(
         &mut self,
         map: &Heightmap,
-        places: &[SeamountPlace],
+        places: &[PenPlace],
         seconds: f64,
     ) -> Vec<SeamountPlan> {
         self.step_most(map, places, seconds, PLAN_VOLCANOES)
@@ -1327,7 +1327,7 @@ impl SeamountStroke {
     fn step_most(
         &mut self,
         map: &Heightmap,
-        places: &[SeamountPlace],
+        places: &[PenPlace],
         seconds: f64,
         most: usize,
     ) -> Vec<SeamountPlan> {
@@ -1562,7 +1562,11 @@ impl SeamountStroke {
 
 /// `f` of each item, in the order of the items, on at most `threads`
 /// threads.
-fn par_map<T: Sync, R: Send>(threads: usize, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn par_map<T: Sync, R: Send>(
+    threads: usize,
+    items: &[T],
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
     let threads = threads.min(items.len());
     if threads < 2 {
         return items.iter().map(f).collect();
@@ -2608,8 +2612,8 @@ mod tests {
     }
 
     /// A place with a hardness of 0.5.
-    fn place(center: V3, radius: f64, flow: f64) -> SeamountPlace {
-        SeamountPlace {
+    fn place(center: V3, radius: f64, flow: f64) -> PenPlace {
+        PenPlace {
             center,
             radius,
             hardness: 0.5,
@@ -2635,7 +2639,7 @@ mod tests {
 
     /// The levels of `slope` after the steps of `steps`, each with its
     /// places and seconds, and the stroke.
-    fn run(spec: Seamounts, steps: &[(Vec<SeamountPlace>, f64)]) -> (Heightmap, SeamountStroke) {
+    fn run(spec: Seamounts, steps: &[(Vec<PenPlace>, f64)]) -> (Heightmap, SeamountStroke) {
         let mut map = slope();
         let start = slope();
         let mut stroke = SeamountStroke::new(spec, N);
@@ -3021,7 +3025,7 @@ mod tests {
     #[test]
     fn a_long_hold_grows_the_volcanoes_fully_and_then_changes_nothing() {
         let map = slope();
-        let at = [SeamountPlace {
+        let at = [PenPlace {
             hardness: 1.0,
             ..place(lonlat_to_dir(10.0, 5.0), 0.03, 1.0)
         }];

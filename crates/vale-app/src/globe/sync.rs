@@ -32,10 +32,10 @@ impl Globe {
     }
 
     /// The pen places and the seconds of each step of the last seamounts
-    /// stroke, so a test can make the stroke again on the CPU.
+    /// or plateau stroke, so a test can make the stroke again on the CPU.
     #[doc(hidden)]
-    pub fn seamount_steps(&self) -> &[(Vec<vale_terrain::SeamountPlace>, f64)] {
-        &self.seamount_steps.1
+    pub fn pen_steps(&self) -> &[(Vec<vale_terrain::PenPlace>, f64)] {
+        &self.pen_steps.1
     }
 
     /// With `hold`, an island chain stroke waits before its last texels

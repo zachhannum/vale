@@ -114,7 +114,8 @@
 //! example `0,0,6000`. The variables `SEA_LOOK_DENSITY`, `SEA_LOOK_HEIGHT`,
 //! and `SEA_LOOK_AGE` set the Density, the Height in meters, and the Age in
 //! millions of years of the mode `seamounts`: 50, 400 m, and 60 if they are
-//! not set.
+//! not set. The variable `SEA_LOOK_SECONDS` sets the time of the brush of the
+//! mode `plateau` at each place of its path, in seconds.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -127,9 +128,9 @@ use vale_terrain::{
     HOTSPOT_SPACING, HOTSPOT_SPEED_MM, Heightmap, Hotspot, HotspotLine, ISLANDS_HEIGHT_M,
     ISLANDS_LAND, ISLANDS_RADIUS_KM, IslandErosion, IslandLine, Islands, LINE_SPACING, Limits,
     MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M,
-    Patch, Plateau, PlateauStroke, Rain, RangeMode, Ridge, RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM,
-    SEAMOUNT_RATE, SWELL_REACH, Scarp, ScarpStroke, SeamountPlace, SeamountStroke, Seamounts,
-    Trench, TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_islands,
+    PLATEAU_RATE, Patch, PenPlace, Plateau, PlateauStroke, Rain, RangeMode, Ridge, RidgeLine,
+    SCARP_DROP_M, SCARP_WIDTH_KM, SEAMOUNT_RATE, SWELL_REACH, Scarp, ScarpStroke, SeamountStroke,
+    Seamounts, Trench, TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_islands,
     erode_margin, erode_trench, hotspot_windows, margin_window, refine_island, trench_window,
 };
 use vale_terrain::{
@@ -1278,9 +1279,9 @@ fn stamp_radius() -> (f64, f64) {
 /// of the path grows as much as the sum of the falloff of the places.
 const SEAMOUNT_SECONDS: f64 = 1.0 / SEAMOUNT_RATE as f64;
 
-/// The seamounts brush at a place, with a radius in radians.
-fn seamount_place(center: V3, radius: f64) -> SeamountPlace {
-    SeamountPlace {
+/// The seamounts or the plateau brush at a place, with a radius in radians.
+fn pen_place(center: V3, radius: f64) -> PenPlace {
+    PenPlace {
         center,
         radius,
         hardness: HARDNESS,
@@ -1447,7 +1448,7 @@ impl Strokes {
         let mut stroke = SeamountStroke::new(spec, FACE);
         let plans: Vec<_> = path(&passes(400.0 * k, 160.0 * k), r * STAMP_SPACING)
             .into_iter()
-            .flat_map(|c| stroke.step(&map, &[seamount_place(c, r)], SEAMOUNT_SECONDS))
+            .flat_map(|c| stroke.step(&map, &[pen_place(c, r)], SEAMOUNT_SECONDS))
             .collect();
         #[cfg(feature = "gpu")]
         if std::env::var_os("SEA_LOOK_GPU").is_some() {
@@ -1525,12 +1526,12 @@ impl Strokes {
             (-50.0, 50.0),
             (50.0, 50.0),
         ];
+        let seconds = env_or("SEA_LOOK_SECONDS", 1.0 / PLATEAU_RATE);
         let mut stroke = PlateauStroke::new(spec, FACE);
         let scribble = scribble.map(|(x, y)| (x * k, y * k));
         let plans: Vec<_> = path(&scribble, r * STAMP_SPACING)
             .into_iter()
-            .map(|c| stroke.stamp(&map, c, r, HARDNESS, FLOW))
-            .filter(|p| !p.is_empty())
+            .flat_map(|c| stroke.step(&map, &[pen_place(c, r)], seconds))
             .collect();
         #[cfg(feature = "gpu")]
         if std::env::var_os("SEA_LOOK_GPU").is_some() {
@@ -1625,7 +1626,7 @@ impl Strokes {
         let mut stroke = SeamountStroke::new(spec, FACE);
         map.begin_stroke();
         for &c in &centers {
-            for plan in stroke.step(map, &[seamount_place(c, r)], SEAMOUNT_SECONDS) {
+            for plan in stroke.step(map, &[pen_place(c, r)], SEAMOUNT_SECONDS) {
                 map.seamounts(&plan);
             }
         }
