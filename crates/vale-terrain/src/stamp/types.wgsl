@@ -134,6 +134,8 @@ const SHAPE = 15u;
 // The start set of the tiles holds the levels from the start of the stroke.
 const PAINT = 16u;
 const COASTLINE = 24u;
+// An uplift stamp with a relief above 0. Without it, the mode is `RAISE`.
+const UPLIFT = 25u;
 // The same numbers as `COAST_SPREAD` and `COAST_EDGE` in `heightmap/noise.rs`.
 const COAST_SPREAD = 2.0;
 const COAST_EDGE = 1.0;

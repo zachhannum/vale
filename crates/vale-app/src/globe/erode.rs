@@ -9,8 +9,8 @@ use std::f64::consts::FRAC_PI_2;
 use vale_terrain::{
     ChannelShape, CoarseHeights, ErodeBrush, ErodeGrid, ErodeStep, Erosion, FlowMap, HotspotLine,
     HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow, Rain, RangeLine, RangeSpec,
-    TrenchLine, WINDOW_CELLS, Window, WindowHeights, erode_hotspot, erode_islands, erode_margin,
-    erode_range, erode_trench,
+    Stamp, TrenchLine, WINDOW_CELLS, Window, WindowHeights, erode_hotspot, erode_islands,
+    erode_margin, erode_range, erode_trench,
 };
 
 use super::math::V3;
@@ -19,6 +19,13 @@ use super::math::V3;
 /// the texels of the heightmap are small enough. With fewer cells, the
 /// valleys of the erosion are too wide for the brush.
 const BRUSH_RADIUS_CELLS: f64 = 32.0;
+
+/// The same for the uplift mode. Its mountains need finer valleys.
+const UPLIFT_RADIUS_CELLS: f64 = 64.0;
+
+/// The number of cells along one side of the window of an uplift stroke, so
+/// that the brush keeps its distance from the sides with the finer cells.
+const UPLIFT_WINDOW_CELLS: usize = 2 * WINDOW_CELLS;
 
 /// A window moves when the brush of its stroke is nearer to its side than
 /// this number of brush radii.
@@ -29,14 +36,38 @@ const BRUSH_WINDOW_ROOM: f64 = 3.0;
 /// `BRUSH_RADIUS_CELLS` cells in the radius, and it is not larger than a
 /// cell of the coarse copy.
 pub fn brush_window(center: V3, radius: f64, face_size: usize) -> Window {
+    sized_window(center, radius, face_size, BRUSH_RADIUS_CELLS, WINDOW_CELLS)
+}
+
+/// The window of the cells of an uplift stroke around `center`. It is as
+/// `brush_window`, with finer cells and more of them.
+pub fn uplift_window(center: V3, radius: f64, face_size: usize) -> Window {
+    sized_window(
+        center,
+        radius,
+        face_size,
+        UPLIFT_RADIUS_CELLS,
+        UPLIFT_WINDOW_CELLS,
+    )
+}
+
+/// The window of `brush_window` with at least `radius_cells` cells in the
+/// radius and `window_cells` cells along one side.
+fn sized_window(
+    center: V3,
+    radius: f64,
+    face_size: usize,
+    radius_cells: f64,
+    window_cells: usize,
+) -> Window {
     let n = face_size;
     let texels = radius * n as f64 / FRAC_PI_2;
     let global = n / CoarseHeights::size_for(n);
     let mut cell = 1;
-    while 2 * cell <= global && texels / (2 * cell) as f64 >= BRUSH_RADIUS_CELLS {
+    while 2 * cell <= global && texels / (2 * cell) as f64 >= radius_cells {
         cell *= 2;
     }
-    let cells = WINDOW_CELLS.min(n / cell);
+    let cells = window_cells.min(n / cell);
     let mut window = Window::centered(center, n, cell, cells);
     // The window ends less than half a face past the face edge.
     let step = cell as i64;
@@ -220,8 +251,9 @@ struct StepSettings {
 pub enum Lift {
     /// Nothing. The request is one step.
     None,
-    /// Each brush raises its cells by this number of levels at full effect.
-    Raise(f64),
+    /// The brushes raise their cells with the strength and the noise of this
+    /// uplift stamp.
+    Raise(Box<Stamp>),
     /// The cells under the distances along the line take the levels of the
     /// range, as `erode_range`. The rate of the request is the erosion
     /// setting, and the request has no brushes.
@@ -319,8 +351,8 @@ fn step(
     };
     erosion.set_deposition(deposition);
     match lift {
-        Lift::Raise(uplift) if uplift > 0.0 => {
-            erosion.raise(brushes, uplift);
+        Lift::Raise(stamp) if stamp.strength > 0.0 => {
+            erosion.uplift(brushes, &stamp);
             erosion.steps(brushes, rate, UPLIFT_STEPS)
         }
         Lift::Range(line, u) => erode_range(erosion, &line, u, rate),
@@ -497,6 +529,33 @@ mod tests {
 
     const N: usize = 1024;
 
+    /// The lift of an uplift stamp with this strength and an even rate.
+    fn uplift(strength: f64) -> Lift {
+        let map = Heightmap::new(16, 0);
+        let settings = crate::globe::brush::BrushSettings {
+            mode: vale_terrain::Mode::Uplift,
+            ..Default::default()
+        };
+        let sample = crate::globe::brush::Sample {
+            dir: Some([1.0, 0.0, 0.0]),
+            radius: 0.1,
+            flow: 1.0,
+        };
+        let mut out = Vec::new();
+        crate::globe::brush::Stroke::default().add_sample(
+            &settings,
+            map.face_size(),
+            sample,
+            |_| 0,
+            &mut out,
+        );
+        Lift::Raise(Box::new(Stamp {
+            strength,
+            relief: 0.0,
+            ..out[0]
+        }))
+    }
+
     /// A hill on face 0 of a heightmap in the sea.
     fn hill() -> Heightmap {
         let mut map = Heightmap::new(N, Elevation::default().level(-100.0));
@@ -593,8 +652,23 @@ mod tests {
         eroder.begin(global(&map));
         eroder.request(brush(true), 1.0, Lift::None, Limits::default());
         assert!(eroder.poll().unwrap().is_empty());
-        eroder.request(brush(true), 1.0, Lift::Raise(5000.0), Limits::default());
+        eroder.request(brush(true), 1.0, uplift(5000.0), Limits::default());
         assert!(!eroder.poll().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_window_of_an_uplift_has_finer_cells_and_the_same_room() {
+        let center = lonlat_to_dir(10.0, 5.0);
+        let texel = FRAC_PI_2 / 8192.0;
+        for (radius, cell) in [(10.0, 1), (127.0, 1), (129.0, 2), (255.0, 2), (600.0, 8)] {
+            let radius = radius * texel;
+            let window = uplift_window(center, radius, 8192);
+            assert_eq!((window.cell, window.cells), (cell, UPLIFT_WINDOW_CELLS));
+            // The whole brush is in the window until the window moves.
+            assert!(!near_side(&window, center, radius));
+            let room = UPLIFT_WINDOW_CELLS as f64 / 4.0 * cell as f64 * texel;
+            assert!(room >= radius);
+        }
     }
 
     #[test]
@@ -649,7 +723,7 @@ mod tests {
         for sync in [true, false] {
             let mut eroder = Eroder::new(sync);
             eroder.begin(ground(0.0));
-            eroder.request(at(8.0), 1.0, Lift::Raise(5000.0), Limits::default());
+            eroder.request(at(8.0), 1.0, uplift(5000.0), Limits::default());
             assert!(!wait(&mut eroder).is_empty());
             // The hill at 8 degrees is in the new window, so a step without
             // uplift lowers it there.
@@ -925,11 +999,7 @@ mod tests {
                 let mut eroder = Eroder::new(true);
                 eroder.set_deposition(deposition);
                 eroder.begin(global(&map));
-                let lift = if lift > 0.0 {
-                    Lift::Raise(lift)
-                } else {
-                    Lift::None
-                };
+                let lift = if lift > 0.0 { uplift(lift) } else { Lift::None };
                 eroder.request(brush(true), 1.0, lift, Limits::default());
                 let step = wait(&mut eroder);
                 (step.drops().to_vec(), step.rises().to_vec())

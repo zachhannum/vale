@@ -16,7 +16,10 @@ use crate::flow::{
     Routing, Window, WindowHeights, box_neighbors, cell_past_edge, drop_curves, flow_noise,
     index_corners, index_dir, route_noise, solid_angles,
 };
-use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, TexelRect, brush_rect, falloff};
+use crate::heightmap::{
+    Limits, MAX_BRUSH_RADIUS, Mode, Stamp, TexelRect, brush_rect, falloff, mode_octaves,
+    uplift_rate,
+};
 use crate::math::{V3, dot};
 use crate::par;
 use crate::rain::{Rain, TRACE_SPACING};
@@ -1578,6 +1581,23 @@ impl Erosion {
     /// strength raise the texels. The effects of the brushes add up. The
     /// next step has no drop for a cell that only went up.
     pub fn raise(&mut self, brushes: &[ErodeBrush], strength: f64) {
+        self.raise_at(brushes, strength, |_| 1.0);
+    }
+
+    /// Raises the cells under the brushes, as uplift stamps with the
+    /// strength and the noise of `stamp` raise the texels. The rest is as for
+    /// `raise`.
+    pub fn uplift(&mut self, brushes: &[ErodeBrush], stamp: &Stamp) {
+        if stamp.relief <= 0.0 {
+            return self.raise(brushes, stamp.strength);
+        }
+        let octaves = mode_octaves(Mode::Uplift, stamp.scale, self.face_size);
+        self.raise_at(brushes, stamp.strength, |p| uplift_rate(p, stamp, octaves));
+    }
+
+    /// Raises the cells under the brushes by `strength` times `rate` of the
+    /// direction of the cell.
+    fn raise_at(&mut self, brushes: &[ErodeBrush], strength: f64, rate: impl Fn(V3) -> f64 + Sync) {
         if strength.is_nan() || strength <= 0.0 {
             return;
         }
@@ -1586,10 +1606,19 @@ impl Erosion {
         self.cells_under(brushes, |_, row, x, weight| {
             rises.push((row * side + x, weight * strength));
         });
+        // The brushes of a stroke share most of their cells.
+        let mut under: Vec<usize> = rises.iter().map(|&(i, _)| i).collect();
+        under.sort_unstable();
+        under.dedup();
+        let found = par::cells(under.len(), |k| rate(self.cell_dir(under[k])));
+        let mut rates = vec![0.0; self.levels.len()];
+        for (&i, found) in under.iter().zip(found) {
+            rates[i] = found;
+        }
         let limits = self.limits;
         for (i, rise) in rises {
             let old = f64::from(self.heights[i]);
-            let height = limits.apply(old, (old + rise).min(65535.0)) as f32;
+            let height = limits.apply(old, (old + rise * rates[i]).min(65535.0)) as f32;
             self.heights[i] = height;
             let level = height.round() as u16;
             if level != self.levels[i] {

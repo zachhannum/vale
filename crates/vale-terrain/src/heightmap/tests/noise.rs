@@ -34,6 +34,57 @@ fn a_noise_stamp_adds_the_noise_times_the_weight_and_the_strength() {
     }
 }
 
+#[test]
+fn the_cells_of_an_uplift_rise_as_the_texels_do() {
+    use crate::erode::{ErodeBrush, Erosion};
+    use crate::flow::{Window, WindowHeights};
+    let n = 256;
+    let center = lonlat_to_dir(5.0, 3.0);
+    let window = Window::centered(center, n, 1, 128);
+    let after = |relief: f64| {
+        let mut map = ground_at(n, 1000.0);
+        let stamp = Stamp {
+            mode: Mode::Uplift,
+            relief,
+            scale: 0.1,
+            ..raise(center, 0.2)
+        };
+        let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
+        let brush = ErodeBrush {
+            center,
+            radius: stamp.radius,
+            hardness: stamp.hardness,
+            flow: stamp.flow,
+        };
+        erosion.uplift(&[brush], &stamp);
+        map.stamp(&stamp);
+        // The hard edge of the brush takes a mean over the texel, and the
+        // cells do not.
+        let mut same = 0;
+        for y in 0..128 {
+            for x in 0..128 {
+                let dir = window.cell_dir(x, y);
+                if crate::math::angle(dir, center) > 0.18 {
+                    continue;
+                }
+                let (face, tx, ty) = map.texel_of(dir);
+                let level = map.get(face, tx as i64, ty as i64);
+                let cell = erosion.levels()[y * 128 + x];
+                assert!(level.abs_diff(cell) <= 1, "{x} {y}: {level} {cell}");
+                same += 1;
+            }
+        }
+        assert!(same > 500, "{same}");
+        all_levels(&map)
+    };
+    let mut raised = ground_at(n, 1000.0);
+    raised.stamp(&raise(center, 0.2));
+    // With no relief, the uplift has an even rate.
+    assert!(after(0.0) == all_levels(&raised));
+    assert!(after(1.0) != all_levels(&raised));
+    assert!(after(1.0) == after(1.0));
+}
+
 /// The number of texels that a stamp raises and the number that it
 /// lowers, on ground 1000 meters above sea level.
 fn rises_and_drops(stamp: Stamp) -> (usize, usize) {

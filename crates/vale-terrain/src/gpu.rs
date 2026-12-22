@@ -1508,6 +1508,7 @@ impl GpuHeightmap {
             let mut uniforms = Uniforms {
                 face: face as u32,
                 mode: match mode {
+                    Mode::Uplift if first.stamp.relief > 0.0 => 25,
                     Mode::Raise | Mode::Uplift => 0,
                     Mode::Lower => 1,
                     Mode::Smooth => 2,

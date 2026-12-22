@@ -175,7 +175,7 @@ const ERODE_SYNC_SECONDS: f64 = 1.0 / 30.0;
 
 /// The rate of the erode steps of one uplift stamp, for an erosion setting
 /// of 1 and a brush radius of 16 cells.
-const UPLIFT_ERODE_RATE: f64 = 12.0;
+const UPLIFT_ERODE_RATE: f64 = 6.0;
 
 /// An uplift stroke makes one weather stamp for this number of its stamps.
 const UPLIFT_WEATHER_EVERY: usize = 4;

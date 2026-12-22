@@ -488,10 +488,11 @@ fn uplift_raises_the_land_and_erodes_it_during_the_stroke() {
 
     let (mut up, mut cut, mut deep) = (0, 0, 0);
     for ((&old, &flat), &new) in before.iter().zip(&raised).zip(&eroded) {
-        // The uplift at this erosion is 1.5 times the rise of the raise
-        // mode. The erosion takes ground away from the raised land only.
-        // Each stamp rounds its rise to a whole level.
-        let most = old + (flat - old) / 2 * 3 + 40;
+        // The uplift at this erosion is 1.15 times the rise of the raise
+        // mode, and its rate is up to 2 times that. The erosion takes ground
+        // away from the raised land only. Each stamp rounds its rise to a
+        // whole level.
+        let most = old + (flat - old) / 10 * 23 + 60;
         assert!(old <= new && new <= most, "{old} {new} {most}");
         up += usize::from(new > old + 1000);
         cut += usize::from(new + 80 < most);

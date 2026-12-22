@@ -427,11 +427,23 @@ pub(crate) fn noise_octaves(scale: f64, n: usize) -> u32 {
     octaves_to(scale, n, NOISE_OCTAVES)
 }
 
+/// The most octaves of the noise of the uplift mode. The smallest octave has
+/// features of several cells of the erosion, so the rivers follow it.
+pub const UPLIFT_OCTAVES: u32 = 4;
+
+/// The rate of the uplift of an uplift stamp at a unit direction, as a part
+/// of its strength. `Stamp::relief` sets how much the rate changes from place
+/// to place. The rate has a mean of about 1.
+pub(crate) fn uplift_rate(p: V3, stamp: &Stamp, octaves: u32) -> f64 {
+    1.0 + stamp.relief.clamp(0.0, 1.0) * fractal(p, stamp, octaves)
+}
+
 /// The number of octaves of a stamp of `mode`, as `noise_octaves` gives
 /// them. The coastline mode has up to `COAST_OCTAVES`.
 pub(crate) fn mode_octaves(mode: Mode, scale: f64, n: usize) -> u32 {
     match mode {
         Mode::Coastline => octaves_to(scale, n, COAST_OCTAVES),
+        Mode::Uplift => octaves_to(scale, n, UPLIFT_OCTAVES),
         _ => noise_octaves(scale, n),
     }
 }
