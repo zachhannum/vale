@@ -6126,3 +6126,32 @@ fn gpu_sea_floor_modes_match_cpu_in_another_range() {
     let run = ridge_run(&start, hotspot_spec(), &places, false, true);
     assert_hotspot("hotspot in another range", &run, &[0]);
 }
+
+#[test]
+#[ignore = "gpu"]
+fn probe_1075() {
+    let gpu = gpu();
+    for (name, start) in [
+        ("flat", Heightmap::new(1024, 30000)),
+        ("hills", hills(1024)),
+    ] {
+        for mode in MODES {
+            let mut cpu = start.snapshot();
+            let map = gpu.copy_of(&cpu);
+            let before = gpu.read_all(&map);
+            let s = stamp(lonlat_to_dir(1.3, 0.7), 0.1, 0.5, mode);
+            gpu.stamp(&map, &mut cpu, &[s]);
+            let after = gpu.read_all(&map);
+            let pairs = || before.iter().flatten().zip(after.iter().flatten());
+            let changed = pairs().filter(|(a, b)| a != b).count();
+            let zero = pairs().filter(|(a, b)| a != b && **b == 0).count();
+            let mut want = Vec::new();
+            cpu.read_rect(0, full(1024), &mut want);
+            let cpu_changed = want.iter().zip(&before[0]).filter(|(a, b)| a != b).count();
+            eprintln!(
+                "PROBE {name} {mode:?}: cpu changed {cpu_changed}, gpu changed {changed}, to zero {zero}, max diff {}",
+                max_difference(&cpu, &after)
+            );
+        }
+    }
+}

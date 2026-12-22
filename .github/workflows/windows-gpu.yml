@@ -42,9 +42,13 @@ jobs:
         run: cargo test -p vale-terrain --features gpu --test gpu -- --ignored read_rect --test-threads=1 --nocapture
 
   brushes:
-    name: Paint with the brushes on DX12
+    name: Paint with the brushes on DX12 (${{ matrix.warp }} WARP)
     runs-on: windows-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        warp: [system, new]
     steps:
       - uses: actions/checkout@v4
 
@@ -59,15 +63,35 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           key: windows-gpu
 
-      - name: Run the brush tests
+      - name: Run each brush test in its own process
         shell: bash
         env:
           WGPU_BACKEND: dx12
-        run: >-
-          cargo test -p vale-terrain --features gpu --test gpu --
-          --ignored --test-threads=1 --nocapture
-          for_one_stamp for_one_step for_one_plan
-          gpu_hotspot_matches_cpu_for_a_stroke
-          gpu_margin_matches_cpu_for_a_stroke
-          gpu_range_matches_cpu_for_a_straight_stroke
-          gpu_seamounts_match_cpu_at_the_scale_of_the_app
+          RUST_BACKTRACE: "1"
+        run: |
+          cargo test -p vale-terrain --features gpu --test gpu --no-run --message-format=json > build.json
+          exe=$(jq -r 'select(.executable != null and .target.name == "gpu") | .executable' build.json | tail -1)
+          exe=$(cygpath -u "$exe")
+          echo "exe: $exe"
+          if [ "${{ matrix.warp }}" = new ]; then
+            version=$(curl -s https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/index.json | jq -r '[.versions[] | select(test("-") | not)] | last')
+            echo "WARP $version"
+            curl -sL -o warp.zip "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$version/microsoft.direct3d.warp.$version.nupkg"
+            unzip -q -o warp.zip -d warp
+            cp warp/build/native/bin/x64/d3d10warp.dll "$(dirname "$exe")/"
+          fi
+          cd crates/vale-terrain
+          failed=0
+          for t in probe_1075 gpu_matches_cpu_for_one_stamp \
+            gpu_seamounts_match_cpu_for_one_step gpu_seamounts_match_cpu_at_the_scale_of_the_app \
+            gpu_hotspot_matches_cpu_for_a_stroke gpu_margin_matches_cpu_for_a_stroke \
+            gpu_range_matches_cpu_for_a_straight_stroke gpu_abyssal_hills_match_cpu_for_one_plan \
+            gpu_plateau_matches_cpu_for_one_step gpu_coastline_matches_cpu_for_one_stamp \
+            gpu_erode_matches_cpu_for_a_global_step; do
+            echo "=== $t"
+            code=0
+            timeout 600 "$exe" --ignored --exact --nocapture "$t" 2>&1 || code=$?
+            echo "=== $t exit $code"
+            [ $code = 0 ] || failed=1
+          done
+          exit $failed
