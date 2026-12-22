@@ -43,6 +43,10 @@ const MOAT_BAND: usize = 2;
 /// A tile of the moat grid: its face and its place on the face, in tiles.
 type TileKey = (usize, i64, i64);
 
+/// A rectangle that at least this many volcanoes can reach splits on
+/// several threads.
+const SPLIT_THREADS_NEAR: usize = 2048;
+
 /// The texels along one side of a bin of a plan.
 pub const BIN_TEXELS: usize = 16;
 /// The bins of a plan along one side, at most.
@@ -1407,20 +1411,19 @@ impl SeamountStroke {
         for &i in &changed {
             grew[i] = true;
         }
-        let mut plans = Vec::new();
-        for (face, rect) in rects.into_iter().enumerate() {
-            if let Some(rect) = rect {
-                self.split(map, face, rect, &all, &grew, most, &mut plans);
-            }
-        }
-        plans
+        let rects: Vec<(usize, TexelRect)> = (rects.into_iter().enumerate())
+            .filter_map(|(face, rect)| Some((face, rect?)))
+            .collect();
+        let plans = par_map(threads, &rects, |&(face, rect)| {
+            self.split(map, face, rect, &all, &grew, most)
+        });
+        plans.into_iter().flatten().collect()
     }
 
-    /// Adds the plans of a rectangle of a face. A rectangle that more than
-    /// `most` volcanoes reach splits in four. `near` holds the volcanoes
-    /// that can reach the rectangle, and `grew` marks the volcanoes that the
-    /// step grew.
-    #[allow(clippy::too_many_arguments)]
+    /// The plans of a rectangle of a face. A rectangle that more than `most`
+    /// volcanoes reach splits in four. `near` holds the volcanoes that can
+    /// reach the rectangle, and `grew` marks the volcanoes that the step
+    /// grew.
     fn split(
         &self,
         map: &Heightmap,
@@ -1429,8 +1432,7 @@ impl SeamountStroke {
         near: &[usize],
         grew: &[bool],
         most: usize,
-        plans: &mut Vec<SeamountPlan>,
-    ) {
+    ) -> Vec<SeamountPlan> {
         let (x1, y1) = (rect.x1 - 1, rect.y1 - 1);
         let middle = map.texel_dir(face, (rect.x0 + x1) / 2, (rect.y0 + y1) / 2);
         let corners = [(rect.x0, rect.y0), (x1, y1), (rect.x0, y1), (x1, rect.y0)];
@@ -1450,7 +1452,7 @@ impl SeamountStroke {
             })
             .collect();
         if !near.iter().any(|&i| grew[i]) {
-            return;
+            return Vec::new();
         }
         let mut edifices: Vec<usize> = near
             .iter()
@@ -1489,7 +1491,7 @@ impl SeamountStroke {
             if bins.numbers.len() <= BIN_NUMBERS || w.max(h) <= SPLIT_TEXELS {
                 let mut rects = [None; FACES];
                 rects[face] = Some(rect);
-                plans.push(SeamountPlan {
+                return vec![SeamountPlan {
                     limits: self.spec.limits,
                     face_size: self.face_size,
                     rects,
@@ -1497,19 +1499,28 @@ impl SeamountStroke {
                     grown,
                     moat: moat.patch(face, rect),
                     bins,
-                });
-                return;
+                }];
             }
         }
         let (xm, ym) = (rect.x0 + w.div_ceil(2), rect.y0 + h.div_ceil(2));
+        let mut parts = Vec::with_capacity(4);
         for (x0, x1) in [(rect.x0, xm), (xm, rect.x1)] {
             for (y0, y1) in [(rect.y0, ym), (ym, rect.y1)] {
                 if x0 < x1 && y0 < y1 {
-                    let part = TexelRect { x0, y0, x1, y1 };
-                    self.split(map, face, part, &near, grew, most, plans);
+                    parts.push(TexelRect { x0, y0, x1, y1 });
                 }
             }
         }
+        // The parts of a large rectangle split on their own threads.
+        let threads = if near.len() < SPLIT_THREADS_NEAR {
+            1
+        } else {
+            self.threads
+        };
+        let plans = par_map(threads, &parts, |&part| {
+            self.split(map, face, part, &near, grew, most)
+        });
+        plans.into_iter().flatten().collect()
     }
 }
 
