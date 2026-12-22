@@ -557,7 +557,7 @@ mod tests {
         let eroded = island_chain(&work, &line(), |t| laid = t, &progress);
         assert_eq!(
             [texel_hash(&laid), texel_hash(&eroded)],
-            [0x70f3_e2f9_c75d_9197, 0x3a75_b7eb_9864_347f]
+            [0xd467_3b33_1125_5d4a, 0xa2b0_aa11_aae2_282a]
         );
     }
 

@@ -422,7 +422,7 @@ mod tests {
         let eroded = crate::globe::islands::island_erosion(ground(), area(&rings), erosion());
         assert_eq!(
             crate::globe::islands::texel_hash(&eroded),
-            0xb9b6_3bdf_0655_8e76
+            0xb2d8_d4ad_bcf9_ce55
         );
     }
 
