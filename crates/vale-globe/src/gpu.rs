@@ -4006,17 +4006,10 @@ impl Batch<'_> {
 
     /// Submits the commands and asks for their results.
     fn submit(&mut self) {
-        let Some(mut encoder) = self.encoder.take() else {
+        let Some(encoder) = self.encoder.take() else {
             return;
         };
-        let checks = self.heights.filter(|_| !self.stamps.is_empty());
-        if let Some(heights) = checks {
-            heights.copy_checks(&mut encoder);
-        }
         tracing::info_span!("gpu.submit").in_scope(|| self.queue.submit([encoder.finish()]));
-        if let Some(heights) = checks {
-            heights.read_checks();
-        }
         let mut stamps = std::mem::take(&mut self.stamps);
         if let Some(heights) = self.heights.filter(|_| !stamps.is_empty()) {
             heights.begin_batch();
