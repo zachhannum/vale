@@ -347,18 +347,18 @@ fn a_layer_that_loads_takes_blocks_until_its_map_is_replaced() {
     assert_eq!(globe.display_map(id).unwrap().get(3, 10, 10), 1000);
 }
 
-/// The plans of a seamounts stroke that wait for the GPU stay under their
-/// limit of bytes and the plans of one stamp, and the stroke makes the
-/// plans of each stamp in its order.
+/// A seamounts stroke has one step at the worker at a time. A pen that
+/// holds still makes steps at its place. After the pen up, the places in
+/// hand make one more step, and then the stroke is idle.
 #[test]
-fn a_seamounts_stroke_holds_few_plans_and_makes_each_plan() {
+fn a_seamounts_stroke_has_one_step_at_a_time_and_one_step_after_the_pen_up() {
     let (n, km, seed, radius) = (1024, 6371.0, 7, 0.1f64);
     let map = Heightmap::new(n, Elevation::default().level(-4000.0));
     let brush = BrushSettings {
         mode: Mode::Seamounts,
         ..Default::default()
     };
-    let stamps: Vec<vale_terrain::Stamp> = (0..24)
+    let stamps: Vec<vale_terrain::Stamp> = (0..10)
         .map(|i| vale_terrain::Stamp {
             center: lonlat_to_dir(f64::from(i) * 0.12 * radius.to_degrees(), 0.0),
             radius,
@@ -381,59 +381,48 @@ fn a_seamounts_stroke_holds_few_plans_and_makes_each_plan() {
             limits: Default::default(),
         })
         .collect();
-    // The plans of the stroke with no limit, one stamp at a time.
-    let mut alone = vale_terrain::SeamountStroke::new(brush.seamount_spec(km, seed), n);
-    let mut next = stamps.iter();
-    let mut want = VecDeque::new();
-    let mut one_stamp = 0;
-    let mut check = |plan: vale_terrain::SeamountPlan| {
-        while want.is_empty() {
-            let s = next.next().expect("a stamp for each plan");
-            let plans = alone.stamp(&map, s.center, s.radius, s.hardness, s.flow);
-            let ops: Vec<_> = plans
-                .into_iter()
-                .map(|p| SeaOp::Seamounts(Box::new(p)))
-                .collect();
-            one_stamp = one_stamp.max(ops.iter().map(plan_bytes).sum::<usize>());
-            want.extend(ops.into_iter().map(|op| match op {
-                SeaOp::Seamounts(plan) => *plan,
-                _ => unreachable!(),
-            }));
-        }
-        let b = want.pop_front().unwrap();
-        assert_eq!(
-            (plan.rects, &plan.volcanoes, plan.grown, &plan.moat),
-            (b.rects, &b.volcanoes, b.grown, &b.moat)
-        );
-        one_stamp
-    };
-    let limit = 1 << 20;
     let mut sea = SeaStroke::of(&brush, km, seed, n).unwrap();
-    sea.queue_bytes = limit;
-    sea.wait = true;
     let now = Instant::now();
-    let queued =
-        |sea: &SeaStroke| -> usize { sea.plans.iter().map(|(op, _)| plan_bytes(op)).sum() };
-    let (mut most, mut largest) = (0, 0);
-    let mut frame = |sea: &mut SeaStroke, most: &mut usize| {
-        sea.fill(&map);
-        *most = (*most).max(queued(sea));
-        for _ in 0..4 {
-            match sea.plans.pop_front() {
-                Some((SeaOp::Seamounts(plan), _)) => largest = check(*plan),
-                Some(_) => unreachable!(),
-                None => break,
-            }
-        }
+    let places = |step: Option<(Vec<vale_terrain::SeamountPlace>, f64)>| {
+        let (places, seconds) = step.expect("a step");
+        assert_eq!(seconds, SEAMOUNT_SYNC_SECONDS);
+        places.len()
     };
-    for chunk in stamps.chunks(8) {
-        sea.extend(&map, chunk, now);
-        frame(&mut sea, &mut most);
+    sea.extend(&map, &stamps[..4], now);
+    let held = Sample {
+        dir: Some(stamps[3].center),
+        flow: 0.5,
+        radius,
+    };
+    sea.hold(&brush, held);
+    assert_eq!(places(sea.ask_step(&map, now, false, true)), 4);
+    // The next places wait while a step is at the worker.
+    sea.extend(&map, &stamps[4..8], now);
+    assert!(sea.ask_step(&map, now, false, true).is_none());
+    sea.take_step(true);
+    assert!(!sea.plans.is_empty());
+    // They wait while the plans of the last step wait for the GPU.
+    assert!(sea.ask_step(&map, now, false, true).is_none());
+    sea.plans.clear();
+    assert_eq!(places(sea.ask_step(&map, now, false, true)), 4);
+    sea.take_step(true);
+    sea.plans.clear();
+    // A pen that holds still makes a step at its place.
+    for _ in 0..3 {
+        assert_eq!(places(sea.ask_step(&map, now, false, true)), 1);
+        sea.take_step(true);
+        sea.plans.clear();
     }
-    while sea.waiting() || !sea.plans.is_empty() {
-        frame(&mut sea, &mut most);
+    // After the pen up, the places in hand make one more step.
+    sea.extend(&map, &stamps[8..], now);
+    assert_eq!(places(sea.ask_step(&map, now, true, true)), 2);
+    assert!(sea.waiting());
+    assert!(sea.ask_step(&map, now, true, true).is_none());
+    sea.take_step(true);
+    sea.plans.clear();
+    for _ in 0..3 {
+        assert!(sea.ask_step(&map, now, true, true).is_none());
+        sea.take_step(true);
+        assert!(!sea.waiting() && sea.plans.is_empty());
     }
-    assert!(next.next().is_none(), "each stamp made its plans");
-    assert!(most >= limit, "the queue held {most} bytes at most");
-    assert!(most <= limit + largest, "{most} bytes");
 }

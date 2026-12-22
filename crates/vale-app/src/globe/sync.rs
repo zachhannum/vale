@@ -31,6 +31,13 @@ impl Globe {
         self.mountaineer.set_sync(sync);
     }
 
+    /// The pen places and the seconds of each step of the last seamounts
+    /// stroke, so a test can make the stroke again on the CPU.
+    #[doc(hidden)]
+    pub fn seamount_steps(&self) -> &[(Vec<vale_terrain::SeamountPlace>, f64)] {
+        &self.seamount_steps.1
+    }
+
     /// With `hold`, an island chain stroke waits before its last texels
     /// until a call with `false`, so a test sees its erosion.
     #[doc(hidden)]

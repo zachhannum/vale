@@ -468,6 +468,7 @@ impl Globe {
                             }
                             if let Some(sea) = &mut active.sea {
                                 sea.extend(map, &stamps, time);
+                                sea.hold(&self.brush, sample);
                                 stamps.clear();
                             }
                             for stamp in &mut stamps {

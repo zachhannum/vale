@@ -17,8 +17,8 @@ use super::{Canvas, Globe, Mountaining, NO_MAP, WorldView, level_fit, rect_texel
 
 impl Globe {
     /// Sends the stamps of this frame to the GPU. After the last stamp of a
-    /// stroke and the last step of an erode stroke or of an uplift stroke, asks for the texels that
-    /// the stroke changed.
+    /// stroke and the last step of an erode, uplift, or seamounts stroke,
+    /// asks for the texels that the stroke changed.
     #[tracing::instrument(name = "globe.send_stamps", skip_all)]
     pub(super) fn send_stamps(&mut self, now: Instant) {
         let tag = self.tag();
@@ -42,9 +42,10 @@ impl Globe {
             let (plan, stroke) = (Box::new(plan), active.id);
             self.link.push(tag, Op::Stamp { plan, stroke, time });
         }
+        let sync = self.rivers.sync();
         if let Some(sea) = &mut active.sea {
             sea.poll(now);
-            sea.fill(&self.map);
+            sea.take_step(sync);
             let (mut passes, mut texels, mut count) = (0, 0, 0);
             while let Some((plan, _)) = sea.plans.front() {
                 let more = plan.rects().iter().flatten().count();
@@ -67,6 +68,12 @@ impl Globe {
             }
             if count > 0 {
                 self.stats.stamps(active.id, count, texels);
+            }
+            if let Some(step) = sea.ask_step(&self.map, now, active.ended, sync) {
+                if self.seamount_steps.0 != active.id {
+                    self.seamount_steps = (active.id, Vec::new());
+                }
+                self.seamount_steps.1.push(step);
             }
         }
         self.stats.backlog = self.backlog.len();
@@ -97,8 +104,9 @@ impl Globe {
         if active.mountains.as_ref().is_some_and(Mountaining::working) {
             return;
         }
-        // The readback of a margin stroke follows its erosion step, so one
-        // undo step has the whole stroke.
+        // The readback of a margin stroke follows its erosion step, and the
+        // readback of a seamounts stroke follows its last step, so one undo
+        // step has the whole stroke.
         if active.sea.as_ref().is_some_and(|s| {
             !s.plans.is_empty() || s.waiting() || s.erosion.as_ref().is_some_and(|e| !e.done)
         }) {
