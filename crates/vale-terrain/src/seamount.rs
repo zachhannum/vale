@@ -7,10 +7,10 @@
 //! nothing, and a step adds no new volcanoes where the field has none.
 
 use std::collections::HashMap;
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use crate::cube::{FACES, face_dir, unwarp};
 use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, falloff, hash, noise3};
@@ -3042,5 +3042,38 @@ mod tests {
         let a = floats();
         assert!(!a.is_empty());
         assert_eq!(a, floats());
+    }
+
+    #[test]
+    fn the_plans_do_not_depend_on_the_number_of_threads() {
+        let spec = Seamounts {
+            density: 1000.0,
+            ..spec()
+        };
+        let places: Vec<_> = line((5.0, 2.0), (15.0, 8.0), 24)
+            .into_iter()
+            .map(|c| place(c, 0.08, 0.9))
+            .collect();
+        let map = slope();
+        let plans = |threads: usize| {
+            let mut stroke = SeamountStroke::new(spec, N);
+            stroke.threads = threads;
+            let mut plans = Vec::new();
+            for part in places.chunks(5) {
+                plans.extend(stroke.step_most(&map, part, 0.4, 64));
+            }
+            let bits = |f: &[f32]| f.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+            let floats: Vec<_> = plans.iter().map(|p| bits(&p.floats())).collect();
+            let volcanoes: Vec<_> = stroke.volcanoes.iter().map(|v| bits(&v.0)).collect();
+            (floats, volcanoes)
+        };
+        let one = plans(1);
+        assert!(
+            one.1.len() > SPLIT_THREADS_NEAR,
+            "{} volcanoes",
+            one.1.len()
+        );
+        assert!(one.0.len() > FACES, "{} plans", one.0.len());
+        assert_eq!(plans(4), one);
     }
 }
