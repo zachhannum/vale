@@ -13,7 +13,7 @@ use vale_terrain::{
     TexelRect, WindowHeights, erode_island, island_fine_window, island_window, refine_island,
 };
 
-use super::area::Lent;
+use super::area::{Lent, background};
 use super::island::Relief;
 
 /// The settings of the erosion of an island chain.
@@ -217,23 +217,6 @@ impl Drop for Early {
 
 /// A line for the early worker: the work and its stop.
 type EarlyJob = (Arc<ChainWork>, IslandLine, Arc<AtomicBool>);
-
-/// Lets the calling thread run at a lower priority than the other threads,
-/// so its work does not slow the frames. The threads that it starts get the
-/// same priority.
-fn background() {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    // SAFETY: the call changes only the class of the calling thread.
-    unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0);
-    }
-    #[cfg(target_os = "linux")]
-    // SAFETY: the call changes only the nice value of the calling thread.
-    unsafe {
-        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-        libc::setpriority(libc::PRIO_PROCESS, tid, 10);
-    }
-}
 
 pub struct Islander {
     /// A request computes its result on the thread that asks, so the result

@@ -482,39 +482,15 @@ impl Heightmap {
     /// Lays a brush over the texels of `rects`, in threads. `level_of`
     /// takes the level of a texel from before the stroke, or from `ground`
     /// if it is given, and the unit direction of the texel, and gives its
-    /// new level. Returns the number of texels that changed and the
-    /// rectangle of each face that holds them. When `stop` returns true, the
-    /// lay stops and gives `None`, and it can leave a part of its texels
-    /// laid.
+    /// new level. A texel in more than one rectangle is laid one time.
+    /// Returns the number of texels that changed and the rectangle of each
+    /// face that holds them. When `stop` returns true, the lay stops and
+    /// gives `None`, and it can leave a part of its texels laid.
     pub(crate) fn lay_over_until(
         &mut self,
         rects: &[[Option<TexelRect>; FACES]],
         ground: Option<&Heightmap>,
         level_of: impl Fn(u16, V3) -> u16 + Sync,
-        stop: Stop,
-    ) -> Option<(usize, [Option<TexelRect>; FACES])> {
-        self.lay_some_until(rects, ground, |start, p| Some(level_of(start, p)), stop)
-    }
-
-    /// Lays a brush as `lay_over_until` does, with no stop. A texel for which `level_of` gives
-    /// `None` keeps its level. A texel in more than one rectangle is laid
-    /// one time.
-    pub(crate) fn lay_some(
-        &mut self,
-        rects: &[[Option<TexelRect>; FACES]],
-        ground: Option<&Heightmap>,
-        level_of: impl Fn(u16, V3) -> Option<u16> + Sync,
-    ) -> (usize, [Option<TexelRect>; FACES]) {
-        self.lay_some_until(rects, ground, level_of, &|| false)
-            .expect("the brush does not stop")
-    }
-
-    /// Lays a brush as `lay_some` does, and stops as `lay_over_until` does.
-    fn lay_some_until(
-        &mut self,
-        rects: &[[Option<TexelRect>; FACES]],
-        ground: Option<&Heightmap>,
-        level_of: impl Fn(u16, V3) -> Option<u16> + Sync,
         stop: Stop,
     ) -> Option<(usize, [Option<TexelRect>; FACES])> {
         let mut changed = 0;
@@ -568,9 +544,7 @@ impl Heightmap {
                                 Some(g) => g.get(face, x as i64, y as i64),
                                 None => map.level_before(face, x, y),
                             };
-                            let Some(new) = level_of(start, p) else {
-                                continue;
-                            };
+                            let new = level_of(start, p);
                             if new != *level {
                                 *level = new;
                                 out.changed += 1;

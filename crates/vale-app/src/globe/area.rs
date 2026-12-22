@@ -271,7 +271,7 @@ impl Outliner {
 /// Gives the calling thread a lower priority than the UI thread. The
 /// threads that it starts get the same priority, so a build on all cores
 /// does not slow the frames.
-fn background() {
+pub fn background() {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     // SAFETY: the call changes only the class of the calling thread.
     unsafe {
