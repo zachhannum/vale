@@ -154,6 +154,10 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
             fill = fill_at(at);
         }
     }
+    // The noise of the uplift mode. The stamps of a stroke with one radius
+    // share it.
+    var rough = 0.0;
+    var rough_scale = 0.0;
     for (var i = 0u; i < group.count; i++) {
         let stamp = group.stamps[i];
         if group.mode == WEATHER {
@@ -182,6 +186,14 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
         switch group.mode {
             case RAISE {
                 change = amount * stamp.strength;
+            }
+            case UPLIFT {
+                // The steps are those of `uplift_rate`.
+                if rough_scale != stamp.scale {
+                    rough = fractal(normalize(texel_dir(group.face, at)), stamp);
+                    rough_scale = stamp.scale;
+                }
+                change = amount * stamp.strength * (1.0 + stamp.relief * rough);
             }
             case LOWER {
                 change = -amount * stamp.strength;

@@ -2939,6 +2939,29 @@ fn gpu_noise_matches_cpu_for_one_stamp() {
 
 #[test]
 #[ignore = "gpu"]
+fn gpu_uplift_matches_cpu() {
+    for (place, lon, lat) in WARP_PLACES {
+        for (n, radius) in [(1024, 0.01), (256, 0.06), (256, 0.3)] {
+            for relief in [0.0, 0.5, 1.0] {
+                let mut cpu = smooth_ground(n);
+                let before = levels(&cpu);
+                let stamp = Stamp {
+                    mode: Mode::Uplift,
+                    ..noise(lonlat_to_dir(lon, lat), radius, 0.3, false, relief)
+                };
+                let difference = run(&mut cpu, &[stamp]).difference;
+                assert!(levels(&cpu) != before, "{place}, radius {radius}");
+                assert!(
+                    difference <= TOLERANCE,
+                    "uplift at the {place}, radius {radius}, relief {relief}: {difference}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
 fn gpu_noise_matches_cpu_on_a_range_with_no_sea() {
     let center = lonlat_to_dir(1.3, 0.7);
     for (min, max) in [(2000.0, 5000.0), (0.0, 3000.0), (-6000.0, -200.0)] {

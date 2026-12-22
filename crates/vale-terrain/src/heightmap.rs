@@ -46,6 +46,7 @@ use noise::{WARP_MARGIN, coast_level, noise_octaves};
 pub(crate) use noise::{
     brush_rect, coast_gain, coast_target, falloff, floor, fractal, fractal_with, hash,
     inlet_curves, mode_octaves, noise_relief, noise3, noise3x, shape_level, terrace_level,
+    uplift_rate,
 };
 #[cfg(feature = "gpu")]
 pub(crate) use noise::{grain_axis, inlet_ring};
@@ -260,7 +261,8 @@ pub struct Stamp {
     /// The size of the features of the noise of the warp mode, or of the
     /// largest features of the noise mode, as an angle in radians.
     pub scale: f64,
-    /// The seed of the noise of the warp mode and the noise mode.
+    /// The seed of the noise of the warp mode, the noise mode, and the uplift
+    /// mode.
     pub seed: u32,
     /// The move of the pen to this stamp from the stamp before it, in the
     /// push mode. It is square to the center, and its length is the angle in
@@ -276,7 +278,8 @@ pub struct Stamp {
     /// ground above sea level, from 0 to 1. At 1, the noise is zero at sea
     /// level and full at `NOISE_RELIEF_M` above it. In the coastline mode,
     /// the weight of each octave as a part of the octave before it, within
-    /// `COAST_DETAIL`, or 0 for `COAST_GAIN`.
+    /// `COAST_DETAIL`, or 0 for `COAST_GAIN`. In the uplift mode, the largest
+    /// change of the rate of the uplift, as a part of the rate.
     pub relief: f64,
     /// The grain of the noise mode. The features of the noise are `1 + grain`
     /// times longer along the great circle of `motion` than across it. With
