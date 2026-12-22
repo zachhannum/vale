@@ -73,17 +73,36 @@ pub(crate) fn hash(ix: u32, iy: u32, iz: u32, seed: u32) -> u32 {
     h ^ (h >> 16)
 }
 
+/// The largest whole number at `v` or below it. A call of `f64::floor` takes
+/// as long as the rest of a lattice point of a noise.
+#[inline(always)]
+pub(crate) fn floor(v: f64) -> f64 {
+    let whole = v as i64 as f64;
+    if whole > v { whole - 1.0 } else { whole }
+}
+
 /// A noise vector at a point, with each part from -1 to 1. Each lattice
 /// point with whole coordinates has a vector from `hash`, and the noise
 /// changes smoothly between the 8 lattice points around the point.
 pub(crate) fn noise3(p: V3, seed: u32) -> V3 {
-    let cell = p.map(f64::floor);
+    lattice(p, seed)
+}
+
+/// The first part of `noise3`.
+pub(crate) fn noise3x(p: V3, seed: u32) -> f64 {
+    let [x] = lattice(p, seed);
+    x
+}
+
+#[inline(always)]
+fn lattice<const N: usize>(p: V3, seed: u32) -> [f64; N] {
+    let cell = p.map(floor);
     let [ix, iy, iz] = cell.map(|c| c as i32 as u32);
     let [tx, ty, tz] = [0, 1, 2].map(|k| {
         let t = p[k] - cell[k];
         t * t * (3.0 - 2.0 * t)
     });
-    let corner = |dx: u32, dy: u32, dz: u32| {
+    let corner = |dx: u32, dy: u32, dz: u32| -> [f64; N] {
         let h = hash(
             ix.wrapping_add(dx),
             iy.wrapping_add(dy),
@@ -91,9 +110,11 @@ pub(crate) fn noise3(p: V3, seed: u32) -> V3 {
             seed,
         );
         // Three numbers of 10 bits each.
-        [h, h >> 10, h >> 20].map(|k| (f64::from(k & 1023) - 511.5) / 511.5)
+        std::array::from_fn(|k| (f64::from((h >> (10 * k)) & 1023) - 511.5) / 511.5)
     };
-    let between = |a: V3, b: V3, t: f64| add(a, scale(add(b, scale(a, -1.0)), t));
+    let between = |a: [f64; N], b: [f64; N], t: f64| -> [f64; N] {
+        std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
+    };
     let along_x = |dy: u32, dz: u32| between(corner(0, dy, dz), corner(1, dy, dz), tx);
     let along_y = |dz: u32| between(along_x(0, dz), along_x(1, dz), ty);
     between(along_y(0), along_y(1), tz)
@@ -449,7 +470,7 @@ pub(crate) fn fractal_with(p: V3, stamp: &Stamp, octaves: u32, gain: f64) -> f64
     let (mut size, mut weight) = (stamp.scale, 1.0);
     for octave in 0..octaves {
         let seed = stamp.seed ^ octave.wrapping_add(1).wrapping_mul(0x6d2b_79f5);
-        let v = noise3(p.map(|c| c / size), seed)[0];
+        let v = noise3x(p.map(|c| c / size), seed);
         let v = if stamp.ridged { 1.0 - 2.0 * v.abs() } else { v };
         sum += weight * v;
         total += weight;

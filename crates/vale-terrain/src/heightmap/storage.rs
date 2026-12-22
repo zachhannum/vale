@@ -254,7 +254,7 @@ impl Heightmap {
         (index / (self.per_side * self.per_side), rect)
     }
 
-    pub(super) fn mark_dirty(&mut self, face: usize, rect: TexelRect) {
+    pub(crate) fn mark_dirty(&mut self, face: usize, rect: TexelRect) {
         self.dirty[face] = Some(match self.dirty[face] {
             Some(d) => d.union(rect),
             None => rect,
@@ -736,6 +736,49 @@ impl Heightmap {
             out.extend((xb..x1).map(|x| self.get(face, x, y)));
         }
         out
+    }
+
+    /// The highest texel of a rectangle that differs from the same texel of
+    /// `other`, a map of the same size.
+    pub fn highest_change(&self, other: &Heightmap, face: usize, rect: TexelRect) -> Option<u16> {
+        assert_eq!((self.n, self.tile), (other.n, other.tile), "the size");
+        if rect.x0 >= rect.x1 || rect.y0 >= rect.y1 {
+            return None;
+        }
+        let t = self.tile;
+        let (tx0, ty0) = (rect.x0 / t, rect.y0 / t);
+        let (nx, ny) = ((rect.x1 - 1) / t + 1 - tx0, (rect.y1 - 1) / t + 1 - ty0);
+        let highest = |k: usize| {
+            let (tx, ty) = (tx0 + k % nx, ty0 + k / nx);
+            let index = (face * self.per_side + ty) * self.per_side + tx;
+            let (a, b) = (&self.tiles[index], &other.tiles[index]);
+            // Two maps can share a tile.
+            let same = match (a, b) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => self.base == other.base,
+                _ => false,
+            };
+            if same {
+                return None;
+            }
+            let (x0, x1) = (rect.x0.max(tx * t), rect.x1.min((tx + 1) * t));
+            let (y0, y1) = (rect.y0.max(ty * t), rect.y1.min((ty + 1) * t));
+            let level = |tile: &Option<Tile>, base: u16, x: usize, y: usize| match tile {
+                Some(tile) => tile[(y - ty * t) * t + x - tx * t],
+                None => base,
+            };
+            (y0..y1)
+                .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                .filter_map(|(x, y)| {
+                    let level_here = level(a, self.base, x, y);
+                    (level_here != level(b, other.base, x, y)).then_some(level_here)
+                })
+                .max()
+        };
+        crate::par::tasks(nx * ny, highest)
+            .into_iter()
+            .flatten()
+            .max()
     }
 
     /// The direction of a texel center.

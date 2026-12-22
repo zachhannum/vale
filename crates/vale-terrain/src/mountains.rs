@@ -18,11 +18,12 @@ use crate::area::{AreaGrid, Plane, bilinear, chamfer, max_filter};
 use crate::cube::{Elevation, FACES};
 use crate::erode::{ErodeBrush, ErodeStep, Erosion};
 use crate::flow::Window;
-use crate::heightmap::{Heightmap, Limits, TexelRect, hash, noise3};
+use crate::heightmap::{Heightmap, Limits, TexelRect, hash, noise3x};
 use crate::islands::fractal_with;
 use crate::line::{smoothstep, unit};
 use crate::margin::circle_window;
 use crate::math::{V3, add, angle, normalize, scale};
+use crate::par;
 
 /// The height of the highest peak above the ground from before the stroke,
 /// in meters, and its limits.
@@ -195,45 +196,37 @@ impl Ground {
         );
         let radius = BROAD * s;
         let elevation = map.elevation();
-        let mut meters = vec![0.0; size.0 * size.1];
-        let mut low = vec![0.0; size.0 * size.1];
-        let mut rough = vec![0.0; size.0 * size.1];
-        for j in 0..size.1 {
-            for i in 0..size.0 {
-                let (x, y) = (
-                    (first.0 + i as i64) as f64 * step,
-                    (first.1 + j as i64) as f64 * step,
-                );
-                let mean = |radius: f64| {
-                    let mut sum = 0.0;
-                    let mut count = 0.0;
-                    for (ring, n) in [(0.0, 1), (0.5, 6), (1.0, 12)] {
-                        for k in 0..n {
-                            let a = std::f64::consts::TAU * k as f64 / n as f64;
-                            let (dx, dy) = (ring * radius * a.cos(), ring * radius * a.sin());
-                            let (face, tx, ty) = map.texel_of(plane.dir_at(x + dx, y + dy));
-                            sum += elevation.meters(map.level_before(face, tx, ty));
-                            count += 1.0;
-                        }
-                    }
-                    sum / count
-                };
-                meters[j * size.0 + i] = mean(radius);
-                rough[j * size.0 + i] = mean(ROUGH * s);
-                let mut least = f64::INFINITY;
-                for (ring, n) in [(0.0, 1), (0.35, 8), (0.7, 12), (1.0, 18)] {
-                    for k in 0..n {
-                        let a = std::f64::consts::TAU * (k as f64 + 0.5 * ring) / n as f64;
-                        let r = LOW * s * ring;
-                        let p = plane.dir_at(x + r * a.cos(), y + r * a.sin());
-                        let (face, tx, ty) = map.texel_of(p);
-                        least =
-                            least.min(elevation.meters(map.level_before(face, tx, ty)).max(0.0));
-                    }
-                }
-                low[j * size.0 + i] = least;
-            }
-        }
+        // The places of the samples around a place.
+        let circle = |rings: &[(f64, usize)], radius: f64, turn: f64| -> Vec<(f64, f64)> {
+            (rings.iter())
+                .flat_map(|&(ring, n)| {
+                    (0..n).map(move |k| {
+                        let a = std::f64::consts::TAU * (k as f64 + turn * ring) / n as f64;
+                        (ring * radius * a.cos(), ring * radius * a.sin())
+                    })
+                })
+                .collect()
+        };
+        let mean_rings = [(0.0, 1), (0.5, 6), (1.0, 12)];
+        let broad = circle(&mean_rings, radius, 0.0);
+        let near = circle(&mean_rings, ROUGH * s, 0.0);
+        let around = circle(&[(0.0, 1), (0.35, 8), (0.7, 12), (1.0, 18)], LOW * s, 0.5);
+        let cells: Vec<[f64; 3]> = par::cells(size.0 * size.1, |k| {
+            let (x, y) = (
+                (first.0 + (k % size.0) as i64) as f64 * step,
+                (first.1 + (k / size.0) as i64) as f64 * step,
+            );
+            let meters = |&(dx, dy): &(f64, f64)| {
+                let (face, tx, ty) = map.texel_of(plane.dir_at(x + dx, y + dy));
+                elevation.meters(map.level_before(face, tx, ty))
+            };
+            let mean = |places: &[(f64, f64)]| {
+                places.iter().map(meters).sum::<f64>() / places.len() as f64
+            };
+            let least = (around.iter()).fold(f64::INFINITY, |m, at| m.min(meters(at).max(0.0)));
+            [mean(&broad), least, mean(&near)]
+        });
+        let [meters, low, rough] = [0, 1, 2].map(|k| cells.iter().map(|c| c[k]).collect());
         Ground {
             step,
             first,
@@ -335,27 +328,28 @@ const SALT_SINK: u32 = 0x73_6e6b;
 
 /// The mean within `reach` cells along each axis of a grid.
 fn box_blur(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f64> {
-    let pass = |v: &[f64], along_x: bool| {
-        let mut out = vec![0.0; v.len()];
-        for j in 0..ny {
-            for i in 0..nx {
-                let (c, len) = if along_x { (i, nx) } else { (j, ny) };
-                let (a, b) = (c.saturating_sub(reach), (c + reach).min(len - 1));
-                let sum: f64 = (a..=b)
-                    .map(|q| {
-                        if along_x {
-                            v[j * nx + q]
-                        } else {
-                            v[q * nx + i]
-                        }
-                    })
-                    .sum();
-                out[j * nx + i] = sum / (b - a + 1) as f64;
+    let window = |c: usize, len: usize| (c.saturating_sub(reach), (c + reach).min(len - 1));
+    let mut rows = vec![0.0; v.len()];
+    par::rows(&mut rows, nx, |j, row| {
+        let v = &v[j * nx..][..nx];
+        for (i, out) in row.iter_mut().enumerate() {
+            let (a, b) = window(i, nx);
+            *out = v[a..=b].iter().sum::<f64>() / (b - a + 1) as f64;
+        }
+    });
+    let mut out = vec![0.0; v.len()];
+    par::rows(&mut out, nx, |j, row| {
+        let (a, b) = window(j, ny);
+        for q in a..=b {
+            for (sum, value) in row.iter_mut().zip(&rows[q * nx..][..nx]) {
+                *sum += value;
             }
         }
-        out
-    };
-    pass(&pass(v, true), false)
+        for sum in row {
+            *sum /= (b - a + 1) as f64;
+        }
+    });
+    out
 }
 
 /// The largest value of `foot` within `DEPTH_REACH` of each lattice point,
@@ -376,16 +370,14 @@ fn depth_of(foot: &[f64], nx: usize, ny: usize, cell: f64, s: f64) -> Vec<f64> {
         let i = (f as usize).min(m.saturating_sub(2));
         (i, (i + 1).min(m - 1), f - i as f64)
     };
-    (0..foot.len())
-        .map(|k| {
-            let (i0, i1, tx) = axis(k % nx, mx);
-            let (j0, j1, ty) = axis(k / nx, my);
-            let at = |i: usize, j: usize| coarse[j * mx + i];
-            let a = at(i0, j0) + (at(i1, j0) - at(i0, j0)) * tx;
-            let c = at(i0, j1) + (at(i1, j1) - at(i0, j1)) * tx;
-            a + (c - a) * ty
-        })
-        .collect()
+    par::cells(foot.len(), |k| {
+        let (i0, i1, tx) = axis(k % nx, mx);
+        let (j0, j1, ty) = axis(k / nx, my);
+        let at = |i: usize, j: usize| coarse[j * mx + i];
+        let a = at(i0, j0) + (at(i1, j0) - at(i0, j0)) * tx;
+        let c = at(i0, j1) + (at(i1, j1) - at(i0, j1)) * tx;
+        a + (c - a) * ty
+    })
 }
 
 /// The distance from a change of the area within which the rivers flood
@@ -525,6 +517,7 @@ pub struct Mountains {
     basin_pull: Vec<f64>,
     /// The beds in buckets of `BUCKET` cells.
     buckets: Vec<Vec<Bed>>,
+    bounds: Vec<Bounds>,
     bucket_origin: (f64, f64),
     bucket: f64,
     count: (usize, usize),
@@ -541,9 +534,75 @@ pub struct Mountains {
     reach: f64,
 }
 
+/// The limits of the beds of one bucket. They give the least height that
+/// the beds can give at a place, so a place skips the buckets above the
+/// height that it already has.
+#[derive(Clone, Copy, Debug)]
+struct Bounds {
+    /// The rectangle around the beds.
+    x: (f64, f64),
+    y: (f64, f64),
+    /// The least river height, the least lift, and the deepest cut.
+    z: f64,
+    lift: f64,
+    cut: f64,
+    /// The widest floor, the widest fan, and the gentlest hillside.
+    floor: f64,
+    fan: f64,
+    hill: f64,
+}
+
+impl Bounds {
+    fn new(beds: &[Bed]) -> Bounds {
+        let none = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut b = Bounds {
+            x: none,
+            y: none,
+            z: f64::INFINITY,
+            lift: f64::INFINITY,
+            cut: 0.0,
+            floor: 0.0,
+            fan: 0.0,
+            hill: f64::INFINITY,
+        };
+        let around = |r: (f64, f64), v: (f64, f64)| (r.0.min(v.0).min(v.1), r.1.max(v.0).max(v.1));
+        for bed in beds {
+            b.x = around(b.x, bed.x);
+            b.y = around(b.y, bed.y);
+            b.z = b.z.min(bed.z.0).min(bed.z.1);
+            b.lift = b.lift.min(bed.lift);
+            b.cut = b.cut.max(bed.cut.0).max(bed.cut.1);
+            b.floor = b.floor.max(bed.floor);
+            b.fan = b.fan.max(bed.fan);
+            b.hill = b.hill.min(bed.hill);
+        }
+        b
+    }
+
+    /// A height in meters below each height that the beds give at a place,
+    /// as `Mountains::relief_with` computes them. Infinite: there are no
+    /// beds.
+    fn least(&self, at: (f64, f64), scale: f64, hill: f64, wall: f64, part: Option<f64>) -> f64 {
+        let out = |v: f64, r: (f64, f64)| (r.0 - v).max(v - r.1).max(0.0);
+        if self.x.0 > self.x.1 {
+            return f64::INFINITY;
+        }
+        // The part and the room of 1 mm are larger than the rounding.
+        let d = out(at.0, self.x).hypot(out(at.1, self.y)) * (1.0 - 1e-9);
+        let d = (d - self.floor).max(0.0);
+        let rise = if d > 0.0 { d * d / (d + self.fan) } else { 0.0 };
+        let h = self.lift + scale * self.z + hill * self.hill * rise;
+        let h = match part {
+            Some(part) => part * h - self.cut * (1.0 - smoothstep(0.0, wall, rise)),
+            None => h,
+        };
+        h - 1e-3
+    }
+}
+
 /// Smooth noise at a place of the plane, from about -1 to 1.
 fn smooth2(x: f64, y: f64, size: f64, seed: u32) -> f64 {
-    noise3([x / size, y / size, 0.37], seed)[0]
+    noise3x([x / size, y / size, 0.37], seed)
 }
 
 impl Mountains {
@@ -559,6 +618,18 @@ impl Mountains {
     /// Near the change, the flood runs again, and the new rivers join the
     /// old ones.
     pub fn grow(area: MountainArea, map: &Heightmap, old: Option<&Mountains>) -> Mountains {
+        Mountains::grow_until(area, map, old, &|| false).expect("the mountains do not stop")
+    }
+
+    /// Grows the mountains, as `grow` does, and stops when `stop` returns
+    /// true. `stop` is called between the steps of the work. Mountains that
+    /// stop are `None`.
+    pub fn grow_until(
+        area: MountainArea,
+        map: &Heightmap,
+        old: Option<&Mountains>,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Mountains> {
         let area = MountainArea {
             height_m: area
                 .height_m
@@ -605,16 +676,18 @@ impl Mountains {
         // The ground from before: the broad ground, the low ground, and the
         // roughed-out ground around each place.
         let ground = Ground::new(map, plane, (x0, y0, x1, y1), cell, s);
-        let mut foot = vec![0.0; n];
-        for k in 0..n {
+        let foot = par::cells(n, |k| {
             let (x, y) = (x0 + (k % nx) as f64 * cell, y0 + (k / nx) as f64 * cell);
             let wobble = WOBBLE
                 * s
                 * (0.65 * smooth2(x, y, WOBBLE_SIZE * s, seed ^ SALT_WOBBLE)
                     + 0.35 * smooth2(x, y, 0.35 * WOBBLE_SIZE * s, seed ^ SALT_WOBBLE ^ 1));
-            foot[k] = signed[k] + wobble;
-        }
+            signed[k] + wobble
+        });
 
+        if stop() {
+            return None;
+        }
         // The half-width of the area near each point: the largest distance
         // to the foot within the full width, smoothed.
         let full_cells = (FULL_WIDTH * s / cell).round() as usize;
@@ -626,16 +699,17 @@ impl Mountains {
         );
 
         // The nodes, moved from the lattice points.
-        let pos: Vec<(f64, f64)> = (0..n)
-            .map(|k| {
-                let (i, j) = (k % nx, k / nx);
-                let (gi, gj) = (first.0 + i as i64, first.1 + j as i64);
-                let h = hash(gi as u32, gj as u32, seed, SALT_NET);
-                let ju = (2.0 * unit(h) - 1.0) * JITTER;
-                let jv = (2.0 * unit(hash(h, 1, 0, 0)) - 1.0) * JITTER;
-                (x0 + (i as f64 + ju) * cell, y0 + (j as f64 + jv) * cell)
-            })
-            .collect();
+        let pos: Vec<(f64, f64)> = par::cells(n, |k| {
+            let (i, j) = (k % nx, k / nx);
+            let (gi, gj) = (first.0 + i as i64, first.1 + j as i64);
+            let h = hash(gi as u32, gj as u32, seed, SALT_NET);
+            let ju = (2.0 * unit(h) - 1.0) * JITTER;
+            let jv = (2.0 * unit(hash(h, 1, 0, 0)) - 1.0) * JITTER;
+            (x0 + (i as f64 + ju) * cell, y0 + (j as f64 + jv) * cell)
+        });
+        if stop() {
+            return None;
+        }
         let depth = depth_of(&foot, nx, ny, cell, s);
         // The low basins between the ranges: seeded outlets inside the foot,
         // each with a long pull along the edge.
@@ -719,19 +793,17 @@ impl Mountains {
         let share = PLATEAU_SHARE.0 + (PLATEAU_SHARE.1 - PLATEAU_SHARE.0) * p;
         let margin: Vec<f64> = depth.iter().map(|&d| fixed.min(share * d)).collect();
         // The high zone of the plateau, with an uneven edge and bays.
-        let high: Vec<bool> = (0..n)
-            .map(|k| {
-                let (x, y) = (x0 + (k % nx) as f64 * cell, y0 + (k / nx) as f64 * cell);
-                let uneven = (margin[k] / (PLATEAU_MARGIN.1 * s)).min(1.0);
-                let edge = margin[k]
-                    + PLATEAU_EDGE
-                        * s
-                        * uneven
-                        * (0.7 * smooth2(x, y, 0.8 * s, seed ^ SALT_SINK ^ 2)
-                            + 0.3 * smooth2(x, y, 0.25 * s, seed ^ SALT_SINK ^ 3));
-                area.plateau > 0.0 && !outlet[k] && foot[k] > edge
-            })
-            .collect();
+        let high: Vec<bool> = par::cells(n, |k| {
+            let (x, y) = (x0 + (k % nx) as f64 * cell, y0 + (k / nx) as f64 * cell);
+            let uneven = (margin[k] / (PLATEAU_MARGIN.1 * s)).min(1.0);
+            let edge = margin[k]
+                + PLATEAU_EDGE
+                    * s
+                    * uneven
+                    * (0.7 * smooth2(x, y, 0.8 * s, seed ^ SALT_SINK ^ 2)
+                        + 0.3 * smooth2(x, y, 0.25 * s, seed ^ SALT_SINK ^ 3));
+            area.plateau > 0.0 && !outlet[k] && foot[k] > edge
+        });
         let mut sink = vec![false; n];
         if area.plateau > 0.0 {
             let step = SINK_SPACING * s;
@@ -786,48 +858,49 @@ impl Mountains {
                 }
             }
         }
-        let weight: Vec<f64> = (0..n)
-            .map(|k| {
-                let (x, y) = pos[k];
-                if low_sink[k] {
-                    return -BASIN_PULL;
-                }
-                if outlet[k] {
-                    return foot[k] / s + DOWNHILL * ground.rough_at(x, y) / area.height_m;
-                }
-                if sink[k] {
-                    return PULL * margin[k] / s;
-                }
-                // In the high zone, long basins lie parallel to its edge.
-                let grain = if high[k] {
-                    let phase = foot[k] / (GRAIN_SPACING * s)
-                        + 0.6 * smooth2(x, y, 1.2 * s, seed ^ SALT_SINK ^ 4)
-                        + 0.3 * smooth2(x, y, 0.4 * s, seed ^ SALT_SINK ^ 5);
-                    let patch = smoothstep(-0.3, 0.4, smooth2(x, y, 1.0 * s, seed ^ SALT_SINK ^ 6));
-                    GRAIN_DEPTH * patch * 0.5 * (1.0 + (std::f64::consts::TAU * phase).cos())
-                } else {
-                    0.0
-                };
-                // The pull toward the edge changes from place to place, so
-                // some rivers run straight out and others wander.
-                let pull =
-                    PULL * (1.0 + PULL_CHANGE * smooth2(x, y, 1.5 * s, seed ^ SALT_SIZE)).max(0.2);
-                -trough(k, x, y) - grain - BASIN_PULL * basin_pull[k]
-                    + pull * foot[k] / s
-                    + DOWNHILL * ground.rough_at(x, y) / area.height_m
-                    + SMOOTH
-                        * (0.4 * smooth2(x, y, 1.0 * s, seed ^ 2)
-                            + 0.4 * smooth2(x, y, 0.35 * s, seed)
-                            + 0.2 * smooth2(x, y, 0.12 * s, seed ^ 1))
-                    + WHITE
-                        * unit(hash(
-                            (first.0 + (k % nx) as i64) as u32,
-                            (first.1 + (k / nx) as i64) as u32,
-                            seed,
-                            SALT_NET ^ 7,
-                        ))
-            })
-            .collect();
+        if stop() {
+            return None;
+        }
+        let weight: Vec<f64> = par::cells(n, |k| {
+            let (x, y) = pos[k];
+            if low_sink[k] {
+                return -BASIN_PULL;
+            }
+            if outlet[k] {
+                return foot[k] / s + DOWNHILL * ground.rough_at(x, y) / area.height_m;
+            }
+            if sink[k] {
+                return PULL * margin[k] / s;
+            }
+            // In the high zone, long basins lie parallel to its edge.
+            let grain = if high[k] {
+                let phase = foot[k] / (GRAIN_SPACING * s)
+                    + 0.6 * smooth2(x, y, 1.2 * s, seed ^ SALT_SINK ^ 4)
+                    + 0.3 * smooth2(x, y, 0.4 * s, seed ^ SALT_SINK ^ 5);
+                let patch = smoothstep(-0.3, 0.4, smooth2(x, y, 1.0 * s, seed ^ SALT_SINK ^ 6));
+                GRAIN_DEPTH * patch * 0.5 * (1.0 + (std::f64::consts::TAU * phase).cos())
+            } else {
+                0.0
+            };
+            // The pull toward the edge changes from place to place, so
+            // some rivers run straight out and others wander.
+            let pull =
+                PULL * (1.0 + PULL_CHANGE * smooth2(x, y, 1.5 * s, seed ^ SALT_SIZE)).max(0.2);
+            -trough(k, x, y) - grain - BASIN_PULL * basin_pull[k]
+                + pull * foot[k] / s
+                + DOWNHILL * ground.rough_at(x, y) / area.height_m
+                + SMOOTH
+                    * (0.4 * smooth2(x, y, 1.0 * s, seed ^ 2)
+                        + 0.4 * smooth2(x, y, 0.35 * s, seed)
+                        + 0.2 * smooth2(x, y, 0.12 * s, seed ^ 1))
+                + WHITE
+                    * unit(hash(
+                        (first.0 + (k % nx) as i64) as u32,
+                        (first.1 + (k / nx) as i64) as u32,
+                        seed,
+                        SALT_NET ^ 7,
+                    ))
+        });
 
         // The flood: from the outlets, the node of the least weight next to
         // the flooded nodes drains into the node that reached it first.
@@ -880,6 +953,9 @@ impl Mountains {
         // with any part of the high zone that no inner basin reached.
         let mut done = vec![false; n];
         for stage in 0..2 {
+            if stop() {
+                return None;
+            }
             let mut heap = BinaryHeap::new();
             for k in 0..n {
                 let seed_here = if stage == 0 {
@@ -936,6 +1012,9 @@ impl Mountains {
                 }
             }
         }
+        if stop() {
+            return None;
+        }
         // The drainage areas, from the heads down: a node adds its area to
         // the node below it after all the nodes above it.
         let mut area_of = vec![1.0; n];
@@ -981,18 +1060,25 @@ impl Mountains {
         };
         // The heights rise from the outlets up the rivers. A kept node keeps
         // its old height, but it is not below the node that it drains into.
-        let mut ups: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut starts = vec![0usize; n + 1];
+        for &d in down.iter().filter(|&&d| d != usize::MAX) {
+            starts[d + 1] += 1;
+        }
         for k in 0..n {
-            if down[k] != usize::MAX {
-                ups[down[k]].push(k);
-            }
+            starts[k + 1] += starts[k];
+        }
+        let mut ups = vec![0usize; starts[n]];
+        let mut next = starts.clone();
+        for (k, &d) in down.iter().enumerate().filter(|&(_, &d)| d != usize::MAX) {
+            ups[next[d]] = k;
+            next[d] += 1;
         }
         let mut order: Vec<usize> = (0..n).filter(|&k| down[k] == usize::MAX).collect();
         let mut at = 0;
         while at < order.len() {
             let k = order[at];
             at += 1;
-            order.extend(ups[k].iter().copied());
+            order.extend_from_slice(&ups[starts[k]..starts[k + 1]]);
         }
         // The ground at the outlet of each river, and whether the river
         // ends in an inner basin of a plateau or in a low basin.
@@ -1046,15 +1132,10 @@ impl Mountains {
         let cut: Vec<f64> = (0..n)
             .map(|k| smoothstep(GORGE.0, GORGE.1, area_of[k]) * depth[k])
             .collect();
-        let mut z = vec![0.0; n];
-        for &k in &order {
+        let climb = par::cells(n, |k| {
             let d = down[k];
-            if d == usize::MAX || outlet[k] {
-                continue;
-            }
-            if let (Some(ko), Some(old)) = (kept[k], old) {
-                z[k] = old.z[ko].max(z[d] + 1.0);
-                continue;
+            if d == usize::MAX || outlet[k] || kept[k].is_some() {
+                return 0.0;
             }
             let (px, py) = pos[k];
             let (qx, qy) = pos[d];
@@ -1070,9 +1151,23 @@ impl Mountains {
                 * steep
                 * uplift(px, py, base[k])
                 * (area_of[k] / CHANNEL).max(1.0).powf(-bend);
-            z[k] = z[d] + slope * len;
+            slope * len
+        });
+        let mut z = vec![0.0; n];
+        for &k in &order {
+            let d = down[k];
+            if d == usize::MAX || outlet[k] {
+                continue;
+            }
+            z[k] = match (kept[k], old) {
+                (Some(ko), Some(old)) => old.z[ko].max(z[d] + 1.0),
+                _ => z[d] + climb[k],
+            };
         }
 
+        if stop() {
+            return None;
+        }
         // The beds, with each node moved toward the nodes above and below
         // it, so the beds bend smoothly.
         let mut main_up = vec![usize::MAX; n];
@@ -1179,25 +1274,22 @@ impl Mountains {
                 })
             })
             .collect();
-        let marks: Vec<u64> = (0..n)
-            .map(|k| {
-                let d = if down[k] == usize::MAX {
-                    u64::MAX
-                } else {
-                    let q = down[k];
-                    (((first.1 + (q / nx) as i64) as u64) << 32)
-                        ^ ((first.0 + (q % nx) as i64) as u64)
-                };
-                let z = (z[k] as f32).to_bits() as u64;
-                let w = u64::from((half[k] as f32).to_bits()).rotate_left(17);
-                d.wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                    ^ (z << 1)
-                    ^ w
-                    ^ u64::from(outlet[k])
-                    ^ u64::from((drain[k] as f32).to_bits()).rotate_left(29)
-                    ^ u64::from((cut[k] as f32).to_bits()).rotate_left(53)
-            })
-            .collect();
+        let marks: Vec<u64> = par::cells(n, |k| {
+            let d = if down[k] == usize::MAX {
+                u64::MAX
+            } else {
+                let q = down[k];
+                (((first.1 + (q / nx) as i64) as u64) << 32) ^ ((first.0 + (q % nx) as i64) as u64)
+            };
+            let z = (z[k] as f32).to_bits() as u64;
+            let w = u64::from((half[k] as f32).to_bits()).rotate_left(17);
+            d.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                ^ (z << 1)
+                ^ w
+                ^ u64::from(outlet[k])
+                ^ u64::from((drain[k] as f32).to_bits()).rotate_left(29)
+                ^ u64::from((cut[k] as f32).to_bits()).rotate_left(53)
+        });
         let mut mountains = Mountains {
             plane,
             origin: (x0, y0),
@@ -1214,6 +1306,10 @@ impl Mountains {
             peak_first: (0, 0),
             peak_size: (0, 0),
             basin_pull,
+            bounds: buckets
+                .iter()
+                .map(|beds: &Vec<Bed>| Bounds::new(beds))
+                .collect(),
             buckets,
             bucket_origin: origin,
             bucket,
@@ -1228,6 +1324,9 @@ impl Mountains {
             area,
         };
 
+        if stop() {
+            return None;
+        }
         // The heights have a fixed scale, so that more paint does not
         // change the heights far from it. A range as wide as the Alps has
         // about the height of the setting, and a soft cap keeps a wider
@@ -1236,7 +1335,7 @@ impl Mountains {
         mountains.scale = BED_SCALE * h / CALIBRATION_M;
         mountains.hill *= (h / HILL_FULL_M).min(1.0);
         mountains.find_peaks();
-        mountains
+        Some(mountains)
     }
 
     /// Finds the highest relief near each place: the relief over the
@@ -1253,34 +1352,18 @@ impl Mountains {
         let px = ((fx + nx as i64 - 1).div_euclid(p) - first.0 + 1) as usize;
         let py = ((fy + ny as i64 - 1).div_euclid(p) - first.1 + 1) as usize;
         let step = PEAK_STEP as f64 * self.cell;
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let all: Vec<usize> = (0..py).collect();
-        let chunk = py.div_ceil(threads).max(1);
-        let rows: Vec<Vec<f64>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (all.chunks(chunk))
-                .map(|js| {
-                    let m = &*self;
-                    scope.spawn(move || {
-                        let mut out = Vec::with_capacity(js.len() * px);
-                        for &j in js {
-                            for i in 0..px {
-                                let x = (first.0 + i as i64) as f64 * step;
-                                let y = (first.1 + j as i64) as f64 * step;
-                                if m.foot_at(x, y) <= 0.0 {
-                                    out.push(0.0);
-                                    continue;
-                                }
-                                let relief = m.relief_with(x, y, m.scale, m.hill, None);
-                                out.push(relief.max(0.0));
-                            }
-                        }
-                        out
-                    })
-                })
-                .collect();
-            handles.into_iter().map(|h| h.join().unwrap()).collect()
-        });
-        let relief: Vec<f64> = rows.concat();
+        let relief = par::tasks(py, |j| {
+            let at = |i: usize| {
+                let x = (first.0 + i as i64) as f64 * step;
+                let y = (first.1 + j as i64) as f64 * step;
+                if self.foot_at(x, y) <= 0.0 {
+                    return 0.0;
+                }
+                self.relief_with(x, y, None).max(0.0)
+            };
+            (0..px).map(at).collect::<Vec<f64>>()
+        })
+        .concat();
         let s = SIZE_KM / self.area.world_km;
         let reach = (FULL_WIDTH * s / step).round() as usize;
         let peak = box_blur(&max_filter(&relief, px, py, reach), px, py, reach / 2);
@@ -1343,14 +1426,12 @@ impl Mountains {
         FOOT + (1.0 - FOOT) * smoothstep(0.0, reach, self.foot_at(x, y))
     }
 
-    /// The height at a place of the plane with a scale of the beds and a
-    /// slope of the hillsides: the least of the heights that the hillsides
-    /// from the nearby beds give.
     /// The relief at a place of the plane over the roughed-out ground: the
     /// lowest of the hillsides that rise from the beds near it. With a
     /// part `scaled`, the relief of the beds scales by it and the large
     /// rivers cut below the ground.
-    fn relief_with(&self, x: f64, y: f64, scale: f64, hill: f64, scaled: Option<f64>) -> f64 {
+    fn relief_with(&self, x: f64, y: f64, scaled: Option<f64>) -> f64 {
+        let (scale, hill) = (self.scale, self.hill);
         let wall = GORGE_WALL * SIZE_KM / self.area.world_km;
         let o = self.bucket_origin;
         let bx = ((x - o.0) / self.bucket).floor() as i64;
@@ -1365,7 +1446,11 @@ impl Mountains {
                     if ring > 1 && (u - bx).abs() < ring && (v - by).abs() < ring {
                         continue;
                     }
-                    for bed in &self.buckets[v as usize * self.count.0 + u as usize] {
+                    let b = v as usize * self.count.0 + u as usize;
+                    if self.bounds[b].least((x, y), scale, hill, wall, scaled) > best {
+                        continue;
+                    }
+                    for bed in &self.buckets[b] {
                         let (dx, dy) = (bed.x.1 - bed.x.0, bed.y.1 - bed.y.0);
                         let len2 = dx * dx + dy * dy;
                         let t = if len2 > 0.0 {
@@ -1432,7 +1517,7 @@ impl Mountains {
             * (MASSIF_LOW + (MASSIF_TOP - MASSIF_LOW) * (0.5 + 0.5 * massif).clamp(0.0, 1.0));
         let gain = target / self.peak_at(x, y).max(1.0);
         let part = gain * self.foothills(x, y, width) * top / setting;
-        let h = self.relief_with(x, y, self.scale, self.hill, Some(part));
+        let h = self.relief_with(x, y, Some(part));
         let detail = DETAIL * top * fractal_with(p, DETAIL_SIZE * s, self.seed ^ SALT_DETAIL, 4, 2);
         let m = under + h + detail * smoothstep(0.0, 0.3 * top, h);
         let cap = (CAP * top).min(most_relief(self.elevation.max, under));
@@ -1565,9 +1650,8 @@ impl Heightmap {
     /// Lays mountains on the ground from before the stroke, in the parts of
     /// `changes` only. Returns the number of texels that changed.
     pub fn mountain_changes(&mut self, mountains: &Mountains, changes: &MountainChanges) -> usize {
-        let mut changed = 0;
-        self.mountains_over(mountains, changes, None, &mut changed);
-        changed
+        self.mountains_over(mountains, changes, None, &|| false)
+            .map_or(0, |(changed, _)| changed)
     }
 
     /// Lays mountains on `ground`, in the parts of `changes` only. `ground`
@@ -1580,8 +1664,22 @@ impl Heightmap {
         changes: &MountainChanges,
         ground: &Heightmap,
     ) -> [Option<TexelRect>; FACES] {
-        let mut changed = 0;
-        self.mountains_over(mountains, changes, Some(ground), &mut changed)
+        self.mountain_changes_until(mountains, changes, ground, &|| false)
+            .expect("the mountains do not stop")
+    }
+
+    /// Lays mountains, as `mountain_changes_over` does, and stops when
+    /// `stop` returns true. Mountains that stop give `None`, and they can
+    /// leave a part of their texels laid.
+    pub fn mountain_changes_until(
+        &mut self,
+        mountains: &Mountains,
+        changes: &MountainChanges,
+        ground: &Heightmap,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<[Option<TexelRect>; FACES]> {
+        self.mountains_over(mountains, changes, Some(ground), stop)
+            .map(|(_, touched)| touched)
     }
 
     fn mountains_over(
@@ -1589,15 +1687,17 @@ impl Heightmap {
         mountains: &Mountains,
         changes: &MountainChanges,
         ground: Option<&Heightmap>,
-        changed: &mut usize,
-    ) -> [Option<TexelRect>; FACES] {
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<(usize, [Option<TexelRect>; FACES])> {
         let rects: Vec<_> = (changes.rects.iter())
             .map(|&r| mountains.rects_of(self, r))
             .collect();
-        let (count, touched) =
-            self.lay_over(&rects, ground, |start, p| mountains.level_of(start, p));
-        *changed += count;
-        touched
+        self.lay_over_until(
+            &rects,
+            ground,
+            |start, p| mountains.level_of(start, p),
+            stop,
+        )
     }
 }
 

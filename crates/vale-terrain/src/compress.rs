@@ -220,9 +220,23 @@ impl Heightmap {
         compress: &Compress,
         ground: Option<&Heightmap>,
     ) -> [Option<TexelRect>; FACES] {
+        self.compress_until(compress, ground, &|| false)
+            .expect("the change does not stop")
+    }
+
+    /// Lays a compress change, as `compress` does, and stops when `stop`
+    /// returns true. A change that stops gives `None`, and it can leave a
+    /// part of its texels laid.
+    pub fn compress_until(
+        &mut self,
+        compress: &Compress,
+        ground: Option<&Heightmap>,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<[Option<TexelRect>; FACES]> {
         let rects = [compress.rects(self)];
-        self.lay_over(&rects, ground, |start, p| compress.level_of(start, p))
-            .1
+        let level_of = |start, p| compress.level_of(start, p);
+        self.lay_over_until(&rects, ground, level_of, stop)
+            .map(|(_, touched)| touched)
     }
 }
 

@@ -5,6 +5,7 @@
 use crate::cube::FACES;
 use crate::heightmap::{Heightmap, TexelRect};
 use crate::math::{V3, add, cross, dot, normalize, scale};
+use crate::par;
 
 /// A plane tangent to the sphere at the middle of the area. A place has
 /// the angles from the middle to the east and to the north.
@@ -229,23 +230,55 @@ pub(crate) fn fill(
 
 /// The largest value within `reach` cells along each axis of a grid.
 pub(crate) fn max_filter(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f64> {
-    let mut rows = vec![f64::MIN; v.len()];
-    for j in 0..ny {
-        for i in 0..nx {
-            let (a, b) = (i.saturating_sub(reach), (i + reach).min(nx - 1));
-            rows[j * nx + i] = v[j * nx + a..=j * nx + b]
-                .iter()
-                .fold(f64::MIN, |m, &x| m.max(x));
-        }
+    let largest = |v: &[f64], width: usize| {
+        let mut out = vec![f64::MIN; v.len()];
+        par::rows(&mut out, width, |j, row| {
+            max_1d(&v[j * width..][..width], reach, row);
+        });
+        out
+    };
+    transposed(&largest(&transposed(&largest(v, nx), nx), ny), ny)
+}
+
+/// A grid with rows of `nx` cells, with its columns as rows.
+pub(crate) fn transposed<T: Copy + Default + Send + Sync>(v: &[T], nx: usize) -> Vec<T> {
+    /// The side of a square of cells that fits in the cache.
+    const BLOCK: usize = 16;
+    let ny = v.len() / nx;
+    let mut out = vec![T::default(); v.len()];
+    if out.is_empty() {
+        return out;
     }
-    let mut out = vec![f64::MIN; v.len()];
-    for j in 0..ny {
-        for i in 0..nx {
-            let (a, b) = (j.saturating_sub(reach), (j + reach).min(ny - 1));
-            out[j * nx + i] = (a..=b).fold(f64::MIN, |m, jj| m.max(rows[jj * nx + i]));
+    par::chunks(&mut out, BLOCK * ny, BLOCK * ny, |from, rows| {
+        let first = from / ny;
+        for y0 in (0..ny).step_by(BLOCK) {
+            for (k, row) in rows.chunks_mut(ny).enumerate() {
+                for (y, value) in (y0..).zip(&mut row[y0..(y0 + BLOCK).min(ny)]) {
+                    *value = v[y * nx + first + k];
+                }
+            }
         }
-    }
+    });
     out
+}
+
+/// The largest value of `v` within `reach` cells of each cell.
+fn max_1d(v: &[f64], reach: usize, out: &mut [f64]) {
+    let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+    let mut next = 0;
+    for (i, out) in out.iter_mut().enumerate() {
+        while next < v.len() && next <= i + reach {
+            while queue.back().is_some_and(|&q| v[q] <= v[next]) {
+                queue.pop_back();
+            }
+            queue.push_back(next);
+            next += 1;
+        }
+        while queue.front().is_some_and(|&q| q + reach < i) {
+            queue.pop_front();
+        }
+        *out = queue.front().map_or(f64::MIN, |&q| v[q]);
+    }
 }
 
 /// The distance of each cell of a grid to the nearest cell of the other
@@ -254,28 +287,28 @@ pub(crate) fn max_filter(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f
 /// 2012). Its slope has no kinks along the diagonals.
 pub(crate) fn euclid(inside: &[bool], nx: usize, ny: usize) -> Vec<f64> {
     let to = |kind: bool| {
-        let mut d: Vec<f64> = (inside.iter())
-            .map(|&i| if i == kind { 0.0 } else { f64::INFINITY })
-            .collect();
-        for j in 0..ny {
-            let row = squared_1d(&d[j * nx..(j + 1) * nx]);
-            d[j * nx..(j + 1) * nx].copy_from_slice(&row);
-        }
-        for i in 0..nx {
-            let col: Vec<f64> = (0..ny).map(|j| d[j * nx + i]).collect();
-            for (j, v) in squared_1d(&col).into_iter().enumerate() {
-                d[j * nx + i] = v;
+        let squared = |mut d: Vec<f64>, width: usize| {
+            par::rows(&mut d, width, |_, row| {
+                let squared = squared_1d(row);
+                row.copy_from_slice(&squared);
+            });
+            d
+        };
+        let far = |k: usize| {
+            if inside[k] == kind {
+                0.0
+            } else {
+                f64::INFINITY
             }
-        }
-        d
+        };
+        let rows = squared(par::cells(nx * ny, far), nx);
+        transposed(&squared(transposed(&rows, nx), ny), ny)
     };
     let (to_in, to_out) = (to(true), to(false));
-    (0..nx * ny)
-        .map(|k| {
-            let d2 = if inside[k] { to_out[k] } else { to_in[k] };
-            (d2.sqrt() - 0.5).clamp(0.5, 1e9)
-        })
-        .collect()
+    par::cells(nx * ny, |k| {
+        let d2 = if inside[k] { to_out[k] } else { to_in[k] };
+        (d2.sqrt() - 0.5).clamp(0.5, 1e9)
+    })
 }
 
 /// The squared distance of each cell of a row to the nearest cell of `f`,
@@ -333,88 +366,133 @@ fn squared_1d(f: &[f64]) -> Vec<f64> {
 /// kind, in cells, by two passes of a chamfer of 3 by 3 cells.
 pub(crate) fn chamfer(inside: &[bool], nx: usize, ny: usize) -> Vec<f64> {
     let big = 1e9;
-    let mut d: Vec<f64> = vec![big; nx * ny];
-    for j in 0..ny {
-        for i in 0..nx {
-            let k = j * nx + i;
-            let edge = [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)]
-                .iter()
-                .any(|&(di, dj)| {
-                    let (x, y) = (i as i64 + di, j as i64 + dj);
-                    x >= 0
-                        && y >= 0
-                        && x < nx as i64
-                        && y < ny as i64
-                        && inside[y as usize * nx + x as usize] != inside[k]
-                });
-            if edge {
-                d[k] = 0.5;
+    let mut d: Vec<f64> = par::cells(nx * ny, |k| {
+        let (i, j, here) = (k % nx, k / nx, inside[k]);
+        let edge = (i > 0 && inside[k - 1] != here)
+            || (i + 1 < nx && inside[k + 1] != here)
+            || (j > 0 && inside[k - nx] != here)
+            || (j + 1 < ny && inside[k + nx] != here);
+        if edge { 0.5 } else { big }
+    });
+    for j in 1..ny {
+        let (before, row) = d.split_at_mut(j * nx);
+        from_row(&mut row[..nx], &before[(j - 1) * nx..]);
+        from_left(&mut row[..nx]);
+    }
+    for j in (0..ny).rev() {
+        let (row, after) = d[j * nx..].split_at_mut(nx);
+        if j + 1 < ny {
+            from_row(row, &after[..nx]);
+        }
+        from_right(row);
+    }
+    d
+}
+
+/// The step of a chamfer to a cell of a row from the three cells of the
+/// next row that touch it.
+fn from_row(row: &mut [f64], next: &[f64]) {
+    let s = std::f64::consts::SQRT_2;
+    let n = row.len();
+    let least = |a: f64, b: f64| if b < a { b } else { a };
+    for (d, &q) in row.iter_mut().zip(next) {
+        *d = least(*d, q + 1.0);
+    }
+    for (d, &q) in row[1..].iter_mut().zip(&next[..n - 1]) {
+        *d = least(*d, q + s);
+    }
+    for (d, &q) in row[..n - 1].iter_mut().zip(&next[1..]) {
+        *d = least(*d, q + s);
+    }
+}
+
+/// The step of a chamfer along a row, from its first cell to its last.
+fn from_left(row: &mut [f64]) {
+    let mut last = f64::INFINITY;
+    for d in row {
+        if last + 1.0 < *d {
+            *d = last + 1.0;
+        }
+        last = *d;
+    }
+}
+
+/// The step of a chamfer along a row, from its last cell to its first.
+fn from_right(row: &mut [f64]) {
+    let mut last = f64::INFINITY;
+    for d in row.iter_mut().rev() {
+        if last + 1.0 < *d {
+            *d = last + 1.0;
+        }
+        last = *d;
+    }
+}
+
+/// Visits the cells of a grid that a flood from `start` reaches, over sides
+/// of cells. `take` marks a cell and returns true if the flood goes on from
+/// it: it is free, and the flood was not there before. The cells of `start`
+/// have their marks.
+pub(crate) fn flood(
+    start: Vec<usize>,
+    (nx, ny): (usize, usize),
+    mut take: impl FnMut(usize) -> bool,
+) {
+    let mut todo = start;
+    while let Some(k) = todo.pop() {
+        let row = k / nx * nx;
+        // The free cells of the row on both sides of the cell.
+        let (mut from, mut to) = (k, k + 1);
+        while from > row && take(from - 1) {
+            from -= 1;
+        }
+        while to < row + nx && take(to) {
+            to += 1;
+        }
+        for q in from..to {
+            if q >= nx && take(q - nx) {
+                todo.push(q - nx);
+            }
+            if q + nx < nx * ny && take(q + nx) {
+                todo.push(q + nx);
             }
         }
     }
-    let s = std::f64::consts::SQRT_2;
-    let pass = |d: &mut Vec<f64>, forward: bool| {
-        let steps: [(i64, i64, f64); 4] = if forward {
-            [(-1, 0, 1.0), (0, -1, 1.0), (-1, -1, s), (1, -1, s)]
-        } else {
-            [(1, 0, 1.0), (0, 1, 1.0), (1, 1, s), (-1, 1, s)]
-        };
-        let rows: Vec<usize> = if forward {
-            (0..ny).collect()
-        } else {
-            (0..ny).rev().collect()
-        };
-        for j in rows {
-            let cols: Vec<usize> = if forward {
-                (0..nx).collect()
-            } else {
-                (0..nx).rev().collect()
-            };
-            for i in cols {
-                let k = j * nx + i;
-                for &(di, dj, w) in &steps {
-                    let (x, y) = (i as i64 + di, j as i64 + dj);
-                    if x >= 0 && y >= 0 && x < nx as i64 && y < ny as i64 {
-                        let q = d[y as usize * nx + x as usize] + w;
-                        if q < d[k] {
-                            d[k] = q;
-                        }
-                    }
-                }
-            }
-        }
-    };
-    pass(&mut d, true);
-    pass(&mut d, false);
-    d
 }
+
+/// The rows of texels that a thread lays at a time.
+const LAY_ROWS: usize = 8;
+
+/// The rows of texels that a thread laid.
+#[derive(Default)]
+struct LaidRows {
+    /// The levels of the texels of the rows, with the new levels.
+    levels: Vec<u16>,
+    /// The parts of the rows from the first to the last changed texel, and
+    /// the first level of each part.
+    parts: Vec<(TexelRect, usize)>,
+    /// The number of changed texels.
+    changed: usize,
+}
+
+/// True when the caller does not need the result of the work any more. It
+/// stays true.
+pub(crate) type Stop<'a> = &'a (dyn Fn() -> bool + Sync);
 
 impl Heightmap {
     /// Lays a brush over the texels of `rects`, in threads. `level_of`
     /// takes the level of a texel from before the stroke, or from `ground`
     /// if it is given, and the unit direction of the texel, and gives its
-    /// new level. Returns the number of texels that changed and the
-    /// rectangle of each face that holds them.
-    pub(crate) fn lay_over(
+    /// new level. A texel in more than one rectangle is laid one time.
+    /// Returns the number of texels that changed and the rectangle of each
+    /// face that holds them. When `stop` returns true, the lay stops and
+    /// gives `None`, and it can leave a part of its texels laid.
+    pub(crate) fn lay_over_until(
         &mut self,
         rects: &[[Option<TexelRect>; FACES]],
         ground: Option<&Heightmap>,
         level_of: impl Fn(u16, V3) -> u16 + Sync,
-    ) -> (usize, [Option<TexelRect>; FACES]) {
-        self.lay_some(rects, ground, |start, p| Some(level_of(start, p)))
-    }
-
-    /// Lays a brush as `lay_over` does. A texel for which `level_of` gives
-    /// `None` keeps its level. A texel in more than one rectangle is laid
-    /// one time.
-    pub(crate) fn lay_some(
-        &mut self,
-        rects: &[[Option<TexelRect>; FACES]],
-        ground: Option<&Heightmap>,
-        level_of: impl Fn(u16, V3) -> Option<u16> + Sync,
-    ) -> (usize, [Option<TexelRect>; FACES]) {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let level_of = &level_of;
+        stop: Stop,
+    ) -> Option<(usize, [Option<TexelRect>; FACES])> {
         let mut changed = 0;
         let mut touched: [Option<TexelRect>; FACES] = [None; FACES];
         for face in 0..FACES {
@@ -440,51 +518,68 @@ impl Heightmap {
                     (!merged.is_empty()).then_some((y, merged))
                 })
                 .collect();
-            let chunk = rows.len().div_ceil(threads).max(1);
             let map = &*self;
-            let sets: Vec<Vec<(usize, usize, u16)>> = std::thread::scope(|scope| {
-                let handles: Vec<_> = (rows.chunks(chunk))
-                    .map(|rows| {
-                        scope.spawn(move || {
-                            let mut out = Vec::new();
-                            for (y, spans) in rows {
-                                let y = *y;
-                                for x in spans.iter().flat_map(|&(x0, x1)| x0..x1) {
-                                    let p = map.texel_dir(face, x, y);
-                                    let start = match ground {
-                                        Some(g) => g.get(face, x as i64, y as i64),
-                                        None => map.level_before(face, x, y),
-                                    };
-                                    let Some(new) = level_of(start, p) else {
-                                        continue;
-                                    };
-                                    if new != map.get(face, x as i64, y as i64) {
-                                        out.push((x, y, new));
-                                    }
-                                }
+            let sets = par::tasks(rows.len().div_ceil(LAY_ROWS), |k| {
+                let mut out = LaidRows::default();
+                if stop() {
+                    return out;
+                }
+                for (y, spans) in rows.iter().skip(k * LAY_ROWS).take(LAY_ROWS) {
+                    let y = *y;
+                    for &(x0, x1) in spans {
+                        let from = out.levels.len();
+                        let row = TexelRect {
+                            x0,
+                            y0: y,
+                            x1,
+                            y1: y + 1,
+                        };
+                        map.read_rect(face, row, &mut out.levels);
+                        // The first changed texel of the span and the end of
+                        // the last one.
+                        let mut part: Option<(usize, usize)> = None;
+                        for (x, level) in (x0..).zip(&mut out.levels[from..]) {
+                            let p = map.texel_dir(face, x, y);
+                            let start = match ground {
+                                Some(g) => g.get(face, x as i64, y as i64),
+                                None => map.level_before(face, x, y),
+                            };
+                            let new = level_of(start, p);
+                            if new != *level {
+                                *level = new;
+                                out.changed += 1;
+                                part = Some((part.map_or(x, |p| p.0), x + 1));
                             }
-                            out
-                        })
-                    })
-                    .collect();
-                handles.into_iter().map(|h| h.join().unwrap()).collect()
+                        }
+                        if let Some((a, b)) = part {
+                            let rect = TexelRect {
+                                x0: a,
+                                x1: b,
+                                ..row
+                            };
+                            out.parts.push((rect, from + a - x0));
+                        }
+                    }
+                }
+                out
             });
-            for (x, y, level) in sets.into_iter().flatten() {
-                self.set(face, x, y, level);
-                changed += 1;
-                let t = TexelRect {
-                    x0: x,
-                    y0: y,
-                    x1: x + 1,
-                    y1: y + 1,
-                };
-                touched[face] = Some(match touched[face] {
-                    Some(old) => TexelRect::union(old, t),
-                    None => t,
-                });
+            if stop() {
+                return None;
+            }
+            for set in sets {
+                changed += set.changed;
+                for (rect, from) in set.parts {
+                    let levels = &set.levels[from..from + rect.x1 - rect.x0];
+                    self.store_rect(face, rect, levels);
+                    self.mark_dirty(face, rect);
+                    touched[face] = Some(match touched[face] {
+                        Some(old) => TexelRect::union(old, rect),
+                        None => rect,
+                    });
+                }
             }
         }
-        (changed, touched)
+        Some((changed, touched))
     }
 }
 

@@ -271,7 +271,7 @@ impl Outliner {
 /// Gives the calling thread a lower priority than the UI thread. The
 /// threads that it starts get the same priority, so a build on all cores
 /// does not slow the frames.
-fn background() {
+pub fn background() {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     // SAFETY: the call changes only the class of the calling thread.
     unsafe {
@@ -285,6 +285,9 @@ fn background() {
     }
 }
 
+/// True when no one needs the result of a build any more. It stays true.
+pub type Stop<'a> = &'a (dyn Fn() -> bool + Sync);
+
 /// The relief that a worker builds from a painted area.
 pub trait AreaBrush: Sized + Send + Sync + 'static {
     /// The painted area with the settings of the brush.
@@ -292,8 +295,8 @@ pub trait AreaBrush: Sized + Send + Sync + 'static {
 
     /// Builds the relief of `area` on `ground`, the ground from before the
     /// first stroke. `base` is the relief of the stroke before, if the
-    /// relief can grow from it.
-    fn grow(area: Self::Area, ground: &Heightmap, base: Option<&Self>) -> Self;
+    /// relief can grow from it. A build that `stop` ends is `None`.
+    fn grow(area: Self::Area, ground: &Heightmap, base: Option<&Self>, stop: Stop) -> Option<Self>;
 
     /// True if the areas have the same settings.
     fn same_settings(a: &Self::Area, b: &Self::Area) -> bool;
@@ -303,14 +306,16 @@ pub trait AreaBrush: Sized + Send + Sync + 'static {
 
     /// Lays the relief on `work` over `old`, the relief that `work` holds.
     /// With `fresh`, it lays each part. `ground` holds the ground from
-    /// before the first stroke. Returns the texels that changed.
+    /// before the first stroke. Returns the texels that changed. A lay
+    /// that `stop` ends is `None`, and `work` can then hold a part of it.
     fn lay(
         &self,
         work: &mut Heightmap,
         old: Option<&Self>,
         fresh: bool,
         ground: &Heightmap,
-    ) -> [Option<TexelRect>; FACES];
+        stop: Stop,
+    ) -> Option<[Option<TexelRect>; FACES]>;
 }
 
 /// The number of strokes whose relief the worker keeps for an undo.
@@ -365,8 +370,11 @@ impl<B: AreaBrush> Build<B> {
     /// Builds the relief of `area` and lays the parts that changed. An
     /// area of `None` puts back the ground. For an undo or a redo, `area`
     /// has the settings of the brush, and the area goes back to the stroke
-    /// before, or on to the next stroke. Returns the texels that changed.
-    fn run(&mut self, area: Option<B::Area>, step: Step) -> ChainTexels {
+    /// before, or on to the next stroke. Returns the texels that changed,
+    /// or `None` if `stop` ended the build. A `Step::Part` that stops
+    /// leaves the state as it was. After another build that stops, the
+    /// state is not usable.
+    fn run(&mut self, area: Option<B::Area>, step: Step, stop: Stop) -> Option<ChainTexels> {
         match step {
             Step::Undo | Step::Redo => {
                 let (from, to) = match step {
@@ -376,9 +384,9 @@ impl<B: AreaBrush> Build<B> {
                 if let Some(kept) = from.pop() {
                     to.push(kept);
                 }
-                let target = self.target(area.as_ref());
+                let target = self.target(area.as_ref(), stop)?;
                 self.base = target.clone();
-                return self.lay(target, false);
+                return self.lay(target, false, stop);
             }
             Step::Part | Step::Last | Step::Fresh => {}
         }
@@ -387,12 +395,12 @@ impl<B: AreaBrush> Build<B> {
                 self.push(None, None);
                 self.base = None;
             }
-            return self.lay(None, false);
+            return self.lay(None, false, stop);
         };
         let fresh = step == Step::Fresh;
         let base = self.base.as_deref().filter(|_| !fresh);
         let kept = (step != Step::Part).then(|| area.clone());
-        let relief = Arc::new(B::grow(area, &self.ground, base));
+        let relief = Arc::new(B::grow(area, &self.ground, base, stop)?);
         match (step, kept) {
             (Step::Last, Some(area)) => self.push(Some(area), Some(relief.clone())),
             (Step::Fresh, Some(area)) => {
@@ -408,10 +416,17 @@ impl<B: AreaBrush> Build<B> {
             }
             _ => {}
         }
-        let texels = self.lay(Some(relief.clone()), fresh);
-        if step != Step::Part {
-            self.base = Some(relief);
+        if step == Step::Part {
+            // The lay changes a copy, so a lay that stops changes nothing.
+            let work = self.work.snapshot();
+            let texels = self.lay(Some(relief), fresh, stop);
+            if texels.is_none() {
+                self.work = work;
+            }
+            return texels;
         }
+        let texels = self.lay(Some(relief.clone()), fresh, stop);
+        self.base = Some(relief);
         texels
     }
 
@@ -432,37 +447,44 @@ impl<B: AreaBrush> Build<B> {
 
     /// The relief after the last stroke, with the settings of
     /// `settings`. A stroke with other settings builds again from nothing.
-    fn target(&mut self, settings: Option<&B::Area>) -> Option<Arc<B>> {
-        let last = self.strokes.last_mut()?;
+    /// The outer `None` is a build that `stop` ended.
+    fn target(&mut self, settings: Option<&B::Area>, stop: Stop) -> Option<Option<Arc<B>>> {
+        let Some(last) = self.strokes.last_mut() else {
+            return Some(None);
+        };
         if let (Some(area), Some(settings)) = (&last.area, settings)
             && !B::same_settings(area, settings)
         {
             let area = B::with_rings(settings, area);
-            let relief = Arc::new(B::grow(area.clone(), &self.ground, None));
+            let relief = Arc::new(B::grow(area.clone(), &self.ground, None, stop)?);
             *last = Kept {
                 area: Some(area),
                 fresh: true,
                 relief: Some(relief.clone()),
             };
-            return Some(relief);
+            return Some(Some(relief));
         }
-        self.state(self.strokes.len() - 1)
+        self.state(self.strokes.len() - 1, stop)
     }
 
     /// The relief after stroke `k`. A stroke that does not keep it
-    /// builds it again from the strokes before it, as it was built.
-    fn state(&self, k: usize) -> Option<Arc<B>> {
+    /// builds it again from the strokes before it, as it was built. The
+    /// outer `None` is a build that `stop` ended.
+    fn state(&self, k: usize, stop: Stop) -> Option<Option<Arc<B>>> {
         let kept = &self.strokes[k];
         if let Some(relief) = &kept.relief {
-            return Some(relief.clone());
+            return Some(Some(relief.clone()));
         }
-        let area = kept.area.clone()?;
+        let Some(area) = kept.area.clone() else {
+            return Some(None);
+        };
         let base = if kept.fresh || k == 0 {
             None
         } else {
-            self.state(k - 1)
+            self.state(k - 1, stop)?
         };
-        Some(Arc::new(B::grow(area, &self.ground, base.as_deref())))
+        let relief = B::grow(area, &self.ground, base.as_deref(), stop)?;
+        Some(Some(Arc::new(relief)))
     }
 
     /// The ground, the ground with the relief of the last build, and that
@@ -477,27 +499,16 @@ impl<B: AreaBrush> Build<B> {
 
     /// The highest texel of `work` that differs from the ground.
     fn peak(&self) -> Option<u16> {
-        let (mut work, mut ground) = (Vec::new(), Vec::new());
-        let mut peak = None;
-        for (face, rect) in self.laid.iter().enumerate() {
-            let Some(rect) = *rect else { continue };
-            work.clear();
-            ground.clear();
-            self.work.read_rect(face, rect, &mut work);
-            self.ground.read_rect(face, rect, &mut ground);
-            for (&w, &g) in work.iter().zip(&ground) {
-                if w != g {
-                    peak = peak.max(Some(w));
-                }
-            }
-        }
-        peak
+        (self.laid.iter().enumerate())
+            .filter_map(|(face, rect)| self.work.highest_change(&self.ground, face, (*rect)?))
+            .max()
     }
 
     /// Lays `relief`, or the ground with `None`, over the relief that
-    /// `work` holds. `fresh` lays each part.
-    /// Returns the texels that changed.
-    fn lay(&mut self, relief: Option<Arc<B>>, fresh: bool) -> ChainTexels {
+    /// `work` holds. `fresh` lays each part. Returns the texels that
+    /// changed. A lay that `stop` ends is `None`, and only `work` can then
+    /// hold a part of it.
+    fn lay(&mut self, relief: Option<Arc<B>>, fresh: bool, stop: Stop) -> Option<ChainTexels> {
         let Some(relief) = relief else {
             let laid = std::mem::replace(&mut self.laid, [None; FACES]);
             self.old = None;
@@ -505,13 +516,13 @@ impl<B: AreaBrush> Build<B> {
             for (face, rect, data) in &ground {
                 self.work.store_rect(*face, *rect, data);
             }
-            return ground;
+            return Some(ground);
         };
         let old = self.old.as_deref();
-        let rects = relief.lay(&mut self.work, old, fresh, &self.ground);
+        let rects = relief.lay(&mut self.work, old, fresh, &self.ground, stop)?;
         self.old = Some(relief);
         self.laid = joined(self.laid, rects);
-        texels_of(&self.work, rects)
+        Some(texels_of(&self.work, rects))
     }
 }
 
@@ -547,8 +558,9 @@ enum Job<B: AreaBrush> {
     Lend(u64, mpsc::Sender<Option<Lent<B>>>),
     /// A new area on this ground.
     Begin(u64, Box<Heightmap>, usize),
-    /// The newest area, with the number of the request, and its kind.
-    Build(u64, u64, Option<B::Area>, Step),
+    /// The newest area, with the number of the request, its kind, and the
+    /// value of `AreaWorker::settled` at the request.
+    Build(u64, u64, Option<B::Area>, Step, u64),
 }
 
 /// A result of the worker: the number of its area, the number of its
@@ -568,6 +580,10 @@ pub struct AreaWorker<B: AreaBrush> {
     /// The number of the area. The worker skips a job of an older area.
     newest: Arc<AtomicU64>,
     area: u64,
+    /// The number of requests of all areas that are not a `Step::Part`. A
+    /// `Step::Part` stops when it changes, as the later request does not
+    /// need its result.
+    settled: Arc<AtomicU64>,
     /// The number of the last request, and of the last result that arrived.
     request: u64,
     arrived: u64,
@@ -595,6 +611,7 @@ impl<B: AreaBrush> AreaWorker<B> {
             results,
             newest: Arc::new(AtomicU64::new(0)),
             area: 0,
+            settled: Arc::new(AtomicU64::new(0)),
             request: 0,
             arrived: 0,
             peak: None,
@@ -632,27 +649,35 @@ impl<B: AreaBrush> AreaWorker<B> {
     /// Asks for the relief of the newest area, or with
     /// `None`, for the ground back. An undo or a redo gets an area with no
     /// rings and the settings of the brush. The worker skips a `Step::Part` request
-    /// when a newer one waits, and the next result holds its changes too.
+    /// when a newer one waits, and the next result holds its changes too. A
+    /// request that is not a `Step::Part` also stops the `Step::Part` that
+    /// the worker builds.
     pub fn request(&mut self, area: Option<B::Area>, step: Step) {
         if !self.begun {
             return;
         }
         self.request += 1;
         if self.sync {
-            if let Some(build) = &mut self.build {
-                let texels = build.run(area, step);
+            if let Some(build) = &mut self.build
+                && let Some(texels) = build.run(area, step, &|| false)
+            {
                 let peak = build.peak();
                 let _ = self.done.send((self.area, self.request, texels, peak));
             }
             return;
         }
-        self.send(Job::Build(self.area, self.request, area, step));
+        if step != Step::Part {
+            self.settled.fetch_add(1, Ordering::Relaxed);
+        }
+        let settled = self.settled.load(Ordering::Relaxed);
+        self.send(Job::Build(self.area, self.request, area, step, settled));
     }
 
     fn send(&mut self, job: Job<B>) {
         let jobs = self.jobs.get_or_insert_with(|| {
             let (jobs, queue) = mpsc::channel::<Job<B>>();
             let (done, newest) = (self.done.clone(), self.newest.clone());
+            let settled = self.settled.clone();
             let work = move || {
                 background();
                 let mut build: Option<(u64, Build<B>)> = None;
@@ -674,16 +699,29 @@ impl<B: AreaBrush> AreaWorker<B> {
                             }
                             // A newer request in the batch holds the
                             // changes of this one.
-                            Job::Build(_, _, _, Step::Part) if k + 1 < count => {}
-                            Job::Build(area, id, wanted, step) => {
+                            Job::Build(_, _, _, Step::Part, _) if k + 1 < count => {}
+                            Job::Build(area, id, wanted, step, at) => {
                                 let Some((of, b)) = &mut build else {
                                     continue;
                                 };
-                                if *of != area || newest.load(Ordering::Relaxed) != area {
+                                let stop = || {
+                                    newest.load(Ordering::Relaxed) != area
+                                        || (step == Step::Part
+                                            && settled.load(Ordering::Relaxed) != at)
+                                };
+                                if *of != area || stop() {
                                     continue;
                                 }
-                                let texels = tracing::info_span!("area.build")
-                                    .in_scope(|| b.run(wanted, step));
+                                let texels = tracing::info_span!("area.build", stopped = false)
+                                    .in_scope(|| {
+                                        let texels = b.run(wanted, step, &stop);
+                                        tracing::Span::current()
+                                            .record("stopped", texels.is_none());
+                                        texels
+                                    });
+                                let Some(texels) = texels else {
+                                    continue;
+                                };
                                 let peak = b.peak();
                                 let _ = done.send((area, id, texels, peak));
                             }
@@ -741,7 +779,8 @@ impl<B: AreaBrush> AreaWorker<B> {
         self.arrived == self.request
     }
 
-    /// Ends the area. Its results do not arrive.
+    /// Ends the area. Its results do not arrive, and the build of the
+    /// worker stops.
     pub fn cancel(&mut self) {
         self.area += 1;
         self.newest.store(self.area, Ordering::Relaxed);
@@ -754,8 +793,13 @@ impl<B: AreaBrush> AreaWorker<B> {
 
 #[cfg(test)]
 mod tests {
+    use vale_terrain::{Elevation, Mode};
+
     use super::*;
+    use crate::globe::brush::BrushSettings;
+    use crate::globe::island::Relief;
     use crate::globe::math::lonlat_to_dir;
+    use crate::globe::relief_area;
 
     const KM: f64 = 6371.0;
 
@@ -913,6 +957,97 @@ mod tests {
             anchor,
         );
         assert!(all.is_empty());
+    }
+
+    /// The heightmaps have the same texels.
+    fn same(a: &Heightmap, b: &Heightmap) -> bool {
+        let n = a.face_size();
+        let all = [Some(TexelRect {
+            x0: 0,
+            y0: 0,
+            x1: n,
+            y1: n,
+        }); FACES];
+        texels_of(a, all) == texels_of(b, all)
+    }
+
+    #[test]
+    fn a_part_that_stops_changes_neither_the_last_build_nor_the_undo() {
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let brush = |mode| BrushSettings {
+            mode,
+            ..BrushSettings::default()
+        };
+        let first = band(&stroke(0.0, 6.0), RADIUS);
+        let part = combine(
+            &first,
+            (&band(&stroke(5.0, 8.0), RADIUS), RADIUS),
+            false,
+            anchor,
+        );
+        let whole = combine(
+            &first,
+            (&band(&stroke(5.0, 11.0), RADIUS), RADIUS),
+            false,
+            anchor,
+        );
+        for (mode, meters) in [
+            (Mode::Mountains, 200.0),
+            (Mode::Island, -3000.0),
+            (Mode::Compress, 3000.0),
+        ] {
+            let ground = Heightmap::new(128, Elevation::default().level(meters));
+            let brush = brush(mode);
+            let area = |rings: &Rings| {
+                let dirs = ring_dirs(rings);
+                Some(relief_area(&brush, mode, dirs, anchor, KM, 7))
+            };
+            let go: Stop = &|| false;
+            // The builds with no part.
+            let mut direct = Build::<Relief>::new(ground.snapshot(), KEPT_STROKES);
+            direct.run(area(&first), Step::Last, go).unwrap();
+            let before = direct.work.snapshot();
+            direct.run(area(&whole), Step::Last, go).unwrap();
+
+            // The number of times that a part asks if it must stop.
+            let calls = AtomicU64::new(0);
+            let mut build = Build::<Relief>::new(ground.snapshot(), KEPT_STROKES);
+            build.run(area(&first), Step::Last, go).unwrap();
+            let count: Stop = &|| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                false
+            };
+            build.run(area(&part), Step::Part, count).unwrap();
+            let calls = calls.into_inner();
+            assert!(calls > 1, "{mode:?}");
+
+            // The last call is after the lay computed its texels.
+            for at in [0, calls / 2, calls - 1] {
+                let mut build = Build::<Relief>::new(ground.snapshot(), KEPT_STROKES);
+                let mut shown = ground.snapshot();
+                let mut show = |texels: ChainTexels, build: &Build<Relief>| {
+                    for (face, rect, data) in &texels {
+                        shown.store_rect(*face, *rect, data);
+                    }
+                    assert!(same(&shown, &build.work), "{mode:?}, call {at}");
+                };
+                let texels = build.run(area(&first), Step::Last, go).unwrap();
+                show(texels, &build);
+                let asked = AtomicU64::new(0);
+                let stop: Stop = &|| asked.fetch_add(1, Ordering::Relaxed) >= at;
+                let stopped = build.run(area(&part), Step::Part, stop);
+                assert!(stopped.is_none(), "{mode:?}, call {at}");
+                let texels = build.run(area(&whole), Step::Last, go).unwrap();
+                show(texels, &build);
+                assert!(same(&build.work, &direct.work), "{mode:?}, call {at}");
+                let texels = build.run(area(&Vec::new()), Step::Undo, go).unwrap();
+                show(texels, &build);
+                assert!(same(&build.work, &before), "{mode:?}, call {at}");
+                let texels = build.run(area(&Vec::new()), Step::Undo, go).unwrap();
+                show(texels, &build);
+                assert!(same(&build.work, &ground), "{mode:?}, call {at}");
+            }
+        }
     }
 
     #[test]

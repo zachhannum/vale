@@ -148,12 +148,14 @@ fn run_until(h: &mut Harness<'static, AppState>, done: impl Fn(&AppState) -> boo
     phase
 }
 
-/// Paints a stroke of 2 seconds along the equator from 10° west to 10° east,
-/// with a pen that gives a sample each 1/120 s.
-fn paint(h: &mut Harness<'static, AppState>, radius: f64) -> Phase {
+/// Paints a stroke of 20 degrees along the equator in 2 seconds, `times`
+/// times as long at the same speed, with its middle on the meridian 0. The
+/// pen gives a sample each 1/120 s.
+fn paint(h: &mut Harness<'static, AppState>, radius: f64, times: usize) -> Phase {
     let rate = 120.0;
-    let count = 240;
-    let place = |i: usize| lonlat_to_dir(-10.0 + 20.0 * i as f64 / (count - 1) as f64, 0.0);
+    let count = 240 * times;
+    let half = 10.0 * times as f64;
+    let place = |i: usize| lonlat_to_dir(half * (2.0 * i as f64 / (count - 1) as f64 - 1.0), 0.0);
     let mut phase = Phase::default();
     h.state_mut().globe.pen_down();
     let start = Instant::now();
@@ -237,7 +239,7 @@ fn manual_times_of_each_mode_at_its_largest_radius() {
         run_until(&mut h, |s| !s.globe.rivers_pending());
         let radius = max_radius(mode, h.state().globe.world_km);
         let edits = h.state().globe.edits();
-        let painting = paint(&mut h, radius);
+        let painting = paint(&mut h, radius, 1);
         let finish = run_until(&mut h, |s| {
             !s.globe.busy() || (s.globe.holding().is_some() && s.globe.held_idle())
         });
@@ -264,5 +266,29 @@ fn manual_times_of_each_mode_at_its_largest_radius() {
             rivers.text(),
             undo.text(),
         );
+    }
+}
+
+/// Prints the times of an Island chain stroke at its largest radius, 3
+/// times as long as the stroke of the test above, at the same speed. It
+/// paints the stroke 3 times.
+#[test]
+#[ignore = "manual"]
+fn manual_times_of_a_long_island_chain() {
+    let mut h = harness();
+    run_until(&mut h, |s| !s.globe.rivers_pending());
+    h.state_mut().globe.brush.mode = Mode::IslandChain;
+    h.run_steps(2);
+    let radius = max_radius(Mode::IslandChain, h.state().globe.world_km);
+    for _ in 0..3 {
+        let painting = paint(&mut h, radius, 3);
+        let finish = run_until(&mut h, |s| !s.globe.busy());
+        eprintln!(
+            "LONG IslandChain\n  paint {}\n  after pen up {}",
+            painting.text(),
+            finish.text()
+        );
+        h.state_mut().globe.undo();
+        run_until(&mut h, |s| !s.globe.busy() && !s.globe.rivers_pending());
     }
 }

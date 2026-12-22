@@ -4,6 +4,7 @@
 
 use vale_terrain::{FACES, Heightmap, MountainArea, Mountains, TexelRect};
 
+use super::area::Stop;
 use super::islands::joined;
 
 pub use super::area::Step;
@@ -16,8 +17,13 @@ pub type Mountaineer = super::area::AreaWorker<Mountains>;
 impl super::area::AreaBrush for Mountains {
     type Area = MountainArea;
 
-    fn grow(area: MountainArea, ground: &Heightmap, base: Option<&Mountains>) -> Mountains {
-        Mountains::grow(area, ground, base)
+    fn grow(
+        area: MountainArea,
+        ground: &Heightmap,
+        base: Option<&Mountains>,
+        stop: Stop,
+    ) -> Option<Mountains> {
+        Mountains::grow_until(area, ground, base, stop)
     }
 
     fn same_settings(a: &MountainArea, b: &MountainArea) -> bool {
@@ -43,15 +49,16 @@ impl super::area::AreaBrush for Mountains {
         old: Option<&Mountains>,
         fresh: bool,
         ground: &Heightmap,
-    ) -> [Option<TexelRect>; FACES] {
+        stop: Stop,
+    ) -> Option<[Option<TexelRect>; FACES]> {
         let changes = self.changes(old.filter(|_| !fresh));
-        let mut rects = work.mountain_changes_over(self, &changes, ground);
+        let mut rects = work.mountain_changes_until(self, &changes, ground, stop)?;
         // A fresh build lays each part of the old mountains too.
         if fresh && let Some(old) = old {
-            let more = work.mountain_changes_over(self, &old.changes(None), ground);
+            let more = work.mountain_changes_until(self, &old.changes(None), ground, stop)?;
             rects = joined(rects, more);
         }
-        rects
+        Some(rects)
     }
 }
 

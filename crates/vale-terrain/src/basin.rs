@@ -32,9 +32,11 @@ use crate::flow::{
     CoarseHeights, Grid, Low, NONE, OUT, Routing, WINDOW_CELLS, Window, WindowHeights, flow_noise,
     level_curves,
 };
-use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, hash, noise3};
+use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, hash, noise3x};
 use crate::line::StrokeLine;
 use crate::math::{V3, add, angle, cross, dot, normalize, scale};
+use crate::par;
+use crate::queue::FloodQueue;
 use crate::rain::Rain;
 
 /// The smallest and the largest Density setting, in kilometers.
@@ -73,9 +75,9 @@ const COARSE_DENSITY_CELLS: f64 = 6.0;
 
 /// The number of steps of the first level, of a finer level with cells of
 /// the window or larger, and of a level with smaller cells.
-const COARSE_STEPS: usize = 64;
+const COARSE_STEPS: usize = 48;
 const LEVEL_STEPS: usize = 16;
-const FINE_STEPS: usize = 6;
+const FINE_STEPS: usize = 5;
 
 /// The exponent of the drained area in the stream-power law. The exponent
 /// of the slope is 1.
@@ -570,10 +572,9 @@ pub fn basin_until(
     let elevation = map.elevation();
     let sea = f64::from(elevation.sea_level());
     let land = |p: V3| f64::from(map.sample(p)) >= sea;
-    let old = WindowHeights::new(map, window);
+    let (old, to_edge) = par::both(|| WindowHeights::new(map, window), || bounds.distances());
     // Each part of the area with no drawn river takes the main stem of the
     // water on the old ground as its river.
-    let to_edge = bounds.distances();
     let mut mask: Vec<bool> = (0..count)
         .map(|i| to_edge[i] >= HALF_DIAGONAL && f64::from(old.levels[i]) >= sea)
         .collect();
@@ -593,7 +594,8 @@ pub fn basin_until(
             continue;
         }
         let part: Vec<bool> = part_of.iter().map(|&q| q == p as u32).collect();
-        lines.extend(trace_river(map, line, &window, &bounds, &part));
+        let start = (&old, &to_edge[..]);
+        lines.extend(trace_river(map, line, &window, start, &part));
     }
     let rivers = prepare_rivers(&lines, &bounds, &window, land, JOIN * cell);
     let (chains, _) = river_chains(&rivers, &window, &vec![true; rivers.len()]);
@@ -729,10 +731,8 @@ pub fn basin_until(
     let routing = grid.route(&basin);
     let unit = grid.unit();
     let fine_count = grid.levels.len();
-    let receiver: Vec<u32> = (0..fine_count)
-        .map(|i| routing.primary(i).unwrap_or(NONE))
-        .collect();
-    let area: Vec<f32> = routing.water.iter().map(|&a| (a * unit) as f32).collect();
+    let receiver: Vec<u32> = par::cells(fine_count, |i| routing.primary(i).unwrap_or(NONE));
+    let area: Vec<f32> = par::cells(fine_count, |i| (routing.water[i] * unit) as f32);
     let mut curve_area = area.clone();
     for &c in grid.chains.iter().flatten() {
         curve_area[c] = 0.0;
@@ -793,29 +793,25 @@ pub fn basin_until(
     // The texels take the change of the finest level, and rough ground below
     // its cell size.
     let fine_side = grid.window.cells;
-    let change: Vec<f64> = (0..fine_count)
-        .map(|i| {
-            if grid.inside[i] {
-                grid.levels[i] - grid.old[i]
-            } else {
-                0.0
-            }
-        })
-        .collect();
+    let change: Vec<f64> = par::cells(fine_count, |i| {
+        if grid.inside[i] {
+            grid.levels[i] - grid.old[i]
+        } else {
+            0.0
+        }
+    });
     let texel_size = FRAC_PI_2 / n as f64;
     // The relief of the finest level between each cell and its neighbors.
-    let fine_relief: Vec<f64> = (0..fine_count)
-        .map(|i| {
-            let near = grid.window.neighbors(i).into_iter().filter(|&j| j != NONE);
-            let (low, high) = near.fold((grid.levels[i], grid.levels[i]), |(lo, hi), j| {
-                (
-                    lo.min(grid.levels[j as usize]),
-                    hi.max(grid.levels[j as usize]),
-                )
-            });
-            high - low
-        })
-        .collect();
+    let fine_relief: Vec<f64> = par::cells(fine_count, |i| {
+        let near = grid.window.neighbors(i).into_iter().filter(|&j| j != NONE);
+        let (low, high) = near.fold((grid.levels[i], grid.levels[i]), |(lo, hi), j| {
+            (
+                lo.min(grid.levels[j as usize]),
+                hi.max(grid.levels[j as usize]),
+            )
+        });
+        high - low
+    });
     let edge_width = EDGE * radius;
     // A cut of the ground gets less near sea level, so it does not reach
     // the sea.
@@ -875,9 +871,9 @@ pub fn basin_until(
     };
 
     // The cells that hold the water of a lake.
-    let pond: Vec<bool> = (0..fine_count)
-        .map(|i| routing.filled[i] > grid.levels[i] + RIVER_STEP)
-        .collect();
+    let pond: Vec<bool> = par::cells(fine_count, |i| {
+        routing.is_routed(i) && routing.filled[i] > grid.levels[i] + RIVER_STEP
+    });
     let in_pond = |p: V3| {
         grid.window.place(p).is_some_and(|(u, v)| {
             let at = |c: f64| (c.floor().max(0.0) as usize).min(fine_side - 1);
@@ -890,7 +886,6 @@ pub fn basin_until(
             .place(p)
             .is_some_and(|(u, v)| bilinear(&grid.distance, fine_side, u, v) < 1.5 * fine_cell)
     };
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let mut rects = Vec::new();
     for (face, rect) in basin_rects(&window, &mask, n) {
         if stop() {
@@ -900,25 +895,19 @@ pub fn basin_until(
         map.read_rect(face, rect, &mut data);
         let before = data.clone();
         let width = rect.x1 - rect.x0;
-        let rows = (rect.y1 - rect.y0).div_ceil(threads).max(1);
-        std::thread::scope(|scope| {
-            for (part, chunk) in data.chunks_mut(rows * width).enumerate() {
-                let texel = &texel;
-                scope.spawn(move || {
-                    for (k, level) in chunk.iter_mut().enumerate() {
-                        if k % width == 0 && stop() {
-                            return;
-                        }
-                        let (x, y) = (rect.x0 + k % width, rect.y0 + part * rows + k / width);
-                        let old = f64::from(*level);
-                        if let Some(new) = texel(map.texel_dir(face, x, y), old) {
-                            let new = spec.limits.apply(old, new);
-                            *level = new.round().clamp(0.0, 65535.0) as u16;
-                        }
-                    }
-                });
+        let lay = |y: usize, row: &mut [u16]| {
+            if stop() {
+                return;
             }
-        });
+            for (x, level) in row.iter_mut().enumerate() {
+                let old = f64::from(*level);
+                if let Some(new) = texel(map.texel_dir(face, rect.x0 + x, rect.y0 + y), old) {
+                    let new = spec.limits.apply(old, new);
+                    *level = new.round().clamp(0.0, 65535.0) as u16;
+                }
+            }
+        };
+        par::rows(&mut data, width, lay);
         if stop() {
             return None;
         }
@@ -1000,16 +989,14 @@ impl Basin<'_> {
         let side = window.cells;
         let count = side * side;
         let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
-        let dirs: Vec<V3> = (0..count)
-            .map(|i| window.cell_dir(i % side, i / side))
-            .collect();
+        let dirs: Vec<V3> = par::cells(count, |i| window.cell_dir(i % side, i / side));
         let heights = WindowHeights::new(self.map, window);
         let old: Vec<f64> = heights.levels.iter().map(|&l| f64::from(l)).collect();
         let (chains, ends) = river_chains(self.rivers, &window, &self.used);
         let (edge, side_edge) = area_edge(self.rings, &window, &old, self.sea);
         let reach = self.radius / cell;
         let (inside, outlets) = area_cells(&window, &edge, &chains, &old, self.sea, reach, None);
-        let places = river_places(self.rivers, &chains, &window, stop)?;
+        let places = river_places(self.rivers, &chains, &window, &inside, stop)?;
         let rain = if spec.rain.is_even() {
             vec![1.0; count]
         } else {
@@ -1040,6 +1027,7 @@ impl Basin<'_> {
             seed: self.seed,
             branching: spec.branching,
             noise: flow_noises(&window, spec.branching, self.seed),
+            first: None,
         };
         let span = ((LOCAL * self.radius / cell).round() as usize).max(1);
 
@@ -1067,7 +1055,7 @@ impl Basin<'_> {
             .map(|k| level.profile_of(k, &|m, _| floors[k][m]))
             .collect();
         let floor_level = level.near_level(&floor_profiles, LOCAL * self.radius, span);
-        let smooth_old = blur(&level.old, &vec![true; count], side, 1);
+        let smooth_old = blur(&level.old, &around(&level.inside, side, 8), side, 1);
         let old_rise: Vec<f64> = (0..count)
             .map(|i| (smooth_old[i] - floor_level[i]).max(0.0))
             .collect();
@@ -1110,20 +1098,27 @@ impl Basin<'_> {
         let wavelength = WAVELENGTH * self.density;
         let octaves = ((wavelength / (SMALLEST_BUMP * cell)).log2().floor() as u32 + 1).max(3);
         let height = spec.height.max(1.0);
-        for i in (0..count).filter(|&i| level.inside[i]) {
+        let start = &level;
+        let rise = par::cells(count, |i| {
+            if !start.inside[i] {
+                return 0.0;
+            }
             let octave = |k: u32| {
                 let size = f64::from(1u32 << k);
-                noise3(scale(dirs[i], size / wavelength), self.seed.wrapping_add(k))[0] / size
+                noise3x(scale(dirs[i], size / wavelength), self.seed.wrapping_add(k)) / size
             };
-            let noise = NOISE * level.relief[i] * (0..octaves).map(octave).sum::<f64>();
-            level.levels[i] += if spec.uplift {
-                let fade = smoothstep(level.edge[i] / (UPLIFT_FADE * self.radius));
+            let noise = NOISE * start.relief[i] * (0..octaves).map(octave).sum::<f64>();
+            if spec.uplift {
+                let fade = smoothstep(start.edge[i] / (UPLIFT_FADE * self.radius));
                 let low = 1.0 - smoothstep(local_relief[i] / height);
                 let reach = smoothstep(along[i] / (UPLIFT_REACH * longest));
                 spec.height * low * fade * reach * self.gap(dirs[i]) + noise
             } else {
                 -noise.abs()
-            };
+            }
+        });
+        for i in (0..count).filter(|&i| level.inside[i]) {
+            level.levels[i] += rise[i];
         }
         for (chain, floor) in level.chains.iter().zip(&floors) {
             for (&c, &f) in chain.iter().zip(floor) {
@@ -1192,23 +1187,30 @@ impl Basin<'_> {
             let most = (level.chains.iter().flatten())
                 .map(|&c| routing.water[c])
                 .fold(1e-9, f64::max);
-            for i in (0..count).filter(|&i| level.inside[i] && routing.is_routed(i)) {
-                let k = level.near[i];
+            let start = &level;
+            level.levels = par::cells(count, |i| {
+                let own = start.levels[i];
+                if !start.inside[i] || !routing.is_routed(i) {
+                    return own;
+                }
+                let k = start.near[i];
                 if profiles[k].is_empty() || routing.is_river(i) {
-                    continue;
+                    return own;
                 }
-                let water = profile_at(&waters[k], level.along[i]);
+                let water = profile_at(&waters[k], start.along[i]);
                 let width = VALLEY * self.radius * (water / most).sqrt();
-                if level.distance[i] >= width {
-                    continue;
+                if start.distance[i] >= width {
+                    return own;
                 }
-                let river = profile_at(&profiles[k], level.along[i]);
-                let above = level.levels[i] - river;
+                let river = profile_at(&profiles[k], start.along[i]);
+                let above = own - river;
                 if above > 0.0 {
-                    let w = 1.0 - smoothstep(level.distance[i] / width);
-                    level.levels[i] = river + above * (1.0 - VALLEY_DEPTH * w);
+                    let w = 1.0 - smoothstep(start.distance[i] / width);
+                    river + above * (1.0 - VALLEY_DEPTH * w)
+                } else {
+                    own
                 }
-            }
+            });
         }
 
         Some(level)
@@ -1244,9 +1246,13 @@ fn coarser(window: &Window, factor: usize) -> Window {
 fn area_edge(rings: &[Vec<V3>], window: &Window, old: &[f64], sea: f64) -> (Vec<f64>, Vec<f64>) {
     let count = old.len();
     let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
-    let to_edge = AreaGrid::new(rings, window).distances();
-    let sea_cells: Vec<usize> = (0..count).filter(|&i| old[i] < sea).collect();
-    let to_sea = river_distances(window, &sea_cells, &vec![true; count], cell);
+    let (to_edge, to_sea) = par::both(
+        || AreaGrid::new(rings, window).distances(),
+        || {
+            let sea_cells: Vec<usize> = (0..count).filter(|&i| old[i] < sea).collect();
+            river_distances(window, &sea_cells, &vec![true; count], cell)
+        },
+    );
     let edge = (to_edge.iter().zip(&to_sea))
         .map(|(&e, &d)| (e * cell).min(d - 0.5 * cell))
         .collect();
@@ -1360,13 +1366,18 @@ fn area_cells(
     (reached, outlets)
 }
 
+/// The cells within this number of cells of the area have a place on a
+/// river.
+const PLACE_ROOM: usize = 3;
+
 /// The distance from each cell to the nearest river, the river, and the
-/// distance along it, in radians. A cell of a river takes the place on its
+/// distance along it, in radians. A cell far from the area has no place. A cell of a river takes the place on its
 /// own river.
 fn river_places(
     rivers: &[River],
     chains: &[Vec<usize>],
     window: &Window,
+    inside: &[bool],
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Option<Vec<(f64, usize, f64)>> {
     let side = window.cells;
@@ -1377,7 +1388,16 @@ fn river_places(
             river_of[c] = k;
         }
     }
+    // The finer levels blend each cell of the area with the cells next to it.
+    let near = |i: usize| {
+        let (x, y) = (i % side, i / side);
+        let span = |c: usize| c.saturating_sub(PLACE_ROOM)..(c + PLACE_ROOM + 1).min(side);
+        span(y).any(|v| inside[v * side..][span(x)].contains(&true))
+    };
     let place = |i: usize| {
+        if !near(i) {
+            return (f64::INFINITY, 0, 0.0);
+        }
         let p = window.cell_dir(i % side, i / side);
         match river_of[i] {
             usize::MAX => nearest_river(rivers, chains, p),
@@ -1387,20 +1407,13 @@ fn river_places(
             }
         }
     };
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let mut places = vec![(0.0, 0, 0.0); count];
-    let part = count.div_ceil(threads).max(1);
-    std::thread::scope(|scope| {
-        for (k, chunk) in places.chunks_mut(part).enumerate() {
-            let place = &place;
-            scope.spawn(move || {
-                for (j, slot) in chunk.iter_mut().enumerate() {
-                    if j % 1024 == 0 && stop() {
-                        return;
-                    }
-                    *slot = place(k * part + j);
-                }
-            });
+    par::rows(&mut places, side, |y, row| {
+        if stop() {
+            return;
+        }
+        for (x, slot) in row.iter_mut().enumerate() {
+            *slot = place(y * side + x);
         }
     });
     (!stop()).then_some(places)
@@ -1450,16 +1463,19 @@ fn trace_river(
     map: &Heightmap,
     line: &BasinLine,
     window: &Window,
-    bounds: &AreaGrid,
+    (old, edge): (&WindowHeights, &[f64]),
     area: &[bool],
 ) -> Option<StrokeLine> {
     let spec = line.spec;
     let side = window.cells;
     let count = side * side;
-    let old = WindowHeights::new(map, *window);
     let levels: Vec<f64> = old.levels.iter().map(|&l| f64::from(l)).collect();
-    let edge = bounds.distances();
-    let smooth = blur(&levels, &vec![true; count], side, 1);
+    // The cells of the area and the cells next to it. The flood and the
+    // blur take no other cell.
+    let near = par::cells(count, |i| {
+        area[i] || (window.neighbors(i).iter()).any(|&j| j != NONE && area[j as usize])
+    });
+    let smooth = blur(&levels, &around(area, side, 8), side, 1);
     // The noise is a part of the relief of the old ground in the area, and
     // not more than a part of the Height setting.
     let mut heights: Vec<f64> = (0..count).filter(|&i| area[i]).map(|i| smooth[i]).collect();
@@ -1470,16 +1486,17 @@ fn trace_river(
     let relief = heights[heights.len() * 9 / 10] - heights[heights.len() / 10];
     let noise = TRACE_NOISE * spec.height.min(relief.max(0.25 * spec.height)).max(1.0);
     let seed = spec.seed ^ SALT_TRACE;
-    let mut surface: Vec<f64> = (0..count)
-        .map(|i| {
-            let p = window.cell_dir(i % side, i / side);
-            smooth[i] + noise * fractal(p, line.width, seed)
-        })
-        .collect();
+    let mut surface: Vec<f64> = par::cells(count, |i| {
+        if !near[i] {
+            return smooth[i];
+        }
+        let p = window.cell_dir(i % side, i / side);
+        smooth[i] + noise * fractal(p, line.width, seed)
+    });
     let rain = if spec.rain.is_even() {
         vec![1.0; count]
     } else {
-        let mut erosion = Erosion::window_alone(&old);
+        let mut erosion = Erosion::window_alone(old);
         erosion.set_rain(spec.rain);
         erosion.cell_rain()
     };
@@ -1487,8 +1504,7 @@ fn trace_river(
     // at the sea.
     let sea = f64::from(map.elevation().sea_level());
     let coast: Vec<usize> = (0..count)
-        .filter(|&i| !area[i] && levels[i] < sea)
-        .filter(|&i| (window.neighbors(i).iter()).any(|&j| j != NONE && area[j as usize]))
+        .filter(|&i| near[i] && !area[i] && levels[i] < sea)
         .collect();
     // The receiver and the water of each cell of the area, and the water
     // that each cell outside the area takes from it, from a flood from the
@@ -1497,18 +1513,14 @@ fn trace_river(
         let mut receiver = vec![NONE; count];
         let mut queued = vec![false; count];
         let mut filled = surface.to_vec();
-        let mut heap = BinaryHeap::new();
-        let mut pushes = 0u32;
+        let mut queue = FloodQueue::new();
         let mut stack = Vec::new();
-        for i in (0..count).filter(|&i| !area[i] && only.is_none_or(|o| o == i)) {
-            let near = window.neighbors(i);
-            if near.iter().any(|&j| j != NONE && area[j as usize]) {
-                queued[i] = true;
-                heap.push(Low(surface[i], pushes, i));
-                pushes += 1;
-            }
+        for i in (0..count).filter(|&i| near[i] && !area[i] && only.is_none_or(|o| o == i)) {
+            queued[i] = true;
+            queue.push(surface[i], i as u32);
         }
-        while let Some(Low(level, _, i)) = heap.pop() {
+        while let Some((level, i)) = queue.pop() {
+            let i = i as usize;
             if area[i] {
                 let mut best = (f64::MIN, NONE);
                 for (k, &j) in window.neighbors(i).iter().enumerate() {
@@ -1532,14 +1544,14 @@ fn trace_river(
                     let j = j as usize;
                     queued[j] = true;
                     filled[j] = surface[j].max(level);
-                    heap.push(Low(filled[j], pushes, j));
-                    pushes += 1;
+                    queue.push(filled[j], j as u32);
                 }
             }
         }
-        let mut water: Vec<f64> = (0..count)
-            .map(|i| window.solid_angle(i) * f64::from(rain[i]))
-            .collect();
+        let mut water = vec![0.0; count];
+        for &i in &stack {
+            water[i] = window.solid_angle(i) * f64::from(rain[i]);
+        }
         let mut exits = vec![0.0; count];
         for &i in stack.iter().rev() {
             match receiver[i] {
@@ -1867,7 +1879,7 @@ pub(crate) fn fractal(p: V3, size: f64, seed: u32) -> f64 {
         .map(|k| {
             let scale_k = f64::from(1u32 << k);
             let salt = seed.wrapping_add(0x9e37 * (k + 7));
-            noise3(scale(p, scale_k / size), salt)[0] / scale_k
+            noise3x(scale(p, scale_k / size), salt) / scale_k
         })
         .sum::<f64>()
         / 1.75
@@ -1881,7 +1893,7 @@ fn flow_noises(window: &Window, branching: f64, seed: u32) -> Vec<f32> {
     }
     let side = window.cells;
     let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
-    par_cells(side * side, |i| {
+    par::cells(side * side, |i| {
         flow_noise(window.cell_dir(i % side, i / side), cell, seed)
     })
 }
@@ -1934,6 +1946,8 @@ struct Level {
     /// empty with no branching.
     branching: f64,
     noise: Vec<f32>,
+    /// The first flow of `evolve`, if it is there.
+    first: Option<Routing>,
 }
 
 impl Level {
@@ -1956,17 +1970,16 @@ impl Level {
             shift(window.y0, self.window.y0),
         );
         // The place of a cell in the cells of this level.
+        let count = side * side;
         let place = |i: usize| {
             let (x, y) = ((i % side) as f64 + 0.5, (i / side) as f64 + 0.5);
             (sx + x / ratio, sy + y / ratio)
         };
         let up = |field: &[f64]| -> Vec<f64> {
-            (0..side * side)
-                .map(|i| {
-                    let (u, v) = place(i);
-                    bilinear(field, coarse, u, v)
-                })
-                .collect()
+            par::cells(count, |i| {
+                let (u, v) = place(i);
+                bilinear(field, coarse, u, v)
+            })
         };
         let change: Vec<f64> = (0..coarse * coarse)
             .map(|i| {
@@ -1978,213 +1991,210 @@ impl Level {
             })
             .collect();
         let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
-        let change = up(&change);
-        let distance = up(&self.distance);
-        let mut along = up(&self.along);
-        let edge = up(&self.edge);
-        let side_edge = up(&self.side_edge);
-        let relief = up(&self.relief);
-        let last = coarse as i64 - 1;
-        let mut near: Vec<usize> = (0..side * side)
-            .map(|i| {
+        std::thread::scope(|scope| {
+            let routing = scope.spawn(|| self.route_with(self.gully / self.unit()));
+            let change = up(&change);
+            let distance = up(&self.distance);
+            let mut along = up(&self.along);
+            let edge = up(&self.edge);
+            let side_edge = up(&self.side_edge);
+            let relief = up(&self.relief);
+            let last = coarse as i64 - 1;
+            let mut near: Vec<usize> = par::cells(count, |i| {
                 let (u, v) = place(i);
                 let at = |a: f64| (a.floor() as i64).clamp(0, last) as usize;
                 self.near[at(v) * coarse + at(u)]
-            })
-            .collect();
-        let used: Vec<bool> = self.chains.iter().map(|c| !c.is_empty()).collect();
-        let (chains, ends) = river_chains(basin.rivers, &window, &used);
-        let old: Vec<f64> = WindowHeights::new(basin.map, window)
-            .levels
-            .iter()
-            .map(|&l| f64::from(l))
-            .collect();
-        let reach = basin.radius / cell;
-        // The outlets stay at the places of the outlets of this level.
-        let coarse_outlets: Vec<V3> = (self.outlets.iter())
-            .map(|&o| self.window.cell_dir(o % coarse, o / coarse))
-            .collect();
-        let given = (&coarse_outlets[..], ratio + 1.0);
-        let (inside, outlets) =
-            area_cells(&window, &edge, &chains, &old, basin.sea, reach, Some(given));
-        // The rough ground is a part of the relief near each cell, so it seeds
-        // gullies at the scale of the cells.
-        let base: Vec<f64> = (0..side * side).map(|i| old[i] + change[i]).collect();
-        let mut levels: Vec<f64> = par_cells(side * side, |i| {
-            if !inside[i] {
-                return old[i];
-            }
-            let near = window.neighbors(i).into_iter().filter(|&j| j != NONE);
-            let (low, high) = near.fold((base[i], base[i]), |(lo, hi), j| {
-                (lo.min(base[j as usize]), hi.max(base[j as usize]))
             });
-            let p = window.cell_dir(i % side, i / side);
-            base[i] + part * (high - low) * rough(p, 2.0 * cell)
-        });
-        // The finer levels add channels with less water, by the Erosion
-        // setting, down to `GULLY_CELLS` cells.
-        let unit = window.solid_angle(side / 2 * side + side / 2);
-        let cells = GULLY_CELLS * GULLY_RANGE.powf(1.0 - 2.0 * basin.spec.erosion);
-        let gully = (self.gully / STAGE).max(cells * unit).min(basin.min_area);
-        // Each river keeps the profile of the coarser level, and its cut
-        // stays at or below the lowest old ground upstream of it. The deposit
-        // on its bed lies on top. A tributary ends above the river that it
-        // joins.
-        let mut bed = vec![0.0; side * side];
-        for (k, chain) in chains.iter().enumerate() {
-            if chain.is_empty() {
-                continue;
-            }
-            let profile = self.profile_of(k, &|_, c| self.levels[c] - self.bed[c]);
-            let deposit = self.profile_of(k, &|_, c| self.bed[c]);
-            let mut low = f64::MAX;
-            for &c in chain {
-                // The place along the river. Near another river, the
-                // coarser cells hold the places along that river.
-                let (u, v) = place(c);
-                if bilinear_cells(coarse, u, v)
-                    .iter()
-                    .any(|&j| self.near[j] != k)
-                {
-                    let p = window.cell_dir(c % side, c / side);
-                    along[c] = basin.rivers[k].line.nearest(p).1;
+            let used: Vec<bool> = self.chains.iter().map(|c| !c.is_empty()).collect();
+            let (chains, ends) = river_chains(basin.rivers, &window, &used);
+            let old: Vec<f64> = WindowHeights::new(basin.map, window)
+                .levels
+                .iter()
+                .map(|&l| f64::from(l))
+                .collect();
+            let reach = basin.radius / cell;
+            // The outlets stay at the places of the outlets of this level.
+            let coarse_outlets: Vec<V3> = (self.outlets.iter())
+                .map(|&o| self.window.cell_dir(o % coarse, o / coarse))
+                .collect();
+            let given = (&coarse_outlets[..], ratio + 1.0);
+            let (inside, outlets) =
+                area_cells(&window, &edge, &chains, &old, basin.sea, reach, Some(given));
+            // The rough ground is a part of the relief near each cell, so it seeds
+            // gullies at the scale of the cells.
+            let base: Vec<f64> = (0..side * side).map(|i| old[i] + change[i]).collect();
+            let mut levels: Vec<f64> = par::cells(side * side, |i| {
+                if !inside[i] {
+                    return old[i];
                 }
-                near[c] = k;
-                let around = window.neighbors(c);
-                let around = around
-                    .iter()
-                    .filter(|&&j| j != NONE)
-                    .map(|&j| old[j as usize]);
-                low = low.min(around.fold(old[c], f64::min));
-                let lift = profile_at(&self.lifts[k], along[c]);
-                bed[c] = profile_at(&deposit, along[c]);
-                levels[c] = profile_at(&profile, along[c]).min(low.max(self.sea) + lift) + bed[c];
-            }
-            downhill_one(&mut levels, chain, ends[k]);
-        }
-        // The large channels of this level keep their levels on the finer
-        // level: in each of their cells, the finer cell with the lowest
-        // ground.
-        let mut frozen = Vec::new();
-        {
-            let routing = self.route_with(self.gully / self.unit());
-            let threshold = FROZEN * self.gully / self.unit();
-            let mut best: Vec<usize> = vec![usize::MAX; coarse * coarse];
-            for i in (0..side * side).filter(|&i| inside[i]) {
-                let (u, v) = place(i);
-                if u < 0.0 || v < 0.0 || u >= coarse as f64 || v >= coarse as f64 {
+                let near = window.neighbors(i).into_iter().filter(|&j| j != NONE);
+                let (low, high) = near.fold((base[i], base[i]), |(lo, hi), j| {
+                    (lo.min(base[j as usize]), hi.max(base[j as usize]))
+                });
+                let p = window.cell_dir(i % side, i / side);
+                base[i] + part * (high - low) * rough(p, 2.0 * cell)
+            });
+            // The finer levels add channels with less water, by the Erosion
+            // setting, down to `GULLY_CELLS` cells.
+            let unit = window.solid_angle(side / 2 * side + side / 2);
+            let cells = GULLY_CELLS * GULLY_RANGE.powf(1.0 - 2.0 * basin.spec.erosion);
+            let gully = (self.gully / STAGE).max(cells * unit).min(basin.min_area);
+            // Each river keeps the profile of the coarser level, and its cut
+            // stays at or below the lowest old ground upstream of it. The deposit
+            // on its bed lies on top. A tributary ends above the river that it
+            // joins.
+            let mut bed = vec![0.0; side * side];
+            for (k, chain) in chains.iter().enumerate() {
+                if chain.is_empty() {
                     continue;
                 }
-                let c = v as usize * coarse + u as usize;
-                if !self.inside[c] || routing.is_river(c) || routing.water[c] < threshold {
-                    continue;
+                let profile = self.profile_of(k, &|_, c| self.levels[c] - self.bed[c]);
+                let deposit = self.profile_of(k, &|_, c| self.bed[c]);
+                let mut low = f64::MAX;
+                for &c in chain {
+                    // The place along the river. Near another river, the
+                    // coarser cells hold the places along that river.
+                    let (u, v) = place(c);
+                    if bilinear_cells(coarse, u, v)
+                        .iter()
+                        .any(|&j| self.near[j] != k)
+                    {
+                        let p = window.cell_dir(c % side, c / side);
+                        along[c] = basin.rivers[k].line.nearest(p).1;
+                    }
+                    near[c] = k;
+                    let around = window.neighbors(c);
+                    let around = around
+                        .iter()
+                        .filter(|&&j| j != NONE)
+                        .map(|&j| old[j as usize]);
+                    low = low.min(around.fold(old[c], f64::min));
+                    let lift = profile_at(&self.lifts[k], along[c]);
+                    bed[c] = profile_at(&deposit, along[c]);
+                    levels[c] =
+                        profile_at(&profile, along[c]).min(low.max(self.sea) + lift) + bed[c];
                 }
-                if best[c] == usize::MAX || base[i] < base[best[c]] {
-                    best[c] = i;
+                downhill_one(&mut levels, chain, ends[k]);
+            }
+            // The large channels of this level keep their levels on the finer
+            // level: in each of their cells, the finer cell with the lowest
+            // ground.
+            let mut frozen = Vec::new();
+            {
+                let routing = routing.join().expect("a worker thread panicked");
+                let threshold = FROZEN * self.gully / self.unit();
+                let mut best: Vec<usize> = vec![usize::MAX; coarse * coarse];
+                for i in (0..side * side).filter(|&i| inside[i]) {
+                    let (u, v) = place(i);
+                    if u < 0.0 || v < 0.0 || u >= coarse as f64 || v >= coarse as f64 {
+                        continue;
+                    }
+                    let c = v as usize * coarse + u as usize;
+                    if !self.inside[c] || routing.is_river(c) || routing.water[c] < threshold {
+                        continue;
+                    }
+                    if best[c] == usize::MAX || base[i] < base[best[c]] {
+                        best[c] = i;
+                    }
+                }
+                let on_chain: std::collections::HashSet<usize> =
+                    chains.iter().flatten().copied().collect();
+                for &i in best.iter().filter(|&&i| i != usize::MAX) {
+                    if !on_chain.contains(&i) && !outlets.contains(&i) {
+                        levels[i] = base[i];
+                        frozen.push(i);
+                    }
                 }
             }
-            let on_chain: std::collections::HashSet<usize> =
-                chains.iter().flatten().copied().collect();
-            for &i in best.iter().filter(|&&i| i != usize::MAX) {
-                if !on_chain.contains(&i) && !outlets.contains(&i) {
-                    levels[i] = base[i];
-                    frozen.push(i);
-                }
+            for &o in &outlets {
+                levels[o] = old[o];
             }
-        }
-        for &o in &outlets {
-            levels[o] = old[o];
-        }
-        Level {
-            window,
-            inside,
-            chains,
-            ends,
-            outlets,
-            near,
-            distance,
-            along,
-            edge,
-            rain: up(&self.rain),
-            old,
-            levels,
-            relief,
-            gully,
-            lifts: self.lifts.clone(),
-            side_edge,
-            frozen,
-            bed,
-            sea: self.sea,
-            seed: self.seed,
-            branching: self.branching,
-            noise: flow_noises(&window, self.branching, self.seed),
-        }
+            Level {
+                window,
+                inside,
+                chains,
+                ends,
+                outlets,
+                near,
+                distance,
+                along,
+                edge,
+                rain: up(&self.rain),
+                old,
+                levels,
+                relief,
+                gully,
+                lifts: self.lifts.clone(),
+                side_edge,
+                frozen,
+                bed,
+                sea: self.sea,
+                seed: self.seed,
+                branching: self.branching,
+                noise: flow_noises(&window, self.branching, self.seed),
+                first: None,
+            }
+        })
     }
 
     /// The level on the same cells with channels of `STAGE` times less
     /// water, down to the smallest channel of the Erosion setting. The
     /// channels of this level keep their levels.
-    fn stage(&self, basin: &Basin) -> Level {
+    fn stage(self, basin: &Basin) -> Level {
         let unit = self.unit();
         let cells = GULLY_CELLS * GULLY_RANGE.powf(1.0 - 2.0 * basin.spec.erosion);
         let gully = (self.gully / STAGE).max(cells * unit);
-        let routing = self.route_with(self.gully / unit);
-        let threshold = FROZEN * self.gully / unit;
-        let frozen = (0..self.levels.len())
-            .filter(|&i| {
-                self.inside[i]
-                    && routing.is_routed(i)
-                    && !routing.is_river(i)
-                    && routing.channel[i]
-                    && routing.water[i] >= threshold
-            })
-            .collect();
-        // Rough ground of the size of a few cells turns the new channels.
-        let side = self.window.cells;
-        let mut levels = self.levels.clone();
-        {
-            let fixed: std::collections::HashSet<usize> = (self.chains.iter().flatten())
-                .chain(&self.outlets)
-                .copied()
-                .collect();
-            let salt = crate::flow::mix(self.seed ^ gully.to_bits() as u32);
-            for i in (0..levels.len()).filter(|&i| self.inside[i] && !fixed.contains(&i)) {
-                let near = self.window.neighbors(i).into_iter().filter(|&j| j != NONE);
-                let (low, high) = near.fold((self.levels[i], self.levels[i]), |(lo, hi), j| {
-                    (
-                        lo.min(self.levels[j as usize]),
-                        hi.max(self.levels[j as usize]),
-                    )
+        let (levels, frozen, first) = std::thread::scope(|scope| {
+            let routing = scope.spawn(|| self.route_with(self.gully / unit));
+            // Rough ground of the size of a few cells turns the new channels.
+            let side = self.window.cells;
+            let mut levels = self.levels.clone();
+            {
+                let fixed = (self.chains.iter().flatten()).chain(&self.outlets).copied();
+                let salt = crate::flow::mix(self.seed ^ gully.to_bits() as u32);
+                let mut free = self.inside.clone();
+                for c in fixed {
+                    free[c] = false;
+                }
+                let rough = par::cells(levels.len(), |i| {
+                    if !free[i] {
+                        return 0.0;
+                    }
+                    let near = self.window.neighbors(i).into_iter().filter(|&j| j != NONE);
+                    let (low, high) = near.fold((self.levels[i], self.levels[i]), |(lo, hi), j| {
+                        (
+                            lo.min(self.levels[j as usize]),
+                            hi.max(self.levels[j as usize]),
+                        )
+                    });
+                    let p = self.window.cell_dir(i % side, i / side);
+                    let cell = FRAC_PI_2 * self.window.cell as f64 / self.window.face_size as f64;
+                    STAGE_ROUGH * (high - low) * fractal(p, 3.0 * cell, salt) * basin.gap(p)
                 });
-                let p = self.window.cell_dir(i % side, i / side);
-                let cell = FRAC_PI_2 * self.window.cell as f64 / self.window.face_size as f64;
-                levels[i] +=
-                    STAGE_ROUGH * (high - low) * fractal(p, 3.0 * cell, salt) * basin.gap(p);
+                for i in (0..levels.len()).filter(|&i| free[i]) {
+                    levels[i] += rough[i];
+                }
             }
-        }
+            let first = self.first_route(basin, &levels, gully);
+            let routing = routing.join().expect("a worker thread panicked");
+            let threshold = FROZEN * self.gully / unit;
+            let frozen = (0..self.levels.len())
+                .filter(|&i| {
+                    self.inside[i]
+                        && routing.is_routed(i)
+                        && !routing.is_river(i)
+                        && routing.channel[i]
+                        && routing.water[i] >= threshold
+                })
+                .collect();
+            (levels, frozen, first)
+        });
         Level {
-            window: self.window,
-            inside: self.inside.clone(),
-            chains: self.chains.clone(),
-            ends: self.ends.clone(),
-            outlets: self.outlets.clone(),
-            near: self.near.clone(),
-            distance: self.distance.clone(),
-            along: self.along.clone(),
-            edge: self.edge.clone(),
-            side_edge: self.side_edge.clone(),
-            rain: self.rain.clone(),
-            old: self.old.clone(),
             levels,
-            relief: self.relief.clone(),
             gully,
-            lifts: self.lifts.clone(),
-            sea: self.sea,
-            seed: self.seed,
             frozen,
-            branching: self.branching,
-            noise: self.noise.clone(),
-            bed: self.bed.clone(),
+            first: Some(first),
+            ..self
         }
     }
 
@@ -2200,12 +2210,16 @@ impl Level {
         self.window.solid_angle(side / 2 * side + side / 2)
     }
 
-    /// The water of each cell, in units of the middle cell of even rain.
+    /// The water of each cell of the area, in units of the middle cell of
+    /// even rain.
     fn water(&self) -> Vec<f64> {
         let unit = self.unit();
-        (0..self.levels.len())
-            .map(|i| self.window.solid_angle(i) / unit * self.rain[i])
-            .collect()
+        par::cells(self.levels.len(), |i| {
+            if !self.inside[i] {
+                return 0.0;
+            }
+            self.window.solid_angle(i) / unit * self.rain[i]
+        })
     }
 
     /// The water of the smallest tributary, in the units of `water`.
@@ -2233,24 +2247,40 @@ impl Level {
     fn route_with(&self, channel: f64) -> Routing {
         let mut routing = Routing::new(self.levels.len());
         let water = self.water();
-        self.route_into(&mut routing, &water, channel);
+        self.route_into(&mut routing, &self.levels, &water, channel);
         routing
     }
 
-    /// Routes the water on the levels plus the noise of the flow.
-    fn route_into(&self, routing: &mut Routing, water: &[f64], channel: f64) {
+    /// The flow of the water on `levels` at the start of `evolve`, with
+    /// `gully` as the water of the smallest channel.
+    fn first_route(&self, basin: &Basin, levels: &[f64], gully: f64) -> Routing {
+        // The smallest channels need more or less water from place to
+        // place, by up to `GULLY_VARY` times, so the gullies are denser in
+        // some places than in others.
+        let channel_scale: Vec<f64> = par::cells(self.levels.len(), |i| {
+            if !self.inside[i] {
+                return 1.0;
+            }
+            let side = self.window.cells;
+            let p = self.window.cell_dir(i % side, i / side);
+            let seed = self.seed ^ SALT_GULLY;
+            let n = noise3x(scale(p, 1.5 / basin.radius), seed)
+                + 0.5 * noise3x(scale(p, 3.0 / basin.radius), seed.wrapping_add(1));
+            GULLY_VARY.powf((n / 0.75).clamp(-1.0, 1.0))
+        });
+        let mut routing = Routing::new(levels.len());
+        routing.channel_scale = channel_scale;
+        self.route_into(&mut routing, levels, &self.water(), gully / self.unit());
+        routing
+    }
+
+    /// Routes the water on `levels` plus the noise of the flow.
+    fn route_into(&self, routing: &mut Routing, levels: &[f64], water: &[f64], channel: f64) {
         let area = self.area();
         let noise = (&self.noise[..], self.branching);
         let seeds = area.seeds();
         route_branching(
-            &area,
-            routing,
-            &seeds,
-            &self.levels,
-            noise,
-            water,
-            channel,
-            self.seed,
+            &area, routing, &seeds, levels, noise, water, channel, self.seed,
         );
     }
 
@@ -2276,20 +2306,10 @@ impl Level {
         // channel cells with χ below the part `front` of them in `time`: those
         // channels cut down to graded profiles, and the divides keep the start
         // surface. Hillslopes erode less, so the valleys stay narrow.
-        // The smallest channels need more or less water from place to
-        // place, by up to `GULLY_VARY` times, so the gullies are denser in
-        // some places than in others.
-        let channel_scale: Vec<f64> = par_cells(self.levels.len(), |i| {
-            let side = self.window.cells;
-            let p = self.window.cell_dir(i % side, i / side);
-            let seed = self.seed ^ SALT_GULLY;
-            let n = noise3(scale(p, 1.5 / basin.radius), seed)[0]
-                + 0.5 * noise3(scale(p, 3.0 / basin.radius), seed.wrapping_add(1))[0];
-            GULLY_VARY.powf((n / 0.75).clamp(-1.0, 1.0))
-        });
-        let mut routing = Routing::new(self.levels.len());
-        routing.channel_scale = channel_scale.clone();
-        self.route_into(&mut routing, &water, channel_water);
+        let routing = match self.first.take() {
+            Some(routing) => routing,
+            None => self.first_route(basin, &self.levels, self.gully),
+        };
         let mut chi = vec![0.0; self.levels.len()];
         let mut chis = Vec::new();
         let mut frozen = vec![false; self.levels.len()];
@@ -2312,12 +2332,12 @@ impl Level {
                 chis.push(chi[i]);
             }
         }
-        chis.sort_by(f64::total_cmp);
-        let k = chis
-            .get(((chis.len() as f64 * front) as usize).min(chis.len().saturating_sub(1)))
-            .copied()
-            .unwrap_or(1.0)
-            / time;
+        let place = ((chis.len() as f64 * front) as usize).min(chis.len().saturating_sub(1));
+        let k = if chis.is_empty() {
+            1.0
+        } else {
+            *chis.select_nth_unstable_by(place, f64::total_cmp).1
+        } / time;
         let creep = CREEP_CELLS;
         let diffusion = creep * creep * CREEP_YOUNG * CREEP_AGE.powf(basin.spec.age) / time;
         let rivers = self.levels.clone();
@@ -2343,35 +2363,34 @@ impl Level {
                 end[i] = end[r as usize];
             }
         }
-        let rise: Vec<f64> = (0..self.levels.len())
-            .map(|i| (self.levels[i] - end[i]).max(0.0))
-            .collect();
+        let rise = par::cells(end.len(), |i| (self.levels[i] - end[i]).max(0.0));
         let rise = blur(&rise, &self.inside, self.window.cells, 1);
-        let uplift: Vec<f64> = rise.iter().map(|&r| GRADE * r / time).collect();
+        let uplift: Vec<f64> = par::cells(rise.len(), |i| GRADE * rise[i] / time);
         // Hard and soft rock: a smooth noise of about the half-width and one
         // smaller octave changes the erodibility by up to `ROCK` times.
         let side = self.window.cells;
-        let rock: Vec<f64> = par_cells(self.levels.len(), |i| {
+        let rock: Vec<f64> = par::cells(self.levels.len(), |i| {
+            if !self.inside[i] {
+                return 1.0;
+            }
             let p = self.window.cell_dir(i % side, i / side);
             let seed = self.seed ^ SALT_ROCK;
-            let n = noise3(scale(p, 1.0 / basin.radius), seed)[0]
-                + 0.5 * noise3(scale(p, 2.0 / basin.radius), seed.wrapping_add(1))[0];
+            let n = noise3x(scale(p, 1.0 / basin.radius), seed)
+                + 0.5 * noise3x(scale(p, 2.0 / basin.radius), seed.wrapping_add(1));
             ROCK.powf((n / 0.75).clamp(-1.0, 1.0))
         });
-        let old = self.old.clone();
-        let top: Vec<f64> = (0..old.len())
-            .map(|i| {
-                if basin.spec.uplift {
-                    self.levels[i]
-                } else {
-                    self.levels[i].min(old[i])
-                }
-            })
-            .collect();
-        let side: Vec<f64> = old.iter().map(|&o| o.max(self.sea)).collect();
+        let old = &self.old;
+        // With no uplift, no cell rises above the old ground.
+        let lower =
+            (!basin.spec.uplift).then(|| par::cells(old.len(), |i| self.levels[i].min(old[i])));
+        let side: Vec<f64> = par::cells(old.len(), |i| old[i].max(self.sea));
         let unit = self.unit();
-        let cell_area: Vec<f64> =
-            par_cells(self.levels.len(), |i| self.window.solid_angle(i) / unit);
+        let cell_area: Vec<f64> = par::cells(self.levels.len(), |i| {
+            if !self.inside[i] {
+                return 1.0;
+            }
+            self.window.solid_angle(i) / unit
+        });
         let run = Evolution {
             rivers: &rivers,
             uplift: &uplift,
@@ -2385,12 +2404,11 @@ impl Level {
             dt: time / steps as f64,
             steps,
             seed: self.seed,
-            ceiling: Some(&top),
+            ceiling: Some(lower.as_ref().unwrap_or(&rivers)),
             top: (!basin.spec.uplift).then_some(old.as_slice()),
             side: Some(&side),
             pinned: &pinned,
             rock: Some(&rock),
-            channel_scale: Some(&channel_scale),
             noise: &self.noise,
             branching: self.branching,
         };
@@ -2401,7 +2419,9 @@ impl Level {
             ends: &self.ends,
             outlets: &self.outlets,
         };
-        evolve(&area, &run, &mut self.levels, stop)?;
+        // The run starts with the same levels and the same channels, so its
+        // first flow is this flow.
+        evolve(&area, &run, routing, true, &mut self.levels, stop)?;
         // The deposit raises the beds of the rivers from their levels at the
         // start.
         let mut seen = vec![false; self.levels.len()];
@@ -2438,16 +2458,14 @@ impl Level {
     fn near_level(&self, profiles: &[Vec<(f64, f64)>], width: f64, span: usize) -> Vec<f64> {
         let smooth: Vec<Vec<(f64, f64)>> =
             profiles.iter().map(|p| smooth_profile(p, width)).collect();
-        let raw: Vec<f64> = (0..self.levels.len())
-            .map(|i| {
-                let k = self.near[i];
-                if smooth[k].is_empty() {
-                    self.old[i]
-                } else {
-                    profile_at(&smooth[k], self.along[i])
-                }
-            })
-            .collect();
+        let raw: Vec<f64> = par::cells(self.levels.len(), |i| {
+            let k = self.near[i];
+            if smooth[k].is_empty() {
+                self.old[i]
+            } else {
+                profile_at(&smooth[k], self.along[i])
+            }
+        });
         blur(&raw, &self.inside, self.window.cells, span)
     }
 
@@ -2787,9 +2805,12 @@ impl AreaGrid {
         let mut nearest = vec![u32::MAX; count];
         let mut heap = BinaryHeap::new();
         let mut pushes = 0u32;
-        for i in 0..count {
+        let places = par::cells(count, |i| {
             let (u, v) = center(i);
-            if let Some((d, k)) = self.nearest(u, v) {
+            self.nearest(u, v)
+        });
+        for (i, place) in places.into_iter().enumerate() {
+            if let Some((d, k)) = place {
                 distance[i] = d;
                 nearest[i] = k;
                 heap.push(Low(d, pushes, i));
@@ -2817,13 +2838,11 @@ impl AreaGrid {
                 }
             }
         }
-        (0..count)
-            .map(|i| {
-                let (u, v) = center(i);
-                let d = if inside[i] { distance[i] } else { -distance[i] };
-                d.min(window_border(side, u, v))
-            })
-            .collect()
+        par::cells(count, |i| {
+            let (u, v) = center(i);
+            let d = if inside[i] { distance[i] } else { -distance[i] };
+            d.min(window_border(side, u, v))
+        })
     }
 
     /// The part of a river inside the area and on `land`, from its first
@@ -2878,14 +2897,22 @@ fn window_border(side: usize, u: f64, v: f64) -> f64 {
 /// does not reach.
 fn river_distances(window: &Window, chain: &[usize], inside: &[bool], cell: f64) -> Vec<f64> {
     let mut distance = vec![f64::INFINITY; inside.len()];
-    let mut heap = BinaryHeap::new();
-    let mut pushes = 0u32;
+    let mut queue = FloodQueue::new();
     for &c in chain {
         distance[c] = 0.0;
-        heap.push(Low(0.0, pushes, c));
-        pushes += 1;
     }
-    while let Some(Low(d, _, i)) = heap.pop() {
+    for &c in chain {
+        // A cell of the start with only such cells around it gives nothing.
+        let near = window.neighbors(c);
+        if near
+            .iter()
+            .any(|&j| j != NONE && inside[j as usize] && distance[j as usize] > 0.0)
+        {
+            queue.push(0.0, c as u32);
+        }
+    }
+    while let Some((d, i)) = queue.pop() {
+        let i = i as usize;
         if d > distance[i] {
             continue;
         }
@@ -2897,8 +2924,7 @@ fn river_distances(window: &Window, chain: &[usize], inside: &[bool], cell: f64)
             let dj = d + run * cell;
             if dj < distance[j as usize] {
                 distance[j as usize] = dj;
-                heap.push(Low(dj, pushes, j as usize));
-                pushes += 1;
+                queue.push(dj, j);
             }
         }
     }
@@ -2938,49 +2964,106 @@ fn bilinear_cells(side: usize, u: f64, v: f64) -> [usize; 4] {
 /// cells to each side. Only the cells of `mask` count, and a cell with no
 /// such cell near it keeps its value.
 fn blur(field: &[f64], mask: &[bool], side: usize, span: usize) -> Vec<f64> {
-    let mut sum: Vec<f64> = field
-        .iter()
-        .zip(mask)
-        .map(|(&f, &m)| if m { f } else { 0.0 })
-        .collect();
-    let mut weight: Vec<f64> = mask.iter().map(|&m| if m { 1.0 } else { 0.0 }).collect();
-    for _ in 0..3 {
-        for along_x in [true, false] {
-            sum = box_pass(&sum, side, span, along_x);
-            weight = box_pass(&weight, side, span, along_x);
+    // The boxes carry the cells of the mask up to three spans away, so the
+    // cells past that keep their values.
+    let Some([x0, y0, x1, y1]) = bounds_of(mask, side, 3 * span) else {
+        return field.to_vec();
+    };
+    let (width, height) = (x1 - x0, y1 - y0);
+    // The boxes hold the columns of the rectangle as rows, so the sums along
+    // the rows come first.
+    let at = |k: usize| (y0 + k % height) * side + x0 + k / height;
+    let boxes = |value: &(dyn Fn(usize) -> f64 + Sync)| {
+        let mut field = par::cells(width * height, |k| value(at(k)));
+        for _ in 0..3 {
+            let across = box_sums(&field, height, span);
+            field = box_sums(&across, width, span);
         }
-    }
-    (0..field.len())
-        .map(|i| {
-            if weight[i] > 1e-9 {
-                sum[i] / weight[i]
-            } else {
-                field[i]
+        field
+    };
+    let sum = boxes(&|i| if mask[i] { field[i] } else { 0.0 });
+    let weight = boxes(&|i| if mask[i] { 1.0 } else { 0.0 });
+    let mut out = field.to_vec();
+    par::rows(&mut out[y0 * side..y1 * side], side, |y, row| {
+        for (x, value) in row[x0..x1].iter_mut().enumerate() {
+            let k = x * height + y;
+            if weight[k] > 1e-9 {
+                *value = sum[k] / weight[k];
             }
-        })
-        .collect()
+        }
+    });
+    out
 }
 
-/// The sum of a field over `span` cells to each side, along x or along y.
-fn box_pass(field: &[f64], side: usize, span: usize, along_x: bool) -> Vec<f64> {
-    let at = |line: usize, k: usize| {
-        if along_x {
-            line * side + k
-        } else {
-            k * side + line
-        }
-    };
-    let mut out = vec![0.0; field.len()];
-    let mut prefix = vec![0.0; side + 1];
-    for line in 0..side {
-        for k in 0..side {
-            prefix[k + 1] = prefix[k] + field[at(line, k)];
-        }
-        for k in 0..side {
-            let (lo, hi) = (k.saturating_sub(span), (k + span + 1).min(side));
-            out[at(line, k)] = prefix[hi] - prefix[lo];
+/// The cells of the rectangle around the cells of `mask`, with `room` cells
+/// more at each side.
+fn around(mask: &[bool], side: usize, room: usize) -> Vec<bool> {
+    let mut out = vec![false; mask.len()];
+    if let Some([x0, y0, x1, y1]) = bounds_of(mask, side, room) {
+        for y in y0..y1 {
+            out[y * side + x0..y * side + x1].fill(true);
         }
     }
+    out
+}
+
+/// The rectangle of the cells of `mask` on a square of `side` cells, with
+/// `room` cells around it: its first cell and its end along x and y.
+fn bounds_of(mask: &[bool], side: usize, room: usize) -> Option<[usize; 4]> {
+    let (mut x0, mut x1) = (usize::MAX, 0);
+    let mut rows = (mask.chunks(side).enumerate()).filter_map(|(y, row)| {
+        let first = row.iter().position(|&m| m)?;
+        x0 = x0.min(first);
+        x1 = x1.max(row.iter().rposition(|&m| m)?);
+        Some(y)
+    });
+    let y0 = rows.next()?;
+    let y1 = rows.last().unwrap_or(y0);
+    let end = |a: usize| (a + room + 1).min(side);
+    Some([
+        x0.saturating_sub(room),
+        y0.saturating_sub(room),
+        end(x1),
+        end(y1),
+    ])
+}
+
+/// The sum of a field over `span` cells to each side along each column of a
+/// grid with rows of `width` cells. The columns of the grid are the rows of
+/// the result.
+fn box_sums(field: &[f64], width: usize, span: usize) -> Vec<f64> {
+    /// The columns that go through the grid together.
+    const COLUMNS: usize = 16;
+    let height = field.len() / width;
+    let mut out = vec![0.0; field.len()];
+    par::chunks(
+        &mut out,
+        COLUMNS * height,
+        COLUMNS * height,
+        |from, part| {
+            let first = from / height;
+            // The sums of the cells of each column before each row.
+            let mut sums = vec![[0.0; COLUMNS]; height + 1];
+            for (n, columns) in part.chunks_mut(COLUMNS * height).enumerate() {
+                let first = first + n * COLUMNS;
+                let count = columns.len() / height;
+                for y in 0..height {
+                    let row = &field[y * width + first..][..count];
+                    let mut next = sums[y];
+                    for (sum, value) in next.iter_mut().zip(row) {
+                        *sum += value;
+                    }
+                    sums[y + 1] = next;
+                }
+                for (x, column) in columns.chunks_mut(height).enumerate() {
+                    for (y, out) in column.iter_mut().enumerate() {
+                        let (lo, hi) = (y.saturating_sub(span), (y + span + 1).min(height));
+                        *out = sums[hi][x] - sums[lo][x];
+                    }
+                }
+            }
+        },
+    );
     out
 }
 
@@ -2992,24 +3075,29 @@ fn fill_texels(
     data: &mut [u16],
     before: &[u16],
     width: usize,
-    raise: &dyn Fn(usize) -> bool,
-    sink: &dyn Fn(usize) -> bool,
+    raise: &(dyn Fn(usize) -> bool + Sync),
+    sink: &(dyn Fn(usize) -> bool + Sync),
     uplift: bool,
 ) {
     let height = data.len() / width.max(1);
-    let mut done = vec![false; data.len()];
-    let mut heap = BinaryHeap::new();
-    let mut pushes = 0u32;
-    for k in 0..data.len() {
+    let start: &[u16] = data;
+    let mut done = par::cells(data.len(), |k| {
         let (x, y) = (k % width, k / width);
         let border = x == 0 || y == 0 || x + 1 == width || y + 1 == height;
-        if border || data[k] == before[k] || sink(k) {
-            done[k] = true;
-            heap.push(Low(f64::from(data[k]), pushes, k));
-            pushes += 1;
-        }
+        border || start[k] == before[k] || sink(k)
+    });
+    let mut queue = LevelQueue::new(data.len());
+    // A texel with no open texel next to it gives the flood nothing.
+    let open = par::cells(data.len(), |k| {
+        let (x, y) = (k % width, k / width);
+        let columns = x.saturating_sub(1)..(x + 2).min(width);
+        let mut rows = y.saturating_sub(1)..(y + 2).min(height);
+        done[k] && rows.any(|v| done[v * width..][columns.clone()].contains(&false))
+    });
+    for k in (0..data.len()).filter(|&k| open[k]) {
+        queue.push(data[k], k);
     }
-    while let Some(Low(level, _, k)) = heap.pop() {
+    while let Some((level, k)) = queue.pop() {
         let (x, y) = ((k % width) as i64, (k / width) as i64);
         for (dx, dy) in crate::flow::STEPS {
             let (u, v) = (x + dx, y + dy);
@@ -3021,13 +3109,55 @@ fn fill_texels(
                 continue;
             }
             done[j] = true;
-            if f64::from(data[j]) < level && raise(j) {
+            if data[j] < level && raise(j) {
                 let cap = if uplift { u16::MAX } else { before[j] };
-                data[j] = (level as u16).min(cap).max(data[j]);
+                data[j] = level.min(cap).max(data[j]);
             }
-            heap.push(Low(f64::from(data[j]), pushes, j));
-            pushes += 1;
+            queue.push(data[j], j);
         }
+    }
+}
+
+/// A queue of texels. The lowest texel comes first, and of two texels at one
+/// level, the texel that went in first. A texel goes in one time at most.
+struct LevelQueue {
+    /// The first and the last texel of each level.
+    ends: Vec<(u32, u32)>,
+    /// The texel after each texel at the same level.
+    after: Vec<u32>,
+    /// No texel in the queue is below this level.
+    low: usize,
+}
+
+impl LevelQueue {
+    /// A queue for texels with a number less than `count`.
+    fn new(count: usize) -> LevelQueue {
+        LevelQueue {
+            ends: vec![(NONE, NONE); 1 << 16],
+            after: vec![NONE; count],
+            low: 1 << 16,
+        }
+    }
+
+    fn push(&mut self, level: u16, k: usize) {
+        let level = usize::from(level);
+        let (first, last) = &mut self.ends[level];
+        if *first == NONE {
+            *first = k as u32;
+        } else {
+            self.after[*last as usize] = k as u32;
+        }
+        *last = k as u32;
+        self.low = self.low.min(level);
+    }
+
+    fn pop(&mut self) -> Option<(u16, usize)> {
+        while self.ends.get(self.low)?.0 == NONE {
+            self.low += 1;
+        }
+        let k = self.ends[self.low].0 as usize;
+        self.ends[self.low].0 = self.after[k];
+        Some((self.low as u16, k))
     }
 }
 
@@ -3038,12 +3168,15 @@ fn cap_texels(
     data: &mut [u16],
     before: &[u16],
     width: usize,
-    raise: &dyn Fn(usize) -> bool,
+    raise: &(dyn Fn(usize) -> bool + Sync),
     sea: u16,
 ) {
     let height = data.len() / width.max(1);
     let source = data.to_vec();
-    for y in 1..height.saturating_sub(1) {
+    par::rows(data, width, |y, row| {
+        if y == 0 || y + 1 >= height {
+            return;
+        }
         for x in 1..width.saturating_sub(1) {
             let k = y * width + x;
             if source[k] == before[k] || !raise(k) {
@@ -3055,9 +3188,9 @@ fn cap_texels(
                 })
                 .max()
                 .unwrap_or(u16::MAX);
-            data[k] = data[k].min(top.max(sea));
+            row[x] = row[x].min(top.max(sea));
         }
-    }
+    });
 }
 
 /// The rectangle of each face that the cells of an area touch.
@@ -3079,25 +3212,6 @@ fn basin_rects(window: &Window, inside: &[bool], n: usize) -> Vec<(usize, TexelR
         }
     }
     rects
-}
-
-/// The values of `f` for the cells from 0 to `count`, in order, computed
-/// on all threads.
-fn par_cells<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let chunk = count.div_ceil(threads).max(1);
-    let f = &f;
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..count)
-            .step_by(chunk)
-            .map(|from| {
-                scope.spawn(move || (from..(from + chunk).min(count)).map(f).collect::<Vec<T>>())
-            })
-            .collect();
-        (handles.into_iter())
-            .flat_map(|h| h.join().unwrap())
-            .collect()
-    })
 }
 
 #[cfg(test)]
@@ -3808,10 +3922,10 @@ mod tests {
             hashes.push(texel_hash(&basin(&map, &line)));
         }
         let want = [
-            0xdeef_40e7_9627_1802,
-            0xc785_a9ce_c3b2_8419,
-            0xe128_5412_e746_ae05,
-            0xd0c8_177e_1f73_a040,
+            0x6880_cec7_5004_1603,
+            0xe18e_5214_587f_7679,
+            0x1dfe_22fb_5f79_5312,
+            0x03d9_13e9_76a4_f8be,
         ];
         assert_eq!(hashes, want);
     }

@@ -7,14 +7,19 @@ use vale_terrain::{
     TexelRect,
 };
 
-use super::area::{AreaBrush, AreaWorker};
+use super::area::{AreaBrush, AreaWorker, Stop};
 use super::islands::{joined, texels_of};
 
 impl AreaBrush for Island {
     type Area = IslandArea;
 
-    fn grow(area: IslandArea, ground: &Heightmap, _base: Option<&Island>) -> Island {
-        Island::new(area, ground)
+    fn grow(
+        area: IslandArea,
+        ground: &Heightmap,
+        _base: Option<&Island>,
+        stop: Stop,
+    ) -> Option<Island> {
+        Island::new_until(area, ground, stop)
     }
 
     fn same_settings(a: &IslandArea, b: &IslandArea) -> bool {
@@ -30,30 +35,31 @@ impl AreaBrush for Island {
         }
     }
 
-    /// Puts back the ground under the old island, and lays the island.
+    /// Lays the island, and puts back the ground where only the old island
+    /// was.
     fn lay(
         &self,
         work: &mut Heightmap,
         old: Option<&Island>,
         _fresh: bool,
         ground: &Heightmap,
-    ) -> [Option<TexelRect>; FACES] {
-        let mut rects = [None; FACES];
-        if let Some(old) = old {
-            rects = old.rects(work);
-            for (face, rect, data) in texels_of(ground, rects) {
-                work.store_rect(face, rect, &data);
-            }
-        }
-        joined(rects, work.island(self, Some(ground)))
+        stop: Stop,
+    ) -> Option<[Option<TexelRect>; FACES]> {
+        work.island_until(self, old, Some(ground), stop)
     }
 }
 
 impl AreaBrush for Compress {
     type Area = CompressArea;
 
-    fn grow(area: CompressArea, ground: &Heightmap, _base: Option<&Compress>) -> Compress {
-        Compress::new(area, ground)
+    fn grow(
+        area: CompressArea,
+        ground: &Heightmap,
+        _base: Option<&Compress>,
+        stop: Stop,
+    ) -> Option<Compress> {
+        let compress = Compress::new(area, ground);
+        (!stop()).then_some(compress)
     }
 
     fn same_settings(a: &CompressArea, b: &CompressArea) -> bool {
@@ -76,7 +82,8 @@ impl AreaBrush for Compress {
         old: Option<&Compress>,
         _fresh: bool,
         ground: &Heightmap,
-    ) -> [Option<TexelRect>; FACES] {
+        stop: Stop,
+    ) -> Option<[Option<TexelRect>; FACES]> {
         let mut rects = [None; FACES];
         if let Some(old) = old {
             rects = old.rects(work);
@@ -84,7 +91,10 @@ impl AreaBrush for Compress {
                 work.store_rect(face, rect, &data);
             }
         }
-        joined(rects, work.compress(self, Some(ground)))
+        Some(joined(
+            rects,
+            work.compress_until(self, Some(ground), stop)?,
+        ))
     }
 }
 
@@ -107,18 +117,27 @@ pub enum ReliefArea {
 impl AreaBrush for Relief {
     type Area = ReliefArea;
 
-    fn grow(area: ReliefArea, ground: &Heightmap, base: Option<&Relief>) -> Relief {
-        match area {
+    fn grow(
+        area: ReliefArea,
+        ground: &Heightmap,
+        base: Option<&Relief>,
+        stop: Stop,
+    ) -> Option<Relief> {
+        Some(match area {
             ReliefArea::Mountains(area) => {
                 let base = match base {
                     Some(Relief::Mountains(m)) => Some(&**m),
                     _ => None,
                 };
-                Relief::Mountains(Box::new(Mountains::grow(area, ground, base)))
+                Relief::Mountains(Box::new(Mountains::grow_until(area, ground, base, stop)?))
             }
-            ReliefArea::Island(area) => Relief::Island(Box::new(Island::new(area, ground))),
-            ReliefArea::Compress(area) => Relief::Compress(Box::new(Compress::new(area, ground))),
-        }
+            ReliefArea::Island(area) => Relief::Island(Box::new(<Island as AreaBrush>::grow(
+                area, ground, None, stop,
+            )?)),
+            ReliefArea::Compress(area) => Relief::Compress(Box::new(
+                <Compress as AreaBrush>::grow(area, ground, None, stop)?,
+            )),
+        })
     }
 
     fn same_settings(a: &ReliefArea, b: &ReliefArea) -> bool {
@@ -157,28 +176,29 @@ impl AreaBrush for Relief {
         old: Option<&Relief>,
         fresh: bool,
         ground: &Heightmap,
-    ) -> [Option<TexelRect>; FACES] {
+        stop: Stop,
+    ) -> Option<[Option<TexelRect>; FACES]> {
         match self {
             Relief::Mountains(m) => {
                 let old = match old {
                     Some(Relief::Mountains(o)) => Some(&**o),
                     _ => None,
                 };
-                m.lay(work, old, fresh, ground)
+                m.lay(work, old, fresh, ground, stop)
             }
             Relief::Island(i) => {
                 let old = match old {
                     Some(Relief::Island(o)) => Some(&**o),
                     _ => None,
                 };
-                i.lay(work, old, fresh, ground)
+                i.lay(work, old, fresh, ground, stop)
             }
             Relief::Compress(c) => {
                 let old = match old {
                     Some(Relief::Compress(o)) => Some(&**o),
                     _ => None,
                 };
-                c.lay(work, old, fresh, ground)
+                c.lay(work, old, fresh, ground, stop)
             }
         }
     }
@@ -402,7 +422,7 @@ mod tests {
         let eroded = crate::globe::islands::island_erosion(ground(), area(&rings), erosion());
         assert_eq!(
             crate::globe::islands::texel_hash(&eroded),
-            0xb9b6_3bdf_0655_8e76
+            0xb2d8_d4ad_bcf9_ce55
         );
     }
 

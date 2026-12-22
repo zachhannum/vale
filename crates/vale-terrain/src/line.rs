@@ -94,8 +94,53 @@ impl LineSegment {
         )
     }
 
+    /// Whether a direction is between the planes at the ends of the piece, or
+    /// past an end with a round cap.
+    fn is_beside(&self, p: V3) -> bool {
+        let (da, db) = (dot(p, self.m0), -dot(p, self.m1));
+        (self.first && da < 0.0) || (self.last && db < 0.0) || (da >= 0.0 && db >= 0.0)
+    }
+
+    /// The distance of a direction from the great circle of the piece, and
+    /// from the nearest point of the piece, if that is below `reach`.
+    fn reached(&self, p: V3, reach: f64, sin_reach: f64) -> Option<(f64, f64)> {
+        let side = dot(p, self.n);
+        if side.abs() >= sin_reach {
+            return None;
+        }
+        let across = side.asin();
+        let (a, b) = self.ends();
+        let to = |end: V3| 2.0 * (0.5 * length(add(p, scale(end, -1.0)))).min(1.0).asin();
+        let nearest = if dot(p, cross(self.n, a)) < 0.0 {
+            to(a)
+        } else if dot(p, cross(self.n, b)) > 0.0 {
+            to(b)
+        } else {
+            across.abs()
+        };
+        (nearest < reach).then_some((across, nearest))
+    }
+
+    /// The part of the piece before a direction, and the distance to the
+    /// line. At a miter, the distance is the one to the great circle. At the
+    /// reach, it becomes the distance to the corner, so the outer side of a
+    /// turn has an end.
+    fn along(&self, p: V3, across: f64, nearest: f64, reach: f64) -> Option<(f64, f64)> {
+        let (da, db) = (dot(p, self.m0), -dot(p, self.m1));
+        if self.first && da < 0.0 {
+            Some((0.0, nearest))
+        } else if self.last && db < 0.0 {
+            Some((1.0, nearest))
+        } else if da >= 0.0 && db >= 0.0 {
+            let along = if da + db > 0.0 { da / (da + db) } else { 0.0 };
+            Some((along, across.abs().max(nearest * nearest / reach)))
+        } else {
+            None
+        }
+    }
+
     /// The distance from a direction to the piece, in radians.
-    fn distance(&self, p: V3) -> f64 {
+    pub(crate) fn distance(&self, p: V3) -> f64 {
         let (a, b) = self.ends();
         if dot(p, cross(self.n, a)) < 0.0 {
             angle(p, a)
@@ -330,6 +375,13 @@ impl StrokeLine {
         (dir, tangent, a.flow + (b.flow - a.flow) * t)
     }
 
+    /// The largest flow of the points up to a distance along the line, in
+    /// radians.
+    pub(crate) fn most_flow(&self, u: f64) -> f64 {
+        let points = self.points.iter().take_while(|point| point.u <= u);
+        points.map(|point| point.flow).fold(0.0, f64::max)
+    }
+
     /// The distance from a direction to the line, and the distance along the
     /// line of the nearest place, in radians. The line has a round end at
     /// each end.
@@ -504,7 +556,7 @@ fn rect_circles(n: usize, rects: &[Option<TexelRect>; FACES]) -> Vec<(V3, f64)> 
 /// A circle around a rectangle of a face: its center and its radius. The
 /// sides of a rectangle are great circles, so the corner that is farthest
 /// from the center gives the radius.
-fn rect_circle(n: usize, face: usize, rect: TexelRect) -> (V3, f64) {
+pub(crate) fn rect_circle(n: usize, face: usize, rect: TexelRect) -> (V3, f64) {
     let flat = |x: usize| unwarp(x as f64 / n as f64 * 2.0 - 1.0);
     let corners = [
         (rect.x0, rect.y0),
@@ -621,6 +673,41 @@ impl LinePlan {
         self.pick(p).0
     }
 
+    /// The place of a unit direction on the line of a plan whose segments are
+    /// all in its new part, as `place` gives it.
+    pub(crate) fn point_near(&self, p: V3) -> Option<LinePoint> {
+        let reach = REACH * self.radius;
+        let sin_reach = reach.sin();
+        let mut best = None;
+        let mut best_distance = reach;
+        for s in self.segments.iter().filter(|s| s.is_beside(p)) {
+            let Some((across, nearest)) = s.reached(p, reach, sin_reach) else {
+                continue;
+            };
+            let Some((along, distance)) = s.along(p, across, nearest, reach) else {
+                continue;
+            };
+            if distance < best_distance {
+                best_distance = distance;
+                best = Some((s, along, across));
+            }
+        }
+        best.map(|(s, along, across)| self.point(s, along, across, best_distance))
+    }
+
+    /// The place at the part `along` of segment `s`.
+    fn point(&self, s: &LineSegment, along: f64, across: f64, distance: f64) -> LinePoint {
+        let u = s.u0 + along * s.len;
+        LinePoint {
+            u,
+            end: u.min(self.length - u).max(0.0),
+            across,
+            past: (distance * distance - across * across).max(0.0).sqrt(),
+            flow: s.q0 + (s.q1 - s.q0) * along,
+            n: s.n,
+        }
+    }
+
     /// The place of a direction, and the result of `StrokeLine::margin`.
     fn pick(&self, p: V3) -> (LinePlace, f64) {
         let reach = REACH * self.radius;
@@ -630,38 +717,11 @@ impl LinePlan {
         let mut best_distance = reach;
         let mut second_distance = f64::MAX;
         for (i, s) in self.segments.iter().enumerate() {
-            let side = dot(p, s.n);
-            if side.abs() >= sin_reach {
+            let Some((across, nearest)) = s.reached(p, reach, sin_reach) else {
                 continue;
-            }
-            let across = side.asin();
-            // The distance to the nearest point of the segment.
-            let (a, b) = s.ends();
-            let to = |end: V3| 2.0 * (0.5 * length(add(p, scale(end, -1.0)))).min(1.0).asin();
-            let nearest = if dot(p, cross(s.n, a)) < 0.0 {
-                to(a)
-            } else if dot(p, cross(s.n, b)) > 0.0 {
-                to(b)
-            } else {
-                across.abs()
             };
-            if nearest >= reach {
-                continue;
-            }
             near |= self.tail.contains(&i);
-            let (da, db) = (dot(p, s.m0), -dot(p, s.m1));
-            // The part of the segment before the direction, and the
-            // distance to the line. At a miter, the distance is the one to
-            // the great circle. At the reach, it becomes the distance to the
-            // corner, so the outer side of a turn has an end.
-            let (along, distance) = if s.first && da < 0.0 {
-                (0.0, nearest)
-            } else if s.last && db < 0.0 {
-                (1.0, nearest)
-            } else if da >= 0.0 && db >= 0.0 {
-                let along = if da + db > 0.0 { da / (da + db) } else { 0.0 };
-                (along, across.abs().max(nearest * nearest / reach))
-            } else {
+            let Some((along, distance)) = s.along(p, across, nearest, reach) else {
                 continue;
             };
             if distance >= best_distance {
@@ -671,18 +731,8 @@ impl LinePlan {
             if best.is_some() {
                 second_distance = best_distance;
             }
-            {
-                best_distance = distance;
-                let u = s.u0 + along * s.len;
-                best = Some(LinePoint {
-                    u,
-                    end: u.min(self.length - u).max(0.0),
-                    across,
-                    past: (distance * distance - across * across).max(0.0).sqrt(),
-                    flow: s.q0 + (s.q1 - s.q0) * along,
-                    n: s.n,
-                });
-            }
+            best_distance = distance;
+            best = Some(self.point(s, along, across, distance));
         }
         let place = match best {
             _ if !near => LinePlace::Far,
