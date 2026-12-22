@@ -597,10 +597,12 @@ fn a_river_stroke_adds_a_river_and_makes_the_basin_again() {
     let area = canvas_image(&mut h);
     // The river shows while the pen draws it, and a tap draws no river.
     h.state_mut().globe.brush.area_paint = AreaPaint::River;
+    let mut drawn = false;
     pen_line_of(&mut h, ridge_samples(), |h| {
         let preview = h.state().globe.area_preview().expect("the basin");
-        assert_eq!(preview.rivers.len(), 1);
+        drawn |= preview.rivers.len() == 1;
     });
+    assert!(drawn);
     wait_held(&mut h);
     basin_stroke(&mut h, AreaPaint::River, ridge_samples()[..1].to_vec());
     let globe = &h.state().globe;

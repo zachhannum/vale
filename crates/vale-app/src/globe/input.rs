@@ -3,13 +3,13 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use eframe::egui::Pos2;
+use eframe::egui::{Pos2, Rect, pos2};
 use vale_globe::math::{self, V3};
 use vale_globe::view::Camera;
 use vale_store::{LonLat, RasterDisplay, RasterId, Smoothing, Uuid};
 use vale_terrain::{Mode, TrenchSide};
 
-use super::brush::Sample;
+use super::brush::{Sample, slerp};
 use super::combine::PolygonMode;
 use super::draw::{AreaPreview, StackItem, TrenchAxis, toothed};
 use super::paint::hides;
@@ -17,7 +17,11 @@ use super::snap::{Highlight, Run, Targets, Tracer};
 use super::stops::{StopTargets, sea_of};
 use super::{
     BrushLine, Globe, Input, LineStroke, PlacedPoint, StopKey, Tool, WorldView, reshape, snap,
+    vector,
 };
+
+/// The largest angle between two drawn points of a highlight on the flat map.
+const FLAT_STEP: f64 = std::f64::consts::PI / 180.0;
 
 impl Globe {
     /// True if the brush is the tool and it can paint the heightmap. If
@@ -410,20 +414,9 @@ impl Globe {
             .stroke
             .as_ref()
             .filter(|a| !a.ended || a.held.is_some())?;
-        // A point closer to the last point than 1.5 points is left out.
-        let screen = |dirs: &mut dyn Iterator<Item = V3>| -> Vec<Pos2> {
-            let mut out: Vec<Pos2> = Vec::new();
-            for pos in dirs.filter_map(|dir| self.project(dir)) {
-                match out.last() {
-                    Some(last) if last.distance(pos) < 1.5 => {}
-                    _ => out.push(pos),
-                }
-            }
-            out
-        };
         let rings = |rings: &[Vec<snap::PathVertex>]| -> Vec<Vec<Pos2>> {
             (rings.iter())
-                .map(|ring| screen(&mut ring.iter().map(|v| v.dir())))
+                .flat_map(|ring| self.ring_lines(&ring.iter().map(|v| v.dir()).collect::<Vec<_>>()))
                 .collect()
         };
         let (paint, rivers) = match (&active.mountains, &active.basin) {
@@ -432,7 +425,7 @@ impl Globe {
                 let kept = basin.rivers[..basin.river_count()].iter();
                 let drawing = (basin.river && !active.ended).then_some(&basin.drawing);
                 let rivers = kept.chain(drawing);
-                let rivers = rivers.map(|r| screen(&mut r.iter().copied())).collect();
+                let rivers = rivers.flat_map(|r| self.preview_lines(r)).collect();
                 (&basin.paint, rivers)
             }
             (None, None) => return None,
@@ -639,6 +632,92 @@ impl Globe {
             WorldView::Globe => self.view.project(self.rect, dir),
             WorldView::Flat => self.flat.project(self.rect, dir),
         }
+    }
+
+    /// The parts on screen of a path of great-circle arcs. On the flat map, a
+    /// path breaks where it crosses the edge of the map.
+    pub fn screen_lines(&self, rect: Rect, pixels_per_point: f32, path: &[V3]) -> Vec<Vec<Pos2>> {
+        match self.world_view {
+            WorldView::Globe => {
+                let view = &self.view;
+                let radius = view.radius(rect);
+                let step = vector::step(radius * f64::from(pixels_per_point));
+                let center = rect.center();
+                let to_screen = |p: &vector::P2| {
+                    pos2(
+                        center.x + (p[0] * radius) as f32,
+                        center.y - (p[1] * radius) as f32,
+                    )
+                };
+                vector::clip_line(&view.rot, path, step)
+                    .iter()
+                    .map(|part| part.iter().map(to_screen).collect())
+                    .collect()
+            }
+            WorldView::Flat => {
+                let flat = &self.flat;
+                let mut part: Vec<Pos2> = Vec::new();
+                let mut parts = Vec::new();
+                for pair in path.windows(2) {
+                    let n = (math::angle(pair[0], pair[1]) / FLAT_STEP).ceil().max(1.0) as usize;
+                    let start = usize::from(!part.is_empty());
+                    for i in start..=n {
+                        let d = slerp(pair[0], pair[1], i as f64 / n as f64);
+                        match flat.project(rect, d) {
+                            Some(pos) => {
+                                let jump = part.last().is_some_and(|last: &Pos2| {
+                                    (pos.x - last.x).abs() > flat.map_width(rect) / 2.0
+                                });
+                                if jump {
+                                    parts.push(std::mem::take(&mut part));
+                                }
+                                part.push(pos);
+                            }
+                            None => parts.push(std::mem::take(&mut part)),
+                        }
+                    }
+                }
+                parts.push(part);
+                parts.retain(|p| p.len() > 1);
+                parts
+            }
+        }
+    }
+
+    /// The parts on screen of a line of a preview. A point closer to the
+    /// last point than 1.5 points is left out, but not the end of a part.
+    fn preview_lines(&self, path: &[V3]) -> Vec<Vec<Pos2>> {
+        let mut parts = self.screen_lines(self.rect, 1.0, path);
+        for part in &mut parts {
+            let end = part[part.len() - 1];
+            part.dedup_by(|pos, last| last.distance(*pos) < 1.5);
+            if part.len() > 1 {
+                part.pop();
+            }
+            part.push(end);
+        }
+        parts
+    }
+
+    /// The parts on screen of a ring of a preview. If the whole ring shows,
+    /// its one part ends at its first point.
+    pub(super) fn ring_lines(&self, ring: &[V3]) -> Vec<Vec<Pos2>> {
+        if ring.len() < 3 {
+            return Vec::new();
+        }
+        let mut path = ring.to_vec();
+        match ring.iter().position(|&dir| self.project(dir).is_none()) {
+            // The path starts out of view, so no part ends at its start.
+            Some(hidden) => path.rotate_left(hidden),
+            // The path starts in the middle of an edge, so no corner is at
+            // the ends of the line.
+            None => {
+                path.rotate_left(1);
+                path.insert(0, slerp(ring[0], ring[1], 0.5));
+            }
+        }
+        path.push(path[0]);
+        self.preview_lines(&path)
     }
 
     /// Moves the view, so the place at the screen position `from` goes to

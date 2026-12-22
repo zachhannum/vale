@@ -16,7 +16,7 @@ use crate::globe::Canvas;
 use crate::globe::brush::{AreaPaint, FIXED_FLOW, Sample, pen_flow, slerp};
 use crate::globe::flat::FlatView;
 use crate::globe::math::V3;
-use crate::globe::math::{angle, dir_to_lonlat, lonlat_to_dir};
+use crate::globe::math::{dir_to_lonlat, lonlat_to_dir};
 use crate::globe::nav::{Nav, Painting, TAP_SECONDS, TAP_SLOP, Tap, on_canvas};
 use crate::globe::select::Pointer;
 use crate::globe::shapes::{
@@ -46,8 +46,6 @@ use vale_style::{Hatch, MarkerShape, Paint as StylePaint, StrokeKind, scale_deno
 use crate::pipeline;
 
 const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(22, 25, 31);
-/// The largest angle between two drawn points of a highlight on the flat map.
-const FLAT_STEP: f64 = std::f64::consts::PI / 180.0;
 
 #[tracing::instrument(name = "globe_ui.draw", skip_all)]
 pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
@@ -1076,61 +1074,6 @@ fn color(c: vale_style::Color) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
 
-/// The parts on screen of a path of great-circle arcs. On the flat map, a
-/// path breaks where it crosses the edge of the map.
-pub fn screen_lines(
-    globe: &Globe,
-    rect: egui::Rect,
-    pixels_per_point: f32,
-    path: &[V3],
-) -> Vec<Vec<egui::Pos2>> {
-    match globe.world_view {
-        WorldView::Globe => {
-            let view = &globe.view;
-            let radius = view.radius(rect);
-            let step = vector::step(radius * f64::from(pixels_per_point));
-            let center = rect.center();
-            let to_screen = |p: &vector::P2| {
-                egui::pos2(
-                    center.x + (p[0] * radius) as f32,
-                    center.y - (p[1] * radius) as f32,
-                )
-            };
-            vector::clip_line(&view.rot, path, step)
-                .iter()
-                .map(|part| part.iter().map(to_screen).collect())
-                .collect()
-        }
-        WorldView::Flat => {
-            let flat = &globe.flat;
-            let mut part: Vec<egui::Pos2> = Vec::new();
-            let mut parts = Vec::new();
-            for pair in path.windows(2) {
-                let n = (angle(pair[0], pair[1]) / FLAT_STEP).ceil().max(1.0) as usize;
-                let start = usize::from(!part.is_empty());
-                for i in start..=n {
-                    let d = slerp(pair[0], pair[1], i as f64 / n as f64);
-                    match flat.project(rect, d) {
-                        Some(pos) => {
-                            let jump = part.last().is_some_and(|last: &egui::Pos2| {
-                                (pos.x - last.x).abs() > flat.map_width(rect) / 2.0
-                            });
-                            if jump {
-                                parts.push(std::mem::take(&mut part));
-                            }
-                            part.push(pos);
-                        }
-                        None => parts.push(std::mem::take(&mut part)),
-                    }
-                }
-            }
-            parts.push(part);
-            parts.retain(|p| p.len() > 1);
-            parts
-        }
-    }
-}
-
 /// Draws the target that a stroke snaps to or traces.
 fn snap_highlight(
     painter: &egui::Painter,
@@ -1143,7 +1086,7 @@ fn snap_highlight(
     let color = egui::Color32::from_rgba_unmultiplied(r, g, b, 160);
     let stroke = egui::Stroke::new(width, color);
     let ppp = painter.ctx().pixels_per_point();
-    for part in screen_lines(globe, rect, ppp, &highlight.span) {
+    for part in globe.screen_lines(rect, ppp, &highlight.span) {
         painter.line(part, stroke);
     }
     if let Some(pos) = highlight.point.and_then(|p| globe.project(p)) {
@@ -1163,7 +1106,7 @@ pub fn measure_lines(
     measure: &Measure,
 ) -> Vec<Vec<Vec<egui::Pos2>>> {
     let segment = |(a, b)| dirs(&densify_great_circle(&[a, b], DENSIFY_DEG, false));
-    let lines = |(a, b)| screen_lines(globe, rect, pixels_per_point, &segment((a, b)));
+    let lines = |(a, b)| globe.screen_lines(rect, pixels_per_point, &segment((a, b)));
     measure.segments().into_iter().map(lines).collect()
 }
 
@@ -1176,7 +1119,7 @@ fn extent_overlay(painter: &egui::Painter, rect: egui::Rect, globe: &Globe, outl
     let shadow = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(110));
     let line = egui::Stroke::new(EXTENT_WIDTH, theme::accent());
     let parts: Vec<_> = (outline.iter())
-        .flat_map(|run| screen_lines(globe, rect, ppp, run))
+        .flat_map(|run| globe.screen_lines(rect, ppp, run))
         .filter(|part| part.len() > 1)
         .collect();
     for part in &parts {
@@ -1209,7 +1152,7 @@ fn measure_overlay(
     {
         let path = densify_great_circle(&[last.pos, lonlat(cursor)], DENSIFY_DEG, false);
         let dash = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(200));
-        for part in screen_lines(globe, rect, ppp, &dirs(&path)) {
+        for part in globe.screen_lines(rect, ppp, &dirs(&path)) {
             painter.extend(egui::Shape::dashed_line(&part, dash, 6.0, 4.0));
         }
     }
@@ -2757,17 +2700,14 @@ fn paint_ring(
 fn area_preview(painter: &egui::Painter, preview: &crate::globe::AreaPreview) {
     let shade = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(90));
     let line = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(220));
-    for ring in preview.outline.iter().filter(|r| r.len() > 2) {
-        painter.add(egui::Shape::closed_line(ring.clone(), shade));
-        painter.add(egui::Shape::closed_line(ring.clone(), line));
-    }
-    for river in preview.rivers.iter().filter(|r| r.len() > 1) {
-        painter.line(river.clone(), shade);
-        painter.line(river.clone(), line);
-    }
-    for ring in preview.band.iter().filter(|r| r.len() > 2) {
-        painter.add(egui::Shape::closed_line(ring.clone(), shade));
-        painter.add(egui::Shape::closed_line(ring.clone(), line));
+    // An open path cuts off a sharp corner. A closed path in egui does not,
+    // and the corner of a thin ring gets a spike across the screen.
+    for part in (preview.outline.iter())
+        .chain(&preview.rivers)
+        .chain(&preview.band)
+    {
+        painter.line(part.clone(), shade);
+        painter.line(part.clone(), line);
     }
 }
 

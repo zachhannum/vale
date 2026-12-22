@@ -17,11 +17,13 @@ pub(super) const TOOTH_HEIGHT: f32 = 8.0;
 /// stroke while the pen is down, and the rivers of a basin.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AreaPreview {
-    /// The rings of the area. Each ring closes.
+    /// The parts on screen of the rings of the area. The part of a ring
+    /// that shows in full ends at its first point.
     pub outline: Vec<Vec<Pos2>>,
-    /// The rings of the band of an Add stroke. Each ring closes.
+    /// The parts on screen of the rings of the band of an Add stroke.
     pub band: Vec<Vec<Pos2>>,
-    /// The rivers of a basin, with the river that the pen draws.
+    /// The parts on screen of the rivers of a basin, with the river that
+    /// the pen draws.
     pub rivers: Vec<Vec<Pos2>>,
 }
 
