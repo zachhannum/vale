@@ -148,14 +148,37 @@ fn run_until(h: &mut Harness<'static, AppState>, done: impl Fn(&AppState) -> boo
     phase
 }
 
-/// Paints a stroke of 20 degrees along the equator in 2 seconds, `times`
-/// times as long at the same speed, with its middle on the meridian 0. The
-/// pen gives a sample each 1/120 s.
-fn paint(h: &mut Harness<'static, AppState>, radius: f64, times: usize) -> Phase {
+/// The place at `t` from 0 to 1 of a stroke along the equator, `degrees`
+/// long, with its middle on the meridian 0.
+fn equator(t: f64, degrees: f64) -> V3 {
+    lonlat_to_dir(degrees * (t - 0.5), 0.0)
+}
+
+/// The place at `t` from 0 to 1 of a scribble of 12 rows. A row is 6 brush
+/// radii long, and the rows are 0.35 radii apart.
+fn scribble(t: f64, radius: f64) -> V3 {
+    let rows = 12.0;
+    let along = (t * rows).min(rows - 1e-9);
+    let (row, part) = (along.floor(), along.fract());
+    let part = if row % 2.0 == 0.0 { part } else { 1.0 - part };
+    let (x, y) = (
+        6.0 * (part - 0.5),
+        0.35 * (row + along.fract() - 0.5 * rows),
+    );
+    lonlat_to_dir((x * radius).to_degrees(), (y * radius).to_degrees())
+}
+
+/// Paints a stroke of `seconds` through `place`, a function of the part of
+/// the stroke, with a pen that gives a sample each 1/120 s.
+fn paint(
+    h: &mut Harness<'static, AppState>,
+    radius: f64,
+    seconds: f64,
+    place: impl Fn(f64) -> V3,
+) -> Phase {
     let rate = 120.0;
-    let count = 240 * times;
-    let half = 10.0 * times as f64;
-    let place = |i: usize| lonlat_to_dir(half * (2.0 * i as f64 / (count - 1) as f64 - 1.0), 0.0);
+    let count = (seconds * rate) as usize;
+    let place = |i: usize| place(i as f64 / (count - 1) as f64);
     let mut phase = Phase::default();
     h.state_mut().globe.pen_down();
     let start = Instant::now();
@@ -240,7 +263,7 @@ fn manual_times_of_each_mode_at_its_largest_radius() {
         run_until(&mut h, |s| !s.globe.rivers_pending());
         let radius = max_radius(mode, h.state().globe.world_km);
         let edits = h.state().globe.edits();
-        let painting = paint(&mut h, radius, 1);
+        let painting = paint(&mut h, radius, 2.0, |t| equator(t, 20.0));
         let finish = run_until(&mut h, |s| {
             !s.globe.busy() || (s.globe.holding().is_some() && s.globe.held_idle())
         });
@@ -282,7 +305,7 @@ fn manual_times_of_a_long_island_chain() {
     h.run_steps(2);
     let radius = max_radius(Mode::IslandChain, h.state().globe.world_km);
     for _ in 0..3 {
-        let painting = paint(&mut h, radius, 3);
+        let painting = paint(&mut h, radius, 6.0, |t| equator(t, 60.0));
         let finish = run_until(&mut h, |s| !s.globe.busy());
         eprintln!(
             "LONG IslandChain\n  paint {}\n  after pen up {}",
@@ -291,5 +314,34 @@ fn manual_times_of_a_long_island_chain() {
         );
         h.state_mut().globe.undo();
         run_until(&mut h, |s| !s.globe.busy() && !s.globe.rivers_pending());
+    }
+}
+
+/// Prints the times of a short stroke and of a scribble of 12 seconds of the
+/// Plateau mode at 750 km and at 250 km.
+#[test]
+#[ignore = "manual"]
+fn manual_times_of_plateau_strokes() {
+    let mut h = harness();
+    run_until(&mut h, |s| !s.globe.rivers_pending());
+    h.state_mut().globe.brush.mode = Mode::Plateau;
+    h.run_steps(2);
+    for km in [750.0, 250.0] {
+        let radius = km / h.state().globe.world_km;
+        for (name, seconds) in [("short stroke", 2.0), ("scribble", 12.0)] {
+            let painting = if name == "scribble" {
+                paint(&mut h, radius, seconds, |t| scribble(t, radius))
+            } else {
+                paint(&mut h, radius, seconds, |t| equator(t, 20.0))
+            };
+            let finish = run_until(&mut h, |s| !s.globe.busy());
+            eprintln!(
+                "PLATEAU {km:.0} km, {name}\n  paint {}\n  after pen up {}",
+                painting.text(),
+                finish.text()
+            );
+            assert!(h.state_mut().globe.undo());
+            run_until(&mut h, |s| !s.globe.busy() && !s.globe.rivers_pending());
+        }
     }
 }

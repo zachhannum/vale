@@ -1,26 +1,28 @@
 //! The plateau brush.
 //!
-//! A stroke keeps its stamps. The growth of a point is 1 minus the product
-//! of 1 minus the weight of each stamp there, so each stamp grows the
-//! plateau under the brush. For each stamp, the CPU marks the cells of a
-//! grid around the stamp that are in the plateau and finds the distance of
-//! each cell to the edge. A cell is in the plateau if the fault cell that
-//! holds it has grown, so the edge runs along straight faults. A texel gets
-//! the height of the plateau from that distance, so the slopes are soft and
-//! have no steps. A texel moves from its level from before the stroke
-//! toward the top of the plateau, and it does not go down. Thus a second
-//! stroke over the plateau changes nothing, and two strokes side by side
-//! join.
+//! A stroke keeps a grid that is fixed on the sphere. Each node of the grid
+//! has a dose: the time that it was under the brush, times the flow and the
+//! weight of the brush. The growth of a node comes from its dose, so the
+//! plateau fills in and spreads while the pen holds still. A step adds the
+//! dose of the pen places since the last step, so its cost does not grow with
+//! the length of the stroke, and the sizes of the steps do not change the
+//! result. A node is in the plateau if the node and the center of its fault
+//! cell have grown, so the edge runs along straight faults. A texel gets the
+//! height of the plateau from its distance to the edge, so the slopes are
+//! soft and have no steps. A texel moves from its level from before the
+//! stroke toward the top of the plateau, and it does not go down. Thus a
+//! second stroke over the plateau changes nothing, and two strokes side by
+//! side join.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::f64::consts::FRAC_PI_2;
 
-use crate::cube::{Elevation, FACES};
+use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, hash, noise3};
 use crate::line::{smoothstep, unit};
 use crate::margin::smooth_min;
 use crate::math::{V3, add, dot, length, normalize, scale};
-use crate::seamount::gdh1_depth;
+use crate::seamount::{PenPlace, gdh1_depth, par_map};
 
 /// The default height of the top above the floor when the plateau forms,
 /// in meters, and the range of the setting.
@@ -30,14 +32,20 @@ pub const PLATEAU_HEIGHT_RANGE: std::ops::RangeInclusive<f64> = 500.0..=8000.0;
 /// The default age of the plateau in millions of years.
 pub const PLATEAU_AGE_MYR: f64 = 120.0;
 
-/// The number of cells along one side of the distance grid of a plan, at
-/// most.
-pub const PLATEAU_FIELD_CELLS: usize = 160;
+/// The most nodes of the grid in a plan.
+pub const PLATEAU_NODES: usize = 160 * 160;
 
-/// The number of 32-bit numbers before the grid in `PlateauPlan::floats`,
+/// The number of 32-bit numbers before the nodes in `PlateauPlan::floats`,
 /// and the largest number of a plan.
-pub const PLATEAU_HEADER: usize = 24;
-pub const PLATEAU_FLOATS: usize = PLATEAU_HEADER + PLATEAU_FIELD_CELLS * PLATEAU_FIELD_CELLS;
+pub const PLATEAU_HEADER: usize = 16;
+pub const PLATEAU_FLOATS: usize = PLATEAU_HEADER + PLATEAU_NODES;
+
+/// The cells of the grid of a stroke across the ground that one pen place
+/// can change.
+const GRID_CELLS: f64 = 159.0;
+
+/// The distances to the edge stop at this angle in radians, on a small world.
+const FAR_MOST: f64 = 0.5;
 
 /// The settings of a plateau stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,7 +85,7 @@ const WARP: f64 = 0.08;
 const WARP_TEXELS: f64 = 3.0;
 const WARP_REACH: f64 = 0.56;
 
-/// A cell of the grid is in the plateau if the growth there is above
+/// A node of the grid is in the plateau if the growth there is above
 /// `GROWN`, and the growth at the center of its fault cell is above
 /// `CELL_GROWN`. A fault cell is a cell of a seeded Voronoi field. Its size
 /// is a part of the brush radius, at least a number of texels and at most a
@@ -90,7 +98,7 @@ const CELL_TEXELS: f64 = 8.0;
 const CELL_MAX_KM: f64 = 150.0;
 const CELL_STRETCH: f64 = 1.6;
 
-/// The distances are blurred this many times over 3 by 3 cells, so the
+/// The distances are blurred this many times over 3 by 3 nodes, so the
 /// corners of the faults are round.
 const BLURS: usize = 3;
 
@@ -131,11 +139,11 @@ const SALT_RELIEF: u32 = 0x5a17_4000;
 const SALT_EDGE: u32 = 0x5a17_6000;
 const SALT_CELL: u32 = 0x5a17_7000;
 
-/// The slots of the header of `PlateauPlan::floats`. The grid is on the
-/// plane that touches the sphere at `CENTER`, and `CELL` is the width of a
-/// cell on the plane at distance 1 from the center of the sphere. A cell
-/// holds the signed distance to the edge in kilometers, positive in the
-/// plateau, from `-FAR_KM` to `FAR_KM`, row by row from the south.
+/// The slots of the header of `PlateauPlan::floats`. The nodes come after it,
+/// `NODES_X` nodes in each of `NODES_Y` rows. A node holds the signed distance
+/// to the edge in kilometers, positive in the plateau. `FIRST_X` and `FIRST_Y`
+/// are the first texel of the rectangle, `CELL_X` and `CELL_Y` its place on
+/// the nodes, and `CELL_STEP` is the width of a texel in cells.
 const FLOOR_LEVEL: usize = 0;
 const TOP_LEVEL: usize = 1;
 const TOP_M: usize = 2;
@@ -144,13 +152,13 @@ const SEED_LOW: usize = 4;
 const SEED_HIGH: usize = 5;
 const WARP_KM: usize = 6;
 const TEXEL_KM: usize = 7;
-const SIZE: usize = 8;
-const AXIS: usize = 9;
-const CENTER: usize = 12;
-const EAST: usize = 15;
-const NORTH: usize = 18;
-const CELL: usize = 21;
-const FAR_KM: usize = 22;
+const NODES_X: usize = 8;
+const NODES_Y: usize = 9;
+const FIRST_X: usize = 10;
+const FIRST_Y: usize = 11;
+const CELL_X: usize = 12;
+const CELL_Y: usize = 13;
+const CELL_STEP: usize = 14;
 
 /// The height of the top above the floor at an age, for a height when the
 /// plateau formed. The top sinks by the GDH1 curve.
@@ -159,35 +167,124 @@ pub fn plateau_top_m(height_m: f64, age_myr: f64) -> f64 {
     (height_m - sink).max(KEEP * height_m)
 }
 
-/// The stamps of a plateau stroke, and its floor.
+/// The nodes along one side of a tile of the grid.
+const TILE: usize = 16;
+
+/// The nodes past the edge of a face that the blur reads.
+const HALO: usize = BLURS;
+
+/// The most texels that one plan, and thus one GPU draw, covers.
+pub const PLATEAU_DRAW_TEXELS: usize = 512 * 512;
+
+/// The rate of growth for each second under the brush, at full flow. At half
+/// flow, the flow of a mouse, the first fault cell shows after 0.08 seconds,
+/// so a quick stroke still makes a plateau.
+pub const PLATEAU_RATE: f64 = 24.0;
+
+/// A tile of the grid: its face and its place on the face, in tiles.
+type TileKey = (usize, usize, usize);
+
+/// The grid of a stroke. It covers the cube faces, `cells` cells along one
+/// side of a face, with nodes at the corners of the cells. The nodes on an
+/// edge between two faces are on both faces, at equal directions.
+#[derive(Clone, Debug)]
+struct Grid {
+    cells: usize,
+    cell_km: f64,
+    fault_km: f64,
+    axis: V3,
+    /// The flat face coordinate of each node index from `-HALO`.
+    flats: Vec<f64>,
+    index: HashMap<TileKey, usize>,
+    tiles: Vec<Tile>,
+    /// The index of each fault cell in `sites`.
+    site_index: HashMap<[u32; 3], u32>,
+    sites: Vec<Site>,
+}
+
+/// The nodes of a tile, row by row, `w` nodes in a row.
+#[derive(Clone, Debug)]
+struct Tile {
+    key: TileKey,
+    w: usize,
+    h: usize,
+    /// The circle around the nodes: its center and its radius in radians.
+    center: V3,
+    radius: f64,
+    dirs: Vec<V3>,
+    /// The nodes after the warp of the growth.
+    warped: Vec<V3>,
+    /// The fault cell of each node, and each fault cell of the tile.
+    sites: Vec<u32>,
+    own_sites: Vec<u32>,
+    /// The dose of each node: its time under the brush, times the rate, the
+    /// flow, and the weight of the brush.
+    dose: Vec<f64>,
+    inside: Vec<bool>,
+    /// The points where the edge of the plateau crosses between a node of the
+    /// tile and the next node of its row or its column.
+    edges: Vec<V3>,
+    /// The signed distance to the edge in kilometers, before the blur and
+    /// after it.
+    raw: Vec<f32>,
+    distance: Vec<f32>,
+}
+
+/// A fault cell: the place of its center after the warp, and its dose.
+#[derive(Clone, Debug)]
+struct Site {
+    warped: V3,
+    dose: f64,
+}
+
+/// A new tile, and the key and the place of the fault cell of each node.
+struct NewTile {
+    tile: Tile,
+    sites: Vec<([u32; 3], V3)>,
+}
+
+/// A plateau stroke: its settings, and the grid of its growth.
 #[derive(Clone, Debug)]
 pub struct PlateauStroke {
     spec: Plateau,
     face_size: usize,
-    /// The floor of the stroke in meters. The first stamp sets it.
+    /// The floor of the stroke in meters. The first step sets it.
     floor_m: Option<f64>,
-    /// The brush radius of the first stamp, in radians. It sets the warp.
+    /// The brush radius of the first place, in radians. It sets the warp.
     warp: f64,
-    stamps: Vec<[f64; 6]>,
+    grid: Option<Grid>,
+    /// The number of threads of a step.
+    threads: usize,
 }
 
-/// The texels that a stamp of a plateau stroke changes, and what they need.
-#[derive(Clone, Debug)]
+/// The texels of one rectangle that a step of a plateau stroke changes, and
+/// what they need.
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlateauPlan {
     pub limits: Limits,
     pub face_size: usize,
+    /// One rectangle, of at most `PLATEAU_DRAW_TEXELS` texels.
     pub rects: [Option<TexelRect>; FACES],
     /// The elevation range of the heightmap.
     pub elevation: Elevation,
     floats: Vec<f32>,
 }
 
-/// The lengths of a stroke in kilometers that set the reach of a stamp.
+/// The lengths of a stroke in kilometers that set the reach of a step.
+#[derive(Clone, Copy)]
 struct Reach {
     top_km: f64,
     /// The distance from the edge where the height reaches the top, and
     /// past which the distances of the grid stop.
     far_km: f64,
+    /// The largest distance from the edge where the ground changes outside
+    /// the plateau.
+    foot_km: f64,
+}
+
+/// The dose of a point for a growth from 0 to 1.
+fn dose_of(growth: f64) -> f64 {
+    -(1.0 - growth).ln()
 }
 
 impl PlateauStroke {
@@ -205,114 +302,25 @@ impl PlateauStroke {
             face_size,
             floor_m: None,
             warp: 0.0,
-            stamps: Vec::new(),
+            grid: None,
+            threads: std::thread::available_parallelism().map_or(1, |t| t.get()),
         }
     }
 
-    /// The floor of the stroke in meters. The first stamp sets it.
+    /// The floor of the stroke in meters. The first step sets it.
     pub fn floor_m(&self) -> Option<f64> {
         self.floor_m
     }
 
     fn reach(&self) -> Reach {
+        let world = self.spec.world_km;
         let top_km = plateau_top_m(self.spec.height_m, self.spec.age_myr) / 1000.0;
-        let ramp_km = (RAMP * top_km).min(RAMP_WARP * self.warp * self.spec.world_km);
+        let ramp_km = (RAMP * top_km).min(RAMP_WARP * self.warp * world);
         Reach {
             top_km,
-            far_km: SCARP * top_km + 3.0 * ramp_km,
+            far_km: (SCARP * top_km + 3.0 * ramp_km).min(FAR_MOST * world),
+            foot_km: EDGE_REACH * self.warp * world + FAULT_SHIFT * SCARP * top_km,
         }
-    }
-
-    /// Grows the plateau under a brush with its center at unit direction
-    /// `center`, a radius in radians, a hardness, and a flow from 0 to 1.
-    /// `map` holds the ground from before the stroke. Returns the plan of
-    /// the texels that change.
-    pub fn stamp(
-        &mut self,
-        map: &Heightmap,
-        center: V3,
-        radius: f64,
-        hardness: f64,
-        flow: f64,
-    ) -> PlateauPlan {
-        let n = self.face_size;
-        let step = FRAC_PI_2 / n as f64;
-        let radius = radius.max(2.0 * step);
-        if self.floor_m.is_none() {
-            self.floor_m = Some(plateau_floor(map, center, FLOOR_REACH * radius));
-            self.warp = radius;
-        }
-        let elevation = map.elevation();
-        let mut plan = PlateauPlan {
-            limits: self.spec.limits,
-            face_size: n,
-            rects: [None; FACES],
-            elevation,
-            floats: Vec::new(),
-        };
-        let flow = flow.clamp(0.0, 1.0);
-        if flow <= 0.0 {
-            return plan;
-        }
-        let center = normalize(center);
-        self.stamps.push([
-            center[0],
-            center[1],
-            center[2],
-            radius,
-            hardness.clamp(0.0, 0.999),
-            flow,
-        ]);
-        let world = self.spec.world_km;
-        let reach = self.reach();
-        // The grid can grow within `grows` of the center of the stamp, and
-        // the edge moves there. A texel within `far` of a moved edge can
-        // change, and its distance needs the grid within `far` of it.
-        let grows = radius + WARP_REACH * self.warp;
-        let far = reach.far_km / world;
-        let edge = (EDGE_REACH * self.warp).max(FAULT_SHIFT * SCARP * reach.top_km / world);
-        // A fault cell that a stamp grows can reach this far from the
-        // place where the growth changes.
-        let cell_reach = 1.5 * CELL_STRETCH * self.fault_km() / world;
-        let changes = grows + cell_reach + far + edge;
-        plan.rects = std::array::from_fn(|face| brush_rect(n, face, center, changes));
-        let half = changes + far;
-        let cell = (2.0 * half / (PLATEAU_FIELD_CELLS - 1) as f64).max(step);
-        let size = ((2.0 * half / cell).ceil() as usize + 1).min(PLATEAU_FIELD_CELLS);
-        let near: Vec<usize> = (0..self.stamps.len())
-            .filter(|&i| {
-                let s = self.stamps[i];
-                chord_angle([s[0], s[1], s[2]], center) < 1.5 * half + s[3] + WARP_REACH * self.warp
-            })
-            .collect();
-
-        let top_m = reach.top_km * 1000.0;
-        let floor_m = self.floor_m.unwrap_or(0.0);
-        let seed = self.spec.seed;
-        let axis = fault_axis(seed);
-        let (east, north) = tangent_frame(center);
-        let mut floats = vec![0.0f32; PLATEAU_HEADER];
-        floats[FLOOR_LEVEL] = ((floor_m - elevation.min) / elevation.meters_per_level()) as f32;
-        floats[TOP_LEVEL] = (top_m / elevation.meters_per_level()) as f32;
-        floats[TOP_M] = top_m as f32;
-        floats[WORLD_KM] = world as f32;
-        floats[SEED_LOW] = (seed & 0xffff) as f32;
-        floats[SEED_HIGH] = (seed >> 16) as f32;
-        floats[WARP_KM] = (self.warp * world) as f32;
-        floats[TEXEL_KM] = (step * world) as f32;
-        floats[SIZE] = size as f32;
-        floats[CELL] = cell as f32;
-        floats[FAR_KM] = reach.far_km as f32;
-        for k in 0..3 {
-            floats[AXIS + k] = axis[k] as f32;
-            floats[CENTER + k] = center[k] as f32;
-            floats[EAST + k] = east[k] as f32;
-            floats[NORTH + k] = north[k] as f32;
-        }
-        let distances = self.distances(&near, center, east, north, cell, size, &reach);
-        floats.extend(distances.iter().map(|&d| d as f32));
-        plan.floats = floats;
-        plan
     }
 
     /// The size of a fault cell in kilometers.
@@ -324,25 +332,304 @@ impl PlateauStroke {
             .max(CELL_TEXELS * FRAC_PI_2 / self.face_size as f64 * world)
     }
 
-    /// The growth at a unit direction, from the stamps in `near`.
-    fn growth(&self, near: &[usize], q: V3) -> f64 {
-        let mut rest = 1.0;
-        for &i in near {
-            let s = self.stamps[i];
-            let k = chord_angle(q, [s[0], s[1], s[2]]) / s[3];
-            if k >= 1.0 {
-                continue;
-            }
-            let (hard, flow) = (s[4], s[5]);
-            let w = if k <= hard {
-                flow
-            } else {
-                let t = (k - hard) / (1.0 - hard);
-                flow * (1.0 - t * t * (3.0 - 2.0 * t))
-            };
-            rest *= 1.0 - w;
+    /// The farthest that a fault cell reaches from its center, in radians.
+    fn fault_reach(&self) -> f64 {
+        1.5 * CELL_STRETCH * self.fault_km() / self.spec.world_km
+    }
+
+    /// The grid of the stroke. `GRID_CELLS` cells cover the reach of one
+    /// place, and a cell is at least a texel.
+    fn new_grid(&self) -> Grid {
+        let world = self.spec.world_km;
+        let reach = self.reach();
+        let half = (1.0 + WARP_REACH) * self.warp
+            + self.fault_reach()
+            + (2.0 * reach.far_km + reach.foot_km) / world;
+        let cells = (FRAC_PI_2 * GRID_CELLS / (2.0 * half)).ceil() as usize;
+        let cells = cells.min(self.face_size).max(4 * TILE);
+        // The coordinates of two nodes that mirror each other are equal but
+        // for the sign, and those of the face edge are 1, so the two faces of
+        // an edge give its nodes the same bits.
+        let halo = HALO as i64;
+        let flats = (-halo..=cells as i64 + halo)
+            .map(|i| {
+                let k = 2 * i - cells as i64;
+                if k.unsigned_abs() as usize == cells {
+                    k.signum() as f64
+                } else {
+                    unwarp(k as f64 / cells as f64)
+                }
+            })
+            .collect();
+        Grid {
+            cells,
+            cell_km: FRAC_PI_2 / cells as f64 * world,
+            fault_km: self.fault_km(),
+            axis: fault_axis(self.spec.seed),
+            flats,
+            index: HashMap::new(),
+            tiles: Vec::new(),
+            site_index: HashMap::new(),
+            sites: Vec::new(),
         }
-        1.0 - rest
+    }
+
+    /// Grows the plateau under the pen places since the last step, for
+    /// `seconds` in all. The places share the time. `map` holds the ground
+    /// from before the stroke. Returns the plans of the texels that change.
+    pub fn step(&mut self, map: &Heightmap, places: &[PenPlace], seconds: f64) -> Vec<PlateauPlan> {
+        assert_eq!(map.face_size(), self.face_size, "the face size");
+        let Some(first) = places.first() else {
+            return Vec::new();
+        };
+        let texel = FRAC_PI_2 / self.face_size as f64;
+        if self.floor_m.is_none() {
+            let radius = first.radius.max(2.0 * texel);
+            self.floor_m = Some(plateau_floor(
+                map,
+                normalize(first.center),
+                FLOOR_REACH * radius,
+            ));
+            self.warp = radius;
+        }
+        let rate = PLATEAU_RATE * seconds.max(0.0) / places.len() as f64;
+        // Each place, with the dose at its center in the place of the flow.
+        let places: Vec<PenPlace> = places
+            .iter()
+            .map(|p| PenPlace {
+                center: normalize(p.center),
+                radius: p.radius.max(2.0 * texel),
+                hardness: p.hardness.clamp(0.0, 0.999),
+                flow: rate * p.flow.clamp(0.0, 1.0),
+            })
+            .filter(|p| p.flow > 0.0)
+            .collect();
+        if places.is_empty() {
+            return Vec::new();
+        }
+        let mut grid = self.grid.take().unwrap_or_else(|| self.new_grid());
+        let changed = self.grow(&mut grid, &places);
+        let plans = self.plans(&grid, map.elevation(), &changed);
+        self.grid = Some(grid);
+        plans
+    }
+
+    /// Adds the dose of the places to the grid, and finds the new distances.
+    /// Returns the rectangle of the changed nodes of each tile that has some,
+    /// as the first and the last node along each side.
+    fn grow(&self, grid: &mut Grid, places: &[PenPlace]) -> Vec<(usize, [usize; 4])> {
+        let threads = self.threads;
+        let world = self.spec.world_km;
+        let reach = self.reach();
+        let cell = grid.cell_km / world;
+        // Each node of a fault cell that the places reach is in one of the
+        // tiles, so a fault cell gets its full dose from its first step on.
+        let margin = WARP_REACH * self.warp + self.fault_reach() + 2.0 * cell;
+        let circles = places.iter().map(|p| (p.center, p.radius + margin));
+        let tiles = self.tiles_near(grid, circles);
+
+        let doses = par_map(threads, &tiles, |&t| {
+            let tile = &grid.tiles[t];
+            let near: Vec<&PenPlace> = places
+                .iter()
+                .filter(|p| {
+                    let far = p.radius + tile.radius + WARP_REACH * self.warp;
+                    chord_angle(p.center, tile.center) < far
+                })
+                .collect();
+            let add = |(&d, &q): (&f64, &V3)| d + dose_at(&near, q);
+            (!near.is_empty()).then(|| tile.dose.iter().zip(&tile.warped).map(add).collect())
+        });
+        for (&t, dose) in tiles.iter().zip(doses) {
+            if let Some(dose) = dose {
+                grid.tiles[t].dose = dose;
+            }
+        }
+        let mut sites: Vec<u32> = tiles
+            .iter()
+            .flat_map(|&t| grid.tiles[t].own_sites.iter().copied())
+            .collect();
+        sites.sort_unstable();
+        sites.dedup();
+        let all: Vec<&PenPlace> = places.iter().collect();
+        let blocks: Vec<&[u32]> = sites.chunks(256).collect();
+        let doses = par_map(threads, &blocks, |block| {
+            let dose = |&s: &u32| dose_at(&all, grid.sites[s as usize].warped);
+            block.iter().map(dose).collect::<Vec<_>>()
+        });
+        for (&s, dose) in sites.iter().zip(doses.into_iter().flatten()) {
+            grid.sites[s as usize].dose += dose;
+        }
+
+        let (grown, cell_grown) = (dose_of(GROWN), dose_of(CELL_GROWN));
+        let insides = par_map(threads, &tiles, |&t| {
+            let tile = &grid.tiles[t];
+            let inside: Vec<bool> = (tile.dose.iter().zip(&tile.sites))
+                .map(|(&dose, &s)| dose > grown && grid.sites[s as usize].dose > cell_grown)
+                .collect();
+            (inside != tile.inside).then_some(inside)
+        });
+        let mut grew = Vec::new();
+        for (&t, inside) in tiles.iter().zip(insides) {
+            if let Some(inside) = inside {
+                grid.tiles[t].inside = inside;
+                grew.push(t);
+            }
+        }
+        if grew.is_empty() {
+            return Vec::new();
+        }
+
+        // The edge points of a tile use the first nodes of the next tiles.
+        let mut edged = grew.clone();
+        for &t in &grew {
+            let (face, tx, ty) = grid.tiles[t].key;
+            let before = [
+                tx.checked_sub(1).map(|tx| (face, tx, ty)),
+                ty.checked_sub(1).map(|ty| (face, tx, ty)),
+            ];
+            edged.extend((before.iter().flatten()).filter_map(|key| grid.index.get(key).copied()));
+        }
+        edged.sort_unstable();
+        edged.dedup();
+        let edges = par_map(threads, &edged, |&t| grid.edges(t));
+        for (&t, edges) in edged.iter().zip(edges) {
+            grid.tiles[t].edges = edges;
+        }
+
+        // The tiles with a node whose distance can change, and the nodes that
+        // the blur reads around them.
+        let far = reach.far_km / world;
+        let around = far + (2 * HALO + 1) as f64 * std::f64::consts::SQRT_2 * cell;
+        let circles: Vec<(V3, f64)> = grew
+            .iter()
+            .map(|&t| (grid.tiles[t].center, grid.tiles[t].radius + around))
+            .collect();
+        let tiles = self.tiles_near(grid, circles.into_iter());
+        let with_edges: Vec<usize> = (0..grid.tiles.len())
+            .filter(|&t| !grid.tiles[t].edges.is_empty())
+            .collect();
+        let raws = par_map(threads, &tiles, |&t| {
+            grid.raw(t, &with_edges, reach.far_km, world)
+        });
+        for (&t, raw) in tiles.iter().zip(raws) {
+            grid.tiles[t].raw = raw;
+        }
+        let far_km = reach.far_km as f32;
+        let mut distances = par_map(threads, &tiles, |&t| grid.blurred(t, far_km));
+        // The two faces of an edge take one value at each node of the edge.
+        let slots: HashMap<usize, usize> = tiles.iter().enumerate().map(|(k, &t)| (t, k)).collect();
+        for k in 0..tiles.len() {
+            let tile = &grid.tiles[tiles[k]];
+            for (at, other, other_at) in grid.shared(tile) {
+                distances[k][at] = match slots.get(&other) {
+                    Some(&slot) => distances[slot][other_at],
+                    None => grid.tiles[other].distance[other_at],
+                };
+            }
+        }
+
+        // A node below `lowest` has no cell with a part of the plateau.
+        let lowest = (-reach.foot_km - 3.0 * grid.cell_km) as f32;
+        let mut changed = Vec::new();
+        for (&t, distance) in tiles.iter().zip(distances) {
+            let tile = &mut grid.tiles[t];
+            let (_, tx, ty) = tile.key;
+            let mut nodes: Option<[usize; 4]> = None;
+            for (k, (&new, &old)) in distance.iter().zip(&tile.distance).enumerate() {
+                if new != old && new > lowest {
+                    let (i, j) = (tx * TILE + k % tile.w, ty * TILE + k / tile.w);
+                    let [x0, y0, x1, y1] = nodes.unwrap_or([i, j, i, j]);
+                    nodes = Some([x0.min(i), y0.min(j), x1.max(i), y1.max(j)]);
+                }
+            }
+            tile.distance = distance;
+            changed.extend(nodes.map(|nodes| (tile.key.0, nodes)));
+        }
+        changed
+    }
+
+    /// The tiles that touch the circles, in the order of their keys. Makes
+    /// the tiles that the grid does not have.
+    fn tiles_near(&self, grid: &mut Grid, circles: impl Iterator<Item = (V3, f64)>) -> Vec<usize> {
+        let mut keys = BTreeSet::new();
+        for (center, radius) in circles {
+            for face in 0..FACES {
+                let Some(r) = brush_rect(grid.cells, face, center, radius) else {
+                    continue;
+                };
+                for ty in r.y0 / TILE..=r.y1 / TILE {
+                    keys.extend((r.x0 / TILE..=r.x1 / TILE).map(|tx| (face, tx, ty)));
+                }
+            }
+        }
+        let missing: Vec<TileKey> = (keys.iter().copied())
+            .filter(|key| !grid.index.contains_key(key))
+            .collect();
+        let new = par_map(self.threads, &missing, |&key| self.new_tile(grid, key));
+        for (key, new) in missing.into_iter().zip(new) {
+            let NewTile { mut tile, sites } = new;
+            for (site, warped) in sites {
+                let next = grid.sites.len() as u32;
+                let index = *grid.site_index.entry(site).or_insert(next);
+                if index == next {
+                    grid.sites.push(Site { warped, dose: 0.0 });
+                }
+                tile.sites.push(index);
+            }
+            tile.own_sites = tile.sites.clone();
+            tile.own_sites.sort_unstable();
+            tile.own_sites.dedup();
+            grid.index.insert(key, grid.tiles.len());
+            grid.tiles.push(tile);
+        }
+        keys.iter().map(|key| grid.index[key]).collect()
+    }
+
+    /// A tile with no dose.
+    fn new_tile(&self, grid: &Grid, key: TileKey) -> NewTile {
+        let (face, tx, ty) = key;
+        let w = (grid.cells + 1 - tx * TILE).min(TILE);
+        let h = (grid.cells + 1 - ty * TILE).min(TILE);
+        let node = |i: usize, j: usize| grid.dir(face, i as i64, j as i64);
+        let dirs: Vec<V3> = (0..w * h)
+            .map(|k| node(tx * TILE + k % w, ty * TILE + k / w))
+            .collect();
+        let center = normalize(dirs.iter().fold([0.0; 3], |sum, &p| add(sum, p)));
+        let radius = (dirs.iter())
+            .map(|&p| chord_angle(p, center))
+            .fold(0.0, f64::max);
+        let (world, axis) = (self.spec.world_km, grid.axis);
+        let sites = dirs
+            .iter()
+            .map(|&p| {
+                let q = scale(p, world / grid.fault_km);
+                let q = add(q, scale(axis, -dot(q, axis) * (1.0 - 1.0 / CELL_STRETCH)));
+                let (site, place) = nearest_site(q, self.spec.seed ^ SALT_CELL);
+                let at = add(place, scale(axis, dot(place, axis) * (CELL_STRETCH - 1.0)));
+                (site, self.warped(normalize(at), grid.cell_km))
+            })
+            .collect();
+        let far = -self.reach().far_km as f32;
+        NewTile {
+            tile: Tile {
+                key,
+                w,
+                h,
+                center,
+                radius,
+                warped: dirs.iter().map(|&p| self.warped(p, grid.cell_km)).collect(),
+                dirs,
+                sites: Vec::with_capacity(w * h),
+                own_sites: Vec::new(),
+                dose: vec![0.0; w * h],
+                inside: vec![false; w * h],
+                edges: Vec::new(),
+                raw: vec![far; w * h],
+                distance: vec![far; w * h],
+            },
+            sites,
+        }
     }
 
     /// The point after the warp of the growth.
@@ -363,104 +650,280 @@ impl PlateauStroke {
         normalize(q)
     }
 
-    /// The signed distances to the edge of the plateau in kilometers, on a
-    /// grid of `size` cells along one side.
-    #[allow(clippy::too_many_arguments)]
-    fn distances(
+    /// The plans of the texels around the changed nodes.
+    fn plans(
         &self,
-        near: &[usize],
-        center: V3,
-        east: V3,
-        north: V3,
-        cell: f64,
-        size: usize,
-        reach: &Reach,
-    ) -> Vec<f64> {
-        let world = self.spec.world_km;
-        let cell_km = cell * world;
-        let middle = (size - 1) as f64 * 0.5;
-        let at = |i: usize, j: usize| {
-            let (x, y) = ((i as f64 - middle) * cell, (j as f64 - middle) * cell);
-            normalize(add(center, add(scale(east, x), scale(north, y))))
-        };
-        // The fault cells, and whether each has grown.
-        let axis = fault_axis(self.spec.seed);
-        let fault_km = self.fault_km();
-        let seed = self.spec.seed ^ SALT_CELL;
-        let mut grown: HashMap<[u32; 3], bool> = HashMap::new();
-        let mut inside = vec![false; size * size];
-        // The stamps in bins of the plane, so a point checks only the stamps
-        // in its bin and the 8 bins around it.
-        let widest = near.iter().map(|&i| self.stamps[i][3]).fold(0.0, f64::max);
-        let bin = widest.max(cell);
-        let bins = ((size as f64 * cell / bin).ceil() as usize + 2).max(1);
-        let place = |q: V3| {
-            let up = dot(q, center).max(1e-9);
-            let x = dot(q, east) / up / bin + bins as f64 * 0.5;
-            let y = dot(q, north) / up / bin + bins as f64 * 0.5;
-            (
-                (x.floor().max(0.0) as usize).min(bins - 1),
-                (y.floor().max(0.0) as usize).min(bins - 1),
-            )
-        };
-        let mut binned = vec![Vec::new(); bins * bins];
-        for &k in near {
-            let s = self.stamps[k];
-            let (x, y) = place([s[0], s[1], s[2]]);
-            binned[y * bins + x].push(k);
+        grid: &Grid,
+        elevation: Elevation,
+        changed: &[(usize, [usize; 4])],
+    ) -> Vec<PlateauPlan> {
+        let n = self.face_size;
+        let per_cell = n as f64 / grid.cells as f64;
+        let mut draws = Vec::new();
+        for face in 0..FACES {
+            // A node changes the texels of the cells around it.
+            let rects: Vec<TexelRect> = (changed.iter().filter(|c| c.0 == face))
+                .map(|&(_, [i0, j0, i1, j1])| {
+                    let low = |i: usize| (i.saturating_sub(1) as f64 * per_cell).floor() as usize;
+                    let high = |i: usize| (((i + 1) as f64 * per_cell).ceil() as usize).min(n);
+                    TexelRect {
+                        x0: low(i0),
+                        y0: low(j0),
+                        x1: high(i1),
+                        y1: high(j1),
+                    }
+                })
+                .collect();
+            split(&rects, &|r| grid.nodes_of(n, r), &mut |r| {
+                draws.push((face, r))
+            });
         }
-        let mut local = Vec::new();
-        let mut growth_at = |q: V3| {
-            let (x, y) = place(q);
-            local.clear();
-            for by in y.saturating_sub(1)..(y + 2).min(bins) {
-                for bx in x.saturating_sub(1)..(x + 2).min(bins) {
-                    local.extend_from_slice(&binned[by * bins + bx]);
-                }
-            }
-            // The stamps keep the order of the stroke.
-            local.sort_unstable();
-            self.growth(&local, q)
+        par_map(self.threads, &draws, |&(face, rect)| {
+            self.plan(grid, elevation, face, rect)
+        })
+    }
+
+    /// The plan of one rectangle.
+    fn plan(&self, grid: &Grid, elevation: Elevation, face: usize, rect: TexelRect) -> PlateauPlan {
+        let n = self.face_size;
+        let world = self.spec.world_km;
+        let reach = self.reach();
+        let top_m = reach.top_km * 1000.0;
+        let floor_m = self.floor_m.unwrap_or(0.0);
+        let seed = self.spec.seed;
+        let step = grid.cells as f64 / n as f64;
+        let ([i0, j0], [w, h]) = grid.nodes_of(n, rect);
+        let mut floats = vec![0.0f32; PLATEAU_HEADER];
+        floats[FLOOR_LEVEL] = ((floor_m - elevation.min) / elevation.meters_per_level()) as f32;
+        floats[TOP_LEVEL] = (top_m / elevation.meters_per_level()) as f32;
+        floats[TOP_M] = top_m as f32;
+        floats[WORLD_KM] = world as f32;
+        floats[SEED_LOW] = (seed & 0xffff) as f32;
+        floats[SEED_HIGH] = (seed >> 16) as f32;
+        floats[WARP_KM] = (self.warp * world) as f32;
+        floats[TEXEL_KM] = (FRAC_PI_2 / n as f64 * world) as f32;
+        floats[NODES_X] = w as f32;
+        floats[NODES_Y] = h as f32;
+        floats[FIRST_X] = rect.x0 as f32;
+        floats[FIRST_Y] = rect.y0 as f32;
+        floats[CELL_X] = ((rect.x0 as f64 + 0.5) * step - i0 as f64) as f32;
+        floats[CELL_Y] = ((rect.y0 as f64 + 0.5) * step - j0 as f64) as f32;
+        floats[CELL_STEP] = step as f32;
+        let far = -reach.far_km as f32;
+        for j in j0..j0 + h {
+            floats.extend((i0..i0 + w).map(|i| grid.distance(face, i, j, far)));
+        }
+        let mut rects = [None; FACES];
+        rects[face] = Some(rect);
+        PlateauPlan {
+            limits: self.spec.limits,
+            face_size: n,
+            rects,
+            elevation,
+            floats,
+        }
+    }
+}
+
+/// The dose of the places at a unit direction.
+fn dose_at(places: &[&PenPlace], q: V3) -> f64 {
+    let mut sum = 0.0;
+    for p in places {
+        let k = chord_angle(q, p.center) / p.radius;
+        if k < 1.0 {
+            sum += p.flow * (1.0 - smoothstep(p.hardness, 1.0, k));
+        }
+    }
+    sum
+}
+
+/// Gives `draw` rectangles that cover the rectangles of `rects`, each with at
+/// most `PLATEAU_DRAW_TEXELS` texels and `PLATEAU_NODES` nodes. `nodes` gives
+/// the nodes of a rectangle.
+fn split(
+    rects: &[TexelRect],
+    nodes: &impl Fn(TexelRect) -> ([usize; 2], [usize; 2]),
+    draw: &mut impl FnMut(TexelRect),
+) {
+    let Some(all) = rects.iter().copied().reduce(|a, b| a.union(b)) else {
+        return;
+    };
+    let (w, h) = (all.x1 - all.x0, all.y1 - all.y0);
+    let [i, j] = nodes(all).1;
+    if w * h <= PLATEAU_DRAW_TEXELS && i * j <= PLATEAU_NODES {
+        draw(all);
+        return;
+    }
+    let (mut low, mut high) = (all, all);
+    if w >= h {
+        low.x1 = all.x0 + w / 2;
+        high.x0 = low.x1;
+    } else {
+        low.y1 = all.y0 + h / 2;
+        high.y0 = low.y1;
+    }
+    for half in [low, high] {
+        let parts: Vec<TexelRect> = rects
+            .iter()
+            .map(|r| TexelRect {
+                x0: r.x0.max(half.x0),
+                y0: r.y0.max(half.y0),
+                x1: r.x1.min(half.x1),
+                y1: r.y1.min(half.y1),
+            })
+            .filter(|r| r.x0 < r.x1 && r.y0 < r.y1)
+            .collect();
+        split(&parts, nodes, draw);
+    }
+}
+
+impl Grid {
+    /// The unit direction of a node. A node can be `HALO` nodes past the face
+    /// edge.
+    fn dir(&self, face: usize, i: i64, j: i64) -> V3 {
+        let flat = |i: i64| self.flats[(i + HALO as i64) as usize];
+        face_dir(face, flat(i), flat(j))
+    }
+
+    /// The tile of a node, and its place in the tile.
+    fn place(&self, face: usize, i: usize, j: usize) -> Option<(usize, usize)> {
+        let t = *self.index.get(&(face, i / TILE, j / TILE))?;
+        Some((t, j % TILE * self.tiles[t].w + i % TILE))
+    }
+
+    /// The node nearest to a unit direction. At an edge between faces, it is
+    /// on the first face of the edge.
+    fn nearest(&self, p: V3) -> (usize, usize, usize) {
+        let (face, a, b) = face_of(p);
+        let index = |a: f64| {
+            let i = ((warp(a) + 1.0) * 0.5 * self.cells as f64).round();
+            (i.max(0.0) as usize).min(self.cells)
         };
-        for j in 0..size {
-            for i in 0..size {
-                let p = at(i, j);
-                if growth_at(self.warped(p, cell_km)) <= GROWN {
+        (face, index(a), index(b))
+    }
+
+    /// The nodes around the texels of a rectangle on a map with `n` texels
+    /// along one side of a face: the first node and the number of nodes along
+    /// each side.
+    fn nodes_of(&self, n: usize, rect: TexelRect) -> ([usize; 2], [usize; 2]) {
+        let step = self.cells as f64 / n as f64;
+        let cell = |x: usize| (((x as f64 + 0.5) * step) as usize).min(self.cells - 1);
+        let (i0, j0) = (cell(rect.x0), cell(rect.y0));
+        let (i1, j1) = (cell(rect.x1 - 1), cell(rect.y1 - 1));
+        ([i0, j0], [i1 - i0 + 2, j1 - j0 + 2])
+    }
+
+    /// The distance of a node, or `far` in a tile that the grid does not have.
+    fn distance(&self, face: usize, i: usize, j: usize, far: f32) -> f32 {
+        self.place(face, i, j)
+            .map_or(far, |(t, at)| self.tiles[t].distance[at])
+    }
+
+    /// The points between a node in the plateau and a node outside it, for
+    /// each node of a tile and the next node of its row and of its column.
+    fn edges(&self, t: usize) -> Vec<V3> {
+        let tile = &self.tiles[t];
+        let (face, tx, ty) = tile.key;
+        let mut edges = Vec::new();
+        for (k, &inside) in tile.inside.iter().enumerate() {
+            let (i, j) = (tx * TILE + k % tile.w, ty * TILE + k / tile.w);
+            for (i, j) in [(i + 1, j), (i, j + 1)] {
+                if i > self.cells || j > self.cells {
                     continue;
                 }
-                let q = scale(p, world / fault_km);
-                let q = add(q, scale(axis, -dot(q, axis) * (1.0 - 1.0 / CELL_STRETCH)));
-                let (site, place) = nearest_site(q, seed);
-                let grew = match grown.get(&site) {
-                    Some(&grew) => grew,
-                    None => {
-                        let at = add(place, scale(axis, dot(place, axis) * (CELL_STRETCH - 1.0)));
-                        let grew = growth_at(self.warped(normalize(at), cell_km)) > CELL_GROWN;
-                        grown.insert(site, grew);
-                        grew
-                    }
-                };
-                inside[j * size + i] = grew;
+                let next = self.place(face, i, j);
+                if next.is_some_and(|(t, at)| self.tiles[t].inside[at]) != inside {
+                    let to = self.dir(face, i as i64, j as i64);
+                    edges.push(normalize(add(tile.dirs[k], to)));
+                }
             }
         }
-        // The distance of each cell to the nearest cell on the other side of
-        // the edge, between the centers of the cells less half a cell.
-        let to_outside = distance_transform(&inside.iter().map(|&x| !x).collect::<Vec<_>>(), size);
-        let to_inside = distance_transform(&inside, size);
-        let mut d: Vec<f64> = (0..size * size)
-            .map(|k| {
-                let cells = if inside[k] {
-                    to_outside[k].sqrt() - 0.5
-                } else {
-                    0.5 - to_inside[k].sqrt()
-                };
-                (cells * cell_km).clamp(-reach.far_km, reach.far_km)
+        edges
+    }
+
+    /// The signed distances of the nodes of a tile to the edge, from the edge
+    /// points of the tiles `with_edges`.
+    fn raw(&self, t: usize, with_edges: &[usize], far_km: f64, world: f64) -> Vec<f32> {
+        let tile = &self.tiles[t];
+        let far = far_km / world;
+        // Each edge point that can be the nearest one of a node.
+        let mut near: Vec<(f64, V3)> = Vec::new();
+        for &e in with_edges {
+            let from = &self.tiles[e];
+            // The edge points are between nodes, so they can be a cell past
+            // the circle of their tile.
+            let most = tile.radius + from.radius + far + 2.0 * self.cell_km / world;
+            if chord_angle(tile.center, from.center) < most {
+                near.extend((from.edges.iter()).map(|&p| (chord_angle(p, tile.center), p)));
+            }
+        }
+        let nearest = near.iter().map(|e| e.0).fold(f64::MAX, f64::min);
+        let most = nearest + 2.0 * tile.radius + 1e-9;
+        near.retain(|e| e.0 <= most);
+        (tile.dirs.iter().zip(&tile.inside))
+            .map(|(&p, &inside)| {
+                let mut best = f64::MAX;
+                for (_, e) in &near {
+                    let d = [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
+                    best = best.min(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                }
+                let km = 2.0 * (0.5 * best.sqrt()).min(1.0).asin() * world;
+                let km = km.min(far_km) as f32;
+                if inside { km } else { -km }
             })
-            .collect();
+            .collect()
+    }
+
+    /// The distances of the nodes of a tile after the blur. Past the face
+    /// edge, the blur takes the nearest nodes of the next face.
+    fn blurred(&self, t: usize, far_km: f32) -> Vec<f32> {
+        let tile = &self.tiles[t];
+        let (face, tx, ty) = tile.key;
+        let (mut w, mut h) = (tile.w + 2 * HALO, tile.h + 2 * HALO);
+        let mut d = Vec::with_capacity(w * h);
+        let cells = self.cells as i64;
+        for y in 0..h {
+            for x in 0..w {
+                let i = (tx * TILE + x) as i64 - HALO as i64;
+                let j = (ty * TILE + y) as i64 - HALO as i64;
+                let (face, i, j) = if (0..=cells).contains(&i) && (0..=cells).contains(&j) {
+                    (face, i as usize, j as usize)
+                } else {
+                    self.nearest(self.dir(face, i, j))
+                };
+                let place = self.place(face, i, j);
+                d.push(place.map_or(-far_km, |(t, at)| self.tiles[t].raw[at]));
+            }
+        }
         for _ in 0..BLURS {
-            d = blur(&d, size);
+            let (nw, nh) = (w - 2, h - 2);
+            let mut out = Vec::with_capacity(nw * nh);
+            for y in 0..nh {
+                for x in 0..nw {
+                    let sum: f32 = (0..3)
+                        .map(|k| d[(y + k) * w + x..][..3].iter().sum::<f32>())
+                        .sum();
+                    out.push(sum / 9.0);
+                }
+            }
+            (d, w, h) = (out, nw, nh);
         }
         d
+    }
+
+    /// The nodes of a tile whose value comes from another face: the place in
+    /// the tile, and the other tile and the place in it.
+    fn shared(&self, tile: &Tile) -> Vec<(usize, usize, usize)> {
+        let (face, tx, ty) = tile.key;
+        let on_edge = |i: usize| i == 0 || i == self.cells;
+        (0..tile.w * tile.h)
+            .filter(|k| on_edge(tx * TILE + k % tile.w) || on_edge(ty * TILE + k / tile.w))
+            .filter_map(|k| {
+                let (first, i, j) = self.nearest(tile.dirs[k]);
+                let (t, at) = self.place(first, i, j).filter(|_| first != face)?;
+                Some((k, t, at))
+            })
+            .collect()
     }
 }
 
@@ -484,101 +947,6 @@ fn nearest_site(q: V3, seed: u32) -> ([u32; 3], V3) {
         }
     }
     (best.1, best.2)
-}
-
-/// The squared distance in cells from each cell of a square grid to the
-/// nearest cell that is `true`, by the method of Felzenszwalb and
-/// Huttenlocher (2012). With no such cell, each distance is infinite.
-fn distance_transform(features: &[bool], size: usize) -> Vec<f64> {
-    let mut grid: Vec<f64> = features
-        .iter()
-        .map(|&f| if f { 0.0 } else { f64::INFINITY })
-        .collect();
-    let mut line = vec![0.0; size];
-    let mut out = vec![0.0; size];
-    for j in 0..size {
-        line.copy_from_slice(&grid[j * size..(j + 1) * size]);
-        transform_line(&line, &mut out);
-        grid[j * size..(j + 1) * size].copy_from_slice(&out);
-    }
-    for i in 0..size {
-        for j in 0..size {
-            line[j] = grid[j * size + i];
-        }
-        transform_line(&line, &mut out);
-        for j in 0..size {
-            grid[j * size + i] = out[j];
-        }
-    }
-    grid
-}
-
-/// The squared distance transform of one line.
-fn transform_line(f: &[f64], out: &mut [f64]) {
-    let n = f.len();
-    let mut v = vec![0usize; n];
-    let mut z = vec![0.0; n + 1];
-    let mut k = 0;
-    let first = f.iter().position(|x| x.is_finite());
-    let Some(first) = first else {
-        out.fill(f64::INFINITY);
-        return;
-    };
-    v[0] = first;
-    z[0] = f64::NEG_INFINITY;
-    z[1] = f64::INFINITY;
-    for q in first + 1..n {
-        if !f[q].is_finite() {
-            continue;
-        }
-        loop {
-            let p = v[k];
-            let s = ((f[q] + (q * q) as f64) - (f[p] + (p * p) as f64)) / (2.0 * (q - p) as f64);
-            if s <= z[k] && k > 0 {
-                k -= 1;
-                continue;
-            }
-            if s <= z[k] {
-                v[0] = q;
-                z[0] = f64::NEG_INFINITY;
-                z[1] = f64::INFINITY;
-                break;
-            }
-            k += 1;
-            v[k] = q;
-            z[k] = s;
-            z[k + 1] = f64::INFINITY;
-            break;
-        }
-    }
-    let mut k = 0;
-    for (q, o) in out.iter_mut().enumerate() {
-        while z[k + 1] < q as f64 {
-            k += 1;
-        }
-        let p = v[k];
-        let d = q as f64 - p as f64;
-        *o = d * d + f[p];
-    }
-}
-
-/// The mean of the 3 by 3 cells around each cell of a square grid. A cell at
-/// a side takes the mean of the cells that it has.
-fn blur(d: &[f64], size: usize) -> Vec<f64> {
-    let mut out = vec![0.0; size * size];
-    for j in 0..size {
-        for i in 0..size {
-            let (mut sum, mut count) = (0.0, 0.0);
-            for y in j.saturating_sub(1)..(j + 2).min(size) {
-                for x in i.saturating_sub(1)..(i + 2).min(size) {
-                    sum += d[y * size + x];
-                    count += 1.0;
-                }
-            }
-            out[j * size + i] = sum / count;
-        }
-    }
-    out
 }
 
 /// The floor under a window with a radius in radians around a unit
@@ -651,7 +1019,7 @@ fn cell_point(cell: [u32; 3], seed: u32) -> (V3, [f64; 3]) {
 }
 
 impl PlateauPlan {
-    /// The plan as 32-bit numbers: a header and the grid.
+    /// The plan as 32-bit numbers: a header and the nodes.
     pub fn floats(&self) -> &[f32] {
         &self.floats
     }
@@ -665,18 +1033,14 @@ impl PlateauPlan {
         f64::from(self.floats[slot])
     }
 
-    fn v3(&self, slot: usize) -> V3 {
-        [self.get(slot), self.get(slot + 1), self.get(slot + 2)]
-    }
-
     fn seed(&self) -> u32 {
         self.get(SEED_LOW) as u32 | ((self.get(SEED_HIGH) as u32) << 16)
     }
 
-    /// The level of a texel at unit direction `p` with level `start` from
-    /// before the stroke.
-    pub fn level(&self, start: u16, p: V3) -> u16 {
-        let f = self.part(p);
+    /// The level of texel (`x`, `y`) of the rectangle, at unit direction `p`,
+    /// with level `start` from before the stroke.
+    pub fn level(&self, start: u16, x: usize, y: usize, p: V3) -> u16 {
+        let f = self.part(x, y, p);
         if f <= 0.0 {
             return start;
         }
@@ -692,29 +1056,16 @@ impl PlateauPlan {
         self.limits.apply(start, new) as u16
     }
 
-    /// The signed distance to the edge at a texel in kilometers, from the
-    /// grid, between the 4 cells around it.
-    fn distance_at(&self, p: V3) -> f64 {
-        let far = self.get(FAR_KM);
-        let size = self.get(SIZE) as usize;
-        let cell = self.get(CELL);
-        let up = dot(p, self.v3(CENTER));
-        if up <= 0.0 || size < 2 {
-            return -far;
-        }
-        let middle = (size - 1) as f64 * 0.5;
-        let x = dot(p, self.v3(EAST)) / up / cell + middle;
-        let y = dot(p, self.v3(NORTH)) / up / cell + middle;
-        let top = (size - 1) as f64;
-        if !(0.0..=top).contains(&x) || !(0.0..=top).contains(&y) {
-            return -far;
-        }
-        let (i, j) = (
-            (x.floor() as usize).min(size - 2),
-            (y.floor() as usize).min(size - 2),
-        );
+    /// The signed distance to the edge at a texel in kilometers, between the
+    /// 4 nodes around it.
+    fn distance_at(&self, x: usize, y: usize) -> f64 {
+        let (w, h) = (self.get(NODES_X) as usize, self.get(NODES_Y) as usize);
+        let step = self.get(CELL_STEP);
+        let x = self.get(CELL_X) + (x as f64 - self.get(FIRST_X)) * step;
+        let y = self.get(CELL_Y) + (y as f64 - self.get(FIRST_Y)) * step;
+        let (i, j) = ((x as usize).min(w - 2), (y as usize).min(h - 2));
         let (tx, ty) = (x - i as f64, y - j as f64);
-        let at = |i: usize, j: usize| f64::from(self.floats[PLATEAU_HEADER + j * size + i]);
+        let at = |i: usize, j: usize| f64::from(self.floats[PLATEAU_HEADER + j * w + i]);
         let low = at(i, j) + (at(i + 1, j) - at(i, j)) * tx;
         let high = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * tx;
         low + (high - low) * ty
@@ -722,9 +1073,9 @@ impl PlateauPlan {
 
     /// The part of the height of the plateau at a texel, from 0 at the foot
     /// to 1 on the top.
-    fn part(&self, p: V3) -> f64 {
+    fn part(&self, x: usize, y: usize, p: V3) -> f64 {
         let world = self.get(WORLD_KM);
-        let d = self.distance_at(p) + self.edge_noise(p);
+        let d = self.distance_at(x, y) + self.edge_noise(p);
         let top_km = self.get(TOP_M) / 1000.0;
         let u = d / (SCARP * top_km);
         if u <= -FAULT_SHIFT {
@@ -793,7 +1144,7 @@ impl Heightmap {
             for y in rect.y0..rect.y1 {
                 for x in rect.x0..rect.x1 {
                     let p = self.texel_dir(face, x, y);
-                    let new = plan.level(self.level_before(face, x, y), p);
+                    let new = plan.level(self.level_before(face, x, y), x, y, p);
                     if new != self.texel(face, x, y) {
                         self.set(face, x, y, new);
                         changed += 1;
@@ -808,18 +1159,13 @@ impl Heightmap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::{angle, lonlat_to_dir};
+    use crate::math::lonlat_to_dir;
 
     const N: usize = 1024;
-    /// The 16-bit steps of one meter in the default range.
-    const LEVELS_PER_M: f64 = 65535.0 / 12000.0;
-
-    fn test_level(m: f64) -> u16 {
-        Elevation::default().level(m)
-    }
-
     const FLOOR_M: f64 = -5000.0;
     const RADIUS: f64 = 0.08;
+    /// The time of a pen place, in seconds.
+    const SECONDS: f64 = 0.1;
 
     fn spec() -> Plateau {
         Plateau {
@@ -832,233 +1178,193 @@ mod tests {
     }
 
     fn flat() -> Heightmap {
-        Heightmap::with_tile_size(N, 64, test_level(FLOOR_M))
+        Heightmap::with_tile_size(N, 64, Elevation::default().level(FLOOR_M))
     }
 
-    fn meters(level: u16) -> f64 {
-        crate::cube::DEFAULT_ELEV_MIN + f64::from(level) / LEVELS_PER_M
+    fn place(center: V3) -> PenPlace {
+        PenPlace {
+            center,
+            radius: RADIUS,
+            hardness: 0.5,
+            flow: 0.7,
+        }
     }
 
-    fn line(from: (f64, f64), to: (f64, f64), count: usize) -> Vec<V3> {
+    fn line(from: (f64, f64), to: (f64, f64), count: usize) -> Vec<PenPlace> {
         (0..count)
             .map(|i| {
                 let t = i as f64 / (count - 1).max(1) as f64;
-                lonlat_to_dir(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)
+                let (lon, lat) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+                place(lonlat_to_dir(lon, lat))
             })
             .collect()
     }
 
-    fn paint(map: &mut Heightmap, spec: Plateau, centers: &[V3], radius: f64) -> PlateauStroke {
+    /// Paints one stroke with a step for each `per_step` places. Returns the
+    /// plans of each step.
+    fn paint(
+        map: &mut Heightmap,
+        spec: Plateau,
+        places: &[PenPlace],
+        per_step: usize,
+    ) -> Vec<Vec<PlateauPlan>> {
         let mut stroke = PlateauStroke::new(spec, map.face_size());
+        let start = map.snapshot();
         map.begin_stroke();
-        for &c in centers {
-            let plan = stroke.stamp(map, c, radius, 0.5, 0.7);
-            map.plateau(&plan);
+        let plans: Vec<_> = places
+            .chunks(per_step)
+            .map(|places| stroke.step(&start, places, SECONDS * places.len() as f64))
+            .collect();
+        for plan in plans.iter().flatten() {
+            map.plateau(plan);
         }
         map.end_stroke();
-        stroke
+        plans
     }
 
-    /// The texels near a place, with their direction and their level.
-    fn texels(map: &Heightmap, center: V3, within: f64) -> Vec<(V3, u16)> {
-        let mut out = Vec::new();
-        for face in 0..FACES {
-            for y in 0..N {
-                for x in 0..N {
-                    let p = map.texel_dir(face, x, y);
-                    if angle(p, center) < within {
-                        out.push((p, map.get(face, x as i64, y as i64)));
-                    }
-                }
-            }
-        }
-        out
+    fn levels(map: &Heightmap) -> Vec<u16> {
+        (0..FACES * N * N)
+            .map(|k| map.get(k / (N * N), (k % N) as i64, (k / N % N) as i64))
+            .collect()
     }
 
-    fn same(a: &Heightmap, b: &Heightmap) -> bool {
-        (0..FACES).all(|f| {
-            (0..N).all(|y| {
-                (0..N).all(|x| a.get(f, x as i64, y as i64) == b.get(f, x as i64, y as i64))
-            })
-        })
-    }
-
-    /// A stroke that paints a wide plateau around (10, 5).
-    fn wide() -> Vec<V3> {
-        let mut centers = line((4.0, 2.0), (16.0, 2.0), 25);
-        centers.extend(line((16.0, 6.0), (4.0, 6.0), 25));
-        centers.extend(line((4.0, 10.0), (16.0, 10.0), 25));
-        centers
-    }
-
-    fn percentile(mut v: Vec<f64>, p: f64) -> f64 {
-        v.sort_by(f64::total_cmp);
-        v[((v.len() - 1) as f64 * p).round() as usize]
+    fn highest(map: &Heightmap) -> f64 {
+        let top = levels(map).into_iter().max().unwrap();
+        Elevation::default().meters(top)
     }
 
     #[test]
-    fn the_height_sets_the_top_above_the_floor_and_the_top_has_low_relief() {
-        let mut map = flat();
-        paint(&mut map, spec(), &wide(), RADIUS);
-        let top: Vec<f64> = texels(&map, lonlat_to_dir(10.0, 6.0), 0.08)
-            .into_iter()
-            .map(|(_, l)| meters(l) - FLOOR_M)
-            .collect();
-        let median = percentile(top.clone(), 0.5);
-        assert!((median - 3000.0).abs() < 150.0, "the top at {median} m");
-        // Most of the top is within a few hundred meters of its middle.
-        let level = top.iter().filter(|&&m| (m - median).abs() < 300.0).count();
-        let part = level as f64 / top.len() as f64;
-        assert!(part > 0.7, "{part} of the top is level");
+    fn equal_strokes_give_equal_results_and_one_undo_puts_back_the_ground() {
+        let places = line((8.0, 4.0), (12.0, 6.0), 20);
+        let (mut a, mut b) = (flat(), flat());
+        let before = levels(&a);
+        paint(&mut a, spec(), &places, 3);
+        paint(&mut b, spec(), &places, 3);
+        assert!(levels(&a) == levels(&b));
+        assert!(levels(&a) != before);
+        assert!(a.undo());
+        assert!(levels(&a) == before);
     }
 
-    /// The distance from the center to the foot of the scarp at an angle,
-    /// in radians, and the width of the scarp from 10 to 90 percent of the
-    /// height.
-    fn edge(map: &Heightmap, center: V3, theta: f64) -> (f64, f64) {
-        let (east, north) = tangent_frame(center);
-        let dir = add(scale(east, theta.cos()), scale(north, theta.sin()));
-        let step = 0.1 * FRAC_PI_2 / N as f64;
-        let height = |d: f64| {
-            let p = normalize(add(center, scale(dir, d)));
-            crate::cube::DEFAULT_ELEV_MIN + map.level_at(p) / LEVELS_PER_M - FLOOR_M
-        };
-        let mut d = 0.3;
-        while height(d) < 300.0 {
-            d -= step;
-        }
-        let low = d;
-        while height(d) < 2700.0 && d > 0.0 {
-            d -= step;
-        }
-        (low, low - d)
-    }
-
+    /// The stroke crosses the edge between two faces. The steps of 1 place
+    /// update the grid 40 times, and the one step makes it new.
     #[test]
-    fn the_outline_is_uneven() {
-        let mut map = flat();
-        let center = lonlat_to_dir(10.0, 5.0);
-        let radius = 0.15;
-        paint(&mut map, spec(), &[center], radius);
-        let edges: Vec<(f64, f64)> = (0..180)
-            .map(|i| edge(&map, center, i as f64 * std::f64::consts::TAU / 180.0))
-            .collect();
-        let reach: Vec<f64> = edges.iter().map(|e| e.0 / radius).collect();
-        let mean = reach.iter().sum::<f64>() / reach.len() as f64;
-        let spread =
-            (reach.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / reach.len() as f64).sqrt();
-        assert!(spread > 0.03, "the outline is a circle: {spread}");
-        // The outline is uneven at small scales too: neighbors at 2 degrees
-        // differ.
-        let rough = reach.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f64>() / reach.len() as f64;
-        assert!(rough > 0.004, "the outline is smooth: {rough}");
-    }
-
-    #[test]
-    fn the_slopes_are_soft_and_continuous() {
-        let mut map = flat();
-        paint(&mut map, spec(), &wide(), RADIUS);
-        // A texel is 1.5 km wide, and no slope between two texels is steeper
-        // than 15 degrees.
-        let texel_m = FRAC_PI_2 / N as f64 * spec().world_km * 1000.0;
-        let steepest = texel_m * 15f64.to_radians().tan();
-        let mut changed = 0;
-        for face in 0..FACES {
-            for y in 0..N - 1 {
-                for x in 0..N - 1 {
-                    let here = meters(map.get(face, x as i64, y as i64));
-                    for (dx, dy) in [(1, 0), (0, 1)] {
-                        let there = meters(map.get(face, (x + dx) as i64, (y + dy) as i64));
-                        assert!(
-                            (there - here).abs() < steepest,
-                            "a step of {} m at face {face} x {x} y {y} from {here} m, {:?}",
-                            there - here,
-                            crate::math::dir_to_lonlat(map.texel_dir(face, x, y))
-                        );
-                    }
-                    changed += usize::from(here > FLOOR_M + 1.0);
-                }
-            }
-        }
-        assert!(changed > 10_000, "{changed} texels changed");
-    }
-
-    #[test]
-    fn the_plateau_sinks_with_age() {
-        let top = |age_myr: f64| {
+    fn the_sizes_of_the_steps_do_not_change_the_result() {
+        let places = line((38.0, 2.0), (52.0, 8.0), 40);
+        let mut maps = [1, 7, 40].map(|per_step| {
             let mut map = flat();
-            paint(&mut map, Plateau { age_myr, ..spec() }, &wide(), RADIUS);
-            let top: Vec<f64> = texels(&map, lonlat_to_dir(10.0, 6.0), 0.05)
-                .into_iter()
-                .map(|(_, l)| meters(l))
-                .collect();
-            percentile(top, 0.5)
-        };
-        let (young, old) = (top(0.0), top(120.0));
-        let sink = 0.5 * (gdh1_depth(120.0) - gdh1_depth(0.0));
-        assert!((young - old - sink).abs() < 100.0, "{young} m and {old} m");
+            paint(&mut map, spec(), &places, per_step);
+            levels(&map)
+        });
+        let raised = (maps[0].iter())
+            .filter(|&&l| l > Elevation::default().level(FLOOR_M))
+            .count();
+        assert!(raised > 5000, "{raised} texels");
+        let last = maps[2].split_off(0);
+        assert!(maps[0] == last);
+        assert!(maps[1] == last);
     }
 
     #[test]
-    fn the_plateau_has_no_moat_and_stays_near_the_brush() {
-        let mut map = flat();
-        let before = map.snapshot();
-        let centers = line((8.0, 4.0), (12.0, 6.0), 20);
-        paint(&mut map, spec(), &centers, RADIUS);
-        let mut changed = 0;
-        for face in 0..FACES {
-            for y in 0..N {
-                for x in 0..N {
-                    let (old, new) = (
-                        before.get(face, x as i64, y as i64),
-                        map.get(face, x as i64, y as i64),
-                    );
-                    assert!(new >= old, "a moat");
-                    if new != old {
-                        changed += 1;
-                        let p = map.texel_dir(face, x, y);
-                        let near = centers
-                            .iter()
-                            .map(|&c| angle(p, c))
-                            .fold(f64::MAX, f64::min);
-                        assert!(near < 2.0 * RADIUS, "a change at {near}");
-                    }
+    fn the_plans_do_not_depend_on_the_number_of_threads() {
+        let places = line((38.0, 2.0), (52.0, 8.0), 12);
+        let plans = |threads: usize| {
+            let mut stroke = PlateauStroke::new(spec(), N);
+            stroke.threads = threads;
+            let steps = places.chunks(3);
+            let plans = steps.map(|places| stroke.step(&flat(), places, 0.3));
+            plans.collect::<Vec<_>>()
+        };
+        let one = plans(1);
+        assert!(one.iter().any(|plans| !plans.is_empty()));
+        assert!(one == plans(3));
+        assert!(one == plans(16));
+    }
+
+    #[test]
+    fn a_longer_hold_and_more_flow_cover_more_ground() {
+        let center = lonlat_to_dir(10.0, 5.0);
+        let area = |steps: usize, flow: f64| {
+            let mut map = flat();
+            paint(
+                &mut map,
+                spec(),
+                &vec![
+                    PenPlace {
+                        flow,
+                        ..place(center)
+                    };
+                    steps
+                ],
+                1,
+            );
+            let floor = Elevation::default().level(FLOOR_M);
+            levels(&map).into_iter().filter(|&l| l > floor).count()
+        };
+        assert!(area(40, 0.7) > area(8, 0.7));
+        assert!(area(8, 1.0) > area(8, 0.5));
+        assert_eq!(area(8, 0.0), 0);
+    }
+
+    #[test]
+    fn no_plan_covers_more_than_the_limit() {
+        let n = 8192;
+        let map = Heightmap::new(n, Elevation::default().level(FLOOR_M));
+        for (km, count) in [(750.0, 4), (20.0, 12)] {
+            let mut stroke = PlateauStroke::new(
+                Plateau {
+                    world_km: 6371.0,
+                    ..spec()
+                },
+                n,
+            );
+            let mut plans = 0;
+            for i in 0..count {
+                let radius: f64 = km / 6371.0;
+                let lon = 0.12 * radius.to_degrees() * f64::from(i);
+                let place = PenPlace {
+                    radius,
+                    ..place(lonlat_to_dir(lon, 0.0))
+                };
+                for plan in stroke.step(&map, &[place], 0.3) {
+                    let texels: usize = (plan.rects.iter().flatten())
+                        .map(|r| (r.x1 - r.x0) * (r.y1 - r.y0))
+                        .sum();
+                    assert!(texels > 0 && texels <= PLATEAU_DRAW_TEXELS, "{texels}");
+                    assert!(plan.floats().len() <= PLATEAU_FLOATS);
+                    plans += 1;
                 }
             }
+            assert!(plans > 0, "{km} km");
         }
-        assert!(changed > 1000, "{changed} texels changed");
     }
 
     #[test]
-    fn a_second_stroke_does_not_raise_the_plateau_and_a_stroke_next_to_it_joins() {
+    fn the_plateau_lowers_no_texel_and_a_second_stroke_raises_nothing() {
         let mut map = flat();
-        let first = line((6.0, 5.0), (10.0, 5.0), 20);
-        paint(&mut map, spec(), &first, RADIUS);
-        // The same stroke again changes nothing.
-        let once = map.snapshot();
-        paint(&mut map, spec(), &first, RADIUS);
-        assert!(same(&map, &once), "raised again");
-        // A stroke over a part of the plateau and past its end raises no
-        // texel above the top and its relief.
-        paint(&mut map, spec(), &line((8.0, 5.0), (14.0, 5.0), 25), RADIUS);
-        let highest = texels(&map, lonlat_to_dir(10.0, 5.0), 0.2)
-            .into_iter()
-            .map(|(_, l)| meters(l))
-            .fold(f64::MIN, f64::max);
-        let relief: f64 = RELIEF.iter().map(|r| r.0).sum();
-        assert!(highest < FLOOR_M + 3000.0 + relief, "a top at {highest} m");
-        // Along the strokes, the top has no seam where they meet.
-        let along = line((7.0, 5.0), (13.0, 5.0), 400);
-        let heights: Vec<f64> = along
-            .iter()
-            .map(|&p| map.level_at(p) / LEVELS_PER_M)
-            .collect();
-        let jump = heights
-            .windows(2)
-            .map(|w| (w[1] - w[0]).abs())
-            .fold(0.0, f64::max);
-        assert!(jump < 80.0, "a step of {jump} m");
-        assert!(meters(map.level_at(lonlat_to_dir(13.0, 5.0)) as u16) > FLOOR_M + 2000.0);
+        let before = levels(&map);
+        let places = line((6.0, 5.0), (10.0, 5.0), 20);
+        paint(&mut map, spec(), &places, 2);
+        let once = levels(&map);
+        assert!(once.iter().zip(&before).all(|(a, b)| a >= b));
+        paint(&mut map, spec(), &places, 2);
+        assert!(levels(&map) == once, "raised again");
+    }
+
+    #[test]
+    fn the_height_raises_the_top_and_the_age_lowers_it() {
+        let top = |height_m: f64, age_myr: f64| {
+            let mut map = flat();
+            let spec = Plateau {
+                height_m,
+                age_myr,
+                ..spec()
+            };
+            paint(&mut map, spec, &line((6.0, 5.0), (12.0, 5.0), 30), 3);
+            highest(&map)
+        };
+        assert!(top(3000.0, 0.0) > top(1500.0, 0.0));
+        assert!(top(3000.0, 120.0) < top(3000.0, 0.0));
     }
 
     #[test]
@@ -1068,57 +1374,30 @@ mod tests {
             height_m: 8000.0,
             ..spec()
         };
-        // Strokes over each other, at the largest height.
         for _ in 0..3 {
-            paint(&mut map, tall, &wide(), RADIUS);
+            paint(&mut map, tall, &line((4.0, 5.0), (16.0, 5.0), 30), 3);
         }
-        let highest = texels(&map, lonlat_to_dir(10.0, 6.0), 0.2)
-            .into_iter()
-            .map(|(_, l)| meters(l))
-            .fold(f64::MIN, f64::max);
-        assert!(highest < 0.0, "a top at {highest} m");
-        assert!(highest > -1000.0, "a top at {highest} m");
+        assert!(highest(&map) < 0.0, "a top at {} m", highest(&map));
     }
 
+    /// The two faces of an edge have one distance at each node of the edge, so
+    /// the plateau has no seam there.
     #[test]
-    fn equal_strokes_give_equal_results_and_one_undo_puts_back_the_ground() {
-        let centers = line((8.0, 4.0), (12.0, 6.0), 20);
-        let mut a = flat();
-        let mut b = flat();
-        let before = a.snapshot();
-        paint(&mut a, spec(), &centers, RADIUS);
-        paint(&mut b, spec(), &centers, RADIUS);
-        assert!(same(&a, &b));
-        assert!(!same(&a, &before));
-        assert!(a.undo());
-        assert!(same(&a, &before));
-    }
-}
-
-#[cfg(test)]
-mod timing {
-    use super::*;
-    use crate::math::lonlat_to_dir;
-
-    #[test]
-    #[ignore = "manual"]
-    fn manual_time_of_a_plan() {
-        let map = Heightmap::new(10752, Elevation::default().level(-5000.0));
-        let spec = Plateau {
-            height_m: 4000.0,
-            age_myr: 120.0,
-            world_km: 6371.0,
-            seed: 7,
-            limits: Limits::default(),
-        };
-        let mut stroke = PlateauStroke::new(spec, 10752);
-        for i in 0..40 {
-            let c = lonlat_to_dir(f64::from(i) * 0.4, 0.0);
-            let t = std::time::Instant::now();
-            let _ = stroke.stamp(&map, c, 100.0 / 6371.0, 0.5, 0.8);
-            if i % 10 == 9 {
-                eprintln!("plan {i}: {:?}", t.elapsed());
+    fn the_faces_of_an_edge_share_its_nodes() {
+        let mut stroke = PlateauStroke::new(spec(), N);
+        for places in line((38.0, 30.0), (52.0, 38.0), 20).chunks(4) {
+            stroke.step(&flat(), places, 0.4);
+        }
+        let grid = stroke.grid.as_ref().unwrap();
+        let mut shared = 0;
+        for tile in &grid.tiles {
+            for (at, t, other) in grid.shared(tile) {
+                assert_eq!(tile.dirs[at], grid.tiles[t].dirs[other]);
+                assert_eq!(tile.inside[at], grid.tiles[t].inside[other]);
+                assert_eq!(tile.distance[at], grid.tiles[t].distance[other]);
+                shared += usize::from(tile.inside[at]);
             }
         }
+        assert!(shared > 10, "{shared} nodes");
     }
 }

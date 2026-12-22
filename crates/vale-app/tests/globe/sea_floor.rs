@@ -439,9 +439,9 @@ fn seamounts_show_while_you_paint_and_one_undo_puts_back_the_ground() {
     );
 }
 
-/// Paints a seamounts stroke with the pen, and holds the pen still for
+/// Paints a stroke with the pen, and holds the pen still for
 /// `held` frames before the pen up. Returns the levels after the stroke.
-fn seamounts_pen_stroke(
+fn pen_stroke(
     h: &mut Harness<'static, AppState>,
     samples: &[vale_app::globe::brush::Sample],
     held: usize,
@@ -466,12 +466,12 @@ fn a_seamounts_stroke_gives_the_levels_of_the_cpu_stroke() {
     let _gpu = one_gpu_test();
     let mut h = seamounts_harness(7);
     let before = all_levels(&h);
-    let app = seamounts_pen_stroke(&mut h, &ridge_samples_of(0.08), 4);
+    let app = pen_stroke(&mut h, &ridge_samples_of(0.08), 4);
 
     // The same steps on the CPU.
     let globe = &h.state().globe;
     let (brush, n) = (globe.brush, globe.map.face_size());
-    let steps = globe.seamount_steps();
+    let steps = globe.pen_steps();
     assert!(steps.len() > 4, "{} steps", steps.len());
     let spec = brush.seamount_spec(globe.world_km, globe.world_seed);
     assert_eq!(spec.seed, 7);
@@ -509,13 +509,13 @@ fn a_long_seamounts_hold_raises_more_than_a_short_hold() {
         let pairs = levels.iter().zip(&before);
         pairs.map(|(a, b)| u64::from(a.saturating_sub(*b))).sum()
     };
-    let short = raised(&seamounts_pen_stroke(&mut h, samples, 1));
-    let short_steps = h.state().globe.seamount_steps().len();
+    let short = raised(&pen_stroke(&mut h, samples, 1));
+    let short_steps = h.state().globe.pen_steps().len();
     assert!(h.state_mut().globe.undo());
     h.run_steps(2);
     assert!(all_levels(&h) == before);
-    let long = raised(&seamounts_pen_stroke(&mut h, samples, 20));
-    let long_steps = h.state().globe.seamount_steps().len();
+    let long = raised(&pen_stroke(&mut h, samples, 20));
+    let long_steps = h.state().globe.pen_steps().len();
     assert!(long_steps > short_steps, "{long_steps} {short_steps}");
     assert!(short > 0);
     assert!(long > short, "{long} {short}");
@@ -604,41 +604,27 @@ fn a_plateau_shows_while_you_paint_and_one_undo_puts_back_the_ground() {
 #[test]
 #[ignore = "gpu"]
 fn a_plateau_stroke_gives_the_levels_of_the_cpu_stroke() {
-    use vale_app::globe::brush::Stroke;
     use vale_terrain::{Heightmap, PlateauStroke};
     let _gpu = one_gpu_test();
     let mut h = plateau_harness(7);
     let before = all_levels(&h);
-    let samples = ridge_samples_of(0.08);
-    h.state_mut().globe.pen_down();
-    for &sample in &samples {
-        let globe = &mut h.state_mut().globe;
-        globe.pen_sample(sample, std::time::Instant::now());
-        h.step();
-    }
-    h.state_mut().globe.pen_up();
-    h.step();
-    settle(&mut h);
-    let app = all_levels(&h);
+    let app = pen_stroke(&mut h, &ridge_samples_of(0.16), 4);
 
-    // The same stroke on the CPU.
+    // The same steps on the CPU.
     let globe = &h.state().globe;
     let (brush, n) = (globe.brush, globe.map.face_size());
-    let mut stamps = Vec::new();
-    let mut stroke = Stroke::default();
-    for &sample in &samples {
-        stroke.add_sample(&brush, n, sample, |_| 0, &mut stamps);
-    }
-    stroke.finish(&brush, n, &mut stamps);
+    let steps = globe.pen_steps();
+    assert!(steps.len() > 4, "{} steps", steps.len());
     let spec = brush.plateau_spec(globe.world_km, globe.world_seed);
     assert_eq!(spec.seed, 7);
     let mut cpu = Heightmap::new(n, globe.map.base());
     let start = Heightmap::new(n, globe.map.base());
     let mut plateau = PlateauStroke::new(spec, n);
     cpu.begin_stroke();
-    for s in &stamps {
-        let plan = plateau.stamp(&start, s.center, s.radius, s.hardness, s.flow);
-        cpu.plateau(&plan);
+    for (places, seconds) in steps {
+        for plan in plateau.step(&start, places, *seconds) {
+            cpu.plateau(&plan);
+        }
     }
     cpu.end_stroke();
 
@@ -650,6 +636,23 @@ fn a_plateau_stroke_gives_the_levels_of_the_cpu_stroke() {
     assert!(raised > 100, "{raised}");
     let worst = app.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).max();
     assert!(worst.unwrap() <= 2, "{worst:?}");
+}
+
+/// A pen that holds still spreads the plateau under it.
+#[test]
+#[ignore = "gpu"]
+fn a_long_plateau_hold_covers_more_than_a_short_hold() {
+    let _gpu = one_gpu_test();
+    let mut h = plateau_harness(7);
+    let before = all_levels(&h);
+    let samples = &ridge_samples_of(0.08)[..3];
+    let raised = |levels: &[u16]| levels.iter().zip(&before).filter(|(a, b)| a > b).count();
+    let short = raised(&pen_stroke(&mut h, samples, 6));
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before);
+    let long = raised(&pen_stroke(&mut h, samples, 40));
+    assert!(long > short, "{long} {short}");
 }
 
 /// A harness in the scarp mode on the empty world. The hillshade shows

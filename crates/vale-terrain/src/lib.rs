@@ -111,8 +111,9 @@ pub use margin::{
 };
 pub use patch::Patch;
 pub use plateau::{
-    PLATEAU_AGE_MYR, PLATEAU_FIELD_CELLS, PLATEAU_FLOATS, PLATEAU_HEADER, PLATEAU_HEIGHT_M,
-    PLATEAU_HEIGHT_RANGE, Plateau, PlateauPlan, PlateauStroke, plateau_floor, plateau_top_m,
+    PLATEAU_AGE_MYR, PLATEAU_DRAW_TEXELS, PLATEAU_FLOATS, PLATEAU_HEADER, PLATEAU_HEIGHT_M,
+    PLATEAU_HEIGHT_RANGE, PLATEAU_NODES, PLATEAU_RATE, Plateau, PlateauPlan, PlateauStroke,
+    plateau_floor, plateau_top_m,
 };
 pub use polygonize::{BandRings, Contours, Trace, polygonize};
 #[cfg(feature = "gpu")]
@@ -129,7 +130,7 @@ pub use scarp::{
     ScarpPlan, ScarpStroke,
 };
 pub use seamount::{
-    FABRIC_COHERENCE, PLAN_VOLCANOES, SEAMOUNT_RATE, SeaFloor, SeamountPlace, SeamountPlan,
+    FABRIC_COHERENCE, PLAN_VOLCANOES, PenPlace, SEAMOUNT_RATE, SeaFloor, SeamountPlan,
     SeamountStroke, Seamounts, VOLCANO_FLOATS, Volcano, elastic_km, sea_floor,
 };
 pub use smooth::{

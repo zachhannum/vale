@@ -1,7 +1,7 @@
 // The constants of `plateau.rs`, with a `PLATEAU_` prefix. The plan is in
-// the volcano buffer: a header and the grid of distances to the edge.
+// the volcano buffer: a header and the nodes with the distances to the edge.
 const PLATEAU = 21u;
-const PLATEAU_HEADER = 24u;
+const PLATEAU_HEADER = 16u;
 const PLATEAU_FLOOR_LEVEL = 0u;
 const PLATEAU_TOP_LEVEL = 1u;
 const PLATEAU_TOP_M = 2u;
@@ -10,12 +10,13 @@ const PLATEAU_SEED_LOW = 4u;
 const PLATEAU_SEED_HIGH = 5u;
 const PLATEAU_WARP_KM = 6u;
 const PLATEAU_TEXEL_KM = 7u;
-const PLATEAU_SIZE = 8u;
-const PLATEAU_CENTER = 12u;
-const PLATEAU_EAST = 15u;
-const PLATEAU_NORTH = 18u;
-const PLATEAU_CELL = 21u;
-const PLATEAU_FAR_KM = 22u;
+const PLATEAU_NODES_X = 8u;
+const PLATEAU_NODES_Y = 9u;
+const PLATEAU_FIRST_X = 10u;
+const PLATEAU_FIRST_Y = 11u;
+const PLATEAU_CELL_X = 12u;
+const PLATEAU_CELL_Y = 13u;
+const PLATEAU_CELL_STEP = 14u;
 const PLATEAU_WARP_TEXELS = 3.0;
 const PLATEAU_SCARP = 8.0;
 const PLATEAU_FOOT = 0.35;
@@ -41,10 +42,6 @@ fn plateau(slot: u32) -> f32 {
     return volcanoes[slot];
 }
 
-fn plateau_v3(slot: u32) -> vec3<f32> {
-    return vec3<f32>(plateau(slot), plateau(slot + 1u), plateau(slot + 2u));
-}
-
 fn plateau_seed() -> u32 {
     return u32(plateau(PLATEAU_SEED_LOW)) | (u32(plateau(PLATEAU_SEED_HIGH)) << 16u);
 }
@@ -68,31 +65,25 @@ fn plateau_edge_noise(p: vec3<f32>) -> f32 {
     return sum;
 }
 
-// The signed distance to the edge in kilometers, from the grid. The steps
-// are those of `PlateauPlan::distance_at`.
-fn plateau_distance(p: vec3<f32>) -> f32 {
-    let far = plateau(PLATEAU_FAR_KM);
-    let size = u32(plateau(PLATEAU_SIZE));
-    let cell = plateau(PLATEAU_CELL);
-    let up = dot(p, plateau_v3(PLATEAU_CENTER));
-    if up <= 0.0 || size < 2u {
-        return -far;
-    }
-    let middle = f32(size - 1u) * 0.5;
-    let x = dot(p, plateau_v3(PLATEAU_EAST)) / up / cell + middle;
-    let y = dot(p, plateau_v3(PLATEAU_NORTH)) / up / cell + middle;
-    let top = f32(size - 1u);
-    if x < 0.0 || x > top || y < 0.0 || y > top {
-        return -far;
-    }
-    let i = min(u32(floor(x)), size - 2u);
-    let j = min(u32(floor(y)), size - 2u);
+// The signed distance to the edge at a texel in kilometers, from the nodes.
+// The steps are those of `PlateauPlan::distance_at`.
+fn plateau_distance(at: vec2<i32>) -> f32 {
+    let w = u32(plateau(PLATEAU_NODES_X));
+    let h = u32(plateau(PLATEAU_NODES_Y));
+    let step = plateau(PLATEAU_CELL_STEP);
+    let x = plateau(PLATEAU_CELL_X) + (f32(at.x) - plateau(PLATEAU_FIRST_X)) * step;
+    let y = plateau(PLATEAU_CELL_Y) + (f32(at.y) - plateau(PLATEAU_FIRST_Y)) * step;
+    // The GPU can run this for helper texels past the edge of a pass. The
+    // limits keep each read in the nodes of the plan.
+    let i = min(u32(max(x, 0.0)), w - 2u);
+    let j = min(u32(max(y, 0.0)), h - 2u);
     let tx = x - f32(i);
     let ty = y - f32(j);
-    let a = plateau(PLATEAU_HEADER + j * size + i);
-    let b = plateau(PLATEAU_HEADER + j * size + i + 1u);
-    let c = plateau(PLATEAU_HEADER + (j + 1u) * size + i);
-    let d = plateau(PLATEAU_HEADER + (j + 1u) * size + i + 1u);
+    let first = PLATEAU_HEADER + j * w + i;
+    let a = plateau(first);
+    let b = plateau(first + 1u);
+    let c = plateau(first + w);
+    let d = plateau(first + w + 1u);
     let low = a + (b - a) * tx;
     let high = c + (d - c) * tx;
     return low + (high - low) * ty;
@@ -100,9 +91,9 @@ fn plateau_distance(p: vec3<f32>) -> f32 {
 
 // The part of the height of the plateau. The steps are those of
 // `PlateauPlan::part`.
-fn plateau_part(p: vec3<f32>) -> f32 {
+fn plateau_part(at: vec2<i32>, p: vec3<f32>) -> f32 {
     let world = plateau(PLATEAU_WORLD_KM);
-    let d = plateau_distance(p) + plateau_edge_noise(p);
+    let d = plateau_distance(at) + plateau_edge_noise(p);
     let top_km = plateau(PLATEAU_TOP_M) / 1000.0;
     let u = d / (PLATEAU_SCARP * top_km);
     if u <= -PLATEAU_FAULT_SHIFT {
@@ -138,7 +129,7 @@ fn plateau_target(p: vec3<f32>) -> f32 {
 fn plateau_level(at: vec2<i32>) -> f32 {
     let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
     let p = normalize(texel_dir(group.face, at));
-    let f = plateau_part(p);
+    let f = plateau_part(at, p);
     if f <= 0.0 {
         return start;
     }

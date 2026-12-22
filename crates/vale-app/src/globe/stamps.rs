@@ -17,8 +17,8 @@ use super::{Canvas, Globe, Mountaining, NO_MAP, WorldView, level_fit, rect_texel
 
 impl Globe {
     /// Sends the stamps of this frame to the GPU. After the last stamp of a
-    /// stroke and the last step of an erode, uplift, or seamounts stroke,
-    /// asks for the texels that the stroke changed.
+    /// stroke and the last step of an erode, uplift, seamounts, or
+    /// plateau stroke, asks for the texels that the stroke changed.
     #[tracing::instrument(name = "globe.send_stamps", skip_all)]
     pub(super) fn send_stamps(&mut self, now: Instant) {
         let tag = self.tag();
@@ -70,10 +70,10 @@ impl Globe {
                 self.stats.stamps(active.id, count, texels);
             }
             if let Some(step) = sea.ask_step(&self.map, now, active.ended, sync) {
-                if self.seamount_steps.0 != active.id {
-                    self.seamount_steps = (active.id, Vec::new());
+                if self.pen_steps.0 != active.id {
+                    self.pen_steps = (active.id, Vec::new());
                 }
-                self.seamount_steps.1.push(step);
+                self.pen_steps.1.push(step);
             }
         }
         self.stats.backlog = self.backlog.len();
@@ -105,8 +105,8 @@ impl Globe {
             return;
         }
         // The readback of a margin stroke follows its erosion step, and the
-        // readback of a seamounts stroke follows its last step, so one undo
-        // step has the whole stroke.
+        // readback of a seamounts or a plateau stroke follows its last step,
+        // so one undo step has the whole stroke.
         if active.sea.as_ref().is_some_and(|s| {
             !s.plans.is_empty() || s.waiting() || s.erosion.as_ref().is_some_and(|e| !e.done)
         }) {
