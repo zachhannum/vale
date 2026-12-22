@@ -36,6 +36,16 @@ const PIECE_BLOCK: (usize, usize) = (32, 128);
 /// rounding of the shader.
 const PIECE_MARGIN: f64 = 1.02;
 
+/// The sides of the blocks of `StrokeLine::parts`, in texels. The search
+/// starts with `PART_ROOT` and ends in the range `PART_BLOCK`. It goes down
+/// to `PART_LEAST` only for a block with too many segments.
+const PART_ROOT: usize = 1024;
+const PART_LEAST: usize = 4;
+const PART_BLOCK: (usize, usize) = (16, 128);
+
+/// The largest number of texels in one plan of `StrokeLine::parts`.
+pub const PART_TEXELS: usize = 1 << 17;
+
 /// The cosine of the sharpest turn that has a miter. At a sharper turn, each
 /// of the two segments ends with a round cap.
 const SHARP_TURN: f64 = -0.5;
@@ -220,6 +230,9 @@ pub struct LinePlan {
     /// The number of segments at the start of `segments` that were in the
     /// new part of a plan before this one.
     pub done: usize,
+    /// The place in `segments` of the last segment before the new points, in
+    /// a plan of `StrokeLine::parts`. The new points change its end.
+    pub joint: Option<usize>,
     /// The number of points of the line that the plan covers. If it is less
     /// than the length of the line, make the next plan from it.
     pub end: usize,
@@ -470,6 +483,93 @@ impl StrokeLine {
         self.plan_of(0, count).pick(p).1
     }
 
+    /// The plans that lay the line again after the points from `from` on,
+    /// for a brush that changes no ground past one brush radius from the
+    /// line. `from` is the number of points that the plans before these
+    /// covered. A texel outside the plans keeps its level. A texel of a plan
+    /// gets the level that the whole line gives it, so the count of the
+    /// points in each step does not change the result.
+    ///
+    /// Each plan has one rectangle of at most `PART_TEXELS` texels, and only
+    /// the segments that can give the place of a texel there.
+    pub(crate) fn parts(&self, from: usize) -> Vec<LinePlan> {
+        let count = self.points.len().saturating_sub(1);
+        if from >= self.points.len() || count == 0 {
+            return Vec::new();
+        }
+        // The taper moves with the end of the line, so the last segments
+        // before the new points change too.
+        let joint = from.checked_sub(2);
+        let mut start = joint.unwrap_or(0);
+        if let Some(old) = from.checked_sub(1).map(|i| self.points[i]) {
+            let limit = old.u - TAPER * self.radius;
+            while start > 0 && self.points[start].u > limit {
+                start -= 1;
+            }
+        }
+        // At a miter, the distance of a place is the square of the distance
+        // to the nearest point over the reach. Thus the brush reaches a
+        // little farther than its radius there.
+        let near = PIECE_MARGIN * REACH.sqrt() * self.radius;
+        let n = self.face_size;
+        let rects: [Option<TexelRect>; FACES] = std::array::from_fn(|face| {
+            let samples = (start..count).flat_map(|j| {
+                let (a, b) = (self.points[j], self.points[j + 1]);
+                let steps = ((b.u - a.u) / (LINE_SPACING * self.radius)).ceil().max(1.0);
+                (0..=steps as usize).map(move |i| {
+                    let t = i as f64 / steps;
+                    normalize(add(scale(a.dir, 1.0 - t), scale(b.dir, t)))
+                })
+            });
+            let rects = samples.filter_map(|s| brush_rect(n, face, s, near));
+            rects.reduce(TexelRect::union)
+        });
+        let circles = rect_circles(n, &rects);
+        let close = |j: &usize| {
+            let mut circles = circles.iter();
+            circles.any(|&(c, r)| self.distance(*j, c) < r + near)
+        };
+        let kept: Vec<usize> = (0..count).filter(close).collect();
+        let segments: Vec<LineSegment> = kept.iter().map(|&j| self.segment(j)).collect();
+        let search = PartSearch {
+            n,
+            near,
+            reach: REACH * self.radius,
+            block: ((0.25 * near / (FRAC_PI_2 / n as f64)) as usize)
+                .next_power_of_two()
+                .clamp(PART_BLOCK.0, PART_BLOCK.1),
+            spans: segments.iter().map(Span::of).collect(),
+            tail: kept.partition_point(|&j| j < start),
+        };
+        let all: Vec<usize> = (0..segments.len()).collect();
+        let mut plans = Vec::new();
+        for (face, rect) in rects.into_iter().enumerate() {
+            let Some(rect) = rect else { continue };
+            let mut blocks = Vec::new();
+            for y in (rect.y0 / PART_ROOT * PART_ROOT..rect.y1).step_by(PART_ROOT) {
+                for x in (rect.x0 / PART_ROOT * PART_ROOT..rect.x1).step_by(PART_ROOT) {
+                    search.blocks((face, rect), (x, y), PART_ROOT, &all, &mut blocks);
+                }
+            }
+            plans.extend(joined(blocks).into_iter().map(|(rect, at)| {
+                let mut rects = [None; FACES];
+                rects[face] = Some(rect);
+                LinePlan {
+                    face_size: n,
+                    radius: self.radius,
+                    rects,
+                    tail: at.partition_point(|&i| i < search.tail)..at.len(),
+                    joint: joint.and_then(|j| at.iter().position(|&i| kept[i] == j)),
+                    segments: at.into_iter().map(|i| segments[i]).collect(),
+                    done: 0,
+                    end: self.points.len(),
+                    length: self.length(),
+                }
+            }));
+        }
+        plans
+    }
+
     /// The plan with the segments that cover the distances `u` along the
     /// line as its new part.
     pub fn plan_between(&self, u: Range<f64>) -> LinePlan {
@@ -535,6 +635,7 @@ impl StrokeLine {
             segments: indices.into_iter().map(|j| self.segment(j)).collect(),
             tail: tail..tail + (stop - start),
             done: 0,
+            joint: None,
             end: if stop < count {
                 stop + 1
             } else {
@@ -543,6 +644,128 @@ impl StrokeLine {
             length: self.length(),
         }
     }
+}
+
+/// A segment with the numbers that give its distance from a direction.
+struct Span {
+    n: V3,
+    /// The ends, each with the direction of the line there.
+    ends: [(V3, V3); 2],
+}
+
+impl Span {
+    fn of(s: &LineSegment) -> Span {
+        let (a, b) = s.ends();
+        Span {
+            n: s.n,
+            ends: [a, b].map(|end| (end, cross(s.n, end))),
+        }
+    }
+
+    /// The distance from a direction to the segment, in radians.
+    fn distance(&self, p: V3) -> f64 {
+        let [(a, along_a), (b, along_b)] = self.ends;
+        if dot(p, along_a) < 0.0 {
+            angle(p, a)
+        } else if dot(p, along_b) > 0.0 {
+            angle(p, b)
+        } else {
+            dot(p, self.n).clamp(-1.0, 1.0).asin().abs()
+        }
+    }
+}
+
+/// The search for the blocks of texels of `StrokeLine::parts`.
+struct PartSearch {
+    n: usize,
+    /// The brush changes no texel farther from a segment than this distance,
+    /// in radians.
+    near: f64,
+    /// `REACH` brush radii, in radians.
+    reach: f64,
+    /// The side of a block that has few segments, in texels.
+    block: usize,
+    spans: Vec<Span>,
+    /// The first segment of `spans` that the new points change.
+    tail: usize,
+}
+
+impl PartSearch {
+    /// Adds the blocks near a changed segment to `out`, each with the
+    /// segments that can give the place of one of its texels. The search
+    /// covers the texels of `rect` in the square of `side` texels from `at`,
+    /// and `from` has the segments to look at.
+    fn blocks(
+        &self,
+        (face, rect): (usize, TexelRect),
+        at: (usize, usize),
+        side: usize,
+        from: &[usize],
+        out: &mut Vec<(TexelRect, Vec<usize>)>,
+    ) {
+        let square = TexelRect {
+            x0: at.0.max(rect.x0),
+            y0: at.1.max(rect.y0),
+            x1: (at.0 + side).min(rect.x1),
+            y1: (at.1 + side).min(rect.y1),
+        };
+        if square.x0 >= square.x1 || square.y0 >= square.y1 {
+            return;
+        }
+        let (center, radius) = rect_circle(self.n, face, square);
+        let distances = from.iter().map(|&i| (i, self.spans[i].distance(center)));
+        let distances: Vec<(usize, f64)> = distances.collect();
+        let changes = |&(i, d): &(usize, f64)| i >= self.tail && d < radius + self.near;
+        if !distances.iter().any(changes) {
+            return;
+        }
+        // Each texel is at most this far from its nearest segment. The
+        // distance of a place is at least the square of the distance to the
+        // segment over the reach, so a segment past `limit` does not win.
+        let most = distances.iter().map(|d| d.1).fold(f64::MAX, f64::min) + radius;
+        let limit = (PIECE_MARGIN * (self.reach * most).sqrt()).min(self.near) + radius;
+        let mut kept: Vec<(usize, f64)> =
+            distances.into_iter().filter(|&(_, d)| d < limit).collect();
+        let crowded = kept.len() > LINE_SEGMENTS;
+        if side > self.block || (crowded && side > PART_LEAST) {
+            let half = side / 2;
+            let kept: Vec<usize> = kept.into_iter().map(|(i, _)| i).collect();
+            for (dx, dy) in [(0, 0), (half, 0), (0, half), (half, half)] {
+                self.blocks((face, rect), (at.0 + dx, at.1 + dy), half, &kept, out);
+            }
+            return;
+        }
+        if crowded {
+            kept.sort_by(|a, b| a.1.total_cmp(&b.1));
+            kept.truncate(LINE_SEGMENTS);
+            kept.sort_by_key(|&(i, _)| i);
+        }
+        out.push((square, kept.into_iter().map(|(i, _)| i).collect()));
+    }
+}
+
+/// Joins blocks that are side by side in a row, up to `PART_TEXELS` texels
+/// and `LINE_SEGMENTS` segments.
+fn joined(mut blocks: Vec<(TexelRect, Vec<usize>)>) -> Vec<(TexelRect, Vec<usize>)> {
+    blocks.sort_by_key(|(r, _)| (r.y0, r.y1, r.x0));
+    let mut out: Vec<(TexelRect, Vec<usize>)> = Vec::new();
+    for (rect, segments) in blocks {
+        if let Some((last, with)) = out.last_mut()
+            && (last.y0, last.y1, last.x1) == (rect.y0, rect.y1, rect.x0)
+            && (rect.x1 - last.x0) * (rect.y1 - rect.y0) <= PART_TEXELS
+        {
+            let mut both = [with.as_slice(), &segments].concat();
+            both.sort_unstable();
+            both.dedup();
+            if both.len() <= LINE_SEGMENTS {
+                last.x1 = rect.x1;
+                *with = both;
+                continue;
+            }
+        }
+        out.push((rect, segments));
+    }
+    out
 }
 
 /// A circle around each rectangle: its center and its radius.

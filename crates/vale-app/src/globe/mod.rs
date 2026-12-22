@@ -1119,8 +1119,13 @@ impl SeaStroke {
                     None
                 }
                 SeaBrush::Abyssal(stroke) => {
-                    let plan = stroke.stamp(center, radius, hardness, flow);
-                    (!plan.is_empty()).then(|| SeaOp::Abyssal(Box::new(plan)))
+                    stroke.push(PenPlace {
+                        center,
+                        radius,
+                        hardness,
+                        flow,
+                    });
+                    None
                 }
                 SeaBrush::Scarp(stroke) => {
                     let plan = stroke.stamp(map, center, radius, hardness, flow);
@@ -1135,6 +1140,20 @@ impl SeaStroke {
                 }
             };
             self.plans.extend(plan.map(|plan| (plan, time)));
+        }
+    }
+
+    /// Makes the plans of an abyssal hills stroke for all the points since
+    /// the last step, when each plan of the last step went to the GPU. With
+    /// a slow GPU, a step takes more points, so the plans do not queue.
+    fn lay_line(&mut self, time: Instant) {
+        if let SeaBrush::Abyssal(stroke) = &mut self.brush
+            && self.plans.is_empty()
+            && stroke.is_waiting()
+        {
+            let plans = tracing::info_span!("sea.line").in_scope(|| stroke.plans());
+            let plans = plans.into_iter().map(|p| SeaOp::Abyssal(Box::new(p)));
+            self.plans.extend(plans.map(|op| (op, time)));
         }
     }
 
@@ -1240,6 +1259,7 @@ impl SeaStroke {
     fn waiting(&self) -> bool {
         match &self.brush {
             SeaBrush::Margin(stroke) => stroke.is_waiting(),
+            SeaBrush::Abyssal(stroke) => stroke.is_waiting(),
             SeaBrush::Steps(s) => {
                 !s.places.is_empty() || s.worker.as_ref().is_some_and(StepWorker::pending)
             }

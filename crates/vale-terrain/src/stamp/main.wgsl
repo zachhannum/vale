@@ -79,6 +79,9 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
         let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
         let p = normalize(texel_dir(group.face, at));
         let point = ridge_place(p);
+        if point.on && abyssal_keeps(point, p) {
+            return vec4<u32>(u32(value), 0u, 0u, 0u);
+        }
         value = start;
         if point.on {
             value = limited(start, abyssal_level(point, p, start));

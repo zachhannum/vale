@@ -411,7 +411,8 @@ struct RidgeUniforms {
     segment_depth: f32,
     /// The numbers of a range pass: the height, the ridge spacing, the
     /// piece length, and the tilt of a crest. An abyssal hills pass has its
-    /// hardness as the height. A margin pass has the depth of the floor as
+    /// hardness as the height, the start of `LinePlan::tail` as the spacing,
+    /// and `LinePlan::joint` or -1 as the piece length. A margin pass has the depth of the floor as
     /// the spacing, the depth and the width of the shelf as `crest` and
     /// `segment`, the texel width in kilometers as `spacing`, and the field
     /// and the stamp in the first two segments. A trench pass has the
@@ -2466,6 +2467,8 @@ impl GpuHeightmap {
             texture_height: f.texture_height as f32,
             segment_km: (cell * spec.world_km) as f32,
             range_height: plan.hardness as f32,
+            range_spacing: plan.tail.start as f32,
+            range_piece: plan.joint.map_or(-1.0, |j| j as f32),
             hill_short: (1.0 / (spec.length * RIDGE_HILL_LENGTH)) as f32,
             hill_warp: spec.warp as f32,
             ..bytemuck::Zeroable::zeroed()

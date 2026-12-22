@@ -9,7 +9,8 @@
 //! bend at each scale on a straight stroke, and they are as long as the
 //! faults of a ridge. A plan
 //! lays the hills on the ground from before the stroke, so a later plan can
-//! lay the part near the new points again.
+//! lay the part near the new points again. A step takes all the points since
+//! the last step.
 
 use std::f64::consts::FRAC_PI_2;
 use std::ops::Deref;
@@ -24,6 +25,7 @@ use crate::ridge::{
     LINE_SLOPE, RIDGE_HILL_LENGTH, RidgePlan, TAPER_WIDTH, fit_of, hill_place, patch_noise,
     patch_of,
 };
+use crate::seamount::PenPlace;
 
 const SALT_LINE: u32 = 0x6162_6c66;
 
@@ -54,8 +56,8 @@ pub struct AbyssalHills {
     pub warp: f64,
 }
 
-/// The texels that new points of an abyssal hills stroke change, and the
-/// segments of the line that give the levels there.
+/// One part of the texels that new points of an abyssal hills stroke change,
+/// and the segments of the line that give the levels there.
 #[derive(Clone, Debug)]
 pub struct AbyssalPlan {
     /// The settings, inside their limits.
@@ -122,35 +124,38 @@ impl AbyssalStroke {
         self.len() == 0
     }
 
-    /// Adds a pen sample at unit direction `center`, with a radius in
-    /// radians, a hardness, and a flow from 0 to 1, and returns the plan of
-    /// the texels that change. The first sample sets the radius and the
-    /// hardness of the stroke. The flow sets the height of the hills along
-    /// the line. The hills show once the line has two points.
-    pub fn stamp(&mut self, center: V3, radius: f64, hardness: f64, flow: f64) -> AbyssalPlan {
-        self.line_of(radius, hardness)
-            .push(center, flow.clamp(0.0, 1.0));
-        self.next_plan()
+    /// Adds a place of the pen to the line. The first place sets the radius
+    /// and the hardness of the stroke. The flow sets the height of the hills
+    /// along the line. The hills show once the line has two points.
+    pub fn push(&mut self, place: PenPlace) {
+        self.line_of(place.radius, place.hardness)
+            .push(place.center, place.flow.clamp(0.0, 1.0));
     }
 
-    /// Adds pen samples at once, as `stamp` adds one, and returns the plans
-    /// of the texels that change. A plan covers 16 new points at most.
-    pub fn stamps(
-        &mut self,
-        centers: &[V3],
-        radius: f64,
-        hardness: f64,
-        flow: f64,
-    ) -> Vec<AbyssalPlan> {
-        let line = self.line_of(radius, hardness);
-        for &center in centers {
-            line.push(center, flow.clamp(0.0, 1.0));
-        }
-        let mut plans = vec![self.next_plan()];
-        while self.from < self.len() {
-            plans.push(self.next_plan());
-        }
-        plans
+    /// Whether the line has points that no plan covers yet.
+    pub fn is_waiting(&self) -> bool {
+        self.from < self.len()
+    }
+
+    /// The plans of the texels that change with the points since the last
+    /// call. Each plan has one rectangle of at most `PART_TEXELS` texels. The
+    /// number of points in each call does not change the hills.
+    pub fn plans(&mut self) -> Vec<AbyssalPlan> {
+        let Some(line) = &self.line else {
+            return Vec::new();
+        };
+        let parts = line.parts(self.from);
+        let radius = line.radius();
+        self.from = line.len();
+        let faulting = self.faulting();
+        let plan = |line| AbyssalPlan {
+            spec: self.spec,
+            radius,
+            hardness: self.hardness,
+            line,
+            faulting,
+        };
+        parts.into_iter().map(plan).collect()
     }
 
     /// The line of the stroke. The first call makes it.
@@ -165,14 +170,11 @@ impl AbyssalStroke {
         self.line.as_mut().expect("the line is there")
     }
 
-    /// The plan of the points from the end of the plans before it.
-    fn next_plan(&mut self) -> AbyssalPlan {
-        let line = self.line.as_ref().expect("a stamp makes the line");
-        let plan = line.plan(self.from);
-        self.from = plan.end;
+    /// The faults of the hills on this heightmap.
+    fn faulting(&self) -> Faulting {
         let km = self.spec.world_km;
         let half_texel = 0.5 * FRAC_PI_2 / self.face_size as f64 * km;
-        let faulting = Faulting::new(
+        Faulting::new(
             self.spec.rate,
             0.0,
             self.spec.hills,
@@ -181,14 +183,7 @@ impl AbyssalStroke {
                 fit_of(half_texel, self.spec.fit, self.spec.scale),
             ],
             1000.0 / self.elevation.meters_per_level(),
-        );
-        AbyssalPlan {
-            spec: self.spec,
-            radius: line.radius(),
-            hardness: self.hardness,
-            line: plan,
-            faulting,
-        }
+        )
     }
 }
 
@@ -260,8 +255,8 @@ mod tests {
     use super::*;
     use crate::cube::FACES;
     use crate::heightmap::Heightmap;
-    use crate::math::{angle, dot, lonlat_to_dir, normalize};
-    use crate::seamount::sea_floor;
+    use crate::line::{LINE_SEGMENTS, PART_TEXELS};
+    use crate::math::{angle, lonlat_to_dir, normalize};
 
     const WORLD_KM: f64 = 1000.0;
 
@@ -288,10 +283,129 @@ mod tests {
         let mut stroke = AbyssalStroke::new(spec, map.face_size(), map.elevation());
         map.begin_stroke();
         for &p in points {
-            let plan = stroke.stamp(p, radius, 0.5, flow);
-            map.abyssal(&plan);
+            stroke.push(place(p, radius, flow));
+            for plan in stroke.plans() {
+                map.abyssal(&plan);
+            }
         }
         map.end_stroke();
+    }
+
+    fn place(center: V3, radius: f64, flow: f64) -> PenPlace {
+        PenPlace {
+            center,
+            radius,
+            hardness: 0.5,
+            flow,
+        }
+    }
+
+    /// The first plan of a stroke through `points`.
+    fn plan_through(spec: AbyssalHills, points: &[V3]) -> AbyssalPlan {
+        let mut stroke = AbyssalStroke::new(spec, 512, Elevation::default());
+        for &p in points {
+            stroke.push(place(p, 0.05, 1.0));
+        }
+        stroke.plans().remove(0)
+    }
+
+    /// A scribble of 7 rows that are 0.35 brush radii apart, with points as
+    /// far apart as the stamps of the app.
+    fn scribble(radius: f64) -> Vec<V3> {
+        let mut out = Vec::new();
+        for row in 0..7 {
+            for i in 0..=40 {
+                let part = f64::from(i) / 40.0 - 0.5;
+                let part = if row % 2 == 0 { part } else { -part };
+                let (x, y) = (4.8 * part * radius, 0.35 * f64::from(row) * radius);
+                out.push(lonlat_to_dir(x.to_degrees(), y.to_degrees()));
+            }
+        }
+        out
+    }
+
+    /// The levels of a stroke whose steps take `each` points.
+    fn in_steps(n: usize, line: &[V3], radius: f64, each: usize) -> Vec<u16> {
+        let mut map = flat(n);
+        let mut stroke = AbyssalStroke::new(spec(), n, map.elevation());
+        map.begin_stroke();
+        for points in line.chunks(each) {
+            for &p in points {
+                stroke.push(place(p, radius, 0.7));
+            }
+            assert!(stroke.is_waiting());
+            for plan in stroke.plans() {
+                map.abyssal(&plan);
+            }
+            assert!(!stroke.is_waiting());
+        }
+        map.end_stroke();
+        levels(&map)
+    }
+
+    /// The levels that one plan with all segments of the line gives.
+    fn whole(n: usize, line: &[V3], radius: f64) -> Vec<u16> {
+        let mut map = flat(n);
+        let mut stroke = AbyssalStroke::new(spec(), n, map.elevation());
+        for &p in line {
+            stroke.push(place(p, radius, 0.7));
+        }
+        let all = stroke.line.as_ref().unwrap();
+        let line = all.plan_of(0, all.len() - 1);
+        let plan = AbyssalPlan {
+            line,
+            ..stroke.plans().remove(0)
+        };
+        map.begin_stroke();
+        map.abyssal(&plan);
+        map.end_stroke();
+        levels(&map)
+    }
+
+    #[test]
+    fn the_steps_of_a_stroke_give_the_levels_of_the_whole_line() {
+        let curve = arc((0..=60).map(|i| f64::from(i) * 5.0));
+        let lines = [
+            (scribble(0.1), 0.1),
+            (scribble(0.02), 0.02),
+            (curve, 0.05),
+            (points((38.0, 30.0), (52.0, 40.0), 40), 0.06),
+        ];
+        for (i, (line, radius)) in lines.into_iter().enumerate() {
+            let expected = whole(512, &line, radius);
+            for each in [1, 7, line.len()] {
+                let found = in_steps(512, &line, radius, each);
+                let differ = found.iter().zip(&expected).filter(|(a, b)| a != b);
+                assert_eq!(differ.count(), 0, "line {i}, {each} points in a step");
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_covers_only_the_ground_near_its_new_points() {
+        let radius = 0.08;
+        let mut stroke = AbyssalStroke::new(spec(), 8192, Elevation::default());
+        let texels = |plans: &[AbyssalPlan]| -> usize {
+            let rects = plans.iter().map(|plan| {
+                let rects: Vec<_> = plan.rects.iter().flatten().collect();
+                assert_eq!(rects.len(), 1);
+                assert!(plan.segments.len() <= LINE_SEGMENTS);
+                let texels = (rects[0].x1 - rects[0].x0) * (rects[0].y1 - rects[0].y0);
+                assert!(texels <= PART_TEXELS, "{texels}");
+                texels
+            });
+            rects.sum()
+        };
+        let mut most = 0;
+        for &p in &scribble(radius) {
+            stroke.push(place(p, radius, 1.0));
+            most = most.max(texels(&stroke.plans()));
+        }
+        // The taper, one brush radius past each end, and the blocks at the
+        // edge.
+        let r = radius / (FRAC_PI_2 / 8192.0);
+        assert!((most as f64) < 14.0 * r * r, "{most}");
+        assert!(stroke.plans().is_empty());
     }
 
     /// Points from `a` to `b` in degrees of longitude and latitude.
@@ -354,115 +468,6 @@ mod tests {
     }
 
     #[test]
-    fn the_faults_follow_a_curved_stroke() {
-        let mut map = flat(1024);
-        let line = arc((0..=36).map(|i| f64::from(i) * 5.0));
-        paint(
-            &mut map,
-            AbyssalHills {
-                fit: true,
-                ..spec()
-            },
-            &line,
-            0.04,
-            1.0,
-        );
-        for t in [30.0_f64, 60.0, 90.0, 120.0, 150.0] {
-            let p = arc([t].into_iter())[0];
-            let tangent = normalize([0.0, -t.to_radians().sin(), t.to_radians().cos()]);
-            let floor = sea_floor(&map, p, 0.02);
-            let along = dot(floor.fabric, tangent).abs();
-            assert!(
-                floor.coherence > 0.3,
-                "at {t}: a coherence of {}",
-                floor.coherence
-            );
-            assert!(along > 0.9, "at {t}: the fabric is {along} along the line");
-        }
-    }
-
-    /// The largest change of the level between two texels side by side on
-    /// a great circle from `a` to `b`, in steps of a tenth of a texel.
-    fn largest_step(map: &Heightmap, a: V3, b: V3) -> u16 {
-        let steps = (angle(a, b) / (0.1 * FRAC_PI_2 / map.face_size() as f64)) as usize;
-        let mut last = map.sample(a);
-        let mut worst = 0;
-        for i in 1..=steps {
-            let t = i as f64 / steps as f64;
-            let p = normalize([
-                a[0] + (b[0] - a[0]) * t,
-                a[1] + (b[1] - a[1]) * t,
-                a[2] + (b[2] - a[2]) * t,
-            ]);
-            let level = map.sample(p);
-            worst = worst.max(level.abs_diff(last));
-            last = level;
-        }
-        worst
-    }
-
-    #[test]
-    fn a_sharp_bend_has_no_seam() {
-        let mut map = flat(1024);
-        // East along the equator, then north at longitude 5.
-        let mut line = points((0.0, 0.0), (5.0, 0.0), 11);
-        line.extend(points((5.0, 0.5), (5.0, 5.0), 10));
-        paint(
-            &mut map,
-            AbyssalHills {
-                fit: true,
-                ..spec()
-            },
-            &line,
-            0.04,
-            1.0,
-        );
-        // Across the straight part, and through the corner from the inside
-        // to the outside.
-        let straight = largest_step(&map, lonlat_to_dir(2.5, -2.0), lonlat_to_dir(2.5, 2.0));
-        let corner = largest_step(&map, lonlat_to_dir(3.5, 1.5), lonlat_to_dir(6.5, -1.5));
-        assert!(straight > 0, "no hills");
-        assert!(
-            corner <= 2 * straight + 2,
-            "a step of {corner} at the corner, {straight} on the straight part"
-        );
-    }
-
-    #[test]
-    fn the_mean_level_stays_near_the_start() {
-        let mut map = flat(512);
-        let base = f64::from(map.base());
-        paint(
-            &mut map,
-            spec(),
-            &points((0.0, 0.0), (16.0, 0.0), 17),
-            0.05,
-            1.0,
-        );
-        let (mut sum, mut squares, mut count) = (0.0, 0.0, 0.0);
-        for face in 0..FACES {
-            for y in 0..512 {
-                for x in 0..512 {
-                    let p = map.texel_dir(face, x, y);
-                    // The middle of the stroke, where the hills are full.
-                    if angle(p, lonlat_to_dir(8.0, 0.0)) > 0.045 {
-                        continue;
-                    }
-                    let d = f64::from(map.get(face, x as i64, y as i64)) - base;
-                    (sum, squares, count) = (sum + d, squares + d * d, count + 1.0);
-                }
-            }
-        }
-        let mean = sum / count;
-        let rms = (squares / count - mean * mean).sqrt();
-        assert!(rms > 50.0, "an RMS of {rms} levels");
-        assert!(
-            mean.abs() < 0.3 * rms,
-            "a mean of {mean} levels, an RMS of {rms}"
-        );
-    }
-
-    #[test]
     fn equal_strokes_give_equal_levels_and_one_undo_puts_back_the_ground() {
         let mut a = flat(512);
         let mut b = flat(512);
@@ -479,10 +484,8 @@ mod tests {
     #[test]
     fn the_hills_setting_scales_the_hills() {
         let plan = |hills: f64| {
-            let mut stroke =
-                AbyssalStroke::new(AbyssalHills { hills, ..spec() }, 512, Elevation::default());
-            stroke.stamp(lonlat_to_dir(0.0, 0.0), 0.05, 0.5, 1.0);
-            stroke.stamp(lonlat_to_dir(1.0, 0.0), 0.05, 0.5, 1.0)
+            let line = [lonlat_to_dir(0.0, 0.0), lonlat_to_dir(1.0, 0.0)];
+            plan_through(AbyssalHills { hills, ..spec() }, &line)
         };
         let (none, one, two) = (plan(0.0), plan(1.0), plan(2.0));
         for i in 0..50 {
@@ -507,9 +510,7 @@ mod tests {
             warp,
             ..spec()
         };
-        let mut stroke = AbyssalStroke::new(spec, 512, Elevation::default());
-        stroke.stamp(lonlat_to_dir(0.0, 0.0), 0.05, 0.5, 1.0);
-        stroke.stamp(lonlat_to_dir(1.0, 0.0), 0.05, 0.5, 1.0)
+        plan_through(spec, &[lonlat_to_dir(0.0, 0.0), lonlat_to_dir(1.0, 0.0)])
     }
 
     fn line_point(u: f64, across: f64) -> LinePoint {

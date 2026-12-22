@@ -1,3 +1,34 @@
+// Whether a texel has the level of its place from an earlier pass of the
+// stroke. That is so when its segment is before the tail of the plan, and
+// the joint was not nearer before the new points changed its end. The pass
+// has the start of the tail in `range_spacing` and the joint in
+// `range_piece`.
+fn abyssal_keeps(at: RidgePoint, p: vec3<f32>) -> bool {
+    if f32(at.segment) >= ridge.range_spacing {
+        return false;
+    }
+    if ridge.range_piece < 0.0 {
+        return true;
+    }
+    let s = ridge.segments[u32(ridge.range_piece)];
+    let side = dot(p, s.n);
+    if abs(side) >= ridge.sin_reach {
+        return true;
+    }
+    let a = normalize(cross(s.m0, s.n));
+    let b = normalize(cross(s.m1, s.n));
+    var nearest = abs(asin_small(side));
+    if dot(p, cross(s.n, a)) < 0.0 {
+        nearest = angle_to(p, a);
+    } else if dot(p, cross(s.n, b)) > 0.0 {
+        nearest = angle_to(p, b);
+    }
+    // The distance of a place on the joint is at least the square of
+    // `nearest` over the reach. The factor is room for the rounding.
+    let distance = sqrt(at.across * at.across + at.past2);
+    return nearest * nearest > 1.05 * RIDGE_REACH * ridge.radius * distance;
+}
+
 // The level of a texel after an abyssal hills pass, from its level `old`
 // from before the stroke. The steps are those of `AbyssalPlan::level`. The
 // hardness is in `range_height`.

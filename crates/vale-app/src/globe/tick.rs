@@ -57,7 +57,7 @@ impl Globe {
         self.basin();
         self.island_chain();
         self.island_area();
-        self.send_stamps(now);
+        self.send_stamps(now, in_flight);
         if let Some(active) = &mut self.stroke
             && active.ended
             && active.held.is_none()

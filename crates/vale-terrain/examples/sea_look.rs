@@ -19,7 +19,7 @@
 //! mode with its back-arc basin on, next to the Mariana Trough.
 //!
 //! With the feature `gpu` and the variable `SEA_LOOK_GPU` set, the modes
-//! `ridge`, `seamounts`, and `plateau` paint with the GPU shader in place of
+//! `ridge`, `seamounts`, `abyssal`, and `plateau` paint with the GPU shader in place of
 //! the CPU steps:
 //!
 //! ```sh
@@ -108,7 +108,7 @@
 //! Spacing.
 //!
 //! The variable `SEA_LOOK_RADIUS` sets the brush radius of the modes
-//! `seamounts` and `plateau` in kilometers, 150 km if it is not set. Their
+//! `seamounts`, `abyssal`, and `plateau` in kilometers, 150 km if it is not set. Their
 //! strokes grow with the radius. The variable `SEA_LOOK_AT` sets the center
 //! of the picture in kilometers east and north and its cell in meters, for
 //! example `0,0,6000`. The variables `SEA_LOOK_DENSITY`, `SEA_LOOK_HEIGHT`,
@@ -1419,13 +1419,19 @@ impl Strokes {
             seed: self.seed,
             limits: Limits::default(),
         };
-        let r = BRUSH_KM / KM;
+        let (r, k) = stamp_radius();
         let mut stroke = AbyssalStroke::new(spec, FACE, elev());
-        let plans: Vec<_> = path(&passes(400.0, 160.0), r * STAMP_SPACING)
+        let plans: Vec<_> = path(&passes(400.0 * k, 160.0 * k), r * STAMP_SPACING)
             .into_iter()
-            .map(|c| stroke.stamp(c, r, HARDNESS, FLOW))
-            .filter(|p| !p.is_empty())
+            .flat_map(|c| {
+                stroke.push(pen_place(c, r));
+                stroke.plans()
+            })
             .collect();
+        #[cfg(feature = "gpu")]
+        if std::env::var_os("SEA_LOOK_GPU").is_some() {
+            return flat_on_gpu(map, &plans, |p| p.rects, |m, q, e, p| m.abyssal(q, e, p));
+        }
         map.begin_stroke();
         for plan in &plans {
             map.abyssal(plan);
@@ -1609,10 +1615,10 @@ impl Strokes {
         let mut stroke = AbyssalStroke::new(hills, FACE, elev());
         map.begin_stroke();
         for &c in &centers {
-            let plan = stroke.stamp(c, r, HARDNESS, FLOW);
-            if !plan.is_empty() {
-                map.abyssal(&plan);
-            }
+            stroke.push(pen_place(c, r));
+        }
+        for plan in stroke.plans() {
+            map.abyssal(&plan);
         }
         map.end_stroke();
         let spec = Seamounts {
