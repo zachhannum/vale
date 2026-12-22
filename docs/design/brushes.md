@@ -175,7 +175,7 @@ Each step of the erosion carries the sediment down the rivers. Where the load of
 - Uplift. With it off, the basin only cuts valleys into the old ground.
 - Erosion sets the gullies of the finer levels, and it is the setting of Uplift.
 - Age goes from young land with sharp crests to old land with round slopes and flat valley floors.
-- Lakes adds lakes behind dams on the streams.
+- Lakes adds lakes behind dams on the streams. A dam stands only in a valley, and it is not above the two sides of the valley.
 - Deposition sets the part of the excess sediment that a cell keeps. At 0 percent, the basin only erodes.
 - Branching works as for Erode. At 0 percent, the basin is the same as with no noise.
 - Seed.

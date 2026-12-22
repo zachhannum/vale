@@ -203,6 +203,10 @@ const LAKE_GAP: f64 = 0.3;
 const LAKE_SPACING: f64 = 1.0;
 const LAKE_DEPTH: f64 = 0.2;
 
+/// A dam needs ground on both sides of its stream that rises by this part of
+/// the height of the dam or more.
+const LAKE_WALL: f64 = 0.3;
+
 /// A lake stands on a stream with this part of the water of a tributary or
 /// more.
 const LAKE_WATER: f64 = 0.25;
@@ -2390,7 +2394,8 @@ impl Level {
     /// Puts up to `count` lakes on the streams with `min_water` water or
     /// more. A lake stands behind a dam across its stream. The dam raises the
     /// ground near a place on the stream to a level above the stream, so the
-    /// valley above the dam holds water.
+    /// valley above the dam holds water. The dam is not above the ground on
+    /// the two sides of the stream, and a place with low sides gets no dam.
     fn lakes(&mut self, routing: &Routing, count: usize, density: f64, min_water: f64, seed: u32) {
         if count == 0 {
             return;
@@ -2408,22 +2413,42 @@ impl Level {
             .filter(|&i| self.distance[i] > LAKE_GAP * density && self.edge[i] > LAKE_GAP * density)
             .collect();
         places.sort_by(|&a, &b| random(a, 1).total_cmp(&random(b, 1)));
-        let mut dams: Vec<usize> = Vec::new();
+        let reach = (dam / cell).ceil() as i64 + 1;
+        // The highest ground on both sides of a place: for each line through
+        // it, the lower of the highest cells of the two sides within the dam.
+        let walls = |i: usize| {
+            let (x, y) = ((i % side) as i64, (i / side) as i64);
+            let highest = |dx: i64, dy: i64| {
+                (1..reach)
+                    .map(|k| (x + k * dx, y + k * dy))
+                    .take_while(|&(u, v)| u.min(v) >= 0 && u.max(v) < side as i64)
+                    .map(|(u, v)| v as usize * side + u as usize)
+                    .take_while(|&j| self.inside[j] && angle(dir(i), dir(j)) < dam)
+                    .fold(f64::MIN, |m, j| m.max(self.levels[j]))
+            };
+            [(1, 0), (0, 1), (1, 1), (1, -1)]
+                .map(|(dx, dy)| highest(dx, dy).min(highest(-dx, -dy)))
+                .into_iter()
+                .fold(f64::MIN, f64::max)
+        };
+        let mut dams: Vec<(usize, f64)> = Vec::new();
         for &i in &places {
             if dams.len() == count {
                 break;
             }
             if dams
                 .iter()
-                .any(|&j| angle(dir(i), dir(j)) < LAKE_SPACING * density)
+                .any(|&(j, _)| angle(dir(i), dir(j)) < LAKE_SPACING * density)
             {
                 continue;
             }
-            dams.push(i);
+            let height = LAKE_DEPTH * self.relief[i] * (0.5 + random(i, 2));
+            let wall = walls(i) - self.levels[i];
+            if wall >= LAKE_WALL * height {
+                dams.push((i, self.levels[i] + height.min(wall)));
+            }
         }
-        let reach = (dam / cell).ceil() as i64 + 1;
-        for &d in &dams {
-            let crest = self.levels[d] + LAKE_DEPTH * self.relief[d] * (0.5 + random(d, 2));
+        for &(d, crest) in &dams {
             let (x, y) = ((d % side) as i64, (d / side) as i64);
             for v in (y - reach).max(0)..=(y + reach).min(side as i64 - 1) {
                 for u in (x - reach).max(0)..=(x + reach).min(side as i64 - 1) {
@@ -3242,6 +3267,64 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_with_no_valley_gets_no_dam() {
+        // A plain that falls gently to the east.
+        let side = 64;
+        let make = |valley: bool| {
+            let window = Window {
+                face: 0,
+                x0: 0,
+                y0: 0,
+                cell: 1,
+                cells: side,
+                face_size: 4096,
+            };
+            let count = side * side;
+            let levels: Vec<f64> = (0..count)
+                .map(|i| {
+                    let (x, y) = (i % side, i / side);
+                    let sides = if valley { 100.0 } else { 0.0 };
+                    1000.0 - x as f64 + sides * y.abs_diff(32) as f64
+                })
+                .collect();
+            Level {
+                window,
+                inside: vec![true; count],
+                chains: Vec::new(),
+                ends: Vec::new(),
+                outlets: (0..side).map(|y| y * side + side - 1).collect(),
+                near: vec![0; count],
+                distance: vec![PI; count],
+                along: vec![0.0; count],
+                edge: vec![1.0; count],
+                side_edge: vec![1.0; count],
+                rain: vec![1.0; count],
+                old: levels.clone(),
+                levels,
+                relief: vec![1000.0; count],
+                gully: 0.0,
+                lifts: Vec::new(),
+                frozen: Vec::new(),
+                bed: vec![0.0; count],
+                sea: 0.0,
+                seed: 7,
+                branching: 0.0,
+                noise: Vec::new(),
+                first: None,
+            }
+        };
+        let dams = |valley: bool| {
+            let mut level = make(valley);
+            let before = level.levels.clone();
+            let routing = level.route_with(20.0);
+            level.lakes(&routing, 4, 20.0 * FRAC_PI_2 / 4096.0, 20.0, 7);
+            level.levels != before
+        };
+        assert!(dams(true));
+        assert!(!dams(false));
+    }
+
+    #[test]
     fn each_cell_next_to_the_sea_is_an_outlet() {
         // Land rises from a straight coast. The cells next to the sea are not
         // inside, so the outlets are the inside cells next to them.
@@ -3747,7 +3830,7 @@ mod tests {
             0xe842_b487_0d3a_4046,
             0x03f4_9684_cf15_3ab0,
             0x1dfe_22fb_5f79_5312,
-            0xbd05_d2b2_d874_437c,
+            0x2d12_1a95_ab17_09bc,
         ];
         assert_eq!(hashes, want);
     }
