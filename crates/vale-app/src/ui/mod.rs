@@ -903,6 +903,8 @@ pub struct AppState {
     /// True: Reduce Motion is on in the system, and the chrome does not
     /// move on springs.
     pub reduce_motion: bool,
+    /// The device is a phone, so one finger paints at first.
+    pub phone: bool,
     /// The text size setting of the system.
     pub text_size: crate::text_size::TextSize,
     /// The threads that make the regions of the raster masks.
@@ -1120,6 +1122,7 @@ impl AppState {
             actions: Vec::new(),
             headless: false,
             reduce_motion: false,
+            phone: crate::projects::phone(),
             text_size: crate::text_size::TextSize::Large,
             file_buttons: true,
             wait_steps: true,
@@ -4288,13 +4291,14 @@ impl AppState {
         Some(built)
     }
 
-    /// True if the tool of the open workspace is the Measure tool.
     /// One finger paints and draws: the setting "Paint with finger", or
     /// else the default of the device.
     pub fn finger_paints(&self) -> bool {
-        self.tools.finger_paints.unwrap_or(self.globe.nav.no_pen)
+        let default = self.phone || self.globe.nav.no_pen;
+        self.tools.finger_paints.unwrap_or(default)
     }
 
+    /// True if the tool of the open workspace is the Measure tool.
     pub fn measuring(&self) -> bool {
         match self.workspace {
             Workspace::Globe => self.globe.measuring(),

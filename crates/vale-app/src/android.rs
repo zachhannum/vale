@@ -27,6 +27,15 @@ pub fn set_context(ctx: egui::Context) {
     let _ = CONTEXT.set(ctx);
 }
 
+/// The least width of the short side of a tablet, in dp.
+const TABLET: i32 = 600;
+
+/// True: the screen of the device is smaller than the screen of a tablet.
+pub fn phone() -> bool {
+    let width = |app: &AndroidApp| app.config().smallest_screen_width_dp();
+    APP.get().and_then(width).is_some_and(|dp| dp < TABLET)
+}
+
 /// Asks for a frame.
 fn redraw() {
     if let Some(ctx) = CONTEXT.get() {

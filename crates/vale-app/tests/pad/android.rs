@@ -3,6 +3,15 @@
 use crate::*;
 use winit::android_input::{TextBuffer, TextEdit};
 
+/// The size of an Android phone and its safe area (top, right, bottom,
+/// left), in dp: portrait and landscape with gesture navigation, and
+/// landscape with the three buttons at the right.
+const ANDROID_PHONES: [((f32, f32), [f32; 4]); 3] = [
+    ((412.0, 915.0), [50.0, 0.0, 24.0, 0.0]),
+    ((915.0, 412.0), [28.0, 0.0, 24.0, 50.0]),
+    ((915.0, 412.0), [28.0, 48.0, 0.0, 50.0]),
+];
+
 /// An Android tablet: the device can have a pen, and no pen queue tells a
 /// pen from a finger.
 fn tablet() -> Pad {
@@ -199,4 +208,67 @@ fn the_keyboard_does_not_cover_the_focused_field_of_the_raster_form() {
     h.run_steps(2);
     assert_eq!(h.output().platform_output.ime, None);
     vale_app::keyboard::set_cover(None);
+}
+
+#[test]
+fn a_finger_draws_on_an_android_phone_and_a_stylus_is_still_a_pen() {
+    let mut h = safe_pad((412.0, 915.0), ANDROID_PHONES[0].1);
+    assert!(!h.state().finger_paints());
+    h.state_mut().phone = true;
+    let lines = h.state_mut().doc.add_layer(GeometryKind::Line);
+    h.state_mut().select(Some(LayerRef::Vector(lines)));
+    h.state_mut().globe.tool = Tool::Line;
+    h.run_steps(2);
+    assert!(h.state().finger_paints());
+    let view = h.state().globe.view;
+    let c = h.state().globe.rect.center();
+    for (count, force) in [(1, None), (2, Some(0.5))] {
+        let y = 50.0 * count as f32;
+        drag(&mut h, c + vec2(-60.0, y), c + vec2(60.0, y), force);
+        h.run_steps(5);
+        assert_eq!(line_features(&h, lines).len(), count, "force: {force:?}");
+    }
+    assert!(h.state().globe.nav.is_pen(1, Some(0.5)));
+    assert_eq!(h.state().globe.view, view);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_screenshots_of_an_android_phone_keep_the_controls_in_the_safe_area() {
+    let _gpu = one_gpu_test();
+    std::fs::create_dir_all("../../target/app").unwrap();
+    for (name, ((width, height), [top, right, bottom, left])) in
+        ["portrait", "landscape", "three-buttons"]
+            .into_iter()
+            .zip(ANDROID_PHONES)
+    {
+        let mut state = state();
+        state.globe.set_face_size(64);
+        state.add_height();
+        let insets = egui::epaint::MarginF32 {
+            left,
+            right,
+            top,
+            bottom,
+        };
+        let safe = Some(egui::SafeAreaInsets(insets));
+        let size = (width as f64, height as f64);
+        let (image, state) = headless::ui_png_safe(state, size, 1.0, safe, |_| Ok(())).unwrap();
+        image
+            .save(format!(
+                "../../target/app/test-pad-android-phone-{name}.png"
+            ))
+            .unwrap();
+        let controls = &state.pad.controls;
+        assert!(controls.len() >= 7, "{name}: {} controls", controls.len());
+        let safe = Rect::from_min_max(pos2(left, top), pos2(width - right, height - bottom));
+        for c in controls {
+            assert!(
+                safe.contains_rect(c.rect),
+                "{name}: {} is {:?}",
+                c.name,
+                c.rect
+            );
+        }
+    }
 }
