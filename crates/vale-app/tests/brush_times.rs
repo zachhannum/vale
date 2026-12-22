@@ -345,3 +345,32 @@ fn manual_times_of_plateau_strokes() {
         }
     }
 }
+
+/// Prints the times of a short stroke and of a scribble of 12 seconds of the
+/// Abyssal hills mode at 500 km and at 150 km.
+#[test]
+#[ignore = "manual"]
+fn manual_times_of_abyssal_strokes() {
+    let mut h = harness();
+    run_until(&mut h, |s| !s.globe.rivers_pending());
+    h.state_mut().globe.brush.mode = Mode::AbyssalHills;
+    h.run_steps(2);
+    for km in [500.0, 150.0] {
+        let radius = km / h.state().globe.world_km;
+        for (name, seconds) in [("short stroke", 2.0), ("scribble", 12.0)] {
+            let painting = if name == "scribble" {
+                paint(&mut h, radius, seconds, |t| scribble(t, radius))
+            } else {
+                paint(&mut h, radius, seconds, |t| equator(t, 20.0))
+            };
+            let finish = run_until(&mut h, |s| !s.globe.busy());
+            eprintln!(
+                "ABYSSAL {km:.0} km, {name}\n  paint {}\n  after pen up {}",
+                painting.text(),
+                finish.text()
+            );
+            assert!(h.state_mut().globe.undo());
+            run_until(&mut h, |s| !s.globe.busy() && !s.globe.rivers_pending());
+        }
+    }
+}
