@@ -7,6 +7,8 @@
 //! nothing, and a step adds no new volcanoes where the field has none.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use crate::cube::{FACES, face_dir, unwarp};
@@ -35,6 +37,9 @@ pub const MOAT_SIDE: usize = 192;
 pub const MOAT_HEADER: usize = 8;
 /// The nodes of a tile of the moat grid along one side.
 const MOAT_TILE: i64 = 32;
+/// The rows of nodes of a tile of the moat grid that one thread adds to at
+/// a time.
+const MOAT_BAND: usize = 2;
 /// A tile of the moat grid: its face and its place on the face, in tiles.
 type TileKey = (usize, i64, i64);
 
@@ -278,6 +283,8 @@ pub struct SeamountStroke {
     keys: HashMap<u64, usize>,
     /// The moat grid. The first step sets its stride.
     moat: Option<MoatGrid>,
+    /// The number of threads of a step.
+    threads: usize,
 }
 
 // The places in `Volcano`.
@@ -1084,14 +1091,15 @@ impl MoatGrid {
     }
 
     /// Adds the part of the moat of each change to each node that it
-    /// reaches, in threads.
-    fn add(&mut self, changes: &[MoatChange]) {
+    /// reaches, on at most `threads` threads. Each node adds the changes in
+    /// their order.
+    fn add(&mut self, changes: &[MoatChange], threads: usize) {
         let (last, s, n) = (self.last(), self.stride, self.n);
         // The nodes of each tile that each change reaches.
-        let mut jobs: HashMap<TileKey, Vec<(usize, [i64; 4])>> = HashMap::new();
-        for (k, c) in changes.iter().enumerate() {
+        let reached = par_map(threads, changes, |c| {
+            let mut reached = Vec::new();
             if c.part == 0.0 {
-                continue;
+                return reached;
             }
             for face in 0..FACES {
                 let Some(rect) = brush_rect(n, face, c.center, c.reach) else {
@@ -1126,9 +1134,16 @@ impl MoatGrid {
                             i1.min(tx * MOAT_TILE + MOAT_TILE - 1),
                             j1.min(ty * MOAT_TILE + MOAT_TILE - 1),
                         ];
-                        jobs.entry((face, tx, ty)).or_default().push((k, range));
+                        reached.push(((face, tx, ty), range));
                     }
                 }
+            }
+            reached
+        });
+        let mut jobs: HashMap<TileKey, Vec<(usize, [i64; 4])>> = HashMap::new();
+        for (k, reached) in reached.into_iter().enumerate() {
+            for (key, range) in reached {
+                jobs.entry(key).or_default().push((k, range));
             }
         }
         let mut work: Vec<_> = jobs
@@ -1138,28 +1153,35 @@ impl MoatGrid {
                 (key, tile, job)
             })
             .collect();
-        let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
-        let chunk = work.len().div_ceil(threads).max(1);
+        // Each band of rows of a tile is one task, so that the tiles that
+        // many changes reach share the threads.
+        let side = MOAT_TILE as usize;
+        let mut bands = Vec::new();
+        for ((_, tx, ty), tile, job) in &mut work {
+            let rows = tile.values.chunks_mut(MOAT_BAND * side);
+            for (b, (values, dirs)) in rows.zip(tile.dirs.chunks(MOAT_BAND * side)).enumerate() {
+                let first = *ty * MOAT_TILE + (b * MOAT_BAND) as i64;
+                bands.push(Mutex::new((*tx, first, &*job, values, dirs)));
+            }
+        }
         let grid = &*self;
-        std::thread::scope(|scope| {
-            for part in work.chunks_mut(chunk) {
-                scope.spawn(move || {
-                    for ((_, tx, ty), tile, job) in part.iter_mut() {
-                        for &(k, [i0, j0, i1, j1]) in job.iter() {
-                            let c = &changes[k];
-                            for j in j0..=j1 {
-                                let row = (j - *ty * MOAT_TILE) * MOAT_TILE;
-                                for i in i0..=i1 {
-                                    let at = (row + i - *tx * MOAT_TILE) as usize;
-                                    let moat = grid.moat(c, tile.dirs[at]);
-                                    tile.values[at] += c.part * moat;
-                                }
-                            }
-                        }
+        par_map(threads, &bands, |band| {
+            let mut band = band.lock().expect("one thread has each band");
+            let (tx, first, job, values, dirs) = &mut *band;
+            let end = *first + MOAT_BAND as i64 - 1;
+            for &(k, [i0, j0, i1, j1]) in job.iter() {
+                let c = &changes[k];
+                for j in j0.max(*first)..=j1.min(end) {
+                    let row = (j - *first) * MOAT_TILE;
+                    for i in i0..=i1 {
+                        let at = (row + i - *tx * MOAT_TILE) as usize;
+                        let moat = grid.moat(c, dirs[at]);
+                        values[at] += c.part * moat;
                     }
-                });
+                }
             }
         });
+        drop(bands);
         for (key, tile, _) in work {
             self.tiles.insert(key, tile);
         }
@@ -1238,6 +1260,7 @@ impl SeamountStroke {
             volcanoes: Vec::new(),
             keys: HashMap::new(),
             moat: None,
+            threads: std::thread::available_parallelism().map_or(1, |t| t.get()),
         }
     }
 
@@ -1283,6 +1306,7 @@ impl SeamountStroke {
             .get_or_insert_with(|| sea_floor(map, first.center, 3.0 * first_radius));
         let levels_per_m = 1.0 / map.elevation().meters_per_level();
         let spec = self.spec;
+        let threads = self.threads;
         let moat = self
             .moat
             .get_or_insert_with(|| MoatGrid::new(n, moat_stride(&spec, n, first_radius)));
@@ -1290,19 +1314,29 @@ impl SeamountStroke {
         // The growth of each volcano that the step touches, from before it.
         let mut before: HashMap<usize, f64> = HashMap::new();
         let mut touched = Vec::new();
-        for place in places {
+        // The points of the field under each place, with their weights.
+        let points = par_map(threads, places, |place| {
             let flow = place.flow.clamp(0.0, 1.0);
             if rate * flow <= 0.0 {
-                continue;
+                return Vec::new();
             }
             let radius = place.radius.max(2.0 * step);
             let hardness = place.hardness.clamp(0.0, 0.999);
-            for (key, p, height_m) in field(&self.spec, n, place.center, radius) {
+            let points = field(&spec, n, place.center, radius).into_iter();
+            let weighted = points.filter_map(|(key, p, height_m)| {
                 let f = falloff(angle(p, place.center) / radius, hardness);
                 let w = 1.0 - (-rate * flow * f).exp();
                 if w <= 0.0 {
-                    continue;
+                    None
+                } else {
+                    Some((key, p, height_m, w))
                 }
+            });
+            weighted.collect::<Vec<_>>()
+        });
+        for (place, points) in places.iter().zip(points) {
+            let radius = place.radius.max(2.0 * step);
+            for (key, p, height_m, w) in points {
                 let index = match self.keys.get(&key) {
                     Some(&index) => index,
                     None => {
@@ -1357,7 +1391,7 @@ impl SeamountStroke {
         if changed.is_empty() {
             return Vec::new();
         }
-        moat.add(&moats);
+        moat.add(&moats, threads);
         // The texels that a changed volcano reaches, on each face.
         let mut rects: [Option<TexelRect>; FACES] = [None; FACES];
         for &i in &changed {
@@ -1477,6 +1511,37 @@ impl SeamountStroke {
             }
         }
     }
+}
+
+/// `f` of each item, in the order of the items, on at most `threads`
+/// threads.
+fn par_map<T: Sync, R: Send>(threads: usize, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = threads.min(items.len());
+    if threads < 2 {
+        return items.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut mine = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(i) else {
+                return mine;
+            };
+            mine.push((i, f(item)));
+        }
+    };
+    let done: Vec<Vec<(usize, R)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        (handles.into_iter())
+            .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    let mut out: Vec<Option<R>> = items.iter().map(|_| None).collect();
+    for (i, r) in done.into_iter().flatten() {
+        out[i] = Some(r);
+    }
+    out.into_iter().flatten().collect()
 }
 
 /// The fabric of the sea floor in a window with a radius in radians around
