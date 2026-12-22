@@ -313,6 +313,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     });
     dialogs(ui, state);
     world_form::window(ui.ctx(), state, ui.ctx().content_rect().top() + PLAIN_TOP);
+    super::settings_page::window(ui.ctx(), state, ui.ctx().content_rect().top() + PLAIN_TOP);
 }
 
 /// One project: the picture, the name, the date, and the buttons.

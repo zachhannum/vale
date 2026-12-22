@@ -322,9 +322,9 @@ pub fn default_locations() -> Locations {
     locations
 }
 
-/// The folder of the recent list and of the last choice. On iPad, the
-/// Files app does not show this folder.
-fn default_state_dir() -> Option<PathBuf> {
+/// The folder of the recent list, of the last choice, and of the settings.
+/// On iPad, the Files app does not show this folder.
+pub fn default_state_dir() -> Option<PathBuf> {
     if cfg!(target_os = "android") {
         ANDROID_DIR.get().cloned()
     } else if cfg!(target_os = "ios") {

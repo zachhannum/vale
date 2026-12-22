@@ -205,6 +205,10 @@ pub struct Args {
     /// Open the form of a new world or of the world of the project.
     #[arg(long, value_enum, value_name = "FORM")]
     pub world_form: Option<FormMode>,
+    /// Open the Settings page. With --platform win, it has the choice of the
+    /// graphics backend.
+    #[arg(long)]
+    pub settings: bool,
     /// GeoJSON files to open in place of the sample world.
     #[arg(value_name = "FILES")]
     pub files: Vec<PathBuf>,

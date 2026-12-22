@@ -9,7 +9,7 @@ use super::{Platform, Theme, docks};
 use crate::globe::Tool as GlobeTool;
 use crate::ui::atlas::{self, AtlasTool, ItemKind};
 use crate::ui::world_form::{self, WorldForm};
-use crate::ui::{Action, AppState, Workspace, export_form, pad, panels};
+use crate::ui::{Action, AppState, Screen, Workspace, export_form, pad, panels, settings_page};
 
 /// The name of the command that opens the list of the worlds.
 pub const OPEN_WORLD: &str = "Open world…";
@@ -277,6 +277,8 @@ pub enum Command {
     Panel(docks::PanelId),
     /// Puts each panel back at its default place.
     ResetPanels,
+    /// Opens the Settings page.
+    Settings,
 }
 
 /// An entry of a menu.
@@ -341,6 +343,8 @@ impl Menu {
                 c(C::Delete),
                 c(C::Clear),
                 c(C::ClosePath),
+                Item::Divider,
+                c(C::Settings),
             ],
             Menu::View => vec![
                 c(C::Workspace(Workspace::Globe)),
@@ -399,6 +403,7 @@ pub fn all() -> Vec<Command> {
         Command::Theme(Theme::Fog),
         Command::BrushPanel,
         Command::Toolbox,
+        Command::Settings,
     ];
     commands.extend(docks::PanelId::ALL.map(Command::Panel));
     commands.push(Command::ResetPanels);
@@ -434,6 +439,7 @@ impl Command {
             Command::Toolbox => pad::TOOLBOX,
             Command::Panel(panel) => panel.name(),
             Command::ResetPanels => "Reset panels",
+            Command::Settings => settings_page::SETTINGS,
         }
     }
 
@@ -469,6 +475,7 @@ impl Command {
             Command::Theme(_) => return None,
             Command::Tool(tool) => Shortcut::plain(Key::from_name(tool_key(tool)?)?),
             Command::BrushPanel => Shortcut::plain(Key::B),
+            Command::Settings => s(Key::Comma),
             Command::Toolbox | Command::Panel(_) | Command::ResetPanels => return None,
         })
     }
@@ -486,6 +493,10 @@ impl Command {
 
     /// True if the command can act now.
     pub fn enabled(self, state: &AppState) -> bool {
+        // The start screen has no open world.
+        if state.screen == Screen::Browser {
+            return matches!(self, Command::NewWorld | Command::Settings);
+        }
         let world = state.workspace == Workspace::Globe;
         match self {
             Command::Save => state.session.is_some(),
@@ -572,6 +583,7 @@ impl Command {
             Command::Toolbox => docks::open(state, docks::PanelId::Toolbox),
             Command::Panel(p) => docks::toggle(state, p),
             Command::ResetPanels => docks::reset(state),
+            Command::Settings => state.settings_page = Some(Default::default()),
         }
         true
     }

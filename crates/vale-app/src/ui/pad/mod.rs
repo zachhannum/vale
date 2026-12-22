@@ -12,6 +12,7 @@ use super::block::{Block, Need};
 use super::export_form;
 use super::raster_form::{self, RasterForm};
 use super::select;
+use super::settings_page;
 use super::world_form::{self, WorldForm};
 use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panels};
 use crate::globe::brush::{
@@ -924,6 +925,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         worlds_menu(&ctx, state, &mut controls, &rects);
     }
     world_form::pad(&ctx, state, &mut controls, &rects);
+    settings_page::pad(&ctx, state, &mut controls, &rects);
     raster_form::pad(&ctx, state, &mut controls, &rects);
     crate::ui::export_form::pad(&ctx, state, &mut controls, &rects);
     crate::ui::raster_export_form::pad(&ctx, state, &mut controls, &rects);
@@ -5336,7 +5338,7 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     let width = geometry::WORLDS_WIDTH.min(rects.screen.width() - 2.0 * geometry::MARGIN);
     // The row of the start screen needs a folder of projects, and the Save
     // row needs a project file.
-    let rows = 2.0 + f32::from(state.projects.any()) + f32::from(state.session.is_some());
+    let rows = 3.0 + f32::from(state.projects.any()) + f32::from(state.session.is_some());
     // The Export row is last, after a divider. On a compact screen, it is in
     // the workspace menu.
     let export = rects.class != WidthClass::Compact;
@@ -5444,6 +5446,11 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
                 && widgets::text_row(ui, controls, panels::ALL_WORLDS, 0.0, false, true).clicked()
             {
                 state.actions.push(Action::ShowProjects);
+                open = false;
+            }
+            if widgets::text_row(ui, controls, settings_page::SETTINGS, 0.0, false, true).clicked()
+            {
+                state.settings_page = Some(Default::default());
                 open = false;
             }
             if export {
@@ -5602,6 +5609,9 @@ pub fn back(ctx: &egui::Context, state: &mut AppState) -> bool {
         return true;
     }
     if state.font_dialog.take().is_some() || state.browser.dialog.take().is_some() {
+        return true;
+    }
+    if state.settings_page.take().is_some() {
         return true;
     }
     if state.screen == super::Screen::Browser {

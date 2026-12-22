@@ -67,6 +67,7 @@ mod mac {
             Key::R => Code::KeyR,
             Key::Num1 => Code::Digit1,
             Key::Num2 => Code::Digit2,
+            Key::Comma => Code::Comma,
             _ => return None,
         })
     }
@@ -96,6 +97,15 @@ mod mac {
             items.push(Item::Command(Command::ResetPanels));
             return items;
         }
+        if menu == Menu::Edit {
+            // The app menu holds the settings.
+            let mut items = menu.items(Workspace::Globe);
+            items.retain(|item| *item != Item::Command(Command::Settings));
+            while items.last() == Some(&Item::Divider) {
+                items.pop();
+            }
+            return items;
+        }
         if menu != Menu::Tools {
             return menu.items(Workspace::Globe);
         }
@@ -112,8 +122,13 @@ mod mac {
     pub fn install(ctx: &egui::Context, state: &mut AppState) {
         let bar = Bar::new();
         let app = Submenu::new("Vale", true);
+        let settings = Command::Settings;
+        let accel = settings.key().and_then(accelerator);
+        let settings_item = MenuItem::new(settings.name(), true, accel);
         let _ = app.append_items(&[
             &PredefinedMenuItem::about(None, None),
+            &PredefinedMenuItem::separator(),
+            &settings_item,
             &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::hide(None),
             &PredefinedMenuItem::hide_others(None),
@@ -122,7 +137,7 @@ mod mac {
             &PredefinedMenuItem::quit(None),
         ]);
         let _ = bar.append(&app);
-        let mut entries = Vec::new();
+        let mut entries = vec![(settings, Entry::Plain(settings_item))];
         for menu in Menu::ALL {
             let sub = Submenu::new(menu.name(), true);
             // The menu bar has no list of the worlds. "Open world…" opens it.

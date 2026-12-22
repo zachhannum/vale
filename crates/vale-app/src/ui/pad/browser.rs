@@ -17,6 +17,7 @@ use crate::ui::browser::{
     VERSIONS_TEXT, VERSIONS_TITLE, dialog_text, info_line, open_entry, problem_title,
     version_buttons,
 };
+use crate::ui::settings_page;
 use crate::ui::world_form::{self, WorldForm};
 use crate::ui::{Action, AppState};
 
@@ -147,10 +148,12 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         top_view: false,
     });
     world_form::pad(&ctx, state, &mut controls, &rects);
+    settings_page::pad(&ctx, state, &mut controls, &rects);
     state.pad.controls = controls;
 }
 
-/// The title, the button of a new world, and the last message.
+/// The title, the buttons of the settings and of a new world, and the last
+/// message.
 fn header(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEADER), egui::Sense::hover());
@@ -163,8 +166,17 @@ fn header(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         theme::text_color(),
     );
     let right = pos2(rect.right(), rect.center().y);
-    if widgets::accent_button(ui, controls, right, world_form::NEW_WORLD).clicked() {
+    let new = widgets::accent_button(ui, controls, right, world_form::NEW_WORLD);
+    if new.clicked() {
         state.world_form = Some(WorldForm::new_world());
+    }
+    let at = Rect::from_center_size(
+        pos2(new.rect.left() - GAP - TOUCH / 2.0, right.y),
+        vec2(TOUCH, TOUCH),
+    );
+    let name = settings_page::SETTINGS;
+    if widgets::icon_button_at(ui, controls, at, name, Icon::Brush, false, true).clicked() {
+        state.settings_page = Some(Default::default());
     }
     if !state.status.is_empty() {
         let text = egui::RichText::new(&state.status).font(theme::body());

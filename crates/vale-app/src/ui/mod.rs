@@ -78,6 +78,7 @@ pub mod raster_form;
 pub use raster_export_form::RasterExportSpec;
 pub mod region;
 pub mod select;
+pub mod settings_page;
 pub mod style_editor;
 pub mod table;
 pub mod token_field;
@@ -818,6 +819,12 @@ pub struct AppState {
     pub share: Vec<PathBuf>,
     /// The open form of a new world or of the world of the project.
     pub world_form: Option<world_form::WorldForm>,
+    /// The settings of the app on this computer.
+    pub settings: crate::settings::Settings,
+    /// The open Settings page.
+    pub settings_page: Option<settings_page::SettingsPage>,
+    /// The GPU of the window.
+    pub gpu: crate::gpu_info::GpuInfo,
     /// The new feature whose values the inspector takes before its undo
     /// step ends.
     pub new_feature: Option<new_feature::NewFeature>,
@@ -1069,6 +1076,9 @@ impl AppState {
             share_exports: false,
             share: Vec::new(),
             world_form: None,
+            settings: Default::default(),
+            settings_page: None,
+            gpu: Default::default(),
             new_feature: None,
             feature_selection: Vec::new(),
             key: None,
@@ -5950,6 +5960,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         state.frames += 1;
         return;
     }
+    settings_page::keys(ui.ctx(), state);
     let browsing = state.screen == Screen::Browser;
     if (browsing || state.waiting.is_some()) && state.poll_downloads(Instant::now()) {
         ui.ctx().request_repaint_after(DOWNLOAD_POLL);
@@ -6034,6 +6045,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         }
     });
     world_form::window(
+        ui.ctx(),
+        state,
+        ui.ctx().content_rect().top() + browser::PLAIN_TOP,
+    );
+    settings_page::window(
         ui.ctx(),
         state,
         ui.ctx().content_rect().top() + browser::PLAIN_TOP,

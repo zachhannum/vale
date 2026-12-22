@@ -6,11 +6,13 @@ use std::rc::Rc;
 use eframe::egui;
 
 use crate::files::{ExportQueue, PickQueue};
+use crate::gpu_info::GpuInfo;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::projects::Location;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::session::EXTENSION;
 use crate::session::Session;
+use crate::settings::Settings;
 use crate::ui::{self, Action, AppState, desk};
 
 /// What a file from the file picker of the system is for.
@@ -113,6 +115,9 @@ impl eframe::App for ValeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let _span = tracing::info_span!("frame").entered();
         let state = &mut *self.state.borrow_mut();
+        if state.settings.frame(ui.ctx().cumulative_frame_nr()) {
+            ui.ctx().request_repaint();
+        }
         state.poll_system();
         #[cfg(target_os = "ios")]
         if let Some(reader) = &self.reserved {
@@ -425,15 +430,23 @@ pub fn run_window(
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size([size.0 as f32, size.1 as f32])
         .with_title("Vale");
+    let mut state = state;
+    state.settings = Settings::start(
+        crate::projects::default_state_dir(),
+        cfg!(target_os = "windows"),
+        eframe::egui_wgpu::wgpu::Backends::from_env().is_some(),
+    );
+    if state.settings.failed().is_some() {
+        state.settings_page = Some(Default::default());
+    }
     #[cfg_attr(not(target_os = "android"), expect(unused_mut))]
     let mut options = eframe::NativeOptions {
         viewport: desk::frame::setup_viewport(viewport, state.layout, state.desk.platform),
-        wgpu_options: crate::trace::wgpu_options(),
+        wgpu_options: crate::trace::wgpu_options(state.settings.started()),
         ..Default::default()
     };
     #[cfg(target_os = "android")]
     crate::android::configure(&mut options);
-    let mut state = state;
     state.session = session;
     state.wait_steps = false;
     let app = ValeApp {
@@ -472,6 +485,7 @@ pub fn run_window(
                 let state = &mut *app.state.borrow_mut();
                 if let Some(render_state) = &cc.wgpu_render_state {
                     state.globe.attach(render_state);
+                    state.gpu = GpuInfo::new(&render_state.adapter.get_info());
                     crate::trace::attach_gpu(render_state);
                     // A trace of the whole run started before the project.
                     if crate::trace::running_seconds().is_some() {
