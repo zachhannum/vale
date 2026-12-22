@@ -159,9 +159,19 @@ pub const FLOODPLAIN_WIDTH_KM: std::ops::RangeInclusive<f64> = FLOODPLAINS_KM.0.
 /// The hover text of the channel width setting.
 pub const CHANNEL_HELP: &str = "Width of a river that drains 1,000,000 km².";
 /// The part that the erosion setting of 1 adds to the rise of an uplift
-/// stamp. With it, an uplift stroke gives a range of about the height of a
+/// stamp. With it, the peaks of one uplift stroke have about the height of a
 /// raise stroke at each erosion setting.
-pub const UPLIFT_GAIN: f64 = 1.0;
+pub const UPLIFT_GAIN: f64 = 0.3;
+
+/// The largest change of the rate of an uplift from place to place, as a part
+/// of the rate. The places that rise faster become the massifs. It fades to 0
+/// below an erosion of `UPLIFT_FULL_EROSION`, because an uplift with no
+/// erosion is a raise.
+const UPLIFT_VARIATION: f64 = 1.0;
+const UPLIFT_FULL_EROSION: f64 = 0.5;
+
+/// The size of the massifs of an uplift, in brush radii.
+const UPLIFT_MASSIF: f64 = 0.7;
 /// The limits of the largest rise and drop of the coastline mode, in
 /// meters.
 pub const COAST_M: std::ops::RangeInclusive<f64> = 10.0..=2000.0;
@@ -1533,6 +1543,11 @@ pub fn set_world(
     if stamp.mode == Mode::Warp {
         stamp.strength = brush.warp_km * STAMP_SPACING / world_km;
     }
+    if stamp.mode == Mode::Uplift {
+        stamp.scale = UPLIFT_MASSIF * stamp.radius;
+        stamp.relief = UPLIFT_VARIATION * (brush.erosion / UPLIFT_FULL_EROSION).clamp(0.0, 1.0);
+        stamp.ridged = false;
+    }
 }
 
 /// The distance between the points of the river of a basin stroke, in
@@ -2784,6 +2799,29 @@ mod tests {
 
     fn plan(map: &Heightmap, radius: f64) -> StampPlan {
         plan_of(map, radius, Mode::Raise)
+    }
+
+    #[test]
+    fn the_erosion_sets_the_variation_of_an_uplift_stamp() {
+        let stamp = |erosion: f64| {
+            let brush = BrushSettings {
+                mode: Mode::Uplift,
+                erosion,
+                noise_ridged: true,
+                ..BrushSettings::default()
+            };
+            let mut out = Vec::new();
+            Stroke::default().add_sample(&brush, 256, sample(0.0, 0.1), |_| 7, &mut out);
+            set_world(&mut out[0], &brush, 256, 1000.0, 9);
+            out[0]
+        };
+        // With no erosion, the uplift is a raise.
+        assert_eq!(stamp(0.0).relief, 0.0);
+        assert!(stamp(0.25).relief > 0.0 && stamp(0.25).relief < stamp(0.5).relief);
+        assert_eq!(stamp(1.0).relief, stamp(0.5).relief);
+        let stamp = stamp(0.5);
+        assert_eq!(stamp.scale, UPLIFT_MASSIF * stamp.radius);
+        assert_eq!((stamp.seed, stamp.ridged), (9, false));
     }
 
     #[test]

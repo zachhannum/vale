@@ -86,10 +86,12 @@ Weather limits the slope angle. Where the slope between two texels is steeper th
 
 #### Uplift
 
-Uplift raises the land and erodes it in the same stroke. Each stamp raises the ground as Raise does, and a worker erodes the new ground with Erode steps. Then a Weather stamp limits the slopes. More strokes on the same range do not add their heights, because the erosion grows with the relief.
+Uplift raises the land and erodes it in the same stroke. Each stamp raises the ground as Raise does, and a worker erodes the new ground with Erode steps. Then a Weather stamp limits the slopes. The erosion grows with the relief, so more strokes on the same range add less and less height.
+
+The rate of the uplift changes from place to place, from a seeded noise with features of 0.7 brush radii. The places that rise faster become massifs, and the low places between them become passes and basins. The noise follows the place and the seed of the world. The worker has at least 64 cells in the brush radius, if the texels are small enough. Erode has 32.
 
 - Uplift takes the place of Strength and sets the rate of the uplift.
-- Erosion sets the rate of the erosion. At 0 percent, the result is that of Raise.
+- Erosion sets the rate of the erosion. At 0 percent, the result is that of Raise. Below 50 percent, the change of the uplift rate fades out.
 - Angle, Branching, Wind, and Rain shadow work as for Weather and Erode. Uplift has no Deposition, because the deposit buries the new land.
 
 A slower worker makes other sets of stamps, so two equal strokes can differ in small ways.

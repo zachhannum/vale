@@ -7,7 +7,7 @@ use vale_globe::gpu::Op;
 use vale_terrain::{ErodeBrush, Mode, RidgeLine, Stamp, TrenchLine, WindowHeights};
 
 use super::draw::union;
-use super::erode::{Ground, Lift, brush_window, erode_window, near_side};
+use super::erode::{Ground, Lift, brush_window, erode_window, near_side, uplift_window};
 use super::{
     Basining, BrushLine, ERODE_RATE, ERODE_SECONDS, ERODE_SYNC_SECONDS, Finish, Globe, HOLD_SETTLE,
     Held, HeldSpec, Ridging, Tool, UPLIFT_ERODE_RATE, UPLIFT_WEATHER_EVERY, restore,
@@ -132,13 +132,13 @@ impl Globe {
         let face_size = self.map.face_size();
         match uplift.window {
             None => {
-                let window = brush_window(first.center, first.radius, face_size);
+                let window = uplift_window(first.center, first.radius, face_size);
                 let heights = WindowHeights::new(&self.map, window);
                 self.eroder.begin(Ground::Alone(heights));
                 uplift.window = Some(window);
             }
             Some(window) if near_side(&window, last.center, last.radius) => {
-                let next = brush_window(last.center, last.radius, face_size);
+                let next = uplift_window(last.center, last.radius, face_size);
                 if next != window {
                     let heights = WindowHeights::new(&self.map, next);
                     self.eroder.move_to(Ground::Alone(heights));
@@ -167,7 +167,7 @@ impl Globe {
         self.eroder.set_deposition(self.brush.deposition);
         self.eroder
             .set_channel(self.brush.channel_shape(self.world_km));
-        let lift = Lift::Raise(stamps[0].strength);
+        let lift = Lift::Raise(Box::new(stamps[0]));
         self.eroder.request(brushes.collect(), rate, lift, limits);
         uplift.asked = stamps;
     }
