@@ -199,6 +199,8 @@ pub use rwh_06 as raw_window_handle;
 #[doc(inline)]
 pub use dpi;
 
+#[doc(hidden)]
+pub mod android_input;
 pub mod application;
 #[cfg(any(doc, doctest, test))]
 pub mod changelog;
