@@ -75,9 +75,9 @@ const COARSE_DENSITY_CELLS: f64 = 6.0;
 
 /// The number of steps of the first level, of a finer level with cells of
 /// the window or larger, and of a level with smaller cells.
-const COARSE_STEPS: usize = 64;
+const COARSE_STEPS: usize = 48;
 const LEVEL_STEPS: usize = 16;
-const FINE_STEPS: usize = 6;
+const FINE_STEPS: usize = 5;
 
 /// The exponent of the drained area in the stream-power law. The exponent
 /// of the slope is 1.
@@ -3922,10 +3922,10 @@ mod tests {
             hashes.push(texel_hash(&basin(&map, &line)));
         }
         let want = [
-            0xdeef_40e7_9627_1802,
-            0xc785_a9ce_c3b2_8419,
-            0xe128_5412_e746_ae05,
-            0xd0c8_177e_1f73_a040,
+            0x6880_cec7_5004_1603,
+            0xe18e_5214_587f_7679,
+            0x1dfe_22fb_5f79_5312,
+            0x03d9_13e9_76a4_f8be,
         ];
         assert_eq!(hashes, want);
     }
