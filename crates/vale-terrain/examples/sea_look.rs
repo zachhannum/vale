@@ -128,9 +128,9 @@ use vale_terrain::{
     ISLANDS_LAND, ISLANDS_RADIUS_KM, IslandErosion, IslandLine, Islands, LINE_SPACING, Limits,
     MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M,
     Patch, Plateau, PlateauStroke, Rain, RangeMode, Ridge, RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM,
-    SWELL_REACH, Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench, TrenchLine, TrenchMargin,
-    TrenchSide, Window, WindowHeights, erode_islands, erode_margin, erode_trench, hotspot_windows,
-    margin_window, refine_island, trench_window,
+    SEAMOUNT_RATE, SWELL_REACH, Scarp, ScarpStroke, SeamountPlace, SeamountStroke, Seamounts,
+    Trench, TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_islands,
+    erode_margin, erode_trench, hotspot_windows, margin_window, refine_island, trench_window,
 };
 use vale_terrain::{
     CoarseHeights, FJORD_DEPTH_M, FJORD_REACH_M, FJORD_WIDTH_KM, FlowMap, Inlet, InletKind,
@@ -1273,6 +1273,21 @@ fn stamp_radius() -> (f64, f64) {
     (km / KM, km / BRUSH_KM)
 }
 
+/// The seconds of the seamounts brush at each place of a path. At this time,
+/// a volcano that many places reach grows fully, and a volcano at the edge
+/// of the path grows as much as the sum of the falloff of the places.
+const SEAMOUNT_SECONDS: f64 = 1.0 / SEAMOUNT_RATE as f64;
+
+/// The seamounts brush at a place, with a radius in radians.
+fn seamount_place(center: V3, radius: f64) -> SeamountPlace {
+    SeamountPlace {
+        center,
+        radius,
+        hardness: HARDNESS,
+        flow: FLOW,
+    }
+}
+
 /// The value of the variable `name`, or `default` if it is not set.
 fn env_or(name: &str, default: f64) -> f64 {
     std::env::var(name).map_or(default, |v| v.parse().unwrap())
@@ -1432,7 +1447,7 @@ impl Strokes {
         let mut stroke = SeamountStroke::new(spec, FACE);
         let plans: Vec<_> = path(&passes(400.0 * k, 160.0 * k), r * STAMP_SPACING)
             .into_iter()
-            .flat_map(|c| stroke.stamp(&map, c, r, HARDNESS, FLOW))
+            .flat_map(|c| stroke.step(&map, &[seamount_place(c, r)], SEAMOUNT_SECONDS))
             .collect();
         #[cfg(feature = "gpu")]
         if std::env::var_os("SEA_LOOK_GPU").is_some() {
@@ -1610,7 +1625,7 @@ impl Strokes {
         let mut stroke = SeamountStroke::new(spec, FACE);
         map.begin_stroke();
         for &c in &centers {
-            for plan in stroke.stamp(map, c, r, HARDNESS, FLOW) {
+            for plan in stroke.step(map, &[seamount_place(c, r)], SEAMOUNT_SECONDS) {
                 map.seamounts(&plan);
             }
         }

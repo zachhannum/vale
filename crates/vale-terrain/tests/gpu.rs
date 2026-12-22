@@ -10,9 +10,10 @@ use vale_terrain::{
     HotspotPlan, Inlet, InletKind, LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin,
     MarginStroke, Mode, OuterFlow, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine,
     RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan, SEAMOUNT_SLOTS,
-    STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan, TILE_SIZE,
-    TILES_WGSL, TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS,
-    Window, WindowHeights, channel_map, pyramid_layout, tiles_layout, window_channels,
+    STAMP_SLOTS, Scarp, ScarpStroke, SeamountPlace, SeamountStroke, Seamounts, Stamp, StampPlan,
+    TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide,
+    WINDOW_CELLS, Window, WindowHeights, channel_map, pyramid_layout, tiles_layout,
+    window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -5400,9 +5401,16 @@ struct SeamountRun {
     batches: usize,
 }
 
-/// Grows seamounts at stamp centers on `start`, on the CPU and on the GPU,
-/// as one stroke. One `SeamountStroke` makes the plans for both.
-fn seamount_run(start: &Heightmap, spec: Seamounts, centers: &[V3], radius: f64) -> SeamountRun {
+/// Grows seamounts at pen places on `start`, on the CPU and on the GPU,
+/// as one stroke with a step for each `per_step` places. One
+/// `SeamountStroke` makes the plans for both.
+fn seamount_run(
+    start: &Heightmap,
+    spec: Seamounts,
+    centers: &[V3],
+    radius: f64,
+    per_step: usize,
+) -> SeamountRun {
     let gpu = gpu();
     let n = start.face_size();
     let mut cpu = Heightmap::new(n, start.base());
@@ -5418,8 +5426,17 @@ fn seamount_run(start: &Heightmap, spec: Seamounts, centers: &[V3], radius: f64)
     cpu.begin_stroke();
     let mut enc = gpu.encoder();
     let mut batches = 1;
-    for &center in centers {
-        for plan in stroke.stamp(&cpu, center, radius, 0.5, 0.6) {
+    for group in centers.chunks(per_step) {
+        let places: Vec<_> = group
+            .iter()
+            .map(|&center| SeamountPlace {
+                center,
+                radius,
+                hardness: 0.5,
+                flow: 0.6,
+            })
+            .collect();
+        for plan in stroke.step(&cpu, &places, 0.3 * places.len() as f64) {
             cpu.seamounts(&plan);
             if !map.seamounts(&gpu.queue, &mut enc, &plan) {
                 gpu.submit(std::mem::replace(&mut enc, gpu.encoder()));
@@ -5458,7 +5475,7 @@ fn seamount_spec(height_m: f64) -> Seamounts {
     }
 }
 
-/// Stamp centers on a line between two places in degrees of longitude and
+/// Pen places on a line between two places in degrees of longitude and
 /// latitude.
 fn seamount_line(from: (f64, f64), to: (f64, f64), count: usize) -> Vec<V3> {
     (0..count)
@@ -5471,27 +5488,27 @@ fn seamount_line(from: (f64, f64), to: (f64, f64), count: usize) -> Vec<V3> {
 
 #[test]
 #[ignore = "gpu"]
-fn gpu_seamounts_match_cpu_for_one_stamp() {
+fn gpu_seamounts_match_cpu_for_one_step() {
     let start = sea_slope(1024, 10.0, 5.0);
     let center = lonlat_to_dir(10.0, 5.0);
-    let run = seamount_run(&start, seamount_spec(1000.0), &[center], 0.05);
+    let run = seamount_run(&start, seamount_spec(1000.0), &[center], 0.05, 4);
     let changed: usize = run.changed.iter().sum();
     eprintln!(
-        "one seamounts stamp: {changed} texels, difference {}",
+        "one seamounts step: {changed} texels, difference {}",
         run.difference
     );
     assert!(changed > 2000, "{changed} texels changed");
     assert!(run.difference <= SEAMOUNT_TOLERANCE, "{}", run.difference);
 }
 
-/// A stroke of more stamps than one batch holds.
+/// A stroke of more steps than one batch holds.
 #[test]
 #[ignore = "gpu"]
 fn gpu_seamounts_match_cpu_for_a_stroke() {
     let start = sea_slope(1024, 10.0, 5.0);
     let centers = seamount_line((8.0, 4.0), (12.0, 6.0), 40);
     assert!(centers.len() > SEAMOUNT_SLOTS as usize);
-    let run = seamount_run(&start, seamount_spec(1500.0), &centers, 0.04);
+    let run = seamount_run(&start, seamount_spec(1500.0), &centers, 0.04, 1);
     let changed: usize = run.changed.iter().sum();
     eprintln!(
         "seamounts stroke: {changed} texels, difference {}",
@@ -5512,7 +5529,7 @@ fn gpu_seamounts_match_cpu_for_a_dense_stroke() {
         density: 500.0,
         ..seamount_spec(1500.0)
     };
-    let run = seamount_run(&start, spec, &centers, 0.08);
+    let run = seamount_run(&start, spec, &centers, 0.08, 4);
     let changed: usize = run.changed.iter().sum();
     eprintln!(
         "dense seamounts stroke: {changed} texels, {} batches, difference {}",
@@ -5533,7 +5550,7 @@ fn gpu_seamounts_match_cpu_at_the_scale_of_the_app() {
         world_km: km,
         ..seamount_spec(400.0)
     };
-    let run = seamount_run(&start, spec, &centers, 40.0 / km);
+    let run = seamount_run(&start, spec, &centers, 40.0 / km, 4);
     let changed: usize = run.changed.iter().sum();
     eprintln!(
         "seamounts at the scale of the app: {changed} texels, difference {}",
@@ -5550,7 +5567,7 @@ fn gpu_seamounts_match_cpu_at_the_scale_of_the_app() {
 fn gpu_seamounts_match_cpu_across_a_face_edge() {
     let start = sea_slope(512, 45.0, 5.0);
     let centers = seamount_line((42.0, 4.0), (48.0, 6.0), 30);
-    let run = seamount_run(&start, seamount_spec(1200.0), &centers, 0.04);
+    let run = seamount_run(&start, seamount_spec(1200.0), &centers, 0.04, 4);
     eprintln!(
         "seamounts across a face edge: {:?}, difference {}",
         run.changed, run.difference
@@ -5639,7 +5656,7 @@ fn gpu_plateau_matches_cpu_for_one_stamp() {
     assert!(run.difference <= PLATEAU_TOLERANCE, "{}", run.difference);
 }
 
-/// A stroke of more stamps than one batch holds.
+/// A stroke of more steps than one batch holds.
 #[test]
 #[ignore = "gpu"]
 fn gpu_plateau_matches_cpu_for_a_stroke() {
