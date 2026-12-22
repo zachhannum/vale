@@ -5925,6 +5925,11 @@ fn draw_wait(
 /// Draws the whole UI.
 #[tracing::instrument(name = "app.draw", skip_all)]
 pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
+    draw_layout(ui, state);
+    crate::keyboard::keep_field(ui.ctx());
+}
+
+fn draw_layout(ui: &mut egui::Ui, state: &mut AppState) {
     let regions = vale_shell::reserved::Regions {
         camera: state.pad.camera,
         fold: state.pad.fold,

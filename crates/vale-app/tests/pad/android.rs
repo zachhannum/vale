@@ -177,3 +177,26 @@ fn a_touch_ends_the_composition_and_empties_the_buffer() {
     assert_eq!(t.state("", None), "ab");
     assert_eq!(t.state("c", Some((0, 1))), "cab");
 }
+
+#[test]
+fn the_keyboard_does_not_cover_the_focused_field_of_the_raster_form() {
+    let mut h = safe_pad((915.0, 412.0), [28.0, 0.0, 24.0, 50.0]);
+    open_panel(&mut h, "Layers");
+    open_raster_form(&mut h);
+    let name = vale_app::ui::raster_form::HIGHEST;
+    form_tap(&mut h, name);
+    vale_app::keyboard::set_cover(Some(260.0));
+    // A frame with no text input hides the keyboard again.
+    for frame in 0..5 {
+        h.step();
+        let ime = h.output().platform_output.ime;
+        assert!(ime.is_some(), "frame {frame}");
+    }
+    let field = control(&h, name).expect(name);
+    assert!(field.bottom() <= 412.0 - 260.0, "{field:?}");
+    assert!(field.top() >= 28.0, "{field:?}");
+    h.ctx.memory_mut(|m| m.stop_text_input());
+    h.run_steps(2);
+    assert_eq!(h.output().platform_output.ime, None);
+    vale_app::keyboard::set_cover(None);
+}
