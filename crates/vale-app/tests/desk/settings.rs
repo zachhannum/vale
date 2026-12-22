@@ -7,6 +7,7 @@ use vale_app::gpu_info::GpuInfo;
 use vale_app::settings::{GraphicsBackend, Settings};
 use vale_app::ui::Screen;
 use vale_app::ui::desk::command::{Command, Menu};
+use vale_app::ui::pad::widgets::choice_row_name;
 use vale_app::ui::settings_page::{
     self, BACKEND, COPY, OVERRIDDEN, RESTART, SETTINGS, failed_note,
 };
@@ -33,6 +34,12 @@ fn page(settings: Settings) -> Desk {
     s.settings = settings;
     s.settings_page = Some(Default::default());
     desk_with(s, WINDOW)
+}
+
+/// Chooses a backend in the drop-down.
+fn choose(h: &mut Desk, backend: GraphicsBackend) {
+    click(h, BACKEND);
+    click(h, &choice_row_name(BACKEND, backend.name()));
 }
 
 fn shows(h: &Desk, text: &str) -> bool {
@@ -97,18 +104,29 @@ fn a_new_backend_is_saved_and_needs_a_restart() {
     let path = || Some(dir.path().to_path_buf());
     let mut h = page(Settings::start(path(), true, false));
     assert!(!shows(&h, RESTART));
-    click(&mut h, GraphicsBackend::Vulkan.name());
+    choose(&mut h, GraphicsBackend::Vulkan);
+    assert!(shows(&h, GraphicsBackend::Vulkan.name()));
     assert!(shows(&h, RESTART));
     assert_eq!(Settings::open(path()).backend(), GraphicsBackend::Vulkan);
-    click(&mut h, GraphicsBackend::Automatic.name());
+    choose(&mut h, GraphicsBackend::Automatic);
     assert!(!shows(&h, RESTART));
+
+    // Esc closes the menu and then the page.
+    click(&mut h, BACKEND);
+    crate::screenshot::save(&mut h, "settings-menu");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().settings_page.as_ref().unwrap().menu);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().settings_page.is_none());
 }
 
 #[test]
 fn a_platform_with_one_backend_has_no_choice() {
     let h = page(Settings::start(None, false, false));
     assert!(!shows(&h, BACKEND));
-    assert!(h.query_by_label(GraphicsBackend::Vulkan.name()).is_none());
+    assert!(h.query_by_label(BACKEND).is_none());
 }
 
 #[test]

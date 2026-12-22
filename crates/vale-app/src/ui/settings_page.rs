@@ -5,7 +5,7 @@ use eframe::egui::{self, Rect, pos2, vec2};
 use super::AppState;
 use super::pad::geometry::{GAP, MARGIN, ROW, Rects};
 use super::pad::theme;
-use super::pad::widgets::{self, BODY_PAD, Controls, LABEL_GAP, RowSpec, panel_row};
+use super::pad::widgets::{self, BODY_PAD, Controls, LABEL_GAP, panel_row};
 use crate::settings::GraphicsBackend;
 
 /// The control that opens the page.
@@ -22,7 +22,7 @@ pub const RESTART: &str = "Restart Vale to change the backend.";
 pub const OVERRIDDEN: &str = "WGPU_BACKEND overrides this setting.";
 /// The ID of the card of the page.
 pub const CARD: &str = "settings";
-const WIDTH: f32 = 480.0;
+const WIDTH: f32 = 440.0;
 /// The height of the text below the choice of the backend.
 const NOTE: f32 = 22.0;
 /// The space above the button.
@@ -35,6 +35,8 @@ const BOTTOM: f32 = 16.0;
 pub struct SettingsPage {
     /// The text of a save that failed.
     error: Option<String>,
+    /// The menu of the backends is open.
+    pub menu: bool,
 }
 
 /// The text for a start that the app made with the automatic backend in
@@ -61,13 +63,25 @@ fn note(state: &AppState, page: &SettingsPage) -> Option<String> {
     }
 }
 
-/// Closes the open page with Esc. Call this before the canvas and the tools
+/// Closes the menu of the page, or else the page. Returns false if the page
+/// is not open.
+pub fn back(state: &mut AppState) -> bool {
+    let Some(page) = &mut state.settings_page else {
+        return false;
+    };
+    if !std::mem::take(&mut page.menu) {
+        state.settings_page = None;
+    }
+    true
+}
+
+/// Closes the menu or the page with Esc. Call this before the canvas and the tools
 /// read the keys.
 pub fn keys(ctx: &egui::Context, state: &mut AppState) {
     if state.settings_page.is_some()
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
-        state.settings_page = None;
+        back(state);
     }
 }
 
@@ -145,7 +159,7 @@ pub fn sheet(
         if widgets::button_row(ui, controls, COPY, true).clicked() {
             crate::clipboard::set(ui.ctx(), &state.gpu.report());
         }
-        let bottom = (controls.iter()).fold(ui.min_rect().bottom(), |b, c| b.max(c.rect.bottom()));
+        let bottom = ui.min_rect().bottom();
         ctx.data_mut(|d| d.insert_temp(height_id, bottom - rect.top() + BOTTOM));
     });
     if !close {
@@ -184,24 +198,10 @@ fn backend_row(
 ) {
     let names = GraphicsBackend::ALL.map(GraphicsBackend::name);
     let current = state.settings.backend();
-    let active = GraphicsBackend::ALL.iter().position(|b| *b == current);
-    // The label is wider than the label column of a form.
-    let label = widgets::text_width(ui, BACKEND, theme::body()) + LABEL_GAP;
-    let segment = names.map(|name| widgets::label_segment_width(ui, name));
-    let segments = segment.into_iter().fold(0.0, f32::max) * names.len() as f32;
-    let row = widgets::row_layout(ui, RowSpec::new(label, segments));
-    ui.painter().text(
-        pos2(row.label.left() + 2.0, row.label.center().y),
-        egui::Align2::LEFT_CENTER,
-        BACKEND,
-        theme::body(),
-        theme::text_color(),
-    );
-    let field = Rect::from_center_size(
-        row.control.center(),
-        vec2(row.control.width(), vale_shell::pad::metrics::touch()),
-    );
-    let picked = widgets::segmented_at(ui, controls, field, &names, active, |_| true);
+    let current = GraphicsBackend::ALL.iter().position(|b| *b == current);
+    let current = current.unwrap_or_default();
+    let open = &mut page.menu;
+    let picked = widgets::drop_down_row(ui, controls, BACKEND, &names, current, open);
     if let Some(index) = picked {
         let saved = state.settings.set_backend(GraphicsBackend::ALL[index]);
         page.error = saved.err().map(|e| format!("Could not save settings: {e}"));

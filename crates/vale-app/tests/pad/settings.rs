@@ -1,7 +1,8 @@
 //! The Settings page of the iPad layout.
 
 use vale_app::settings::{GraphicsBackend, Settings};
-use vale_app::ui::settings_page::{CARD, COPY, SETTINGS};
+use vale_app::ui::pad::widgets::choice_row_name;
+use vale_app::ui::settings_page::{BACKEND, CARD, COPY, SETTINGS};
 
 use crate::*;
 
@@ -15,8 +16,7 @@ fn the_worlds_menu_opens_the_page() {
         assert!(h.state().pad.worlds.is_none(), "{size:?}");
         assert!(h.state().settings_page.is_some(), "{size:?}");
         let screen = h.state().pad.rects.unwrap().screen;
-        let names = GraphicsBackend::ALL.map(GraphicsBackend::name);
-        for name in names.into_iter().chain([COPY]) {
+        for name in [BACKEND, COPY] {
             let rect = control(&h, name).unwrap_or_else(|| panic!("{size:?}: no {name}"));
             assert!(screen.contains_rect(rect), "{size:?}: {name}");
             assert!(rect.width() >= 44.0 && rect.height() >= 44.0, "{name}");
@@ -27,8 +27,20 @@ fn the_worlds_menu_opens_the_page() {
             let report = h.state().gpu.report();
             assert_eq!(vale_app::clipboard::get(), Some(report));
         }
-        tap(&mut h, GraphicsBackend::OpenGl.name());
+        tap(&mut h, BACKEND);
+        for backend in GraphicsBackend::ALL {
+            let name = choice_row_name(BACKEND, backend.name());
+            let rect = control(&h, &name).unwrap_or_else(|| panic!("{size:?}: no {name}"));
+            assert!(screen.contains_rect(rect), "{size:?}: {name}");
+            assert!(rect.height() >= 44.0, "{name}");
+        }
+        screenshot::save(&mut h, &format!("settings-menu-{}", size.0));
+        tap(
+            &mut h,
+            &choice_row_name(BACKEND, GraphicsBackend::OpenGl.name()),
+        );
         assert_eq!(h.state().settings.backend(), GraphicsBackend::OpenGl);
+        assert!(!h.state().settings_page.as_ref().unwrap().menu);
     }
 }
 

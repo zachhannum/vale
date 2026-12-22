@@ -5611,7 +5611,7 @@ pub fn back(ctx: &egui::Context, state: &mut AppState) -> bool {
     if state.font_dialog.take().is_some() || state.browser.dialog.take().is_some() {
         return true;
     }
-    if state.settings_page.take().is_some() {
+    if settings_page::back(state) {
         return true;
     }
     if state.screen == super::Screen::Browser {
