@@ -29,7 +29,9 @@ use crate::plateau::{PLATEAU_FLOATS, PlateauPlan};
 use crate::range::RangePlan;
 use crate::ridge::{GUIDE_EXCLUDED, GUIDE_SAMPLES, MAX_RIDGE_GUIDES, RIDGE_HILL_LENGTH, RidgePlan};
 use crate::scarp::{LINE_RADIUS, ScarpPlan};
-use crate::seamount::{PLAN_VOLCANOES, SeamountPlan, VOLCANO_FLOATS};
+use crate::seamount::{
+    BIN_FLOATS, MOAT_HEADER, MOAT_SIDE, PLAN_VOLCANOES, SeamountPlan, VOLCANO_FLOATS,
+};
 use crate::tiles::{Pool, TILES_WGSL, tiles_layout};
 use crate::trench::{FarSide, TrenchMargin, TrenchPlan, arc_front_km};
 
@@ -56,8 +58,11 @@ const DROP_CELLS: usize = if MARGIN_CELLS > WINDOW_CELLS {
 /// The bytes of the distance field of a margin pass.
 const MARGIN_FIELD_BYTES: u32 = (FIELD_CELLS * FIELD_CELLS * FIELD_FLOATS * 4) as u32;
 
-/// The bytes of the volcanoes of one seamount plan.
-const SEAMOUNT_BYTES: u32 = (PLAN_VOLCANOES * VOLCANO_FLOATS * 4) as u32;
+/// The bytes of one seamount plan: its volcanoes, its moat patch, and its
+/// bins.
+const SEAMOUNT_BYTES: u32 =
+    ((PLAN_VOLCANOES * VOLCANO_FLOATS + MOAT_HEADER + MOAT_SIDE * MOAT_SIDE + BIN_FLOATS) * 4)
+        as u32;
 
 /// The size of a slot of the volcano buffer: a seamounts plan or a plateau
 /// plan.
@@ -1688,7 +1693,7 @@ impl GpuHeightmap {
         let scratch = self.scratch(&mut state.scratch[target], rect);
         let time = vale_gpu_time::pass(&self.device, name);
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("stamp"),
+            label: Some(name),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &scratch.view,
                 depth_slice: None,

@@ -11,8 +11,8 @@ use vale_store::{ImageId, LayerId, LonLat, RasterId, Smoothing, Uuid};
 use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
     ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, LinePlan, MarginPlan, MarginStroke, Mode,
-    PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, ScarpStroke, SeamountStroke, Stamp,
-    TexelRect, Trench, TrenchLine, Window,
+    PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, ScarpStroke, SeamountPlace,
+    SeamountPlan, SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, Window,
 };
 
 pub mod area;
@@ -1032,7 +1032,7 @@ impl Islanding {
 
 /// The brush of a sea floor stroke.
 enum SeaBrush {
-    Seamounts(SeamountStroke),
+    Seamounts(Box<Seamounting>),
     Abyssal(AbyssalStroke),
     Margin(MarginStroke),
     Plateau(PlateauStroke),
@@ -1044,7 +1044,7 @@ enum SeaBrush {
 struct SeaStroke {
     brush: SeaBrush,
     /// The plans that wait for the GPU, each with the time of its pen
-    /// sample.
+    /// sample, or of the request of its seamounts step.
     plans: VecDeque<(SeaOp, Instant)>,
     /// `Some`: the stroke is a margin stroke with erosion.
     erosion: Option<MarginErosion>,
@@ -1070,7 +1070,11 @@ impl SeaStroke {
         let erosion = brush.erosion;
         let brush = match brush.mode {
             Mode::Seamounts => {
-                SeaBrush::Seamounts(SeamountStroke::new(brush.seamount_spec(km, seed), n))
+                let stroke = SeamountStroke::new(brush.seamount_spec(km, seed), n);
+                SeaBrush::Seamounts(Box::new(Seamounting {
+                    stroke: Some(stroke),
+                    ..Default::default()
+                }))
             }
             Mode::AbyssalHills => {
                 let spec = brush.abyssal_spec(km, seed);
@@ -1099,12 +1103,13 @@ impl SeaStroke {
         for s in stamps {
             let (center, radius, hardness, flow) = (s.center, s.radius, s.hardness, s.flow);
             let plan = match &mut self.brush {
-                SeaBrush::Seamounts(stroke) => {
-                    let plans = stroke.stamp(map, center, radius, hardness, flow);
-                    let ops = plans
-                        .into_iter()
-                        .map(|p| (SeaOp::Seamounts(Box::new(p)), time));
-                    self.plans.extend(ops);
+                SeaBrush::Seamounts(seamounts) => {
+                    seamounts.places.push(SeamountPlace {
+                        center,
+                        radius,
+                        hardness,
+                        flow,
+                    });
                     None
                 }
                 SeaBrush::Abyssal(stroke) => {
@@ -1131,6 +1136,79 @@ impl SeaStroke {
         }
     }
 
+    /// Sets the place of the pen of a seamounts stroke. A pen that holds
+    /// still grows the volcanoes there.
+    fn hold(&mut self, brush: &BrushSettings, sample: Sample) {
+        if let SeaBrush::Seamounts(seamounts) = &mut self.brush {
+            seamounts.held = sample.dir.map(|center| SeamountPlace {
+                center,
+                radius: sample.radius,
+                hardness: brush.hardness,
+                flow: sample.flow * brush.flow,
+            });
+        }
+    }
+
+    /// Takes the plans of the seamounts step that the worker made. With
+    /// `wait`, waits for them.
+    fn take_step(&mut self, wait: bool) {
+        let SeaBrush::Seamounts(seamounts) = &mut self.brush else {
+            return;
+        };
+        let Some(worker) = &mut seamounts.worker else {
+            return;
+        };
+        if let Some((plans, time)) = worker.poll(wait) {
+            let plans = plans.into_iter().map(|p| SeaOp::Seamounts(Box::new(p)));
+            self.plans.extend(plans.map(|op| (op, time)));
+        }
+    }
+
+    /// Asks the worker for the next seamounts step, when the worker is idle
+    /// and each plan of the last step went to the GPU. The step takes the
+    /// places of the pen after the last step. While the pen is down, a pen
+    /// that holds still makes a step at its place. `map` holds the ground
+    /// from before the stroke. With `sync`, each step stands for
+    /// `SEAMOUNT_SYNC_SECONDS`. Returns the places and the seconds of the
+    /// step.
+    fn ask_step(
+        &mut self,
+        map: &Heightmap,
+        now: Instant,
+        ended: bool,
+        sync: bool,
+    ) -> Option<(Vec<SeamountPlace>, f64)> {
+        let SeaBrush::Seamounts(seamounts) = &mut self.brush else {
+            return None;
+        };
+        let busy = seamounts.worker.as_ref().is_some_and(|w| w.pending());
+        if busy || !self.plans.is_empty() {
+            return None;
+        }
+        let mut places = std::mem::take(&mut seamounts.places);
+        if places.is_empty() && !ended {
+            places.extend(seamounts.held);
+        }
+        if places.is_empty() {
+            return None;
+        }
+        let seconds = match seamounts.stepped {
+            Some(last) if !sync => {
+                let seconds = now.saturating_duration_since(last).as_secs_f64();
+                seconds.clamp(*SEAMOUNT_SECONDS.start(), *SEAMOUNT_SECONDS.end())
+            }
+            _ => SEAMOUNT_SYNC_SECONDS,
+        };
+        seamounts.stepped = Some(now);
+        let worker = seamounts.worker.get_or_insert_with(|| {
+            let stroke = seamounts.stroke.take().expect("the stroke of the worker");
+            SeamountWorker::new(stroke, map.snapshot())
+        });
+        tracing::info!(places = places.len(), seconds, ended, "seamounts.step");
+        worker.request(places.clone(), seconds, now);
+        Some((places, seconds))
+    }
+
     /// Adds the plans of the margin stamps whose fields are ready.
     fn poll(&mut self, time: Instant) {
         if let SeaBrush::Margin(stroke) = &mut self.brush {
@@ -1150,9 +1228,107 @@ impl SeaStroke {
         }));
     }
 
-    /// Whether a stamp waits for its plan.
+    /// Whether a stamp waits for its plan, or pen places of a seamounts
+    /// stroke wait for their step.
     fn waiting(&self) -> bool {
-        matches!(&self.brush, SeaBrush::Margin(stroke) if stroke.is_waiting())
+        match &self.brush {
+            SeaBrush::Margin(stroke) => stroke.is_waiting(),
+            SeaBrush::Seamounts(s) => {
+                !s.places.is_empty() || s.worker.as_ref().is_some_and(SeamountWorker::pending)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The limits of the time that one seamounts step stands for, in seconds.
+/// A step of a slow worker stands for the time from the step before it, so
+/// the volcanoes grow at the same speed.
+const SEAMOUNT_SECONDS: std::ops::RangeInclusive<f64> = ERODE_SECONDS;
+
+/// The time that one seamounts step stands for in the sync mode, in seconds.
+const SEAMOUNT_SYNC_SECONDS: f64 = ERODE_SYNC_SECONDS;
+
+/// A seamounts stroke. Its first step moves the stroke to a worker.
+#[derive(Default)]
+struct Seamounting {
+    stroke: Option<SeamountStroke>,
+    worker: Option<SeamountWorker>,
+    /// The places of the pen after the last step.
+    places: Vec<SeamountPlace>,
+    /// The last place of the pen, or `None` off the world.
+    held: Option<SeamountPlace>,
+    /// The time of the last request for a step.
+    stepped: Option<Instant>,
+}
+
+/// A thread that makes the plans of the steps of a seamounts stroke, one
+/// step at a time.
+struct SeamountWorker {
+    steps: mpsc::Sender<(Vec<SeamountPlace>, f64)>,
+    plans: mpsc::Receiver<Vec<SeamountPlan>>,
+    /// The time of the request of the step at the worker.
+    asked: Option<Instant>,
+}
+
+impl SeamountWorker {
+    /// Starts the worker of a stroke on `map`, the ground from before the
+    /// stroke.
+    fn new(mut stroke: SeamountStroke, map: Heightmap) -> Self {
+        let (steps, steps_in) = mpsc::channel::<(Vec<SeamountPlace>, f64)>();
+        let (plans_out, plans) = mpsc::channel();
+        std::thread::spawn(move || {
+            for (places, seconds) in steps_in {
+                let span = tracing::info_span!(
+                    "seamounts.plan",
+                    places = places.len(),
+                    plans = tracing::field::Empty,
+                    volcanoes = tracing::field::Empty
+                );
+                let plans = span.in_scope(|| {
+                    let plans = stroke.step(&map, &places, seconds);
+                    let volcanoes: usize = plans.iter().map(|p| p.volcanoes.len()).sum();
+                    span.record("plans", plans.len());
+                    span.record("volcanoes", volcanoes);
+                    plans
+                });
+                if plans_out.send(plans).is_err() {
+                    break;
+                }
+            }
+        });
+        SeamountWorker {
+            steps,
+            plans,
+            asked: None,
+        }
+    }
+
+    /// Asks for one step. The worker must be idle.
+    fn request(&mut self, places: Vec<SeamountPlace>, seconds: f64, time: Instant) {
+        debug_assert!(self.asked.is_none(), "one step at a time");
+        self.steps
+            .send((places, seconds))
+            .expect("the seamounts worker");
+        self.asked = Some(time);
+    }
+
+    /// The plans of the step at the worker, with the time of its request,
+    /// if they are ready. With `wait`, waits for them.
+    fn poll(&mut self, wait: bool) -> Option<(Vec<SeamountPlan>, Instant)> {
+        let time = self.asked?;
+        let plans = if wait {
+            self.plans.recv().expect("the seamounts worker")
+        } else {
+            self.plans.try_recv().ok()?
+        };
+        self.asked = None;
+        Some((plans, time))
+    }
+
+    /// True while a step is at the worker.
+    fn pending(&self) -> bool {
+        self.asked.is_some()
     }
 }
 
@@ -1460,6 +1636,8 @@ pub struct Globe {
     pub uploads: Uploads,
     link: Link,
     events: mpsc::Receiver<Event>,
+    /// A command buffer failed on the GPU. The brush no longer runs.
+    gpu_failed: bool,
     /// Pen input that waits for the stroke before it.
     inputs: VecDeque<Input>,
     /// The pen went down while the stroke before it finished, and the
@@ -1475,6 +1653,9 @@ pub struct Globe {
     zoom_test: Option<ZoomTest>,
     rivers: Rivers,
     eroder: Eroder,
+    /// The id of the last seamounts stroke, and the places and the seconds
+    /// of each of its steps.
+    seamount_steps: (u64, Vec<(Vec<SeamountPlace>, f64)>),
     basiner: Basiner,
     /// The worker of the island chain brush.
     islander: Islander,
@@ -1554,6 +1735,7 @@ impl Globe {
         let mut globe = Globe {
             rivers: Rivers::new(&map, false),
             eroder: Eroder::new(false),
+            seamount_steps: (0, Vec::new()),
             basiner: Basiner::new(false),
             islander: Islander::new(false),
             mountaineer: Painter::new(false),
@@ -1629,6 +1811,7 @@ impl Globe {
             uploads: Uploads::default(),
             link,
             events,
+            gpu_failed: false,
             inputs: VecDeque::new(),
             refused: false,
             finish_show: FINISH_SHOW,

@@ -129,8 +129,8 @@ pub use scarp::{
     ScarpPlan, ScarpStroke,
 };
 pub use seamount::{
-    FABRIC_COHERENCE, PLAN_VOLCANOES, SeaFloor, SeamountPlan, SeamountStroke, Seamounts,
-    VOLCANO_FLOATS, Volcano, elastic_km, sea_floor,
+    FABRIC_COHERENCE, PLAN_VOLCANOES, SEAMOUNT_RATE, SeaFloor, SeamountPlace, SeamountPlan,
+    SeamountStroke, Seamounts, VOLCANO_FLOATS, Volcano, elastic_km, sea_floor,
 };
 pub use smooth::{
     LocalPyramid, Pyramid, block_mean, combine_sea, level_size, max_level, next_level,

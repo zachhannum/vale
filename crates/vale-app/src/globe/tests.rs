@@ -346,3 +346,83 @@ fn a_layer_that_loads_takes_blocks_until_its_map_is_replaced() {
     assert!(!globe.load_block(id, &block(3, 7000)));
     assert_eq!(globe.display_map(id).unwrap().get(3, 10, 10), 1000);
 }
+
+/// A seamounts stroke has one step at the worker at a time. A pen that
+/// holds still makes steps at its place. After the pen up, the places in
+/// hand make one more step, and then the stroke is idle.
+#[test]
+fn a_seamounts_stroke_has_one_step_at_a_time_and_one_step_after_the_pen_up() {
+    let (n, km, seed, radius) = (1024, 6371.0, 7, 0.1f64);
+    let map = Heightmap::new(n, Elevation::default().level(-4000.0));
+    let brush = BrushSettings {
+        mode: Mode::Seamounts,
+        ..Default::default()
+    };
+    let stamps: Vec<vale_terrain::Stamp> = (0..10)
+        .map(|i| vale_terrain::Stamp {
+            center: lonlat_to_dir(f64::from(i) * 0.12 * radius.to_degrees(), 0.0),
+            radius,
+            hardness: 0.5,
+            flow: 0.5,
+            mode: Mode::Seamounts,
+            level: 0,
+            strength: 0.0,
+            lower: 0.0,
+            talus: 0.0,
+            scale: 0.0,
+            seed,
+            motion: [0.0; 3],
+            ridged: false,
+            relief: 0.0,
+            grain: 0.0,
+            channel: Default::default(),
+            invert: false,
+            inlet: Default::default(),
+            limits: Default::default(),
+        })
+        .collect();
+    let mut sea = SeaStroke::of(&brush, km, seed, n).unwrap();
+    let now = Instant::now();
+    let places = |step: Option<(Vec<vale_terrain::SeamountPlace>, f64)>| {
+        let (places, seconds) = step.expect("a step");
+        assert_eq!(seconds, SEAMOUNT_SYNC_SECONDS);
+        places.len()
+    };
+    sea.extend(&map, &stamps[..4], now);
+    let held = Sample {
+        dir: Some(stamps[3].center),
+        flow: 0.5,
+        radius,
+    };
+    sea.hold(&brush, held);
+    assert_eq!(places(sea.ask_step(&map, now, false, true)), 4);
+    // The next places wait while a step is at the worker.
+    sea.extend(&map, &stamps[4..8], now);
+    assert!(sea.ask_step(&map, now, false, true).is_none());
+    sea.take_step(true);
+    assert!(!sea.plans.is_empty());
+    // They wait while the plans of the last step wait for the GPU.
+    assert!(sea.ask_step(&map, now, false, true).is_none());
+    sea.plans.clear();
+    assert_eq!(places(sea.ask_step(&map, now, false, true)), 4);
+    sea.take_step(true);
+    sea.plans.clear();
+    // A pen that holds still makes a step at its place.
+    for _ in 0..3 {
+        assert_eq!(places(sea.ask_step(&map, now, false, true)), 1);
+        sea.take_step(true);
+        sea.plans.clear();
+    }
+    // After the pen up, the places in hand make one more step.
+    sea.extend(&map, &stamps[8..], now);
+    assert_eq!(places(sea.ask_step(&map, now, true, true)), 2);
+    assert!(sea.waiting());
+    assert!(sea.ask_step(&map, now, true, true).is_none());
+    sea.take_step(true);
+    sea.plans.clear();
+    for _ in 0..3 {
+        assert!(sea.ask_step(&map, now, true, true).is_none());
+        sea.take_step(true);
+        assert!(!sea.waiting() && sea.plans.is_empty());
+    }
+}

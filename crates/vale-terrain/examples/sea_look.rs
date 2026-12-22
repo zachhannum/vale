@@ -18,8 +18,9 @@
 //! and seamounts on the incoming plate. The mode `backarc` is the Trench
 //! mode with its back-arc basin on, next to the Mariana Trough.
 //!
-//! With the feature `gpu` and the variable `SEA_LOOK_GPU` set, the mode
-//! `ridge` paints with the GPU shader in place of the CPU steps:
+//! With the feature `gpu` and the variable `SEA_LOOK_GPU` set, the modes
+//! `ridge`, `seamounts`, and `plateau` paint with the GPU shader in place of
+//! the CPU steps:
 //!
 //! ```sh
 //! SEA_LOOK_GPU=1 cargo run --release -p vale-terrain --features gpu --example sea_look -- ridge
@@ -105,6 +106,15 @@
 //! non-age-progressive, and `SEA_LOOK_CHAIN_AGE` sets the age of such a
 //! chain in millions of years. The variable `SEA_LOOK_SPACING` sets their
 //! Spacing.
+//!
+//! The variable `SEA_LOOK_RADIUS` sets the brush radius of the modes
+//! `seamounts` and `plateau` in kilometers, 150 km if it is not set. Their
+//! strokes grow with the radius. The variable `SEA_LOOK_AT` sets the center
+//! of the picture in kilometers east and north and its cell in meters, for
+//! example `0,0,6000`. The variables `SEA_LOOK_DENSITY`, `SEA_LOOK_HEIGHT`,
+//! and `SEA_LOOK_AGE` set the Density, the Height in meters, and the Age in
+//! millions of years of the mode `seamounts`: 50, 400 m, and 60 if they are
+//! not set.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -118,9 +128,9 @@ use vale_terrain::{
     ISLANDS_LAND, ISLANDS_RADIUS_KM, IslandErosion, IslandLine, Islands, LINE_SPACING, Limits,
     MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M,
     Patch, Plateau, PlateauStroke, Rain, RangeMode, Ridge, RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM,
-    SWELL_REACH, Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench, TrenchLine, TrenchMargin,
-    TrenchSide, Window, WindowHeights, erode_islands, erode_margin, erode_trench, hotspot_windows,
-    margin_window, refine_island, trench_window,
+    SEAMOUNT_RATE, SWELL_REACH, Scarp, ScarpStroke, SeamountPlace, SeamountStroke, Seamounts,
+    Trench, TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_islands,
+    erode_margin, erode_trench, hotspot_windows, margin_window, refine_island, trench_window,
 };
 use vale_terrain::{
     CoarseHeights, FJORD_DEPTH_M, FJORD_REACH_M, FJORD_WIDTH_KM, FlowMap, Inlet, InletKind,
@@ -1255,6 +1265,29 @@ const HIGH_RANGE: Elevation = Elevation {
     max: 9000.0,
 };
 
+/// The brush radius of the modes `seamounts` and `plateau` in radians, and
+/// its ratio to `BRUSH_KM`. The variable `SEA_LOOK_RADIUS` sets the radius
+/// in kilometers, and the stroke grows with it.
+fn stamp_radius() -> (f64, f64) {
+    let km = env_or("SEA_LOOK_RADIUS", BRUSH_KM);
+    (km / KM, km / BRUSH_KM)
+}
+
+/// The seconds of the seamounts brush at each place of a path. At this time,
+/// a volcano that many places reach grows fully, and a volcano at the edge
+/// of the path grows as much as the sum of the falloff of the places.
+const SEAMOUNT_SECONDS: f64 = 1.0 / SEAMOUNT_RATE as f64;
+
+/// The seamounts brush at a place, with a radius in radians.
+fn seamount_place(center: V3, radius: f64) -> SeamountPlace {
+    SeamountPlace {
+        center,
+        radius,
+        hardness: HARDNESS,
+        flow: FLOW,
+    }
+}
+
 /// The value of the variable `name`, or `default` if it is not set.
 fn env_or(name: &str, default: f64) -> f64 {
     std::env::var(name).map_or(default, |v| v.parse().unwrap())
@@ -1403,19 +1436,23 @@ impl Strokes {
     fn seamounts(&self) -> Heightmap {
         let mut map = flat(-4500.0);
         let spec = Seamounts {
-            density: 50.0,
-            height_m: 400.0,
-            age_myr: 60.0,
+            density: env_or("SEA_LOOK_DENSITY", 50.0),
+            height_m: env_or("SEA_LOOK_HEIGHT", 400.0),
+            age_myr: env_or("SEA_LOOK_AGE", 60.0),
             world_km: KM,
             seed: self.seed,
             limits: Limits::default(),
         };
-        let r = BRUSH_KM / KM;
+        let (r, k) = stamp_radius();
         let mut stroke = SeamountStroke::new(spec, FACE);
-        let plans: Vec<_> = path(&passes(400.0, 160.0), r * STAMP_SPACING)
+        let plans: Vec<_> = path(&passes(400.0 * k, 160.0 * k), r * STAMP_SPACING)
             .into_iter()
-            .flat_map(|c| stroke.stamp(&map, c, r, HARDNESS, FLOW))
+            .flat_map(|c| stroke.step(&map, &[seamount_place(c, r)], SEAMOUNT_SECONDS))
             .collect();
+        #[cfg(feature = "gpu")]
+        if std::env::var_os("SEA_LOOK_GPU").is_some() {
+            return flat_on_gpu(map, &plans, |p| p.rects, |m, q, e, p| m.seamounts(q, e, p));
+        }
         map.begin_stroke();
         for plan in &plans {
             map.seamounts(plan);
@@ -1479,7 +1516,7 @@ impl Strokes {
             seed: self.seed,
             limits: Limits::default(),
         };
-        let r = BRUSH_KM / KM;
+        let (r, k) = stamp_radius();
         let scribble = [
             (-50.0, -50.0),
             (50.0, -50.0),
@@ -1489,11 +1526,16 @@ impl Strokes {
             (50.0, 50.0),
         ];
         let mut stroke = PlateauStroke::new(spec, FACE);
+        let scribble = scribble.map(|(x, y)| (x * k, y * k));
         let plans: Vec<_> = path(&scribble, r * STAMP_SPACING)
             .into_iter()
             .map(|c| stroke.stamp(&map, c, r, HARDNESS, FLOW))
             .filter(|p| !p.is_empty())
             .collect();
+        #[cfg(feature = "gpu")]
+        if std::env::var_os("SEA_LOOK_GPU").is_some() {
+            return flat_on_gpu(map, &plans, |p| p.rects, |m, q, e, p| m.plateau(q, e, p));
+        }
         map.begin_stroke();
         for plan in &plans {
             map.plateau(plan);
@@ -1583,7 +1625,7 @@ impl Strokes {
         let mut stroke = SeamountStroke::new(spec, FACE);
         map.begin_stroke();
         for &c in &centers {
-            for plan in stroke.stamp(map, c, r, HARDNESS, FLOW) {
+            for plan in stroke.step(map, &[seamount_place(c, r)], SEAMOUNT_SECONDS) {
                 map.seamounts(&plan);
             }
         }
@@ -1945,6 +1987,80 @@ impl Strokes {
 }
 
 /// Lays the plans of a ridge on `start` with the GPU shader.
+/// Paints the plans of a stroke on a flat heightmap with the GPU shader.
+/// `rects` gives the rectangles of a plan, and `add` adds a plan to an
+/// encoder, or returns `false` if the batch is full.
+#[cfg(feature = "gpu")]
+fn flat_on_gpu<P>(
+    mut start: Heightmap,
+    plans: &[P],
+    rects: impl Fn(&P) -> [Option<vale_terrain::TexelRect>; 6],
+    add: impl Fn(&vale_terrain::GpuHeightmap, &wgpu::Queue, &mut wgpu::CommandEncoder, &P) -> bool,
+) -> Heightmap {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&Default::default())).expect("a wgpu adapter");
+    eprintln!("adapter: {}", adapter.get_info().name);
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("the adapter gives a device");
+    let map = vale_terrain::GpuHeightmap::new(&device, FACE as u32);
+    map.clear(&queue, start.base());
+    map.begin_stroke(&queue);
+    let mut changed: [Option<vale_terrain::TexelRect>; 6] = [None; 6];
+    let mut enc = device.create_command_encoder(&Default::default());
+    for plan in plans {
+        for (face, rect) in rects(plan).iter().enumerate() {
+            let Some(rect) = *rect else { continue };
+            changed[face] = Some(changed[face].map_or(rect, |r| vale_terrain::TexelRect {
+                x0: r.x0.min(rect.x0),
+                y0: r.y0.min(rect.y0),
+                x1: r.x1.max(rect.x1),
+                y1: r.y1.max(rect.y1),
+            }));
+        }
+        if !add(&map, &queue, &mut enc, plan) {
+            let full =
+                std::mem::replace(&mut enc, device.create_command_encoder(&Default::default()));
+            queue.submit([full.finish()]);
+            map.begin_batch();
+            assert!(add(&map, &queue, &mut enc, plan));
+        }
+    }
+    queue.submit([enc.finish()]);
+    map.begin_batch();
+    let mut enc = device.create_command_encoder(&Default::default());
+    let reads: Vec<_> = changed
+        .iter()
+        .enumerate()
+        .filter_map(|(face, rect)| Some((face, (*rect)?)))
+        .map(|(face, rect)| {
+            (
+                face,
+                rect,
+                map.read_rect(&device, &mut enc, face as u32, rect),
+            )
+        })
+        .collect();
+    queue.submit([enc.finish()]);
+    let receivers: Vec<_> = reads
+        .into_iter()
+        .map(|(face, rect, readback)| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            readback.map(move |levels| sender.send(levels).expect("the reader waits"));
+            (face, rect, receiver)
+        })
+        .collect();
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the device answers");
+    for (face, rect, receiver) in receivers {
+        let levels = receiver.recv().expect("the readback runs");
+        start.store_rect(face, rect, &levels);
+    }
+    start
+}
+
 #[cfg(feature = "gpu")]
 fn ridge_on_gpu(mut start: Heightmap, plans: &[vale_terrain::RidgePlan]) -> Heightmap {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());

@@ -49,8 +49,8 @@ impl Heightmap {
             for by in (rect.y0..rect.y1).step_by(BLOCK) {
                 for bx in (rect.x0..rect.x1).step_by(BLOCK) {
                     let (x1, y1) = ((bx + BLOCK).min(rect.x1), (by + BLOCK).min(rect.y1));
-                    // The volcanoes that reach the block. A texel that no
-                    // grown volcano reaches keeps its level.
+                    // The volcanoes whose edifice reaches the block. The moat
+                    // of the plan changes each texel.
                     let middle = self.texel_dir(face, (bx + x1) / 2, (by + y1) / 2);
                     let corners = [(bx, by), (x1 - 1, y1 - 1), (bx, y1 - 1), (x1 - 1, by)];
                     let far = corners
@@ -58,16 +58,16 @@ impl Heightmap {
                         .into_iter()
                         .fold(0.0, f64::max)
                         + 2.0 * FRAC_PI_2 / self.n as f64;
-                    let reaches = |v: &Volcano| angle(v.center(), middle) < v.reach() + far;
-                    if !plan.volcanoes[..plan.grown].iter().any(reaches) {
-                        continue;
-                    }
                     near.clear();
-                    near.extend(plan.volcanoes.iter().filter(|v| reaches(v)));
+                    near.extend(
+                        plan.volcanoes
+                            .iter()
+                            .filter(|v| angle(v.center(), middle) < v.extent() + far),
+                    );
                     for y in by..y1 {
                         for x in bx..x1 {
                             let p = self.texel_dir(face, x, y);
-                            let new = plan.level_of(&near, self.level_before(face, x, y), p);
+                            let new = plan.level_of(&near, self.level_before(face, x, y), x, y, p);
                             if new != self.texel(face, x, y) {
                                 self.set(face, x, y, new);
                                 changed += 1;

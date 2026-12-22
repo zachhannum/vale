@@ -439,43 +439,48 @@ fn seamounts_show_while_you_paint_and_one_undo_puts_back_the_ground() {
     );
 }
 
-#[test]
-#[ignore = "gpu"]
-fn a_seamounts_stroke_gives_the_levels_of_the_cpu_stroke() {
-    use vale_app::globe::brush::Stroke;
-    use vale_terrain::{Heightmap, SeamountStroke};
-    let _gpu = one_gpu_test();
-    let mut h = seamounts_harness(7);
-    let before = all_levels(&h);
-    let samples = ridge_samples_of(0.08);
+/// Paints a seamounts stroke with the pen, and holds the pen still for
+/// `held` frames before the pen up. Returns the levels after the stroke.
+fn seamounts_pen_stroke(
+    h: &mut Harness<'static, AppState>,
+    samples: &[vale_app::globe::brush::Sample],
+    held: usize,
+) -> Vec<u16> {
     h.state_mut().globe.pen_down();
-    for &sample in &samples {
+    for &sample in samples {
         let globe = &mut h.state_mut().globe;
         globe.pen_sample(sample, std::time::Instant::now());
         h.step();
     }
+    h.run_steps(held);
     h.state_mut().globe.pen_up();
     h.step();
-    settle(&mut h);
-    let app = all_levels(&h);
+    settle(h);
+    all_levels(h)
+}
 
-    // The same stroke on the CPU.
+#[test]
+#[ignore = "gpu"]
+fn a_seamounts_stroke_gives_the_levels_of_the_cpu_stroke() {
+    use vale_terrain::{Heightmap, SeamountStroke};
+    let _gpu = one_gpu_test();
+    let mut h = seamounts_harness(7);
+    let before = all_levels(&h);
+    let app = seamounts_pen_stroke(&mut h, &ridge_samples_of(0.08), 4);
+
+    // The same steps on the CPU.
     let globe = &h.state().globe;
     let (brush, n) = (globe.brush, globe.map.face_size());
-    let mut stamps = Vec::new();
-    let mut stroke = Stroke::default();
-    for &sample in &samples {
-        stroke.add_sample(&brush, n, sample, |_| 0, &mut stamps);
-    }
-    stroke.finish(&brush, n, &mut stamps);
+    let steps = globe.seamount_steps();
+    assert!(steps.len() > 4, "{} steps", steps.len());
     let spec = brush.seamount_spec(globe.world_km, globe.world_seed);
     assert_eq!(spec.seed, 7);
     let mut cpu = Heightmap::new(n, globe.map.base());
     let start = Heightmap::new(n, globe.map.base());
     let mut seamounts = SeamountStroke::new(spec, n);
     cpu.begin_stroke();
-    for s in &stamps {
-        for plan in seamounts.stamp(&start, s.center, s.radius, s.hardness, s.flow) {
+    for (places, seconds) in steps {
+        for plan in seamounts.step(&start, places, *seconds) {
             cpu.seamounts(&plan);
         }
     }
@@ -489,6 +494,31 @@ fn a_seamounts_stroke_gives_the_levels_of_the_cpu_stroke() {
     assert!(raised > 100, "{raised}");
     let worst = app.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).max();
     assert!(worst.unwrap() <= 2, "{worst:?}");
+}
+
+/// A pen that holds still grows the volcanoes under it, so a long hold
+/// raises the ground more than a short hold.
+#[test]
+#[ignore = "gpu"]
+fn a_long_seamounts_hold_raises_more_than_a_short_hold() {
+    let _gpu = one_gpu_test();
+    let mut h = seamounts_harness(7);
+    let before = all_levels(&h);
+    let samples = &ridge_samples_of(0.08)[..3];
+    let raised = |levels: &[u16]| -> u64 {
+        let pairs = levels.iter().zip(&before);
+        pairs.map(|(a, b)| u64::from(a.saturating_sub(*b))).sum()
+    };
+    let short = raised(&seamounts_pen_stroke(&mut h, samples, 1));
+    let short_steps = h.state().globe.seamount_steps().len();
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before);
+    let long = raised(&seamounts_pen_stroke(&mut h, samples, 20));
+    let long_steps = h.state().globe.seamount_steps().len();
+    assert!(long_steps > short_steps, "{long_steps} {short_steps}");
+    assert!(short > 0);
+    assert!(long > short, "{long} {short}");
 }
 
 /// A harness in the plateau mode on the empty world.

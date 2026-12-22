@@ -162,6 +162,8 @@ fn paint(h: &mut Harness<'static, AppState>, radius: f64, times: usize) -> Phase
     let mut sent = 0;
     while sent < count {
         let due = ((start.elapsed().as_secs_f64() * rate) as usize + 1).min(count);
+        // The frame of the app takes the pen samples too.
+        let at = Instant::now();
         for i in sent..due {
             let sample = Sample {
                 dir: Some(place(i)),
@@ -171,7 +173,6 @@ fn paint(h: &mut Harness<'static, AppState>, radius: f64, times: usize) -> Phase
             h.state_mut().globe.pen_sample(sample, Instant::now());
         }
         sent = due;
-        let at = Instant::now();
         h.step();
         phase.frames.push(at.elapsed().as_secs_f64() * 1000.0);
         std::thread::sleep(Duration::from_millis(1));

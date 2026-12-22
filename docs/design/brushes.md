@@ -190,10 +190,12 @@ Shape sets the age of the land. Old land has convex slopes and round crests, and
 
 Seamounts grows volcanoes on the sea floor. The volcanoes are the points of a seeded field on the sphere, with many small cones and few large volcanoes. Small seamounts are cones, and large ones are shields. A large volcano bends the plate into a moat.
 
-A stroke grows each volcano with its center under the brush toward its full height. A second stroke over the same place grows the same volcanoes and adds no new ones. The change reaches 1 brush radius past the brush at most.
+A stroke grows each volcano with its center under the brush toward its full height, in real time while the pen is down. The growth follows the time that the brush is over a volcano, and the Flow. At full Flow, a volcano at the brush center gets 95% of its height in 1 second. No work is left when the pen lifts. A step of the stroke takes all the pen places since the last step, and the places share the time of the step. A second stroke over the same place grows the same volcanoes and adds no new ones. The change reaches 1 brush radius past the brush at most.
+
+The stroke keeps the sum of the moats on a grid. A cell of the grid is 1 texel at a small radius. At a large radius, a cell is at most an eighth of the brush radius and a quarter of the flexural length (the scale of the bend). A Catmull-Rom curve (a smooth curve through the nodes) gives the moat between the nodes. A worker thread makes the plans of the steps, and each plan lists the volcanoes that reach each bin of 16 by 16 texels.
 
 - Density is the number of seamounts for each 10,000 km².
-- Height takes the place of Strength. It is the characteristic height of the size distribution.
+- Height takes the place of Strength. It is the full size of the volcanoes: the characteristic height of their size distribution.
 - Age is the age of the floor in millions of years.
 - Seed.
 
