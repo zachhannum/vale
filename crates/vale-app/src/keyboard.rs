@@ -1,6 +1,7 @@
 //! The on-screen keyboard that the system reports. On iOS, an observer of
 //! the keyboard notifications stores the part of the window that the
-//! keyboard covers. Elsewhere no report comes, and the UI guesses.
+//! keyboard covers. On Android, the activity sends it with the window
+//! insets. Elsewhere no report comes, and the UI guesses.
 //!
 //! UIKit sends the notifications on the main thread, and the UI runs on
 //! the main thread, so the value is local to the thread. A test sets it on

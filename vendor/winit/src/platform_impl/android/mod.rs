@@ -6,19 +6,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction, ToolType};
+use android_activity::input::{
+    ImeOptions, InputEvent, InputType, KeyAction, Keycode, MetaState, MotionAction,
+    TextInputAction, TextInputState, ToolType,
+};
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
 };
 use tracing::{debug, trace, warn};
 
-use crate::android_input::{touch_force, WindowGate};
+use crate::android_input::{touch_force, TextBuffer, TextEdit, WindowGate};
 use crate::cursor::Cursor;
 use crate::dpi::{PhysicalPosition, PhysicalSize, Position, Size};
 use crate::error;
 use crate::error::EventLoopError;
 use crate::event::{self, InnerSizeWriter, StartCause};
 use crate::event_loop::{self, ActiveEventLoop as RootAEL, ControlFlow, DeviceEvents};
+use crate::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey, PhysicalKey};
 use crate::platform::pump_events::PumpStatus;
 use crate::platform_impl::Fullscreen;
 use crate::window::{
@@ -40,6 +44,15 @@ static HAS_FOCUS: AtomicBool = AtomicBool::new(true);
 /// `Option::min`)
 fn min_timeout(a: Option<Duration>, b: Option<Duration>) -> Option<Duration> {
     a.map_or(b, |a_timeout| b.map_or(Some(a_timeout), |b_timeout| Some(a_timeout.min(b_timeout))))
+}
+
+fn modifiers(meta: MetaState) -> ModifiersState {
+    let mut modifiers = ModifiersState::empty();
+    modifiers.set(ModifiersState::SHIFT, meta.shift_on());
+    modifiers.set(ModifiersState::CONTROL, meta.ctrl_on());
+    modifiers.set(ModifiersState::ALT, meta.alt_on());
+    modifiers.set(ModifiersState::SUPER, meta.meta_on());
+    modifiers
 }
 
 struct PeekableReceiver<T> {
@@ -145,6 +158,17 @@ pub struct EventLoop<T: 'static> {
     ignore_volume_keys: bool,
     combining_accent: Option<char>,
     window_gate: WindowGate,
+    modifiers: ModifiersState,
+    text: TextBuffer,
+}
+
+/// What the app asked of the soft keyboard. The event loop applies it after
+/// the events, because egui turns the IME off and on again to end a
+/// composition.
+#[derive(Default)]
+struct ImeRequest {
+    allowed: AtomicBool,
+    changed: AtomicBool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -176,6 +200,7 @@ impl<T: 'static> EventLoop<T> {
             window_target: event_loop::ActiveEventLoop {
                 p: ActiveEventLoop {
                     app: android_app.clone(),
+                    ime: Arc::default(),
                     control_flow: Cell::new(ControlFlow::default()),
                     exit: Cell::new(false),
                     redraw_requester: RedrawRequester::new(
@@ -195,6 +220,8 @@ impl<T: 'static> EventLoop<T> {
             ignore_volume_keys: attributes.ignore_volume_keys,
             combining_accent: None,
             window_gate: WindowGate::default(),
+            modifiers: ModifiersState::empty(),
+            text: TextBuffer::default(),
         })
     }
 
@@ -243,6 +270,7 @@ impl<T: 'static> EventLoop<T> {
                 },
                 MainEvent::LostFocus => {
                     HAS_FOCUS.store(false, Ordering::Relaxed);
+                    self.set_modifiers(ModifiersState::empty(), callback);
                     callback(
                         event::Event::WindowEvent {
                             window_id: window::WindowId(WindowId),
@@ -365,11 +393,109 @@ impl<T: 'static> EventLoop<T> {
             }
         }
 
+        self.apply_ime_request();
+
         // This is always the last event we dispatch before poll again
         callback(event::Event::AboutToWait, self.window_target());
 
         self.pending_redraw = pending_redraw;
         self.window_gate = window_gate;
+    }
+
+    /// Shows or hides the soft keyboard, and empties its text buffer.
+    fn apply_ime_request(&mut self) {
+        let ime = &self.window_target.p.ime;
+        if !ime.changed.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        self.text.reset();
+        self.android_app.set_text_input_state(TextInputState::default());
+        if ime.allowed.load(Ordering::Relaxed) {
+            self.android_app.show_soft_input(false);
+        } else {
+            self.android_app.hide_soft_input(false);
+        }
+    }
+
+    /// Ends the composition with its text, and empties the text buffer.
+    fn finish_text<F>(&mut self, callback: &mut F)
+    where
+        F: FnMut(event::Event<T>, &RootAEL),
+    {
+        if let Some(edit) = self.text.finish() {
+            self.send_text_edit(edit, callback);
+        }
+        if !self.text.is_empty() {
+            self.text.reset();
+            self.android_app.set_text_input_state(TextInputState::default());
+        }
+    }
+
+    /// Sends one edit of the focused field.
+    fn send_text_edit<F>(&self, edit: TextEdit, callback: &mut F)
+    where
+        F: FnMut(event::Event<T>, &RootAEL),
+    {
+        let ime = match edit {
+            TextEdit::Left => {
+                return self.press(NamedKey::ArrowLeft, KeyCode::ArrowLeft, None, callback)
+            },
+            TextEdit::Right => {
+                return self.press(NamedKey::ArrowRight, KeyCode::ArrowRight, None, callback)
+            },
+            TextEdit::Backspace => {
+                return self.press(NamedKey::Backspace, KeyCode::Backspace, None, callback)
+            },
+            TextEdit::Preedit(text, caret) => event::Ime::Preedit(text, caret),
+            TextEdit::Commit(text) => event::Ime::Commit(text),
+        };
+        let event = event::Event::WindowEvent {
+            window_id: window::WindowId(WindowId),
+            event: event::WindowEvent::Ime(ime),
+        };
+        callback(event, self.window_target());
+    }
+
+    /// Sends a press and a release of a key that the soft keyboard gives.
+    fn press<F>(&self, key: NamedKey, code: KeyCode, text: Option<&str>, callback: &mut F)
+    where
+        F: FnMut(event::Event<T>, &RootAEL),
+    {
+        for state in [event::ElementState::Pressed, event::ElementState::Released] {
+            let text = text.filter(|_| state == event::ElementState::Pressed);
+            let event = event::Event::WindowEvent {
+                window_id: window::WindowId(WindowId),
+                event: event::WindowEvent::KeyboardInput {
+                    device_id: event::DeviceId(DeviceId::dummy()),
+                    event: event::KeyEvent {
+                        state,
+                        physical_key: PhysicalKey::Code(code),
+                        logical_key: Key::Named(key),
+                        location: KeyLocation::Standard,
+                        repeat: false,
+                        text: text.map(smol_str::SmolStr::new),
+                        platform_specific: KeyEventExtra {},
+                    },
+                    is_synthetic: false,
+                },
+            };
+            callback(event, self.window_target());
+        }
+    }
+
+    /// Sends the modifiers if they changed.
+    fn set_modifiers<F>(&mut self, modifiers: ModifiersState, callback: &mut F)
+    where
+        F: FnMut(event::Event<T>, &RootAEL),
+    {
+        if self.modifiers != modifiers {
+            self.modifiers = modifiers;
+            let event = event::Event::WindowEvent {
+                window_id: window::WindowId(WindowId),
+                event: event::WindowEvent::ModifiersChanged(modifiers.into()),
+            };
+            callback(event, self.window_target());
+        }
     }
 
     fn handle_input_event<F>(
@@ -398,6 +524,10 @@ impl<T: 'static> EventLoop<T> {
                         None // TODO mouse events
                     },
                 };
+                // A touch can move the caret, so it ends the composition.
+                if phase == Some(event::TouchPhase::Started) {
+                    self.finish_text(callback);
+                }
                 if let Some(phase) = phase {
                     let pointers: Box<dyn Iterator<Item = android_activity::input::Pointer<'_>>> =
                         match phase {
@@ -446,6 +576,7 @@ impl<T: 'static> EventLoop<T> {
                         input_status = InputStatus::Unhandled
                     },
                     keycode => {
+                        self.set_modifiers(modifiers(key.meta_state()), callback);
                         let state = match key.action() {
                             KeyAction::Down => event::ElementState::Pressed,
                             KeyAction::Up => event::ElementState::Released,
@@ -484,6 +615,19 @@ impl<T: 'static> EventLoop<T> {
                         callback(event, self.window_target());
                     },
                 }
+            },
+            InputEvent::TextEvent(state) => {
+                if self.window_target.p.ime.allowed.load(Ordering::Relaxed) {
+                    let composition = state.compose_region.map(|c| (c.start, c.end));
+                    let edits = self.text.update(&state.text, state.selection.end, composition);
+                    for edit in edits {
+                        self.send_text_edit(edit, callback);
+                    }
+                }
+            },
+            InputEvent::TextAction(_) => {
+                self.finish_text(callback);
+                self.press(NamedKey::Enter, KeyCode::Enter, Some("\r"), callback);
             },
             _ => {
                 warn!("Unknown android_activity input event {event:?}")
@@ -666,6 +810,7 @@ impl<T> EventLoopProxy<T> {
 
 pub struct ActiveEventLoop {
     pub(crate) app: AndroidApp,
+    ime: Arc<ImeRequest>,
     control_flow: Cell<ControlFlow>,
     exit: Cell<bool>,
     redraw_requester: RedrawRequester,
@@ -788,6 +933,7 @@ pub struct PlatformSpecificWindowAttributes;
 
 pub(crate) struct Window {
     app: AndroidApp,
+    ime: Arc<ImeRequest>,
     redraw_requester: RedrawRequester,
 }
 
@@ -798,7 +944,11 @@ impl Window {
     ) -> Result<Self, error::OsError> {
         // FIXME this ignores requested window attributes
 
-        Ok(Self { app: el.app.clone(), redraw_requester: el.redraw_requester.clone() })
+        Ok(Self {
+            app: el.app.clone(),
+            ime: el.ime.clone(),
+            redraw_requester: el.redraw_requester.clone(),
+        })
     }
 
     pub(crate) fn maybe_queue_on_main(&self, f: impl FnOnce(&Self) + Send + 'static) {
@@ -928,14 +1078,30 @@ impl Window {
     pub fn set_ime_cursor_area(&self, _position: Position, _size: Size) {}
 
     pub fn set_ime_allowed(&self, allowed: bool) {
-        if allowed {
-            self.app.show_soft_input(true);
-        } else {
-            self.app.hide_soft_input(true);
-        }
+        self.ime.allowed.store(allowed, Ordering::Relaxed);
+        self.ime.changed.store(true, Ordering::Relaxed);
     }
 
-    pub fn set_ime_purpose(&self, _purpose: ImePurpose) {}
+    /// A field with the purpose `Terminal` or `Password` gets each character
+    /// as the user types it, with no composition.
+    pub fn set_ime_purpose(&self, purpose: ImePurpose) {
+        let input_type = match purpose {
+            ImePurpose::Password => {
+                InputType::TYPE_CLASS_TEXT | InputType::TYPE_TEXT_VARIATION_PASSWORD
+            },
+            ImePurpose::Terminal => {
+                InputType::TYPE_CLASS_TEXT
+                    | InputType::TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    | InputType::TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            },
+            _ => InputType::TYPE_CLASS_TEXT,
+        };
+        self.app.set_ime_editor_info(
+            input_type,
+            TextInputAction::Done,
+            ImeOptions::IME_FLAG_NO_FULLSCREEN,
+        );
+    }
 
     pub fn focus_window(&self) {}
 

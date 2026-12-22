@@ -26,6 +26,15 @@ mod android {
     }
 
     #[unsafe(no_mangle)]
+    extern "system" fn Java_dev_vale_app_MainActivity_nativeSetKeyboard(
+        _env: *mut c_void,
+        _this: *mut c_void,
+        height: i32,
+    ) {
+        vale_app::android::set_keyboard(height);
+    }
+
+    #[unsafe(no_mangle)]
     extern "system" fn Java_dev_vale_app_MainActivity_nativeBack(
         _env: *mut c_void,
         _this: *mut c_void,

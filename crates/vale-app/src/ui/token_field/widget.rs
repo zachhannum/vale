@@ -308,6 +308,11 @@ pub fn show<P: Token>(
             ctx.data_mut(|d| d.remove::<Rect>(menu_id));
         }
     }
+    // A composition is the selection while it lasts, as in egui.
+    let composing_id = id.with("composition");
+    let was_composing =
+        focused && ctx.data(|d| d.get_temp(composing_id)) == Some(field.sel.clone());
+    let mut composing = was_composing;
     if focused {
         ui.memory_mut(|mem| {
             let filter = egui::EventFilter {
@@ -336,10 +341,22 @@ pub fn show<P: Token>(
                         step = true;
                     }
                 }
-                Event::Text(t) | Event::Ime(ImeEvent::Commit(t)) => {
-                    if t.is_empty() {
+                Event::Ime(ImeEvent::Preedit { text, .. }) if opts.literal => {
+                    if text.is_empty() && !composing {
                         continue;
                     }
+                    let start = field.sel.span().1;
+                    field.type_text(&text);
+                    let Caret { path, index } = field.sel.head.clone();
+                    field.sel = Selection::range(path, start, index);
+                    composing = !field.sel.is_empty();
+                    changed = true;
+                }
+                Event::Text(t) | Event::Ime(ImeEvent::Commit(t)) => {
+                    if t.is_empty() && !composing {
+                        continue;
+                    }
+                    composing = false;
                     if opts.literal {
                         field.type_text(&t);
                         changed = true;
@@ -395,6 +412,11 @@ pub fn show<P: Token>(
             }
         }
     }
+    if composing {
+        ctx.data_mut(|d| d.insert_temp(composing_id, field.sel.clone()));
+    } else if was_composing {
+        ctx.data_mut(|d| d.remove::<Selection>(composing_id));
+    }
     if changed {
         field.clamp();
         lay = layout(&field.nodes, m, inner, &mut measurer(&ctx));
@@ -434,7 +456,12 @@ pub fn show<P: Token>(
             .unwrap_or_else(|| Rect::from_min_size(origin, vec2(2.0, m.caret)));
         ctx.output_mut(|o| {
             o.ime = Some(egui::output::IMEOutput {
-                purpose: egui::IMEPurpose::Normal,
+                // A formula takes each character as the user types it.
+                purpose: if opts.literal {
+                    egui::IMEPurpose::Normal
+                } else {
+                    egui::IMEPurpose::Terminal
+                },
                 rect,
                 cursor_rect: cursor,
                 should_interrupt_composition: false,
@@ -700,6 +727,39 @@ mod tests {
 
     fn text(h: &Harness<'_, (Field<Piece>, Layout)>) -> String {
         template::template_of(&h.state().0).to_text()
+    }
+
+    #[test]
+    fn composition_replaces_its_text() {
+        let mut h = desktop("concat('Pop ', pop)");
+        h.get_by_label("Label text").click();
+        h.run();
+        let preedit = |text: &str| {
+            Event::Ime(ImeEvent::Preedit {
+                text: text.into(),
+                active_range_chars: None,
+            })
+        };
+        for t in ["k", "か", "かわ"] {
+            h.event(preedit(t));
+            h.run();
+            assert_eq!(text(&h), format!("concat('Pop ', pop, '{t}')"));
+        }
+        h.event(Event::Ime(ImeEvent::Commit("川".into())));
+        h.run();
+        assert_eq!(text(&h), "concat('Pop ', pop, '川')");
+        assert!(h.state().0.sel.is_empty());
+        // The user cancels a composition.
+        h.event(preedit("a"));
+        h.run();
+        h.event(preedit(""));
+        h.run();
+        assert_eq!(text(&h), "concat('Pop ', pop, '川')");
+        // With no composition, the empty text keeps the selection.
+        h.state_mut().0.select_all();
+        h.event(preedit(""));
+        h.run();
+        assert_eq!(text(&h), "concat('Pop ', pop, '川')");
     }
 
     #[test]
