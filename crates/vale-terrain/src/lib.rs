@@ -83,7 +83,10 @@ pub use flow::{
     FlowSample, RIDGE_REACH, RIVER_MIN_AREA, RIVER_MIN_CELLS, RIVER_OCTAVES, WINDOW_CELLS,
     WINDOW_MARGIN, Window, WindowHeights, channel_map, window_channels,
 };
-pub use folds::{FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FoldsSpec, FoldsStroke};
+pub use folds::{
+    FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FoldsSpec,
+    FoldsStroke,
+};
 #[cfg(feature = "gpu")]
 pub use gpu::{GROUP_STAMPS, GpuHeightmap, RIDGE_SLOTS, Readback, SEAMOUNT_SLOTS, STAMP_SLOTS};
 pub use heightmap::{

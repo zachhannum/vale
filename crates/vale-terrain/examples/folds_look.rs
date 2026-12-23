@@ -2,10 +2,10 @@
 //! after it, and the rock at the surface.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example folds_look -- [seed=1] [radius=130] [intensity=0.6] [length=0.7] [skew=0] [height=900] [name=look] [edge]
+//! cargo run --release -p vale-terrain --example folds_look -- [seed=1] [radius=130] [intensity=0.6] [length=0.7] [skew=0] [height=900] [fold=600] [erosion=0.3] [name=look] [edge]
 //! ```
 //!
-//! The radius is in texels, and the height is in meters. With `edge`, the
+//! The radius is in texels, and `height` and `fold` are in meters. With `edge`, the
 //! stroke crosses the edge of a face. The pictures go to `target/folds-look`.
 
 use std::f64::consts::{FRAC_PI_2, TAU};
@@ -14,8 +14,8 @@ use std::time::Instant;
 
 use image::{Rgb, RgbImage};
 use vale_terrain::{
-    CoarseHeights, Elevation, FACES, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FoldsSpec,
-    FoldsStroke, Heightmap, Window, face_dir, unwarp,
+    CoarseHeights, Elevation, FACES, FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY,
+    FOLDS_LENGTH, FoldsSpec, FoldsStroke, Heightmap, Window, face_dir, unwarp,
 };
 
 const N: usize = 8192;
@@ -228,6 +228,8 @@ fn main() {
         length: value("length", FOLDS_LENGTH),
         skew: value("skew", 0.0),
         height_m: value("height", FOLDS_HEIGHT_M),
+        fold_m: value("fold", FOLDS_FOLD_M),
+        erosion: value("erosion", FOLDS_EROSION),
         seed: seed as u32,
         limits: Default::default(),
         rain: Default::default(),
@@ -262,6 +264,13 @@ fn main() {
     );
 
     save("result", &|x, y| topo(meters(&map, x, y)));
+    save("shade", &|x, y| {
+        let at = |x: usize, y: usize| meters(&map, x.min(w - 1), y.min(h - 1)).max(0.0);
+        let gx = (at(x + 1, y) - at(x.saturating_sub(1), y)) * 9.0 / 2440.0;
+        let gy = (at(x, y + 1) - at(x, y.saturating_sub(1))) * 9.0 / 2440.0;
+        let light = (0.55 * gx + 0.55 * gy + 0.63) / (1.0 + gx * gx + gy * gy).sqrt();
+        topo(meters(&map, x, y)).map(|c| c * (1.0 + 0.8 * (light.clamp(0.0, 1.0) - 0.63)))
+    });
     let rock = stroke.rock();
     let relief = 9.0 / 2440.0;
     save("rock", &|x, y| {

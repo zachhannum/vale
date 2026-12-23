@@ -153,13 +153,23 @@ impl Folds {
                 let wide = self.gap * (mix(0.27, 0.2, i) + 0.06 * rnd(7));
                 let v = v / (wide * if v > 0.0 { 1.0 - lean } else { 1.0 + lean });
                 if v.abs() < 3.5 {
-                    let high = mix(700.0, 2700.0, i) * (0.6 + 0.6 * rnd(8));
+                    let high = self.high() * (0.6 + 0.6 * rnd(8));
                     sum += high * (1.0 - a * a).powi(2) * (-0.5 * v * v).exp();
                 }
             }
         }
         let far = ((d + 58.0) / 183.0).clamp(0.0, 1.0);
         sum * (1.0 - 0.45 * far) * inside
+    }
+
+    /// The mean height of a fold in the rock, in meters.
+    fn high(&self) -> f64 {
+        mix(700.0, 2700.0, self.intensity)
+    }
+
+    /// The height of the folds in the ground, as a part of a full fold.
+    pub fn arch(&self, humps: f64) -> f64 {
+        humps / self.high()
     }
 
     /// The bend of the layers in meters at a place, and the part of it that
@@ -184,12 +194,12 @@ impl Folds {
 
     /// The part of the height that the ground rises. The side of the core is
     /// high, and the ground goes down slowly to the other side.
-    pub fn rise(&self, u: f64, d: f64, humps: f64) -> f64 {
+    pub fn rise(&self, u: f64, d: f64) -> f64 {
         let a = d / R;
         let dome = smoothstep(-1.15, -0.6, a) * (1.0 - smoothstep(-0.5, 1.15, a));
         // The high ground is longer along the folds than across them.
         let (x, y) = self.turned(u, d);
         let rough = 0.8 + 0.6 * fractal(x / 1.8, y, 0.55 * R, 6, self.s + 51);
-        dome * (rough + 0.15 * humps / 2000.0).max(0.1)
+        dome * rough.max(0.1)
     }
 }

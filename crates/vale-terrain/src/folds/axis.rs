@@ -135,6 +135,30 @@ impl Axis {
             .collect()
     }
 
+    /// The distance of a direction in front of the start of the axis, in
+    /// units. It is negative behind the start.
+    pub fn past_start(&self, p: V3) -> f64 {
+        // The first settled part of the axis has this point.
+        let k = self.along.partition_point(|&along| along < 0.5 * R);
+        self.toward(0, k.min(self.points.len() - 1), p)
+    }
+
+    /// The distance from a direction to the end of the axis, in units. It is
+    /// negative past the end.
+    pub fn before_end(&self, p: V3) -> f64 {
+        let from = self.length() - 0.5 * R;
+        let k = self.along.partition_point(|&along| along < from);
+        let last = self.points.len() - 1;
+        self.toward(last, k.min(last - 1), p)
+    }
+
+    /// The distance of `p` from point `from` on the way to point `to`.
+    fn toward(&self, from: usize, to: usize, p: V3) -> f64 {
+        let (from, to) = (self.points[from], self.points[to]);
+        let way = add(to, scale(from, -dot(from, to)));
+        dot(p, normalize(way)) / self.unit
+    }
+
     /// The distance from a direction to piece `k` in units, and the part of
     /// the piece before the nearest place.
     fn nearest(&self, k: usize, p: V3) -> (f64, f64) {

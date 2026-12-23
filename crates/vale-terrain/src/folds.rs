@@ -26,6 +26,10 @@ pub const FOLDS_INTENSITY: f64 = 0.6;
 pub const FOLDS_LENGTH: f64 = 0.7;
 /// The default height, in meters.
 pub const FOLDS_HEIGHT_M: f64 = 900.0;
+/// The default height of the folds in the ground, in meters.
+pub const FOLDS_FOLD_M: f64 = 600.0;
+/// The default strength of the erosion.
+pub const FOLDS_EROSION: f64 = 0.3;
 
 /// A place folds when the axis is this far past it.
 const LAG: f64 = 0.5 * R;
@@ -84,9 +88,13 @@ pub struct FoldsSpec {
     /// The angle of the folds to the line, from -1 to 1. The sign is the
     /// side.
     pub skew: f64,
-    /// The rise of the ground at the high side of the belt, in meters. At 0,
-    /// only the rock changes.
+    /// The rise of the ground at the high side of the belt, in meters.
     pub height_m: f64,
+    /// The height of the folds in the ground, in meters. With no rise and no
+    /// folds in the ground, only the rock changes.
+    pub fold_m: f64,
+    /// The strength of the erosion, from 0 to 1.
+    pub erosion: f64,
     pub seed: u32,
     pub limits: Limits,
     pub rain: Rain,
@@ -313,6 +321,8 @@ impl FoldsStroke {
             length: in_range(spec.length, 0.0, 1.0),
             skew: in_range(spec.skew, -1.0, 1.0),
             height_m: in_range(spec.height_m, 0.0, f64::MAX),
+            fold_m: in_range(spec.fold_m, 0.0, f64::MAX),
+            erosion: in_range(spec.erosion, 0.0, 1.0),
             ..spec
         };
         let unit = spec.radius / R;
@@ -365,7 +375,7 @@ impl FoldsStroke {
             });
         }
         let length = self.axis.length();
-        let last = if self.spec.height_m > 0.0 {
+        let last = if self.raises() {
             length + CUT_LAG + ZONE
         } else {
             length
@@ -389,11 +399,11 @@ impl FoldsStroke {
             self.fold(&request);
             self.folded = request.to;
         }
-        if self.spec.height_m > 0.0 {
+        if self.raises() {
             self.raise(request.head);
         }
         self.store_rock();
-        if self.spec.height_m > 0.0 {
+        if self.raises() && self.spec.erosion > 0.0 {
             self.erode(&request);
         }
         let parts = self.ground.take_dirty_parts();
@@ -403,6 +413,11 @@ impl FoldsStroke {
             (face, rect, levels)
         };
         Some(parts.into_iter().map(read).collect())
+    }
+
+    /// Whether the stroke changes the ground.
+    fn raises(&self) -> bool {
+        self.spec.height_m > 0.0 || self.spec.fold_m > 0.0
     }
 
     /// Whether the pen is up and no step is left.
@@ -549,22 +564,36 @@ impl FoldsStroke {
                     continue;
                 }
                 let past = request.end.map_or(f64::MAX, |end| end - u).min(u);
-                let taper = smoothstep(0.0, TAPER, past);
+                // Past an end, the nearest place can jump from the end to
+                // another part of a bent axis. The belt is 0 on both sides.
+                let moved = self.moved(dir);
+                let fade = |far: f64, along: f64, clear: (f64, f64)| {
+                    let near = smoothstep(0.0, TAPER, far);
+                    near + (1.0 - near) * smoothstep(clear.0 * R, clear.1 * R, along)
+                };
+                let start = fade(self.axis.past_start(moved), u, (1.5, 2.5));
+                let end = request.end.map_or(1.0, |end| {
+                    fade(self.axis.before_end(moved), end - u, (0.6, 1.0))
+                });
+                let taper = smoothstep(0.0, TAPER, past) * start * end;
                 let wide = REACH * (0.45 + 0.55 * taper);
                 let part = 1.0 - smoothstep(0.82, 1.0, place.d.abs() / wide);
-                if past <= 0.0 || part <= 0.0 {
+                if taper <= 0.0 || part <= 0.0 {
                     continue;
                 }
                 let d = place.d * self.folds.side;
                 let (bend, humps) = self.folds.bend(u, d);
                 let fade = part * taper;
+                let arch = self.spec.fold_m * self.folds.arch(humps);
+                let rise = self.spec.height_m * self.folds.rise(u, d);
                 // The layers change to plain rock toward the edge of the belt.
                 let edge = 1.0 - smoothstep(0.55, 1.0, d.abs() / wide);
                 out.push(Folded {
                     at,
                     u,
-                    base: mean.at(dir) + bend * fade,
-                    rise: self.spec.height_m * self.folds.rise(u, d, humps) * fade,
+                    // The bend has the arch in the ground, and the rise adds it.
+                    base: mean.at(dir) + (bend - arch) * fade,
+                    rise: (rise + arch) * fade,
                     part: edge * smoothstep(0.0, 0.5, taper),
                     crack: self.folds.crack(u, d),
                 });
@@ -799,7 +828,8 @@ impl FoldsStroke {
             // A place is under the brushes of this number of steps.
             let visits = (ZONE + 1.5 * R) / REQUEST;
             // With little height, there is little to erode.
-            let rate = EROSION / visits * smoothstep(0.0, 500.0, self.spec.height_m);
+            let high = self.spec.height_m + self.spec.fold_m;
+            let rate = 2.0 * self.spec.erosion * EROSION / visits * smoothstep(0.0, 500.0, high);
             let step = erosion.steps(&cut, rate, EROSION_STEPS);
             self.ground.erode(&step);
         }

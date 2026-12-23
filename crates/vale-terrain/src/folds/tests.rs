@@ -13,6 +13,8 @@ fn spec() -> FoldsSpec {
         length: FOLDS_LENGTH,
         skew: 0.3,
         height_m: FOLDS_HEIGHT_M,
+        fold_m: FOLDS_FOLD_M,
+        erosion: FOLDS_EROSION,
         seed: 5,
         limits: Limits::default(),
         rain: Rain::default(),
@@ -123,6 +125,7 @@ fn a_height_of_zero_changes_only_the_rock() {
     let mut map = plain();
     let flat = FoldsSpec {
         height_m: 0.0,
+        fold_m: 0.0,
         ..spec()
     };
     paint(&mut map, flat, &line(MIDDLE, 3.0), 3);
