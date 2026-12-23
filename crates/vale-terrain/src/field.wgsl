@@ -31,15 +31,6 @@ fn level_load(face: i32, x: i32, y: i32, level: u32) -> f32 {
     return f32(textureLoad(pyramid, vec2<i32>(x, y), face, i32(level) - 1).r) / 65535.0;
 }
 
-// The arc tangent of numbers from -1 to 1. The error of `atan` can move the
-// place by a part of a texel. The first step halves the angle.
-fn field_atan(t: vec2<f32>) -> vec2<f32> {
-    let h = t / (1.0 + sqrt(1.0 + t * t));
-    let q = h * h;
-    return 2.0 * h * (1.0 + q * (-1.0 / 3.0 + q * (1.0 / 5.0 + q * (-1.0 / 7.0
-        + q * (1.0 / 9.0 + q * (-1.0 / 11.0 + q * (1.0 / 13.0 + q * (-1.0 / 15.0))))))));
-}
-
 // The flat face coordinate at the center of a texel on a face of `m` texels.
 // A texel past the face gives the face edge.
 fn flat_at(i: i32, m: f32) -> f32 {
@@ -72,7 +63,7 @@ fn across(face: i32, x: i32, y: i32, m: i32) -> vec3<i32> {
         to += 1;
     }
     let f = vec2<f32>(p[(next + 1) % 3], p[(next + 2) % 3]) / abs(p[next]);
-    let s = field_atan(f) / FIELD_QUARTER_PI;
+    let s = atan(f) / FIELD_QUARTER_PI;
     let i = vec2<i32>(floor((s * 0.5 + 0.5) * f32(m)));
     var c = clamp(i, vec2<i32>(0), vec2<i32>(m - 1));
     // The axis of this face goes away from the edge on the next face.
@@ -207,7 +198,7 @@ fn place(d: vec3<f32>) -> Place {
         face += 1;
     }
     let flat = vec2<f32>(d[(axis + 1) % 3], d[(axis + 2) % 3]) / a[axis];
-    let s = field_atan(flat) / FIELD_QUARTER_PI;
+    let s = atan(flat) / FIELD_QUARTER_PI;
     return Place(face, s * 0.5 + 0.5);
 }
 
