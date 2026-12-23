@@ -2,17 +2,19 @@
 # Installs the APK on the running emulator, starts the app, makes a new
 # world, and keeps the logcat and a screenshot of each step in the output
 # folder. It then imports a GeoJSON file, copies a text, exports a PDF, and
-# reports low memory. The script fails if the app stops, if the emulator
+# reports low memory. At the end, it uses the files provider, shares the log,
+# and runs the instrumentation tests. The script fails if the app stops, if the emulator
 # stops, if the screen does not show the globe, or if one of the other steps
 # fails.
 #
 # The taps are for the emulator of a Pixel Tablet in landscape, 2560 x 1600
 # pixels at a scale of 2.
 #
-# Usage: scripts/ci/android-emulator.sh <apk> <output folder>
+# Usage: scripts/ci/android-emulator.sh <apk> <test apk> <output folder>
 set -u
 apk="$1"
-out="$2"
+test_apk="$2"
+out="$3"
 package=dev.vale.app
 here="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$out"
@@ -240,3 +242,44 @@ logged "free the caches" || fail "The app did not free its caches."
 check "Low memory"
 adb shell cat "$log" > "$out/vale-log.txt"
 echo "The document picker, the clipboard, the share sheet, and the report of low memory work."
+
+# The provider accepts only the system. The shell is root here.
+documents="content://$package.documents"
+adb shell content query --uri "$documents/root" | tee "$out/files.txt"
+grep -q 'title=Vale' "$out/files.txt" || fail "The Files app has no location Vale."
+adb shell content query --uri "$documents/document/root/children" | tee "$out/files.txt"
+grep -q 'document_id=vale-log.txt' "$out/files.txt" || fail "The location does not show the log."
+world="$(sed -n 's/.*document_id=\([^,]*\.gpkg\),.*/\1/p' "$out/files.txt" | head -n 1)"
+[ -n "$world" ] || fail "The location does not show the world."
+uri="$documents/document/$(echo "$world" | sed 's/ /%20/g')"
+adb exec-out content read --uri "$uri" > "$out/copy.gpkg"
+python3 -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT name FROM vale_world").fetchone())' "$out/copy.gpkg" ||
+    fail "The copy of the open world does not open."
+adb shell "echo no | content write --uri $uri" > "$out/write.txt" 2>&1
+cat "$out/write.txt"
+grep -q 'open in Vale' "$out/write.txt" || fail "The provider did not refuse a write to the open world."
+
+# The menu of the worlds, "About Vale", and "Share log…".
+adb shell input tap 72 108
+sleep 5
+shot 11-menu
+adb shell input tap 332 978
+sleep 5
+shot 12-about
+adb shell input tap 1280 952
+shared=no
+for i in $(seq 12); do
+    sleep 5
+    if adb shell dumpsys activity activities | grep -q 'ResumedActivity.*Chooser'; then
+        shared=yes
+        break
+    fi
+done
+shot 13-share-log
+[ "$shared" = yes ] || fail "The share sheet did not open."
+check "Share log"
+
+adb install -r "$test_apk" || exit 1
+adb shell am instrument -w "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/tests.txt"
+grep -q '^OK (' "$out/tests.txt" || fail "The instrumentation tests failed."
+echo "The files provider works."

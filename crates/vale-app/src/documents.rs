@@ -161,7 +161,13 @@ impl Documents {
     /// The path of a world for a change.
     fn world(&self, id: &str) -> io::Result<PathBuf> {
         match self.file(id)? {
-            (path, Document { kind, .. }) if matches!(kind, Kind::World { .. }) => Ok(path),
+            (
+                path,
+                Document {
+                    kind: Kind::World { .. },
+                    ..
+                },
+            ) => Ok(path),
             _ => Err(refused("only a world can change")),
         }
     }
