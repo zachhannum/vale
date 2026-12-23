@@ -3777,7 +3777,7 @@ impl AppState {
     }
 
     /// Sets what the UI shows on Android: the system has a share sheet for the
-    /// log, and it has no file picker yet.
+    /// exports and the log.
     pub fn set_android_host(&mut self) {
         self.file_buttons = false;
         self.share_exports = true;

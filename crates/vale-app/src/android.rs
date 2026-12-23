@@ -18,6 +18,7 @@ use jni::{Env, JavaVM, jni_sig, jni_str};
 
 pub use winit::platform::android::activity::AndroidApp;
 
+use crate::documents::Documents;
 use crate::files::{self, ExportEvent, ExportQueue, FileKind, FileNote, PickQueue, SystemEvents};
 use crate::{app, document, globe, keyboard, log_file, projects, trace, ui};
 
@@ -133,6 +134,7 @@ struct Host {
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
+static DOCUMENTS: OnceLock<Documents> = OnceLock::new();
 /// True: the document picker shows, or a copy of its file runs.
 static PICKING: AtomicBool = AtomicBool::new(false);
 
@@ -246,6 +248,22 @@ pub fn save_exports(paths: &[PathBuf]) {
 /// Opens the share sheet with export files.
 pub fn share_exports(paths: &[PathBuf]) {
     hand_off("share export", jni_str!("shareExports"), paths);
+}
+
+/// Opens the share sheet with files of the projects folder.
+pub fn share_files(paths: &[PathBuf]) {
+    let names = paths.iter().filter_map(|path| path.file_name()?.to_str());
+    let names: Vec<&str> = names.collect();
+    if names.is_empty() {
+        return;
+    }
+    with_activity("share files", |env, activity| {
+        let names = strings(env, &names)?;
+        let signature = jni_sig!("([Ljava/lang/String;)V");
+        let args = [(&names).into()];
+        env.call_method(activity, jni_str!("shareFiles"), signature, &args)?;
+        Ok(())
+    });
 }
 
 /// Gives export files and their MIME type to a method of the activity.
@@ -370,10 +388,27 @@ fn with_activity<T>(
     }
 }
 
+/// Sets the private folder of the app, and returns the documents of its
+/// projects folder. The files provider can call it before the app runs.
+pub fn start_documents(private: PathBuf) -> io::Result<&'static Documents> {
+    if let Some(documents) = DOCUMENTS.get() {
+        return Ok(documents);
+    }
+    let dir = projects::ANDROID_DIR.get_or_init(|| private);
+    let documents = Documents::new(dir.join("Projects"), dir.join("staging"))?;
+    Ok(DOCUMENTS.get_or_init(|| documents))
+}
+
+/// The documents of the projects folder, after `start_documents`.
+pub fn documents() -> Option<&'static Documents> {
+    DOCUMENTS.get()
+}
+
 /// Runs the app until the system stops it. `android_main` calls it.
 pub fn run(android: AndroidApp) {
+    // The files provider starts first, and it sets the private folder.
     if let Some(dir) = android.internal_data_path() {
-        let _ = projects::ANDROID_DIR.set(dir);
+        let _ = start_documents(dir);
     }
     let _ = APP.set(android);
     // No other app gets a file of the last run after the system stopped it.
@@ -385,9 +420,10 @@ pub fn run(android: AndroidApp) {
     trace::install();
     // The layers of a file take the styles of the sample.
     let result = ui::AppState::new(document::Document::sample()).and_then(|mut state| {
-        state.file_buttons = false;
-        state.share_exports = true;
-        state.share_button = true;
+        state.set_android_host();
+        if let Some(documents) = documents() {
+            documents.set_events(state.system.clone());
+        }
         state.projects = projects::default_locations();
         state.recover_projects();
         state.globe.set_face_size(globe::WINDOW_FACE_SIZE);

@@ -10,7 +10,7 @@ import androidx.core.content.FileProvider;
 import java.io.File;
 import java.util.ArrayList;
 
-/** Gives export files to a folder of the device or to the share sheet. */
+/** Gives files to a folder of the device or to the share sheet. */
 final class Exports {
     private static final String AUTHORITY = "dev.vale.app.exports";
 
@@ -24,12 +24,16 @@ final class Exports {
         activity.startActivity(save);
     }
 
-    /** The files have the MIME type `type`. */
+    /** Shares export files with the MIME type `type`. */
     static void share(Activity activity, String[] paths, String type) {
         ArrayList<Uri> uris = new ArrayList<>();
         for (String path : paths) {
             uris.add(FileProvider.getUriForFile(activity, AUTHORITY, new File(path)));
         }
+        share(activity, uris, type);
+    }
+
+    static void share(Activity activity, ArrayList<Uri> uris, String type) {
         Intent send;
         if (uris.size() == 1) {
             send = new Intent(Intent.ACTION_SEND);
