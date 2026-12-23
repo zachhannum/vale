@@ -136,12 +136,12 @@ fn level_rects(req: &DetailRequest) -> impl Iterator<Item = TexelRect> {
 
 /// The number of levels of a detail map with a face of `face_size` texels
 /// at `level` of the whole heightmap, for a smooth field whose coarser
-/// level is `coarse`. It has level 1 or more. The spline of level `k`
-/// reads texels of level 0 up to `3 << k` texels from a pixel, and the
-/// margin of the window is one tile, so `3 << k` stays within one tile.
+/// level is `coarse`. It has level 1 or more. The band edges of level `k`
+/// read texels of level 0 up to `5 << k` texels from a pixel, and the
+/// margin of the window is one tile, so `5 << k` stays within one tile.
 pub fn detail_levels(face_size: u32, level: u32, coarse: f64) -> u32 {
     let tile = tile_size(face_size);
-    let most = (tile / 3).ilog2().min(max_level(face_size)).max(1);
+    let most = (tile / 5).ilog2().min(max_level(face_size)).max(1);
     let k = (coarse - f64::from(level)).ceil();
     let k = if k.is_nan() {
         1
@@ -1424,9 +1424,9 @@ mod tests {
         assert_eq!(detail_levels(8192, 0, 0.0), 2);
         assert_eq!(detail_levels(8192, 2, 2.5), 2);
         assert_eq!(detail_levels(8192, 2, 4.2), 4);
-        // The spline of level 6 reads up to 192 texels from a pixel, within
+        // The band edges of level 5 read up to 160 texels from a pixel, within
         // the margin of one tile of 256 texels.
-        assert_eq!(detail_levels(8192, 0, 12.0), 7);
+        assert_eq!(detail_levels(8192, 0, 12.0), 6);
         assert_eq!(detail_levels(8192, 0, f64::NAN), 2);
     }
 }

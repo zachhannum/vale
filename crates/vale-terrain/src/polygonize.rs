@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::f64::consts::FRAC_PI_2;
 use std::ops::Range;
 
-use crate::band_edge::{Window, between, texel_values};
+use crate::band_edge::{Place, Window, between, between_near};
 use crate::cube::{FACES, face_dir, unwarp};
 use crate::heightmap::{Heightmap, TexelRect};
 use crate::math::{V3, add, cross, dot, normalize, scale};
@@ -154,7 +154,7 @@ pub fn polygonize(
                 *v = mesh.border_value(&borders, id, t);
             }
             let mut find = |l: &mut Lines, _: usize, a: Corner, b: Corner| l.crossing(a, b);
-            mesh.march(lines, ids, &values[..ids.len()], &mut find);
+            mesh.march(lines, ids, &values[..ids.len()], None, &mut find);
         }
     });
     let tolerance = trace.tolerance * FRAC_PI_2 / n as f64;
@@ -174,14 +174,31 @@ pub fn polygonize(
 }
 
 /// The texels past each side of a face that its filtered levels have.
-const PAD: usize = 3;
+const PAD: usize = 4;
 
-/// The 7 by 7 filtered values around a texel of a face, from 0 to 1.
+/// The filtered values around a place between the texel `x`, `y` of a face
+/// and the next texels, from 0 to 1.
 fn window(field: &[u16], n: usize, x: usize, y: usize) -> Window {
     let wide = n + 2 * PAD;
     std::array::from_fn(|j| {
-        std::array::from_fn(|i| f64::from(field[(y + j) * wide + x + i]) / 65535.0)
+        std::array::from_fn(|i| {
+            f64::from(field[(y + j + PAD - 3) * wide + x + i + PAD - 3]) / 65535.0
+        })
     })
+}
+
+/// The edge value of each stop at `t` between a texel and the next texels,
+/// in `out`.
+fn edge_values(w: &Window, t: [f64; 2], stops: &[f64], out: &mut Vec<f64>) {
+    let (from, to) = between_near(w, stops);
+    out.clear();
+    out.resize(from, 1.0);
+    if from < to {
+        let mut values = Vec::new();
+        Place::new(w, t).values(w, stops, (from, to), &mut values);
+        out.extend(values.iter().map(|v| v[0]));
+    }
+    out.resize(stops.len(), -1.0);
 }
 
 /// The edge values of the texels at the four edges of one face, for each
@@ -196,8 +213,7 @@ impl Border {
             let mut out = vec![Vec::with_capacity(n); stops.len()];
             for i in 0..n {
                 let (x, y) = at(i);
-                let all = (0, stops.len());
-                texel_values(&window(field, n, x, y), stops, all, &mut values);
+                edge_values(&window(field, n, x, y), [0.0; 2], stops, &mut values);
                 for (row, &v) in out.iter_mut().zip(&values) {
                     row.push(v as f32);
                 }
@@ -426,10 +442,34 @@ impl<'a> Mesh<'a> {
                     corners.reverse();
                 }
                 for (out, (x, y)) in values.iter_mut().zip(corners) {
-                    texel_values(&window(field, n, x, y), stops, (from, to), out);
+                    edge_values(&window(field, n, x, y), [0.0; 2], stops, out);
                 }
                 let ids = corners.map(|(x, y)| self.id(face, x, y));
+                let cell = window(field, n, i - 1, j - 1);
                 for t in from..to {
+                    // The share of the crossing on the side from the texel
+                    // with the lower id.
+                    let share = |x: usize, y: usize, along: usize| {
+                        let w = window(field, n, x, y);
+                        let mut values = Vec::new();
+                        let mut up = |s: f64| {
+                            let mut at = [0.0; 2];
+                            at[along] = s;
+                            edge_values(&w, at, stops, &mut values);
+                            values[t] >= 0.0
+                        };
+                        let first = up(0.0);
+                        let (mut low, mut high) = (0.0, 1.0);
+                        for _ in 0..HALVINGS {
+                            let mid = (low + high) / 2.0;
+                            if up(mid) == first {
+                                low = mid;
+                            } else {
+                                high = mid;
+                            }
+                        }
+                        (low + high) / 2.0
+                    };
                     let mut find = |lines: &mut Lines, edge: usize, a: Corner, b: Corner| {
                         // The edges of the cell from corner `edge` to the next
                         // corner, in the order of `corners`.
@@ -439,6 +479,12 @@ impl<'a> Mesh<'a> {
                             (2, false) | (0, true) => Side::Above,
                             _ => Side::Left,
                         };
+                        let share = || match side {
+                            Side::Below => share(i - 1, j - 1, 0),
+                            Side::Above => share(i - 1, j, 0),
+                            Side::Left => share(i - 1, j - 1, 1),
+                            Side::Right => share(i, j - 1, 1),
+                        };
                         let (keyed, slot, tag) = match side {
                             Side::Below => (j == first, &mut across[t][(j - 1) % 2][i - 1], j - 1),
                             Side::Above => (j == last, &mut across[t][j % 2][i - 1], j),
@@ -446,17 +492,24 @@ impl<'a> Mesh<'a> {
                             Side::Right => (i == n - 1, &mut up[t][i], j),
                         };
                         if keyed {
-                            return lines.crossing(a, b);
+                            return lines.crossing_at(a, b, share);
                         }
                         if *slot != empty && (*slot >> 32) as usize == tag {
                             return *slot as u32;
                         }
-                        let c = lines.point(a, b);
+                        let c = lines.point(a, b, share());
                         *slot = ((tag as u64) << 32) | u64::from(c);
                         c
                     };
-                    let at = std::array::from_fn::<f32, 4, _>(|k| values[k][t - from] as f32);
-                    self.march(&mut lines[t], &ids, &at, &mut find);
+                    let at = std::array::from_fn::<f32, 4, _>(|k| values[k][t] as f32);
+                    let high = at.map(|v| v >= 0.0);
+                    let saddle = high[0] != high[1] && high[1] != high[2] && high[2] != high[3];
+                    let middle = saddle.then(|| {
+                        let mut values = Vec::new();
+                        edge_values(&cell, [0.5; 2], stops, &mut values);
+                        values[t] >= 0.0
+                    });
+                    self.march(&mut lines[t], &ids, &at, middle, &mut find);
                 }
             }
         }
@@ -464,8 +517,16 @@ impl<'a> Mesh<'a> {
     }
 
     /// Adds the segments of one cell to the lines of a limit. `values` has
-    /// the edge value of each corner.
-    fn march(&self, lines: &mut Lines, ids: &[u32], values: &[f32], find: &mut Find) {
+    /// the edge value of each corner. `middle` is true if the middle of the
+    /// cell is above the limit, and `None` finds it from the corners.
+    fn march(
+        &self,
+        lines: &mut Lines,
+        ids: &[u32],
+        values: &[f32],
+        middle: Option<bool>,
+        find: &mut Find,
+    ) {
         let up = values.iter().filter(|&&v| v >= 0.0).count();
         if up == 0 || up == values.len() {
             return;
@@ -474,7 +535,7 @@ impl<'a> Mesh<'a> {
         for (d, &id) in dirs.iter_mut().zip(ids) {
             *d = self.dir(id);
         }
-        lines.march(ids, values, &dirs[..ids.len()], find);
+        lines.march(ids, values, &dirs[..ids.len()], middle, find);
     }
 
     /// Calls `f` with the texels of each cell of a corner of the texel grid
@@ -556,6 +617,9 @@ enum Side {
 /// have two crossings.
 const MIN_SHARE: f64 = 1e-3;
 
+/// The halvings of a side of a cell that find a crossing.
+const HALVINGS: usize = 10;
+
 impl Lines {
     /// Adds the crossings and the segments of `other`. A crossing with the
     /// key of a crossing here is the same crossing.
@@ -587,35 +651,46 @@ impl Lines {
         }
     }
 
-    /// A new crossing on the mesh edge between two corners. Both
-    /// cells of the edge get the same point, from the corner of the lower
-    /// id.
-    fn point(&mut self, a: Corner, b: Corner) -> u32 {
-        let ((_, va, da), (_, vb, db)) = match a.0 < b.0 {
-            true => (a, b),
-            false => (b, a),
-        };
-        let share = (va as f64 / (va as f64 - vb as f64)).clamp(MIN_SHARE, 1.0 - MIN_SHARE);
+    /// A new crossing on the mesh edge between two corners, at `share` of the
+    /// edge from the corner of the lower id.
+    fn point(&mut self, a: Corner, b: Corner, share: f64) -> u32 {
+        let (da, db) = if a.0 < b.0 { (a.2, b.2) } else { (b.2, a.2) };
+        let share = share.clamp(MIN_SHARE, 1.0 - MIN_SHARE);
         self.points
             .push(normalize(add(scale(da, 1.0 - share), scale(db, share))));
         self.next.push(u32::MAX);
         (self.points.len() - 1) as u32
     }
 
-    /// The crossing on the mesh edge between two corners.
+    /// The crossing on the mesh edge between two corners, where the edge
+    /// value between them changes evenly.
     fn crossing(&mut self, a: Corner, b: Corner) -> u32 {
+        let (low, high) = if a.0 < b.0 { (a.1, b.1) } else { (b.1, a.1) };
+        self.crossing_at(a, b, || f64::from(low / (low - high)))
+    }
+
+    /// The crossing on the mesh edge between two corners. A new crossing is
+    /// at `share` of the edge. Both cells of the edge get the same point.
+    fn crossing_at(&mut self, a: Corner, b: Corner, share: impl FnOnce() -> f64) -> u32 {
         let key = (u64::from(a.0.min(b.0)) << 32) | u64::from(a.0.max(b.0));
         if let Some(&c) = self.crossings.get(&key) {
             return c;
         }
-        let c = self.point(a, b);
+        let c = self.point(a, b, share());
         self.crossings.insert(key, c);
         c
     }
 
     /// Adds the segments of a cell with values on both sides of 0. Each
     /// segment has the values of 0 or higher on its left.
-    fn march(&mut self, ids: &[u32], values: &[f32], dirs: &[V3], find: &mut Find) {
+    fn march(
+        &mut self,
+        ids: &[u32],
+        values: &[f32],
+        dirs: &[V3],
+        middle: Option<bool>,
+        find: &mut Find,
+    ) {
         let k = ids.len();
         let up = |i: usize| values[i] >= 0.0;
         // The exits go from a high corner to a low corner, the entries from a
@@ -643,10 +718,9 @@ impl Lines {
         match ne {
             1 => self.next[exits[0] as usize] = entries[0],
             2 => {
-                // A saddle: the bilinear value where the two slopes are 0
-                // decides if the high corners join through the cell.
-                let cross = values[0] * values[2] - values[1] * values[3];
-                let joined = (cross >= 0.0) == up(0);
+                // A saddle: the middle decides if the high corners join
+                // through the cell.
+                let joined = middle.unwrap_or(values.iter().sum::<f32>() >= 0.0);
                 for e in 0..4 {
                     let (is_exit, c) = order[e];
                     if !is_exit {

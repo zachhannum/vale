@@ -7,11 +7,13 @@
 //! radian.
 
 use std::collections::VecDeque;
+use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
-use vale_store::{RasterId, Smoothing};
-use vale_terrain::{Bands, Elevation, Heightmap, LocalPyramid, smoothing_level};
+use vale_store::{RasterDisplay, RasterId, Smoothing};
+use vale_terrain::{BandEdges, Bands, Elevation, Heightmap, LocalPyramid, smoothing_level};
 
+use super::level_fit::FitUniform;
 use super::line::simplify;
 use super::math::{V3, add, angle, cross, dot, length, normalize, scale};
 use super::snap::{PathVertex, project};
@@ -51,29 +53,65 @@ pub fn coast_of(bands: &Bands) -> f64 {
     range.coast() / 65535.0
 }
 
+/// The values of the stops that are an edge of a color in `display`, from 0
+/// to 1 of the range, in order, with no end of the range. The Gradient
+/// display has an edge only at sea level.
+pub fn edge_stops(bands: &Bands, display: RasterDisplay) -> Vec<f64> {
+    let mut stops: Vec<f64> = match display {
+        RasterDisplay::Bands => (0..bands.stops().len()).map(|i| bands.limit(i)).collect(),
+        RasterDisplay::Gradient => bands.coast_limit().into_iter().collect(),
+        RasterDisplay::Grey => Vec::new(),
+    };
+    for stop in &mut stops {
+        *stop /= 65535.0;
+    }
+    clean(stops)
+}
+
+/// The values between the ends of the range, in order, each one time.
+fn clean(mut stops: Vec<f64>) -> Vec<f64> {
+    stops.retain(|&s| s > 0.0 && s < 1.0);
+    stops.sort_by(f64::total_cmp);
+    stops.dedup();
+    stops
+}
+
+/// The stored values that `fit` shows as `stops`.
+pub fn unfit(stops: &[f64], [greys, shown]: FitUniform) -> Vec<f64> {
+    let [black, sea, white, _] = greys.map(f64::from);
+    let [low, coast, high, _] = shown.map(f64::from);
+    let raw = |v: f64| match v <= coast {
+        true => black + (v - low) * (sea - black) / (coast - low),
+        false => sea + (v - coast) * (white - sea) / (high - coast),
+    };
+    clean(stops.iter().map(|&s| raw(s)).collect())
+}
+
 /// The levels of the field that the display shows for a raster layer: the
 /// level above sea level, the level below it, sea level, and the blend
 /// depth, as `shown_field` in `field.wgsl` takes them. A depth below 0: no
-/// sea.
+/// sea. `texel_points` is the size of a texel of level 0 in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lod {
     pub land: f64,
     pub sea_lod: f64,
     pub sea: f64,
     pub depth: f64,
+    pub texel_points: f64,
 }
 
 impl Lod {
-    /// The full detail.
-    pub const FULL: Lod = Lod::flat(0.0);
+    /// The full detail, with no change at the edges of the bands.
+    pub const FULL: Lod = Lod::flat(0.0, 0.0);
 
     /// One level everywhere.
-    pub const fn flat(lod: f64) -> Lod {
+    pub const fn flat(lod: f64, texel_points: f64) -> Lod {
         Lod {
             land: lod,
             sea_lod: lod,
             sea: 0.0,
             depth: -1.0,
+            texel_points,
         }
     }
 
@@ -85,8 +123,9 @@ impl Lod {
         points_per_radian: f64,
         face_size: u32,
     ) -> Lod {
+        let texel_points = points_per_radian * FRAC_PI_2 / f64::from(face_size.max(1));
         if !smoothing.on {
-            return Lod::FULL;
+            return Lod::flat(0.0, texel_points);
         }
         let level = |size: f32| smoothing_level(f64::from(size), points_per_radian, face_size);
         let land = level(smoothing.feature_size);
@@ -96,8 +135,9 @@ impl Lod {
                 sea_lod: level(smoothing.sea_feature_size),
                 sea,
                 depth,
+                texel_points,
             },
-            None => Lod::flat(land),
+            None => Lod::flat(land, texel_points),
         }
     }
 
@@ -127,9 +167,18 @@ impl Lod {
     }
 
     /// The value at `d`, from 0 to 1, and its slope across one texel of
-    /// level 0.
-    pub fn field(&self, pyramid: &LocalPyramid, d: V3) -> [f64; 3] {
-        pyramid.shown_slope(d, self.land, self.sea_lod, self.sea, self.depth)
+    /// level 0. `stops` is from `edge_stops`.
+    pub fn field(&self, pyramid: &LocalPyramid, d: V3, stops: &[f64]) -> [f64; 3] {
+        let lods = [self.land, self.sea_lod];
+        pyramid.shown_slope(d, lods, [self.sea, self.depth], self.edges(stops))
+    }
+
+    /// The edges of the bands with these stops.
+    pub fn edges<'a>(&self, stops: &'a [f64]) -> BandEdges<'a> {
+        BandEdges {
+            stops,
+            texel_points: self.texel_points,
+        }
     }
 }
 
@@ -157,15 +206,12 @@ impl StopTargets {
         sea: Option<(f64, f64)>,
         levels: impl IntoIterator<Item = f64>,
     ) -> Option<Self> {
-        let mut levels: Vec<f64> = levels.into_iter().filter(|&l| l > 0.0 && l < 1.0).collect();
-        levels.sort_by(f64::total_cmp);
-        levels.dedup();
         Some(StopTargets {
             raster,
             field: LocalPyramid::new(map, face_size)?,
             smoothing,
             sea,
-            levels,
+            levels: clean(levels.into_iter().collect()),
         })
     }
 
@@ -188,7 +234,7 @@ impl StopTargets {
 
     /// The value that the globe shows at `d` with `lod`, from 0 to 1.
     pub fn value(&self, d: V3, lod: Lod) -> f64 {
-        lod.field(&self.field, d)[0]
+        lod.field(&self.field, d, &self.levels)[0]
     }
 
     fn up(&self, d: V3, lod: Lod, level: f64) -> bool {
