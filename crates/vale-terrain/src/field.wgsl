@@ -234,7 +234,6 @@ const EDGE_THIN: vec3<f32> = vec3<f32>(1.0, 0.2, 1.3);
 const EDGE_FULL_THIN: f32 = 0.4;
 const EDGE_ZONE: f32 = 0.05;
 const EDGE_RISE: f32 = 1e-4;
-const EDGE_FAR: f32 = 0.5;
 
 // The number of stops at `v` or below it.
 fn stops_up_to(v: f32, count: i32) -> i32 {
@@ -427,10 +426,13 @@ fn edged(
     let down = wide_weights(t.y);
     let one = vec4<f32>(1.0);
     let slope_sum = vec2<f32>(dot(across.da + across.db, one), dot(down.da + down.db, one));
-    // The sum of the 8 by 8 heights, the sum of their squares, and their
-    // variance, or -1 before the first stop that needs them.
-    var all_sums = vec2<f32>(0.0);
-    var variance = -1.0;
+    // The sum of the 8 by 8 heights, and the sum of their squares.
+    let all_sums = vec2<f32>(
+        dot(down.a, across.a * h00 + across.b * h01) + dot(down.b, across.a * h10 + across.b * h11),
+        dot(down.a, across.a * edge_times(h00, h00) + across.b * edge_times(h01, h01))
+            + dot(down.b, across.a * edge_times(h10, h10) + across.b * edge_times(h11, h11)),
+    );
+    let variance = max(all_sums.y - all_sums.x * all_sums.x, 1e-20);
     // The nearest stop below the place and the nearest stop above it, each
     // with its edge value, the slope, and its number, and the edge values of
     // the stops next to them. A stop past the ends is far away.
@@ -485,36 +487,23 @@ fn edged(
         let sided = clamp(mix(2.0 * part - 1.0 + corners.x, mid.x + more.x, is_thin), -1.0, 1.0);
         let even = vec3<f32>(clamp(scale * (base + mean - stop), -1.0, 1.0), scale * ground);
         var value = even;
-        var step = 0.0;
-        // Far from the edge, the change is 0.
-        if min(sided * sign(even.x), abs(even.x)) < EDGE_FAR {
-            if variance < 0.0 {
-                all_sums = vec2<f32>(
-                    dot(down.a, across.a * h00 + across.b * h01)
-                        + dot(down.b, across.a * h10 + across.b * h11),
-                    dot(down.a, across.a * edge_times(h00, h00) + across.b * edge_times(h01, h01))
-                        + dot(down.b, across.a * edge_times(h10, h10) + across.b * edge_times(h11, h11)),
-                );
-                variance = max(all_sums.y - all_sums.x * all_sums.x, 1e-20);
-            }
-            // The weight, the sum, and the sum of the squares above the stop.
-            let p00 = edge_times(u00, h00);
-            let p01 = edge_times(u01, h01);
-            let p10 = edge_times(u10, h10);
-            let p11 = edge_times(u11, h11);
-            let upper = vec3<f32>(
-                part,
-                dot(down.a, across.a * p00 + across.b * p01)
-                    + dot(down.b, across.a * p10 + across.b * p11),
-                dot(down.a, across.a * edge_times(p00, h00) + across.b * edge_times(p01, h01))
-                    + dot(down.b, across.a * edge_times(p10, h10) + across.b * edge_times(p11, h11)),
-            );
-            let spread = min(
-                edge_spread(upper, variance),
-                edge_spread(vec3<f32>(1.0, all_sums) - upper, variance),
-            );
-            step = rough * (1.0 - smoothstep(EDGE_SPREAD.x, EDGE_SPREAD.y, spread));
-        }
+        // The weight, the sum, and the sum of the squares above the stop.
+        let p00 = edge_times(u00, h00);
+        let p01 = edge_times(u01, h01);
+        let p10 = edge_times(u10, h10);
+        let p11 = edge_times(u11, h11);
+        let upper = vec3<f32>(
+            part,
+            dot(down.a, across.a * p00 + across.b * p01)
+                + dot(down.b, across.a * p10 + across.b * p11),
+            dot(down.a, across.a * edge_times(p00, h00) + across.b * edge_times(p01, h01))
+                + dot(down.b, across.a * edge_times(p10, h10) + across.b * edge_times(p11, h11)),
+        );
+        let spread = min(
+            edge_spread(upper, variance),
+            edge_spread(vec3<f32>(1.0, all_sums) - upper, variance),
+        );
+        let step = rough * (1.0 - smoothstep(EDGE_SPREAD.x, EDGE_SPREAD.y, spread));
         if step > 0.0 {
             let da = across.da * u00 + across.db * u01;
             let db = across.da * u10 + across.db * u11;
