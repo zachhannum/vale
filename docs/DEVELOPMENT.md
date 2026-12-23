@@ -347,11 +347,11 @@ cargo run --release -p vale-labeler-demo -- --preset avoid --out target/demo/avo
 cargo test --workspace
 ```
 
-The tests that read pixels from a GPU render have the attribute `#[ignore = "gpu"]`. These commands run them. The first command skips the ignored tests with the prefix `manual_`, which save pictures or give times:
+The tests that read pixels from a GPU render have the attribute `#[ignore = "gpu"]`. These commands run them. They skip the ignored tests with the prefix `manual_`, which save pictures or give times:
 
 ```sh
 cargo test -p vale-app -- --ignored --skip manual_
-cargo test -p vale-terrain --features gpu --test gpu -- --ignored
+cargo test -p vale-terrain --features gpu --test gpu -- --ignored --skip manual_
 ```
 
 The brush suite paints with each mode of the brush through the app, and makes sure that the brush works on the GPU. It is the module `brush_suite` of `vale-app`, and its table has one stroke for each mode. This command runs it and prints the report:
@@ -366,6 +366,29 @@ This command opens a project with a height layer of 8,192 texels on a face three
 DISPLAY=:99 cargo test --release -p vale-app --test open -- --ignored --nocapture manual_open_times
 ```
 
-On Linux, the GPU tests can use Lavapipe, the software Vulkan driver of Mesa. Set `VALE_SCREENSHOTS=1` to save the pictures of the UI tests in `target/app`.
+### GPU backends
+
+The workflow "GPU backends" runs the GPU tests of `vale-terrain` and the brush suite on each backend of the app. It runs on each push to `main` that changes the app. To run it on a branch, start it from the Actions tab. Each job prints its adapter, and fails if the adapter has another backend.
+
+| Backend | Runner | Adapter |
+| --- | --- | --- |
+| DX12 | Windows | WARP, the software adapter of DX12, from the NuGet package `Microsoft.Direct3D.WARP` |
+| Vulkan | Linux | Lavapipe, the software Vulkan driver of Mesa |
+| Metal | macOS | The GPU of the runner |
+| OpenGL | Linux | llvmpipe, the software OpenGL driver of Mesa |
+
+The WARP of Windows crashes in the brush shader. To use another version of the package, change `WARP_VERSION` and `WARP_SHA256` in `gpu-backends.yml`.
+
+On Linux, these commands run the tests on OpenGL. The tests run one at a time, because OpenGL has one context for all threads:
+
+```sh
+export WGPU_BACKEND=gl LIBGL_ALWAYS_SOFTWARE=1 MESA_EXTENSION_OVERRIDE=+GL_ARB_color_buffer_float
+cargo test -p vale-terrain --features gpu --test gpu -- --ignored --skip manual_ --test-threads=1
+cargo test -p vale-app --test brush_suite -- --ignored --test-threads=1 --nocapture
+```
+
+If the adapter does not have a backend in `WGPU_BACKEND`, the tests fail.
+
+On Linux, the GPU tests can use Lavapipe. Set `VALE_SCREENSHOTS=1` to save the pictures of the UI tests in `target/app`.
 
 Update the reference files of the demo with `VALE_UPDATE_REFERENCE=1`.
