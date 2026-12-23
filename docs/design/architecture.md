@@ -78,3 +78,11 @@ Each map frame runs the same pipeline, on screen and at export.
 The pipeline is in the library part of `vale-app`, in modules that do not use egui.
 
 Labeling runs after projection, so the engine never sees longitude and latitude. That rule keeps the library usable for real-world maps too.
+
+## App settings
+
+The settings of the app belong to the computer, not to a world. The app keeps them in a text file in the folder of its state, and it reads them before it opens the window. A missing or damaged file gives the default settings. The Settings page of both layouts shows them.
+
+On Windows, a setting chooses the graphics backend: Automatic, DirectX 12, Vulkan, or OpenGL. Automatic uses DirectX 12, or OpenGL if the computer has no DirectX 12 adapter. The app cannot change the GPU device while it runs, so a new backend starts at the next start. "Restart now" on the page saves the open world, closes the window, and starts the app again with the same arguments. The variable `WGPU_BACKEND` has priority over the setting.
+
+A backend can stop the app before the user can change it back. If the user chose a backend, the app writes a marker file before it starts the GPU, and removes the file after the first frame. If the app finds the file at a start, it sets the backend to Automatic and opens the Settings page with a message.

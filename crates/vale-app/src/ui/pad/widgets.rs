@@ -1107,8 +1107,68 @@ pub fn choice_field(
     if tap.clicked() {
         *open = !*open;
     }
+    let current = choices.iter().position(|c| c == text.trim());
+    let chosen = choice_menu(ui, controls, name, (row, button), choices, current, open);
+    (resp, chosen)
+}
+
+/// The width of the button of a `drop_down_row`, if the text fits in it.
+const DROP_DOWN: f32 = 160.0;
+
+/// A row with a label and a button that shows the current choice. The
+/// button opens and closes a menu of `choices`. A tap outside the menu
+/// closes it. Returns the index of the choice that the user tapped.
+/// `open`: the menu is open.
+pub fn drop_down_row(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    label: &str,
+    choices: &[&str],
+    current: usize,
+    open: &mut bool,
+) -> Option<usize> {
+    let widths = choices.iter().map(|c| menu_button_width(ui, c));
+    let width = widths.fold(DROP_DOWN, f32::max);
+    let label_width = 2.0 + text_width(ui, label, theme::body()) + LABEL_GAP;
+    let row = row_layout(ui, RowSpec::new(label_width, width));
+    ui.painter().text(
+        pos2(row.rect.left() + 2.0, row.label.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        theme::body(),
+        theme::text_color(),
+    );
+    let button = Rect::from_min_max(
+        pos2(
+            row.control.right() - width,
+            row.control.center().y - touch() / 2.0,
+        ),
+        pos2(row.control.right(), row.control.center().y + touch() / 2.0),
+    );
+    let back = button.shrink2(vec2(0.0, HIGHLIGHT_INSET));
+    ui.painter()
+        .rect_filled(back, theme::capsule(back), theme::raise());
+    let inner = ui.new_child(egui::UiBuilder::new().max_rect(button));
+    if menu_button(&inner, controls, label, choices[current], *open).clicked() {
+        *open = !*open;
+    }
+    let anchor = (button, button);
+    choice_menu(ui, controls, label, anchor, choices, Some(current), open)
+}
+
+/// The menu of a `choice_field` and of a `drop_down_row`, while it is
+/// `open`. It is as wide as `row`, and `button` opens and closes it.
+fn choice_menu(
+    ui: &egui::Ui,
+    controls: &mut Controls,
+    name: &str,
+    (row, button): (Rect, Rect),
+    choices: &[impl AsRef<str>],
+    current: Option<usize>,
+    open: &mut bool,
+) -> Option<usize> {
     if !*open {
-        return (resp, None);
+        return None;
     }
     let ctx = ui.ctx().clone();
     let rows = (choices.len() as f32).min(MENU_ROWS);
@@ -1129,9 +1189,8 @@ pub fn choice_field(
     });
     if pressed.is_some_and(|at| !rect.contains(at) && !button.contains(at)) {
         *open = false;
-        return (resp, None);
+        return None;
     }
-    let current = choices.iter().position(|c| c == text.trim());
     let mut chosen = None;
     let id = format!("pad-choices-{}", ui.id().with(name).value());
     let radius = theme::CARD_RADIUS.into();
@@ -1161,6 +1220,7 @@ pub fn choice_field(
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(&mut ui, |ui| {
                     for (index, choice) in choices.iter().enumerate() {
+                        let choice = choice.as_ref();
                         let on = current == Some(index);
                         let row_name = choice_row_name(name, choice);
                         let row = text_row_as(ui, controls, &row_name, choice, 0.0, false, true);
@@ -1191,7 +1251,7 @@ pub fn choice_field(
     if chosen.is_some() {
         *open = false;
     }
-    (resp, chosen)
+    chosen
 }
 
 /// A field for more than one line of text, as wide as the row and `lines`

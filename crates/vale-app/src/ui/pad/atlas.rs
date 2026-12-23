@@ -366,6 +366,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         worlds_menu(&ctx, state, &mut controls, &rects);
     }
     crate::ui::world_form::pad(&ctx, state, &mut controls, &rects);
+    crate::ui::settings_page::pad(&ctx, state, &mut controls, &rects);
     crate::ui::export_form::pad(&ctx, state, &mut controls, &rects);
     crate::ui::raster_export_form::pad(&ctx, state, &mut controls, &rects);
     readout::banner(&ctx, state, &rects);

@@ -6,11 +6,13 @@ use std::rc::Rc;
 use eframe::egui;
 
 use crate::files::{ExportQueue, PickQueue};
+use crate::gpu_info::GpuInfo;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::projects::Location;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::session::EXTENSION;
 use crate::session::Session;
+use crate::settings::Settings;
 use crate::ui::{self, Action, AppState, desk};
 
 /// What a file from the file picker of the system is for.
@@ -113,6 +115,9 @@ impl eframe::App for ValeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let _span = tracing::info_span!("frame").entered();
         let state = &mut *self.state.borrow_mut();
+        if state.settings.frame(ui.ctx().cumulative_frame_nr()) {
+            ui.ctx().request_repaint();
+        }
         state.poll_system();
         #[cfg(target_os = "ios")]
         if let Some(reader) = &self.reserved {
@@ -376,6 +381,11 @@ impl eframe::App for ValeApp {
             ui.ctx().request_repaint_after(wait);
         }
 
+        if state.restart && !self.closing {
+            self.closing = true;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
         if let Some(n) = self.smoke_frames {
             ui.ctx().request_repaint();
             if state.frames >= n && !self.closing {
@@ -425,15 +435,23 @@ pub fn run_window(
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size([size.0 as f32, size.1 as f32])
         .with_title("Vale");
+    let mut state = state;
+    state.settings = Settings::start(
+        crate::projects::default_state_dir(),
+        cfg!(target_os = "windows"),
+        eframe::egui_wgpu::wgpu::Backends::from_env().is_some(),
+    );
+    if state.settings.failed().is_some() {
+        state.settings_page = Some(Default::default());
+    }
     #[cfg_attr(not(target_os = "android"), expect(unused_mut))]
     let mut options = eframe::NativeOptions {
         viewport: desk::frame::setup_viewport(viewport, state.layout, state.desk.platform),
-        wgpu_options: crate::trace::wgpu_options(),
+        wgpu_options: crate::trace::wgpu_options(state.settings.started()),
         ..Default::default()
     };
     #[cfg(target_os = "android")]
     crate::android::configure(&mut options);
-    let mut state = state;
     state.session = session;
     state.wait_steps = false;
     let app = ValeApp {
@@ -462,6 +480,7 @@ pub fn run_window(
         pointer: Default::default(),
         probe: Default::default(),
     };
+    let state = app.state.clone();
     eframe::run_native(
         "Vale",
         options,
@@ -472,6 +491,7 @@ pub fn run_window(
                 let state = &mut *app.state.borrow_mut();
                 if let Some(render_state) = &cc.wgpu_render_state {
                     state.globe.attach(render_state);
+                    state.gpu = GpuInfo::new(&render_state.adapter.get_info());
                     crate::trace::attach_gpu(render_state);
                     // A trace of the whole run started before the project.
                     if crate::trace::running_seconds().is_some() {
@@ -542,5 +562,19 @@ pub fn run_window(
             Ok(Box::new(app))
         }),
     )
-    .map_err(|e| anyhow::anyhow!("{e}"))
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let restart = state.borrow().restart;
+    // The project file closes before the next run opens it.
+    drop(state);
+    if restart {
+        start_again()?;
+    }
+    Ok(())
+}
+
+/// Starts the app again with the arguments of this run.
+fn start_again() -> anyhow::Result<()> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(std::env::args_os().skip(1)).spawn()?;
+    Ok(())
 }

@@ -92,7 +92,7 @@ Each list of rows has the same gestures, and only those that its data supports. 
 
 The plus button of the Layers panel opens the menu of new layers: the Collection row, the section "New" with "Lines", "Points", "Polygons", and "Raster…", and the section "Import" of `import.md`.
 
-The menu of the worlds lists the worlds in the folder of the open project, then "New world…", "World properties", "Save", "All worlds", and "Export…". A tap on a world saves the open world and opens the other. The form of a new world sets the radius from 1,000 km to 20,000 km, and a typed radius can be outside those limits. The start screen is a grid of project cards, with "Rename…", "Duplicate", and "Delete…" on each. A form is a card near the top of the screen, so the keyboard does not cover it.
+The menu of the worlds lists the worlds in the folder of the open project, then "New world…", "World properties", "Save", "All worlds", "Settings…", and "Export…". A tap on a world saves the open world and opens the other. The form of a new world sets the radius from 1,000 km to 20,000 km, and a typed radius can be outside those limits. The start screen is a grid of project cards, with "Rename…", "Duplicate", and "Delete…" on each. A button beside "New world…" opens the Settings page. A form is a card near the top of the screen, so the keyboard does not cover it.
 
 ### Dock and Panels menu
 

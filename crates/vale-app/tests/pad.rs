@@ -77,6 +77,7 @@ mod pad {
     mod rules;
     mod screens;
     mod select;
+    mod settings;
     mod snap;
     mod stops;
     mod symbols;

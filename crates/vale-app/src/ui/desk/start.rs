@@ -8,12 +8,14 @@ use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, Sense, pos2,
 use vale_shell::pad::icons::{self, Icon};
 use vale_shell::pad::theme;
 
-use super::Platform;
+use super::command::Command;
 use super::geometry::{MARGIN, SURFACE_RADIUS, TITLE_BAR};
+use super::{Platform, native_menu};
 use crate::files::Availability;
 use crate::projects::{Entry, Location};
 use crate::ui::browser::{self, open_entry};
 use crate::ui::pad::browser::{COPY, DELETE, RENAME, open_name};
+use crate::ui::settings_page::{self, SETTINGS};
 use crate::ui::world_form::{self, NEW_WORLD, WorldForm};
 use crate::ui::{Action, AppState};
 
@@ -238,10 +240,13 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         let bar = Rect::from_min_size(screen.min, vec2(screen.width(), TITLE_BAR));
         super::frame::draw_start(ui, state, bar);
     });
+    native_menu::poll(&ctx, state);
     keys(&ctx, state);
     menu(&ctx, state);
     browser::dialogs(ui, state);
-    world_form::window(&ctx, state, ctx.content_rect().top() + TITLE_BAR + MARGIN);
+    let top = ctx.content_rect().top() + TITLE_BAR + MARGIN;
+    world_form::window(&ctx, state, top);
+    settings_page::window(&ctx, state, top);
 }
 
 /// A row that the pointer can click, with its name for the tests.
@@ -279,11 +284,17 @@ fn sidebar(ui: &mut egui::Ui, state: &mut AppState, rect: Rect) {
         place_row(ui, row_rect, Some(place), label, on, &resp);
         y += ROW + 2.0;
     }
+    let mut row_rect = Rect::from_min_size(
+        pos2(rect.left() + PAD, rect.bottom() - 12.0 - ROW),
+        vec2(width, ROW),
+    );
+    let resp = row(ui, row_rect, SETTINGS, true, None);
+    if resp.clicked() {
+        Command::Settings.run(state);
+    }
+    place_row(ui, row_rect, None, SETTINGS, false, &resp);
     if state.file_buttons {
-        let row_rect = Rect::from_min_size(
-            pos2(rect.left() + PAD, rect.bottom() - 12.0 - ROW),
-            vec2(width, ROW),
-        );
+        row_rect = row_rect.translate(vec2(0.0, -ROW - 2.0));
         let resp = row(ui, row_rect, OPEN_FILE, true, None);
         if resp.clicked() {
             state.actions.push(Action::OpenProjectDialog);
@@ -549,7 +560,16 @@ fn open(state: &mut AppState, entry: &Entry) {
 /// The keys of the picked world: Return opens it, and the command key with
 /// D duplicates it.
 fn keys(ctx: &egui::Context, state: &mut AppState) {
-    if state.browser.dialog.is_some() || state.world_form.is_some() {
+    if state.browser.dialog.is_some() || state.world_form.is_some() || state.settings_page.is_some()
+    {
+        return;
+    }
+    // The menu bar of macOS runs the shortcut itself.
+    if !state.desk.keys.native_shortcuts
+        && let Some(shortcut) = Command::Settings.key()
+        && ctx.input_mut(|i| i.consume_key(shortcut.modifiers(), shortcut.key))
+    {
+        Command::Settings.run(state);
         return;
     }
     if ctx.memory(|m| m.focused().is_some()) {

@@ -17,6 +17,8 @@ use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::{Layered, SubscriberExt};
 use tracing_subscriber::{Layer, Registry, reload};
 
+use crate::settings::GraphicsBackend;
+
 type Chrome = Layered<ChromeLayer<Registry>, Targets, Registry>;
 
 struct Running {
@@ -123,14 +125,15 @@ pub fn name_layers(project: &vale_store::Project) {
 
 /// The wgpu configuration of the window. The device gets timestamp queries
 /// if the adapter has them, so that a trace can hold the GPU time of each
-/// pass. On Windows, the window uses DX12, or GL if no DX12 adapter is
-/// found, unless `WGPU_BACKEND` names the backends. The app does not load
-/// the Vulkan driver there, because some Intel Vulkan drivers crash.
-pub fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+/// pass. On Windows, the window uses the backend `chosen`, unless
+/// `WGPU_BACKEND` names the backends. The automatic backend does not load the
+/// Vulkan driver, because some Intel Vulkan drivers crash.
+pub fn wgpu_options(chosen: GraphicsBackend) -> eframe::egui_wgpu::WgpuConfiguration {
     let mut options = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_setup {
         create.instance_descriptor.backends = window_backends(
             cfg!(target_os = "windows"),
+            chosen,
             create.instance_descriptor.backends,
         );
         let base = create.device_descriptor.clone();
@@ -148,11 +151,12 @@ pub fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
 /// follows `WGPU_BACKEND`.
 pub fn window_backends(
     windows: bool,
+    chosen: GraphicsBackend,
     default: eframe::egui_wgpu::wgpu::Backends,
 ) -> eframe::egui_wgpu::wgpu::Backends {
     use eframe::egui_wgpu::wgpu::Backends;
     if windows && Backends::from_env().is_none() {
-        Backends::DX12 | Backends::GL
+        chosen.backends()
     } else {
         default
     }

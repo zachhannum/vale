@@ -12,6 +12,7 @@ use vale_app::globe::{FACE_SIZE, WINDOW_FACE_SIZE};
 use vale_app::headless;
 use vale_app::pipeline::Pipeline;
 use vale_app::session::Session;
+use vale_app::ui::desk::Platform;
 use vale_app::ui::pad::ModeGroup;
 use vale_app::ui::pad::flyout::Flyout;
 use vale_app::ui::raster_form::RasterForm;
@@ -115,6 +116,9 @@ fn run() -> anyhow::Result<u8> {
         }
         let world = &state.doc.project.world;
         state.world_form = args.world_form.map(|mode| WorldForm::open(mode, world));
+        state.settings_page = args.settings.then(Default::default);
+        // `run_window` reads the settings of the computer.
+        state.settings.has_choice = args.platform == Platform::Win;
         if args.worlds_menu && args.layout == vale_app::ui::Layout::Desktop {
             state.desk.menu.toggle_world();
         } else if args.worlds_menu {
