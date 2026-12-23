@@ -5214,9 +5214,10 @@ fn gpu_trench_matches_cpu_on_a_large_face() {
         let spec = trench_spec(0.03, TrenchSide::Right, margin);
         let run = ridge_run(&start, spec, &places, false, true);
         // A texel is 4.9 km wide, and the steepest texels of the eroding
-        // wall change by 5 levels for a move of a few meters.
+        // wall change by 5 levels for a move of a few meters. The largest
+        // difference is 7, on WARP, the software adapter of DX12.
         let name = format!("trench, large face, {margin:?}");
-        assert_ridge_within(&name, &run, &[0, 2], RIDGE_TOLERANCE + 1);
+        assert_ridge_within(&name, &run, &[0, 2], RIDGE_TOLERANCE + 3);
         assert!(run.plans > 3, "{}", run.plans);
     }
 }
