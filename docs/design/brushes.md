@@ -16,7 +16,7 @@ Each mode has a largest radius, its cap. The cap is a distance on a world of the
 | Raise, Lower, Smooth, Flatten, Paint, Noise, Warp, Push, Ocean ridge | 1,911 km | 0.3 rad |
 | Erode, Compress | 1,000 km | 0.3 rad |
 | Uplift, Terrace, Shape, Island, Abyssal hills, Weather | 500 km | 0.3 rad |
-| Carve, Ridge, Deposit, Coastline, Range, Mountains, Seamounts, Margin | 300 km | 0.3 rad |
+| Carve, Ridge, Deposit, Coastline, Range, Folds, Mountains, Seamounts, Margin | 300 km | 0.3 rad |
 | Basin | 400 km | 0.3 rad |
 | Plateau | 750 km | 0.3 rad |
 | Scarp | 150 km | 0.3 rad |
@@ -60,6 +60,7 @@ Channel width and Floodplain are tool settings of the app, as in `ipad.md`, and 
 
 Erode uses stream power. A worker repeats a step while you hold the brush, so the valleys branch up toward the ridges. A stroke works on the cells of the view, or on a window around the pen if the brush is small against the view.
 
+- On ground with the rock of a Folds stroke, a hard layer erodes more slowly than a soft layer.
 - Branching sets a flow noise that bends the paths of the water. At 0 percent, the water follows the steepest slope. The noise does not change the ground.
 - Deposition sets the part of the excess sediment that a cell keeps, as for Basin. At 0 percent, the default, Erode only lowers the ground.
 - Wind and Rain shadow are settings of the world. See Rain below.
@@ -82,7 +83,7 @@ Branching adds a noise to the levels that the routing reads. The noise does not 
 
 #### Rain
 
-Erode, Uplift, Range, Basin, and Hotspot track use rain. A wind brings the rain from one side. The air loses its water where the ground rises, so the lee side of a range is dry.
+Erode, Uplift, Range, Folds, Basin, and Hotspot track use rain. A wind brings the rain from one side. The air loses its water where the ground rises, so the lee side of a range is dry.
 
 The world has a Wind setting, the compass direction that the wind comes from, and a Rain shadow setting from 0 to 100 percent. A new world has a wind from the west and a rain shadow of 0 percent, which gives even rain. The two settings are in the project file, and a change of them is an edit of the world with an undo step. All strokes use the one wind of the world. In the iPad layout, the wind is a compass dial.
 
@@ -149,6 +150,26 @@ While you paint, the worker of Uplift erodes the belt, so the rivers run along t
 - Spacing is the mean distance between two bands of ridges. The lowest spacing is three pixels of the layer, so each ridge is a few pixels wide. The highest spacing is 300 km.
 - Erosion, Wind, and Rain shadow work as for Uplift.
 - Seed.
+
+#### Folds
+
+Folds makes a fold-and-thrust belt from one stroke. It is a line brush, and the belt shows while you paint, a short way behind the pen. The brush radius sets the size of the folds, and the belt has a half-width of 1.2 radii.
+
+The brush lays flat rock layers on the mean of the ground, and it bends and breaks them. Then it raises the ground and erodes it with Erode steps. Hard layers erode slowly and stay as long ridges, and soft layers become valleys between them. A worker thread does the work, and the card shows "Eroding" after the pen goes up until the stroke is done.
+
+- Height takes the place of Strength and sets the rise at the high side of the belt. At 0 m, only the rock changes.
+- Intensity goes from a few wide, gentle folds to many tight, steep folds.
+- Length goes from short folds to long folds.
+- Skew turns the folds away from the line of the stroke. The sign sets the side. At 0 percent, the folds follow the line.
+- Wind and Rain shadow work as for Erode.
+- Seed.
+
+A stroke leaves its rock under the ground, and Erode reads it, so an Erode stroke on a belt follows the hard and soft layers. No other mode reads the rock or moves it. The rock has these limits:
+
+- A second Folds stroke replaces the rock of the first stroke where the two overlap.
+- An undo and a redo restore the rock with the ground.
+- The rock is only in memory. The project file does not hold it, so a world that you open again has its ground and no rock.
+- An import into the layer and a new range with Stretch remove the rock of the layer.
 
 #### Push
 
