@@ -155,12 +155,14 @@ While you paint, the worker of Uplift erodes the belt, so the rivers run along t
 
 Folds makes a fold-and-thrust belt from one stroke. It is a line brush, and the belt shows while you paint, a short way behind the pen. The brush radius sets the size of the folds, and the belt has a half-width of 1.2 radii.
 
-The brush lays flat rock layers on the mean of the ground, and it bends and breaks them. Then it raises the ground and erodes it with Erode steps. Hard layers erode slowly and stay as long ridges, and soft layers become valleys between them. A worker thread does the work, and the card shows "Eroding" after the pen goes up until the stroke is done.
+The brush lays flat rock layers on the mean of the ground, and it bends and breaks them. The ground bends with the layers, so each fold is a long arch in the ground. A separate uplift raises the whole belt. Then Erode steps wear the folds down. Hard layers erode slowly and stay as long ridges, and soft layers become valleys between them. A worker thread does the work, and the card shows "Eroding" after the pen goes up until the stroke is done.
 
-- Height takes the place of Strength and sets the rise at the high side of the belt. At 0 m, only the rock changes.
+- Uplift takes the place of Strength and sets the rise at the high side of the belt.
+- Fold height sets the height of a full fold in the ground. If Uplift and Fold height are both 0 m, only the rock changes.
 - Intensity goes from a few wide, gentle folds to many tight, steep folds.
 - Length goes from short folds to long folds.
 - Skew turns the folds away from the line of the stroke. The sign sets the side. At 0 percent, the folds follow the line.
+- Erosion sets the strength of the erosion. At 0 percent, the folds stay whole. This setting is separate from the Erosion of Uplift.
 - Wind and Rain shadow work as for Erode.
 - Seed.
 
