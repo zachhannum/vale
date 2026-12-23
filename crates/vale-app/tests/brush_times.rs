@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use egui_kittest::Harness;
 use vale_app::document::Document;
 use vale_app::globe::Tool;
+use vale_app::globe::WorldView;
 use vale_app::globe::brush::{Sample, max_radius};
 use vale_app::globe::math::{V3, lonlat_to_dir};
 use vale_app::globe::view::GlobeView;
@@ -63,6 +64,14 @@ fn ground_m(d: V3) -> f64 {
 /// face, with its rivers on, and the ground of `ground_m` on face 0. The
 /// workers run on their threads, as in the app.
 fn harness() -> Harness<'static, AppState> {
+    harness_with(1.0, headless::hardware_setup())
+}
+
+/// `harness` with this number of pixels for each point, on this setup.
+fn harness_with(
+    pixel_ratio: f64,
+    setup: eframe::egui_wgpu::WgpuSetup,
+) -> Harness<'static, AppState> {
     let mut state = AppState::new(Document::sample()).unwrap();
     state.headless = true;
     let ids: Vec<_> = state.doc.project.layers().iter().map(|l| l.id).collect();
@@ -85,7 +94,12 @@ fn harness() -> Harness<'static, AppState> {
         }
     }
     eprintln!("ground in {:.1} s", start.elapsed().as_secs_f64());
-    let mut h = headless::ui_harness(state, (1194.0, 834.0), 1.0, headless::hardware_setup());
+    let mut h = {
+        let options = eframe::egui_wgpu::RendererOptions::PREDICTABLE;
+        let gpu = egui_kittest::wgpu::create_render_state(setup, options);
+        vale_app::trace::attach_gpu(&gpu);
+        headless::ui_harness_on(state, (1194.0, 834.0), pixel_ratio, gpu)
+    };
     // The app in a window runs its workers on their threads.
     h.state_mut().globe.set_rivers_sync(false);
     h.set_render_every_step(true);
@@ -371,6 +385,100 @@ fn manual_times_of_abyssal_strokes() {
             );
             assert!(h.state_mut().globe.undo());
             run_until(&mut h, |s| !s.globe.busy() && !s.globe.rivers_pending());
+        }
+    }
+}
+
+/// The hardware setup with the timestamps of the GPU, for `gpu_passes`.
+fn timed_setup() -> eframe::egui_wgpu::WgpuSetup {
+    use eframe::egui_wgpu::{WgpuSetup, wgpu};
+    let mut setup = headless::hardware_setup();
+    if let WgpuSetup::CreateNew(create) = &mut setup {
+        let base = create.device_descriptor.clone();
+        create.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut descriptor = base(adapter);
+            descriptor.required_features |= wgpu::Features::TIMESTAMP_QUERY;
+            descriptor
+        });
+    }
+    setup
+}
+
+/// The GPU times of the passes in a trace file, in milliseconds: the name,
+/// and one time for each frame.
+fn gpu_passes(path: &std::path::Path) -> std::collections::BTreeMap<String, Vec<f64>> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let events: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let mut passes = std::collections::BTreeMap::<String, Vec<f64>>::new();
+    for event in events.as_array().unwrap() {
+        let args = &event["args"];
+        let text = |key: &str| {
+            args[key]
+                .as_str()
+                .unwrap_or("")
+                .trim_matches('"')
+                .to_owned()
+        };
+        let name = match text("message").as_str() {
+            "gpu.pass" => text("pass"),
+            "gpu.frame" => "whole frame".into(),
+            _ => continue,
+        };
+        let ms = args["gpu_ms"]
+            .as_f64()
+            .or_else(|| text("gpu_ms").parse().ok());
+        passes.entry(name).or_default().push(ms.unwrap());
+    }
+    passes
+}
+
+/// Prints the GPU times of the passes while a Raise stroke of two seconds
+/// follows the coast in the Bands display, at the pixels of an iPad, on the
+/// globe and in the flat view, with and without the hillshade.
+#[test]
+#[ignore = "manual"]
+fn manual_gpu_times_of_a_stroke_in_bands() {
+    let mut h = harness_with(2.0, timed_setup());
+    vale_app::trace::install();
+    let dir = tempfile::tempdir().unwrap();
+    let id = h.state().globe.raster().unwrap();
+    h.state_mut().set_raster_rivers(id, false);
+    h.state_mut()
+        .set_raster_display(id, vale_store::RasterDisplay::Bands);
+    h.state_mut().globe.brush.mode = Mode::Raise;
+    for (view, name) in [(WorldView::Globe, "globe"), (WorldView::Flat, "flat")] {
+        for shade in [false, true] {
+            for zoom in [1.0, 4.0, 16.0] {
+                let state = h.state_mut();
+                state.set_raster_hillshade(id, shade);
+                state.globe.world_view = view;
+                state.globe.view.zoom = zoom;
+                state.globe.flat.zoom = zoom;
+                h.run_steps(5);
+                let path = vale_app::trace::start(dir.path()).unwrap();
+                let radius = 0.12 / zoom;
+                let painting = paint(&mut h, radius, 2.0, |t| {
+                    lonlat_to_dir(0.0, 40.0 / zoom * (t - 0.5))
+                });
+                run_until(&mut h, |s| !s.globe.busy());
+                vale_app::trace::stop();
+                eprintln!("{name}, shade {shade}, zoom {zoom}: {}", painting.text());
+                let mut passes: Vec<_> = gpu_passes(&path).into_iter().collect();
+                passes.sort_by_key(|(_, t)| -t.iter().sum::<f64>() as i64);
+                for (name, mut times) in passes.into_iter().take(6) {
+                    times.sort_by(f64::total_cmp);
+                    let at = |p: f64| times[((times.len() - 1) as f64 * p) as usize];
+                    eprintln!(
+                        "  {name}: {} frames, median {:.2} ms, 95% {:.2} ms",
+                        times.len(),
+                        at(0.5),
+                        at(0.95)
+                    );
+                }
+                h.state_mut().globe.undo();
+                run_until(&mut h, |s| !s.globe.busy());
+                std::fs::remove_file(path).unwrap();
+            }
         }
     }
 }

@@ -20,6 +20,40 @@ fn a_stroke_across_a_stop_line_with_hillshade_and_smoothing_keeps_a_picture_equa
     assert_stroke_draws_its_rectangle(&mut h, &render_state);
 }
 
+/// The view is far, near, and near a corner of the cube, where a stroke
+/// changes three faces.
+#[test]
+#[ignore = "gpu"]
+fn a_stroke_in_the_flat_view_draws_its_rectangle_and_keeps_a_picture_equal_to_a_full_draw() {
+    use vale_app::globe::WorldView;
+    use vale_app::globe::flat::FlatView;
+    use vale_sphere::{ProjectionKind, ProjectionSpec};
+    let _gpu = one_gpu_test();
+    let render_state = render_state();
+    for (kind, zoom, lon, lat) in [
+        (ProjectionKind::Equirectangular, 4.0, 0.0, 0.0),
+        (ProjectionKind::Equirectangular, 40.0, 45.0, 35.3),
+        (ProjectionKind::EqualEarth, 12.0, 100.0, 60.0),
+        (ProjectionKind::Orthographic, 6.0, 20.0, -30.0),
+    ] {
+        println!("{kind:?} at a zoom of {zoom}");
+        let mut h = gpu_harness_on(render_state.clone());
+        let globe = &mut h.state_mut().globe;
+        globe.world_view = WorldView::Flat;
+        globe.flat = FlatView::new(ProjectionSpec::new(kind, 0.0, 0.0));
+        globe.flat.zoom = zoom;
+        globe.flat.look_at(lon, lat);
+        let level = (lat as f64).to_radians().sin();
+        set_heights(&mut globe.map, |d| 4000.0 * (d[2] - level) - 20.0);
+        set_coast_line(&mut h, true);
+        let id = brush_layer(&h);
+        assert!(h.state_mut().set_raster_hillshade(id, true));
+        set_smoothing(&mut h, id, true, 4.0);
+        h.run_steps(3);
+        assert_stroke_draws_its_rectangle(&mut h, &render_state);
+    }
+}
+
 #[test]
 #[ignore = "gpu"]
 fn a_layer_that_is_not_selected_shows_its_full_detail_when_the_view_zooms_in() {
