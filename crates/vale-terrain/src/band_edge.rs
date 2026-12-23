@@ -397,16 +397,19 @@ pub(crate) fn edged(
         let d = sign * value / zone;
         if d < 2.0 {
             let base = stops[from + j] + sign * rise * d.min(1.0);
-            let base_slope = if d < 1.0 { rise / zone } else { 0.0 };
             let u = (d - 1.0).max(0.0);
             let s = u * u * (3.0 - 2.0 * u);
-            let ds = 6.0 * u * (1.0 - u) * sign / zone * (new[0] - base);
-            let slope = |old: f64, g: f64| base_slope * g * (1.0 - s) + old * s + ds * g;
-            new = [
-                base + (new[0] - base) * s,
-                slope(new[1], gx),
-                slope(new[2], gy),
-            ];
+            new[0] = base + (new[0] - base) * s;
+        }
+        // The slope gives the distance to the edge that the edge value has.
+        // A steeper slope gives a soft pixel far from the edge.
+        let per_value = (new[0] - stops[from + j]) / (value + sign * 1e-9);
+        let most = per_value * gx.hypot(gy);
+        let old = new[1].hypot(new[2]);
+        if d < 2.0 {
+            (new[1], new[2]) = (per_value * gx, per_value * gy);
+        } else if old > most {
+            (new[1], new[2]) = (new[1] * most / old, new[2] * most / old);
         }
         out = std::array::from_fn(|i| out[i] + (new[i] - out[i]) * part);
     }

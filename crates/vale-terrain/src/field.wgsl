@@ -553,14 +553,18 @@ fn edged(
         let d = sign * g.x / zone;
         if d < 2.0 {
             let start = stop + sign * rise * min(d, 1.0);
-            let start_slope = select(0.0, rise / zone, d < 1.0);
             let u = max(d - 1.0, 0.0);
-            let q = u * u * (3.0 - 2.0 * u);
-            let dq = 6.0 * u * (1.0 - u) * sign / zone * (next.x - start);
-            next = vec3<f32>(
-                start + (next.x - start) * q,
-                (start_slope * (1.0 - q) + dq) * g.yz + next.yz * q,
-            );
+            next.x = mix(start, next.x, u * u * (3.0 - 2.0 * u));
+        }
+        // The slope gives the distance to the edge that the edge value has.
+        // A steeper slope gives a soft pixel far from the edge.
+        let per_value = (next.x - stop) / (g.x + sign * 1e-9);
+        let most = per_value * length(g.yz);
+        let old = length(next.yz);
+        if d < 2.0 {
+            next = vec3<f32>(next.x, per_value * g.yz);
+        } else if old > most {
+            next = vec3<f32>(next.x, next.yz * most / old);
         }
         out = mix(out, next, parts[k]);
     }
