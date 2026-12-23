@@ -3456,6 +3456,7 @@ const MESHES: usize = 8;
 
 /// The plan of a line of an ocean ridge, range, hotspot track, or trench
 /// stroke.
+#[derive(Clone)]
 pub enum LineOp {
     Ridge(Box<RidgePlan>),
     Range(Box<RangePlan>),
@@ -3477,6 +3478,7 @@ impl LineOp {
 
 /// The plan of one stamp of a seamounts, abyssal hills, margin, plateau,
 /// or scarp stroke.
+#[derive(Clone)]
 pub enum SeaOp {
     Seamounts(Box<SeamountPlan>),
     Abyssal(Box<AbyssalPlan>),
@@ -3499,6 +3501,7 @@ impl SeaOp {
 }
 
 /// One change of the GPU heightmap. The changes run in the order of the queue.
+#[derive(Clone)]
 pub enum Op {
     /// Sets all texels to one level.
     Reset(u16),
@@ -3704,6 +3707,8 @@ pub struct Link {
     /// heightmap. egui can run a frame and not paint it, so the queue keeps
     /// them until `prepare` runs.
     ops: Arc<Mutex<Vec<(MapKey, Op)>>>,
+    /// A copy of each change of the full heightmap, while a recording runs.
+    record: Arc<Mutex<Option<Vec<Op>>>>,
     /// The tiles of the image copies that wait for the GPU.
     images: Arc<Mutex<Vec<ImageUpload>>>,
     /// The tiles of the vector layers and the changes of their page tables
@@ -3731,6 +3736,7 @@ impl Link {
         let (events, receiver) = mpsc::channel();
         let link = Link {
             ops: Arc::default(),
+            record: Arc::default(),
             images: Arc::default(),
             vtiles: Arc::default(),
             events,
@@ -3762,7 +3768,25 @@ impl Link {
         self.ready.load(Ordering::Relaxed)
     }
 
+    /// Starts a recording of the changes of the full heightmap. It drops
+    /// the changes of the last recording.
+    pub fn start_recording(&self) {
+        *self.record.lock().expect("no panic holds the lock") = Some(Vec::new());
+    }
+
+    /// Ends the recording, and returns its changes in the order of the queue.
+    pub fn take_recording(&self) -> Vec<Op> {
+        let record = self.record.lock().expect("no panic holds the lock").take();
+        record.unwrap_or_default()
+    }
+
     pub fn push(&self, map: MapKey, op: Op) {
+        if map.kind == MapKind::Full {
+            let mut record = self.record.lock().expect("no panic holds the lock");
+            if let Some(record) = record.as_mut() {
+                record.push(op.clone());
+            }
+        }
         let mut ops = self.ops.lock().expect("no panic holds the lock");
         ops.push((map, op));
     }
@@ -4694,6 +4718,41 @@ pub fn drop_kept(render_state: &egui_wgpu::RenderState) {
             target.kept = None;
         }
     }
+}
+
+/// The texels of rectangles of the full heightmap on the GPU, each row by
+/// row. It waits for the GPU. `None`: the GPU holds no full heightmap, or
+/// the read failed.
+pub fn read_full(
+    render_state: &egui_wgpu::RenderState,
+    rects: &[(usize, TexelRect)],
+) -> Option<Vec<Vec<u16>>> {
+    let renderer = render_state.renderer.read();
+    let res = renderer.callback_resources.get::<Resources>()?;
+    let (_, heights) = res.full.as_ref()?;
+    let (device, queue) = (&render_state.device, &render_state.queue);
+    let mut enc = device.create_command_encoder(&Default::default());
+    let reads: Vec<_> = rects
+        .iter()
+        .map(|&(face, rect)| heights.read_rect(device, &mut enc, face as u32, rect))
+        .collect();
+    let index = queue.submit([enc.finish()]);
+    let (sender, receiver) = mpsc::channel();
+    for (i, read) in reads.into_iter().enumerate() {
+        let sender = sender.clone();
+        read.map(move |levels| drop(sender.send((i, levels))));
+    }
+    drop(sender);
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(index),
+            timeout: None,
+        })
+        .ok()?;
+    let mut out: Vec<_> = receiver.into_iter().collect();
+    out.sort_unstable_by_key(|(i, _)| *i);
+    let complete = out.len() == rects.len();
+    complete.then(|| out.into_iter().map(|(_, levels)| levels).collect())
 }
 
 /// The nearest places of the lines of the stops of each layer, from the

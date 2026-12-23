@@ -573,7 +573,7 @@ fn start_level_between(d: vec3<f32>) -> f32 {
     var levels = array<f32, 4>();
     for (var i = 0; i < 4; i++) {
         let p = vec2<i32>(whole) + vec2<i32>(i & 1, i >> 1u);
-        levels[i] = f32(tile_level_of(i32(place.x), clamp(p, vec2<i32>(0), last), tiles.levels));
+        levels[i] = f32(tile_start(i32(place.x), clamp(p, vec2<i32>(0), last)));
     }
     return blend(levels, place.yz - whole);
 }

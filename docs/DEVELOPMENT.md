@@ -350,6 +350,12 @@ cargo test -p vale-app -- --ignored --skip manual_
 cargo test -p vale-terrain --features gpu --test gpu -- --ignored
 ```
 
+The brush suite paints with each mode of the brush through the app, and makes sure that the brush works on the GPU. It is the module `brush_suite` of `vale-app`, and its table has one stroke for each mode. This command runs it and prints the report:
+
+```sh
+DISPLAY=:99 cargo test -p vale-app --test brush_suite -- --ignored --nocapture
+```
+
 This command opens a project with a height layer of 8,192 texels on a face three times, and prints the time of each step of the open. The first run makes the project in `target/tmp/open`. To open another project file, set `VALE_OPEN_PROJECT` to its path.
 
 ```sh

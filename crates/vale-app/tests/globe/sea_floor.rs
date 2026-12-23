@@ -395,7 +395,7 @@ fn seamounts_harness(seed: u32) -> Harness<'static, AppState> {
 
 #[test]
 #[ignore = "gpu"]
-fn seamounts_show_while_you_paint_and_one_undo_puts_back_the_ground() {
+fn seamounts_show_while_you_paint() {
     let _gpu = one_gpu_test();
     let mut h = seamounts_harness(7);
     let before = all_levels(&h);
@@ -407,7 +407,6 @@ fn seamounts_show_while_you_paint_and_one_undo_puts_back_the_ground() {
     let flat = canvas_with_pointer(&mut h);
     assert!(uplift_stroke_end(&mut h) == before);
     assert!(!h.state().globe.can_undo());
-    let before_image = canvas_image(&mut h);
 
     // While the button is down, the volcanoes show.
     h.state_mut().globe.brush.ceiling_on = false;
@@ -420,23 +419,6 @@ fn seamounts_show_while_you_paint_and_one_undo_puts_back_the_ground() {
     let after = uplift_stroke_end(&mut h);
     let raised = after.iter().zip(&before).filter(|(a, b)| a > b).count();
     assert!(raised > 100, "{raised}");
-    let after_image = canvas_image(&mut h);
-    assert!(after_image.as_raw() != before_image.as_raw());
-
-    // One undo step puts back the ground from before the stroke.
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(!h.state().globe.can_undo());
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == before_image.as_raw(), "the render");
-    assert!(h.state_mut().globe.redo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == after);
-    assert!(
-        canvas_image(&mut h).as_raw() == after_image.as_raw(),
-        "the render"
-    );
 }
 
 /// Paints a stroke with the pen, and holds the pen still for
@@ -555,7 +537,7 @@ fn the_brush_panel_has_the_plateau_mode_and_its_settings() {
 
 #[test]
 #[ignore = "gpu"]
-fn a_plateau_shows_while_you_paint_and_one_undo_puts_back_the_ground() {
+fn a_plateau_shows_while_you_paint() {
     let _gpu = one_gpu_test();
     let mut h = plateau_harness(7);
     let before = all_levels(&h);
@@ -567,7 +549,6 @@ fn a_plateau_shows_while_you_paint_and_one_undo_puts_back_the_ground() {
     let flat = canvas_with_pointer(&mut h);
     assert!(uplift_stroke_end(&mut h) == before);
     assert!(!h.state().globe.can_undo());
-    let before_image = canvas_image(&mut h);
 
     // While the button is down, the plateau shows.
     h.state_mut().globe.brush.ceiling_on = false;
@@ -582,23 +563,6 @@ fn a_plateau_shows_while_you_paint_and_one_undo_puts_back_the_ground() {
     assert!(raised > 100, "{raised}");
     // The plateau does not lower the ground.
     assert!(after.iter().zip(&before).all(|(a, b)| a >= b));
-    let after_image = canvas_image(&mut h);
-    assert!(after_image.as_raw() != before_image.as_raw());
-
-    // One undo step puts back the ground from before the stroke.
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(!h.state().globe.can_undo());
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == before_image.as_raw(), "the render");
-    assert!(h.state_mut().globe.redo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == after);
-    assert!(
-        canvas_image(&mut h).as_raw() == after_image.as_raw(),
-        "the render"
-    );
 }
 
 #[test]
@@ -704,7 +668,7 @@ fn the_brush_panel_has_the_scarp_mode_and_its_settings() {
 
 #[test]
 #[ignore = "gpu"]
-fn a_scarp_shows_while_you_paint_and_one_undo_puts_back_the_ground() {
+fn a_scarp_shows_while_you_paint() {
     let _gpu = one_gpu_test();
     let mut h = scarp_harness(7);
     let before = all_levels(&h);
@@ -716,7 +680,6 @@ fn a_scarp_shows_while_you_paint_and_one_undo_puts_back_the_ground() {
     let flat = canvas_with_pointer(&mut h);
     assert!(uplift_stroke_end(&mut h) == before);
     assert!(!h.state().globe.can_undo());
-    let before_image = canvas_image(&mut h);
 
     // While the button is down, the scarp shows.
     h.state_mut().globe.brush.ceiling_on = false;
@@ -731,23 +694,6 @@ fn a_scarp_shows_while_you_paint_and_one_undo_puts_back_the_ground() {
     assert!(lowered > 100, "{lowered}");
     // With no slide scars, the scarp does not raise the ground.
     assert!(after.iter().zip(&before).all(|(a, b)| a <= b));
-    let after_image = canvas_image(&mut h);
-    assert!(after_image.as_raw() != before_image.as_raw());
-
-    // One undo step puts back the ground from before the stroke.
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(!h.state().globe.can_undo());
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == before_image.as_raw(), "the render");
-    assert!(h.state_mut().globe.redo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == after);
-    assert!(
-        canvas_image(&mut h).as_raw() == after_image.as_raw(),
-        "the render"
-    );
 }
 
 #[test]
@@ -817,7 +763,7 @@ fn abyssal_harness(seed: u32) -> Harness<'static, AppState> {
 
 #[test]
 #[ignore = "gpu"]
-fn abyssal_hills_show_while_you_paint_and_one_undo_puts_back_the_ground() {
+fn abyssal_hills_show_while_you_paint() {
     let _gpu = one_gpu_test();
     let mut h = abyssal_harness(7);
     let before = all_levels(&h);
@@ -829,7 +775,6 @@ fn abyssal_hills_show_while_you_paint_and_one_undo_puts_back_the_ground() {
     let flat = canvas_with_pointer(&mut h);
     assert!(uplift_stroke_end(&mut h) == before);
     assert!(!h.state().globe.can_undo());
-    let before_image = canvas_image(&mut h);
 
     // While the button is down, the hills show.
     h.state_mut().globe.brush.ceiling_on = false;
@@ -844,23 +789,6 @@ fn abyssal_hills_show_while_you_paint_and_one_undo_puts_back_the_ground() {
     let raised = after.iter().zip(&before).filter(|(a, b)| a > b).count();
     let lowered = after.iter().zip(&before).filter(|(a, b)| a < b).count();
     assert!(raised > 100 && lowered > 100, "{raised} {lowered}");
-    let after_image = canvas_image(&mut h);
-    assert!(after_image.as_raw() != before_image.as_raw());
-
-    // One undo step puts back the ground from before the stroke.
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(!h.state().globe.can_undo());
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == before_image.as_raw(), "the render");
-    assert!(h.state_mut().globe.redo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == after);
-    assert!(
-        canvas_image(&mut h).as_raw() == after_image.as_raw(),
-        "the render"
-    );
 }
 
 #[test]
@@ -992,53 +920,15 @@ fn an_ocean_ridge_stroke_gives_the_levels_of_the_cpu_ridge() {
 
 #[test]
 #[ignore = "gpu"]
-fn two_equal_ocean_ridge_strokes_with_the_same_seed_give_equal_results() {
+fn another_seed_gives_another_ocean_ridge() {
     let _gpu = one_gpu_test();
     let mut h = ridge_harness(7);
-    assert_eq!(h.state().globe.world_seed, 7);
     let before = all_levels(&h);
     let first = uplift_stroke(&mut h);
-    assert!(first != before);
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(uplift_stroke(&mut h) == first);
-
-    // A second harness starts from the same ground.
-    drop(h);
-    let mut h = ridge_harness(7);
-    assert!(all_levels(&h) == before);
-    assert!(uplift_stroke(&mut h) == first);
-
-    // Another seed gives another result.
     drop(h);
     let mut h = ridge_harness(8);
-    assert!(all_levels(&h) == before);
     let other = uplift_stroke(&mut h);
-    assert!(other != before && other != first);
-}
-
-#[test]
-#[ignore = "gpu"]
-fn one_undo_puts_back_the_ground_from_before_an_ocean_ridge_stroke() {
-    let _gpu = one_gpu_test();
-    let mut h = ridge_harness(7);
-    let before = (all_levels(&h), canvas_image(&mut h));
-    let ridge = (uplift_stroke(&mut h), canvas_image(&mut h));
-    assert!(ridge.0 != before.0);
-    assert!(ridge.1.as_raw() != before.1.as_raw());
-    assert_eq!(h.state().globe.stats.last().unwrap().id, 1);
-
-    assert!(h.state_mut().globe.undo());
-    assert!(all_levels(&h) == before.0);
-    assert!(!h.state().globe.can_undo());
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == before.1.as_raw(), "the render");
-
-    assert!(h.state_mut().globe.redo());
-    assert!(all_levels(&h) == ridge.0);
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == ridge.1.as_raw(), "the render");
+    assert!(first != before && other != before && other != first);
 }
 
 #[test]
@@ -1395,7 +1285,7 @@ fn range_harness(seed: u32, erosion: f64) -> Harness<'static, AppState> {
 
 #[test]
 #[ignore = "gpu"]
-fn a_margin_stroke_shows_while_you_paint_and_one_undo_puts_back_the_ground() {
+fn a_margin_stroke_shows_while_you_paint() {
     let _gpu = one_gpu_test();
     let mut h = margin_harness(7);
     let before = all_levels(&h);
@@ -1407,7 +1297,6 @@ fn a_margin_stroke_shows_while_you_paint_and_one_undo_puts_back_the_ground() {
     let flat = canvas_with_pointer(&mut h);
     assert!(uplift_stroke_end(&mut h) == before);
     assert!(!h.state().globe.can_undo());
-    let before_image = canvas_image(&mut h);
 
     // While the button is down, the margin shows.
     h.state_mut().globe.brush.ceiling_on = false;
@@ -1421,23 +1310,6 @@ fn a_margin_stroke_shows_while_you_paint_and_one_undo_puts_back_the_ground() {
     let after = uplift_stroke_end(&mut h);
     let raised = after.iter().zip(&before).filter(|(a, b)| a > b).count();
     assert!(raised > 100, "{raised}");
-    let after_image = canvas_image(&mut h);
-    assert!(after_image.as_raw() != before_image.as_raw());
-
-    // One undo step puts back the ground from before the stroke.
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(!h.state().globe.can_undo());
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == before_image.as_raw(), "the render");
-    assert!(h.state_mut().globe.redo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == after);
-    assert!(
-        canvas_image(&mut h).as_raw() == after_image.as_raw(),
-        "the render"
-    );
 }
 
 #[test]
@@ -1507,27 +1379,15 @@ fn a_margin_stroke_does_not_change_the_land() {
 
 #[test]
 #[ignore = "gpu"]
-fn two_equal_margin_strokes_with_the_same_seed_give_equal_results() {
+fn another_seed_gives_another_margin() {
     let _gpu = one_gpu_test();
     let mut h = margin_harness(7);
     let before = all_levels(&h);
     let first = margin_stroke(&mut h);
-    assert!(first != before);
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(margin_stroke(&mut h) == first);
-
-    // A second harness starts from the same ground.
-    drop(h);
-    let mut h = margin_harness(7);
-    assert!(margin_stroke(&mut h) == first);
-
-    // Another seed gives another result.
     drop(h);
     let mut h = margin_harness(8);
     let other = margin_stroke(&mut h);
-    assert!(other != before && other != first);
+    assert!(first != before && other != before && other != first);
 }
 
 /// A harness in the hotspot track mode on the empty world.
@@ -1636,32 +1496,19 @@ fn a_hotspot_track_goes_into_the_heightmap_at_pen_up_as_one_undo_step() {
 
 #[test]
 #[ignore = "gpu"]
-fn two_equal_hotspot_strokes_give_equal_results() {
+fn the_erosion_and_the_seed_change_a_hotspot_track() {
     let _gpu = one_gpu_test();
     let mut h = hotspot_harness(7);
     let before = all_levels(&h);
     let first = hotspot_stroke(&mut h);
-    assert!(first != before);
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(hotspot_stroke(&mut h) == first);
-    // Without erosion, the stroke differs.
     assert!(h.state_mut().globe.undo());
     h.state_mut().globe.brush.erosion = 0.0;
     let plain = hotspot_stroke(&mut h);
     assert!(plain != first && plain != before);
-
-    // A second harness starts from the same ground.
-    drop(h);
-    let mut h = hotspot_harness(7);
-    assert!(hotspot_stroke(&mut h) == first);
-
-    // Another seed gives another result.
     drop(h);
     let mut h = hotspot_harness(8);
     let other = hotspot_stroke(&mut h);
-    assert!(other != before && other != first);
+    assert!(first != before && other != before && other != first);
 }
 
 /// Writes an image of the globe after a hotspot track stroke in the iPad
@@ -1891,27 +1738,15 @@ fn the_early_work_of_an_island_chain_does_not_change_the_stroke() {
 
 #[test]
 #[ignore = "gpu"]
-fn two_equal_island_chain_strokes_give_equal_results() {
+fn another_seed_gives_another_island_chain() {
     let _gpu = one_gpu_test();
     let mut h = island_chain_harness(7);
     let before = all_levels(&h);
     let first = island_chain_stroke(&mut h);
-    assert!(first != before);
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(island_chain_stroke(&mut h) == first);
-
-    // A second harness starts from the same ground.
-    drop(h);
-    let mut h = island_chain_harness(7);
-    assert!(island_chain_stroke(&mut h) == first);
-
-    // Another seed gives another result.
     drop(h);
     let mut h = island_chain_harness(8);
     let other = island_chain_stroke(&mut h);
-    assert!(other != before && other != first);
+    assert!(first != before && other != before && other != first);
 }
 
 #[test]
@@ -2015,58 +1850,25 @@ fn a_range_stroke_gives_the_levels_of_the_cpu_range() {
 
 #[test]
 #[ignore = "gpu"]
-fn one_undo_puts_back_the_ground_from_before_a_range_stroke() {
+fn the_erosion_lowers_a_range() {
     let _gpu = one_gpu_test();
     let raised = uplift_stroke(&mut range_harness(7, 0.0));
-    let mut h = range_harness(7, 0.5);
-    let before = (all_levels(&h), canvas_image(&mut h));
-    let range = (uplift_stroke(&mut h), canvas_image(&mut h));
-    assert!(range.0 != before.0);
-    assert!(range.1.as_raw() != before.1.as_raw());
-    // The plans and the erode steps are one stroke, and the steps lower the
-    // range.
-    assert_eq!(h.state().globe.stats.last().unwrap().id, 1);
+    let eroded = uplift_stroke(&mut range_harness(7, 0.5));
     let sum = |levels: &[u16]| levels.iter().map(|&l| u64::from(l)).sum::<u64>();
-    assert!(sum(&range.0) < sum(&raised));
-
-    assert!(h.state_mut().globe.undo());
-    assert!(all_levels(&h) == before.0);
-    assert!(!h.state().globe.can_undo());
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == before.1.as_raw(), "the render");
-
-    assert!(h.state_mut().globe.redo());
-    assert!(all_levels(&h) == range.0);
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == range.1.as_raw(), "the render");
+    assert!(sum(&eroded) < sum(&raised));
 }
 
 #[test]
 #[ignore = "gpu"]
-fn two_equal_range_strokes_with_the_same_seed_give_equal_results() {
+fn another_seed_gives_another_range() {
     let _gpu = one_gpu_test();
     let mut h = range_harness(7, 0.5);
-    assert_eq!(h.state().globe.world_seed, 7);
     let before = all_levels(&h);
     let first = uplift_stroke(&mut h);
-    assert!(first != before);
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(uplift_stroke(&mut h) == first);
-
-    // A second harness starts from the same ground.
-    drop(h);
-    let mut h = range_harness(7, 0.5);
-    assert!(all_levels(&h) == before);
-    assert!(uplift_stroke(&mut h) == first);
-
-    // Another seed gives another result.
     drop(h);
     let mut h = range_harness(8, 0.5);
-    assert!(all_levels(&h) == before);
     let other = uplift_stroke(&mut h);
-    assert!(other != before && other != first);
+    assert!(first != before && other != before && other != first);
 }
 
 #[test]
@@ -2358,30 +2160,6 @@ fn painting_does_not_wait_for_the_basin() {
     assert!(globe.can_undo());
     assert!(all_levels(&h) != before);
     assert_eq!(globe.stats.last().unwrap().id, 1);
-}
-
-#[test]
-#[ignore = "gpu"]
-fn one_undo_puts_back_the_ground_from_before_a_basin_stroke() {
-    let _gpu = one_gpu_test();
-    let mut h = basin_harness(7);
-    let before = (all_levels(&h), canvas_image(&mut h));
-    // A mouse stroke paints the area, and then the basin is applied.
-    let basin = (uplift_stroke(&mut h), canvas_image(&mut h));
-    assert!(basin.0 != before.0);
-    assert!(basin.1.as_raw() != before.1.as_raw());
-    assert_eq!(h.state().globe.stats.last().unwrap().id, 1);
-
-    assert!(h.state_mut().globe.undo());
-    assert!(all_levels(&h) == before.0);
-    assert!(!h.state().globe.can_undo());
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == before.1.as_raw(), "the render");
-
-    assert!(h.state_mut().globe.redo());
-    assert!(all_levels(&h) == basin.0);
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == basin.1.as_raw(), "the render");
 }
 
 #[test]
@@ -2843,28 +2621,15 @@ fn a_trench_stroke_gives_the_levels_of_the_cpu_trench() {
 
 #[test]
 #[ignore = "gpu"]
-fn two_equal_trench_strokes_with_the_same_seed_give_equal_results() {
+fn another_seed_gives_another_trench() {
     let _gpu = one_gpu_test();
     let mut h = trench_harness(7);
     let before = all_levels(&h);
     let first = uplift_stroke(&mut h);
-    assert!(first != before);
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(uplift_stroke(&mut h) == first);
-
-    // A second harness starts from the same ground.
-    drop(h);
-    let mut h = trench_harness(7);
-    assert!(all_levels(&h) == before);
-    assert!(uplift_stroke(&mut h) == first);
-
-    // Another seed gives another result.
     drop(h);
     let mut h = trench_harness(8);
     let other = uplift_stroke(&mut h);
-    assert!(other != before && other != first);
+    assert!(first != before && other != before && other != first);
 }
 
 #[test]

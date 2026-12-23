@@ -75,6 +75,14 @@ fn tile_level_of(face: i32, at: vec2<i32>, k: u32) -> u32 {
     }
 }
 
+// The level of a texel of a face from before the stroke. The start set holds
+// each tile that the stroke changed, so another tile has that level now.
+fn tile_start(face: i32, at: vec2<i32>) -> u32 {
+    let side = i32(tiles.tile);
+    let entry = textureLoad(tile_table, at / side, i32(tiles.levels) * 6 + face, 0).r;
+    return tile_level_of(face, at, select(tiles.levels, 0u, entry == 0u));
+}
+
 // 4 rows of 4 texels. The rows are 4 vectors and not an array, because a
 // GPU can keep an array on its stack, and Metal limits the stack of a
 // fragment function.

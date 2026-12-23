@@ -585,27 +585,15 @@ fn another_mode_applies_the_held_mountains_area_first() {
 
 #[test]
 #[ignore = "gpu"]
-fn two_equal_mountains_strokes_give_equal_results() {
+fn another_seed_gives_other_mountains() {
     let _gpu = one_gpu_test();
     let mut h = mountains_harness(7);
     let before = all_levels(&h);
     let first = applied_mountains(&mut h, 0.0, 20.0);
-    assert!(first != before);
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(applied_mountains(&mut h, 0.0, 20.0) == first);
-
-    // A second harness starts from the same ground.
-    drop(h);
-    let mut h = mountains_harness(7);
-    assert!(applied_mountains(&mut h, 0.0, 20.0) == first);
-
-    // Another seed gives another result.
     drop(h);
     let mut h = mountains_harness(8);
     let other = applied_mountains(&mut h, 0.0, 20.0);
-    assert!(other != before && other != first);
+    assert!(first != before && other != before && other != first);
 }
 
 #[test]
@@ -891,25 +879,14 @@ fn another_mode_applies_the_held_island_area_first() {
 
 #[test]
 #[ignore = "gpu"]
-fn two_equal_island_area_strokes_give_equal_results() {
+fn another_seed_gives_another_island() {
     let _gpu = one_gpu_test();
-    let mut h = island_area_harness(7);
+    let first = applied_island_area(&[(0.0, 20.0)]);
+    let mut h = island_area_harness(8);
     let before = all_levels(&h);
     island_area_stroke(&mut h, 0.0, 20.0);
-    let first = apply_island_area(&mut h);
-    assert!(first != before);
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    island_area_stroke(&mut h, 0.0, 20.0);
-    assert!(apply_island_area(&mut h) == first);
-    drop(h);
-    assert!(applied_island_area(&[(0.0, 20.0)]) == first);
-    // Another seed gives another result.
-    let mut h = island_area_harness(8);
-    island_area_stroke(&mut h, 0.0, 20.0);
     let other = apply_island_area(&mut h);
-    assert!(other != before && other != first);
+    assert!(first != before && other != before && other != first);
 }
 
 #[test]

@@ -19,6 +19,7 @@ pub mod headless;
 #[cfg(target_os = "ios")]
 pub mod lifecycle;
 pub mod memory;
+pub mod offscreen;
 pub mod pad;
 pub mod picker;
 pub mod reserved;
