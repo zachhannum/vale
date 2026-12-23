@@ -396,6 +396,10 @@ impl Heightmap {
         if old == elevation {
             return Some(false);
         }
+        // The layers do not follow ground that a stretch moves.
+        if mode == RangeMode::Stretch {
+            self.rock = RockMap::default();
+        }
         // If the new range has sea and land, each texel stays on its side of
         // the coast.
         let (old_sea, new_sea) = (old.sea_level(), elevation.sea_level());

@@ -1336,8 +1336,15 @@ impl Erosion {
     /// plain rock, and soft rock erodes faster. With `None` or an empty map,
     /// all the rock is plain.
     pub fn set_rock(&mut self, rock: Option<RockMap>) {
-        self.rock = rock.filter(|rock| !rock.is_empty());
-        self.rock_cells.clear();
+        let rock = rock.filter(|rock| !rock.is_empty());
+        let same = match (&self.rock, &rock) {
+            (Some(old), Some(new)) => old.same(new),
+            (old, new) => old.is_none() && new.is_none(),
+        };
+        if !same {
+            self.rock = rock;
+            self.rock_cells.clear();
+        }
     }
 
     /// Reads the rock of each cell with a weight.
