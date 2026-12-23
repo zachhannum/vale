@@ -168,7 +168,7 @@ table! {
     },
     IslandChain => Case { reach: ISLANDS_REACH, ..plain(Pass::Upload, Ground::Sea) },
     Plateau => Case { tolerance: 2, ..plain(Pass::Plateau, Ground::Sea) },
-    Trench => Case { tolerance: 5, reach: LINE_REACH, ..plain(Pass::Trench, Ground::Sea) },
+    Trench => Case { radius_km: 75.0, tolerance: 5, reach: LINE_REACH, ..plain(Pass::Trench, Ground::Sea) },
     Scarp => Case { tolerance: 2, reach: 2.0, ..plain(Pass::Scarp, Ground::Sea) },
     Coastline => Case {
         settings: |brush| {
