@@ -6205,3 +6205,74 @@ fn gpu_sea_floor_modes_match_cpu_in_another_range() {
     let run = ridge_run(&start, hotspot_spec(), &places, false, true);
     assert_hotspot("hotspot in another range", &run, &[0]);
 }
+
+mod transport {
+    use super::gpu;
+    use vale_terrain::{
+        GpuTransport, TransportParams, TransportState, range_window, transport_step,
+    };
+
+    /// The window of the prototype, 512 cells of 30 m.
+    fn window() -> (TransportState, TransportParams) {
+        let p = TransportParams::default();
+        let n = 512;
+        (TransportState::new(n, range_window(n, p.cell_m), &p), p)
+    }
+
+    fn run_gpu(
+        start: &TransportState,
+        p: &TransportParams,
+        seed: u32,
+        steps: u32,
+    ) -> TransportState {
+        let g = gpu();
+        let mut t = GpuTransport::new(&g.device, start, p);
+        for k in 0..steps {
+            let mut encoder = g.device.create_command_encoder(&Default::default());
+            t.step(&g.queue, &mut encoder, seed, k);
+            g.queue.submit([encoder.finish()]);
+        }
+        t.read(&g.device, &g.queue)
+    }
+
+    /// The count of the cells that differ, for a message.
+    fn differences(a: &TransportState, b: &TransportState) -> String {
+        let z = a.z.iter().zip(&b.z).filter(|(x, y)| x != y).count();
+        let v = a
+            .velocity
+            .iter()
+            .zip(&b.velocity)
+            .filter(|(x, y)| x != y)
+            .count();
+        let m = a.mass.iter().zip(&b.mass).filter(|(x, y)| x != y).count();
+        format!("z {z}, velocity {v}, mass {m} cells differ")
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn transport_steps_on_the_gpu_equal_the_cpu_on_a_window_of_512() {
+        let (start, p) = window();
+        let gpu = run_gpu(&start, &p, 5, 2);
+        let mut cpu = start.clone();
+        for k in 0..2 {
+            transport_step(&mut cpu, &p, 5, k);
+        }
+        assert!(gpu == cpu, "{}", differences(&gpu, &cpu));
+        let eroded = start.z.iter().zip(&cpu.z).filter(|(a, b)| b < a).count();
+        let raised = start.z.iter().zip(&cpu.z).filter(|(a, b)| b > a).count();
+        let sediment = cpu.mass.iter().filter(|m| m[1] > 0.0).count();
+        assert!(
+            eroded > 1000 && raised > 100 && sediment > 1000,
+            "{eroded} {raised} {sediment}"
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn transport_on_the_gpu_is_equal_for_an_equal_seed() {
+        let (start, p) = window();
+        let a = run_gpu(&start, &p, 9, 3);
+        assert!(a == run_gpu(&start, &p, 9, 3));
+        assert!(a != run_gpu(&start, &p, 10, 3));
+    }
+}
