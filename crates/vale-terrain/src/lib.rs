@@ -144,7 +144,7 @@ pub use stamp_kind::StampKind;
 pub use stamp_pipelines::{MakePipeline, StampPipelines};
 pub use swatch::swatches;
 #[cfg(feature = "gpu")]
-pub use tiles::{GpuTiles, TILES_WGSL, tiles_layout};
+pub use tiles::{GpuTiles, TILES_WGSL, array_layers, tiles_layout};
 pub use trench::{
     ARC_ERODE_RATE, ARC_ERODE_STEPS, FarSide, MAX_TRENCH_RADIUS, TRENCH_BEND_RANGE, TRENCH_DIP_DEG,
     TRENCH_GAP_KM_RANGE, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, arc_front_km,

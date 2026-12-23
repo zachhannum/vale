@@ -34,7 +34,7 @@ use crate::seamount::{
 };
 use crate::stamp_kind::StampKind;
 use crate::stamp_pipelines::StampPipelines;
-use crate::tiles::Pool;
+use crate::tiles::{Pool, array_layers};
 use crate::trench::{FarSide, TrenchMargin, TrenchPlan, arc_front_km};
 
 /// The number of face passes in one batch. One group of stamps takes one pass
@@ -659,7 +659,8 @@ impl GpuHeightmap {
     /// face, all at level 0. No tile has memory. The channel map has no
     /// rivers.
     pub fn new(device: &wgpu::Device, face_size: u32) -> GpuHeightmap {
-        GpuHeightmap::with_tile_size(device, face_size, TILE_SIZE)
+        let pipelines = StampPipelines::new(device, |d, desc| d.create_render_pipeline(desc));
+        GpuHeightmap::with_pipelines(device, face_size, &pipelines)
     }
 
     /// The same as `new`, with pipelines that other heightmaps can share. A
@@ -670,16 +671,11 @@ impl GpuHeightmap {
         face_size: u32,
         pipelines: &StampPipelines,
     ) -> GpuHeightmap {
-        GpuHeightmap::build(device, face_size, TILE_SIZE, pipelines)
+        GpuHeightmap::with_tile_size(device, face_size, TILE_SIZE, pipelines)
     }
 
-    /// The same as `new`, with `tile` by `tile` texels in a tile.
-    pub fn with_tile_size(device: &wgpu::Device, face_size: u32, tile: usize) -> GpuHeightmap {
-        let pipelines = StampPipelines::new(device, |d, desc| d.create_render_pipeline(desc));
-        GpuHeightmap::build(device, face_size, tile, &pipelines)
-    }
-
-    fn build(
+    /// The same as `with_pipelines`, with `tile` by `tile` texels in a tile.
+    pub fn with_tile_size(
         device: &wgpu::Device,
         face_size: u32,
         tile: usize,
@@ -702,7 +698,7 @@ impl GpuHeightmap {
             size: wgpu::Extent3d {
                 width: channel_size,
                 height: channel_size,
-                depth_or_array_layers: FACES as u32,
+                depth_or_array_layers: array_layers(device, FACES as u32),
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -733,13 +729,13 @@ impl GpuHeightmap {
         });
         let window_view = window_channels.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let cell_texture = |label, size: usize, layers: usize, format| {
+        let cell_texture = |label, size: usize, layers: u32, format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
                     width: size as u32,
                     height: size as u32,
-                    depth_or_array_layers: layers as u32,
+                    depth_or_array_layers: layers,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
@@ -750,7 +746,8 @@ impl GpuHeightmap {
             })
         };
         let cells = CoarseHeights::size_for(face_size as usize);
-        let drops = cell_texture("erode drops", cells + 2, FACES, DROP_FORMAT);
+        let faces = array_layers(device, FACES as u32);
+        let drops = cell_texture("erode drops", cells + 2, faces, DROP_FORMAT);
         let drops_view = drops.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
@@ -759,7 +756,7 @@ impl GpuHeightmap {
         let window_drops = cell_texture("erode window drops", DROP_CELLS, 1, DROP_FORMAT);
         let window_drops_view = window_drops.create_view(&wgpu::TextureViewDescriptor::default());
         // A new texture holds zeros, and a fill level of 0 is no fill.
-        let fills = cell_texture("fill levels", cells, FACES, FORMAT);
+        let fills = cell_texture("fill levels", cells, faces, FORMAT);
         let fills_view = fills.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
@@ -981,7 +978,10 @@ impl GpuHeightmap {
             inlets.lists.clear();
             inlets.words = 0;
         }
-        let size = self.channels.size();
+        let size = wgpu::Extent3d {
+            depth_or_array_layers: FACES as u32,
+            ..self.channels.size()
+        };
         assert_eq!(map.size() as u32, size.width, "the channel map size");
         queue.write_texture(
             texels(&self.channels, 0, 0, 0),
@@ -994,7 +994,10 @@ impl GpuHeightmap {
             size,
         );
         self.write_lines(queue, 0, Some(map.lines()), Some(map.straight_lines()));
-        let size = self.fills.size();
+        let size = wgpu::Extent3d {
+            depth_or_array_layers: FACES as u32,
+            ..self.fills.size()
+        };
         queue.write_texture(
             texels(&self.fills, 0, 0, 0),
             bytemuck::cast_slice(map.fills()),

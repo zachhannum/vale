@@ -13,6 +13,7 @@ use crate::gpu::{ROW_ALIGN, Readback};
 use crate::heightmap::TexelRect;
 use crate::smooth::{level_size, max_level, pyramid_bytes};
 use crate::stamp_pipelines::MakePipeline;
+use crate::tiles::array_layers;
 use crate::tiles::{TILES_WGSL, tiles_layout};
 
 /// The shader source of `field`, the smooth value of a map, for bind group
@@ -243,7 +244,7 @@ impl GpuPyramid {
             size: wgpu::Extent3d {
                 width: level_size(face_size, 1),
                 height: level_size(face_size, 1),
-                depth_or_array_layers: FACES as u32,
+                depth_or_array_layers: array_layers(device, FACES as u32),
             },
             mip_level_count: levels.max(1),
             sample_count: 1,

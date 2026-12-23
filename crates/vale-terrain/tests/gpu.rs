@@ -10,10 +10,10 @@ use vale_terrain::{
     HotspotPlan, Inlet, InletKind, LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin,
     MarginStroke, Mode, OuterFlow, PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS,
     RangeLine, RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan,
-    SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan,
-    StrokeLine, TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan,
-    TrenchSide, WINDOW_CELLS, Window, WindowHeights, channel_map, pyramid_layout, tiles_layout,
-    window_channels,
+    SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp,
+    StampPipelines, StampPlan, StrokeLine, TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine,
+    TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights, channel_map,
+    pyramid_layout, tiles_layout, window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -45,9 +45,12 @@ const WEATHER_TOLERANCE: u16 = 2;
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// The heightmaps of all tests share it, because its shader is large.
+    stamp: StampPipelines,
 }
 
-/// The device for all tests. A software adapter is good enough.
+/// The device for all tests. A software adapter is good enough. The adapter
+/// has a backend of `WGPU_BACKEND`, if the variable is set.
 fn gpu() -> &'static Gpu {
     static GPU: OnceLock<Gpu> = OnceLock::new();
     GPU.get_or_init(|| {
@@ -55,6 +58,7 @@ fn gpu() -> &'static Gpu {
         if let Some(backends) = wgpu::Backends::from_env() {
             descriptor.backends = backends;
         }
+        let backends = descriptor.backends;
         let instance = wgpu::Instance::new(descriptor);
         let request = |force_fallback_adapter| {
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -67,13 +71,23 @@ fn gpu() -> &'static Gpu {
             .expect("the GPU tests need a wgpu adapter, and this machine has none");
         let info = adapter.get_info();
         eprintln!(
-            "adapter: {} ({:?}, {:?})",
-            info.name, info.backend, info.device_type
+            "adapter: {} ({:?}, {:?}), driver {} {}",
+            info.name, info.backend, info.device_type, info.driver, info.driver_info
+        );
+        assert!(
+            backends.contains(info.backend.into()),
+            "the backend is {:?}, and not {backends:?}",
+            info.backend
         );
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
                 .expect("the adapter gives a device");
-        Gpu { device, queue }
+        let stamp = StampPipelines::new(&device, |d, desc| d.create_render_pipeline(desc));
+        Gpu {
+            device,
+            queue,
+            stamp,
+        }
     })
 }
 
@@ -102,7 +116,8 @@ impl Gpu {
 
     /// The same as `copy_of`, with `tile` by `tile` texels in a GPU tile.
     fn copy_with_tiles(&self, cpu: &Heightmap, tile: usize) -> GpuHeightmap {
-        let map = GpuHeightmap::with_tile_size(&self.device, cpu.face_size() as u32, tile);
+        let map =
+            GpuHeightmap::with_tile_size(&self.device, cpu.face_size() as u32, tile, &self.stamp);
         map.clear(&self.queue, cpu.base());
         for (face, rect) in cpu.allocated_rects() {
             let mut data = Vec::new();
@@ -296,7 +311,7 @@ fn stamp(center: V3, radius: f64, hardness: f64, mode: Mode) -> Stamp {
 fn read_rect_across_tiles_from_any_corner() {
     let gpu = gpu();
     let n = 4 * TILE_SIZE;
-    let map = GpuHeightmap::new(&gpu.device, n as u32);
+    let map = GpuHeightmap::with_pipelines(&gpu.device, n as u32, &gpu.stamp);
     map.clear(&gpu.queue, 1234);
     let code = |x: usize, y: usize| (y * 257 + x * 3 + 1) as u16;
     let data: Vec<u16> = (0..n)
@@ -347,7 +362,7 @@ fn read_rect_across_tiles_from_any_corner() {
 fn upload_and_read_rect_round_trip() {
     let gpu = gpu();
     let n = 256;
-    let map = GpuHeightmap::new(&gpu.device, n as u32);
+    let map = GpuHeightmap::with_pipelines(&gpu.device, n as u32, &gpu.stamp);
     assert_eq!(map.face_size(), 256);
     map.clear(&gpu.queue, 1234);
     // The width is odd, so the rows of the readback have padding.
@@ -1699,7 +1714,7 @@ fn table_bytes(n: usize) -> usize {
 fn an_empty_world_takes_memory_for_the_table_only() {
     let gpu = gpu();
     for n in [4096, 8192] {
-        let map = GpuHeightmap::new(&gpu.device, n as u32);
+        let map = GpuHeightmap::with_pipelines(&gpu.device, n as u32, &gpu.stamp);
         map.clear(&gpu.queue, 30000);
         assert_eq!(map.allocated_tiles(), 0);
         assert_eq!(map.memory_bytes(), table_bytes(n), "face size {n}");
@@ -1759,7 +1774,7 @@ fn memory_grows_with_the_painted_tiles_and_not_with_the_face_size() {
 fn a_tile_at_the_base_level_gives_its_memory_back() {
     let gpu = gpu();
     let n = 1024;
-    let map = GpuHeightmap::new(&gpu.device, n as u32);
+    let map = GpuHeightmap::with_pipelines(&gpu.device, n as u32, &gpu.stamp);
     map.clear(&gpu.queue, 500);
     let tile = TexelRect {
         x0: 256,
@@ -2146,7 +2161,7 @@ fn a_reset_shows_another_map_with_only_its_tiles() {
     let mut second = Heightmap::with_tile_size(n, 16, 300);
     second.set(2, 41, 21, 600);
     second.set(3, 10, 50, 500);
-    let map = GpuHeightmap::with_tile_size(&gpu.device, n as u32, 16);
+    let map = GpuHeightmap::with_tile_size(&gpu.device, n as u32, 16, &gpu.stamp);
 
     show(gpu, &map, &mut first);
     assert_eq!(map.allocated_tiles(), 3);

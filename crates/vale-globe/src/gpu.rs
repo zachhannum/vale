@@ -17,7 +17,7 @@ use vale_terrain::{
     AbyssalPlan, ChannelMap, ChannelWindow, ErodeStep, FACES, FIELD_WGSL, GpuHeightmap, GpuPyramid,
     GpuTiles, Heightmap, HotspotPlan, MarginPlan, Mode, PlateauPlan, PyramidPipelines, RangePlan,
     Readback, RidgePlan, ScarpPlan, SeamountPlan, StampKind, StampPipelines, StampPlan, TILES_WGSL,
-    TexelRect, TrenchPlan, pyramid_layout, tiles_layout,
+    TexelRect, TrenchPlan, array_layers, pyramid_layout, tiles_layout,
 };
 
 use crate::brushes::{Queue, Worker};
@@ -1368,7 +1368,7 @@ impl Resources {
             target_count: 0,
             no_channels: empty(
                 "no channels",
-                FACES as u32,
+                array_layers(device, FACES as u32),
                 wgpu::TextureViewDimension::D2Array,
             ),
             no_window: empty("no window", 1, wgpu::TextureViewDimension::D2),
@@ -1761,7 +1761,7 @@ impl Resources {
         self.damage(Damage::All);
         let size = map.size() as u32;
         // The layers after the faces hold the lakes.
-        let layers = (FACES + map.lake_layers()) as u32;
+        let layers = array_layers(device, (FACES + map.lake_layers()) as u32);
         let fits = |c: &Channels| c.size == size && c.texture.depth_or_array_layers() == layers;
         if self.channels.get(&layer).is_none_or(|c| !fits(c)) {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
