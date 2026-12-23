@@ -17,7 +17,7 @@ use std::io::{Read, Write};
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::atlas::{
     Atlas, Border, CoordFormat, EdgeLabels, FrameBreak, FrameId, FrameRecord, FrameShape,
@@ -234,16 +234,23 @@ pub(crate) fn keep_raster_tiles(
 }
 
 /// Ends the step of an edit. A step with no image goes, and the redo steps
-/// stay. Any other step makes the redo steps invalid.
-pub(crate) fn end(tx: &Transaction, step: i64, limit: u64) -> Result<(), StoreError> {
+/// stay. With `keep_empty`, a step with no image stays. A step that stays
+/// makes the redo steps invalid. Returns true if the log holds the step.
+pub(crate) fn end(
+    tx: &Transaction,
+    step: i64,
+    limit: u64,
+    keep_empty: bool,
+) -> Result<bool, StoreError> {
     let empty: bool = tx.query_row(
         "SELECT NOT EXISTS (SELECT 1 FROM vale_undo_record WHERE step_id = ?1)
            AND NOT EXISTS (SELECT 1 FROM vale_undo_tile WHERE step_id = ?1)",
         [step],
         |r| r.get(0),
     )?;
-    if empty {
-        return remove(tx, step);
+    if empty && !keep_empty {
+        remove(tx, step)?;
+        return Ok(false);
     }
     let redo: Vec<i64> = tx
         .prepare("SELECT id FROM vale_undo_step WHERE redo = 1")?
@@ -253,7 +260,24 @@ pub(crate) fn end(tx: &Transaction, step: i64, limit: u64) -> Result<(), StoreEr
         remove(tx, id)?;
     }
     measure(tx, step)?;
-    trim(tx, limit)
+    trim(tx, limit)?;
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM vale_undo_step WHERE id = ?1)",
+        [step],
+        |r| r.get(0),
+    )?)
+}
+
+/// Removes each step that holds no image of a record or of a tile. An undo
+/// of such a step changes nothing in the file.
+pub(crate) fn remove_empty(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute(
+        "DELETE FROM vale_undo_step
+         WHERE NOT EXISTS (SELECT 1 FROM vale_undo_record WHERE step_id = vale_undo_step.id)
+           AND NOT EXISTS (SELECT 1 FROM vale_undo_tile WHERE step_id = vale_undo_step.id)",
+        [],
+    )?;
+    Ok(())
 }
 
 /// The next step to undo, or with `redo`, the next step to redo.
