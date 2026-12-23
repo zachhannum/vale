@@ -116,6 +116,10 @@ pub fn polygonize(
     let mut borders = Vec::with_capacity(FACES);
     let mut first = 0.0;
     let stops: Vec<f64> = limits.iter().map(|l| l / 65535.0).collect();
+    // The number of stops at each level or below it.
+    let below: Vec<u16> = (0..=u16::MAX)
+        .map(|level| between([f64::from(level) / 65535.0], &stops).0 as u16)
+        .collect();
     for face in 0..FACES {
         let field = filter.face(map, face, threads);
         if face == 0 {
@@ -128,8 +132,10 @@ pub fn polygonize(
         let parts: Vec<Vec<Lines>> = std::thread::scope(|s| {
             let jobs: Vec<_> = (rows.step_by(step))
                 .map(|j| {
-                    let (mesh, field, stops) = (&mesh, &field, &stops);
-                    s.spawn(move || mesh.march_inside(face, field, j..(j + step).min(n), stops))
+                    let (mesh, field, stops, below) = (&mesh, &field, &stops, &below);
+                    s.spawn(move || {
+                        mesh.march_inside(face, field, j..(j + step).min(n), stops, below)
+                    })
                 })
                 .collect();
             jobs.into_iter()
@@ -199,11 +205,41 @@ fn edge_values(w: &Window, t: [f64; 2], stops: &[f64], out: &mut Vec<f64>) {
     out.clear();
     out.resize(from, 1.0);
     if from < to {
-        let mut values = Vec::new();
+        let mut values = Vec::with_capacity(to - from);
         Place::new(w, t).values(w, stops, (from, to), &mut values);
         out.extend(values.iter().map(|v| v[0]));
     }
     out.resize(stops.len(), -1.0);
+}
+
+/// The edge values of the texels of two rows, so the 4 cells around a texel
+/// find them one time.
+struct Corners {
+    /// The row of each entry, or `usize::MAX`.
+    keys: [Vec<usize>; 2],
+    values: [Vec<Vec<f64>>; 2],
+}
+
+impl Corners {
+    fn new(n: usize) -> Corners {
+        Corners {
+            keys: [vec![usize::MAX; n], vec![usize::MAX; n]],
+            values: [vec![Vec::new(); n], vec![Vec::new(); n]],
+        }
+    }
+
+    /// Finds the values of the texel `x`, `y`.
+    fn find(&mut self, field: &[u16], n: usize, (x, y): (usize, usize), stops: &[f64]) {
+        if self.keys[y % 2][x] != y {
+            self.keys[y % 2][x] = y;
+            let out = &mut self.values[y % 2][x];
+            edge_values(&window(field, n, x, y), [0.0; 2], stops, out);
+        }
+    }
+
+    fn get(&self, (x, y): (usize, usize), t: usize) -> f64 {
+        self.values[y % 2][x][t]
+    }
 }
 
 /// The edge values of the texels at the four edges of one face, for each
@@ -407,12 +443,15 @@ impl<'a> Mesh<'a> {
     /// not through a key. Only a crossing on the first row or the last row
     /// of texels of the rows, or on the first or the last column, has a key,
     /// because a cell of other rows or of a face edge shares it.
+    ///
+    /// `below` has the number of stops at each level or below it.
     fn march_inside(
         &self,
         face: usize,
         field: &[u16],
         rows: Range<usize>,
         stops: &[f64],
+        below: &[u16],
     ) -> Vec<Lines> {
         let n = self.n;
         let mut lines: Vec<Lines> = stops.iter().map(|_| Lines::default()).collect();
@@ -427,18 +466,27 @@ impl<'a> Mesh<'a> {
         // A face of a negative axis looks at its grid from behind.
         let flip = face % 2 == 1;
         let wide = n + 2 * PAD;
-        let mut values: [Vec<f64>; 4] = Default::default();
+        let mut known = Corners::new(n);
+        let mut values = Vec::new();
+        // The smallest and the largest level of 4 rows in each column.
+        let (mut low, mut high) = (vec![0u16; wide], vec![0u16; wide]);
         for j in rows {
+            low.fill(u16::MAX);
+            high.fill(0);
+            for row in field[(j + PAD - 2) * wide..(j + PAD + 2) * wide].chunks(wide) {
+                for ((low, high), &v) in low.iter_mut().zip(&mut high).zip(row) {
+                    *low = (*low).min(v);
+                    *high = (*high).max(v);
+                }
+            }
             for i in 1..n {
                 // An edge goes through the cell only if the 4 by 4 texels
                 // around it are on both sides of the stop.
-                let near = (0..4).flat_map(|r| {
-                    let from = (j + r + PAD - 2) * wide + i + PAD - 2;
-                    field[from..from + 4]
-                        .iter()
-                        .map(|&v| f64::from(v) / 65535.0)
-                });
-                let (from, to) = between(near, stops);
+                let columns = i + PAD - 2..i + PAD + 2;
+                let low = low[columns.clone()].iter().min().expect("4 columns");
+                let high = high[columns].iter().max().expect("4 columns");
+                let from = usize::from(below[usize::from(*low)]);
+                let to = usize::from(below[usize::from(*high)]);
                 if from == to {
                     continue;
                 }
@@ -446,26 +494,26 @@ impl<'a> Mesh<'a> {
                 if flip {
                     corners.reverse();
                 }
-                for (out, (x, y)) in values.iter_mut().zip(corners) {
-                    edge_values(&window(field, n, x, y), [0.0; 2], stops, out);
+                for at in corners {
+                    known.find(field, n, at, stops);
                 }
                 let ids = corners.map(|(x, y)| self.id(face, x, y));
-                let cell = window(field, n, i - 1, j - 1);
                 // The segments of the limit before in this cell.
-                let mut below = Segments::default();
+                let mut before = Segments::default();
                 for t in from..to {
                     // The share of the crossing on the side from the texel
                     // with the lower id.
-                    let share = |x: usize, y: usize, along: usize| {
+                    // The value of a stop depends only on the stops before it.
+                    let stops = &stops[..=t];
+                    let mut share = |x: usize, y: usize, along: usize| {
                         let w = window(field, n, x, y);
-                        let mut values = Vec::new();
+                        let first = known.get((x, y), t) >= 0.0;
                         let mut up = |s: f64| {
                             let mut at = [0.0; 2];
                             at[along] = s;
                             edge_values(&w, at, stops, &mut values);
                             values[t] >= 0.0
                         };
-                        let first = up(0.0);
                         let (mut low, mut high) = (0.0, 1.0);
                         for _ in 0..HALVINGS {
                             let mid = (low + high) / 2.0;
@@ -486,7 +534,7 @@ impl<'a> Mesh<'a> {
                             (2, false) | (0, true) => Side::Above,
                             _ => Side::Left,
                         };
-                        let share = || match side {
+                        let mut share = || match side {
                             Side::Below => share(i - 1, j - 1, 0),
                             Side::Above => share(i - 1, j, 0),
                             Side::Left => share(i - 1, j - 1, 1),
@@ -508,19 +556,20 @@ impl<'a> Mesh<'a> {
                         *slot = ((tag as u64) << 32) | u64::from(c);
                         c
                     };
-                    let at = std::array::from_fn::<f32, 4, _>(|k| values[k][t] as f32);
+                    let at = corners.map(|at| known.get(at, t) as f32);
                     let high = at.map(|v| v >= 0.0);
                     let saddle = high[0] != high[1] && high[1] != high[2] && high[2] != high[3];
                     let middle = saddle.then(|| {
+                        let cell = window(field, n, i - 1, j - 1);
                         let mut values = Vec::new();
                         edge_values(&cell, [0.5; 2], stops, &mut values);
                         values[t] >= 0.0
                     });
                     let made = self.march(&mut lines[t], &ids, &at, middle, &mut find);
                     if t > from {
-                        keep_apart(&mut lines[t - 1..=t], &below, &made);
+                        keep_apart(&mut lines[t - 1..=t], &before, &made);
                     }
-                    below = made;
+                    before = made;
                 }
             }
         }
@@ -528,8 +577,7 @@ impl<'a> Mesh<'a> {
     }
 
     /// Adds the segments of one cell to the lines of a limit, and returns
-    /// them. `values` has
-    /// the edge value of each corner. `middle` is true if the middle of the
+    /// them. `values` has the edge value of each corner. `middle` is true if the middle of the
     /// cell is above the limit, and `None` finds it from the corners.
     fn march(
         &self,
@@ -664,7 +712,7 @@ enum Side {
 const MIN_SHARE: f64 = 1e-3;
 
 /// The halvings of a side of a cell that find a crossing.
-const HALVINGS: usize = 10;
+const HALVINGS: usize = 7;
 
 impl Lines {
     /// Adds the crossings and the segments of `other`. A crossing with the
