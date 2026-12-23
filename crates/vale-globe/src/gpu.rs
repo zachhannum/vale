@@ -24,6 +24,7 @@ use crate::compile::{Compiled, render_pipeline};
 use crate::edges::{self, EdgePipelines, Edges};
 use crate::extent::{GpuExtent, TABLE_HEIGHT, TABLE_WIDTH};
 use crate::flat::{FlatMesh, Vertex};
+use crate::flat_change;
 use crate::preview::{BAND_SLOTS, BandUniform, LINE_SLOTS, LineUniform, STOP_VECTORS};
 
 /// The time between two polls of the device while GPU work is in flight.
@@ -2707,7 +2708,7 @@ impl Resources {
             && group.capture.is_none();
         let key = kept.then(|| kept_key(group, &draws, size, self.format));
         let redraw = match key {
-            Some(key) => self.redraw(target.kept, key, &draws, &view, size),
+            Some(key) => self.redraw(target.kept, key, &draws, group.mesh.as_deref(), size),
             None => Redraw::Whole,
         };
         let part = match redraw {
@@ -3273,7 +3274,8 @@ impl Resources {
     }
 
     /// What a group with a cache draws: nothing, the pixels of the changes
-    /// since its picture, or the whole picture. `kept` is its picture,
+    /// since its picture, or the whole picture. `mesh` is the mesh of the
+    /// flat view, or `None` for the globe. `kept` is its picture,
     /// `key` the key of its passes in this frame, and `size` the size of
     /// its target.
     fn redraw(
@@ -3281,7 +3283,7 @@ impl Resources {
         kept: Option<Kept>,
         key: u64,
         draws: &[Draw],
-        view: &View,
+        mesh: Option<&FlatMesh>,
         size: [u32; 2],
     ) -> Redraw {
         let Some(kept) = kept.filter(|kept| kept.key == key) else {
@@ -3290,8 +3292,21 @@ impl Resources {
         if kept.seq < self.damage_trimmed {
             return Redraw::Whole;
         }
-        let flat = !matches!(view, View::Globe);
         let mut out: Option<[u32; 4]> = None;
+        let mut add = |rect: [u32; 4]| {
+            if rect[0] < rect[2] && rect[1] < rect[3] {
+                out = Some(out.map_or(rect, |o| {
+                    [
+                        o[0].min(rect[0]),
+                        o[1].min(rect[1]),
+                        o[2].max(rect[2]),
+                        o[3].max(rect[3]),
+                    ]
+                }));
+            }
+        };
+        // The changed texels of each face of each source, for the flat view.
+        let mut changed: Vec<(MapKey, u32, TexelRect)> = Vec::new();
         let news = self
             .damage
             .iter()
@@ -3306,22 +3321,23 @@ impl Resources {
                 let Damage::Texels(_, face, texels) = *damage else {
                     return Redraw::Whole;
                 };
-                // A change of the data redraws the whole flat view.
-                if flat {
-                    return Redraw::Whole;
+                if mesh.is_some() {
+                    match changed.iter_mut().find(|c| (c.0, c.1) == (map, face)) {
+                        Some((_, _, all)) => *all = all.union(texels),
+                        None => changed.push((map, face, texels)),
+                    }
+                    continue;
                 }
                 let Some(rect) = damage_rect(draw, face, texels, size) else {
                     return Redraw::Whole;
                 };
-                if rect[0] < rect[2] && rect[1] < rect[3] {
-                    out = Some(out.map_or(rect, |o| {
-                        [
-                            o[0].min(rect[0]),
-                            o[1].min(rect[1]),
-                            o[2].max(rect[2]),
-                            o[3].max(rect[3]),
-                        ]
-                    }));
+                add(rect);
+            }
+        }
+        if let Some(mesh) = mesh {
+            for (map, face, texels) in changed {
+                for draw in draws.iter().filter(|draw| draw.source == Some(map)) {
+                    add(flat_damage_rect(draw, mesh, face, texels, size));
                 }
             }
         }
@@ -3446,14 +3462,60 @@ fn damage_rect(draw: &Draw, face: u32, texels: TexelRect, size: [u32; 2]) -> Opt
     // the points by at most about this distance in pixels.
     let step = side / n * std::f64::consts::FRAC_PI_2 / STEPS as f64;
     let bend = r * step * step / (8.0 * z * z);
-    // The search of the lines of the stops with a block of its passes, and
-    // the pixels of the soft edges and of the rounding.
-    let lines = (draw.lines)
-        .then(|| edges::radius(edges::max_half(&u.lines)))
-        .flatten()
-        .map_or(0, |radius| radius + 8);
-    let pad = f64::from(lines) + bend.ceil() + 4.0;
+    // The lines of the stops, and the pixels of the soft edges and of the
+    // rounding.
+    let pad = f64::from(line_reach(draw)) + bend.ceil() + 4.0;
     Some(clamp([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]))
+}
+
+/// `damage_rect` for a layer pass on the mesh of the flat view.
+fn flat_damage_rect(
+    draw: &Draw,
+    mesh: &FlatMesh,
+    face: u32,
+    texels: TexelRect,
+    size: [u32; 2],
+) -> [u32; 4] {
+    let u = &draw.uniforms;
+    let n = (draw.source).map_or(u.params[0] as u32, |key| key.face_size);
+    let clip = draw.clip.map(f64::from);
+    let (w, h) = (f64::from(size[0]), f64::from(size[1]));
+    let clip = [
+        clip[0].max(0.0),
+        clip[1].max(0.0),
+        clip[2].min(w),
+        clip[3].min(h),
+    ];
+    // A pixel past the clip can hold the nearest place of a line.
+    let pad = f64::from(line_reach(draw)) + 4.0;
+    let look = flat_change::Look {
+        origin: [u.globe[0], u.globe[1]].map(f64::from),
+        center: [u.flat[2], u.flat[3]].map(f64::from),
+        scale: f64::from(u.globe[2]),
+        turn: [u.turn[0], u.turn[1]].map(f64::from),
+        clip: [clip[0] - pad, clip[1] - pad, clip[2] + pad, clip[3] + pad],
+        face_size: f64::from(n.max(1)),
+        level: f64::from(u.detail[0].max(u.detail[2])),
+    };
+    let b = flat_change::pixels(mesh, &look, face as usize, texels);
+    if b[0] > b[2] {
+        return [0; 4];
+    }
+    [
+        (b[0] - pad).max(clip[0]).floor() as u32,
+        (b[1] - pad).max(clip[1]).floor() as u32,
+        (b[2] + pad).min(clip[2]).ceil() as u32,
+        (b[3] + pad).min(clip[3]).ceil() as u32,
+    ]
+}
+
+/// The pixels around a pixel that the search of the lines of the stops reads,
+/// with a block of its passes.
+fn line_reach(draw: &Draw) -> u32 {
+    (draw.lines)
+        .then(|| edges::radius(edges::max_half(&draw.uniforms.lines)))
+        .flatten()
+        .map_or(0, |radius| radius + 8)
 }
 
 /// The most meshes of projections on the GPU.

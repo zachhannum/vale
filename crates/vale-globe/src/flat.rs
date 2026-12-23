@@ -6,7 +6,7 @@ use std::sync::Arc;
 use eframe::egui::{Pos2, Rect};
 use vale_sphere::{Point, Projection, ProjectionKind, ProjectionSpec, wrap180};
 
-use crate::math::{V3, add, cross, dir_to_lonlat, lonlat_to_dir, normalize, scale};
+use crate::math::{V3, add, angle, cross, dir_to_lonlat, lonlat_to_dir, normalize, scale};
 use crate::view::Camera;
 
 /// The limits of the zoom. At a zoom of 1, the whole map fits the canvas.
@@ -45,7 +45,47 @@ pub struct Vertex {
 pub struct FlatMesh {
     pub spec: ProjectionSpec,
     pub vertices: Vec<Vertex>,
+    /// 6 indices for each cell, for its two triangles.
     pub indices: Vec<u32>,
+    pub(crate) cells: Vec<Cell>,
+}
+
+/// The size of a cell of the mesh.
+pub(crate) struct Cell {
+    /// The largest angle on the ground from the first corner to another
+    /// corner, in radians.
+    pub size: f32,
+    /// The largest angle on the ground that one unit of the map covers.
+    pub stretch: f32,
+}
+
+impl Cell {
+    fn of(corners: [&Vertex; 4]) -> Cell {
+        let dirs = corners.map(|v| v.dir.map(f64::from));
+        let points = corners.map(|v| v.point.map(f64::from));
+        let far = dirs.map(|d| angle(dirs[0], d));
+        let stretch = [[0, 1, 2], [1, 3, 2]].map(|[a, b, c]| {
+            let side = |i: usize| {
+                let p = [points[i][0] - points[a][0], points[i][1] - points[a][1]];
+                let d: V3 = std::array::from_fn(|k| dirs[i][k] - dirs[a][k]);
+                (p, d)
+            };
+            let ((p, d), (q, e)) = (side(b), side(c));
+            let area = p[0] * q[1] - p[1] * q[0];
+            // A triangle with no area has no pixels.
+            if area.abs() < 1e-12 {
+                return 0.0;
+            }
+            // The change of the direction for one unit along each axis.
+            let x: V3 = std::array::from_fn(|k| (d[k] * q[1] - e[k] * p[1]) / area);
+            let y: V3 = std::array::from_fn(|k| (e[k] * p[0] - d[k] * q[0]) / area);
+            x.iter().chain(&y).map(|v| v * v).sum::<f64>().sqrt()
+        });
+        Cell {
+            size: far.into_iter().fold(0.0, f64::max) as f32,
+            stretch: stretch[0].max(stretch[1]) as f32,
+        }
+    }
 }
 
 impl FlatMesh {
@@ -69,10 +109,15 @@ impl FlatMesh {
                 }
             }
         }
+        let vertices: Vec<Vertex> = vertices.collect();
+        let cells = (indices.as_chunks::<6>().0.iter())
+            .map(|i| Cell::of([i[0], i[1], i[2], i[4]].map(|i| &vertices[i as usize])))
+            .collect();
         FlatMesh {
             spec: projection.spec(),
-            vertices: vertices.collect(),
+            vertices,
             indices,
+            cells,
         }
     }
 }
@@ -277,7 +322,6 @@ mod tests {
     use eframe::egui::Vec2;
 
     use super::*;
-    use crate::math::angle;
 
     fn rect() -> Rect {
         Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(800.0, 600.0))
