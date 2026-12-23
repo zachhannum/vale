@@ -375,7 +375,11 @@ fn edged(
     let total = dot(wy, squares) - mean * mean;
     let flat = total < (0.2 / 65535.0) * (0.2 / 65535.0);
     let rest = select(1.0 - dot(ground, ground) / 3.0 / max(total, 1e-20), 1.0, flat);
-    let rough = smoothstep(0.02, 0.1, rest);
+    // At a cube corner, the 8 by 8 texels are not the same from each of the
+    // three faces, so the change is 0 there.
+    let past = min(f + 0.5, vec2<f32>(f32(m)) - 0.5 - f);
+    let corner = smoothstep(2.0, 4.0, max(past.x, past.y));
+    let rough = corner * smoothstep(0.02, 0.1, rest);
     if rough <= 0.0 {
         return h;
     }
