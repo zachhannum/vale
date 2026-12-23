@@ -348,9 +348,9 @@ The mode needs a height layer, and it has no Strength.
 
 #### Compress
 
-Compress lowers the ground of a painted area and keeps the shape of its relief. It is an area brush and a held stroke. The peak goes to the Target, and ground at or below the base, the lowest ground of the area or sea level, does not change. The mode only lowers the ground. If the peak is at or below the Target, the mode changes nothing.
+Compress lowers the ground of a painted area and keeps the shape of its relief. It is an area brush and a held stroke. The peak goes to the Target, and ground at or below the base does not change. If the Target is below sea level, the base is the lowest ground of the area. If not, the base is the lowest ground of the area or sea level, whichever is higher. Thus a Target on land keeps the sea floor and the coast. The mode only lowers the ground. If the peak is at or below the Target, the mode changes nothing.
 
-- Target is the new height of the peak.
+- Target is the new height of the peak, from -7,000 m to 7,000 m.
 - Curve. At 0, each height above the base scales by one factor. At 100 percent, low ground keeps almost all its height and high ground drops most.
 - Feather is the width of a blend inside the edge of the area.
 

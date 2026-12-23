@@ -550,7 +550,7 @@ fn the_terrain_cell_has_the_compress_mode_and_its_target_curve_and_feather_slide
     slide_to_end(&mut h, "Brush strength", false);
     slide_to_end(&mut h, COMPRESS_CURVE, false);
     slide_to_end(&mut h, COMPRESS_FEATHER, false);
-    assert_eq!(brush(&h), [0.0, 0.0, 0.0]);
+    assert_eq!(brush(&h), [-7000.0, 0.0, 0.0]);
     // Add and Subtract are in the area cell of the tool column.
     assert!(control(&h, vale_app::ui::pad::AREA_PAINT).is_some());
     check_controls(&h, "the Compress mode");

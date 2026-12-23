@@ -2,8 +2,9 @@
 //!
 //! The user paints an area. The brush lowers the ground in the area so its
 //! highest ground lands on a target height. Higher ground goes down more,
-//! and the order of the heights stays the same. Ground at or below the base,
-//! the lowest ground of the area or sea level, does not change.
+//! and the order of the heights stays the same. Ground at or below the base
+//! does not change. The base is the lowest ground of the area, but not below
+//! sea level, unless the target is below sea level.
 
 use crate::area::{AreaGrid, Plane};
 use crate::cube::{Elevation, FACES};
@@ -13,7 +14,7 @@ use crate::math::V3;
 use crate::mountains::MOUNTAINS_HEIGHT_RANGE;
 
 /// The range of the target height, in meters, and its default.
-pub const COMPRESS_TARGET_RANGE: (f64, f64) = (0.0, MOUNTAINS_HEIGHT_RANGE.1);
+pub const COMPRESS_TARGET_RANGE: (f64, f64) = (-MOUNTAINS_HEIGHT_RANGE.1, MOUNTAINS_HEIGHT_RANGE.1);
 pub const COMPRESS_TARGET_M: f64 = 2000.0;
 /// The range of the curve, and its default.
 pub const COMPRESS_CURVE_RANGE: (f64, f64) = (0.0, 1.0);
@@ -155,7 +156,13 @@ impl Compress {
         if low > high {
             return None;
         }
-        let base_m = self.elevation.meters(low).max(0.0);
+        let low_m = self.elevation.meters(low);
+        // A target on land keeps the sea floor and the coast.
+        let base_m = if self.area.target_m < 0.0 {
+            low_m
+        } else {
+            low_m.max(0.0)
+        };
         let peak_m = self.elevation.meters(high);
         let target_m = self.area.target_m.max(base_m);
         (peak_m > self.area.target_m && peak_m > base_m).then(|| Span {
@@ -426,6 +433,61 @@ mod tests {
             changed += usize::from(old != new);
         }
         assert!(changed > 0);
+    }
+
+    #[test]
+    fn a_target_below_sea_level_lowers_the_sea_floor_from_its_lowest_ground() {
+        let e = Heightmap::new(N, 0).elevation();
+        for shift_m in [0.0, -4000.0] {
+            for curve in [0.0, 1.0] {
+                // The shift puts most of the ground below sea level.
+                let mut before = ground();
+                for face in 0..FACES {
+                    for y in 0..N {
+                        for x in 0..N {
+                            let m = e.meters(before.get(face, x as i64, y as i64)) + shift_m;
+                            before.set(face, x, y, e.level(m));
+                        }
+                    }
+                }
+                let mut after = before.snapshot();
+                let c = Compress::new(area(-1500.0, curve, 0.0), &before);
+                assert!(c.span.unwrap().peak_m > -1500.0);
+                after.begin_stroke();
+                after.compress(&c, None);
+                after.end_stroke();
+                let mut inside: Vec<(u16, u16)> = Vec::new();
+                for (d, old, new) in texels(&c, &before, &after) {
+                    assert!(new <= old);
+                    if d > 0.0 {
+                        inside.push((old, new));
+                    } else {
+                        assert_eq!(old, new);
+                    }
+                }
+                inside.sort();
+                assert!(inside.windows(2).all(|w| w[0].1 <= w[1].1));
+                let (low, high) = (inside[0], inside[inside.len() - 1]);
+                assert_eq!(low.0, low.1);
+                assert!(e.meters(low.0) < -1500.0);
+                assert!(high.1.abs_diff(e.level(-1500.0)) <= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_target_at_sea_level_does_not_change_the_sea_floor() {
+        let (c, before, after) = lay(area(0.0, 0.5, 0.0));
+        let sea = before.elevation().level(0.0);
+        let (mut below, mut lowered) = (0, 0);
+        for (d, old, new) in texels(&c, &before, &after) {
+            if d > 0.0 && old < sea {
+                assert_eq!(old, new);
+                below += 1;
+            }
+            lowered += usize::from(new < old);
+        }
+        assert!(below > 0 && lowered > 0);
     }
 
     #[test]

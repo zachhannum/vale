@@ -473,6 +473,8 @@ fn the_brush_panel_has_the_compress_mode_and_its_sliders() {
     }
     set_slider(&mut h, "Feather", 120.0);
     assert_eq!(h.state().globe.brush.compress_feather_km, 120.0);
+    set_slider(&mut h, "Target", -2500.0);
+    assert_eq!(h.state().globe.brush.compress_target_m, -2500.0);
 }
 
 /// Writes an image of a ridge after warp strokes, for a person to look at.
