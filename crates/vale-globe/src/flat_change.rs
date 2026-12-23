@@ -1,10 +1,10 @@
 //! The pixels of the flat view that a change of texels can change.
 
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 use vale_terrain::{TexelRect, warp};
 
-use crate::flat::FlatMesh;
+use crate::flat::{Cell, FlatMesh, GROUP};
 use crate::math::{V3, angle, normalize};
 
 /// The largest side of a part of a cell that has its own test, in pixels.
@@ -41,6 +41,20 @@ impl Look {
         ]
     }
 
+    /// The box on the map around the pixels that count.
+    fn shown(&self) -> [f64; 4] {
+        let [x0, y0, x1, y1] = self.clip;
+        let [c, s] = self.turn;
+        let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| {
+            let (x, y) = (x - self.origin[0], y - self.origin[1]);
+            [
+                self.center[0] + (x * c + y * s) / self.scale,
+                self.center[1] + (x * s - y * c) / self.scale,
+            ]
+        });
+        around(corners)
+    }
+
     /// The texels of level 0 around its place that a pixel reads, where one
     /// unit of the map is at most `stretch` radians.
     fn reach(&self, stretch: f64) -> f64 {
@@ -70,64 +84,124 @@ pub(crate) fn pixels(mesh: &FlatMesh, look: &Look, face: usize, texels: TexelRec
     let texel = FRAC_PI_2 / n;
     let inside = x0.min(y0).min(n - x1).min(n - y1);
 
-    let mut out = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    for (cell, corners) in mesh.cells.iter().zip(mesh.indices.as_chunks::<6>().0) {
-        let vertex = |i: usize| &mesh.vertices[corners[i] as usize];
-        let near = vertex(0).dir.map(f64::from);
-        let cos: f64 = (0..3).map(|i| near[i] * middle[i]).sum();
+    let rect = [x0, y0, x1, y1];
+    let shown = look.shown();
+    // The margins in texels of a cell that starts at the direction `near`, or
+    // `None` if the change is too far from it.
+    let margins = |near: [f32; 3], cell: &Cell| {
+        let cos: f64 = (0..3).map(|i| f64::from(near[i]) * middle[i]).sum();
         let reach = look.reach(f64::from(cell.stretch));
         // The texels of the next face are not on the grid of this face, so a
         // pixel there can read more texels of this grid.
         let past = if inside > reach { reach } else { 2.0 * reach };
         // The diagonal of a texel is less than 1.5 texels.
         let far = radius + f64::from(cell.size) + 1.5 * past * texel;
-        if far < std::f64::consts::PI && cos < far.cos() {
+        (far >= PI || cos >= far.cos()).then_some([reach, past])
+    };
+
+    let mut out = NOTHING;
+    let groups = mesh.cells.chunks(GROUP).zip(mesh.indices.chunks(6 * GROUP));
+    for (group, (cells, indices)) in mesh.groups.iter().zip(groups) {
+        let off = (0..2)
+            .any(|i| f64::from(group.high[i]) < shown[i] || f64::from(group.low[i]) > shown[i + 2]);
+        if off || margins(group.dir, &group.cell).is_none() {
             continue;
         }
-        for triangle in [[0, 1, 2], [3, 4, 5]] {
-            let at = triangle.map(|i| look.pixel(vertex(i).point));
-            let on = [0, 1].iter().all(|&i| {
-                let side = at.map(|p| p[i]);
-                let (low, high) = (
-                    side[0].min(side[1]).min(side[2]),
-                    side[0].max(side[1]).max(side[2]),
-                );
-                low <= look.clip[i + 2] && high >= look.clip[i]
-            });
-            if !on {
+        for (cell, corners) in cells.iter().zip(indices.as_chunks::<6>().0) {
+            let vertex = |i: usize| &mesh.vertices[corners[i] as usize];
+            let Some(margins) = margins(vertex(0).dir, cell) else {
                 continue;
-            }
-            let dirs = triangle.map(|i| vertex(i).dir.map(f64::from));
-            let size = |a: usize, b: usize| (at[a][0] - at[b][0]).hypot(at[a][1] - at[b][1]);
-            let parts = ((size(0, 1).max(size(0, 2)) / PART).ceil() as usize).clamp(1, PARTS);
-            let along = |i: usize| i as f64 / parts as f64;
-            for i in 0..parts {
-                for j in 0..parts - i {
-                    let corners = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)];
-                    let corners = corners.map(|(i, j)| (along(i), along(j)));
-                    let d = corners.map(|(u, v)| mix(dirs, u, v));
-                    if !reads(d, face, n, [x0, y0, x1, y1], [reach, past]) {
-                        continue;
-                    }
-                    for (u, v) in corners {
-                        let p = mix(at, u, v);
-                        out = [
-                            out[0].min(p[0]),
-                            out[1].min(p[1]),
-                            out[2].max(p[0]),
-                            out[3].max(p[1]),
-                        ];
-                    }
+            };
+            for triangle in [[0, 1, 2], [3, 4, 5]] {
+                let at = triangle.map(|i| look.pixel(vertex(i).point));
+                let b = around(at);
+                if (0..2).any(|i| b[i] > look.clip[i + 2] || b[i + 2] < look.clip[i]) {
+                    continue;
                 }
+                let size = |a: usize, b: usize| (at[a][0] - at[b][0]).hypot(at[a][1] - at[b][1]);
+                let parts = (size(0, 1).max(size(0, 2)) / PART).ceil() as usize;
+                let triangle = Triangle {
+                    at,
+                    dirs: triangle.map(|i| vertex(i).dir.map(f64::from)),
+                    parts: parts.clamp(1, PARTS),
+                };
+                let near = |dirs| reads(dirs, face, n, rect, margins);
+                triangle.add([0, 0, triangle.parts, triangle.parts], &near, &mut out);
             }
         }
     }
     out
+}
+
+/// A box around no points.
+const NOTHING: [f64; 4] = [
+    f64::INFINITY,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::NEG_INFINITY,
+];
+
+fn join(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+fn around<const N: usize>(points: [[f64; 2]; N]) -> [f64; 4] {
+    points
+        .map(|[x, y]| [x, y, x, y])
+        .into_iter()
+        .fold(NOTHING, join)
+}
+
+/// A triangle of the mesh, as a grid of parts along its two sides from its
+/// first corner.
+struct Triangle {
+    /// The corners on the target, in pixels.
+    at: [[f64; 2]; 3],
+    /// The directions of the corners.
+    dirs: [V3; 3],
+    /// The number of parts along each of the two sides.
+    parts: usize,
+}
+
+impl Triangle {
+    /// Adds to `out` the pixels of the parts from `i0` and `j0` to `i1` and
+    /// `j1` that are `near` the change.
+    ///
+    /// The direction is linear between the corners, so if a block of parts is
+    /// not near the change, none of its parts is.
+    fn add(
+        &self,
+        [i0, j0, i1, j1]: [usize; 4],
+        near: &impl Fn([V3; 4]) -> bool,
+        out: &mut [f64; 4],
+    ) {
+        if i0 + j0 >= self.parts {
+            return;
+        }
+        let corners = [(i0, j0), (i1, j0), (i0, j1), (i1, j1)]
+            .map(|(i, j)| [i, j].map(|i| i as f64 / self.parts as f64));
+        let all = join(*out, around(corners.map(|[u, v]| mix(self.at, u, v))));
+        if all == *out || !near(corners.map(|[u, v]| mix(self.dirs, u, v))) {
+            return;
+        }
+        let (i, j) = (i0.midpoint(i1), j0.midpoint(j1));
+        let halves = if i1 - i0 > 1 && i1 - i0 >= j1 - j0 {
+            [[i0, j0, i, j1], [i, j0, i1, j1]]
+        } else if j1 - j0 > 1 {
+            [[i0, j0, i1, j], [i0, j, i1, j1]]
+        } else {
+            *out = all;
+            return;
+        };
+        for half in halves {
+            self.add(half, near, out);
+        }
+    }
 }
 
 /// The point at `u` and `v` along the two sides of a triangle from its first
@@ -187,7 +261,7 @@ mod tests {
     }
 
     /// The 16 by 16 texels around a place, on its face.
-    fn around(lon: f64, lat: f64) -> (usize, TexelRect) {
+    fn texels_at(lon: f64, lat: f64) -> (usize, TexelRect) {
         let d = lonlat_to_dir(lon, lat);
         let axis = (0..3).max_by(|a, b| d[*a].abs().total_cmp(&d[*b].abs()));
         let axis = axis.unwrap();
@@ -212,7 +286,7 @@ mod tests {
     #[test]
     fn the_box_of_a_change_covers_its_pixels_with_a_margin() {
         let mesh = mesh(ProjectionKind::Equirectangular);
-        let (face, texels) = around(0.0, 0.0);
+        let (face, texels) = texels_at(0.0, 0.0);
         // A texel is about 1.5 pixels wide.
         let near = look([0.0, 0.0], 1000.0);
         let b = pixels(&mesh, &near, face, texels);
@@ -237,7 +311,7 @@ mod tests {
     fn a_change_at_an_edge_of_a_face_changes_the_pixels_of_the_next_face() {
         let mesh = mesh(ProjectionKind::Equirectangular);
         // The seam of the faces 0 and 2 is at 45 degrees east.
-        let (face, texels) = around(44.5, 0.0);
+        let (face, texels) = texels_at(44.5, 0.0);
         assert_eq!(face, 0);
         let look = look([45_f64.to_radians(), 0.0], 1000.0);
         let b = pixels(&mesh, &look, face, texels);
@@ -250,12 +324,12 @@ mod tests {
         let mesh = mesh(ProjectionKind::Equirectangular);
         // The map is 628 pixels wide and 314 pixels high.
         let look = look([0.0, 0.0], 100.0);
-        let (face, texels) = around(180.0, 0.0);
+        let (face, texels) = texels_at(180.0, 0.0);
         let b = pixels(&mesh, &look, face, texels);
         assert!(b[0] < 87.0 && b[2] > 713.0, "{b:?}");
         assert!(b[3] - b[1] < 60.0, "{b:?}");
         // The pole is the full width of the map.
-        let (face, texels) = around(0.0, 90.0);
+        let (face, texels) = texels_at(0.0, 90.0);
         let b = pixels(&mesh, &look, face, texels);
         assert!(b[0] < 87.0 && b[2] > 713.0 && b[1] < 144.0, "{b:?}");
         assert!(b[3] < 200.0, "{b:?}");
@@ -265,9 +339,9 @@ mod tests {
     fn a_change_that_the_map_does_not_show_has_no_pixels() {
         let mesh = mesh(ProjectionKind::Orthographic);
         let look = look([0.0, 0.0], 4000.0);
-        let (face, texels) = around(180.0, 0.0);
+        let (face, texels) = texels_at(180.0, 0.0);
         assert!(empty(pixels(&mesh, &look, face, texels)));
-        let (face, texels) = around(1.0, 0.0);
+        let (face, texels) = texels_at(1.0, 0.0);
         assert!(!empty(pixels(&mesh, &look, face, texels)));
     }
 }
