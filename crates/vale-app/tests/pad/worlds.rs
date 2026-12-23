@@ -131,6 +131,52 @@ fn the_menu_of_the_worlds_opens_another_world() {
 }
 
 #[test]
+fn the_menu_of_the_worlds_fits_on_each_screen_of_the_duo() {
+    let inner = DUO_INNER.map(|(pose, size, safe)| (pose, size, safe, None));
+    let outer = DUO_OUTER.map(|(pose, size, safe, camera)| (pose, size, safe, Some(camera)));
+    for (pose, size, safe, camera) in inner.into_iter().chain(outer) {
+        for worlds in [1, 5, 12] {
+            let what = format!("{pose} {size:?}, {worlds} worlds");
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = match camera {
+                Some(camera) => duo_outer(size, safe, camera, false),
+                None => duo_inner(size, safe, false),
+            };
+            let state = h.state_mut();
+            state.projects = Locations::single(dir.path());
+            for i in 0..worlds {
+                state.run_action(Action::NewWorld(World {
+                    name: format!("World {i}"),
+                    ..World::default()
+                }));
+            }
+            h.run_steps(2);
+            open_worlds(&mut h);
+            h.run_steps(5);
+            screenshot::save(&mut h, &format!("worlds-{pose}-{}-{worlds}", size.0));
+            let menu = h.state().pad.worlds_rect.unwrap();
+            let rects = h.state().pad.rects.unwrap();
+            assert!(
+                menu.bottom() <= rects.panel_bottom + 0.5,
+                "{what}: {menu:?}"
+            );
+            assert!(rects.screen.contains_rect(menu), "{what}: {menu:?}");
+
+            // A drag on the commands brings the last row into the menu.
+            for _ in 0..4 {
+                let low = menu.center_bottom() - vec2(0.0, 30.0);
+                drag(&mut h, low, low - vec2(0.0, 90.0), None);
+                h.run_steps(5);
+            }
+            let last = control(&h, about::TITLE).unwrap_or_else(|| panic!("{what}: no last row"));
+            assert!(menu.contains_rect(last), "{what}: {last:?} {menu:?}");
+            tap(&mut h, about::TITLE);
+            assert!(h.state().about, "{what}");
+        }
+    }
+}
+
+#[test]
 fn the_world_form_makes_a_new_world_with_a_small_radius() {
     for size in BOARDS {
         let mut h = painted_pad(size);

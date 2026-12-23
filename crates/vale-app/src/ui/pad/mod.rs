@@ -370,6 +370,9 @@ pub const WORLDS_ROW: &str = "Worlds…";
 const WORLDS_LEAD: f32 = TOUCH + 9.0;
 /// The largest number of worlds that the menu shows with no scroll.
 const WORLD_ROWS: usize = 6;
+
+/// The rows of worlds that the menu keeps on a short screen.
+const MIN_WORLD_ROWS: f32 = 2.5;
 /// The name of the row that imports a heightmap into a height layer.
 pub const IMPORT_HEIGHTMAP: &str = "Import heightmap…";
 pub use crate::ui::raster_export_form::EXPORT_LAYER;
@@ -5335,7 +5338,8 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     let Some(worlds) = state.pad.worlds.take() else {
         return;
     };
-    let shown = worlds.len().min(WORLD_ROWS) as f32 * panel_row();
+    let all_worlds = worlds.len() as f32 * panel_row();
+    let shown = all_worlds.min(WORLD_ROWS as f32 * panel_row());
     let rule_height = if worlds.is_empty() { 0.0 } else { 13.0 };
     let width = geometry::WORLDS_WIDTH.min(rects.screen.width() - 2.0 * geometry::MARGIN);
     // The row of the start screen needs a folder of projects, and the Save
@@ -5350,13 +5354,22 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     };
     // "About Vale" is last, after a divider.
     let (rows, rule_height) = (rows + 1.0, rule_height + 13.0);
-    let size = vec2(
-        width,
-        2.0 * widgets::menu_inset().y + shown + rule_height + rows * panel_row(),
-    );
-    let rect = Rect::from_min_size(rects.menu, size);
+    let rest = 2.0 * widgets::menu_inset().y + rule_height + rows * panel_row();
+    let height = (shown + rest).min(rects.panel_bottom - rects.menu.y);
+    let rect = Rect::from_min_size(rects.menu, vec2(width, height));
     let room = Rect::from_x_y_ranges(rects.screen.x_range(), rects.menu.y..=rects.panel_bottom);
-    let rect = geometry::off_fold(rect, rects.workspace, rects.fold, room);
+    let mut rect = geometry::off_fold(rect, rects.workspace, rects.fold, room);
+    // On a short screen, the list of the worlds gets shorter first, and then
+    // the whole menu scrolls. A short list ends in a half row, which shows
+    // that it scrolls.
+    let space = rect.height() - rest;
+    let shown = if space + 0.5 < shown {
+        let rows = (space / panel_row() - 0.5).floor() + 0.5;
+        (rows.max(MIN_WORLD_ROWS) * panel_row()).min(shown)
+    } else {
+        shown
+    };
+    rect.max.y = rect.max.y.min(rect.min.y + shown + rest);
     state.pad.worlds_rect = Some(rect);
     let pressed = ctx.input(|i| {
         i.pointer
@@ -5383,91 +5396,107 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
             let ui = &mut ui;
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            let mut rows = |ui: &mut egui::Ui| {
-                let rows: Vec<list::Row<usize>> = (worlds.iter().enumerate())
-                    .map(|(i, world)| list::Row::new(i, row_name(&world.name)))
-                    .collect();
-                let mut state_list = list::ListState::default();
-                let spec = list::Spec::default();
-                let events = list::show(
-                    ui,
-                    controls,
-                    &mut state_list,
-                    spec,
-                    &rows,
-                    |ui, controls, cell, i| {
-                        if current.as_ref() == Some(&worlds[i].path) {
-                            let tick = Rect::from_center_size(
-                                pos2(cell.rect.right() - 14.0, cell.rect.center().y),
-                                vec2(18.0, 18.0),
-                            );
-                            icons::paint(&cell.painter, tick, Icon::Tick, 18.0, theme::accent());
+            egui::ScrollArea::vertical()
+                .id_salt("pad-worlds-rows")
+                .show(ui, |ui| {
+                    let mut rows = |ui: &mut egui::Ui| {
+                        let rows: Vec<list::Row<usize>> = (worlds.iter().enumerate())
+                            .map(|(i, world)| list::Row::new(i, row_name(&world.name)))
+                            .collect();
+                        let mut state_list = list::ListState::default();
+                        let spec = list::Spec::default();
+                        let events = list::show(
+                            ui,
+                            controls,
+                            &mut state_list,
+                            spec,
+                            &rows,
+                            |ui, controls, cell, i| {
+                                if current.as_ref() == Some(&worlds[i].path) {
+                                    let tick = Rect::from_center_size(
+                                        pos2(cell.rect.right() - 14.0, cell.rect.center().y),
+                                        vec2(18.0, 18.0),
+                                    );
+                                    icons::paint(
+                                        &cell.painter,
+                                        tick,
+                                        Icon::Tick,
+                                        18.0,
+                                        theme::accent(),
+                                    );
+                                }
+                                let look = list::Look {
+                                    text: &rows[i].name,
+                                    ..list::Look::default()
+                                };
+                                list::draw(ui, controls, cell, &look)
+                            },
+                        );
+                        for event in events {
+                            if let list::Event::Tap(i) = event {
+                                state
+                                    .actions
+                                    .push(Action::OpenWorld(worlds[i].path.clone()));
+                                open = false;
+                            }
                         }
-                        let look = list::Look {
-                            text: &rows[i].name,
-                            ..list::Look::default()
-                        };
-                        list::draw(ui, controls, cell, &look)
-                    },
-                );
-                for event in events {
-                    if let list::Event::Tap(i) = event {
-                        state
-                            .actions
-                            .push(Action::OpenWorld(worlds[i].path.clone()));
+                    };
+                    if all_worlds > shown + 0.5 {
+                        egui::ScrollArea::vertical()
+                            .id_salt("pad-worlds-list")
+                            .max_height(shown)
+                            .show(ui, |ui| {
+                                ui.set_width(inner.width());
+                                rows(ui)
+                            });
+                    } else {
+                        rows(ui);
+                    }
+                    if !worlds.is_empty() {
+                        rule(ui);
+                    }
+                    if widgets::text_row(ui, controls, world_form::NEW_WORLD, 0.0, false, true)
+                        .clicked()
+                    {
+                        state.world_form = Some(WorldForm::new_world());
                         open = false;
                     }
-                }
-            };
-            if worlds.len() > WORLD_ROWS {
-                egui::ScrollArea::vertical()
-                    .max_height(shown)
-                    .show(ui, |ui| {
-                        ui.set_width(inner.width());
-                        rows(ui)
-                    });
-            } else {
-                rows(ui);
-            }
-            if !worlds.is_empty() {
-                rule(ui);
-            }
-            if widgets::text_row(ui, controls, world_form::NEW_WORLD, 0.0, false, true).clicked() {
-                state.world_form = Some(WorldForm::new_world());
-                open = false;
-            }
-            if widgets::text_row(ui, controls, WORLD_PROPERTIES, 0.0, false, true).clicked() {
-                state.world_form = Some(WorldForm::properties(&state.doc.project.world));
-                open = false;
-            }
-            if state.session.is_some()
-                && widgets::text_row(ui, controls, SAVE, 0.0, false, true).clicked()
-            {
-                state.actions.push(Action::Save);
-                open = false;
-            }
-            if state.projects.any()
-                && widgets::text_row(ui, controls, panels::ALL_WORLDS, 0.0, false, true).clicked()
-            {
-                state.actions.push(Action::ShowProjects);
-                open = false;
-            }
-            if widgets::text_row(ui, controls, settings_page::SETTINGS, 0.0, false, true).clicked()
-            {
-                state.settings_page = Some(Default::default());
-                open = false;
-            }
-            if export {
-                rule(ui);
-                if export_form_row(ui, state, controls) {
-                    open = false;
-                }
-            }
-            rule(ui);
-            if widgets::text_row(ui, controls, about::TITLE, 0.0, false, true).clicked() {
-                state.about = true;
-                open = false;
-            }
+                    if widgets::text_row(ui, controls, WORLD_PROPERTIES, 0.0, false, true).clicked()
+                    {
+                        state.world_form = Some(WorldForm::properties(&state.doc.project.world));
+                        open = false;
+                    }
+                    if state.session.is_some()
+                        && widgets::text_row(ui, controls, SAVE, 0.0, false, true).clicked()
+                    {
+                        state.actions.push(Action::Save);
+                        open = false;
+                    }
+                    if state.projects.any()
+                        && widgets::text_row(ui, controls, panels::ALL_WORLDS, 0.0, false, true)
+                            .clicked()
+                    {
+                        state.actions.push(Action::ShowProjects);
+                        open = false;
+                    }
+                    if widgets::text_row(ui, controls, settings_page::SETTINGS, 0.0, false, true)
+                        .clicked()
+                    {
+                        state.settings_page = Some(Default::default());
+                        open = false;
+                    }
+                    if export {
+                        rule(ui);
+                        if export_form_row(ui, state, controls) {
+                            open = false;
+                        }
+                    }
+                    rule(ui);
+                    if widgets::text_row(ui, controls, about::TITLE, 0.0, false, true).clicked() {
+                        state.about = true;
+                        open = false;
+                    }
+                });
         },
     );
     state.pad.worlds = open.then_some(worlds);
