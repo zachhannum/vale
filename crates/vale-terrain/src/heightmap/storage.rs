@@ -36,6 +36,7 @@ impl Heightmap {
             window: None,
             stroke_rivers: None,
             inlet_near: InletNear::default(),
+            rock: RockMap::default(),
             bands: Bands::default(),
         };
         map.mark_all_dirty();
@@ -67,6 +68,7 @@ impl Heightmap {
             window: self.window.clone(),
             stroke_rivers: None,
             inlet_near: InletNear::default(),
+            rock: self.rock.clone(),
             bands: self.bands.clone(),
         }
     }
@@ -122,6 +124,17 @@ impl Heightmap {
 
     pub fn window(&self) -> Option<&Arc<ChannelWindow>> {
         self.window.as_ref()
+    }
+
+    /// The rock layers under the ground.
+    pub fn rock(&self) -> &RockMap {
+        &self.rock
+    }
+
+    /// Sets the rock layers. In a stroke, the undo step of the stroke holds
+    /// the change.
+    pub fn set_rock(&mut self, rock: RockMap) {
+        self.rock = rock;
     }
 
     /// The face and the texels of each tile that holds memory.
@@ -324,12 +337,20 @@ impl Heightmap {
         std::mem::take(&mut self.reset)
     }
 
-    /// Sets all texels to `level` and frees all tiles.
+    /// Sets all texels to `level`, frees all tiles, and removes the rock
+    /// layers.
     pub fn fill(&mut self, level: u16) {
         let mut saved = Saved {
             base: self.base,
             tiles: HashMap::new(),
+            rock: None,
+            rock_bytes: 0,
         };
+        if !self.rock.is_empty() {
+            let rock = std::mem::take(&mut self.rock);
+            saved.rock_bytes = rock.bytes_beside(&self.rock);
+            saved.rock = Some(rock);
+        }
         for (index, tile) in self.tiles.iter_mut().enumerate() {
             if tile.is_some() {
                 saved.tiles.insert(index, tile.take());
@@ -337,7 +358,7 @@ impl Heightmap {
             }
         }
         self.stroke = None;
-        if saved.base != level || !saved.tiles.is_empty() {
+        if saved.base != level || !saved.tiles.is_empty() || saved.rock.is_some() {
             self.changed_all |= saved.base != level;
             self.base = level;
             self.push_undo(saved);

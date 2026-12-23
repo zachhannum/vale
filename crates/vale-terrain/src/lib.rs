@@ -19,6 +19,7 @@ mod cube;
 mod equirect;
 mod erode;
 mod flow;
+mod folds;
 #[cfg(feature = "gpu")]
 mod gpu;
 mod heightmap;
@@ -42,6 +43,7 @@ mod rain;
 mod range;
 mod reduce;
 mod ridge;
+mod rock;
 mod route;
 mod scarp;
 mod seamount;
@@ -81,6 +83,7 @@ pub use flow::{
     FlowSample, RIDGE_REACH, RIVER_MIN_AREA, RIVER_MIN_CELLS, RIVER_OCTAVES, WINDOW_CELLS,
     WINDOW_MARGIN, Window, WindowHeights, channel_map, window_channels,
 };
+pub use folds::{FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FoldsSpec, FoldsStroke};
 #[cfg(feature = "gpu")]
 pub use gpu::{GROUP_STAMPS, GpuHeightmap, RIDGE_SLOTS, Readback, SEAMOUNT_SLOTS, STAMP_SLOTS};
 pub use heightmap::{
@@ -126,6 +129,7 @@ pub use ridge::{
     HILL_LENGTH_RANGE, HILL_WARP_RANGE, MAX_RIDGE_GUIDES, MAX_RIDGE_RADIUS, Ridge, RidgeLine,
     RidgePlan,
 };
+pub use rock::RockMap;
 pub use route::{MAX_GRADE, RouteSpec, fit_route, is_water};
 pub use scarp::{
     SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, Scarp,

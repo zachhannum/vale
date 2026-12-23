@@ -7,6 +7,8 @@ impl Heightmap {
         self.stroke = Some(Saved {
             base: self.base,
             tiles: HashMap::new(),
+            rock: Some(self.rock.clone()),
+            rock_bytes: 0,
         });
         self.stroke_rivers = Some((self.channels.clone(), self.window.clone()));
         self.inlet_near = InletNear::default();
@@ -158,17 +160,24 @@ impl Heightmap {
         rects
     }
 
-    /// Ends the stroke. Returns `true` if the stroke changed the heightmap.
+    /// Ends the stroke. Returns `true` if the stroke changed the heightmap
+    /// or its rock.
     pub fn end_stroke(&mut self) -> bool {
         self.stroke_rivers = None;
         self.inlet_near = InletNear::default();
-        match self.stroke.take() {
-            Some(saved) if !saved.tiles.is_empty() => {
-                self.push_undo(saved);
-                true
-            }
-            _ => false,
+        let Some(mut saved) = self.stroke.take() else {
+            return false;
+        };
+        saved.rock = saved.rock.filter(|rock| !rock.same(&self.rock));
+        if let Some(rock) = &saved.rock {
+            let bytes = |a: &RockMap, b: &RockMap| a.bytes_beside(b);
+            saved.rock_bytes = bytes(rock, &self.rock).max(bytes(&self.rock, rock));
         }
+        let changed = !saved.tiles.is_empty() || saved.rock.is_some();
+        if changed {
+            self.push_undo(saved);
+        }
+        changed
     }
 
     /// Ends the stroke and puts back the tiles from before it. The undo and
@@ -262,8 +271,12 @@ impl Heightmap {
         true
     }
 
-    /// Exchanges the base level and the tiles of a step with the heightmap.
+    /// Exchanges the base level, the tiles, and the rock of a step with the
+    /// heightmap.
     fn swap(&mut self, step: &mut Saved) {
+        if let Some(rock) = &mut step.rock {
+            std::mem::swap(&mut self.rock, rock);
+        }
         if step.base != self.base {
             std::mem::swap(&mut self.base, &mut step.base);
             self.mark_all_dirty();
