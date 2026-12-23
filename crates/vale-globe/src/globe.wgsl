@@ -180,7 +180,7 @@ fn shown(d: vec3<f32>, pixel: f32) -> vec3<f32> {
     let fine = floor(log2(pixel * u.params.x / (PI * 0.5)));
     let land = max(u.detail.x, fine);
     let sea = max(u.detail.z, fine);
-    return fit_value(shown_field(d, n, land, sea, u32(u.detail.y), u.flat.x, u.detail.w, false));
+    return fit_value(shown_field(d, n, land, sea, u32(u.detail.y), u.flat.x, u.detail.w, true));
 }
 
 // A value and its change across one texel through the fit, when the fit is
@@ -383,10 +383,30 @@ fn tint(h: f32, width: f32, mode: i32) -> vec3<f32> {
 // the ratio, so the relief shows at each scale.
 const RELIEF_REF_M: f32 = 100.0;
 
+// 1 where the smooth field and the shown value are on the same side of each
+// stop. On the other side of a band edge, the slope of the smooth field is
+// the slope of the ground past the edge, so this goes to 0 at the end of the
+// zone where the shown value is next to the stop.
+fn same_side(field: f32, value: f32) -> f32 {
+    var part = 1.0;
+    if abs(field - value) < 1e-6 {
+        return part;
+    }
+    let count = band_stop_count();
+    for (var i = 0; i < count; i++) {
+        // The stop after the fit, and the change of the value in the zone.
+        let at = fit_value(vec3<f32>(band_stop(i), edge_rise(i, count), 0.0));
+        if (field < at.x) != (value < at.x) {
+            part *= 1.0 - smoothstep(0.0, 1.0, abs(value - at.x) / max(at.y, 1e-9));
+        }
+    }
+    return part;
+}
+
 // The shade of the slope at a world direction, from 0 to 1. Flat ground has
 // 0.5. Without the highlights, the shade is 0.5 at most. `pixel` is the
-// angle that one pixel covers there.
-fn hillshade(d: vec3<f32>, pixel: f32) -> f32 {
+// angle that one pixel covers there, and `value` is the shown value.
+fn hillshade(d: vec3<f32>, pixel: f32, value: f32) -> f32 {
     var east = cross(vec3<f32>(0.0, 0.0, 1.0), d);
     if length(east) < 1e-5 {
         east = vec3<f32>(0.0, 1.0, 0.0);
@@ -399,9 +419,9 @@ fn hillshade(d: vec3<f32>, pixel: f32) -> f32 {
     let land = max(u.detail.x, fine);
     let sea = max(u.detail.z, fine);
     let n = u32(u.params.x);
-    let h = fit_value(shown_field(d, n, land, sea, u32(u.detail.y), u.flat.x, u.detail.w, true));
+    let h = fit_value(shown_field(d, n, land, sea, u32(u.detail.y), u.flat.x, u.detail.w, false));
     // The change of the value in one radian to the east and to the north.
-    let g = pixel_slope(d, h.yz, east, north);
+    let g = pixel_slope(d, h.yz, east, north) * same_side(h.x, value);
     let z = max(1.0, sqrt(pixel * u.shade.w / RELIEF_REF_M));
     let s = g * u.shade.z * z * u.light.w;
     let normal = normalize(vec3<f32>(-s, 1.0));
@@ -460,7 +480,7 @@ fn ground(h: f32, width: f32, d: vec3<f32>, pixel: f32, frag: vec2<f32>) -> vec3
         color = tint(h, width, mode);
     }
     if u.shade.x > 0.0 {
-        color = mix(color, soft_light(color, shade_blend(hillshade(d, pixel))), u.shade.x);
+        color = mix(color, soft_light(color, shade_blend(hillshade(d, pixel, h))), u.shade.x);
     }
     if u.flat.y > 0.5 {
         // A river stops at the coast.

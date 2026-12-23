@@ -3612,7 +3612,7 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs_main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = points[u32(at.x)];
-    return vec4<f32>(field(p.xyz, params.n, p.w, params.max_level, false), 1.0);
+    return vec4<f32>(field(p.xyz, params.n, p.w, params.max_level, true), 1.0);
 }
 ";
 
@@ -3944,7 +3944,7 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 fn fs_main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = points[u32(at.x)];
     let shown = shown_field(
-        p.xyz, params.n, p.w, params.sea_lod, params.max_level, params.sea, params.depth, false,
+        p.xyz, params.n, p.w, params.sea_lod, params.max_level, params.sea, params.depth, true,
     );
     return vec4<f32>(shown, 1.0);
 }
