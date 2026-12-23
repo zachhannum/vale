@@ -6,12 +6,13 @@ use std::time::{Duration, Instant};
 use egui_kittest::Harness;
 use vale_app::document::Document;
 use vale_app::globe::Tool;
+use vale_app::globe::WorldView;
 use vale_app::globe::brush::{Sample, max_radius};
 use vale_app::globe::math::{V3, lonlat_to_dir};
 use vale_app::globe::view::GlobeView;
 use vale_app::headless;
 use vale_app::ui::AppState;
-use vale_terrain::{Elevation, Mode};
+use vale_terrain::{Elevation, Mode, StopLine};
 
 /// The face size of the layer.
 const FACE: usize = 8192;
@@ -63,6 +64,14 @@ fn ground_m(d: V3) -> f64 {
 /// face, with its rivers on, and the ground of `ground_m` on face 0. The
 /// workers run on their threads, as in the app.
 fn harness() -> Harness<'static, AppState> {
+    harness_with(1.0, headless::hardware_setup())
+}
+
+/// `harness` with this number of pixels for each point, on this setup.
+fn harness_with(
+    pixel_ratio: f64,
+    setup: eframe::egui_wgpu::WgpuSetup,
+) -> Harness<'static, AppState> {
     let mut state = AppState::new(Document::sample()).unwrap();
     state.headless = true;
     let ids: Vec<_> = state.doc.project.layers().iter().map(|l| l.id).collect();
@@ -85,7 +94,12 @@ fn harness() -> Harness<'static, AppState> {
         }
     }
     eprintln!("ground in {:.1} s", start.elapsed().as_secs_f64());
-    let mut h = headless::ui_harness(state, (1194.0, 834.0), 1.0, headless::hardware_setup());
+    let mut h = {
+        let options = eframe::egui_wgpu::RendererOptions::PREDICTABLE;
+        let gpu = egui_kittest::wgpu::create_render_state(setup, options);
+        vale_app::trace::attach_gpu(&gpu);
+        headless::ui_harness_on(state, (1194.0, 834.0), pixel_ratio, gpu)
+    };
     // The app in a window runs its workers on their threads.
     h.state_mut().globe.set_rivers_sync(false);
     h.set_render_every_step(true);
@@ -371,6 +385,137 @@ fn manual_times_of_abyssal_strokes() {
             );
             assert!(h.state_mut().globe.undo());
             run_until(&mut h, |s| !s.globe.busy() && !s.globe.rivers_pending());
+        }
+    }
+}
+
+/// The hardware setup with the timestamps of the GPU, for the trace.
+fn timed_setup() -> eframe::egui_wgpu::WgpuSetup {
+    use eframe::egui_wgpu::{WgpuSetup, wgpu};
+    let mut setup = headless::hardware_setup();
+    if let WgpuSetup::CreateNew(create) = &mut setup {
+        let base = create.device_descriptor.clone();
+        create.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut descriptor = base(adapter);
+            descriptor.required_features |= wgpu::Features::TIMESTAMP_QUERY;
+            descriptor
+        });
+    }
+    setup
+}
+
+/// The times of the frames of a stroke, in milliseconds, for each kind.
+type Times = std::collections::BTreeMap<&'static str, Vec<f64>>;
+
+/// Adds the times in a trace file. A frame that draws the layer gives the GPU
+/// time of the layer pass, of the passes of the band lines, and of all passes.
+/// Each frame gives the CPU time that draws the UI and the CPU time that
+/// prepares the passes.
+fn add_trace_times(path: &std::path::Path, times: &mut Times) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let events: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let mut frames = std::collections::BTreeMap::<String, [f64; 3]>::new();
+    let mut begins = Times::new();
+    for event in events.as_array().unwrap() {
+        let span = match event["name"].as_str() {
+            Some("app.draw") => Some("CPU draw"),
+            Some("prepare callbacks") => Some("CPU prepare"),
+            _ => None,
+        };
+        if let Some(span) = span {
+            let ms = event["ts"].as_f64().unwrap() / 1000.0;
+            let begins = begins.entry(span).or_default();
+            if event["ph"] == "B" {
+                begins.push(ms);
+            } else if let Some(begin) = begins.pop() {
+                times.entry(span).or_default().push(ms - begin);
+            }
+        }
+        let arg = |key: &str| event["args"][key].to_string().replace(['"', '\\'], "");
+        if arg("message") != "gpu.pass" {
+            continue;
+        }
+        let ms: f64 = arg("gpu_ms").parse().unwrap();
+        let frame = frames.entry(arg("frame")).or_default();
+        let pass = arg("pass");
+        if pass.contains(" layer ") {
+            frame[0] += ms;
+        } else if pass.starts_with("edge ") {
+            frame[1] += ms;
+        }
+        frame[2] += ms;
+    }
+    for [layer, lines, all] in frames.into_values().filter(|f| f[0] > 0.0) {
+        times.entry("GPU layer pass").or_default().push(layer);
+        times.entry("GPU line passes").or_default().push(lines);
+        times.entry("GPU all").or_default().push(all);
+    }
+}
+
+/// The median and the 95th percentile of the times of each kind.
+fn summary(times: Times) -> String {
+    let kinds = times.into_iter().map(|(kind, mut t)| {
+        t.sort_by(f64::total_cmp);
+        let at = |p: f64| t[((t.len() - 1) as f64 * p) as usize];
+        format!("{kind} {:.2}/{:.2}", at(0.5), at(0.95))
+    });
+    kinds.collect::<Vec<_>>().join(", ")
+}
+
+/// Paints a Raise stroke of two seconds along the coast at a zoom, and takes
+/// it back. Adds the times of its frames to `times`.
+fn stroke_in_bands(h: &mut Harness<'static, AppState>, zoom: f64, times: &mut Times) {
+    let globe = &mut h.state_mut().globe;
+    globe.view.zoom = zoom;
+    globe.flat.zoom = zoom;
+    h.run_steps(5);
+    let dir = tempfile::tempdir().unwrap();
+    let path = vale_app::trace::start(dir.path()).unwrap();
+    paint(h, 0.12 / zoom, 2.0, |t| {
+        lonlat_to_dir(0.0, 40.0 / zoom * (t - 0.5))
+    });
+    vale_app::trace::stop();
+    add_trace_times(&path, times);
+    run_until(h, |s| !s.globe.busy());
+    h.state_mut().globe.undo();
+    run_until(h, |s| !s.globe.busy());
+}
+
+/// Prints the GPU and CPU times of the frames of a stroke in the Bands
+/// display, at the pixels of an iPad: on the globe and in the flat view, with
+/// and without the hillshade and the band lines.
+#[test]
+#[ignore = "manual"]
+fn manual_gpu_times_of_a_stroke_in_bands() {
+    let mut h = harness_with(2.0, timed_setup());
+    vale_app::trace::install();
+    let id = h.state().globe.raster().unwrap();
+    h.state_mut().set_raster_rivers(id, false);
+    h.state_mut()
+        .set_raster_display(id, vale_store::RasterDisplay::Bands);
+    let globe = &mut h.state_mut().globe;
+    globe.brush.mode = Mode::Raise;
+    let bands = &mut globe.map.bands;
+    for stop in 1..bands.stops().len() - 1 {
+        let line = StopLine {
+            on: true,
+            ..StopLine::default()
+        };
+        assert!(bands.set_line(stop, line));
+    }
+    for (view, name) in [(WorldView::Globe, "globe"), (WorldView::Flat, "flat")] {
+        h.state_mut().globe.world_view = view;
+        for (shade, lines) in [(false, false), (false, true), (true, false), (true, true)] {
+            h.state_mut().set_raster_hillshade(id, shade);
+            h.state_mut().set_raster_lines(id, lines);
+            for zoom in [16.0, 48.0, 150.0] {
+                let mut times = Times::new();
+                stroke_in_bands(&mut h, zoom, &mut times);
+                eprintln!(
+                    "{name}, hillshade {shade}, lines {lines}, zoom {zoom}, median/95% in ms: {}",
+                    summary(times)
+                );
+            }
         }
     }
 }
