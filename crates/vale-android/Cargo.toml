@@ -12,3 +12,4 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 vale-app = { path = "../vale-app" }
+jni = "0.22.4"

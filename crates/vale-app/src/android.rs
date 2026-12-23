@@ -1,13 +1,17 @@
-//! The start of the app on Android, and the state that the Java activity
-//! sends: the window insets and the back gesture.
+//! The start of the app on Android, the state that the Java activity sends
+//! (the window insets and the back gesture), and the share sheet.
 
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use eframe::egui;
+use jni::objects::{JObject, JObjectArray, JString};
+use jni::{JavaVM, jni_sig, jni_str};
 
 pub use winit::platform::android::activity::AndroidApp;
 
+use crate::documents::Documents;
 use crate::{app, document, globe, log_file, projects, trace, ui};
 
 /// The insets of the system bars and the display cutout, in pixels: left,
@@ -16,6 +20,7 @@ static INSETS: [AtomicI32; 4] = [const { AtomicI32::new(0) }; 4];
 /// True: the user made the back gesture, and the app did not handle it yet.
 static BACK: AtomicBool = AtomicBool::new(false);
 static APP: OnceLock<AndroidApp> = OnceLock::new();
+static DOCUMENTS: OnceLock<Documents> = OnceLock::new();
 
 /// Keeps the insets that the activity measured, in pixels.
 pub fn set_insets(left: i32, top: i32, right: i32, bottom: i32) {
@@ -73,10 +78,57 @@ pub fn configure(options: &mut eframe::NativeOptions) {
         .map(|dir| dir.join("eframe.ron"));
 }
 
+/// Sets the private folder of the app, and returns the documents of its
+/// projects folder. The files provider can call it before the app runs.
+pub fn start_documents(private: PathBuf) -> std::io::Result<&'static Documents> {
+    if let Some(documents) = DOCUMENTS.get() {
+        return Ok(documents);
+    }
+    let dir = projects::ANDROID_DIR.get_or_init(|| private);
+    let documents = Documents::new(dir.join("Projects"), dir.join("staging"))?;
+    Ok(DOCUMENTS.get_or_init(|| documents))
+}
+
+/// The documents of the projects folder, after `start_documents`.
+pub fn documents() -> Option<&'static Documents> {
+    DOCUMENTS.get()
+}
+
+/// Opens the share sheet with files of the projects folder.
+pub fn share(files: &[PathBuf]) {
+    let names = files.iter().filter_map(|path| path.file_name()?.to_str());
+    if let Err(e) = share_names(&names.collect::<Vec<_>>()) {
+        log_file::write(&format!("share: {e}"));
+    }
+}
+
+fn share_names(names: &[&str]) -> jni::errors::Result<()> {
+    let Some(app) = APP.get() else {
+        return Ok(());
+    };
+    // SAFETY: the pointer is the Java VM of the process.
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    vm.attach_current_thread(|env| {
+        let activity = app.activity_as_ptr() as jni::sys::jobject;
+        // SAFETY: the activity lives as long as `app`.
+        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
+        let array = JObjectArray::<JString>::new(env, names.len(), JString::null())?;
+        for (at, name) in names.iter().enumerate() {
+            let name = env.new_string(name)?;
+            array.set_element(env, at, &name)?;
+        }
+        let method = jni_str!("shareFiles");
+        let signature = jni_sig!("([Ljava/lang/String;)V");
+        env.call_method(&*activity, method, signature, &[(&array).into()])?;
+        Ok(())
+    })
+}
+
 /// Runs the app until the system stops it. `android_main` calls it.
 pub fn run(android: AndroidApp) {
+    // The files provider starts first, and it sets the private folder.
     if let Some(dir) = android.internal_data_path() {
-        let _ = projects::ANDROID_DIR.set(dir);
+        let _ = start_documents(dir);
     }
     let _ = APP.set(android);
     if let Some(dir) = projects::default_dir() {
@@ -86,7 +138,10 @@ pub fn run(android: AndroidApp) {
     trace::install();
     // The layers of a file take the styles of the sample.
     let result = ui::AppState::new(document::Document::sample()).and_then(|mut state| {
-        state.file_buttons = false;
+        state.set_android_host();
+        if let Some(documents) = documents() {
+            documents.set_events(state.system.clone());
+        }
         state.projects = projects::default_locations();
         state.recover_projects();
         state.globe.set_face_size(globe::WINDOW_FACE_SIZE);

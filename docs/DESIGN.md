@@ -63,7 +63,9 @@ Vale runs on Android tablets with Android 10 or later. An Android tablet has the
 - The insets of the system bars and of a display cutout are the safe area of the layout, as on the iPad.
 - The back gesture closes the open panel, card, or form, one for each gesture. On the workspace with nothing open, it does nothing, and the app stays open.
 - The app saves when it goes to the background, because Android can stop it there with no message. Android destroys the surface in the background, and the app makes it again when it comes back.
-- The projects and the state of the app are in the private folder of the app.
+- The projects and the state of the app are in the private folder of the app. The Files app shows the projects folder as the location "Vale", with the worlds, the log, and the traces only. The Java class `FilesProvider` is the documents provider (the component that gives these files to the system).
+- Another app reads a copy of a world, which holds the last whole save. A write goes to a private file, and the app moves that file to the projects folder after the write ends.
+- The Files app can rename, delete, and replace a world, but not the world that is open in Vale.
 
 ## Design files
 

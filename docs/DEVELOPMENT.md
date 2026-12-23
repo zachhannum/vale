@@ -152,6 +152,8 @@ All builds have the same bundle ID, so a new build installs over the old one and
 
 The app writes a log to `vale-log.txt` in its Documents folder. The Files app shows the file under "On My iPad > Vale" or "On My iPhone > Vale". The log holds the warnings and the errors, the panics, the normal exit, the memory use, the changes of the thermal state, the changes between the foreground and the background, and the time of each step of the open of a world. If the app closes with no crash notice, send this file. To send it, tap "About Vale" in the menu of the worlds, and then tap "Share log…". The share sheet holds the log and the newest trace.
 
+On Android, the worlds, `vale-log.txt`, and the traces are in the folder `files/Projects` of the private storage of the app. The Files app shows this folder as the location "Vale" in its side menu. "Share log…" on the About card opens the share sheet with the log and the newest trace.
+
 On the desktop, the app window writes `vale-log.txt` in the folder of the projects. A run with no window, for example a screenshot, does not write it. The log holds the warnings and the errors, the panics, the time of each step of the open of a world, and the exit. "Show log" on the About card shows the file in the file manager. These are the folders:
 
 | Platform | Folder |
@@ -223,7 +225,7 @@ The script builds the app, installs it on the tablet, and starts it. It prints f
 
 The debug key of the computer signs the build of the script, and the Vale key signs the builds of CI. Android does not install a build over a build with another signature. If the install fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, remove Vale from the tablet, and run the script again. The removal deletes the projects on the tablet. To sign the build of the script with the Vale key, set the four `VALE_KEY*` variables of the next section.
 
-The Android target is in `crates/vale-app/android`. It is a Gradle project. `build-rust.sh` builds the Rust library `vale-android` with `cargo-ndk`, and Gradle runs it before each build. `toolchain.cmake` tells the PROJ build which NDK to use. The Java class `MainActivity` sends the window insets and the back gesture to the library.
+The Android target is in `crates/vale-app/android`. It is a Gradle project. `build-rust.sh` builds the Rust library `vale-android` with `cargo-ndk`, and Gradle runs it before each build. `toolchain.cmake` tells the PROJ build which NDK to use. The Java class `MainActivity` sends the window insets and the back gesture to the library, and it opens the share sheet. The Java class `FilesProvider` shows the projects folder in the Files app. The module `documents` of `vale-app` has its rules and its tests.
 
 ## Get a PR build on Android
 
