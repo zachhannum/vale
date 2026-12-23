@@ -1,6 +1,7 @@
 //! The rivers, the erosion state, and the sync of the heightmaps of the globe.
 
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 use vale_globe::gpu::{self, Op};
 use vale_terrain::{ChannelMap, ChannelWindow, Window, WindowHeights};
@@ -94,6 +95,11 @@ impl Globe {
     /// that it covers.
     pub fn window(&self) -> Option<&ChannelWindow> {
         self.window.as_deref()
+    }
+
+    /// The channel map and the window that the brush on the GPU follows.
+    pub fn brush_rivers(&self) -> (Option<Arc<ChannelMap>>, Option<Arc<ChannelWindow>>) {
+        (self.channels.clone(), self.window.clone())
     }
 
     /// The angle that the canvas covers on the world along its larger side,

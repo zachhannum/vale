@@ -797,6 +797,12 @@ pub(crate) fn rect_circle(n: usize, face: usize, rect: TexelRect) -> (V3, f64) {
 }
 
 impl LinePlan {
+    /// The difference between the two smallest distances from a unit
+    /// direction to the segments of the plan, as `StrokeLine::margin`.
+    pub fn margin(&self, p: V3) -> f64 {
+        self.pick(p).1
+    }
+
     /// A circle around each rectangle: its center and its radius, in
     /// radians.
     pub(crate) fn circles(&self) -> Vec<(V3, f64)> {

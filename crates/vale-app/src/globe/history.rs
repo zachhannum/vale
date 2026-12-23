@@ -1,5 +1,6 @@
 //! The undo and the redo of the globe.
 
+use vale_globe::gpu::Op;
 use vale_terrain::Mode;
 
 use super::math::V3;
@@ -19,6 +20,21 @@ impl Globe {
             || self.uploading()
             || self.import.is_some()
             || self.fitting.is_some()
+    }
+
+    /// Records the changes that go to the brush heightmap on the GPU.
+    pub fn start_recording(&self) {
+        self.link.start_recording();
+    }
+
+    /// Ends the recording, and returns its changes.
+    pub fn take_recording(&self) -> Vec<Op> {
+        self.link.take_recording()
+    }
+
+    /// True after the GPU failed. The brush does not paint then.
+    pub fn gpu_failed(&self) -> bool {
+        self.gpu_failed || self.link.gpu_failed()
     }
 
     /// The count of the strokes and the imports that changed the heightmap.
