@@ -5,12 +5,12 @@
 // along one side. A value is from 0 to 1. The levels below `tiles.levels`
 // come from the tiles, and the higher levels from the pyramid.
 //
-// - `field(d, n, lod, max_level, shade)`: the value at a world direction with a
+// - `field(d, n, lod, max_level, edges)`: the value at a world direction with a
 //   blend of levels, and its slope across one texel of level 0.
-// - `shown_field(d, n, land_lod, sea_lod, max_level, sea, depth, shade)`:
+// - `shown_field(d, n, land_lod, sea_lod, max_level, sea, depth, edges)`:
 //   `field` at `land_lod` above sea level, with a blend to `field` at `sea_lod`
 //   below it.
-// - `height(d, n, level, shade)`: the value at one level, and its slope across one
+// - `height(d, n, level, edges)`: the value at one level, and its slope across one
 //   texel of that level. The value is the uniform cubic B-spline of 4 by 4
 //   texels, and `edged` changes it at the edges of the bands.
 // - `edge_rows(face, i, m, level)`: the 4 by 4 texels of a read near a face
@@ -235,6 +235,21 @@ const EDGE_FULL_THIN: f32 = 0.4;
 const EDGE_ZONE: f32 = 0.05;
 const EDGE_RISE: f32 = 1e-3;
 
+// The number of stops at `v` or below it.
+fn stops_up_to(v: f32, count: i32) -> i32 {
+    var low = 0;
+    var high = count;
+    while low < high {
+        let mid = (low + high) / 2;
+        if v >= band_stop(mid) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    return low;
+}
+
 // The texels of the bits `row` whose neighbor `x` texels along the row is on
 // the other side. `other` is the row of the neighbors.
 fn edge_other(row: u32, other: u32, x: i32) -> u32 {
@@ -302,9 +317,7 @@ fn wide_weights(t: f32) -> WideWeights {
 // The spline value `h` with its slope, changed so that it crosses each stop
 // where the edge value of the stop is 0. `f` is the place on the face in
 // texels of the level, less half a texel, and `near` has the 4 by 4 texels
-// around it. With `shade`, the slope is the slope of the ground for the
-// hillshade: the slope of `h`, and 0 where `h` is on the other side of an
-// edge.
+// around it.
 fn edged(
     h: vec3<f32>,
     near: Rows,
@@ -312,7 +325,6 @@ fn edged(
     f: vec2<f32>,
     m: i32,
     level: u32,
-    shade: bool,
 ) -> vec3<f32> {
     let count = band_stop_count();
     let strength = smoothstep(1.0, 2.0, band_texel_points() * f32(1u << level));
@@ -324,14 +336,8 @@ fn edged(
     let high4 = max(max(near.r0, near.r1), max(near.r2, near.r3));
     let low = min(min(low4.x, low4.y), min(low4.z, low4.w)) + EDGE_TIE;
     let high = max(max(high4.x, high4.y), max(high4.z, high4.w)) + EDGE_TIE;
-    var first = 0;
-    while first < count && low >= band_stop(first) {
-        first++;
-    }
-    var last = first;
-    while last < count && high >= band_stop(last) {
-        last++;
-    }
+    let first = stops_up_to(low, count);
+    let last = stops_up_to(high, count);
     if first == last {
         return h;
     }
@@ -503,8 +509,6 @@ fn edged(
     let gap_above = select(1.0, above.x - after, after > -1.5);
 
     var out = h;
-    // The part of the slope of the ground that the hillshade keeps.
-    var keep = 1.0;
     for (var k = 0; k < 2; k++) {
         let g = select(above, below, k == 0);
         if g.w < 0.0 {
@@ -518,8 +522,6 @@ fn edged(
         var next = out;
         if (next.x - limit) * sign < 0.0 {
             next = vec3<f32>(limit, 0.0, 0.0);
-            let off = 1.0 - smoothstep(0.0, 0.15, abs(g.x));
-            keep *= mix(1.0, off, parts[k]);
         }
         let d = sign * g.x / zone;
         if d < 2.0 {
@@ -535,7 +537,7 @@ fn edged(
         }
         out = mix(out, next, parts[k]);
     }
-    return select(out, vec3<f32>(out.x, h.yz * keep), shade);
+    return out;
 }
 
 // The change of the height in the zone at a stop.
@@ -554,8 +556,9 @@ fn edge_rise(j: i32, count: i32) -> f32 {
 
 // The value at a world direction at one level, from 4 by 4 texels. The y
 // and z parts are the change of the value across one texel of that level,
-// from the derivative of the same spline.
-fn height(d: vec3<f32>, n: u32, level: u32, shade: bool) -> vec3<f32> {
+// from the derivative of the same spline. With `edges`, it has the edges of
+// the bands.
+fn height(d: vec3<f32>, n: u32, level: u32, edges: bool) -> vec3<f32> {
     let m = i32(max(1u, n >> level));
     let p = place(d);
     let face = p.face;
@@ -585,7 +588,10 @@ fn height(d: vec3<f32>, n: u32, level: u32, shade: bool) -> vec3<f32> {
     let s = vec4<f32>(dot(sx, d0), dot(sx, d1), dot(sx, d2), dot(sx, d3));
     let h = vec3<f32>(dot(wy, v), dot(wy, s), dot(sy, v));
     let value = vec3<f32>(base + h.x, h.yz);
-    return edged(value, rows, face, f, m, level, shade);
+    if !edges {
+        return value;
+    }
+    return edged(value, rows, face, f, m, level);
 }
 
 // The value at a world direction at a fractional level `lod`, and its slope
@@ -593,7 +599,7 @@ fn height(d: vec3<f32>, n: u32, level: u32, shade: bool) -> vec3<f32> {
 // Between two whole levels, the result is the blend of both. `max_level` is
 // the coarsest level in the pyramid. The read is in a loop, so the shader
 // holds one copy of it.
-fn field(d: vec3<f32>, n: u32, lod: f32, max_level: u32, shade: bool) -> vec3<f32> {
+fn field(d: vec3<f32>, n: u32, lod: f32, max_level: u32, edges: bool) -> vec3<f32> {
     var k = 0u;
     var part = 0.0;
     if lod > 0.0 {
@@ -607,7 +613,7 @@ fn field(d: vec3<f32>, n: u32, lod: f32, max_level: u32, shade: bool) -> vec3<f3
         if i == 1u && part == 0.0 {
             break;
         }
-        let h = height(d, n, k + i, shade);
+        let h = height(d, n, k + i, edges);
         let value = vec3<f32>(h.x, h.yz / f32(1u << (k + i)));
         out = select(mix(out, value, part), value, i == 0u);
     }
@@ -629,7 +635,7 @@ fn shown_field(
     max_level: u32,
     sea: f32,
     depth: f32,
-    shade: bool,
+    edges: bool,
 ) -> vec3<f32> {
     var land = vec3<f32>(0.0);
     // The height of the land field above sea level, the blend `a`, and its
@@ -640,7 +646,7 @@ fn shown_field(
     var c = vec3<f32>(0.0);
     // The read is in a loop, so the shader holds one copy of it.
     for (var i = 0; i < 2; i++) {
-        c = field(d, n, select(land_lod, sea_lod, i == 1), max_level, shade);
+        c = field(d, n, select(land_lod, sea_lod, i == 1), max_level, edges);
         if i == 1 {
             break;
         }
