@@ -5,13 +5,14 @@
 //! of level `k - 1`, as `block_mean` rounds it. A level halves the face size and rounds down, as
 //! the mip levels of a texture do. `field.wgsl` reads the same values on the
 //! GPU. The value at a place is the uniform cubic B-spline of the 4 by 4
-//! texels around it.
+//! texels around it. `band_edge.rs` changes it at the edges of the bands.
 
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_4, PI};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::band_edge::{BandEdges, between, edged};
 use crate::cube::{FACES, face_of, unwarp, warp};
 use crate::heightmap::{Heightmap, TexelRect};
 use crate::math::V3;
@@ -140,7 +141,7 @@ impl Pyramid {
     /// The value at a direction at one level, from 0 to 1, and its slope.
     /// See `Levels::spline`.
     pub fn spline(&self, level: u32, d: V3) -> [f64; 3] {
-        Levels::spline(self, level, d)
+        Levels::spline(self, level, d, BandEdges::NONE)
     }
 
     /// The value that the display shows at a direction, from 0 to 1. See
@@ -151,21 +152,15 @@ impl Pyramid {
 
     /// The value that the display shows at a direction, and its slope. See
     /// `Levels::field_slope`.
-    pub fn field_slope(&self, d: V3, lod: f64) -> [f64; 3] {
-        Levels::field_slope(self, d, lod)
+    pub fn field_slope(&self, d: V3, lod: f64, edges: BandEdges) -> [f64; 3] {
+        Levels::field_slope(self, d, lod, edges)
     }
 
     /// The value that the display of a height layer shows, and its slope.
-    /// See `Levels::shown_slope`.
-    pub fn shown_slope(
-        &self,
-        d: V3,
-        land_lod: f64,
-        sea_lod: f64,
-        sea: f64,
-        depth: f64,
-    ) -> [f64; 3] {
-        Levels::shown_slope(self, d, land_lod, sea_lod, sea, depth)
+    /// `lods` has the levels above and below sea level, and `sea` has sea
+    /// level and the blend depth. See `Levels::shown_slope`.
+    pub fn shown_slope(&self, d: V3, lods: [f64; 2], sea: [f64; 2], edges: BandEdges) -> [f64; 3] {
+        Levels::shown_slope(self, d, lods, sea, edges)
     }
 }
 
@@ -263,7 +258,8 @@ pub(crate) trait Levels {
     /// across one texel of that level along the x and the y axis of the
     /// face. The value is the uniform cubic B-spline of the 4 by 4 texels
     /// around the place, and the slope is the derivative of the same spline.
-    fn spline(&self, level: u32, d: V3) -> [f64; 3] {
+    /// `edges` changes it at the edges of the bands.
+    fn spline(&self, level: u32, d: V3, edges: BandEdges) -> [f64; 3] {
         let m = f64::from(level_size(self.face_size(), level));
         let (face, a, b) = face_of(d);
         let f = [
@@ -287,12 +283,21 @@ pub(crate) trait Levels {
             h[1] += wy[r] * dot(sx);
             h[2] += sy[r] * v;
         }
-        h
+        let strength = edges.strength(level);
+        let near = rows.iter().flatten().copied();
+        let (from, to) = between(near, edges.stops);
+        if from == to || strength <= 0.0 {
+            return h;
+        }
+        let wide: [[f64; 8]; 8] = std::array::from_fn(|r| {
+            std::array::from_fn(|c| self.texel(level, face, x + c as i64 - 2, y + r as i64 - 2))
+        });
+        edged(h, &wide, [tx, ty], edges.stops, strength)
     }
 
     /// `spline` at a level, with the slope across one texel of level 0.
-    fn level_spline(&self, level: u32, d: V3) -> [f64; 3] {
-        let [h, sx, sy] = self.spline(level, d);
+    fn level_spline(&self, level: u32, d: V3, edges: BandEdges) -> [f64; 3] {
+        let [h, sx, sy] = self.spline(level, d, edges);
         let scale = f64::from(1u32 << level);
         [h, sx / scale, sy / scale]
     }
@@ -302,27 +307,27 @@ pub(crate) trait Levels {
     /// value is the blend of the splines of both. A `lod` past the coarsest
     /// level is that level.
     fn field(&self, d: V3, lod: f64) -> f64 {
-        self.field_slope(d, lod)[0]
+        self.field_slope(d, lod, BandEdges::NONE)[0]
     }
 
     /// `field`, and its slope across one texel of level 0, as in
     /// `field.wgsl`.
-    fn field_slope(&self, d: V3, lod: f64) -> [f64; 3] {
+    fn field_slope(&self, d: V3, lod: f64, edges: BandEdges) -> [f64; 3] {
         if lod.is_nan() || lod <= 0.0 {
-            return self.spline(0, d);
+            return self.spline(0, d, edges);
         }
         let top = self.max_level();
         let lod = lod.min(f64::from(top));
         let k = lod.floor() as u32;
         if k >= top {
-            return self.level_spline(top, d);
+            return self.level_spline(top, d, edges);
         }
         let t = lod - f64::from(k);
-        let a = self.level_spline(k, d);
+        let a = self.level_spline(k, d, edges);
         if t == 0.0 {
             return a;
         }
-        let b = self.level_spline(k + 1, d);
+        let b = self.level_spline(k + 1, d, edges);
         std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
     }
 
@@ -331,12 +336,18 @@ pub(crate) trait Levels {
     /// is the field at `land_lod`. Below sea level, it blends to the field at
     /// `sea_lod`. See `combine_sea`. A `depth` below 0 means no sea, and then
     /// the value is the field at `land_lod`, as it is with equal levels.
-    fn shown_slope(&self, d: V3, land_lod: f64, sea_lod: f64, sea: f64, depth: f64) -> [f64; 3] {
-        let land = self.field_slope(d, land_lod);
+    fn shown_slope(
+        &self,
+        d: V3,
+        [land_lod, sea_lod]: [f64; 2],
+        [sea, depth]: [f64; 2],
+        edges: BandEdges,
+    ) -> [f64; 3] {
+        let land = self.field_slope(d, land_lod, edges);
         if depth < 0.0 || land_lod == sea_lod {
             return land;
         }
-        combine_sea(land, || self.field_slope(d, sea_lod), sea, depth)
+        combine_sea(land, || self.field_slope(d, sea_lod, edges), sea, depth)
     }
 }
 
@@ -457,16 +468,10 @@ impl LocalPyramid {
     }
 
     /// The value that the display of a height layer shows, and its slope.
-    /// See `Levels::shown_slope`.
-    pub fn shown_slope(
-        &self,
-        d: V3,
-        land_lod: f64,
-        sea_lod: f64,
-        sea: f64,
-        depth: f64,
-    ) -> [f64; 3] {
-        Levels::shown_slope(self, d, land_lod, sea_lod, sea, depth)
+    /// `lods` has the levels above and below sea level, and `sea` has sea
+    /// level and the blend depth. See `Levels::shown_slope`.
+    pub fn shown_slope(&self, d: V3, lods: [f64; 2], sea: [f64; 2], edges: BandEdges) -> [f64; 3] {
+        Levels::shown_slope(self, d, lods, sea, edges)
     }
 
     pub fn face_size(&self) -> u32 {
@@ -695,7 +700,8 @@ mod tests {
         let flat = |x: f64| unwarp(((x + 0.5) / n as f64) * 2.0 - 1.0);
         for x in [2.0, 3.3, 7.5, 11.9] {
             for y in [2.0, 6.7, 12.2] {
-                let [h, sx, sy] = p.field_slope(face_dir(0, flat(x), flat(y)), 0.0);
+                let [h, sx, sy] =
+                    p.field_slope(face_dir(0, flat(x), flat(y)), 0.0, BandEdges::NONE);
                 assert!((h - ramp(x) / 65535.0).abs() < 1e-9, "{x} {y}");
                 assert!((sx - 1500.0 / 65535.0).abs() < 1e-9);
                 assert!(sy.abs() < 1e-9);
@@ -713,7 +719,8 @@ mod tests {
         for lod in [0.0, 0.6, 2.0] {
             for &(x, y) in &[(5.2, 9.7), (16.0, 16.5), (24.9, 3.1)] {
                 let at = |x: f64, y: f64| p.field(face_dir(2, flat(x), flat(y)), lod);
-                let [_, sx, sy] = p.field_slope(face_dir(2, flat(x), flat(y)), lod);
+                let [_, sx, sy] =
+                    p.field_slope(face_dir(2, flat(x), flat(y)), lod, BandEdges::NONE);
                 let dx = (at(x + e, y) - at(x - e, y)) / (2.0 * e);
                 let dy = (at(x, y + e) - at(x, y - e)) / (2.0 * e);
                 assert!((sx - dx).abs() < 1e-6, "{lod} {x} {y}: {sx} {dx}");
@@ -898,10 +905,16 @@ mod tests {
         for _ in 0..500 {
             let d = normalize([next(), next(), next()]);
             let lod = 2.0 * next() + 1.5;
-            let field = p.field_slope(d, lod);
-            assert_eq!(p.shown_slope(d, lod, lod, SEA, DEPTH), field);
+            let field = p.field_slope(d, lod, BandEdges::NONE);
+            assert_eq!(
+                p.shown_slope(d, [lod, lod], [SEA, DEPTH], BandEdges::NONE),
+                field
+            );
             // A layer with no sea keeps the land field.
-            assert_eq!(p.shown_slope(d, lod, lod + 1.3, SEA, -1.0), field);
+            assert_eq!(
+                p.shown_slope(d, [lod, lod + 1.3], [SEA, -1.0], BandEdges::NONE),
+                field
+            );
         }
     }
 
@@ -912,9 +925,12 @@ mod tests {
         let mut count = 0;
         for _ in 0..1000 {
             let d = normalize([next(), next(), next()]);
-            let field = p.field_slope(d, 0.5);
+            let field = p.field_slope(d, 0.5, BandEdges::NONE);
             if field[0] >= SEA {
-                assert_eq!(p.shown_slope(d, 0.5, 3.0, SEA, DEPTH), field);
+                assert_eq!(
+                    p.shown_slope(d, [0.5, 3.0], [SEA, DEPTH], BandEdges::NONE),
+                    field
+                );
                 count += 1;
             }
         }
@@ -934,7 +950,8 @@ mod tests {
                     let sea_lod = 1.5 + 1.5 * next();
                     let depth = 0.03 + 0.03 * next();
                     let field = p.field(d, land_lod);
-                    let shown = p.shown_slope(d, land_lod, sea_lod, sea, depth)[0];
+                    let shown =
+                        p.shown_slope(d, [land_lod, sea_lod], [sea, depth], BandEdges::NONE)[0];
                     if field >= sea {
                         assert!(shown >= sea, "{i} {sea} {d:?}");
                     } else {
@@ -973,8 +990,18 @@ mod tests {
                             b = mid;
                         }
                     }
-                    let ga = p.shown_slope(dir(a, y), land_lod, sea_lod, SEA, DEPTH);
-                    let gb = p.shown_slope(dir(b, y), land_lod, sea_lod, SEA, DEPTH);
+                    let ga = p.shown_slope(
+                        dir(a, y),
+                        [land_lod, sea_lod],
+                        [SEA, DEPTH],
+                        BandEdges::NONE,
+                    );
+                    let gb = p.shown_slope(
+                        dir(b, y),
+                        [land_lod, sea_lod],
+                        [SEA, DEPTH],
+                        BandEdges::NONE,
+                    );
                     for i in 0..3 {
                         assert!((ga[i] - gb[i]).abs() < 1e-9, "{y} {a}: {ga:?} {gb:?}");
                     }
@@ -990,8 +1017,14 @@ mod tests {
         let p = Pyramid::new(&waves(32));
         let m = 32.0;
         let flat = |x: f64| unwarp(((x + 0.5) / m) * 2.0 - 1.0);
-        let at =
-            |x: f64, y: f64| p.shown_slope(face_dir(2, flat(x), flat(y)), 0.5, 2.5, SEA, DEPTH);
+        let at = |x: f64, y: f64| {
+            p.shown_slope(
+                face_dir(2, flat(x), flat(y)),
+                [0.5, 2.5],
+                [SEA, DEPTH],
+                BandEdges::NONE,
+            )
+        };
         let e = 1e-5;
         let mut next = random(9);
         let mut blended = 0;
@@ -1027,8 +1060,8 @@ mod tests {
                 continue;
             }
             count += 1;
-            let sea = p.field_slope(d, 3.0);
-            let shown = p.shown_slope(d, 0.0, 3.0, SEA, 0.01);
+            let sea = p.field_slope(d, 3.0, BandEdges::NONE);
+            let shown = p.shown_slope(d, [0.0, 3.0], [SEA, 0.01], BandEdges::NONE);
             if sea[0] - SEA < -VALUE_STEP {
                 for i in 0..3 {
                     assert!(
