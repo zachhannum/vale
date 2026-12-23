@@ -148,13 +148,18 @@ pub fn polygonize(
         }
     }
     mesh.for_each_edge_cell(|ids| {
-        for (t, lines) in lines.iter_mut().enumerate() {
+        let mut below = Segments::default();
+        for t in 0..lines.len() {
             let mut values = [0.0f32; 4];
             for (v, &id) in values.iter_mut().zip(ids) {
                 *v = mesh.border_value(&borders, id, t);
             }
             let mut find = |l: &mut Lines, _: usize, a: Corner, b: Corner| l.crossing(a, b);
-            mesh.march(lines, ids, &values[..ids.len()], None, &mut find);
+            let made = mesh.march(&mut lines[t], ids, &values[..ids.len()], None, &mut find);
+            if t > 0 {
+                keep_apart(&mut lines[t - 1..=t], &below, &made);
+            }
+            below = made;
         }
     });
     let tolerance = trace.tolerance * FRAC_PI_2 / n as f64;
@@ -446,6 +451,8 @@ impl<'a> Mesh<'a> {
                 }
                 let ids = corners.map(|(x, y)| self.id(face, x, y));
                 let cell = window(field, n, i - 1, j - 1);
+                // The segments of the limit before in this cell.
+                let mut below = Segments::default();
                 for t in from..to {
                     // The share of the crossing on the side from the texel
                     // with the lower id.
@@ -509,14 +516,19 @@ impl<'a> Mesh<'a> {
                         edge_values(&cell, [0.5; 2], stops, &mut values);
                         values[t] >= 0.0
                     });
-                    self.march(&mut lines[t], &ids, &at, middle, &mut find);
+                    let made = self.march(&mut lines[t], &ids, &at, middle, &mut find);
+                    if t > from {
+                        keep_apart(&mut lines[t - 1..=t], &below, &made);
+                    }
+                    below = made;
                 }
             }
         }
         lines
     }
 
-    /// Adds the segments of one cell to the lines of a limit. `values` has
+    /// Adds the segments of one cell to the lines of a limit, and returns
+    /// them. `values` has
     /// the edge value of each corner. `middle` is true if the middle of the
     /// cell is above the limit, and `None` finds it from the corners.
     fn march(
@@ -526,16 +538,16 @@ impl<'a> Mesh<'a> {
         values: &[f32],
         middle: Option<bool>,
         find: &mut Find,
-    ) {
+    ) -> Segments {
         let up = values.iter().filter(|&&v| v >= 0.0).count();
         if up == 0 || up == values.len() {
-            return;
+            return Segments::default();
         }
         let mut dirs = [[0.0; 3]; 4];
         for (d, &id) in dirs.iter_mut().zip(ids) {
             *d = self.dir(id);
         }
-        lines.march(ids, values, &dirs[..ids.len()], middle, find);
+        lines.march(ids, values, &dirs[..ids.len()], middle, find)
     }
 
     /// Calls `f` with the texels of each cell of a corner of the texel grid
@@ -596,6 +608,40 @@ struct Lines {
     crossings: HashMap<u64, u32>,
     points: Vec<V3>,
     next: Vec<u32>,
+    /// How far the ring can move at each crossing with no contact with the
+    /// ring of the next limit, in radians.
+    room: Vec<f32>,
+}
+
+/// The segments of one limit in one cell, each from a crossing to a
+/// crossing.
+type Segments = [Option<[u32; 2]>; 2];
+
+/// The part of the distance between the rings of two limits that each ring
+/// can move.
+const ROOM: f64 = 0.45;
+
+/// Sets the room of the crossings of two limits in one cell. `lines` has the
+/// lines of the two limits.
+fn keep_apart(lines: &mut [Lines], below: &Segments, above: &Segments) {
+    let [low, high] = lines else { return };
+    for a in below.iter().flatten() {
+        for b in above.iter().flatten() {
+            let [pa, pb] = [
+                a.map(|c| low.points[c as usize]),
+                b.map(|c| high.points[c as usize]),
+            ];
+            let gap = (pa.iter().map(|&p| arc_distance(p, pb[0], pb[1])))
+                .chain(pb.iter().map(|&p| arc_distance(p, pa[0], pa[1])))
+                .fold(f64::INFINITY, f64::min);
+            for (lines, ends) in [(&mut *low, a), (&mut *high, b)] {
+                for &c in ends {
+                    let room = &mut lines.room[c as usize];
+                    *room = room.min((ROOM * gap) as f32);
+                }
+            }
+        }
+    }
 }
 
 /// A texel of a cell: its id, its edge value, and its direction.
@@ -638,8 +684,11 @@ impl Lines {
             if *slot == NEW {
                 self.points.push(other.points[i]);
                 self.next.push(u32::MAX);
+                self.room.push(f32::INFINITY);
                 *slot = (self.points.len() - 1) as u32;
             }
+            let room = &mut self.room[*slot as usize];
+            *room = room.min(other.room[i]);
         }
         for (i, key) in keyed {
             self.crossings.entry(key).or_insert(index[i as usize]);
@@ -659,6 +708,7 @@ impl Lines {
         self.points
             .push(normalize(add(scale(da, 1.0 - share), scale(db, share))));
         self.next.push(u32::MAX);
+        self.room.push(f32::INFINITY);
         (self.points.len() - 1) as u32
     }
 
@@ -682,7 +732,8 @@ impl Lines {
     }
 
     /// Adds the segments of a cell with values on both sides of 0. Each
-    /// segment has the values of 0 or higher on its left.
+    /// segment has the values of 0 or higher on its left. Returns the
+    /// segments.
     fn march(
         &mut self,
         ids: &[u32],
@@ -690,7 +741,8 @@ impl Lines {
         dirs: &[V3],
         middle: Option<bool>,
         find: &mut Find,
-    ) {
+    ) -> Segments {
+        let mut out = Segments::default();
         let k = ids.len();
         let up = |i: usize| values[i] >= 0.0;
         // The exits go from a high corner to a low corner, the entries from a
@@ -716,7 +768,10 @@ impl Lines {
             }
         }
         match ne {
-            1 => self.next[exits[0] as usize] = entries[0],
+            1 => {
+                self.next[exits[0] as usize] = entries[0];
+                out[0] = Some([exits[0], entries[0]]);
+            }
             2 => {
                 // A saddle: the middle decides if the high corners join
                 // through the cell.
@@ -733,14 +788,17 @@ impl Lines {
                         false => order[(e + 3) % 4].1,
                     };
                     self.next[c as usize] = to;
+                    out[e / 2] = Some([c, to]);
                 }
             }
             _ => {}
         }
+        out
     }
 
     /// The closed rings, with vertices that are less than `tolerance`
-    /// radians from the simpler ring removed.
+    /// radians from the simpler ring removed. A vertex near the ring of the
+    /// next limit has a smaller tolerance, so the two rings do not cross.
     fn rings(self, tolerance: f64) -> Vec<Vec<V3>> {
         let mut seen = vec![false; self.points.len()];
         let mut out = Vec::new();
@@ -748,18 +806,19 @@ impl Lines {
             if seen[start] {
                 continue;
             }
-            let mut ring = Vec::new();
+            let (mut ring, mut room) = (Vec::new(), Vec::new());
             let mut at = start;
             while !seen[at] {
                 seen[at] = true;
                 ring.push(self.points[at]);
+                room.push(tolerance.min(f64::from(self.room[at])));
                 at = self.next[at] as usize;
                 if at == u32::MAX as usize {
                     break;
                 }
             }
             debug_assert_eq!(at, start, "each crossing has a next crossing");
-            let ring = simplify_ring(&ring, tolerance);
+            let ring = simplify_ring(&ring, &room);
             if ring.len() >= 3 {
                 out.push(ring);
             }
@@ -790,9 +849,10 @@ fn arc_distance(p: V3, a: V3, b: V3) -> f64 {
 }
 
 /// A closed ring with fewer vertices, by Douglas and Peucker. The ring is
-/// split at its first vertex and at the vertex farthest from it.
-fn simplify_ring(ring: &[V3], tolerance: f64) -> Vec<V3> {
-    if ring.len() < 4 || tolerance <= 0.0 {
+/// split at its first vertex and at the vertex farthest from it. `tolerance`
+/// has the largest distance of each vertex from the simpler ring.
+fn simplify_ring(ring: &[V3], tolerance: &[f64]) -> Vec<V3> {
+    if ring.len() < 4 || tolerance.iter().all(|&t| t <= 0.0) {
         return ring.to_vec();
     }
     let far = (1..ring.len())
@@ -808,14 +868,16 @@ fn simplify_ring(ring: &[V3], tolerance: f64) -> Vec<V3> {
     closed.push(ring[0]);
     let mut stack = vec![(0, far), (far, ring.len())];
     while let Some((a, b)) = stack.pop() {
+        // The vertex that is farthest past its tolerance, in tolerances.
         let mut best = (0.0, 0);
         for i in a + 1..b {
             let d = arc_distance(closed[i], closed[a], closed[b]);
+            let d = d / tolerance[i].max(1e-12);
             if d > best.0 {
                 best = (d, i);
             }
         }
-        if best.0 > tolerance {
+        if best.0 > 1.0 {
             keep[best.1] = true;
             stack.push((a, best.1));
             stack.push((best.1, b));
@@ -1070,7 +1132,7 @@ mod tests {
         ]
         .map(|p| lonlat_to_dir(p[0], p[1]))
         .to_vec();
-        let out = simplify_ring(&ring, 1e-3);
+        let out = simplify_ring(&ring, &[1e-3; 5]);
         assert_eq!(out.len(), 4);
     }
 }

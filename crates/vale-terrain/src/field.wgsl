@@ -477,8 +477,8 @@ fn edged(
         let at_stop = max(1.0 - 2.0 * abs(value.x), 0.0);
         let even = vec3<f32>(clamp(scale * (base + mean - stop), -1.0, 1.0), scale * ground);
         value = mix(even, value, step);
-        least = min(least, value.x);
-        value.x = least - step * 0.3 * crowd / (crowd + 2.0);
+        least = min(least, value.x - step * 0.3 * crowd / (crowd + 2.0));
+        value.x = least;
         crowd += step * at_stop;
 
         let g = vec4<f32>(value, f32(j));
