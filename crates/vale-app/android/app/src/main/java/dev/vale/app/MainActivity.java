@@ -14,8 +14,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.view.View;
+import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -207,6 +209,22 @@ public class MainActivity extends GameActivity {
 
     private ClipboardManager clipboard() {
         return getSystemService(ClipboardManager.class);
+    }
+
+    /**
+     * Opens the projects folder in the file browser of Android. The file apps of
+     * some makers do not show the location "Vale". The library calls it.
+     */
+    void showFiles() {
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(FilesProvider.rootUri(), DocumentsContract.Root.MIME_TYPE_ITEM);
+        runOnUiThread(() -> {
+            try {
+                startActivity(intent);
+            } catch (ActivityNotFoundException e) {
+                Toast.makeText(this, "Could not open files.", Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     @Override

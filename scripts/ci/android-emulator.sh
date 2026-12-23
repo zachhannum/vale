@@ -3,9 +3,9 @@
 # world, and keeps the logcat and a screenshot of each step in the output
 # folder. It then imports a GeoJSON file, copies a text, exports a PDF, and
 # reports low memory. At the end, it uses the files provider, shares the log,
-# and runs the instrumentation tests. The script fails if the app stops, if the emulator
-# stops, if the screen does not show the globe, or if one of the other steps
-# fails.
+# opens the file browser, and runs the instrumentation tests. The script fails
+# if the app stops, if the emulator stops, if the screen does not show the
+# globe, or if one of the other steps fails.
 #
 # The taps are for the emulator of a Pixel Tablet in landscape, 2560 x 1600
 # pixels at a scale of 2.
@@ -278,6 +278,26 @@ done
 shot 13-share-log
 [ "$shared" = yes ] || fail "The share sheet did not open."
 check "Share log"
+
+# "Show files" is the row below "Share log…". The browser of Android then
+# shows the world and the log.
+adb shell input keyevent KEYCODE_BACK
+sleep 5
+adb shell input tap 1280 1048
+shown=no
+for i in $(seq 12); do
+    sleep 5
+    adb shell uiautomator dump /sdcard/files.xml > /dev/null 2>&1
+    adb shell cat /sdcard/files.xml > "$out/files.xml"
+    if grep -q 'documentsui' "$out/files.xml" && grep -q 'vale-log.txt' "$out/files.xml" &&
+        grep -qF "$world" "$out/files.xml"; then
+        shown=yes
+        break
+    fi
+done
+shot 14-files
+[ "$shown" = yes ] || fail "The file browser does not show the location Vale."
+check "Show files"
 
 adb install -r "$test_apk" || exit 1
 adb shell am instrument -w "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/tests.txt"

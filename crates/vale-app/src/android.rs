@@ -266,6 +266,14 @@ pub fn share_files(paths: &[PathBuf]) {
     });
 }
 
+/// Opens the projects folder in the file browser of Android.
+pub fn show_files() {
+    with_activity("show files", |env, activity| {
+        env.call_method(activity, jni_str!("showFiles"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+}
+
 /// Gives export files and their MIME type to a method of the activity.
 fn hand_off(what: &'static str, method: &'static JNIStr, paths: &[PathBuf]) {
     let Some(first) = paths.first() else {

@@ -65,7 +65,7 @@ Vale runs on Android tablets and phones with Android 10 or later. An Android tab
 - The soft keyboard edits a text buffer that holds only the text since the last tap or change of the field. The app applies each edit of the buffer at the caret of the field. The field of a formula has no suggestions and no composition.
 - A finger has no pressure, as on the iPad. A stylus has its pressure.
 - The app saves when it goes to the background, because Android can stop it there with no message. Android destroys the surface in the background, and the app makes it again when it comes back.
-- The projects and the state of the app are in the private folder of the app. The Files app shows the projects folder as the location "Vale", with the worlds, the log, and the traces only. The Java class `FilesProvider` is the documents provider (the component that gives these files to the system).
+- The projects and the state of the app are in the private folder of the app. The Files app shows the projects folder as the location "Vale", with the worlds, the log, and the traces only. "Show files" on the About card opens it, because the file apps of some makers do not show such locations. The Java class `FilesProvider` is the documents provider (the component that gives these files to the system).
 - Another app reads a copy of a world, which holds the last whole save. A write goes to a private file, and the app moves that file to the projects folder after the write ends.
 - The Files app can rename, delete, and replace a world, but not the world that is open in Vale.
 - An import opens the document picker of Android with the file types of the command. The app copies the picked file to its cache folder, and a banner shows the copy.

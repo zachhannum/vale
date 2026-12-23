@@ -70,6 +70,11 @@ public class FilesProvider extends DocumentsProvider {
         return DocumentsContract.buildDocumentUri(AUTHORITY, id);
     }
 
+    /** The location "Vale" in the file browser of Android. */
+    static Uri rootUri() {
+        return DocumentsContract.buildRootUri(AUTHORITY, ROOT);
+    }
+
     /** Tells the Files app to read the list again. */
     static void notifyChange(Context context) {
         Uri list = DocumentsContract.buildChildDocumentsUri(AUTHORITY, ROOT);
