@@ -20,7 +20,7 @@ use vale_terrain::{
     TrenchPlan, pyramid_layout, tiles_layout,
 };
 
-use crate::compile::{Compiled, render_pipeline};
+use crate::compile::{Compiled, render_pipeline, timed};
 use crate::edges::{self, EdgePipelines, Edges};
 use crate::extent::{GpuExtent, TABLE_HEIGHT, TABLE_WIDTH};
 use crate::flat::{FlatMesh, Vertex};
@@ -449,8 +449,8 @@ impl Layouts {
                 &self.edges,
                 vertex_layout(),
             ),
-            pyramid: PyramidPipelines::new(&self.device),
-            stamp: StampPipeline::new(&self.device),
+            pyramid: timed("pyramid", || PyramidPipelines::new(&self.device)),
+            stamp: timed("stamp", || StampPipeline::new(&self.device)),
         }
     }
 
@@ -1160,7 +1160,7 @@ impl Resources {
         let (core_layouts, ready) = (layouts.clone(), SetOnDrop(link.ready.clone()));
         let core = Compiled::start(move || {
             let _ready = ready;
-            core_layouts.core()
+            timed("globe shaders", || core_layouts.core())
         });
         let (blend_layouts, mask_layouts) = (layouts.clone(), layouts.clone());
         let vtile_layouts = layouts.clone();
