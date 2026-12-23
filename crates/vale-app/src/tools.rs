@@ -111,7 +111,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 80] = [
+const FLOATS: [Field<f64>; 82] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -141,9 +141,11 @@ const FLOATS: [Field<f64>; 80] = [
     ("ridge_bend", |b| &mut b.ridge_bend),
     ("range_spacing_km", |b| &mut b.range_spacing_km),
     ("folds_height_m", |b| &mut b.folds_height_m),
+    ("folds_fold_m", |b| &mut b.folds_fold_m),
     ("folds_intensity", |b| &mut b.folds_intensity),
     ("folds_length", |b| &mut b.folds_length),
     ("folds_skew", |b| &mut b.folds_skew),
+    ("folds_erosion", |b| &mut b.folds_erosion),
     ("mountains_height_m", |b| &mut b.mountains_height_m),
     ("mountains_plateau", |b| &mut b.mountains_plateau),
     ("mountains_basins", |b| &mut b.mountains_basins),
@@ -943,6 +945,8 @@ mod tests {
         globe.brush.islands_height_m = 1800.0;
         globe.brush.islands_land = 0.3;
         globe.brush.folds_height_m = 1500.0;
+        globe.brush.folds_fold_m = 800.0;
+        globe.brush.folds_erosion = 0.9;
         globe.brush.folds_intensity = 0.25;
         globe.brush.folds_length = 0.4;
         globe.brush.folds_skew = -0.5;
@@ -1027,6 +1031,8 @@ mod tests {
         assert_eq!(next.brush.islands_height_m, 1800.0);
         assert_eq!(next.brush.islands_land, 0.3);
         assert_eq!(next.brush.folds_height_m, 1500.0);
+        assert_eq!(next.brush.folds_fold_m, 800.0);
+        assert_eq!(next.brush.folds_erosion, 0.9);
         assert_eq!(next.brush.folds_intensity, 0.25);
         assert_eq!(next.brush.folds_length, 0.4);
         assert_eq!(next.brush.folds_skew, -0.5);

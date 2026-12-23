@@ -8,17 +8,17 @@ use vale_terrain::{
     AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, COMPRESS_CURVE,
     COMPRESS_CURVE_RANGE, COMPRESS_FEATHER_KM, COMPRESS_FEATHER_KM_RANGE, COMPRESS_TARGET_M,
     COMPRESS_TARGET_RANGE, ChannelShape, CompressArea, ELEV_LIMIT, Elevation, FLOODPLAIN_KM,
-    FLOODPLAINS_KM, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FarSide, FoldsSpec,
-    GROUP_STAMPS, HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_CHAIN_AGE_RANGE, HOTSPOT_HEIGHT_M,
-    HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING, HOTSPOT_SPACING_RANGE,
-    HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot, ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE,
-    ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet,
-    InletKind, IslandArea, Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS,
-    MAX_TRENCH_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, MountainArea,
-    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge,
-    SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE,
-    SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench,
-    TrenchMargin, TrenchSide, talus_levels,
+    FLOODPLAINS_KM, FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH,
+    FarSide, FoldsSpec, GROUP_STAMPS, HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_CHAIN_AGE_RANGE,
+    HOTSPOT_HEIGHT_M, HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING,
+    HOTSPOT_SPACING_RANGE, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot, ISLAND_FOLLOW,
+    ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM,
+    ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS,
+    MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode,
+    MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain,
+    RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
+    SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
+    TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -133,8 +133,11 @@ pub const ISLANDS_HEIGHT: std::ops::RangeInclusive<f64> =
 pub const MOUNTAINS_HEIGHT: std::ops::RangeInclusive<f64> =
     MOUNTAINS_HEIGHT_RANGE.0..=MOUNTAINS_HEIGHT_RANGE.1;
 
-/// The limits of the height of the folds mode, in meters.
+/// The limits of the uplift of the folds mode, in meters.
 pub const FOLDS_HEIGHT: std::ops::RangeInclusive<f64> = 0.0..=3000.0;
+
+/// The limits of the height of a full fold of the folds mode, in meters.
+pub const FOLDS_FOLD: std::ops::RangeInclusive<f64> = 0.0..=2000.0;
 
 /// The limits of the turn of the folds of the folds mode.
 pub const FOLDS_SKEW: std::ops::RangeInclusive<f64> = -1.0..=1.0;
@@ -336,14 +339,19 @@ pub struct BrushSettings {
     /// kilometers.
     pub range_spacing_km: f64,
     /// The rise of the ground at the high side of the belt of the folds mode,
-    /// in meters. At 0, the mode bends only the rock.
+    /// in meters.
     pub folds_height_m: f64,
+    /// The height of a full fold in the ground, in meters. With this height
+    /// and `folds_height_m` at 0, the mode bends only the rock.
+    pub folds_fold_m: f64,
     /// The number and the steepness of the folds of the folds mode, and
     /// their length, each from 0 to 1.
     pub folds_intensity: f64,
     pub folds_length: f64,
     /// The turn of the folds against the stroke, from -1 to 1.
     pub folds_skew: f64,
+    /// The strength of the erosion of the folds mode, from 0 to 1.
+    pub folds_erosion: f64,
     /// The height of the highest peaks of the Mountains mode, in meters.
     pub mountains_height_m: f64,
     /// How much of a wide area of the Mountains mode becomes a plateau, from 0
@@ -540,9 +548,11 @@ impl Default for BrushSettings {
             ridge_fit: true,
             range_spacing_km: 30.0,
             folds_height_m: FOLDS_HEIGHT_M,
+            folds_fold_m: FOLDS_FOLD_M,
             folds_intensity: FOLDS_INTENSITY,
             folds_length: FOLDS_LENGTH,
             folds_skew: 0.0,
+            folds_erosion: FOLDS_EROSION,
             mountains_height_m: MOUNTAINS_HEIGHT_M,
             mountains_plateau: 0.0,
             area_paint: AreaPaint::Add,
@@ -750,8 +760,9 @@ impl BrushSettings {
             self.plateau_height_limits(),
             self.mountains_height_limits(),
         );
-        let folds = self.folds_height_limits();
-        clamp(&mut self.folds_height_m, folds);
+        let (uplift, fold) = (self.folds_height_limits(), self.folds_fold_limits());
+        clamp(&mut self.folds_height_m, uplift);
+        clamp(&mut self.folds_fold_m, fold);
         clamp(&mut self.seamount_height_m, seamount);
         clamp(&mut self.margin_shelf_m, shelf);
         clamp(&mut self.hotspot_height_m, hotspot);
@@ -865,9 +876,14 @@ impl BrushSettings {
         self.in_span(ISLANDS_HEIGHT)
     }
 
-    /// The limits of the height of the folds mode, in meters.
+    /// The limits of the uplift of the folds mode, in meters.
     pub fn folds_height_limits(&self) -> std::ops::RangeInclusive<f64> {
         self.in_span(FOLDS_HEIGHT)
+    }
+
+    /// The limits of the height of a full fold of the folds mode, in meters.
+    pub fn folds_fold_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(FOLDS_FOLD)
     }
 
     /// The limits of the height of the highest peaks of the Mountains mode, in
@@ -1098,6 +1114,8 @@ impl BrushSettings {
             length: self.folds_length.clamp(0.0, 1.0),
             skew: clamped(self.folds_skew, FOLDS_SKEW),
             height_m: clamped(self.folds_height_m, self.folds_height_limits()),
+            fold_m: clamped(self.folds_fold_m, self.folds_fold_limits()),
+            erosion: self.folds_erosion.clamp(0.0, 1.0),
             seed,
             limits: self.limits(),
             rain,

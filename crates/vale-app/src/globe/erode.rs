@@ -892,13 +892,15 @@ mod tests {
     #[test]
     fn a_step_reads_the_rock_only_with_no_lift() {
         let map = hill();
-        // A stroke with no height bends only the rock.
+        // A stroke with no uplift and no fold height bends only the rock.
         let spec = vale_terrain::FoldsSpec {
             radius: 0.1,
             intensity: 0.6,
             length: 0.7,
             skew: 0.0,
             height_m: 0.0,
+            fold_m: 0.0,
+            erosion: 0.0,
             seed: 3,
             limits: Limits::default(),
             rain: Rain::default(),

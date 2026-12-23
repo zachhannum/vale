@@ -3552,7 +3552,23 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
     if mode == Mode::Folds {
-        for slider in [Slider::Intensity, Slider::Length, Slider::Skew] {
+        let brush = &mut state.globe.brush;
+        // A height in meters as a value of the layer.
+        let factor = brush.meters_value(1.0);
+        let span = brush.value_range.1 - brush.value_range.0;
+        let number = Number::new(FOLD_HEIGHT, brush.folds_fold_m, brush.folds_fold_limits())
+            .label(panels::FOLD_HEIGHT)
+            .shown(factor, &unit)
+            .text(|meters| world::value_text(meters * factor, span, &unit))
+            .step(50.0)
+            .default(BrushSettings::default().folds_fold_m);
+        apply(number.slider(ui, controls), &mut brush.folds_fold_m);
+        for slider in [
+            Slider::Intensity,
+            Slider::Length,
+            Slider::Skew,
+            Slider::Erosion,
+        ] {
             row(ui, controls, state, slider);
         }
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
@@ -4184,6 +4200,11 @@ pub(super) fn brush_slider(
                     &mut brush.deposition,
                 );
             }
+            Slider::Erosion if mode == Mode::Folds => {
+                let number =
+                    fraction(brush.folds_erosion, 0.0..=1.0).default(defaults.folds_erosion);
+                set(number, &mut brush.folds_erosion);
+            }
             Slider::Erosion => {
                 let number = fraction(brush.erosion, EROSION).default(defaults.erosion);
                 set(number, &mut brush.erosion);
@@ -4410,6 +4431,8 @@ pub const HOTSPOT_REEFS: &str = "Brush reefs";
 pub const HOTSPOT_AGE_PROGRESSION: &str = "Brush age progression";
 /// The name of the age stepper of a hotspot track with no age progression.
 pub const HOTSPOT_CHAIN_AGE_NAME: &str = "Brush chain age";
+/// The name of the fold height slider of the folds mode.
+pub const FOLD_HEIGHT: &str = "Brush fold height";
 /// The name of the land slider of the island chain mode.
 pub const ISLANDS_LAND: &str = "Brush land";
 /// The names of the plateau, valleys, and variance sliders of the

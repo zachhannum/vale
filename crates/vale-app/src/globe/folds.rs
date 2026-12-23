@@ -256,6 +256,8 @@ mod tests {
             length: 0.7,
             skew: 0.0,
             height_m: 900.0,
+            fold_m: 600.0,
+            erosion: 0.3,
             seed: 3,
             limits: Limits::default(),
             rain: Rain::default(),

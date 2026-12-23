@@ -1760,23 +1760,28 @@ fn the_brush_panel_has_the_folds_mode_and_its_settings() {
     assert_eq!(brush.mode, Mode::Folds);
     let folds = [
         brush.folds_height_m,
+        brush.folds_fold_m,
         brush.folds_intensity,
         brush.folds_length,
+        brush.folds_skew,
+        brush.folds_erosion,
     ];
-    assert_eq!((folds, brush.folds_skew), ([900.0, 0.6, 0.7], 0.0));
+    assert_eq!(folds, [900.0, 600.0, 0.6, 0.7, 0.0, 0.3]);
     for name in [
         "Radius",
-        "Height",
+        "Uplift",
+        "Fold height",
         "Intensity",
         "Length",
         "Skew",
+        "Erosion",
         "Seed",
         "Wind",
         "Rain shadow",
     ] {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
-    for name in ["Hardness", "Flow", "Strength", "Erosion"] {
+    for name in ["Hardness", "Flow", "Strength"] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
 }
@@ -1799,15 +1804,16 @@ fn a_folds_stroke_is_one_undo_step_of_the_ground_and_the_rock() {
     let _gpu = one_gpu_test();
     let mut h = folds_harness();
     let before = all_levels(&h);
-    for height in [900.0, 0.0] {
-        h.state_mut().globe.brush.folds_height_m = height;
+    for (uplift, fold) in [(900.0, 600.0), (0.0, 600.0), (0.0, 0.0)] {
+        let brush = &mut h.state_mut().globe.brush;
+        (brush.folds_height_m, brush.folds_fold_m) = (uplift, fold);
         let edits = h.state().globe.edits();
         pen_line(&mut h, |_| {});
         settle(&mut h);
         let after = all_levels(&h);
         let globe = &h.state().globe;
-        // With no height, only the rock changes.
-        assert_eq!(after == before, height == 0.0);
+        // With no uplift and no fold height, only the rock changes.
+        assert_eq!(after == before, uplift == 0.0 && fold == 0.0);
         assert_eq!(globe.edits(), edits + 1);
         let rock = globe.map.rock().clone();
         assert!(!rock.is_empty());

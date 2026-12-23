@@ -1506,22 +1506,25 @@ fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
         for row in [
             "Brush size",
             "Brush strength",
+            "Brush fold height",
             "Brush intensity",
             "Brush length",
             "Brush skew",
-            "Brush seed",
-            "Brush wind",
+            "Brush erosion",
         ] {
             assert!(row_of(&h, row).is_some(), "{row}");
         }
-        for row in ["Brush hardness", "Brush flow", "Brush erosion"] {
+        for row in ["Brush hardness", "Brush flow"] {
             assert!(row_of(&h, row).is_none(), "{row}");
         }
         check_controls(&h, "the Folds mode");
         let label = vale_app::ui::pad::slider_label(Mode::Folds, vale_app::strip::Slider::Strength);
-        assert_eq!(label, "Height");
+        assert_eq!(label, "Uplift");
         for (row, text, value) in [
             ("Brush strength", "0", 0.0),
+            ("Brush fold height", "0", 0.0),
+            ("Brush fold height", "9000", 2000.0),
+            ("Brush erosion", "80", 0.8),
             ("Brush strength", "9000", 3000.0),
             ("Brush intensity", "25", 0.25),
             ("Brush length", "40", 0.4),
@@ -1532,14 +1535,18 @@ fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
             let brush = h.state().globe.brush;
             let got = match row {
                 "Brush strength" => brush.folds_height_m,
+                "Brush fold height" => brush.folds_fold_m,
+                "Brush erosion" => brush.folds_erosion,
                 "Brush intensity" => brush.folds_intensity,
                 "Brush length" => brush.folds_length,
                 _ => brush.folds_skew,
             };
             assert!((got - value).abs() < 1e-6, "{row} {text}: {got}");
         }
-        scroll_brush_to(&mut h, "Brush rain shadow");
-        assert!(control(&h, "Brush rain shadow").is_some());
+        for row in ["Brush seed value", "Brush wind", "Brush rain shadow"] {
+            scroll_brush_to(&mut h, row);
+            assert!(control(&h, row).is_some(), "{row}");
+        }
     }
 }
 

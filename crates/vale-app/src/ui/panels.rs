@@ -44,6 +44,8 @@ pub const OCEAN_RIDGE: &str = "Ocean ridge";
 pub const RANGE: &str = "Range";
 /// The name of the folds mode of the brush.
 pub const FOLDS: &str = "Folds";
+/// The label of the fold height of the folds mode.
+pub const FOLD_HEIGHT: &str = "Fold height";
 /// The name of the basin mode of the brush.
 pub const BASIN: &str = "Basin";
 /// The name of the seamounts mode of the brush.
@@ -1754,9 +1756,8 @@ fn coastline_rows(ui: &mut egui::Ui, brush: &mut crate::globe::brush::BrushSetti
 /// of the ground.
 pub(super) fn strength_name(mode: Mode) -> &'static str {
     match mode {
-        Mode::Uplift => "Uplift",
+        Mode::Uplift | Mode::Folds => "Uplift",
         Mode::Range
-        | Mode::Folds
         | Mode::Basin
         | Mode::Seamounts
         | Mode::Hotspot
@@ -1964,12 +1965,17 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         seed(ui, state);
     } else if globe.brush.mode == Mode::Folds {
         let brush = &mut globe.brush;
-        let limits = brush.folds_height_limits();
-        number::slider("Height", &mut brush.folds_height_m, limits)
-            .step(50.0)
-            .decimals(0)
-            .suffix(" m")
-            .show(ui);
+        let limits = (brush.folds_height_limits(), brush.folds_fold_limits());
+        for (label, value, limits) in [
+            ("Uplift", &mut brush.folds_height_m, limits.0),
+            (FOLD_HEIGHT, &mut brush.folds_fold_m, limits.1),
+        ] {
+            number::slider(label, value, limits)
+                .step(50.0)
+                .decimals(0)
+                .suffix(" m")
+                .show(ui);
+        }
         for (label, value) in [
             ("Intensity", &mut brush.folds_intensity),
             ("Length", &mut brush.folds_length),
@@ -1980,6 +1986,9 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .factor(100.0)
             .step(1.0)
             .format(|percent| signed_percent(percent / 100.0))
+            .show(ui);
+        number::slider("Erosion", &mut brush.folds_erosion, 0.0..=1.0)
+            .percent()
             .show(ui);
         seed(ui, state);
     } else if globe.brush.mode == Mode::Margin {

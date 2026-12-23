@@ -594,7 +594,8 @@ fn a_save_after_one_stroke_writes_only_the_changed_tiles() {
     // A change of the bands writes the record and no tile.
     map.bands.add(77.0).unwrap();
     session.flush(project, &mut maps(&mut map)).unwrap();
-    assert_eq!(session.last_save(), Default::default());
+    let save = session.last_save();
+    assert_eq!((save.tiles_written, save.tiles_deleted), (0, 0));
     drop(session);
     let (_, _, loaded) = reopen(&path);
     assert_eq!(loaded.bands, map.bands);
@@ -783,7 +784,8 @@ fn a_heightmap_opens_again_with_its_face_size() {
     session
         .flush(&mut doc.project, &mut maps(&mut small))
         .unwrap();
-    assert_eq!(session.last_save(), Default::default());
+    let save = session.last_save();
+    assert_eq!((save.tiles_written, save.tiles_deleted), (0, 0));
     assert!(small.has_changes());
     drop(session);
     let (_, doc, again) = reopen(&path);
@@ -2926,6 +2928,8 @@ fn fold(map: &mut Heightmap, lat: f64) {
         length: 0.7,
         skew: 0.0,
         height_m: 0.0,
+        fold_m: 0.0,
+        erosion: 0.0,
         seed: 3,
         limits: Limits::default(),
         rain: vale_terrain::Rain::default(),
