@@ -73,6 +73,10 @@ const FULL_THIN: f64 = 0.4;
 const ZONE: f64 = 0.05;
 /// The largest change of the height in that zone.
 const RISE: f64 = 1e-4;
+/// Where the distance to the stop and the mean side both have this edge value
+/// or more on the same side, the place is far from the edge. The change is 0
+/// there.
+const FAR: f64 = 0.5;
 
 /// The heights around a place, row by row. The place is between the texels 3
 /// and 4 of both axes.
@@ -320,13 +324,14 @@ impl Place {
                 scale * self.slope[0],
                 scale * self.slope[1],
             ];
-            let rough = match self.rough > 0.0 {
-                true => self.rough * self.step(w, stop),
-                false => 0.0,
-            };
-            let side = match rough > 0.0 {
+            let side = match self.rough > 0.0 {
                 true => self.side_value(w, stop),
                 false => even,
+            };
+            let far = (side[0] * even[0].signum()).min(even[0].abs()) >= FAR;
+            let rough = match self.rough > 0.0 && !far {
+                true => self.rough * self.step(w, stop),
+                false => 0.0,
             };
             let mut value: [f64; 3] =
                 std::array::from_fn(|i| even[i] + (side[i] - even[i]) * rough);
