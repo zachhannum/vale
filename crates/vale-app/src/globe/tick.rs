@@ -80,6 +80,7 @@ impl Globe {
                 stroke = self.stroke.as_ref().map(|a| a.id),
                 "the GPU failed: the open stroke is cancelled, and the brush stops"
             );
+            crate::log_file::write("gpu: a command buffer failed, and the brush stops");
             self.stroke = None;
             self.map.cancel_stroke();
         }

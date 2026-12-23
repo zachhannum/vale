@@ -8,6 +8,7 @@ use eframe::egui::mutex::RwLock;
 use eframe::egui_wgpu::{self, wgpu};
 use vale_render::gpu::GpuRenderer;
 use vale_render::{DisplayList, PreparedList, Rgba};
+use vale_shell::compile::timed;
 
 /// The GPU renderer of the display lists, on the device of egui.
 pub struct MapRenderer {
@@ -24,7 +25,7 @@ impl MapRenderer {
         if !flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS) {
             return None;
         }
-        let renderer = GpuRenderer::new(&render_state.device).ok()?;
+        let renderer = timed("maps", || GpuRenderer::new(&render_state.device)).ok()?;
         Some(MapRenderer {
             renderer,
             device: render_state.device.clone(),
@@ -36,7 +37,7 @@ impl MapRenderer {
     /// Makes a new renderer, so that the buffers of the old one go away.
     /// The shaders compile again.
     pub fn renew(&mut self) {
-        if let Ok(renderer) = GpuRenderer::new(&self.device) {
+        if let Ok(renderer) = timed("maps", || GpuRenderer::new(&self.device)) {
             self.renderer = renderer;
         }
     }

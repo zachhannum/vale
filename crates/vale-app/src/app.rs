@@ -502,8 +502,10 @@ pub fn run_window(
             {
                 let state = &mut *app.state.borrow_mut();
                 if let Some(render_state) = &cc.wgpu_render_state {
-                    state.globe.attach(render_state);
                     state.gpu = GpuInfo::new(&render_state.adapter.get_info());
+                    crate::gpu_info::log_gpu(&render_state.device, &state.gpu);
+                    // The globe starts its compiles here.
+                    state.globe.attach(render_state);
                     crate::trace::attach_gpu(render_state);
                     // A trace of the whole run started before the project.
                     if crate::trace::running_seconds().is_some() {

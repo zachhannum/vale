@@ -1,6 +1,9 @@
 //! The GPU adapter in use, for the Settings page and for a bug report.
 
-use eframe::egui_wgpu::wgpu::{AdapterInfo, Backend};
+use eframe::egui_wgpu::wgpu::{AdapterInfo, Backend, Device, DeviceLostReason};
+use vale_shell::compile;
+
+use crate::log_file;
 
 /// The text of a value that the GPU does not give.
 const UNKNOWN: &str = "Unknown";
@@ -26,6 +29,14 @@ impl GpuInfo {
         }
     }
 
+    /// The line of the log at each start.
+    pub fn log_line(&self) -> String {
+        format!(
+            "gpu: {}, driver {}, backend {}",
+            self.name, self.driver, self.backend
+        )
+    }
+
     /// The text for a bug report, with one value on each line.
     pub fn report(&self) -> String {
         format!(
@@ -33,6 +44,22 @@ impl GpuInfo {
             self.name, self.driver, self.backend
         )
     }
+}
+
+/// Writes the GPU, the time of each compile, and the loss of the device to
+/// the log. The panic hook of the log writes the errors of wgpu.
+pub fn log_gpu(device: &Device, info: &GpuInfo) {
+    log_file::write(&info.log_line());
+    compile::install(compile::Hooks {
+        log: log_file::write,
+        checkpoint: || {},
+    });
+    device.set_device_lost_callback(|reason, text| {
+        // The drop of the device calls this too.
+        if reason != DeviceLostReason::Destroyed {
+            log_file::write(&format!("gpu: the device is lost: {text}"));
+        }
+    });
 }
 
 impl Default for GpuInfo {
@@ -77,6 +104,10 @@ mod tests {
         );
         info.driver = "NVIDIA".to_owned();
         assert_eq!(GpuInfo::new(&info).driver, "NVIDIA 32.0.15");
+        assert_eq!(
+            GpuInfo::new(&info).log_line(),
+            "gpu: GeForce GTX 1080, driver NVIDIA 32.0.15, backend DirectX 12"
+        );
         info.driver.clear();
         info.driver_info.clear();
         assert_eq!(GpuInfo::new(&info).driver, UNKNOWN);

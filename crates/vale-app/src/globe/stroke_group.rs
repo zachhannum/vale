@@ -5,6 +5,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+use vale_shell::compile::timed;
 
 use eframe::egui::{self, epaint};
 use eframe::egui_wgpu::{self, wgpu};
@@ -158,7 +159,7 @@ impl Groups {
                 bind_group_layouts: &[Some(layout)],
                 immediate_size: 0,
             });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            let descriptor = wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
@@ -185,7 +186,8 @@ impl Groups {
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
-            })
+            };
+            timed(label, || device.create_render_pipeline(&descriptor))
         };
         // An egui vertex holds the position, the UV, and the color. The
         // shader skips the UV.

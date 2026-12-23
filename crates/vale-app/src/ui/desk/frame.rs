@@ -85,7 +85,7 @@ pub fn setup_viewport(
 /// Sets up the frame after the window opens.
 pub fn install(cc: &eframe::CreationContext<'_>, state: &mut AppState) {
     if let Some(render_state) = &cc.wgpu_render_state {
-        frame_mask::attach(render_state);
+        vale_shell::compile::timed("window frame", || frame_mask::attach(render_state));
     }
     let _ = state;
     #[cfg(target_os = "macos")]
