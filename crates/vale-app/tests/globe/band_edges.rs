@@ -206,3 +206,41 @@ fn manual_band_edge_pictures() {
         picture(&canvas_image(&mut h), &format!("{name}-near-shade"));
     }
 }
+
+/// Prints the time of a frame of 2560 by 1920 pixels with a rough coast, the
+/// hillshade, and 3 or 24 bands.
+#[test]
+#[ignore = "manual"]
+fn manual_band_edge_frame_times() {
+    let _gpu = one_gpu_test();
+    let start = std::time::Instant::now();
+    let mut h = gpu_harness_of(render_state(), 4.0, N);
+    canvas_image(&mut h);
+    println!("first frame: {:.1} s", start.elapsed().as_secs_f64());
+    show_as(h.state_mut(), RasterDisplay::Bands);
+    hide_rivers(h.state_mut());
+    let id = brush_layer(&h);
+    h.state_mut().set_raster_hillshade(id, true);
+    set_heights(&mut h.state_mut().globe.map, |d| natural(d, true));
+    for bands in [3, 24] {
+        let stops: Vec<f64> = (0..bands - 1).map(|i| f64::from(i) * 100.0).collect();
+        let colors: Vec<[u8; 3]> = (0..bands).map(|i| [10 * i as u8, 140, 190]).collect();
+        lines::set_stops(&mut h.state_mut().globe.map.bands, true, &stops, &colors);
+        for zoom in [1.0, 3.0, 6.0, 20.0, 60.0] {
+            h.state_mut().globe.view.zoom = zoom;
+            canvas_image(&mut h);
+            let start = std::time::Instant::now();
+            for i in 0..20 {
+                // A small turn, so each frame draws the globe again.
+                let lon = 0.01 / zoom * f64::from(i + 1);
+                let mut view = GlobeView::centered(lon, 0.0);
+                view.zoom = zoom;
+                h.state_mut().globe.view = view;
+                h.step();
+                h.render().unwrap();
+            }
+            let ms = start.elapsed().as_secs_f64() * 1000.0 / 20.0;
+            println!("{bands} bands, zoom {zoom}: {ms:.1} ms");
+        }
+    }
+}
