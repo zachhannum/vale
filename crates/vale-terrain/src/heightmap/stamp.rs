@@ -85,8 +85,14 @@ impl Heightmap {
             return 0;
         }
         let plan = self.stamp_plan(stamp);
-        if matches!(stamp.mode, Mode::Warp | Mode::Push) {
-            return self.offset_stamp(&plan);
+        self.run_stamp(&plan)
+    }
+
+    /// Applies the plan of one stamp, as the GPU does. Returns the number of
+    /// texels that it visited.
+    pub fn run_stamp(&mut self, plan: &StampPlan) -> usize {
+        if matches!(plan.stamp.mode, Mode::Warp | Mode::Push) {
+            return self.offset_stamp(plan);
         }
         let mut visited = 0;
         for (face, rect) in plan.rects.into_iter().enumerate() {
