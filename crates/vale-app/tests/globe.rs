@@ -43,6 +43,7 @@ use vale_terrain::{
 
 mod globe {
     mod areas;
+    mod band_edges;
     mod brush;
     mod compiles;
     mod display;
