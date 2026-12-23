@@ -103,6 +103,17 @@ fn field_test_is_off() -> bool {
     off
 }
 
+/// True on WARP, the software driver of Windows, which has a coarse arc
+/// tangent. The slope of the shown field is outside the limits there.
+fn slope_test_is_off() -> bool {
+    let info = gpu().device.adapter_info();
+    let off = info.backend == wgpu::Backend::Dx12 && info.device_type == wgpu::DeviceType::Cpu;
+    if off {
+        eprintln!("this test is off on DX12 with WARP: issue #1097");
+    }
+    off
+}
+
 fn full(n: usize) -> TexelRect {
     TexelRect {
         x0: 0,
@@ -3977,7 +3988,7 @@ fn fs_main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 #[test]
 #[ignore = "gpu"]
 fn the_shader_shown_field_matches_the_cpu() {
-    if field_test_is_off() {
+    if field_test_is_off() || slope_test_is_off() {
         return;
     }
     let gpu = gpu();
