@@ -19,10 +19,26 @@ struct Ground {
 
 /// Flat ground at a stop and a cliff at a stop, at sea level and on land.
 const GROUNDS: [Ground; 4] = [
-    Ground { name: "flat-sea", low: 0.0, high: 900.0 },
-    Ground { name: "cliff-sea", low: -900.0, high: 900.0 },
-    Ground { name: "flat-land", low: LAND_STOP - 1.0, high: 1900.0 },
-    Ground { name: "cliff-land", low: 100.0, high: 1900.0 },
+    Ground {
+        name: "flat-sea",
+        low: 0.0,
+        high: 900.0,
+    },
+    Ground {
+        name: "cliff-sea",
+        low: -900.0,
+        high: 900.0,
+    },
+    Ground {
+        name: "flat-land",
+        low: LAND_STOP - 1.0,
+        high: 1900.0,
+    },
+    Ground {
+        name: "cliff-land",
+        low: 100.0,
+        high: 1900.0,
+    },
 ];
 
 /// A globe with 512 texels on a face, with the stops 0 m and `LAND_STOP`, a
@@ -77,7 +93,11 @@ fn features(ground: Ground) -> impl Fn(f64, f64) -> f64 {
         let island = matches!((i, j), (-10, -6) | (-4..=-3, -7..=-6) | (3..=9, -6));
         let channel = (i == -7 && j < 9) || ((4..=5).contains(&i) && j < 9);
         let up = y - SLOPE * x > 0.3;
-        if island || (up && !channel) { ground.high } else { ground.low }
+        if island || (up && !channel) {
+            ground.high
+        } else {
+            ground.low
+        }
     }
 }
 
