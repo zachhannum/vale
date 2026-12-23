@@ -8,6 +8,7 @@ pub mod detail;
 pub mod edges;
 pub mod extent;
 pub mod flat;
+mod flat_change;
 pub mod frame;
 pub mod gpu;
 pub mod math;
