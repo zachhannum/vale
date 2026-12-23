@@ -160,6 +160,7 @@ impl Sides {
 
 /// The weights and the shape of the ground at a place.
 pub(crate) struct Place {
+    /// The weights of the 8 by 8 texels, or 0 on an even slope.
     wide: [[[f64; 8]; 2]; 2],
     near: [[[f64; 4]; 2]; 2],
     height: f64,
@@ -192,36 +193,45 @@ impl Place {
         // The heights of flat ground differ by less than a level.
         let flat = total < (0.2 / 65535.0f64).powi(2);
         let rest = if flat { 1.0 } else { 1.0 - plane / total };
+        let rough = smoothstep(ROUGH.0, ROUGH.1, rest);
         Place {
-            wide: t.map(wide_weights),
+            wide: match rough > 0.0 {
+                true => t.map(wide_weights),
+                false => [[[0.0; 8]; 2]; 2],
+            },
             near,
             height: base + mean,
             slope,
-            rough: smoothstep(ROUGH.0, ROUGH.1, rest),
+            rough,
         }
     }
 
     /// The part of the change for one stop, from the spread of the heights on
     /// each side of it. See `SPREAD`.
     fn step(&self, w: &Window, stop: f64) -> f64 {
-        // The weight, the sum, and the sum of the squares of each side.
-        let mut sides = [[0.0; 3]; 2];
-        for (r, row) in w.iter().enumerate() {
-            for (c, &height) in row.iter().enumerate() {
-                let weight = self.wide[0][0][c] * self.wide[1][0][r];
+        // The weight, the sum, and the sum of the squares of all texels, and
+        // of the texels above the stop.
+        let (mut all, mut high) = ([0.0; 3], [0.0; 3]);
+        for (row, wy) in w.iter().zip(self.wide[1][0]) {
+            let (mut row_all, mut row_high) = ([0.0; 3], [0.0; 3]);
+            for (&height, wx) in row.iter().zip(self.wide[0][0]) {
                 let v = height - w[3][3];
-                let side = &mut sides[usize::from(up(height, stop))];
-                side[0] += weight;
-                side[1] += weight * v;
-                side[2] += weight * v * v;
+                let part = f64::from(u8::from(up(height, stop)));
+                for (k, term) in [wx, wx * v, wx * v * v].into_iter().enumerate() {
+                    row_all[k] += term;
+                    row_high[k] += term * part;
+                }
+            }
+            for k in 0..3 {
+                all[k] += wy * row_all[k];
+                high[k] += wy * row_high[k];
             }
         }
-        let [low, high] = sides;
-        let mean = low[1] + high[1];
-        let total = (low[2] + high[2] - mean * mean).max(1e-20);
+        let low: [f64; 3] = std::array::from_fn(|k| all[k] - high[k]);
+        let total = (all[2] - all[1] * all[1]).max(1e-20);
         let spread = |[weight, sum, squares]: [f64; 3]| {
             let own = (squares - sum * sum / weight.max(1e-6)).max(0.0);
-            (own / total + PRIOR) / (weight + PRIOR)
+            (own / total + PRIOR) / (weight.max(0.0) + PRIOR)
         };
         1.0 - smoothstep(SPREAD.0, SPREAD.1, spread(low).min(spread(high)))
     }
@@ -230,16 +240,18 @@ impl Place {
     fn side_value(&self, w: &Window, stop: f64) -> [f64; 3] {
         let sides = Sides::of(w, stop);
         let is_up = |r: usize, c: usize| sides.up[r] >> c & 1 == 1;
-        let sum = |x: usize, y: usize| {
-            let (wx, wy) = (&self.wide[0][x], &self.wide[1][y]);
-            let row = |r: usize| {
-                (0..8)
-                    .map(|c| if is_up(r, c) { wx[c] } else { -wx[c] })
-                    .sum::<f64>()
-            };
-            (0..8).map(|r| wy[r] * row(r)).sum::<f64>()
-        };
-        let wide = [sum(0, 0), sum(1, 0), sum(0, 1)];
+        let mut wide = [0.0; 3];
+        for (r, row) in w.iter().enumerate() {
+            let (mut sum, mut slope) = (0.0, 0.0);
+            for c in 0..8 {
+                let side = 2.0 * f64::from(u8::from(up(row[c], stop))) - 1.0;
+                sum += side * self.wide[0][0][c];
+                slope += side * self.wide[0][1][c];
+            }
+            wide[0] += self.wide[1][0][r] * sum;
+            wide[1] += self.wide[1][0][r] * slope;
+            wide[2] += self.wide[1][1][r] * sum;
+        }
         let (mut near, mut more, mut thin) = ([0.0; 3], [0.0; 3], 0.0);
         for r in 0..4 {
             for c in 0..4 {
