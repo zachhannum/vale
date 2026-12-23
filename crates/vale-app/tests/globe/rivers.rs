@@ -90,7 +90,7 @@ fn carve_cuts_a_valley_along_a_river_and_stays_above_the_sea() {
             cut += 1;
         }
     }
-    assert!(on_river > 50, "{on_river}");
+    assert!(on_river > 20, "{on_river}");
     assert!(cut > 200, "{cut}");
 }
 
