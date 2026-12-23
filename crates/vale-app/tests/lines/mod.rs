@@ -379,3 +379,46 @@ pub fn set_crater(map: &mut vale_terrain::Heightmap, crater: V3, depth: f64) {
         }
     }
 }
+
+/// The slope of the straight edge of `set_edge` against the texel grid.
+const EDGE_SLOPE: f64 = 0.13;
+
+/// Sets `low` and `high`, in meters, on the two sides of a straight edge
+/// through the middle of face 0. The other faces are `low`.
+pub fn set_edge(map: &mut Heightmap, low: f64, high: f64) {
+    let e = Elevation::default();
+    map.fill(e.level(low));
+    let n = map.face_size();
+    let at = |i: usize| i as f64 + 0.5 - n as f64 / 2.0;
+    for y in 0..n {
+        for x in 0..n {
+            if at(y) > EDGE_SLOPE * at(x) {
+                map.set(0, x, y, e.level(high));
+            }
+        }
+    }
+}
+
+/// The places 0.75 texels from the edge of `set_edge`, and true for the
+/// places on the high side. The stairs of the texels cross these places.
+pub fn edge_sides(face_size: usize) -> Vec<(V3, bool)> {
+    let half = face_size as f64 / 2.0;
+    let dir = |x: f64, y: f64| {
+        let [a, b] = [x, y].map(|v| vale_terrain::unwarp(v / half));
+        vale_terrain::face_dir(0, a, b)
+    };
+    let mut out = Vec::new();
+    for i in -32..=32 {
+        let x = f64::from(i) * 0.25;
+        for (off, high) in [(-0.75, false), (0.75, true)] {
+            out.push((dir(x, EDGE_SLOPE * x + off), high));
+        }
+    }
+    out
+}
+
+/// Makes sure that a pixel shows the side `high` of an edge, from a picture
+/// whose colors are blue below the edge and yellow above it.
+pub fn assert_side(p: &image::Rgba<u8>, high: bool, what: &str) {
+    assert_eq!(p[0] > p[2], high, "{what}: {p:?}");
+}
