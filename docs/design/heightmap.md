@@ -71,6 +71,20 @@ A new stop splits a band, and both parts keep its color and name. A removed stop
 
 Each stop other than the ends of the range can have a line, with a weight in points and a color. The color is "Custom", or "From fill" with an amount of Darken on the band above. Lines draw in the Bands display only, with the same weight at each zoom. On a height layer, the line at sea level is the coast, and the other lines are contours, with no vector step. The switch "Band lines" hides all lines of a layer.
 
+### Band edges
+
+The edge of a band is where the smooth field of the display crosses the stop. The field is a cubic spline of the texels, so on an even slope the edge is smooth. Next to flat ground at a stop, and at a cliff, a spline edge follows the outline of the texels and shows stairs.
+
+There, the display takes the edge from the sides of the texels. A texel is above the stop or below it, and the edge is where the mean side of the 8 by 8 texels around a place is 0. A straight edge at a small angle to the grid then has no clear stairs, and flat ground at the stop does not move the edge. An island or a channel 1 to 3 texels wide has more weight, so it stays visible, and a channel stays connected.
+
+The two edges blend by the shape of the ground around the place:
+
+- An even slope keeps the edge of the spline.
+- Rough ground with heights on both sides of the stop that differ much also keeps it, so natural contours keep their detail.
+- Where a texel is smaller than one point, the edge is the edge of the spline. The change is full from 2 points.
+
+The change moves the field near the stop, not only the color. Thus the fills, the lines, the hillshade, and the snap target of a stop have the same edge, on the globe, in the flat view, in a map frame, and in an export. Polygonize uses the same edge at full detail. The Gradient display has this edge only at sea level, and the Grey display has none. Where some stops cross at one cliff, their edges go a small distance apart, in the order of the stops. The stored heights do not change.
+
 ### Color stops page
 
 The bar of the Style section opens this page. It has a histogram of the area at each value, a row for each band from the top down, and the rows "Reset colors", "Color ramps", and "Save as ramp…". The sea stop shows "Sea level" and does not move.
