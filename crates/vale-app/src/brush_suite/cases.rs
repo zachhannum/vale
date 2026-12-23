@@ -136,9 +136,13 @@ table! {
     Deposit => Case { tolerance: 3, ..plain(Pass::Rivers, Ground::Hills) },
     Erode => plain(Pass::Erode, Ground::Hills),
     Weather => Case { tolerance: 2, ..plain(Pass::Neighbors, Ground::Hills) },
-    Uplift => Case { tolerance: 3, ..plain(Pass::Erode, Ground::Hills) },
+    // An erode step can make a rounding difference of the step before it
+    // larger.
+    Uplift => Case { tolerance: 5, ..plain(Pass::Erode, Ground::Hills) },
     Warp => Case { tolerance: 2, ..plain(Pass::Neighbors, Ground::Hills) },
-    OceanRidge => Case { tolerance: 4, reach: LINE_REACH, ..plain(Pass::Ridge, Ground::Sea) },
+    // A hill or a fault rises by up to 5,000 levels for each texel of a large
+    // face, so a move of a few meters changes some levels.
+    OceanRidge => Case { tolerance: 6, reach: LINE_REACH, ..plain(Pass::Ridge, Ground::Sea) },
     Range => Case { tolerance: 4, reach: LINE_REACH, ..plain(Pass::Range, Ground::Hills) },
     // The foot of the mountains bends across the edge of the paint.
     Mountains => Case { reach: 1.2, ..plain(Pass::Upload, Ground::Hills) },
