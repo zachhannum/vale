@@ -115,6 +115,8 @@ jobs:
             tests: -p vale-app --test flat
           - name: pad
             tests: -p vale-app --test pad
+          - name: brush suite
+            tests: -p vale-app --test brush_suite
           - name: other files
             tests: -p vale-app --test atlas --test export --test frame_raster --test import --test inspector --test session --test ui
           - name: terrain
