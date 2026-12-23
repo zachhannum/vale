@@ -158,6 +158,15 @@ impl Sides {
     }
 }
 
+/// The part of the change at a place of a face with `size` texels on a side.
+/// `at` is the place in texels from the corner of the face. At a cube corner,
+/// three faces meet, and the 8 by 8 texels around a place are not the same
+/// from each face. The change is 0 there, and it is full 4 texels away.
+pub(crate) fn corner_part(at: [f64; 2], size: f64) -> f64 {
+    let past = at.map(|v| v.min(size - v));
+    smoothstep(2.0, 4.0, past[0].max(past[1]))
+}
+
 /// The weights and the shape of the ground at a place.
 pub(crate) struct Place {
     /// The weights of the 8 by 8 texels, or 0 on an even slope.
@@ -171,8 +180,9 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    /// The place at `t` between the texels 3 and 4 of both axes.
-    pub(crate) fn new(w: &Window, t: [f64; 2]) -> Place {
+    /// The place at `t` between the texels 3 and 4 of both axes. `part` is
+    /// from `corner_part`.
+    pub(crate) fn new(w: &Window, t: [f64; 2], part: f64) -> Place {
         let near = t.map(|t| [spline_weights(t), spline_slopes(t)]);
         // The weights of the spline have the middle at the place and a
         // variance of 1/3, so the sums are a fit of a plane.
@@ -193,7 +203,7 @@ impl Place {
         // The heights of flat ground differ by less than a level.
         let flat = total < (0.2 / 65535.0f64).powi(2);
         let rest = if flat { 1.0 } else { 1.0 - plane / total };
-        let rough = smoothstep(ROUGH.0, ROUGH.1, rest);
+        let rough = part * smoothstep(ROUGH.0, ROUGH.1, rest);
         Place {
             wide: match rough > 0.0 {
                 true => t.map(wide_weights),
@@ -331,11 +341,12 @@ impl Place {
 /// The spline value `h` with its slope, changed so that it crosses each stop
 /// where the edge value of the stop is 0. `w` has the 8 by 8 heights around
 /// the place, and the place is at `t` between the texels 3 and 4 of both
-/// axes. `strength` is from 0 to 1.
+/// axes. `corner` is from `corner_part`, and `strength` is from 0 to 1.
 pub(crate) fn edged(
     h: [f64; 3],
     w: &Window,
     t: [f64; 2],
+    corner: f64,
     stops: &[f64],
     strength: f64,
 ) -> [f64; 3] {
@@ -343,7 +354,7 @@ pub(crate) fn edged(
     if from == to || strength <= 0.0 {
         return h;
     }
-    let place = Place::new(w, t);
+    let place = Place::new(w, t, corner);
     // The edge value of each stop with its slope, and the part of the change.
     let mut values = Vec::new();
     place.values(w, stops, (from, to), &mut values);
@@ -626,7 +637,7 @@ mod tests {
                     side + noise * random()
                 })
             });
-            let place = Place::new(&w, [random(), random()]);
+            let place = Place::new(&w, [random(), random()], 1.0);
             place.values(&w, &stops, (0, stops.len()), &mut values);
             assert!(values.is_sorted_by(|a, b| a[0] >= b[0]), "{i}: {values:?}");
         }

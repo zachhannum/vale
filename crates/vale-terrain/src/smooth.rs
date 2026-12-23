@@ -12,7 +12,7 @@ use std::f64::consts::{FRAC_PI_4, PI};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::band_edge::{BandEdges, between, edged};
+use crate::band_edge::{BandEdges, between, corner_part, edged};
 use crate::cube::{FACES, face_of, unwarp, warp};
 use crate::heightmap::{Heightmap, TexelRect};
 use crate::math::V3;
@@ -292,7 +292,9 @@ pub(crate) trait Levels {
         let wide: [[f64; 8]; 8] = std::array::from_fn(|r| {
             std::array::from_fn(|c| self.texel(level, face, x + c as i64 - 2, y + r as i64 - 2))
         });
-        edged(h, &wide, [tx, ty], edges.stops, strength)
+        let at = [x as f64 + 1.5 + tx, y as f64 + 1.5 + ty];
+        let corner = corner_part(at, m);
+        edged(h, &wide, [tx, ty], corner, edges.stops, strength)
     }
 
     /// `spline` at a level, with the slope across one texel of level 0.

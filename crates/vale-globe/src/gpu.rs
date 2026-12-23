@@ -3614,7 +3614,7 @@ fn damage_rect(draw: &Draw, face: u32, texels: TexelRect, size: [u32; 2]) -> Opt
         .clamp(0.0, 30.0)
         + 1.0;
     // Each pixel reads up to 8 by 8 texels of its level around its place.
-    let margin = 6.0 * level.exp2();
+    let margin = 5.0 * level.exp2();
     let (x0, y0, x1, y1) = (x0 - margin, y0 - margin, x1 + margin, y1 + margin);
     let side = (x1 - x0).max(y1 - y0);
     if side > n {

@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::f64::consts::FRAC_PI_2;
 use std::ops::Range;
 
-use crate::band_edge::{Place, Window, between, between_near};
+use crate::band_edge::{Place, Window, between, between_near, corner_part};
 use crate::cube::{FACES, face_dir, unwarp};
 use crate::heightmap::{Heightmap, TexelRect};
 use crate::math::{V3, add, cross, dot, normalize, scale};
@@ -189,26 +189,41 @@ pub fn polygonize(
 /// The texels past each side of a face that its filtered levels have.
 const PAD: usize = 4;
 
+/// The filtered values around a place of a face with `size` texels on a side.
+/// `at` is the middle of the texel 3, 3 in texels from the corner of the face.
+struct Around {
+    texels: Window,
+    at: [f64; 2],
+    size: f64,
+}
+
 /// The filtered values around a place between the texel `x`, `y` of a face
 /// and the next texels, from 0 to 1.
-fn window(field: &[u16], n: usize, x: usize, y: usize) -> Window {
+fn window(field: &[u16], n: usize, x: usize, y: usize) -> Around {
     let wide = n + 2 * PAD;
-    std::array::from_fn(|j| {
+    let texels = std::array::from_fn(|j| {
         std::array::from_fn(|i| {
             f64::from(field[(y + j + PAD - 3) * wide + x + i + PAD - 3]) / 65535.0
         })
-    })
+    });
+    Around {
+        texels,
+        at: [x, y].map(|v| v as f64 + 0.5),
+        size: n as f64,
+    }
 }
 
 /// The edge value of each stop at `t` between a texel and the next texels,
 /// in `out`.
-fn edge_values(w: &Window, t: [f64; 2], stops: &[f64], out: &mut Vec<f64>) {
+fn edge_values(around: &Around, t: [f64; 2], stops: &[f64], out: &mut Vec<f64>) {
+    let w = &around.texels;
     let (from, to) = between_near(w, stops);
     out.clear();
     out.resize(from, 1.0);
     if from < to {
         let mut values = Vec::with_capacity(to - from);
-        Place::new(w, t).values(w, stops, (from, to), &mut values);
+        let at = [around.at[0] + t[0], around.at[1] + t[1]];
+        Place::new(w, t, corner_part(at, around.size)).values(w, stops, (from, to), &mut values);
         out.extend(values.iter().map(|v| v[0]));
     }
     out.resize(stops.len(), -1.0);
