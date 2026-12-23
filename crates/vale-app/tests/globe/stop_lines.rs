@@ -1256,7 +1256,8 @@ fn a_trace_of_the_coast_follows_the_line_that_the_globe_shows() {
         let lod = globe.smoothing_level(id);
         assert!(lod > 0.2 && lod.fract() > 0.0, "{lod}");
         levels.push(lod);
-        let level = f64::from(globe.display_map(id).unwrap().bands.level(0.0)) / 65535.0;
+        let bands = &globe.display_map(id).unwrap().bands;
+        let level = bands.coast_limit().unwrap() / 65535.0;
         let scale = globe.radius();
         let coast = |lon: f64, pts: f64| {
             let lat = (-0.1 * (8.0 * lon.to_radians()).sin()).asin().to_degrees();
