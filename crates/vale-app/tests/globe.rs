@@ -270,9 +270,11 @@ fn mouse_stroke(h: &mut Harness<'static, AppState>) -> Pos2 {
     c
 }
 
-/// Paints a stroke across the middle of the globe while the view is still.
-/// Each frame of the stroke draws again only a rectangle around the change,
-/// and the kept picture is then equal to a full draw.
+/// Paints a stroke across the middle of the canvas while the view is still.
+/// Each step of the stroke draws again only a rectangle around the change,
+/// and the kept picture is then equal to a full draw. The end of a stroke
+/// changes the rivers, which draws the whole picture, so the pictures are
+/// from before the end.
 fn assert_stroke_draws_its_rectangle(
     h: &mut Harness<'static, AppState>,
     render_state: &egui_wgpu::RenderState,
@@ -280,37 +282,51 @@ fn assert_stroke_draws_its_rectangle(
     h.get_by_label("Brush").click();
     h.run_steps(2);
     settle(h);
-    let start = gpu::kept_stats(render_state);
     let canvas = h.state().globe.rect;
+    let area = |r: [u32; 4]| (r[2] - r[0]) * (r[3] - r[1]);
+    let whole = (canvas.width() * canvas.height()) as u32;
+    let differ = |a: &image::RgbaImage, b: &image::RgbaImage| {
+        a.pixels().zip(b.pixels()).filter(|(a, b)| a != b).count()
+    };
+    let picture = |h: &mut Harness<'static, AppState>| {
+        // The outline of the brush follows the pointer one frame late.
+        h.run_steps(2);
+        let frame = h.render().unwrap();
+        let (min, size) = (canvas.min.ceil(), canvas.size().floor());
+        image::imageops::crop_imm(
+            &frame,
+            min.x as u32,
+            min.y as u32,
+            size.x as u32 - 1,
+            size.y as u32 - 1,
+        )
+        .to_image()
+    };
     let c = canvas.center();
     let (from, to) = (c - Vec2::new(40.0, 0.0), c + Vec2::new(40.0, 0.0));
     button(h, egui::PointerButton::Primary, from, true);
     h.step();
-    let mut rects = Vec::new();
+    let first = picture(h);
+    let mut last = first.clone();
     for i in 1..=8 {
+        let start = gpu::kept_stats(render_state);
         h.event(egui::Event::PointerMoved(from.lerp(to, i as f32 / 8.0)));
-        h.step();
-        let stats = gpu::kept_stats(render_state);
-        rects.extend(stats.last_rect);
+        let kept = picture(h);
+        let end = gpu::kept_stats(render_state);
+        assert_eq!(end.full, start.full, "{start:?} {end:?}");
+        assert!(end.partial > start.partial, "{start:?} {end:?}");
+        let rect = end.last_rect.unwrap();
+        assert!(area(rect) < whole / 4, "{rect:?} of {canvas:?}");
+        // The next step starts from the full draw.
+        gpu::drop_kept(render_state);
+        last = picture(h);
+        assert!(gpu::kept_stats(render_state).full > end.full);
+        let wrong = differ(&kept, &last);
+        assert_eq!(wrong, 0, "{wrong} pixels differ from a full draw");
     }
-    let stroke = gpu::kept_stats(render_state);
-    assert_eq!(stroke.full, start.full, "{start:?} {stroke:?}");
-    assert!(stroke.partial > start.partial, "{start:?} {stroke:?}");
-    let area = |r: &[u32; 4]| (r[2] - r[0]) * (r[3] - r[1]);
-    let whole = (canvas.width() * canvas.height()) as u32;
-    assert!(rects.iter().all(|r| area(r) < whole / 4), "{rects:?}");
+    assert!(differ(&first, &last) > 100, "the stroke changed no picture");
     button(h, egui::PointerButton::Primary, to, false);
     h.step();
-    settle(h);
-    let kept = canvas_image(h);
-    gpu::drop_kept(render_state);
-    let full = canvas_image(h);
-    let differ = (kept.pixels().zip(full.pixels()))
-        .filter(|(a, b)| a != b)
-        .count();
-    assert_eq!(differ, 0, "{differ} pixels differ from a full draw");
-    let painted = gpu::kept_stats(render_state);
-    assert!(painted.full > stroke.full, "{painted:?}");
 }
 
 /// A pen stroke across the middle of the globe, with half of the full force.
