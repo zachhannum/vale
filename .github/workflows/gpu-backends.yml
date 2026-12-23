@@ -6,8 +6,6 @@ name: GPU backends
 on:
   workflow_call:
   workflow_dispatch:
-  push:
-    branches: [chore/1077-warp-brush-backends]
 
 permissions:
   contents: read
