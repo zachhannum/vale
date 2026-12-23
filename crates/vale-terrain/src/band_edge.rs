@@ -243,8 +243,8 @@ impl Place {
         let mut wide = [0.0; 3];
         for (r, row) in w.iter().enumerate() {
             let (mut sum, mut slope) = (0.0, 0.0);
-            for c in 0..8 {
-                let side = 2.0 * f64::from(u8::from(up(row[c], stop))) - 1.0;
+            for (c, &height) in row.iter().enumerate() {
+                let side = 2.0 * f64::from(u8::from(up(height, stop))) - 1.0;
                 sum += side * self.wide[0][0][c];
                 slope += side * self.wide[0][1][c];
             }

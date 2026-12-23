@@ -168,10 +168,12 @@ pub fn polygonize(
             below = made;
         }
     });
-    let tolerance = trace.tolerance * FRAC_PI_2 / n as f64;
+    let texel = FRAC_PI_2 / n as f64;
+    let tolerance = trace.tolerance * texel;
+    let least = (trace.tolerance - APART_TO).max(0.0) * PAST_APART * texel;
     let rings: Vec<Vec<Vec<V3>>> = std::thread::scope(|s| {
         let jobs: Vec<_> = (lines.into_iter())
-            .map(|l| s.spawn(move || l.rings(tolerance)))
+            .map(|l| s.spawn(move || l.rings(tolerance, least)))
             .collect();
         jobs.into_iter()
             .map(|j| j.join().expect("a ring"))
@@ -669,6 +671,15 @@ type Segments = [Option<[u32; 2]>; 2];
 /// can move.
 const ROOM: f64 = 0.45;
 
+/// The largest tolerance, in texels, that keeps the rings of two limits in
+/// one cell apart. With a larger tolerance, the rings have fewer vertices,
+/// and near rings can cross.
+const APART_TO: f64 = 0.5;
+
+/// The part of the tolerance past `APART_TO` that a vertex near another ring
+/// has.
+const PAST_APART: f64 = 0.25;
+
 /// Sets the room of the crossings of two limits in one cell. `lines` has the
 /// lines of the two limits.
 fn keep_apart(lines: &mut [Lines], below: &Segments, above: &Segments) {
@@ -846,8 +857,9 @@ impl Lines {
 
     /// The closed rings, with vertices that are less than `tolerance`
     /// radians from the simpler ring removed. A vertex near the ring of the
-    /// next limit has a smaller tolerance, so the two rings do not cross.
-    fn rings(self, tolerance: f64) -> Vec<Vec<V3>> {
+    /// next limit has a smaller tolerance, `least` or more, so the two rings
+    /// do not cross. See `APART_TO`.
+    fn rings(self, tolerance: f64, least: f64) -> Vec<Vec<V3>> {
         let mut seen = vec![false; self.points.len()];
         let mut out = Vec::new();
         for start in 0..self.points.len() {
@@ -859,7 +871,7 @@ impl Lines {
             while !seen[at] {
                 seen[at] = true;
                 ring.push(self.points[at]);
-                room.push(tolerance.min(f64::from(self.room[at])));
+                room.push(f64::from(self.room[at]).clamp(least, tolerance));
                 at = self.next[at] as usize;
                 if at == u32::MAX as usize {
                     break;

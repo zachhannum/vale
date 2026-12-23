@@ -83,7 +83,9 @@ The two edges blend by the shape of the ground around the place:
 - Rough ground with heights on both sides of the stop that differ much also keeps it, so natural contours keep their detail.
 - Where a texel is smaller than one point, the edge is the edge of the spline. The change is full from 2 points.
 
-The change moves the field near the stop, not only the color. Thus the fills, the lines, the hillshade, and the snap target of a stop have the same edge, on the globe, in the flat view, in a map frame, and in an export. Polygonize uses the same edge at full detail. The Gradient display has this edge only at sea level, and the Grey display has none. Where some stops cross at one cliff, their edges go a small distance apart, in the order of the stops. The stored heights do not change.
+The change moves the field near the stop, not only the color. Thus the fills, the lines, the hillshade, and the snap target of a stop have the same edge, on the globe, in the flat view, in a map frame, and in an export. The Gradient display has this edge only at sea level, and the Grey display has none. The stored heights do not change.
+
+Where some stops cross at one cliff, their edges go a small distance apart, in the order of the stops. Polygonize uses the same edges at full detail. At the smallest value of Simplify, it also keeps near outlines apart, so the polygons have no gap and no overlap. A larger value gives fewer points, and near outlines can cross.
 
 ### Color stops page
 
