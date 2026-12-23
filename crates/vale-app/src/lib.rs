@@ -4,6 +4,7 @@ pub mod app;
 pub mod areas;
 pub mod atlas;
 pub mod atlas_export;
+pub mod build_info;
 pub mod classify;
 pub mod cli;
 pub mod clipboard;
@@ -26,6 +27,8 @@ pub mod headless;
 pub mod image_layer;
 pub mod keyboard;
 pub mod labels;
+#[cfg(target_os = "ios")]
+pub mod share_sheet;
 #[cfg(target_os = "ios")]
 pub use vale_shell::lifecycle;
 pub mod lod;

@@ -152,6 +152,9 @@ pub struct Args {
     /// Layers tab of the frame.
     #[arg(long)]
     pub stops_page: bool,
+    /// Open the About card.
+    #[arg(long)]
+    pub about: bool,
     /// Open the editor of a new ramp. With --layout pad and --panel layers,
     /// it opens on the page of the color ramps of the selected raster layer,
     /// and the project needs a raster layer.
@@ -819,6 +822,7 @@ pub fn apply_import(args: &Args, state: &mut AppState, wait: bool) -> anyhow::Re
             state.pad.page = Some(crate::ui::pad::Page::Stops);
         }
     }
+    state.about = args.about;
     if args.ramp_editor {
         let id = state.selected_raster();
         if args.layout == Layout::Pad && id.is_none() {

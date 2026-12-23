@@ -58,6 +58,8 @@ struct ValeApp {
     #[cfg(target_os = "ios")]
     font_picker: Option<crate::font_picker::FontPicker>,
     #[cfg(target_os = "ios")]
+    share_sheet: Option<crate::share_sheet::ShareSheet>,
+    #[cfg(target_os = "ios")]
     _lifecycle: Option<crate::lifecycle::Observer>,
     #[cfg(target_os = "ios")]
     _keyboard: Option<crate::keyboard::uikit::Observer>,
@@ -215,6 +217,14 @@ impl eframe::App for ValeApp {
                         && picker.pick()
                     {
                         self.font_for = Some(id);
+                    }
+                }
+                #[cfg(target_os = "ios")]
+                Action::ShareLog(from) => {
+                    let files = crate::log_file::files_to_share();
+                    crate::log_file::write("share log");
+                    if let Some(sheet) = &self.share_sheet {
+                        sheet.share(&files, from);
                     }
                 }
                 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -471,6 +481,8 @@ pub fn run_window(
         #[cfg(target_os = "ios")]
         font_picker: None,
         #[cfg(target_os = "ios")]
+        share_sheet: None,
+        #[cfg(target_os = "ios")]
         _lifecycle: None,
         #[cfg(target_os = "ios")]
         _keyboard: None,
@@ -547,6 +559,9 @@ pub fn run_window(
                         let wake = move || ctx.request_repaint();
                         crate::font_picker::FontPicker::new(controller, fonts, wake)
                     });
+                    app.share_sheet = handle
+                        .ui_view_controller
+                        .and_then(crate::share_sheet::ShareSheet::new);
                 }
                 let shared = app.state.clone();
                 // A frame can hold the state. The frame then saves.

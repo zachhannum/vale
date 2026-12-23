@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use vale_store::PageId;
 
+use crate::build_info::{self, BuildInfo};
 use crate::ui::{AppState, Screen, Workspace};
 
 pub const FILE_NAME: &str = "vale-log.txt";
@@ -254,22 +255,13 @@ fn utc_time(time: SystemTime) -> String {
     )
 }
 
-/// The version of the app. On iOS, it is the version and the build number of
-/// the bundle, for example `0.1.456 (640.1)`.
-fn version() -> String {
-    #[cfg(target_os = "ios")]
-    if let Some(version) = ios::version() {
-        return version;
-    }
-    env!("CARGO_PKG_VERSION").to_string()
-}
-
-/// The first line of each run, for example `start, version 0.1.456 (640.1),
-/// memory limit 3375 MB`.
-fn start_line(version: &str, limit: Option<u64>) -> String {
+/// The first line of each run, for example `start, Vale 0.1.456, build 2045,
+/// commit abc1234, iPadOS 18.2, iPad14,1, memory limit 3375 MB`.
+pub fn start_line(info: &BuildInfo, platform: &str, device: &str, limit: Option<u64>) -> String {
+    let line = format!("start, {}, {platform}, {device}", info.line());
     match limit {
-        Some(bytes) => format!("start, version {version}, memory limit {} MB", bytes >> 20),
-        None => format!("start, version {version}"),
+        Some(bytes) => format!("{line}, memory limit {} MB", bytes >> 20),
+        None => line,
     }
 }
 
@@ -307,6 +299,43 @@ pub fn thermal_state() -> Option<&'static str> {
 }
 
 static LOG: OnceLock<LogFile> = OnceLock::new();
+
+/// The path of the log file of the app, if the app has one.
+pub fn path() -> Option<PathBuf> {
+    let log = LOG.get()?;
+    let inner = log.inner.lock().unwrap_or_else(|e| e.into_inner());
+    Some(inner.path.clone())
+}
+
+/// The log file and the newest finished trace in its folder, for a bug
+/// report.
+pub fn files_to_share() -> Vec<PathBuf> {
+    let Some(path) = path() else {
+        return Vec::new();
+    };
+    let trace = path.parent().and_then(crate::trace::latest);
+    std::iter::once(path).chain(trace).collect()
+}
+
+/// Shows the log file in the file manager of the system.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub fn show() -> io::Result<()> {
+    let path = path().ok_or_else(|| io::Error::other("the app has no log file"))?;
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = std::process::Command::new("open");
+        command.arg("-R").arg(&path);
+        command
+    } else if cfg!(target_os = "windows") {
+        let mut command = std::process::Command::new("explorer");
+        command.arg(format!("/select,{}", path.display()));
+        command
+    } else {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(path.parent().unwrap_or(&path));
+        command
+    };
+    command.spawn().map(|_| ())
+}
 
 /// Writes one line to the log file of the app, if the app has one.
 pub fn write(text: &str) {
@@ -513,7 +542,12 @@ extern "C" fn on_exit() {
 /// process. Call it one time, at the start.
 pub fn install(path: &Path) -> io::Result<()> {
     let log = LogFile::open(path)?;
-    log.write(&start_line(&version(), memory_limit()));
+    log.write(&start_line(
+        BuildInfo::current(),
+        &build_info::platform(),
+        &build_info::device(),
+        memory_limit(),
+    ));
     if LOG.set(log).is_err() {
         return Err(io::Error::other("the log file is already set"));
     }
@@ -597,24 +631,11 @@ mod ios {
 
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
-    use objc2_foundation::{NSBundle, NSString, ns_string};
+    use objc2_foundation::ns_string;
 
     use objc2_foundation::NSProcessInfo;
 
     use super::{caches, memory, thermal_name, write};
-
-    pub fn version() -> Option<String> {
-        let bundle = NSBundle::mainBundle();
-        let key = |key: &NSString| {
-            let value = bundle.objectForInfoDictionaryKey(key)?;
-            Some(value.downcast::<NSString>().ok()?.to_string())
-        };
-        let version = key(ns_string!("CFBundleShortVersionString"))?;
-        Some(match key(ns_string!("CFBundleVersion")) {
-            Some(build) => format!("{version} ({build})"),
-            None => version,
-        })
-    }
 
     const STEP: u64 = 16 << 20;
 
@@ -766,10 +787,18 @@ mod tests {
     }
 
     #[test]
-    fn the_start_line_has_the_memory_limit() {
-        let line = start_line("0.1.0 (1.1)", Some(3375 << 20));
-        assert_eq!(line, "start, version 0.1.0 (1.1), memory limit 3375 MB");
-        assert_eq!(start_line("0.1.0", None), "start, version 0.1.0");
+    fn the_start_line_has_the_build_the_platform_and_the_device() {
+        let info = BuildInfo::new("0.1.456".into(), Some("2045"), Some("abc1234"));
+        let line = start_line(&info, "iPadOS 18.2", "iPad14,1", Some(3375 << 20));
+        assert_eq!(
+            line,
+            "start, Vale 0.1.456, build 2045, commit abc1234, iPadOS 18.2, iPad14,1, memory limit 3375 MB"
+        );
+        let line = start_line(&info, "Linux 6.8.0", "x86_64", None);
+        assert_eq!(
+            line,
+            "start, Vale 0.1.456, build 2045, commit abc1234, Linux 6.8.0, x86_64"
+        );
     }
 
     #[test]

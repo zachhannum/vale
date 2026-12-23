@@ -7,6 +7,7 @@ use vale_terrain::Mode;
 
 use super::{Platform, Theme, docks};
 use crate::globe::Tool as GlobeTool;
+use crate::ui::about;
 use crate::ui::atlas::{self, AtlasTool, ItemKind};
 use crate::ui::world_form::{self, WorldForm};
 use crate::ui::{Action, AppState, Screen, Workspace, export_form, pad, panels, settings_page};
@@ -279,6 +280,8 @@ pub enum Command {
     ResetPanels,
     /// Opens the Settings page.
     Settings,
+    /// Opens the About card.
+    About,
 }
 
 /// An entry of a menu.
@@ -298,15 +301,18 @@ pub enum Menu {
     View,
     Tools,
     Panels,
+    /// The About card. On macOS, the app menu has it.
+    Help,
 }
 
 impl Menu {
-    pub const ALL: [Menu; 5] = [
+    pub const ALL: [Menu; 6] = [
         Menu::World,
         Menu::Edit,
         Menu::View,
         Menu::Tools,
         Menu::Panels,
+        Menu::Help,
     ];
 
     pub fn name(self) -> &'static str {
@@ -316,6 +322,7 @@ impl Menu {
             Menu::View => "View",
             Menu::Tools => "Tools",
             Menu::Panels => "Panels",
+            Menu::Help => "Help",
         }
     }
 
@@ -376,6 +383,7 @@ impl Menu {
                 items.push(c(C::ResetPanels));
                 items
             }
+            Menu::Help => vec![c(C::About)],
         }
     }
 }
@@ -440,6 +448,7 @@ impl Command {
             Command::Panel(panel) => panel.name(),
             Command::ResetPanels => "Reset panels",
             Command::Settings => settings_page::SETTINGS,
+            Command::About => about::TITLE,
         }
     }
 
@@ -476,7 +485,9 @@ impl Command {
             Command::Tool(tool) => Shortcut::plain(Key::from_name(tool_key(tool)?)?),
             Command::BrushPanel => Shortcut::plain(Key::B),
             Command::Settings => s(Key::Comma),
-            Command::Toolbox | Command::Panel(_) | Command::ResetPanels => return None,
+            Command::Toolbox | Command::Panel(_) | Command::ResetPanels | Command::About => {
+                return None;
+            }
         })
     }
 
@@ -584,6 +595,7 @@ impl Command {
             Command::Panel(p) => docks::toggle(state, p),
             Command::ResetPanels => docks::reset(state),
             Command::Settings => state.settings_page = Some(Default::default()),
+            Command::About => state.about = true,
         }
         true
     }

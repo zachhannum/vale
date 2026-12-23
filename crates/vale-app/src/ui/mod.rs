@@ -76,6 +76,7 @@ pub mod ramp_editor;
 pub mod raster_export_form;
 pub mod raster_form;
 pub use raster_export_form::RasterExportSpec;
+pub mod about;
 pub mod region;
 pub mod select;
 pub mod settings_page;
@@ -152,6 +153,11 @@ pub enum Action {
     /// Adds this SVG file to the symbols of the project, and saves.
     /// `symbol_note` shows the result.
     AddSymbol(PathBuf),
+    /// Opens the share sheet of the system with the log and the newest
+    /// trace. The sheet points at the rect on the iPad.
+    ShareLog(egui::Rect),
+    /// Shows the log file in the file manager of the system.
+    ShowLog,
     /// Asks for the font of these labels: the font picker of the system on
     /// iOS, and the font dialog on other systems.
     PickFont(FontTarget),
@@ -829,6 +835,8 @@ pub struct AppState {
     pub restart: bool,
     /// The GPU of the window.
     pub gpu: crate::gpu_info::GpuInfo,
+    /// True: the About card is open.
+    pub about: bool,
     /// The new feature whose values the inspector takes before its undo
     /// step ends.
     pub new_feature: Option<new_feature::NewFeature>,
@@ -1084,6 +1092,7 @@ impl AppState {
             settings_page: None,
             restart: false,
             gpu: Default::default(),
+            about: false,
             new_feature: None,
             feature_selection: Vec::new(),
             key: None,
@@ -5788,6 +5797,13 @@ impl AppState {
                 }
                 self.reload_projects();
             }
+            Action::ShowLog =>
+            {
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                if let Err(e) = crate::log_file::show() {
+                    self.status = format!("Could not show log: {e}");
+                }
+            }
             Action::OpenDialog
             | Action::ExportDialog(_)
             | Action::ImportHeightmapDialog
@@ -5797,6 +5813,7 @@ impl AppState {
             | Action::ImportRampDialog(_)
             | Action::AddSymbolDialog
             | Action::PickFont(_)
+            | Action::ShareLog(_)
             | Action::ExportRasterDialog(_)
             | Action::OpenProjectDialog => {}
         }
@@ -6056,6 +6073,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         ui.ctx().content_rect().top() + browser::PLAIN_TOP,
     );
     settings_page::window(
+        ui.ctx(),
+        state,
+        ui.ctx().content_rect().top() + browser::PLAIN_TOP,
+    );
+    about::window(
         ui.ctx(),
         state,
         ui.ctx().content_rect().top() + browser::PLAIN_TOP,

@@ -185,6 +185,9 @@ jobs:
       # loses the iCloud entitlement.
       - name: Make the archive
         working-directory: crates/${{ env.CRATE }}/ios
+        env:
+          VALE_BUILD: ${{ steps.version.outputs.build }}
+          VALE_COMMIT: ${{ env.SHA }}
         run: |
           xcodebuild -version
           xcodegen generate

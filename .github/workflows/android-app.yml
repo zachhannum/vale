@@ -79,6 +79,9 @@ jobs:
           VALE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           VALE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           VALE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VALE_VERSION: ${{ steps.version.outputs.version }}
+          VALE_BUILD: ${{ steps.version.outputs.code }}
+          VALE_COMMIT: ${{ env.SHA }}
         run: |
           ./gradlew --no-daemon assembleRelease -PvaleVersionName="${{ steps.version.outputs.version }}" -PvaleVersionCode="${{ steps.version.outputs.code }}"
           mkdir -p "$GITHUB_WORKSPACE/target/apk"

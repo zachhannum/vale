@@ -49,6 +49,7 @@ cargo run --release -p vale-app -- --project path/to/world.gpkg --export-heightm
 | `--layer-export-format <FORMAT>` | With `--layer-export-form`, the format of the form: `geotiff16`, `geotiff32`, `png16`, `png8`, or `r16` |
 | `--layer-export-values <VALUES>` | With `--layer-export-form`, the values of the form: `layer`, `data`, or `MIN,MAX` |
 | `--layer-export-bounds <W,E,S,N>` | With `--layer-export-form`, a custom region of the form, in degrees |
+| `--about` | Open the About card |
 | `--ramp-editor` | Open the editor of a new ramp. With `--layout pad`, it opens on the page of the color ramps of the active raster layer |
 | `--import-ramp <FILE>` | Add the blocks of color of this legend image to the color ramps, and give the selected raster layer one band for each block |
 | `--import-heightmap <FILE>` | Import this equirectangular PNG or TIFF heightmap into the globe |
@@ -149,9 +150,9 @@ A PR from a fork gets no secrets. CI then makes the archive with no signature an
 
 All builds have the same bundle ID, so a new build installs over the old one and keeps the app data. A TestFlight build stops after 90 days.
 
-The app writes a log to `vale-log.txt` in its Documents folder. The Files app shows the file under "On My iPad > Vale" or "On My iPhone > Vale". The log holds the warnings and the errors, the panics, the normal exit, the memory use, the changes of the thermal state, the changes between the foreground and the background, and the time of each step of the open of a world. If the app closes with no crash notice, send this file.
+The app writes a log to `vale-log.txt` in its Documents folder. The Files app shows the file under "On My iPad > Vale" or "On My iPhone > Vale". The log holds the warnings and the errors, the panics, the normal exit, the memory use, the changes of the thermal state, the changes between the foreground and the background, and the time of each step of the open of a world. If the app closes with no crash notice, send this file. To send it, tap "About Vale" in the menu of the worlds, and then tap "Share log…". The share sheet holds the log and the newest trace.
 
-On the desktop, the app window writes `vale-log.txt` in the folder of the projects. A run with no window, for example a screenshot, does not write it. The log holds the warnings and the errors, the panics, the time of each step of the open of a world, and the exit. These are the folders:
+On the desktop, the app window writes `vale-log.txt` in the folder of the projects. A run with no window, for example a screenshot, does not write it. The log holds the warnings and the errors, the panics, the time of each step of the open of a world, and the exit. "Show log" on the About card shows the file in the file manager. These are the folders:
 
 | Platform | Folder |
 |---|---|
@@ -160,6 +161,8 @@ On the desktop, the app window writes `vale-log.txt` in the folder of the projec
 | Linux | `$XDG_DATA_HOME/vale`, or `~/.local/share/vale` |
 
 On Windows, if the main thread panics, the app shows a dialog with the panic and the path of the log, and then the app stops.
+
+The first line of each run gives the version, the build number, the commit, the platform, and the device, for example `start, Vale 0.1.456, build 2045, commit abc1234, iPadOS 18.2, iPad14,1`. CI sets the build number in `VALE_BUILD` and the commit in `VALE_COMMIT` at build time. The Android build also sets the version in `VALE_VERSION`. A local build has the build number `dev`.
 
 The log holds no name of the user. The home folder shows as `~`, and the name of a user in a path shows as `<user>`. When the app opens a log, it also removes the names from the old lines.
 

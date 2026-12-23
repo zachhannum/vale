@@ -7,6 +7,7 @@ use vale_store::{CollectionId, GeometryKind, ImageId, Layer, LayerId, LayerKind,
 use vale_terrain::{Mode, TRENCH_DIP_DEG};
 
 pub use super::LayerRef;
+use super::about;
 use super::atlas::{AtlasTool, FrameTab};
 use super::block::{Block, Need};
 use super::export_form;
@@ -926,6 +927,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     }
     world_form::pad(&ctx, state, &mut controls, &rects);
     settings_page::pad(&ctx, state, &mut controls, &rects);
+    about::pad(&ctx, state, &mut controls, &rects);
     raster_form::pad(&ctx, state, &mut controls, &rects);
     crate::ui::export_form::pad(&ctx, state, &mut controls, &rects);
     crate::ui::raster_export_form::pad(&ctx, state, &mut controls, &rects);
@@ -5346,6 +5348,8 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
         true => (rows + 1.0, rule_height + 13.0),
         false => (rows, rule_height),
     };
+    // "About Vale" is last, after a divider.
+    let (rows, rule_height) = (rows + 1.0, rule_height + 13.0);
     let size = vec2(
         width,
         2.0 * widgets::menu_inset().y + shown + rule_height + rows * panel_row(),
@@ -5458,6 +5462,11 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
                 if export_form_row(ui, state, controls) {
                     open = false;
                 }
+            }
+            rule(ui);
+            if widgets::text_row(ui, controls, about::TITLE, 0.0, false, true).clicked() {
+                state.about = true;
+                open = false;
             }
         },
     );
@@ -5612,6 +5621,9 @@ pub fn back(ctx: &egui::Context, state: &mut AppState) -> bool {
         return true;
     }
     if settings_page::back(state) {
+        return true;
+    }
+    if std::mem::take(&mut state.about) {
         return true;
     }
     if state.screen == super::Screen::Browser {

@@ -78,6 +78,9 @@ jobs:
           key: build-${{ matrix.name }}
 
       - name: Build the app
+        env:
+          VALE_BUILD: ${{ github.run_number }}
+          VALE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: cargo build --release -p vale-app
 
       # The keychain is temporary, so the certificate leaves the runner with it.

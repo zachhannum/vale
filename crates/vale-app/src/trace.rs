@@ -200,9 +200,51 @@ pub fn dir() -> PathBuf {
     crate::projects::default_dir().unwrap_or_else(std::env::temp_dir)
 }
 
+/// The newest finished trace file in `dir`. The trace that still records
+/// is not finished.
+pub fn latest(dir: &Path) -> Option<PathBuf> {
+    let running = RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|run| run.path.clone());
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = path.file_name()?.to_str()?;
+            let time: u64 = name
+                .strip_prefix("vale-trace-")?
+                .strip_suffix(".json")?
+                .parse()
+                .ok()?;
+            (Some(&path) != running.as_ref()).then_some((time, path))
+        })
+        .max_by_key(|(time, _)| *time)
+        .map(|(_, path)| path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_latest_trace_is_the_newest_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(latest(dir.path()), None);
+        for name in [
+            "vale-trace-900.json",
+            "vale-trace-1000.json",
+            "vale-trace-x.json",
+            "vale-log.txt",
+        ] {
+            std::fs::write(dir.path().join(name), "[]").unwrap();
+        }
+        assert_eq!(
+            latest(dir.path()),
+            Some(dir.path().join("vale-trace-1000.json"))
+        );
+    }
 
     #[test]
     fn a_trace_writes_the_spans_of_vale() {
