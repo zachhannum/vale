@@ -48,7 +48,12 @@ pub struct FlatMesh {
     /// 6 indices for each cell, for its two triangles.
     pub indices: Vec<u32>,
     pub(crate) cells: Vec<Cell>,
+    /// The bounds of each `GROUP` cells.
+    pub(crate) groups: Vec<Group>,
 }
+
+/// The number of cells in a group. They are side by side in a row.
+pub(crate) const GROUP: usize = 16;
 
 /// The size of a cell of the mesh.
 pub(crate) struct Cell {
@@ -88,6 +93,49 @@ impl Cell {
     }
 }
 
+/// Bounds of a group of cells, to reject all its cells at one time.
+pub(crate) struct Group {
+    /// The box around the cells on the map.
+    pub low: [f32; 2],
+    pub high: [f32; 2],
+    /// The direction of the first corner of the first cell.
+    pub dir: [f32; 3],
+    /// The values of a cell that holds all the cells and starts at `dir`.
+    pub cell: Cell,
+}
+
+impl Group {
+    /// `indices` are the corners of `cells`.
+    fn of(cells: &[Cell], indices: &[u32], vertices: &[Vertex]) -> Group {
+        let dir = vertices[indices[0] as usize].dir;
+        let mut group = Group {
+            low: [f32::INFINITY; 2],
+            high: [f32::NEG_INFINITY; 2],
+            dir,
+            cell: Cell {
+                size: 0.0,
+                stretch: 0.0,
+            },
+        };
+        // The square of the longest line from `dir` to a corner.
+        let mut far: f32 = 0.0;
+        for i in indices {
+            let Vertex { point, dir: d } = vertices[*i as usize];
+            for (k, p) in point.into_iter().enumerate() {
+                group.low[k] = group.low[k].min(p);
+                group.high[k] = group.high[k].max(p);
+            }
+            far = far.max((0..3).map(|k| (d[k] - dir[k]).powi(2)).sum());
+        }
+        for cell in cells {
+            group.cell.size = group.cell.size.max(cell.size);
+            group.cell.stretch = group.cell.stretch.max(cell.stretch);
+        }
+        group.cell.size += 2.0 * (far.sqrt() / 2.0).min(1.0).asin();
+        group
+    }
+}
+
 impl FlatMesh {
     pub fn new(projection: &Projection) -> FlatMesh {
         let mesh = projection.mesh(MESH_STEP);
@@ -110,14 +158,18 @@ impl FlatMesh {
             }
         }
         let vertices: Vec<Vertex> = vertices.collect();
-        let cells = (indices.as_chunks::<6>().0.iter())
+        let cells: Vec<Cell> = (indices.as_chunks::<6>().0.iter())
             .map(|i| Cell::of([i[0], i[1], i[2], i[4]].map(|i| &vertices[i as usize])))
+            .collect();
+        let groups = (cells.chunks(GROUP).zip(indices.chunks(6 * GROUP)))
+            .map(|(cells, indices)| Group::of(cells, indices, &vertices))
             .collect();
         FlatMesh {
             spec: projection.spec(),
             vertices,
             indices,
             cells,
+            groups,
         }
     }
 }
@@ -387,6 +439,26 @@ mod tests {
                 read += 1;
             }
             assert!(read > 100, "{kind:?}: {read}");
+        }
+    }
+
+    #[test]
+    fn a_group_of_the_mesh_holds_its_cells() {
+        for kind in ProjectionKind::ALL {
+            let mesh = view(kind, -70.0, 55.0).mesh();
+            assert_eq!(mesh.groups.len(), mesh.cells.len().div_ceil(GROUP));
+            for (i, corners) in mesh.indices.as_chunks::<6>().0.iter().enumerate() {
+                let (cell, group) = (&mesh.cells[i], &mesh.groups[i / GROUP]);
+                let vertices = corners.map(|i| mesh.vertices[i as usize]);
+                for v in vertices {
+                    let held = |k| (group.low[k]..=group.high[k]).contains(&v.point[k]);
+                    assert!(held(0) && held(1), "{kind:?} {i}");
+                }
+                let [near, first] = [group.dir, vertices[0].dir].map(|d| d.map(f64::from));
+                let far = angle(near, first) + f64::from(cell.size);
+                assert!(far <= f64::from(group.cell.size) + 1e-5, "{kind:?} {i}");
+                assert!(cell.stretch <= group.cell.stretch);
+            }
         }
     }
 
