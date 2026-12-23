@@ -169,6 +169,10 @@ fn pixel_slope(d: vec3<f32>, slope: vec2<f32>, dx: vec3<f32>, dy: vec3<f32>) -> 
     return vec2<f32>(dot(g, dx), dot(g, dy));
 }
 
+// True after `shown` read one field, at the levels that `hillshade` reads.
+// `plain_field` then has the value for the hillshade.
+var<private> plain_ready: bool;
+
 // The value of the layer at a world direction, from 0 to 1, at the levels
 // of the smoothing: the land level above sea level, with a blend to the sea
 // level below it. Where a texel of such a level is smaller than a pixel, the
@@ -180,6 +184,8 @@ fn shown(d: vec3<f32>, pixel: f32) -> vec3<f32> {
     let fine = floor(log2(pixel * u.params.x / (PI * 0.5)));
     let land = max(u.detail.x, fine);
     let sea = max(u.detail.z, fine);
+    // From `fine` 0 up, the levels of the hillshade are between two levels.
+    plain_ready = fine < 0.0 && land == sea;
     return fit_value(shown_field(d, n, land, sea, u32(u.detail.y), u.flat.x, u.detail.w, true));
 }
 
@@ -419,7 +425,11 @@ fn hillshade(d: vec3<f32>, pixel: f32, value: f32) -> f32 {
     let land = max(u.detail.x, fine);
     let sea = max(u.detail.z, fine);
     let n = u32(u.params.x);
-    let h = fit_value(shown_field(d, n, land, sea, u32(u.detail.y), u.flat.x, u.detail.w, false));
+    var plain = plain_field;
+    if !plain_ready {
+        plain = shown_field(d, n, land, sea, u32(u.detail.y), u.flat.x, u.detail.w, false);
+    }
+    let h = fit_value(plain);
     // The change of the value in one radian to the east and to the north.
     let g = pixel_slope(d, h.yz, east, north) * same_side(h.x, value);
     let z = max(1.0, sqrt(pixel * u.shade.w / RELIEF_REF_M));
