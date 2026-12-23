@@ -133,6 +133,7 @@ impl Globe {
         if rects.is_empty() {
             self.map.end_stroke();
             self.stroke = None;
+            self.mountaineer.cancel();
             return;
         }
         active.reading = Some(rects.len());

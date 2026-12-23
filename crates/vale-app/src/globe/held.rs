@@ -360,6 +360,12 @@ impl Globe {
             .map(|level| self.range.meters(level))
     }
 
+    /// True while the worker of the painted areas has the ground of an area.
+    #[doc(hidden)]
+    pub fn area_begun(&self) -> bool {
+        self.mountaineer.begun()
+    }
+
     /// The mode of the held stroke. After the pen goes up, an ocean ridge, a
     /// trench, or a basin shows and follows the settings, and the heightmap
     /// waits for `apply_held`.

@@ -561,6 +561,8 @@ enum Job<B: AreaBrush> {
     /// The newest area, with the number of the request, its kind, and the
     /// value of `AreaWorker::settled` at the request.
     Build(u64, u64, Option<B::Area>, Step, u64),
+    /// The end of the area. The worker drops its state.
+    End,
 }
 
 /// A result of the worker: the number of its area, the number of its
@@ -697,6 +699,7 @@ impl<B: AreaBrush> AreaWorker<B> {
                                     .and_then(|(_, b)| b.lend());
                                 let _ = reply.send(lent);
                             }
+                            Job::End => build = None,
                             // A newer request in the batch holds the
                             // changes of this one.
                             Job::Build(_, _, _, Step::Part, _) if k + 1 < count => {}
@@ -779,8 +782,8 @@ impl<B: AreaBrush> AreaWorker<B> {
         self.arrived == self.request
     }
 
-    /// Ends the area. Its results do not arrive, and the build of the
-    /// worker stops.
+    /// Ends the area. Its results do not arrive, the build of the worker
+    /// stops, and the worker drops the heightmaps of the area.
     pub fn cancel(&mut self) {
         self.area += 1;
         self.newest.store(self.area, Ordering::Relaxed);
@@ -788,6 +791,9 @@ impl<B: AreaBrush> AreaWorker<B> {
         self.peak = None;
         self.begun = false;
         self.build = None;
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Job::End);
+        }
     }
 }
 

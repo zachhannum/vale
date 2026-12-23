@@ -64,6 +64,7 @@ impl super::area::AreaBrush for Mountains {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
 
     use vale_terrain::{Elevation, Limits, MOUNTAINS_HEIGHT_M};
@@ -145,6 +146,28 @@ mod tests {
             b.read_rect(face, all, &mut y);
             x == y
         })
+    }
+
+    #[test]
+    fn a_cancel_drops_the_state_of_the_worker() {
+        for sync in [true, false] {
+            let mut mountaineer = Mountaineer::new(sync);
+            mountaineer.begin(ground());
+            let rings = band(&stroke(0.0, 6.0), RADIUS);
+            mountaineer.request(Some(area(&rings)), Step::Last);
+            wait(&mut mountaineer);
+            let lent = mountaineer.lend().expect("the worker lends its build");
+            // The worker holds the relief and the heightmaps together.
+            let relief = Arc::downgrade(&lent.relief);
+            drop(lent);
+            assert!(relief.upgrade().is_some(), "sync {sync}");
+            mountaineer.cancel();
+            let dropped = (0..4000).any(|_| {
+                std::thread::sleep(Duration::from_millis(5));
+                relief.upgrade().is_none()
+            });
+            assert!(dropped, "sync {sync}");
+        }
     }
 
     #[test]
