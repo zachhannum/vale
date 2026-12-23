@@ -9,8 +9,8 @@ use std::f64::consts::FRAC_PI_2;
 use vale_terrain::{
     ChannelShape, CoarseHeights, ErodeBrush, ErodeGrid, ErodeStep, Erosion, FineErosion, FlowMap,
     Heightmap, HotspotLine, HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow, Rain,
-    RangeLine, RangeSpec, Stamp, TrenchLine, WINDOW_CELLS, Window, WindowHeights, erode_hotspot,
-    erode_islands, erode_margin, erode_range, erode_trench,
+    RangeLine, RangeSpec, RockMap, Stamp, TrenchLine, WINDOW_CELLS, Window, WindowHeights,
+    erode_hotspot, erode_islands, erode_margin, erode_range, erode_trench,
 };
 
 use super::math::V3;
@@ -314,7 +314,7 @@ enum Job {
 }
 
 /// The settings of one step that do not change in a stroke.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct StepSettings {
     limits: Limits,
     rain: Rain,
@@ -323,6 +323,8 @@ struct StepSettings {
     branching: (u32, f64),
     /// The deposition of a request with no lift.
     deposition: f64,
+    /// The rock layers of a request with no lift. `None`: plain rock.
+    rock: Option<RockMap>,
 }
 
 /// What a request does to the cells before its steps.
@@ -384,6 +386,8 @@ pub struct Eroder {
     branching: (u32, f64),
     /// The deposition of each later request with no lift.
     deposition: f64,
+    /// The rock layers of each later request with no lift.
+    rock: Option<RockMap>,
 }
 
 /// The number of steps that lower the cells after an uplift.
@@ -391,6 +395,7 @@ const UPLIFT_STEPS: usize = 4;
 
 /// Without a lift, lowers the cells under the brushes one time. With an
 /// uplift, raises those cells and then lowers them `UPLIFT_STEPS` times.
+/// Only a step with no lift reads the rock layers.
 /// The cells and the step keep `limits`, and the step has `rain`, `channel`,
 /// and the flow noise of `branching`. Only a step with no lift and with a
 /// rate has the deposition of `settings`. A range keeps the limits of its
@@ -434,6 +439,7 @@ fn step(
         _ => 0.0,
     };
     erosion.set_deposition(deposition);
+    erosion.set_rock(settings.rock.filter(|_| matches!(lift, Lift::None)));
     match lift {
         Lift::Raise(stamp) if stamp.strength > 0.0 => {
             erosion.uplift(brushes, &stamp);
@@ -502,6 +508,7 @@ impl Work {
             erosion.set_channel(settings.channel);
             erosion.set_branching(settings.branching.0, settings.branching.1);
             erosion.set_deposition(settings.deposition);
+            erosion.set_rock(settings.rock.clone());
             let step = erosion.fine(part);
             fine.map.erode(&step);
             if !send(step) {
@@ -569,6 +576,7 @@ impl Eroder {
             channel: ChannelShape::default(),
             branching: (0, 0.0),
             deposition: 0.0,
+            rock: None,
         }
     }
 
@@ -591,6 +599,12 @@ impl Eroder {
     /// uplift.
     pub fn set_deposition(&mut self, deposition: f64) {
         self.deposition = deposition;
+    }
+
+    /// Sets the rock layers of each later request with no lift. The other
+    /// requests have plain rock.
+    pub fn set_rock(&mut self, rock: Option<RockMap>) {
+        self.rock = rock;
     }
 
     /// Sets the channels of each later request.
@@ -705,6 +719,7 @@ impl Eroder {
             channel: self.channel,
             branching: self.branching,
             deposition: self.deposition,
+            rock: self.rock.clone(),
         }
     }
 
@@ -872,6 +887,43 @@ mod tests {
         assert!(eroder.poll().unwrap().is_empty());
         eroder.request(brush(true), 1.0, uplift(5000.0), Limits::default());
         assert!(!eroder.poll().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_step_reads_the_rock_only_with_no_lift() {
+        let map = hill();
+        // A stroke with no height bends only the rock.
+        let spec = vale_terrain::FoldsSpec {
+            radius: 0.1,
+            intensity: 0.6,
+            length: 0.7,
+            skew: 0.0,
+            height_m: 0.0,
+            seed: 3,
+            limits: Limits::default(),
+            rain: Rain::default(),
+            channel: ChannelShape::default(),
+        };
+        let coarse = CoarseHeights::new(&map);
+        let mut folds = vale_terrain::FoldsStroke::new(spec, map.snapshot(), coarse);
+        for k in 0..=40 {
+            folds.push(lonlat_to_dir(f64::from(k), 0.0));
+        }
+        folds.end();
+        while folds.step().is_some() {}
+        let rock = folds.rock();
+        assert!(!rock.is_empty());
+        let step = |rock: Option<RockMap>, lift: fn() -> Lift| {
+            let mut eroder = Eroder::new(true);
+            eroder.set_rock(rock);
+            eroder.begin(global(&map));
+            eroder.request(brush(true), 1.0, lift(), Limits::default());
+            eroder.poll().unwrap().drops().to_vec()
+        };
+        let [none, raise]: [fn() -> Lift; 2] = [|| Lift::None, || uplift(2000.0)];
+        assert!(step(Some(rock.clone()), none) != step(None, none));
+        assert!(step(Some(RockMap::default()), none) == step(None, none));
+        assert!(step(Some(rock), raise) == step(None, raise));
     }
 
     #[test]

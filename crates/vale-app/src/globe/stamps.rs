@@ -127,6 +127,10 @@ impl Globe {
         if active.island.as_ref().is_some_and(|i| !i.done) {
             return;
         }
+        // The readback of a folds stroke follows its texels.
+        if active.folds.as_ref().is_some_and(|f| !f.done) {
+            return;
+        }
         // A held stroke waits for `apply_held`.
         if active.held.is_some() {
             return;
@@ -134,7 +138,11 @@ impl Globe {
         let rects = active.touched.iter().enumerate();
         let rects: Vec<(usize, TexelRect)> = rects.filter_map(|(f, r)| Some((f, (*r)?))).collect();
         if rects.is_empty() {
-            self.map.end_stroke();
+            // A folds stroke can change only the rock.
+            if let Some(rock) = active.folds.take().and_then(|f| f.rock) {
+                self.map.set_rock(rock);
+            }
+            self.edits += u64::from(self.map.end_stroke());
             self.stroke = None;
             return;
         }

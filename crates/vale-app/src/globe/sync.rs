@@ -30,6 +30,7 @@ impl Globe {
         self.basiner.set_sync(sync);
         self.islander.set_sync(sync);
         self.mountaineer.set_sync(sync);
+        self.folder.set_sync(sync);
     }
 
     /// The pen places and the seconds of each step of the last seamounts

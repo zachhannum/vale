@@ -9,8 +9,8 @@ use vale_terrain::{FACES, Mode};
 
 use super::brush::{Sample, Stroke, set_world};
 use super::{
-    Active, Basining, BrushLine, Eroding, FRACTURE_REACH, Globe, Held, HeldSpec, Input, Islanding,
-    Mountaining, Ridging, SeaStroke, Tool, Uplifting, brush, builds_area, line_of,
+    Active, Basining, BrushLine, Eroding, FRACTURE_REACH, Folding, Globe, Held, HeldSpec, Input,
+    Islanding, Mountaining, Ridging, SeaStroke, Tool, Uplifting, brush, builds_area, line_of,
 };
 
 impl Globe {
@@ -56,6 +56,7 @@ impl Globe {
         self.margin();
         self.basin();
         self.island_chain();
+        self.folds();
         self.island_area();
         self.send_stamps(now, in_flight);
         if let Some(active) = &mut self.stroke
@@ -82,6 +83,7 @@ impl Globe {
             );
             crate::log_file::write("gpu: a command buffer failed, and the brush stops");
             self.stroke = None;
+            self.folder.cancel();
             self.map.cancel_stroke();
         }
         self.inputs.clear();
@@ -148,6 +150,9 @@ impl Globe {
                         if active.fills_holes {
                             let _span = tracing::info_span!("heightmap.fill_coast_holes").entered();
                             self.map.fill_coast_holes();
+                        }
+                        if let Some(rock) = active.folds.take().and_then(|f| f.rock) {
+                            self.map.set_rock(rock);
                         }
                         self.request_rivers();
                         let _span = tracing::info_span!("heightmap.end_stroke").entered();
@@ -370,6 +375,7 @@ impl Globe {
                         ridge: None,
                         basin,
                         island: None,
+                        folds: None,
                         mountains,
                         sea,
                         held: None,
@@ -395,6 +401,17 @@ impl Globe {
                                 let island =
                                     Islanding::new(&self.brush, km, seed, n, sample.radius);
                                 active.island = Some(island);
+                            }
+                            if self.brush.mode == Mode::Folds {
+                                let radius = sample.radius;
+                                let rain = self.world_rain;
+                                let spec = self.brush.folds_spec(radius, km, seed, rain);
+                                // The heightmap holds the ground from before
+                                // the stroke.
+                                let ground = self.map.snapshot();
+                                let coarse = self.rivers.coarse().clone();
+                                self.folder.begin(spec, ground, coarse);
+                                active.folds = Some(Folding::default());
                             }
                             if let Some(mountains) = &mut active.mountains {
                                 mountains.paint.radius = sample.radius;
@@ -467,6 +484,10 @@ impl Globe {
                             }
                             if let Some(island) = &mut active.island {
                                 island.extend(&stamps);
+                                stamps.clear();
+                            }
+                            if active.folds.is_some() {
+                                self.folder.push(&stamps);
                                 stamps.clear();
                             }
                             if let Some(mountains) = &mut active.mountains {
@@ -551,6 +572,11 @@ impl Globe {
                         }
                         if let Some(island) = &mut active.island {
                             island.extend(&stamps);
+                            stamps.clear();
+                        }
+                        if active.folds.is_some() {
+                            self.folder.push(&stamps);
+                            self.folder.end();
                             stamps.clear();
                         }
                         if let Some(mountains) = &mut active.mountains {

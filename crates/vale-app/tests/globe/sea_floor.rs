@@ -1750,6 +1750,105 @@ fn another_seed_gives_another_island_chain() {
 }
 
 #[test]
+fn the_brush_panel_has_the_folds_mode_and_its_settings() {
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(2);
+    h.get_by_label("Folds").click();
+    h.run_steps(2);
+    let brush = h.state().globe.brush;
+    assert_eq!(brush.mode, Mode::Folds);
+    let folds = [
+        brush.folds_height_m,
+        brush.folds_intensity,
+        brush.folds_length,
+    ];
+    assert_eq!((folds, brush.folds_skew), ([900.0, 0.6, 0.7], 0.0));
+    for name in [
+        "Radius",
+        "Height",
+        "Intensity",
+        "Length",
+        "Skew",
+        "Seed",
+        "Wind",
+        "Rain shadow",
+    ] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
+    for name in ["Hardness", "Flow", "Strength", "Erosion"] {
+        assert!(h.query_all_by_label(name).next().is_none(), "{name}");
+    }
+}
+
+/// A harness in the folds mode, on land.
+fn folds_harness() -> Harness<'static, AppState> {
+    let mut h = uplift_harness();
+    let globe = &mut h.state_mut().globe;
+    globe.map.fill(Elevation::default().level(300.0));
+    globe.map.set_undo_steps(false);
+    globe.map.set_undo_steps(true);
+    globe.brush.mode = Mode::Folds;
+    h.run_steps(2);
+    h
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_folds_stroke_is_one_undo_step_of_the_ground_and_the_rock() {
+    let _gpu = one_gpu_test();
+    let mut h = folds_harness();
+    let before = all_levels(&h);
+    for height in [900.0, 0.0] {
+        h.state_mut().globe.brush.folds_height_m = height;
+        let edits = h.state().globe.edits();
+        pen_line(&mut h, |_| {});
+        settle(&mut h);
+        let after = all_levels(&h);
+        let globe = &h.state().globe;
+        // With no height, only the rock changes.
+        assert_eq!(after == before, height == 0.0);
+        assert_eq!(globe.edits(), edits + 1);
+        let rock = globe.map.rock().clone();
+        assert!(!rock.is_empty());
+        assert!(h.state_mut().globe.undo());
+        h.run_steps(2);
+        assert!(all_levels(&h) == before);
+        assert!(h.state().globe.map.rock().is_empty());
+        assert!(!h.state().globe.can_undo());
+        assert!(h.state_mut().globe.redo());
+        h.run_steps(2);
+        assert!(all_levels(&h) == after);
+        assert!(h.state().globe.map.rock().same(&rock));
+        assert!(h.state_mut().globe.undo());
+        h.run_steps(2);
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn cancel_stops_a_folds_stroke_with_no_change() {
+    let _gpu = one_gpu_test();
+    let mut h = folds_harness();
+    let globe = &mut h.state_mut().globe;
+    globe.finish_show = std::time::Duration::ZERO;
+    globe.set_rivers_sync(false);
+    let edits = globe.edits();
+    let before = (all_levels(&h), canvas_image(&mut h));
+    pen_line(&mut h, |_| {});
+    let globe = &mut h.state_mut().globe;
+    assert_eq!(globe.finishing(), Some(vale_app::globe::Finish::Eroding));
+    assert!(globe.can_cancel_finish());
+    globe.cancel_finish();
+    run_until_idle(&mut h);
+    let globe = &h.state().globe;
+    assert!(!globe.can_undo() && globe.map.rock().is_empty());
+    assert_eq!(globe.edits(), edits);
+    assert!(all_levels(&h) == before.0);
+    assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
+}
+
+#[test]
 fn the_brush_panel_has_the_island_chain_mode_and_its_settings() {
     let mut h = harness();
     h.state_mut().globe.tool = Tool::Brush;
@@ -2884,6 +2983,7 @@ fn each_mode_paints_a_range_with_no_sea_or_no_land() {
         Warp,
         OceanRidge,
         Range,
+        Folds,
         Mountains,
         Island,
         Compress,
