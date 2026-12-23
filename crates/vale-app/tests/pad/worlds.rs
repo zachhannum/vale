@@ -311,10 +311,24 @@ fn a_new_world_opens_the_layers_panel_with_its_empty_state() {
 }
 
 #[test]
+fn the_about_card_shares_the_log_on_android() {
+    for size in BOARDS {
+        let mut h = pad(size);
+        h.state_mut().set_android_host();
+        h.state_mut().about = true;
+        h.run_steps(3);
+        assert!(control(&h, about::SHOW_LOG).is_none(), "{size:?}");
+        tap(&mut h, about::SHARE_LOG);
+        let share = control(&h, about::SHARE_LOG).unwrap();
+        assert_eq!(h.state().actions.last(), Some(&Action::ShareLog(share)));
+    }
+}
+
+#[test]
 fn the_world_menu_opens_the_about_card() {
     for size in BOARDS {
         let mut h = pad(size);
-        h.state_mut().share_exports = true;
+        h.state_mut().share_log = true;
         open_worlds(&mut h);
         tap(&mut h, about::TITLE);
         assert!(h.state().pad.worlds.is_none());

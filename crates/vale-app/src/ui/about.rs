@@ -122,14 +122,8 @@ fn header(ui: &mut egui::Ui, controls: &mut Controls) -> bool {
 
 /// The button of the log: the share sheet where the host shares files,
 /// and the file manager on the desktop.
-fn log_button(state: &AppState) -> Option<&'static str> {
-    if state.share_exports {
-        Some(SHARE_LOG)
-    } else if cfg!(target_os = "android") {
-        None
-    } else {
-        Some(SHOW_LOG)
-    }
+fn log_button(state: &AppState) -> &'static str {
+    if state.share_log { SHARE_LOG } else { SHOW_LOG }
 }
 
 /// The card in the middle of the window, with its top at `top`. The desktop
@@ -176,9 +170,7 @@ pub fn sheet(
     }
     let info = BuildInfo::current();
     let log = log_button(state);
-    let buttons = 1.0 + f32::from(log.is_some());
-    let height =
-        Header::new().height() + 3.0 * panel_row() + BUTTON_GAP + buttons * panel_row() + BOTTOM;
+    let height = Header::new().height() + 5.0 * panel_row() + BUTTON_GAP + BOTTOM;
     let height_id = egui::Id::new(CARD).with("height");
     let height = ctx.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(height);
     let rect = place(WIDTH, height);
@@ -202,14 +194,12 @@ pub fn sheet(
         if widgets::button_row(ui, controls, COPY_VERSION, true).clicked() {
             crate::clipboard::set(ui.ctx(), &info.line());
         }
-        if let Some(name) = log {
-            let row = widgets::button_row(ui, controls, name, true);
-            if row.clicked() {
-                state.actions.push(match name {
-                    SHARE_LOG => Action::ShareLog(row.rect),
-                    _ => Action::ShowLog,
-                });
-            }
+        let row = widgets::button_row(ui, controls, log, true);
+        if row.clicked() {
+            state.actions.push(match log {
+                SHARE_LOG => Action::ShareLog(row.rect),
+                _ => Action::ShowLog,
+            });
         }
         let bottom = (controls.iter()).fold(ui.min_rect().bottom(), |b, c| b.max(c.rect.bottom()));
         ctx.data_mut(|d| d.insert_temp(height_id, bottom - rect.top() + BOTTOM));

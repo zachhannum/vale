@@ -702,6 +702,10 @@ fn open_project(
     let started = Instant::now();
     let session = match work_dir {
         Some(dir) => Session::open_copy(path, dir, files, &mut doc)?,
+        // Another app can remove the file. An open must not make it again.
+        None if !path.exists() => {
+            return Err(StoreError::Io(std::io::ErrorKind::NotFound.into()));
+        }
         None => Session::open(path, &mut doc)?,
     };
     times.file = started.elapsed();
@@ -823,6 +827,8 @@ pub struct AppState {
     pub export_stats: crate::export_stats::ExportStats,
     /// True: a complete export goes to `share`.
     pub share_exports: bool,
+    /// True: the host has a share sheet for the log.
+    pub share_log: bool,
     /// The files of a complete export that the host gives to the Files app.
     pub share: Vec<PathBuf>,
     /// The open form of a new world or of the world of the project.
@@ -1086,6 +1092,7 @@ impl AppState {
             raster_export_form: None,
             export_stats: Default::default(),
             share_exports: false,
+            share_log: false,
             share: Vec::new(),
             world_form: None,
             settings: Default::default(),
@@ -3593,6 +3600,13 @@ impl AppState {
         Some((stem, self.files.availability(path) == Availability::Stale))
     }
 
+    /// Sets what the UI shows on Android: the system has a share sheet for the
+    /// log, and it has no file picker yet.
+    pub fn set_android_host(&mut self) {
+        self.file_buttons = false;
+        self.share_log = true;
+    }
+
     /// Reads the projects folders again.
     pub fn reload_projects(&mut self) {
         self.browser.reload(&self.projects, self.files.as_ref());
@@ -3666,6 +3680,9 @@ impl AppState {
             if self.screen == Screen::Browser {
                 self.reload_projects();
             }
+        }
+        if self.system.take_projects_changed() && self.screen == Screen::Browser {
+            self.reload_projects();
         }
         for path in self.system.take_opened() {
             self.open_external(&path);
