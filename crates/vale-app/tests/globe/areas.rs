@@ -117,9 +117,11 @@ fn mountains_stroke(h: &mut Harness<'static, AppState>, from: f64, to: f64) {
 
 /// Applies the held area and returns the levels after it.
 fn apply_mountains(h: &mut Harness<'static, AppState>) -> Vec<u16> {
+    assert!(h.state().globe.area_begun());
     h.state_mut().globe.apply_held();
     settle(h);
     assert!(h.state().globe.holding().is_none());
+    assert!(!h.state().globe.area_begun(), "the worker drops the ground");
     all_levels(h)
 }
 

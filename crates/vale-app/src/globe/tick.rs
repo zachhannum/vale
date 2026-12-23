@@ -81,6 +81,7 @@ impl Globe {
                 "the GPU failed: the open stroke is cancelled, and the brush stops"
             );
             self.stroke = None;
+            self.mountaineer.cancel();
             self.map.cancel_stroke();
         }
         self.inputs.clear();
@@ -152,6 +153,7 @@ impl Globe {
                         let _span = tracing::info_span!("heightmap.end_stroke").entered();
                         self.edits += u64::from(self.map.end_stroke());
                         self.stroke = None;
+                        self.mountaineer.cancel();
                     }
                 }
             }
