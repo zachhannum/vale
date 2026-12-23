@@ -711,6 +711,10 @@ fn open_project(
     let started = Instant::now();
     let session = match work_dir {
         Some(dir) => Session::open_copy(path, dir, files, &mut doc)?,
+        // Another app can remove the file. An open must not make it again.
+        None if !path.exists() => {
+            return Err(StoreError::Io(std::io::ErrorKind::NotFound.into()));
+        }
         None => Session::open(path, &mut doc)?,
     };
     times.file = started.elapsed();
@@ -3772,6 +3776,14 @@ impl AppState {
         Some((stem, self.files.availability(path) == Availability::Stale))
     }
 
+    /// Sets what the UI shows on Android: the system has a share sheet for the
+    /// log, and it has no file picker yet.
+    pub fn set_android_host(&mut self) {
+        self.file_buttons = false;
+        self.share_exports = true;
+        self.share_button = true;
+    }
+
     /// Reads the projects folders again.
     pub fn reload_projects(&mut self) {
         self.browser.reload(&self.projects, self.files.as_ref());
@@ -3851,6 +3863,9 @@ impl AppState {
         }
         if let Some(note) = self.system.take_file_note() {
             self.file_note = note.map(|note| (note, Instant::now()));
+        }
+        if self.system.take_projects_changed() && self.screen == Screen::Browser {
+            self.reload_projects();
         }
         for path in self.system.take_opened() {
             self.open_external(&path);

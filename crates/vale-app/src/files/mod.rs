@@ -118,6 +118,7 @@ struct Events {
     cloud: Option<Option<PathBuf>>,
     low_memory: bool,
     file_note: Option<Option<FileNote>>,
+    projects_changed: bool,
     wake: Option<Box<dyn Fn() + Send>>,
 }
 
@@ -149,6 +150,18 @@ impl SystemEvents {
     /// Drive for the app.
     pub fn set_cloud(&self, dir: Option<PathBuf>) {
         self.change(|events| events.cloud = Some(dir));
+    }
+
+    /// Another app changed the files of the projects folder.
+    pub fn change_projects(&self) {
+        self.change(|events| events.projects_changed = true);
+    }
+
+    pub fn take_projects_changed(&self) -> bool {
+        let mut events = self.0.lock();
+        events
+            .as_mut()
+            .is_ok_and(|events| std::mem::take(&mut events.projects_changed))
     }
 
     pub fn take_opened(&self) -> Vec<PathBuf> {
