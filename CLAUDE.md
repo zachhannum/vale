@@ -126,6 +126,7 @@ The project file is in format 1. `FORMAT_VERSION` and the migration steps are in
 
 - Before you start a task, pull the latest `main` (`git fetch origin main`), and start the branch from it. Before you push, rebase the branch on `origin/main`.
 - Use one branch for each issue: `feat/<issue>-slug`, `fix/<issue>-slug`, or `chore/<issue>-slug`.
+- If a PR fixes a bug, start its title with "Fixes" and name the bug that the user sees, for example "Fixes the worlds menu going off the screen on short screens".
 - Write `Closes #N` in the PR description. Before you ask for review, make sure that each item of the "done when" list is true.
 - Do not wrap PR and issue bodies. Write one line for each paragraph and each list item, with blank lines between them. GitHub shows a single newline as a line break.
 - Before you push, run these commands for each crate that the change touches, and make sure that all three succeed. Replace `<crate>` with the name of the crate. A crate that the change touches has a changed file. Do not run these commands for a crate that only uses a changed crate, for example `vale-app` after a change to `vale-shell`. CI tests that crate.

@@ -99,7 +99,7 @@ fn the_menu_of_the_worlds_opens_another_world() {
             screen.shrink(16.0).contains_rect(menu),
             "{size:?}: {menu:?}"
         );
-        let rows = ["Earth (sample)", "Pebble", NEW_WORLD, WORLD_PROPERTIES];
+        let rows = ["Pebble", "Earth (sample)", NEW_WORLD, WORLD_PROPERTIES];
         let tops = rows.map(|name| {
             let row = control(&h, name).unwrap_or_else(|| panic!("{size:?}: no {name}"));
             assert!(menu.contains_rect(row) && row.height() >= 44.0, "{name}");
@@ -127,6 +127,64 @@ fn the_menu_of_the_worlds_opens_another_world() {
         touch(&mut h, egui::TouchPhase::End, off, None);
         h.run_steps(2);
         assert!(h.state().pad.worlds.is_none(), "{size:?}");
+    }
+}
+
+#[test]
+fn the_menu_of_the_worlds_fits_on_each_screen_of_the_duo() {
+    let inner = DUO_INNER.map(|(pose, size, safe)| (pose, size, safe, None));
+    let outer = DUO_OUTER.map(|(pose, size, safe, camera)| (pose, size, safe, Some(camera)));
+    for (pose, size, safe, camera) in inner.into_iter().chain(outer) {
+        for worlds in [1, 5, 12] {
+            let what = format!("{pose} {size:?}, {worlds} worlds");
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = match camera {
+                Some(camera) => duo_outer(size, safe, camera, false),
+                None => duo_inner(size, safe, false),
+            };
+            let state = h.state_mut();
+            state.projects = Locations::single(dir.path());
+            for i in 0..worlds {
+                state.run_action(Action::NewWorld(World {
+                    name: format!("World {i}"),
+                    ..World::default()
+                }));
+            }
+            h.run_steps(2);
+            open_worlds(&mut h);
+            h.run_steps(5);
+            screenshot::save(&mut h, &format!("worlds-{pose}-{}-{worlds}", size.0));
+            let menu = h.state().pad.worlds_rect.unwrap();
+            let rects = h.state().pad.rects.unwrap();
+            assert!(
+                menu.bottom() <= rects.panel_bottom + 0.5,
+                "{what}: {menu:?}"
+            );
+            assert!(rects.screen.contains_rect(menu), "{what}: {menu:?}");
+
+            // The open world is the first row, and each row of a world is
+            // whole at the start.
+            let row = |name: String| control(&h, &name);
+            let first = row(format!("World {}", worlds - 1)).expect(&what);
+            let shown = (0..worlds).filter_map(|i| row(format!("World {i}")));
+            let shown: Vec<Rect> = shown.collect();
+            assert!((worlds.min(2)..=8).contains(&shown.len()), "{what}");
+            for rect in &shown {
+                assert!(menu.contains_rect(*rect), "{what}: {rect:?}");
+                assert!(first.top() <= rect.top(), "{what}");
+            }
+
+            // A drag on the commands brings the last row into the menu.
+            for _ in 0..4 {
+                let low = menu.center_bottom() - vec2(0.0, 30.0);
+                drag(&mut h, low, low - vec2(0.0, 90.0), None);
+                h.run_steps(5);
+            }
+            let last = control(&h, about::TITLE).unwrap_or_else(|| panic!("{what}: no last row"));
+            assert!(menu.contains_rect(last), "{what}: {last:?} {menu:?}");
+            tap(&mut h, about::TITLE);
+            assert!(h.state().about, "{what}");
+        }
     }
 }
 
