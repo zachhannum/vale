@@ -9,13 +9,13 @@ use vale_globe::gpu::{Changes, LayerKey, MapKey, MapKind, Uploads};
 use vale_globe::math::V3;
 use vale_globe::view::GlobeView;
 use vale_globe::{detail, gpu};
-use vale_store::{ImageId, LayerId, RasterId, Smoothing};
+use vale_store::{ImageId, LayerId, RasterDisplay, RasterId, Smoothing};
 use vale_terrain::{Bands, Elevation, FACES, Heightmap, reduced_cap, reduced_face_size};
 
 use super::draw::{PictureLayer, RasterMask, StackItem};
 use super::layer::{DisplayCopy, Layer, LayerRivers, copy_pyramid, reduce_map};
 use super::rivers::Rivers;
-use super::stops::{Lod, sea_of};
+use super::stops::{Lod, edge_stops, sea_of};
 use super::{
     DISPLAY_CAP, DISPLAY_CAP_MIN, Globe, LoadBlock, NO_MAP, WorldView, start_level, vtiles,
 };
@@ -1016,6 +1016,19 @@ impl Globe {
         found.unwrap_or_default()
     }
 
+    /// The display of a raster layer in the list of layers. A layer that is
+    /// not in the list has the display of the preview.
+    fn display_of(&self, id: RasterId) -> RasterDisplay {
+        let stack = self.stack.as_deref().unwrap_or_default();
+        let found = stack.iter().find_map(|item| match *item {
+            StackItem::Raster {
+                id: of, display, ..
+            } if of == id => Some(display),
+            _ => None,
+        });
+        found.unwrap_or(self.preview.display)
+    }
+
     /// The levels of the smooth field for a source of `face_size` texels
     /// with `bands` at the zoom of the view.
     pub(super) fn lod_of(&self, smoothing: Smoothing, bands: &Bands, face_size: u32) -> Lod {
@@ -1075,7 +1088,9 @@ impl Globe {
             fields.push((key, pyramid.clone()));
             pyramid
         });
-        let shown = pyramid.shown_slope(dir, lod.land, lod.sea_lod, lod.sea, lod.depth);
+        let stops = edge_stops(&map.bands, self.display_of(id));
+        let (lods, sea) = ([lod.land, lod.sea_lod], [lod.sea, lod.depth]);
+        let shown = pyramid.shown_slope(dir, lods, sea, lod.edges(&stops));
         Some(shown[0])
     }
 

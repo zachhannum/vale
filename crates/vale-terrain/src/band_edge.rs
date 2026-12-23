@@ -3,16 +3,21 @@
 //! The spline of the heights gives a smooth edge on an even slope. At flat
 //! ground near a stop and at a cliff, its edge follows the outline of the
 //! texels. There, the edge of a stop is the line where the edge value is 0.
+//! On uneven ground with no such part, the spline keeps the detail of the
+//! heights, so its edge stays.
 //!
-//! The edge value of a texel for a stop is from -1 to 1, and it is positive
-//! above the stop. It is a blend of two values by `Texel::rough`:
+//! The edge value of a place for a stop is from -1 to 1, and it is positive
+//! above the stop. It is a blend of three values:
 //!
 //! - On an even slope, it is the distance to the stop from the height and
 //!   the slope.
-//! - On other ground, it is the mean side of the texels around it. A texel of
-//!   an island or a channel that is a few texels wide keeps its own side.
-//!
-//! Between the texel centers, the edge value is bilinear.
+//! - On other ground, it is the mean side of the 8 by 8 texels around the
+//!   place.
+//! - At an island or a channel up to 3 texels wide, it is the mean side of
+//!   the 4 by 4 texels around the place, with more weight for the island or
+//!   the channel.
+
+use crate::smooth::{spline_slopes, spline_weights};
 
 /// The stops whose edges the display draws, for `Pyramid::shown_slope`.
 #[derive(Clone, Copy, Debug)]
@@ -38,72 +43,40 @@ impl BandEdges<'_> {
     }
 }
 
-/// The weights of the texels around a texel, from the middle out.
-const KERNEL: [f64; 4] = [0.18968, 0.1751, 0.13773, 0.09233];
 /// The change of the edge value across one texel at a straight edge.
-const PER_TEXEL: f64 = 0.38;
+const PER_TEXEL: f64 = 0.375;
 /// A height this near below a stop is at the stop. It is a hundredth of a
 /// level, so that 32-bit numbers find the same side.
 const TIE: f64 = 0.01 / 65535.0;
-/// The least edge value of a texel with 8 neighbors on its side.
-const INSIDE: f64 = 0.3;
-/// The least edge values of a texel of a feature 1, 2, and 3 texels wide.
-const THIN: [f64; 3] = [1.0, 0.6, 0.4];
-/// The part of the least edge values that a texel above the stop has, so that
-/// a channel wins where it crosses land as thin as the channel.
-const LAND: f64 = 0.9;
-/// The largest gap between the edge values of two stops at one cliff, and
-/// the largest sum of the gaps.
-const GAP: (f64, f64) = (0.1, 0.25);
-/// The part of the variance of 3 by 3 heights that a plane does not explain,
-/// where the change starts and where it is full.
+/// The part of the variance of the 4 by 4 heights that a plane does not
+/// explain, where the change starts and where it is full.
 const ROUGH: (f64, f64) = (0.02, 0.1);
+/// The part of the variance of the 8 by 8 heights that the heights on one
+/// side of the stop have, on the side with the smaller part. At flat ground
+/// near the stop and at a cliff, it is small. The change is full at the first
+/// number, and it ends at the second.
+const SPREAD: (f64, f64) = (0.12, 0.25);
+/// The weight of the whole variance in the variance of one side. With it, a
+/// side of a few texels does not count as flat.
+const PRIOR: f64 = 0.02;
+/// The part of the mean side of the 4 by 4 texels, to the power of 3, in the
+/// edge value of wide ground. It keeps the corners of an island.
+const CORNERS: f64 = 0.5;
+/// The weight that a texel of a feature 1 or 2 texels wide has more than
+/// other texels, and the weight of a channel that goes on across the corner
+/// of a texel.
+const THIN: [f64; 3] = [1.0, 0.2, 1.3];
+/// The part of thin texels around a place where the edge value of a thin
+/// feature is full.
+const FULL_THIN: f64 = 0.4;
 /// The largest edge value of the zone at a stop where the height is linear.
 const ZONE: f64 = 0.05;
 /// The largest change of the height in that zone.
 const RISE: f64 = 1e-3;
 
-/// The heights around a texel, row by row.
-pub(crate) type Window = [[f64; 7]; 7];
-
-/// The shape of the ground at a texel.
-struct Texel {
-    /// 0 on an even slope, and 1 at flat ground and at a cliff.
-    rough: f64,
-    /// The spline of the heights at the texel center.
-    height: f64,
-    /// The change of the height across one texel.
-    slope: f64,
-}
-
-impl Texel {
-    fn of(w: &Window) -> Texel {
-        let base = w[3][3];
-        let (mut height, mut sum, mut squares) = (0.0, 0.0, 0.0);
-        let (mut sx, mut sy) = (0.0, 0.0);
-        for j in 0..3 {
-            for i in 0..3 {
-                let v = w[2 + j][2 + i] - base;
-                let weight = |k: usize| if k == 1 { 4.0 / 6.0 } else { 1.0 / 6.0 };
-                height += weight(i) * weight(j) * v;
-                sum += v;
-                squares += v * v;
-                sx += (i as f64 - 1.0) * v / 6.0;
-                sy += (j as f64 - 1.0) * v / 6.0;
-            }
-        }
-        let total = squares - sum * sum / 9.0;
-        let plane = 6.0 * (sx * sx + sy * sy);
-        // The heights of flat ground differ by less than half a level.
-        let flat = total < (0.5 / 65535.0f64).powi(2);
-        let rest = if flat { 1.0 } else { 1.0 - plane / total };
-        Texel {
-            rough: smoothstep(ROUGH.0, ROUGH.1, rest),
-            height: base + height,
-            slope: sx.hypot(sy),
-        }
-    }
-}
+/// The heights around a place, row by row. The place is between the texels 3
+/// and 4 of both axes.
+pub(crate) type Window = [[f64; 8]; 8];
 
 fn up(v: f64, stop: f64) -> bool {
     v >= stop - TIE
@@ -121,103 +94,226 @@ pub(crate) fn between(values: impl IntoIterator<Item = f64>, stops: &[f64]) -> (
     (above(low), above(high).max(above(low)))
 }
 
-/// The edge value of the middle texel for one stop from the sides of the
-/// texels around it.
-fn side_value(w: &Window, stop: f64) -> f64 {
-    let own = up(w[3][3], stop);
-    let mut mean = 0.0;
-    for (j, row) in w.iter().enumerate() {
-        for (i, &v) in row.iter().enumerate() {
-            let weight = KERNEL[i.abs_diff(3)] * KERNEL[j.abs_diff(3)];
-            mean += if up(v, stop) == own { weight } else { -weight };
-        }
-    }
-    let other = |x: i32, y: i32| up(w[(3 + y) as usize][(3 + x) as usize], stop) != own;
-    let around = [
-        (1, 0),
-        (0, 1),
-        (1, 1),
-        (1, -1),
-        (-1, 0),
-        (0, -1),
-        (-1, -1),
-        (-1, 1),
-    ];
-    let inside = around.iter().all(|&(x, y)| !other(x, y));
-    let mut least = if inside { INSIDE } else { -1.0 };
-    // Along a line, a straight edge has the other side on one end only.
-    for &(x, y) in &around[..4] {
-        let [a1, a2] = [other(x, y), other(2 * x, 2 * y)];
-        let [b1, b2] = [other(-x, -y), other(-2 * x, -2 * y)];
-        let thin = if a1 && b1 {
-            THIN[0]
-        } else if (a1 && b2) || (a2 && b1) {
-            THIN[1]
-        } else if a2 && b2 {
-            THIN[2]
+/// `between` for the 4 by 4 heights around a place.
+pub(crate) fn between_near(w: &Window, stops: &[f64]) -> (usize, usize) {
+    between(
+        w[2..6].iter().flat_map(|row| row[2..6].iter().copied()),
+        stops,
+    )
+}
+
+/// The weights of 8 texels in a row at `t`, and their derivatives by `t`.
+/// The weight is a parabola that is 0 at a distance of 4 texels.
+fn wide_weights(t: f64) -> [[f64; 8]; 2] {
+    let from = |j: usize| j as f64 - 3.0 - t;
+    let raw: [f64; 8] = std::array::from_fn(|j| (1.0 - from(j) * from(j) / 16.0).max(0.0));
+    let sum: f64 = raw.iter().sum();
+    let slope = |j: usize| {
+        if raw[j] > 0.0 {
+            from(j) / 8.0 / sum
         } else {
-            -1.0
-        };
-        least = least.max(thin);
-    }
-    // A channel that goes on across a corner of a texel stays connected.
-    let corner = |x: i32, y: i32| !other(x, y) && other(x, 0) && other(0, y);
-    if !own
-        && [(1, 1), (1, -1), (-1, 1), (-1, -1)]
-            .iter()
-            .any(|&(x, y)| corner(x, y))
-    {
-        least = THIN[0];
-    }
-    if own {
-        mean.max(LAND * least)
-    } else {
-        -mean.max(least)
+            0.0
+        }
+    };
+    [raw.map(|w| w / sum), std::array::from_fn(slope)]
+}
+
+/// The sides of the texels for one stop, one bit for each texel of a row, 1
+/// above the stop, and the texels of thin features.
+struct Sides {
+    up: [u32; 8],
+    /// The texels of the rows 2 to 5 of a feature 1, 2, and 3 texels wide,
+    /// and of a channel that goes on across a corner.
+    thin: [[u32; 4]; 4],
+}
+
+impl Sides {
+    fn of(w: &Window, stop: f64) -> Sides {
+        let row = |r: usize| (0..8).fold(0, |bits, c| bits | (u32::from(up(w[r][c], stop)) << c));
+        let up: [u32; 8] = std::array::from_fn(row);
+        let thin = std::array::from_fn(|k| {
+            let r = k + 2;
+            let own = up[r];
+            // The texels whose neighbor `x`, `y` is on the other side.
+            let other = |x: i32, y: i32| {
+                let row = up[(r as i32 + y) as usize];
+                own ^ if x < 0 { row << -x } else { row >> x }
+            };
+            // Along a line, a straight edge has the other side on one end
+            // only.
+            let mut thin = [0; 4];
+            for (x, y) in [(1, 0), (0, 1), (1, 1), (1, -1)] {
+                let (a1, a2) = (other(x, y), other(2 * x, 2 * y));
+                let (b1, b2) = (other(-x, -y), other(-2 * x, -2 * y));
+                thin[0] |= a1 & b1;
+                thin[1] |= (a1 & b2) | (a2 & b1);
+                thin[2] |= a2 & b2;
+            }
+            for (x, y) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
+                thin[3] |= !own & !other(x, y) & other(x, 0) & other(0, y);
+            }
+            thin
+        });
+        Sides { up, thin }
     }
 }
 
-/// The edge values of the middle texel for `stops[from..to]`, in `out`.
-/// The values go down from stop to stop. Returns `Texel::rough`.
-pub(crate) fn texel_values(
-    w: &Window,
-    stops: &[f64],
-    (from, to): (usize, usize),
-    out: &mut Vec<f64>,
-) -> f64 {
-    let texel = Texel::of(w);
-    let (first, last) = between(w.iter().flatten().copied(), stops);
-    let at = |j: usize| (j.clamp(first, last) - first) as f64;
-    // The stops of the window, with the rest of `from..to`.
-    let (lo, hi) = (first.min(from), last.max(to));
-    let mut sides: Vec<f64> = (lo..hi)
-        .map(|j| match j {
-            _ if j < first => 1.0,
-            _ if j >= last => -1.0,
-            _ => side_value(w, stops[j]),
-        })
-        .collect();
-    // A thin feature at one stop keeps its side at the stops before it.
-    let own = stops.partition_point(|&s| up(w[3][3], s)).clamp(lo, hi) - lo;
-    for j in (1..own).rev() {
-        sides[j - 1] = sides[j - 1].max(sides[j]);
+/// The weights and the shape of the ground at a place.
+pub(crate) struct Place {
+    wide: [[[f64; 8]; 2]; 2],
+    near: [[[f64; 4]; 2]; 2],
+    height: f64,
+    /// The change of the height across one texel along both axes.
+    slope: [f64; 2],
+    /// 0 on an even slope, and 1 at flat ground and at a cliff.
+    rough: f64,
+}
+
+impl Place {
+    /// The place at `t` between the texels 3 and 4 of both axes.
+    pub(crate) fn new(w: &Window, t: [f64; 2]) -> Place {
+        let near = t.map(|t| [spline_weights(t), spline_slopes(t)]);
+        // The weights of the spline have the middle at the place and a
+        // variance of 1/3, so the sums are a fit of a plane.
+        let base = w[3][3];
+        let (mut mean, mut squares, mut slope) = (0.0, 0.0, [0.0; 2]);
+        for r in 0..4 {
+            for c in 0..4 {
+                let v = w[r + 2][c + 2] - base;
+                let weight = near[0][0][c] * near[1][0][r];
+                mean += weight * v;
+                squares += weight * v * v;
+                slope[0] += 3.0 * weight * (c as f64 - 1.0 - t[0]) * v;
+                slope[1] += 3.0 * weight * (r as f64 - 1.0 - t[1]) * v;
+            }
+        }
+        let total = squares - mean * mean;
+        let plane = (slope[0] * slope[0] + slope[1] * slope[1]) / 3.0;
+        // The heights of flat ground differ by less than a level.
+        let flat = total < (0.2 / 65535.0f64).powi(2);
+        let rest = if flat { 1.0 } else { 1.0 - plane / total };
+        Place {
+            wide: t.map(wide_weights),
+            near,
+            height: base + mean,
+            slope,
+            rough: smoothstep(ROUGH.0, ROUGH.1, rest),
+        }
     }
-    for j in own + 1..sides.len() {
-        sides[j] = sides[j].min(sides[j - 1]);
+
+    /// The part of the change for one stop, from the spread of the heights on
+    /// each side of it. See `SPREAD`.
+    fn step(&self, w: &Window, stop: f64) -> f64 {
+        // The weight, the sum, and the sum of the squares of each side.
+        let mut sides = [[0.0; 3]; 2];
+        for (r, row) in w.iter().enumerate() {
+            for (c, &height) in row.iter().enumerate() {
+                let weight = self.wide[0][0][c] * self.wide[1][0][r];
+                let v = height - w[3][3];
+                let side = &mut sides[usize::from(up(height, stop))];
+                side[0] += weight;
+                side[1] += weight * v;
+                side[2] += weight * v * v;
+            }
+        }
+        let [low, high] = sides;
+        let mean = low[1] + high[1];
+        let total = (low[2] + high[2] - mean * mean).max(1e-20);
+        let spread = |[weight, sum, squares]: [f64; 3]| {
+            let own = (squares - sum * sum / weight.max(1e-6)).max(0.0);
+            (own / total + PRIOR) / (weight + PRIOR)
+        };
+        1.0 - smoothstep(SPREAD.0, SPREAD.1, spread(low).min(spread(high)))
     }
-    let count = last - first;
-    let gap = if count > 1 {
-        GAP.0.min(GAP.1 / (count - 1) as f64)
-    } else {
-        0.0
-    };
-    out.clear();
-    out.extend((from..to).map(|j| {
-        let even = PER_TEXEL * (texel.height - stops[j]) / texel.slope.max(1e-9);
-        let even = even.clamp(-1.0, 1.0);
-        let side = sides[j - lo] - gap * at(j);
-        even + (side - even) * texel.rough
-    }));
-    texel.rough
+
+    /// The edge value from the sides of the texels, and its slope.
+    fn side_value(&self, w: &Window, stop: f64) -> [f64; 3] {
+        let sides = Sides::of(w, stop);
+        let is_up = |r: usize, c: usize| sides.up[r] >> c & 1 == 1;
+        let sum = |x: usize, y: usize| {
+            let (wx, wy) = (&self.wide[0][x], &self.wide[1][y]);
+            let row = |r: usize| {
+                (0..8)
+                    .map(|c| if is_up(r, c) { wx[c] } else { -wx[c] })
+                    .sum::<f64>()
+            };
+            (0..8).map(|r| wy[r] * row(r)).sum::<f64>()
+        };
+        let wide = [sum(0, 0), sum(1, 0), sum(0, 1)];
+        let (mut near, mut more, mut thin) = ([0.0; 3], [0.0; 3], 0.0);
+        for r in 0..4 {
+            for c in 0..4 {
+                let side = if is_up(r + 2, c + 2) { 1.0 } else { -1.0 };
+                let on = |k: usize| sides.thin[r][k] >> (c + 2) & 1 == 1;
+                let extra = match () {
+                    _ if on(3) => THIN[2],
+                    _ if on(0) => THIN[0],
+                    _ if on(1) => THIN[1],
+                    _ => 0.0,
+                };
+                let ([wx, dx], [wy, dy]) = (self.near[0], self.near[1]);
+                let weights = [wx[c] * wy[r], dx[c] * wy[r], wx[c] * dy[r]];
+                for i in 0..3 {
+                    near[i] += weights[i] * side;
+                    more[i] += weights[i] * side * extra;
+                }
+                if (0..4).any(on) {
+                    thin += weights[0];
+                }
+            }
+        }
+        let part = smoothstep(0.0, FULL_THIN, thin);
+        let power = [
+            near[0] * near[0] / 3.0,
+            near[0] * near[0],
+            near[0] * near[0],
+        ];
+        let mut out = std::array::from_fn(|i| {
+            let ground = wide[i] + 3.0 * CORNERS * power[i] * near[i];
+            ground + (near[i] + more[i] - ground) * part
+        });
+        out[0] = out[0].clamp(-1.0, 1.0);
+        out
+    }
+
+    /// The edge values of `stops[from..to]` with their slopes, in `out`. The
+    /// values go down from stop to stop. The last number is the part of the
+    /// change for the stop.
+    pub(crate) fn values(
+        &self,
+        w: &Window,
+        stops: &[f64],
+        (from, to): (usize, usize),
+        out: &mut Vec<[f64; 4]>,
+    ) {
+        out.clear();
+        let scale = PER_TEXEL / self.slope[0].hypot(self.slope[1]).max(1e-9);
+        // The number of stops before, whose edges are at the same place. The
+        // edges of the stops at one cliff go a little apart.
+        let mut before = 0.0;
+        let mut last = f64::INFINITY;
+        for &stop in &stops[from..to] {
+            let even = [
+                (scale * (self.height - stop)).clamp(-1.0, 1.0),
+                scale * self.slope[0],
+                scale * self.slope[1],
+            ];
+            let rough = match self.rough > 0.0 {
+                true => self.rough * self.step(w, stop),
+                false => 0.0,
+            };
+            let side = match rough > 0.0 {
+                true => self.side_value(w, stop),
+                false => even,
+            };
+            let mut value: [f64; 3] =
+                std::array::from_fn(|i| even[i] + (side[i] - even[i]) * rough);
+            last = value[0].min(last);
+            value[0] = last - rough * 0.3 * before / (before + 2.0);
+            before += rough * (1.0 - 2.0 * side[0].abs()).max(0.0);
+            out.push([value[0], value[1], value[2], rough]);
+        }
+    }
 }
 
 /// The spline value `h` with its slope, changed so that it crosses each stop
@@ -226,36 +322,19 @@ pub(crate) fn texel_values(
 /// axes. `strength` is from 0 to 1.
 pub(crate) fn edged(
     h: [f64; 3],
-    w: &[[f64; 8]; 8],
+    w: &Window,
     t: [f64; 2],
     stops: &[f64],
     strength: f64,
 ) -> [f64; 3] {
-    let near = w[2..6].iter().flat_map(|row| row[2..6].iter().copied());
-    let (from, to) = between(near, stops);
+    let (from, to) = between_near(w, stops);
     if from == to || strength <= 0.0 {
         return h;
     }
-    // The edge value of each stop with its slope.
-    let mut values = vec![[0.0; 3]; to - from];
-    let mut rough = 0.0;
-    let mut texel = Vec::new();
-    for k in 0..4 {
-        let (i, j) = (k % 2, k / 2);
-        let window: Window = std::array::from_fn(|y| std::array::from_fn(|x| w[y + j][x + i]));
-        let part = texel_values(&window, stops, (from, to), &mut texel);
-        let (wx, wy) = ([1.0 - t[0], t[0]][i], [1.0 - t[1], t[1]][j]);
-        rough += wx * wy * part;
-        for (sum, v) in values.iter_mut().zip(&texel) {
-            sum[0] += wx * wy * v;
-            sum[1] += [-1.0, 1.0][i] * wy * v;
-            sum[2] += [-1.0, 1.0][j] * wx * v;
-        }
-    }
-    let part = smoothstep(0.0, 0.2, rough) * strength;
-    if part <= 0.0 {
-        return h;
-    }
+    let place = Place::new(w, t);
+    // The edge value of each stop with its slope, and the part of the change.
+    let mut values = Vec::new();
+    place.values(w, stops, (from, to), &mut values);
     // The zone of a stop in edge values, and the change of the height there.
     let zone = |j: usize| {
         let below = if j > 0 {
@@ -284,32 +363,31 @@ pub(crate) fn edged(
     ];
     for (side, sign) in sides.into_iter().zip([1.0, -1.0]) {
         let Some(j) = side else { continue };
-        let limit = stops[from + j] + sign * rise(j);
-        if (out[0] - limit) * sign < 0.0 {
-            out = [limit, 0.0, 0.0];
-        }
-    }
-    for (side, sign) in sides.into_iter().zip([1.0, -1.0]) {
-        let Some(j) = side else { continue };
-        let [value, gx, gy] = values[j];
+        let [value, gx, gy, step] = values[j];
+        let part = smoothstep(0.0, 0.2, step) * strength;
         let (zone, rise) = (zone(j), rise(j));
-        let d = sign * value / zone;
-        if d >= 2.0 {
-            continue;
+        let mut new = out;
+        let limit = stops[from + j] + sign * rise;
+        if (new[0] - limit) * sign < 0.0 {
+            new = [limit, 0.0, 0.0];
         }
-        let base = stops[from + j] + sign * rise * d.min(1.0);
-        let base_slope = if d < 1.0 { rise / zone } else { 0.0 };
-        let u = (d - 1.0).max(0.0);
-        let s = u * u * (3.0 - 2.0 * u);
-        let ds = 6.0 * u * (1.0 - u) * sign / zone * (out[0] - base);
-        let slope = |old: f64, g: f64| base_slope * g * (1.0 - s) + old * s + ds * g;
-        out = [
-            base + (out[0] - base) * s,
-            slope(out[1], gx),
-            slope(out[2], gy),
-        ];
+        let d = sign * value / zone;
+        if d < 2.0 {
+            let base = stops[from + j] + sign * rise * d.min(1.0);
+            let base_slope = if d < 1.0 { rise / zone } else { 0.0 };
+            let u = (d - 1.0).max(0.0);
+            let s = u * u * (3.0 - 2.0 * u);
+            let ds = 6.0 * u * (1.0 - u) * sign / zone * (new[0] - base);
+            let slope = |old: f64, g: f64| base_slope * g * (1.0 - s) + old * s + ds * g;
+            new = [
+                base + (new[0] - base) * s,
+                slope(new[1], gx),
+                slope(new[2], gy),
+            ];
+        }
+        out = std::array::from_fn(|i| out[i] + (new[i] - out[i]) * part);
     }
-    std::array::from_fn(|i| h[i] + (out[i] - h[i]) * part)
+    out
 }
 
 fn smoothstep(a: f64, b: f64, x: f64) -> f64 {

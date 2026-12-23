@@ -12,7 +12,7 @@ use vale_terrain::{ChannelWindow, TexelRect, max_level};
 use super::brush::{FRAME_PASSES, FRAME_TEXELS, plan_texels};
 use super::draw::union;
 use super::paint::{LayerDraw, light, point_scale};
-use super::stops::{Lod, coast_of, sea_of};
+use super::stops::{Lod, coast_of, edge_stops, sea_of, unfit};
 use super::{Canvas, Globe, Mountaining, NO_MAP, WorldView, level_fit, rect_texels};
 
 impl Globe {
@@ -197,6 +197,42 @@ impl Globe {
             let [r, g, b] = [c.r(), c.g(), c.b()].map(|c| f32::from(c) / 255.0);
             [r, g, b, 1.0]
         };
+        let lod = layer.map(|layer| {
+            let size = layer.key.face_size;
+            match frame {
+                // A map frame smooths by the scale of the page, so the zoom
+                // of the screen does not change it.
+                Some(frame) => {
+                    let sea = sea_of(layer.bands, layer.smoothing);
+                    Lod::of(layer.smoothing, sea, frame.points_per_radian, size)
+                }
+                None => self.lod_of(layer.smoothing, layer.bands, size),
+            }
+        });
+        let texel_points = lod.map_or(0.0, |lod| lod.texel_points);
+        let detail = match layer.zip(lod) {
+            Some((layer, lod)) => {
+                let size = layer.key.face_size;
+                let max = match layer.key.kind {
+                    // A detail map has only the levels in its tiles.
+                    MapKind::Detail { levels, .. } => max_level(size).min(levels - 1),
+                    _ => max_level(size),
+                };
+                let lod = lod.min(f64::from(max));
+                let [land, sea_lod, depth] = [lod.land, lod.sea_lod, lod.depth];
+                // The raw levels of an image under fit have no sea blend.
+                let depth = if fit.is_some() { -1.0 } else { depth as f32 };
+                [land as f32, max as f32, sea_lod as f32, depth]
+            }
+            None => [0.0, 0.0, 0.0, -1.0],
+        };
+        let stops = layer.map_or(Vec::new(), |layer| edge_stops(layer.bands, layer.display));
+        // The shader finds the edges in the stored levels.
+        let stops = match fit {
+            Some(fit) => unfit(&stops, fit),
+            None => stops,
+        };
+        let edge_stops = preview::stop_uniforms(&stops);
         Uniforms {
             rot: self.view.rot.0.map(row),
             globe: match frame {
@@ -261,31 +297,7 @@ impl Globe {
             },
             ground: color(crate::ui::pad::theme::ground()),
             back: color(canvas.background),
-            detail: match layer {
-                Some(layer) => {
-                    let size = layer.key.face_size;
-                    let lod = match frame {
-                        // A map frame smooths by the scale of the page, so
-                        // the zoom of the screen does not change it.
-                        Some(frame) => {
-                            let sea = sea_of(layer.bands, layer.smoothing);
-                            Lod::of(layer.smoothing, sea, frame.points_per_radian, size)
-                        }
-                        None => self.lod_of(layer.smoothing, layer.bands, size),
-                    };
-                    let max = match layer.key.kind {
-                        // A detail map has only the levels in its tiles.
-                        MapKind::Detail { levels, .. } => max_level(size).min(levels - 1),
-                        _ => max_level(size),
-                    };
-                    let lod = lod.min(f64::from(max));
-                    let [land, sea_lod, depth] = [lod.land, lod.sea_lod, lod.depth];
-                    // The raw levels of an image under fit have no sea blend.
-                    let depth = if fit.is_some() { -1.0 } else { depth as f32 };
-                    [land as f32, max as f32, sea_lod as f32, depth]
-                }
-                None => [0.0, 0.0, 0.0, -1.0],
-            },
+            detail,
             edges: [0.0; 4],
             turn: {
                 let (sin, cos) = frame.map_or(0.0, |frame| frame.rotation).sin_cos();
@@ -297,6 +309,8 @@ impl Globe {
             fit: fit.map_or([0.0; 4], |fit| fit[1]),
             bands,
             lines,
+            edge_info: [stops.len() as f32, texel_points as f32, 0.0, 0.0],
+            edge_stops,
         }
     }
 

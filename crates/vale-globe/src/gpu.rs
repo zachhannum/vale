@@ -24,7 +24,7 @@ use crate::compile::{Compiled, render_pipeline};
 use crate::edges::{self, EdgePipelines, Edges};
 use crate::extent::{GpuExtent, TABLE_HEIGHT, TABLE_WIDTH};
 use crate::flat::{FlatMesh, Vertex};
-use crate::preview::{BAND_SLOTS, BandUniform, LINE_SLOTS, LineUniform};
+use crate::preview::{BAND_SLOTS, BandUniform, LINE_SLOTS, LineUniform, STOP_VECTORS};
 
 /// The time between two polls of the device while GPU work is in flight.
 const POLL_STEP: Duration = Duration::from_micros(250);
@@ -80,6 +80,11 @@ pub struct Uniforms {
     pub fit: [f32; 4],
     pub bands: [BandUniform; BAND_SLOTS],
     pub lines: [LineUniform; LINE_SLOTS],
+    /// The number of the stops with an edge, and the size of a texel of
+    /// level 0 in points.
+    pub edge_info: [f32; 4],
+    /// The stored values of the stops with an edge, from 0 to 1, in order.
+    pub edge_stops: [[f32; 4]; STOP_VECTORS],
 }
 
 /// A render target that the passes of one callback draw into.
@@ -3409,8 +3414,8 @@ fn damage_rect(draw: &Draw, face: u32, texels: TexelRect, size: [u32; 2]) -> Opt
         .ceil()
         .clamp(0.0, 30.0)
         + 1.0;
-    // Each pixel reads 4 by 4 texels of its level around its place.
-    let margin = 4.0 * level.exp2();
+    // Each pixel reads up to 8 by 8 texels of its level around its place.
+    let margin = 6.0 * level.exp2();
     let (x0, y0, x1, y1) = (x0 - margin, y0 - margin, x1 + margin, y1 + margin);
     let side = (x1 - x0).max(y1 - y0);
     if side > n {

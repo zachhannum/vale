@@ -221,52 +221,82 @@ fn spline_slopes(t: f32) -> vec4<f32> {
 // The edges of the bands, as in `band_edge.rs`, with the same constants.
 // The shader that includes this file gives the stops:
 //
-// - `band_stop_count()`: the number of stops, 34 or less.
+// - `band_stop_count()`: the number of stops.
 // - `band_stop(i)`: the value of a stop, from 0 to 1, in order.
 // - `band_texel_points()`: the size of a texel of level 0 in points.
 
-const EDGE_KERNEL: vec4<f32> = vec4<f32>(0.18968, 0.1751, 0.13773, 0.09233);
-const EDGE_PER_TEXEL: f32 = 0.38;
+const EDGE_PER_TEXEL: f32 = 0.375;
 const EDGE_TIE: f32 = 0.01 / 65535.0;
-const EDGE_INSIDE: f32 = 0.3;
-const EDGE_THIN: vec3<f32> = vec3<f32>(1.0, 0.6, 0.4);
-const EDGE_LAND: f32 = 0.9;
+const EDGE_SPREAD: vec2<f32> = vec2<f32>(0.12, 0.25);
+const EDGE_PRIOR: f32 = 0.02;
+const EDGE_CORNERS: f32 = 0.5;
+const EDGE_THIN: vec3<f32> = vec3<f32>(1.0, 0.2, 1.3);
+const EDGE_FULL_THIN: f32 = 0.4;
 const EDGE_ZONE: f32 = 0.05;
 const EDGE_RISE: f32 = 1e-3;
 
-// The least edge value of the texel `x`, `y` from the shape of its feature,
-// or -1. A row has one bit for each texel, 1 above the stop.
-fn edge_least(rows: ptr<function, array<u32, 8>>, x: u32, y: u32) -> f32 {
-    // The 5 by 5 texels around the texel, 1 on the other side of the stop.
-    let own = ((*rows)[y] >> x) & 1u;
-    let flip = own * 31u;
-    let r0 = (((*rows)[y - 2u] >> (x - 2u)) & 31u) ^ flip;
-    let r1 = (((*rows)[y - 1u] >> (x - 2u)) & 31u) ^ flip;
-    let r2 = (((*rows)[y] >> (x - 2u)) & 31u) ^ flip;
-    let r3 = (((*rows)[y + 1u] >> (x - 2u)) & 31u) ^ flip;
-    let r4 = (((*rows)[y + 2u] >> (x - 2u)) & 31u) ^ flip;
-    // The texels one and two steps along the 4 directions, both ways.
-    let a1 = vec4<u32>(r2 >> 3u, r3 >> 2u, r3 >> 3u, r1 >> 3u) & vec4<u32>(1u);
-    let b1 = vec4<u32>(r2 >> 1u, r1 >> 2u, r1 >> 1u, r3 >> 1u) & vec4<u32>(1u);
-    let a2 = vec4<u32>(r2 >> 4u, r4 >> 2u, r4 >> 4u, r0 >> 4u) & vec4<u32>(1u);
-    let b2 = vec4<u32>(r2, r0 >> 2u, r0, r4) & vec4<u32>(1u);
-    // A channel that goes on across a corner of a texel stays connected.
-    let across = vec4<u32>(a1.x & a1.y, a1.x & b1.y, b1.x & a1.y, b1.x & b1.y);
-    let corner = across & (vec4<u32>(a1.z, a1.w, b1.w, b1.z) ^ vec4<u32>(1u));
-    if own == 0u && any(corner != vec4<u32>(0u)) {
-        return EDGE_THIN.x;
-    }
-    if any((a1 & b1) != vec4<u32>(0u)) {
-        return EDGE_THIN.x;
-    }
-    if any(((a1 & b2) | (a2 & b1)) != vec4<u32>(0u)) {
-        return EDGE_THIN.y;
-    }
-    if any((a2 & b2) != vec4<u32>(0u)) {
-        return EDGE_THIN.z;
-    }
-    let inside = all((a1 | b1) == vec4<u32>(0u));
-    return select(-1.0, EDGE_INSIDE, inside);
+// The texels of the bits `row` whose neighbor `x` texels along the row is on
+// the other side. `other` is the row of the neighbors.
+fn edge_other(row: u32, other: u32, x: i32) -> u32 {
+    return row ^ select(other >> u32(max(x, 0)), other << u32(max(-x, 0)), x < 0);
+}
+
+// The texels of row `r` in a feature 1, 2, and 3 texels wide, and in a
+// channel that goes on across a corner. A row has one bit for each texel, 1
+// above the stop.
+fn edge_thin(rows: ptr<function, array<u32, 8>>, r: i32) -> vec4<u32> {
+    let own = (*rows)[r];
+    let up2 = (*rows)[r - 2];
+    let up1 = (*rows)[r - 1];
+    let down1 = (*rows)[r + 1];
+    let down2 = (*rows)[r + 2];
+    // The neighbors one and two steps along the 4 directions, both ways.
+    let a1 = vec4<u32>(
+        edge_other(own, own, 1), own ^ down1, edge_other(own, down1, 1), edge_other(own, up1, 1),
+    );
+    let b1 = vec4<u32>(
+        edge_other(own, own, -1), own ^ up1, edge_other(own, up1, -1), edge_other(own, down1, -1),
+    );
+    let a2 = vec4<u32>(
+        edge_other(own, own, 2), own ^ down2, edge_other(own, down2, 2), edge_other(own, up2, 2),
+    );
+    let b2 = vec4<u32>(
+        edge_other(own, own, -2), own ^ up2, edge_other(own, up2, -2), edge_other(own, down2, -2),
+    );
+    let one = a1 & b1;
+    let two = (a1 & b2) | (a2 & b1);
+    let three = a2 & b2;
+    let sides = vec4<u32>(a1.x & a1.y, a1.x & b1.y, b1.x & a1.y, b1.x & b1.y);
+    let corner = sides & ~vec4<u32>(a1.z, a1.w, b1.w, b1.z);
+    return vec4<u32>(
+        one.x | one.y | one.z | one.w,
+        two.x | two.y | two.z | two.w,
+        three.x | three.y | three.z | three.w,
+        (corner.x | corner.y | corner.z | corner.w) & ~own,
+    );
+}
+
+// The part of the variance of the heights that one side of a stop has.
+fn edge_spread(side: vec3<f32>, variance: f32) -> f32 {
+    let own = max(side.z - side.y * side.y / max(side.x, 1e-6), 0.0);
+    return (own / variance + EDGE_PRIOR) / (max(side.x, 0.0) + EDGE_PRIOR);
+}
+
+// The weights of 8 texels in a row at `t`, and their derivatives by `t`.
+struct WideWeights {
+    a: vec4<f32>,
+    b: vec4<f32>,
+    da: vec4<f32>,
+    db: vec4<f32>,
+}
+
+fn wide_weights(t: f32) -> WideWeights {
+    let a = vec4<f32>(-3.0, -2.0, -1.0, 0.0) - t;
+    let b = vec4<f32>(1.0, 2.0, 3.0, 4.0) - t;
+    let wa = max(1.0 - a * a / 16.0, vec4<f32>(0.0));
+    let wb = max(1.0 - b * b / 16.0, vec4<f32>(0.0));
+    let k = 1.0 / (dot(wa, vec4<f32>(1.0)) + dot(wb, vec4<f32>(1.0)));
+    return WideWeights(wa * k, wb * k, a * k / 8.0, b * k / 8.0);
 }
 
 // The spline value `h` with its slope, changed so that it crosses each stop
@@ -275,7 +305,15 @@ fn edge_least(rows: ptr<function, array<u32, 8>>, x: u32, y: u32) -> f32 {
 // around it. With `shade`, the slope is the slope of the ground for the
 // hillshade: the slope of `h`, and 0 where `h` is on the other side of an
 // edge.
-fn edged(h: vec3<f32>, near: Rows, face: i32, f: vec2<f32>, m: i32, level: u32, shade: bool) -> vec3<f32> {
+fn edged(
+    h: vec3<f32>,
+    near: Rows,
+    face: i32,
+    f: vec2<f32>,
+    m: i32,
+    level: u32,
+    shade: bool,
+) -> vec3<f32> {
     let count = band_stop_count();
     let strength = smoothstep(1.0, 2.0, band_texel_points() * f32(1u << level));
     if count == 0 || strength <= 0.0 {
@@ -298,6 +336,33 @@ fn edged(h: vec3<f32>, near: Rows, face: i32, f: vec2<f32>, m: i32, level: u32, 
         return h;
     }
 
+    // The shape of the ground at the place. The weights of the spline have
+    // the middle at the place and a variance of 1/3, so the sums are a fit
+    // of a plane.
+    let t = f - floor(f);
+    let wx = spline_weights(t.x);
+    let wy = spline_weights(t.y);
+    let steps = vec4<f32>(-1.0, 0.0, 1.0, 2.0);
+    let base = near.r1.y;
+    let d0 = near.r0 - base;
+    let d1 = near.r1 - base;
+    let d2 = near.r2 - base;
+    let d3 = near.r3 - base;
+    let means = vec4<f32>(dot(wx, d0), dot(wx, d1), dot(wx, d2), dot(wx, d3));
+    let squares = vec4<f32>(dot(wx, d0 * d0), dot(wx, d1 * d1), dot(wx, d2 * d2), dot(wx, d3 * d3));
+    let ux = wx * (steps - t.x);
+    let along = vec4<f32>(dot(ux, d0), dot(ux, d1), dot(ux, d2), dot(ux, d3));
+    let mean = dot(wy, means);
+    let ground = 3.0 * vec2<f32>(dot(wy, along), dot(wy * (steps - t.y), means));
+    let total = dot(wy, squares) - mean * mean;
+    let flat = total < (0.2 / 65535.0) * (0.2 / 65535.0);
+    let rest = select(1.0 - dot(ground, ground) / 3.0 / max(total, 1e-20), 1.0, flat);
+    let rough = smoothstep(0.02, 0.1, rest);
+    if rough <= 0.0 {
+        return h;
+    }
+    let scale = EDGE_PER_TEXEL / max(length(ground), 1e-9);
+
     // The 8 by 8 texels around the place, 2 vectors for each row.
     let i = vec2<i32>(floor(f)) - 3;
     let inside = all(i >= vec2<i32>(0)) && all(i + 7 < vec2<i32>(m));
@@ -317,154 +382,122 @@ fn edged(h: vec3<f32>, near: Rows, face: i32, f: vec2<f32>, m: i32, level: u32, 
         v[o + 6] = rows.r3;
     }
 
-    // Each vector below has a value for each of the 4 texels around the
-    // place: (3, 3), (4, 3), (3, 4), and (4, 4).
-    let own = vec4<f32>(v[6].w, v[7].x, v[8].w, v[9].x);
-    // The lowest and the highest of the 7 by 7 texels around each.
-    var lows = vec4<f32>(2.0);
-    var highs = vec4<f32>(-1.0);
+    let dx = spline_slopes(t.x);
+    let dy = spline_slopes(t.y);
+    let across = wide_weights(t.x);
+    let down = wide_weights(t.y);
+    // The sum of the 8 by 8 heights, and the sum of their squares.
+    var all_sums = vec2<f32>(0.0);
     for (var r = 0; r < 8; r++) {
-        let a = v[2 * r];
-        let b = v[2 * r + 1];
-        let lo = min(min(a.y, min(a.z, a.w)), min(b.x, min(b.y, b.z)));
-        let hi = max(max(a.y, max(a.z, a.w)), max(b.x, max(b.y, b.z)));
-        let lo2 = min(vec2<f32>(lo), vec2<f32>(a.x, b.w));
-        let hi2 = max(vec2<f32>(hi), vec2<f32>(a.x, b.w));
-        let top = r != 7;
-        let bottom = r != 0;
-        let on = vec4<bool>(top, top, bottom, bottom);
-        lows = select(lows, min(lows, lo2.xyxy), on);
-        highs = select(highs, max(highs, hi2.xyxy), on);
-    }
-    // The shape of the ground at each texel.
-    var rough: vec4<f32>;
-    var spline: vec4<f32>;
-    var slope: vec4<f32>;
-    for (var k = 0; k < 4; k++) {
-        let x = 2 + (k & 1);
-        let y = 2 + (k >> 1u);
-        let base = own[k];
-        var a: array<vec3<f32>, 3>;
-        for (var r = 0; r < 3; r++) {
-            let p = v[2 * (y + r)];
-            let q = v[2 * (y + r) + 1];
-            a[r] = select(vec3<f32>(p.w, q.xy), vec3<f32>(p.zw, q.x), x == 2) - base;
-        }
-        let w = vec3<f32>(1.0, 4.0, 1.0) / 6.0;
-        spline[k] = base + dot(w, vec3<f32>(dot(w, a[0]), dot(w, a[1]), dot(w, a[2])));
-        let sums = a[0] + a[1] + a[2];
-        let sum = sums.x + sums.y + sums.z;
-        let squares = dot(a[0], a[0]) + dot(a[1], a[1]) + dot(a[2], a[2]);
-        let s = vec2<f32>(sums.z - sums.x, dot(a[2] - a[0], vec3<f32>(1.0))) / 6.0;
-        let total = squares - sum * sum / 9.0;
-        let flat = total < (0.5 / 65535.0) * (0.5 / 65535.0);
-        rough[k] = select(1.0 - 6.0 * dot(s, s) / max(total, 1e-20), 1.0, flat);
-        slope[k] = max(length(s), 1e-9);
-    }
-    rough = smoothstep(vec4<f32>(0.02), vec4<f32>(0.1), rough);
-
-    // The stops between the 8 by 8 heights.
-    let lowest = min(min(lows.x, lows.y), min(lows.z, lows.w)) + EDGE_TIE;
-    let highest = max(max(highs.x, highs.y), max(highs.z, highs.w)) + EDGE_TIE;
-    var from_stop = first;
-    while from_stop > 0 && lowest < band_stop(from_stop - 1) {
-        from_stop--;
-    }
-    var to_stop = last;
-    while to_stop < count && highest >= band_stop(to_stop) {
-        to_stop++;
-    }
-    // The edge value of each texel from the sides of the texels around it.
-    var sides: array<vec4<f32>, 34>;
-    // The first stop between the 7 by 7 heights of each texel, and the
-    // number of them.
-    var start = vec4<f32>(f32(from_stop));
-    var number = vec4<f32>(0.0);
-    for (var j = from_stop; j < to_stop; j++) {
-        let at = band_stop(j) - EDGE_TIE;
-        var bits: array<u32, 8>;
-        var mean = vec4<f32>(0.0);
-        for (var r = 0; r < 8; r++) {
-            let a = v[2 * r] >= vec4<f32>(at);
-            let b = v[2 * r + 1] >= vec4<f32>(at);
-            let place = vec4<u32>(1u, 2u, 4u, 8u);
-            bits[r] = dot(select(vec4<u32>(0u), place, a), vec4<u32>(1u))
-                | (dot(select(vec4<u32>(0u), place, b), vec4<u32>(1u)) << 4u);
-            let ma = select(vec4<f32>(-1.0), vec4<f32>(1.0), a);
-            let mb = select(vec4<f32>(-1.0), vec4<f32>(1.0), b);
-            let k = EDGE_KERNEL;
-            let across = vec2<f32>(
-                dot(ma, k.wzyx) + dot(mb, vec4<f32>(k.yzw, 0.0)),
-                dot(ma, vec4<f32>(0.0, k.wzy)) + dot(mb, k),
-            );
-            let y0 = select(k[u32(abs(r - 3)) & 3u], 0.0, r == 7);
-            let y1 = select(k[u32(abs(r - 4)) & 3u], 0.0, r == 0);
-            mean += across.xyxy * vec4<f32>(y0, y0, y1, y1);
-        }
-        let least = vec4<f32>(
-            edge_least(&bits, 3u, 3u),
-            edge_least(&bits, 4u, 3u),
-            edge_least(&bits, 3u, 4u),
-            edge_least(&bits, 4u, 4u),
+        let a = v[2 * r] - base;
+        let b = v[2 * r + 1] - base;
+        let w = select(down.b[r & 3], down.a[r & 3], r < 4);
+        all_sums += w * vec2<f32>(
+            dot(across.a, a) + dot(across.b, b),
+            dot(across.a, a * a) + dot(across.b, b * b),
         );
-        let above = own >= vec4<f32>(at);
-        let below_all = lows >= vec4<f32>(at);
-        let over_all = highs < vec4<f32>(at);
-        var value = select(min(mean, -least), max(mean, EDGE_LAND * least), above);
-        value = select(value, vec4<f32>(1.0), below_all);
-        value = select(value, vec4<f32>(-1.0), over_all);
-        // A thin feature at one stop keeps its side at the other stops.
-        if j > from_stop {
-            value = select(min(value, sides[j - 1]), value, above);
-        }
-        sides[j] = value;
-        start += select(vec4<f32>(0.0), vec4<f32>(1.0), below_all);
-        number += select(vec4<f32>(1.0), vec4<f32>(0.0), below_all | over_all);
     }
-    for (var j = to_stop - 2; j >= from_stop; j--) {
-        // The next stop is below the texel too.
-        let above = own >= vec4<f32>(band_stop(j + 1) - EDGE_TIE);
-        sides[j] = select(sides[j], max(sides[j], sides[j + 1]), above);
-    }
-    let gap = select(
-        vec4<f32>(0.0),
-        min(vec4<f32>(0.1), 0.25 / max(number - 1.0, vec4<f32>(1.0))),
-        number > vec4<f32>(1.0),
-    );
-
-    // The edge value of each stop at the place, with its slope.
-    let t = f - floor(f);
-    let s = 1.0 - t;
-    let weights = vec4<f32>(s.x * s.y, t.x * s.y, s.x * t.y, t.x * t.y);
-    let weights_x = vec4<f32>(-s.y, s.y, -t.y, t.y);
-    let weights_y = vec4<f32>(-s.x, -t.x, s.x, t.x);
-    let part = smoothstep(0.0, 0.2, dot(weights, rough)) * strength;
-    if part <= 0.0 {
-        return h;
-    }
-    // The nearest stop below the place, the nearest stop above it, and the
-    // stops next to them. A stop past the ends is far away.
+    let variance = max(all_sums.y - all_sums.x * all_sums.x, 1e-20);
+    // The nearest stop below the place and the nearest stop above it, each
+    // with its edge value, the slope, and its number, and the edge values of
+    // the stops next to them. A stop past the ends is far away.
     var below = vec4<f32>(0.0, 0.0, 0.0, -1.0);
     var above = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    // The part of the change for the stops below and above the place.
+    var parts = vec2<f32>(0.0);
     var before = 2.0;
     var after = -2.0;
+    var least = 2.0;
+    // The number of stops before, whose edges are at the same place.
+    var crowd = 0.0;
     for (var j = first; j < last; j++) {
-        let even = clamp(EDGE_PER_TEXEL * (spline - band_stop(j)) / slope, vec4<f32>(-1.0), vec4<f32>(1.0));
-        let rank = clamp(vec4<f32>(f32(j)) - start, vec4<f32>(0.0), number);
-        let value = mix(even, sides[j] - gap * rank, rough);
-        let g = vec4<f32>(dot(weights, value), dot(weights_x, value), dot(weights_y, value), f32(j));
-        if g.x >= 0.0 && above.w < 0.0 {
+        let stop = band_stop(j);
+        // The mean side of the 8 by 8 texels, with its slope.
+        var bits: array<u32, 8>;
+        var wide = vec3<f32>(0.0);
+        // The weight, the sum, and the sum of the squares above the stop.
+        var upper = vec3<f32>(0.0);
+        for (var r = 0; r < 8; r++) {
+            let a = v[2 * r] >= vec4<f32>(stop - EDGE_TIE);
+            let b = v[2 * r + 1] >= vec4<f32>(stop - EDGE_TIE);
+            let ba = select(vec4<u32>(0u), vec4<u32>(1u, 2u, 4u, 8u), a);
+            let bb = select(vec4<u32>(0u), vec4<u32>(16u, 32u, 64u, 128u), b);
+            let both = ba | bb;
+            bits[r] = both.x | both.y | both.z | both.w;
+            let sa = select(vec4<f32>(-1.0), vec4<f32>(1.0), a);
+            let sb = select(vec4<f32>(-1.0), vec4<f32>(1.0), b);
+            let row = dot(sa, across.a) + dot(sb, across.b);
+            let row_dx = dot(sa, across.da) + dot(sb, across.db);
+            let q = r & 3;
+            let w = select(down.b[q], down.a[q], r < 4);
+            let dw = select(down.db[q], down.da[q], r < 4);
+            wide += vec3<f32>(w * row, w * row_dx, dw * row);
+            let ua = select(vec4<f32>(0.0), across.a, a);
+            let ub = select(vec4<f32>(0.0), across.b, b);
+            let ha = v[2 * r] - base;
+            let hb = v[2 * r + 1] - base;
+            upper += w * vec3<f32>(
+                dot(ua, vec4<f32>(1.0)) + dot(ub, vec4<f32>(1.0)),
+                dot(ua, ha) + dot(ub, hb),
+                dot(ua, ha * ha) + dot(ub, hb * hb),
+            );
+        }
+        let spread = min(
+            edge_spread(upper, variance),
+            edge_spread(vec3<f32>(1.0, all_sums) - upper, variance),
+        );
+        let step = rough * (1.0 - smoothstep(EDGE_SPREAD.x, EDGE_SPREAD.y, spread));
+        // The mean side of the 4 by 4 texels, and the weight of the thin
+        // features.
+        var mid = vec3<f32>(0.0);
+        var more = vec3<f32>(0.0);
+        var thin = 0.0;
+        for (var r = 0; r < 4; r++) {
+            let place = vec4<u32>(4u, 8u, 16u, 32u);
+            let kinds = edge_thin(&bits, r + 2);
+            let none = vec4<u32>(0u);
+            let side = select(
+                vec4<f32>(-1.0), vec4<f32>(1.0), (vec4<u32>(bits[r + 2]) & place) != none,
+            );
+            var extra = select(
+                vec4<f32>(0.0), vec4<f32>(EDGE_THIN.y), (vec4<u32>(kinds.y) & place) != none,
+            );
+            extra = select(extra, vec4<f32>(EDGE_THIN.x), (vec4<u32>(kinds.x) & place) != none);
+            extra = select(extra, vec4<f32>(EDGE_THIN.z), (vec4<u32>(kinds.w) & place) != none);
+            let any_kind = vec4<u32>(kinds.x | kinds.y | kinds.z | kinds.w) & place;
+            let row = vec2<f32>(dot(wx, side), dot(dx, side));
+            let row_more = vec2<f32>(dot(wx, side * extra), dot(dx, side * extra));
+            mid += vec3<f32>(wy[r] * row, dy[r] * row.x);
+            more += vec3<f32>(wy[r] * row_more, dy[r] * row_more.x);
+            thin += wy[r] * dot(wx, select(vec4<f32>(0.0), vec4<f32>(1.0), any_kind != none));
+        }
+        let corners = EDGE_CORNERS * mid.x * mid.x * vec3<f32>(1.0, 3.0, 3.0) * mid;
+        var value = mix(wide + corners, mid + more, smoothstep(0.0, EDGE_FULL_THIN, thin));
+        value.x = clamp(value.x, -1.0, 1.0);
+        let at_stop = max(1.0 - 2.0 * abs(value.x), 0.0);
+        let even = vec3<f32>(clamp(scale * (base + mean - stop), -1.0, 1.0), scale * ground);
+        value = mix(even, value, step);
+        least = min(least, value.x);
+        value.x = least - step * 0.3 * crowd / (crowd + 2.0);
+        crowd += step * at_stop;
+
+        let g = vec4<f32>(value, f32(j));
+        if above.w >= 0.0 {
+            after = g.x;
+            break;
+        }
+        if g.x >= 0.0 {
             if below.w >= 0.0 {
                 before = below.x;
             }
             below = g;
-        } else if above.w < 0.0 {
-            above = g;
+            parts.x = step;
         } else {
-            after = g.x;
-            break;
+            above = g;
+            parts.y = step;
         }
     }
+    parts = smoothstep(vec2<f32>(0.0), vec2<f32>(0.2), parts) * strength;
     let gap_at = select(1.0, below.x - above.x, below.w >= 0.0 && above.w >= 0.0);
     let gap_below = select(1.0, before - below.x, before < 1.5);
     let gap_above = select(1.0, above.x - after, after > -1.5);
@@ -478,40 +511,31 @@ fn edged(h: vec3<f32>, near: Rows, face: i32, f: vec2<f32>, m: i32, level: u32, 
             continue;
         }
         let sign = select(-1.0, 1.0, k == 0);
-        let limit = band_stop(i32(g.w)) + sign * edge_rise(i32(g.w), count);
-        if (h.x - limit) * sign < 0.0 {
-            keep = 1.0 - smoothstep(0.0, 0.15, abs(g.x));
-        }
-        if (out.x - limit) * sign < 0.0 {
-            out = vec3<f32>(limit, 0.0, 0.0);
-        }
-    }
-    for (var k = 0; k < 2; k++) {
-        let g = select(above, below, k == 0);
-        if g.w < 0.0 {
-            continue;
-        }
-        let sign = select(-1.0, 1.0, k == 0);
         let zone = clamp(0.5 * min(gap_at, select(gap_above, gap_below, k == 0)), 1e-4, EDGE_ZONE);
-        let d = sign * g.x / zone;
-        if d >= 2.0 {
-            continue;
-        }
+        let stop = band_stop(i32(g.w));
         let rise = edge_rise(i32(g.w), count);
-        let base = band_stop(i32(g.w)) + sign * rise * min(d, 1.0);
-        let base_slope = select(0.0, rise / zone, d < 1.0);
-        let u = max(d - 1.0, 0.0);
-        let q = u * u * (3.0 - 2.0 * u);
-        let dq = 6.0 * u * (1.0 - u) * sign / zone * (out.x - base);
-        out = vec3<f32>(
-            base + (out.x - base) * q,
-            (base_slope * (1.0 - q) + dq) * g.yz + out.yz * q,
-        );
+        let limit = stop + sign * rise;
+        var next = out;
+        if (next.x - limit) * sign < 0.0 {
+            next = vec3<f32>(limit, 0.0, 0.0);
+            let off = 1.0 - smoothstep(0.0, 0.15, abs(g.x));
+            keep *= mix(1.0, off, parts[k]);
+        }
+        let d = sign * g.x / zone;
+        if d < 2.0 {
+            let start = stop + sign * rise * min(d, 1.0);
+            let start_slope = select(0.0, rise / zone, d < 1.0);
+            let u = max(d - 1.0, 0.0);
+            let q = u * u * (3.0 - 2.0 * u);
+            let dq = 6.0 * u * (1.0 - u) * sign / zone * (next.x - start);
+            next = vec3<f32>(
+                start + (next.x - start) * q,
+                (start_slope * (1.0 - q) + dq) * g.yz + next.yz * q,
+            );
+        }
+        out = mix(out, next, parts[k]);
     }
-    if shade {
-        return vec3<f32>(mix(h.x, out.x, part), h.yz * mix(1.0, keep, part));
-    }
-    return mix(h, out, part);
+    return select(out, vec3<f32>(out.x, h.yz * keep), shade);
 }
 
 // The change of the height in the zone at a stop.
@@ -564,32 +588,30 @@ fn height(d: vec3<f32>, n: u32, level: u32, shade: bool) -> vec3<f32> {
     return edged(value, rows, face, f, m, level, shade);
 }
 
-// `height` at a level, with the slope across one texel of level 0.
-fn level_height(d: vec3<f32>, n: u32, level: u32, shade: bool) -> vec3<f32> {
-    let h = height(d, n, level, shade);
-    return vec3<f32>(h.x, h.yz / f32(1u << level));
-}
-
 // The value at a world direction at a fractional level `lod`, and its slope
 // across one texel of level 0. A `lod` of 0 or less reads level 0 alone.
 // Between two whole levels, the result is the blend of both. `max_level` is
-// the coarsest level in the pyramid.
+// the coarsest level in the pyramid. The read is in a loop, so the shader
+// holds one copy of it.
 fn field(d: vec3<f32>, n: u32, lod: f32, max_level: u32, shade: bool) -> vec3<f32> {
-    if !(lod > 0.0) || max_level == 0u {
-        return height(d, n, 0u, shade);
+    var k = 0u;
+    var part = 0.0;
+    if lod > 0.0 {
+        let l = min(lod, f32(max_level));
+        k = u32(floor(l));
+        part = l - f32(k);
     }
-    let l = min(lod, f32(max_level));
-    let k = u32(floor(l));
-    if k >= max_level {
-        return level_height(d, n, max_level, shade);
+    var out = vec3<f32>(0.0);
+    for (var i = 0u; i < 2u; i++) {
+        // A whole level is that level alone.
+        if i == 1u && part == 0.0 {
+            break;
+        }
+        let h = height(d, n, k + i, shade);
+        let value = vec3<f32>(h.x, h.yz / f32(1u << (k + i)));
+        out = select(mix(out, value, part), value, i == 0u);
     }
-    // A whole level is that level alone.
-    if l == f32(k) {
-        return level_height(d, n, k, shade);
-    }
-    let a = level_height(d, n, k, shade);
-    let b = level_height(d, n, k + 1u, shade);
-    return mix(a, b, l - f32(k));
+    return out;
 }
 
 // The value that the display of a height layer shows at a world direction,
@@ -609,26 +631,33 @@ fn shown_field(
     depth: f32,
     shade: bool,
 ) -> vec3<f32> {
-    let land = field(d, n, land_lod, max_level, shade);
-    if depth < 0.0 || land_lod == sea_lod {
-        return land;
-    }
-    let below = land.x - sea;
-    if !(below < 0.0) {
-        return land;
-    }
-    // The blend `a` and its derivative `da` by the land value.
+    var land = vec3<f32>(0.0);
+    // The height of the land field above sea level, the blend `a`, and its
+    // derivative `da` by the land value.
+    var below = 0.0;
     var a = 1.0;
     var da = 0.0;
-    if depth > 0.0 {
-        let t = min(-below / depth, 1.0);
-        a = t * t * (3.0 - 2.0 * t);
-        da = -6.0 * t * (1.0 - t) / depth;
+    var c = vec3<f32>(0.0);
+    // The read is in a loop, so the shader holds one copy of it.
+    for (var i = 0; i < 2; i++) {
+        c = field(d, n, select(land_lod, sea_lod, i == 1), max_level, shade);
+        if i == 1 {
+            break;
+        }
+        land = c;
+        below = land.x - sea;
+        if depth < 0.0 || land_lod == sea_lod || !(below < 0.0) {
+            return land;
+        }
+        if depth > 0.0 {
+            let t = min(-below / depth, 1.0);
+            a = t * t * (3.0 - 2.0 * t);
+            da = -6.0 * t * (1.0 - t) / depth;
+        }
+        if !(a > 0.0) {
+            return land;
+        }
     }
-    if !(a > 0.0) {
-        return land;
-    }
-    let c = field(d, n, sea_lod, max_level, shade);
     let step = 1.0 / 65535.0;
     let deep = c.x - sea;
     let clamped = deep < -step;

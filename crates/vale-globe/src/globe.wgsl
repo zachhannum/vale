@@ -90,6 +90,12 @@ struct Uniforms {
     // The lines of the stops, from the lowest stop to the highest. There is
     // one slot more than there are bands. The size is `LINE_SLOTS`.
     lines: array<StopLine, 34>,
+    // The number of the stops with an edge, and the size of a texel of level
+    // 0 in points.
+    edge_info: vec4<f32>,
+    // The stored values of the stops with an edge, from 0 to 1, in order. The
+    // size is `STOP_VECTORS`.
+    edge_stops: array<vec4<f32>, 9>,
 }
 
 const MODE_GREYSCALE: i32 = 0;
@@ -106,6 +112,19 @@ const MODE_SMOOTH: i32 = 2;
 // The layers below the layer pass, in a pass that blends. The color is
 // multiplied by the alpha.
 @group(0) @binding(3) var backdrop: texture_2d<f32>;
+
+// The stops for `edged` of `field.wgsl`.
+fn band_stop_count() -> i32 {
+    return i32(u.edge_info.x);
+}
+
+fn band_stop(i: i32) -> f32 {
+    return u.edge_stops[i / 4][i % 4];
+}
+
+fn band_texel_points() -> f32 {
+    return u.edge_info.y;
+}
 
 const PI: f32 = 3.14159265;
 const RIVER_COLOR: vec3<f32> = vec3<f32>(0.16, 0.36, 0.62);
@@ -161,7 +180,7 @@ fn shown(d: vec3<f32>, pixel: f32) -> vec3<f32> {
     let fine = floor(log2(pixel * u.params.x / (PI * 0.5)));
     let land = max(u.detail.x, fine);
     let sea = max(u.detail.z, fine);
-    return fit_value(shown_field(d, n, land, sea, u32(u.detail.y), u.flat.x, u.detail.w));
+    return fit_value(shown_field(d, n, land, sea, u32(u.detail.y), u.flat.x, u.detail.w, false));
 }
 
 // A value and its change across one texel through the fit, when the fit is
@@ -379,14 +398,15 @@ fn hillshade(d: vec3<f32>, pixel: f32) -> f32 {
     let fine = log2(pixel * u.params.x / (PI * 0.5));
     let land = max(u.detail.x, fine);
     let sea = max(u.detail.z, fine);
-    let h = fit_value(shown_field(d, u32(u.params.x), land, sea, u32(u.detail.y), u.flat.x, u.detail.w));
+    let n = u32(u.params.x);
+    let h = fit_value(shown_field(d, n, land, sea, u32(u.detail.y), u.flat.x, u.detail.w, true));
     // The change of the value in one radian to the east and to the north.
     let g = pixel_slope(d, h.yz, east, north);
     let z = max(1.0, sqrt(pixel * u.shade.w / RELIEF_REF_M));
     let s = g * u.shade.z * z * u.light.w;
-    let n = normalize(vec3<f32>(-s, 1.0));
+    let normal = normalize(vec3<f32>(-s, 1.0));
     let top = select(0.5, 1.0, u.shade.y > 0.5);
-    return clamp(0.5 + dot(n, u.light.xyz) - u.light.z, 0.0, top);
+    return clamp(0.5 + dot(normal, u.light.xyz) - u.light.z, 0.0, top);
 }
 
 // The blend color of a shade `s`: below 0.5, a mix of the shade color and

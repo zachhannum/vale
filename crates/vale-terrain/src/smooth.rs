@@ -396,7 +396,7 @@ pub fn combine_sea(
 
 /// The weights of the uniform cubic B-spline at `t` from 0 to 1, for the
 /// texels at -1, 0, 1, and 2.
-fn spline_weights(t: f64) -> [f64; 4] {
+pub(crate) fn spline_weights(t: f64) -> [f64; 4] {
     let s = 1.0 - t;
     let (t2, t3) = (t * t, t * t * t);
     [
@@ -408,7 +408,7 @@ fn spline_weights(t: f64) -> [f64; 4] {
 }
 
 /// The derivatives of `spline_weights` by `t`.
-fn spline_slopes(t: f64) -> [f64; 4] {
+pub(crate) fn spline_slopes(t: f64) -> [f64; 4] {
     let s = 1.0 - t;
     let t2 = t * t;
     [
