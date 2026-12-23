@@ -97,18 +97,21 @@ impl Renderer {
 }
 
 /// A value that comes when the test sends to the channel.
-fn gated<T: Send + Sync + 'static>(value: T) -> (Compiled<T>, mpsc::Sender<()>) {
+fn gated<T: Send + Sync + 'static>(
+    device: &wgpu::Device,
+    value: T,
+) -> (Compiled<T>, mpsc::Sender<()>) {
     let (go, gate) = mpsc::channel();
     let make = move || {
         gate.recv().unwrap();
         value
     };
-    (Compiled::lazy(make), go)
+    (Compiled::lazy(device, make), go)
 }
 
 /// Sets that share the pipelines of `sets`, whose layer pipeline of the
 /// globe and edge pipelines wait for the test.
-fn gated_sets(sets: &Sets) -> (Sets, [mpsc::Sender<()>; 2]) {
+fn gated_sets(device: &wgpu::Device, sets: &Sets) -> (Sets, [mpsc::Sender<()>; 2]) {
     let core = sets.core.wait().unwrap();
     let core = Core {
         composite: core.composite.clone(),
@@ -118,12 +121,12 @@ fn gated_sets(sets: &Sets) -> (Sets, [mpsc::Sender<()>; 2]) {
     };
     let flat = sets.layers[1].wait().unwrap().clone();
     let flat_edges = sets.edges[1].wait().unwrap().clone();
-    let (layer, go_layer) = gated(sets.layers[0].wait().unwrap().clone());
-    let (edges, go_edges) = gated(sets.edges[0].wait().unwrap().clone());
+    let (layer, go_layer) = gated(device, sets.layers[0].wait().unwrap().clone());
+    let (edges, go_edges) = gated(device, sets.edges[0].wait().unwrap().clone());
     let gated = Sets {
-        core: Compiled::start(move || core),
-        layers: [layer, Compiled::lazy(move || flat)],
-        edges: [edges, Compiled::lazy(move || flat_edges)],
+        core: Compiled::start(device, move || core),
+        layers: [layer, Compiled::lazy(device, move || flat)],
+        edges: [edges, Compiled::lazy(device, move || flat_edges)],
     };
     gated.core.wait();
     (gated, [go_layer, go_edges])
@@ -172,7 +175,7 @@ fn the_background_compiles_all_sets_and_brushes() {
 #[test]
 fn the_changes_run_before_the_layer_pipeline_and_nothing_draws() {
     let mut renderer = Renderer::new(false);
-    let (sets, [go, go_edges]) = gated_sets(&renderer.res().sets);
+    let (sets, [go, go_edges]) = gated_sets(&renderer.device.clone(), &renderer.res().sets);
     let sets = Arc::new(sets);
     renderer.res().sets = sets.clone();
     renderer.link.push(MAP, Op::Reset(7));
@@ -192,7 +195,7 @@ fn the_changes_run_before_the_layer_pipeline_and_nothing_draws() {
 #[test]
 fn a_kept_picture_with_no_lines_draws_again_when_their_pipelines_are_ready() {
     let mut renderer = Renderer::new(false);
-    let (sets, [go, go_edges]) = gated_sets(&renderer.res().sets);
+    let (sets, [go, go_edges]) = gated_sets(&renderer.device.clone(), &renderer.res().sets);
     let sets = Arc::new(sets);
     renderer.res().sets = sets.clone();
     go.send(()).unwrap();

@@ -378,7 +378,14 @@ fn margin_level(p: vec3<f32>, start: f32, now: f32) -> f32 {
     }
     let old_m = elevation_low() + start / levels_per_m();
     let m = margin_pass();
-    let k = 2.0 * asin(min(0.5 * length(p - m.stamp), 1.0)) / m.radius;
+    // Half of the angle has this sine. The error of `asin` is too large for a
+    // small brush on DX12 and on OpenGL.
+    let half = 0.5 * length(p - m.stamp);
+    let tangent = half / sqrt(max(1.0 - half * half, 1e-6));
+    if tangent >= MAX_TANGENT {
+        return now;
+    }
+    let k = 2.0 * atan_series(tangent) / m.radius;
     if k >= 1.0 {
         return now;
     }
