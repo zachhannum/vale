@@ -81,6 +81,7 @@ The two edges blend by the shape of the ground around the place:
 
 - An even slope keeps the edge of the spline.
 - Rough ground with heights on both sides of the stop that differ much also keeps it, so natural contours keep their detail.
+- Within 2 texels of a cube corner, where three faces meet, the edge is the edge of the spline.
 - Where a texel is smaller than one point, the edge is the edge of the spline. The change is full from 2 points.
 
 The change moves the field near the stop, not only the color. Thus the fills, the lines, the hillshade, and the snap target of a stop have the same edge, on the globe, in the flat view, in a map frame, and in an export. The Gradient display has this edge only at sea level, and the Grey display has none. The stored heights do not change.

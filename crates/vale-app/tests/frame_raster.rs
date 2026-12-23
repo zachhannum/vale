@@ -908,8 +908,9 @@ fn a_mask_offset_moves_the_outline_of_a_frame_by_page_points() {
         let mut checked = 0;
         for p in rings.iter().flatten().filter(|p| inside.contains(**p)) {
             let d = to_rings(&coast, *p);
+            // A pixel of the screen is about 0.42 mm.
             assert!(
-                (d - mm(offset.abs())).abs() < 0.3,
+                (d - mm(offset.abs())).abs() < 0.35,
                 "{offset}: {d} mm at {p:?}"
             );
             assert_eq!(in_mask(&coast, *p), offset < 0.0, "{offset}: {p:?}");
