@@ -2,10 +2,10 @@
 
 use eframe::egui::{self, Rect, pos2, vec2};
 
-use super::AppState;
 use super::pad::geometry::{GAP, MARGIN, ROW, Rects};
 use super::pad::theme;
 use super::pad::widgets::{self, BODY_PAD, Controls, LABEL_GAP, panel_row};
+use super::{Action, AppState};
 use crate::settings::GraphicsBackend;
 
 /// The control that opens the page.
@@ -19,7 +19,11 @@ pub const BACKEND_IN_USE: &str = "Backend in use";
 pub const BACKEND: &str = "Graphics backend";
 pub const COPY: &str = "Copy GPU info";
 pub const RESTART: &str = "Restart Vale to change the backend.";
+/// The button that starts the app again with the new backend.
+pub const RESTART_NOW: &str = "Restart now";
 pub const OVERRIDDEN: &str = "WGPU_BACKEND overrides this setting.";
+/// The text of a restart that stops because the world is not saved.
+pub const SAVE_FAILED: &str = "Could not save the world. Vale did not restart.";
 /// The ID of the card of the page.
 pub const CARD: &str = "settings";
 const WIDTH: f32 = 440.0;
@@ -33,7 +37,7 @@ const BOTTOM: f32 = 16.0;
 /// The open page.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingsPage {
-    /// The text of a save that failed.
+    /// The text of a save of the settings or of the world that failed.
     error: Option<String>,
     /// The menu of the backends is open.
     pub menu: bool,
@@ -60,6 +64,17 @@ fn note(state: &AppState, page: &SettingsPage) -> Option<String> {
         Some(OVERRIDDEN.to_owned())
     } else {
         settings.needs_restart().then(|| RESTART.to_owned())
+    }
+}
+
+/// Saves the open world, and asks the window to close and the app to start
+/// again. If the save fails, the app stays open and the page tells it.
+pub fn restart(state: &mut AppState) {
+    state.restart = state.save_now();
+    if !state.restart
+        && let Some(page) = &mut state.settings_page
+    {
+        page.error = Some(SAVE_FAILED.to_owned());
     }
 }
 
@@ -156,6 +171,12 @@ pub fn sheet(
             }
         });
         ui.add_space(BUTTON_GAP);
+        if state.settings.has_choice
+            && state.settings.needs_restart()
+            && widgets::accent_row(ui, controls, RESTART_NOW, !state.restart).clicked()
+        {
+            state.actions.push(Action::Restart);
+        }
         if widgets::button_row(ui, controls, COPY, true).clicked() {
             crate::clipboard::set(ui.ctx(), &state.gpu.report());
         }

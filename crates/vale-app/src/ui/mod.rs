@@ -184,6 +184,8 @@ pub enum Action {
     DeleteProject(PathBuf),
     /// Closes the open project and shows the start screen.
     ShowProjects,
+    /// Saves the open project, closes the window, and starts the app again.
+    Restart,
     /// Saves each change that waits.
     Save,
     /// Gets this project file from iCloud Drive, and then opens its world.
@@ -823,6 +825,8 @@ pub struct AppState {
     pub settings: crate::settings::Settings,
     /// The open Settings page.
     pub settings_page: Option<settings_page::SettingsPage>,
+    /// True: the window closes, and the app then starts again.
+    pub restart: bool,
     /// The GPU of the window.
     pub gpu: crate::gpu_info::GpuInfo,
     /// The new feature whose values the inspector takes before its undo
@@ -1078,6 +1082,7 @@ impl AppState {
             world_form: None,
             settings: Default::default(),
             settings_page: None,
+            restart: false,
             gpu: Default::default(),
             new_feature: None,
             feature_selection: Vec::new(),
@@ -5757,6 +5762,7 @@ impl AppState {
                 self.reload_projects();
             }
             Action::ShowProjects => self.show_projects(),
+            Action::Restart => settings_page::restart(self),
             Action::Save => self.save(Instant::now()),
             Action::Download(path) => {
                 self.wait_for(&path, None);

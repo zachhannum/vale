@@ -4,13 +4,15 @@ use eframe::egui::{self, Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 use vale_app::globe::Tool;
 use vale_app::gpu_info::GpuInfo;
+use vale_app::session::Session;
 use vale_app::settings::{GraphicsBackend, Settings};
-use vale_app::ui::Screen;
 use vale_app::ui::desk::command::{Command, Menu};
 use vale_app::ui::pad::widgets::choice_row_name;
+use vale_app::ui::settings_page::RESTART_NOW;
 use vale_app::ui::settings_page::{
     self, BACKEND, COPY, OVERRIDDEN, RESTART, SETTINGS, failed_note,
 };
+use vale_app::ui::{Action, Screen};
 
 use crate::{Desk, WINDOW, desk, desk_with, painted_texts, state};
 
@@ -108,8 +110,12 @@ fn a_new_backend_is_saved_and_needs_a_restart() {
     assert!(shows(&h, GraphicsBackend::Vulkan.name()));
     assert!(shows(&h, RESTART));
     assert_eq!(Settings::open(path()).backend(), GraphicsBackend::Vulkan);
+    crate::screenshot::save(&mut h, "settings-restart");
+    click(&mut h, RESTART_NOW);
+    assert_eq!(h.state().actions.last(), Some(&Action::Restart));
     choose(&mut h, GraphicsBackend::Automatic);
     assert!(!shows(&h, RESTART));
+    assert!(h.query_by_label(RESTART_NOW).is_none());
 
     // Esc closes the menu and then the page.
     click(&mut h, BACKEND);
@@ -143,4 +149,18 @@ fn the_page_tells_why_the_chosen_backend_is_not_in_use() {
     let mut h = page(Settings::start(path(), true, false));
     assert!(shows(&h, &failed_note(GraphicsBackend::Vulkan)));
     crate::screenshot::save(&mut h, "settings-failed-start");
+}
+
+#[test]
+fn a_restart_saves_the_world_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Pebble.gpkg");
+    let mut s = state();
+    s.session = Some(Session::open(&path, &mut s.doc).unwrap());
+    s.doc.project.world.name = "Boulder".to_owned();
+    s.run_action(Action::Restart);
+    assert!(s.restart);
+    drop(s);
+    let (_, project) = vale_store::ProjectFile::open(&path).unwrap();
+    assert_eq!(project.world.name, "Boulder");
 }

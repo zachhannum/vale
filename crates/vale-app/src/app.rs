@@ -381,6 +381,11 @@ impl eframe::App for ValeApp {
             ui.ctx().request_repaint_after(wait);
         }
 
+        if state.restart && !self.closing {
+            self.closing = true;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
         if let Some(n) = self.smoke_frames {
             ui.ctx().request_repaint();
             if state.frames >= n && !self.closing {
@@ -475,6 +480,7 @@ pub fn run_window(
         pointer: Default::default(),
         probe: Default::default(),
     };
+    let state = app.state.clone();
     eframe::run_native(
         "Vale",
         options,
@@ -556,5 +562,19 @@ pub fn run_window(
             Ok(Box::new(app))
         }),
     )
-    .map_err(|e| anyhow::anyhow!("{e}"))
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let restart = state.borrow().restart;
+    // The project file closes before the next run opens it.
+    drop(state);
+    if restart {
+        start_again()?;
+    }
+    Ok(())
+}
+
+/// Starts the app again with the arguments of this run.
+fn start_again() -> anyhow::Result<()> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(std::env::args_os().skip(1)).spawn()?;
+    Ok(())
 }

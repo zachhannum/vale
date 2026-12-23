@@ -93,7 +93,7 @@ The Settings page holds the settings of the app on this computer or this device.
 
 The section Graphics shows the GPU, its driver, and the backend in use. The backend is the system interface that the app uses to draw with the GPU. "Copy GPU info" copies the three values, so that you can paste them into a bug report.
 
-On Windows, "Graphics backend" chooses the backend: Automatic, DirectX 12, Vulkan, or OpenGL. Automatic uses DirectX 12, or OpenGL if the computer has no DirectX 12 adapter. If the app has problems with the driver of your GPU, choose another backend, and then restart Vale. If Vale cannot start with your choice, start it again. It then uses Automatic, and the Settings page opens and tells you.
+On Windows, "Graphics backend" chooses the backend: Automatic, DirectX 12, Vulkan, or OpenGL. Automatic uses DirectX 12, or OpenGL if the computer has no DirectX 12 adapter. If the app has problems with the driver of your GPU, choose another backend, and then click "Restart now". Vale saves the open world, closes, and starts again. If Vale cannot start with your choice, start it again. It then uses Automatic, and the Settings page opens and tells you.
 
 ## The iPad app
 
