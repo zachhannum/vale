@@ -72,7 +72,7 @@ const FULL_THIN: f64 = 0.4;
 /// The largest edge value of the zone at a stop where the height is linear.
 const ZONE: f64 = 0.05;
 /// The largest change of the height in that zone.
-const RISE: f64 = 1e-3;
+const RISE: f64 = 1e-4;
 
 /// The heights around a place, row by row. The place is between the texels 3
 /// and 4 of both axes.

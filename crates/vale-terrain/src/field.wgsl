@@ -233,7 +233,7 @@ const EDGE_CORNERS: f32 = 0.5;
 const EDGE_THIN: vec3<f32> = vec3<f32>(1.0, 0.2, 1.3);
 const EDGE_FULL_THIN: f32 = 0.4;
 const EDGE_ZONE: f32 = 0.05;
-const EDGE_RISE: f32 = 1e-3;
+const EDGE_RISE: f32 = 1e-4;
 
 // The number of stops at `v` or below it.
 fn stops_up_to(v: f32, count: i32) -> i32 {
