@@ -155,11 +155,11 @@ fn a_coastline_stroke_fills_the_inland_holes_in_one_undo_step() {
     pen_line_of(&mut h, samples, |_| {});
     settle_all(&mut h);
     let after = all_levels(&h);
-    let sea = Elevation::default().level(0.0);
+    let sea = Elevation::default().sea_level() as u16;
     let pairs = || before.0.iter().zip(&after);
     assert!(pairs().any(|(b, a)| a > b), "the land does not grow");
     // Each texel that was land is still land: the new water joins no old
-    // water, so the fill lifts it to sea level.
+    // water, so the fill lifts it to the lowest level of land.
     let lifted = pairs().filter(|&(&b, &a)| b >= sea && a == sea).count();
     assert!(lifted > 100, "{lifted}");
     assert!(pairs().all(|(&b, &a)| b < sea || a >= sea));

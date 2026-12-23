@@ -163,9 +163,11 @@ pub fn even_slope(along: f64) -> f64 {
 
 /// A slope 100 times as steep as `even_slope` near its coast. The steps of
 /// the 16-bit heights move its coast by less than a pixel at the highest
-/// zoom.
+/// zoom, so 0 is at the coastline and not at 0 m.
 pub fn steep_slope(along: f64) -> f64 {
-    (300_000.0 * along).clamp(-2000.0, 2000.0)
+    let e = Elevation::default();
+    let coast = e.min + e.coast() * e.meters_per_level();
+    (coast + 300_000.0 * along).clamp(-2000.0, 2000.0)
 }
 
 /// A slope down to a flat sea just below sea level.
