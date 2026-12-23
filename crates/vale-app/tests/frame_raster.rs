@@ -2110,3 +2110,60 @@ fn tallest_image(pdf: &[u8]) -> u32 {
         .max()
         .unwrap_or(0)
 }
+
+#[test]
+#[ignore = "gpu"]
+fn a_straight_band_edge_has_no_stairs_in_a_frame_and_in_an_export() {
+    let _gpu = one_gpu_test();
+    let mut state = AppState::new(Document::empty()).unwrap();
+    state.headless = true;
+    state.set_layout(Layout::Pad);
+    state.workspace = Workspace::Atlas;
+    vale_app::ui::atlas::add_frame(&mut state).expect("a page takes a frame");
+    let id = vale_app::ui::atlas::open_page(&state).frames[0].id;
+    state.globe.set_face_size(128);
+    let height = state.add_height();
+    state.set_raster_display(height, RasterDisplay::Bands);
+    state.set_raster_rivers(height, false);
+    state.set_raster_hillshade(height, false);
+    state.set_raster_feature_size(height, 0.0);
+    state.set_raster_sea_feature_size(height, 0.0);
+    let (blue, yellow) = ([40, 60, 200], [220, 200, 40]);
+    lines::two_bands(state.globe.bands_mut(height).unwrap(), blue, yellow);
+    // Flat ground at sea level next to the land.
+    lines::set_edge(state.globe.raster_map_mut(height).unwrap(), 0.0, 900.0);
+    let record = state.doc.project.atlas.frame_mut(id).unwrap();
+    record.center = [0.0, 0.0];
+    // A texel is about 80 km, so it is 8 mm wide.
+    record.scale = 1.0e7;
+    record.graticule.on = false;
+    state.sync_globe();
+    state.touch();
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state, (1194.0, 834.0), 1.0, setup);
+    h.set_render_every_step(true);
+    h.run_steps(6);
+    h.remove_cursor();
+    h.run_steps(2);
+
+    let inside = frame_inside(&h);
+    let places: Vec<(Point, bool)> = lines::edge_sides(128)
+        .into_iter()
+        .map(|(d, high)| {
+            let (lon, lat) = vale_terrain::math::dir_to_lonlat(d);
+            (page_point(&mut h, lon, lat), high)
+        })
+        .filter(|(p, _)| inside.contains(*p))
+        .collect();
+    assert!(places.len() > 60, "{}", places.len());
+    let shown = h.render().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let page = export_png(&mut h, &dir.path().join("edge.png"));
+    let scale = h.ctx.pixels_per_point();
+    for (p, high) in places {
+        let at = screen(&h, p) * scale;
+        lines::assert_side(shown.get_pixel(at.x as u32, at.y as u32), high, "frame");
+        let [x, y] = [p.x, p.y].map(|v| (v * EXPORT_PIXELS_PER_MM) as u32);
+        lines::assert_side(page.get_pixel(x, y), high, "export");
+    }
+}

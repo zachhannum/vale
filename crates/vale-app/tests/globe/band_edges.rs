@@ -1,6 +1,7 @@
 //! The band edges at a close zoom.
 
 use crate::*;
+use vale_app::globe::WorldView;
 
 /// The face size of the test layers.
 const N: usize = 512;
@@ -118,6 +119,65 @@ fn natural(d: V3, flat: bool) -> f64 {
         (true, _) => 350.0 + 1500.0 * (sum - 0.1),
         (false, true) => 0.0,
         (false, false) => -300.0 + 2000.0 * (sum - 0.1),
+    }
+}
+
+/// Makes sure that the canvas and the value that the snap targets read are on
+/// the correct side of a straight edge.
+fn assert_edge_is_straight(h: &mut Harness<'static, AppState>, stop: f64, what: &str) {
+    let img = canvas_image(h);
+    let globe = &h.state().globe;
+    let id = brush_layer(h);
+    let level = globe.map.bands.limit(if stop > 0.0 { 2 } else { 1 }) / 65535.0;
+    for (d, high) in lines::edge_sides(N) {
+        let at = globe.project(d).unwrap() - globe.rect.min;
+        lines::assert_side(img.get_pixel(at.x as u32, at.y as u32), high, what);
+        let shown = globe.shown_field(id, d).unwrap();
+        assert_eq!(shown >= level, high, "{what}: {shown}");
+    }
+}
+
+/// The blue band below `stop` and the yellow band above it, with no line.
+fn edge_globe(display: RasterDisplay, stop: f64) -> Harness<'static, AppState> {
+    let mut h = close_globe(display);
+    let bands = &mut h.state_mut().globe.map.bands;
+    let (blue, yellow) = ([40, 60, 200], [220, 200, 40]);
+    match stop > 0.0 {
+        true => lines::set_stops(bands, true, &[0.0, stop], &[blue, blue, yellow]),
+        false => lines::two_bands(bands, blue, yellow),
+    }
+    h
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_straight_band_edge_has_no_stairs_on_the_globe_and_in_the_flat_view() {
+    let _gpu = one_gpu_test();
+    for ground in GROUNDS {
+        let stop = if ground.name.ends_with("land") {
+            LAND_STOP
+        } else {
+            0.0
+        };
+        let mut h = edge_globe(RasterDisplay::Bands, stop);
+        lines::set_edge(&mut h.state_mut().globe.map, ground.low, ground.high);
+        assert_edge_is_straight(&mut h, stop, ground.name);
+        let globe = &mut h.state_mut().globe;
+        globe.world_view = WorldView::Flat;
+        globe.flat.zoom = 40.0;
+        globe.flat.look_at(0.0, 0.0);
+        assert_edge_is_straight(&mut h, stop, &format!("{}, flat view", ground.name));
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_coast_of_the_gradient_display_has_no_stairs() {
+    let _gpu = one_gpu_test();
+    for ground in &GROUNDS[..2] {
+        let mut h = edge_globe(RasterDisplay::Gradient, 0.0);
+        lines::set_edge(&mut h.state_mut().globe.map, ground.low, ground.high);
+        assert_edge_is_straight(&mut h, 0.0, ground.name);
     }
 }
 
