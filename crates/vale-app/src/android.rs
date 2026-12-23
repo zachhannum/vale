@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use eframe::egui;
 use jni::objects::{JObject, JObjectArray, JString};
-use jni::{JavaVM, jni_sig, jni_str};
+use jni::{Env, JavaVM, jni_sig, jni_str};
 
 pub use winit::platform::android::activity::AndroidApp;
 
@@ -97,21 +97,8 @@ pub fn documents() -> Option<&'static Documents> {
 /// Opens the share sheet with files of the projects folder.
 pub fn share(files: &[PathBuf]) {
     let names = files.iter().filter_map(|path| path.file_name()?.to_str());
-    if let Err(e) = share_names(&names.collect::<Vec<_>>()) {
-        log_file::write(&format!("share: {e}"));
-    }
-}
-
-fn share_names(names: &[&str]) -> jni::errors::Result<()> {
-    let Some(app) = APP.get() else {
-        return Ok(());
-    };
-    // SAFETY: the pointer is the Java VM of the process.
-    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
-    vm.attach_current_thread(|env| {
-        let activity = app.activity_as_ptr() as jni::sys::jobject;
-        // SAFETY: the activity lives as long as `app`.
-        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
+    let names: Vec<&str> = names.collect();
+    with_activity("share", |env, activity| {
         let array = JObjectArray::<JString>::new(env, names.len(), JString::null())?;
         for (at, name) in names.iter().enumerate() {
             let name = env.new_string(name)?;
@@ -119,9 +106,35 @@ fn share_names(names: &[&str]) -> jni::errors::Result<()> {
         }
         let method = jni_str!("shareFiles");
         let signature = jni_sig!("([Ljava/lang/String;)V");
-        env.call_method(&*activity, method, signature, &[(&array).into()])?;
+        env.call_method(activity, method, signature, &[(&array).into()])?;
         Ok(())
-    })
+    });
+}
+
+/// Opens the projects folder in the file browser of Android.
+pub fn show_files() {
+    with_activity("show files", |env, activity| {
+        env.call_method(activity, jni_str!("showFiles"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+}
+
+/// Calls the Java activity. An error goes to the log with the name `what`.
+fn with_activity(what: &str, f: impl FnOnce(&mut Env, &JObject) -> jni::errors::Result<()>) {
+    let Some(app) = APP.get() else {
+        return;
+    };
+    // SAFETY: the pointer is the Java VM of the process.
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    let result = vm.attach_current_thread(|env| {
+        let activity = app.activity_as_ptr() as jni::sys::jobject;
+        // SAFETY: the activity lives as long as `app`.
+        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
+        f(env, &activity)
+    });
+    if let Err(e) = result {
+        log_file::write(&format!("{what}: {e}"));
+    }
 }
 
 /// Runs the app until the system stops it. `android_main` calls it.

@@ -156,6 +156,8 @@ pub enum Action {
     /// Opens the share sheet of the system with the log and the newest
     /// trace. The sheet points at the rect on the iPad.
     ShareLog(egui::Rect),
+    /// Opens the projects folder in the file browser of the system.
+    ShowFiles,
     /// Shows the log file in the file manager of the system.
     ShowLog,
     /// Asks for the font of these labels: the font picker of the system on
@@ -829,6 +831,8 @@ pub struct AppState {
     pub share_exports: bool,
     /// True: the host has a share sheet for the log.
     pub share_log: bool,
+    /// True: the host can show the projects folder in its file browser.
+    pub show_files: bool,
     /// The files of a complete export that the host gives to the Files app.
     pub share: Vec<PathBuf>,
     /// The open form of a new world or of the world of the project.
@@ -1093,6 +1097,7 @@ impl AppState {
             export_stats: Default::default(),
             share_exports: false,
             share_log: false,
+            show_files: false,
             share: Vec::new(),
             world_form: None,
             settings: Default::default(),
@@ -3601,10 +3606,12 @@ impl AppState {
     }
 
     /// Sets what the UI shows on Android: the system has a share sheet for the
-    /// log, and it has no file picker yet.
+    /// log and a browser for the projects folder, and the app has no file
+    /// picker yet.
     pub fn set_android_host(&mut self) {
         self.file_buttons = false;
         self.share_log = true;
+        self.show_files = true;
     }
 
     /// Reads the projects folders again.
@@ -5837,6 +5844,7 @@ impl AppState {
             | Action::AddSymbolDialog
             | Action::PickFont(_)
             | Action::ShareLog(_)
+            | Action::ShowFiles
             | Action::ExportRasterDialog(_)
             | Action::OpenProjectDialog => {}
         }

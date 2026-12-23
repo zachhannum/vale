@@ -311,7 +311,7 @@ fn a_new_world_opens_the_layers_panel_with_its_empty_state() {
 }
 
 #[test]
-fn the_about_card_shares_the_log_on_android() {
+fn the_about_card_shares_the_log_and_shows_the_files_on_android() {
     for size in BOARDS {
         let mut h = pad(size);
         h.state_mut().set_android_host();
@@ -321,6 +321,8 @@ fn the_about_card_shares_the_log_on_android() {
         tap(&mut h, about::SHARE_LOG);
         let share = control(&h, about::SHARE_LOG).unwrap();
         assert_eq!(h.state().actions.last(), Some(&Action::ShareLog(share)));
+        tap(&mut h, about::SHOW_FILES);
+        assert_eq!(h.state().actions.last(), Some(&Action::ShowFiles));
     }
 }
 

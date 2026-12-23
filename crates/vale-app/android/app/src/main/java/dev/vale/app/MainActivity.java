@@ -1,11 +1,14 @@
 package dev.vale.app;
 
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Process;
+import android.provider.DocumentsContract;
 import android.view.View;
+import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
@@ -81,6 +84,22 @@ public class MainActivity extends GameActivity {
         intent.setClipData(clip);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         runOnUiThread(() -> startActivity(Intent.createChooser(intent, null)));
+    }
+
+    /**
+     * Opens the projects folder in the file browser of Android. The file apps of
+     * some makers do not show the location "Vale". The library calls it.
+     */
+    void showFiles() {
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(FilesProvider.rootUri(), DocumentsContract.Root.MIME_TYPE_ITEM);
+        runOnUiThread(() -> {
+            try {
+                startActivity(intent);
+            } catch (ActivityNotFoundException e) {
+                Toast.makeText(this, "Could not open files.", Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     @Override
