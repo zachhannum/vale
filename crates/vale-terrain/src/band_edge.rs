@@ -308,8 +308,8 @@ impl Place {
             };
             let mut value: [f64; 3] =
                 std::array::from_fn(|i| even[i] + (side[i] - even[i]) * rough);
-            last = value[0].min(last);
-            value[0] = last - rough * 0.3 * before / (before + 2.0);
+            last = last.min(value[0] - rough * 0.3 * before / (before + 2.0));
+            value[0] = last;
             before += rough * (1.0 - 2.0 * side[0].abs()).max(0.0);
             out.push([value[0], value[1], value[2], rough]);
         }
@@ -560,6 +560,63 @@ mod tests {
                 }
             }
             assert!(count > 100, "{count}");
+        }
+    }
+
+    #[test]
+    fn the_simple_rings_of_stops_at_one_cliff_do_not_cross() {
+        let r = |x: f64, y: f64| x.hypot(y) + 2.0 * (0.4 * x).sin();
+        let map = map(|x, y| if r(x, y) < 18.0 { 60000.0 } else { 5000.0 });
+        let limits: Vec<f64> = (1..8).map(|i| 7000.0 * f64::from(i)).collect();
+        let trace = Trace {
+            sigma: 0.0,
+            tolerance: 0.5,
+        };
+        let rings = polygonize(&map, &limits, trace, &|_| true).unwrap().limits;
+        // Each ring is near the middle of face 0, so a plane is enough.
+        let sides = |ring: &[V3]| -> Vec<[[f64; 2]; 2]> {
+            let at = |i: usize| {
+                let p = ring[i % ring.len()];
+                [p[1] / p[0], p[2] / p[0]]
+            };
+            (0..ring.len()).map(|i| [at(i), at(i + 1)]).collect()
+        };
+        let turn = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+            (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        };
+        for (t, pair) in rings.windows(2).enumerate() {
+            assert_eq!((pair[0].len(), pair[1].len()), (1, 1));
+            for [a, b] in sides(&pair[0][0]) {
+                for [c, d] in sides(&pair[1][0]) {
+                    let apart = turn(a, b, c) * turn(a, b, d) >= 0.0
+                        || turn(c, d, a) * turn(c, d, b) >= 0.0;
+                    assert!(apart, "limits {t} and {}: {a:?} {b:?} {c:?} {d:?}", t + 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_edge_values_go_down_from_stop_to_stop() {
+        let stops: Vec<f64> = (1..12).map(|i| f64::from(i) / 12.0).collect();
+        let mut values = Vec::new();
+        let mut seed = 1u32;
+        let mut random = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from(seed >> 16) / 65536.0
+        };
+        for i in 0..4000 {
+            // Two flat parts with a cliff between them, and noise.
+            let (noise, cut) = (0.3 * random(), 8.0 * random());
+            let w: Window = std::array::from_fn(|r| {
+                std::array::from_fn(|c| {
+                    let side = if (r + c) as f64 / 2.0 < cut { 0.2 } else { 0.7 };
+                    side + noise * random()
+                })
+            });
+            let place = Place::new(&w, [random(), random()]);
+            place.values(&w, &stops, (0, stops.len()), &mut values);
+            assert!(values.is_sorted_by(|a, b| a[0] >= b[0]), "{i}: {values:?}");
         }
     }
 
