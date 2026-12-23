@@ -32,7 +32,7 @@ use crate::globe::line::{DEFAULT_SMOOTHING, LineSettings};
 use crate::globe::snap;
 use crate::globe::sweep;
 use crate::globe::{Finish, Tool};
-use crate::session::{WorldFile, worlds_of};
+use crate::session::{WorldFile, named_worlds};
 use crate::strip::{self, Slider};
 use crate::world;
 
@@ -368,11 +368,8 @@ pub const WORLDS: &str = "Worlds";
 pub const WORLDS_ROW: &str = "Worlds…";
 /// The width that the Worlds button and its line add to the workspace card.
 const WORLDS_LEAD: f32 = TOUCH + 9.0;
-/// The largest number of worlds that the menu shows with no scroll.
-const WORLD_ROWS: usize = 6;
-
-/// The rows of worlds that the menu keeps on a short screen.
-const MIN_WORLD_ROWS: f32 = 2.5;
+/// The number of worlds that the menu keeps on a short screen.
+const MIN_WORLD_ROWS: usize = 2;
 /// The name of the row that imports a heightmap into a height layer.
 pub const IMPORT_HEIGHTMAP: &str = "Import heightmap…";
 pub use crate::ui::raster_export_form::EXPORT_LAYER;
@@ -5311,12 +5308,14 @@ fn rule(ui: &mut egui::Ui) {
     ui.painter().rect_filled(line, 0.0, theme::divider());
 }
 
-/// Opens or closes the menu of the worlds. The menu shows the worlds that
-/// the folder of the projects has at this time.
+/// Opens or closes the menu of the worlds. The menu shows the recent worlds
+/// of the folders of the projects at this time.
 pub fn toggle_worlds(state: &mut AppState) {
     state.pad.worlds = match state.pad.worlds {
         Some(_) => None,
-        None => Some(worlds_of(state.projects.paths(state.files.as_ref()))),
+        None => Some(named_worlds(
+            state.projects.recent_paths(state.files.as_ref()),
+        )),
     };
     state.pad.menu = false;
 }
@@ -5331,15 +5330,13 @@ fn row_name(name: &str) -> String {
     format!("{}…", start.trim_end())
 }
 
-/// The menu of the worlds: the worlds of the folder of the projects, and the
+/// The menu of the worlds: the recent worlds that fit on the screen, and the
 /// rows that make a world and that open the properties of the open world.
 /// The open world has a tick.
 fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
     let Some(worlds) = state.pad.worlds.take() else {
         return;
     };
-    let all_worlds = worlds.len() as f32 * panel_row();
-    let shown = all_worlds.min(WORLD_ROWS as f32 * panel_row());
     let rule_height = if worlds.is_empty() { 0.0 } else { 13.0 };
     let width = geometry::WORLDS_WIDTH.min(rects.screen.width() - 2.0 * geometry::MARGIN);
     // The row of the start screen needs a folder of projects, and the Save
@@ -5355,21 +5352,17 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
     // "About Vale" is last, after a divider.
     let (rows, rule_height) = (rows + 1.0, rule_height + 13.0);
     let rest = 2.0 * widgets::menu_inset().y + rule_height + rows * panel_row();
-    let height = (shown + rest).min(rects.panel_bottom - rects.menu.y);
+    let height = worlds.len() as f32 * panel_row() + rest;
+    let height = height.min(rects.panel_bottom - rects.menu.y);
     let rect = Rect::from_min_size(rects.menu, vec2(width, height));
     let room = Rect::from_x_y_ranges(rects.screen.x_range(), rects.menu.y..=rects.panel_bottom);
     let mut rect = geometry::off_fold(rect, rects.workspace, rects.fold, room);
-    // On a short screen, the list of the worlds gets shorter first, and then
-    // the whole menu scrolls. A short list ends in a half row, which shows
-    // that it scrolls.
-    let space = rect.height() - rest;
-    let shown = if space + 0.5 < shown {
-        let rows = (space / panel_row() - 0.5).floor() + 0.5;
-        (rows.max(MIN_WORLD_ROWS) * panel_row()).min(shown)
-    } else {
-        shown
-    };
-    rect.max.y = rect.max.y.min(rect.min.y + shown + rest);
+    // The menu shows the worlds that fit. If the other rows do not fit, the
+    // menu scrolls.
+    let fit = ((rect.height() - rest + 0.5) / panel_row()).max(0.0) as usize;
+    let shown = &worlds[..worlds.len().min(fit.max(MIN_WORLD_ROWS))];
+    let height = shown.len() as f32 * panel_row() + rest;
+    rect.max.y = rect.max.y.min(rect.min.y + height);
     state.pad.worlds_rect = Some(rect);
     let pressed = ctx.input(|i| {
         i.pointer
@@ -5400,7 +5393,7 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
                 .id_salt("pad-worlds-rows")
                 .show(ui, |ui| {
                     let mut rows = |ui: &mut egui::Ui| {
-                        let rows: Vec<list::Row<usize>> = (worlds.iter().enumerate())
+                        let rows: Vec<list::Row<usize>> = (shown.iter().enumerate())
                             .map(|(i, world)| list::Row::new(i, row_name(&world.name)))
                             .collect();
                         let mut state_list = list::ListState::default();
@@ -5441,17 +5434,7 @@ fn worlds_menu(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
                             }
                         }
                     };
-                    if all_worlds > shown + 0.5 {
-                        egui::ScrollArea::vertical()
-                            .id_salt("pad-worlds-list")
-                            .max_height(shown)
-                            .show(ui, |ui| {
-                                ui.set_width(inner.width());
-                                rows(ui)
-                            });
-                    } else {
-                        rows(ui);
-                    }
+                    rows(ui);
                     if !worlds.is_empty() {
                         rule(ui);
                     }

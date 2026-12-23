@@ -206,6 +206,23 @@ impl Locations {
         entries.map(|entry| entry.path).collect()
     }
 
+    /// The project files of `paths` for a menu, at most `RECENT_MAX`: the
+    /// files of the recent list, and then the files with the newest change.
+    pub fn recent_paths(&self, files: &dyn Files) -> Vec<PathBuf> {
+        let recent = self.state_dir().map(recent).unwrap_or_default();
+        let recent: Vec<PathBuf> = recent.iter().map(|path| real_path(path)).collect();
+        let mut entries = self.list_names(files);
+        entries.retain(|entry| entry.availability.on_device());
+        sort(&mut entries);
+        entries.sort_by_cached_key(|entry| {
+            let path = real_path(&entry.path);
+            let place = recent.iter().position(|p| *p == path);
+            place.unwrap_or(recent.len())
+        });
+        entries.truncate(RECENT_MAX);
+        entries.into_iter().map(|entry| entry.path).collect()
+    }
+
     /// The entries of each folder with no read of a project file.
     fn list_names(&self, files: &dyn Files) -> Vec<Entry> {
         let mut entries = Vec::new();
@@ -645,6 +662,25 @@ mod tests {
         assert_eq!(date_text(at(1_791_763_199)), "2026-10-11");
         assert_eq!(date_text(at(1_791_763_200)), "2026-10-12");
         assert_eq!(time_text(at(1_791_763_199)), "2026-10-11 23:59");
+    }
+
+    #[test]
+    fn the_recent_paths_start_with_the_opened_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let locations = Locations::single(dir.path());
+        let paths: Vec<PathBuf> = (0..10u64)
+            .map(|i| {
+                let path = dir.path().join(format!("{i}.{EXTENSION}"));
+                let file = std::fs::File::create(&path).unwrap();
+                let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1000 + i);
+                file.set_modified(time).unwrap();
+                path
+            })
+            .collect();
+        push_recent(dir.path(), &paths[0]).unwrap();
+        push_recent(dir.path(), &paths[3]).unwrap();
+        let order = [3, 0, 9, 8, 7, 6, 5, 4].map(|i: usize| paths[i].clone());
+        assert_eq!(locations.recent_paths(&PlainFiles), order);
     }
 
     #[test]

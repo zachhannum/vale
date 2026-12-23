@@ -99,7 +99,7 @@ fn the_menu_of_the_worlds_opens_another_world() {
             screen.shrink(16.0).contains_rect(menu),
             "{size:?}: {menu:?}"
         );
-        let rows = ["Earth (sample)", "Pebble", NEW_WORLD, WORLD_PROPERTIES];
+        let rows = ["Pebble", "Earth (sample)", NEW_WORLD, WORLD_PROPERTIES];
         let tops = rows.map(|name| {
             let row = control(&h, name).unwrap_or_else(|| panic!("{size:?}: no {name}"));
             assert!(menu.contains_rect(row) && row.height() >= 44.0, "{name}");
@@ -161,6 +161,18 @@ fn the_menu_of_the_worlds_fits_on_each_screen_of_the_duo() {
                 "{what}: {menu:?}"
             );
             assert!(rects.screen.contains_rect(menu), "{what}: {menu:?}");
+
+            // The open world is the first row, and each row of a world is
+            // whole at the start.
+            let row = |name: String| control(&h, &name);
+            let first = row(format!("World {}", worlds - 1)).expect(&what);
+            let shown = (0..worlds).filter_map(|i| row(format!("World {i}")));
+            let shown: Vec<Rect> = shown.collect();
+            assert!((worlds.min(2)..=8).contains(&shown.len()), "{what}");
+            for rect in &shown {
+                assert!(menu.contains_rect(*rect), "{what}: {rect:?}");
+                assert!(first.top() <= rect.top(), "{what}");
+            }
 
             // A drag on the commands brings the last row into the menu.
             for _ in 0..4 {

@@ -104,6 +104,14 @@ pub fn worlds(dir: &Path) -> Vec<WorldFile> {
 /// The worlds of these project files, with the names and the order of
 /// `worlds`.
 pub fn worlds_of(paths: impl IntoIterator<Item = PathBuf>) -> Vec<WorldFile> {
+    let mut worlds = named_worlds(paths);
+    worlds.sort_by_cached_key(|world| (world.name.to_lowercase(), world.path.clone()));
+    worlds
+}
+
+/// The worlds of these project files in the order of `paths`, with the names
+/// of `worlds`.
+pub fn named_worlds(paths: impl IntoIterator<Item = PathBuf>) -> Vec<WorldFile> {
     let stem = |path: &Path| {
         let stem = path.file_stem().unwrap_or_default();
         stem.to_string_lossy().into_owned()
@@ -119,7 +127,6 @@ pub fn worlds_of(paths: impl IntoIterator<Item = PathBuf>) -> Vec<WorldFile> {
             world.name = stem(&world.path);
         }
     }
-    worlds.sort_by_cached_key(|world| (world.name.to_lowercase(), world.path.clone()));
     worlds
 }
 
