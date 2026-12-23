@@ -160,7 +160,7 @@ jobs:
 
       - name: Build the APK
         working-directory: crates/vale-app/android
-        run: ./gradlew --no-daemon assembleRelease -PvaleAbi=x86_64
+        run: ./gradlew --no-daemon assembleRelease assembleReleaseAndroidTest -PvaleAbi=x86_64
 
       - name: Turn on KVM
         run: |
@@ -196,7 +196,7 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
       - name: Start the app
-        run: scripts/ci/android-emulator.sh crates/vale-app/android/app/build/outputs/apk/release/app-release.apk target/emulator
+        run: scripts/ci/android-emulator.sh crates/vale-app/android/app/build/outputs/apk/release/app-release.apk crates/vale-app/android/app/build/outputs/apk/androidTest/release/app-release-androidTest.apk target/emulator
 
       - name: Keep the log and the screenshot
         if: always()
