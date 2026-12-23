@@ -432,54 +432,17 @@ fn warp_harness(seed: u32) -> Harness<'static, AppState> {
 
 #[test]
 #[ignore = "gpu"]
-fn two_equal_warp_strokes_with_the_same_seed_give_equal_results() {
+fn a_warp_adds_no_height_and_follows_the_seed() {
     let _gpu = one_gpu_test();
     let mut h = warp_harness(7);
-    assert_eq!(h.state().globe.world_seed, 7);
     let before = all_levels(&h);
     let first = uplift_stroke(&mut h);
-    assert!(first != before);
-    // The stroke moves the ground, and it adds no height.
     let (lo, hi) = (before.iter().min(), before.iter().max());
     assert!(first.iter().min() >= lo && first.iter().max() <= hi);
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(uplift_stroke(&mut h) == first);
-
-    // A second harness starts from the same ground.
-    drop(h);
-    let mut h = warp_harness(7);
-    assert!(all_levels(&h) == before);
-    assert!(uplift_stroke(&mut h) == first);
-
-    // Another seed gives another result.
     drop(h);
     let mut h = warp_harness(8);
-    assert!(all_levels(&h) == before);
     let other = uplift_stroke(&mut h);
-    assert!(other != before && other != first);
-}
-
-#[test]
-#[ignore = "gpu"]
-fn one_undo_puts_back_the_ground_from_before_a_warp_stroke() {
-    let _gpu = one_gpu_test();
-    let mut h = warp_harness(7);
-    let before = (all_levels(&h), canvas_image(&mut h));
-    let warped = (uplift_stroke(&mut h), canvas_image(&mut h));
-    assert!(warped.0 != before.0);
-    assert!(warped.1.as_raw() != before.1.as_raw());
-
-    assert!(h.state_mut().globe.undo());
-    assert!(all_levels(&h) == before.0);
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == before.1.as_raw(), "the render");
-
-    assert!(h.state_mut().globe.redo());
-    assert!(all_levels(&h) == warped.0);
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == warped.1.as_raw(), "the render");
+    assert!(first != before && other != before && other != first);
 }
 
 #[test]

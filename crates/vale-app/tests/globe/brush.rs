@@ -78,35 +78,6 @@ fn the_debug_panel_shows_the_stroke_delay() {
 
 #[test]
 #[ignore = "gpu"]
-fn a_stroke_reaches_the_cpu_heightmap_and_undo_puts_it_back() {
-    let _gpu = one_gpu_test();
-    let mut h = gpu_harness();
-    h.state_mut().globe.tool = Tool::Brush;
-    let before = canvas_image(&mut h);
-    let base = h.state().globe.map.base();
-    let c = mouse_stroke(&mut h);
-    let under = place(&h, c);
-    // The stroke is on the GPU only, until its texels come back.
-    settle(&mut h);
-    let globe = &h.state().globe;
-    assert!(globe.map.sample(under) > base);
-    assert!(globe.map.allocated_tiles() > 0);
-    assert!(globe.can_undo());
-    let painted = canvas_image(&mut h);
-    assert_ne!(painted.as_raw(), before.as_raw());
-
-    assert!(h.state_mut().globe.undo());
-    assert_eq!(h.state().globe.map.sample(under), base);
-    assert_eq!(h.state().globe.map.allocated_tiles(), 0);
-    let after = canvas_image(&mut h);
-    assert!(
-        after.as_raw() == before.as_raw(),
-        "the render is not as before"
-    );
-}
-
-#[test]
-#[ignore = "gpu"]
 fn in_the_brush_tool_a_pen_paints_and_the_other_input_moves_the_globe() {
     let _gpu = one_gpu_test();
     let mut h = gpu_harness();

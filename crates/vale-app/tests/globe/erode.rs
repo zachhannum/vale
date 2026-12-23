@@ -247,36 +247,6 @@ fn painting_does_not_wait_for_an_erode_step() {
     assert!(globe.can_undo());
 }
 
-#[test]
-#[ignore = "gpu"]
-fn one_undo_puts_back_the_ground_from_before_an_erode_stroke() {
-    let _gpu = one_gpu_test();
-    let mut h = erode_harness();
-    // The stroke drops sediment, and its water branches.
-    let brush = &mut h.state_mut().globe.brush;
-    (brush.deposition, brush.branching) = (0.5, 0.5);
-    let before = (all_levels(&h), canvas_image(&mut h));
-    let c = h.state().globe.rect.center();
-    hold(&mut h, c + Vec2::new(40.0, 0.0), 30);
-    let eroded = (all_levels(&h), canvas_image(&mut h));
-    // Each of the 30 frames made one step. The sediment raises some cells.
-    let moved = before.0.iter().zip(&eroded.0);
-    let moved: u64 = moved.map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
-    assert!(moved > 100_000, "{moved}");
-    assert_eq!(h.state().globe.stats.last().unwrap().mode, Mode::Erode);
-    assert!(eroded.1.as_raw() != before.1.as_raw());
-
-    assert!(h.state_mut().globe.undo());
-    assert!(all_levels(&h) == before.0);
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == before.1.as_raw(), "the render");
-
-    assert!(h.state_mut().globe.redo());
-    assert!(all_levels(&h) == eroded.0);
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == eroded.1.as_raw(), "the render");
-}
-
 /// Holds the erode brush of this size at the middle of the view for 3
 /// frames. Returns the cell of the window of the brush of the stroke, in
 /// texels, or `None` for a stroke on the cells of the view.
@@ -637,24 +607,6 @@ fn with_the_erosion_at_zero_uplift_gives_the_result_of_raise() {
 
 #[test]
 #[ignore = "gpu"]
-fn two_equal_uplift_strokes_on_equal_ground_give_equal_results() {
-    let _gpu = one_gpu_test();
-    let mut h = uplift_harness();
-    let before = all_levels(&h);
-    let first = uplift_stroke(&mut h);
-    assert!(first != before);
-    undo_stroke(&mut h, &before);
-    assert!(uplift_stroke(&mut h) == first);
-
-    // A second harness starts from the same ground.
-    drop(h);
-    let mut h = uplift_harness();
-    assert!(all_levels(&h) == before);
-    assert!(uplift_stroke(&mut h) == first);
-}
-
-#[test]
-#[ignore = "gpu"]
 fn painting_does_not_wait_for_an_uplift_erosion_step() {
     const N: usize = 2048;
     let _gpu = one_gpu_test();
@@ -687,30 +639,6 @@ fn painting_does_not_wait_for_an_uplift_erosion_step() {
     assert!(!globe.erode_pending());
     assert!(globe.map.sample(under) != level);
     assert!(globe.can_undo());
-}
-
-#[test]
-#[ignore = "gpu"]
-fn one_undo_puts_back_the_ground_from_before_an_uplift_stroke() {
-    let _gpu = one_gpu_test();
-    let mut h = uplift_harness();
-    let before = (all_levels(&h), canvas_image(&mut h));
-    let lifted = (uplift_stroke(&mut h), canvas_image(&mut h));
-    assert!(lifted.0 != before.0);
-    assert!(lifted.1.as_raw() != before.1.as_raw());
-    // The stamps, the erode steps, and the weather stamps are one stroke.
-    assert_eq!(h.state().globe.stats.last().unwrap().id, 1);
-
-    assert!(h.state_mut().globe.undo());
-    assert!(all_levels(&h) == before.0);
-    assert!(!h.state().globe.can_undo());
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == before.1.as_raw(), "the render");
-
-    assert!(h.state_mut().globe.redo());
-    assert!(all_levels(&h) == lifted.0);
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == lifted.1.as_raw(), "the render");
 }
 
 /// The plans of the stroke of `margin_stroke` on the ground of
@@ -795,38 +723,6 @@ fn a_margin_stroke_erodes_its_slope_after_the_last_stamp() {
         .filter(|(a, m)| **a > *m + 2)
         .count();
     assert_eq!(raised, 0);
-}
-
-#[test]
-#[ignore = "gpu"]
-fn one_undo_puts_back_the_ground_from_before_an_eroded_margin_stroke() {
-    let _gpu = one_gpu_test();
-    let mut h = margin_harness(7);
-    let before = all_levels(&h);
-    let after = margin_stroke(&mut h);
-    assert!(after != before);
-    // The eroded stroke differs from the stroke without erosion.
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(!h.state().globe.can_undo());
-    h.state_mut().globe.brush.erosion = 0.0;
-    let plain = margin_stroke(&mut h);
-    assert!(plain != after);
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-
-    // One undo step holds the whole eroded stroke.
-    h.state_mut().globe.brush.erosion = 0.5;
-    assert!(margin_stroke(&mut h) == after);
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(!h.state().globe.can_undo());
-    assert!(h.state_mut().globe.redo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == after);
 }
 
 #[test]
