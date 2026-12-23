@@ -5220,6 +5220,35 @@ fn gpu_trench_over_seamounts_matches_cpu() {
     }
 }
 
+/// The parts of a trench are smaller than the reach of its dent, so the dent
+/// reads the ground of tiles that no part changed.
+#[test]
+#[ignore = "gpu"]
+fn gpu_trench_dents_read_tiles_that_the_stroke_did_not_change() {
+    let gpu = gpu();
+    let (n, tile) = (512, 16);
+    let ground = seamount_ground(n);
+    let mut start = Heightmap::with_tile_size(n, tile, 65535);
+    for (face, rect) in ground.allocated_rects() {
+        let mut data = Vec::new();
+        ground.read_rect(face, rect, &mut data);
+        start.store_rect(face, rect, &data);
+    }
+    let spec = trench_spec(0.05, TrenchSide::Right, TrenchMargin::Accretionary);
+    let plans = line_plans(&start, spec, &[(-12.0, 0.0), (8.0, 0.0)]);
+    let map = gpu.copy_with_tiles(&start, tile);
+    let mut cpu = start.snapshot();
+    cpu.begin_stroke();
+    map.begin_stroke(&gpu.queue);
+    for part in line_parts::<Trench>(&plans, Some(tile * tile)) {
+        cpu.trench(&part);
+        gpu.ridge::<Trench>(&map, &start, &part);
+    }
+    cpu.end_stroke();
+    let worst = max_difference(&cpu, &gpu.read_all(&map));
+    assert!(worst <= RIDGE_TOLERANCE, "{worst}");
+}
+
 #[test]
 #[ignore = "gpu"]
 fn gpu_trench_in_steps_matches_one_plan_on_the_cpu() {
