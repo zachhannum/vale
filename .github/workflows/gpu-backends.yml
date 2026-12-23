@@ -102,9 +102,12 @@ jobs:
 
       # The runners have few cores, and OpenGL has one context for all
       # threads, so the tests run one at a time. Without the LLVM optimization
-      # passes, Mesa compiles the large shaders in less time.
+      # passes, Mesa compiles the large shaders in less time. wgpu draws to a
+      # float texture on OpenGL only if the driver lists the extension, and
+      # Mesa can do it but does not list it.
       - name: Run the tests
         env:
           WGPU_BACKEND: ${{ matrix.gpu.backend }}
           GALLIVM_PERF: nopt
+          MESA_EXTENSION_OVERRIDE: ${{ matrix.gpu.backend == 'gl' && '+GL_ARB_color_buffer_float' || '' }}
         run: cargo test ${{ matrix.suite.test }} -- --ignored --skip manual_ --test-threads=1 --nocapture

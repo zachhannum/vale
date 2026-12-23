@@ -80,6 +80,13 @@ jobs:
     with:
       level: ${{ needs.changes.outputs.vale }}
 
+  # The jobs take about an hour, so they run only on `main` and by hand.
+  gpu-backends:
+    name: GPU backends
+    needs: changes
+    if: needs.changes.outputs.vale == 'full' && github.event_name != 'pull_request'
+    uses: ./.github/workflows/gpu-backends.yml
+
   build:
     name: Build
     if: github.event_name != 'push'
