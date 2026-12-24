@@ -4,7 +4,7 @@ use crate::gpu_times::{Times, add_trace_times, summary, timed_setup};
 use crate::*;
 use vale_app::globe::WorldView;
 use vale_app::globe::edge_cache::{CacheOptions, CacheStats};
-use vale_app::globe::gpu::{cache_stats, set_cache_options};
+use vale_app::globe::gpu::{cache_stats, drop_kept, set_cache_options};
 use vale_app::trace;
 
 /// The face size of the test layers.
@@ -373,6 +373,82 @@ fn a_view_that_does_not_fit_the_cache_reads_the_texels() {
     }
     let (_, stats) = fresh(&mut h, &gpu, CacheOptions::default());
     assert_eq!(stats.missing, 0, "{stats:?}");
+}
+
+/// The report of a full pool comes after the frame that found it full.
+#[test]
+#[ignore = "gpu"]
+fn the_frames_go_on_until_a_pool_that_is_too_small_shows_the_texels() {
+    let _gpu = one_gpu_test();
+    let (mut h, gpu) = cache_globe();
+    let off = CacheOptions {
+        off: true,
+        ..CacheOptions::default()
+    };
+    fresh(&mut h, &gpu, off);
+    let texels = h.render().unwrap();
+    let small = CacheOptions {
+        limit: Some(1400 << 10),
+        live: true,
+        frame_tiles: Some(1000),
+        ..CacheOptions::default()
+    };
+    set_cache_options(&gpu, small);
+    h.step();
+    let mut picture = h.render().unwrap();
+    for _ in 0..200 {
+        h.step();
+        if !h.ctx.has_requested_repaint() {
+            break;
+        }
+        picture = h.render().unwrap();
+    }
+    assert!(!h.ctx.has_requested_repaint(), "the frames do not end");
+    let stats = cache_stats(&gpu);
+    assert!(stats.failed > 0, "{stats:?}");
+    assert_eq!(apart(&picture, &texels, 0), 0, "{stats:?}");
+}
+
+/// The new layers need a larger cache in the same frame as the first layer
+/// reads the old one.
+#[test]
+#[ignore = "gpu"]
+fn a_layer_keeps_its_edges_in_the_frame_that_makes_the_cache_larger() {
+    let _gpu = one_gpu_test();
+    let (mut h, gpu) = cache_globe();
+    let first = brush_layer(&h);
+    let state = h.state_mut();
+    let bands = state.globe.map.bands.clone();
+    let new = [40.0, 80.0].map(|more| {
+        let id = state.add_height();
+        state.set_raster_display(id, RasterDisplay::Bands);
+        state.set_raster_rivers(id, false);
+        state.set_raster_opacity(id, 0.4);
+        *state.globe.bands_mut(id).unwrap() = bands.clone();
+        let map = state.globe.raster_map_mut(id).unwrap();
+        set_heights(map, |d| natural(d, false) + more);
+        id
+    });
+    for id in [first, new[0], new[1]] {
+        set_smoothing(&mut h, id, false, 2.0);
+    }
+    look(&mut h, 20.0, 10.0, 2.6);
+    for id in new {
+        h.state_mut().set_raster_visible(id, false);
+    }
+    let (_, alone) = fresh(&mut h, &gpu, CacheOptions::default());
+    for id in new {
+        h.state_mut().set_raster_visible(id, true);
+    }
+    h.step();
+    drop_kept(&gpu);
+    let grown = h.render().unwrap();
+    let stats = cache_stats(&gpu);
+    assert!(stats.slots > alone.slots, "{alone:?} {stats:?}");
+    h.step();
+    drop_kept(&gpu);
+    let next = h.render().unwrap();
+    assert_eq!(apart(&grown, &next, 0), 0, "{alone:?} {stats:?}");
 }
 
 #[test]

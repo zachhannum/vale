@@ -519,6 +519,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_hash_of_a_flat_view_follows_its_projection() {
+        let mesh = |lon| {
+            let spec = ProjectionSpec::new(ProjectionKind::EqualEarth, lon, 0.0);
+            FlatMesh::new(&Projection::new(spec, 1.0).unwrap())
+        };
+        let u = uniforms(0.0, 0.0, 400.0, 0.0, None);
+        let look = Look {
+            uniforms: &u,
+            face_size: N,
+            clip: CLIP,
+        };
+        let [first, same, other] = [0.0, 0.0, 30.0].map(|lon| look.hash(Some(&mesh(lon))));
+        assert!(first == same && first != other && first != look.hash(None));
+    }
+
     /// The directions of some pixels of a triangle in the clip.
     fn pixels(part: &Part, clip: [f64; 4], mut add: impl FnMut(V3)) {
         let b = around(part.at);

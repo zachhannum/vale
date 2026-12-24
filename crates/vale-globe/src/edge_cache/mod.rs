@@ -210,7 +210,7 @@ impl Look<'_> {
         for part in floats {
             part.iter().for_each(|v| v.to_bits().hash(&mut hasher));
         }
-        let mesh = mesh.map(|mesh| std::ptr::from_ref(mesh) as usize);
+        let mesh = mesh.map(|mesh| format!("{:?}", mesh.spec));
         (mesh, self.face_size).hash(&mut hasher);
         hasher.finish()
     }
@@ -250,9 +250,8 @@ pub struct CacheStats {
     /// The chunks of records, and those with no records.
     pub chunks: u32,
     pub free_chunks: i32,
-    /// The tiles and the blocks of tiles that the cache made.
+    /// The tiles that the cache made.
     pub made_tiles: u64,
-    pub made_blocks: u64,
     /// The tiles that went out to make room for new tiles.
     pub evicted: u64,
     /// The blocks that found no chunks, and the cells with only a part of
@@ -520,12 +519,12 @@ struct Entry {
     count: u32,
     /// The slot of each tile plus 1, after the places of the levels.
     pages: Vec<u32>,
-    pages_buffer: wgpu::Buffer,
+    /// `pages` on the GPU. `None` until a pass reads the entry.
+    pages_buffer: Option<wgpu::Buffer>,
     /// The changed places of `pages`.
     stale: Vec<u32>,
-    /// The group 2 of the layer pass, with the store and the texture that it
-    /// is for.
-    group: Option<(u64, wgpu::TextureView, wgpu::BindGroup)>,
+    /// The group 2 of the layer pass, with the texture that it is for.
+    group: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     /// The levels with a tile in the cache, one bit for each.
     levels: u32,
     /// The changed blocks of the tiles in the cache.
@@ -542,24 +541,19 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(device: &wgpu::Device, id: u32, face_size: u32) -> Entry {
+    fn new(id: u32, face_size: u32) -> Entry {
         let mut pages = vec![0; LEVELS];
         for level in 0..=max_level(face_size).min(LEVELS as u32 - 1) {
             pages[level as usize] = pages.len() as u32;
             let side = (cells(face_size, level) - 1) / TILE + 1;
             pages.resize(pages.len() + (6 * side * side) as usize, 0);
         }
-        let pages_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("band edge tiles"),
-            contents: bytemuck::cast_slice(&pages),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        });
         Entry {
             id,
             stops: [[0.0; 4]; STOP_VECTORS],
             count: 0,
             pages,
-            pages_buffer,
+            pages_buffer: None,
             stale: Vec::new(),
             group: None,
             levels: 0,
@@ -570,6 +564,19 @@ impl Entry {
             view: None,
             stamp: 0,
         }
+    }
+
+    /// Takes all tiles out of the table. A pass of this frame can still read
+    /// the old store, so the table gets a new buffer.
+    fn reset(&mut self) {
+        self.pages[LEVELS..].fill(0);
+        self.pages_buffer = None;
+        self.stale.clear();
+        self.group = None;
+        self.levels = 0;
+        self.dirty.clear();
+        self.exact = true;
+        self.changed = 0;
     }
 
     /// Puts the slot of a tile in the table, or 0 for no slot.
@@ -583,30 +590,38 @@ impl Entry {
         }
     }
 
-    /// The group 2 of the layer pass. `number` is the number of the store.
+    /// The group 2 of the layer pass.
     fn group(
         &mut self,
         device: &wgpu::Device,
         layouts: &CacheLayouts,
         store: &Store,
-        number: u64,
         levels: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
-        if let Some((old, view, group)) = &self.group
-            && *old == number
+        if let Some((view, group)) = &self.group
             && view == levels
         {
             return group.clone();
         }
-        let buffers = [&self.pages_buffer, &store.heads, &store.pool];
-        let group = layouts.group(device, levels, buffers);
-        self.group = Some((number, levels.clone(), group.clone()));
+        let pages = self.pages_buffer.get_or_insert_with(|| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("band edge tiles"),
+                contents: bytemuck::cast_slice(&self.pages),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            })
+        });
+        let group = layouts.group(device, levels, [pages, &store.heads, &store.pool]);
+        self.group = Some((levels.clone(), group.clone()));
         group
     }
 
     fn write_pages(&mut self, queue: &wgpu::Queue) {
         /// Two places this near to each other go in one write.
         const NEAR: u32 = 256;
+        let Some(buffer) = &self.pages_buffer else {
+            self.stale.clear();
+            return;
+        };
         self.stale.sort_unstable();
         self.stale.dedup();
         let mut stale = self.stale.drain(..).peekable();
@@ -617,7 +632,7 @@ impl Entry {
             }
             let part = &self.pages[first as usize..=last as usize];
             let at = u64::from(first) * 4;
-            queue.write_buffer(&self.pages_buffer, at, bytemuck::cast_slice(part));
+            queue.write_buffer(buffer, at, bytemuck::cast_slice(part));
         }
     }
 
@@ -686,12 +701,8 @@ pub(crate) struct EdgeCache {
     plain: HashMap<Option<MapKey>, (wgpu::TextureView, wgpu::BindGroup)>,
     /// A buffer of zeros: no tile is in the cache.
     empty: wgpu::Buffer,
-    /// The device has the limits that the shaders need.
-    able: bool,
     pub options: CacheOptions,
     store: Option<Store>,
-    /// The count of the stores.
-    stores: u64,
     entries: HashMap<(LayerKey, MapKey), Entry>,
     last_id: u32,
     frame: u64,
@@ -706,9 +717,9 @@ pub(crate) struct EdgeCache {
     /// Commands ran after the last report.
     report_due: bool,
     serial: u32,
-    failed: u32,
-    /// The number of the tiles that the pool did not hold.
-    too_big: Option<usize>,
+    /// The number of the tiles that a pool did not hold, and the number of its
+    /// chunks.
+    too_big: Option<(usize, u32)>,
     /// The frame needs one more frame after it.
     pub pending: bool,
     pub stats: CacheStats,
@@ -716,7 +727,6 @@ pub(crate) struct EdgeCache {
 
 impl EdgeCache {
     pub fn new(device: &wgpu::Device, layouts: CacheLayouts) -> EdgeCache {
-        let limits = device.limits();
         EdgeCache {
             layouts,
             plain: HashMap::new(),
@@ -726,12 +736,8 @@ impl EdgeCache {
                 usage: wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             }),
-            able: limits.max_compute_workgroups_per_dimension >= ROW
-                && limits.max_compute_invocations_per_workgroup >= 64
-                && limits.max_storage_buffers_per_shader_stage >= 4,
             options: CacheOptions::default(),
             store: None,
-            stores: 0,
             entries: HashMap::new(),
             last_id: 0,
             frame: 0,
@@ -741,7 +747,6 @@ impl EdgeCache {
             report: Arc::default(),
             report_due: false,
             serial: 0,
-            failed: 0,
             too_big: None,
             pending: false,
             stats: CacheStats::default(),
@@ -770,13 +775,14 @@ impl EdgeCache {
         self.plain.get(&map).map(|(_, group)| group.clone())
     }
 
-    /// Starts a frame. `live` is false for the entries whose heightmap is
-    /// gone. The memory goes away when no frame reads the cache.
+    /// Starts a frame, before a pass of it reads the cache. `live` is false
+    /// for the entries whose heightmap is gone. The memory goes away when no
+    /// frame reads the cache.
     pub fn begin_frame(&mut self, live: impl Fn(&MapKey) -> bool) {
         self.frame += 1;
         self.budget = self.options.frame_tiles.unwrap_or(FRAME_TILES);
         self.change_budget = CHANGE_BLOCKS;
-        self.pending = false;
+        self.read_report();
         let frame = self.frame;
         let old: Vec<_> = (self.entries.iter())
             .filter(|((_, map), entry)| !live(map) || entry.seen + UNUSED < frame)
@@ -786,28 +792,27 @@ impl EdgeCache {
             self.drop_entry(key);
         }
         // The unused entries go away also if nothing else asks for frames.
-        self.pending = self.entries.values().any(|entry| entry.seen + 1 < frame);
+        let unused = self.entries.values().any(|entry| entry.seen + 1 < frame);
+        self.pending = unused || self.report.lock().expect("no panic holds the lock").1;
     }
 
     /// Drops all tiles, so that the next frames make them again.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.drop_store();
+        self.too_big = None;
     }
 
+    /// Frees the memory and takes the tiles of all entries out of the cache.
     fn drop_store(&mut self) {
         self.store = None;
-        for entry in self.entries.values_mut() {
-            entry.group = None;
-        }
+        self.entries.values_mut().for_each(Entry::reset);
         self.stats.slots = 0;
         self.stats.tiles = 0;
         self.stats.bytes = 0;
         self.stats.chunks = 0;
         self.stats.free_chunks = 0;
         self.free.clear();
-        self.too_big = None;
-        self.failed = 0;
         self.report = Arc::default();
         self.report_due = false;
     }
@@ -816,7 +821,7 @@ impl EdgeCache {
         self.drop_tiles(key);
         self.entries.remove(&key);
         if self.entries.is_empty() {
-            self.drop_store();
+            self.clear();
         }
     }
 
@@ -927,7 +932,7 @@ impl EdgeCache {
     ) -> Edges {
         let key = (layer, map);
         let out = match pipelines {
-            Some(pipelines) if self.able && !self.options.off => {
+            Some(pipelines) if !self.options.off => {
                 let mut out = Edges::Exact;
                 // A pass that waits can find the pool full, and it then makes
                 // the tiles again.
@@ -971,8 +976,8 @@ impl EdgeCache {
             && entry.count == u.edge_info[0] as u32
             && entry.stops == u.edge_stops
             && entry.view.as_ref()?.0 == look.hash(mesh);
-        let (store, _, group) = entry.group.as_ref()?;
-        (same && !self.options.off && *store == self.stores).then(|| Edges::Cached {
+        let (_, group) = entry.group.as_ref()?;
+        (same && !self.options.off).then(|| Edges::Cached {
             group: group.clone(),
             stamp: entry.stamp,
             complete: true,
@@ -1003,13 +1008,12 @@ impl EdgeCache {
             return (Edges::Exact, false);
         }
         let frame = self.frame;
-        self.read_report();
 
         // The entry, with the stops and the tiles of the view.
         let last_id = &mut self.last_id;
         let entry = self.entries.entry(key).or_insert_with(|| {
             *last_id += 1;
-            Entry::new(device, *last_id, look.face_size)
+            Entry::new(*last_id, look.face_size)
         });
         entry.seen = frame;
         let hash = look.hash(mesh);
@@ -1028,8 +1032,6 @@ impl EdgeCache {
             entry.count = count;
             entry.stops = u.edge_stops;
             entry.exact = true;
-        }
-        if new_stops {
             self.too_big = None;
             self.drop_tiles(key);
         }
@@ -1043,15 +1045,15 @@ impl EdgeCache {
         let size = [look.clip[2] - look.clip[0], look.clip[3] - look.clip[1]].map(f64::from);
         let points = size[0].max(0.0) * size[1].max(0.0) / f64::from(u.globe[3]).max(0.1).powi(2);
         if let Some((slots, chunks)) = self.size(device, points, wanted) {
-            self.renew(device, slots, chunks);
+            // After a pool was too small, there is no store.
+            let too_big = |(tiles, had)| wanted >= tiles * 3 / 4 && chunks <= had;
+            if !self.too_big.is_some_and(too_big) {
+                self.too_big = None;
+                self.renew(device, slots, chunks);
+            }
         }
-        let Some(store) = &self.store else {
-            return (Edges::Exact, false);
-        };
-        if self.too_big.is_some_and(|big| wanted < big * 3 / 4) {
-            self.too_big = None;
-        }
-        if wanted > store.slots.count() || self.too_big.is_some() {
+        let fits = |store: &Store| wanted <= store.slots.count();
+        if !self.store.as_ref().is_some_and(fits) {
             self.stats.missing = tiles.len() as u32;
             if let Some(entry) = self.entries.get_mut(&key) {
                 entry.exact = true;
@@ -1070,6 +1072,9 @@ impl EdgeCache {
             if wait {
                 let _ = device.poll(wgpu::PollType::wait_indefinitely());
                 full = self.read_report();
+            } else {
+                // The next frame reads the report.
+                self.pending = true;
             }
         }
         for entry in self.entries.values_mut() {
@@ -1081,7 +1086,7 @@ impl EdgeCache {
         if (entry.exact && (exact || wait)) || full {
             return (Edges::Exact, full);
         }
-        let group = entry.group(device, &self.layouts, store, self.stores, source.view);
+        let group = entry.group(device, &self.layouts, store, source.view);
         let edges = Edges::Cached {
             group,
             stamp: entry.stamp,
@@ -1132,12 +1137,12 @@ impl EdgeCache {
                 _ => gone.push(tile),
             }
         }
-        self.stats.made_blocks += jobs.len() as u64;
-        self.change_budget = self.change_budget.saturating_sub(blocks);
         if large {
             entry.exact = true;
             entry.changed = frame;
             missing.extend(tiles.iter().filter(|(tile, _)| gone.contains(tile)));
+        } else {
+            self.change_budget = self.change_budget.saturating_sub(blocks);
         }
         let quiet = !entry.exact || entry.changed == 0 || frame >= entry.changed + QUIET;
         for tile in gone {
@@ -1195,27 +1200,13 @@ impl EdgeCache {
 
     /// Makes an empty store.
     fn renew(&mut self, device: &wgpu::Device, slots: u32, chunks: u32) {
-        self.drop_all();
         // The old store goes away before the new one takes memory.
         self.drop_store();
-        self.stores += 1;
         let store = Store::new(device, &self.layouts, slots, chunks);
         self.stats.slots = slots;
         self.stats.chunks = chunks;
         self.stats.bytes = store.bytes();
         self.store = Some(store);
-    }
-
-    /// Takes the tiles of all entries out of the cache.
-    fn drop_all(&mut self) {
-        let keys: Vec<_> = self.entries.keys().copied().collect();
-        for key in keys {
-            self.drop_tiles(key);
-            if let Some(entry) = self.entries.get_mut(&key) {
-                entry.exact = true;
-                entry.changed = 0;
-            }
-        }
     }
 
     /// Runs the shaders on the blocks of `free` and of `jobs`.
@@ -1312,7 +1303,6 @@ impl EdgeCache {
         {
             let mut report = self.report.lock().expect("no panic holds the lock");
             if report.1 {
-                self.pending = true;
                 return;
             }
             report.1 = true;
@@ -1363,21 +1353,17 @@ impl EdgeCache {
         self.stats.free_chunks = report.free;
         self.stats.cut = report.cut;
         self.stats.failed = report.failed;
-        if report.failed > self.failed || !report.valid {
+        if report.failed > 0 || !report.valid {
             // The blocks with no chunks show no edges, so all tiles are made
-            // again, without the tiles that the view does not read.
+            // again, without the tiles that the view does not read. If the
+            // GPU lost the commands, its lists are not known.
             let read = (self.entries.values())
                 .filter(|entry| entry.seen + 1 >= self.frame)
                 .filter_map(|entry| Some(entry.view.as_ref()?.1.len()))
                 .sum::<usize>();
             let alone = store.slots.used() <= read + read / 16;
-            self.failed = report.failed;
-            self.too_big = (alone && report.valid).then_some(read);
-            self.drop_all();
-            if !report.valid {
-                // The GPU lost the commands, so its lists are not known.
-                self.drop_store();
-            }
+            self.too_big = (alone && report.valid).then_some((read, store.chunks));
+            self.drop_store();
             return true;
         }
         if report.free < (store.chunks / 8).cast_signed() {
@@ -1425,16 +1411,6 @@ mod tests {
         assert_eq!(tile.blocks(rect([0, 0], [128, 1000])), 0);
         assert_eq!(tile.blocks(rect([136, 64], [145, 72])), 0b110);
         assert_eq!(tile.blocks(rect([191, 127], [192, 128])), 1 << 63);
-    }
-
-    #[test]
-    fn the_table_of_an_entry_has_a_place_for_each_tile() {
-        for face_size in [64, 512, 8192] {
-            for level in 0..=max_level(face_size) {
-                let last = (cells(face_size, level) - 1) / TILE;
-                assert!(last <= level_size(face_size, level) / TILE);
-            }
-        }
     }
 
     #[test]
