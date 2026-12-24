@@ -325,6 +325,10 @@ fn assert_stroke_draws_its_rectangle(
         assert!(gpu::kept_stats(render_state).full > end.full);
         let wrong = differ(&kept, &last);
         assert_eq!(wrong, 0, "{wrong} pixels differ from a full draw");
+        // The same with the band edges of all texels made again.
+        gpu::set_cache_options(render_state, Default::default());
+        let wrong = differ(&kept, &picture(h));
+        assert_eq!(wrong, 0, "{wrong} pixels differ from new band edges");
     }
     assert!(differ(&first, &last) > 100, "the stroke changed no picture");
     button(h, egui::PointerButton::Primary, to, false);
