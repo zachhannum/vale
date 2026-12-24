@@ -23,6 +23,9 @@
 //! raise of a group of stamps and its erosion (0), and `PRELIFT` raises the
 //! whole stroke before the first erosion.
 //!
+//! `REAL` is the path of an Esri ASCII grid of real ground in degrees. The lab
+//! draws its middle at the scale of the other pictures, for a comparison by eye.
+//!
 //! A range stroke lays the Range mode along the path and erodes it with
 //! `erode_range`, with a ridge spacing of 30 km. `RANGE_TEXELS` sets the
 //! spacing in texels instead. The range line raises a spacing below its
@@ -53,6 +56,8 @@ fn seed() -> u32 {
 fn deposition() -> f64 {
     std::env::var("DEPOSITION").map_or(0.0, |s| s.parse().unwrap())
 }
+/// The side of the picture of real ground, in texels.
+const REAL_SIDE: usize = 450;
 const WORLD_KM: f64 = 6371.0;
 /// The brush settings of the app: strength, erosion, hardness, talus.
 const STRENGTH_M: f64 = 1500.0;
@@ -1203,11 +1208,57 @@ fn radii() -> Vec<f64> {
     list.split(',').map(|r| r.parse().unwrap()).collect()
 }
 
+/// Draws the middle `REAL_SIDE` texels of the Esri ASCII grid at `path`, a
+/// grid of real ground in degrees, as the pictures of the strokes.
+fn draw_real(path: &Path, out: &Path) {
+    let text = std::fs::read_to_string(path).expect("the grid of `REAL`");
+    let mut words = text.split_whitespace();
+    let mut head = || {
+        words.next();
+        words.next().unwrap().parse::<f64>().unwrap()
+    };
+    let (columns, rows) = (head() as usize, head() as usize);
+    let (_, south, cell, _) = (head(), head(), head(), head());
+    let grid: Vec<f64> = words.map(|w| w.parse().unwrap()).collect();
+    let lat = (south + 0.5 * rows as f64 * cell).to_radians();
+    let step = 90.0 / N as f64 / cell;
+    let half = REAL_SIDE as f64 / 2.0;
+    let elevation = Elevation::default();
+    let (w, h) = (REAL_SIDE, REAL_SIDE);
+    let levels: Vec<f64> = (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f64 - half, (i / w) as f64 - half);
+            let u = columns as f64 / 2.0 + x * step / lat.cos();
+            let v = rows as f64 / 2.0 + y * step;
+            let u = (u.max(0.0) as usize).min(columns - 1);
+            let v = (v.max(0.0) as usize).min(rows - 1);
+            f64::from(elevation.level(grid[v * columns + u]))
+        })
+        .collect();
+    let r = Region {
+        x0: 0,
+        y0: 0,
+        w,
+        h,
+        mask: Vec::new(),
+    };
+    let stem = path.file_stem().unwrap().to_string_lossy();
+    let (ramp, _) = pictures(&levels, &r);
+    ramp.save(out.join(format!("real-{stem}-ramp.png")))
+        .unwrap();
+    shade(&levels, &r)
+        .save(out.join(format!("real-{stem}-shade.png")))
+        .unwrap();
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let out = PathBuf::from(args.first().map_or("target/erode-lab", String::as_str));
     let only: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
     std::fs::create_dir_all(&out).unwrap();
+    if let Ok(path) = std::env::var("REAL") {
+        draw_real(Path::new(&path), &out);
+    }
     let base = start_map();
     let all: Vec<Variant> = if only.is_empty() {
         (["c16", "c32", "c64"].iter())
