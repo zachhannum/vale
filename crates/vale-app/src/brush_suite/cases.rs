@@ -134,10 +134,10 @@ table! {
     Carve => Case { tolerance: 3, ..plain(Pass::Rivers, Ground::Hills) },
     Ridge => Case { tolerance: 3, ..plain(Pass::Rivers, Ground::Hills) },
     Deposit => Case { tolerance: 3, ..plain(Pass::Rivers, Ground::Hills) },
-    Erode => plain(Pass::Erode, Ground::Hills),
-    Weather => Case { tolerance: 2, ..plain(Pass::Neighbors, Ground::Hills) },
     // An erode step can make a rounding difference of the step before it
     // larger.
+    Erode => Case { tolerance: 5, ..plain(Pass::Erode, Ground::Hills) },
+    Weather => Case { tolerance: 2, ..plain(Pass::Neighbors, Ground::Hills) },
     Uplift => Case { tolerance: 5, ..plain(Pass::Erode, Ground::Hills) },
     Warp => Case { tolerance: 2, ..plain(Pass::Neighbors, Ground::Hills) },
     // A hill or a fault rises by up to 5,000 levels for each texel of a large
