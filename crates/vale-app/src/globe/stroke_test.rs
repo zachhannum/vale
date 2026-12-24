@@ -129,6 +129,16 @@ impl StrokeTest {
         self.parts.len()
     }
 
+    /// The number of strokes that are complete.
+    pub fn count_done(&self) -> usize {
+        self.strokes
+    }
+
+    /// The modes of the strokes.
+    pub fn modes(&self) -> impl Iterator<Item = Mode> + use<> {
+        self.parts.iter().map(|part| part.mode)
+    }
+
     /// The fixed radius of the stroke that the pen draws.
     pub fn radius(&self) -> Option<f64> {
         let part = self.parts.get(self.strokes)?;

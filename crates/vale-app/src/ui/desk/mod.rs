@@ -31,6 +31,7 @@ use eframe::egui::{self, Rect};
 use vale_shell::pad::metrics::{self, Density};
 use vale_shell::pad::theme::{self, Palette};
 
+use super::pad::compile_card;
 use super::{AppState, Workspace, globe};
 
 /// The theme of the desktop layout.
@@ -167,6 +168,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         rail::draw(ui, state, rail_room)
     });
     let mut controls = vale_shell::pad::widgets::Controls::new();
+    if state.workspace == Workspace::Globe {
+        compile_card::globe(&ctx, state, rects.free);
+    }
     rail::overlays(&ctx, state, &mut controls);
     part(&ctx, "desk_view", rects.view_control, |ui| {
         view_control::draw(ui, state, rects.view_control)

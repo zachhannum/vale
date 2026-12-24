@@ -222,6 +222,14 @@ impl Compiles {
         self.with(|c| c.test_view = state);
     }
 
+    /// True if a test keeps the view from its shaders.
+    pub fn held_by_test(&self) -> bool {
+        self.with(|c| {
+            c.test_view
+                .is_some_and(|state| state != CompileState::Ready)
+        })
+    }
+
     pub fn set_brush_for_test(&self, state: Option<CompileState>) {
         self.with(|c| c.test_brush = state);
     }

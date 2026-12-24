@@ -44,6 +44,7 @@ pub mod classify;
 pub mod collection;
 pub mod collection_choice;
 pub mod color_page;
+pub mod compile_card;
 pub mod copy_style;
 pub mod dock_ui;
 pub mod edge_labels;
@@ -894,6 +895,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     raster::reset_card(&ctx, state, &mut controls, &room);
     raster::ramp_card(&ctx, state, &mut controls, &room, None);
     readout::readout(&ctx, state, &mut controls, &rects);
+    let free = compile_card::free_part(state, &rects);
+    compile_card::globe(&ctx, state, free);
     held_card(&ctx, state, &mut controls, &rects);
     readout::view_menu(&ctx, state, &mut controls, &rects);
     if state.pad.menu && class == WidthClass::Compact {
@@ -4995,6 +4998,9 @@ pub(crate) fn held_card<'a>(
     room: impl Into<flyout::Room<'a>>,
 ) {
     let room = room.into();
+    if compile_card::brush(ctx, state, room) {
+        return;
+    }
     let globe = &state.globe;
     if globe.holding().is_none() {
         return finish_card(ctx, state, controls, room);

@@ -5413,7 +5413,7 @@ impl AppState {
         let masks_ready = (masks.iter())
             .filter(|m| held(m))
             .all(|m| self.globe.mask_ready(&draw, m));
-        if !self.globe.frame_ready(&draw) || !masks_ready {
+        if !self.globe.captures_ready() || !self.globe.frame_ready(&draw) || !masks_ready {
             return CaptureResult::Waiting;
         }
         let canvas = crate::globe::Canvas {

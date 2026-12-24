@@ -138,6 +138,11 @@ pub const FINISHING: &str = "Finishing…";
 /// The state on the canvas while the layers of a world that opened come
 /// from the file.
 pub const LOADING_LAYERS: &str = "Loading layers…";
+/// The cards on the canvas while the shaders are not ready.
+pub const COMPILING_GLOBE: &str = "Compiling globe shaders";
+pub const GLOBE_FAILED: &str = "Could not compile globe shaders";
+pub const COMPILING_BRUSH: &str = "Compiling brush shaders";
+pub const BRUSH_FAILED: &str = "Could not compile brush shaders";
 /// The button on the canvas that stops an island chain before it is done.
 pub const CANCEL_FINISH: &str = "Cancel";
 

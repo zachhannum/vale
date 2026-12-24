@@ -535,6 +535,9 @@ pub fn run_window(
             let ctx = cc.egui_ctx.clone();
             let system = app.state.borrow().system.clone();
             system.set_wake(Box::new(move || ctx.request_repaint()));
+            let ctx = cc.egui_ctx.clone();
+            let wake = Box::new(move || ctx.request_repaint());
+            app.state.borrow().globe.set_wake(wake);
             #[cfg(target_os = "ios")]
             {
                 use eframe::wgpu::rwh::{HasWindowHandle as _, RawWindowHandle};

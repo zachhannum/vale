@@ -2617,7 +2617,8 @@ impl Resources {
             self.drawn_frame = Arc::downgrade(frame);
         }
         let sets = &self.sets;
-        *self.drawn[usize::from(flat)].get_or_insert_with(|| sets.ready(flat))
+        let draws = || !frame.link.compiles.held_by_test() && sets.ready(flat);
+        *self.drawn[usize::from(flat)].get_or_insert_with(draws)
     }
 
     /// Waits for the pipelines of a group with a capture, which gets no
@@ -3995,6 +3996,8 @@ impl Link {
         self.compiles.set_wake(wake);
     }
 
+    /// Sets the state of the view. If the state is not `Ready`, the view
+    /// draws nothing, and no capture is ready.
     pub fn set_view_state_for_test(&self, state: Option<CompileState>) {
         self.compiles.set_view_for_test(state);
     }
@@ -4008,6 +4011,9 @@ impl Link {
     /// before you make a capture, because `prepare` runs a capture one time
     /// and waits for its shaders.
     pub fn captures_ready(&self) -> bool {
+        if self.compiles.held_by_test() {
+            return false;
+        }
         if compile::waits() {
             return true;
         }

@@ -44,6 +44,7 @@ use vale_terrain::{
 mod globe {
     mod areas;
     mod brush;
+    mod compiles;
     mod display;
     mod erode;
     mod hillshade;

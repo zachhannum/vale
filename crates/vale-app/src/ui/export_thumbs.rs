@@ -206,6 +206,11 @@ pub fn poll(ui: &egui::Ui, state: &mut AppState) {
             };
             let now = ctx.input(|i| i.time);
             let failed = match result {
+                // The wait for the shaders ends, also if they fail.
+                CaptureResult::Waiting if !state.globe.captures_ready() => {
+                    job.waits_since = None;
+                    false
+                }
                 CaptureResult::Waiting => {
                     let since = *job.waits_since.get_or_insert(now);
                     now - since > WAIT_LIMIT

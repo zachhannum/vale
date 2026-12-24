@@ -1024,6 +1024,31 @@ fn an_export_does_not_clip_a_fill_that_does_not_apply_the_mask() {
     assert_eq!(plain + 1, masked, "{plain} {masked}");
 }
 
+/// While the shaders of a capture compile, a frame keeps its mask. After
+/// them, it captures the mask with no other change.
+#[test]
+#[ignore = "gpu"]
+fn the_capture_of_a_mask_waits_for_the_shaders() {
+    use vale_app::globe::gpu::CompileState;
+    let _gpu = one_gpu_test();
+    let (mut h, _, layer) = masked_atlas();
+    settled_mask(&mut h, layer);
+    let mask = mask_of(&h, layer);
+    let waits = CompileState::Compiling {
+        share: 0.5,
+        since: std::time::Instant::now(),
+    };
+    let link = h.state().globe.link_for_test().clone();
+    link.set_view_state_for_test(Some(waits));
+    // A zoom in past the scale of the capture.
+    h.state_mut().atlas.view.zoom *= 3.0;
+    h.run_steps(60);
+    assert!(std::sync::Arc::ptr_eq(&mask, &mask_of(&h, layer)));
+    link.set_view_state_for_test(None);
+    h.run_steps(60);
+    assert!(!std::sync::Arc::ptr_eq(&mask, &mask_of(&h, layer)));
+}
+
 /// The page mask of `layer` in the open frame.
 fn mask_of(h: &App, layer: vale_store::LayerId) -> std::sync::Arc<vale_app::mask::PageMask> {
     let frame = open_frame(h).id;
