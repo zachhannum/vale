@@ -50,6 +50,7 @@ use vale_store::{GeometryKind, Hillshade, LayerKind, RasterDisplay, RasterId, Un
 use vale_terrain::{Elevation, FarSide, Mode, Rain, TrenchMargin, TrenchSide};
 
 mod pad {
+    mod android;
     mod back_key;
     mod brush_panel;
     mod collections;
@@ -2428,16 +2429,18 @@ fn phone(gpu: bool) -> Pad {
     h
 }
 
-/// A touch of finger `id`, with no force, in the next frame. The first
-/// finger is also the pointer. The events of one frame stay in that frame.
+/// A touch of finger `id` in the next frame, with the force that the Android
+/// build gives a finger: none, as on iOS. The first finger is also the
+/// pointer. The events of one frame stay in that frame.
 fn finger(h: &mut Pad, id: u64, phase: egui::TouchPhase, pos: Pos2) {
+    let force = winit::android_input::touch_force(false, 0.8).map(|f| f.normalized() as f32);
     let events = &mut h.input_mut().events;
     events.push(egui::Event::Touch {
         device_id: egui::TouchDeviceId(0),
         id: egui::TouchId(id),
         phase,
         pos,
-        force: None,
+        force,
     });
     if id != 1 {
         return;

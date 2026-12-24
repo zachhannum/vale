@@ -6,17 +6,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
+use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction, ToolType};
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
 };
 use tracing::{debug, trace, warn};
 
+use crate::android_input::{touch_force, WindowGate};
 use crate::cursor::Cursor;
 use crate::dpi::{PhysicalPosition, PhysicalSize, Position, Size};
 use crate::error;
 use crate::error::EventLoopError;
-use crate::event::{self, Force, InnerSizeWriter, StartCause};
+use crate::event::{self, InnerSizeWriter, StartCause};
 use crate::event_loop::{self, ActiveEventLoop as RootAEL, ControlFlow, DeviceEvents};
 use crate::platform::pump_events::PumpStatus;
 use crate::platform_impl::Fullscreen;
@@ -143,6 +144,7 @@ pub struct EventLoop<T: 'static> {
     cause: StartCause,
     ignore_volume_keys: bool,
     combining_accent: Option<char>,
+    window_gate: WindowGate,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -192,6 +194,7 @@ impl<T: 'static> EventLoop<T> {
             cause: StartCause::Init,
             ignore_volume_keys: attributes.ignore_volume_keys,
             combining_accent: None,
+            window_gate: WindowGate::default(),
         })
     }
 
@@ -204,6 +207,12 @@ impl<T: 'static> EventLoop<T> {
         let cause = self.cause;
         let mut pending_redraw = self.pending_redraw;
         let mut resized = false;
+        let mut window_gate = self.window_gate;
+        let callback = &mut |event: event::Event<T>, target: &RootAEL| {
+            if window_gate.lets_through(&event) {
+                callback(event, target);
+            }
+        };
 
         callback(event::Event::NewEvents(cause), self.window_target());
 
@@ -360,6 +369,7 @@ impl<T: 'static> EventLoop<T> {
         callback(event::Event::AboutToWait, self.window_target());
 
         self.pending_redraw = pending_redraw;
+        self.window_gate = window_gate;
     }
 
     fn handle_input_event<F>(
@@ -408,6 +418,8 @@ impl<T: 'static> EventLoop<T> {
                             "Input event {device_id:?}, {phase:?}, loc={location:?}, \
                              pointer={pointer:?}"
                         );
+                        let stylus =
+                            matches!(pointer.tool_type(), ToolType::Stylus | ToolType::Eraser);
                         let event = event::Event::WindowEvent {
                             window_id,
                             event: event::WindowEvent::Touch(event::Touch {
@@ -415,7 +427,7 @@ impl<T: 'static> EventLoop<T> {
                                 phase,
                                 location,
                                 id: pointer.pointer_id() as u64,
-                                force: Some(Force::Normalized(pointer.pressure() as f64)),
+                                force: touch_force(stylus, pointer.pressure()),
                             }),
                         };
                         callback(event, self.window_target());
