@@ -217,9 +217,9 @@ fn a_stroke_with_one_point_or_none_does_nothing() {
         let map = plain();
         let mut stroke = FoldsStroke::new(spec(), map.snapshot(), CoarseHeights::new(&map));
         points.iter().for_each(|&p| stroke.push(p));
-        assert!(stroke.step().is_none());
+        assert!(stroke.step_live().is_none());
         stroke.end();
-        assert!(stroke.step().is_none() && stroke.done());
+        assert!(stroke.step_live().is_none() && stroke.done());
         assert!(stroke.rock().is_empty());
     }
 }

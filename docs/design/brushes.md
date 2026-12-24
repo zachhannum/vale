@@ -153,7 +153,7 @@ While you paint, the worker of Uplift erodes the belt, so the rivers run along t
 
 #### Folds
 
-Folds makes a fold-and-thrust belt from one stroke. It is a line brush, and the belt shows while you paint, a short way behind the pen. The brush radius sets the size of the folds, and the belt has a half-width of 1.2 radii.
+Folds makes a fold-and-thrust belt from one stroke. It is a line brush. The folds show up to the pen while you paint, and the erosion follows about one radius behind them. The brush radius sets the size of the folds, and the belt has a half-width of 1.2 radii.
 
 The brush lays flat rock layers on the mean of the ground, and it bends and breaks them. The ground bends with the layers, so each fold is a long arch in the ground. A separate uplift raises the whole belt. Then Erode steps wear the folds down. Hard layers erode slowly and stay as long ridges, and soft layers become valleys between them. A worker thread does the work, and the card shows "Eroding" after the pen goes up until the stroke is done.
 

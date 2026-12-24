@@ -64,7 +64,7 @@ impl Work {
     /// Runs one step. `None`: the stroke waits for more points.
     fn step(&mut self) -> Option<Folded> {
         let _span = tracing::info_span!("folds.step").entered();
-        match self.stroke.step() {
+        match self.stroke.step_live() {
             Some(texels) => Some(Folded::Texels(texels)),
             None => self.ended.then(|| Folded::Last(self.stroke.rock())),
         }

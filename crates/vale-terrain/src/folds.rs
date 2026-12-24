@@ -457,6 +457,9 @@ impl FoldsStroke {
             .map(|&key| (key.0, block_rect(key, n)))
             .collect();
         parts.extend(&self.shown);
+        if !ran && parts.is_empty() {
+            return None;
+        }
         // A block can be in more than one of the lists.
         let blocks: BTreeSet<BlockKey> = (parts.iter())
             .flat_map(|&(face, rect)| {
