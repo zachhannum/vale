@@ -20,6 +20,12 @@
 // The levels from 1 up. Mip level `k - 1` holds level `k`.
 @group(2) @binding(0) var pyramid: texture_2d_array<u32>;
 
+// True for a draw of only the places away from the edges of the bands. At
+// each other place, `field` then sets `edge_due`, its value is not the final
+// one, and a second draw with this constant false gives the pixel.
+override EDGES_LATER: bool = false;
+var<private> edge_due: bool;
+
 const FIELD_QUARTER_PI: f32 = 0.7853981633974483;
 
 // The value of a texel at a level. The texel is on the face. A level below
@@ -186,18 +192,26 @@ struct Place {
 
 // The place of a world direction on its cube face.
 fn place(d: vec3<f32>) -> Place {
+    // With an index that is not constant, a GPU can move the vector to its
+    // stack, which is slow. So each axis has its own branch.
     let a = abs(d);
     var axis = 2;
+    var depth = d.z;
+    var sides = d.xy;
     if a.x >= a.y && a.x >= a.z {
         axis = 0;
+        depth = d.x;
+        sides = d.yz;
     } else if a.y >= a.z {
         axis = 1;
+        depth = d.y;
+        sides = d.zx;
     }
     var face = axis * 2;
-    if d[axis] < 0.0 {
+    if depth < 0.0 {
         face += 1;
     }
-    let flat = vec2<f32>(d[(axis + 1) % 3], d[(axis + 2) % 3]) / a[axis];
+    let flat = sides / abs(depth);
     let s = atan(flat) / FIELD_QUARTER_PI;
     return Place(face, s * 0.5 + 0.5);
 }
@@ -349,10 +363,11 @@ fn edged(
     let low = min(min(low4.x, low4.y), min(low4.z, low4.w)) + EDGE_TIE;
     let high = max(max(high4.x, high4.y), max(high4.z, high4.w)) + EDGE_TIE;
     let first = stops_up_to(low, count);
-    let last = stops_up_to(high, count);
-    if first == last {
+    // Most places have no stop between the heights.
+    if first == count || high < band_stop(first) {
         return h;
     }
+    let last = stops_up_to(high, count);
 
     // The shape of the ground at the place. The weights of the spline have
     // the middle at the place and a variance of 1/3, so the sums are a fit
@@ -381,6 +396,10 @@ fn edged(
     let corner = smoothstep(2.0, 4.0, max(past.x, past.y));
     let rough = corner * smoothstep(0.02, 0.1, rest);
     if rough <= 0.0 {
+        return h;
+    }
+    if EDGES_LATER {
+        edge_due = true;
         return h;
     }
     let scale = EDGE_PER_TEXEL / max(length(ground), 1e-9);
@@ -456,37 +475,9 @@ fn edged(
         let ra = across.a * u00 + across.b * u01;
         let rb = across.a * u10 + across.b * u11;
         let part = dot(down.a, ra) + dot(down.b, rb);
-        // The mean side of the 4 by 4 texels, and the weight of the thin
-        // features.
-        let low_bits = vec4<f32>(1.0, 2.0, 4.0, 8.0);
-        let high_bits = vec4<f32>(16.0, 32.0, 64.0, 128.0);
-        let bits_a = vec4<u32>(low_bits * u00 + high_bits * u01);
-        let bits_b = vec4<u32>(low_bits * u10 + high_bits * u11);
-        let own = vec4<u32>(bits_a.zw, bits_b.xy);
-        let kinds = edge_thin(bits_a, bits_b);
-        let any_kind = kinds.one | kinds.two | kinds.three | kinds.corner;
-        var mid = vec3<f32>(0.0);
-        var more = vec3<f32>(0.0);
-        var thin = 0.0;
-        // One column of the 4 by 4 texels at a time.
-        for (var c = 0; c < 4; c++) {
-            let place = vec4<u32>(4u << u32(c));
-            let none = vec4<u32>(0u);
-            let side = select(vec4<f32>(-1.0), vec4<f32>(1.0), (own & place) != none);
-            var extra = select(vec4<f32>(0.0), vec4<f32>(EDGE_THIN.y), (kinds.two & place) != none);
-            extra = select(extra, vec4<f32>(EDGE_THIN.x), (kinds.one & place) != none);
-            extra = select(extra, vec4<f32>(EDGE_THIN.z), (kinds.corner & place) != none);
-            let column = vec2<f32>(dot(wy, side), dot(dy, side));
-            let column_more = vec2<f32>(dot(wy, side * extra), dot(dy, side * extra));
-            mid += vec3<f32>(wx[c] * column.x, dx[c] * column.x, wx[c] * column.y);
-            more += vec3<f32>(wx[c] * column_more.x, dx[c] * column_more.x, wx[c] * column_more.y);
-            thin += wx[c] * dot(wy, select(vec4<f32>(0.0), one, (any_kind & place) != none));
-        }
-        let corners = EDGE_CORNERS * mid.x * mid.x * vec3<f32>(1.0, 3.0, 3.0) * mid;
-        let is_thin = smoothstep(0.0, EDGE_FULL_THIN, thin);
-        let sided = clamp(mix(2.0 * part - 1.0 + corners.x, mid.x + more.x, is_thin), -1.0, 1.0);
         let even = vec3<f32>(clamp(scale * (base + mean - stop), -1.0, 1.0), scale * ground);
         var value = even;
+        var at_stop = 0.0;
         // The weight, the sum, and the sum of the squares above the stop.
         let p00 = edge_times(u00, h00);
         let p01 = edge_times(u01, h01);
@@ -505,6 +496,35 @@ fn edged(
         );
         let step = rough * (1.0 - smoothstep(EDGE_SPREAD.x, EDGE_SPREAD.y, spread));
         if step > 0.0 {
+            // The mean side of the 4 by 4 texels, and the weight of the thin
+            // features.
+            let low_bits = vec4<f32>(1.0, 2.0, 4.0, 8.0);
+            let high_bits = vec4<f32>(16.0, 32.0, 64.0, 128.0);
+            let bits_a = vec4<u32>(low_bits * u00 + high_bits * u01);
+            let bits_b = vec4<u32>(low_bits * u10 + high_bits * u11);
+            let own = vec4<u32>(bits_a.zw, bits_b.xy);
+            let kinds = edge_thin(bits_a, bits_b);
+            let any_kind = kinds.one | kinds.two | kinds.three | kinds.corner;
+            var mid = vec3<f32>(0.0);
+            var more = vec3<f32>(0.0);
+            var thin = 0.0;
+            // One column of the 4 by 4 texels at a time.
+            for (var c = 0; c < 4; c++) {
+                let place = vec4<u32>(4u << u32(c));
+                let none = vec4<u32>(0u);
+                let side = select(vec4<f32>(-1.0), vec4<f32>(1.0), (own & place) != none);
+                var extra = select(vec4<f32>(0.0), vec4<f32>(EDGE_THIN.y), (kinds.two & place) != none);
+                extra = select(extra, vec4<f32>(EDGE_THIN.x), (kinds.one & place) != none);
+                extra = select(extra, vec4<f32>(EDGE_THIN.z), (kinds.corner & place) != none);
+                let column = vec2<f32>(dot(wy, side), dot(dy, side));
+                let column_more = vec2<f32>(dot(wy, side * extra), dot(dy, side * extra));
+                mid += vec3<f32>(wx[c] * column.x, dx[c] * column.x, wx[c] * column.y);
+                more += vec3<f32>(wx[c] * column_more.x, dx[c] * column_more.x, wx[c] * column_more.y);
+                thin += wx[c] * dot(wy, select(vec4<f32>(0.0), one, (any_kind & place) != none));
+            }
+            let corners = EDGE_CORNERS * mid.x * mid.x * vec3<f32>(1.0, 3.0, 3.0) * mid;
+            let is_thin = smoothstep(0.0, EDGE_FULL_THIN, thin);
+            let sided = clamp(mix(2.0 * part - 1.0 + corners.x, mid.x + more.x, is_thin), -1.0, 1.0);
             let da = across.da * u00 + across.db * u01;
             let db = across.da * u10 + across.db * u11;
             let slopes = 2.0 * vec2<f32>(
@@ -512,8 +532,8 @@ fn edged(
             ) - slope_sum;
             value = vec3<f32>(sided, mix(slopes + corners.yz, mid.yz + more.yz, is_thin));
             value = mix(even, value, step);
+            at_stop = max(1.0 - 2.0 * abs(sided), 0.0);
         }
-        let at_stop = max(1.0 - 2.0 * abs(sided), 0.0);
         least = min(least, value.x - step * 0.3 * crowd / (crowd + 2.0));
         value.x = least;
         crowd += step * at_stop;

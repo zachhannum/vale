@@ -280,8 +280,7 @@ struct GpuImage {
 
 /// The pipelines that a project needs before it opens.
 struct Core {
-    pipeline: wgpu::RenderPipeline,
-    flat_pipeline: wgpu::RenderPipeline,
+    layers: LayerPipelines,
     /// Puts an offscreen target on the screen.
     composite: wgpu::RenderPipeline,
     /// Writes transparent pixels, in the scissor of its pass.
@@ -358,6 +357,49 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
+/// The format of the depth of a layer pass.
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
+
+/// The two draws of a layer pass on the globe, and then in the flat view.
+type LayerPipelines = [[wgpu::RenderPipeline; 2]; 2];
+
+/// The part of the pixels that a draw of a layer pass covers. The band edges
+/// need a large shader, and a GPU runs all pixels of such a shader slowly,
+/// also those that use only a small part of it. So a small shader draws the
+/// pixels away from the edges and writes their depth, and the depth test keeps
+/// the large shader from them.
+#[derive(Clone, Copy)]
+enum LayerPart {
+    /// The pixels away from the band edges.
+    Plain,
+    /// The pixels that `Plain` left out.
+    Edges,
+}
+
+impl LayerPart {
+    fn depth(self) -> wgpu::DepthStencilState {
+        let (write, compare) = match self {
+            LayerPart::Plain => (true, wgpu::CompareFunction::Always),
+            LayerPart::Edges => (false, wgpu::CompareFunction::Less),
+        };
+        wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(write),
+            depth_compare: Some(compare),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }
+    }
+
+    /// The constants of `field.wgsl`.
+    fn constants(self) -> &'static [(&'static str, f64)] {
+        match self {
+            LayerPart::Plain => &[("EDGES_LATER", 1.0)],
+            LayerPart::Edges => &[],
+        }
+    }
+}
+
 impl Layouts {
     /// The module of `globe.wgsl`, with `edges.wgsl`, `image.wgsl`,
     /// `vtiles.wgsl`, and `extent.wgsl`.
@@ -392,6 +434,38 @@ impl Layouts {
         flat: bool,
         replace: bool,
     ) -> wgpu::RenderPipeline {
+        self.pipeline_part(shader, label, layout, vertex, fragment, flat, replace, None)
+    }
+
+    /// The pipelines of the two draws of a layer pass.
+    fn layer(
+        &self,
+        shader: &wgpu::ShaderModule,
+        label: &str,
+        [vertex, fragment]: [&str; 2],
+        flat: bool,
+        replace: bool,
+    ) -> [wgpu::RenderPipeline; 2] {
+        let layout = &self.with_tiles;
+        [LayerPart::Plain, LayerPart::Edges].map(|part| {
+            let part = Some(part);
+            self.pipeline_part(shader, label, layout, vertex, fragment, flat, replace, part)
+        })
+    }
+
+    /// The same as `pipeline`. `part`: the draw of a layer pass.
+    #[expect(clippy::too_many_arguments)]
+    fn pipeline_part(
+        &self,
+        shader: &wgpu::ShaderModule,
+        label: &str,
+        layout: &wgpu::PipelineLayout,
+        vertex: &str,
+        fragment: &str,
+        flat: bool,
+        replace: bool,
+        part: Option<LayerPart>,
+    ) -> wgpu::RenderPipeline {
         let buffers = [Some(vertex_layout())];
         let buffers: &[Option<wgpu::VertexBufferLayout<'_>>] = if flat { &buffers } else { &[] };
         render_pipeline(
@@ -413,10 +487,13 @@ impl Layouts {
                         blend: (!replace).then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: part.map_or(&[], LayerPart::constants),
+                        ..Default::default()
+                    },
                 }),
                 primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
+                depth_stencil: part.map(LayerPart::depth),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
@@ -426,13 +503,15 @@ impl Layouts {
 
     fn core(&self) -> Core {
         let shader = self.shader();
-        let (with_tiles, no_tiles) = (&self.with_tiles, &self.no_tiles);
+        let no_tiles = &self.no_tiles;
         let pipeline = |label, layout, vertex, fragment, flat| {
             self.pipeline(&shader, label, layout, vertex, fragment, flat, false)
         };
         Core {
-            pipeline: pipeline("globe", with_tiles, "vs_main", "fs_main", false),
-            flat_pipeline: pipeline("flat", with_tiles, "vs_flat", "fs_flat", true),
+            layers: [
+                self.layer(&shader, "globe", ["vs_main", "fs_main"], false, false),
+                self.layer(&shader, "flat", ["vs_flat", "fs_flat"], true, false),
+            ],
             composite: self.composite(),
             clear: self.clear(),
             plain: [
@@ -546,25 +625,20 @@ impl Layouts {
 
     /// The layer passes that mix with the backdrop, on the globe and in the
     /// flat view.
-    fn blends(&self) -> [wgpu::RenderPipeline; 2] {
+    fn blends(&self) -> LayerPipelines {
         let shader = self.shader();
-        let layout = &self.with_tiles;
         [
-            self.pipeline(
+            self.layer(
                 &shader,
                 "globe blend",
-                layout,
-                "vs_main",
-                "fs_main_blend",
+                ["vs_main", "fs_main_blend"],
                 false,
                 true,
             ),
-            self.pipeline(
+            self.layer(
                 &shader,
                 "flat blend",
-                layout,
-                "vs_flat",
-                "fs_flat_blend",
+                ["vs_flat", "fs_flat_blend"],
                 true,
                 true,
             ),
@@ -807,7 +881,7 @@ struct Resources {
     /// other set starts when a pass first needs it. A pass whose pipeline
     /// is not ready draws nothing.
     core: Compiled<Core>,
-    blends: Compiled<[wgpu::RenderPipeline; 2]>,
+    blends: Compiled<LayerPipelines>,
     image_pipelines: Compiled<[wgpu::RenderPipeline; 4]>,
     image_layout: wgpu::BindGroupLayout,
     image_sampler: wgpu::Sampler,
@@ -1850,7 +1924,8 @@ impl Resources {
     /// Draws one pass on the globe, or on the mesh of the flat view, into the
     /// target `target`. `screen` is the size of the render target in pixels.
     /// Returns false when the pass draws nothing because the GPU does not
-    /// have its pipeline or its data yet.
+    /// have its pipeline or its data yet. The pass of a layer has a depth, so
+    /// a layer is always in a group.
     fn draw(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -1877,21 +1952,21 @@ impl Resources {
         if flat && kind == Some(RIM) {
             return true;
         }
-        let blends = || self.blends.get().map(|[globe, flat]| (globe, flat));
-        let pipeline = match kind {
-            Some(RIM) => &core.plain[RIM],
-            Some(kind) => &core.plain[kind + if flat { FLAT } else { 0 }],
-            None if blend && matches!(draw.pass, Pass::Layer(_)) => {
-                let Some((globe, flat_blend)) = blends() else {
-                    return false;
-                };
-                if flat { flat_blend } else { globe }
-            }
-            None if flat => &core.flat_pipeline,
-            None => &core.pipeline,
+        let mut pipelines = match kind {
+            Some(RIM) => std::slice::from_ref(&core.plain[RIM]),
+            Some(kind) => std::slice::from_ref(&core.plain[kind + if flat { FLAT } else { 0 }]),
+            None => &[],
         };
-        let mut pipeline = pipeline;
         if let Pass::Layer(layer) = draw.pass {
+            let layers = if blend {
+                self.blends.get()
+            } else {
+                Some(&core.layers)
+            };
+            let Some(layers) = layers.filter(|_| target != CANVAS) else {
+                return false;
+            };
+            pipelines = &layers[usize::from(flat)];
             let Some((tiles, levels)) = self.layer_groups(draw) else {
                 return false;
             };
@@ -1904,43 +1979,45 @@ impl Resources {
                 return false;
             };
             pass.set_bind_group(1, &image.bind_group, &[]);
-            let Some(pipelines) = self.image_pipelines.get() else {
+            let Some(all) = self.image_pipelines.get() else {
                 return false;
             };
-            pipeline = &pipelines[usize::from(flat) * 2 + usize::from(blend)];
+            pipelines = std::slice::from_ref(&all[usize::from(flat) * 2 + usize::from(blend)]);
         }
         if let Pass::Extent = draw.pass {
             let Some(extent) = &self.extent else {
                 return false;
             };
-            let Some(pipelines) = self.extent_pipelines.get() else {
+            let Some(all) = self.extent_pipelines.get() else {
                 return false;
             };
             pass.set_bind_group(1, &extent.bind_group, &[]);
-            pipeline = &pipelines[usize::from(flat)];
+            pipelines = std::slice::from_ref(&all[usize::from(flat)]);
         }
         if let Pass::VectorTiles(id) = draw.pass {
             let Some((_, group)) = self.vtile_pages.get(&id) else {
                 return false;
             };
-            let Some(pipelines) = self.vtile_pipelines.get() else {
+            let Some(all) = self.vtile_pipelines.get() else {
                 return false;
             };
             pass.set_bind_group(1, group, &[]);
-            pipeline = &pipelines[usize::from(flat)];
+            pipelines = std::slice::from_ref(&all[usize::from(flat)]);
         }
         pass.set_bind_group(0, &slot.bind_group, &[]);
-        pass.set_pipeline(pipeline);
-        if !flat {
-            pass.draw(0..3, 0..1);
-        } else if let View::Flat(Some(mesh)) = view {
-            // The shader places the mesh on the whole render target.
-            pass.set_viewport(0.0, 0.0, screen[0] as f32, screen[1] as f32, 0.0, 1.0);
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.count, 0, 0..1);
-        } else {
-            return false;
+        for pipeline in pipelines {
+            pass.set_pipeline(pipeline);
+            if !flat {
+                pass.draw(0..3, 0..1);
+            } else if let View::Flat(Some(mesh)) = view {
+                // The shader places the mesh on the whole render target.
+                pass.set_viewport(0.0, 0.0, screen[0] as f32, screen[1] as f32, 0.0, 1.0);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.count, 0, 0..1);
+            } else {
+                return false;
+            }
         }
         true
     }
@@ -2434,6 +2511,8 @@ impl CoverOffset {
 
 /// The target of a group, and the layers below the pass that is drawn.
 struct Offscreen {
+    /// The depth of the layer passes. No pass keeps it.
+    depth: Option<wgpu::TextureView>,
     number: u64,
     size: [u32; 2],
     format: wgpu::TextureFormat,
@@ -2544,6 +2623,7 @@ impl Resources {
             mapped_at_creation: false,
         });
         let target = Offscreen {
+            depth: None,
             number: self.target_count,
             size,
             format: self.format,
@@ -2559,6 +2639,31 @@ impl Resources {
             used: now,
         };
         self.targets.insert(id, target);
+    }
+
+    /// The depth texture of a target.
+    fn depth_of(&mut self, device: &wgpu::Device, id: TargetId) -> Option<wgpu::TextureView> {
+        let target = self.targets.get_mut(&id)?;
+        let [width, height] = target.size;
+        let make = || {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("group depth"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
+                view_formats: &[],
+            });
+            texture.create_view(&Default::default())
+        };
+        Some(target.depth.get_or_insert_with(make).clone())
     }
 
     /// Makes the mask of a target the mask `mask`, the cover of the target
@@ -2812,6 +2917,9 @@ impl Resources {
                 };
                 encoder.copy_texture_to_texture(at(&copy.0), at(below), extent);
             }
+            let depth = matches!(draw.pass, Pass::Layer(_))
+                .then(|| self.depth_of(device, group.target))
+                .flatten();
             let name = match (kept, part) {
                 (false, _) => "group".to_owned(),
                 (true, None) => format!("{view_name} {}", draw_name(&draw)),
@@ -2829,6 +2937,16 @@ impl Resources {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                depth_stencil_attachment: depth.as_ref().map(|view| {
+                    wgpu::RenderPassDepthStencilAttachment {
+                        view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }
+                }),
                 timestamp_writes: time.as_ref().map(|t| t.render()),
                 ..Default::default()
             });
