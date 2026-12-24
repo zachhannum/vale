@@ -889,9 +889,8 @@ mod tests {
         assert!(!eroder.poll().unwrap().is_empty());
     }
 
-    #[test]
-    fn a_step_reads_the_rock_only_with_no_lift() {
-        let map = hill();
+    /// The rock of a folds stroke to the east on the ground of `map`.
+    fn folded_rock(map: &Heightmap) -> RockMap {
         // A stroke with no uplift and no fold height bends only the rock.
         let spec = vale_terrain::FoldsSpec {
             radius: 0.1,
@@ -906,7 +905,7 @@ mod tests {
             rain: Rain::default(),
             channel: ChannelShape::default(),
         };
-        let coarse = CoarseHeights::new(&map);
+        let coarse = CoarseHeights::new(map);
         let mut folds = vale_terrain::FoldsStroke::new(spec, map.snapshot(), coarse);
         for k in 0..=40 {
             folds.push(lonlat_to_dir(f64::from(k), 0.0));
@@ -915,6 +914,13 @@ mod tests {
         while folds.step().is_some() {}
         let rock = folds.rock();
         assert!(!rock.is_empty());
+        rock
+    }
+
+    #[test]
+    fn a_step_reads_the_rock_only_with_no_lift() {
+        let map = hill();
+        let rock = folded_rock(&map);
         let step = |rock: Option<RockMap>, lift: fn() -> Lift| {
             let mut eroder = Eroder::new(true);
             eroder.set_rock(rock);
@@ -1050,7 +1056,7 @@ mod tests {
             }
         }
         let center = lonlat_to_dir(0.0, 0.0);
-        let run = |radius_texels: f64, sync: bool| {
+        let run = |radius_texels: f64, sync: bool, rock: Option<RockMap>| {
             let radius = radius_texels * FRAC_PI_2 / n as f64;
             let window = erode_window(None, center, radius, n).unwrap();
             let mut eroder = Eroder::new(sync);
@@ -1059,6 +1065,7 @@ mod tests {
                 view: None,
                 global: CoarseHeights::new(&map),
             };
+            eroder.set_rock(rock);
             eroder.begin_fine(ground, map.snapshot());
             let brush = ErodeBrush {
                 center,
@@ -1076,8 +1083,8 @@ mod tests {
             }
             (window.cell, steps)
         };
-        let (cell, now) = run(200.0, true);
-        let (_, later) = run(200.0, false);
+        let (cell, now) = run(200.0, true, None);
+        let (_, later) = run(200.0, false, None);
         assert_eq!((cell, now.len(), later.len()), (2, 1, 1));
         let ErodeGrid::Window(fine) = now[0].grid() else {
             panic!("the fine pass has no window");
@@ -1085,8 +1092,10 @@ mod tests {
         assert_eq!(fine.cell, 1);
         assert!(!now[0].is_empty());
         assert_eq!(now[0].drops(), later[0].drops());
+        let (_, on_rock) = run(200.0, true, Some(folded_rock(&map)));
+        assert!(on_rock[0].drops() != now[0].drops());
         // The cells of a small brush are texels, so it has no fine pass.
-        let (cell, steps) = run(60.0, true);
+        let (cell, steps) = run(60.0, true, None);
         assert_eq!((cell, steps.len()), (1, 0));
     }
 
