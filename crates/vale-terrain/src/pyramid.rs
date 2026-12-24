@@ -16,7 +16,11 @@ use crate::tiles::{TILES_WGSL, tiles_layout};
 
 /// The shader source of `field`, the smooth value of a map, for bind group
 /// 2. Put it after `TILES_WGSL`.
-pub const FIELD_WGSL: &str = include_str!("field.wgsl");
+pub const FIELD_WGSL: &str = concat!(include_str!("field.wgsl"), include_str!("field_edges.wgsl"));
+
+/// `FIELD_WGSL` with no function `edged`. The shader that includes it gives
+/// one.
+pub const FIELD_BASE_WGSL: &str = include_str!("field.wgsl");
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Uint;
 
@@ -101,7 +105,10 @@ fn texture_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGrou
 pub fn pyramid_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("pyramid"),
-        entries: &[texture_entry(0, wgpu::ShaderStages::FRAGMENT)],
+        entries: &[texture_entry(
+            0,
+            wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+        )],
     })
 }
 
@@ -202,6 +209,8 @@ pub struct GpuPyramid {
     face_size: u32,
     levels: u32,
     texture: wgpu::Texture,
+    /// All levels and faces.
+    view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
     /// The target of each level and face, level by level.
     targets: Vec<wgpu::TextureView>,
@@ -329,6 +338,7 @@ impl GpuPyramid {
             face_size,
             levels,
             texture,
+            view: all,
             bind_group,
             targets,
             sources,
@@ -353,6 +363,11 @@ impl GpuPyramid {
     /// The levels, for bind group 2 of a shader with `FIELD_WGSL`.
     pub fn bind_group(&self) -> &wgpu::BindGroup {
         &self.bind_group
+    }
+
+    /// The texture of `bind_group`, for a bind group with more bindings.
+    pub fn view(&self) -> &wgpu::TextureView {
+        &self.view
     }
 
     /// The memory of the texture, in bytes.
