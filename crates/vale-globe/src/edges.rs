@@ -197,6 +197,7 @@ pub struct Groups<'a> {
     pub tiles: &'a wgpu::BindGroup,
     pub levels: &'a wgpu::BindGroup,
     pub pipelines: &'a EdgePipelines,
+    pub heights: &'a HeightPipelines,
 }
 
 /// The textures of the lines of the stops.
@@ -218,12 +219,93 @@ pub struct Edges {
 /// The pipelines of the passes of the lines of the stops.
 #[derive(Clone)]
 pub struct EdgePipelines {
-    heights: wgpu::RenderPipeline,
-    flat_heights: wgpu::RenderPipeline,
+    pub heights: HeightPipelines,
     clean: wgpu::RenderPipeline,
     seeds: wgpu::RenderPipeline,
     blocks: wgpu::RenderPipeline,
     nearest: wgpu::RenderPipeline,
+}
+
+/// The passes that write the shown height of each pixel.
+#[derive(Clone)]
+pub struct HeightPipelines {
+    globe: wgpu::RenderPipeline,
+    flat: wgpu::RenderPipeline,
+}
+
+impl HeightPipelines {
+    /// The arguments are those of `EdgePipelines::new`.
+    pub fn new(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        [globe, tiles, levels]: [&wgpu::BindGroupLayout; 3],
+        vertex: wgpu::VertexBufferLayout<'_>,
+    ) -> HeightPipelines {
+        let with_tiles = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("edge heights"),
+            bind_group_layouts: &[Some(globe), Some(tiles), Some(levels)],
+            immediate_size: 0,
+        });
+        let pipeline = |label, vertex_entry, buffers: &[_], fragment| {
+            pass_pipeline(
+                device,
+                shader,
+                &with_tiles,
+                label,
+                (vertex_entry, buffers),
+                (fragment, SHOWN),
+            )
+        };
+        HeightPipelines {
+            globe: pipeline("edge heights", "vs_main", &[], "fs_heights"),
+            flat: pipeline(
+                "flat edge heights",
+                "vs_flat",
+                &[Some(vertex)],
+                "fs_flat_heights",
+            ),
+        }
+    }
+}
+
+/// The pipeline of a pass that writes one texture. `vertex` has the entry
+/// point and the buffers, and `fragment` the entry point and the format.
+fn pass_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    label: &str,
+    (vertex, buffers): (&str, &[Option<wgpu::VertexBufferLayout<'_>>]),
+    (fragment, format): (&str, wgpu::TextureFormat),
+) -> wgpu::RenderPipeline {
+    render_pipeline(
+        device,
+        &wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some(vertex),
+                buffers,
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(fragment),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        },
+    )
 }
 
 impl EdgePipelines {
@@ -238,105 +320,27 @@ impl EdgePipelines {
         edges: &wgpu::BindGroupLayout,
         vertex: wgpu::VertexBufferLayout<'_>,
     ) -> EdgePipelines {
-        let with_tiles = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("edge heights"),
-            bind_group_layouts: &[Some(globe), Some(tiles), Some(levels)],
-            immediate_size: 0,
-        });
         let with_edges = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("edge places"),
             bind_group_layouts: &[Some(globe), None, None, Some(edges)],
             immediate_size: 0,
         });
-        let target = |format| {
-            Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })
-        };
-        let pipeline = |label,
-                        layout,
-                        vertex_entry,
-                        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                        fragment,
-                        targets: &[Option<wgpu::ColorTargetState>]| {
-            render_pipeline(
+        let pipeline = |label, fragment, format| {
+            pass_pipeline(
                 device,
-                &wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(layout),
-                    vertex: wgpu::VertexState {
-                        module: shader,
-                        entry_point: Some(vertex_entry),
-                        buffers,
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: shader,
-                        entry_point: Some(fragment),
-                        targets,
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState::default(),
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
-                },
+                shader,
+                &with_edges,
+                label,
+                ("vs_main", &[]),
+                (fragment, format),
             )
         };
-        let heights = [target(SHOWN)];
-        let flat = [Some(vertex)];
         EdgePipelines {
-            heights: pipeline(
-                "edge heights",
-                &with_tiles,
-                "vs_main",
-                &[],
-                "fs_heights",
-                &heights,
-            ),
-            flat_heights: pipeline(
-                "flat edge heights",
-                &with_tiles,
-                "vs_flat",
-                &flat,
-                "fs_flat_heights",
-                &heights,
-            ),
-            clean: pipeline(
-                "edge clean",
-                &with_edges,
-                "vs_main",
-                &[],
-                "fs_edge_clean",
-                &[target(HEIGHTS)],
-            ),
-            seeds: pipeline(
-                "edge seeds",
-                &with_edges,
-                "vs_main",
-                &[],
-                "fs_edge_seeds",
-                &[target(PLACES)],
-            ),
-            blocks: pipeline(
-                "edge blocks",
-                &with_edges,
-                "vs_main",
-                &[],
-                "fs_edge_blocks",
-                &[target(PLACES)],
-            ),
-            nearest: pipeline(
-                "edge nearest",
-                &with_edges,
-                "vs_main",
-                &[],
-                "fs_edge_nearest",
-                &[target(PLACES)],
-            ),
+            heights: HeightPipelines::new(device, shader, [globe, tiles, levels], vertex),
+            clean: pipeline("edge clean", "fs_edge_clean", HEIGHTS),
+            seeds: pipeline("edge seeds", "fs_edge_seeds", PLACES),
+            blocks: pipeline("edge blocks", "fs_edge_blocks", PLACES),
+            nearest: pipeline("edge nearest", "fs_edge_nearest", PLACES),
         }
     }
 }
@@ -552,11 +556,11 @@ impl Edges {
             pass.set_bind_group(2, groups.levels, &[]);
             match &mesh {
                 None => {
-                    pass.set_pipeline(&groups.pipelines.heights);
+                    pass.set_pipeline(&groups.heights.globe);
                     pass.draw(0..3, 0..1);
                 }
                 Some(mesh) => {
-                    pass.set_pipeline(&groups.pipelines.flat_heights);
+                    pass.set_pipeline(&groups.heights.flat);
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..mesh.count, 0, 0..1);

@@ -20,8 +20,11 @@ use vale_terrain::{
     TrenchPlan, pyramid_layout, tiles_layout,
 };
 
-use crate::compile::{Compiled, render_pipeline};
-use crate::edges::{self, EdgePipelines, Edges};
+use crate::compile::{self, Compiled, render_pipeline};
+use crate::edge_cache::{
+    self, CacheLayouts, CacheOptions, CachePipelines, CacheStats, Change, EdgeCache,
+};
+use crate::edges::{self, EdgePipelines, Edges, HeightPipelines};
 use crate::extent::{GpuExtent, TABLE_HEIGHT, TABLE_WIDTH};
 use crate::flat::{FlatMesh, Vertex};
 use crate::flat_change;
@@ -312,6 +315,20 @@ struct Layouts {
     composite: wgpu::PipelineLayout,
     vector: wgpu::BindGroupLayout,
     vector_group: wgpu::BindGroupLayout,
+    cache: CacheLayouts,
+    /// `with_tiles` with the cache of the band edges.
+    with_cache: wgpu::PipelineLayout,
+}
+
+/// The passes of a layer that read the band edges from the cache, and the
+/// passes that fill it.
+struct Cached {
+    /// The layer pass on the globe and in the flat view.
+    draw: [wgpu::RenderPipeline; 2],
+    /// The same with a blend.
+    blend: [wgpu::RenderPipeline; 2],
+    heights: HeightPipelines,
+    build: CachePipelines,
 }
 
 /// The passes of the masks.
@@ -362,12 +379,17 @@ impl Layouts {
     /// The module of `globe.wgsl`, with `edges.wgsl`, `image.wgsl`,
     /// `vtiles.wgsl`, and `extent.wgsl`.
     fn shader(&self) -> wgpu::ShaderModule {
+        self.shader_of(FIELD_WGSL)
+    }
+
+    /// `shader` with another source of the field.
+    fn shader_of(&self, field: &str) -> wgpu::ShaderModule {
         self.device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("globe"),
                 source: wgpu::ShaderSource::Wgsl(
                     format!(
-                        "{TILES_WGSL}\n{FIELD_WGSL}\n{}\n{}\n{}\n{}\n{}",
+                        "{TILES_WGSL}\n{field}\n{}\n{}\n{}\n{}\n{}",
                         include_str!("globe.wgsl"),
                         include_str!("edges.wgsl"),
                         include_str!("image.wgsl"),
@@ -569,6 +591,38 @@ impl Layouts {
                 true,
             ),
         ]
+    }
+
+    /// The passes that use the cache of the band edges.
+    fn cached(&self) -> Cached {
+        let shader = self.shader_of(&edge_cache::field_wgsl());
+        let layout = &self.with_cache;
+        let pipeline = |label, vertex, fragment, flat, replace| {
+            self.pipeline(&shader, label, layout, vertex, fragment, flat, replace)
+        };
+        Cached {
+            draw: [
+                pipeline("cached globe", "vs_main", "fs_main", false, false),
+                pipeline("cached flat", "vs_flat", "fs_flat", true, false),
+            ],
+            blend: [
+                pipeline(
+                    "cached globe blend",
+                    "vs_main",
+                    "fs_main_blend",
+                    false,
+                    true,
+                ),
+                pipeline("cached flat blend", "vs_flat", "fs_flat_blend", true, true),
+            ],
+            heights: HeightPipelines::new(
+                &self.device,
+                &shader,
+                [&self.globe, &self.tiles, &self.cache.levels],
+                vertex_layout(),
+            ),
+            build: CachePipelines::new(&self.device, &self.cache),
+        }
     }
 
     /// The passes of the image layers: on the globe and in the flat view,
@@ -808,6 +862,10 @@ struct Resources {
     /// is not ready draws nothing.
     core: Compiled<Core>,
     blends: Compiled<[wgpu::RenderPipeline; 2]>,
+    cached: Compiled<Cached>,
+    edge_cache: EdgeCache,
+    /// The frame of the last callback.
+    frame: Option<Arc<Frame>>,
     image_pipelines: Compiled<[wgpu::RenderPipeline; 4]>,
     image_layout: wgpu::BindGroupLayout,
     image_sampler: wgpu::Sampler,
@@ -1146,6 +1204,18 @@ impl Resources {
             bind_group_layouts: &[Some(&composite_layout)],
             immediate_size: 0,
         });
+        let cache = CacheLayouts::new(device, &tiles, &levels);
+        let with_cache = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("globe with band edges"),
+            bind_group_layouts: &[
+                Some(&layout),
+                Some(&tiles),
+                Some(&cache.levels),
+                Some(edges.resolve_layout()),
+            ],
+            immediate_size: 0,
+        });
+        let edge_cache = EdgeCache::new(device, cache.clone());
         let layouts = Layouts {
             device: device.clone(),
             format,
@@ -1161,6 +1231,8 @@ impl Resources {
             composite,
             vector: vector_layout.clone(),
             vector_group: vector_group_layout.clone(),
+            cache,
+            with_cache,
         };
         link.ready.store(false, Ordering::Relaxed);
         let (core_layouts, ready) = (layouts.clone(), SetOnDrop(link.ready.clone()));
@@ -1169,6 +1241,7 @@ impl Resources {
             core_layouts.core()
         });
         let (blend_layouts, mask_layouts) = (layouts.clone(), layouts.clone());
+        let cached_layouts = layouts.clone();
         let vtile_layouts = layouts.clone();
         let extent_layouts = layouts.clone();
         let empty = |label, layers, dimension| {
@@ -1195,6 +1268,9 @@ impl Resources {
             format,
             core,
             blends: Compiled::lazy(move || blend_layouts.blends()),
+            cached: Compiled::lazy(move || cached_layouts.cached()),
+            edge_cache,
+            frame: None,
             image_pipelines: Compiled::lazy(move || layouts.images()),
             image_layout,
             image_sampler,
@@ -1782,8 +1858,8 @@ impl Resources {
 
     /// Encodes the passes of the lines of the stops of a layer pass, for a
     /// render target of `size` pixels. Returns the radius of their search,
-    /// or `None` when the pass draws no lines. `lines`: the passes find the
-    /// lines, and not only the heights and the cut heights.
+    /// or `None` when the pass draws no lines. `cached` is the cache of the
+    /// band edges with its stamp. `lines`: the passes find the lines, and not only the heights and the cut heights.
     #[allow(clippy::too_many_arguments)]
     fn encode_edges(
         &mut self,
@@ -1793,6 +1869,7 @@ impl Resources {
         target: TargetId,
         size: [u32; 2],
         view: &View,
+        cached: Option<&(wgpu::BindGroup, u64)>,
         lines: bool,
     ) -> Option<u32> {
         let Pass::Layer(layer) = draw.pass else {
@@ -1814,8 +1891,12 @@ impl Resources {
         let groups = edges::Groups {
             uniforms: &uniforms,
             tiles: &tiles,
-            levels: &levels,
+            levels: cached.map_or(&levels, |(group, _)| group),
             pipelines: &self.core.get()?.edges,
+            heights: match cached {
+                Some(_) => &self.cached.get()?.heights,
+                None => &self.core.get()?.edges.heights,
+            },
         };
         // The canvas, and on the globe the box around its disk.
         let mut area = draw.clip;
@@ -1834,7 +1915,8 @@ impl Resources {
             draw.source,
             self.version,
         );
-        (key, size, area.map(f32::to_bits), radius, lines).hash(&mut hasher);
+        let stamp = cached.map(|(_, stamp)| *stamp);
+        (key, size, area.map(f32::to_bits), radius, lines, stamp).hash(&mut hasher);
         let extent = edges::Extent {
             size,
             area,
@@ -1849,7 +1931,8 @@ impl Resources {
 
     /// Draws one pass on the globe, or on the mesh of the flat view, into the
     /// target `target`. `screen` is the size of the render target in pixels.
-    /// Returns false when the pass draws nothing because the GPU does not
+    /// `cached` is the group of the cache of the band edges, for a pass that
+    /// reads it. Returns false when the pass draws nothing because the GPU does not
     /// have its pipeline or its data yet.
     fn draw(
         &self,
@@ -1858,6 +1941,7 @@ impl Resources {
         target: TargetId,
         view: &View,
         screen: [u32; 2],
+        cached: Option<&wgpu::BindGroup>,
     ) -> bool {
         let flat = !matches!(view, View::Globe);
         let Some(slot) = self.slots.get(&(target, draw.pass)) else {
@@ -1896,8 +1980,15 @@ impl Resources {
                 return false;
             };
             pass.set_bind_group(1, &tiles, &[]);
-            pass.set_bind_group(2, &levels, &[]);
+            pass.set_bind_group(2, cached.unwrap_or(&levels), &[]);
             pass.set_bind_group(3, self.edges.group((target, layer)), &[]);
+            if cached.is_some() {
+                let Some(cached) = self.cached.get() else {
+                    return false;
+                };
+                let pipelines = if blend { &cached.blend } else { &cached.draw };
+                pipeline = &pipelines[usize::from(flat)];
+            }
         }
         if let Pass::Image(_) = draw.pass {
             let Some(image) = draw.image.and_then(|key| self.images.get(&key)) else {
@@ -2655,6 +2746,58 @@ impl Resources {
         }));
     }
 
+    /// Makes the cache of the band edges ready for a layer pass.
+    fn cache_edges(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        draw: &Draw,
+        mesh: Option<&FlatMesh>,
+    ) -> edge_cache::Edges {
+        let (Pass::Layer(layer), Some(map)) = (draw.pass, draw.source) else {
+            return edge_cache::Edges::Exact;
+        };
+        let Some((tiles, levels)) = self.layer_groups(draw) else {
+            return edge_cache::Edges::Exact;
+        };
+        let pyramid = match map.kind {
+            MapKind::Detail { .. } => self.no_levels.as_ref(),
+            _ => self.pyramids.get(&map),
+        };
+        let Some(pyramid) = pyramid else {
+            return edge_cache::Edges::Exact;
+        };
+        // A layer with no edges does not start the compile.
+        let edges = draw.uniforms.edge_info[0] >= 1.0;
+        let pipelines = if edges { self.cached.get() } else { None };
+        // The passes of the lines read pixels past the clip.
+        let reach = line_reach(draw) as f32;
+        let [x0, y0, x1, y1] = draw.clip;
+        let look = edge_cache::Look {
+            uniforms: &draw.uniforms,
+            face_size: map.face_size,
+            clip: [x0 - reach, y0 - reach, x1 + reach, y1 + reach],
+        };
+        let source = edge_cache::Source {
+            tiles: &tiles,
+            levels: &levels,
+            view: pyramid.view(),
+        };
+        let wait = compile::waits() && !self.edge_cache.options.live;
+        self.edge_cache.prepare(
+            device,
+            queue,
+            pipelines.map(|cached| &cached.build),
+            layer,
+            map,
+            &look,
+            mesh,
+            &source,
+            &self._poller.busy,
+            wait,
+        )
+    }
+
     /// Draws the passes of a group into its target.
     fn render_group(
         &mut self,
@@ -2706,7 +2849,24 @@ impl Resources {
             && group.cover.is_none()
             && group.holes.is_none()
             && group.capture.is_none();
-        let key = kept.then(|| kept_key(group, &draws, size, self.format));
+        let edges: Vec<edge_cache::Edges> = (draws.iter())
+            .map(|draw| match kept {
+                true => self.cache_edges(device, queue, draw, group.mesh.as_deref()),
+                false => edge_cache::Edges::Exact,
+            })
+            .collect();
+        let target = &self.targets[&group.target];
+        // A picture with a missing tile does not stay.
+        let complete = !(edges.iter()).any(|edges| {
+            matches!(
+                edges,
+                edge_cache::Edges::Cached {
+                    complete: false,
+                    ..
+                }
+            )
+        });
+        let key = kept.then(|| kept_key(group, &draws, &edges, size, self.format));
         let redraw = match key {
             Some(key) => self.redraw(target.kept, key, &draws, group.mesh.as_deref(), size),
             None => Redraw::Whole,
@@ -2785,14 +2945,27 @@ impl Resources {
         } else {
             "globe"
         };
-        for mut draw in draws {
+        for (mut draw, edges) in draws.into_iter().zip(edges) {
+            let cached = match edges {
+                edge_cache::Edges::Exact => None,
+                edge_cache::Edges::Cached { group, stamp, .. } => Some((group, stamp)),
+            };
             let blend = draw.uniforms.turn[2] >= 1.0;
             let below = || backdrop.clone().filter(|_| blend);
             // A write to the queue lands before the passes of the frame, so
             // the passes of the lines and the layer pass read the second
             // write, with the radius.
             self.write(device, queue, &draw, group.target, below());
-            let radius = self.encode_edges(device, encoder, &draw, group.target, size, &view, true);
+            let radius = self.encode_edges(
+                device,
+                encoder,
+                &draw,
+                group.target,
+                size,
+                &view,
+                cached.as_ref(),
+                true,
+            );
             if let Some(radius) = radius {
                 draw.uniforms.edges = [1.0, radius as f32, 0.0, 0.0];
                 self.write(device, queue, &draw, group.target, below());
@@ -2833,7 +3006,8 @@ impl Resources {
                 ..Default::default()
             });
             scissor(&mut pass);
-            let drew = self.draw(&mut pass, &draw, group.target, &view, size);
+            let cached = cached.as_ref().map(|(group, _)| group);
+            let drew = self.draw(&mut pass, &draw, group.target, &view, size, cached);
             if !drew {
                 GROUP_MISSES.fetch_add(1, Ordering::Relaxed);
             }
@@ -2842,7 +3016,7 @@ impl Resources {
         if let Some(target) = self.targets.get_mut(&group.target) {
             // A pass that did not draw, for example while its pipeline
             // compiles, makes the next frame draw the whole picture.
-            target.kept = key.filter(|_| drew_all).map(|key| Kept {
+            target.kept = key.filter(|_| drew_all && complete).map(|key| Kept {
                 key,
                 seq: self.damage_seq,
             });
@@ -3112,7 +3286,9 @@ impl Resources {
         self.write(device, queue, &draw, target, None);
         // The layer pass of a layer with lines draws its band edges from the
         // cut heights.
-        if let Some(radius) = self.encode_edges(device, encoder, &draw, target, size, view, false) {
+        if let Some(radius) =
+            self.encode_edges(device, encoder, &draw, target, size, view, None, false)
+        {
             draw.uniforms.edges = [1.0, radius as f32, 0.0, 0.0];
             self.write(device, queue, &draw, target, None);
         }
@@ -3346,10 +3522,20 @@ impl Resources {
 }
 
 /// The key of the picture of a group with a cache: its passes with their
-/// uniforms, its place and mesh, and the size and the format of its target.
+/// uniforms and the source of their band edges, its place and mesh, and the
+/// size and the format of its target.
 /// `draws` have the size of the target in their uniforms.
-fn kept_key(group: &Group, draws: &[Draw], size: [u32; 2], format: wgpu::TextureFormat) -> u64 {
+fn kept_key(
+    group: &Group,
+    draws: &[Draw],
+    edges: &[edge_cache::Edges],
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for edges in edges {
+        matches!(edges, edge_cache::Edges::Exact).hash(&mut hasher);
+    }
     for draw in draws {
         let flags = (draw.pass, draw.source, draw.image, draw.rivers, draw.lines);
         (flags, draw.clip.map(f32::to_bits)).hash(&mut hasher);
@@ -3695,7 +3881,7 @@ impl Busy {
         *self.count.lock().expect("no panic holds the lock") > 0
     }
 
-    fn token(self: &Arc<Busy>) -> Token {
+    pub(crate) fn token(self: &Arc<Busy>) -> Token {
         *self.count.lock().expect("no panic holds the lock") += 1;
         self.wake.notify_all();
         Token(self.clone())
@@ -3703,7 +3889,7 @@ impl Busy {
 }
 
 /// One result that the GPU has not given yet. A callback of wgpu holds it.
-struct Token(Arc<Busy>);
+pub(crate) struct Token(Arc<Busy>);
 
 impl Drop for Token {
     fn drop(&mut self) {
@@ -3789,6 +3975,8 @@ pub struct Link {
     /// The memory of the reduced copies on the GPU, with the epoch of the
     /// frame that the GPU prepared last.
     copy_bytes: Arc<Mutex<(u64, u64, u64)>>,
+    /// The cache of the band edges needs one more frame.
+    edges: Arc<AtomicBool>,
     /// True after a command buffer with a readback did not run on the GPU.
     failed: Arc<AtomicBool>,
     /// The last number of a submit with a readback.
@@ -3810,6 +3998,7 @@ impl Link {
             busy: Arc::default(),
             ready: Arc::default(),
             copy_bytes: Arc::default(),
+            edges: Arc::default(),
             failed: Arc::default(),
             submits: Arc::default(),
             fail_next: Arc::default(),
@@ -3822,6 +4011,16 @@ impl Link {
     /// the GPU did not write.
     pub fn gpu_failed(&self) -> bool {
         self.failed.load(Ordering::SeqCst)
+    }
+
+    fn edges_pending(&self, pending: bool) {
+        self.edges.store(pending, Ordering::Relaxed);
+    }
+
+    /// True if the last frame did not have all band edges that it needs, or
+    /// if it can give memory free. The next frame continues the work.
+    pub fn take_edges_pending(&self) -> bool {
+        self.edges.swap(false, Ordering::Relaxed)
     }
 
     /// Makes the next command buffer with a readback act as if it failed on
@@ -4495,6 +4694,38 @@ fn op_damage(map: MapKey, op: &Op, mut damage: impl FnMut(Damage)) {
     }
 }
 
+/// Gives each change of texels that `op` makes, for the cache of the band
+/// edges.
+fn op_edges(map: MapKey, op: &Op, mut change: impl FnMut(Change)) {
+    match op {
+        Op::Reset(_) => change(Change::All),
+        Op::Channels(_) | Op::Window(_) => {}
+        Op::UploadLevel {
+            level, face, rect, ..
+        } => change(Change::Level(*level, *face, *rect)),
+        Op::ReleaseTile {
+            level,
+            face,
+            column,
+            row,
+        } => {
+            let tile = crate::detail::tile_size(map.face_size);
+            let rect = TexelRect {
+                x0: column * tile,
+                y0: row * tile,
+                x1: (column + 1) * tile,
+                y1: (row + 1) * tile,
+            };
+            change(Change::Level(*level, *face, rect));
+        }
+        _ => op_damage(map, op, |damage| {
+            if let Damage::Texels(_, face, rect) = damage {
+                change(Change::Texels(face, rect));
+            }
+        }),
+    }
+}
+
 /// Runs the changes that wait in the queue, on the heightmaps of the frame.
 /// The first callback of a frame finds the changes, and each other one finds
 /// an empty queue.
@@ -4519,6 +4750,7 @@ fn run_ops(device: &wgpu::Device, queue: &wgpu::Queue, res: &mut Resources, fram
     }
     for (map, op) in &ops {
         op_damage(*map, op, |damage| res.damage(damage));
+        op_edges(*map, op, |change| res.edge_cache.change(*map, &change));
     }
     // The channel maps of the layers are for the picture only, so their
     // order in the queue has no effect.
@@ -4686,6 +4918,15 @@ impl egui_wgpu::CallbackTrait for GlobeCallback {
         if res.core.get().is_none() {
             return Vec::new();
         }
+        if (res.frame.as_ref()).is_none_or(|last| !Arc::ptr_eq(last, &self.frame)) {
+            res.frame = Some(self.frame.clone());
+            let live = |map: &MapKey| {
+                let maps = frame.full.iter().chain(&frame.copies).chain(&frame.details);
+                maps.into_iter().any(|key| key == map)
+            };
+            res.edge_cache.begin_frame(live);
+            frame.link.edges_pending(res.edge_cache.pending);
+        }
         run_ops(device, queue, res, frame);
         if let Some(mesh) = &frame.flat {
             res.ensure_mesh(device, mesh);
@@ -4701,7 +4942,7 @@ impl egui_wgpu::CallbackTrait for GlobeCallback {
                 // second write, with the radius.
                 res.write(device, queue, &draw, CANVAS, None);
                 if let Some(radius) =
-                    res.encode_edges(device, egui_encoder, &draw, CANVAS, size, &view, true)
+                    res.encode_edges(device, egui_encoder, &draw, CANVAS, size, &view, None, true)
                 {
                     draw.uniforms.edges = [1.0, radius as f32, 0.0, 0.0];
                     res.write(device, queue, &draw, CANVAS, None);
@@ -4718,6 +4959,7 @@ impl egui_wgpu::CallbackTrait for GlobeCallback {
             }
             Job::Group(group) => {
                 let _ = res.render_group(device, queue, egui_encoder, size, group);
+                frame.link.edges_pending(res.edge_cache.pending);
             }
         }
         Vec::new()
@@ -4735,7 +4977,7 @@ impl egui_wgpu::CallbackTrait for GlobeCallback {
         match &self.job {
             Job::Draw(draw) => {
                 let view = res.view_of(self.frame.flat.as_deref());
-                res.draw(render_pass, draw, CANVAS, &view, info.screen_size_px);
+                res.draw(render_pass, draw, CANVAS, &view, info.screen_size_px, None);
             }
             Job::Group(group) if group.capture.is_none() => {
                 res.composite(render_pass, group.target, info.screen_size_px)
@@ -4774,6 +5016,24 @@ pub fn kept_stats(render_state: &egui_wgpu::RenderState) -> KeptStats {
     let renderer = render_state.renderer.read();
     let res = renderer.callback_resources.get::<Resources>();
     res.map_or_else(KeptStats::default, |res| res.kept_stats)
+}
+
+/// The state of the cache of the band edges.
+pub fn cache_stats(render_state: &egui_wgpu::RenderState) -> CacheStats {
+    let renderer = render_state.renderer.read();
+    let res = renderer.callback_resources.get::<Resources>();
+    res.map_or_else(CacheStats::default, |res| res.edge_cache.stats)
+}
+
+/// Sets how the cache of the band edges works, and empties it.
+pub fn set_cache_options(render_state: &egui_wgpu::RenderState, options: CacheOptions) {
+    let mut renderer = render_state.renderer.write();
+    if let Some(res) = renderer.callback_resources.get_mut::<Resources>() {
+        res.edge_cache.options = options;
+        res.edge_cache.clear();
+    }
+    drop(renderer);
+    drop_kept(render_state);
 }
 
 /// Drops the pictures that the groups keep, so the next frame of each group

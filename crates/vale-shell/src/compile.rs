@@ -47,6 +47,11 @@ pub fn wait_in_frames() {
     WAIT.store(true, Ordering::Relaxed);
 }
 
+/// True after `wait_in_frames`.
+pub fn waits() -> bool {
+    WAIT.load(Ordering::Relaxed)
+}
+
 /// True while a worker compiles.
 pub fn compiling() -> bool {
     RUNNING.load(Ordering::Relaxed) > 0
@@ -121,7 +126,7 @@ impl<T: Send + Sync + 'static> Compiled<T> {
     /// The value, or `None` while the worker makes it. It starts the
     /// worker. It waits only after `wait_in_frames`.
     pub fn get(&self) -> Option<&T> {
-        if WAIT.load(Ordering::Relaxed) {
+        if waits() {
             return self.wait();
         }
         self.spawn();
