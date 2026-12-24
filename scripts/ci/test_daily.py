@@ -103,6 +103,7 @@ class Dated(unittest.TestCase):
         ):
             self.assertEqual(daily.archive(state, "abc1234def", ["a.dmg"]), self.TAG)
         self.assertEqual(state["archived"], "abc1234def")
+        self.calls = [c.args for c in run.call_args_list]
         return run.call_args[0], subjects
 
     def test_the_tag_has_the_utc_date_of_the_commit(self):
@@ -113,6 +114,9 @@ class Dated(unittest.TestCase):
         call, subjects = self._archive({"archived": "old", "desktop": "older"}, exists=False)
         self.assertEqual(call[:5], ("gh", "release", "create", self.TAG, "a.dmg"))
         self.assertIn("--prerelease", call)
+        self.assertNotIn("--target", call)
+        self.assertIn(f"ref=refs/tags/{self.TAG}", self.calls[-2])
+        self.assertIn("sha=abc1234def", self.calls[-2])
         self.assertIn("Daily 2026-12-23 (abc1234)", call)
         self.assertIn("- Add a brush (#2)", call[-1])
         subjects.assert_called_once_with("old", "abc1234def")

@@ -152,7 +152,11 @@ def archive(state, sha, files):
         old = state.get("archived") or state.get("desktop") or state.get("android")
         notes = f"{WARNING}\n\n{changes(subjects(old, sha))}".strip()
         title = f"Daily {tag[len('daily-'):-len(sha[:7]) - 1]} ({sha[:7]})"
-        run("gh", "release", "create", tag, *files, "--prerelease", "--target", sha, "--title", title, "--notes", notes)
+        # GitHub refuses a release with a target commit whose workflow files differ
+        # from `main`. A release of an existing tag needs no target.
+        if run("gh", "api", f"repos/{{owner}}/{{repo}}/git/ref/tags/{tag}", check=False).returncode != 0:
+            run("gh", "api", "repos/{owner}/{repo}/git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
+        run("gh", "release", "create", tag, *files, "--verify-tag", "--prerelease", "--title", title, "--notes", notes)
     state["archived"] = sha
     return tag
 
