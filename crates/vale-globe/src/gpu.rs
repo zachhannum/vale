@@ -845,8 +845,12 @@ impl Layouts {
         ]
     }
 
-    fn masks(&self) -> Masks {
-        let shader = self.shader();
+    /// The passes of the value range of a raster mask, as in `Masks`.
+    fn covers(
+        &self,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+    ) -> [wgpu::RenderPipeline; 4] {
         let cover = |label, vertex, fragment, flat: bool, format| {
             let buffers = [Some(vertex_layout())];
             let buffers: &[Option<wgpu::VertexBufferLayout<'_>>] =
@@ -855,7 +859,7 @@ impl Layouts {
                 &self.device,
                 &wgpu::RenderPipelineDescriptor {
                     label: Some(label),
-                    layout: Some(&self.with_tiles),
+                    layout: Some(layout),
                     vertex: wgpu::VertexState {
                         module: shader,
                         entry_point: Some(vertex),
@@ -880,6 +884,33 @@ impl Layouts {
                 },
             )
         };
+        [
+            cover("range cover", "vs_main", "fs_range_cover", false, COVER),
+            cover(
+                "flat range cover",
+                "vs_flat",
+                "fs_flat_range_cover",
+                true,
+                COVER,
+            ),
+            cover(
+                "raw range cover",
+                "vs_main",
+                "fs_range_cover",
+                false,
+                COVER_RAW,
+            ),
+            cover(
+                "raw flat range cover",
+                "vs_flat",
+                "fs_flat_range_cover",
+                true,
+                COVER_RAW,
+            ),
+        ]
+    }
+
+    fn masks(&self) -> Masks {
         let texture = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -953,30 +984,7 @@ impl Layouts {
             )
         };
         Masks {
-            cover: [
-                cover("range cover", "vs_main", "fs_range_cover", false, COVER),
-                cover(
-                    "flat range cover",
-                    "vs_flat",
-                    "fs_flat_range_cover",
-                    true,
-                    COVER,
-                ),
-                cover(
-                    "raw range cover",
-                    "vs_main",
-                    "fs_range_cover",
-                    false,
-                    COVER_RAW,
-                ),
-                cover(
-                    "raw flat range cover",
-                    "vs_flat",
-                    "fs_flat_range_cover",
-                    true,
-                    COVER_RAW,
-                ),
-            ],
+            cover: self.covers(self.shader(), &self.with_tiles),
             offset: [
                 offset("cover offset rows", "fs_rows", COVER_ROWS),
                 offset("cover offset columns", "fs_columns", COVER),
@@ -1006,6 +1014,8 @@ struct Resources {
     /// pass draws nothing until they are ready.
     blends: Compiled<[wgpu::RenderPipeline; 2]>,
     cached: Compiled<Cached>,
+    /// The cover passes of `Masks` that read the band edges from the cache.
+    cached_covers: Compiled<[wgpu::RenderPipeline; 4]>,
     edge_cache: EdgeCache,
     /// The frame of the last callback.
     frame: Option<Arc<Frame>>,
@@ -1389,7 +1399,7 @@ impl Resources {
         let queue = link.attach(device, views, &sets, &stamps, flat);
         sets.begin(flat);
         let (blend_layouts, mask_layouts) = (layouts.clone(), layouts.clone());
-        let cached_layouts = layouts.clone();
+        let (cached_layouts, cover_layouts) = (layouts.clone(), layouts.clone());
         let vtile_layouts = layouts.clone();
         let extent_layouts = layouts.clone();
         let empty = |label, layers, dimension| {
@@ -1421,6 +1431,10 @@ impl Resources {
             _queue: StopOnDrop(queue),
             blends: Compiled::lazy(move || blend_layouts.blends()),
             cached: Compiled::lazy(move || cached_layouts.cached()),
+            cached_covers: Compiled::lazy(move || {
+                let shader = cover_layouts.shader_of(&edge_cache::field_wgsl());
+                cover_layouts.covers(&shader, &cover_layouts.with_cache)
+            }),
             edge_cache,
             frame: None,
             image_pipelines: Compiled::lazy(move || layouts.images()),
@@ -2501,6 +2515,8 @@ pub struct Group {
     /// after a change of the passes or of the size. A group with a mask,
     /// vector shapes, a cover, holes, or a capture draws the whole picture
     /// in each frame.
+    /// The passes also read the band edges from their cache. A cover reads
+    /// them if the pass of its raster did.
     pub cache: bool,
 }
 
@@ -2954,14 +2970,7 @@ impl Resources {
         // A layer with no edges does not start the compile.
         let edges = draw.uniforms.edge_info[0] >= 1.0;
         let pipelines = if edges { self.cached.get() } else { None };
-        // The passes of the lines read pixels past the clip.
-        let reach = line_reach(draw) as f32;
-        let [x0, y0, x1, y1] = draw.clip;
-        let look = edge_cache::Look {
-            uniforms: &draw.uniforms,
-            face_size: map.face_size,
-            clip: [x0 - reach, y0 - reach, x1 + reach, y1 + reach],
-        };
+        let look = edge_look(draw, map);
         let source = edge_cache::Source {
             tiles: &tiles,
             levels: &levels,
@@ -2980,6 +2989,17 @@ impl Resources {
             &self._poller.busy,
             wait,
         )
+    }
+
+    /// The cache of the band edges for the cover of a raster mask, if the
+    /// layer pass of the raster read it before in this frame. The cover then
+    /// has the coast of the colors.
+    fn cover_edges(&self, cover: &Draw, mesh: Option<&FlatMesh>) -> Option<(wgpu::BindGroup, u64)> {
+        let (Pass::Layer(layer), Some(map)) = (cover.pass, cover.source) else {
+            return None;
+        };
+        let shared = (self.edge_cache).shared(layer, map, &edge_look(cover, map), mesh)?;
+        self.cached_covers.get().map(|_| shared)
     }
 
     /// Draws the passes of a group into its target.
@@ -3233,11 +3253,17 @@ impl Resources {
             let offset = group
                 .cover_offset
                 .clamp(-MAX_COVER_OFFSET, MAX_COVER_OFFSET);
+            // A map frame has the exact edges.
+            let edges = match group.cache {
+                true => self.cover_edges(cover, group.mesh.as_deref()),
+                false => None,
+            };
             self.render_cover(
                 device,
                 queue,
                 encoder,
                 cover,
+                edges.as_ref(),
                 offset,
                 group.target,
                 size,
@@ -3468,6 +3494,7 @@ impl Resources {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         cover: &Draw,
+        cached: Option<&(wgpu::BindGroup, u64)>,
         offset: f32,
         target: TargetId,
         size: [u32; 2],
@@ -3479,7 +3506,7 @@ impl Resources {
         // The layer pass of a layer with lines draws its band edges from the
         // cut heights.
         if let Some(radius) =
-            self.encode_edges(device, encoder, &draw, target, size, view, None, false)
+            self.encode_edges(device, encoder, &draw, target, size, view, cached, false)
         {
             draw.uniforms.edges = [1.0, radius as f32, 0.0, 0.0];
             self.write(device, queue, &draw, target, None);
@@ -3515,6 +3542,7 @@ impl Resources {
             device,
             encoder,
             &draw,
+            cached,
             target,
             size,
             view,
@@ -3560,6 +3588,7 @@ impl Resources {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         draw: &Draw,
+        cached: Option<&(wgpu::BindGroup, u64)>,
         target: TargetId,
         size: [u32; 2],
         view: &View,
@@ -3591,20 +3620,25 @@ impl Resources {
         let Some((tiles, levels)) = self.layer_groups(draw) else {
             return;
         };
+        let covers = match cached {
+            Some(_) => self.cached_covers.get().unwrap_or(&masks.cover),
+            None => &masks.cover,
+        };
+        let levels = cached.map_or(&levels, |(group, _)| group);
         let Some(slot) = self.slots.get(&(target, draw.pass)) else {
             return;
         };
         pass.set_bind_group(0, &slot.bind_group, &[]);
         pass.set_bind_group(1, &tiles, &[]);
-        pass.set_bind_group(2, &levels, &[]);
+        pass.set_bind_group(2, levels, &[]);
         pass.set_bind_group(3, self.edges.group((target, layer)), &[]);
         match view {
             View::Globe => {
-                pass.set_pipeline(&masks.cover[2 * raw]);
+                pass.set_pipeline(&covers[2 * raw]);
                 pass.draw(0..3, 0..1);
             }
             View::Flat(Some(mesh)) => {
-                pass.set_pipeline(&masks.cover[2 * raw + 1]);
+                pass.set_pipeline(&covers[2 * raw + 1]);
                 pass.set_viewport(0.0, 0.0, size[0] as f32, size[1] as f32, 0.0, 1.0);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -4984,6 +5018,18 @@ fn op_damage(map: MapKey, op: &Op, mut damage: impl FnMut(Damage)) {
         }
         // `upload_channels` gives the change of the channels of a layer.
         Op::LayerChannels(_) | Op::Readback { .. } | Op::BeginStroke => {}
+    }
+}
+
+/// The part of a layer pass that says which band edges it reads.
+fn edge_look(draw: &Draw, map: MapKey) -> edge_cache::Look<'_> {
+    // The passes of the lines read pixels past the clip.
+    let reach = line_reach(draw) as f32;
+    let [x0, y0, x1, y1] = draw.clip;
+    edge_cache::Look {
+        uniforms: &draw.uniforms,
+        face_size: map.face_size,
+        clip: [x0 - reach, y0 - reach, x1 + reach, y1 + reach],
     }
 }
 

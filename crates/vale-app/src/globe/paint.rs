@@ -241,7 +241,7 @@ impl Globe {
                         cover_offset: mask.offset * canvas.pixels_per_point,
                         holes: None,
                         pixel_grid: [0.0; 3],
-                        cache: false,
+                        cache: true,
                     };
                     let frame = frame.clone();
                     out.push(Paint::Masked(
