@@ -1,0 +1,15 @@
+# TEMPORARY. Delete this file before the merge. It runs the Metal tests on a
+# push to a `wip/**` branch, with no pull request.
+name: Metal GPU (wip)
+
+on:
+  push:
+    branches: ["wip/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  metal:
+    name: Metal
+    uses: ./.github/workflows/metal-gpu.yml
