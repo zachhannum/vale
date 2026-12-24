@@ -438,7 +438,7 @@ impl Worker for Background {
     }
 
     fn compile(&mut self, kind: StampKind) -> Result<(), String> {
-        self.stamps.compile(kind)
+        compile::on_worker(|| self.stamps.compile(kind))
     }
 
     fn failed(&mut self, kind: StampKind, error: String) {
@@ -450,7 +450,7 @@ impl Worker for Background {
     }
 
     fn checkpoint(&mut self) {
-        compile::checkpoint();
+        compile::on_worker(compile::checkpoint);
     }
 }
 
