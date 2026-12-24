@@ -12,11 +12,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 
+use rusqlite::backup::Backup;
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, params, params_from_iter};
 
@@ -1001,6 +1003,23 @@ pub fn settle(path: &Path) -> Result<(), StoreError> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
     format_version(&conn)?;
+    Ok(())
+}
+
+/// The time between two tries of a snapshot while a save writes the file.
+const SNAPSHOT_WAIT: Duration = Duration::from_millis(20);
+
+/// Writes a copy of the SQLite database at `from` to the new file `to`. The
+/// copy holds the last whole save, also while another connection of the app
+/// writes. The call does not read the format of the file.
+pub fn snapshot(from: &Path, to: &Path) -> Result<(), StoreError> {
+    let from = open_for_read(from)?;
+    let mut copy = Connection::open(to)?;
+    // The copy is of no use after a crash, so it needs no journal.
+    copy.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF")?;
+    // One step reads all the pages, because a save between two steps starts
+    // the copy again.
+    Backup::new(&from, &mut copy)?.run_to_completion(i32::MAX, SNAPSHOT_WAIT, None)?;
     Ok(())
 }
 
@@ -4488,6 +4507,39 @@ mod tests {
             .query_row("SELECT name FROM vale_world", [], |r| r.get(0))
             .unwrap();
         assert_eq!(read, name);
+    }
+
+    #[test]
+    fn a_snapshot_holds_the_last_whole_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut file, mut project) = {
+            let file = ProjectFile::create(&path(&dir), &sample()).unwrap();
+            (file, sample())
+        };
+        project.world.name = "Saved".to_string();
+        file.save(&project).unwrap();
+        // Another connection writes, and it did not commit.
+        let writer = Connection::open(path(&dir)).unwrap();
+        writer
+            .execute_batch("BEGIN IMMEDIATE; UPDATE vale_world SET name = 'Half saved'")
+            .unwrap();
+        let copy = dir.path().join("copy.gpkg");
+        snapshot(&path(&dir), &copy).unwrap();
+        drop(writer);
+        let (_, read) = ProjectFile::open(&copy).unwrap();
+        assert_eq!(read, *file.project());
+        assert_eq!(read.world.name, "Saved");
+    }
+
+    #[test]
+    fn a_snapshot_after_a_stopped_save_holds_the_save_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(ProjectFile::create(&path(&dir), &sample()).unwrap());
+        let (stopped, _) = stopped_save(&dir);
+        let copy = dir.path().join("copy.gpkg");
+        snapshot(&stopped, &copy).unwrap();
+        assert_eq!(summary(&copy).unwrap().name, sample().world.name);
+        assert!(!dir.path().join("copy.gpkg-journal").exists());
     }
 
     #[test]

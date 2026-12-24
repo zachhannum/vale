@@ -53,6 +53,13 @@ pub fn install() {
     }
 }
 
+/// The time in the name of a trace file, in seconds from the start of 1970.
+/// `None`: the name is not the name of a trace file.
+pub fn file_time(name: &str) -> Option<u64> {
+    let time = name.strip_prefix("vale-trace-")?.strip_suffix(".json")?;
+    time.parse().ok()
+}
+
 /// The name of a new trace file.
 fn file_name() -> String {
     let seconds = SystemTime::now()
@@ -215,11 +222,7 @@ pub fn latest(dir: &Path) -> Option<PathBuf> {
         .filter_map(|entry| {
             let path = entry.ok()?.path();
             let name = path.file_name()?.to_str()?;
-            let time: u64 = name
-                .strip_prefix("vale-trace-")?
-                .strip_suffix(".json")?
-                .parse()
-                .ok()?;
+            let time = file_time(name)?;
             (Some(&path) != running.as_ref()).then_some((time, path))
         })
         .max_by_key(|(time, _)| *time)

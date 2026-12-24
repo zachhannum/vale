@@ -1,6 +1,9 @@
 //! The library that the Android app loads. `GameActivity` calls
-//! `android_main`, and the Java class `dev.vale.app.MainActivity` calls the
-//! `Java_` functions.
+//! `android_main`, and the Java classes `MainActivity` and `FilesProvider`
+//! call the `Java_` functions.
+
+#[cfg(target_os = "android")]
+mod files;
 
 #[cfg(target_os = "android")]
 mod android {

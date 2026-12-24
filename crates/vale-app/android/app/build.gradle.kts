@@ -21,10 +21,14 @@ android {
         targetSdk = 36
         versionCode = valeVersionCode
         versionName = valeVersionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += valeAbi
         }
     }
+
+    // The tests use the library of the release build.
+    testBuildType = "release"
 
     signingConfigs {
         if (keystore != null) {
@@ -55,6 +59,8 @@ dependencies {
     implementation("androidx.core:core:1.17.0")
     // The version of the C code in the crate android-activity.
     implementation("androidx.games:games-activity:4.4.0")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }
 
 // The app icon is the icon of the iOS app.

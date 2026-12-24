@@ -26,5 +26,18 @@
             </intent-filter>
             <meta-data android:name="android.app.lib_name" android:value="vale_android" />
         </activity>
+
+        <!-- Only the system can use the provider. It gives another app access to
+             one file at a time. -->
+        <provider
+            android:name=".FilesProvider"
+            android:authorities="dev.vale.app.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
     </application>
 </manifest>

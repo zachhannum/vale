@@ -12,6 +12,7 @@ pub mod clipboard;
 pub mod color_key;
 pub mod distortion;
 pub mod document;
+pub mod documents;
 pub mod edge_labels;
 pub mod export_stats;
 pub mod extent;
@@ -89,6 +90,7 @@ pub extern "C" fn vale_app_main() {
     let result = ui::AppState::new(document::Document::sample()).and_then(|mut state| {
         state.file_buttons = false;
         state.share_exports = true;
+        state.share_log = true;
         state.projects = projects::default_locations();
         state.projects.adopt_old_projects();
         state.files = Box::new(files::cloud::CloudFiles);

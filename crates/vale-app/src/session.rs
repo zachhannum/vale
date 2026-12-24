@@ -15,6 +15,7 @@ use vale_store::{
 use vale_terrain::{Bands, FACES, Heightmap, Stop, StopLine, reduced_face_size};
 
 use crate::document::{Document, Tracked};
+use crate::documents::OpenMark;
 use crate::files::Files;
 use crate::globe::detail::{self, DetailRequest};
 use crate::globe::view::GlobeView;
@@ -202,6 +203,8 @@ pub struct Session {
     /// The selection that the last undo or redo put back. `None`: the step
     /// had no selection.
     pub restored_selection: Option<StepSelection>,
+    /// It is the last field, so it drops after the file closes.
+    _open: OpenMark,
 }
 
 /// A message of `Session::stream_display_maps`.
@@ -358,6 +361,7 @@ impl Session {
         files: Option<&dyn Files>,
         doc: &mut Document,
     ) -> Result<Session, StoreError> {
+        let open = OpenMark::new(path);
         let file = if database.exists() {
             let mut backup = |database: &Path, version: u32| -> Result<(), StoreError> {
                 let to = vale_store::backup_path(path, version);
@@ -428,6 +432,7 @@ impl Session {
             last_restored: Vec::new(),
             step_selection: None,
             restored_selection: None,
+            _open: open,
         })
     }
 
