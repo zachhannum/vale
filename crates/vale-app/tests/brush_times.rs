@@ -11,6 +11,8 @@ use vale_app::document::Document;
 use vale_app::globe::Tool;
 use vale_app::globe::WorldView;
 use vale_app::globe::brush::{Sample, max_radius};
+use vale_app::globe::edge_cache::CacheOptions;
+use vale_app::globe::gpu::{cache_stats, set_cache_options};
 use vale_app::globe::math::{V3, lonlat_to_dir};
 use vale_app::globe::view::GlobeView;
 use vale_app::headless;
@@ -75,6 +77,16 @@ fn harness_with(
     pixel_ratio: f64,
     setup: eframe::egui_wgpu::WgpuSetup,
 ) -> Harness<'static, AppState> {
+    harness_and_gpu(pixel_ratio, setup).0
+}
+
+/// `harness_with` with its renderer. The frames do not wait for the cache of
+/// the band edges, as in the app. With `VALE_BAND_EDGES=texels`, no pass reads
+/// the cache.
+fn harness_and_gpu(
+    pixel_ratio: f64,
+    setup: eframe::egui_wgpu::WgpuSetup,
+) -> (Harness<'static, AppState>, eframe::egui_wgpu::RenderState) {
     let mut state = AppState::new(Document::sample()).unwrap();
     state.headless = true;
     let ids: Vec<_> = state.doc.project.layers().iter().map(|l| l.id).collect();
@@ -97,17 +109,21 @@ fn harness_with(
         }
     }
     eprintln!("ground in {:.1} s", start.elapsed().as_secs_f64());
-    let mut h = {
-        let options = eframe::egui_wgpu::RendererOptions::PREDICTABLE;
-        let gpu = egui_kittest::wgpu::create_render_state(setup, options);
-        vale_app::trace::attach_gpu(&gpu);
-        headless::ui_harness_on(state, (1194.0, 834.0), pixel_ratio, gpu)
-    };
+    let options = eframe::egui_wgpu::RendererOptions::PREDICTABLE;
+    let gpu = egui_kittest::wgpu::create_render_state(setup, options);
+    vale_app::trace::attach_gpu(&gpu);
+    let mut h = headless::ui_harness_on(state, (1194.0, 834.0), pixel_ratio, gpu.clone());
     // The app in a window runs its workers on their threads.
     h.state_mut().globe.set_rivers_sync(false);
     h.set_render_every_step(true);
     h.run_steps(3);
-    h
+    let options = CacheOptions {
+        live: true,
+        off: std::env::var("VALE_BAND_EDGES").is_ok_and(|v| v == "texels"),
+        ..CacheOptions::default()
+    };
+    set_cache_options(&gpu, options);
+    (h, gpu)
 }
 
 /// The frame times of a phase, in milliseconds, and its length.
@@ -470,51 +486,113 @@ fn thirty_bands(h: &mut Harness<'static, AppState>) {
     *bands = vale_terrain::Bands::from_range_parts(min, max, true, &stops, &colors).unwrap();
 }
 
-/// Prints the GPU and CPU times of the frames of a pan with 30 stops, at the
+/// Adds a random height of up to 60 m to each texel near the equator of face
+/// 0, so that most cells cross a stop.
+fn roughen(h: &mut Harness<'static, AppState>) {
+    let map = &mut h.state_mut().globe.map;
+    let elevation = Elevation::default();
+    let mut random = 1_u64;
+    for y in FACE / 2 - 800..FACE / 2 + 800 {
+        for x in 0..FACE {
+            random = random
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let more = (random >> 40) as f64 / f64::from(1 << 24) * 60.0;
+            let d = map.texel_dir(0, x, y);
+            map.set(0, x, y, elevation.level(ground_m(d) + more));
+        }
+    }
+    h.run_steps(40);
+}
+
+/// Prints the GPU and CPU times of the frames of a pan with 30 stops, on
+/// smooth and on rough ground, at the
 /// pixels of an iPad and at one screen for each second: the median, the 95th
 /// percentile, and the longest.
 #[test]
 #[ignore = "manual"]
 fn manual_gpu_times_of_a_pan_in_bands() {
-    let mut h = harness_with(2.0, timed_setup());
+    let (mut h, gpu) = harness_and_gpu(2.0, timed_setup());
     vale_app::trace::install();
     thirty_bands(&mut h);
     let id = h.state().globe.raster().unwrap();
-    for (view, name) in [(WorldView::Globe, "globe"), (WorldView::Flat, "flat")] {
-        h.state_mut().globe.world_view = view;
-        for shade in [false, true] {
-            h.state_mut().set_raster_hillshade(id, shade);
-            for zoom in [16.0, 24.0, 48.0, 100.0] {
-                // The pan crosses the coast and the land to the west of it.
-                let step = {
-                    let globe = &mut h.state_mut().globe;
-                    globe.view = GlobeView::centered(0.0, 0.0);
-                    globe.view.zoom = zoom;
-                    globe.flat.zoom = zoom;
-                    globe.flat.look_at(0.0, 0.0);
-                    h.run_steps(5);
-                    let globe = &h.state().globe;
-                    let at = |lon| globe.project(lonlat_to_dir(lon, 0.0)).unwrap().x;
-                    f64::from(globe.rect.width() / 60.0 / (at(0.01) - at(0.0))) * 0.01
-                };
-                let dir = tempfile::tempdir().unwrap();
-                let path = vale_app::trace::start(dir.path()).unwrap();
-                for i in 1..=120 {
-                    let lon = -step * f64::from(i);
-                    let globe = &mut h.state_mut().globe;
-                    globe.view = GlobeView::centered(lon, 0.0);
-                    globe.view.zoom = zoom;
-                    globe.flat.look_at(lon, 0.0);
-                    h.step();
-                }
-                vale_app::trace::stop();
-                let mut times = Times::new();
-                add_trace_times(&path, &mut times);
-                eprintln!(
-                    "pan, {name}, hillshade {shade}, zoom {zoom}, median/95%/worst in ms: {}",
-                    worst(times)
-                );
+    for rough in [false, true] {
+        if rough {
+            roughen(&mut h);
+        }
+        for (view, name) in [(WorldView::Globe, "globe"), (WorldView::Flat, "flat")] {
+            h.state_mut().globe.world_view = view;
+            for (shade, zoom) in [(false, 16.0), (true, 16.0), (false, 24.0), (false, 48.0)] {
+                h.state_mut().set_raster_hillshade(id, shade);
+                let name = format!("{name}, rough {rough}, hillshade {shade}, zoom {zoom}");
+                pan_in_bands(&mut h, &gpu, zoom, &name);
             }
         }
     }
+}
+
+/// Jumps to a zoom, and then pans at one screen for each second.
+fn pan_in_bands(
+    h: &mut Harness<'static, AppState>,
+    gpu: &eframe::egui_wgpu::RenderState,
+    zoom: f64,
+    name: &str,
+) {
+    let trace = |h: &mut Harness<'static, AppState>, run: &mut dyn FnMut(&mut _)| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = vale_app::trace::start(dir.path()).unwrap();
+        run(h);
+        vale_app::trace::stop();
+        let mut times = Times::new();
+        add_trace_times(&path, &mut times);
+        worst(times)
+    };
+    let look = |h: &mut Harness<'static, AppState>, lon: f64| {
+        let globe = &mut h.state_mut().globe;
+        globe.view = GlobeView::centered(lon, 0.0);
+        globe.view.zoom = zoom;
+        globe.flat.zoom = zoom;
+        globe.flat.look_at(lon, 0.0);
+    };
+    let mut frames = 0;
+    let before = cache_stats(gpu);
+    let times = trace(h, &mut |h| {
+        look(h, 0.0);
+        h.step();
+        frames = 1;
+        while cache_stats(gpu).missing > 0 && frames < 100 {
+            h.step();
+            frames += 1;
+        }
+        h.run_steps(2);
+    });
+    let stats = cache_stats(gpu);
+    eprintln!(
+        "jump, {name}: {frames} frames, {} tiles, {} passes from the texels, {times}",
+        stats.wanted,
+        stats.exact - before.exact,
+    );
+    let globe = &h.state().globe;
+    let at = |lon| globe.project(lonlat_to_dir(lon, 0.0)).unwrap().x;
+    // The pan crosses the coast and the land to the west of it.
+    let step = f64::from(globe.rect.width() / 60.0 / (at(0.01) - at(0.0))) * 0.01;
+    let mut late = 0;
+    let times = trace(h, &mut |h| {
+        for i in 1..=120 {
+            look(h, -step * f64::from(i));
+            h.step();
+            late += u32::from(cache_stats(gpu).missing > 0);
+        }
+    });
+    let end = cache_stats(gpu);
+    eprintln!(
+        "pan, {name}: {late} frames with a missing tile, {} tiles made, {} passes from the \
+         texels, {} of {} chunks free, {} cells cut, {} blocks failed, {times}",
+        end.made_tiles - stats.made_tiles,
+        end.exact - stats.exact,
+        end.free_chunks,
+        end.chunks,
+        end.cut,
+        end.failed,
+    );
 }
