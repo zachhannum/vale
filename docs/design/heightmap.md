@@ -88,6 +88,15 @@ The change moves the field near the stop, not only the color. Thus the fills, th
 
 Where some stops cross at one cliff, their edges go a small distance apart, in the order of the stops. Polygonize uses the same edges at full detail. At the smallest value of Simplify, it also keeps near outlines apart, so the polygons have no gap and no overlap. A larger value gives fewer points, and near outlines can cross.
 
+The globe and the flat view read these edges from a cache on the GPU, so a pan does not calculate them again. The cache has tiles of 64 by 64 cells at each level of detail that the view reads. A cell is the ground between 4 texels. For each stop that crosses a cell, the cache has the position of the edge at 16 places. The lines and the hillshade read the same cache as the fills. A map frame, an export, and Polygonize calculate the edges from the texels.
+
+- All layers share one cache. It takes at most 128 MB on iOS and Android and 168 MB on other systems, and a small view takes less. New tiles replace the tiles that no view read for the longest time. When no layer shows band edges, the app frees the memory.
+- A frame makes up to 32 missing tiles before it draws, from the middle of the view outward. The app draws more frames until all tiles are ready.
+- A tile that is not ready shows the edge of the spline.
+- After a change of the stops, or a change of the heights in a large area, the view calculates the edges from the texels until its tiles are ready. It also does this if the cache cannot hold the view.
+- A brush stroke makes only the changed blocks of 8 by 8 cells again, in the same frame.
+- If a block has too many crossings, each of its cells keeps the stops nearest to its mean height.
+
 ### Color stops page
 
 The bar of the Style section opens this page. It has a histogram of the area at each value, a row for each band from the top down, and the rows "Reset colors", "Color ramps", and "Save as ramp…". The sea stop shows "Sea level" and does not move.

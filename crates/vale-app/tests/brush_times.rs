@@ -506,9 +506,8 @@ fn roughen(h: &mut Harness<'static, AppState>) {
 }
 
 /// Prints the GPU and CPU times of the frames of a pan with 30 stops, on
-/// smooth and on rough ground, at the
-/// pixels of an iPad and at one screen for each second: the median, the 95th
-/// percentile, and the longest.
+/// smooth and on rough ground, at the pixels of an iPad and at one screen for
+/// each second: the median, the 95th percentile, and the longest.
 #[test]
 #[ignore = "manual"]
 fn manual_gpu_times_of_a_pan_in_bands() {
