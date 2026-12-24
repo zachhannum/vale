@@ -12,6 +12,7 @@ use crate::cube::FACES;
 use crate::gpu::{ROW_ALIGN, Readback};
 use crate::heightmap::TexelRect;
 use crate::smooth::{level_size, max_level, pyramid_bytes};
+use crate::stamp_pipelines::MakePipeline;
 use crate::tiles::{TILES_WGSL, tiles_layout};
 
 /// The shader source of `field`, the smooth value of a map, for bind group
@@ -107,40 +108,45 @@ pub fn pyramid_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 
 fn pipeline(
     device: &wgpu::Device,
+    make: MakePipeline,
+    label: &str,
     source: &str,
     layouts: &[&wgpu::BindGroupLayout],
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("pyramid"),
+        label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
     let layouts: Vec<_> = layouts.iter().map(|layout| Some(*layout)).collect();
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("pyramid"),
+        label: Some(label),
         bind_group_layouts: &layouts,
         immediate_size: 0,
     });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("pyramid"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[],
-            compilation_options: Default::default(),
+    make(
+        device,
+        &wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(FORMAT.into())],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
         },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            targets: &[Some(FORMAT.into())],
-            compilation_options: Default::default(),
-        }),
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    })
+    )
 }
 
 /// The pipelines of `GpuPyramid` and the bind group layouts that its bind
@@ -155,7 +161,10 @@ pub struct PyramidPipelines {
 }
 
 impl PyramidPipelines {
-    pub fn new(device: &wgpu::Device) -> PyramidPipelines {
+    /// The number of pipelines that `new` makes.
+    pub const COUNT: usize = 2;
+
+    pub fn new(device: &wgpu::Device, make: MakePipeline) -> PyramidPipelines {
         let source_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("pyramid source"),
             entries: &[texture_entry(0, wgpu::ShaderStages::FRAGMENT)],
@@ -175,11 +184,15 @@ impl PyramidPipelines {
         });
         let from_tiles = pipeline(
             device,
+            make,
+            "pyramid from tiles",
             &format!("{TILES_WGSL}\n{FROM_TILES_WGSL}\n{BUILD_WGSL}"),
             &[&build_layout, &tiles_layout(device)],
         );
         let from_level = pipeline(
             device,
+            make,
+            "pyramid from level",
             &format!("{FROM_LEVEL_WGSL}\n{BUILD_WGSL}"),
             &[&build_layout, &source_layout],
         );
@@ -217,7 +230,8 @@ pub struct GpuPyramid {
 impl GpuPyramid {
     /// The levels of a map of `face_size` by `face_size` texels on each face.
     pub fn new(device: &wgpu::Device, face_size: u32) -> GpuPyramid {
-        GpuPyramid::with_pipelines(device, face_size, &PyramidPipelines::new(device))
+        let pipelines = PyramidPipelines::new(device, |d, desc| d.create_render_pipeline(desc));
+        GpuPyramid::with_pipelines(device, face_size, &pipelines)
     }
 
     /// The levels of a map, with pipelines that exist. It compiles no shader.

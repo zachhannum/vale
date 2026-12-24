@@ -60,7 +60,7 @@ const GROUP_STAMPS = 32;
 
 struct Group {
     face: u32,
-    mode: u32,
+    unused: u32,
     reach: i32,
     size: i32,
     count: u32,
@@ -111,31 +111,6 @@ struct Group {
 
 const PI_4 = 0.7853981633974483;
 
-const RAISE = 0u;
-const LOWER = 1u;
-const SMOOTH = 2u;
-const CARVE = 4u;
-// A pass of this mode has no stamps. It applies one step of the erode brush,
-// as `Heightmap::erode` does.
-const ERODE = 5u;
-const WEATHER = 6u;
-const WARP = 7u;
-const RIDGE = 8u;
-const DEPOSIT = 9u;
-// A pass of this mode has no stamps. It lays the ocean ridge of `ridge`, as
-// `Heightmap::ridge` does.
-const OCEAN_RIDGE = 10u;
-// The mode of a range pass.
-const RANGE = 11u;
-const PUSH = 12u;
-const NOISE = 13u;
-const TERRACE = 14u;
-const SHAPE = 15u;
-// The start set of the tiles holds the levels from the start of the stroke.
-const PAINT = 16u;
-const COASTLINE = 24u;
-// An uplift stamp with a relief above 0. Without it, the mode is `RAISE`.
-const UPLIFT = 25u;
 // The same numbers as `COAST_SPREAD` and `COAST_EDGE` in `heightmap/noise.rs`.
 const COAST_SPREAD = 2.0;
 const COAST_EDGE = 1.0;
@@ -156,13 +131,6 @@ const FJORD_WALL_SCALE = 2.0;
 const FJORD_WALL_SALT = 0x5f3ac71du;
 const FJORD_HALO = 3.0;
 const FJORD_ISLANDS = 3.0;
-const SEAMOUNTS = 17u;
-const ABYSSAL = 18u;
-const MARGIN = 19u;
-const HOTSPOT = 20u;
-// The mode of a trench pass.
-const TRENCH = 22u;
-const SCARP = 23u;
 
 // The same number as `WARP_MARGIN` in `heightmap/noise.rs`.
 const WARP_MARGIN = 3.0;

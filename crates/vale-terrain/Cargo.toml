@@ -18,7 +18,7 @@ vale-gpu-time = { workspace = true, optional = true }
 [dev-dependencies]
 image.workspace = true
 pollster.workspace = true
-wgpu = { workspace = true, features = ["vulkan", "metal", "gles"] }
+wgpu = { workspace = true, features = ["vulkan", "metal", "gles", "noop"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 wgpu = { workspace = true, features = ["dx12", "static-dxc"] }
