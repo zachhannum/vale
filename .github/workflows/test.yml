@@ -118,7 +118,7 @@ jobs:
           - name: brush suite
             tests: -p vale-app --test brush_suite
           - name: other files
-            tests: -p vale-app --test atlas --test export --test frame_raster --test import --test inspector --test session --test ui
+            tests: -p vale-app --test atlas --test compiles --test export --test frame_raster --test import --test inspector --test session --test ui
           - name: terrain
             tests: -p vale-terrain --features gpu --test gpu
           - name: render
