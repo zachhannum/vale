@@ -181,7 +181,11 @@ fn gpu_harness() -> Harness<'static, AppState> {
 
 fn render_state() -> egui_wgpu::RenderState {
     let setup = egui_kittest::wgpu::default_wgpu_setup();
-    egui_kittest::wgpu::create_render_state(setup, egui_wgpu::RendererOptions::PREDICTABLE)
+    let options = egui_wgpu::RendererOptions::PREDICTABLE;
+    let gpu = egui_kittest::wgpu::create_render_state(setup, options);
+    let info = gpu.adapter.get_info();
+    println!("adapter: {} ({:?})", info.name, info.backend);
+    gpu
 }
 
 /// A harness as `gpu_harness` on this render state.
