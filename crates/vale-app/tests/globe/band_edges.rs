@@ -3,6 +3,8 @@
 use crate::gpu_times::{Times, add_trace_times, summary, timed_setup};
 use crate::*;
 use vale_app::globe::WorldView;
+use vale_app::globe::edge_cache::{CacheOptions, CacheStats};
+use vale_app::globe::gpu::{cache_stats, set_cache_options};
 use vale_app::trace;
 
 /// The face size of the test layers.
@@ -180,6 +182,294 @@ fn the_coast_of_the_gradient_display_has_no_stairs() {
         let mut h = edge_globe(RasterDisplay::Gradient, 0.0);
         lines::set_edge(&mut h.state_mut().globe.map, ground.low, ground.high);
         assert_edge_is_straight(&mut h, 0.0, ground.name);
+    }
+}
+
+/// A rough coast with 30 stops 100 m apart, on a map of 512 texels. A texel
+/// covers about 5 points.
+fn cache_globe() -> (Harness<'static, AppState>, egui_wgpu::RenderState) {
+    let gpu = render_state();
+    let mut h = gpu_harness_of(gpu.clone(), 1.0, N);
+    show_as(h.state_mut(), RasterDisplay::Bands);
+    hide_rivers(h.state_mut());
+    let globe = &mut h.state_mut().globe;
+    globe.preview.graticule = false;
+    set_heights(&mut globe.map, |d| natural(d, true));
+    let stops: Vec<f64> = (0..30).map(|i| f64::from(i) * 100.0).collect();
+    let colors: Vec<[u8; 3]> = (0..31)
+        .map(|i| [8 * i, 250 - 7 * i, 60 + 40 * (i % 4)])
+        .collect();
+    lines::set_stops(&mut globe.map.bands, true, &stops, &colors);
+    look(&mut h, 20.0, 10.0, 6.0);
+    (h, gpu)
+}
+
+/// Turns the globe and the flat view to a place in degrees.
+fn look(h: &mut Harness<'static, AppState>, lon: f64, lat: f64, zoom: f64) {
+    let globe = &mut h.state_mut().globe;
+    globe.view = GlobeView::centered(lon, lat);
+    globe.view.zoom = zoom;
+    globe.flat.zoom = 1.6 * zoom;
+    globe.flat.look_at(lon, lat);
+}
+
+/// The pixels with a channel that differs by more than `by`.
+fn apart(a: &image::RgbaImage, b: &image::RgbaImage, by: u8) -> usize {
+    let far =
+        |(a, b): (&image::Rgba<u8>, &image::Rgba<u8>)| (0..3).any(|i| a[i].abs_diff(b[i]) > by);
+    a.pixels().zip(b.pixels()).filter(|pair| far(*pair)).count()
+}
+
+/// The canvas with a cache that starts empty.
+fn fresh(
+    h: &mut Harness<'static, AppState>,
+    gpu: &egui_wgpu::RenderState,
+    options: CacheOptions,
+) -> (image::RgbaImage, CacheStats) {
+    set_cache_options(gpu, options);
+    let picture = canvas_image(h);
+    (picture, cache_stats(gpu))
+}
+
+/// Makes sure that the canvas with the cache is the canvas with the edges
+/// from the texels. An edge moves by less than a pixel, so at most 3% of the
+/// pixels change, and at most 0.4% change much.
+fn assert_cache_shows_the_texels(
+    h: &mut Harness<'static, AppState>,
+    gpu: &egui_wgpu::RenderState,
+    name: &str,
+) {
+    let off = CacheOptions {
+        off: true,
+        ..CacheOptions::default()
+    };
+    let before = cache_stats(gpu);
+    let (texels, exact) = fresh(h, gpu, off);
+    assert_eq!(exact.cached, before.cached, "{name}");
+    let (cache, stats) = fresh(h, gpu, CacheOptions::default());
+    assert_eq!(stats.exact, exact.exact, "{name}: {stats:?}");
+    assert!(
+        stats.cached > exact.cached && stats.wanted > 0,
+        "{name}: {stats:?}"
+    );
+    assert_eq!((stats.missing, stats.failed), (0, 0), "{name}: {stats:?}");
+    let all = texels.pixels().len();
+    let (some, much) = (apart(&texels, &cache, 8), apart(&texels, &cache, 96));
+    println!("{name}: {some} and {much} of {all} pixels, {stats:?}");
+    assert!(
+        some * 100 < all * 3,
+        "{name}: {some} of {all} pixels differ"
+    );
+    assert!(
+        much * 1000 < all * 4,
+        "{name}: {much} of {all} pixels differ much"
+    );
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_cache_shows_the_edges_of_the_texels() {
+    let _gpu = one_gpu_test();
+    let (mut h, gpu) = cache_globe();
+    let id = brush_layer(&h);
+    // The middle of a face, a cube corner, and a cube edge.
+    let corner = f64::atan(0.5_f64.sqrt()).to_degrees();
+    for (lon, lat, place) in [
+        (20.0, 10.0, "face"),
+        (45.0, corner, "corner"),
+        (45.0, 0.0, "edge"),
+    ] {
+        for view in [WorldView::Globe, WorldView::Flat] {
+            h.state_mut().globe.world_view = view;
+            for (zoom, shade) in [(6.0, false), (24.0, true)] {
+                h.state_mut().set_raster_hillshade(id, shade);
+                look(&mut h, lon, lat, zoom);
+                let name = format!("{place}, {view:?}, zoom {zoom}");
+                assert_cache_shows_the_texels(&mut h, &gpu, &name);
+            }
+        }
+    }
+    // The limb, where the levels are coarse, and the lines of the stops.
+    h.state_mut().globe.world_view = WorldView::Globe;
+    set_smoothing(&mut h, id, true, 6.0);
+    look(&mut h, 20.0, 10.0, 1.2);
+    assert_cache_shows_the_texels(&mut h, &gpu, "limb");
+    set_smoothing(&mut h, id, false, 6.0);
+    let bands = &mut h.state_mut().globe.map.bands;
+    for stop in [1, 5, 9] {
+        let line = StopLine {
+            on: true,
+            weight: 2.0,
+            color: [0; 3],
+            ..StopLine::default()
+        };
+        assert!(bands.set_line(stop, line));
+    }
+    look(&mut h, 20.0, 10.0, 6.0);
+    assert_cache_shows_the_texels(&mut h, &gpu, "lines");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_pan_that_puts_tiles_out_of_the_cache_equals_a_new_draw() {
+    let _gpu = one_gpu_test();
+    for view in [WorldView::Globe, WorldView::Flat] {
+        let (mut h, gpu) = cache_globe();
+        h.state_mut().globe.world_view = view;
+        let small = CacheOptions {
+            limit: Some(6 << 20),
+            ..CacheOptions::default()
+        };
+        look(&mut h, 0.0, 0.0, 12.0);
+        set_cache_options(&gpu, small);
+        let start = cache_stats(&gpu);
+        for i in 0..40 {
+            look(&mut h, 4.0 * f64::from(i), 20.0, 12.0);
+            h.run_steps(2);
+        }
+        let kept = canvas_image(&mut h);
+        let end = cache_stats(&gpu);
+        assert_eq!(end.exact, start.exact, "{end:?}");
+        assert!(end.evicted > start.evicted + 10, "{end:?}");
+        assert!(end.bytes <= 6 << 20 && end.tiles <= end.slots, "{end:?}");
+        assert_eq!(end.missing, 0, "{end:?}");
+        let (new, _) = fresh(&mut h, &gpu, CacheOptions::default());
+        assert_eq!(apart(&kept, &new, 0), 0, "{view:?}: {end:?}");
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_view_that_does_not_fit_the_cache_reads_the_texels() {
+    let _gpu = one_gpu_test();
+    let (mut h, gpu) = cache_globe();
+    let off = CacheOptions {
+        off: true,
+        ..CacheOptions::default()
+    };
+    let (texels, _) = fresh(&mut h, &gpu, off);
+    // Too few slots, and too few records.
+    for limit in [200 << 10, 1400 << 10] {
+        let small = CacheOptions {
+            limit: Some(limit),
+            ..CacheOptions::default()
+        };
+        let (picture, stats) = fresh(&mut h, &gpu, small);
+        assert_eq!(apart(&picture, &texels, 0), 0, "{limit}: {stats:?}");
+    }
+    let (_, stats) = fresh(&mut h, &gpu, CacheOptions::default());
+    assert_eq!(stats.missing, 0, "{stats:?}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_change_of_the_stops_or_of_the_heights_makes_the_edges_again() {
+    let _gpu = one_gpu_test();
+    let (mut h, gpu) = cache_globe();
+    let first = canvas_image(&mut h);
+    let assert_new = |h: &mut Harness<'static, AppState>, name: &str| {
+        let kept = canvas_image(h);
+        let stats = cache_stats(&gpu);
+        assert_eq!(stats.missing, 0, "{name}: {stats:?}");
+        let (new, _) = fresh(h, &gpu, CacheOptions::default());
+        assert_eq!(apart(&kept, &new, 0), 0, "{name}: {stats:?}");
+        kept
+    };
+    let bands = &mut h.state_mut().globe.map.bands;
+    let stops: Vec<f64> = (0..30).map(|i| f64::from(i) * 90.0).collect();
+    let colors: Vec<[u8; 3]> = (0..31)
+        .map(|i| [8 * i, 250 - 7 * i, 60 + 40 * (i % 4)])
+        .collect();
+    lines::set_stops(bands, true, &stops, &colors);
+    let moved = assert_new(&mut h, "stops");
+    assert!(apart(&first, &moved, 8) > 1000);
+
+    let id = brush_layer(&h);
+    set_smoothing(&mut h, id, true, 14.0);
+    assert_new(&mut h, "smoothing");
+    set_smoothing(&mut h, id, false, 14.0);
+
+    h.get_by_label("Brush").click();
+    h.run_steps(2);
+    settle(&mut h);
+    mouse_stroke(&mut h);
+    settle(&mut h);
+    let painted = assert_new(&mut h, "stroke");
+    assert!(apart(&moved, &painted, 8) > 100);
+    h.state_mut().undo();
+    settle(&mut h);
+    assert_new(&mut h, "undo");
+    h.state_mut().redo();
+    settle(&mut h);
+    let again = assert_new(&mut h, "redo");
+    assert_eq!(apart(&painted, &again, 0), 0);
+
+    set_heights(&mut h.state_mut().globe.map, |d| natural(d, false) + 40.0);
+    assert_new(&mut h, "new heights");
+    show_as(h.state_mut(), RasterDisplay::Grey);
+    for _ in 0..40 {
+        h.step();
+        h.render().unwrap();
+    }
+    let stats = cache_stats(&gpu);
+    assert_eq!((stats.bytes, stats.slots), (0, 0), "{stats:?}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_missing_tiles_arrive_in_a_few_frames_and_each_pixel_has_a_color() {
+    let _gpu = one_gpu_test();
+    let live = CacheOptions {
+        live: true,
+        frame_tiles: Some(3),
+        ..CacheOptions::default()
+    };
+    for view in [WorldView::Globe, WorldView::Flat] {
+        let (mut h, gpu) = cache_globe();
+        h.state_mut().globe.world_view = view;
+        look(&mut h, 20.0, 10.0, 6.0);
+        set_cache_options(&gpu, live);
+        // The first tiles of a layer: the picture has the edges in each frame.
+        let first = |h: &mut Harness<'static, AppState>| {
+            h.step();
+            h.render().unwrap()
+        };
+        let mut frames = Vec::new();
+        for _ in 0..12 {
+            frames.push((first(&mut h), cache_stats(&gpu)));
+        }
+        let (_, start) = &frames[0];
+        assert!(start.missing > 0, "{start:?}");
+        assert_eq!(frames[11].1.missing, 0, "{:?}", frames[11].1);
+        // A jump to other ground at the same zoom.
+        look(&mut h, 150.0, -20.0, 6.0);
+        let mut missing = Vec::new();
+        let mut pictures = Vec::new();
+        for _ in 0..30 {
+            pictures.push(first(&mut h));
+            missing.push(cache_stats(&gpu).missing);
+            if missing.last() == Some(&0) {
+                break;
+            }
+        }
+        println!("{view:?}: {missing:?}");
+        assert!(missing[0] > 0 && missing.last() == Some(&0), "{missing:?}");
+        assert!(missing.is_sorted_by(|a, b| a > b), "{missing:?}");
+        let complete = canvas_image(&mut h);
+        let (new, _) = fresh(&mut h, &gpu, CacheOptions::default());
+        assert_eq!(apart(&complete, &new, 0), 0);
+        // The ground with no edges is near the complete picture, so no pixel
+        // of the first frame is black or empty.
+        let rect = h.state().globe.rect;
+        let c = rect.center();
+        for (i, picture) in pictures.iter().enumerate() {
+            for y in 0..200 {
+                for x in 0..200 {
+                    let pixel = picture.get_pixel(c.x as u32 - 100 + x, c.y as u32 - 100 + y);
+                    assert!(pixel[1] >= 40 && pixel[3] == 255, "frame {i}: {pixel:?}");
+                }
+            }
+        }
     }
 }
 
