@@ -4,9 +4,9 @@
 // A slot holds one tile of cells. A cell is the ground between 4 texels. The
 // head of a cell gives its records: 11 bits for the first record in the block,
 // 6 bits for the count, and 6 bits for the number of the first stop. A record
-// has the edge value of the sides of the texels for one stop at 4 by 4 places,
-// and the part of the change at the corners of the cell. The records of a
-// block are in chunks of the pool.
+// has 16 bits for each of 4 by 4 places: the edge value of the sides of the
+// texels for one stop, and the part of the change. The records of a block are in
+// chunks of the pool.
 //
 // The passes run in this order: `cs_free` gives the chunks of the changed
 // blocks back, `cs_open` and `cs_close` keep the count of the free chunks,
@@ -97,8 +97,7 @@ fn cs_close() {
 }
 
 // The records of the cell of an invocation.
-var<private> made: array<vec4<u32>, 36>;
-var<private> made_parts: array<u32, 36>;
+var<private> made: array<array<vec4<u32>, 2>, 36>;
 // The mean height of the middle texels of the cell.
 var<private> cell_middle: f32;
 
@@ -131,29 +130,21 @@ fn find(face: i32, cell: vec2<i32>, m: i32, level: u32) -> vec2<u32> {
     let texels = edge_texels(face, cell - 4, m, level, base);
     var used = 0u;
     for (var k = 0u; k < count; k++) {
-        made[k] = vec4<u32>(0u);
-        made_parts[k] = 0u;
+        made[k] = array<vec4<u32>, 2>();
     }
     for (var c = 0; c < 16; c++) {
         let t = vec2<f32>(f32(c % 4), f32(c / 4)) / 3.0;
         let w = edge_weights(t);
         let sums = edge_sums(texels, t);
-        let bits = 8u * u32(c % 4);
-        // The number of the corner, or 4 for a place that is not a corner.
-        var corner = 4u;
-        if c % 3 == 0 && c != 6 && c != 9 {
-            corner = u32(c % 4) / 3u + 2u * (u32(c / 4) / 3u);
-        }
         for (var k = 0u; k < count; k++) {
             let limit = band_stop(stops.x + i32(k)) - base;
             let one = stop_edge(texels, sums, w, limit);
-            let value = u32(i32(round(clamp(one.value.x, -1.0, 1.0) * 127.0))) & 255u;
-            made[k][c / 4] |= value << bits;
-            if corner < 4u {
-                let part = u32(round(clamp(one.part, 0.0, 1.0) * 255.0));
-                made_parts[k] |= part << (8u * corner);
-                used |= part;
-            }
+            let middle = f32(CACHE_MIDDLE);
+            let value = u32(round(clamp(one.value.x, -1.0, 1.0) * middle) + middle);
+            let part = u32(round(clamp(one.part, 0.0, 1.0) * f32(CACHE_PARTS)));
+            let both = value | (part << CACHE_SIDE_BITS);
+            made[k][c / 8][(c / 2) % 4] |= both << (16u * u32(c % 2));
+            used |= part;
         }
     }
     if used == 0u {
@@ -249,14 +240,10 @@ fn cs_build(
     let start = cell_starts[i];
     for (var k = 0u; k < count; k++) {
         let record = start + k;
-        let at = (taken[record / CACHE_CHUNK] - 1u) * CACHE_CHUNK_VECTORS * 4u;
-        let r = record % CACHE_CHUNK;
-        let v = made[skip + k];
-        pool[at + r * 4u] = v.x;
-        pool[at + r * 4u + 1u] = v.y;
-        pool[at + r * 4u + 2u] = v.z;
-        pool[at + r * 4u + 3u] = v.w;
-        pool[at + CACHE_CHUNK * 4u + r] = made_parts[skip + k];
+        let at = ((taken[record / CACHE_CHUNK] - 1u) * CACHE_CHUNK + record % CACHE_CHUNK) * 8u;
+        for (var v = 0u; v < 8u; v++) {
+            pool[at + v] = made[skip + k][v / 4u][v % 4u];
+        }
     }
     heads[place] = start | (count << 11u) | ((found.x + skip) << 17u);
 }

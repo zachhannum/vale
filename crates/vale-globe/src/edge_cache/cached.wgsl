@@ -27,6 +27,26 @@ fn four_slopes(t: f32) -> vec4<f32> {
     );
 }
 
+// The 16 bits of 2 rows of 4 places.
+fn four_places(r: vec4<u32>) -> array<vec4<u32>, 2> {
+    let low = r & vec4<u32>(0xffffu);
+    let high = r >> vec4<u32>(16u);
+    return array<vec4<u32>, 2>(
+        vec4<u32>(low.x, high.x, low.y, high.y), vec4<u32>(low.z, high.z, low.w, high.w),
+    );
+}
+
+// The edge values of the sides at 4 places of a row.
+fn four_sides(row: vec4<u32>) -> vec4<f32> {
+    let value = vec4<i32>(row & vec4<u32>(2u * CACHE_MIDDLE + 1u)) - i32(CACHE_MIDDLE);
+    return vec4<f32>(value) / f32(CACHE_MIDDLE);
+}
+
+// The parts of the change at 4 places of a row.
+fn four_parts(row: vec4<u32>) -> vec4<f32> {
+    return vec4<f32>(row >> vec4<u32>(CACHE_SIDE_BITS)) / f32(CACHE_PARTS);
+}
+
 // The same as in `field_edges.wgsl`, from the cache.
 fn edged(
     h: vec3<f32>,
@@ -80,17 +100,18 @@ fn edged(
         if chunk == 0u {
             break;
         }
-        let place = (chunk - 1u) * CACHE_CHUNK_VECTORS;
-        let i = record % CACHE_CHUNK;
-        let r = edge_pool[place + i];
+        let place = 2u * ((chunk - 1u) * CACHE_CHUNK + record % CACHE_CHUNK);
+        let a = four_places(edge_pool[place]);
+        let b = four_places(edge_pool[place + 1u]);
         let v = mat4x4<f32>(
-            unpack4x8snorm(r.x), unpack4x8snorm(r.y), unpack4x8snorm(r.z), unpack4x8snorm(r.w),
+            four_sides(a[0]), four_sides(a[1]), four_sides(b[0]), four_sides(b[1]),
+        );
+        let p = mat4x4<f32>(
+            four_parts(a[0]), four_parts(a[1]), four_parts(b[0]), four_parts(b[1]),
         );
         let row = wx * v;
         let sided = vec3<f32>(dot(wy, row), dot(wy, dx * v), dot(dy, row));
-        let parts = unpack4x8unorm(edge_pool[place + CACHE_CHUNK + i / 4u][i % 4u]);
-        let sides = mix(parts.xy, parts.zw, t.y);
-        let part = shape.rough * mix(sides.x, sides.y, t.x);
+        let part = shape.rough * clamp(dot(wy, wx * p), 0.0, 1.0);
         let at_stop = max(1.0 - 2.0 * abs(sided.x), 0.0);
         let j = stop + i32(k);
         let value = mix(edge_even(shape, band_stop(j) - base), sided, part);

@@ -44,7 +44,14 @@ const SLOT: u32 = HEADS + TILE_BLOCKS * CHUNKS;
 /// The records of a chunk.
 const CHUNK: u32 = 32;
 /// The size of a chunk in vectors of 4 numbers.
-const CHUNK_VECTORS: u32 = CHUNK + CHUNK / 4;
+const CHUNK_VECTORS: u32 = CHUNK * 2;
+/// The bits of an edge value in a record. The other bits of the 16 bits of a
+/// place are the part of the change.
+const SIDE_BITS: u32 = 10;
+/// The edge value 0 in a record. The values go from -1 to 1.
+const SIDE_MIDDLE: u32 = (1 << (SIDE_BITS - 1)) - 1;
+/// The largest part of the change in a record.
+const MOST_PART: u32 = (1 << (16 - SIDE_BITS)) - 1;
 /// The workgroups in a row of a dispatch. The limit of a row is 65,535.
 const ROW: u32 = 1 << 15;
 /// The numbers before the ids of the free chunks.
@@ -84,7 +91,9 @@ fn sizes() -> String {
         "const CACHE_TILE: u32 = {TILE}u;\nconst CACHE_BLOCK: u32 = {BLOCK}u;\n\
          const CACHE_HEADS: u32 = {HEADS}u;\nconst CACHE_CHUNKS: u32 = {CHUNKS}u;\n\
          const CACHE_SLOT: u32 = {SLOT}u;\nconst CACHE_CHUNK: u32 = {CHUNK}u;\n\
-         const CACHE_CHUNK_VECTORS: u32 = {CHUNK_VECTORS}u;\nconst CACHE_ROW: u32 = {ROW}u;\n"
+         const CACHE_SIDE_BITS: u32 = {SIDE_BITS}u;\n\
+         const CACHE_MIDDLE: u32 = {SIDE_MIDDLE}u;\nconst CACHE_PARTS: u32 = {MOST_PART}u;\n\
+         const CACHE_ROW: u32 = {ROW}u;\n"
     )
 }
 

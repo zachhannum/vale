@@ -48,14 +48,31 @@ const GROUNDS: [Ground; 4] = [
 
 /// A globe with 512 texels on a face, with the stops 0 m and `LAND_STOP`, a
 /// thin line on both, and a zoom of about 20 pixels for each texel at the
-/// middle of face 0.
+/// middle of face 0. With `VALE_BAND_EDGES=texels`, no pass reads the cache.
 fn close_globe(display: RasterDisplay) -> Harness<'static, AppState> {
-    let mut h = gpu_harness_of(render_state(), 1.0, N);
-    show_as(h.state_mut(), display);
-    hide_rivers(h.state_mut());
+    let gpu = render_state();
+    let mut h = gpu_harness_of(gpu.clone(), 1.0, N);
+    if std::env::var("VALE_BAND_EDGES").is_ok_and(|v| v == "texels") {
+        let off = CacheOptions {
+            off: true,
+            ..CacheOptions::default()
+        };
+        set_cache_options(&gpu, off);
+    }
+    show_two_stops(h.state_mut(), display);
     let globe = &mut h.state_mut().globe;
-    globe.preview.graticule = false;
-    let bands = &mut globe.map.bands;
+    globe.view = GlobeView::centered(0.0, 0.0);
+    globe.view.zoom = 28.0;
+    h
+}
+
+/// Shows the height layer alone, with a stop at sea level and a stop on land
+/// that have a thin line.
+fn show_two_stops(state: &mut AppState, display: RasterDisplay) {
+    show_as(state, display);
+    hide_rivers(state);
+    state.globe.preview.graticule = false;
+    let bands = &mut state.globe.map.bands;
     let colors = [[90, 140, 190], [200, 200, 150], [150, 110, 80]];
     lines::set_stops(bands, true, &[0.0, LAND_STOP], &colors);
     for stop in [1, 2] {
@@ -67,9 +84,6 @@ fn close_globe(display: RasterDisplay) -> Harness<'static, AppState> {
         };
         assert!(bands.set_line(stop, line));
     }
-    globe.view = GlobeView::centered(0.0, 0.0);
-    globe.view.zoom = 28.0;
-    h
 }
 
 /// The place of a texel of face 0 from the middle of the face, in texels.
@@ -496,6 +510,117 @@ fn manual_band_edge_pictures() {
         }
         assert!(h.state_mut().set_raster_hillshade(id, true));
         picture(&canvas_image(&mut h), &format!("{name}-near-shade"));
+    }
+}
+
+/// The islands and lakes of `a` that `b` does not have: the groups of pixels
+/// that differ, in a place where `b` has one color. Gives the first pixel and
+/// the count of the pixels of each.
+fn specks(a: &image::RgbaImage, b: &image::RgbaImage) -> Vec<([u32; 2], usize)> {
+    let (w, h) = a.dimensions();
+    let far = |a: &image::Rgba<u8>, b: &image::Rgba<u8>| (0..3).any(|i| a[i].abs_diff(b[i]) > 24);
+    let around = |[x, y]: [u32; 2], by: u32| {
+        (y.saturating_sub(by)..(y + by + 1).min(h))
+            .flat_map(move |y| (x.saturating_sub(by)..(x + by + 1).min(w)).map(move |x| [x, y]))
+    };
+    let at = |img: &image::RgbaImage, [x, y]: [u32; 2]| *img.get_pixel(x, y);
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for first in (0..h).flat_map(|y| (0..w).map(move |x| [x, y])) {
+        if !far(&at(a, first), &at(b, first)) || !seen.insert(first) {
+            continue;
+        }
+        let mut group = vec![first];
+        let mut next = 0;
+        while next < group.len() {
+            for p in around(group[next], 1) {
+                if far(&at(a, p), &at(b, p)) && seen.insert(p) {
+                    group.push(p);
+                }
+            }
+            next += 1;
+        }
+        let one_color =
+            (group.iter().flat_map(|p| around(*p, 2))).all(|p| !far(&at(b, p), &at(b, first)));
+        if one_color {
+            out.push((first, group.len()));
+        }
+    }
+    out
+}
+
+/// The globe with a sea stop and a land stop, each with a thin line.
+fn speck_globe() -> (Harness<'static, AppState>, egui_wgpu::RenderState) {
+    let gpu = render_state();
+    let mut h = gpu_harness_of(gpu.clone(), 1.0, N);
+    show_two_stops(h.state_mut(), RasterDisplay::Bands);
+    (h, gpu)
+}
+
+/// The specks of a random view of a rough coast that only the cache shows,
+/// and those that only the texels show.
+fn view_specks(
+    h: &mut Harness<'static, AppState>,
+    gpu: &egui_wgpu::RenderState,
+    i: u32,
+) -> [Vec<([u32; 2], usize)>; 2] {
+    let lon = f64::from(i) * 137.508 % 360.0 - 180.0;
+    let lat = (f64::from(i) * 0.618_034 % 1.0 * 2.0 - 1.0)
+        .asin()
+        .to_degrees();
+    look(h, lon, lat, [3.0, 6.0, 12.0, 20.0][i as usize % 4]);
+    let off = CacheOptions {
+        off: true,
+        ..CacheOptions::default()
+    };
+    let (texels, _) = fresh(h, gpu, off);
+    let (cache, _) = fresh(h, gpu, CacheOptions::default());
+    [specks(&cache, &texels), specks(&texels, &cache)]
+}
+
+/// An island or a lake at the limit of its size can show in one picture only,
+/// but it is then not larger than a dot of the line.
+#[test]
+#[ignore = "gpu"]
+fn the_cache_has_the_small_islands_and_lakes_of_the_texels() {
+    let _gpu = one_gpu_test();
+    let (mut h, gpu) = speck_globe();
+    for (flat, views) in [(true, [0, 5, 7]), (false, [17, 30, 42])] {
+        set_heights(&mut h.state_mut().globe.map, |d| natural(d, flat));
+        for i in views {
+            for (at, size) in view_specks(&mut h, &gpu, i).concat() {
+                assert!(size <= 12, "flat {flat}, view {i}, {at:?}: {size} pixels");
+            }
+        }
+    }
+}
+
+/// Prints the islands and lakes that only the cache or only the texels show,
+/// in random views of two rough coasts.
+#[test]
+#[ignore = "manual"]
+fn manual_specks_of_the_band_edges() {
+    let _gpu = one_gpu_test();
+    let (mut h, gpu) = speck_globe();
+    let kinds = ["only the cache", "only the texels"];
+    let mut all = [Vec::new(), Vec::new()];
+    for flat in [true, false] {
+        set_heights(&mut h.state_mut().globe.map, |d| natural(d, flat));
+        for i in 0..60 {
+            for (way, found) in view_specks(&mut h, &gpu, i).into_iter().enumerate() {
+                for (at, size) in found {
+                    println!(
+                        "{}: flat {flat}, view {i}, {at:?}, {size} pixels",
+                        kinds[way]
+                    );
+                    all[way].push(size);
+                }
+            }
+        }
+    }
+    for (kind, sizes) in kinds.iter().zip(&all) {
+        let largest = sizes.iter().max();
+        println!("{kind}: {} specks, the largest {largest:?}", sizes.len());
     }
 }
 
