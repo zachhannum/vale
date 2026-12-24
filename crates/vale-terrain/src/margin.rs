@@ -1272,6 +1272,12 @@ fn sized_window(
     {
         cell *= 2;
     }
+    fitted_window(center, texels, cell, n)
+}
+
+/// The window around `center` of cells of `cell` texels that is `texels`
+/// texels wide, with `MARGIN_CELLS` cells along a side at most.
+fn fitted_window(center: V3, texels: f64, cell: usize, n: usize) -> Window {
     let cells = MARGIN_CELLS
         .min((texels / cell as f64).ceil() as usize + 2)
         .min(n / cell);
@@ -1283,6 +1289,19 @@ fn sized_window(
     window.x0 = window.x0.clamp(-past, last);
     window.y0 = window.y0.clamp(-past, last);
     window
+}
+
+/// The largest reach of a window of cells of `cell` texels, in radians.
+pub(crate) fn window_reach(cell: usize, face_size: usize) -> f64 {
+    let texels = ((MARGIN_CELLS - 2) * cell) as f64;
+    texels * FRAC_PI_2 / face_size as f64 / (1.0 + ERODE_ROOM) / 2.0
+}
+
+/// The window of cells of `cell` texels that holds the circle of radius
+/// `reach` around `center`. `reach` is at most `window_reach`.
+pub(crate) fn reach_window(center: V3, reach: f64, cell: usize, face_size: usize) -> Window {
+    let texels = 2.0 * reach * face_size as f64 / FRAC_PI_2 * (1.0 + ERODE_ROOM);
+    fitted_window(center, texels, cell, face_size)
 }
 
 /// Cuts the canyons of the margin of a stroke, as `canyons::carve` gives

@@ -5,8 +5,8 @@
 //! `c32-b0.5`. For an uplift, it also has the variation of the rate (`v`), the
 //! size of the massifs in brush radii (`s`), the cells of the window (`w`),
 //! a factor of the erosion rate (`r`), and the gain of the rise (`g`). A part that is not in the name has
-//! the value of the uplift mode of the app. The erode mode of the app is
-//! `c32-w512`.
+//! the value of the uplift mode of the app. The erode mode of the app has
+//! the same cells.
 //! `MONTAGE=a,b` also joins the pictures of the variants `a` and `b`.
 //! `PITS` set to 1 counts the pits and the knobs under the stroke, texels
 //! lower or higher than all 8 neighbors by more than 0.5 m, and marks them
@@ -15,6 +15,8 @@
 //! `SEED` sets the seed of the strokes and of the hills of the ground (7).
 //! `DEPOSITION` sets the deposition of the steps, from 0 to 1 (0). `MODES`
 //! picks the strokes, from `uplift`, `erode`, and `range` (`uplift,erode`).
+//! `SMOOTH` starts an erode stroke on the smooth ground, with no range. `f0`
+//! leaves out the fine pass after an erode stroke.
 //! `STRAIGHT` makes the path a straight line down the picture, `REVERSE`
 //! draws it the other way, and `FLAT` makes the ground flat, 100 m below the
 //! sea. `RADII` sets the radii of the brush in texels (`60,150`). In an uplift stroke, `LAG` sets the number of requests between the
@@ -35,9 +37,9 @@ use std::path::{Path, PathBuf};
 
 use image::{Rgb, RgbImage};
 use vale_terrain::{
-    ChannelShape, CoarseHeights, Elevation, ErodeBrush, Erosion, Heightmap, LINE_SPACING, Limits,
-    Mode, OuterFlow, RangeLine, RangeSpec, Stamp, WINDOW_CELLS, Window, WindowHeights, erode_range,
-    face_dir, talus_levels, unwarp,
+    ChannelShape, CoarseHeights, Elevation, ErodeBrush, Erosion, FineErosion, Heightmap,
+    LINE_SPACING, Limits, Mode, OuterFlow, RangeLine, RangeSpec, Stamp, WINDOW_CELLS, Window,
+    WindowHeights, erode_range, face_dir, talus_levels, unwarp,
 };
 
 const N: usize = 8192;
@@ -99,6 +101,8 @@ struct Variant {
     rate: f64,
     /// The part that an erosion of 1 adds to the rise of an uplift.
     gain: f64,
+    /// Whether a fine pass follows an erode stroke: 1 or 0.
+    fine: f64,
 }
 
 /// The direction at a place on face 0, in texels. The center of the first
@@ -316,6 +320,7 @@ fn paint(map: &mut Heightmap, mode: StrokeMode, radius_texels: f64, v: &Variant,
         ..stamp(Mode::Uplift, dir_at(x, y), radius, 1.0, strength)
     };
     let mut erosion: Option<(Erosion, Window)> = None;
+    let mut fine = FineErosion::default();
     let outer = (mode == StrokeMode::Erode).then(|| OuterFlow::global(&CoarseHeights::new(map), N));
     let prelift = erode && mode == StrokeMode::Uplift && std::env::var("PRELIFT").is_ok();
     if prelift {
@@ -367,7 +372,11 @@ fn paint(map: &mut Heightmap, mode: StrokeMode, radius_texels: f64, v: &Variant,
                 let brushes = queue.pop_front().unwrap();
                 e.steps(&brushes, rate, UPLIFT_STEPS)
             }
-            StrokeMode::Erode => e.step(&brushes, STRENGTH_M * ERODE_RATE * ERODE_SECONDS),
+            StrokeMode::Erode => {
+                let rate = STRENGTH_M * ERODE_RATE * ERODE_SECONDS;
+                fine.push(&brushes, rate);
+                e.step(&brushes, rate)
+            }
             StrokeMode::Range => unreachable!(),
         };
         map.erode(&step);
@@ -387,6 +396,28 @@ fn paint(map: &mut Heightmap, mode: StrokeMode, radius_texels: f64, v: &Variant,
             let step = e.steps(&brushes, rate, UPLIFT_STEPS);
             map.erode(&step);
         }
+    }
+    if erode && mode == StrokeMode::Erode && v.fine > 0.0 {
+        let (outer, (_, window)) = (outer.as_ref().unwrap(), erosion.as_ref().unwrap());
+        fine_pass(map, v, outer, &fine, window.cell);
+    }
+}
+
+/// Cuts the small valleys of an erode stroke as the app does.
+fn fine_pass(map: &mut Heightmap, v: &Variant, outer: &OuterFlow, fine: &FineErosion, cell: usize) {
+    for part in fine.parts(cell, N) {
+        let start = std::time::Instant::now();
+        let mut e = Erosion::window_in(&WindowHeights::new(map, part.window()), outer);
+        e.set_branching(seed(), v.branching);
+        e.set_deposition(deposition());
+        let step = e.fine(&part);
+        eprintln!(
+            "{} fine part {:?}: {:?}",
+            v.name,
+            part.window(),
+            start.elapsed()
+        );
+        map.erode(&step);
     }
 }
 
@@ -1016,6 +1047,7 @@ fn run(v: &Variant, mode: StrokeMode, radius: f64, base: &Heightmap, out: &Path)
     paint(&mut lifted, lift, radius, v, false);
     let mut map = match mode {
         StrokeMode::Uplift | StrokeMode::Range => base.snapshot(),
+        StrokeMode::Erode if std::env::var("SMOOTH").is_ok() => base.snapshot(),
         StrokeMode::Erode => lifted.snapshot(),
     };
     let lifted = heights(&lifted, &r);
@@ -1145,6 +1177,7 @@ fn variant(name: &str) -> Variant {
         window: 2 * WINDOW_CELLS,
         rate: 1.0,
         gain: UPLIFT_GAIN,
+        fine: 1.0,
     };
     for part in name.split('-') {
         let (key, value) = part.split_at(1);
@@ -1156,6 +1189,7 @@ fn variant(name: &str) -> Variant {
             "s" => v.scale = value,
             "r" => v.rate = value,
             "g" => v.gain = value,
+            "f" => v.fine = value,
             "w" => v.window = value as usize,
             _ => panic!("unknown part: {part}"),
         }

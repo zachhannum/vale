@@ -20,7 +20,8 @@ use crate::heightmap::{
     Limits, MAX_BRUSH_RADIUS, Mode, Stamp, TexelRect, brush_rect, falloff, mode_octaves,
     uplift_rate,
 };
-use crate::math::{V3, dot};
+use crate::margin::{reach_window, window_reach};
+use crate::math::{V3, add, dot, normalize};
 use crate::par;
 use crate::rain::{Rain, TRACE_SPACING};
 
@@ -65,6 +66,7 @@ pub enum ErodeGrid {
 }
 
 /// The change of one step.
+#[derive(Clone)]
 pub struct ErodeStep {
     grid: ErodeGrid,
     drops: Vec<u16>,
@@ -2293,6 +2295,179 @@ impl Erosion {
         }
         sum.net();
         self.add_channels(&mut sum);
+        sum
+    }
+}
+
+/// The radius of the brush has this number of cells of the fine pass or
+/// more, if the texels of the heightmap are small enough.
+const FINE_RADIUS_CELLS: f64 = 256.0;
+
+/// The number of steps of the fine pass. The first one makes the small
+/// valleys, and the second one collects their water.
+const FINE_STEPS: usize = 2;
+
+/// The rate of the fine pass, as a part of the rate of the stroke.
+const FINE_PART: f64 = 0.5;
+
+/// The largest rate of the fine pass. A long stroke at one place gets no
+/// stronger pass, because a strong pass cuts the ridges away.
+const FINE_MOST: f64 = 10.0;
+
+/// One brush of a step of a stroke.
+#[derive(Clone, Copy, Debug)]
+struct Touch {
+    brush: ErodeBrush,
+    /// The number of the step. The brushes of one step do not add up.
+    step: usize,
+    rate: f64,
+}
+
+/// The steps of an erode stroke, for the fine pass after it. The stroke has
+/// large cells, and the fine pass cuts the small valleys.
+#[derive(Clone, Debug, Default)]
+pub struct FineErosion {
+    touches: Vec<Touch>,
+    steps: usize,
+}
+
+/// The touches of one window of the fine pass.
+pub struct FinePart {
+    window: Window,
+    touches: Vec<Touch>,
+}
+
+impl FinePart {
+    pub fn window(&self) -> Window {
+        self.window
+    }
+}
+
+impl FineErosion {
+    /// Adds a step of the stroke, with the brushes and the rate of
+    /// `Erosion::step`.
+    pub fn push(&mut self, brushes: &[ErodeBrush], rate: f64) {
+        // A pen that holds still repeats its brush.
+        if let ([brush], Some(last)) = (brushes, self.touches.last_mut())
+            && last.step + 1 == self.steps
+            && (last.brush.center, last.brush.radius) == (brush.center, brush.radius)
+            && (last.brush.hardness, last.brush.flow) == (brush.hardness, brush.flow)
+        {
+            last.rate += rate;
+            return;
+        }
+        let step = self.steps;
+        self.touches
+            .extend(brushes.iter().map(|&brush| Touch { brush, step, rate }));
+        self.steps += 1;
+    }
+
+    /// The windows of the fine pass on a heightmap with this face size.
+    /// `cell` is the width of a cell of the stroke, in texels. There are none
+    /// if the cells of the stroke are as small as those of the fine pass.
+    /// Each touch is in one part, and a long stroke has more than one part.
+    pub fn parts(&self, cell: usize, face_size: usize) -> Vec<FinePart> {
+        let radius = (self.touches.iter())
+            .map(|touch| touch.brush.radius)
+            .fold(0.0, f64::max);
+        let texels = radius * face_size as f64 / FRAC_PI_2;
+        let mut fine = 1;
+        while 2 * fine < cell && texels / (2 * fine) as f64 >= FINE_RADIUS_CELLS {
+            fine *= 2;
+        }
+        if fine >= cell {
+            return Vec::new();
+        }
+        let most = window_reach(fine, face_size);
+        let end = |center: V3, touch: &Touch| {
+            dot(center, touch.brush.center).clamp(-1.0, 1.0).acos() + touch.brush.radius
+        };
+        let mut parts = Vec::new();
+        let mut rest = self.touches.clone();
+        while let Some(first) = rest.first() {
+            // The window is around the middle of the touches near the first
+            // one, so it holds many touches.
+            let start = first.brush.center;
+            let sum = (rest.iter())
+                .filter(|touch| end(start, touch) <= most)
+                .fold([0.0; 3], |sum, touch| add(sum, touch.brush.center));
+            let middle = normalize(add(sum, start));
+            let holds = |center: V3| rest.iter().any(|touch| end(center, touch) <= most);
+            let center = if holds(middle) { middle } else { start };
+            let (touches, others): (Vec<Touch>, Vec<Touch>) =
+                (rest.iter()).partition(|touch| end(center, touch) <= most);
+            if touches.is_empty() {
+                // The brush is larger than a window.
+                rest.remove(0);
+                continue;
+            }
+            let reach = (touches.iter())
+                .map(|touch| end(center, touch))
+                .fold(0.0, f64::max);
+            let window = reach_window(center, reach, fine, face_size);
+            parts.push(FinePart { window, touches });
+            rest = others;
+        }
+        parts
+    }
+}
+
+impl Erosion {
+    /// Erodes the cells of the window of `part`, as one part of the fine
+    /// pass of a stroke. The strength at a cell follows the sum of the rates
+    /// that the stroke gave it.
+    pub fn fine(&mut self, part: &FinePart) -> ErodeStep {
+        let side = self.side;
+        let face = self.faces().start;
+        let mut cells = vec![0.0f32; self.levels.len()];
+        par::rows(&mut cells, side, |y, row| {
+            let flat = [&self.flat_u[..], &self.flat_v[y..=y]];
+            let mut near = vec![0.0f64; side];
+            for step in part.touches.chunk_by(|a, b| a.step == b.step) {
+                let (mut first, mut last) = (side, 0);
+                for touch in step {
+                    let brush = [touch.brush];
+                    cells_under(
+                        flat,
+                        side,
+                        face..face + 1,
+                        false,
+                        &brush,
+                        |_, _, x, weight| {
+                            near[x] = near[x].max(weight);
+                            (first, last) = (first.min(x), last.max(x + 1));
+                        },
+                    );
+                }
+                for x in first..last {
+                    row[x] += (near[x] * step[0].rate) as f32;
+                    near[x] = 0.0;
+                }
+            }
+            for (x, cell) in row.iter_mut().enumerate() {
+                let edge = x.min(y).min(side - 1 - x).min(side - 1 - y);
+                let rate = (f64::from(*cell) * FINE_PART / FINE_MOST).min(1.0);
+                *cell = (rate * edge.min(FADE) as f64 / FADE as f64) as f32;
+            }
+        });
+        let spans = (cells.chunks(side))
+            .map(|row| {
+                let first = row.iter().position(|&w| w > 0.0)?;
+                Some((first, row.iter().rposition(|&w| w > 0.0)?))
+            })
+            .collect();
+        let brushes: Vec<ErodeBrush> = part.touches.iter().map(|touch| touch.brush).collect();
+        let weights = Weights {
+            cells,
+            spans,
+            hits: vec![true; brushes.len()],
+        };
+        let rate = FINE_MOST / FINE_STEPS as f64;
+        let mut sum = self.step_under(&weights, &brushes, rate, false, self.deposition);
+        for _ in 1..FINE_STEPS {
+            let step = self.step_under(&weights, &brushes, rate, false, self.deposition);
+            sum.merge(&step);
+        }
         sum
     }
 }
