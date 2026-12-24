@@ -3,8 +3,8 @@ name: Dailies
 # Once a day, the newest builds of `main` go to the testers of the dailies.
 # If `main` changed since the last daily build, the workflow builds the
 # desktop app, the iOS app, and the Android app from the same commit. The
-# desktop files and the Android APK go to the pre-release `dailies`, and the
-# iOS build goes to the daily TestFlight group. The desktop files and the APK
+# desktop files and the Android APK go to the pre-release `dailies` and to a
+# dated pre-release of the commit, and the iOS build goes to the daily TestFlight group. The desktop files and the APK
 # go to the Discord channel `#dailies`, and each changes the pinned message of
 # its platform there. After Apple
 # approves the TestFlight build, `testflight-announce.yml` posts it there.

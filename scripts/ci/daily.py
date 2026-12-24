@@ -21,6 +21,11 @@ daily group, and it posts each build that Apple approved and that is not posted.
 `android` puts the file in DIR, the APK of commit SHA, in the pre-release
 `dailies`.
 
+`desktop` and `android` also put their files in a dated pre-release of the
+commit, for example `daily-2026-12-23-ff111cc`. Its notes list the changes since
+the dated pre-release before it. The posts link to it, so the links in an old
+post still give the build of that post.
+
 The notes of the pre-release `dailies` hold the state of the daily builds in a
 hidden marker, so each command does its work one time for each build.
 
@@ -38,6 +43,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "testflight"))
@@ -128,6 +134,33 @@ def ensure_release(sha):
     return body
 
 
+def dated_tag(sha):
+    """Returns the tag of the dated pre-release of the commit.
+
+    The date is the UTC date of the commit, so each job gets the same tag.
+    """
+    time = int(run("git", "show", "-s", "--format=%ct", sha).stdout)
+    return f"daily-{datetime.fromtimestamp(time, timezone.utc):%Y-%m-%d}-{sha[:7]}"
+
+
+def archive(state, sha, files):
+    """Puts the files in the dated pre-release of the commit, and returns its tag."""
+    tag = dated_tag(sha)
+    if run("gh", "release", "view", tag, check=False).returncode == 0:
+        run("gh", "release", "upload", tag, *files, "--clobber")
+    else:
+        old = state.get("archived") or state.get("desktop") or state.get("android")
+        notes = f"{WARNING}\n\n{changes(subjects(old, sha))}".strip()
+        title = f"Daily {tag[len('daily-'):-len(sha[:7]) - 1]} ({sha[:7]})"
+        # GitHub refuses a release with a target commit whose workflow files differ
+        # from `main`. A release of an existing tag needs no target.
+        if run("gh", "api", f"repos/{{owner}}/{{repo}}/git/ref/tags/{tag}", check=False).returncode != 0:
+            run("gh", "api", "repos/{owner}/{repo}/git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
+        run("gh", "release", "create", tag, *files, "--verify-tag", "--prerelease", "--title", title, "--notes", notes)
+    state["archived"] = sha
+    return tag
+
+
 def save(state, link=""):
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as file:
         file.write(render(state, link))
@@ -151,13 +184,15 @@ def desktop(args):
     if missing:
         sys.exit(f"The folder {args.dir} has no {', '.join(missing)}.")
     state = read_state(ensure_release(sha))
+    files = [str(Path(args.dir) / f) for f in FILES]
+    tag = archive(state, sha, files)
     # The tag moves after the upload, so it names the commit of a complete set of files.
-    run("gh", "release", "upload", TAG, *(str(Path(args.dir) / f) for f in FILES), "--clobber")
+    run("gh", "release", "upload", TAG, *files, "--clobber")
     run("gh", "api", "--method", "PATCH", f"repos/{repo}/git/refs/tags/{TAG}", "-f", f"sha={sha}", "-F", "force=true")
     notes = changes(subjects(state.get("desktop"), sha))
     state["desktop"] = sha
     save(state, os.environ.get("DAILY_LINK", ""))
-    post("daily-desktop", sha, notes, f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/releases/tag/{TAG}")
+    post("daily-desktop", sha, notes, f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/releases/tag/{tag}")
 
 
 def ios_record(args):
@@ -271,11 +306,12 @@ def android(args):
         sys.exit(f"The folder {args.dir} has no {ANDROID_FILE}.")
     repo = os.environ["GH_REPO"]
     state = read_state(ensure_release(args.sha))
+    tag = archive(state, args.sha, [str(apk)])
     run("gh", "release", "upload", TAG, str(apk), "--clobber")
     notes = changes(subjects(state.get("android"), args.sha))
-    update({"android": args.sha}, os.environ.get("DAILY_LINK", ""))
+    update({"android": args.sha, "archived": args.sha}, os.environ.get("DAILY_LINK", ""))
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
-    post("daily-android", args.sha, notes, f"{server}/{repo}/releases/download/{TAG}/{ANDROID_FILE}")
+    post("daily-android", args.sha, notes, f"{server}/{repo}/releases/download/{tag}/{ANDROID_FILE}")
 
 
 def main():

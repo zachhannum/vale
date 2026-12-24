@@ -71,6 +71,7 @@ class Android(unittest.TestCase):
             with (
                 mock.patch("daily.ensure_release", return_value=daily.render({"desktop": "abc1234def"})),
                 mock.patch("daily.release_body", return_value=daily.render({"desktop": "abc1234def"})),
+                mock.patch("daily.dated_tag", return_value="daily-2026-12-23-abc1234"),
                 mock.patch("daily.run") as run,
                 mock.patch("daily.save") as save,
                 mock.patch("daily.post") as post,
@@ -79,7 +80,7 @@ class Android(unittest.TestCase):
         self.assertEqual(run.call_args[0][:3], ("gh", "release", "upload"))
         self.assertEqual(save.call_args[0][0]["android"], "abc1234def")
         self.assertEqual(post.call_args[0][0], "daily-android")
-        self.assertTrue(post.call_args[0][3].endswith("/o/vale/releases/download/dailies/Vale-android.apk"))
+        self.assertTrue(post.call_args[0][3].endswith("/o/vale/releases/download/daily-2026-12-23-abc1234/Vale-android.apk"))
 
     def test_a_missing_apk_stops(self):
         with tempfile.TemporaryDirectory() as folder, self.assertRaises(SystemExit):
@@ -88,6 +89,57 @@ class Android(unittest.TestCase):
     def test_the_notes_name_the_android_build(self):
         notes = daily.render({"android": "abc1234def"})
         self.assertIn("Android: commit abc1234, in Vale-android.apk.", notes)
+
+
+class Dated(unittest.TestCase):
+    TAG = "daily-2026-12-23-abc1234"
+
+    def _archive(self, state, exists):
+        result = mock.Mock(returncode=0 if exists else 1)
+        with (
+            mock.patch("daily.dated_tag", return_value=self.TAG),
+            mock.patch("daily.subjects", return_value=["Add a brush (#2)"]) as subjects,
+            mock.patch("daily.run", return_value=result) as run,
+        ):
+            self.assertEqual(daily.archive(state, "abc1234def", ["a.dmg"]), self.TAG)
+        self.assertEqual(state["archived"], "abc1234def")
+        self.calls = [c.args for c in run.call_args_list]
+        return run.call_args[0], subjects
+
+    def test_the_tag_has_the_utc_date_of_the_commit(self):
+        with mock.patch("daily.run", return_value=mock.Mock(stdout="1798070399\n")):
+            self.assertEqual(daily.dated_tag("abc1234def"), "daily-2026-12-23-abc1234")
+
+    def test_a_new_commit_makes_a_pre_release_with_its_changes(self):
+        call, subjects = self._archive({"archived": "old", "desktop": "older"}, exists=False)
+        self.assertEqual(call[:5], ("gh", "release", "create", self.TAG, "a.dmg"))
+        self.assertIn("--prerelease", call)
+        self.assertNotIn("--target", call)
+        self.assertIn(f"ref=refs/tags/{self.TAG}", self.calls[-2])
+        self.assertIn("sha=abc1234def", self.calls[-2])
+        self.assertIn("Daily 2026-12-23 (abc1234)", call)
+        self.assertIn("- Add a brush (#2)", call[-1])
+        subjects.assert_called_once_with("old", "abc1234def")
+
+    def test_the_second_job_adds_its_files(self):
+        call, _ = self._archive({}, exists=True)
+        self.assertEqual(call, ("gh", "release", "upload", self.TAG, "a.dmg", "--clobber"))
+
+    @mock.patch.dict("os.environ", {"GH_REPO": "o/vale"})
+    def test_the_desktop_post_links_to_the_dated_pre_release(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for file in daily.FILES:
+                (Path(folder) / file).write_bytes(b"x")
+            with (
+                mock.patch("daily.ensure_release", return_value=daily.render({})),
+                mock.patch("daily.dated_tag", return_value=self.TAG),
+                mock.patch("daily.run"),
+                mock.patch("daily.save") as save,
+                mock.patch("daily.post") as post,
+            ):
+                daily.desktop(mock.Mock(sha="abc1234def", dir=folder))
+        self.assertTrue(post.call_args[0][3].endswith(f"/o/vale/releases/tag/{self.TAG}"))
+        self.assertEqual(save.call_args[0][0]["archived"], "abc1234def")
 
 
 class Outdated(unittest.TestCase):

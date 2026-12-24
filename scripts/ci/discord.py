@@ -9,8 +9,8 @@ Usage:
 `post` reads the URL of the webhook of the channel from DISCORD_WEBHOOK. For
 `desktop` and `daily-desktop`, the link is the page of the GitHub Release.
 For `ios` and `daily-ios`, it is the public link of the external TestFlight
-group. For `daily-android`, it is the link of the APK in the pre-release
-`dailies`.
+group. For `daily-android`, it is the link of the APK in the dated
+pre-release of the commit.
 
 After the post of a daily build, `post` changes the pinned message of the
 platform to show the same build. DISCORD_PINS holds the IDs of the pinned
