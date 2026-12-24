@@ -59,11 +59,16 @@ fn edged(
     if head == 0u {
         return h;
     }
+    let t = f - floor(f);
+    let shape = edge_shape(near, edge_weights(t), t, f, m);
+    if shape.rough <= 0.0 {
+        return h;
+    }
+    let base = near.r1.y;
     let count = band_stop_count();
     let first = head & 2047u;
     let records = (head >> 11u) & 63u;
     let stop = i32(head >> 17u);
-    let t = f - floor(f);
     let wx = four_weights(t.x);
     let wy = four_weights(t.y);
     let dx = four_slopes(t.x);
@@ -82,12 +87,14 @@ fn edged(
             unpack4x8snorm(r.x), unpack4x8snorm(r.y), unpack4x8snorm(r.z), unpack4x8snorm(r.w),
         );
         let row = wx * v;
-        let value = vec3<f32>(dot(wy, row), dot(wy, dx * v), dot(dy, row));
+        let sided = vec3<f32>(dot(wy, row), dot(wy, dx * v), dot(dy, row));
         let parts = unpack4x8unorm(edge_pool[place + CACHE_CHUNK + i / 4u][i % 4u]);
         let sides = mix(parts.xy, parts.zw, t.y);
-        let part = mix(sides.x, sides.y, t.x);
-        let at_stop = max(1.0 - 2.0 * abs(value.x), 0.0);
-        if edge_add(&found, stop + i32(k), value, part, at_stop) {
+        let part = shape.rough * mix(sides.x, sides.y, t.x);
+        let at_stop = max(1.0 - 2.0 * abs(sided.x), 0.0);
+        let j = stop + i32(k);
+        let value = mix(edge_even(shape, band_stop(j) - base), sided, part);
+        if edge_add(&found, j, value, part, at_stop) {
             break;
         }
     }

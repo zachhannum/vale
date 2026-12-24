@@ -2,7 +2,6 @@
 // after it. `band_edge.rs` has the same functions on the CPU, with the same
 // constants.
 
-const EDGE_PER_TEXEL: f32 = 0.375;
 const EDGE_SPREAD: vec2<f32> = vec2<f32>(0.12, 0.25);
 const EDGE_PRIOR: f32 = 0.02;
 const EDGE_CORNERS: f32 = 0.5;
@@ -95,58 +94,6 @@ fn edge_stops_in(near: Rows, count: i32) -> vec2<i32> {
     return vec2<i32>(stops_up_to(low, count), stops_up_to(high, count));
 }
 
-// The weights of the 4 by 4 texels around a place, and their derivatives.
-struct EdgeWeights {
-    x: vec4<f32>,
-    y: vec4<f32>,
-    dx: vec4<f32>,
-    dy: vec4<f32>,
-}
-
-fn edge_weights(t: vec2<f32>) -> EdgeWeights {
-    return EdgeWeights(
-        spline_weights(t.x), spline_weights(t.y), spline_slopes(t.x), spline_slopes(t.y),
-    );
-}
-
-// The shape of the ground around a place.
-struct EdgeShape {
-    // The mean height, less the texel `near.r1.y`.
-    mean: f32,
-    // The slope of the ground across one texel.
-    ground: vec2<f32>,
-    // The part of the change that the shape allows. 0 is an even slope.
-    rough: f32,
-}
-
-// The shape of the ground at the place `f` on a face of `m` texels, from the
-// 4 by 4 texels around it. The weights of the spline have the middle at the
-// place and a variance of 1/3, so the sums are a fit of a plane.
-fn edge_shape(near: Rows, w: EdgeWeights, t: vec2<f32>, f: vec2<f32>, m: i32) -> EdgeShape {
-    let steps = vec4<f32>(-1.0, 0.0, 1.0, 2.0);
-    let base = near.r1.y;
-    let d0 = near.r0 - base;
-    let d1 = near.r1 - base;
-    let d2 = near.r2 - base;
-    let d3 = near.r3 - base;
-    let means = vec4<f32>(dot(w.x, d0), dot(w.x, d1), dot(w.x, d2), dot(w.x, d3));
-    let squares = vec4<f32>(
-        dot(w.x, d0 * d0), dot(w.x, d1 * d1), dot(w.x, d2 * d2), dot(w.x, d3 * d3),
-    );
-    let ux = w.x * (steps - t.x);
-    let along = vec4<f32>(dot(ux, d0), dot(ux, d1), dot(ux, d2), dot(ux, d3));
-    let mean = dot(w.y, means);
-    let ground = 3.0 * vec2<f32>(dot(w.y, along), dot(w.y * (steps - t.y), means));
-    let total = dot(w.y, squares) - mean * mean;
-    let flat = total < (0.2 / 65535.0) * (0.2 / 65535.0);
-    let rest = select(1.0 - dot(ground, ground) / 3.0 / max(total, 1e-20), 1.0, flat);
-    // At a cube corner, the 8 by 8 texels are not the same from each of the
-    // three faces, so the change is 0 there.
-    let past = min(f + 0.5, vec2<f32>(f32(m)) - 0.5 - f);
-    let corner = smoothstep(2.0, 4.0, max(past.x, past.y));
-    return EdgeShape(mean, ground, corner * smoothstep(0.02, 0.1, rest));
-}
-
 // The heights of the 8 by 8 texels around a place, less `base`: the first and
 // the last 4 texels of the rows 0 to 3, and of the rows 4 to 7.
 struct EdgeTexels {
@@ -214,17 +161,19 @@ fn edge_sums(h: EdgeTexels, t: vec2<f32>) -> EdgeSums {
 }
 
 struct EdgeStop {
-    // The edge value of the stop at the place, with its slope.
+    // The edge value of the sides of the texels, with its slope. The slope is
+    // 0 if `part` is 0.
     value: vec3<f32>,
-    // The part of the change, from 0 to 1.
+    // The part of the change that the heights on the two sides of the stop
+    // allow, from 0 to 1.
     part: f32,
     // 1 where the place is at the edge, and 0 far from it.
     at_stop: f32,
 }
 
-// The edge value of one stop at a place. `limit` is the value of the stop less
-// `base`, the height of the texel `near.r1.y`.
-fn stop_edge(h: EdgeTexels, sums: EdgeSums, w: EdgeWeights, shape: EdgeShape, limit: f32) -> EdgeStop {
+// The edge of one stop at a place, from the sides of the texels. `limit` is the
+// value of the stop less `base`, the height of the texel `near.r1.y`.
+fn stop_edge(h: EdgeTexels, sums: EdgeSums, w: EdgeWeights, limit: f32) -> EdgeStop {
     let least = limit - EDGE_TIE;
     let u00 = edge_up(h.h00, least);
     let u01 = edge_up(h.h01, least);
@@ -262,9 +211,7 @@ fn stop_edge(h: EdgeTexels, sums: EdgeSums, w: EdgeWeights, shape: EdgeShape, li
     let corners = EDGE_CORNERS * mid.x * mid.x * vec3<f32>(1.0, 3.0, 3.0) * mid;
     let is_thin = smoothstep(0.0, EDGE_FULL_THIN, thin);
     let sided = clamp(mix(2.0 * part - 1.0 + corners.x, mid.x + more.x, is_thin), -1.0, 1.0);
-    let scale = EDGE_PER_TEXEL / max(length(shape.ground), 1e-9);
-    let even = vec3<f32>(clamp(scale * (shape.mean - limit), -1.0, 1.0), scale * shape.ground);
-    var value = even;
+    var value = vec3<f32>(sided, 0.0, 0.0);
     // The weight, the sum, and the sum of the squares above the stop.
     let p00 = edge_times(u00, h.h00);
     let p01 = edge_times(u01, h.h01);
@@ -281,7 +228,7 @@ fn stop_edge(h: EdgeTexels, sums: EdgeSums, w: EdgeWeights, shape: EdgeShape, li
         edge_spread(upper, sums.variance),
         edge_spread(vec3<f32>(1.0, sums.all) - upper, sums.variance),
     );
-    let step = shape.rough * (1.0 - smoothstep(EDGE_SPREAD.x, EDGE_SPREAD.y, spread));
+    let step = 1.0 - smoothstep(EDGE_SPREAD.x, EDGE_SPREAD.y, spread);
     if step > 0.0 {
         let da = sums.across.da * u00 + sums.across.db * u01;
         let db = sums.across.da * u10 + sums.across.db * u11;
@@ -289,7 +236,6 @@ fn stop_edge(h: EdgeTexels, sums: EdgeSums, w: EdgeWeights, shape: EdgeShape, li
             dot(sums.down.a, da) + dot(sums.down.b, db), dot(sums.down.da, ra) + dot(sums.down.db, rb),
         ) - sums.slopes;
         value = vec3<f32>(sided, mix(slopes + corners.yz, mid.yz + more.yz, is_thin));
-        value = mix(even, value, step);
     }
     let at_stop = max(1.0 - 2.0 * abs(sided), 0.0);
     return EdgeStop(value, step, at_stop);
@@ -327,8 +273,11 @@ fn edged(
     let sums = edge_sums(texels, t);
     var found = edge_near();
     for (var j = stops.x; j < stops.y; j++) {
-        let one = stop_edge(texels, sums, w, shape, band_stop(j) - base);
-        if edge_add(&found, j, one.value, one.part, one.at_stop) {
+        let limit = band_stop(j) - base;
+        let one = stop_edge(texels, sums, w, limit);
+        let part = shape.rough * one.part;
+        let value = mix(edge_even(shape, limit), one.value, part);
+        if edge_add(&found, j, value, part, one.at_stop) {
             break;
         }
     }
