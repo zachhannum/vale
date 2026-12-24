@@ -926,7 +926,9 @@ fn manual_screenshots_of_erode() {
         assert!(start.elapsed().as_secs() < 120, "the stroke did not end");
         h.step();
     }
-    eprintln!("the end of the stroke {:?}", start.elapsed());
+    let globe = &h.state().globe;
+    let km = globe.brush.radius_km(globe.radius(), 6371.0);
+    eprintln!("the end of a stroke of {km:.0} km {:?}", start.elapsed());
     let id = h.state().globe.raster().unwrap();
     let state = h.state_mut();
     state.set_raster_rivers(id, false);
