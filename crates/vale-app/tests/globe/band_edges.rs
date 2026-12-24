@@ -1,7 +1,9 @@
 //! The band edges at a close zoom.
 
+use crate::gpu_times::{Times, add_trace_times, summary, timed_setup};
 use crate::*;
 use vale_app::globe::WorldView;
+use vale_app::trace;
 
 /// The face size of the test layers.
 const N: usize = 512;
@@ -207,16 +209,18 @@ fn manual_band_edge_pictures() {
     }
 }
 
-/// Prints the time of a frame of 2560 by 1920 pixels with a rough coast, the
-/// hillshade, and 3 or 24 bands.
+/// Prints the GPU time of the pass of the height layer on the hardware GPU, at
+/// 2560 by 1920 pixels, with a rough coast, the hillshade, and 3 or 24 bands.
 #[test]
 #[ignore = "manual"]
 fn manual_band_edge_frame_times() {
     let _gpu = one_gpu_test();
-    let start = std::time::Instant::now();
-    let mut h = gpu_harness_of(render_state(), 4.0, N);
-    canvas_image(&mut h);
-    println!("first frame: {:.1} s", start.elapsed().as_secs_f64());
+    let options = egui_wgpu::RendererOptions::PREDICTABLE;
+    let gpu = egui_kittest::wgpu::create_render_state(timed_setup(), options);
+    println!("{}", gpu.adapter.get_info().name);
+    trace::attach_gpu(&gpu);
+    trace::install();
+    let mut h = gpu_harness_of(gpu, 4.0, N);
     show_as(h.state_mut(), RasterDisplay::Bands);
     hide_rivers(h.state_mut());
     let id = brush_layer(&h);
@@ -229,18 +233,22 @@ fn manual_band_edge_frame_times() {
         for zoom in [1.0, 3.0, 6.0, 20.0, 60.0] {
             h.state_mut().globe.view.zoom = zoom;
             canvas_image(&mut h);
-            let start = std::time::Instant::now();
-            for i in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = trace::start(dir.path()).unwrap();
+            for i in 0..40 {
                 // A small turn, so each frame draws the globe again.
                 let lon = 0.01 / zoom * f64::from(i + 1);
                 let mut view = GlobeView::centered(lon, 0.0);
                 view.zoom = zoom;
                 h.state_mut().globe.view = view;
                 h.step();
-                h.render().unwrap();
             }
-            let ms = start.elapsed().as_secs_f64() * 1000.0 / 20.0;
-            println!("{bands} bands, zoom {zoom}: {ms:.1} ms");
+            trace::stop();
+            let mut times = Times::new();
+            add_trace_times(&path, &mut times);
+            times.retain(|kind, _| *kind == "GPU layer pass");
+            let times = summary(times);
+            println!("{bands} bands, zoom {zoom}, median/95% in ms: {times}");
         }
     }
 }
