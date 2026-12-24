@@ -362,6 +362,8 @@ struct Eroding {
     stepped: Option<Instant>,
     /// The stroke asked for its first step.
     begun: bool,
+    /// The stroke asked for its fine pass.
+    refined: bool,
     /// The window of the brush. `None`: the stroke works on the cells of the
     /// view.
     window: Option<Window>,

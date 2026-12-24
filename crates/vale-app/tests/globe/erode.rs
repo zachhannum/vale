@@ -307,13 +307,16 @@ fn a_small_erode_brush_works_on_the_cells_of_the_window_of_the_brush() {
             brush.size_points = size_points;
             brush.radius(globe.radius()) / (texel * view_cell as f64)
         };
-        // The window of the brush has 32 of its cells in the radius.
-        let (small, large) = ((24.0 / cells(1.0)) as f32, (40.0 / cells(1.0)) as f32);
-        assert!(cells(small) < 32.0 && cells(large) > 32.0);
+        // The window of the brush has 64 of its cells in the radius.
+        let (small, large) = ((48.0 / cells(1.0)) as f32, (80.0 / cells(1.0)) as f32);
+        assert!(cells(small) < 64.0);
+        // The largest erode brush has fewer cells in a far view.
+        let on_view = cells(large) > 64.0;
+        assert_eq!(on_view, zoom > 1.0);
 
         let cell = erode_cell(&mut h, small).expect("the window of the brush");
         assert!(cell < view_cell, "{cell}");
-        assert_eq!(erode_cell(&mut h, large), None);
+        assert_eq!(erode_cell(&mut h, large).is_none(), on_view);
     }
 }
 
@@ -871,4 +874,65 @@ fn manual_screenshots_of_uplift() {
         }
         save(&canvas_image(&mut h), &format!("uplift-{name}"));
     }
+}
+
+/// Holds and drags the erode brush on a smooth slope to the sea, and saves
+/// the picture, for a person to look at. Prints the time of the fine pass.
+#[test]
+#[ignore]
+fn manual_screenshots_of_erode() {
+    let _gpu = one_gpu_test();
+    const N: usize = 8192;
+    let mut state = state();
+    state.globe.set_face_size(N);
+    add_height(&mut state);
+    let globe = &mut state.globe;
+    globe.preview.graticule = false;
+    globe.view = GlobeView::centered(0.0, 0.0);
+    globe.view.zoom = 5.0;
+    let elevation = globe.map.elevation();
+    for y in 0..N {
+        for x in 0..N {
+            let (u, v) = (x as f64 / N as f64, y as f64 / N as f64);
+            let swell = 60.0 * (u * 31.0).sin() * (v * 27.0 + 1.0).cos();
+            let meters = 9000.0 * (0.62 - v + 0.1 * u) + swell;
+            globe
+                .map
+                .set(0, x, y, elevation.level(meters.clamp(-3000.0, 2500.0)));
+        }
+    }
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state, (1000.0, 800.0), 2.0, setup);
+    h.set_render_every_step(true);
+    h.run_steps(3);
+    h.state_mut().globe.tool = Tool::Brush;
+    choose_mode(&mut h, Mode::Erode);
+    h.state_mut().globe.brush.size_points = 130.0;
+    h.run_steps(2);
+    let c = h.state().globe.rect.center();
+    button(&mut h, egui::PointerButton::Primary, c, true);
+    for i in 0..90 {
+        let t = i as f32 / 90.0;
+        let along = 180.0 * (t * std::f32::consts::TAU).sin();
+        h.event(egui::Event::PointerMoved(
+            c + egui::vec2(along, 0.3 * along),
+        ));
+        h.step();
+    }
+    let start = std::time::Instant::now();
+    button(&mut h, egui::PointerButton::Primary, c, false);
+    h.step();
+    while h.state().globe.busy() {
+        assert!(start.elapsed().as_secs() < 120, "the stroke did not end");
+        h.step();
+    }
+    eprintln!("the end of the stroke {:?}", start.elapsed());
+    let id = h.state().globe.raster().unwrap();
+    let state = h.state_mut();
+    state.set_raster_rivers(id, false);
+    state.set_raster_display(id, vale_store::RasterDisplay::Gradient);
+    state.set_raster_smoothing(id, false);
+    state.set_raster_hillshade(id, true);
+    h.run_steps(3);
+    save(&canvas_image(&mut h), "erode-slope");
 }
