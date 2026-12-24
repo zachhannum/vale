@@ -144,10 +144,8 @@ impl Stage {
         Ok(stage)
     }
 
-    /// The name of the adapter and the name of the backend.
-    pub(super) fn adapter(&self) -> (String, String) {
-        let info = self.render_state.adapter.get_info();
-        (info.name, format!("{:?}", info.backend))
+    pub(super) fn adapter(&self) -> wgpu::AdapterInfo {
+        self.render_state.adapter.get_info()
     }
 
     /// The errors of the device since the last call.

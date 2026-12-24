@@ -150,6 +150,7 @@ pub struct ModeReport {
 pub struct Report {
     pub adapter: String,
     pub backend: String,
+    pub driver: String,
     pub face_size: usize,
     /// The count of the devices that the run made. The modes share one
     /// device. After a panic or a lost device, the next mode gets a new one.
@@ -177,9 +178,10 @@ impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         writeln!(
             f,
-            "Brush suite on {} ({}), face size {}, {} modes in {:.1} s",
+            "Brush suite on {} ({}, driver {}), face size {}, {} modes in {:.1} s",
             self.adapter,
             self.backend,
+            self.driver,
             self.face_size,
             self.modes.len(),
             self.seconds
@@ -226,10 +228,11 @@ pub fn run(options: &Options, cases: &[Case]) -> Result<Report, String> {
     let own_trace = crate::trace::running_seconds().is_none();
     let trace = crate::trace::start(&options.dir).ok();
     let result = open().map(|stage| {
-        let (adapter, backend) = stage.adapter();
+        let info = stage.adapter();
         let mut report = Report {
-            adapter,
-            backend,
+            backend: format!("{:?}", info.backend),
+            driver: crate::gpu_info::GpuInfo::new(&info).driver,
+            adapter: info.name,
             face_size: options.face_size,
             devices: 1,
             seconds: 0.0,

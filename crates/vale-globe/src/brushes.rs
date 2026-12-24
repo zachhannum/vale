@@ -59,7 +59,7 @@ struct State {
 }
 
 pub(crate) struct Queue {
-    /// Kinds compile only at a request.
+    /// Kinds compile only at a request, and `run` does not wait for one.
     only_requests: bool,
     state: Mutex<State>,
     news: Condvar,
@@ -192,7 +192,8 @@ impl Queue {
         wake
     }
 
-    /// Runs the queue to its end on this thread.
+    /// Runs the queue on this thread to its end, or with `only_requests` to
+    /// the end of the requests.
     pub fn run(&self, worker: &mut impl Worker) {
         self.run_with(worker, CHECKPOINT_TIME);
     }
@@ -206,7 +207,7 @@ impl Queue {
                 let mut state = self.lock();
                 loop {
                     match state.next(self.only_requests) {
-                        Step::Wait if !dirty => {
+                        Step::Wait if !dirty && !self.only_requests => {
                             state = self.news.wait(state).expect("no panic holds the lock");
                         }
                         step => break step,
@@ -233,7 +234,7 @@ impl Queue {
                 worker.checkpoint();
                 (last, dirty) = (Instant::now(), false);
             }
-            if step == Step::End {
+            if step == Step::End || (self.only_requests && step == Step::Wait) {
                 return;
             }
         }
@@ -431,39 +432,16 @@ mod tests {
     }
 
     #[test]
-    fn a_queue_of_requests_compiles_no_other_kind() {
-        let queue = Arc::new(Queue::new(&[0], &[], true));
-        queue.set_ended(0);
-        queue.request(Mode::Paint);
-        let stop = queue.clone();
-        let mut log = Log {
-            did: Vec::new(),
-            at: |_: &Did| {},
-            bad: Vec::new(),
-        };
-        // The queue rests after the checkpoint, so the stop comes from there.
-        struct Stop<'a, W>(&'a mut W, Arc<Queue>);
-        impl<W: Worker> Worker for Stop<'_, W> {
-            fn start_set(&mut self, set: usize) {
-                self.0.start_set(set);
-            }
-            fn compile(&mut self, kind: StampKind) -> Result<(), String> {
-                self.0.compile(kind)
-            }
-            fn failed(&mut self, kind: StampKind, error: String) {
-                self.0.failed(kind, error);
-            }
-            fn wake(&mut self) {
-                self.0.wake();
-            }
-            fn checkpoint(&mut self) {
-                self.0.checkpoint();
-                self.1.stop();
-            }
+    fn a_queue_of_requests_ends_after_the_requested_kinds() {
+        let queue = Queue::new(&[0], &[], true);
+        assert_eq!(run(&queue, &[], |_| {}), []);
+        for mode in [Mode::Paint, Mode::Raise] {
+            queue.request(mode);
+            let did = run(&queue, &[], |_| {});
+            let kind = StampKind::of_mode(mode)[0];
+            assert_eq!(did, [Did::Kind(kind), Did::Wake, Did::Checkpoint]);
+            assert_eq!(queue.state(mode), CompileState::Ready);
         }
-        queue.run(&mut Stop(&mut log, stop));
-        let paint = [Did::Kind(StampKind::Paint), Did::Wake, Did::Checkpoint];
-        assert_eq!(log.did, paint);
     }
 
     #[test]

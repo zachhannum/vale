@@ -1,6 +1,10 @@
 //! Shader compiles on worker threads. A Metal pipeline compile can take
 //! seconds on the first start of a new build, and iOS ends an app whose
 //! main thread does not answer, so no frame waits for one.
+//!
+//! OpenGL has one context for all threads. A compile holds it, and wgpu
+//! panics on a thread that waits for it too long. Thus the thread that needs
+//! a pipeline of OpenGL compiles it.
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -155,16 +159,24 @@ pub fn render_pipeline(
     })
 }
 
+/// True if a compile for `device` can run on a worker thread.
+pub fn on_worker(device: &wgpu::Device) -> bool {
+    device.adapter_info().backend != wgpu::Backend::Gl
+}
+
 type Make<T> = Box<dyn FnOnce() -> T + Send>;
 
 /// A value that a worker thread makes, such as a set of pipelines. The
-/// worker starts at the first `get`, or at once with `start`.
+/// worker starts at the first `get`, or at once with `start`. On OpenGL, the
+/// thread that starts the worker makes the value.
 pub struct Compiled<T>(Arc<Shared<T>>);
 
 struct Shared<T> {
     /// `None`: the worker panicked.
     cell: OnceLock<Option<T>>,
     work: Mutex<Work<T>>,
+    /// True: the value comes from a worker thread.
+    worker: bool,
 }
 
 struct Work<T> {
@@ -178,7 +190,11 @@ struct Work<T> {
 
 impl<T: Send + Sync + 'static> Compiled<T> {
     /// A value that the worker makes when a view first needs it.
-    pub fn lazy(make: impl FnOnce() -> T + Send + 'static) -> Compiled<T> {
+    pub fn lazy(device: &wgpu::Device, make: impl FnOnce() -> T + Send + 'static) -> Compiled<T> {
+        Compiled::with(on_worker(device), make)
+    }
+
+    fn with(worker: bool, make: impl FnOnce() -> T + Send + 'static) -> Compiled<T> {
         Compiled(Arc::new(Shared {
             cell: OnceLock::new(),
             work: Mutex::new(Work {
@@ -186,12 +202,13 @@ impl<T: Send + Sync + 'static> Compiled<T> {
                 counted: false,
                 ends: Vec::new(),
             }),
+            worker,
         }))
     }
 
     /// A value that the worker starts to make now.
-    pub fn start(make: impl FnOnce() -> T + Send + 'static) -> Compiled<T> {
-        let compiled = Compiled::lazy(make);
+    pub fn start(device: &wgpu::Device, make: impl FnOnce() -> T + Send + 'static) -> Compiled<T> {
+        let compiled = Compiled::lazy(device, make);
         compiled.begin();
         compiled
     }
@@ -247,6 +264,10 @@ impl<T: Send + Sync + 'static> Compiled<T> {
             }
             checkpoint();
         };
+        if !self.0.worker {
+            run();
+            return;
+        }
         std::thread::Builder::new()
             .name("vale-compile".to_string())
             .spawn(run)
@@ -294,7 +315,7 @@ mod tests {
     #[test]
     fn a_worker_makes_the_value() {
         let here = std::thread::current().id();
-        let compiled = Compiled::lazy(|| std::thread::current().id());
+        let compiled = Compiled::with(true, || std::thread::current().id());
         assert!(!compiled.done());
         assert_ne!(compiled.wait(), Some(&here));
         assert!(compiled.done());
@@ -303,7 +324,7 @@ mod tests {
     #[test]
     fn a_prepared_worker_counts_when_a_frame_needs_its_value() {
         let (go, gate) = std::sync::mpsc::channel::<()>();
-        let compiled = Compiled::lazy(move || gate.recv());
+        let compiled = Compiled::with(true, move || gate.recv());
         let counted = |c: &Compiled<_>| c.0.work.lock().unwrap().counted;
         compiled.prepare();
         assert!(!counted(&compiled));
@@ -318,10 +339,11 @@ mod tests {
         for fails in [false, true] {
             let (go, gate) = std::sync::mpsc::channel::<()>();
             let (sender, ended) = std::sync::mpsc::channel();
-            let compiled = Compiled::start(move || {
+            let compiled = Compiled::with(true, move || {
                 gate.recv().unwrap();
                 assert!(!fails, "no compile");
             });
+            compiled.begin();
             for _ in 0..2 {
                 let sender = sender.clone();
                 compiled.on_end(move || sender.send(()).unwrap());
@@ -337,15 +359,22 @@ mod tests {
     }
 
     #[test]
+    fn the_caller_makes_the_value_without_a_worker() {
+        let here = std::thread::current().id();
+        let compiled = Compiled::with(false, || std::thread::current().id());
+        assert_eq!(compiled.get(), Some(&here));
+    }
+
+    #[test]
     fn a_panic_of_the_worker_gives_no_value() {
-        let compiled: Compiled<u32> = Compiled::start(|| panic!("no compile"));
+        let compiled: Compiled<u32> = Compiled::with(true, || panic!("no compile"));
         assert_eq!(compiled.wait(), None);
         assert!(compiled.done());
     }
 
     #[test]
     fn a_panic_of_the_worker_keeps_its_message() {
-        let compiled: Compiled<u32> = Compiled::start(|| panic!("no compile of {}", "globe"));
+        let compiled: Compiled<u32> = Compiled::with(true, || panic!("no compile of {}", "globe"));
         assert_eq!(compiled.wait(), None);
         assert!(failures().iter().any(|f| f == "no compile of globe"));
     }

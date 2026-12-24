@@ -17,7 +17,7 @@ use vale_terrain::{
     AbyssalPlan, ChannelMap, ChannelWindow, ErodeStep, FACES, FIELD_WGSL, GpuHeightmap, GpuPyramid,
     GpuTiles, Heightmap, HotspotPlan, MarginPlan, Mode, PlateauPlan, PyramidPipelines, RangePlan,
     Readback, RidgePlan, ScarpPlan, SeamountPlan, StampKind, StampPipelines, StampPlan, TILES_WGSL,
-    TexelRect, TrenchPlan, pyramid_layout, tiles_layout,
+    TexelRect, TrenchPlan, array_layers, pyramid_layout, tiles_layout,
 };
 
 use crate::brushes::{Queue, Worker};
@@ -315,7 +315,7 @@ impl Sets {
             } else {
                 "globe shaders"
             };
-            Compiled::lazy(move || {
+            Compiled::lazy(&layouts.device.clone(), move || {
                 views.compile(ViewSet::Layer(flat), || {
                     timed(label, || layouts.layer(flat))
                 })
@@ -328,10 +328,12 @@ impl Sets {
             } else {
                 "line shaders"
             };
-            Compiled::lazy(move || timed(label, || layouts.edges(flat)))
+            Compiled::lazy(&layouts.device.clone(), move || {
+                timed(label, || layouts.edges(flat))
+            })
         };
         Sets {
-            core: Compiled::lazy(move || {
+            core: Compiled::lazy(&layouts.device, move || {
                 let (layouts, views) = core;
                 views.compile(ViewSet::Core, || timed("core shaders", || layouts.core()))
             }),
@@ -379,6 +381,7 @@ impl Sets {
 }
 
 /// The background compiles of a renderer.
+#[derive(Clone)]
 struct Background {
     sets: Arc<Sets>,
     stamps: StampPipelines,
@@ -409,11 +412,15 @@ impl Worker for Background {
 
 /// Stops the queue when the renderer drops. The thread of the queue holds
 /// its own handles of the device, so a compile that runs ends first.
-struct StopOnDrop(Option<Arc<Queue>>);
+struct StopOnDrop {
+    queue: Option<Arc<Queue>>,
+    /// The worker of a queue with no thread, which `Link` uses.
+    _worker: Option<Arc<Background>>,
+}
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
-        if let Some(queue) = &self.0 {
+        if let Some(queue) = &self.queue {
             queue.stop();
         }
     }
@@ -1342,21 +1349,21 @@ impl Resources {
             drawn: [None; 2],
             drawn_frame: Weak::new(),
             stamps,
-            _queue: StopOnDrop(queue),
-            blends: Compiled::lazy(move || blend_layouts.blends()),
-            image_pipelines: Compiled::lazy(move || layouts.images()),
+            _queue: queue,
+            blends: Compiled::lazy(device, move || blend_layouts.blends()),
+            image_pipelines: Compiled::lazy(device, move || layouts.images()),
             image_layout,
             image_sampler,
             images: HashMap::new(),
-            vtile_pipelines: Compiled::lazy(move || vtile_layouts.vtiles()),
+            vtile_pipelines: Compiled::lazy(device, move || vtile_layouts.vtiles()),
             vtile_layout,
             vtile_sampler,
             vtile_atlas: None,
             vtile_pages: HashMap::new(),
-            extent_pipelines: Compiled::lazy(move || extent_layouts.extents()),
+            extent_pipelines: Compiled::lazy(device, move || extent_layouts.extents()),
             extent_layout,
             extent: None,
-            masks: Compiled::lazy(move || mask_layouts.masks()),
+            masks: Compiled::lazy(device, move || mask_layouts.masks()),
             vector_layout,
             vector_group_layout,
             vector_scratch: None,
@@ -1368,7 +1375,7 @@ impl Resources {
             target_count: 0,
             no_channels: empty(
                 "no channels",
-                FACES as u32,
+                array_layers(device, FACES as u32),
                 wgpu::TextureViewDimension::D2Array,
             ),
             no_window: empty("no window", 1, wgpu::TextureViewDimension::D2),
@@ -1761,7 +1768,7 @@ impl Resources {
         self.damage(Damage::All);
         let size = map.size() as u32;
         // The layers after the faces hold the lakes.
-        let layers = (FACES + map.lake_layers()) as u32;
+        let layers = array_layers(device, (FACES + map.lake_layers()) as u32);
         let fits = |c: &Channels| c.size == size && c.texture.depth_or_array_layers() == layers;
         if self.channels.get(&layer).is_none_or(|c| !fits(c)) {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -3918,6 +3925,8 @@ pub struct Link {
     compiles: Compiles,
     /// The pipelines of the renderer, for `captures_ready`.
     sets: Arc<Mutex<Weak<Sets>>>,
+    /// The queue and its worker on OpenGL, where `request_brush` compiles.
+    requests: Arc<Mutex<(Weak<Queue>, Weak<Background>)>>,
     /// The memory of the reduced copies on the GPU, with the epoch of the
     /// frame that the GPU prepared last.
     copy_bytes: Arc<Mutex<(u64, u64, u64)>>,
@@ -3942,6 +3951,7 @@ impl Link {
             busy: Arc::default(),
             compiles: Compiles::default(),
             sets: Arc::default(),
+            requests: Arc::default(),
             copy_bytes: Arc::default(),
             failed: Arc::default(),
             submits: Arc::default(),
@@ -3985,9 +3995,16 @@ impl Link {
         self.compiles.brush_state(mode)
     }
 
-    /// Compiles the shaders of a brush mode next, if they are not ready.
+    /// Compiles the shaders of a brush mode next, if they are not ready. On
+    /// OpenGL, it compiles them before it returns.
     pub fn request_brush(&self, mode: Mode) {
         self.compiles.request(mode);
+        let requests = self.requests.lock().expect("no panic holds the lock");
+        let (queue, worker) = (requests.0.upgrade(), requests.1.upgrade());
+        drop(requests);
+        if let (Some(queue), Some(worker)) = (queue, worker) {
+            queue.run(&mut Background::clone(&worker));
+        }
     }
 
     /// Sets a function that asks for a new frame. It runs on a worker thread
@@ -4027,7 +4044,8 @@ impl Link {
 
     /// Takes the pipelines of a new renderer, and starts the queue of the
     /// compiles that come after those of the view `flat`. `None`: each frame
-    /// waits for its pipelines, so there is no queue.
+    /// waits for its pipelines, so there is no queue. On OpenGL, the queue
+    /// has no thread, and `request_brush` runs it.
     fn attach(
         &self,
         device: &wgpu::Device,
@@ -4035,15 +4053,18 @@ impl Link {
         sets: &Arc<Sets>,
         stamps: &StampPipelines,
         flat: bool,
-    ) -> Option<Arc<Queue>> {
+    ) -> StopOnDrop {
         *self.sets.lock().expect("no panic holds the lock") = Arc::downgrade(sets);
+        *self.requests.lock().expect("no panic holds the lock") = Default::default();
         if compile::waits() {
             self.compiles.attach(views, None);
-            return None;
+            return StopOnDrop {
+                queue: None,
+                _worker: None,
+            };
         }
         let [shown, other] = [usize::from(flat), usize::from(!flat)];
-        // A compile of OpenGL holds the context, and the frames wait for it.
-        let only_requests = device.adapter_info().backend == wgpu::Backend::Gl;
+        let only_requests = !compile::on_worker(device);
         let later = [EDGE_SETS[shown], LAYER_SETS[other], EDGE_SETS[other]];
         let later = if only_requests { &[][..] } else { &later[..] };
         let first = [CORE_SET, LAYER_SETS[shown]];
@@ -4054,17 +4075,29 @@ impl Link {
             ends.set_ended(set);
             compiles.wake();
         });
-        let mut worker = Background {
+        let worker = Background {
             sets: sets.clone(),
             stamps: stamps.clone(),
             compiles: self.compiles.clone(),
         };
+        if only_requests {
+            let worker = Arc::new(worker);
+            *self.requests.lock().expect("no panic holds the lock") =
+                (Arc::downgrade(&queue), Arc::downgrade(&worker));
+            return StopOnDrop {
+                queue: Some(queue),
+                _worker: Some(worker),
+            };
+        }
         let run = queue.clone();
         std::thread::Builder::new()
             .name("vale-brushes".to_string())
-            .spawn(move || run.run(&mut worker))
+            .spawn(move || run.run(&mut { worker }))
             .expect("the system can start a thread");
-        Some(queue)
+        StopOnDrop {
+            queue: Some(queue),
+            _worker: None,
+        }
     }
 
     /// Starts a recording of the changes of the full heightmap. It drops

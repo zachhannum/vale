@@ -312,8 +312,9 @@ impl Backdrop {
         let globals = [0; 3].map(buffer);
         let layer_globals = (0..MAX_VEILS).map(buffer).collect();
         let (worker_device, worker_layout) = (device.clone(), layout.clone());
-        let pipelines =
-            Compiled::lazy(move || Pipelines::new(&worker_device, &worker_layout, format));
+        let pipelines = Compiled::lazy(device, move || {
+            Pipelines::new(&worker_device, &worker_layout, format)
+        });
         let shared = Shared {
             format,
             layout,

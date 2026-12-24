@@ -89,7 +89,7 @@ A GPU driver compiles each shader when the app makes its pipeline (the GPU progr
 
 A world opens as soon as its file is read, also while the shaders compile. The panels work, and the texels of the raster layers stay in the main memory until the GPU can take them.
 
-On OpenGL, a compile blocks the frames, so steps 2 and 3 run only on demand.
+On OpenGL, all threads share one context, so a compile runs on the thread that needs its shaders. Steps 2 and 3 run only on demand, and the app does not answer during a compile.
 
 On Vulkan, the app saves the compiled pipelines in the file `pipelines.bin` in the folder of its state, and the next start loads them. The file has a checksum and the names of the GPU, the driver, and the build. If the file is damaged or one of the names is different, the app ignores the file and compiles the shaders again.
 

@@ -143,10 +143,23 @@ pub fn wgpu_options(chosen: GraphicsBackend) -> eframe::egui_wgpu::WgpuConfigura
             let mut descriptor = base(adapter);
             descriptor.required_features |=
                 adapter.features() & (Features::TIMESTAMP_QUERY | Features::PIPELINE_CACHE);
+            if adapter.get_info().backend == eframe::egui_wgpu::wgpu::Backend::Gl {
+                let limits = &mut descriptor.required_limits;
+                let side = limits.max_texture_dimension_2d;
+                *limits = gl_limits(&adapter.limits());
+                limits.max_texture_dimension_2d = side;
+            }
             descriptor
         });
     }
     options
+}
+
+/// The limits of a device of OpenGL. egui asks for those of WebGL, which has
+/// no storage buffers, and the brushes need them. These limits are the
+/// default ones, or those of the adapter where it has less.
+fn gl_limits(adapter: &eframe::egui_wgpu::wgpu::Limits) -> eframe::egui_wgpu::wgpu::Limits {
+    eframe::egui_wgpu::wgpu::Limits::default().or_worse_values_from(adapter)
 }
 
 /// The backends of the window. `default` is the choice of eframe, which

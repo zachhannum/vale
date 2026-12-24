@@ -99,6 +99,7 @@ jobs:
         if: matrix.name == 'crates'
         run: cargo test --workspace --exclude vale-app
 
+  # `gpu-backends.yml` runs the GPU tests of the brushes.
   gpu:
     name: Test the GPU tier (${{ matrix.name }})
     # The GPU tier takes about an hour, so it runs only on `main` and by hand.
@@ -115,12 +116,8 @@ jobs:
             tests: -p vale-app --test flat
           - name: pad
             tests: -p vale-app --test pad
-          - name: brush suite
-            tests: -p vale-app --test brush_suite
           - name: other files
             tests: -p vale-app --test atlas --test compiles --test export --test frame_raster --test import --test inspector --test session --test ui
-          - name: terrain
-            tests: -p vale-terrain --features gpu --test gpu
           - name: render
             tests: -p vale-render --features gpu --test gpu
     steps:

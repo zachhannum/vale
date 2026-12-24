@@ -96,6 +96,19 @@ pub(crate) struct Pool {
     bind_group: wgpu::BindGroup,
 }
 
+/// The number of layers to give a texture that a shader reads as an array of
+/// `layers` layers.
+///
+/// On OpenGL, wgpu takes the kind of a texture from its size. One layer is a
+/// plain texture, and a multiple of 6 square layers is a cube map. A shader
+/// that reads such a texture as an array gets zeros. One more layer, with no
+/// data, makes it an array.
+pub fn array_layers(device: &wgpu::Device, layers: u32) -> u32 {
+    let gl = device.adapter_info().backend == wgpu::Backend::Gl;
+    let other_kind = layers == 1 || layers.is_multiple_of(FACES as u32);
+    layers + u32::from(gl && other_kind)
+}
+
 fn array_view(texture: &wgpu::Texture) -> wgpu::TextureView {
     texture.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -103,6 +116,7 @@ fn array_view(texture: &wgpu::Texture) -> wgpu::TextureView {
     })
 }
 
+/// A texture that a shader reads as an array of `size[2]` layers.
 fn texture(
     device: &wgpu::Device,
     label: &str,
@@ -115,7 +129,7 @@ fn texture(
         size: wgpu::Extent3d {
             width: size[0],
             height: size[1],
-            depth_or_array_layers: size[2],
+            depth_or_array_layers: array_layers(device, size[2]),
         },
         mip_level_count: 1,
         sample_count: 1,
@@ -296,7 +310,8 @@ impl Pool {
         (self.next as usize) - self.free.len()
     }
 
-    /// The memory of the table and the chunks, in bytes.
+    /// The memory of the table and the chunks, in bytes, without the layers
+    /// that `array_layers` adds.
     pub fn memory_bytes(&self) -> usize {
         let layer = LAYER_TILES * self.tile;
         let layers: u32 = (0..self.chunks.len()).map(|c| self.chunk_layers(c)).sum();
@@ -634,7 +649,10 @@ impl Pool {
                 bytes_per_row: Some(side * 4),
                 rows_per_image: Some(side),
             },
-            self.table_texture.size(),
+            wgpu::Extent3d {
+                depth_or_array_layers: (self.table.len() / (self.per_side * self.per_side)) as u32,
+                ..self.table_texture.size()
+            },
         );
         self.next = 0;
         self.starts = 0;

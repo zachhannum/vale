@@ -43,9 +43,10 @@ impl Globe {
     /// keeps the press for the card.
     pub(super) fn refuse_brush(&mut self) -> bool {
         let mode = self.brush.mode;
-        let brush = self.link.brush_state(mode);
+        let mut brush = self.link.brush_state(mode);
         if matches!(brush, CompileState::Compiling { .. }) {
             self.link.request_brush(mode);
+            brush = self.link.brush_state(mode);
         }
         self.attempt = waits(brush).then(|| Attempt {
             mode,

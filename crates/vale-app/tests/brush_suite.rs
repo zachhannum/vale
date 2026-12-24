@@ -1,10 +1,12 @@
 //! The brush suite on the GPU of the machine.
 
+use eframe::egui_wgpu::wgpu::Backends;
 use vale_app::brush_suite::{self, Case, Check, LARGE, Options, Report, SMALL};
 use vale_app::settings::GraphicsBackend;
 use vale_terrain::Mode;
 
-/// Runs the suite in a folder that goes away after `look`.
+/// Runs the suite in a folder that goes away after `look`. The adapter has a
+/// backend of `WGPU_BACKEND`, if the variable is set.
 fn run(face_size: usize, cases: &[Case], look: impl FnOnce(&Report)) {
     let dir = tempfile::tempdir().unwrap();
     let options = Options {
@@ -14,6 +16,14 @@ fn run(face_size: usize, cases: &[Case], look: impl FnOnce(&Report)) {
     };
     let report = brush_suite::run(&options, cases).unwrap();
     eprintln!("{report}");
+    if let Some(wanted) = Backends::from_env() {
+        let mut names = wanted.iter_names().map(|(name, _)| name);
+        assert!(
+            names.any(|name| name.eq_ignore_ascii_case(&report.backend)),
+            "the backend is {}, and not {wanted:?}",
+            report.backend
+        );
+    }
     look(&report);
 }
 

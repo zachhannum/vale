@@ -1,0 +1,111 @@
+name: GPU backends
+
+# `ci.yml` calls this workflow after a push to `main` that changes the app.
+# It runs the brush tests on each backend of the app. The runners for Linux
+# and Windows have no GPU, so they use a software adapter.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  # WARP is the software adapter of DX12. The WARP of Windows crashes in the
+  # brush shader, so the DX12 jobs use this version of the NuGet package.
+  WARP_VERSION: 1.0.23
+  WARP_SHA256: 700769c2beeea43561f0a0e4337532fbd712be37db8a005ab72f17823f34f3f5
+
+jobs:
+  brushes:
+    name: Test the ${{ matrix.suite.name }} on ${{ matrix.gpu.name }}
+    runs-on: ${{ matrix.gpu.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        gpu:
+          - name: DX12
+            backend: dx12
+            os: windows-latest
+          - name: Vulkan
+            backend: vulkan
+            os: ubuntu-24.04
+          - name: Metal
+            backend: metal
+            os: macos-15
+          - name: OpenGL
+            backend: gl
+            os: ubuntu-24.04
+        suite:
+          - name: terrain
+            test: -p vale-terrain --features gpu --test gpu
+          - name: brush suite
+            test: -p vale-app --test brush_suite
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      # Mesa has the software drivers: Lavapipe for Vulkan, and llvmpipe for
+      # OpenGL.
+      - name: Install the software GPU and the system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 \
+            libegl1 libegl-mesa0 libgl1-mesa-dri libfontconfig1-dev pkg-config
+
+      # The PROJ build needs the SQLite library and the `sqlite3` program.
+      - name: Install SQLite
+        if: runner.os == 'Windows' && matrix.suite.name == 'brush suite'
+        run: |
+          vcpkg install "sqlite3[tool]:x64-windows-static-md"
+          root="$(cygpath -u "$VCPKG_INSTALLATION_ROOT")/installed/x64-windows-static-md"
+          # CMake looks for programs in the `bin` folder of each prefix.
+          mkdir -p "$root/bin"
+          find "$root" -iname sqlite3.exe -exec cp {} "$root/bin/" \;
+          test -f "$root/bin/sqlite3.exe"
+          echo "CMAKE_PREFIX_PATH=$(cygpath -m "$root")" >> "$GITHUB_ENV"
+          cygpath -w "$root/bin" >> "$GITHUB_PATH"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: ${{ matrix.suite.test }}
+
+      - name: Build the tests
+        run: |
+          cargo test ${{ matrix.suite.test }} --no-run --message-format=json > build.json
+          exe=$(jq -r 'select(.executable != null and .target.kind == ["test"]) | .executable' build.json | tail -1)
+          echo "TEST_EXE=$exe" | tee -a "$GITHUB_ENV"
+
+      # Windows loads the DLL from the folder of the program before its own.
+      - name: Install WARP
+        if: matrix.gpu.backend == 'dx12'
+        run: |
+          curl -sSfL --retry 3 -o warp.zip "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$WARP_VERSION/microsoft.direct3d.warp.$WARP_VERSION.nupkg"
+          echo "$WARP_SHA256 *warp.zip" | sha256sum -c
+          /c/Windows/System32/tar.exe -xf warp.zip build/native/bin/x64/d3d10warp.dll
+          dir=$(dirname "$(cygpath -u "$TEST_EXE")")
+          cp build/native/bin/x64/d3d10warp.dll "$dir/"
+          powershell -Command "(Get-Item '$(cygpath -w "$dir/d3d10warp.dll")').VersionInfo | Format-List FileVersion, ProductVersion; (Get-Item C:/Windows/System32/d3d10warp.dll).VersionInfo | Format-List FileVersion, ProductVersion"
+
+      # The runners have few cores, and OpenGL has one context for all
+      # threads, so the tests run one at a time. Without the LLVM optimization
+      # passes, Mesa compiles the large shaders in less time. wgpu draws to a
+      # float texture on OpenGL only if the driver lists the extension, and
+      # Mesa can do it but does not list it.
+      - name: Run the tests
+        env:
+          WGPU_BACKEND: ${{ matrix.gpu.backend }}
+          GALLIVM_PERF: nopt
+          MESA_EXTENSION_OVERRIDE: ${{ matrix.gpu.backend == 'gl' && '+GL_ARB_color_buffer_float' || '' }}
+        run: cargo test ${{ matrix.suite.test }} -- --ignored --skip manual_ --test-threads=1 --nocapture

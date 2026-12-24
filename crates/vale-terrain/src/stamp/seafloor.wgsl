@@ -304,7 +304,11 @@ fn margin_place(m: MarginPass, p: vec3<f32>) -> MarginPlace {
     var edge = p;
     if size >= 1e-6 {
         let a = sum.y / ridge.world_km;
-        edge = normalize(p * cos(a) - tangent * (sin(a) / size));
+        // The series are for an angle of less than 1 radian.
+        let near = abs(a) < 1.0;
+        let c = select(cos(a), cos_series(vec2<f32>(a)).x, near);
+        let s = select(sin(a), sin_series(vec2<f32>(a)).x, near);
+        edge = normalize(p * c - tangent * (s / size));
     }
     return MarginPlace(true, sum.x, sum.y, edge);
 }
@@ -324,8 +328,8 @@ fn margin_profile(at: MarginPlace, p: vec3<f32>, old: f32) -> f32 {
     let texel = ridge.spacing;
     let n_angle = clamp(1.4 * margin_noise(at.edge, MARGIN_ANGLE_KM, SALT_MARGIN_ANGLE).x, -1.0, 1.0)
         + MARGIN_ANGLE_SMALL * margin_noise(at.edge, MARGIN_ANGLE_SMALL_KM, SALT_MARGIN_ANGLE).y;
-    let deg = clamp(MARGIN_SLOPE_DEG * exp2(2.0 * n_angle), MARGIN_SLOPE_LOW, MARGIN_SLOPE_HIGH);
-    let tan_slope = tan(radians(deg));
+    let deg = clamp(MARGIN_SLOPE_DEG * exp_precise(2.0 * 0.6931471805599453 * n_angle), MARGIN_SLOPE_LOW, MARGIN_SLOPE_HIGH);
+    let tan_slope = tan_series(radians(deg));
     // `MarginPlan::shape`.
     let drop = b - floor_m;
     let down = at.s + MARGIN_EDGE_PART * drop / (1000.0 * tan_slope);
@@ -378,7 +382,14 @@ fn margin_level(p: vec3<f32>, start: f32, now: f32) -> f32 {
     }
     let old_m = elevation_low() + start / levels_per_m();
     let m = margin_pass();
-    let k = 2.0 * asin(min(0.5 * length(p - m.stamp), 1.0)) / m.radius;
+    // Half of the angle has this sine. The error of `asin` is too large for a
+    // small brush on DX12 and on OpenGL.
+    let half = 0.5 * length(p - m.stamp);
+    let tangent = half / sqrt(max(1.0 - half * half, 1e-6));
+    if tangent >= MAX_TANGENT {
+        return now;
+    }
+    let k = 2.0 * atan_series(tangent) / m.radius;
     if k >= 1.0 {
         return now;
     }

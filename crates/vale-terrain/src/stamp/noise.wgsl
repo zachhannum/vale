@@ -200,23 +200,42 @@ fn fractal(at: vec3<f32>, stamp: Stamp) -> f32 {
     return fractal_with(at, stamp, 0.5);
 }
 
+// The numbers of a stamp that its fractal noise needs. DXC or WARP, the
+// software adapter of DX12, compiles the noise wrongly if the function gets a
+// whole stamp: each level is then 0.
+struct Fractal {
+    scale: f32,
+    octaves: u32,
+    seed: u32,
+    ridged: u32,
+    grain_axis: vec3<f32>,
+    grain: f32,
+}
+
 // The fractal noise of `fractal`, where the weight of each octave is `gain`
 // times the weight of the one before it, as `fractal_with` in
 // `heightmap/noise.rs`.
 fn fractal_with(at: vec3<f32>, stamp: Stamp, gain: f32) -> f32 {
+    let noise = Fractal(
+        stamp.scale, stamp.octaves, stamp.seed, stamp.ridged, stamp.grain_axis, stamp.grain,
+    );
+    return fractal_sum(at, noise, gain);
+}
+
+fn fractal_sum(at: vec3<f32>, noise: Fractal, gain: f32) -> f32 {
     var p = at;
-    if stamp.grain > 0.0 {
-        let g = 1.0 + stamp.grain;
-        p = at / g + stamp.grain_axis * ((1.0 - 1.0 / g) * dot(at, stamp.grain_axis));
+    if noise.grain > 0.0 {
+        let g = 1.0 + noise.grain;
+        p = at / g + noise.grain_axis * ((1.0 - 1.0 / g) * dot(at, noise.grain_axis));
     }
     var sum = 0.0;
     var total = 0.0;
-    var size = stamp.scale;
+    var size = noise.scale;
     var weight = 1.0;
-    for (var octave = 0u; octave < stamp.octaves; octave++) {
-        let seed = stamp.seed ^ ((octave + 1u) * 0x6d2b79f5u);
+    for (var octave = 0u; octave < noise.octaves; octave++) {
+        let seed = noise.seed ^ ((octave + 1u) * 0x6d2b79f5u);
         var v = noise3(p / size, seed).x;
-        if stamp.ridged != 0u {
+        if noise.ridged != 0u {
             v = 1.0 - 2.0 * abs(v);
         }
         sum += weight * v;
@@ -224,7 +243,7 @@ fn fractal_with(at: vec3<f32>, stamp: Stamp, gain: f32) -> f32 {
         size *= 0.5;
         weight *= gain;
     }
-    if stamp.ridged == 2u {
+    if noise.ridged == 2u {
         return -sum / total;
     }
     return sum / total;
