@@ -164,6 +164,10 @@ On Windows, if the main thread panics, the app shows a dialog with the panic and
 
 The first line of each run gives the version, the build number, the commit, the platform, and the device, for example `start, Vale 0.1.456, build 2045, commit abc1234, iPadOS 18.2, iPad14,1`. CI sets the build number in `VALE_BUILD` and the commit in `VALE_COMMIT` at build time. The Android build also sets the version in `VALE_VERSION`. A local build has the build number `dev`.
 
+At each start, the log also has the GPU, the driver, and the backend, for example `gpu: NVIDIA GeForce GTX 1080, driver NVIDIA 580.196.07, backend Vulkan`. Each compile of a shader adds a line with its name and its time, for example `compile stamp raise: 24 ms`. The groups `globe shaders`, `flat shaders`, and `line shaders` have a line each too. The log also has each GPU failure.
+
+To time a first start, delete `pipelines.bin` in the folder of `settings.txt`. The driver can have its own cache. With an NVIDIA driver on Linux, `__GL_SHADER_DISK_CACHE=0` turns it off.
+
 The log holds no name of the user. The home folder shows as `~`, and the name of a user in a path shows as `<user>`. When the app opens a log, it also removes the names from the old lines.
 
 On Windows, the window uses DX12, or GL if no DX12 adapter is found. The Windows build links DXC, the shader compiler of DX12, into the exe. To use another backend, change "Graphics backend" on the Settings page, or set `WGPU_BACKEND`, for example to `vulkan`. `WGPU_BACKEND` has priority over the setting.

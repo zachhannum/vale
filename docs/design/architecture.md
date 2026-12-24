@@ -79,6 +79,18 @@ The pipeline is in the library part of `vale-app`, in modules that do not use eg
 
 Labeling runs after projection, so the engine never sees longitude and latitude. That rule keeps the library usable for real-world maps too.
 
+## Shader compiles
+
+A GPU driver compiles each shader when the app makes its pipeline (the GPU program of one kind of draw). On a slow device, this takes many seconds, so no frame waits for it. Worker threads compile the pipelines in this order.
+
+1. The pipelines that the shown view needs. Until they are ready, a card with a progress bar is in the place of the globe.
+2. The lines of the color stops, and the other view. The two views are the globe and the flat view.
+3. The brush modes, with the common ones first. Each mode has its own pipeline, which holds no code of the other modes.
+
+On OpenGL, a compile blocks the frames, so steps 2 and 3 run only on demand.
+
+On Vulkan, the app saves the compiled pipelines in the file `pipelines.bin` in the folder of its state, and the next start loads them. The file has a checksum and the names of the GPU, the driver, and the build. If the file is damaged or one of the names is different, the app ignores the file and compiles the shaders again.
+
 ## App settings
 
 The settings of the app belong to the computer, not to a world. The app keeps them in a text file in the folder of its state, and it reads them before it opens the window. A missing or damaged file gives the default settings. The Settings page of both layouts shows them.

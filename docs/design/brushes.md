@@ -32,6 +32,8 @@ Some modes do most of their work after the pen goes up. A card at the bottom of 
 
 The brush stamps in a wgpu shader of `vale-terrain`. At the end of a stroke, the app reads the changed texels back into the heightmap of `vale-terrain`, which stays the document. The CPU stamp is the reference, and the tests compare the GPU result with it.
 
+Each brush mode has its own shader. The brush shaders compile in the background after the shaders of the globe. If you paint with a brush that is not ready, the stroke does nothing, and that brush compiles next. After half a second, the card "Compiling brush shaders" shows at the bottom of the canvas until the brush is ready. You can turn and zoom the globe during the compile.
+
 ### Brush modes
 
 The modes below share these rules.
