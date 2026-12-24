@@ -106,7 +106,12 @@ struct EdgeTexels {
 // The 8 by 8 texels from `i` on.
 fn edge_texels(face: i32, i: vec2<i32>, m: i32, level: u32, base: f32) -> EdgeTexels {
     let inside = all(i >= vec2<i32>(0)) && all(i + 7 < vec2<i32>(m));
-    var out: EdgeTexels;
+    // The constant propagation of `spirv-opt` crashes at a constant vector times
+    // a zero matrix, and some Vulkan drivers contain it. So the matrices do not
+    // start as 0.
+    let line = vec4<f32>(base);
+    let first = mat4x4<f32>(line, line, line, line);
+    var out = EdgeTexels(first, first, first, first);
     for (var k = 0; k < 4; k++) {
         let at = i + vec2<i32>(k & 1, k >> 1u) * 4;
         var rows: Rows;
