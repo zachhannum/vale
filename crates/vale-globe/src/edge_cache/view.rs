@@ -5,9 +5,9 @@ use std::f64::consts::FRAC_PI_2;
 use vale_terrain::warp;
 
 use super::{Look, TILE, Tile, cells, strength};
-use crate::flat::{FlatMesh, GROUP};
+use crate::flat::{FlatMesh, GROUP, Placed, around, slopes};
 use crate::gpu::Uniforms;
-use crate::math::{V3, normalize};
+use crate::math::{V3, length, normalize};
 
 /// The side of a part of the picture that has one test, in pixels.
 const PART: f64 = 32.0;
@@ -273,8 +273,8 @@ impl Disk {
 }
 
 fn flat(u: &Uniforms, mesh: &FlatMesh, clip: [f64; 4], levels: &Levels, found: &mut Found) {
-    let map = Map::new(u, clip);
-    let shown = map.shown();
+    let map = Placed::new(u);
+    let shown = map.shown(clip);
     // The pixels of a cell cover at most this angle.
     let largest = |stretch: f32| f64::from(stretch) / map.scale * 1.05;
     let groups = mesh.cells.chunks(GROUP).zip(mesh.indices.chunks(6 * GROUP));
@@ -311,60 +311,6 @@ fn flat(u: &Uniforms, mesh: &FlatMesh, clip: [f64; 4], levels: &Levels, found: &
     }
 }
 
-/// The place of the map on the target, as in `vs_flat` of `globe.wgsl`.
-struct Map {
-    origin: [f64; 2],
-    center: [f64; 2],
-    scale: f64,
-    turn: [f64; 2],
-    clip: [f64; 4],
-}
-
-impl Map {
-    fn new(u: &Uniforms, clip: [f64; 4]) -> Map {
-        Map {
-            origin: [u.globe[0], u.globe[1]].map(f64::from),
-            center: [u.flat[2], u.flat[3]].map(f64::from),
-            scale: f64::from(u.globe[2]),
-            turn: [u.turn[0], u.turn[1]].map(f64::from),
-            clip,
-        }
-    }
-
-    fn pixel(&self, point: [f32; 2]) -> [f64; 2] {
-        let [x, y] = [0, 1].map(|i| f64::from(point[i]) - self.center[i]);
-        let [c, s] = self.turn;
-        [
-            self.origin[0] + (x * c + y * s) * self.scale,
-            self.origin[1] + (x * s - y * c) * self.scale,
-        ]
-    }
-
-    /// The box on the map around the clip.
-    fn shown(&self) -> [f64; 4] {
-        let [x0, y0, x1, y1] = self.clip;
-        let [c, s] = self.turn;
-        let mut out = [
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        ];
-        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
-            let (x, y) = (x - self.origin[0], y - self.origin[1]);
-            let at = [
-                self.center[0] + (x * c + y * s) / self.scale,
-                self.center[1] + (x * s - y * c) / self.scale,
-            ];
-            for i in 0..2 {
-                out[i] = out[i].min(at[i]);
-                out[i + 2] = out[i + 2].max(at[i]);
-            }
-        }
-        out
-    }
-}
-
 /// A part of a triangle of the mesh. The direction is linear between the
 /// corners.
 struct Part {
@@ -373,34 +319,15 @@ struct Part {
 }
 
 impl Part {
-    fn around(&self) -> [f64; 4] {
-        let [a, b, c] = self.at;
-        let low = |i: usize| a[i].min(b[i]).min(c[i]);
-        let high = |i: usize| a[i].max(b[i]).max(c[i]);
-        [low(0), low(1), high(0), high(1)]
-    }
-
     fn touches(&self, clip: [f64; 4]) -> bool {
-        let b = self.around();
+        let b = around(self.at);
         (0..2).all(|i| b[i] <= clip[i + 2] && b[i + 2] >= clip[i])
     }
 
     /// The smallest and the largest angle that a pixel covers, as in
     /// `fs_flat` of `globe.wgsl`. `None` for a triangle with no area.
     fn angles(&self) -> Option<[f64; 2]> {
-        let side = |i: usize| {
-            let p = [0, 1].map(|k| self.at[i][k] - self.at[0][k]);
-            let d: V3 = std::array::from_fn(|k| self.dirs[i][k] - self.dirs[0][k]);
-            (p, d)
-        };
-        let ((p, d), (q, e)) = (side(1), side(2));
-        let area = p[0] * q[1] - p[1] * q[0];
-        if area.abs() < 1e-9 {
-            return None;
-        }
-        let length = |v: V3| v.iter().map(|v| v * v).sum::<f64>().sqrt();
-        let x = length(std::array::from_fn(|k| (d[k] * q[1] - e[k] * p[1]) / area));
-        let y = length(std::array::from_fn(|k| (e[k] * p[0] - d[k] * q[0]) / area));
+        let [x, y] = slopes(self.at, self.dirs, 1e-9)?.map(length);
         // The direction between the corners is shorter than 1.
         let middle: V3 = std::array::from_fn(|k| self.dirs.iter().map(|d| d[k]).sum::<f64>() / 3.0);
         let least = (2.0 * length(middle) - 1.0).max(0.2);
@@ -411,7 +338,7 @@ impl Part {
         if !self.touches(clip) {
             return;
         }
-        let b = self.around();
+        let b = around(self.at);
         if (b[2] - b[0]).max(b[3] - b[1]) <= side {
             found.add(&self.dirs.map(normalize), levels, distance(b, clip));
             return;
@@ -572,7 +499,8 @@ mod tests {
                 let angle = 0.4_f32;
                 u.turn = [angle.cos(), angle.sin(), 0.0, 0.0];
                 u.flat = [0.5, 0.0, center[0], center[1]];
-                let map = Map::new(&u, CLIP.map(f64::from));
+                let clip = CLIP.map(f64::from);
+                let map = Placed::new(&u);
                 let mut tiles = HashSet::new();
                 for triangle in mesh.indices.as_chunks::<3>().0 {
                     let vertices = triangle.map(|i| &mesh.vertices[i as usize]);
@@ -580,12 +508,10 @@ mod tests {
                         at: vertices.map(|v| map.pixel(v.point)),
                         dirs: vertices.map(|v| v.dir.map(f64::from)),
                     };
-                    let Some(large) = part.angles().filter(|_| part.touches(map.clip)) else {
+                    let Some(large) = part.angles().filter(|_| part.touches(clip)) else {
                         continue;
                     };
-                    pixels(&part, map.clip, |d| {
-                        read(&u, d, large[0] / 0.98, &mut tiles)
-                    });
+                    pixels(&part, clip, |d| read(&u, d, large[0] / 0.98, &mut tiles));
                 }
                 let name = format!("{kind:?} {center:?} {scale} {land}");
                 assert_all(&u, Some(&mesh), &tiles, &name);
@@ -595,7 +521,7 @@ mod tests {
 
     /// The directions of some pixels of a triangle in the clip.
     fn pixels(part: &Part, clip: [f64; 4], mut add: impl FnMut(V3)) {
-        let b = part.around();
+        let b = around(part.at);
         let [a, p, q] = part.at;
         let (p, q) = ([p[0] - a[0], p[1] - a[1]], [q[0] - a[0], q[1] - a[1]]);
         let area = p[0] * q[1] - p[1] * q[0];

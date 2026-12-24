@@ -6,6 +6,7 @@ use std::sync::Arc;
 use eframe::egui::{Pos2, Rect};
 use vale_sphere::{Point, Projection, ProjectionKind, ProjectionSpec, wrap180};
 
+use crate::gpu::Uniforms;
 use crate::math::{V3, add, angle, cross, dir_to_lonlat, lonlat_to_dir, normalize, scale};
 use crate::view::Camera;
 
@@ -64,27 +65,109 @@ pub(crate) struct Cell {
     pub stretch: f32,
 }
 
+/// The change of the direction for one unit of the plane along each of its
+/// axes, in a triangle with the corners `at` and the directions `dirs`.
+/// `None` for a triangle whose double area is less than `least`.
+pub(crate) fn slopes(at: [[f64; 2]; 3], dirs: [V3; 3], least: f64) -> Option<[V3; 2]> {
+    let side = |i: usize| {
+        let p = [at[i][0] - at[0][0], at[i][1] - at[0][1]];
+        let d: V3 = std::array::from_fn(|k| dirs[i][k] - dirs[0][k]);
+        (p, d)
+    };
+    let ((p, d), (q, e)) = (side(1), side(2));
+    let area = p[0] * q[1] - p[1] * q[0];
+    if area.abs() < least {
+        return None;
+    }
+    Some([
+        std::array::from_fn(|k| (d[k] * q[1] - e[k] * p[1]) / area),
+        std::array::from_fn(|k| (e[k] * p[0] - d[k] * q[0]) / area),
+    ])
+}
+
+/// The place of the map on the target of a pass, as in `vs_flat` of
+/// `globe.wgsl`.
+#[derive(Clone, Copy)]
+pub(crate) struct Placed {
+    /// The place of the middle of the view on the target, in pixels.
+    pub origin: [f64; 2],
+    /// The point of the map there.
+    pub center: [f64; 2],
+    /// The number of pixels for one unit of the map.
+    pub scale: f64,
+    /// The cosine and the sine of the turn of the map.
+    pub turn: [f64; 2],
+}
+
+impl Placed {
+    pub fn new(u: &Uniforms) -> Placed {
+        Placed {
+            origin: [u.globe[0], u.globe[1]].map(f64::from),
+            center: [u.flat[2], u.flat[3]].map(f64::from),
+            scale: f64::from(u.globe[2]),
+            turn: [u.turn[0], u.turn[1]].map(f64::from),
+        }
+    }
+
+    /// The pixel of a point of the map.
+    pub fn pixel(&self, point: [f32; 2]) -> [f64; 2] {
+        let [x, y] = [0, 1].map(|i| f64::from(point[i]) - self.center[i]);
+        let [c, s] = self.turn;
+        [
+            self.origin[0] + (x * c + y * s) * self.scale,
+            self.origin[1] + (x * s - y * c) * self.scale,
+        ]
+    }
+
+    /// The box on the map around the pixels of `clip`.
+    pub fn shown(&self, [x0, y0, x1, y1]: [f64; 4]) -> [f64; 4] {
+        let [c, s] = self.turn;
+        around([(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| {
+            let (x, y) = (x - self.origin[0], y - self.origin[1]);
+            [
+                self.center[0] + (x * c + y * s) / self.scale,
+                self.center[1] + (x * s - y * c) / self.scale,
+            ]
+        }))
+    }
+}
+
+/// A box around no points: the left, the top, the right, and the bottom.
+pub(crate) const NOTHING: [f64; 4] = [
+    f64::INFINITY,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::NEG_INFINITY,
+];
+
+/// The box around two boxes.
+pub(crate) fn join(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+/// The box around some points.
+pub(crate) fn around<const N: usize>(points: [[f64; 2]; N]) -> [f64; 4] {
+    points
+        .map(|[x, y]| [x, y, x, y])
+        .into_iter()
+        .fold(NOTHING, join)
+}
+
 impl Cell {
     fn of(corners: [&Vertex; 4]) -> Cell {
         let dirs = corners.map(|v| v.dir.map(f64::from));
         let points = corners.map(|v| v.point.map(f64::from));
         let far = dirs.map(|d| angle(dirs[0], d));
-        let stretch = [[0, 1, 2], [1, 3, 2]].map(|[a, b, c]| {
-            let side = |i: usize| {
-                let p = [points[i][0] - points[a][0], points[i][1] - points[a][1]];
-                let d: V3 = std::array::from_fn(|k| dirs[i][k] - dirs[a][k]);
-                (p, d)
-            };
-            let ((p, d), (q, e)) = (side(b), side(c));
-            let area = p[0] * q[1] - p[1] * q[0];
+        let stretch = [[0, 1, 2], [1, 3, 2]].map(|corners| {
             // A triangle with no area has no pixels.
-            if area.abs() < 1e-12 {
-                return 0.0;
-            }
-            // The change of the direction for one unit along each axis.
-            let x: V3 = std::array::from_fn(|k| (d[k] * q[1] - e[k] * p[1]) / area);
-            let y: V3 = std::array::from_fn(|k| (e[k] * p[0] - d[k] * q[0]) / area);
-            x.iter().chain(&y).map(|v| v * v).sum::<f64>().sqrt()
+            slopes(corners.map(|i| points[i]), corners.map(|i| dirs[i]), 1e-12).map_or(0.0, |s| {
+                s.as_flattened().iter().map(|v| v * v).sum::<f64>().sqrt()
+            })
         });
         Cell {
             size: far.into_iter().fold(0.0, f64::max) as f32,

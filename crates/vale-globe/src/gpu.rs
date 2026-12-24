@@ -29,7 +29,7 @@ use crate::edge_cache::{
 };
 use crate::edges::{self, EdgePipelines, Edges};
 use crate::extent::{GpuExtent, TABLE_HEIGHT, TABLE_WIDTH};
-use crate::flat::{FlatMesh, Vertex};
+use crate::flat::{FlatMesh, Placed, Vertex};
 use crate::flat_change;
 use crate::preview::{BAND_SLOTS, BandUniform, LINE_SLOTS, LineUniform, STOP_VECTORS};
 
@@ -3977,10 +3977,7 @@ fn flat_damage_rect(
     // A pixel past the clip can hold the nearest place of a line.
     let pad = f64::from(line_reach(draw)) + 4.0;
     let look = flat_change::Look {
-        origin: [u.globe[0], u.globe[1]].map(f64::from),
-        center: [u.flat[2], u.flat[3]].map(f64::from),
-        scale: f64::from(u.globe[2]),
-        turn: [u.turn[0], u.turn[1]].map(f64::from),
+        map: Placed::new(u),
         clip: [clip[0] - pad, clip[1] - pad, clip[2] + pad, clip[3] + pad],
         face_size: f64::from(n.max(1)),
         level: f64::from(u.detail[0].max(u.detail[2])),

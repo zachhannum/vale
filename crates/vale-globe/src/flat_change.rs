@@ -4,7 +4,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use vale_terrain::{TexelRect, warp};
 
-use crate::flat::{Cell, FlatMesh, GROUP};
+use crate::flat::{Cell, FlatMesh, GROUP, NOTHING, Placed, around, join};
 use crate::math::{V3, angle, normalize};
 
 /// The largest side of a part of a cell that has its own test, in pixels.
@@ -14,14 +14,7 @@ const PARTS: usize = 64;
 
 /// Where a pass draws the mesh, and what it reads.
 pub(crate) struct Look {
-    /// The place of the middle of the view on the target, in pixels.
-    pub origin: [f64; 2],
-    /// The point of the map there.
-    pub center: [f64; 2],
-    /// The number of pixels for one unit of the map.
-    pub scale: f64,
-    /// The cosine and the sine of the turn of the map.
-    pub turn: [f64; 2],
+    pub map: Placed,
     /// The pixels that count: the left, the top, the right, and the bottom.
     pub clip: [f64; 4],
     /// The texels along one side of a face.
@@ -31,34 +24,10 @@ pub(crate) struct Look {
 }
 
 impl Look {
-    /// The pixel of a point of the map, as in `vs_flat` of `globe.wgsl`.
-    fn pixel(&self, point: [f32; 2]) -> [f64; 2] {
-        let [x, y] = [0, 1].map(|i| f64::from(point[i]) - self.center[i]);
-        let [c, s] = self.turn;
-        [
-            self.origin[0] + (x * c + y * s) * self.scale,
-            self.origin[1] + (x * s - y * c) * self.scale,
-        ]
-    }
-
-    /// The box on the map around the pixels that count.
-    fn shown(&self) -> [f64; 4] {
-        let [x0, y0, x1, y1] = self.clip;
-        let [c, s] = self.turn;
-        let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| {
-            let (x, y) = (x - self.origin[0], y - self.origin[1]);
-            [
-                self.center[0] + (x * c + y * s) / self.scale,
-                self.center[1] + (x * s - y * c) / self.scale,
-            ]
-        });
-        around(corners)
-    }
-
     /// The texels of level 0 around its place that a pixel reads, where one
     /// unit of the map is at most `stretch` radians.
     fn reach(&self, stretch: f64) -> f64 {
-        let fine = (stretch / self.scale * self.face_size / FRAC_PI_2).log2() + 0.01;
+        let fine = (stretch / self.map.scale * self.face_size / FRAC_PI_2).log2() + 0.01;
         // A pixel reads up to 8 by 8 texels of its coarsest level.
         5.0 * fine.max(self.level).ceil().clamp(0.0, 30.0).exp2()
     }
@@ -85,7 +54,7 @@ pub(crate) fn pixels(mesh: &FlatMesh, look: &Look, face: usize, texels: TexelRec
     let inside = x0.min(y0).min(n - x1).min(n - y1);
 
     let rect = [x0, y0, x1, y1];
-    let shown = look.shown();
+    let shown = look.map.shown(look.clip);
     // The margins in texels of a cell that starts at the direction `near`, or
     // `None` if the change is too far from it.
     let margins = |near: [f32; 3], cell: &Cell| {
@@ -113,7 +82,7 @@ pub(crate) fn pixels(mesh: &FlatMesh, look: &Look, face: usize, texels: TexelRec
                 continue;
             };
             for triangle in [[0, 1, 2], [3, 4, 5]] {
-                let at = triangle.map(|i| look.pixel(vertex(i).point));
+                let at = triangle.map(|i| look.map.pixel(vertex(i).point));
                 let b = around(at);
                 if (0..2).any(|i| b[i] > look.clip[i + 2] || b[i + 2] < look.clip[i]) {
                     continue;
@@ -131,30 +100,6 @@ pub(crate) fn pixels(mesh: &FlatMesh, look: &Look, face: usize, texels: TexelRec
         }
     }
     out
-}
-
-/// A box around no points.
-const NOTHING: [f64; 4] = [
-    f64::INFINITY,
-    f64::INFINITY,
-    f64::NEG_INFINITY,
-    f64::NEG_INFINITY,
-];
-
-fn join(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    [
-        a[0].min(b[0]),
-        a[1].min(b[1]),
-        a[2].max(b[2]),
-        a[3].max(b[3]),
-    ]
-}
-
-fn around<const N: usize>(points: [[f64; 2]; N]) -> [f64; 4] {
-    points
-        .map(|[x, y]| [x, y, x, y])
-        .into_iter()
-        .fold(NOTHING, join)
 }
 
 /// A triangle of the mesh, as a grid of parts along its two sides from its
@@ -250,10 +195,12 @@ mod tests {
     /// its middle, and faces of 1024 texels.
     fn look(center: [f64; 2], scale: f64) -> Look {
         Look {
-            origin: [400.0, 300.0],
-            center,
-            scale,
-            turn: [1.0, 0.0],
+            map: Placed {
+                origin: [400.0, 300.0],
+                center,
+                scale,
+                turn: [1.0, 0.0],
+            },
             clip: [0.0, 0.0, 800.0, 600.0],
             face_size: 1024.0,
             level: 0.0,
