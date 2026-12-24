@@ -193,34 +193,73 @@ type Make<T> = Box<dyn FnOnce() -> T + Send>;
 
 /// A value that a worker thread makes, such as a set of pipelines. The
 /// worker starts at the first `get`, or at once with `start`.
-pub struct Compiled<T> {
+pub struct Compiled<T>(Arc<Shared<T>>);
+
+struct Shared<T> {
     /// `None`: the worker panicked.
-    cell: Arc<OnceLock<Option<T>>>,
-    make: Mutex<Option<Make<T>>>,
+    cell: OnceLock<Option<T>>,
+    work: Mutex<Work<T>>,
+}
+
+struct Work<T> {
+    /// `None`: the worker started.
+    make: Option<Make<T>>,
+    /// `compiling` counts the worker.
+    counted: bool,
+    /// The calls of `on_end` that wait for the end of the worker.
+    ends: Vec<Box<dyn FnOnce() + Send>>,
 }
 
 impl<T: Send + Sync + 'static> Compiled<T> {
     /// A value that the worker makes when a view first needs it.
     pub fn lazy(make: impl FnOnce() -> T + Send + 'static) -> Compiled<T> {
-        Compiled {
-            cell: Arc::new(OnceLock::new()),
-            make: Mutex::new(Some(Box::new(make))),
-        }
+        Compiled(Arc::new(Shared {
+            cell: OnceLock::new(),
+            work: Mutex::new(Work {
+                make: Some(Box::new(make)),
+                counted: false,
+                ends: Vec::new(),
+            }),
+        }))
     }
 
     /// A value that the worker starts to make now.
     pub fn start(make: impl FnOnce() -> T + Send + 'static) -> Compiled<T> {
         let compiled = Compiled::lazy(make);
-        compiled.spawn();
+        compiled.begin();
         compiled
     }
 
-    fn spawn(&self) {
-        let Some(make) = self.make.lock().expect("no panic holds the lock").take() else {
+    /// Starts the worker for a frame that needs the value. `compiling`
+    /// counts the worker, also if `prepare` started it.
+    pub fn begin(&self) {
+        self.spawn(true);
+    }
+
+    /// Starts the worker before a frame needs the value. `compiling` does
+    /// not count it until a frame needs it.
+    pub fn prepare(&self) {
+        self.spawn(false);
+    }
+
+    fn spawn(&self, counted: bool) {
+        if self.done() {
+            return;
+        }
+        let mut work = self.0.work.lock().expect("no panic holds the lock");
+        // The worker can end before the lock.
+        if self.done() {
+            return;
+        }
+        if counted && !work.counted {
+            work.counted = true;
+            RUNNING.fetch_add(1, Ordering::Relaxed);
+        }
+        let Some(make) = work.make.take() else {
             return;
         };
-        let cell = self.cell.clone();
-        RUNNING.fetch_add(1, Ordering::Relaxed);
+        drop(work);
+        let shared = self.0.clone();
         let run = move || {
             let value = match catch_unwind(AssertUnwindSafe(make)) {
                 Ok(value) => Some(value),
@@ -229,8 +268,17 @@ impl<T: Send + Sync + 'static> Compiled<T> {
                     None
                 }
             };
-            let _ = cell.set(value);
-            RUNNING.fetch_sub(1, Ordering::Relaxed);
+            let _ = shared.cell.set(value);
+            let (counted, ends) = {
+                let mut work = shared.work.lock().expect("no panic holds the lock");
+                (work.counted, std::mem::take(&mut work.ends))
+            };
+            if counted {
+                RUNNING.fetch_sub(1, Ordering::Relaxed);
+            }
+            for end in ends {
+                end();
+            }
             checkpoint();
         };
         std::thread::Builder::new()
@@ -239,25 +287,37 @@ impl<T: Send + Sync + 'static> Compiled<T> {
             .expect("the system can start a thread");
     }
 
+    /// Runs `end` after the worker ends, with a value or with a panic. It
+    /// runs on the thread of the worker, or here if the worker ended.
+    pub fn on_end(&self, end: impl FnOnce() + Send + 'static) {
+        let mut work = self.0.work.lock().expect("no panic holds the lock");
+        if self.done() {
+            drop(work);
+            end();
+        } else {
+            work.ends.push(Box::new(end));
+        }
+    }
+
     /// The value, or `None` while the worker makes it. It starts the
     /// worker. It waits only after `wait_in_frames`.
     pub fn get(&self) -> Option<&T> {
-        if WAIT.load(Ordering::Relaxed) {
+        if waits() {
             return self.wait();
         }
-        self.spawn();
-        self.cell.get()?.as_ref()
+        self.begin();
+        self.0.cell.get()?.as_ref()
     }
 
     /// The value. It starts the worker and waits for it.
     pub fn wait(&self) -> Option<&T> {
-        self.spawn();
-        self.cell.wait().as_ref()
+        self.begin();
+        self.0.cell.wait().as_ref()
     }
 
     /// True when the worker ended, with a value or with a panic.
     pub fn done(&self) -> bool {
-        self.cell.get().is_some()
+        self.0.cell.get().is_some()
     }
 }
 
@@ -272,6 +332,42 @@ mod tests {
         assert!(!compiled.done());
         assert_ne!(compiled.wait(), Some(&here));
         assert!(compiled.done());
+    }
+
+    #[test]
+    fn a_prepared_worker_counts_when_a_frame_needs_its_value() {
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let compiled = Compiled::lazy(move || gate.recv());
+        let counted = |c: &Compiled<_>| c.0.work.lock().unwrap().counted;
+        compiled.prepare();
+        assert!(!counted(&compiled));
+        assert!(compiled.get().is_none());
+        assert!(counted(&compiled) && compiling());
+        go.send(()).unwrap();
+        assert_eq!(compiled.wait(), Some(&Ok(())));
+    }
+
+    #[test]
+    fn on_end_runs_after_the_value_and_after_a_panic() {
+        for fails in [false, true] {
+            let (go, gate) = std::sync::mpsc::channel::<()>();
+            let (sender, ended) = std::sync::mpsc::channel();
+            let compiled = Compiled::start(move || {
+                gate.recv().unwrap();
+                assert!(!fails, "no compile");
+            });
+            for _ in 0..2 {
+                let sender = sender.clone();
+                compiled.on_end(move || sender.send(()).unwrap());
+            }
+            assert!(ended.try_recv().is_err());
+            go.send(()).unwrap();
+            ended.recv().unwrap();
+            ended.recv().unwrap();
+            assert!(compiled.done());
+            compiled.on_end(move || sender.send(()).unwrap());
+            assert_eq!(ended.try_recv(), Ok(()));
+        }
     }
 
     #[test]

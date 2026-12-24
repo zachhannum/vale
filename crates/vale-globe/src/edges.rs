@@ -196,6 +196,7 @@ pub struct Groups<'a> {
     pub uniforms: &'a wgpu::BindGroup,
     pub tiles: &'a wgpu::BindGroup,
     pub levels: &'a wgpu::BindGroup,
+    /// The pipelines of the view that the layer pass draws.
     pub pipelines: &'a EdgePipelines,
 }
 
@@ -215,11 +216,11 @@ pub struct Edges {
     runs: u64,
 }
 
-/// The pipelines of the passes of the lines of the stops.
+/// The pipelines of the passes of the lines of the stops, for the globe or
+/// for the flat view.
 #[derive(Clone)]
 pub struct EdgePipelines {
     heights: wgpu::RenderPipeline,
-    flat_heights: wgpu::RenderPipeline,
     clean: wgpu::RenderPipeline,
     seeds: wgpu::RenderPipeline,
     blocks: wgpu::RenderPipeline,
@@ -230,13 +231,14 @@ impl EdgePipelines {
     /// `shader` holds `globe.wgsl` and `edges.wgsl`. `globe`, `tiles`, and
     /// `levels` are the layouts of the first 3 groups of the layer pass,
     /// `edges` is the layout of `Edges`, and `vertex` is the layout of a
-    /// vertex of the flat view.
+    /// vertex of the flat view. `flat`: the pipelines are for the flat view.
     pub fn new(
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,
         [globe, tiles, levels]: [&wgpu::BindGroupLayout; 3],
         edges: &wgpu::BindGroupLayout,
         vertex: wgpu::VertexBufferLayout<'_>,
+        flat: bool,
     ) -> EdgePipelines {
         let with_tiles = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("edge heights"),
@@ -287,22 +289,19 @@ impl EdgePipelines {
             )
         };
         let heights = [target(SHOWN)];
-        let flat = [Some(vertex)];
+        let mesh = [Some(vertex)];
+        let (label, vertex_entry, buffers, fragment) = if flat {
+            ("flat edge heights", "vs_flat", &mesh[..], "fs_flat_heights")
+        } else {
+            ("edge heights", "vs_main", &[][..], "fs_heights")
+        };
         EdgePipelines {
             heights: pipeline(
-                "edge heights",
+                label,
                 &with_tiles,
-                "vs_main",
-                &[],
-                "fs_heights",
-                &heights,
-            ),
-            flat_heights: pipeline(
-                "flat edge heights",
-                &with_tiles,
-                "vs_flat",
-                &flat,
-                "fs_flat_heights",
+                vertex_entry,
+                buffers,
+                fragment,
                 &heights,
             ),
             clean: pipeline(
@@ -550,13 +549,12 @@ impl Edges {
             pass.set_bind_group(0, groups.uniforms, &[]);
             pass.set_bind_group(1, groups.tiles, &[]);
             pass.set_bind_group(2, groups.levels, &[]);
+            pass.set_pipeline(&groups.pipelines.heights);
             match &mesh {
                 None => {
-                    pass.set_pipeline(&groups.pipelines.heights);
                     pass.draw(0..3, 0..1);
                 }
                 Some(mesh) => {
-                    pass.set_pipeline(&groups.pipelines.flat_heights);
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..mesh.count, 0, 0..1);

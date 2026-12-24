@@ -15,3 +15,6 @@ vale-terrain = { workspace = true, features = ["gpu"] }
 vale-shell.workspace = true
 eframe.workspace = true
 bytemuck = "1.25.2"
+
+[dev-dependencies]
+wgpu = { workspace = true, features = ["noop"] }

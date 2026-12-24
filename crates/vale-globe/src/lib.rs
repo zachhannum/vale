@@ -2,6 +2,8 @@
 //! renderer its layers and their looks.
 
 pub use vale_shell::compile;
+mod brushes;
+mod compiles;
 pub mod detail;
 pub mod edges;
 pub mod extent;
