@@ -230,6 +230,7 @@ fn spline_slopes(t: f32) -> vec4<f32> {
 const EDGE_TIE: f32 = 0.01 / 65535.0;
 const EDGE_ZONE: f32 = 0.05;
 const EDGE_RISE: f32 = 1e-4;
+const EDGE_PER_TEXEL: f32 = 0.375;
 
 // The number of stops at `v` or below it.
 fn stops_up_to(v: f32, count: i32) -> i32 {
@@ -250,6 +251,65 @@ fn stops_up_to(v: f32, count: i32) -> i32 {
 // than a point, and 1 from 2 points.
 fn edge_strength(level: u32) -> f32 {
     return smoothstep(1.0, 2.0, band_texel_points() * f32(1u << level));
+}
+
+// The weights of the 4 by 4 texels around a place, and their derivatives.
+struct EdgeWeights {
+    x: vec4<f32>,
+    y: vec4<f32>,
+    dx: vec4<f32>,
+    dy: vec4<f32>,
+}
+
+fn edge_weights(t: vec2<f32>) -> EdgeWeights {
+    return EdgeWeights(
+        spline_weights(t.x), spline_weights(t.y), spline_slopes(t.x), spline_slopes(t.y),
+    );
+}
+
+// The shape of the ground around a place.
+struct EdgeShape {
+    // The mean height, less the texel `near.r1.y`.
+    mean: f32,
+    // The slope of the ground across one texel.
+    ground: vec2<f32>,
+    // The part of the change that the shape allows. 0 is an even slope.
+    rough: f32,
+}
+
+// The shape of the ground at the place `f` on a face of `m` texels, from the
+// 4 by 4 texels around it. The weights of the spline have the middle at the
+// place and a variance of 1/3, so the sums are a fit of a plane.
+fn edge_shape(near: Rows, w: EdgeWeights, t: vec2<f32>, f: vec2<f32>, m: i32) -> EdgeShape {
+    let steps = vec4<f32>(-1.0, 0.0, 1.0, 2.0);
+    let base = near.r1.y;
+    let d0 = near.r0 - base;
+    let d1 = near.r1 - base;
+    let d2 = near.r2 - base;
+    let d3 = near.r3 - base;
+    let means = vec4<f32>(dot(w.x, d0), dot(w.x, d1), dot(w.x, d2), dot(w.x, d3));
+    let squares = vec4<f32>(
+        dot(w.x, d0 * d0), dot(w.x, d1 * d1), dot(w.x, d2 * d2), dot(w.x, d3 * d3),
+    );
+    let ux = w.x * (steps - t.x);
+    let along = vec4<f32>(dot(ux, d0), dot(ux, d1), dot(ux, d2), dot(ux, d3));
+    let mean = dot(w.y, means);
+    let ground = 3.0 * vec2<f32>(dot(w.y, along), dot(w.y * (steps - t.y), means));
+    let total = dot(w.y, squares) - mean * mean;
+    let flat = total < (0.2 / 65535.0) * (0.2 / 65535.0);
+    let rest = select(1.0 - dot(ground, ground) / 3.0 / max(total, 1e-20), 1.0, flat);
+    // At a cube corner, the 8 by 8 texels are not the same from each of the
+    // three faces, so the change is 0 there.
+    let past = min(f + 0.5, vec2<f32>(f32(m)) - 0.5 - f);
+    let corner = smoothstep(2.0, 4.0, max(past.x, past.y));
+    return EdgeShape(mean, ground, corner * smoothstep(0.02, 0.1, rest));
+}
+
+// The edge value of the spline for one stop, with its slope. `limit` is the
+// value of the stop less the texel `near.r1.y`.
+fn edge_even(shape: EdgeShape, limit: f32) -> vec3<f32> {
+    let scale = EDGE_PER_TEXEL / max(length(shape.ground), 1e-9);
+    return vec3<f32>(clamp(scale * (shape.mean - limit), -1.0, 1.0), scale * shape.ground);
 }
 
 // The stops around a place, from the edge values of the stops in order.

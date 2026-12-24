@@ -4,9 +4,9 @@
 // A slot holds one tile of cells. A cell is the ground between 4 texels. The
 // head of a cell gives its records: 11 bits for the first record in the block,
 // 6 bits for the count, and 6 bits for the number of the first stop. A record
-// has the edge value of one stop at 4 by 4 places, and the part of the change
-// at the corners of the cell. The records of a block are in chunks of the
-// pool.
+// has the edge value of the sides of the texels for one stop at 4 by 4 places,
+// and the part of the change at the corners of the cell. The records of a
+// block are in chunks of the pool.
 //
 // The passes run in this order: `cs_free` gives the chunks of the changed
 // blocks back, `cs_open` and `cs_close` keep the count of the free chunks,
@@ -137,7 +137,6 @@ fn find(face: i32, cell: vec2<i32>, m: i32, level: u32) -> vec2<u32> {
     for (var c = 0; c < 16; c++) {
         let t = vec2<f32>(f32(c % 4), f32(c / 4)) / 3.0;
         let w = edge_weights(t);
-        let shape = edge_shape(near, w, t, vec2<f32>(cell) - 1.0 + t, m);
         let sums = edge_sums(texels, t);
         let bits = 8u * u32(c % 4);
         // The number of the corner, or 4 for a place that is not a corner.
@@ -147,7 +146,7 @@ fn find(face: i32, cell: vec2<i32>, m: i32, level: u32) -> vec2<u32> {
         }
         for (var k = 0u; k < count; k++) {
             let limit = band_stop(stops.x + i32(k)) - base;
-            let one = stop_edge(texels, sums, w, shape, limit);
+            let one = stop_edge(texels, sums, w, limit);
             let value = u32(i32(round(clamp(one.value.x, -1.0, 1.0) * 127.0))) & 255u;
             made[k][c / 4] |= value << bits;
             if corner < 4u {
