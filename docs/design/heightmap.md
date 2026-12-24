@@ -93,7 +93,7 @@ The globe and the flat view read these edges from a cache on the GPU, so a pan d
 - All layers share one cache. It takes at most 128 MB on iOS and Android and 168 MB on other systems, and a small view takes less. New tiles replace the tiles that no view read for the longest time. When no layer shows band edges, the app frees the memory.
 - A frame makes up to 32 missing tiles before it draws, from the middle of the view outward. The app draws more frames until all tiles are ready.
 - A tile that is not ready shows the edge of the spline.
-- After a change of the stops, or a change of the heights in a large area, the view calculates the edges from the texels until its tiles are ready. It also does this if the cache cannot hold the view.
+- After a change of the stops, or a change of the heights in a large area, the view calculates the edges from the texels until its tiles are ready. It also does this if the cache cannot hold the view. Until the shader for this is compiled, the view shows the edge of the spline there.
 - A brush stroke makes only the changed blocks of 8 by 8 cells again, in the same frame.
 - If a block has too many crossings, each of its cells keeps the stops nearest to its mean height.
 

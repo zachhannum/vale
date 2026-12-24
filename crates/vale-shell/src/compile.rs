@@ -155,6 +155,19 @@ pub fn render_pipeline(
     })
 }
 
+/// `render_pipeline` for a compute pipeline.
+pub fn compute_pipeline(
+    device: &wgpu::Device,
+    descriptor: &wgpu::ComputePipelineDescriptor<'_>,
+) -> wgpu::ComputePipeline {
+    let cache = cache_of(device);
+    let mut descriptor = descriptor.clone();
+    descriptor.cache = descriptor.cache.or(cache.as_ref());
+    timed(descriptor.label.unwrap_or("pipeline"), || {
+        device.create_compute_pipeline(&descriptor)
+    })
+}
+
 type Make<T> = Box<dyn FnOnce() -> T + Send>;
 
 /// A value that a worker thread makes, such as a set of pipelines. The

@@ -84,8 +84,10 @@ Labeling runs after projection, so the engine never sees longitude and latitude.
 A GPU driver compiles each shader when the app makes its pipeline (the GPU program of one kind of draw). On a slow device, this takes many seconds, so no frame waits for it. Worker threads compile the pipelines in this order.
 
 1. The pipelines that the shown view needs. Until they are ready, the card "Compiling globe shaders" is in the place of the globe. At the start, this is the view that the app restores.
-2. The lines of the color stops, and the other view. The two views are the globe and the flat view.
+2. The cache of the band edges, the lines of the color stops, the other view, and the exact band edges. The two views are the globe and the flat view.
 3. The brush modes, with the common ones first. Each mode has its own pipeline, which holds no code of the other modes.
+
+The shader that calculates the exact band edges for each pixel is large. Thus the layers of a view draw with a small shader that reads the cache of the band edges. Until the cache shader is ready, the bands have the edge of the spline. The exact shader draws only what the cache cannot hold, and the exports and the map frames.
 
 A world opens as soon as its file is read, also while the shaders compile. The panels work, and the texels of the raster layers stay in the main memory until the GPU can take them.
 

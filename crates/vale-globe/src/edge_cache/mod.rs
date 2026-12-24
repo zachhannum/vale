@@ -21,6 +21,7 @@ use wgpu::util::DeviceExt;
 
 use vale_terrain::{FIELD_BASE_WGSL, FIELD_WGSL, TILES_WGSL, TexelRect, level_size, max_level};
 
+use crate::compile::compute_pipeline;
 use crate::flat::FlatMesh;
 use crate::gpu::{Busy, LayerKey, MapKey, Uniforms};
 use crate::preview::STOP_VECTORS;
@@ -342,9 +343,36 @@ impl CacheLayouts {
             build,
         }
     }
+
+    /// The group 2 of a layer pass. `buffers` are the table of the tiles, the
+    /// heads, and the pool.
+    fn group(
+        &self,
+        device: &wgpu::Device,
+        levels: &wgpu::TextureView,
+        buffers: [&wgpu::Buffer; 3],
+    ) -> wgpu::BindGroup {
+        let resources = [
+            wgpu::BindingResource::TextureView(levels),
+            buffers[0].as_entire_binding(),
+            buffers[1].as_entire_binding(),
+            buffers[2].as_entire_binding(),
+        ];
+        let mut binding = 0..;
+        let entries = resources.map(|resource| wgpu::BindGroupEntry {
+            binding: binding.next().expect("the range has no end"),
+            resource,
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("levels and band edges"),
+            layout: &self.levels,
+            entries: &entries,
+        })
+    }
 }
 
 /// The compute pipelines that fill the cache.
+#[derive(Clone)]
 pub(crate) struct CachePipelines {
     free: wgpu::ComputePipeline,
     open: wgpu::ComputePipeline,
@@ -359,14 +387,15 @@ impl CachePipelines {
             source: wgpu::ShaderSource::Wgsl(build_wgsl().into()),
         });
         let pipeline = |entry| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let descriptor = wgpu::ComputePipelineDescriptor {
                 label: Some("band edge cache"),
                 layout: Some(&layouts.build),
                 module: &shader,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: None,
-            })
+            };
+            compute_pipeline(device, &descriptor)
         };
         CachePipelines {
             free: pipeline("cs_free"),
@@ -389,6 +418,8 @@ pub(crate) struct Source<'a> {
 pub(crate) enum Edges {
     /// From the texels.
     Exact,
+    /// From nothing: the shaders that fill the cache are not ready.
+    Later,
     /// From the cache, with the group 2 of the pass.
     Cached {
         group: wgpu::BindGroup,
@@ -558,20 +589,8 @@ impl Entry {
         {
             return group.clone();
         }
-        let buffers = [(1, &self.pages_buffer), (2, &store.heads), (3, &store.pool)];
-        let mut entries = vec![wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::TextureView(levels),
-        }];
-        entries.extend(buffers.map(|(binding, buffer)| wgpu::BindGroupEntry {
-            binding,
-            resource: buffer.as_entire_binding(),
-        }));
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("levels and band edges"),
-            layout: &layouts.levels,
-            entries: &entries,
-        });
+        let buffers = [&self.pages_buffer, &store.heads, &store.pool];
+        let group = layouts.group(device, levels, buffers);
         self.group = Some((number, levels.clone(), group.clone()));
         group
     }
@@ -653,6 +672,11 @@ struct Report {
 
 pub(crate) struct EdgeCache {
     layouts: CacheLayouts,
+    /// The group 2 of the layer passes with no edges, with the texture that
+    /// it is for, for each heightmap with levels, and `None` for the others.
+    plain: HashMap<Option<MapKey>, (wgpu::TextureView, wgpu::BindGroup)>,
+    /// A buffer of zeros: no tile is in the cache.
+    empty: wgpu::Buffer,
     /// The device has the limits that the shaders need.
     able: bool,
     pub options: CacheOptions,
@@ -686,6 +710,13 @@ impl EdgeCache {
         let limits = device.limits();
         EdgeCache {
             layouts,
+            plain: HashMap::new(),
+            empty: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("no band edges"),
+                size: LEVELS as u64 * 4,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
             able: limits.max_compute_workgroups_per_dimension >= ROW
                 && limits.max_compute_invocations_per_workgroup >= 64
                 && limits.max_storage_buffers_per_shader_stage >= 4,
@@ -706,6 +737,28 @@ impl EdgeCache {
             pending: false,
             stats: CacheStats::default(),
         }
+    }
+
+    /// Makes the groups of the layer passes with no edges, for the levels of
+    /// the heightmaps on the GPU.
+    pub fn set_levels<'a>(
+        &mut self,
+        device: &wgpu::Device,
+        levels: impl Iterator<Item = (Option<MapKey>, &'a wgpu::TextureView)>,
+    ) {
+        let mut old = std::mem::take(&mut self.plain);
+        for (map, view) in levels {
+            let group = match old.remove(&map) {
+                Some((had, group)) if had == *view => group,
+                _ => self.layouts.group(device, view, [&self.empty; 3]),
+            };
+            self.plain.insert(map, (view.clone(), group));
+        }
+    }
+
+    /// The group 2 of a layer pass with no edges.
+    pub fn plain(&self, map: Option<MapKey>) -> Option<wgpu::BindGroup> {
+        self.plain.get(&map).map(|(_, group)| group.clone())
     }
 
     /// Starts a frame. `live` is false for the entries whose heightmap is
@@ -846,7 +899,8 @@ impl EdgeCache {
     }
 
     /// Makes the tiles of a pass ready, and gives what the pass reads its
-    /// band edges from. `wait`: the pass gets all tiles.
+    /// band edges from. `wait`: the pass gets all tiles. `exact`: the pass
+    /// can read the texels until its tiles are ready.
     #[expect(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
@@ -860,6 +914,7 @@ impl EdgeCache {
         source: &Source<'_>,
         busy: &Arc<Busy>,
         wait: bool,
+        exact: bool,
     ) -> Edges {
         let key = (layer, map);
         let out = match pipelines {
@@ -869,7 +924,7 @@ impl EdgeCache {
                 // the tiles again.
                 for _ in 0..3 {
                     let made = self.frame_tiles(
-                        device, queue, pipelines, key, look, mesh, source, busy, wait,
+                        device, queue, pipelines, key, look, mesh, source, busy, wait, exact,
                     );
                     out = made.0;
                     if !wait || !made.1 {
@@ -881,7 +936,7 @@ impl EdgeCache {
             _ => Edges::Exact,
         };
         match out {
-            Edges::Exact => self.stats.exact += 1,
+            Edges::Exact | Edges::Later => self.stats.exact += 1,
             Edges::Cached { complete, .. } => {
                 self.stats.cached += 1;
                 self.pending |= !complete;
@@ -890,16 +945,16 @@ impl EdgeCache {
         out
     }
 
-    /// The group 2 and the stamp of a pass that `prepare` ran for in this
-    /// frame, for another pass with the same stops and the same view. `None`
-    /// if that pass read the texels.
+    /// The cache of a pass that `prepare` ran for in this frame, for another
+    /// pass with the same stops and the same view. `None` if that pass read
+    /// the texels.
     pub fn shared(
         &self,
         layer: LayerKey,
         map: MapKey,
         look: &Look<'_>,
         mesh: Option<&FlatMesh>,
-    ) -> Option<(wgpu::BindGroup, u64)> {
+    ) -> Option<Edges> {
         let entry = self.entries.get(&(layer, map))?;
         let u = look.uniforms;
         let same = entry.seen == self.frame
@@ -908,7 +963,11 @@ impl EdgeCache {
             && entry.stops == u.edge_stops
             && entry.view.as_ref()?.0 == look.hash(mesh);
         let (store, _, group) = entry.group.as_ref()?;
-        (same && !self.options.off && *store == self.stores).then(|| (group.clone(), entry.stamp))
+        (same && !self.options.off && *store == self.stores).then(|| Edges::Cached {
+            group: group.clone(),
+            stamp: entry.stamp,
+            complete: true,
+        })
     }
 
     /// Returns also true if the pool was full.
@@ -924,6 +983,7 @@ impl EdgeCache {
         source: &Source<'_>,
         busy: &Arc<Busy>,
         wait: bool,
+        exact: bool,
     ) -> (Edges, bool) {
         let u = look.uniforms;
         let count = u.edge_info[0] as u32;
@@ -1009,7 +1069,7 @@ impl EdgeCache {
         let (Some(entry), Some(store)) = (self.entries.get_mut(&key), &self.store) else {
             return (Edges::Exact, full);
         };
-        if entry.exact || full {
+        if (entry.exact && (exact || wait)) || full {
             return (Edges::Exact, full);
         }
         let group = entry.group(device, &self.layouts, store, self.stores, source.view);

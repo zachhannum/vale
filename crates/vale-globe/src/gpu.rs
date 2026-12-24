@@ -301,10 +301,23 @@ struct Core {
 /// then those of the flat view.
 struct Sets {
     core: Compiled<Core>,
+    /// The layer passes. They read the band edges from the cache.
     layers: [Compiled<wgpu::RenderPipeline>; 2],
     /// The passes of the lines of the stops. A layer pass draws no lines
     /// until they are ready.
     edges: [Compiled<EdgePipelines>; 2],
+    /// The passes that calculate the band edges from the texels. Their
+    /// shader is large. Until they are ready, a pass that needs them draws
+    /// the ground with no edges.
+    exact: [Compiled<Exact>; 2],
+    /// The passes that fill the cache of the band edges.
+    cache: Compiled<CachePipelines>,
+}
+
+/// The passes of a view that calculate the band edges from the texels.
+struct Exact {
+    layer: wgpu::RenderPipeline,
+    heights: wgpu::RenderPipeline,
 }
 
 /// The numbers of the sets for the queue of the background compiles. An
@@ -312,6 +325,8 @@ struct Sets {
 const CORE_SET: usize = 0;
 const LAYER_SETS: [usize; 2] = [1, 2];
 const EDGE_SETS: [usize; 2] = [3, 4];
+const EXACT_SETS: [usize; 2] = [5, 6];
+const CACHE_SET: usize = 7;
 
 impl Sets {
     /// The sets. No compile starts.
@@ -339,6 +354,16 @@ impl Sets {
             };
             Compiled::lazy(move || timed(label, || layouts.edges(flat)))
         };
+        let exact = |flat| {
+            let layouts = layouts.clone();
+            let label = if flat {
+                "flat exact edge shaders"
+            } else {
+                "exact edge shaders"
+            };
+            Compiled::lazy(move || timed(label, || layouts.exact(flat)))
+        };
+        let cache = layouts.clone();
         Sets {
             core: Compiled::lazy(move || {
                 let (layouts, views) = core;
@@ -346,6 +371,12 @@ impl Sets {
             }),
             layers: [layer(false), layer(true)],
             edges: [edges(false), edges(true)],
+            exact: [exact(false), exact(true)],
+            cache: Compiled::lazy(move || {
+                timed("edge cache shaders", || {
+                    CachePipelines::new(&cache.device, &cache.cache)
+                })
+            }),
         }
     }
 
@@ -364,11 +395,16 @@ impl Sets {
 
     /// Starts a set before a frame needs it.
     fn prepare(&self, set: usize) {
+        if set == CACHE_SET {
+            self.cache.prepare();
+        }
         for flat in [0, 1] {
             if set == LAYER_SETS[flat] {
                 self.layers[flat].prepare();
             } else if set == EDGE_SETS[flat] {
                 self.edges[flat].prepare();
+            } else if set == EXACT_SETS[flat] {
+                self.exact[flat].prepare();
             }
         }
     }
@@ -380,9 +416,11 @@ impl Sets {
             move || end(set)
         };
         self.core.on_end(of(CORE_SET));
+        self.cache.on_end(of(CACHE_SET));
         for flat in [0, 1] {
             self.layers[flat].on_end(of(LAYER_SETS[flat]));
             self.edges[flat].on_end(of(EDGE_SETS[flat]));
+            self.exact[flat].on_end(of(EXACT_SETS[flat]));
         }
     }
 }
@@ -433,8 +471,10 @@ impl Drop for StopOnDrop {
 #[derive(Clone)]
 struct Layouts {
     device: wgpu::Device,
-    /// The module of `Layouts::shader`, which the sets share.
+    /// The modules of `Layouts::shader` and `Layouts::exact_shader`, which
+    /// the sets share.
     shader: Arc<OnceLock<wgpu::ShaderModule>>,
+    exact_shader: Arc<OnceLock<wgpu::ShaderModule>>,
     format: wgpu::TextureFormat,
     globe: wgpu::BindGroupLayout,
     tiles: wgpu::BindGroupLayout,
@@ -451,18 +491,6 @@ struct Layouts {
     cache: CacheLayouts,
     /// `with_tiles` with the cache of the band edges.
     with_cache: wgpu::PipelineLayout,
-}
-
-/// The passes of a layer that read the band edges from the cache, and the
-/// passes that fill it.
-struct Cached {
-    /// The layer pass on the globe and in the flat view.
-    draw: [wgpu::RenderPipeline; 2],
-    /// The same with a blend.
-    blend: [wgpu::RenderPipeline; 2],
-    /// The passes of the heights, on the globe and in the flat view.
-    heights: [wgpu::RenderPipeline; 2],
-    build: CachePipelines,
 }
 
 /// The passes of the masks.
@@ -511,9 +539,16 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 
 impl Layouts {
     /// The module of `globe.wgsl`, with `edges.wgsl`, `image.wgsl`,
-    /// `vtiles.wgsl`, and `extent.wgsl`.
+    /// `vtiles.wgsl`, and `extent.wgsl`. It reads the band edges from the
+    /// cache.
     fn shader(&self) -> &wgpu::ShaderModule {
-        self.shader.get_or_init(|| self.shader_of(FIELD_WGSL))
+        self.shader
+            .get_or_init(|| self.shader_of(&edge_cache::field_wgsl()))
+    }
+
+    /// `shader` that calculates the band edges from the texels.
+    fn exact_shader(&self) -> &wgpu::ShaderModule {
+        self.exact_shader.get_or_init(|| self.shader_of(FIELD_WGSL))
     }
 
     /// `shader` with another source of the field.
@@ -613,15 +648,29 @@ impl Layouts {
         } else {
             ("globe", "vs_main", "fs_main")
         };
-        let (shader, layout) = (self.shader(), &self.with_tiles);
+        let (shader, layout) = (self.shader(), &self.with_cache);
         self.pipeline(shader, label, layout, vertex, fragment, flat, false)
+    }
+
+    fn exact(&self, flat: bool) -> Exact {
+        let (label, vertex, fragment) = if flat {
+            ("exact flat", "vs_flat", "fs_flat")
+        } else {
+            ("exact globe", "vs_main", "fs_main")
+        };
+        let (shader, layout) = (self.exact_shader(), &self.with_tiles);
+        let layouts = [&self.globe, &self.tiles, &self.levels];
+        Exact {
+            layer: self.pipeline(shader, label, layout, vertex, fragment, flat, false),
+            heights: edges::heights(&self.device, shader, layouts, vertex_layout(), flat),
+        }
     }
 
     fn edges(&self, flat: bool) -> EdgePipelines {
         EdgePipelines::new(
             &self.device,
             self.shader(),
-            [&self.globe, &self.tiles, &self.levels],
+            [&self.globe, &self.tiles, &self.cache.levels],
             &self.edges,
             vertex_layout(),
             flat,
@@ -714,59 +763,18 @@ impl Layouts {
 
     /// The layer passes that mix with the backdrop, on the globe and in the
     /// flat view.
-    fn blends(&self) -> [wgpu::RenderPipeline; 2] {
-        let shader = self.shader();
-        let layout = &self.with_tiles;
-        [
-            self.pipeline(
-                shader,
-                "globe blend",
-                layout,
-                "vs_main",
-                "fs_main_blend",
-                false,
-                true,
-            ),
-            self.pipeline(
-                shader,
-                "flat blend",
-                layout,
-                "vs_flat",
-                "fs_flat_blend",
-                true,
-                true,
-            ),
-        ]
-    }
-
-    /// The passes that use the cache of the band edges.
-    fn cached(&self) -> Cached {
-        let shader = self.shader_of(&edge_cache::field_wgsl());
-        let layout = &self.with_cache;
-        let pipeline = |label, vertex, fragment, flat, replace| {
-            self.pipeline(&shader, label, layout, vertex, fragment, flat, replace)
+    fn blends(
+        &self,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+    ) -> [wgpu::RenderPipeline; 2] {
+        let pipeline = |label, vertex, fragment, flat| {
+            self.pipeline(shader, label, layout, vertex, fragment, flat, true)
         };
-        Cached {
-            draw: [
-                pipeline("cached globe", "vs_main", "fs_main", false, false),
-                pipeline("cached flat", "vs_flat", "fs_flat", true, false),
-            ],
-            blend: [
-                pipeline(
-                    "cached globe blend",
-                    "vs_main",
-                    "fs_main_blend",
-                    false,
-                    true,
-                ),
-                pipeline("cached flat blend", "vs_flat", "fs_flat_blend", true, true),
-            ],
-            heights: [false, true].map(|flat| {
-                let layouts = [&self.globe, &self.tiles, &self.cache.levels];
-                edges::heights(&self.device, &shader, layouts, vertex_layout(), flat)
-            }),
-            build: CachePipelines::new(&self.device, &self.cache),
-        }
+        [
+            pipeline("globe blend", "vs_main", "fs_main_blend", false),
+            pipeline("flat blend", "vs_flat", "fs_flat_blend", true),
+        ]
     }
 
     /// The passes of the image layers: on the globe and in the flat view,
@@ -984,7 +992,7 @@ impl Layouts {
             )
         };
         Masks {
-            cover: self.covers(self.shader(), &self.with_tiles),
+            cover: self.covers(self.shader(), &self.with_cache),
             offset: [
                 offset("cover offset rows", "fs_rows", COVER_ROWS),
                 offset("cover offset columns", "fs_columns", COVER),
@@ -1013,9 +1021,10 @@ struct Resources {
     /// These pipelines start to compile when a pass first needs them. The
     /// pass draws nothing until they are ready.
     blends: Compiled<[wgpu::RenderPipeline; 2]>,
-    cached: Compiled<Cached>,
-    /// The cover passes of `Masks` that read the band edges from the cache.
-    cached_covers: Compiled<[wgpu::RenderPipeline; 4]>,
+    /// `blends` and the cover passes of `Masks` that calculate the band
+    /// edges from the texels.
+    exact_blends: Compiled<[wgpu::RenderPipeline; 2]>,
+    exact_covers: Compiled<[wgpu::RenderPipeline; 4]>,
     edge_cache: EdgeCache,
     /// The frame of the last callback.
     frame: Option<Arc<Frame>>,
@@ -1377,6 +1386,7 @@ impl Resources {
         let layouts = Layouts {
             device: device.clone(),
             shader: Arc::default(),
+            exact_shader: Arc::default(),
             format,
             globe: layout.clone(),
             tiles,
@@ -1399,7 +1409,7 @@ impl Resources {
         let queue = link.attach(device, views, &sets, &stamps, flat);
         sets.begin(flat);
         let (blend_layouts, mask_layouts) = (layouts.clone(), layouts.clone());
-        let (cached_layouts, cover_layouts) = (layouts.clone(), layouts.clone());
+        let (exact_blend, exact_cover) = (layouts.clone(), layouts.clone());
         let vtile_layouts = layouts.clone();
         let extent_layouts = layouts.clone();
         let empty = |label, layers, dimension| {
@@ -1429,11 +1439,14 @@ impl Resources {
             drawn_frame: Weak::new(),
             stamps,
             _queue: StopOnDrop(queue),
-            blends: Compiled::lazy(move || blend_layouts.blends()),
-            cached: Compiled::lazy(move || cached_layouts.cached()),
-            cached_covers: Compiled::lazy(move || {
-                let shader = cover_layouts.shader_of(&edge_cache::field_wgsl());
-                cover_layouts.covers(&shader, &cover_layouts.with_cache)
+            blends: Compiled::lazy(move || {
+                blend_layouts.blends(blend_layouts.shader(), &blend_layouts.with_cache)
+            }),
+            exact_blends: Compiled::lazy(move || {
+                exact_blend.blends(exact_blend.exact_shader(), &exact_blend.with_tiles)
+            }),
+            exact_covers: Compiled::lazy(move || {
+                exact_cover.covers(exact_cover.exact_shader(), &exact_cover.with_tiles)
             }),
             edge_cache,
             frame: None,
@@ -1547,6 +1560,9 @@ impl Resources {
                 self.images.insert(*key, image);
             }
         }
+        let pyramids = self.pyramids.iter().map(|(key, p)| (Some(*key), p.view()));
+        let none = self.no_levels.iter().map(|p| (None, p.view()));
+        self.edge_cache.set_levels(device, pyramids.chain(none));
         if changed {
             self.version += 1;
             self.damage(Damage::All);
@@ -2007,6 +2023,46 @@ impl Resources {
         queue.write_buffer(&slot.buffer, 0, bytemuck::bytes_of(&draw.uniforms));
     }
 
+    /// What the pass `draw` reads its band edges from, if it can.
+    fn layer_edges(&self, draw: &Draw, flat: bool, edges: edge_cache::Edges) -> LayerEdges {
+        let levels = self.layer_groups(draw).map(|(_, levels)| levels);
+        let plain = |ready| {
+            let source = (draw.source).filter(|map| !matches!(map.kind, MapKind::Detail { .. }));
+            LayerEdges {
+                group: self.edge_cache.plain(source),
+                exact: false,
+                stamp: 0,
+                ready,
+            }
+        };
+        match edges {
+            edge_cache::Edges::Cached {
+                group,
+                stamp,
+                complete,
+            } => LayerEdges {
+                group: Some(group),
+                exact: false,
+                stamp,
+                ready: complete,
+            },
+            edge_cache::Edges::Later => plain(false),
+            edge_cache::Edges::Exact if draw.uniforms.edge_info[0] < 1.0 => plain(true),
+            edge_cache::Edges::Exact => {
+                let exact = &self.sets.exact[usize::from(flat)];
+                match exact.get() {
+                    Some(_) => LayerEdges {
+                        group: levels,
+                        exact: true,
+                        stamp: 0,
+                        ready: true,
+                    },
+                    None => plain(exact.done()),
+                }
+            }
+        }
+    }
+
     /// The groups of the heightmap that a layer pass reads: its tiles and
     /// its smooth levels. `None`: the GPU does not have them.
     fn layer_groups(&self, draw: &Draw) -> Option<(wgpu::BindGroup, wgpu::BindGroup)> {
@@ -2025,9 +2081,8 @@ impl Resources {
     /// Encodes the passes of the lines of the stops of a layer pass, for a
     /// render target of `size` pixels. Returns the radius of their search,
     /// or `None` when the pass draws no lines or their pipelines are not
-    /// ready. `cached` is the cache of the band edges with its stamp.
-    /// `lines`: the passes find the lines, and not only the heights and the
-    /// cut heights.
+    /// ready. `lines`: the passes find the lines, and not only the heights
+    /// and the cut heights.
     #[allow(clippy::too_many_arguments)]
     fn encode_edges(
         &mut self,
@@ -2037,14 +2092,14 @@ impl Resources {
         target: TargetId,
         size: [u32; 2],
         view: &View,
-        cached: Option<&(wgpu::BindGroup, u64)>,
+        source: &LayerEdges,
         lines: bool,
     ) -> Option<u32> {
         let Pass::Layer(layer) = draw.pass else {
             return None;
         };
         let radius = edges::radius(edges::max_half(&draw.uniforms.lines)).filter(|_| draw.lines)?;
-        let (tiles, levels) = self.layer_groups(draw)?;
+        let (tiles, _) = self.layer_groups(draw)?;
         let uniforms = self.slots.get(&(target, draw.pass))?.bind_group.clone();
         let flat = !matches!(view, View::Globe);
         let mesh = match view {
@@ -2057,14 +2112,14 @@ impl Resources {
             View::Flat(None) => return None,
         };
         let pipelines = self.sets.edges[usize::from(flat)].get()?;
-        let heights = match cached {
-            Some(_) => &self.cached.get()?.heights[usize::from(flat)],
-            None => &pipelines.heights,
+        let heights = match source.exact {
+            true => &self.sets.exact[usize::from(flat)].get()?.heights,
+            false => &pipelines.heights,
         };
         let groups = edges::Groups {
             uniforms: &uniforms,
             tiles: &tiles,
-            levels: cached.map_or(&levels, |(group, _)| group),
+            levels: source.group.as_ref()?,
             pipelines,
             heights,
         };
@@ -2085,8 +2140,8 @@ impl Resources {
             draw.source,
             self.version,
         );
-        let stamp = cached.map(|(_, stamp)| *stamp);
-        (key, size, area.map(f32::to_bits), radius, lines, stamp).hash(&mut hasher);
+        let source = (source.exact, source.ready, source.stamp);
+        (key, size, area.map(f32::to_bits), radius, lines, source).hash(&mut hasher);
         let extent = edges::Extent {
             size,
             area,
@@ -2101,9 +2156,8 @@ impl Resources {
 
     /// Draws one pass on the globe, or on the mesh of the flat view, into the
     /// target `target`. `screen` is the size of the render target in pixels.
-    /// `cached` is the group of the cache of the band edges, for a pass that
-    /// reads it. Returns false when the pass draws nothing because the GPU does not
-    /// have its pipeline or its data yet.
+    /// `edges` is for a layer pass. Returns false when the pass draws nothing
+    /// because the GPU does not have its pipeline or its data yet.
     fn draw(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -2111,7 +2165,7 @@ impl Resources {
         target: TargetId,
         view: &View,
         screen: [u32; 2],
-        cached: Option<&wgpu::BindGroup>,
+        edges: Option<&LayerEdges>,
     ) -> bool {
         let flat = !matches!(view, View::Globe);
         let Some(slot) = self.slots.get(&(target, draw.pass)) else {
@@ -2132,33 +2186,30 @@ impl Resources {
         if flat && kind == Some(RIM) {
             return true;
         }
-        let blends = || self.blends.get().map(|[globe, flat]| (globe, flat));
-        let pipeline = match kind {
+        let mut pipeline = match kind {
             Some(RIM) => &core.plain[RIM],
             Some(kind) => &core.plain[kind + if flat { FLAT } else { 0 }],
-            None if blend && matches!(draw.pass, Pass::Layer(_)) => {
-                let Some((globe, flat_blend)) = blends() else {
-                    return false;
-                };
-                if flat { flat_blend } else { globe }
-            }
             None => layer,
         };
-        let mut pipeline = pipeline;
-        if let Pass::Layer(layer) = draw.pass {
-            let Some((tiles, levels)) = self.layer_groups(draw) else {
+        if let Pass::Layer(key) = draw.pass {
+            let source = edges.and_then(|e| Some((e.exact, e.group.as_ref()?)));
+            let (Some((tiles, _)), Some((exact, group))) = (self.layer_groups(draw), source) else {
                 return false;
             };
             pass.set_bind_group(1, &tiles, &[]);
-            pass.set_bind_group(2, cached.unwrap_or(&levels), &[]);
-            pass.set_bind_group(3, self.edges.group((target, layer)), &[]);
-            if cached.is_some() {
-                let Some(cached) = self.cached.get() else {
-                    return false;
-                };
-                let pipelines = if blend { &cached.blend } else { &cached.draw };
-                pipeline = &pipelines[usize::from(flat)];
-            }
+            pass.set_bind_group(2, group, &[]);
+            pass.set_bind_group(3, self.edges.group((target, key)), &[]);
+            let view = usize::from(flat);
+            let found = match (blend, exact) {
+                (false, false) => Some(layer),
+                (false, true) => self.sets.exact[view].get().map(|exact| &exact.layer),
+                (true, false) => self.blends.get().map(|blends| &blends[view]),
+                (true, true) => self.exact_blends.get().map(|blends| &blends[view]),
+            };
+            let Some(found) = found else {
+                return false;
+            };
+            pipeline = found;
         }
         if let Pass::Image(_) = draw.pass {
             let Some(image) = draw.image.and_then(|key| self.images.get(&key)) else {
@@ -2205,6 +2256,18 @@ impl Resources {
         }
         true
     }
+}
+
+/// What a layer pass reads its band edges from.
+struct LayerEdges {
+    /// The group 2 of the pass. `None`: the GPU does not have it.
+    group: Option<wgpu::BindGroup>,
+    /// The pass calculates the edges from the texels.
+    exact: bool,
+    /// It changes when a missing tile of the cache arrives.
+    stamp: u64,
+    /// `false`: the edges of some places are missing until a later frame.
+    ready: bool,
 }
 
 /// The width of the texture of the frames of an extent, in texels.
@@ -2743,6 +2806,17 @@ impl Resources {
         {
             self.sets.edges[usize::from(flat)].wait();
         }
+        let bands = |draw: &&Draw| draw.uniforms.edge_info[0] >= 1.0;
+        if group.draws.iter().chain(&group.cover).any(|d| bands(&d)) {
+            self.sets.exact[usize::from(flat)].wait();
+        }
+        let blend = |draw: &&Draw| draw.uniforms.turn[2] >= 1.0;
+        if group.draws.iter().any(|d| blend(&d) && bands(&d)) {
+            self.exact_blends.wait();
+        }
+        if group.cover.iter().any(|d| bands(&d)) {
+            self.exact_covers.wait();
+        }
         let layer = self.sets.layers[usize::from(flat)].wait();
         self.sets.core.wait().is_some() && layer.is_some()
     }
@@ -2969,7 +3043,13 @@ impl Resources {
         };
         // A layer with no edges does not start the compile.
         let edges = draw.uniforms.edge_info[0] >= 1.0;
-        let pipelines = if edges { self.cached.get() } else { None };
+        let pipelines = if edges { self.sets.cache.get() } else { None };
+        // Until the cache has the tiles, a view reads the texels only if the
+        // large shader for them is ready.
+        let exact = self.sets.exact[usize::from(mesh.is_some())].done();
+        if edges && !exact && !self.sets.cache.done() {
+            return edge_cache::Edges::Later;
+        }
         let look = edge_look(draw, map);
         let source = edge_cache::Source {
             tiles: &tiles,
@@ -2980,7 +3060,7 @@ impl Resources {
         self.edge_cache.prepare(
             device,
             queue,
-            pipelines.map(|cached| &cached.build),
+            pipelines,
             layer,
             map,
             &look,
@@ -2988,18 +3068,22 @@ impl Resources {
             &source,
             &self._poller.busy,
             wait,
+            exact,
         )
     }
 
-    /// The cache of the band edges for the cover of a raster mask, if the
-    /// layer pass of the raster read it before in this frame. The cover then
-    /// has the coast of the colors.
-    fn cover_edges(&self, cover: &Draw, mesh: Option<&FlatMesh>) -> Option<(wgpu::BindGroup, u64)> {
-        let (Pass::Layer(layer), Some(map)) = (cover.pass, cover.source) else {
-            return None;
+    /// What the cover of a raster mask reads its band edges from. If the
+    /// layer pass of the raster read the cache before in this frame, the
+    /// cover reads it too, so that it has the coast of the colors.
+    fn cover_edges(&self, cover: &Draw, mesh: Option<&FlatMesh>, live: bool) -> LayerEdges {
+        let shared = match (cover.pass, cover.source) {
+            (Pass::Layer(layer), Some(map)) if live => {
+                (self.edge_cache).shared(layer, map, &edge_look(cover, map), mesh)
+            }
+            _ => None,
         };
-        let shared = (self.edge_cache).shared(layer, map, &edge_look(cover, map), mesh)?;
-        self.cached_covers.get().map(|_| shared)
+        let edges = shared.unwrap_or(edge_cache::Edges::Exact);
+        self.layer_edges(cover, mesh.is_some(), edges)
     }
 
     /// Draws the passes of a group into its target.
@@ -3060,23 +3144,20 @@ impl Resources {
             && self.sets.edges[usize::from(group.mesh.is_some())]
                 .get()
                 .is_none();
-        let edges: Vec<edge_cache::Edges> = (draws.iter())
-            .map(|draw| match kept {
-                true => self.cache_edges(device, queue, draw, group.mesh.as_deref()),
-                false => edge_cache::Edges::Exact,
+        let edges: Vec<LayerEdges> = (draws.iter())
+            .map(|draw| {
+                let edges = match kept {
+                    true => self.cache_edges(device, queue, draw, group.mesh.as_deref()),
+                    false => edge_cache::Edges::Exact,
+                };
+                self.layer_edges(draw, group.mesh.is_some(), edges)
             })
             .collect();
         let target = &self.targets[&group.target];
-        // A picture with a missing tile does not stay.
-        let complete = !(edges.iter()).any(|edges| {
-            matches!(
-                edges,
-                edge_cache::Edges::Cached {
-                    complete: false,
-                    ..
-                }
-            )
-        });
+        // A picture with missing edges does not stay.
+        let layer = |draw: &Draw| matches!(draw.pass, Pass::Layer(_));
+        let complete = (draws.iter().zip(&edges)).all(|(draw, edges)| edges.ready || !layer(draw));
+        self.edge_cache.pending |= !complete;
         let key = kept.then(|| kept_key(group, &draws, &edges, size, self.format, no_lines));
         let redraw = match key {
             Some(key) => self.redraw(target.kept, key, &draws, group.mesh.as_deref(), size),
@@ -3158,10 +3239,6 @@ impl Resources {
             "globe"
         };
         for (mut draw, edges) in draws.into_iter().zip(edges) {
-            let cached = match edges {
-                edge_cache::Edges::Exact => None,
-                edge_cache::Edges::Cached { group, stamp, .. } => Some((group, stamp)),
-            };
             let blend = draw.uniforms.turn[2] >= 1.0;
             let below = || backdrop.clone().filter(|_| blend);
             // A write to the queue lands before the passes of the frame, so
@@ -3175,7 +3252,7 @@ impl Resources {
                 group.target,
                 size,
                 &view,
-                cached.as_ref(),
+                &edges,
                 true,
             );
             if let Some(radius) = radius {
@@ -3218,8 +3295,7 @@ impl Resources {
                 ..Default::default()
             });
             scissor(&mut pass);
-            let cached = cached.as_ref().map(|(group, _)| group);
-            let drew = self.draw(&mut pass, &draw, group.target, &view, size, cached);
+            let drew = self.draw(&mut pass, &draw, group.target, &view, size, Some(&edges));
             if !drew {
                 GROUP_MISSES.fetch_add(1, Ordering::Relaxed);
             }
@@ -3254,16 +3330,13 @@ impl Resources {
                 .cover_offset
                 .clamp(-MAX_COVER_OFFSET, MAX_COVER_OFFSET);
             // A map frame has the exact edges.
-            let edges = match group.cache {
-                true => self.cover_edges(cover, group.mesh.as_deref()),
-                false => None,
-            };
+            let edges = self.cover_edges(cover, group.mesh.as_deref(), group.cache);
             self.render_cover(
                 device,
                 queue,
                 encoder,
                 cover,
-                edges.as_ref(),
+                &edges,
                 offset,
                 group.target,
                 size,
@@ -3494,7 +3567,7 @@ impl Resources {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         cover: &Draw,
-        cached: Option<&(wgpu::BindGroup, u64)>,
+        edges: &LayerEdges,
         offset: f32,
         target: TargetId,
         size: [u32; 2],
@@ -3506,7 +3579,7 @@ impl Resources {
         // The layer pass of a layer with lines draws its band edges from the
         // cut heights.
         if let Some(radius) =
-            self.encode_edges(device, encoder, &draw, target, size, view, cached, false)
+            self.encode_edges(device, encoder, &draw, target, size, view, edges, false)
         {
             draw.uniforms.edges = [1.0, radius as f32, 0.0, 0.0];
             self.write(device, queue, &draw, target, None);
@@ -3542,7 +3615,7 @@ impl Resources {
             device,
             encoder,
             &draw,
-            cached,
+            edges,
             target,
             size,
             view,
@@ -3588,7 +3661,7 @@ impl Resources {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         draw: &Draw,
-        cached: Option<&(wgpu::BindGroup, u64)>,
+        edges: &LayerEdges,
         target: TargetId,
         size: [u32; 2],
         view: &View,
@@ -3617,14 +3690,16 @@ impl Resources {
         let Some(masks) = self.masks.get() else {
             return;
         };
-        let Some((tiles, levels)) = self.layer_groups(draw) else {
+        let (Some((tiles, _)), Some(levels)) = (self.layer_groups(draw), &edges.group) else {
             return;
         };
-        let covers = match cached {
-            Some(_) => self.cached_covers.get().unwrap_or(&masks.cover),
-            None => &masks.cover,
+        let covers = match edges.exact {
+            true => self.exact_covers.get(),
+            false => Some(&masks.cover),
         };
-        let levels = cached.map_or(&levels, |(group, _)| group);
+        let Some(covers) = covers else {
+            return;
+        };
         let Some(slot) = self.slots.get(&(target, draw.pass)) else {
             return;
         };
@@ -3754,14 +3829,14 @@ impl Resources {
 fn kept_key(
     group: &Group,
     draws: &[Draw],
-    edges: &[edge_cache::Edges],
+    edges: &[LayerEdges],
     size: [u32; 2],
     format: wgpu::TextureFormat,
     no_lines: bool,
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for edges in edges {
-        matches!(edges, edge_cache::Edges::Exact).hash(&mut hasher);
+        edges.exact.hash(&mut hasher);
     }
     for draw in draws {
         let flags = (draw.pass, draw.source, draw.image, draw.rivers, draw.lines);
@@ -4315,7 +4390,13 @@ impl Link {
         sets.is_none_or(|sets| {
             sets.begin(true);
             sets.edges[1].begin();
-            sets.core.done() && sets.layers[1].done() && sets.edges[1].done()
+            sets.exact[1].begin();
+            let ready = [
+                sets.core.done(),
+                sets.layers[1].done(),
+                sets.edges[1].done(),
+            ];
+            ready.iter().all(|done| *done) && sets.exact[1].done()
         })
     }
 
@@ -4338,7 +4419,14 @@ impl Link {
         let [shown, other] = [usize::from(flat), usize::from(!flat)];
         // A compile of OpenGL holds the context, and the frames wait for it.
         let only_requests = device.adapter_info().backend == wgpu::Backend::Gl;
-        let later = [EDGE_SETS[shown], LAYER_SETS[other], EDGE_SETS[other]];
+        let later = [
+            CACHE_SET,
+            EDGE_SETS[shown],
+            LAYER_SETS[other],
+            EXACT_SETS[shown],
+            EDGE_SETS[other],
+            EXACT_SETS[other],
+        ];
         let later = if only_requests { &[][..] } else { &later[..] };
         let first = [CORE_SET, LAYER_SETS[shown]];
         let queue = Arc::new(Queue::new(&first, later, only_requests));
@@ -5300,9 +5388,17 @@ impl egui_wgpu::CallbackTrait for GlobeCallback {
                 // so the passes of the lines and the layer pass all read the
                 // second write, with the radius.
                 res.write(device, queue, &draw, CANVAS, None);
-                if let Some(radius) =
-                    res.encode_edges(device, egui_encoder, &draw, CANVAS, size, &view, None, true)
-                {
+                let edges = res.layer_edges(&draw, flat, edge_cache::Edges::Exact);
+                if let Some(radius) = res.encode_edges(
+                    device,
+                    egui_encoder,
+                    &draw,
+                    CANVAS,
+                    size,
+                    &view,
+                    &edges,
+                    true,
+                ) {
                     draw.uniforms.edges = [1.0, radius as f32, 0.0, 0.0];
                     res.write(device, queue, &draw, CANVAS, None);
                 }
@@ -5341,7 +5437,15 @@ impl egui_wgpu::CallbackTrait for GlobeCallback {
             }
             Job::Draw(draw) => {
                 let view = res.view_of(self.frame.flat.as_deref());
-                res.draw(render_pass, draw, CANVAS, &view, info.screen_size_px, None);
+                let edges = res.layer_edges(draw, self.flat(), edge_cache::Edges::Exact);
+                res.draw(
+                    render_pass,
+                    draw,
+                    CANVAS,
+                    &view,
+                    info.screen_size_px,
+                    Some(&edges),
+                );
             }
             Job::Group(group) if group.capture.is_none() => {
                 res.composite(render_pass, group.target, info.screen_size_px)
