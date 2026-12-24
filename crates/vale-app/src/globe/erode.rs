@@ -7,25 +7,26 @@ use std::sync::{Arc, mpsc};
 use std::f64::consts::FRAC_PI_2;
 
 use vale_terrain::{
-    ChannelShape, CoarseHeights, ErodeBrush, ErodeGrid, ErodeStep, Erosion, FlowMap, HotspotLine,
-    HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow, Rain, RangeLine, RangeSpec,
-    Stamp, TrenchLine, WINDOW_CELLS, Window, WindowHeights, erode_hotspot, erode_islands,
-    erode_margin, erode_range, erode_trench,
+    ChannelShape, CoarseHeights, ErodeBrush, ErodeGrid, ErodeStep, Erosion, FineErosion, FlowMap,
+    Heightmap, HotspotLine, HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow, Rain,
+    RangeLine, RangeSpec, Stamp, TrenchLine, WINDOW_CELLS, Window, WindowHeights, erode_hotspot,
+    erode_islands, erode_margin, erode_range, erode_trench,
 };
 
 use super::math::V3;
 
-/// The radius of the brush is this number of cells of its window or more, if
-/// the texels of the heightmap are small enough. With fewer cells, the
+/// The radius of a range brush is this number of cells of its window or more,
+/// if the texels of the heightmap are small enough. With fewer cells, the
 /// valleys of the erosion are too wide for the brush.
 const BRUSH_RADIUS_CELLS: f64 = 32.0;
 
-/// The same for the uplift mode. Its mountains need finer valleys.
-const UPLIFT_RADIUS_CELLS: f64 = 64.0;
+/// The same for the erode mode and the uplift mode, which need finer valleys.
+const STROKE_RADIUS_CELLS: f64 = 64.0;
 
-/// The number of cells along one side of the window of an uplift stroke, so
-/// that the brush keeps its distance from the sides with the finer cells.
-const UPLIFT_WINDOW_CELLS: usize = 2 * WINDOW_CELLS;
+/// The number of cells along one side of the window of an erode or an uplift
+/// stroke, so that the brush keeps its distance from the sides with the finer
+/// cells.
+const STROKE_WINDOW_CELLS: usize = 2 * WINDOW_CELLS;
 
 /// A window moves when the brush of its stroke is nearer to its side than
 /// this number of brush radii.
@@ -39,15 +40,15 @@ pub fn brush_window(center: V3, radius: f64, face_size: usize) -> Window {
     sized_window(center, radius, face_size, BRUSH_RADIUS_CELLS, WINDOW_CELLS)
 }
 
-/// The window of the cells of an uplift stroke around `center`. It is as
+/// The window of the cells of an erode or an uplift stroke around `center`. It is as
 /// `brush_window`, with finer cells and more of them.
-pub fn uplift_window(center: V3, radius: f64, face_size: usize) -> Window {
+pub fn stroke_window(center: V3, radius: f64, face_size: usize) -> Window {
     sized_window(
         center,
         radius,
         face_size,
-        UPLIFT_RADIUS_CELLS,
-        UPLIFT_WINDOW_CELLS,
+        STROKE_RADIUS_CELLS,
+        STROKE_WINDOW_CELLS,
     )
 }
 
@@ -114,7 +115,7 @@ pub fn erode_window(
     radius: f64,
     face_size: usize,
 ) -> Option<Window> {
-    let window = brush_window(center, radius, face_size);
+    let window = stroke_window(center, radius, face_size);
     let global = face_size / CoarseHeights::size_for(face_size);
     let cell = view.map_or(global, |view| view.cell);
     (window.cell < cell).then_some(window)
@@ -164,6 +165,61 @@ struct Work {
     /// The flow of the ground of the view at the start of the stroke.
     /// `Some`: its water comes into the window of the stroke.
     outer: Option<OuterFlow>,
+    /// `Some`: a fine pass follows the stroke.
+    fine: Option<Fine>,
+}
+
+/// The ground and the steps of an erode stroke, for its fine pass.
+struct Fine {
+    /// The ground from before the stroke, with the steps before `sum`.
+    map: Heightmap,
+    /// The sum of the last steps. They have the same cells.
+    sum: Option<ErodeStep>,
+    steps: FineErosion,
+    /// The global map from before the stroke, for the water that comes into
+    /// the windows of the fine pass if the stroke has no `outer`.
+    global: Option<CoarseHeights>,
+    /// The width of a cell of the stroke, in texels.
+    cell: usize,
+}
+
+impl Fine {
+    fn new(map: Heightmap, ground: &Ground) -> Fine {
+        let global = match ground {
+            Ground::Global { heights, .. } => Some(heights),
+            Ground::Window { global, .. } => Some(global),
+            _ => None,
+        };
+        Fine {
+            map,
+            sum: None,
+            steps: FineErosion::default(),
+            global: global.cloned(),
+            cell: 1,
+        }
+    }
+
+    /// Adds a step of the stroke.
+    fn push(&mut self, brushes: &[ErodeBrush], rate: f64, step: &ErodeStep) {
+        let face_size = self.map.face_size();
+        self.steps.push(brushes, rate);
+        self.cell = match step.grid() {
+            ErodeGrid::Global { size } => face_size / size,
+            ErodeGrid::Window(window) => window.cell,
+        };
+        if step.is_empty() || self.sum.as_mut().is_some_and(|sum| sum.merge(step)) {
+            return;
+        }
+        self.settle();
+        self.sum = Some(step.clone());
+    }
+
+    /// Puts the steps of `sum` into the ground.
+    fn settle(&mut self) {
+        if let Some(sum) = self.sum.take() {
+            self.map.erode(&sum);
+        }
+    }
 }
 
 impl Ground {
@@ -186,6 +242,7 @@ impl Ground {
                 return Work {
                     erosion: Cells::Islands(IslandErosion::new(windows, parts)),
                     outer,
+                    fine: None,
                 };
             }
             (Ground::Global { heights, face_size }, _) => Erosion::global(heights, *face_size),
@@ -201,6 +258,16 @@ impl Ground {
         Work {
             erosion: Cells::One(Box::new(erosion)),
             outer,
+            fine: None,
+        }
+    }
+
+    /// Starts a stroke. With `map`, the ground from before the stroke, a fine
+    /// pass can follow it.
+    fn begin_with(&self, map: Option<Heightmap>) -> Work {
+        Work {
+            fine: map.map(|map| Fine::new(map, self)),
+            ..self.begin()
         }
     }
 
@@ -221,18 +288,29 @@ impl Ground {
             (Ground::Follow(heights), Some(erosion)) => {
                 work.erosion = Cells::One(Box::new(erosion.moved(heights, work.outer.as_ref())));
             }
-            _ => *work = self.begin(),
+            _ => {
+                let fine = work.fine.take();
+                *work = Work {
+                    fine,
+                    ..self.begin()
+                };
+            }
         }
     }
 }
 
 /// One request, with the number of its stroke.
 enum Job {
-    Begin(u64, Ground),
+    /// The heightmap from before the stroke is there if a fine pass follows.
+    Begin(u64, Ground, Option<Box<Heightmap>>),
     /// The stroke goes on with this ground.
     Move(u64, Ground),
+    /// The stroke goes on with the cells of this window, on its own ground.
+    Follow(u64, Window),
     /// The brushes, the rate, the lift, and the settings of one step.
     Step(u64, Vec<ErodeBrush>, f64, Lift, StepSettings),
+    /// The fine pass of the stroke.
+    Fine(u64, StepSettings),
 }
 
 /// The settings of one step that do not change in a stroke.
@@ -276,7 +354,13 @@ pub enum Lift {
     Trench(Arc<TrenchLine>),
 }
 
-struct Done(u64, ErodeStep);
+/// A result of the worker, with the number of its stroke.
+enum Done {
+    /// A step. More results of the request follow if the flag is false.
+    Step(u64, Arc<ErodeStep>, bool),
+    /// The end of a request with no more steps.
+    End(u64),
+}
 
 pub struct Eroder {
     /// A request computes its result on the thread that asks, so the result
@@ -359,7 +443,71 @@ fn step(
         Lift::Margin(plans) => erode_margin(erosion, &plans, rate),
         Lift::Hotspot(line) => erode_hotspot(erosion, &line, rate),
         Lift::Trench(line) => erode_trench(erosion, &line, rate),
-        _ => erosion.step(brushes, rate),
+        _ => erosion.brush_step(brushes, rate),
+    }
+}
+
+impl Work {
+    /// One step of the stroke.
+    fn step(
+        &mut self,
+        brushes: &[ErodeBrush],
+        rate: f64,
+        lift: Lift,
+        settings: StepSettings,
+    ) -> ErodeStep {
+        let step = step(&mut self.erosion, brushes, rate, lift, settings);
+        if let Some(fine) = &mut self.fine {
+            fine.push(brushes, rate, &step);
+        }
+        step
+    }
+
+    /// Moves the cells of a stroke with a fine pass to `window`. The cells have
+    /// the ground that the stroke left.
+    fn follow(&mut self, window: Window) {
+        let Some(fine) = &mut self.fine else {
+            return;
+        };
+        let _span = tracing::info_span!("erode.follow").entered();
+        fine.settle();
+        let heights = WindowHeights::new(&fine.map, window);
+        Ground::Follow(heights).move_work(self);
+    }
+
+    /// Runs the fine pass of the stroke, and gives `send` the step of each of
+    /// its windows. It stops if `send` returns false.
+    fn refine(&mut self, settings: StepSettings, mut send: impl FnMut(ErodeStep) -> bool) {
+        let Some(mut fine) = self.fine.take() else {
+            return;
+        };
+        let face_size = fine.map.face_size();
+        let parts = fine.steps.parts(fine.cell, face_size);
+        if parts.is_empty() {
+            return;
+        }
+        fine.settle();
+        let global = fine.global.as_ref();
+        let global = global.map(|global| OuterFlow::global(global, face_size));
+        let outer = self.outer.as_ref().or(global.as_ref());
+        for part in &parts {
+            let _span = tracing::info_span!("erode.fine", cells = part.window().cells).entered();
+            let heights = WindowHeights::new(&fine.map, part.window());
+            let mut erosion = match outer {
+                Some(outer) => Erosion::window_in(&heights, outer),
+                None => Erosion::window_alone(&heights),
+            };
+            erosion.set_limits(settings.limits);
+            erosion.set_rain(settings.rain);
+            erosion.set_channel(settings.channel);
+            erosion.set_branching(settings.branching.0, settings.branching.1);
+            erosion.set_deposition(settings.deposition);
+            let step = erosion.fine(part);
+            fine.map.erode(&step);
+            if !send(step) {
+                return;
+            }
+        }
     }
 }
 
@@ -369,21 +517,36 @@ fn work(jobs: mpsc::Receiver<Job>, done: mpsc::Sender<Done>) {
     let mut work: Option<(u64, Work)> = None;
     for job in jobs {
         match job {
-            Job::Begin(stroke, ground) => {
+            Job::Begin(stroke, ground, map) => {
                 let _span = tracing::info_span!("erode.begin").entered();
-                work = Some((stroke, ground.begin()));
+                work = Some((stroke, ground.begin_with(map.map(|map| *map))));
             }
             Job::Move(stroke, ground) => {
                 if let Some((_, work)) = work.as_mut().filter(|(id, _)| *id == stroke) {
                     ground.move_work(work);
                 }
             }
+            Job::Follow(stroke, window) => {
+                if let Some((_, work)) = work.as_mut().filter(|(id, _)| *id == stroke) {
+                    work.follow(window);
+                }
+            }
             Job::Step(stroke, brushes, rate, lift, settings) => {
                 let Some((_, work)) = work.as_mut().filter(|(id, _)| *id == stroke) else {
                     continue;
                 };
-                let step = step(&mut work.erosion, &brushes, rate, lift, settings);
-                if done.send(Done(stroke, step)).is_err() {
+                let step = work.step(&brushes, rate, lift, settings);
+                if done.send(Done::Step(stroke, Arc::new(step), true)).is_err() {
+                    return;
+                }
+            }
+            Job::Fine(stroke, settings) => {
+                if let Some((_, work)) = work.as_mut().filter(|(id, _)| *id == stroke) {
+                    work.refine(settings, |step| {
+                        done.send(Done::Step(stroke, Arc::new(step), false)).is_ok()
+                    });
+                }
+                if done.send(Done::End(stroke)).is_err() {
                     return;
                 }
             }
@@ -459,11 +622,21 @@ impl Eroder {
     /// Starts a stroke on this ground. A step of the stroke before it does
     /// not arrive.
     pub fn begin(&mut self, ground: Ground) {
+        self.begin_with(ground, None);
+    }
+
+    /// The same as `begin`, for a stroke that ends with `request_fine`. `map`
+    /// is the heightmap from before the stroke.
+    pub fn begin_fine(&mut self, ground: Ground, map: Heightmap) {
+        self.begin_with(ground, Some(map));
+    }
+
+    fn begin_with(&mut self, ground: Ground, map: Option<Heightmap>) {
         self.cancel();
         if self.sync {
-            self.work = Some(ground.begin());
+            self.work = Some(ground.begin_with(map));
         } else {
-            self.send(Job::Begin(self.stroke, ground));
+            self.send(Job::Begin(self.stroke, ground, map.map(Box::new)));
         }
     }
 
@@ -479,34 +652,75 @@ impl Eroder {
         }
     }
 
+    /// Moves the cells of a stroke of `begin_fine` to `window`. The worker reads
+    /// the ground, so the caller does not wait.
+    pub fn follow(&mut self, window: Window) {
+        match &mut self.work {
+            Some(work) => work.follow(window),
+            None => self.send(Job::Follow(self.stroke, window)),
+        }
+    }
+
     /// Asks for one step of the stroke. The step starts from the heights
     /// that the step before it left, after `lift`. The lift and the step do
     /// not move a cell across a limit. The step has the rain of the last
     /// `set_rain` and the channels of the last `set_channel`.
     pub fn request(&mut self, brushes: Vec<ErodeBrush>, rate: f64, lift: Lift, limits: Limits) {
         self.waiting += 1;
-        let settings = StepSettings {
-            limits,
-            rain: self.rain,
-            channel: self.channel,
-            branching: self.branching,
-            deposition: self.deposition,
-        };
+        let settings = self.settings(limits);
         match &mut self.work {
             Some(work) => {
-                let step = step(&mut work.erosion, &brushes, rate, lift, settings);
-                let _ = self.done.send(Done(self.stroke, step));
+                let step = work.step(&brushes, rate, lift, settings);
+                let _ = self
+                    .done
+                    .send(Done::Step(self.stroke, Arc::new(step), true));
             }
             None => self.send(Job::Step(self.stroke, brushes, rate, lift, settings)),
         }
     }
 
+    /// Asks for the fine pass of a stroke of `begin_fine`, after its last
+    /// step. The pass cuts the small valleys under the brushes of the stroke.
+    /// It gives a step for each of its windows, or no step if the cells of the
+    /// stroke are small.
+    pub fn request_fine(&mut self, limits: Limits) {
+        self.waiting += 1;
+        let (stroke, settings) = (self.stroke, self.settings(limits));
+        match &mut self.work {
+            Some(work) => {
+                let done = &self.done;
+                work.refine(settings, |step| {
+                    done.send(Done::Step(stroke, Arc::new(step), false)).is_ok()
+                });
+                let _ = done.send(Done::End(stroke));
+            }
+            None => self.send(Job::Fine(stroke, settings)),
+        }
+    }
+
+    fn settings(&self, limits: Limits) -> StepSettings {
+        StepSettings {
+            limits,
+            rain: self.rain,
+            channel: self.channel,
+            branching: self.branching,
+            deposition: self.deposition,
+        }
+    }
+
     /// The oldest step of the stroke that arrived after the last poll.
     pub fn poll(&mut self) -> Option<Arc<ErodeStep>> {
-        while let Ok(Done(stroke, step)) = self.results.try_recv() {
-            if stroke == self.stroke && self.waiting > 0 {
-                self.waiting -= 1;
-                return Some(Arc::new(step));
+        while let Ok(done) = self.results.try_recv() {
+            let (Done::Step(stroke, ..) | Done::End(stroke)) = done;
+            if stroke != self.stroke || self.waiting == 0 {
+                continue;
+            }
+            match done {
+                Done::Step(_, step, last) => {
+                    self.waiting -= usize::from(last);
+                    return Some(step);
+                }
+                Done::End(_) => self.waiting -= 1,
             }
         }
         None
@@ -557,16 +771,20 @@ mod tests {
     }
 
     /// A hill on face 0 of a heightmap in the sea.
-    fn hill() -> Heightmap {
-        let mut map = Heightmap::new(N, Elevation::default().level(-100.0));
-        for y in 0..N {
-            for x in 0..N {
-                let from_edge = x.min(y).min(N - 1 - x).min(N - 1 - y) as f64;
-                let meters = from_edge * 6400.0 / N as f64 - 400.0;
+    fn hill_of(n: usize) -> Heightmap {
+        let mut map = Heightmap::new(n, Elevation::default().level(-100.0));
+        for y in 0..n {
+            for x in 0..n {
+                let from_edge = x.min(y).min(n - 1 - x).min(n - 1 - y) as f64;
+                let meters = from_edge * 6400.0 / n as f64 - 400.0;
                 map.set(0, x, y, Elevation::default().level(meters));
             }
         }
         map
+    }
+
+    fn hill() -> Heightmap {
+        hill_of(N)
     }
 
     fn global(map: &Heightmap) -> Ground {
@@ -662,11 +880,11 @@ mod tests {
         let texel = FRAC_PI_2 / 8192.0;
         for (radius, cell) in [(10.0, 1), (127.0, 1), (129.0, 2), (255.0, 2), (600.0, 8)] {
             let radius = radius * texel;
-            let window = uplift_window(center, radius, 8192);
-            assert_eq!((window.cell, window.cells), (cell, UPLIFT_WINDOW_CELLS));
+            let window = stroke_window(center, radius, 8192);
+            assert_eq!((window.cell, window.cells), (cell, STROKE_WINDOW_CELLS));
             // The whole brush is in the window until the window moves.
             assert!(!near_side(&window, center, radius));
-            let room = UPLIFT_WINDOW_CELLS as f64 / 4.0 * cell as f64 * texel;
+            let room = STROKE_WINDOW_CELLS as f64 / 4.0 * cell as f64 * texel;
             assert!(room >= radius);
         }
     }
@@ -749,22 +967,73 @@ mod tests {
         // The view, the radius of the brush in texels, and the cell of the
         // window of the brush.
         let cases = [
-            (None, 100.0, Some(2)),
-            (None, 511.0, Some(8)),
-            (None, 513.0, None),
-            (None, 600.0, None),
+            (None, 100.0, Some(1)),
+            (None, 1023.0, Some(8)),
+            (None, 1025.0, None),
+            (None, 1200.0, None),
             (Some(near), 31.0, Some(1)),
-            (Some(near), 127.0, Some(2)),
-            (Some(near), 129.0, None),
+            (Some(near), 255.0, Some(2)),
+            (Some(near), 257.0, None),
             (Some(near), 600.0, None),
         ];
         for (view, radius, cell) in cases {
             let window = erode_window(view, center, radius * texel, n);
             assert_eq!(window.map(|window| window.cell), cell, "{radius}");
             if let Some(window) = window {
-                assert_eq!(window, brush_window(center, radius * texel, n));
+                assert_eq!(window, stroke_window(center, radius * texel, n));
             }
         }
+    }
+
+    #[test]
+    fn the_fine_pass_follows_the_steps_of_the_stroke() {
+        let n = 2048;
+        let mut map = Heightmap::new(n, Elevation::default().level(-100.0));
+        for y in 0..n {
+            for x in 0..n {
+                let meters = 200.0 + x as f64 + 60.0 * (y as f64 / 40.0).sin();
+                map.set(0, x, y, Elevation::default().level(meters));
+            }
+        }
+        let center = lonlat_to_dir(0.0, 0.0);
+        let run = |radius_texels: f64, sync: bool| {
+            let radius = radius_texels * FRAC_PI_2 / n as f64;
+            let window = erode_window(None, center, radius, n).unwrap();
+            let mut eroder = Eroder::new(sync);
+            let ground = Ground::Nested {
+                heights: WindowHeights::new(&map, window),
+                view: None,
+                global: CoarseHeights::new(&map),
+            };
+            eroder.begin_fine(ground, map.snapshot());
+            let brush = ErodeBrush {
+                center,
+                radius,
+                hardness: 0.5,
+                flow: 1.0,
+            };
+            eroder.request(vec![brush], 4.0, Lift::None, Limits::default());
+            assert_eq!(wait(&mut eroder).grid(), ErodeGrid::Window(window));
+            eroder.request_fine(Limits::default());
+            let mut steps = Vec::new();
+            while eroder.pending() {
+                steps.extend(eroder.poll());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            (window.cell, steps)
+        };
+        let (cell, now) = run(200.0, true);
+        let (_, later) = run(200.0, false);
+        assert_eq!((cell, now.len(), later.len()), (2, 1, 1));
+        let ErodeGrid::Window(fine) = now[0].grid() else {
+            panic!("the fine pass has no window");
+        };
+        assert_eq!(fine.cell, 1);
+        assert!(!now[0].is_empty());
+        assert_eq!(now[0].drops(), later[0].drops());
+        // The cells of a small brush are texels, so it has no fine pass.
+        let (cell, steps) = run(60.0, true);
+        assert_eq!((cell, steps.len()), (1, 0));
     }
 
     /// The sum of the drops of a step.
@@ -774,12 +1043,14 @@ mod tests {
 
     #[test]
     fn a_stroke_on_the_window_of_the_brush_keeps_its_heights_and_the_water_of_the_view() {
-        let map = hill();
+        // The window of the brush covers a quarter of a face.
+        const N: usize = 2048;
+        let map = hill_of(N);
         let radius = 0.02;
-        let window = |lon: f64| brush_window(lonlat_to_dir(lon, 0.0), radius, N);
+        let window = |lon: f64| stroke_window(lonlat_to_dir(lon, 0.0), radius, N);
         let heights = |lon: f64| WindowHeights::new(&map, window(lon));
-        // The window of a near view has cells of 2 texels.
-        let near = Window::centered(lonlat_to_dir(30.0, 0.0), N, 2, WINDOW_CELLS);
+        // The window of a near view has cells of 4 texels.
+        let near = Window::centered(lonlat_to_dir(30.0, 0.0), N, 4, WINDOW_CELLS);
         let nested = |lon: f64, view: Option<Window>| Ground::Nested {
             heights: heights(lon),
             view: view.map(|view| WindowHeights::new(&map, view)),
@@ -832,6 +1103,7 @@ mod tests {
 
     /// Run with `--release --ignored --nocapture` for the time of the start
     /// of a stroke on the window of a brush, and the time of one step.
+    /// `RADIUS` sets the radius of the brush, in texels.
     #[test]
     #[ignore]
     fn manual_step_time_on_the_window_of_a_brush() {
@@ -846,10 +1118,11 @@ mod tests {
             }
         }
         let center = lonlat_to_dir(20.0, 0.0);
-        let radius = 20.0 * FRAC_PI_2 / n as f64;
-        let view = Window::centered(center, n, 4, WINDOW_CELLS);
+        let texels: f64 = std::env::var("RADIUS").map_or(20.0, |r| r.parse().unwrap());
+        let radius = texels * FRAC_PI_2 / n as f64;
+        let view = Window::centered(center, n, 16, WINDOW_CELLS);
         let window = erode_window(Some(view), center, radius, n).unwrap();
-        assert_eq!((window.cell, window.cells), (1, WINDOW_CELLS));
+        assert_eq!(window.cells, STROKE_WINDOW_CELLS);
         let ground = Ground::Nested {
             heights: WindowHeights::new(&map, window),
             view: Some(WindowHeights::new(&map, view)),
@@ -881,14 +1154,14 @@ mod tests {
         let start = std::time::Instant::now();
         let mut work = ground.begin();
         eprintln!("the start of the stroke {:?}", start.elapsed());
-        for _ in 0..4 {
+        for _ in 0..6 {
             let start = std::time::Instant::now();
-            let step = erosion.step(&brushes, 1.0);
+            let step = erosion.brush_step(&brushes, 1.0);
             let lowered = step.drops().iter().filter(|&&drop| drop > 0).count();
             eprintln!("lowered cells {lowered}, step {:?}", start.elapsed());
             assert!(lowered > 0);
         }
-        let moved = brush_window(lonlat_to_dir(20.5, 0.0), radius, n);
+        let moved = stroke_window(lonlat_to_dir(20.5, 0.0), radius, n);
         let heights = WindowHeights::new(&map, moved);
         let start = std::time::Instant::now();
         Ground::Follow(heights).move_work(&mut work);

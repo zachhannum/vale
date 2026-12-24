@@ -66,6 +66,10 @@ The flow continues below the coast, so a river mouth becomes an inlet and a slop
 
 Each Erode step routes the water one time, as Routing below gives. The implicit stream-power step uses the receiver of each cell, with a slope exponent of 1. With Deposition above 0, the step has 8 smaller steps. Each one erodes and then deposits sediment over the transport capacity, as Basin does. A slope cell keeps half of its deposit and gives half to its receiver, and no deposit goes above the higher neighbor of its cell. Thus the deposit makes no knobs one cell wide. Sediment that leaves the brush is lost.
 
+While you paint, most steps route the water only near the brush, with the rivers that come in from the last routing of the whole window. The worker routes the whole window again when the brush is 3 radii from its place at that routing, or when the window moves. A step that stands for a long time goes to the GPU in parts, at most one in each frame, so that the ground does not jump.
+
+When the pen goes up, a fine pass cuts the small valleys: 2 steps on cells that are smaller than those of the stroke. The brush radius has at least 256 of these cells, if the texels are small enough. The strength at each place is half of the strength that the stroke gave it, up to a limit. A long stroke has several windows. A brush whose cells are already texels has no fine pass. The card at the bottom shows "Eroding" during the pass.
+
 #### Routing
 
 Erode and Basin use one routing of the water, in two modes. In Erode, each cell sends all its water to one lower neighbor. The score of a neighbor is its drop times a fixed scatter of the cell and the neighbor. The scatter makes the small gullies of a smooth slope, and it lets the streams of an even slope join. In Basin, a cell with little water is a hillslope cell, and it sends its water to all its lower neighbors (Freeman 1991), with weights from the slope and the contour lengths of Quinn et al. (1991). A cell with the water of a channel sends all its water to one neighbor. The neighbor comes from the facet of the steepest descent (Tarboton 1997), with a seeded draw between the two cells of the facet. Thus each channel cell has one receiver, and the river lines, the fill levels of Deposit, and the inflow of a window use that tree.
@@ -88,7 +92,7 @@ Weather limits the slope angle. Where the slope between two texels is steeper th
 
 Uplift raises the land and erodes it in the same stroke. Each stamp raises the ground as Raise does, and a worker erodes the new ground with Erode steps. Then a Weather stamp limits the slopes. The erosion grows with the relief, so more strokes on the same range add less and less height.
 
-The rate of the uplift changes from place to place, from a seeded noise with features of 0.7 brush radii. The places that rise faster become massifs, and the low places between them become passes and basins. The noise follows the place and the seed of the world. The worker has at least 64 cells in the brush radius, if the texels are small enough. Erode has 32.
+The rate of the uplift changes from place to place, from a seeded noise with features of 0.7 brush radii. The places that rise faster become massifs, and the low places between them become passes and basins. The noise follows the place and the seed of the world. The worker has at least 64 cells in the brush radius, if the texels are small enough. Erode has the same number.
 
 - Uplift takes the place of Strength and sets the rate of the uplift.
 - Erosion sets the rate of the erosion. At 0 percent, the result is that of Raise. Below 50 percent, the change of the uplift rate fades out.

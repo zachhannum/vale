@@ -1828,17 +1828,7 @@ impl GpuHeightmap {
         };
         // The cells of a window that change, as a rectangle.
         let window_cells = window.and_then(|window| {
-            let cells = window.cells;
-            let lowered =
-                |i: usize| step.drops()[i] > 0 || step.rises().get(i).is_some_and(|&r| r > 0);
-            let rows = |y: &usize| (0..cells).any(|x| lowered(y * cells + x));
-            let columns = |x: &usize| (0..cells).any(|y| lowered(y * cells + x));
-            let cells = TexelRect {
-                x0: (0..cells).find(columns)?,
-                y0: (0..cells).find(rows)?,
-                x1: (0..cells).rfind(columns)? + 1,
-                y1: (0..cells).rfind(rows)? + 1,
-            };
+            let cells = step.changed_cells(window.cells)?;
             self.upload_drops(queue, &self.window_drops, 0, cells, |x, y| {
                 step.cell_change(window.face, x, y)
             });
