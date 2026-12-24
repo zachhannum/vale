@@ -21,13 +21,14 @@ pub fn timed_setup() -> eframe::egui_wgpu::WgpuSetup {
 pub type Times = std::collections::BTreeMap<&'static str, Vec<f64>>;
 
 /// Adds the times in a trace file. A frame that draws the layer gives the GPU
-/// time of the layer pass, of the passes of the band lines, and of all passes.
+/// time of the layer pass, of the passes of the band lines, of the build of the band
+/// edge cache, and of all passes.
 /// Each frame gives the CPU time that draws the UI and the CPU time that
 /// prepares the passes.
 pub fn add_trace_times(path: &std::path::Path, times: &mut Times) {
     let text = std::fs::read_to_string(path).unwrap();
     let events: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let mut frames = std::collections::BTreeMap::<String, [f64; 3]>::new();
+    let mut frames = std::collections::BTreeMap::<String, [f64; 4]>::new();
     let mut begins = Times::new();
     for event in events.as_array().unwrap() {
         let span = match event["name"].as_str() {
@@ -55,22 +56,38 @@ pub fn add_trace_times(path: &std::path::Path, times: &mut Times) {
             frame[0] += ms;
         } else if pass.starts_with("edge ") {
             frame[1] += ms;
+        } else if pass.starts_with("band edge cache") {
+            frame[3] += ms;
         }
         frame[2] += ms;
     }
-    for [layer, lines, all] in frames.into_values().filter(|f| f[0] > 0.0) {
+    for [layer, lines, all, cache] in frames.into_values().filter(|f| f[0] > 0.0) {
         times.entry("GPU layer pass").or_default().push(layer);
         times.entry("GPU line passes").or_default().push(lines);
+        times.entry("GPU edge cache").or_default().push(cache);
         times.entry("GPU all").or_default().push(all);
     }
 }
 
 /// The median and the 95th percentile of the times of each kind.
 pub fn summary(times: Times) -> String {
+    percentiles(times, &[0.5, 0.95])
+}
+
+/// The median, the 95th percentile, and the longest of the times of each kind.
+#[allow(dead_code)]
+pub fn worst(times: Times) -> String {
+    percentiles(times, &[0.5, 0.95, 1.0])
+}
+
+fn percentiles(times: Times, parts: &[f64]) -> String {
     let kinds = times.into_iter().map(|(kind, mut t)| {
         t.sort_by(f64::total_cmp);
-        let at = |p: f64| t[((t.len() - 1) as f64 * p) as usize];
-        format!("{kind} {:.2}/{:.2}", at(0.5), at(0.95))
+        let at = |p: &f64| format!("{:.2}", t[((t.len() - 1) as f64 * p) as usize]);
+        format!(
+            "{kind} {}",
+            parts.iter().map(at).collect::<Vec<_>>().join("/")
+        )
     });
     kinds.collect::<Vec<_>>().join(", ")
 }
