@@ -594,8 +594,9 @@ impl<'a> Mesh<'a> {
     }
 
     /// Adds the segments of one cell to the lines of a limit, and returns
-    /// them. `values` has the edge value of each corner. `middle` is true if the middle of the
-    /// cell is above the limit, and `None` finds it from the corners.
+    /// them. `values` has the edge value of each corner. `middle` is true if
+    /// the middle of the cell is above the limit, and `None` finds it from the
+    /// corners.
     fn march(
         &self,
         lines: &mut Lines,
