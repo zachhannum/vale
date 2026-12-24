@@ -890,6 +890,27 @@ impl EdgeCache {
         out
     }
 
+    /// The group 2 and the stamp of a pass that `prepare` ran for in this
+    /// frame, for another pass with the same stops and the same view. `None`
+    /// if that pass read the texels.
+    pub fn shared(
+        &self,
+        layer: LayerKey,
+        map: MapKey,
+        look: &Look<'_>,
+        mesh: Option<&FlatMesh>,
+    ) -> Option<(wgpu::BindGroup, u64)> {
+        let entry = self.entries.get(&(layer, map))?;
+        let u = look.uniforms;
+        let same = entry.seen == self.frame
+            && !entry.exact
+            && entry.count == u.edge_info[0] as u32
+            && entry.stops == u.edge_stops
+            && entry.view.as_ref()?.0 == look.hash(mesh);
+        let (store, _, group) = entry.group.as_ref()?;
+        (same && !self.options.off && *store == self.stores).then(|| (group.clone(), entry.stamp))
+    }
+
     /// Returns also true if the pool was full.
     #[expect(clippy::too_many_arguments)]
     fn frame_tiles(
