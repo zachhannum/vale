@@ -66,6 +66,8 @@ The flow continues below the coast, so a river mouth becomes an inlet and a slop
 
 Each Erode step routes the water one time, as Routing below gives. The implicit stream-power step uses the receiver of each cell, with a slope exponent of 1. With Deposition above 0, the step has 8 smaller steps. Each one erodes and then deposits sediment over the transport capacity, as Basin does. A slope cell keeps half of its deposit and gives half to its receiver, and no deposit goes above the higher neighbor of its cell. Thus the deposit makes no knobs one cell wide. Sediment that leaves the brush is lost.
 
+While you paint, most steps route the water only near the brush, with the rivers that come in from the last routing of the whole window. The worker routes the whole window again when the brush is 3 radii from its place at that routing, or when the window moves. A step that stands for a long time goes to the GPU in parts, at most one in each frame, so that the ground does not jump.
+
 When the pen goes up, a fine pass cuts the small valleys: 2 steps on cells that are smaller than those of the stroke. The brush radius has at least 256 of these cells, if the texels are small enough. The strength at each place is half of the strength that the stroke gave it, up to a limit. A long stroke has several windows. A brush whose cells are already texels has no fine pass. The card at the bottom shows "Eroding" during the pass.
 
 #### Routing

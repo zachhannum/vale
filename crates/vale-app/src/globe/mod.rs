@@ -364,10 +364,51 @@ struct Eroding {
     begun: bool,
     /// The stroke asked for its fine pass.
     refined: bool,
+    /// The time that the step at the worker stands for, in seconds.
+    seconds: f64,
+    /// The step that goes to the GPU in parts.
+    playing: Option<Playing>,
     /// The window of the brush. `None`: the stroke works on the cells of the
     /// view.
     window: Option<Window>,
 }
+
+/// An erode step that goes to the GPU over several frames, so that the ground
+/// does not jump.
+struct Playing {
+    step: Arc<ErodeStep>,
+    /// The time of the first part.
+    start: Instant,
+    /// The number of parts that went, and of all parts.
+    sent: usize,
+    count: usize,
+}
+
+impl Playing {
+    /// The parts that are due at `now`, as one step. With `all`, the parts
+    /// that did not go yet.
+    fn take(&mut self, now: Instant, all: bool) -> Option<Arc<ErodeStep>> {
+        let seconds = now.saturating_duration_since(self.start).as_secs_f64();
+        let due = 1 + (seconds / ERODE_PART_SECONDS).round() as usize;
+        let end = if all { self.count } else { due.min(self.count) };
+        let parts = self.sent..end;
+        if parts.is_empty() {
+            return None;
+        }
+        self.sent = end;
+        if parts == (0..self.count) {
+            return Some(self.step.clone());
+        }
+        Some(Arc::new(self.step.part(parts, self.count)))
+    }
+}
+
+/// The time of one part of an erode step that goes to the GPU in parts, in
+/// seconds.
+const ERODE_PART_SECONDS: f64 = 1.0 / 60.0;
+
+/// The largest number of parts of an erode step.
+const ERODE_PARTS: usize = 12;
 
 impl Eroding {
     /// Adds the place of one pen sample. A sample near the place before it

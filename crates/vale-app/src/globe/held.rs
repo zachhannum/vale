@@ -9,8 +9,9 @@ use vale_terrain::{ErodeBrush, Mode, RidgeLine, Stamp, TrenchLine, WindowHeights
 use super::draw::union;
 use super::erode::{Ground, Lift, erode_window, near_side, stroke_window};
 use super::{
-    Basining, BrushLine, ERODE_RATE, ERODE_SECONDS, ERODE_SYNC_SECONDS, Finish, Globe, HOLD_SETTLE,
-    Held, HeldSpec, Ridging, Tool, UPLIFT_ERODE_RATE, UPLIFT_WEATHER_EVERY, restore,
+    Basining, BrushLine, ERODE_PART_SECONDS, ERODE_PARTS, ERODE_RATE, ERODE_SECONDS,
+    ERODE_SYNC_SECONDS, Finish, Globe, HOLD_SETTLE, Held, HeldSpec, Playing, Ridging, Tool,
+    UPLIFT_ERODE_RATE, UPLIFT_WEATHER_EVERY, restore,
 };
 
 impl Globe {
@@ -29,14 +30,41 @@ impl Globe {
         let Some(erode) = &mut active.erode else {
             return;
         };
+        let stroke = active.id;
         if let Some(step) = self.eroder.poll().filter(|step| !step.is_empty()) {
             for (touched, rect) in active.touched.iter_mut().zip(step.rects()) {
                 if let Some(rect) = rect {
                     *touched = Some(union(*touched, rect));
                 }
             }
-            let stroke = active.id;
-            self.link.push(tag, Op::Erode { stroke, step });
+            // The rest of the step before goes in this frame, and the new
+            // step starts in the next one. Thus a frame has one step.
+            let rest = erode.playing.take();
+            let rest = rest.and_then(|mut playing| playing.take(now, true));
+            let parts = (erode.seconds / ERODE_PART_SECONDS).round() as usize;
+            let whole = erode.refined || self.rivers.sync();
+            erode.playing = Some(Playing {
+                step,
+                start: now,
+                sent: 0,
+                count: if whole {
+                    1
+                } else {
+                    parts.clamp(1, ERODE_PARTS)
+                },
+            });
+            if let Some(step) = rest {
+                self.link.push(tag, Op::Erode { stroke, step });
+                return;
+            }
+        }
+        if let Some(playing) = &mut erode.playing {
+            if let Some(step) = playing.take(now, false) {
+                self.link.push(tag, Op::Erode { stroke, step });
+            }
+            if playing.sent == playing.count {
+                erode.playing = None;
+            }
         }
         if self.eroder.pending() {
             return;
@@ -60,6 +88,7 @@ impl Globe {
             _ => ERODE_SYNC_SECONDS,
         };
         erode.stepped = Some(now);
+        erode.seconds = seconds;
         let (first, last) = (brushes[0], brushes[brushes.len() - 1]);
         let face_size = self.map.face_size();
         let (begun, window) = (erode.begun, erode.window);
@@ -73,8 +102,7 @@ impl Globe {
         {
             let moved = stroke_window(last.center, last.radius, face_size);
             if moved != window {
-                let heights = WindowHeights::new(&self.map, moved);
-                self.eroder.move_to(Ground::Follow(heights));
+                self.eroder.follow(moved);
                 next = Some(moved);
             }
         }

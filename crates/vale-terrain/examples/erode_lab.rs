@@ -380,7 +380,11 @@ fn paint(map: &mut Heightmap, mode: StrokeMode, radius_texels: f64, v: &Variant,
             StrokeMode::Erode => {
                 let rate = STRENGTH_M * ERODE_RATE * ERODE_SECONDS;
                 fine.push(&brushes, rate);
-                e.step(&brushes, rate)
+                if std::env::var("WHOLE").is_ok() {
+                    e.step(&brushes, rate)
+                } else {
+                    e.brush_step(&brushes, rate)
+                }
             }
             StrokeMode::Range => unreachable!(),
         };

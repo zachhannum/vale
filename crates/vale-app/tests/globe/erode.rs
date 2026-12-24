@@ -938,3 +938,62 @@ fn manual_screenshots_of_erode() {
     h.run_steps(3);
     save(&canvas_image(&mut h), "erode-slope");
 }
+
+/// Prints how often the ground changes under an erode brush that holds still
+/// and under one that moves, with frames of 60 Hz.
+#[test]
+#[ignore]
+fn manual_times_of_erode_changes() {
+    let _gpu = one_gpu_test();
+    const N: usize = 8192;
+    let mut h = island_harness(N, 0.7, 2.0);
+    h.state_mut().globe.tool = Tool::Brush;
+    choose_mode(&mut h, Mode::Erode);
+    h.state_mut().globe.brush.size_points = 40.0;
+    h.state_mut().globe.set_rivers_sync(false);
+    h.run_steps(2);
+    let c = h.state().globe.rect.center();
+    for (name, reach) in [("still", 0.0), ("moving", 150.0)] {
+        button(&mut h, egui::PointerButton::Primary, c, true);
+        h.run_steps(30);
+        let (start, mut last) = (std::time::Instant::now(), std::time::Instant::now());
+        assert!(h.state().globe.erode_window().is_some());
+        let (mut count, mut longest, mut slowest) = (0, 0.0f64, 0.0f64);
+        let mut times = Vec::new();
+        while start.elapsed().as_secs_f64() < 4.0 {
+            let frame = std::time::Instant::now();
+            let along = reach * (2.0 * start.elapsed().as_secs_f32()).sin();
+            h.event(egui::Event::PointerMoved(c + egui::vec2(along, 1.0)));
+            h.state().globe.start_recording();
+            h.step();
+            let ops = h.state().globe.take_recording();
+            if ops
+                .iter()
+                .any(|op| matches!(op, vale_globe::gpu::Op::Erode { .. }))
+            {
+                longest = longest.max(last.elapsed().as_secs_f64());
+                last = std::time::Instant::now();
+                count += 1;
+            }
+            let time = frame.elapsed().as_secs_f64();
+            slowest = slowest.max(time);
+            times.push(time);
+            std::thread::sleep(std::time::Duration::from_secs_f64(
+                (1.0 / 60.0 - time).max(0.0),
+            ));
+        }
+        times.sort_by(f64::total_cmp);
+        let late = times[times.len() * 95 / 100];
+        eprintln!(
+            "{name}: 95 percent of the frames under {:.0} ms, {:.0} changes in a second, longest wait {:.0} ms, slowest frame {:.0} ms",
+            1000.0 * late,
+            f64::from(count) / 4.0,
+            1000.0 * longest,
+            1000.0 * slowest
+        );
+        button(&mut h, egui::PointerButton::Primary, c, false);
+        while h.state().globe.busy() {
+            h.step();
+        }
+    }
+}

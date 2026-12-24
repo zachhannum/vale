@@ -305,6 +305,8 @@ enum Job {
     Begin(u64, Ground, Option<Box<Heightmap>>),
     /// The stroke goes on with this ground.
     Move(u64, Ground),
+    /// The stroke goes on with the cells of this window, on its own ground.
+    Follow(u64, Window),
     /// The brushes, the rate, the lift, and the settings of one step.
     Step(u64, Vec<ErodeBrush>, f64, Lift, StepSettings),
     /// The fine pass of the stroke.
@@ -441,7 +443,7 @@ fn step(
         Lift::Margin(plans) => erode_margin(erosion, &plans, rate),
         Lift::Hotspot(line) => erode_hotspot(erosion, &line, rate),
         Lift::Trench(line) => erode_trench(erosion, &line, rate),
-        _ => erosion.step(brushes, rate),
+        _ => erosion.brush_step(brushes, rate),
     }
 }
 
@@ -459,6 +461,18 @@ impl Work {
             fine.push(brushes, rate, &step);
         }
         step
+    }
+
+    /// Moves the cells of a stroke with a fine pass to `window`. The cells have
+    /// the ground that the stroke left.
+    fn follow(&mut self, window: Window) {
+        let Some(fine) = &mut self.fine else {
+            return;
+        };
+        let _span = tracing::info_span!("erode.follow").entered();
+        fine.settle();
+        let heights = WindowHeights::new(&fine.map, window);
+        Ground::Follow(heights).move_work(self);
     }
 
     /// Runs the fine pass of the stroke, and gives `send` the step of each of
@@ -510,6 +524,11 @@ fn work(jobs: mpsc::Receiver<Job>, done: mpsc::Sender<Done>) {
             Job::Move(stroke, ground) => {
                 if let Some((_, work)) = work.as_mut().filter(|(id, _)| *id == stroke) {
                     ground.move_work(work);
+                }
+            }
+            Job::Follow(stroke, window) => {
+                if let Some((_, work)) = work.as_mut().filter(|(id, _)| *id == stroke) {
+                    work.follow(window);
                 }
             }
             Job::Step(stroke, brushes, rate, lift, settings) => {
@@ -630,6 +649,15 @@ impl Eroder {
         match &mut self.work {
             Some(work) => ground.move_work(work),
             None => self.send(Job::Move(self.stroke, ground)),
+        }
+    }
+
+    /// Moves the cells of a stroke of `begin_fine` to `window`. The worker reads
+    /// the ground, so the caller does not wait.
+    pub fn follow(&mut self, window: Window) {
+        match &mut self.work {
+            Some(work) => work.follow(window),
+            None => self.send(Job::Follow(self.stroke, window)),
         }
     }
 
@@ -1075,6 +1103,7 @@ mod tests {
 
     /// Run with `--release --ignored --nocapture` for the time of the start
     /// of a stroke on the window of a brush, and the time of one step.
+    /// `RADIUS` sets the radius of the brush, in texels.
     #[test]
     #[ignore]
     fn manual_step_time_on_the_window_of_a_brush() {
@@ -1089,10 +1118,11 @@ mod tests {
             }
         }
         let center = lonlat_to_dir(20.0, 0.0);
-        let radius = 20.0 * FRAC_PI_2 / n as f64;
-        let view = Window::centered(center, n, 4, WINDOW_CELLS);
+        let texels: f64 = std::env::var("RADIUS").map_or(20.0, |r| r.parse().unwrap());
+        let radius = texels * FRAC_PI_2 / n as f64;
+        let view = Window::centered(center, n, 16, WINDOW_CELLS);
         let window = erode_window(Some(view), center, radius, n).unwrap();
-        assert_eq!((window.cell, window.cells), (1, STROKE_WINDOW_CELLS));
+        assert_eq!(window.cells, STROKE_WINDOW_CELLS);
         let ground = Ground::Nested {
             heights: WindowHeights::new(&map, window),
             view: Some(WindowHeights::new(&map, view)),
@@ -1124,9 +1154,9 @@ mod tests {
         let start = std::time::Instant::now();
         let mut work = ground.begin();
         eprintln!("the start of the stroke {:?}", start.elapsed());
-        for _ in 0..4 {
+        for _ in 0..6 {
             let start = std::time::Instant::now();
-            let step = erosion.step(&brushes, 1.0);
+            let step = erosion.brush_step(&brushes, 1.0);
             let lowered = step.drops().iter().filter(|&&drop| drop > 0).count();
             eprintln!("lowered cells {lowered}, step {:?}", start.elapsed());
             assert!(lowered > 0);

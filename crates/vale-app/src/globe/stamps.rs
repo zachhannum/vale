@@ -86,7 +86,10 @@ impl Globe {
         }
         // The readback follows the last step in the queue.
         if let Some(erode) = &active.erode
-            && (!erode.brushes.is_empty() || erode.begun != erode.refined || self.eroder.pending())
+            && (!erode.brushes.is_empty()
+                || erode.begun != erode.refined
+                || erode.playing.is_some()
+                || self.eroder.pending())
         {
             return;
         }
