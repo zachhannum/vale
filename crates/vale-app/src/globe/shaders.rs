@@ -16,8 +16,8 @@ const FAILURE_SHOW: Duration = Duration::from_secs(4);
 /// What a card on the globe tells about the shaders.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CompileCard {
-    /// The shaders of the view compile, with the share that is done.
-    Globe(f32),
+    /// The shaders of the view compile.
+    Globe,
     GlobeFailed,
     /// The user tried to paint, and the shaders of the brush compile.
     Brush,
@@ -71,8 +71,8 @@ impl Globe {
         }
         match self.link.view_state() {
             CompileState::Failed => return (Some(CompileCard::GlobeFailed), None),
-            CompileState::Compiling { share, since } => {
-                return after_wait(since, CompileCard::Globe(share));
+            CompileState::Compiling { since } => {
+                return after_wait(since, CompileCard::Globe);
             }
             CompileState::Ready | CompileState::Off => {}
         }
@@ -80,7 +80,7 @@ impl Globe {
             return (None, None);
         };
         match self.link.brush_state(attempt.mode) {
-            CompileState::Compiling { since, .. } => {
+            CompileState::Compiling { since } => {
                 return after_wait(since, CompileCard::Brush);
             }
             CompileState::Failed => {
@@ -143,7 +143,7 @@ mod tests {
     use crate::globe::Tool;
 
     fn compiling(since: Instant) -> Option<CompileState> {
-        Some(CompileState::Compiling { share: 0.5, since })
+        Some(CompileState::Compiling { since })
     }
 
     fn globe() -> Globe {
@@ -193,7 +193,7 @@ mod tests {
         assert_eq!(card, None);
         assert!(rest.unwrap() <= COMPILE_SHOW);
         globe.compile_show = Duration::ZERO;
-        assert_eq!(globe.compile_card(), (Some(CompileCard::Globe(0.5)), None));
+        assert_eq!(globe.compile_card(), (Some(CompileCard::Globe), None));
     }
 
     #[test]

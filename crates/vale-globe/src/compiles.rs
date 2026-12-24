@@ -6,17 +6,15 @@ use std::time::Instant;
 use vale_terrain::Mode;
 
 use crate::brushes::Queue;
-use crate::compile::{self, Progress, counted};
+use crate::compile;
 
 /// The state of a group of shaders that the app waits for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CompileState {
     /// There is no renderer.
     Off,
-    /// `share` is the part of the pipelines that are finished, from 0 to 1.
     /// `since` is the start of the wait.
     Compiling {
-        share: f32,
         since: Instant,
     },
     Ready,
@@ -27,7 +25,6 @@ pub enum CompileState {
 /// The compile of one set of pipelines of a view.
 #[derive(Default)]
 struct SetState {
-    progress: Arc<Progress>,
     /// `Some(false)`: the compile failed.
     end: Option<bool>,
 }
@@ -62,11 +59,6 @@ impl Shown {
         [ViewSet::Core, ViewSet::Layer(self.flat)].map(|set| &self.sets[set.index()])
     }
 
-    /// The count of the finished pipelines that the view needs.
-    fn done(&self) -> usize {
-        self.needed().iter().map(|set| set.progress.done()).sum()
-    }
-
     fn ended(&self) -> bool {
         self.needed().iter().all(|set| set.end.is_some())
     }
@@ -74,25 +66,22 @@ impl Shown {
 
 /// The compiles of the globe view and of the flat view.
 pub(crate) struct Views {
-    /// The count of the pipelines that one view needs.
-    total: usize,
     shown: Mutex<Shown>,
 }
 
 impl Views {
-    pub fn new(total: usize, flat: bool) -> Arc<Views> {
+    pub fn new(flat: bool) -> Arc<Views> {
         let shown = Shown {
             flat,
             since: Instant::now(),
             sets: Default::default(),
         };
         Arc::new(Views {
-            total,
             shown: Mutex::new(shown),
         })
     }
 
-    /// Runs the compile `f` of a set, and keeps its progress and its end.
+    /// Runs the compile `f` of a set, and keeps its end.
     pub fn compile<T>(&self, set: ViewSet, f: impl FnOnce() -> T) -> T {
         struct End<'a>(&'a Views, ViewSet);
         impl Drop for End<'_> {
@@ -102,11 +91,7 @@ impl Views {
             }
         }
         let _end = End(self, set);
-        let progress = {
-            let shown = self.shown.lock().expect("no panic holds the lock");
-            shown.sets[set.index()].progress.clone()
-        };
-        counted(&progress, f)
+        f()
     }
 
     /// Tells that a frame shows the flat view or the globe. A new view that
@@ -136,10 +121,7 @@ impl Views {
         if shown.ended() {
             return CompileState::Ready;
         }
-        CompileState::Compiling {
-            share: shown.done() as f32 / self.total as f32,
-            since: shown.since,
-        }
+        CompileState::Compiling { since: shown.since }
     }
 }
 
@@ -209,15 +191,6 @@ impl Compiles {
         }
     }
 
-    #[cfg(test)]
-    pub fn finished(&self) -> usize {
-        self.with(|c| {
-            c.views
-                .as_ref()
-                .map_or(0, |v| v.shown.lock().unwrap().done())
-        })
-    }
-
     pub fn set_view_for_test(&self, state: Option<CompileState>) {
         self.with(|c| c.test_view = state);
     }
@@ -250,7 +223,7 @@ mod tests {
 
     #[test]
     fn a_view_is_ready_when_the_core_and_its_layer_pipeline_are() {
-        let views = Views::new(10, false);
+        let views = Views::new(false);
         views.compile(ViewSet::Layer(true), || {});
         views.compile(ViewSet::Core, || {});
         since(views.state());
@@ -262,7 +235,7 @@ mod tests {
 
     #[test]
     fn a_change_to_a_view_that_is_not_ready_starts_a_new_wait() {
-        let views = Views::new(10, false);
+        let views = Views::new(false);
         let first = since(views.state());
         views.show(false);
         assert_eq!(since(views.state()), first);
@@ -281,7 +254,7 @@ mod tests {
 
     #[test]
     fn a_failed_set_fails_only_the_views_that_need_it() {
-        let views = Views::new(10, true);
+        let views = Views::new(true);
         let fail = || views.compile(ViewSet::Layer(true), || panic!("bad shader"));
         assert!(catch_unwind(AssertUnwindSafe(fail)).is_err());
         assert_eq!(views.state(), CompileState::Failed);

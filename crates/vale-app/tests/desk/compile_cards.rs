@@ -8,7 +8,6 @@ use vale_app::globe::Tool;
 use vale_app::globe::gpu::CompileState;
 use vale_app::ui::panels::{BRUSH_FAILED, COMPILING_BRUSH, COMPILING_GLOBE, GLOBE_FAILED};
 use vale_app::ui::{Screen, Workspace};
-use vale_shell::pad::theme;
 use vale_terrain::Mode;
 
 use crate::{Desk, WINDOW, desk, state};
@@ -16,7 +15,6 @@ use crate::{Desk, WINDOW, desk, state};
 /// A compile that started `ms` milliseconds ago.
 fn compiling(ms: u64) -> Option<CompileState> {
     Some(CompileState::Compiling {
-        share: 0.6,
         since: Instant::now() - Duration::from_millis(ms),
     })
 }
@@ -35,15 +33,9 @@ fn card(h: &Desk, text: &str) -> Option<Rect> {
     h.query_by_label(text).map(|node| node.rect())
 }
 
-/// The fills of the bars of 6 points in the last frame.
-fn bars(h: &Desk) -> Vec<Rect> {
-    let accent = theme::accent();
-    let shapes = h.output().shapes.iter();
-    let bars = shapes.filter_map(|s| match &s.shape {
-        egui::Shape::Rect(r) if r.fill == accent && r.rect.height() == 6.0 => Some(r.rect),
-        _ => None,
-    });
-    bars.collect()
+fn spinners(h: &Desk) -> usize {
+    use egui::accesskit::Role;
+    h.query_all_by_role(Role::ProgressIndicator).count()
 }
 
 /// Chooses a brush that takes strokes.
@@ -71,9 +63,8 @@ fn try_to_paint(h: &mut Desk) {
 }
 
 #[test]
-fn the_globe_card_is_in_the_free_canvas_with_a_bar_and_then_with_an_error() {
+fn the_globe_card_is_in_the_free_canvas_with_a_spinner_and_then_with_an_error() {
     let mut h = desk();
-    let before = bars(&h).len();
     set_view(&h, compiling(0));
     h.run_steps(2);
     assert!(card(&h, COMPILING_GLOBE).is_none(), "too early");
@@ -83,14 +74,14 @@ fn the_globe_card_is_in_the_free_canvas_with_a_bar_and_then_with_an_error() {
     let free = h.state().desk.rects.unwrap().free;
     assert!(free.contains_rect(text));
     let c = h.state().globe.rect.center();
-    assert!((text.center().x - c.x).abs() < 1.0, "{text:?} {c:?}");
-    assert_eq!(bars(&h).len(), before + 1);
+    assert!((text.center().x - c.x).abs() < 20.0, "{text:?} {c:?}");
+    assert_eq!(spinners(&h), 1);
 
     set_view(&h, Some(CompileState::Failed));
     h.run_steps(2);
     assert!(card(&h, GLOBE_FAILED).is_some());
     assert!(card(&h, COMPILING_GLOBE).is_none());
-    assert_eq!(bars(&h).len(), before);
+    assert_eq!(spinners(&h), 0);
 
     h.state_mut().workspace = Workspace::Atlas;
     h.run_steps(3);

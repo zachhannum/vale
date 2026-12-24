@@ -83,7 +83,7 @@ Labeling runs after projection, so the engine never sees longitude and latitude.
 
 A GPU driver compiles each shader when the app makes its pipeline (the GPU program of one kind of draw). On a slow device, this takes many seconds, so no frame waits for it. Worker threads compile the pipelines in this order.
 
-1. The pipelines that the shown view needs. Until they are ready, a card with a progress bar is in the place of the globe.
+1. The pipelines that the shown view needs. Until they are ready, the card "Compiling globe shaders" is in the place of the globe.
 2. The lines of the color stops, and the other view. The two views are the globe and the flat view.
 3. The brush modes, with the common ones first. Each mode has its own pipeline, which holds no code of the other modes.
 

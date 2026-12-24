@@ -13,7 +13,6 @@ type Globe = Harness<'static, AppState>;
 /// A compile that started one second ago.
 fn compiling() -> Option<CompileState> {
     Some(CompileState::Compiling {
-        share: 0.6,
         since: Instant::now() - Duration::from_secs(1),
     })
 }

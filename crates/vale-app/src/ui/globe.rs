@@ -2059,7 +2059,7 @@ fn compile_state(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) -> bool 
         return false;
     };
     let (at, pivot) = match card {
-        CompileCard::Globe(_) | CompileCard::GlobeFailed => {
+        CompileCard::Globe | CompileCard::GlobeFailed => {
             (rect.center(), egui::Align2::CENTER_CENTER)
         }
         CompileCard::Brush | CompileCard::BrushFailed => (
@@ -2074,13 +2074,10 @@ fn compile_state(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) -> bool 
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if card == CompileCard::Brush {
+                    if compile_card::spins(card) {
                         ui.add(egui::Spinner::new());
                     }
                     ui.label(compile_card::text(card));
-                    if let CompileCard::Globe(share) = card {
-                        ui.add(egui::ProgressBar::new(share).desired_width(96.0));
-                    }
                 });
             });
         });

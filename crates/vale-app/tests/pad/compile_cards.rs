@@ -12,7 +12,6 @@ use crate::*;
 /// A compile that started `ms` milliseconds ago.
 fn compiling(ms: u64) -> Option<CompileState> {
     Some(CompileState::Compiling {
-        share: 0.6,
         since: Instant::now() - Duration::from_millis(ms),
     })
 }
@@ -44,16 +43,6 @@ fn brush_pad(size: (f32, f32)) -> Pad {
 
 fn card(h: &Pad, text: &str) -> Option<Rect> {
     h.query_by_label(text).map(|node| node.rect())
-}
-
-/// The bars of the progress in the last frame: the fills of its share.
-fn bars(h: &Pad) -> Vec<Rect> {
-    let accent = theme::accent();
-    let rects = painted_shapes(h).into_iter().filter_map(|s| match s {
-        egui::Shape::Rect(r) if r.fill == accent && r.rect.height() == 6.0 => Some(r.rect),
-        _ => None,
-    });
-    rects.collect()
 }
 
 fn spinners(h: &Pad) -> usize {
@@ -166,10 +155,9 @@ fn two_fingers_turn_and_zoom_the_globe_while_a_brush_compiles() {
 }
 
 #[test]
-fn the_globe_card_has_a_bar_and_shows_after_the_wait_in_the_middle_of_the_globe() {
+fn the_globe_card_has_a_spinner_and_shows_after_the_wait_in_the_middle_of_the_globe() {
     for size in BOARDS.into_iter().chain([(393.0, 852.0)]) {
         let mut h = brush_pad(size);
-        let bars_before = bars(&h).len();
         set_view(&h, compiling(0));
         h.run_steps(2);
         assert!(card(&h, COMPILING_GLOBE).is_none(), "{size:?}: too early");
@@ -178,13 +166,9 @@ fn the_globe_card_has_a_bar_and_shows_after_the_wait_in_the_middle_of_the_globe(
             h.state_mut().globe.world_view = view;
             h.run_steps(2);
             let text = card(&h, COMPILING_GLOBE).expect("the card");
-            let bar = bars(&h);
-            assert_eq!(bar.len(), bars_before + 1, "{size:?}");
-            let bar = bar[bar.len() - 1];
-            assert_eq!(bar.width().round(), 120.0, "0.6 of the bar");
-            assert!(bar.top() > text.bottom() && bar.top() < text.bottom() + 20.0);
+            assert_eq!(spinners(&h), 1, "{size:?}");
             let c = h.state().globe.rect.center();
-            assert!((text.center().x - c.x).abs() < 1.0, "{size:?} {text:?}");
+            assert!((text.center().x - c.x).abs() < 20.0, "{size:?} {text:?}");
             assert!((text.center().y - c.y).abs() < 20.0, "{size:?} {text:?}");
         }
         set_view(&h, Some(CompileState::Ready));
@@ -278,7 +262,6 @@ fn the_brush_card_shows_after_a_press_until_the_brush_is_ready_or_changes() {
 #[test]
 fn a_failed_compile_shows_an_error_with_no_progress() {
     let mut h = brush_pad(BOARDS[0]);
-    let bars_before = bars(&h).len();
     set_brush(&h, compiling(1000));
     try_to_paint(&mut h);
     assert!(card(&h, COMPILING_BRUSH).is_some());
@@ -293,7 +276,7 @@ fn a_failed_compile_shows_an_error_with_no_progress() {
     h.run_steps(2);
     assert!(card(&h, GLOBE_FAILED).is_some());
     assert!(card(&h, BRUSH_FAILED).is_none());
-    assert_eq!((spinners(&h), bars(&h).len()), (0, bars_before));
+    assert_eq!(spinners(&h), 0);
 }
 
 #[test]

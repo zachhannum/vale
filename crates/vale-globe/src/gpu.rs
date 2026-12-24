@@ -288,10 +288,6 @@ struct Core {
     pyramid: PyramidPipelines,
 }
 
-/// The count of the pipelines that a view needs before it draws: those of
-/// `Core`, and its layer pipeline.
-const VIEW_PIPELINES: usize = 2 + 5 + PyramidPipelines::COUNT + 1;
-
 /// The pipelines of the views. An array has the pipelines of the globe, and
 /// then those of the flat view.
 struct Sets {
@@ -1313,7 +1309,7 @@ impl Resources {
             vector_group: vector_group_layout.clone(),
         };
         let stamps = StampPipelines::new(device, render_pipeline);
-        let views = Views::new(VIEW_PIPELINES, flat);
+        let views = Views::new(flat);
         let sets = Arc::new(Sets::new(&layouts, &views));
         let queue = link.attach(device, views, &sets, &stamps, flat);
         sets.begin(flat);
@@ -3980,7 +3976,7 @@ impl Link {
     }
 
     /// The state of the shaders of a brush mode. The wait starts at the
-    /// first request of the mode, and its share is always 0.
+    /// first request of the mode.
     pub fn brush_state(&self, mode: Mode) -> CompileState {
         self.compiles.brush_state(mode)
     }

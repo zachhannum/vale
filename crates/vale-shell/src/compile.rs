@@ -2,7 +2,7 @@
 //! seconds on the first start of a new build, and iOS ends an app whose
 //! main thread does not answer, so no frame waits for one.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -86,34 +86,6 @@ pub fn timed<T>(label: &str, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// The count of the pipelines of a group that are finished.
-#[derive(Default)]
-pub struct Progress(AtomicUsize);
-
-impl Progress {
-    pub fn done(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
-    }
-}
-
-thread_local! {
-    /// The group that the pipelines of this thread belong to.
-    static PROGRESS: RefCell<Option<Arc<Progress>>> = const { RefCell::new(None) };
-}
-
-/// Runs `f`, and counts each `render_pipeline` in it in `progress`.
-pub fn counted<T>(progress: &Arc<Progress>, f: impl FnOnce() -> T) -> T {
-    /// Puts the group from before back, also in a panic.
-    struct Restore(Option<Arc<Progress>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            PROGRESS.set(self.0.take());
-        }
-    }
-    let _restore = Restore(PROGRESS.replace(Some(progress.clone())));
-    f()
-}
-
 /// Adds the message of a failed compile to `failures`.
 pub fn note_failure(text: String) {
     let mut failures = FAILURES.lock().expect("no panic holds the lock");
@@ -169,7 +141,7 @@ pub fn pipelines_on_this_thread() -> u64 {
 
 /// Creates a render pipeline with the pipeline cache of the device. It
 /// writes the time to the log, and counts the pipeline for the calling
-/// thread and for the group of `counted`.
+/// thread.
 pub fn render_pipeline(
     device: &wgpu::Device,
     descriptor: &wgpu::RenderPipelineDescriptor<'_>,
@@ -178,15 +150,9 @@ pub fn render_pipeline(
     let cache = cache_of(device);
     let mut descriptor = descriptor.clone();
     descriptor.cache = descriptor.cache.or(cache.as_ref());
-    let pipeline = timed(descriptor.label.unwrap_or("pipeline"), || {
+    timed(descriptor.label.unwrap_or("pipeline"), || {
         device.create_render_pipeline(&descriptor)
-    });
-    PROGRESS.with_borrow(|progress| {
-        if let Some(progress) = progress {
-            progress.0.fetch_add(1, Ordering::Relaxed);
-        }
-    });
-    pipeline
+    })
 }
 
 type Make<T> = Box<dyn FnOnce() -> T + Send>;

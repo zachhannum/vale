@@ -166,7 +166,6 @@ impl Queue {
             None => {
                 let request = state.requests.iter().find(|request| request.mode == mode);
                 CompileState::Compiling {
-                    share: 0.0,
                     since: request.map_or_else(Instant::now, |request| request.since),
                 }
             }

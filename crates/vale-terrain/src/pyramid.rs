@@ -161,9 +161,6 @@ pub struct PyramidPipelines {
 }
 
 impl PyramidPipelines {
-    /// The number of pipelines that `new` makes.
-    pub const COUNT: usize = 2;
-
     pub fn new(device: &wgpu::Device, make: MakePipeline) -> PyramidPipelines {
         let source_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("pyramid source"),

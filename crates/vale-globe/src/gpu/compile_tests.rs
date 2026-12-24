@@ -130,13 +130,12 @@ fn gated_sets(sets: &Sets) -> (Sets, [mpsc::Sender<()>; 2]) {
 }
 
 #[test]
-fn the_total_is_the_count_of_the_pipelines_of_each_view() {
+fn each_view_is_ready_after_its_sets() {
     for flat in [false, true] {
         let mut renderer = Renderer::new(flat);
         let sets = renderer.res().sets.clone();
         assert!(sets.core.wait().is_some());
         assert!(sets.layers[usize::from(flat)].wait().is_some());
-        assert_eq!(renderer.link.compiles.finished(), VIEW_PIPELINES);
         assert_eq!(renderer.link.view_state(), CompileState::Ready);
     }
 }

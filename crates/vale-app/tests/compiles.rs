@@ -139,7 +139,6 @@ fn an_export_waits_for_the_shaders_and_has_the_raster_layer() {
     // The shaders are not ready for some frames, on each device.
     let hold = |h: &App, on: bool| {
         let state = CompileState::Compiling {
-            share: 0.5,
             since: Instant::now(),
         };
         let link = h.state().globe.link_for_test();

@@ -1035,7 +1035,6 @@ fn the_capture_of_a_mask_waits_for_the_shaders() {
     settled_mask(&mut h, layer);
     let mask = mask_of(&h, layer);
     let waits = CompileState::Compiling {
-        share: 0.5,
         since: std::time::Instant::now(),
     };
     let link = h.state().globe.link_for_test().clone();
