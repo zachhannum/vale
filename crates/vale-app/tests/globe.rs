@@ -2,7 +2,6 @@
 //! globe. Each part of the workspace has its own file in `tests/globe`.
 
 mod common;
-mod gpu_times;
 
 mod images;
 mod lines;

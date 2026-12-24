@@ -21,9 +21,8 @@ pub fn timed_setup() -> eframe::egui_wgpu::WgpuSetup {
 pub type Times = std::collections::BTreeMap<&'static str, Vec<f64>>;
 
 /// Adds the times in a trace file. A frame that draws the layer gives the GPU
-/// time of the layer pass, of the passes of the band lines, of the build of the band
-/// edge cache, and of all passes.
-/// Each frame gives the CPU time that draws the UI and the CPU time that
+/// time of the layer pass, of the passes of the band lines, of the build of the
+/// band edge cache, and of all passes. Each frame gives the CPU time that draws the UI and the CPU time that
 /// prepares the passes.
 pub fn add_trace_times(path: &std::path::Path, times: &mut Times) {
     let text = std::fs::read_to_string(path).unwrap();
@@ -75,7 +74,6 @@ pub fn summary(times: Times) -> String {
 }
 
 /// The median, the 95th percentile, and the longest of the times of each kind.
-#[allow(dead_code)]
 pub fn worst(times: Times) -> String {
     percentiles(times, &[0.5, 0.95, 1.0])
 }

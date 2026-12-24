@@ -1,11 +1,9 @@
 //! The band edges at a close zoom.
 
-use crate::gpu_times::{Times, add_trace_times, summary, timed_setup};
 use crate::*;
 use vale_app::globe::WorldView;
 use vale_app::globe::edge_cache::{CacheOptions, CacheStats};
 use vale_app::globe::gpu::{cache_stats, drop_kept, set_cache_options};
-use vale_app::trace;
 
 /// The face size of the test layers.
 const N: usize = 512;
@@ -48,17 +46,9 @@ const GROUNDS: [Ground; 4] = [
 
 /// A globe with 512 texels on a face, with the stops 0 m and `LAND_STOP`, a
 /// thin line on both, and a zoom of about 20 pixels for each texel at the
-/// middle of face 0. With `VALE_BAND_EDGES=texels`, no pass reads the cache.
+/// middle of face 0.
 fn close_globe(display: RasterDisplay) -> Harness<'static, AppState> {
-    let gpu = render_state();
-    let mut h = gpu_harness_of(gpu.clone(), 1.0, N);
-    if std::env::var("VALE_BAND_EDGES").is_ok_and(|v| v == "texels") {
-        let off = CacheOptions {
-            off: true,
-            ..CacheOptions::default()
-        };
-        set_cache_options(&gpu, off);
-    }
+    let mut h = gpu_harness_of(render_state(), 1.0, N);
     show_two_stops(h.state_mut(), display);
     let globe = &mut h.state_mut().globe;
     globe.view = GlobeView::centered(0.0, 0.0);
@@ -667,79 +657,6 @@ fn the_cache_has_the_small_islands_and_lakes_of_the_texels() {
             for (at, size) in view_specks(&mut h, &gpu, i).concat() {
                 assert!(size <= 12, "flat {flat}, view {i}, {at:?}: {size} pixels");
             }
-        }
-    }
-}
-
-/// Prints the islands and lakes that only the cache or only the texels show,
-/// in random views of two rough coasts.
-#[test]
-#[ignore = "manual"]
-fn manual_specks_of_the_band_edges() {
-    let _gpu = one_gpu_test();
-    let (mut h, gpu) = speck_globe();
-    let kinds = ["only the cache", "only the texels"];
-    let mut all = [Vec::new(), Vec::new()];
-    for flat in [true, false] {
-        set_heights(&mut h.state_mut().globe.map, |d| natural(d, flat));
-        for i in 0..60 {
-            for (way, found) in view_specks(&mut h, &gpu, i).into_iter().enumerate() {
-                for (at, size) in found {
-                    println!(
-                        "{}: flat {flat}, view {i}, {at:?}, {size} pixels",
-                        kinds[way]
-                    );
-                    all[way].push(size);
-                }
-            }
-        }
-    }
-    for (kind, sizes) in kinds.iter().zip(&all) {
-        let largest = sizes.iter().max();
-        println!("{kind}: {} specks, the largest {largest:?}", sizes.len());
-    }
-}
-
-/// Prints the GPU time of the pass of the height layer on the hardware GPU, at
-/// 2560 by 1920 pixels, with a rough coast, the hillshade, and 3 or 24 bands.
-#[test]
-#[ignore = "manual"]
-fn manual_band_edge_frame_times() {
-    let _gpu = one_gpu_test();
-    let options = egui_wgpu::RendererOptions::PREDICTABLE;
-    let gpu = egui_kittest::wgpu::create_render_state(timed_setup(), options);
-    println!("{}", gpu.adapter.get_info().name);
-    trace::attach_gpu(&gpu);
-    trace::install();
-    let mut h = gpu_harness_of(gpu, 4.0, N);
-    show_as(h.state_mut(), RasterDisplay::Bands);
-    hide_rivers(h.state_mut());
-    let id = brush_layer(&h);
-    h.state_mut().set_raster_hillshade(id, true);
-    set_heights(&mut h.state_mut().globe.map, |d| natural(d, true));
-    for bands in [3, 24] {
-        let stops: Vec<f64> = (0..bands - 1).map(|i| f64::from(i) * 100.0).collect();
-        let colors: Vec<[u8; 3]> = (0..bands).map(|i| [10 * i as u8, 140, 190]).collect();
-        lines::set_stops(&mut h.state_mut().globe.map.bands, true, &stops, &colors);
-        for zoom in [1.0, 3.0, 6.0, 20.0, 60.0] {
-            h.state_mut().globe.view.zoom = zoom;
-            canvas_image(&mut h);
-            let dir = tempfile::tempdir().unwrap();
-            let path = trace::start(dir.path()).unwrap();
-            for i in 0..40 {
-                // A small turn, so each frame draws the globe again.
-                let lon = 0.01 / zoom * f64::from(i + 1);
-                let mut view = GlobeView::centered(lon, 0.0);
-                view.zoom = zoom;
-                h.state_mut().globe.view = view;
-                h.step();
-            }
-            trace::stop();
-            let mut times = Times::new();
-            add_trace_times(&path, &mut times);
-            times.retain(|kind, _| *kind == "GPU layer pass");
-            let times = summary(times);
-            println!("{bands} bands, zoom {zoom}, median/95% in ms: {times}");
         }
     }
 }
