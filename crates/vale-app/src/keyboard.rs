@@ -1,12 +1,15 @@
 //! The on-screen keyboard that the system reports. On iOS, an observer of
 //! the keyboard notifications stores the part of the window that the
-//! keyboard covers. Elsewhere no report comes, and the UI guesses.
+//! keyboard covers. On Android, the activity sends it with the window
+//! insets. Elsewhere no report comes, and the UI guesses.
 //!
 //! UIKit sends the notifications on the main thread, and the UI runs on
 //! the main thread, so the value is local to the thread. A test sets it on
 //! its own thread.
 
 use std::cell::Cell;
+
+use eframe::egui;
 
 thread_local! {
     static COVER: Cell<Option<f32>> = const { Cell::new(None) };
@@ -28,6 +31,65 @@ pub fn cover() -> Option<f32> {
 /// example after the user dismissed the on-screen keyboard.
 pub fn hidden() -> bool {
     cover() == Some(0.0)
+}
+
+/// Scrolls the focused field of the scroll area of `ui` into view after the
+/// keyboard shows or changes its height. Call it before the rows.
+pub fn show_focus(ui: &egui::Ui) {
+    let id = ui.id().with("keyboard-cover");
+    let last: Option<(Option<f32>, u8)> = ui.data(|d| d.get_temp(id));
+    // The scroll area has its new height one frame after the change.
+    let left = match last {
+        Some((old, left)) if old == cover() => left,
+        Some(_) => 2,
+        None => 0,
+    };
+    ui.data_mut(|d| d.insert_temp(id, (cover(), left.saturating_sub(1))));
+    if left == 0 {
+        return;
+    }
+    let focus = ui.memory(|m| m.focused());
+    if let Some(field) = focus.and_then(|id| widget(ui.ctx(), id)) {
+        ui.scroll_to_rect_animation(
+            field.rect,
+            Some(egui::Align::Center),
+            egui::style::ScrollAnimation::none(),
+        );
+    }
+    ui.ctx().request_repaint();
+}
+
+/// The place of a widget in this frame or in the last one.
+/// `Context::read_response` also takes the focus from the widget after a
+/// click elsewhere.
+fn widget(ctx: &egui::Context, id: egui::Id) -> Option<egui::WidgetRect> {
+    ctx.viewport(|v| {
+        let this = v.this_pass.widgets.get(id);
+        this.or_else(|| v.prev_pass.widgets.get(id)).copied()
+    })
+}
+
+/// Keeps the keyboard while the focused field is scrolled out of view. A
+/// text field outside its clip area asks for no text input, which hides the
+/// keyboard. A panel that shrinks for the keyboard can cut off the field for
+/// one frame, and the keyboard then hides and shows without end. Call it
+/// after the UI.
+pub fn keep_field(ctx: &egui::Context) {
+    let id = egui::Id::new("keyboard-field");
+    let focus = ctx.memory(|m| m.focused());
+    if let Some(ime) = ctx.output(|o| o.ime) {
+        ctx.data_mut(|d| d.insert_temp(id, (focus, ime)));
+        return;
+    }
+    let last: Option<(Option<egui::Id>, egui::output::IMEOutput)> = ctx.data(|d| d.get_temp(id));
+    if let Some((field, mut ime)) = last
+        && field == focus
+        && let Some(field) = field.and_then(|field| widget(ctx, field))
+        && !field.interact_rect.is_positive()
+    {
+        ime.should_interrupt_composition = false;
+        ctx.output_mut(|o| o.ime = Some(ime));
+    }
 }
 
 #[cfg(target_os = "ios")]

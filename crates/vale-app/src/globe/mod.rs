@@ -1894,7 +1894,8 @@ impl Globe {
             view: GlobeView::centered(15.0, 25.0),
             flat: FlatView::default(),
             world_view: WorldView::default(),
-            nav: Nav::new(crate::projects::phone()),
+            // An Android phone can have a stylus, and only a stylus has a force.
+            nav: Nav::new(cfg!(target_os = "ios") && crate::projects::phone()),
             rect: Rect::ZERO,
             format: None,
             tool: Tool::default(),

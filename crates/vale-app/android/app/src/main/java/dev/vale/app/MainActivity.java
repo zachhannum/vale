@@ -10,9 +10,11 @@ import androidx.core.view.WindowInsetsCompat;
 
 import com.google.androidgamesdk.GameActivity;
 
-/** Sends the window insets and the back gesture to the Rust library. */
+/** Sends the window insets, the height of the soft keyboard, and the back gesture to the Rust library. */
 public class MainActivity extends GameActivity {
     private static native void nativeSetInsets(int left, int top, int right, int bottom);
+
+    private static native void nativeSetKeyboard(int height);
 
     private static native void nativeBack();
 
@@ -35,6 +37,7 @@ public class MainActivity extends GameActivity {
         Insets safe = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
         nativeSetInsets(safe.left, safe.top, safe.right, safe.bottom);
+        nativeSetKeyboard(insets.getInsets(WindowInsetsCompat.Type.ime()).bottom);
         return result;
     }
 }

@@ -114,15 +114,6 @@ pub fn keep_name(device: &str, modified: Option<SystemTime>) -> String {
     }
 }
 
-/// The name of this device in the list of the versions.
-pub fn this_device(pad: bool) -> &'static str {
-    match (pad, projects::phone()) {
-        (true, true) => "this iPhone",
-        (true, false) => "this iPad",
-        (false, _) => "this computer",
-    }
-}
-
 /// The buttons of the dialog with the versions: the name, and the version
 /// that the button keeps.
 pub fn version_buttons(
@@ -130,7 +121,7 @@ pub fn version_buttons(
     others: &[Version],
     pad: bool,
 ) -> Vec<(String, Option<usize>)> {
-    let mut buttons = vec![(keep_name(this_device(pad), modified), None)];
+    let mut buttons = vec![(keep_name(projects::this_device(pad), modified), None)];
     let other = |(index, version): (usize, &Version)| {
         (keep_name(&version.device, version.modified), Some(index))
     };

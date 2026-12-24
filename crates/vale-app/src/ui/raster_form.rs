@@ -15,6 +15,7 @@ use super::pad::widgets::{self, BODY_PAD, Controls, panel_row};
 use super::{Action, AppState, HEIGHT_UNIT, LayerRef, NOT_A_NUMBER, RasterSpec, range_error};
 use crate::globe::import::{Mapping, Preview, Probe, Source, file_name};
 use crate::globe::level_fit::{LevelFit, preview_bands};
+use crate::keyboard;
 use crate::world;
 
 /// The title of the form.
@@ -856,14 +857,17 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
 }
 
 /// The form in the iPad layout: a card near the top of the screen, over a
-/// clear layer that takes each touch. The keyboard of the system then does
-/// not cover the card.
+/// clear layer that takes each touch. The card ends above the keyboard of
+/// the system.
 pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
     let screen = rects.screen;
     sheet(ctx, state, controls, screen, |body| {
         // On a partially folded device, the form is in one part of the canvas.
         let part = super::pad::geometry::canvas_part(screen, rects.fold);
-        let bottom = rects.panel_bottom.min(part.bottom());
+        let mut bottom = rects.panel_bottom.min(part.bottom());
+        if let Some(cover) = keyboard::cover().filter(|cover| *cover > 0.0) {
+            bottom = bottom.min(screen.bottom() - cover - GAP);
+        }
         let width = WIDTH.min(part.width() - 2.0 * MARGIN);
         let most = bottom - rects.bands.top - GAP;
         let height = (ROW + body).min(most);
@@ -976,6 +980,7 @@ pub fn sheet(
             scroll = scroll.vertical_scroll_offset(0.0);
         }
         let out = scroll.show(ui, |ui| {
+            keyboard::show_focus(ui);
             let margin = egui::Margin::symmetric(BODY_PAD as i8, 0);
             egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;

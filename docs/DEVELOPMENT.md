@@ -223,7 +223,7 @@ The script builds the app, installs it on the tablet, and starts it. It prints f
 
 The debug key of the computer signs the build of the script, and the Vale key signs the builds of CI. Android does not install a build over a build with another signature. If the install fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, remove Vale from the tablet, and run the script again. The removal deletes the projects on the tablet. To sign the build of the script with the Vale key, set the four `VALE_KEY*` variables of the next section.
 
-The Android target is in `crates/vale-app/android`. It is a Gradle project. `build-rust.sh` builds the Rust library `vale-android` with `cargo-ndk`, and Gradle runs it before each build. `toolchain.cmake` tells the PROJ build which NDK to use. The Java class `MainActivity` sends the window insets and the back gesture to the library.
+The Android target is in `crates/vale-app/android`. It is a Gradle project. `build-rust.sh` builds the Rust library `vale-android` with `cargo-ndk`, and Gradle runs it before each build. `toolchain.cmake` tells the PROJ build which NDK to use. The Java class `MainActivity` sends the window insets, the height of the soft keyboard, and the back gesture to the library.
 
 ## Get a PR build on Android
 

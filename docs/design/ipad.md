@@ -73,7 +73,7 @@ Touch and pen:
 - The pen paints. One finger turns the globe, and two fingers zoom it.
 - A tap and then a drag zooms. A double tap zooms in, and a double tap of two fingers zooms out.
 - A tap of two fingers is undo, and a tap of three fingers is redo.
-- The switch "Paint with finger" in the Brush panel makes one finger paint, and two fingers turn and zoom. It is on at first on a phone and off on an iPad.
+- The switch "Paint with finger" in the Brush panel makes one finger paint, and two fingers turn and zoom. It is on at first on a phone and on an Android tablet, and off on an iPad.
 
 Controls:
 

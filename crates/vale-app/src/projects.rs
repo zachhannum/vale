@@ -36,11 +36,13 @@ impl Location {
 
     /// The name of the location. `pad`: the iPad layout.
     pub fn label(self, pad: bool) -> &'static str {
-        match (self, pad, phone()) {
-            (Location::Cloud, _, _) => "iCloud Drive",
-            (Location::Local, true, true) => "On this iPhone",
-            (Location::Local, true, false) => "On this iPad",
-            (Location::Local, false, _) => "On this computer",
+        match (self, this_device(pad)) {
+            (Location::Cloud, _) => "iCloud Drive",
+            (Location::Local, "this iPhone") => "On this iPhone",
+            (Location::Local, "this iPad") => "On this iPad",
+            (Location::Local, "this phone") => "On this phone",
+            (Location::Local, "this tablet") => "On this tablet",
+            (Location::Local, _) => "On this computer",
         }
     }
 
@@ -316,10 +318,30 @@ pub fn phone() -> bool {
     })
 }
 
-/// True: the device is an iPhone.
-#[cfg(not(target_os = "ios"))]
+/// True: the device is an Android phone. The width of its short side is
+/// below the width of a tablet. The first call decides, so a phone that
+/// unfolds stays a phone.
+#[cfg(target_os = "android")]
+pub fn phone() -> bool {
+    static PHONE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PHONE.get_or_init(crate::android::phone)
+}
+
+/// True: the device is a phone.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn phone() -> bool {
     false
+}
+
+/// The name of this device. `pad`: the iPad layout.
+pub fn this_device(pad: bool) -> &'static str {
+    match (pad, cfg!(target_os = "android"), phone()) {
+        (false, _, _) => "this computer",
+        (true, true, true) => "this phone",
+        (true, true, false) => "this tablet",
+        (true, false, true) => "this iPhone",
+        (true, false, false) => "this iPad",
+    }
 }
 
 /// The folder of the state of the app on Apple platforms.

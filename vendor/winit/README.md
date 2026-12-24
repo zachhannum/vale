@@ -4,7 +4,7 @@ This is a copy of `winit` 0.30.13 from crates.io, with a small change. The root 
 
 The change gives the iOS backend a scene delegate, as Apple recommends for iPhone Duo. A window takes its screen, its size, and its scale from its window scene. The Return key of the keyboard is the Enter key.
 
-In the Android backend, only a stylus has a force. An app gets no event of its window before the first surface.
+In the Android backend, only a stylus has a force, the soft keyboard types text, and the keys have modifiers. An app gets no event of its window before the first surface.
 
 ## The change
 
@@ -31,3 +31,9 @@ To upgrade winit, apply these changes to the new version:
 8. Add the file `src/android_input.rs`, and declare it in `src/lib.rs` as a hidden public module of all platforms. It has the rules for the input of Android, so a test on a computer can run them.
 9. In `src/platform_impl/android/mod.rs`, a touch has a force only if its tool is a stylus or an eraser. `android_input::touch_force` has the rule.
 10. In `src/platform_impl/android/mod.rs`, `single_iteration` drops each window event that comes before the first `Resumed`. `android_input::WindowGate` has the rule.
+11. In `src/platform_impl/android/mod.rs`, these changes give text input:
+   - `InputEvent::TextEvent` goes to `android_input::TextBuffer`, and its edits become `Ime` events and presses of the arrow keys and Backspace. `InputEvent::TextAction` becomes a press of Enter with the text `"\r"`.
+   - `set_ime_allowed` only records the request. `apply_ime_request` shows or hides the keyboard after the events, and it empties the text buffer.
+   - The start of a touch ends the composition and empties the text buffer.
+   - `set_ime_purpose` sets the input type of the keyboard.
+   - The meta state of a key event gives the event `ModifiersChanged`.
