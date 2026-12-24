@@ -151,28 +151,21 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 fn pixel_slope(d: vec3<f32>, slope: vec2<f32>, dx: vec3<f32>, dy: vec3<f32>) -> vec2<f32> {
     let a = abs(d);
     var axis = 2;
-    var depth = d.z;
-    var sides = d.xy;
     if a.x >= a.y && a.x >= a.z {
         axis = 0;
-        depth = d.x;
-        sides = d.yz;
     } else if a.y >= a.z {
         axis = 1;
-        depth = d.y;
-        sides = d.zx;
     }
-    let inv = 1.0 / abs(depth);
-    let flat = sides * inv;
+    let i = (axis + 1) % 3;
+    let j = (axis + 2) % 3;
+    let inv = 1.0 / a[axis];
+    let flat = vec2<f32>(d[i], d[j]) * inv;
     // The change of the height for a change of the flat coordinates.
     let k = slope * u.params.x * (2.0 / PI) / (1.0 + flat * flat);
-    // The change along the two sides of the face, and then along its axis.
-    var g = vec3<f32>(k * inv, -dot(k, flat) * inv * sign(depth));
-    if axis == 0 {
-        g = g.zxy;
-    } else if axis == 1 {
-        g = g.yzx;
-    }
+    var g = vec3<f32>(0.0);
+    g[i] = k.x * inv;
+    g[j] = k.y * inv;
+    g[axis] = -dot(k, flat) * inv * sign(d[axis]);
     return vec2<f32>(dot(g, dx), dot(g, dy));
 }
 
@@ -660,9 +653,6 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if h.x < 0.0 {
         h = disk_height(at);
     }
-    if edge_due {
-        discard;
-    }
     let color = ground(h.x, h.y, at.d, at.px, frag.xy) * at.shade;
     let alpha = u.layer.x;
     return vec4<f32>(color * alpha, alpha);
@@ -682,9 +672,6 @@ fn fs_main_blend(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     var h = edge_shown(frag.xy);
     if h.x < 0.0 {
         h = disk_height(at);
-    }
-    if edge_due {
-        discard;
     }
     let color = ground(h.x, h.y, at.d, at.px, frag.xy) * at.shade;
     return blended(frag.xy, color, u.layer.x);
@@ -765,9 +752,6 @@ fn fs_flat(in: FlatVertex) -> @location(0) vec4<f32> {
     if h.x < 0.0 {
         h = flat_height(d, dx, dy);
     }
-    if edge_due {
-        discard;
-    }
     let angle = max(length(dx), length(dy));
     let alpha = u.layer.x;
     return vec4<f32>(ground(h.x, h.y, d, angle, in.position.xy) * alpha, alpha);
@@ -786,9 +770,6 @@ fn fs_flat_blend(in: FlatVertex) -> @location(0) vec4<f32> {
     var h = edge_shown(in.position.xy);
     if h.x < 0.0 {
         h = flat_height(d, dx, dy);
-    }
-    if edge_due {
-        discard;
     }
     let angle = max(length(dx), length(dy));
     return blended(in.position.xy, ground(h.x, h.y, d, angle, in.position.xy), u.layer.x);
