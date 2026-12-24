@@ -45,281 +45,529 @@ fn weather(stamp: Stamp, at: vec2<i32>, old: f32) -> f32 {
     return change;
 }
 
+// Each kind of pass has its own entry point, named after its `StampKind`. A
+// pipeline holds only the code that its entry point reaches, so an entry
+// point must not reach the code of another kind.
+
+fn texel_at(position: vec4<f32>) -> vec2<i32> {
+    return vec2<i32>(floor(position.xy)) + group.origin;
+}
+
+// The level of a texel before the pass. The level after each stamp is a whole
+// number, as it is in the texture between two passes.
+fn level_at(at: vec2<i32>) -> f32 {
+    return f32(tile_level(i32(group.face), at));
+}
+
+// The level of a texel at the start of the stroke.
+fn start_at(at: vec2<i32>) -> f32 {
+    return f32(tile_level_of(i32(group.face), at, tiles.levels));
+}
+
+// A copy moves each texel of the rectangle to the tiles, so a texel with no
+// change returns its level.
+fn texel(value: f32) -> vec4<u32> {
+    return vec4<u32>(u32(value), 0u, 0u, 0u);
+}
+
+// The level after a change. A sum of the old level and a small change has too
+// few digits after the point for the rounding step. The old level is a whole
+// number, so the rounding of the change is enough. It rounds half up, as Rust
+// `round` does for a positive number.
+fn rounded(old: f32, change: f32) -> f32 {
+    return clamp(old + floor(change + 0.5), 0.0, 65535.0);
+}
+
+fn changed(old: f32, change: f32) -> f32 {
+    return limited(old, rounded(old, change));
+}
+
+// The kinds with stamps. A stamp with no effect keeps the level.
+
 @fragment
-fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
-    let at = vec2<i32>(floor(position.xy)) + group.origin;
-    // The level after each stamp is a whole number, as it is in the texture
-    // between two passes.
-    var value = f32(tile_level(i32(group.face), at));
-    if group.mode == ERODE {
-        // The levels stay in 0 to 65535. A texel does not go past the floor
-        // or the ceiling, and a texel outside the limits stays.
-        let change = drop_at(at);
-        let drop = floor(max(change.x, channel_drop(at)) - change.y + 0.5);
-        if drop != 0.0 {
-            value = limited(value, clamp(value - drop, 0.0, 65535.0));
-        }
-    }
-    if group.mode == OCEAN_RIDGE {
-        let p = normalize(texel_dir(group.face, at));
-        let point = ridge_place(p);
-        if point.on {
-            value = limited(value, ridge_level(point, ridge_noise(p), value));
-        }
-        return vec4<u32>(u32(value), 0u, 0u, 0u);
-    }
-    if group.mode == SEAMOUNTS {
-        return vec4<u32>(u32(seamounts_level(at)), 0u, 0u, 0u);
-    }
-    if group.mode == PLATEAU {
-        return vec4<u32>(u32(plateau_level(at)), 0u, 0u, 0u);
-    }
-    if group.mode == ABYSSAL {
-        // The pass lays the hills on the ground from before the stroke.
-        let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
-        let p = normalize(texel_dir(group.face, at));
-        let point = ridge_place(p);
-        if point.on && abyssal_keeps(point, p) {
-            return vec4<u32>(u32(value), 0u, 0u, 0u);
-        }
-        value = start;
-        if point.on {
-            value = limited(start, abyssal_level(point, p, start));
-        }
-        return vec4<u32>(u32(value), 0u, 0u, 0u);
-    }
-    if group.mode == SCARP {
-        // The pass lays the scarp on the ground from before the stroke.
-        let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
-        let p = normalize(texel_dir(group.face, at));
-        let point = ridge_place(p);
-        value = start;
-        if point.on {
-            value = limited(start, scarp_level(point, p, start));
-        }
-        return vec4<u32>(u32(value), 0u, 0u, 0u);
-    }
-    if group.mode == MARGIN {
-        // The stamp reads the ground from before the stroke, as a seamounts
-        // pass does.
-        let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
-        let p = normalize(texel_dir(group.face, at));
-        value = limited(value, margin_level(p, start, value));
-        return vec4<u32>(u32(value), 0u, 0u, 0u);
-    }
-    if group.mode == HOTSPOT {
-        let p = normalize(texel_dir(group.face, at));
-        let point = ridge_place(p);
-        if point.on {
-            value = limited(value, hotspot_level(point, p, value));
-        }
-        return vec4<u32>(u32(value), 0u, 0u, 0u);
-    }
-    if group.mode == TRENCH {
-        let p = normalize(texel_dir(group.face, at));
-        let point = ridge_place(p);
-        if point.on {
-            value = limited(value, trench_level(point, p, value));
-        }
-        return vec4<u32>(u32(value), 0u, 0u, 0u);
-    }
-    if group.mode == RANGE {
-        let point = ridge_place(normalize(texel_dir(group.face, at)));
-        if point.on {
-            value = limited(value, range_level(point, value));
-        }
-        return vec4<u32>(u32(value), 0u, 0u, 0u);
-    }
-    // The distance to the river and its size. The window comes first. With
-    // no river near, the size is 0.
-    var river = vec2<f32>(0.0);
-    var lines = vec3<u32>(0u);
-    var p = vec3<f32>(0.0);
-    if group.mode == CARVE || group.mode == COASTLINE {
-        lines = lines_at(at);
-        p = normalize(texel_dir(group.face, at));
-    }
-    if group.mode == RIDGE {
-        let in_window = window_river_at(at);
-        if in_window.z > 0.0 {
-            river = in_window.xy;
-        } else {
-            river = river_at(at);
-        }
-    }
-    // The fill level. The window comes first.
-    var fill = 0.0;
-    if group.mode == DEPOSIT {
-        let in_window = window_fill_at(at);
-        if in_window.y > 0.0 {
-            fill = in_window.x;
-        } else {
-            fill = fill_at(at);
-        }
-    }
-    // The noise of the uplift mode. The stamps of a stroke with one radius
-    // share it.
-    var rough = 0.0;
-    var rough_scale = 0.0;
+fn fs_raise(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
     for (var i = 0u; i < group.count; i++) {
         let stamp = group.stamps[i];
-        if group.mode == WEATHER {
-            // The change is a whole number, and the new level is between
-            // the old levels of the pair texels.
-            value += weather(stamp, at, value);
+        let amount = amount_at(stamp, at);
+        if amount == 0.0 {
             continue;
         }
-        if group.mode == WARP {
-            value = limited(value, warp_level(stamp, at, value));
+        value = changed(value, amount * stamp.strength);
+    }
+    return texel(value);
+}
+
+@fragment
+fn fs_lower(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    for (var i = 0u; i < group.count; i++) {
+        let stamp = group.stamps[i];
+        let amount = amount_at(stamp, at);
+        if amount == 0.0 {
             continue;
         }
-        if group.mode == PUSH {
-            value = limited(value, push_level(stamp, at, value));
+        value = changed(value, -amount * stamp.strength);
+    }
+    return texel(value);
+}
+
+// The change of a smooth stamp.
+fn smooth_change(at: vec2<i32>, old: f32, amount: f32) -> f32 {
+    let r = group.reach;
+    let sum = level_before(at + vec2<i32>(-r, -r))
+        + level_before(at + vec2<i32>(0, -r))
+        + level_before(at + vec2<i32>(r, -r))
+        + level_before(at + vec2<i32>(-r, 0))
+        + level_before(at + vec2<i32>(r, 0))
+        + level_before(at + vec2<i32>(-r, r))
+        + level_before(at + vec2<i32>(0, r))
+        + level_before(at + vec2<i32>(r, r))
+        + old;
+    return (sum - 9.0 * old) / 9.0 * min(amount, 1.0);
+}
+
+@fragment
+fn fs_smooth(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    for (var i = 0u; i < group.count; i++) {
+        let stamp = group.stamps[i];
+        let amount = amount_at(stamp, at);
+        if amount == 0.0 {
             continue;
         }
-        // With no effect, each mode keeps the level.
+        value = changed(value, smooth_change(at, value, amount));
+    }
+    return texel(value);
+}
+
+@fragment
+fn fs_flatten(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    for (var i = 0u; i < group.count; i++) {
+        let stamp = group.stamps[i];
+        let amount = amount_at(stamp, at);
+        if amount == 0.0 {
+            continue;
+        }
+        value = changed(value, (stamp.level - value) * min(amount, 1.0));
+    }
+    return texel(value);
+}
+
+@fragment
+fn fs_carve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    let lines = lines_at(at);
+    let p = normalize(texel_dir(group.face, at));
+    for (var i = 0u; i < group.count; i++) {
+        let stamp = group.stamps[i];
         let amount = amount_at(stamp, at);
         if amount == 0.0 {
             continue;
         }
         let old = value;
-        // The change of the level. A sum of the old level and a small change
-        // has too few digits after the point for the rounding step.
+        // With no channel near, the level stays.
         var change = 0.0;
-        switch group.mode {
-            case RAISE {
-                change = amount * stamp.strength;
-            }
-            case UPLIFT {
-                // The steps are those of `uplift_rate`.
-                if rough_scale != stamp.scale {
-                    rough = fractal(normalize(texel_dir(group.face, at)), stamp);
-                    rough_scale = stamp.scale;
-                }
-                change = amount * stamp.strength * (1.0 + stamp.relief * rough);
-            }
-            case LOWER {
-                change = -amount * stamp.strength;
-            }
-            case SMOOTH {
-                let r = group.reach;
-                let sum = level_before(at + vec2<i32>(-r, -r))
-                    + level_before(at + vec2<i32>(0, -r))
-                    + level_before(at + vec2<i32>(r, -r))
-                    + level_before(at + vec2<i32>(-r, 0))
-                    + level_before(at + vec2<i32>(r, 0))
-                    + level_before(at + vec2<i32>(-r, r))
-                    + level_before(at + vec2<i32>(0, r))
-                    + level_before(at + vec2<i32>(r, r))
-                    + old;
-                change = (sum - 9.0 * old) / 9.0 * min(amount, 1.0);
-            }
-            case CARVE {
-                // With no channel near, the level stays.
-                if lines.z > 0u {
-                    let rate = amount * stamp.strength;
-                    change = lowered(lines.x, lines.y, p, old, rate, stamp.strength) - old;
-                }
-            }
-            case RIDGE {
-                // The sea floor stays. The distance is 32 times the byte of
-                // the texel, and the largest byte is 255.
-                if old >= f32(group.sea) {
-                    change = amount * stamp.strength * (river.x * 32.0 / 255.0);
-                }
-            }
-            case DEPOSIT {
-                // The sea floor stays, and so does ground at or above the
-                // fill level.
-                if old >= f32(group.sea) {
-                    change = max(fill - old, 0.0) * min(amount, 1.0);
-                }
-            }
-            case NOISE {
-                let p = normalize(texel_dir(group.face, at));
-                let height = clamp((old - stamp.relief_base) / stamp.relief_span, 0.0, 1.0);
-                let gain = 1.0 - stamp.relief + stamp.relief * height;
-                let value = fractal(p, stamp);
-                let size = select(stamp.lower, stamp.strength, value > 0.0);
-                change = amount * size * value * gain;
-            }
-            case TERRACE {
-                // The steps are those of `terrace_level`.
-                let sea = f32(group.sea);
-                let step = max(stamp.level, 1.0);
-                var nearest = sea + floor((old - sea) / step + 0.5) * step;
-                if old < sea {
-                    nearest = min(nearest, sea - 1.0);
-                }
-                change = (nearest - old) * min(amount, 1.0);
-            }
-            case SHAPE {
-                // The same samples and curve as `shape_level`. The strength
-                // is the bend.
-                let r = group.reach;
-                var low = old;
-                var high = old;
-                for (var j = -4; j <= 4; j++) {
-                    for (var i = -4; i <= 4; i++) {
-                        let level = level_before(at + vec2<i32>(i * r / 4, j * r / 4));
-                        low = min(low, level);
-                        high = max(high, level);
-                    }
-                }
-                let span = high - low;
-                if span > 0.0 {
-                    let t = (old - low) / span;
-                    var curve = low + span * t / (t + stamp.strength * (1.0 - t));
-                    let sea = f32(group.sea);
-                    if old < sea {
-                        curve = min(curve, sea - 1.0);
-                    } else {
-                        curve = max(curve, sea);
-                    }
-                    change = (curve - old) * min(amount, 1.0);
-                }
-            }
-            case PAINT {
-                // The texel moves toward its level at the start of the stroke
-                // plus the opacity times the change to the target. The
-                // strength is the opacity.
-                let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
-                let cap = start + (stamp.level - start) * stamp.strength;
-                change = (cap - old) * min(amount, 1.0);
-            }
-            case COASTLINE {
-                // The target is that of `coast_level`, from the level at the
-                // start of the stroke.
-                let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
-                // The relief of a coastline stamp is the weight of each
-                // octave.
-                let value = fractal_with(p, stamp, stamp.relief);
-                // The floor and the fade of the inlets, as in `coast_target`.
-                var cut = vec3<f32>(start, 0.0, 0.0);
-                if stamp.inlet != 0u && lines.z > 0u {
-                    cut = inlet_cut(lines.x, lines.y, p, start, stamp);
-                }
-                let floor = cut.x;
-                let size = select(stamp.lower, stamp.strength, value > 0.0);
-                let islands = 1.0 + (FJORD_ISLANDS - 1.0) * cut.z;
-                let shift = size * value * islands * (1.0 - cut.y);
-                let goal = floor + coast_change(floor, f32(group.sea), shift);
-                change = (goal - old) * min(amount, 1.0);
-            }
-            default {
-                change = (stamp.level - old) * min(amount, 1.0);
-            }
+        if lines.z > 0u {
+            let rate = amount * stamp.strength;
+            change = lowered(lines.x, lines.y, p, old, rate, stamp.strength) - old;
         }
-        // Round half up, as Rust `round` does for a positive number. The old
-        // level is a whole number, so the rounding of the change is enough.
-        value = clamp(old + floor(change + 0.5), 0.0, 65535.0);
-        if group.mode == CARVE {
-            // Land does not go below sea level.
-            value = max(value, min(old, f32(group.sea)));
-        }
+        // Land does not go below sea level.
+        value = max(rounded(old, change), min(old, f32(group.sea)));
         value = limited(old, value);
     }
-    // A copy moves each texel of the rectangle to the tiles, so a texel with
-    // no change keeps its level here.
-    return vec4<u32>(u32(value), 0u, 0u, 0u);
+    return texel(value);
+}
+
+@fragment
+fn fs_weather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    for (var i = 0u; i < group.count; i++) {
+        // The change is a whole number, and the new level is between the old
+        // levels of the pair texels.
+        value += weather(group.stamps[i], at, value);
+    }
+    return texel(value);
+}
+
+@fragment
+fn fs_warp(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    for (var i = 0u; i < group.count; i++) {
+        value = limited(value, warp_level(group.stamps[i], at, value));
+    }
+    return texel(value);
+}
+
+@fragment
+fn fs_ridge(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    // The distance to the river and its size. The window comes first. With
+    // no river near, the size is 0.
+    var river = vec2<f32>(0.0);
+    let in_window = window_river_at(at);
+    if in_window.z > 0.0 {
+        river = in_window.xy;
+    } else {
+        river = river_at(at);
+    }
+    for (var i = 0u; i < group.count; i++) {
+        let stamp = group.stamps[i];
+        let amount = amount_at(stamp, at);
+        if amount == 0.0 {
+            continue;
+        }
+        // The sea floor stays. The distance is 32 times the byte of the
+        // texel, and the largest byte is 255.
+        var change = 0.0;
+        if value >= f32(group.sea) {
+            change = amount * stamp.strength * (river.x * 32.0 / 255.0);
+        }
+        value = changed(value, change);
+    }
+    return texel(value);
+}
+
+@fragment
+fn fs_deposit(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    // The fill level. The window comes first.
+    var fill = 0.0;
+    let in_window = window_fill_at(at);
+    if in_window.y > 0.0 {
+        fill = in_window.x;
+    } else {
+        fill = fill_at(at);
+    }
+    for (var i = 0u; i < group.count; i++) {
+        let stamp = group.stamps[i];
+        let amount = amount_at(stamp, at);
+        if amount == 0.0 {
+            continue;
+        }
+        // The sea floor stays, and so does ground at or above the fill level.
+        var change = 0.0;
+        if value >= f32(group.sea) {
+            change = max(fill - value, 0.0) * min(amount, 1.0);
+        }
+        value = changed(value, change);
+    }
+    return texel(value);
+}
+
+@fragment
+fn fs_push(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    for (var i = 0u; i < group.count; i++) {
+        value = limited(value, push_level(group.stamps[i], at, value));
+    }
+    return texel(value);
+}
+
+// The change of a noise stamp.
+fn noise_change(stamp: Stamp, at: vec2<i32>, old: f32, amount: f32) -> f32 {
+    let p = normalize(texel_dir(group.face, at));
+    let height = clamp((old - stamp.relief_base) / stamp.relief_span, 0.0, 1.0);
+    let gain = 1.0 - stamp.relief + stamp.relief * height;
+    let value = fractal(p, stamp);
+    let size = select(stamp.lower, stamp.strength, value > 0.0);
+    return amount * size * value * gain;
+}
+
+@fragment
+fn fs_noise(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    for (var i = 0u; i < group.count; i++) {
+        let stamp = group.stamps[i];
+        let amount = amount_at(stamp, at);
+        if amount == 0.0 {
+            continue;
+        }
+        value = changed(value, noise_change(stamp, at, value, amount));
+    }
+    return texel(value);
+}
+
+// The change of a terrace stamp. The steps are those of `terrace_level`.
+fn terrace_change(stamp: Stamp, old: f32, amount: f32) -> f32 {
+    let sea = f32(group.sea);
+    let step = max(stamp.level, 1.0);
+    var nearest = sea + floor((old - sea) / step + 0.5) * step;
+    if old < sea {
+        nearest = min(nearest, sea - 1.0);
+    }
+    return (nearest - old) * min(amount, 1.0);
+}
+
+@fragment
+fn fs_terrace(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    for (var i = 0u; i < group.count; i++) {
+        let stamp = group.stamps[i];
+        let amount = amount_at(stamp, at);
+        if amount == 0.0 {
+            continue;
+        }
+        value = changed(value, terrace_change(stamp, value, amount));
+    }
+    return texel(value);
+}
+
+// The change of a shape stamp, with the same samples and curve as
+// `shape_level`. The strength is the bend.
+fn shape_change(stamp: Stamp, at: vec2<i32>, old: f32, amount: f32) -> f32 {
+    let r = group.reach;
+    var low = old;
+    var high = old;
+    for (var j = -4; j <= 4; j++) {
+        for (var i = -4; i <= 4; i++) {
+            let level = level_before(at + vec2<i32>(i * r / 4, j * r / 4));
+            low = min(low, level);
+            high = max(high, level);
+        }
+    }
+    let span = high - low;
+    if span > 0.0 {
+        let t = (old - low) / span;
+        var curve = low + span * t / (t + stamp.strength * (1.0 - t));
+        let sea = f32(group.sea);
+        if old < sea {
+            curve = min(curve, sea - 1.0);
+        } else {
+            curve = max(curve, sea);
+        }
+        return (curve - old) * min(amount, 1.0);
+    }
+    return 0.0;
+}
+
+@fragment
+fn fs_shape(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    for (var i = 0u; i < group.count; i++) {
+        let stamp = group.stamps[i];
+        let amount = amount_at(stamp, at);
+        if amount == 0.0 {
+            continue;
+        }
+        value = changed(value, shape_change(stamp, at, value, amount));
+    }
+    return texel(value);
+}
+
+@fragment
+fn fs_paint(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    for (var i = 0u; i < group.count; i++) {
+        let stamp = group.stamps[i];
+        let amount = amount_at(stamp, at);
+        if amount == 0.0 {
+            continue;
+        }
+        // The texel moves toward its level at the start of the stroke plus
+        // the opacity times the change to the target. The strength is the
+        // opacity.
+        let start = start_at(at);
+        let cap = start + (stamp.level - start) * stamp.strength;
+        value = changed(value, (cap - value) * min(amount, 1.0));
+    }
+    return texel(value);
+}
+
+// The change of a coastline stamp. The target is that of `coast_level`, from
+// the level at the start of the stroke. `lines` is the result of `lines_at`,
+// and `p` is the direction of the texel.
+fn coastline_change(
+    stamp: Stamp,
+    at: vec2<i32>,
+    lines: vec3<u32>,
+    p: vec3<f32>,
+    old: f32,
+    amount: f32,
+) -> f32 {
+    let start = start_at(at);
+    // The relief of a coastline stamp is the weight of each octave.
+    let value = fractal_with(p, stamp, stamp.relief);
+    // The floor and the fade of the inlets, as in `coast_target`.
+    var cut = vec3<f32>(start, 0.0, 0.0);
+    if stamp.inlet != 0u && lines.z > 0u {
+        cut = inlet_cut(lines.x, lines.y, p, start, stamp);
+    }
+    let floor = cut.x;
+    let size = select(stamp.lower, stamp.strength, value > 0.0);
+    let islands = 1.0 + (FJORD_ISLANDS - 1.0) * cut.z;
+    let shift = size * value * islands * (1.0 - cut.y);
+    let goal = floor + coast_change(floor, f32(group.sea), shift);
+    return (goal - old) * min(amount, 1.0);
+}
+
+@fragment
+fn fs_coastline(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    let lines = lines_at(at);
+    let p = normalize(texel_dir(group.face, at));
+    for (var i = 0u; i < group.count; i++) {
+        let stamp = group.stamps[i];
+        let amount = amount_at(stamp, at);
+        if amount == 0.0 {
+            continue;
+        }
+        value = changed(value, coastline_change(stamp, at, lines, p, value, amount));
+    }
+    return texel(value);
+}
+
+// Uplift stamps with a relief above 0. The steps are those of `uplift_rate`.
+@fragment
+fn fs_uplift(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    // The stamps of a stroke with one radius share the noise.
+    var rough = 0.0;
+    var rough_scale = 0.0;
+    for (var i = 0u; i < group.count; i++) {
+        let stamp = group.stamps[i];
+        let amount = amount_at(stamp, at);
+        if amount == 0.0 {
+            continue;
+        }
+        if rough_scale != stamp.scale {
+            rough = fractal(normalize(texel_dir(group.face, at)), stamp);
+            rough_scale = stamp.scale;
+        }
+        value = changed(value, amount * stamp.strength * (1.0 + stamp.relief * rough));
+    }
+    return texel(value);
+}
+
+// The kinds without stamps.
+
+// One step of the erode brush, as `Heightmap::erode` does.
+@fragment
+fn fs_erode(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    // The levels stay in 0 to 65535. A texel does not go past the floor or
+    // the ceiling, and a texel outside the limits stays.
+    let change = drop_at(at);
+    let drop = floor(max(change.x, channel_drop(at)) - change.y + 0.5);
+    if drop != 0.0 {
+        value = limited(value, clamp(value - drop, 0.0, 65535.0));
+    }
+    return texel(value);
+}
+
+// The ocean ridge of `ridge`, as `Heightmap::ridge` does.
+@fragment
+fn fs_ocean_ridge(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    let p = normalize(texel_dir(group.face, at));
+    let point = ridge_place(p);
+    if point.on {
+        value = limited(value, ridge_level(point, ridge_noise(p), value));
+    }
+    return texel(value);
+}
+
+@fragment
+fn fs_range(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    let point = ridge_place(normalize(texel_dir(group.face, at)));
+    if point.on {
+        value = limited(value, range_level(point, value));
+    }
+    return texel(value);
+}
+
+@fragment
+fn fs_seamounts(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    return texel(seamounts_level(texel_at(position)));
+}
+
+// The pass lays the hills on the ground from before the stroke.
+@fragment
+fn fs_abyssal(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    let start = start_at(at);
+    let p = normalize(texel_dir(group.face, at));
+    let point = ridge_place(p);
+    if point.on && abyssal_keeps(point, p) {
+        return texel(level_at(at));
+    }
+    var value = start;
+    if point.on {
+        value = limited(start, abyssal_level(point, p, start));
+    }
+    return texel(value);
+}
+
+// The stamp reads the ground from before the stroke, as a seamounts pass
+// does.
+@fragment
+fn fs_margin(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    let value = level_at(at);
+    let p = normalize(texel_dir(group.face, at));
+    return texel(limited(value, margin_level(p, start_at(at), value)));
+}
+
+@fragment
+fn fs_hotspot(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    let p = normalize(texel_dir(group.face, at));
+    let point = ridge_place(p);
+    if point.on {
+        value = limited(value, hotspot_level(point, p, value));
+    }
+    return texel(value);
+}
+
+@fragment
+fn fs_plateau(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    return texel(plateau_level(texel_at(position)));
+}
+
+@fragment
+fn fs_trench(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    var value = level_at(at);
+    let p = normalize(texel_dir(group.face, at));
+    let point = ridge_place(p);
+    if point.on {
+        value = limited(value, trench_level(point, p, value));
+    }
+    return texel(value);
+}
+
+// The pass lays the scarp on the ground from before the stroke.
+@fragment
+fn fs_scarp(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    let start = start_at(at);
+    var value = start;
+    let p = normalize(texel_dir(group.face, at));
+    let point = ridge_place(p);
+    if point.on {
+        value = limited(start, scarp_level(point, p, start));
+    }
+    return texel(value);
 }

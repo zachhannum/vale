@@ -11,14 +11,15 @@ use vale_globe::math::V3;
 use vale_globe::view::GlobeView;
 use vale_shell::offscreen::{Offscreen, Picture};
 use vale_store::{RasterDisplay, RasterId};
-use vale_terrain::Heightmap;
+use vale_terrain::{Heightmap, Mode};
 
 use super::cases::{Case, Ground};
 use super::replay::{self, Difference, Replay, Rivers};
 use crate::document::Document;
-use crate::globe::Tool;
 use crate::globe::brush::{BrushSettings, FIXED_FLOW, Sample};
 use crate::globe::compile;
+use crate::globe::gpu::CompileState;
+use crate::globe::{Globe, Tool};
 use crate::session::Session;
 use crate::settings::GraphicsBackend;
 use crate::ui::AppState;
@@ -51,6 +52,8 @@ pub(super) struct Stage {
     errors: Arc<Mutex<Vec<String>>>,
     /// The ground of the heightmap.
     ground: Option<Ground>,
+    /// The mode of the case. A step waits for its shaders.
+    wanted: Option<Mode>,
 }
 
 /// The part of the frame around the middle of the ground.
@@ -135,6 +138,7 @@ impl Stage {
             time: 0.0,
             errors,
             ground: None,
+            wanted: None,
         };
         stage.settle()?;
         Ok(stage)
@@ -202,6 +206,11 @@ impl Stage {
     /// Apply is applied.
     pub(super) fn settle(&mut self) -> Result<(), String> {
         let start = Instant::now();
+        let wanted = self.wanted;
+        let compiles = |globe: &Globe| {
+            let state = wanted.map(|mode| globe.brush_shaders(mode));
+            matches!(state, Some(CompileState::Compiling { .. }))
+        };
         let mut idle = 0;
         while idle < IDLE_FRAMES {
             if start.elapsed() > LIMIT {
@@ -216,9 +225,10 @@ impl Stage {
                 || globe.loading()
                 || globe.details_loading()
                 || globe.rivers_pending()
-                || compile::compiling();
+                || compile::compiling()
+                || compiles(globe);
             idle = if busy { 0 } else { idle + 1 };
-            if compile::compiling() {
+            if compile::compiling() || compiles(&self.state.globe) {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -244,6 +254,8 @@ impl Stage {
         // The panel gives the brush the kept settings of a mode in the
         // frame after its choice.
         self.state.globe.brush.mode = case.mode;
+        self.state.globe.request_brush(case.mode);
+        self.wanted = Some(case.mode);
         self.settle()?;
         let old = self.state.globe.brush;
         let mut brush = BrushSettings {
@@ -256,6 +268,9 @@ impl Stage {
         (case.settings)(&mut brush);
         self.state.globe.brush = brush;
         self.settle()?;
+        if self.state.globe.brush_shaders(case.mode) == CompileState::Failed {
+            return Err("the shaders of the brush did not compile".to_string());
+        }
         self.save()
     }
 
@@ -291,7 +306,7 @@ impl Stage {
         let painted = self.stroke(case);
         let ops = self.state.globe.take_recording();
         painted?;
-        let fill = case.mode == vale_terrain::Mode::Coastline;
+        let fill = case.mode == Mode::Coastline;
         Ok(replay::replay(&before, rivers, ops, fill))
     }
 

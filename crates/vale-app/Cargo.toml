@@ -21,6 +21,7 @@ vale-labeler.workspace = true
 vale-terrain = { workspace = true, features = ["gpu"] }
 vale-globe.workspace = true
 vale-shell.workspace = true
+flate2.workspace = true
 eframe.workspace = true
 clap.workspace = true
 anyhow.workspace = true
@@ -67,7 +68,6 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graph
 
 [dev-dependencies]
 tiff.workspace = true
-flate2.workspace = true
 tempfile.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true

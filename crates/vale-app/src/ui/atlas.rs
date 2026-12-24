@@ -3435,6 +3435,10 @@ fn capture_masks(
             if moving || !wants || !state.globe.mask_ready(&draw, mask) {
                 continue;
             }
+            if !state.globe.captures_ready() {
+                painter.ctx().request_repaint();
+                continue;
+            }
             let index = index as u16;
             let Some((callback, receiver)) =
                 state.globe.capture_frame_mask(canvas, &draw, mask, index)

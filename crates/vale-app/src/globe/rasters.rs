@@ -771,12 +771,6 @@ impl Globe {
         Some(copy.key.face_size)
     }
 
-    /// True when the globe has no renderer, or when the core pipelines of
-    /// its renderer are ready.
-    pub fn pipelines_ready(&self) -> bool {
-        self.format.is_none() || self.link.ready()
-    }
-
     /// `true`: each visible raster layer shows on the globe, at full or at
     /// reduced resolution.
     pub fn shown(&self) -> bool {
@@ -968,8 +962,14 @@ impl Globe {
     /// Connects the globe to the renderer of the UI. A face is not larger
     /// than the largest texture of the device.
     pub fn attach(&mut self, render_state: &egui_wgpu::RenderState) {
+        self.attach_view(render_state, self.world_view == WorldView::Flat);
+    }
+
+    /// Does the work of `attach`. The shaders of the flat view (`flat`) or
+    /// of the globe compile first.
+    pub fn attach_view(&mut self, render_state: &egui_wgpu::RenderState, flat: bool) {
         self.format = Some(render_state.target_format);
-        gpu::start(render_state, &self.link);
+        gpu::start(render_state, &self.link, flat);
         let info = render_state.adapter.get_info();
         self.stats.adapter = format!("{} ({:?})", info.name, info.backend);
         let limit = render_state.device.limits().max_texture_dimension_2d as usize;

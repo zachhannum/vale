@@ -32,7 +32,9 @@ use crate::scarp::{LINE_RADIUS, ScarpPlan};
 use crate::seamount::{
     BIN_FLOATS, MOAT_HEADER, MOAT_SIDE, PLAN_VOLCANOES, SeamountPlan, VOLCANO_FLOATS,
 };
-use crate::tiles::{Pool, TILES_WGSL, tiles_layout};
+use crate::stamp_kind::StampKind;
+use crate::stamp_pipelines::StampPipelines;
+use crate::tiles::Pool;
 use crate::trench::{FarSide, TrenchMargin, TrenchPlan, arc_front_km};
 
 /// The number of face passes in one batch. One group of stamps takes one pass
@@ -48,6 +50,10 @@ pub const RIDGE_SLOTS: u32 = 8;
 /// The number of seamount plans in one batch.
 pub const SEAMOUNT_SLOTS: u32 = 8;
 
+/// The bytes of the values of one pass, and of one line plan.
+pub(crate) const PASS_BYTES: u64 = size_of::<Uniforms>() as u64;
+pub(crate) const LINE_BYTES: u64 = size_of::<RidgeUniforms>() as u64;
+
 /// The most cells along one side of the window of an erode step.
 const DROP_CELLS: usize = if MARGIN_CELLS > WINDOW_CELLS {
     MARGIN_CELLS
@@ -56,7 +62,7 @@ const DROP_CELLS: usize = if MARGIN_CELLS > WINDOW_CELLS {
 };
 
 /// The bytes of the distance field of a margin pass.
-const MARGIN_FIELD_BYTES: u32 = (FIELD_CELLS * FIELD_CELLS * FIELD_FLOATS * 4) as u32;
+pub(crate) const MARGIN_FIELD_BYTES: u32 = (FIELD_CELLS * FIELD_CELLS * FIELD_FLOATS * 4) as u32;
 
 /// The bytes of one seamount plan: its volcanoes, its moat patch, and its
 /// bins.
@@ -66,7 +72,7 @@ const SEAMOUNT_BYTES: u32 =
 
 /// The size of a slot of the volcano buffer: a seamounts plan or a plateau
 /// plan.
-const VOLCANO_SLOT_BYTES: u32 = if SEAMOUNT_BYTES > (PLATEAU_FLOATS * 4) as u32 {
+pub(crate) const VOLCANO_SLOT_BYTES: u32 = if SEAMOUNT_BYTES > (PLATEAU_FLOATS * 4) as u32 {
     SEAMOUNT_BYTES
 } else {
     (PLATEAU_FLOATS * 4) as u32
@@ -80,21 +86,7 @@ const VOLCANO_SLOT_BYTES: u32 = if SEAMOUNT_BYTES > (PLATEAU_FLOATS * 4) as u32 
 /// 5.5 times.
 const UNION_LIMIT: usize = 8;
 
-const STAMP_WGSL: &str = concat!(
-    include_str!("stamp/types.wgsl"),
-    include_str!("stamp/rivers.wgsl"),
-    include_str!("stamp/noise.wgsl"),
-    include_str!("stamp/ridge_common.wgsl"),
-    include_str!("stamp/seafloor.wgsl"),
-    include_str!("stamp/ridge.wgsl"),
-    include_str!("stamp/range.wgsl"),
-    include_str!("stamp/trench.wgsl"),
-    include_str!("stamp/volcano.wgsl"),
-    include_str!("stamp/plateau.wgsl"),
-    include_str!("stamp/main.wgsl"),
-);
-
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Uint;
+pub(crate) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Uint;
 /// The format of the drop textures: the drop and the rise of a cell.
 const DROP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Uint;
 
@@ -228,7 +220,7 @@ impl FaceStamp {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Uniforms {
     face: u32,
-    mode: u32,
+    unused: u32,
     reach: i32,
     size: i32,
     count: u32,
@@ -571,7 +563,7 @@ struct Inlets {
     used: usize,
 }
 
-/// The tiles of a heightmap in a pool of textures, and the brush pipeline.
+/// The tiles of a heightmap in a pool of textures, and the brush pipelines.
 pub struct GpuHeightmap {
     device: wgpu::Device,
     face_size: u32,
@@ -598,7 +590,7 @@ pub struct GpuHeightmap {
     drops: wgpu::Texture,
     /// The drops of an erode step on the cells of a window.
     window_drops: wgpu::Texture,
-    pipeline: wgpu::RenderPipeline,
+    pipelines: StampPipelines,
     bind_parts: BindParts,
     bind: Mutex<Bind>,
     /// One slot of `slot_size` bytes for each pass of a batch.
@@ -645,137 +637,20 @@ fn texels(texture: &wgpu::Texture, x: usize, y: usize, z: u32) -> wgpu::TexelCop
     }
 }
 
-/// The stamp pipeline of `GpuHeightmap` and the bind group layouts that it
-/// was made with. One serves each heightmap of a device.
-#[derive(Clone)]
-pub struct StampPipeline {
-    layout: wgpu::BindGroupLayout,
-    tiles_layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
-}
-
-impl StampPipeline {
-    pub fn new(device: &wgpu::Device) -> StampPipeline {
-        let uniform_size = NonZeroU64::new(size_of::<Uniforms>() as u64);
-        let ridge_size = NonZeroU64::new(size_of::<RidgeUniforms>() as u64);
-        let texture_entry = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Uint,
-                view_dimension,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let storage_entry = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("stamp"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: uniform_size,
-                    },
-                    count: None,
-                },
-                texture_entry(1, wgpu::TextureViewDimension::D2Array),
-                texture_entry(2, wgpu::TextureViewDimension::D2),
-                texture_entry(3, wgpu::TextureViewDimension::D2Array),
-                texture_entry(4, wgpu::TextureViewDimension::D2),
-                texture_entry(5, wgpu::TextureViewDimension::D2Array),
-                texture_entry(6, wgpu::TextureViewDimension::D2),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 7,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: ridge_size,
-                    },
-                    count: None,
-                },
-                storage_entry(8),
-                storage_entry(9),
-                storage_entry(10),
-                storage_entry(11),
-                storage_entry(12),
-                storage_entry(13),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 14,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: true,
-                        min_binding_size: NonZeroU64::new(u64::from(VOLCANO_SLOT_BYTES)),
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 15,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(u64::from(MARGIN_FIELD_BYTES)),
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let tiles_layout = tiles_layout(device);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("stamp"),
-            source: wgpu::ShaderSource::Wgsl(format!("{TILES_WGSL}\n{STAMP_WGSL}").into()),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("stamp"),
-            bind_group_layouts: &[Some(&layout), Some(&tiles_layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("stamp"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        StampPipeline {
-            layout,
-            tiles_layout,
-            pipeline,
-        }
+/// The name of the passes of a kind in the GPU times.
+fn pass_name(kind: StampKind) -> &'static str {
+    match kind {
+        StampKind::Erode => "erode",
+        StampKind::OceanRidge => "ridge",
+        StampKind::Range => "range",
+        StampKind::Seamounts => "seamounts",
+        StampKind::Abyssal => "abyssal",
+        StampKind::Margin => "margin",
+        StampKind::Hotspot => "hotspot",
+        StampKind::Plateau => "plateau",
+        StampKind::Trench => "trench",
+        StampKind::Scarp => "scarp",
+        _ => "stamp",
     }
 }
 
@@ -787,26 +662,28 @@ impl GpuHeightmap {
         GpuHeightmap::with_tile_size(device, face_size, TILE_SIZE)
     }
 
-    /// The same as `new`, with a stamp pipeline that exists. It compiles no
-    /// shader.
-    pub fn with_pipeline(
+    /// The same as `new`, with pipelines that other heightmaps can share. A
+    /// pass compiles the pipeline of its kind if it does not exist, and it
+    /// panics if that kind does not compile.
+    pub fn with_pipelines(
         device: &wgpu::Device,
         face_size: u32,
-        pipeline: &StampPipeline,
+        pipelines: &StampPipelines,
     ) -> GpuHeightmap {
-        GpuHeightmap::build(device, face_size, TILE_SIZE, pipeline)
+        GpuHeightmap::build(device, face_size, TILE_SIZE, pipelines)
     }
 
     /// The same as `new`, with `tile` by `tile` texels in a tile.
     pub fn with_tile_size(device: &wgpu::Device, face_size: u32, tile: usize) -> GpuHeightmap {
-        GpuHeightmap::build(device, face_size, tile, &StampPipeline::new(device))
+        let pipelines = StampPipelines::new(device, |d, desc| d.create_render_pipeline(desc));
+        GpuHeightmap::build(device, face_size, tile, &pipelines)
     }
 
     fn build(
         device: &wgpu::Device,
         face_size: u32,
         tile: usize,
-        pipeline: &StampPipeline,
+        pipelines: &StampPipelines,
     ) -> GpuHeightmap {
         let pool = Pool::with_layout(
             device,
@@ -815,7 +692,7 @@ impl GpuHeightmap {
             0,
             1,
             true,
-            pipeline.tiles_layout.clone(),
+            pipelines.tiles_layout().clone(),
         );
         let tiles_layout = pool.layout().clone();
         // A new texture holds zeros, and a river size of 0 is no river.
@@ -924,7 +801,7 @@ impl GpuHeightmap {
         });
 
         let bind_parts = BindParts {
-            layout: pipeline.layout.clone(),
+            layout: pipelines.layout().clone(),
             uniforms,
             ridge_uniforms,
             volcanoes,
@@ -977,7 +854,7 @@ impl GpuHeightmap {
             window_fills,
             drops,
             window_drops,
-            pipeline: pipeline.pipeline.clone(),
+            pipelines: pipelines.clone(),
             uniforms: bind_parts.uniforms.clone(),
             ridge_uniforms: bind_parts.ridge_uniforms.clone(),
             volcanoes: bind_parts.volcanoes.clone(),
@@ -1402,28 +1279,11 @@ impl GpuHeightmap {
             return 0;
         };
         let mode = first.stamp.mode;
-        if matches!(
-            mode,
-            Mode::Erode
-                | Mode::OceanRidge
-                | Mode::Range
-                | Mode::Mountains
-                | Mode::Island
-                | Mode::Compress
-                | Mode::Basin
-                | Mode::Seamounts
-                | Mode::AbyssalHills
-                | Mode::Margin
-                | Mode::Hotspot
-                | Mode::IslandChain
-                | Mode::Plateau
-                | Mode::Trench
-                | Mode::Scarp
-        ) {
+        let Some(kind) = StampKind::of_stamp(&first.stamp) else {
             // These stamps change nothing, so they need no pass.
             let same = plans.iter().take_while(|plan| plan.stamp.mode == mode);
             return same.count();
-        }
+        };
         // A smooth stamp, a shape stamp, a weather stamp, a warp stamp, or a
         // push stamp reads the results of the stamp before it on other
         // texels. The other modes read one texel.
@@ -1507,39 +1367,6 @@ impl GpuHeightmap {
             let offset = slot * self.slot_size;
             let mut uniforms = Uniforms {
                 face: face as u32,
-                mode: match mode {
-                    Mode::Uplift if first.stamp.relief > 0.0 => 25,
-                    Mode::Raise | Mode::Uplift => 0,
-                    Mode::Lower => 1,
-                    Mode::Smooth => 2,
-                    Mode::Flatten => 3,
-                    Mode::Carve => 4,
-                    Mode::Erode
-                    | Mode::OceanRidge
-                    | Mode::Range
-                    | Mode::Mountains
-                    | Mode::Island
-                    | Mode::Compress
-                    | Mode::Basin
-                    | Mode::Seamounts
-                    | Mode::AbyssalHills
-                    | Mode::Margin
-                    | Mode::Hotspot
-                    | Mode::IslandChain
-                    | Mode::Plateau
-                    | Mode::Trench
-                    | Mode::Scarp => 5,
-                    Mode::Weather => 6,
-                    Mode::Warp => 7,
-                    Mode::Ridge => 8,
-                    Mode::Deposit => 9,
-                    Mode::Push => 12,
-                    Mode::Noise => 13,
-                    Mode::Terrace => 14,
-                    Mode::Shape => 15,
-                    Mode::Paint => 16,
-                    Mode::Coastline => 24,
-                },
                 reach: first.reach as i32,
                 size: self.face_size as i32,
                 count: 0,
@@ -1575,9 +1402,9 @@ impl GpuHeightmap {
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
             if copy_last {
-                self.draw("stamp", enc, state, i, rect, [offset, 0, 0]);
+                self.draw(kind, enc, state, i, rect, [offset, 0, 0]);
             } else {
-                self.pass("stamp", queue, enc, state, face, rect, [offset, 0, 0]);
+                self.pass(kind, queue, enc, state, face, rect, [offset, 0, 0]);
             }
         }
         if copy_last {
@@ -1594,7 +1421,7 @@ impl GpuHeightmap {
     #[allow(clippy::too_many_arguments)]
     fn pass(
         &self,
-        name: &'static str,
+        kind: StampKind,
         queue: &wgpu::Queue,
         enc: &mut wgpu::CommandEncoder,
         state: &mut State,
@@ -1603,7 +1430,7 @@ impl GpuHeightmap {
         offsets: [u32; 3],
     ) {
         self.ensure(queue, state, face, rect);
-        self.draw(name, enc, state, 0, rect, offsets);
+        self.draw(kind, enc, state, 0, rect, offsets);
         self.copy(enc, state, 0, face, rect);
     }
 
@@ -1684,7 +1511,7 @@ impl GpuHeightmap {
     /// the pass, of the ridge plan, and of the volcanoes.
     fn draw(
         &self,
-        name: &'static str,
+        kind: StampKind,
         enc: &mut wgpu::CommandEncoder,
         state: &mut State,
         target: usize,
@@ -1693,6 +1520,8 @@ impl GpuHeightmap {
     ) {
         let size = extent(rect);
         let scratch = self.scratch(&mut state.scratch[target], rect);
+        let pipeline = self.pipelines.get(kind);
+        let name = pass_name(kind);
         let time = vale_gpu_time::pass(&self.device, name);
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(name),
@@ -1710,7 +1539,7 @@ impl GpuHeightmap {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(pipeline);
         let group = self.bind().group.clone();
         pass.set_bind_group(0, &group, &offsets);
         pass.set_bind_group(1, state.pool.bind_group(), &[]);
@@ -1866,7 +1695,6 @@ impl GpuHeightmap {
             let offset = slot * self.slot_size;
             let uniforms = Uniforms {
                 face: face as u32,
-                mode: 5,
                 size: self.face_size as i32,
                 window_on: u32::from(window.is_some()),
                 window_face: window.map_or(0, |w| w.face as u32),
@@ -1887,7 +1715,15 @@ impl GpuHeightmap {
                 u64::from(offset),
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
-            self.pass("erode", queue, enc, state, face, rect, [offset, 0, 0]);
+            self.pass(
+                StampKind::Erode,
+                queue,
+                enc,
+                state,
+                face,
+                rect,
+                [offset, 0, 0],
+            );
         }
         true
     }
@@ -1976,12 +1812,11 @@ impl GpuHeightmap {
             *to = j;
         }
         self.line_pass(
-            "ridge",
+            StampKind::OceanRidge,
             queue,
             enc,
             &plan.line,
             cell,
-            10,
             spec.limits,
             header,
             None,
@@ -2017,12 +1852,11 @@ impl GpuHeightmap {
             ..bytemuck::Zeroable::zeroed()
         };
         self.line_pass(
-            "range",
+            StampKind::Range,
             queue,
             enc,
             &plan.line,
             cell,
-            11,
             spec.limits,
             header,
             None,
@@ -2103,12 +1937,11 @@ impl GpuHeightmap {
             }
         }
         self.line_pass(
-            "trench",
+            StampKind::Trench,
             queue,
             enc,
             &plan.line,
             cell,
-            22,
             spec.limits,
             header,
             None,
@@ -2118,19 +1951,18 @@ impl GpuHeightmap {
 
     /// Adds the passes of a line brush plan to `enc`, as `ridge`. `header`
     /// holds the settings of the brush. The pass sets the segments and their
-    /// count, with `cell` as the cell of `LineSegment::to_f32`. `mode` is the
-    /// mode of the shader. With `volcanoes`, the pass also takes one of the
-    /// `SEAMOUNT_SLOTS` of a batch for them, `VOLCANO_FLOATS` for each.
-    /// `elevation` goes to the shader as `Group::elevation`.
+    /// count, with `cell` as the cell of `LineSegment::to_f32`. With
+    /// `volcanoes`, the pass also takes one of the `SEAMOUNT_SLOTS` of a
+    /// batch for them, `VOLCANO_FLOATS` for each. `elevation` goes to the
+    /// shader as `Group::elevation`.
     #[allow(clippy::too_many_arguments)]
     fn line_pass(
         &self,
-        name: &'static str,
+        kind: StampKind,
         queue: &wgpu::Queue,
         enc: &mut wgpu::CommandEncoder,
         plan: &LinePlan,
         cell: f64,
-        mode: u32,
         limits: Limits,
         header: RidgeUniforms,
         volcanoes: Option<&[f32]>,
@@ -2197,7 +2029,6 @@ impl GpuHeightmap {
             let offset = slot * self.slot_size;
             let uniforms = Uniforms {
                 face: face as u32,
-                mode,
                 size: self.face_size as i32,
                 count,
                 origin: [rect.x0 as i32, rect.y0 as i32],
@@ -2212,7 +2043,7 @@ impl GpuHeightmap {
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
             let offsets = [offset, ridge_offset, volcano_offset];
-            self.pass(name, queue, enc, state, face, rect, offsets);
+            self.pass(kind, queue, enc, state, face, rect, offsets);
         }
         true
     }
@@ -2257,7 +2088,15 @@ impl GpuHeightmap {
         let elevation = elevation_values(plan.elevation());
         let volcanoes = Some(floats.as_slice());
         self.line_pass(
-            "hotspot", queue, enc, line, cell, 20, limits, header, volcanoes, elevation,
+            StampKind::Hotspot,
+            queue,
+            enc,
+            line,
+            cell,
+            limits,
+            header,
+            volcanoes,
+            elevation,
         )
     }
 
@@ -2315,7 +2154,6 @@ impl GpuHeightmap {
             let offset = slot * self.slot_size;
             let uniforms = Uniforms {
                 face: face as u32,
-                mode: 17,
                 size: self.face_size as i32,
                 count: plan.volcanoes.len() as u32,
                 origin: [rect.x0 as i32, rect.y0 as i32],
@@ -2329,7 +2167,7 @@ impl GpuHeightmap {
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
             self.pass(
-                "seamounts",
+                StampKind::Seamounts,
                 queue,
                 enc,
                 state,
@@ -2392,7 +2230,6 @@ impl GpuHeightmap {
             let offset = slot * self.slot_size;
             let uniforms = Uniforms {
                 face: face as u32,
-                mode: 21,
                 size: self.face_size as i32,
                 origin: [rect.x0 as i32, rect.y0 as i32],
                 limits: packed(plan.limits),
@@ -2406,7 +2243,7 @@ impl GpuHeightmap {
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
             self.pass(
-                "plateau",
+                StampKind::Plateau,
                 queue,
                 enc,
                 state,
@@ -2476,12 +2313,11 @@ impl GpuHeightmap {
             }
         }
         self.line_pass(
-            "abyssal",
+            StampKind::Abyssal,
             queue,
             enc,
             &plan.line,
             cell,
-            18,
             spec.limits,
             header,
             None,
@@ -2536,12 +2372,11 @@ impl GpuHeightmap {
         let sides: Vec<f32> = plan.sides.iter().flatten().copied().collect();
         let limits = plan.spec.limits;
         self.line_pass(
-            "scarp",
+            StampKind::Scarp,
             queue,
             enc,
             &plan.line,
             cell,
-            23,
             limits,
             header,
             Some(&sides),
@@ -2644,7 +2479,6 @@ impl GpuHeightmap {
             let offset = slot * self.slot_size;
             let uniforms = Uniforms {
                 face: face as u32,
-                mode: 19,
                 size: self.face_size as i32,
                 sea: field.elevation.sea_level(),
                 origin: [rect.x0 as i32, rect.y0 as i32],
@@ -2659,7 +2493,7 @@ impl GpuHeightmap {
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
             self.pass(
-                "margin",
+                StampKind::Margin,
                 queue,
                 enc,
                 state,

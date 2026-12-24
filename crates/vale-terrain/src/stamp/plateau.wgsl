@@ -1,6 +1,5 @@
 // The constants of `plateau.rs`, with a `PLATEAU_` prefix. The plan is in
 // the volcano buffer: a header and the nodes with the distances to the edge.
-const PLATEAU = 21u;
 const PLATEAU_HEADER = 16u;
 const PLATEAU_FLOOR_LEVEL = 0u;
 const PLATEAU_TOP_LEVEL = 1u;

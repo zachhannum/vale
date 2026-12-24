@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -15,12 +15,15 @@ use std::collections::HashMap;
 use vale_store::{ImageId, LayerId, RasterId};
 use vale_terrain::{
     AbyssalPlan, ChannelMap, ChannelWindow, ErodeStep, FACES, FIELD_WGSL, GpuHeightmap, GpuPyramid,
-    GpuTiles, Heightmap, HotspotPlan, MarginPlan, PlateauPlan, PyramidPipelines, RangePlan,
-    Readback, RidgePlan, ScarpPlan, SeamountPlan, StampPipeline, StampPlan, TILES_WGSL, TexelRect,
-    TrenchPlan, pyramid_layout, tiles_layout,
+    GpuTiles, Heightmap, HotspotPlan, MarginPlan, Mode, PlateauPlan, PyramidPipelines, RangePlan,
+    Readback, RidgePlan, ScarpPlan, SeamountPlan, StampKind, StampPipelines, StampPlan, TILES_WGSL,
+    TexelRect, TrenchPlan, pyramid_layout, tiles_layout,
 };
 
-use crate::compile::{Compiled, render_pipeline};
+use crate::brushes::{Queue, Worker};
+use crate::compile::{self, Compiled, render_pipeline, timed};
+pub use crate::compiles::CompileState;
+use crate::compiles::{Compiles, ViewSet, Views};
 use crate::edges::{self, EdgePipelines, Edges};
 use crate::extent::{GpuExtent, TABLE_HEIGHT, TABLE_WIDTH};
 use crate::flat::{FlatMesh, Vertex};
@@ -272,10 +275,9 @@ struct GpuImage {
     bind_group: wgpu::BindGroup,
 }
 
-/// The pipelines that a project needs before it opens.
+/// The pipelines that the globe and the flat view both need. They compile
+/// in a short time.
 struct Core {
-    pipeline: wgpu::RenderPipeline,
-    flat_pipeline: wgpu::RenderPipeline,
     /// Puts an offscreen target on the screen.
     composite: wgpu::RenderPipeline,
     /// Writes transparent pixels, in the scissor of its pass.
@@ -283,9 +285,138 @@ struct Core {
     /// The passes that read no heightmap: the ground and the graticule, on
     /// the globe and in the flat view, and the edge of the globe.
     plain: [wgpu::RenderPipeline; 5],
-    edges: EdgePipelines,
     pyramid: PyramidPipelines,
-    stamp: StampPipeline,
+}
+
+/// The pipelines of the views. An array has the pipelines of the globe, and
+/// then those of the flat view.
+struct Sets {
+    core: Compiled<Core>,
+    layers: [Compiled<wgpu::RenderPipeline>; 2],
+    /// The passes of the lines of the stops. A layer pass draws no lines
+    /// until they are ready.
+    edges: [Compiled<EdgePipelines>; 2],
+}
+
+/// The numbers of the sets for the queue of the background compiles. An
+/// array has the number of the globe, and then that of the flat view.
+const CORE_SET: usize = 0;
+const LAYER_SETS: [usize; 2] = [1, 2];
+const EDGE_SETS: [usize; 2] = [3, 4];
+
+impl Sets {
+    /// The sets. No compile starts.
+    fn new(layouts: &Layouts, views: &Arc<Views>) -> Sets {
+        let core = (layouts.clone(), views.clone());
+        let layer = |flat| {
+            let (layouts, views) = (layouts.clone(), views.clone());
+            let label = if flat {
+                "flat shaders"
+            } else {
+                "globe shaders"
+            };
+            Compiled::lazy(move || {
+                views.compile(ViewSet::Layer(flat), || {
+                    timed(label, || layouts.layer(flat))
+                })
+            })
+        };
+        let edges = |flat| {
+            let layouts = layouts.clone();
+            let label = if flat {
+                "flat line shaders"
+            } else {
+                "line shaders"
+            };
+            Compiled::lazy(move || timed(label, || layouts.edges(flat)))
+        };
+        Sets {
+            core: Compiled::lazy(move || {
+                let (layouts, views) = core;
+                views.compile(ViewSet::Core, || timed("core shaders", || layouts.core()))
+            }),
+            layers: [layer(false), layer(true)],
+            edges: [edges(false), edges(true)],
+        }
+    }
+
+    /// Starts the compiles that a view needs before it draws.
+    fn begin(&self, flat: bool) {
+        self.core.begin();
+        self.layers[usize::from(flat)].begin();
+    }
+
+    /// True when the view can draw. It starts the compiles that the view
+    /// needs.
+    fn ready(&self, flat: bool) -> bool {
+        self.begin(flat);
+        self.core.get().is_some() && self.layers[usize::from(flat)].get().is_some()
+    }
+
+    /// Starts a set before a frame needs it.
+    fn prepare(&self, set: usize) {
+        for flat in [0, 1] {
+            if set == LAYER_SETS[flat] {
+                self.layers[flat].prepare();
+            } else if set == EDGE_SETS[flat] {
+                self.edges[flat].prepare();
+            }
+        }
+    }
+
+    /// Calls `end` with the number of each set when its compile ends.
+    fn on_end(&self, end: impl Fn(usize) + Clone + Send + 'static) {
+        let of = |set| {
+            let end = end.clone();
+            move || end(set)
+        };
+        self.core.on_end(of(CORE_SET));
+        for flat in [0, 1] {
+            self.layers[flat].on_end(of(LAYER_SETS[flat]));
+            self.edges[flat].on_end(of(EDGE_SETS[flat]));
+        }
+    }
+}
+
+/// The background compiles of a renderer.
+struct Background {
+    sets: Arc<Sets>,
+    stamps: StampPipelines,
+    compiles: Compiles,
+}
+
+impl Worker for Background {
+    fn start_set(&mut self, set: usize) {
+        self.sets.prepare(set);
+    }
+
+    fn compile(&mut self, kind: StampKind) -> Result<(), String> {
+        self.stamps.compile(kind)
+    }
+
+    fn failed(&mut self, kind: StampKind, error: String) {
+        compile::note_failure(format!("{}: {error}", kind.label()));
+    }
+
+    fn wake(&mut self) {
+        self.compiles.wake();
+    }
+
+    fn checkpoint(&mut self) {
+        compile::checkpoint();
+    }
+}
+
+/// Stops the queue when the renderer drops. The thread of the queue holds
+/// its own handles of the device, so a compile that runs ends first.
+struct StopOnDrop(Option<Arc<Queue>>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        if let Some(queue) = &self.0 {
+            queue.stop();
+        }
+    }
 }
 
 /// The bind group layouts and the pipeline layouts that the pipelines take.
@@ -293,6 +424,8 @@ struct Core {
 #[derive(Clone)]
 struct Layouts {
     device: wgpu::Device,
+    /// The module of `Layouts::shader`, which the sets share.
+    shader: Arc<OnceLock<wgpu::ShaderModule>>,
     format: wgpu::TextureFormat,
     globe: wgpu::BindGroupLayout,
     tiles: wgpu::BindGroupLayout,
@@ -355,22 +488,24 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 impl Layouts {
     /// The module of `globe.wgsl`, with `edges.wgsl`, `image.wgsl`,
     /// `vtiles.wgsl`, and `extent.wgsl`.
-    fn shader(&self) -> wgpu::ShaderModule {
-        self.device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("globe"),
-                source: wgpu::ShaderSource::Wgsl(
-                    format!(
-                        "{TILES_WGSL}\n{FIELD_WGSL}\n{}\n{}\n{}\n{}\n{}",
-                        include_str!("globe.wgsl"),
-                        include_str!("edges.wgsl"),
-                        include_str!("image.wgsl"),
-                        include_str!("vtiles.wgsl"),
-                        include_str!("extent.wgsl")
-                    )
-                    .into(),
-                ),
-            })
+    fn shader(&self) -> &wgpu::ShaderModule {
+        self.shader.get_or_init(|| {
+            self.device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("globe"),
+                    source: wgpu::ShaderSource::Wgsl(
+                        format!(
+                            "{TILES_WGSL}\n{FIELD_WGSL}\n{}\n{}\n{}\n{}\n{}",
+                            include_str!("globe.wgsl"),
+                            include_str!("edges.wgsl"),
+                            include_str!("image.wgsl"),
+                            include_str!("vtiles.wgsl"),
+                            include_str!("extent.wgsl")
+                        )
+                        .into(),
+                    ),
+                })
+        })
     }
 
     /// A pipeline of `shader`. `flat`: it draws the mesh of the flat view.
@@ -420,13 +555,11 @@ impl Layouts {
 
     fn core(&self) -> Core {
         let shader = self.shader();
-        let (with_tiles, no_tiles) = (&self.with_tiles, &self.no_tiles);
+        let no_tiles = &self.no_tiles;
         let pipeline = |label, layout, vertex, fragment, flat| {
-            self.pipeline(&shader, label, layout, vertex, fragment, flat, false)
+            self.pipeline(shader, label, layout, vertex, fragment, flat, false)
         };
         Core {
-            pipeline: pipeline("globe", with_tiles, "vs_main", "fs_main", false),
-            flat_pipeline: pipeline("flat", with_tiles, "vs_flat", "fs_flat", true),
             composite: self.composite(),
             clear: self.clear(),
             plain: [
@@ -442,16 +575,30 @@ impl Layouts {
                 ),
                 pipeline("rim", no_tiles, "vs_main", "fs_rim", false),
             ],
-            edges: EdgePipelines::new(
-                &self.device,
-                &shader,
-                [&self.globe, &self.tiles, &self.levels],
-                &self.edges,
-                vertex_layout(),
-            ),
-            pyramid: PyramidPipelines::new(&self.device),
-            stamp: StampPipeline::new(&self.device),
+            pyramid: PyramidPipelines::new(&self.device, render_pipeline),
         }
+    }
+
+    /// The pipeline of the raster layers.
+    fn layer(&self, flat: bool) -> wgpu::RenderPipeline {
+        let (label, vertex, fragment) = if flat {
+            ("flat", "vs_flat", "fs_flat")
+        } else {
+            ("globe", "vs_main", "fs_main")
+        };
+        let (shader, layout) = (self.shader(), &self.with_tiles);
+        self.pipeline(shader, label, layout, vertex, fragment, flat, false)
+    }
+
+    fn edges(&self, flat: bool) -> EdgePipelines {
+        EdgePipelines::new(
+            &self.device,
+            self.shader(),
+            [&self.globe, &self.tiles, &self.levels],
+            &self.edges,
+            vertex_layout(),
+            flat,
+        )
     }
 
     fn composite(&self) -> wgpu::RenderPipeline {
@@ -545,7 +692,7 @@ impl Layouts {
         let layout = &self.with_tiles;
         [
             self.pipeline(
-                &shader,
+                shader,
                 "globe blend",
                 layout,
                 "vs_main",
@@ -554,7 +701,7 @@ impl Layouts {
                 true,
             ),
             self.pipeline(
-                &shader,
+                shader,
                 "flat blend",
                 layout,
                 "vs_flat",
@@ -571,7 +718,7 @@ impl Layouts {
         let shader = self.shader();
         let layout = &self.with_image;
         let pipeline = |label, vertex, fragment, flat, replace| {
-            self.pipeline(&shader, label, layout, vertex, fragment, flat, replace)
+            self.pipeline(shader, label, layout, vertex, fragment, flat, replace)
         };
         [
             pipeline("image", "vs_main", "fs_image", false, false),
@@ -594,7 +741,7 @@ impl Layouts {
         let layout = &self.with_extent;
         [
             self.pipeline(
-                &shader,
+                shader,
                 "extent",
                 layout,
                 "vs_main",
@@ -603,7 +750,7 @@ impl Layouts {
                 false,
             ),
             self.pipeline(
-                &shader,
+                shader,
                 "flat extent",
                 layout,
                 "vs_flat",
@@ -621,7 +768,7 @@ impl Layouts {
         let layout = &self.with_vtiles;
         [
             self.pipeline(
-                &shader,
+                shader,
                 "vtiles",
                 layout,
                 "vs_main",
@@ -630,7 +777,7 @@ impl Layouts {
                 false,
             ),
             self.pipeline(
-                &shader,
+                shader,
                 "flat vtiles",
                 layout,
                 "vs_flat",
@@ -653,13 +800,13 @@ impl Layouts {
                     label: Some(label),
                     layout: Some(&self.with_tiles),
                     vertex: wgpu::VertexState {
-                        module: &shader,
+                        module: shader,
                         entry_point: Some(vertex),
                         buffers,
                         compilation_options: Default::default(),
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &shader,
+                        module: shader,
                         entry_point: Some(fragment),
                         targets: &[Some(wgpu::ColorTargetState {
                             format,
@@ -785,22 +932,21 @@ impl Layouts {
     }
 }
 
-/// Sets a flag when it drops, also in a panic.
-struct SetOnDrop(Arc<AtomicBool>);
-
-impl Drop for SetOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
 struct Resources {
     format: wgpu::TextureFormat,
     layout: wgpu::BindGroupLayout,
-    /// Workers compile the pipelines. The core starts at once, and each
-    /// other set starts when a pass first needs it. A pass whose pipeline
-    /// is not ready draws nothing.
-    core: Compiled<Core>,
+    /// The pipelines of the views. A view draws nothing until the core and
+    /// its layer pipeline are ready. Workers compile the pipelines.
+    sets: Arc<Sets>,
+    /// The views that draw in the frame `drawn_frame`, the globe and then
+    /// the flat view. `prepare` finds them one time, so that all passes of a
+    /// frame draw or none does.
+    drawn: [Option<bool>; 2],
+    drawn_frame: Weak<Frame>,
+    stamps: StampPipelines,
+    _queue: StopOnDrop,
+    /// These pipelines start to compile when a pass first needs them. The
+    /// pass draws nothing until they are ready.
     blends: Compiled<[wgpu::RenderPipeline; 2]>,
     image_pipelines: Compiled<[wgpu::RenderPipeline; 4]>,
     image_layout: wgpu::BindGroupLayout,
@@ -947,9 +1093,14 @@ const FLAT: usize = 2;
 const RIM: usize = 4;
 
 impl Resources {
-    /// Makes the resources and starts the compile of the core pipelines.
-    /// The flag `ready` of the link is set when the compile ends.
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, link: &Link) -> Resources {
+    /// Makes the resources, and starts the compiles that the view on the
+    /// screen needs. The other compiles come after them in the background.
+    fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        link: &Link,
+        flat: bool,
+    ) -> Resources {
         let texture = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1142,6 +1293,7 @@ impl Resources {
         });
         let layouts = Layouts {
             device: device.clone(),
+            shader: Arc::default(),
             format,
             globe: layout.clone(),
             tiles,
@@ -1156,12 +1308,11 @@ impl Resources {
             vector: vector_layout.clone(),
             vector_group: vector_group_layout.clone(),
         };
-        link.ready.store(false, Ordering::Relaxed);
-        let (core_layouts, ready) = (layouts.clone(), SetOnDrop(link.ready.clone()));
-        let core = Compiled::start(move || {
-            let _ready = ready;
-            core_layouts.core()
-        });
+        let stamps = StampPipelines::new(device, render_pipeline);
+        let views = Views::new(flat);
+        let sets = Arc::new(Sets::new(&layouts, &views));
+        let queue = link.attach(device, views, &sets, &stamps, flat);
+        sets.begin(flat);
         let (blend_layouts, mask_layouts) = (layouts.clone(), layouts.clone());
         let vtile_layouts = layouts.clone();
         let extent_layouts = layouts.clone();
@@ -1187,7 +1338,11 @@ impl Resources {
         };
         Resources {
             format,
-            core,
+            sets,
+            drawn: [None; 2],
+            drawn_frame: Weak::new(),
+            stamps,
+            _queue: StopOnDrop(queue),
             blends: Compiled::lazy(move || blend_layouts.blends()),
             image_pipelines: Compiled::lazy(move || layouts.images()),
             image_layout,
@@ -1240,8 +1395,8 @@ impl Resources {
     /// another key goes away, and a new one starts with no texels. The core
     /// pipelines are ready.
     fn sync(&mut self, device: &wgpu::Device, frame: &Frame) {
-        let core = self.core.get().expect("the caller waits for the core");
-        let (pyramid, stamp) = (core.pyramid.clone(), core.stamp.clone());
+        let core = self.sets.core.get();
+        let pyramid = core.expect("the caller waits for the core").pyramid.clone();
         self.no_levels
             .get_or_insert_with(|| GpuPyramid::with_pipelines(device, 1, &pyramid));
         let before = (self.copies.len(), self.pyramids.len());
@@ -1253,7 +1408,7 @@ impl Resources {
             self.full = frame.full.map(|key| {
                 (
                     key,
-                    GpuHeightmap::with_pipeline(device, key.face_size, &stamp),
+                    GpuHeightmap::with_pipelines(device, key.face_size, &self.stamps),
                 )
             });
         }
@@ -1776,7 +1931,8 @@ impl Resources {
 
     /// Encodes the passes of the lines of the stops of a layer pass, for a
     /// render target of `size` pixels. Returns the radius of their search,
-    /// or `None` when the pass draws no lines. `lines`: the passes find the
+    /// or `None` when the pass draws no lines or their pipelines are not
+    /// ready. `lines`: the passes find the
     /// lines, and not only the heights and the cut heights.
     #[allow(clippy::too_many_arguments)]
     fn encode_edges(
@@ -1809,7 +1965,7 @@ impl Resources {
             uniforms: &uniforms,
             tiles: &tiles,
             levels: &levels,
-            pipelines: &self.core.get()?.edges,
+            pipelines: self.sets.edges[usize::from(flat)].get()?,
         };
         // The canvas, and on the globe the box around its disk.
         let mut area = draw.clip;
@@ -1857,7 +2013,8 @@ impl Resources {
         let Some(slot) = self.slots.get(&(target, draw.pass)) else {
             return false;
         };
-        let Some(core) = self.core.get() else {
+        let layer = self.sets.layers[usize::from(flat)].get();
+        let (Some(core), Some(layer)) = (self.sets.core.get(), layer) else {
             return false;
         };
         let blend = draw.uniforms.turn[2] >= 1.0;
@@ -1881,8 +2038,7 @@ impl Resources {
                 };
                 if flat { flat_blend } else { globe }
             }
-            None if flat => &core.flat_pipeline,
-            None => &core.pipeline,
+            None => layer,
         };
         let mut pipeline = pipeline;
         if let Pass::Layer(layer) = draw.pass {
@@ -2450,6 +2606,34 @@ struct Offscreen {
 }
 
 impl Resources {
+    /// True when the passes of the view draw in `frame`.
+    fn view_drawn(&mut self, frame: &Arc<Frame>, flat: bool) -> bool {
+        if !std::ptr::eq(self.drawn_frame.as_ptr(), Arc::as_ptr(frame)) {
+            self.drawn = [None; 2];
+            self.drawn_frame = Arc::downgrade(frame);
+        }
+        let sets = &self.sets;
+        let draws = || !frame.link.compiles.held_by_test() && sets.ready(flat);
+        *self.drawn[usize::from(flat)].get_or_insert_with(draws)
+    }
+
+    /// Waits for the pipelines of a group with a capture, which gets no
+    /// second frame. False: a compile failed.
+    fn wait_for_capture(&self, group: &Group) -> bool {
+        let flat = group.mesh.is_some();
+        self.sets.begin(flat);
+        if group
+            .draws
+            .iter()
+            .chain(&group.cover)
+            .any(|draw| draw.lines)
+        {
+            self.sets.edges[usize::from(flat)].wait();
+        }
+        let layer = self.sets.layers[usize::from(flat)].wait();
+        self.sets.core.wait().is_some() && layer.is_some()
+    }
+
     /// The mesh of a projection on the GPU, or `None`.
     fn mesh_of(&self, spec: vale_sphere::ProjectionSpec) -> Option<&GpuMesh> {
         self.meshes.iter().find(|m| m.spec == spec)
@@ -2700,7 +2884,14 @@ impl Resources {
             && group.cover.is_none()
             && group.holes.is_none()
             && group.capture.is_none();
-        let key = kept.then(|| kept_key(group, &draws, size, self.format));
+        // A picture with no lines, because their pipelines are not ready, has
+        // another key than the picture with the lines.
+        let no_lines = kept
+            && draws.iter().any(|draw| draw.lines)
+            && self.sets.edges[usize::from(group.mesh.is_some())]
+                .get()
+                .is_none();
+        let key = kept.then(|| kept_key(group, &draws, size, self.format, no_lines));
         let redraw = match key {
             Some(key) => self.redraw(target.kept, key, &draws, &view, size),
             None => Redraw::Whole,
@@ -2761,7 +2952,8 @@ impl Resources {
             ..Default::default()
         });
         if part.is_some() {
-            let core = self.core.get().expect("the caller waits for the core");
+            let core = self.sets.core.get();
+            let core = core.expect("the caller waits for the core");
             scissor(&mut pass);
             pass.set_pipeline(&core.clear);
             pass.draw(0..3, 0..1);
@@ -3246,7 +3438,7 @@ impl Resources {
             COMPOSITE_MISSES.fetch_add(1, Ordering::Relaxed);
             return;
         };
-        let Some(core) = self.core.get() else {
+        let Some(core) = self.sets.core.get() else {
             COMPOSITE_MISSES.fetch_add(1, Ordering::Relaxed);
             return;
         };
@@ -3326,8 +3518,15 @@ impl Resources {
 
 /// The key of the picture of a group with a cache: its passes with their
 /// uniforms, its place and mesh, and the size and the format of its target.
-/// `draws` have the size of the target in their uniforms.
-fn kept_key(group: &Group, draws: &[Draw], size: [u32; 2], format: wgpu::TextureFormat) -> u64 {
+/// `draws` have the size of the target in their uniforms. `no_lines`: the
+/// passes draw without their lines.
+fn kept_key(
+    group: &Group,
+    draws: &[Draw],
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    no_lines: bool,
+) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for draw in draws {
         let flags = (draw.pass, draw.source, draw.image, draw.rivers, draw.lines);
@@ -3335,7 +3534,7 @@ fn kept_key(group: &Group, draws: &[Draw], size: [u32; 2], format: wgpu::Texture
         bytemuck::bytes_of(&draw.uniforms).hash(&mut hasher);
     }
     let mesh = group.mesh.as_ref().map(|mesh| format!("{:?}", mesh.spec));
-    (group.place, mesh, size, format).hash(&mut hasher);
+    (group.place, mesh, size, format, no_lines).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -3716,9 +3915,9 @@ pub struct Link {
     vtiles: Arc<Mutex<(Vec<VTileUpload>, Vec<VTilePage>)>>,
     events: mpsc::Sender<Event>,
     pub busy: Arc<Busy>,
-    /// True when the core pipelines of the globe are ready, or when their
-    /// compile failed.
-    ready: Arc<AtomicBool>,
+    compiles: Compiles,
+    /// The pipelines of the renderer, for `captures_ready`.
+    sets: Arc<Mutex<Weak<Sets>>>,
     /// The memory of the reduced copies on the GPU, with the epoch of the
     /// frame that the GPU prepared last.
     copy_bytes: Arc<Mutex<(u64, u64, u64)>>,
@@ -3741,7 +3940,8 @@ impl Link {
             vtiles: Arc::default(),
             events,
             busy: Arc::default(),
-            ready: Arc::default(),
+            compiles: Compiles::default(),
+            sets: Arc::default(),
             copy_bytes: Arc::default(),
             failed: Arc::default(),
             submits: Arc::default(),
@@ -3763,9 +3963,108 @@ impl Link {
         self.fail_next.store(true, Ordering::SeqCst);
     }
 
-    /// True when the core pipelines of the globe are ready.
-    pub fn ready(&self) -> bool {
-        self.ready.load(Ordering::Relaxed)
+    /// True when the next frame of the globe takes the changes from the
+    /// queue. Before the core pipelines are ready, the changes stay in it.
+    pub fn takes_changes(&self) -> bool {
+        if self.compiles.held_by_test() {
+            return false;
+        }
+        let sets = self.sets.lock().expect("no panic holds the lock").upgrade();
+        sets.is_none_or(|sets| sets.core.get().is_some())
+    }
+
+    /// The state of the shaders that the view of the last frame needs: the
+    /// globe, or the flat view and the pages.
+    pub fn view_state(&self) -> CompileState {
+        self.compiles.view_state()
+    }
+
+    /// The state of the shaders of a brush mode. The wait starts at the
+    /// first request of the mode.
+    pub fn brush_state(&self, mode: Mode) -> CompileState {
+        self.compiles.brush_state(mode)
+    }
+
+    /// Compiles the shaders of a brush mode next, if they are not ready.
+    pub fn request_brush(&self, mode: Mode) {
+        self.compiles.request(mode);
+    }
+
+    /// Sets a function that asks for a new frame. It runs on a worker thread
+    /// after a compile that a frame can wait for.
+    pub fn set_wake(&self, wake: Box<dyn Fn() + Send + Sync>) {
+        self.compiles.set_wake(wake);
+    }
+
+    /// Sets the state of the view. If the state is not `Ready`, the view
+    /// draws nothing, and no capture is ready.
+    pub fn set_view_state_for_test(&self, state: Option<CompileState>) {
+        self.compiles.set_view_for_test(state);
+    }
+
+    pub fn set_brush_state_for_test(&self, state: Option<CompileState>) {
+        self.compiles.set_brush_for_test(state);
+    }
+
+    /// True when a group with a capture and a flat mesh does not wait for a
+    /// compile. It starts the compiles that such a group needs. Ask it
+    /// before you make a capture, because `prepare` runs a capture one time
+    /// and waits for its shaders.
+    pub fn captures_ready(&self) -> bool {
+        if self.compiles.held_by_test() {
+            return false;
+        }
+        if compile::waits() {
+            return true;
+        }
+        let sets = self.sets.lock().expect("no panic holds the lock").upgrade();
+        sets.is_none_or(|sets| {
+            sets.begin(true);
+            sets.edges[1].begin();
+            sets.core.done() && sets.layers[1].done() && sets.edges[1].done()
+        })
+    }
+
+    /// Takes the pipelines of a new renderer, and starts the queue of the
+    /// compiles that come after those of the view `flat`. `None`: each frame
+    /// waits for its pipelines, so there is no queue.
+    fn attach(
+        &self,
+        device: &wgpu::Device,
+        views: Arc<Views>,
+        sets: &Arc<Sets>,
+        stamps: &StampPipelines,
+        flat: bool,
+    ) -> Option<Arc<Queue>> {
+        *self.sets.lock().expect("no panic holds the lock") = Arc::downgrade(sets);
+        if compile::waits() {
+            self.compiles.attach(views, None);
+            return None;
+        }
+        let [shown, other] = [usize::from(flat), usize::from(!flat)];
+        // A compile of OpenGL holds the context, and the frames wait for it.
+        let only_requests = device.adapter_info().backend == wgpu::Backend::Gl;
+        let later = [EDGE_SETS[shown], LAYER_SETS[other], EDGE_SETS[other]];
+        let later = if only_requests { &[][..] } else { &later[..] };
+        let first = [CORE_SET, LAYER_SETS[shown]];
+        let queue = Arc::new(Queue::new(&first, later, only_requests));
+        self.compiles.attach(views, Some(queue.clone()));
+        let (ends, compiles) = (queue.clone(), self.compiles.clone());
+        sets.on_end(move |set| {
+            ends.set_ended(set);
+            compiles.wake();
+        });
+        let mut worker = Background {
+            sets: sets.clone(),
+            stamps: stamps.clone(),
+            compiles: self.compiles.clone(),
+        };
+        let run = queue.clone();
+        std::thread::Builder::new()
+            .name("vale-brushes".to_string())
+            .spawn(move || run.run(&mut worker))
+            .expect("the system can start a thread");
+        Some(queue)
     }
 
     /// Starts a recording of the changes of the full heightmap. It drops
@@ -4522,6 +4821,14 @@ fn run_ops(device: &wgpu::Device, queue: &wgpu::Queue, res: &mut Resources, fram
 }
 
 impl GlobeCallback {
+    /// The job draws on the mesh of a flat view, and not on the globe.
+    fn flat(&self) -> bool {
+        match &self.job {
+            Job::Draw(_) => self.frame.flat.is_some(),
+            Job::Group(group) => group.mesh.is_some(),
+        }
+    }
+
     /// The name of the draw in a performance trace.
     pub fn name(&self) -> String {
         let view = if self.frame.flat.is_some() {
@@ -4611,15 +4918,27 @@ impl egui_wgpu::CallbackTrait for GlobeCallback {
         let stale = resources
             .get::<Resources>()
             .is_none_or(|r| r.format != frame.format);
+        let flat = self.flat();
         if stale {
-            resources.insert(Resources::new(device, frame.format, &frame.link));
+            resources.insert(Resources::new(device, frame.format, &frame.link, flat));
         }
         let res: &mut Resources = resources.get_mut().expect("inserted above");
+        let ready = match &self.job {
+            Job::Group(group) if group.capture.is_some() => res.wait_for_capture(group),
+            _ => {
+                frame.link.compiles.show(flat);
+                res.view_drawn(&self.frame, flat)
+            }
+        };
         // The changes wait in the queue until the core pipelines are ready.
-        if res.core.get().is_none() {
+        // They do not need the layer pipeline of the view.
+        if res.sets.core.get().is_none() {
             return Vec::new();
         }
         run_ops(device, queue, res, frame);
+        if !ready {
+            return Vec::new();
+        }
         if let Some(mesh) = &frame.flat {
             res.ensure_mesh(device, mesh);
         }
@@ -4665,7 +4984,12 @@ impl egui_wgpu::CallbackTrait for GlobeCallback {
         let Some(res) = resources.get::<Resources>() else {
             return;
         };
+        let drawn = res.drawn[usize::from(self.flat())] == Some(true);
         match &self.job {
+            Job::Draw(_) if !drawn => {}
+            Job::Group(group) if !drawn && group.capture.is_none() => {
+                COMPOSITE_MISSES.fetch_add(1, Ordering::Relaxed);
+            }
             Job::Draw(draw) => {
                 let view = res.view_of(self.frame.flat.as_deref());
                 res.draw(render_pass, draw, CANVAS, &view, info.screen_size_px);
@@ -4678,9 +5002,10 @@ impl egui_wgpu::CallbackTrait for GlobeCallback {
     }
 }
 
-/// Starts the compile of the core pipelines of the globe on a worker
-/// thread, before the first frame of a globe needs them.
-pub fn start(render_state: &egui_wgpu::RenderState, link: &Link) {
+/// Starts the compile of the pipelines of a view on worker threads, before
+/// its first frame needs them. `flat`: the first frame shows the flat view
+/// or a page, and not the globe.
+pub fn start(render_state: &egui_wgpu::RenderState, link: &Link, flat: bool) {
     let format = render_state.target_format;
     let mut renderer = render_state.renderer.write();
     let resources = &mut renderer.callback_resources;
@@ -4688,9 +5013,9 @@ pub fn start(render_state: &egui_wgpu::RenderState, link: &Link) {
         .get::<Resources>()
         .is_none_or(|r| r.format != format)
     {
-        let res = Resources::new(&render_state.device, format, link);
+        let res = Resources::new(&render_state.device, format, link, flat);
         // An offscreen render waits here, so that no compile outlives it.
-        let _ = res.core.get();
+        let _ = res.sets.ready(flat);
         resources.insert(res);
     }
 }
@@ -4768,6 +5093,9 @@ pub fn nearest_places(
     let (device, queue) = (&render_state.device, &render_state.queue);
     res.edges.read_nearest(device, queue)
 }
+
+#[cfg(test)]
+mod compile_tests;
 
 #[cfg(test)]
 mod tests {

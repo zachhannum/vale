@@ -53,6 +53,7 @@ mod pad {
     mod back_key;
     mod brush_panel;
     mod collections;
+    mod compile_cards;
     mod dock;
     mod drawing;
     mod editing;

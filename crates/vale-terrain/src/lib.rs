@@ -46,6 +46,9 @@ mod route;
 mod scarp;
 mod seamount;
 mod smooth;
+mod stamp_kind;
+#[cfg(feature = "gpu")]
+mod stamp_pipelines;
 mod swatch;
 #[cfg(feature = "gpu")]
 mod tiles;
@@ -79,9 +82,7 @@ pub use flow::{
     WINDOW_MARGIN, Window, WindowHeights, channel_map, window_channels,
 };
 #[cfg(feature = "gpu")]
-pub use gpu::{
-    GROUP_STAMPS, GpuHeightmap, RIDGE_SLOTS, Readback, SEAMOUNT_SLOTS, STAMP_SLOTS, StampPipeline,
-};
+pub use gpu::{GROUP_STAMPS, GpuHeightmap, RIDGE_SLOTS, Readback, SEAMOUNT_SLOTS, STAMP_SLOTS};
 pub use heightmap::{
     COAST_DETAIL, COAST_EDGE, COAST_GAIN, COAST_OCTAVES, COAST_SPREAD, FJORD_DEPTH_M, FJORD_HALO,
     FJORD_HEAD, FJORD_ISLANDS, FJORD_REACH_M, FJORD_WALL, FJORD_WALL_OCTAVES, FJORD_WALL_SCALE,
@@ -138,6 +139,9 @@ pub use smooth::{
     LocalPyramid, Pyramid, block_mean, combine_sea, level_size, max_level, next_level,
     pyramid_bytes, smoothing_level,
 };
+pub use stamp_kind::StampKind;
+#[cfg(feature = "gpu")]
+pub use stamp_pipelines::{MakePipeline, StampPipelines};
 pub use swatch::swatches;
 #[cfg(feature = "gpu")]
 pub use tiles::{GpuTiles, TILES_WGSL, tiles_layout};
@@ -153,7 +157,7 @@ pub use zonal::{Zonal, level_areas, line_zonal, polygon_zonal, rects_meet};
 const _: fn() = || {
     fn send_sync<T: Send + Sync>() {}
     send_sync::<PyramidPipelines>();
-    send_sync::<StampPipeline>();
+    send_sync::<StampPipelines>();
 };
 pub use mountains::{
     MOUNTAINS_ERODE_RATE, MOUNTAINS_ERODE_STEPS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE,

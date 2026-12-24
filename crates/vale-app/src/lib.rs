@@ -49,6 +49,7 @@ pub mod page_snap;
 pub mod pen;
 pub mod pick;
 pub mod pipeline;
+pub mod pipeline_cache;
 pub mod projects;
 pub mod ramps;
 pub mod raster_style;

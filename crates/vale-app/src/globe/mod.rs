@@ -48,6 +48,7 @@ pub mod region;
 pub mod reshape;
 pub mod rivers;
 pub mod select;
+mod shaders;
 pub mod shapes;
 pub mod snap;
 pub mod split;
@@ -93,6 +94,7 @@ use nav::Nav;
 pub use paint::FRAME_TARGET;
 use preview::Preview;
 use rivers::Rivers;
+pub use shaders::CompileCard;
 use snap::{Run, SnapSettings, Targets, Tracer};
 use stats::Stats;
 use stops::StopTargets;
@@ -1738,9 +1740,13 @@ pub struct Globe {
     gpu_failed: bool,
     /// Pen input that waits for the stroke before it.
     inputs: VecDeque<Input>,
-    /// The pen went down while the stroke before it finished, and the
-    /// samples until the pen goes up do nothing.
+    /// The pen went down while the stroke before it finished or before the
+    /// shaders were ready, and the samples until the pen goes up do nothing.
     refused: bool,
+    /// The last press with a brush whose shaders were not ready.
+    attempt: Option<shaders::Attempt>,
+    /// The card of the shaders shows after this time.
+    pub compile_show: std::time::Duration,
     /// The work of a stroke after the pen goes up shows after this time, so
     /// a short wait for the texels shows nothing.
     pub finish_show: std::time::Duration,
@@ -1912,6 +1918,8 @@ impl Globe {
             gpu_failed: false,
             inputs: VecDeque::new(),
             refused: false,
+            attempt: None,
+            compile_show: shaders::COMPILE_SHOW,
             finish_show: FINISH_SHOW,
             stroke: None,
             backlog: Backlog::default(),

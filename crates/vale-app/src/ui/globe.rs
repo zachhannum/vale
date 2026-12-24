@@ -28,7 +28,7 @@ use crate::globe::sweep;
 use crate::globe::symbol::{GlobeScatter, SymbolMesh, append_missing, view_places};
 use crate::globe::vector;
 use crate::globe::view::GlobeView;
-use crate::globe::{FingerPress, Finish, Globe, Paint, RasterMask, WorldView};
+use crate::globe::{CompileCard, FingerPress, Finish, Globe, Paint, RasterMask, WorldView};
 use crate::lod;
 use crate::mask::MaskedFeature;
 use crate::measure::{DENSIFY_DEG, MOUSE, Measure, TapPress};
@@ -36,7 +36,7 @@ use crate::pen::{PenEvent, PenPhase, QUEUE_PEN};
 use crate::pipeline::Pipeline;
 use crate::raster_values::{LayerRasters, LineFlow};
 use crate::scatter::ScatterFill;
-use crate::ui::pad::theme;
+use crate::ui::pad::{compile_card, theme};
 use vale_render::hatch::offset_ring;
 use vale_sphere::LonLat;
 use vale_sphere::measure::densify_great_circle;
@@ -2011,6 +2011,9 @@ fn map_card(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
 fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
     use super::panels::{APPLY, DISCARD, FLIP_SIDE, READY, UPDATING, peak_text};
     let loading = state.open_progress();
+    if compile_state(ui, state, rect) {
+        return;
+    }
     let globe = &mut state.globe;
     if globe.holding().is_none() {
         return finish_state(ui, globe, rect, loading);
@@ -2046,6 +2049,39 @@ fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
                 });
             });
         });
+}
+
+/// The card of the shaders that compile or failed: of the globe in the
+/// middle of the canvas, or of a brush at its bottom. True if a card is at
+/// the bottom.
+fn compile_state(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) -> bool {
+    let Some(card) = compile_card::card(ui.ctx(), &mut state.globe) else {
+        return false;
+    };
+    let (at, pivot) = match card {
+        CompileCard::Globe | CompileCard::GlobeFailed => {
+            (rect.center(), egui::Align2::CENTER_CENTER)
+        }
+        CompileCard::Brush | CompileCard::BrushFailed => (
+            rect.center_bottom() - egui::vec2(0.0, 24.0),
+            egui::Align2::CENTER_BOTTOM,
+        ),
+    };
+    egui::Area::new(egui::Id::new("compile-state"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(at)
+        .pivot(pivot)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if compile_card::spins(card) {
+                        ui.add(egui::Spinner::new());
+                    }
+                    ui.label(compile_card::text(card));
+                });
+            });
+        });
+    matches!(card, CompileCard::Brush | CompileCard::BrushFailed)
 }
 
 /// The state of a stroke that works after the pen goes up, at the bottom of

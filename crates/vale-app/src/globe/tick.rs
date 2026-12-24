@@ -80,6 +80,7 @@ impl Globe {
                 stroke = self.stroke.as_ref().map(|a| a.id),
                 "the GPU failed: the open stroke is cancelled, and the brush stops"
             );
+            crate::log_file::write("gpu: a command buffer failed, and the brush stops");
             self.stroke = None;
             self.map.cancel_stroke();
         }
@@ -170,6 +171,11 @@ impl Globe {
             }
         }
         let idle = self.stroke.is_none() && self.inputs.is_empty();
+        // The compiles are not a part of the times of the strokes.
+        if test.count_done() == 0 && !test.drawing() && self.wait_for_brushes(test.modes()) {
+            self.test = Some(test);
+            return;
+        }
         if !test.drawing() && idle {
             test.finish(now);
             match test.next() {

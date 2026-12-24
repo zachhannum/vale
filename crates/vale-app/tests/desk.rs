@@ -3,6 +3,7 @@
 
 mod desk {
     mod atlas;
+    mod compile_cards;
     mod docking;
     mod frame;
     mod geometry;

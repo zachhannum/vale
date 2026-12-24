@@ -583,10 +583,10 @@ impl Globe {
         self.line_done.take()
     }
 
-    /// Starts a stroke. While the stroke before it shows its work, the pen
-    /// does nothing until it goes up.
+    /// Starts a stroke. While the stroke before it shows its work, or if the
+    /// shaders are not ready, the pen does nothing until it goes up.
     pub fn pen_down(&mut self) {
-        self.refused = self.finishing().is_some();
+        self.refused = self.finishing().is_some() || self.refuse_brush();
         if !self.refused {
             self.inputs.push_back(Input::Down);
         }

@@ -125,9 +125,10 @@ pub fn name_layers(project: &vale_store::Project) {
 
 /// The wgpu configuration of the window. The device gets timestamp queries
 /// if the adapter has them, so that a trace can hold the GPU time of each
-/// pass. On Windows, the window uses the backend `chosen`, unless
-/// `WGPU_BACKEND` names the backends. The automatic backend does not load the
-/// Vulkan driver, because some Intel Vulkan drivers crash.
+/// pass, and a pipeline cache if the adapter has one. On Windows, the window
+/// uses the backend `chosen`, unless `WGPU_BACKEND` names the backends. The
+/// automatic backend does not load the Vulkan driver, because some Intel
+/// Vulkan drivers crash.
 pub fn wgpu_options(chosen: GraphicsBackend) -> eframe::egui_wgpu::WgpuConfiguration {
     let mut options = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_setup {
@@ -136,11 +137,12 @@ pub fn wgpu_options(chosen: GraphicsBackend) -> eframe::egui_wgpu::WgpuConfigura
             chosen,
             create.instance_descriptor.backends,
         );
+        use eframe::egui_wgpu::wgpu::Features;
         let base = create.device_descriptor.clone();
         create.device_descriptor = std::sync::Arc::new(move |adapter| {
             let mut descriptor = base(adapter);
             descriptor.required_features |=
-                adapter.features() & eframe::egui_wgpu::wgpu::Features::TIMESTAMP_QUERY;
+                adapter.features() & (Features::TIMESTAMP_QUERY | Features::PIPELINE_CACHE);
             descriptor
         });
     }
