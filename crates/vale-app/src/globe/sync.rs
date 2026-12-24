@@ -192,36 +192,10 @@ impl Globe {
         }
     }
 
-    /// Moves the changes of each CPU heightmap to the GPU: to the full
-    /// heightmap that the brush paints, and to the reduced copy of each
-    /// visible layer. One call sends the texels of one budget. Asks for the
-    /// rivers of the changes. Asks for the window of the view if the view
-    /// left the last one. Sends the rivers that arrived to the GPU.
-    pub(super) fn queue_changes(&mut self) {
-        let tag = self.tag();
-        let budget = self.uploads.budget;
-        self.sync_maps();
-        let lake_area = self.lake_area();
-        if self.rivers.set_lake_area(lake_area) {
-            self.request_rivers();
-        }
-        for layer in &mut self.layers {
-            if let Some(rivers) = &mut layer.rivers
-                && rivers.rivers.set_lake_area(lake_area)
-            {
-                rivers.rivers.request();
-            }
-            // The rivers of the layer that arrived.
-            if let Some(rivers) = &mut layer.rivers
-                && let Some(channels) = rivers.rivers.poll()
-            {
-                rivers.channels = Some(channels);
-                rivers.sent = false;
-            }
-        }
-
-        // The full heightmap comes first. While a copy waits for texels, the
-        // full heightmap gets one half of the budget.
+    /// Sends the next texels to the GPU, at most `budget` in one frame. The
+    /// full heightmap comes first. While a copy waits for texels, the full
+    /// heightmap gets one half of the budget.
+    fn send_texels(&mut self, budget: usize) {
         let copies = self.layers.iter().filter_map(|layer| layer.copy.as_ref());
         let waiting = copies.into_iter().any(|copy| !copy.uploads.is_empty());
         let mut room = budget;
@@ -251,6 +225,40 @@ impl Globe {
             if copy.loaded {
                 layer.old_copy = None;
             }
+        }
+    }
+
+    /// Moves the changes of each CPU heightmap to the GPU: to the full
+    /// heightmap that the brush paints, and to the reduced copy of each
+    /// visible layer. One call sends the texels of one budget. Asks for the
+    /// rivers of the changes. Asks for the window of the view if the view
+    /// left the last one. Sends the rivers that arrived to the GPU.
+    pub(super) fn queue_changes(&mut self) {
+        let tag = self.tag();
+        let budget = self.uploads.budget;
+        self.sync_maps();
+        let lake_area = self.lake_area();
+        if self.rivers.set_lake_area(lake_area) {
+            self.request_rivers();
+        }
+        for layer in &mut self.layers {
+            if let Some(rivers) = &mut layer.rivers
+                && rivers.rivers.set_lake_area(lake_area)
+            {
+                rivers.rivers.request();
+            }
+            // The rivers of the layer that arrived.
+            if let Some(rivers) = &mut layer.rivers
+                && let Some(channels) = rivers.rivers.poll()
+            {
+                rivers.channels = Some(channels);
+                rivers.sent = false;
+            }
+        }
+
+        // The texels stay in the heightmaps until the GPU can take them.
+        if self.link.takes_changes() {
+            self.send_texels(budget);
         }
 
         // A stroke with inlets keeps the rivers on the GPU until its end.

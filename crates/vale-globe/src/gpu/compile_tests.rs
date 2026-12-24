@@ -162,7 +162,7 @@ fn the_background_compiles_all_sets_and_brushes() {
     assert!(sets.edges.iter().all(|set| set.done()));
     assert!(wakes.load(Ordering::Relaxed) > 0);
     assert_eq!(renderer.link.view_state(), CompileState::Ready);
-    assert!(renderer.link.ready() && renderer.link.captures_ready());
+    assert!(renderer.link.takes_changes() && renderer.link.captures_ready());
     assert_eq!(renderer.link.brush_state(Mode::Uplift), CompileState::Ready);
     // With no renderer, there is no brush.
     renderer.resources.remove::<Resources>();

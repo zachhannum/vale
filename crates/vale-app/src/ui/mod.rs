@@ -3341,6 +3341,16 @@ impl AppState {
         self.open_world_at(&path, resume.view);
     }
 
+    /// True if `restore` will show the flat view or the pages of the atlas,
+    /// which use the shaders of the flat view.
+    pub fn restores_flat(&self) -> bool {
+        let resume = self.projects.state_dir().and_then(Resume::read);
+        let world = resume.filter(|r| r.project.as_ref().is_some_and(|path| path.is_file()));
+        world.and_then(|r| r.view).is_some_and(|view| {
+            view.workspace == Workspace::Atlas || view.world_view == crate::globe::WorldView::Flat
+        })
+    }
+
     /// Shows the open project at a view of an earlier run.
     fn show_view(&mut self, view: resume::View) {
         self.workspace = view.workspace;
@@ -3788,10 +3798,6 @@ impl AppState {
             self.track_open();
             return false;
         };
-        // No frame of the globe waits for a shader compile.
-        if !self.globe.pipelines_ready() {
-            return true;
-        }
         let opened = match opening.done.try_recv() {
             Ok(OpenMsg::Opened(opened)) => *opened,
             Ok(OpenMsg::Stream(_)) | Err(mpsc::TryRecvError::Disconnected) => Err(

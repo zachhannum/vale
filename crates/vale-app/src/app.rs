@@ -507,7 +507,13 @@ pub fn run_window(
                     let dir = crate::projects::default_state_dir();
                     crate::pipeline_cache::install(render_state, dir);
                     // The globe starts its compiles here.
-                    state.globe.attach(render_state);
+                    match restore {
+                        true => {
+                            let flat = state.restores_flat();
+                            state.globe.attach_view(render_state, flat);
+                        }
+                        false => state.globe.attach(render_state),
+                    }
                     crate::trace::attach_gpu(render_state);
                     // A trace of the whole run started before the project.
                     if crate::trace::running_seconds().is_some() {

@@ -3963,10 +3963,14 @@ impl Link {
         self.fail_next.store(true, Ordering::SeqCst);
     }
 
-    /// True when the compiles that the view of the last frame needs ended,
-    /// also with a failure.
-    pub fn ready(&self) -> bool {
-        self.compiles.ended()
+    /// True when the next frame of the globe takes the changes from the
+    /// queue. Before the core pipelines are ready, the changes stay in it.
+    pub fn takes_changes(&self) -> bool {
+        if self.compiles.held_by_test() {
+            return false;
+        }
+        let sets = self.sets.lock().expect("no panic holds the lock").upgrade();
+        sets.is_none_or(|sets| sets.core.get().is_some())
     }
 
     /// The state of the shaders that the view of the last frame needs: the

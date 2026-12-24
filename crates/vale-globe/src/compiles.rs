@@ -106,13 +106,6 @@ impl Views {
         }
     }
 
-    /// True when the compiles that the view needs ended, also with a
-    /// failure.
-    pub fn ended(&self) -> bool {
-        let shown = self.shown.lock().expect("no panic holds the lock");
-        shown.ended()
-    }
-
     pub fn state(&self) -> CompileState {
         let shown = self.shown.lock().expect("no panic holds the lock");
         if shown.needed().iter().any(|set| set.end == Some(false)) {
@@ -153,10 +146,6 @@ impl Compiles {
     pub fn show(&self, flat: bool) {
         self.with(|c| c.views.clone())
             .inspect(|views| views.show(flat));
-    }
-
-    pub fn ended(&self) -> bool {
-        self.with(|c| c.views.as_ref().is_some_and(|views| views.ended()))
     }
 
     pub fn view_state(&self) -> CompileState {
@@ -227,10 +216,8 @@ mod tests {
         views.compile(ViewSet::Layer(true), || {});
         views.compile(ViewSet::Core, || {});
         since(views.state());
-        assert!(!views.ended());
         views.compile(ViewSet::Layer(false), || {});
         assert_eq!(views.state(), CompileState::Ready);
-        assert!(views.ended());
     }
 
     #[test]
@@ -245,7 +232,6 @@ mod tests {
         views.show(true);
         let second = since(views.state());
         assert!(second > first);
-        assert!(!views.ended());
         views.show(true);
         assert_eq!(since(views.state()), second);
         views.show(false);
@@ -258,9 +244,7 @@ mod tests {
         let fail = || views.compile(ViewSet::Layer(true), || panic!("bad shader"));
         assert!(catch_unwind(AssertUnwindSafe(fail)).is_err());
         assert_eq!(views.state(), CompileState::Failed);
-        assert!(!views.ended());
         views.compile(ViewSet::Core, || {});
-        assert!(views.ended());
         assert_eq!(views.state(), CompileState::Failed);
         views.compile(ViewSet::Layer(false), || {});
         views.show(false);
@@ -273,7 +257,6 @@ mod tests {
         let states = || (compiles.view_state(), compiles.brush_state(Mode::Raise));
         let off = (CompileState::Off, CompileState::Off);
         assert_eq!(states(), off);
-        assert!(!compiles.ended());
         compiles.request(Mode::Raise);
         assert_eq!(states(), off);
         compiles.set_view_for_test(Some(CompileState::Failed));

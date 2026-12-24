@@ -13,14 +13,18 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use vale_app::document::Document;
 use vale_app::files::{Availability, Files, Version};
+use vale_app::globe::WorldView;
+use vale_app::globe::view::GlobeView;
 use vale_app::projects::{Location, Locations};
-use vale_app::resume::Resume;
+use vale_app::resume::{Resume, View};
 use vale_app::session::new_project_path;
 use vale_app::ui::browser::{
     CHANGED_TITLE, Dialog, KEEP_BOTH, OPEN_THIS_COPY, USE_OTHER, info_line, keep_name,
 };
+use vale_app::ui::desk::Theme;
 use vale_app::ui::world_form::{CREATE, NEW_WORLD};
-use vale_app::ui::{Action, AppState, Layout, Screen, draw};
+use vale_app::ui::{Action, AppState, Layout, Screen, Workspace, draw};
+use vale_sphere::{Point, ProjectionKind, ProjectionSpec};
 use vale_store::{Project, ProjectFile, World};
 
 type App = Harness<'static, AppState>;
@@ -612,6 +616,40 @@ fn the_project_of_the_last_run_waits_for_its_current_version() {
     run(&mut h);
     assert_eq!(h.state().screen, Screen::Editor);
     assert_eq!(open_path(&h), path);
+}
+
+/// The start compiles the shaders of the view that the restore shows.
+#[test]
+fn the_start_knows_if_the_view_of_the_last_run_is_flat() {
+    let dirs = Dirs::new();
+    let path = create(&dirs.cloud, "Aurelia");
+    let restores_flat = |project: &Path, workspace, world_view| {
+        let view = View {
+            workspace,
+            world_view,
+            globe: GlobeView::centered(0.0, 0.0),
+            flat_spec: ProjectionSpec::new(ProjectionKind::Mercator, 0.0, 0.0),
+            flat_center: Point::new(0.0, 0.0),
+            flat_zoom: 1.0,
+            page: None,
+            map: None,
+            theme: Theme::default(),
+            recent_modes: Default::default(),
+            checks_before: None,
+        };
+        let resume = Resume {
+            project: Some(project.to_path_buf()),
+            view: Some(view),
+        };
+        resume.write(&dirs.state).unwrap();
+        let h = app(dirs.locations(true), FakeFiles::default(), Layout::Pad);
+        h.state().restores_flat()
+    };
+    assert!(!restores_flat(&path, Workspace::Globe, WorldView::Globe));
+    assert!(restores_flat(&path, Workspace::Globe, WorldView::Flat));
+    assert!(restores_flat(&path, Workspace::Atlas, WorldView::Globe));
+    let gone = dirs.cloud.join("gone.gpkg");
+    assert!(!restores_flat(&gone, Workspace::Globe, WorldView::Flat));
 }
 
 #[test]

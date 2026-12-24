@@ -9,14 +9,16 @@ use std::time::{Duration, Instant};
 use eframe::egui::{Vec2, vec2};
 use eframe::egui_wgpu::{RenderState, RendererOptions, wgpu};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use vale_app::document::Document;
 use vale_app::globe::brush::Sample;
 use vale_app::globe::gpu::CompileState;
 use vale_app::globe::math::lonlat_to_dir;
 use vale_app::globe::{Tool, compile};
 use vale_app::pipeline_cache;
+use vale_app::session::Session;
 use vale_app::settings::GraphicsBackend;
-use vale_app::ui::{Action, AppState, Layout, Workspace, atlas, draw};
+use vale_app::ui::{Action, AppState, Layout, RasterSpec, Screen, Workspace, atlas, draw, panels};
 use vale_store::RasterDisplay;
 use vale_terrain::Mode;
 
@@ -159,6 +161,47 @@ fn an_export_waits_for_the_shaders_and_has_the_raster_layer() {
     let is_grey = |p: &image::Rgba<u8>| p.0[..3].iter().all(|c| c.abs_diff(grey) <= 3);
     let count = image.pixels().filter(|p| is_grey(p)).count();
     assert!(count > 1000, "{count} pixels show the raster layer");
+}
+
+/// The panels and the layers of a world show while the shaders compile, and
+/// the texels wait in the main memory.
+#[test]
+#[ignore = "gpu"]
+fn a_world_opens_while_the_shaders_compile() {
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("world.gpkg");
+    let mut made = AppState::new(Document::empty()).unwrap();
+    made.headless = true;
+    made.session = Some(Session::open(&path, &mut made.doc).unwrap());
+    let id = made.add_raster(RasterSpec::height("Height", 1024)).unwrap();
+    made.globe.raster_map_mut(id).unwrap().fill(40000);
+    made.save_waiting().unwrap();
+    drop(made);
+
+    let mut state = AppState::new(Document::empty()).unwrap();
+    state.set_layout(Layout::Pad);
+    let mut h = app(state);
+    let link = h.state().globe.link_for_test().clone();
+    link.set_view_state_for_test(Some(CompileState::Compiling {
+        since: Instant::now() - Duration::from_secs(1),
+    }));
+    h.state_mut().run_action(Action::OpenWorld(path));
+    run_until(&mut h, "the open", |s| s.session.is_some());
+    run_until(&mut h, "the read of the layers", |s| !s.globe.streaming());
+    h.run_steps(10);
+    assert_eq!(h.state().screen, Screen::Editor);
+    assert!(h.query_by_label(panels::COMPILING_GLOBE).is_some());
+    assert!(!h.state().globe.shown() && h.state().globe.loading());
+
+    link.set_view_state_for_test(None);
+    run_until(&mut h, "the texels", |s| !s.globe.loading());
+    run_until(&mut h, "the globe", |s| {
+        s.globe.link_for_test().view_state() == CompileState::Ready
+    });
+    h.run_steps(5);
+    assert!(h.state().globe.shown());
+    assert!(h.query_by_label(panels::COMPILING_GLOBE).is_none());
 }
 
 /// Compiles a pipeline with the cache of the file, and returns the data of
