@@ -72,6 +72,8 @@ cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/wor
 ## Work tracking
 
 - GitHub issues track the work.
+- The issue "Vale roadmap" has the topics as its sub-issues, and each topic has its issues as sub-issues, in the order of the work. Topics have the label `topic`, and they do not close. Do not make epics.
+- Put each new issue under one topic, at its place in the order. If the first beta needs the issue, add the milestone "First beta".
 - Each issue has a list that starts with "This task is done when". That list is the definition of done.
 
 ## Implementing changes
