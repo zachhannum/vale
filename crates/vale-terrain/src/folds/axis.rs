@@ -18,6 +18,7 @@ pub(super) struct Place {
     pub d: f64,
 }
 
+#[derive(Clone)]
 pub(super) struct Axis {
     /// The size of a unit, in radians.
     unit: f64,

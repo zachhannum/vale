@@ -2,11 +2,12 @@
 //! after it, and the rock at the surface.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example folds_look -- [seed=1] [radius=130] [intensity=0.6] [length=0.7] [skew=0] [height=900] [fold=600] [erosion=0.3] [name=look] [edge]
+//! cargo run --release -p vale-terrain --example folds_look -- [seed=1] [radius=130] [intensity=0.6] [length=0.7] [skew=0] [height=900] [fold=600] [erosion=0.3] [name=look] [edge] [live]
 //! ```
 //!
 //! The radius is in texels, and `height` and `fold` are in meters. With `edge`, the
-//! stroke crosses the edge of a face. The pictures go to `target/folds-look`.
+//! stroke crosses the edge of a face. With `live`, the times are those of the
+//! canvas. The pictures go to `target/folds-look`.
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::path::PathBuf;
@@ -237,10 +238,16 @@ fn main() {
     };
     let mut stroke = FoldsStroke::new(spec, map.snapshot(), CoarseHeights::new(&map));
     let mut times = Vec::new();
+    let live = args.iter().any(|a| a == "live");
     let mut run = |stroke: &mut FoldsStroke| {
         loop {
             let begin = Instant::now();
-            let Some(parts) = stroke.step() else { break };
+            let parts = if live {
+                stroke.step_live()
+            } else {
+                stroke.step()
+            };
+            let Some(parts) = parts else { break };
             times.push(1e3 * begin.elapsed().as_secs_f64());
             for (face, rect, levels) in parts {
                 map.store_rect(face, rect, &levels);

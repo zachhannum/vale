@@ -1197,16 +1197,16 @@ impl Erosion {
             panic!("the erosion has no window");
         };
         let (window, side) = (heights.window, self.side);
-        let mut kept: Vec<f32> = heights.levels.iter().map(|&l| f32::from(l)).collect();
         let last = (side - 1) as f64;
-        for (i, height) in kept.iter_mut().enumerate() {
+        let kept: Vec<f32> = par::cells(heights.levels.len(), |i| {
+            let outside = f32::from(heights.levels[i]);
             let dir = window.cell_dir(i % window.cells, i / window.cells);
             let Some((u, v)) = old.place(dir) else {
-                continue;
+                return outside;
             };
             let (u, v) = (u - 0.5, v - 0.5);
             if u < 0.0 || v < 0.0 || u > last || v > last {
-                continue;
+                return outside;
             }
             // The height between the centers of the 4 old cells around.
             let (x, y) = ((u as usize).min(side - 2), (v as usize).min(side - 2));
@@ -1214,8 +1214,8 @@ impl Erosion {
             let at = |x: usize, y: usize| self.heights[y * side + x];
             let top = at(x, y) * (1.0 - tu) + at(x + 1, y) * tu;
             let bottom = at(x, y + 1) * (1.0 - tu) + at(x + 1, y + 1) * tu;
-            *height = top * (1.0 - tv) + bottom * tv;
-        }
+            top * (1.0 - tv) + bottom * tv
+        });
         let levels: Vec<u16> = kept.iter().map(|h| h.round() as u16).collect();
         let heights = WindowHeights {
             window,
@@ -1772,6 +1772,52 @@ impl Erosion {
                 self.levels[i] = new;
                 self.stale = true;
             }
+        }
+    }
+
+    /// Sets the cells of a window near `centers` as `lift` does, on all
+    /// threads. `radius` is an angle in radians.
+    pub(crate) fn lift_near(
+        &mut self,
+        centers: &[V3],
+        radius: f64,
+        level: impl Fn(V3, u16) -> Option<u16> + Sync,
+    ) {
+        let Cells::Window { window, .. } = &self.cells else {
+            panic!("the erosion has no window");
+        };
+        let cells = window.cells as f64;
+        // A cell is smallest at the corners of a face.
+        let room = 2.0 * radius / self.cell_angle();
+        let mut sides = [cells, cells, 0.0, 0.0];
+        for &center in centers {
+            let (u, v) = window.place(center).unwrap_or((0.5 * cells, 0.5 * cells));
+            let room = if window.place(center).is_some() {
+                room
+            } else {
+                cells
+            };
+            sides = [
+                sides[0].min(u - room),
+                sides[1].min(v - room),
+                sides[2].max(u + room),
+                sides[3].max(v + room),
+            ];
+        }
+        let [x0, y0, x1, y1] = sides.map(|side| side.clamp(0.0, cells) as usize);
+        let width = x1.saturating_sub(x0);
+        let cell = |k: usize| (y0 + k / width) * self.side + x0 + k % width;
+        let new = par::cells(width * y1.saturating_sub(y0), |k| {
+            let i = cell(k);
+            level(self.cell_dir(i), self.levels[i])
+        });
+        let new: Vec<(usize, u16)> = (new.into_iter().enumerate())
+            .filter_map(|(k, new)| Some((cell(k), new?)))
+            .collect();
+        for (i, new) in new {
+            self.heights[i] = f32::from(new);
+            self.stale |= new != self.levels[i];
+            self.levels[i] = new;
         }
     }
 

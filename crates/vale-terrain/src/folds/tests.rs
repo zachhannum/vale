@@ -102,6 +102,36 @@ fn equal_strokes_are_equal_in_all_batches_and_threads() {
 }
 
 #[test]
+fn the_canvas_shows_the_belt_at_the_pen_and_ends_as_the_steps_do() {
+    let line = line(MIDDLE, 4.0);
+    let mut stepped = plain();
+    paint(&mut stepped, spec(), &line, 1);
+
+    let mut canvas = plain();
+    let mut stroke = FoldsStroke::new(spec(), canvas.snapshot(), CoarseHeights::new(&canvas));
+    let mut show = |stroke: &mut FoldsStroke| {
+        while let Some(parts) = stroke.step_live() {
+            for (face, rect, levels) in parts {
+                canvas.store_rect(face, rect, &levels);
+            }
+        }
+        levels(&canvas)
+    };
+    let half = line.len() / 2;
+    line[..half].iter().for_each(|&p| stroke.push(p));
+    let first = show(&mut stroke);
+    let behind = levels(&stroke.ground);
+    assert!(first.iter().zip(&behind).all(|(a, b)| a >= b));
+    assert!(first != behind);
+    line[half..].iter().for_each(|&p| stroke.push(p));
+    stroke.end();
+    let last = show(&mut stroke);
+    assert!(stroke.done());
+    assert!(last == levels(&stepped));
+    assert!(stroke.rock().equal(stepped.rock()));
+}
+
+#[test]
 fn a_stroke_across_a_face_edge_has_no_gap() {
     let edge = normalize([1.0, 1.0, 0.0]);
     let line = line(edge, 4.0);

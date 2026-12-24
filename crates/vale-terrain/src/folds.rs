@@ -1,8 +1,9 @@
 //! The folds brush. One stroke bends the rock layers, raises the ground, and
 //! erodes it, a short way behind the pen.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f64::consts::FRAC_PI_2;
+use std::sync::{Arc, LazyLock};
 
 use crate::channel::ChannelShape;
 use crate::cube::{FACES, face_dir, unwarp};
@@ -17,7 +18,7 @@ use crate::rock::{BLOCK, BlockKey, RockMap, RockTile, block_of, texel_at, texel_
 mod axis;
 mod shape;
 
-use axis::Axis;
+use axis::{Axis, Place};
 use shape::{Folds, R, smoothstep};
 
 /// The default intensity, from 0 to 1.
@@ -37,18 +38,21 @@ const LAG: f64 = 0.5 * R;
 const TAPER: f64 = R;
 /// The length of the belt that one step folds.
 const REQUEST: f64 = 0.25 * R;
-/// The ground rises while the pen moves on by this length.
-const GROW: f64 = 1.5 * R;
+/// The ground of the stroke rises while the pen moves on by this length, so
+/// the water does not run off a step at the head of the belt. The canvas
+/// shows the full rise at once.
+const GROW: f64 = 0.75 * R;
 /// The erosion starts at this distance behind the head of the belt.
-const CUT_LAG: f64 = 0.6 * R;
+const CUT_LAG: f64 = 0.3 * R;
+/// The number of folding steps for each step of the erosion.
+const CUT_EVERY: u32 = 2;
 /// The length of the belt that erodes.
-const ZONE: f64 = 2.5 * R;
+const ZONE: f64 = R;
 /// The half width of the belt.
 const REACH: f64 = 1.2 * R;
 
 /// The strength of the erosion of a place by the whole stroke.
 const EROSION: f64 = 60.0;
-const EROSION_STEPS: usize = 3;
 const EROSION_RADIUS: f64 = 1.15 * R;
 const BRANCHING: f64 = 0.5;
 /// The brush radius in cells of the erosion, if the texels are small enough.
@@ -101,6 +105,8 @@ pub struct FoldsSpec {
     pub channel: ChannelShape,
 }
 
+type OuterJob = Box<dyn FnOnce() -> OuterFlow + Send>;
+
 /// The texels of a block that the stroke folded.
 struct Block {
     key: BlockKey,
@@ -115,7 +121,8 @@ struct Block {
     crack: Vec<f32>,
     /// Whether the last fold set the texel.
     fresh: Vec<bool>,
-    /// The levels that the last rise added. It is empty with no rise.
+    /// The levels that the ground rose after the last erosion. It is empty
+    /// with no rise.
     lifted: Vec<u16>,
     /// The largest place along the axis.
     last: f64,
@@ -157,6 +164,20 @@ fn block_rect((_, bx, by): BlockKey, n: usize) -> TexelRect {
         x1: ((bx + 1) * BLOCK).min(n),
         y1: ((by + 1) * BLOCK).min(n),
     }
+}
+
+/// The belt at one place, with lengths in units and heights in meters.
+struct Belt {
+    u: f64,
+    d: f64,
+    /// The half width of the belt.
+    wide: f64,
+    /// The fade toward the ends of the belt, and toward all its edges.
+    taper: f64,
+    fade: f64,
+    bend: f64,
+    /// The part of the bend that is in the ground.
+    arch: f64,
 }
 
 /// A texel that a step folds.
@@ -288,8 +309,9 @@ pub struct FoldsStroke {
     /// The ground from before the stroke.
     before: Heightmap,
     ground: Heightmap,
-    coarse: CoarseHeights,
-    outer: Option<OuterFlow>,
+    /// The flow of the globe from before the stroke. A thread starts on it
+    /// at the start of the stroke.
+    outer: Arc<LazyLock<OuterFlow, OuterJob>>,
     erosion: Option<(Erosion, Window)>,
     blocks: Vec<Block>,
     /// The number of each block in `blocks`.
@@ -299,6 +321,12 @@ pub struct FoldsStroke {
     /// they folded, in units.
     head: f64,
     folded: f64,
+    /// The number of steps.
+    steps: u32,
+    /// The rectangles where the canvas is above the ground of the stroke.
+    shown: Vec<(usize, TexelRect)>,
+    /// Whether the pen moved after the last texels of the canvas.
+    moved: bool,
 }
 
 impl FoldsStroke {
@@ -329,6 +357,14 @@ impl FoldsStroke {
         let unit_texels = unit / texel;
         let least_gap = GAP_TEXELS / unit_texels;
         let folds = Folds::new(spec.seed, spec.intensity, spec.length, spec.skew, least_gap);
+        let job: OuterJob = Box::new(move || OuterFlow::global(&coarse, n));
+        let outer = Arc::new(LazyLock::new(job));
+        if spec.erosion > 0.0 && (spec.height_m > 0.0 || spec.fold_m > 0.0) {
+            let outer = Arc::clone(&outer);
+            std::thread::spawn(move || {
+                LazyLock::force(&outer);
+            });
+        }
         let mut own = ground.snapshot();
         own.take_dirty_parts();
         FoldsStroke {
@@ -340,24 +376,28 @@ impl FoldsStroke {
             rock: ground.rock().clone(),
             before: ground,
             ground: own,
-            coarse,
-            outer: None,
+            outer,
             erosion: None,
             blocks: Vec::new(),
             index: HashMap::new(),
             head: 0.0,
             folded: 0.0,
+            steps: 0,
+            shown: Vec::new(),
+            moved: false,
         }
     }
 
     /// Adds a point of the pen.
     pub fn push(&mut self, dir: V3) {
         self.axis.push(dir);
+        self.moved = true;
     }
 
     /// The pen is up. The later steps complete the belt.
     pub fn end(&mut self) {
         self.axis.end();
+        self.moved = true;
     }
 
     /// The part of the belt of the next step. A step uses the same points of
@@ -389,10 +429,66 @@ impl FoldsStroke {
         })
     }
 
-    /// Runs one step: it folds, raises, and erodes the ground a part of the
-    /// radius farther. Returns the levels of the rectangles that changed,
-    /// with their faces. `None`: the stroke needs more points, or it is done.
+    /// Runs one step: it folds and raises the ground a part of the radius
+    /// farther, and some steps erode the belt behind it. Returns the levels
+    /// of the rectangles that changed, with their faces. `None`: the stroke
+    /// needs more points, or it is done.
     pub fn step(&mut self) -> Option<Vec<(usize, TexelRect, Vec<u16>)>> {
+        self.run_step()?;
+        let parts = self.ground.take_dirty_parts();
+        Some(self.read(parts))
+    }
+
+    /// Runs one step as `step` does, and gives the texels of the canvas. The
+    /// canvas shows the belt up to the pen, with its full rise, before the
+    /// ground of the stroke has it. After the last step, both are equal.
+    /// `None`: the canvas shows all the points.
+    pub fn step_live(&mut self) -> Option<Vec<(usize, TexelRect, Vec<u16>)>> {
+        let ran = self.run_step().is_some();
+        if !ran && !std::mem::take(&mut self.moved) {
+            return None;
+        }
+        let above = self.above();
+        let mut parts = self.ground.take_dirty_parts();
+        parts.append(&mut self.shown);
+        let n = self.ground.face_size();
+        self.shown = above
+            .keys()
+            .map(|&key| (key.0, block_rect(key, n)))
+            .collect();
+        parts.extend(&self.shown);
+        // A block can be in more than one of the lists.
+        let blocks: BTreeSet<BlockKey> = (parts.iter())
+            .flat_map(|&(face, rect)| {
+                let columns = rect.x0 / BLOCK..rect.x1.div_ceil(BLOCK);
+                (rect.y0 / BLOCK..rect.y1.div_ceil(BLOCK))
+                    .flat_map(move |by| columns.clone().map(move |bx| (face, bx, by)))
+            })
+            .collect();
+        let mut texels = self.read(blocks.iter().map(|&key| (key.0, block_rect(key, n))));
+        for (key, (_, _, levels)) in blocks.iter().zip(&mut texels) {
+            for (level, &up) in levels.iter_mut().zip(above.get(key).into_iter().flatten()) {
+                let old = f64::from(*level);
+                let new = (old + f64::from(up)).min(65535.0);
+                *level = self.spec.limits.apply(old, new) as u16;
+            }
+        }
+        Some(texels)
+    }
+
+    fn read(
+        &self,
+        parts: impl IntoIterator<Item = (usize, TexelRect)>,
+    ) -> Vec<(usize, TexelRect, Vec<u16>)> {
+        let read = |(face, rect)| {
+            let mut levels = Vec::new();
+            self.ground.read_rect(face, rect, &mut levels);
+            (face, rect, levels)
+        };
+        parts.into_iter().map(read).collect()
+    }
+
+    fn run_step(&mut self) -> Option<()> {
         let request = self.request()?;
         self.head = request.head;
         if request.to > request.from {
@@ -403,16 +499,110 @@ impl FoldsStroke {
             self.raise(request.head);
         }
         self.store_rock();
-        if self.raises() && self.spec.erosion > 0.0 {
+        self.steps += 1;
+        if self.raises() && self.spec.erosion > 0.0 && self.steps.is_multiple_of(CUT_EVERY) {
             self.erode(&request);
         }
-        let parts = self.ground.take_dirty_parts();
-        let read = |(face, rect)| {
-            let mut levels = Vec::new();
-            self.ground.read_rect(face, rect, &mut levels);
-            (face, rect, levels)
+        Some(())
+    }
+
+    /// The levels that the belt adds to each block between the steps and the
+    /// pen.
+    fn front(&self) -> BTreeMap<BlockKey, Vec<u16>> {
+        let mut axis = self.axis.clone();
+        axis.end();
+        let length = axis.length();
+        if !self.raises() || axis.len() < 2 || length <= self.folded {
+            return BTreeMap::new();
+        }
+        let request = Request {
+            from: self.folded,
+            to: length,
+            head: length,
+            count: axis.len(),
+            end: Some(length),
         };
-        Some(parts.into_iter().map(read).collect())
+        let points = near_points(&axis, &request);
+        let keys = self.near_blocks(&points);
+        let found = par::tasks(keys.len(), |k| {
+            self.front_block(&axis, &request, keys[k], &points)
+        });
+        let blocks = keys.into_iter().zip(found);
+        blocks.filter(|(_, ups)| !ups.is_empty()).collect()
+    }
+
+    /// The levels that each block of the canvas is above the ground of the
+    /// stroke: the rest of the rise behind the head of the steps, and the
+    /// belt in front of it.
+    fn above(&self) -> BTreeMap<BlockKey, Vec<u16>> {
+        let n = self.ground.face_size();
+        let span = self.ground.elevation().meters_per_level();
+        let mut above = self.front();
+        for block in self.blocks.iter().filter(|block| block.grows) {
+            let rect = block.rect(n);
+            let width = rect.x1 - rect.x0;
+            let rest = |i: usize| {
+                let at = i / width * BLOCK + i % width;
+                let rest = f64::from(block.rise[at] - block.risen[at]) / span;
+                rest.round().max(0.0) as u16
+            };
+            let ups = above
+                .entry(block.key)
+                .or_insert_with(|| vec![0; width * (rect.y1 - rect.y0)]);
+            for (i, up) in ups.iter_mut().enumerate() {
+                *up += rest(i);
+            }
+        }
+        above.retain(|_, ups| ups.iter().any(|&up| up > 0));
+        above
+    }
+
+    /// The rise is smooth, so it comes from every second texel.
+    fn front_block(
+        &self,
+        axis: &Axis,
+        request: &Request,
+        key: BlockKey,
+        points: &[V3],
+    ) -> Vec<u16> {
+        let n = self.ground.face_size();
+        let rect = block_rect(key, n);
+        let (center, half) = self.block_circle(key.0, rect);
+        if nearest(points, center) / self.unit > REACH + WARP_ROOM + 0.05 * R + half {
+            return Vec::new();
+        }
+        let pieces = axis.pieces_near(request.count, center, half + WARP_ROOM);
+        let (width, height) = (rect.x1 - rect.x0, rect.y1 - rect.y0);
+        let (wide, high) = (width / 2 + 2, height / 2 + 2);
+        let coarse: Vec<f64> = (0..wide * high)
+            .map(|k| {
+                // The last places can be past the edge of the face.
+                let (x, y) = (rect.x0 + 2 * (k % wide), rect.y0 + 2 * (k / wide));
+                let dir = self.ground.texel_dir(key.0, x.min(n - 1), y.min(n - 1));
+                let moved = self.moved(dir);
+                let place = axis.place(&pieces, moved);
+                self.belt(axis, request, place, moved)
+                    .map_or(0.0, |belt| self.rise(&belt))
+            })
+            .collect();
+        let span = self.ground.elevation().meters_per_level();
+        let seen = self.index.get(&key).map(|&k| &self.blocks[k].u);
+        let mut ups = vec![0; width * height];
+        for (i, up) in ups.iter_mut().enumerate() {
+            let (x, y) = (i % width, i / width);
+            if seen.is_some_and(|u| !u[y * BLOCK + x].is_nan()) {
+                continue;
+            }
+            let at = |x: usize, y: usize| coarse[y * wide + x];
+            let (a, b) = (x / 2, y / 2);
+            let (c, d) = (a + x % 2, b + y % 2);
+            let rise = 0.25 * (at(a, b) + at(c, b) + at(a, d) + at(c, d));
+            *up = (rise / span).round() as u16;
+        }
+        if ups.iter().all(|&up| up == 0) {
+            return Vec::new();
+        }
+        ups
     }
 
     /// Whether the stroke changes the ground.
@@ -435,19 +625,74 @@ impl FoldsStroke {
     fn rects(&self, request: &Request, room: f64) -> [Option<TexelRect>; FACES] {
         let n = self.ground.face_size();
         let radius = (REACH + WARP_ROOM + room) * self.unit;
-        let points = self.near_points(request);
-        std::array::from_fn(|face| {
-            (points.iter())
-                .filter_map(|&p| brush_rect(n, face, p, radius))
-                .reduce(TexelRect::union)
+        rects_of(n, &near_points(&self.axis, request), radius)
+    }
+
+    /// The blocks that the belt at `points` can reach.
+    fn near_blocks(&self, points: &[V3]) -> Vec<BlockKey> {
+        let n = self.ground.face_size();
+        let radius = (REACH + WARP_ROOM) * self.unit;
+        let mut keys = Vec::new();
+        for (face, rect) in rects_of(n, points, radius).into_iter().enumerate() {
+            let Some(rect) = rect else { continue };
+            for by in rect.y0 / BLOCK..rect.y1.div_ceil(BLOCK) {
+                keys.extend((rect.x0 / BLOCK..rect.x1.div_ceil(BLOCK)).map(|bx| (face, bx, by)));
+            }
+        }
+        keys
+    }
+
+    /// The center of a rectangle, and the distance from it to the farthest
+    /// corner in units.
+    fn block_circle(&self, face: usize, rect: TexelRect) -> (V3, f64) {
+        let dir = |x, y| self.ground.texel_dir(face, x, y);
+        let center = dir((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2);
+        let (x1, y1) = (rect.x1 - 1, rect.y1 - 1);
+        let corners = [(rect.x0, rect.y0), (x1, rect.y0), (rect.x0, y1), (x1, y1)];
+        let far = corners.into_iter().map(|(x, y)| angle(center, dir(x, y)));
+        (center, far.fold(0.0, f64::max) / self.unit)
+    }
+
+    /// The belt at a place of `axis`. `moved` is the direction of the place,
+    /// with the noise. `None`: the belt does not reach the place.
+    fn belt(&self, axis: &Axis, request: &Request, place: Place, moved: V3) -> Option<Belt> {
+        let u = place.u;
+        if place.d.abs() > REACH {
+            return None;
+        }
+        let past = request.end.map_or(f64::MAX, |end| end - u).min(u);
+        // Past an end, the nearest place can jump from the end to another
+        // part of a bent axis. The belt is 0 on both sides.
+        let fade = |far: f64, along: f64, clear: (f64, f64)| {
+            let near = smoothstep(0.0, TAPER, far);
+            near + (1.0 - near) * smoothstep(clear.0 * R, clear.1 * R, along)
+        };
+        let start = fade(axis.past_start(moved), u, (1.5, 2.5));
+        let end = request
+            .end
+            .map_or(1.0, |end| fade(axis.before_end(moved), end - u, (0.6, 1.0)));
+        let taper = smoothstep(0.0, TAPER, past) * start * end;
+        let wide = REACH * (0.45 + 0.55 * taper);
+        let part = 1.0 - smoothstep(0.82, 1.0, place.d.abs() / wide);
+        if taper <= 0.0 || part <= 0.0 {
+            return None;
+        }
+        let d = place.d * self.folds.side;
+        let (bend, humps) = self.folds.bend(u, d);
+        Some(Belt {
+            u,
+            d,
+            wide,
+            taper,
+            fade: part * taper,
+            bend,
+            arch: self.spec.fold_m * self.folds.arch(humps),
         })
     }
 
-    /// The points of the axis at the new part of the belt.
-    fn near_points(&self, request: &Request) -> Vec<V3> {
-        let room = 0.1 * R;
-        let (from, to) = (request.from - room, request.to + room);
-        self.axis.points_in(request.count, 1, from, to)
+    /// The rise of the ground in meters.
+    fn rise(&self, belt: &Belt) -> f64 {
+        (self.spec.height_m * self.folds.rise(belt.u, belt.d) + belt.arch) * belt.fade
     }
 
     /// The direction with the noise of the place.
@@ -468,18 +713,12 @@ impl FoldsStroke {
             block.fresh.fill(false);
         }
         let n = self.ground.face_size();
-        let points = self.near_points(request);
+        let points = near_points(&self.axis, request);
         let Some(&center) = points.get(points.len() / 2) else {
             return;
         };
         let mean = MeanGround::new(&self.before, center, self.unit_texels);
-        let mut keys: Vec<BlockKey> = Vec::new();
-        for (face, rect) in self.rects(request, 0.0).into_iter().enumerate() {
-            let Some(rect) = rect else { continue };
-            for by in rect.y0 / BLOCK..rect.y1.div_ceil(BLOCK) {
-                keys.extend((rect.x0 / BLOCK..rect.x1.div_ceil(BLOCK)).map(|bx| (face, bx, by)));
-            }
-        }
+        let keys = self.near_blocks(&points);
         let found = par::tasks(keys.len(), |k| {
             let seen = self.index.get(&keys[k]).map(|&k| &self.blocks[k].u[..]);
             self.fold_block(request, keys[k], seen, &points, &mean)
@@ -519,29 +758,10 @@ impl FoldsStroke {
         let n = self.ground.face_size();
         let rect = block_rect(key, n);
         let face = key.0;
-        let center = self
-            .ground
-            .texel_dir(face, (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2);
-        let corners = [
-            (rect.x0, rect.y0),
-            (rect.x1 - 1, rect.y0),
-            (rect.x0, rect.y1 - 1),
-            (rect.x1 - 1, rect.y1 - 1),
-        ];
-        let half = (corners.iter())
-            .map(|&(x, y)| angle(center, self.ground.texel_dir(face, x, y)))
-            .fold(0.0, f64::max)
-            / self.unit;
+        let (center, half) = self.block_circle(face, rect);
         // The points are closer together than the added part.
         let near = REACH + WARP_ROOM + 0.05 * R;
-        let nearest = |p: V3| {
-            let far = |q: &V3| {
-                let d = add(p, scale(*q, -1.0));
-                d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
-            };
-            points.iter().map(far).fold(f64::MAX, f64::min).sqrt() / self.unit
-        };
-        if nearest(center) > near + half {
+        if nearest(points, center) / self.unit > near + half {
             return Vec::new();
         }
         let pieces = self
@@ -555,47 +775,27 @@ impl FoldsStroke {
                     continue;
                 }
                 let dir = self.ground.texel_dir(face, x, y);
-                if nearest(dir) > near {
+                if nearest(points, dir) / self.unit > near {
                     continue;
                 }
-                let place = self.axis.place(&pieces, self.moved(dir));
-                let u = place.u;
-                if u < request.from || u > request.to || place.d.abs() > REACH {
-                    continue;
-                }
-                let past = request.end.map_or(f64::MAX, |end| end - u).min(u);
-                // Past an end, the nearest place can jump from the end to
-                // another part of a bent axis. The belt is 0 on both sides.
                 let moved = self.moved(dir);
-                let fade = |far: f64, along: f64, clear: (f64, f64)| {
-                    let near = smoothstep(0.0, TAPER, far);
-                    near + (1.0 - near) * smoothstep(clear.0 * R, clear.1 * R, along)
-                };
-                let start = fade(self.axis.past_start(moved), u, (1.5, 2.5));
-                let end = request.end.map_or(1.0, |end| {
-                    fade(self.axis.before_end(moved), end - u, (0.6, 1.0))
-                });
-                let taper = smoothstep(0.0, TAPER, past) * start * end;
-                let wide = REACH * (0.45 + 0.55 * taper);
-                let part = 1.0 - smoothstep(0.82, 1.0, place.d.abs() / wide);
-                if taper <= 0.0 || part <= 0.0 {
+                let place = self.axis.place(&pieces, moved);
+                if place.u < request.from || place.u > request.to {
                     continue;
                 }
-                let d = place.d * self.folds.side;
-                let (bend, humps) = self.folds.bend(u, d);
-                let fade = part * taper;
-                let arch = self.spec.fold_m * self.folds.arch(humps);
-                let rise = self.spec.height_m * self.folds.rise(u, d);
+                let Some(belt) = self.belt(&self.axis, request, place, moved) else {
+                    continue;
+                };
                 // The layers change to plain rock toward the edge of the belt.
-                let edge = 1.0 - smoothstep(0.55, 1.0, d.abs() / wide);
+                let edge = 1.0 - smoothstep(0.55, 1.0, belt.d.abs() / belt.wide);
                 out.push(Folded {
                     at,
-                    u,
+                    u: belt.u,
                     // The bend has the arch in the ground, and the rise adds it.
-                    base: mean.at(dir) + (bend - arch) * fade,
-                    rise: (rise + arch) * fade,
-                    part: edge * smoothstep(0.0, 0.5, taper),
-                    crack: self.folds.crack(u, d),
+                    base: mean.at(dir) + (belt.bend - belt.arch) * belt.fade,
+                    rise: self.rise(&belt),
+                    part: edge * smoothstep(0.0, 0.5, belt.taper),
+                    crack: self.folds.crack(belt.u, belt.d),
                 });
             }
         }
@@ -702,7 +902,6 @@ impl FoldsStroke {
             any.then_some((rect, levels, lifted))
         });
         for (block, found) in self.blocks.iter_mut().zip(found) {
-            block.lifted.clear();
             block.grows &= head < block.last + GROW;
             let Some((rect, levels, lifted)) = found else {
                 continue;
@@ -712,7 +911,15 @@ impl FoldsStroke {
             for (risen, &up) in block.risen.iter_mut().zip(&lifted) {
                 *risen += (f64::from(up) * span) as f32;
             }
-            block.lifted = lifted;
+            if block.lifted.is_empty() {
+                block.lifted = lifted;
+            } else {
+                block
+                    .lifted
+                    .iter_mut()
+                    .zip(lifted)
+                    .for_each(|(sum, up)| *sum += up);
+            }
             block.stale = true;
         }
     }
@@ -782,28 +989,40 @@ impl FoldsStroke {
                 })
                 .collect()
         };
-        let lifted = brushes(8, 1.75 * R, head - GROW - R, head + R);
+        let lifted = self.axis.points_in(count, 8, head - GROW - R, head + R);
         let last = request.end.map_or(f64::MAX, |end| end - 0.4 * R);
         let (from, to) = (head - CUT_LAG - ZONE, head - CUT_LAG);
         let cut = brushes(2, EROSION_RADIUS, from.max(0.4 * R), to.min(last));
-        let Some(center) = lifted.last().or(cut.last()).map(|brush| brush.center) else {
+        if cut.is_empty() && self.erosion.is_none() {
+            // The first window reads the raised ground.
+            self.blocks
+                .iter_mut()
+                .for_each(|block| block.lifted.clear());
+            return;
+        }
+        let Some(center) = lifted
+            .last()
+            .copied()
+            .or(cut.last().map(|brush| brush.center))
+        else {
             return;
         };
         let n = self.ground.face_size();
-        let outer = (self.outer.take()).unwrap_or_else(|| OuterFlow::global(&self.coarse, n));
+        let outer = Arc::clone(&self.outer);
+        let outer: &OuterFlow = &outer;
         let limits = self.spec.limits;
         let (mut erosion, window) = match self.erosion.take() {
             None => {
                 let window = self.window(center);
                 let heights = WindowHeights::new(&self.ground, window);
-                let mut erosion = Erosion::window_in(&heights, &outer);
+                let mut erosion = Erosion::window_in(&heights, outer);
                 erosion.set_limits(limits);
                 erosion.set_rain(self.spec.rain);
                 erosion.set_branching(self.spec.seed, BRANCHING);
                 (erosion, window)
             }
             Some((mut erosion, window)) => {
-                erosion.lift(&lifted, |dir, level| {
+                erosion.lift_near(&lifted, 1.75 * R * self.unit, |dir, level| {
                     let (face, x, y) = texel_at(n, dir);
                     let (key, at) = block_of(face, x, y);
                     let block = &self.blocks[*self.index.get(&key)?];
@@ -815,26 +1034,53 @@ impl FoldsStroke {
                 let next = self.window(center);
                 if self.near_side(&window, center) && next != window {
                     let heights = WindowHeights::new(&self.ground, next);
-                    (erosion.moved(&heights, Some(&outer)), next)
+                    (erosion.moved(&heights, Some(outer)), next)
                 } else {
                     (erosion, window)
                 }
             }
         };
-        self.outer = Some(outer);
         if !cut.is_empty() {
             erosion.set_channel(self.spec.channel);
             erosion.set_rock(Some(self.rock.clone()));
             // A place is under the brushes of this number of steps.
-            let visits = (ZONE + 1.5 * R) / REQUEST;
+            let visits = (ZONE + 1.5 * R) / (REQUEST * f64::from(CUT_EVERY));
             // With little height, there is little to erode.
             let high = self.spec.height_m + self.spec.fold_m;
             let rate = 2.0 * self.spec.erosion * EROSION / visits * smoothstep(0.0, 500.0, high);
-            let step = erosion.steps(&cut, rate, EROSION_STEPS);
+            let step = erosion.steps(&cut, rate, 1);
             self.ground.erode(&step);
         }
         self.erosion = Some((erosion, window));
+        for block in &mut self.blocks {
+            block.lifted.clear();
+        }
     }
+}
+
+/// The points of the axis at the new part of the belt.
+fn near_points(axis: &Axis, request: &Request) -> Vec<V3> {
+    let room = 0.1 * R;
+    axis.points_in(request.count, 1, request.from - room, request.to + room)
+}
+
+/// The rectangle of each face with `n` texels along one side that holds the
+/// circles around `points`.
+fn rects_of(n: usize, points: &[V3], radius: f64) -> [Option<TexelRect>; FACES] {
+    std::array::from_fn(|face| {
+        (points.iter())
+            .filter_map(|&p| brush_rect(n, face, p, radius))
+            .reduce(TexelRect::union)
+    })
+}
+
+/// The distance from a direction to the nearest of `points`.
+fn nearest(points: &[V3], p: V3) -> f64 {
+    let far = |q: &V3| {
+        let d = add(p, scale(*q, -1.0));
+        d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+    };
+    points.iter().map(far).fold(f64::MAX, f64::min).sqrt()
 }
 
 /// The new base and the new rise of the texels of one face near a crease. A
