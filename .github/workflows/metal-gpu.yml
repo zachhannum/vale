@@ -1,0 +1,56 @@
+name: Metal GPU
+
+# The app draws with Metal on Mac, iPad, and iPhone. The runner has a
+# paravirtual Metal device, which uses the Apple GPU of its host.
+# `ci.yml` calls this workflow if the level of Vale is full.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  globe:
+    name: Draw the globe on Metal
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: metal-gpu
+
+      - name: Build the tests
+        run: cargo test -p vale-app --test globe --no-run
+
+      # With `WGPU_BACKEND`, wgpu finds only Metal adapters, and a test fails
+      # if there is none. Each test prints its adapter.
+      - name: Run the layer tests of the globe
+        shell: bash
+        env:
+          WGPU_BACKEND: metal
+        run: |
+          cargo test -p vale-app --test globe -- --ignored --skip manual_ --test-threads=1 --nocapture \
+            globe::band_edges:: \
+            globe::display:: \
+            painting_changes_the_globe \
+            a_stroke_draws_again_only_its_rectangle \
+            a_stroke_across_a_stop_line \
+            2>&1 | tee "$RUNNER_TEMP/tests.txt"
+
+      - name: Make sure that the tests used Metal
+        if: ${{ !cancelled() }}
+        run: |
+          grep -o 'adapter: .*' "$RUNNER_TEMP/tests.txt" | sort | uniq -c
+          grep -q 'adapter: .*(Metal)' "$RUNNER_TEMP/tests.txt" || { echo "::error::No test used a Metal adapter"; exit 1; }

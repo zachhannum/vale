@@ -8,6 +8,9 @@
 //! rings of two limits do not cross, because the larger limit is inside the
 //! smaller limit in each cell.
 //!
+//! A ring goes where the edge value of its limit is 0, as in `band_edge.rs`,
+//! so the rings match the band edges of the display.
+//!
 //! The trace reads the whole face size. It filters and traces one face at a
 //! time, so the memory holds the values of one face and of the texels at the
 //! edges of the faces.
@@ -16,6 +19,7 @@ use std::collections::HashMap;
 use std::f64::consts::FRAC_PI_2;
 use std::ops::Range;
 
+use crate::band_edge::{Place, Window, between, between_near, corner_part};
 use crate::cube::{FACES, face_dir, unwarp};
 use crate::heightmap::{Heightmap, TexelRect};
 use crate::math::{V3, add, cross, dot, normalize, scale};
@@ -111,10 +115,15 @@ pub fn polygonize(
     let mut lines: Vec<Lines> = limits.iter().map(|_| Lines::default()).collect();
     let mut borders = Vec::with_capacity(FACES);
     let mut first = 0.0;
+    let stops: Vec<f64> = limits.iter().map(|l| l / 65535.0).collect();
+    // The number of stops at each level or below it.
+    let below: Vec<u16> = (0..=u16::MAX)
+        .map(|level| between([f64::from(level) / 65535.0], &stops).0 as u16)
+        .collect();
     for face in 0..FACES {
         let field = filter.face(map, face, threads);
         if face == 0 {
-            first = f32::from(field[0]);
+            first = f32::from(field[PAD * (n + 2 * PAD) + PAD]);
         }
         // The cells of the corners of the texel grid inside the face, in
         // bands of rows.
@@ -123,8 +132,10 @@ pub fn polygonize(
         let parts: Vec<Vec<Lines>> = std::thread::scope(|s| {
             let jobs: Vec<_> = (rows.step_by(step))
                 .map(|j| {
-                    let (mesh, field) = (&mesh, &field);
-                    s.spawn(move || mesh.march_inside(face, field, j..(j + step).min(n), limits))
+                    let (mesh, field, stops, below) = (&mesh, &field, &stops, &below);
+                    s.spawn(move || {
+                        mesh.march_inside(face, field, j..(j + step).min(n), stops, below)
+                    })
                 })
                 .collect();
             jobs.into_iter()
@@ -136,25 +147,33 @@ pub fn polygonize(
                 all.absorb(part);
             }
         }
-        borders.push(Border::of(&field, n));
+        borders.push(Border::of(&field, n, &stops));
         drop(field);
         if !progress((face + 1) as f64 / (FACES + 1) as f64) {
             return None;
         }
     }
     mesh.for_each_edge_cell(|ids| {
-        let mut values = [0.0f32; 4];
-        for (v, &id) in values.iter_mut().zip(ids) {
-            *v = mesh.border_value(&borders, id);
+        let mut below = Segments::default();
+        for t in 0..lines.len() {
+            let mut values = [0.0f32; 4];
+            for (v, &id) in values.iter_mut().zip(ids) {
+                *v = mesh.border_value(&borders, id, t);
+            }
+            let mut find = |l: &mut Lines, _: usize, a: Corner, b: Corner| l.crossing(a, b);
+            let made = mesh.march(&mut lines[t], ids, &values[..ids.len()], None, &mut find);
+            if t > 0 {
+                keep_apart(&mut lines[t - 1..=t], &below, &made);
+            }
+            below = made;
         }
-        let mut find =
-            |l: &mut Lines, t: usize, _: usize, a: Corner, b: Corner| l.crossing(a, b, limits[t]);
-        mesh.march(&mut lines, ids, &values[..ids.len()], limits, &mut find);
     });
-    let tolerance = trace.tolerance * FRAC_PI_2 / n as f64;
+    let texel = FRAC_PI_2 / n as f64;
+    let tolerance = trace.tolerance * texel;
+    let least = (trace.tolerance - APART_TO).max(0.0) * PAST_APART * texel;
     let rings: Vec<Vec<Vec<V3>>> = std::thread::scope(|s| {
         let jobs: Vec<_> = (lines.into_iter())
-            .map(|l| s.spawn(move || l.rings(tolerance)))
+            .map(|l| s.spawn(move || l.rings(tolerance, least)))
             .collect();
         jobs.into_iter()
             .map(|j| j.join().expect("a ring"))
@@ -167,19 +186,103 @@ pub fn polygonize(
     })
 }
 
-/// The values of the texels at the four edges of one face, after the
-/// filter: the first row, the last row, the first column, and the last
+/// The texels past each side of a face that its filtered levels have.
+const PAD: usize = 4;
+
+/// The filtered values around a place of a face with `size` texels on a side.
+/// `at` is the middle of the texel 3, 3 in texels from the corner of the face.
+struct Around {
+    texels: Window,
+    at: [f64; 2],
+    size: f64,
+}
+
+/// The filtered values around a place between the texel `x`, `y` of a face
+/// and the next texels, from 0 to 1.
+fn window(field: &[u16], n: usize, x: usize, y: usize) -> Around {
+    let wide = n + 2 * PAD;
+    let texels = std::array::from_fn(|j| {
+        std::array::from_fn(|i| {
+            f64::from(field[(y + j + PAD - 3) * wide + x + i + PAD - 3]) / 65535.0
+        })
+    });
+    Around {
+        texels,
+        at: [x, y].map(|v| v as f64 + 0.5),
+        size: n as f64,
+    }
+}
+
+/// The edge value of each stop at `t` between a texel and the next texels,
+/// in `out`.
+fn edge_values(around: &Around, t: [f64; 2], stops: &[f64], out: &mut Vec<f64>) {
+    let w = &around.texels;
+    let (from, to) = between_near(w, stops);
+    out.clear();
+    out.resize(from, 1.0);
+    if from < to {
+        let mut values = Vec::with_capacity(to - from);
+        let at = [around.at[0] + t[0], around.at[1] + t[1]];
+        Place::new(w, t, corner_part(at, around.size)).values(w, stops, (from, to), &mut values);
+        out.extend(values.iter().map(|v| v[0]));
+    }
+    out.resize(stops.len(), -1.0);
+}
+
+/// The edge values of the texels of two rows, so the 4 cells around a texel
+/// find them one time.
+struct Corners {
+    /// The row of each entry, or `usize::MAX`.
+    keys: [Vec<usize>; 2],
+    values: [Vec<Vec<f64>>; 2],
+}
+
+impl Corners {
+    fn new(n: usize) -> Corners {
+        Corners {
+            keys: [vec![usize::MAX; n], vec![usize::MAX; n]],
+            values: [vec![Vec::new(); n], vec![Vec::new(); n]],
+        }
+    }
+
+    /// Finds the values of the texel `x`, `y`.
+    fn find(&mut self, field: &[u16], n: usize, (x, y): (usize, usize), stops: &[f64]) {
+        if self.keys[y % 2][x] != y {
+            self.keys[y % 2][x] = y;
+            let out = &mut self.values[y % 2][x];
+            edge_values(&window(field, n, x, y), [0.0; 2], stops, out);
+        }
+    }
+
+    fn get(&self, (x, y): (usize, usize), t: usize) -> f64 {
+        self.values[y % 2][x][t]
+    }
+}
+
+/// The edge values of the texels at the four edges of one face, for each
+/// limit: the first row, the last row, the first column, and the last
 /// column.
-struct Border([Vec<f32>; 4]);
+struct Border([Vec<Vec<f32>>; 4]);
 
 impl Border {
-    fn of(field: &[u16], n: usize) -> Border {
-        let row = |r: &[u16]| r.iter().map(|&v| f32::from(v)).collect();
+    fn of(field: &[u16], n: usize, stops: &[f64]) -> Border {
+        let mut values = Vec::new();
+        let mut side = |at: &dyn Fn(usize) -> (usize, usize)| {
+            let mut out = vec![Vec::with_capacity(n); stops.len()];
+            for i in 0..n {
+                let (x, y) = at(i);
+                edge_values(&window(field, n, x, y), [0.0; 2], stops, &mut values);
+                for (row, &v) in out.iter_mut().zip(&values) {
+                    row.push(v as f32);
+                }
+            }
+            out
+        };
         Border([
-            row(&field[..n]),
-            row(&field[(n - 1) * n..]),
-            (0..n).map(|y| f32::from(field[y * n])).collect(),
-            (0..n).map(|y| f32::from(field[y * n + n - 1])).collect(),
+            side(&|i| (i, 0)),
+            side(&|i| (i, n - 1)),
+            side(&|i| (0, i)),
+            side(&|i| (n - 1, i)),
         ])
     }
 }
@@ -212,10 +315,10 @@ impl Filter {
         Filter { kernel, reach }
     }
 
-    /// The filtered levels of one face, row by row, to the nearest level.
-    /// The filter reads past each face edge.
+    /// The filtered levels of one face and of `PAD` texels past each side,
+    /// row by row, to the nearest level.
     fn face(&self, map: &Heightmap, face: usize, threads: usize) -> Vec<u16> {
-        let n = map.face_size();
+        let n = map.face_size() + 2 * PAD;
         let mut out = vec![0u16; n * n];
         let mut jobs: Vec<Vec<(usize, &mut [u16])>> = (0..threads).map(|_| Vec::new()).collect();
         for (k, chunk) in out.chunks_mut(FILTER_ROWS * n).enumerate() {
@@ -234,37 +337,42 @@ impl Filter {
     }
 
     /// The filtered levels of the rows from `y0`, as many as `out` holds.
+    /// Row 0 is `PAD` rows before the face.
     fn rows(&self, map: &Heightmap, face: usize, y0: usize, out: &mut [u16]) {
         let n = map.face_size();
+        let (face_size, n) = (n, n + 2 * PAD);
         let r = self.reach;
+        // The texels of a line before the face.
+        let before = r + PAD;
         let count = out.len() / n;
         let wide = n + 2 * r;
         let mut line = vec![0.0f32; wide];
-        let mut texels = Vec::with_capacity(n);
+        let mut texels = Vec::with_capacity(face_size);
         // The rows of the margin first get the filter along the row.
         let mut across = vec![0.0f32; (count + 2 * r) * n];
         for (k, row) in across.chunks_mut(n).enumerate() {
-            let fy = (y0 + k) as i64 - r as i64;
-            if (0..n as i64).contains(&fy) {
+            let fy = (y0 + k) as i64 - before as i64;
+            if (0..face_size as i64).contains(&fy) {
                 texels.clear();
                 let y = fy as usize;
                 let rect = TexelRect {
                     x0: 0,
                     y0: y,
-                    x1: n,
+                    x1: face_size,
                     y1: y + 1,
                 };
                 map.read_rect(face, rect, &mut texels);
-                for (l, &t) in line[r..r + n].iter_mut().zip(&texels) {
+                for (l, &t) in line[before..before + face_size].iter_mut().zip(&texels) {
                     *l = f32::from(t);
                 }
-                for i in 0..r {
-                    line[i] = f32::from(map.get(face, i as i64 - r as i64, fy));
-                    line[r + n + i] = f32::from(map.get(face, (n + i) as i64, fy));
+                for i in 0..before {
+                    line[i] = f32::from(map.get(face, i as i64 - before as i64, fy));
+                    let past = (face_size + i) as i64;
+                    line[before + face_size + i] = f32::from(map.get(face, past, fy));
                 }
             } else {
                 for (x, l) in line.iter_mut().enumerate() {
-                    *l = f32::from(map.get(face, x as i64 - r as i64, fy));
+                    *l = f32::from(map.get(face, x as i64 - before as i64, fy));
                 }
             }
             if r == 0 {
@@ -320,16 +428,16 @@ impl<'a> Mesh<'a> {
         self.map.texel_dir(face, x, y)
     }
 
-    /// The filtered value of a texel at the edge of its face.
-    fn border_value(&self, borders: &[Border], id: u32) -> f32 {
+    /// The edge value of a texel at the edge of its face for limit `t`.
+    fn border_value(&self, borders: &[Border], id: u32, t: usize) -> f32 {
         let (face, x, y) = self.split(id);
         let b = &borders[face].0;
         let last = self.n - 1;
         match (x, y) {
-            (_, 0) => b[0][x],
-            (_, y) if y == last => b[1][x],
-            (0, _) => b[2][y],
-            _ => b[3][y],
+            (_, 0) => b[0][t][x],
+            (_, y) if y == last => b[1][t][x],
+            (0, _) => b[2][t][y],
+            _ => b[3][t][y],
         }
     }
 
@@ -352,90 +460,160 @@ impl<'a> Mesh<'a> {
     /// not through a key. Only a crossing on the first row or the last row
     /// of texels of the rows, or on the first or the last column, has a key,
     /// because a cell of other rows or of a face edge shares it.
+    ///
+    /// `below` has the number of stops at each level or below it.
     fn march_inside(
         &self,
         face: usize,
         field: &[u16],
         rows: Range<usize>,
-        limits: &[f64],
+        stops: &[f64],
+        below: &[u16],
     ) -> Vec<Lines> {
         let n = self.n;
-        let mut lines: Vec<Lines> = limits.iter().map(|_| Lines::default()).collect();
+        let mut lines: Vec<Lines> = stops.iter().map(|_| Lines::default()).collect();
         // Each entry holds the row of its crossing in the high half, so a
         // buffer needs no reset. A row of texels uses the buffer of its
         // parity, because a cell reads the row below it and writes the row
         // above it.
         let empty = u64::MAX;
-        let mut across = vec![[vec![empty; n], vec![empty; n]]; limits.len()];
-        let mut up = vec![vec![empty; n]; limits.len()];
+        let mut across = vec![[vec![empty; n], vec![empty; n]]; stops.len()];
+        let mut up = vec![vec![empty; n]; stops.len()];
         let (first, last) = (rows.start, rows.end - 1);
         // A face of a negative axis looks at its grid from behind.
         let flip = face % 2 == 1;
+        let wide = n + 2 * PAD;
+        let mut known = Corners::new(n);
+        let mut values = Vec::new();
+        // The smallest and the largest level of 4 rows in each column.
+        let (mut low, mut high) = (vec![0u16; wide], vec![0u16; wide]);
         for j in rows {
+            low.fill(u16::MAX);
+            high.fill(0);
+            for row in field[(j + PAD - 2) * wide..(j + PAD + 2) * wide].chunks(wide) {
+                for ((low, high), &v) in low.iter_mut().zip(&mut high).zip(row) {
+                    *low = (*low).min(v);
+                    *high = (*high).max(v);
+                }
+            }
             for i in 1..n {
+                // An edge goes through the cell only if the 4 by 4 texels
+                // around it are on both sides of the stop.
+                let columns = i + PAD - 2..i + PAD + 2;
+                let low = low[columns.clone()].iter().min().expect("4 columns");
+                let high = high[columns].iter().max().expect("4 columns");
+                let from = usize::from(below[usize::from(*low)]);
+                let to = usize::from(below[usize::from(*high)]);
+                if from == to {
+                    continue;
+                }
                 let mut corners = [(i - 1, j - 1), (i, j - 1), (i, j), (i - 1, j)];
                 if flip {
                     corners.reverse();
                 }
-                let values = corners.map(|(x, y)| f32::from(field[y * n + x]));
+                for at in corners {
+                    known.find(field, n, at, stops);
+                }
                 let ids = corners.map(|(x, y)| self.id(face, x, y));
-                let mut find = |lines: &mut Lines, t: usize, edge: usize, a: Corner, b: Corner| {
-                    // The edges of the cell from corner `edge` to the next
-                    // corner, in the order of `corners`.
-                    let side = match (edge, flip) {
-                        (0, false) | (2, true) => Side::Below,
-                        (1, _) => Side::Right,
-                        (2, false) | (0, true) => Side::Above,
-                        _ => Side::Left,
+                // The segments of the limit before in this cell.
+                let mut before = Segments::default();
+                for t in from..to {
+                    // The share of the crossing on the side from the texel
+                    // with the lower id.
+                    // The value of a stop depends only on the stops before it.
+                    let stops = &stops[..=t];
+                    let mut share = |x: usize, y: usize, along: usize| {
+                        let w = window(field, n, x, y);
+                        let first = known.get((x, y), t) >= 0.0;
+                        let mut up = |s: f64| {
+                            let mut at = [0.0; 2];
+                            at[along] = s;
+                            edge_values(&w, at, stops, &mut values);
+                            values[t] >= 0.0
+                        };
+                        let (mut low, mut high) = (0.0, 1.0);
+                        for _ in 0..HALVINGS {
+                            let mid = (low + high) / 2.0;
+                            if up(mid) == first {
+                                low = mid;
+                            } else {
+                                high = mid;
+                            }
+                        }
+                        (low + high) / 2.0
                     };
-                    let (keyed, slot, tag) = match side {
-                        Side::Below => (j == first, &mut across[t][(j - 1) % 2][i - 1], j - 1),
-                        Side::Above => (j == last, &mut across[t][j % 2][i - 1], j),
-                        Side::Left => (i == 1, &mut up[t][i - 1], j),
-                        Side::Right => (i == n - 1, &mut up[t][i], j),
+                    let mut find = |lines: &mut Lines, edge: usize, a: Corner, b: Corner| {
+                        // The edges of the cell from corner `edge` to the next
+                        // corner, in the order of `corners`.
+                        let side = match (edge, flip) {
+                            (0, false) | (2, true) => Side::Below,
+                            (1, _) => Side::Right,
+                            (2, false) | (0, true) => Side::Above,
+                            _ => Side::Left,
+                        };
+                        let mut share = || match side {
+                            Side::Below => share(i - 1, j - 1, 0),
+                            Side::Above => share(i - 1, j, 0),
+                            Side::Left => share(i - 1, j - 1, 1),
+                            Side::Right => share(i, j - 1, 1),
+                        };
+                        let (keyed, slot, tag) = match side {
+                            Side::Below => (j == first, &mut across[t][(j - 1) % 2][i - 1], j - 1),
+                            Side::Above => (j == last, &mut across[t][j % 2][i - 1], j),
+                            Side::Left => (i == 1, &mut up[t][i - 1], j),
+                            Side::Right => (i == n - 1, &mut up[t][i], j),
+                        };
+                        if keyed {
+                            return lines.crossing_at(a, b, share);
+                        }
+                        if *slot != empty && (*slot >> 32) as usize == tag {
+                            return *slot as u32;
+                        }
+                        let c = lines.point(a, b, share());
+                        *slot = ((tag as u64) << 32) | u64::from(c);
+                        c
                     };
-                    if keyed {
-                        return lines.crossing(a, b, limits[t]);
+                    let at = corners.map(|at| known.get(at, t) as f32);
+                    let high = at.map(|v| v >= 0.0);
+                    let saddle = high[0] != high[1] && high[1] != high[2] && high[2] != high[3];
+                    let middle = saddle.then(|| {
+                        let cell = window(field, n, i - 1, j - 1);
+                        let mut values = Vec::new();
+                        edge_values(&cell, [0.5; 2], stops, &mut values);
+                        values[t] >= 0.0
+                    });
+                    let made = self.march(&mut lines[t], &ids, &at, middle, &mut find);
+                    if t > from {
+                        keep_apart(&mut lines[t - 1..=t], &before, &made);
                     }
-                    if *slot != empty && (*slot >> 32) as usize == tag {
-                        return *slot as u32;
-                    }
-                    let c = lines.point(a, b, limits[t]);
-                    *slot = ((tag as u64) << 32) | u64::from(c);
-                    c
-                };
-                self.march(&mut lines, &ids, &values, limits, &mut find);
+                    before = made;
+                }
             }
         }
         lines
     }
 
-    /// Adds the segments of one cell to the lines of each limit that the
-    /// values of the cell go over.
+    /// Adds the segments of one cell to the lines of a limit, and returns
+    /// them. `values` has the edge value of each corner. `middle` is true if
+    /// the middle of the cell is above the limit, and `None` finds it from the
+    /// corners.
     fn march(
         &self,
-        lines: &mut [Lines],
+        lines: &mut Lines,
         ids: &[u32],
         values: &[f32],
-        limits: &[f64],
+        middle: Option<bool>,
         find: &mut Find,
-    ) {
-        let lo = values.iter().copied().fold(f32::INFINITY, f32::min) as f64;
-        let hi = values.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
-        let first = limits.partition_point(|&t| t <= lo);
-        let last = limits.partition_point(|&t| t <= hi);
-        if first == last {
-            return;
+    ) -> Segments {
+        let up = values.iter().filter(|&&v| v >= 0.0).count();
+        if up == 0 || up == values.len() {
+            return Segments::default();
         }
         let mut dirs = [[0.0; 3]; 4];
         for (d, &id) in dirs.iter_mut().zip(ids) {
             *d = self.dir(id);
         }
-        for t in first..last {
-            let mut find =
-                |l: &mut Lines, edge: usize, a: Corner, b: Corner| find(l, t, edge, a, b);
-            lines[t].march(ids, values, &dirs[..ids.len()], limits[t], &mut find);
-        }
+        lines.march(ids, values, &dirs[..ids.len()], middle, find)
     }
 
     /// Calls `f` with the texels of each cell of a corner of the texel grid
@@ -496,14 +674,56 @@ struct Lines {
     crossings: HashMap<u64, u32>,
     points: Vec<V3>,
     next: Vec<u32>,
+    /// How far the ring can move at each crossing with no contact with the
+    /// ring of the next limit, in radians.
+    room: Vec<f32>,
 }
 
-/// A texel of a cell: its id, its value, and its direction.
+/// The segments of one limit in one cell, each from a crossing to a
+/// crossing.
+type Segments = [Option<[u32; 2]>; 2];
+
+/// The part of the distance between the rings of two limits that each ring
+/// can move.
+const ROOM: f64 = 0.45;
+
+/// The largest tolerance, in texels, that keeps the rings of two limits in
+/// one cell apart. With a larger tolerance, the rings have fewer vertices,
+/// and near rings can cross.
+const APART_TO: f64 = 0.5;
+
+/// The part of the tolerance past `APART_TO` that a vertex near another ring
+/// has.
+const PAST_APART: f64 = 0.25;
+
+/// Sets the room of the crossings of two limits in one cell. `lines` has the
+/// lines of the two limits.
+fn keep_apart(lines: &mut [Lines], below: &Segments, above: &Segments) {
+    let [low, high] = lines else { return };
+    for a in below.iter().flatten() {
+        for b in above.iter().flatten() {
+            let [pa, pb] = [
+                a.map(|c| low.points[c as usize]),
+                b.map(|c| high.points[c as usize]),
+            ];
+            let gap = (pa.iter().map(|&p| arc_distance(p, pb[0], pb[1])))
+                .chain(pb.iter().map(|&p| arc_distance(p, pa[0], pa[1])))
+                .fold(f64::INFINITY, f64::min);
+            for (lines, ends) in [(&mut *low, a), (&mut *high, b)] {
+                for &c in ends {
+                    let room = &mut lines.room[c as usize];
+                    *room = room.min((ROOM * gap) as f32);
+                }
+            }
+        }
+    }
+}
+
+/// A texel of a cell: its id, its edge value, and its direction.
 type Corner = (u32, f32, V3);
 
-/// Gives the crossing of the limit with index `t` on edge `edge` of a cell,
-/// from corner `a` to corner `b`.
-type Find<'a> = dyn FnMut(&mut Lines, usize, usize, Corner, Corner) -> u32 + 'a;
+/// Gives the crossing on an edge of a cell, from one corner to the next.
+type Find<'a> = dyn FnMut(&mut Lines, usize, Corner, Corner) -> u32 + 'a;
 
 /// An edge of a cell inside a face.
 enum Side {
@@ -517,6 +737,9 @@ enum Side {
 /// the mesh edge. Two cells that meet at a texel at the limit then still
 /// have two crossings.
 const MIN_SHARE: f64 = 1e-3;
+
+/// The halvings of a side of a cell that find a crossing.
+const HALVINGS: usize = 7;
 
 impl Lines {
     /// Adds the crossings and the segments of `other`. A crossing with the
@@ -536,8 +759,11 @@ impl Lines {
             if *slot == NEW {
                 self.points.push(other.points[i]);
                 self.next.push(u32::MAX);
+                self.room.push(f32::INFINITY);
                 *slot = (self.points.len() - 1) as u32;
             }
+            let room = &mut self.room[*slot as usize];
+            *room = room.min(other.room[i]);
         }
         for (i, key) in keyed {
             self.crossings.entry(key).or_insert(index[i as usize]);
@@ -549,46 +775,51 @@ impl Lines {
         }
     }
 
-    /// A new crossing of `limit` on the mesh edge between two corners. Both
-    /// cells of the edge get the same point, from the corner of the lower
-    /// id.
-    fn point(&mut self, a: Corner, b: Corner, limit: f64) -> u32 {
-        let ((_, va, da), (_, vb, db)) = match a.0 < b.0 {
-            true => (a, b),
-            false => (b, a),
-        };
-        let share =
-            ((limit - va as f64) / (vb as f64 - va as f64)).clamp(MIN_SHARE, 1.0 - MIN_SHARE);
+    /// A new crossing on the mesh edge between two corners, at `share` of the
+    /// edge from the corner of the lower id.
+    fn point(&mut self, a: Corner, b: Corner, share: f64) -> u32 {
+        let (da, db) = if a.0 < b.0 { (a.2, b.2) } else { (b.2, a.2) };
+        let share = share.clamp(MIN_SHARE, 1.0 - MIN_SHARE);
         self.points
             .push(normalize(add(scale(da, 1.0 - share), scale(db, share))));
         self.next.push(u32::MAX);
+        self.room.push(f32::INFINITY);
         (self.points.len() - 1) as u32
     }
 
-    /// The crossing of `limit` on the mesh edge between two corners, each
-    /// with its texel, its value, and its direction.
-    fn crossing(&mut self, a: Corner, b: Corner, limit: f64) -> u32 {
+    /// The crossing on the mesh edge between two corners, where the edge
+    /// value between them changes evenly.
+    fn crossing(&mut self, a: Corner, b: Corner) -> u32 {
+        let (low, high) = if a.0 < b.0 { (a.1, b.1) } else { (b.1, a.1) };
+        self.crossing_at(a, b, || f64::from(low / (low - high)))
+    }
+
+    /// The crossing on the mesh edge between two corners. A new crossing is
+    /// at `share` of the edge. Both cells of the edge get the same point.
+    fn crossing_at(&mut self, a: Corner, b: Corner, share: impl FnOnce() -> f64) -> u32 {
         let key = (u64::from(a.0.min(b.0)) << 32) | u64::from(a.0.max(b.0));
         if let Some(&c) = self.crossings.get(&key) {
             return c;
         }
-        let c = self.point(a, b, limit);
+        let c = self.point(a, b, share());
         self.crossings.insert(key, c);
         c
     }
 
-    /// Adds the segments of a cell whose values go over `limit`. Each segment
-    /// has the values at the limit or higher on its left.
+    /// Adds the segments of a cell with values on both sides of 0. Each
+    /// segment has the values of 0 or higher on its left. Returns the
+    /// segments.
     fn march(
         &mut self,
         ids: &[u32],
         values: &[f32],
         dirs: &[V3],
-        limit: f64,
-        find: &mut dyn FnMut(&mut Lines, usize, Corner, Corner) -> u32,
-    ) {
+        middle: Option<bool>,
+        find: &mut Find,
+    ) -> Segments {
+        let mut out = Segments::default();
         let k = ids.len();
-        let up = |i: usize| values[i] as f64 >= limit;
+        let up = |i: usize| values[i] >= 0.0;
         // The exits go from a high corner to a low corner, the entries from a
         // low corner to a high corner, counterclockwise.
         let mut exits = [0u32; 2];
@@ -612,12 +843,14 @@ impl Lines {
             }
         }
         match ne {
-            1 => self.next[exits[0] as usize] = entries[0],
+            1 => {
+                self.next[exits[0] as usize] = entries[0];
+                out[0] = Some([exits[0], entries[0]]);
+            }
             2 => {
-                // A saddle: the mean of the corners decides if the high
-                // corners join through the middle of the cell.
-                let mean = values.iter().map(|&v| v as f64).sum::<f64>() / k as f64;
-                let joined = mean >= limit;
+                // A saddle: the middle decides if the high corners join
+                // through the cell.
+                let joined = middle.unwrap_or(values.iter().sum::<f32>() >= 0.0);
                 for e in 0..4 {
                     let (is_exit, c) = order[e];
                     if !is_exit {
@@ -630,33 +863,38 @@ impl Lines {
                         false => order[(e + 3) % 4].1,
                     };
                     self.next[c as usize] = to;
+                    out[e / 2] = Some([c, to]);
                 }
             }
             _ => {}
         }
+        out
     }
 
     /// The closed rings, with vertices that are less than `tolerance`
-    /// radians from the simpler ring removed.
-    fn rings(self, tolerance: f64) -> Vec<Vec<V3>> {
+    /// radians from the simpler ring removed. A vertex near the ring of the
+    /// next limit has a smaller tolerance, `least` or more, so the two rings
+    /// do not cross. See `APART_TO`.
+    fn rings(self, tolerance: f64, least: f64) -> Vec<Vec<V3>> {
         let mut seen = vec![false; self.points.len()];
         let mut out = Vec::new();
         for start in 0..self.points.len() {
             if seen[start] {
                 continue;
             }
-            let mut ring = Vec::new();
+            let (mut ring, mut room) = (Vec::new(), Vec::new());
             let mut at = start;
             while !seen[at] {
                 seen[at] = true;
                 ring.push(self.points[at]);
+                room.push(f64::from(self.room[at]).clamp(least, tolerance));
                 at = self.next[at] as usize;
                 if at == u32::MAX as usize {
                     break;
                 }
             }
             debug_assert_eq!(at, start, "each crossing has a next crossing");
-            let ring = simplify_ring(&ring, tolerance);
+            let ring = simplify_ring(&ring, &room);
             if ring.len() >= 3 {
                 out.push(ring);
             }
@@ -687,9 +925,10 @@ fn arc_distance(p: V3, a: V3, b: V3) -> f64 {
 }
 
 /// A closed ring with fewer vertices, by Douglas and Peucker. The ring is
-/// split at its first vertex and at the vertex farthest from it.
-fn simplify_ring(ring: &[V3], tolerance: f64) -> Vec<V3> {
-    if ring.len() < 4 || tolerance <= 0.0 {
+/// split at its first vertex and at the vertex farthest from it. `tolerance`
+/// has the largest distance of each vertex from the simpler ring.
+fn simplify_ring(ring: &[V3], tolerance: &[f64]) -> Vec<V3> {
+    if ring.len() < 4 || tolerance.iter().all(|&t| t <= 0.0) {
         return ring.to_vec();
     }
     let far = (1..ring.len())
@@ -705,14 +944,16 @@ fn simplify_ring(ring: &[V3], tolerance: f64) -> Vec<V3> {
     closed.push(ring[0]);
     let mut stack = vec![(0, far), (far, ring.len())];
     while let Some((a, b)) = stack.pop() {
+        // The vertex that is farthest past its tolerance, in tolerances.
         let mut best = (0.0, 0);
         for i in a + 1..b {
             let d = arc_distance(closed[i], closed[a], closed[b]);
+            let d = d / tolerance[i].max(1e-12);
             if d > best.0 {
                 best = (d, i);
             }
         }
-        if best.0 > tolerance {
+        if best.0 > 1.0 {
             keep[best.1] = true;
             stack.push((a, best.1));
             stack.push((best.1, b));
@@ -967,7 +1208,7 @@ mod tests {
         ]
         .map(|p| lonlat_to_dir(p[0], p[1]))
         .to_vec();
-        let out = simplify_ring(&ring, 1e-3);
+        let out = simplify_ring(&ring, &[1e-3; 5]);
         assert_eq!(out.len(), 4);
     }
 }

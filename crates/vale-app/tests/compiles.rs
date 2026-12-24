@@ -49,8 +49,11 @@ fn render_state() -> RenderState {
 }
 
 /// The app on a new device, before its first frame.
-fn app(mut state: AppState) -> App {
-    let render_state = render_state();
+fn app(state: AppState) -> App {
+    app_on(state, render_state())
+}
+
+fn app_on(mut state: AppState, render_state: RenderState) -> App {
     state.globe.set_rivers_sync(true);
     state.globe.attach(&render_state);
     let mut h = Harness::builder()
@@ -202,6 +205,39 @@ fn a_world_opens_while_the_shaders_compile() {
     h.run_steps(5);
     assert!(h.state().globe.shown());
     assert!(h.query_by_label(panels::COMPILING_GLOBE).is_none());
+}
+
+/// Prints the time of each compile, and the times of the first picture of a
+/// layer in bands and of the first picture with its band edges. Set
+/// `__GL_SHADER_DISK_CACHE=0` to turn the cache of the NVIDIA driver off.
+#[test]
+#[ignore = "manual"]
+fn manual_times_to_the_first_pictures_of_a_layer_in_bands() {
+    let _gpu = one_gpu_test();
+    compile::install(compile::Hooks {
+        log: |text| println!("{text}"),
+        checkpoint: || {},
+    });
+    let mut state = state();
+    let id = state.globe.raster().unwrap();
+    state.set_raster_display(id, RasterDisplay::Bands);
+    state.globe.view.zoom = 8.0;
+    let start = Instant::now();
+    let gpu = render_state();
+    let mut h = app_on(state, gpu.clone());
+    run_until(&mut h, "the globe", |s| {
+        s.globe.link_for_test().view_state() == CompileState::Ready
+    });
+    println!("the first picture: {} ms", start.elapsed().as_millis());
+    let edges = |_: &AppState| {
+        let stats = vale_app::globe::gpu::cache_stats(&gpu);
+        stats.cached > 0 && stats.missing == 0
+    };
+    run_until(&mut h, "the band edges", edges);
+    println!("the band edges: {} ms", start.elapsed().as_millis());
+    run_until(&mut h, "the brushes", |_| {
+        start.elapsed() > Duration::from_secs(20)
+    });
 }
 
 /// Compiles a pipeline with the cache of the file, and returns the data of

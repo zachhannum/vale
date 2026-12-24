@@ -43,7 +43,7 @@ impl Renderer {
 
     /// Runs `prepare` of a group with one ground pass that has lines.
     fn prepare(&mut self) {
-        let draw = Draw {
+        self.prepare_draw(Draw {
             pass: Pass::Ground,
             source: None,
             image: None,
@@ -51,7 +51,25 @@ impl Renderer {
             lines: true,
             clip: [0.0, 0.0, 8.0, 8.0],
             uniforms: Uniforms::zeroed(),
-        };
+        });
+    }
+
+    /// Runs `prepare` of a group with one layer pass that has band edges.
+    fn prepare_bands(&mut self) {
+        let mut uniforms = Uniforms::zeroed();
+        uniforms.edge_info[0] = 1.0;
+        self.prepare_draw(Draw {
+            pass: Pass::Layer(MAP.layer),
+            source: Some(MAP),
+            image: None,
+            rivers: false,
+            lines: false,
+            clip: [0.0, 0.0, 8.0, 8.0],
+            uniforms,
+        });
+    }
+
+    fn prepare_draw(&mut self, draw: Draw) {
         let group = Group {
             target: 1,
             place: None,
@@ -106,9 +124,10 @@ fn gated<T: Send + Sync + 'static>(value: T) -> (Compiled<T>, mpsc::Sender<()>) 
     (Compiled::lazy(make), go)
 }
 
-/// Sets that share the pipelines of `sets`, whose layer pipeline of the
-/// globe and edge pipelines wait for the test.
-fn gated_sets(sets: &Sets) -> (Sets, [mpsc::Sender<()>; 2]) {
+/// Sets that share the pipelines of `sets`. The layer pipeline of the globe,
+/// the edge pipelines, the exact pipelines, and those of the cache wait for
+/// the test.
+fn gated_sets(sets: &Sets) -> (Sets, [mpsc::Sender<()>; 4]) {
     let core = sets.core.wait().unwrap();
     let core = Core {
         composite: core.composite.clone(),
@@ -116,6 +135,15 @@ fn gated_sets(sets: &Sets) -> (Sets, [mpsc::Sender<()>; 2]) {
         plain: core.plain.clone(),
         pyramid: core.pyramid.clone(),
     };
+    let [exact, flat_exact] = [0, 1].map(|flat| {
+        let exact = sets.exact[flat].wait().unwrap();
+        Exact {
+            layer: exact.layer.clone(),
+            heights: exact.heights.clone(),
+        }
+    });
+    let (exact, go_exact) = gated(exact);
+    let (cache, go_cache) = gated(sets.cache.wait().unwrap().clone());
     let flat = sets.layers[1].wait().unwrap().clone();
     let flat_edges = sets.edges[1].wait().unwrap().clone();
     let (layer, go_layer) = gated(sets.layers[0].wait().unwrap().clone());
@@ -124,9 +152,11 @@ fn gated_sets(sets: &Sets) -> (Sets, [mpsc::Sender<()>; 2]) {
         core: Compiled::start(move || core),
         layers: [layer, Compiled::lazy(move || flat)],
         edges: [edges, Compiled::lazy(move || flat_edges)],
+        exact: [exact, Compiled::lazy(move || flat_exact)],
+        cache,
     };
     gated.core.wait();
-    (gated, [go_layer, go_edges])
+    (gated, [go_layer, go_edges, go_exact, go_cache])
 }
 
 #[test]
@@ -160,6 +190,7 @@ fn the_background_compiles_all_sets_and_brushes() {
     let sets = renderer.res().sets.clone();
     assert!(sets.layers.iter().all(|set| set.done()));
     assert!(sets.edges.iter().all(|set| set.done()));
+    assert!(sets.exact.iter().all(|set| set.done()) && sets.cache.done());
     assert!(wakes.load(Ordering::Relaxed) > 0);
     assert_eq!(renderer.link.view_state(), CompileState::Ready);
     assert!(renderer.link.takes_changes() && renderer.link.captures_ready());
@@ -172,7 +203,7 @@ fn the_background_compiles_all_sets_and_brushes() {
 #[test]
 fn the_changes_run_before_the_layer_pipeline_and_nothing_draws() {
     let mut renderer = Renderer::new(false);
-    let (sets, [go, go_edges]) = gated_sets(&renderer.res().sets);
+    let (sets, [go, go_edges, ..]) = gated_sets(&renderer.res().sets);
     let sets = Arc::new(sets);
     renderer.res().sets = sets.clone();
     renderer.link.push(MAP, Op::Reset(7));
@@ -192,7 +223,7 @@ fn the_changes_run_before_the_layer_pipeline_and_nothing_draws() {
 #[test]
 fn a_kept_picture_with_no_lines_draws_again_when_their_pipelines_are_ready() {
     let mut renderer = Renderer::new(false);
-    let (sets, [go, go_edges]) = gated_sets(&renderer.res().sets);
+    let (sets, [go, go_edges, ..]) = gated_sets(&renderer.res().sets);
     let sets = Arc::new(sets);
     renderer.res().sets = sets.clone();
     go.send(()).unwrap();
@@ -208,4 +239,31 @@ fn a_kept_picture_with_no_lines_draws_again_when_their_pipelines_are_ready() {
     renderer.prepare();
     renderer.prepare();
     assert_eq!(stats(&mut renderer), (2, 2));
+}
+
+#[test]
+fn a_layer_with_bands_draws_before_the_large_shaders_and_again_after_the_cache() {
+    let mut renderer = Renderer::new(false);
+    let (sets, [go, go_edges, go_exact, go_cache]) = gated_sets(&renderer.res().sets);
+    let sets = Arc::new(sets);
+    renderer.res().sets = sets.clone();
+    go.send(()).unwrap();
+    sets.layers[0].wait();
+    let misses = GROUP_MISSES.load(Ordering::Relaxed);
+    renderer.prepare_bands();
+    renderer.prepare_bands();
+    let stats = |r: &mut Renderer| (r.res().kept_stats.full, r.res().kept_stats.skipped);
+    // The picture has no edges, so the next frame draws it again.
+    assert_eq!(stats(&mut renderer), (2, 0));
+    assert_eq!(GROUP_MISSES.load(Ordering::Relaxed), misses);
+    assert!(renderer.link.take_edges_pending() && !sets.exact[0].done());
+    go_cache.send(()).unwrap();
+    sets.cache.wait();
+    renderer.prepare_bands();
+    renderer.prepare_bands();
+    assert_eq!(stats(&mut renderer), (3, 1));
+    assert!(!sets.exact[0].done());
+    assert_eq!(renderer.res().edge_cache.stats.cached, 2);
+    go_exact.send(()).unwrap();
+    go_edges.send(()).unwrap();
 }

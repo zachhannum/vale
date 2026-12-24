@@ -67,7 +67,14 @@ impl Globe {
         // A held stroke with no work in progress needs no frames.
         let busy = (self.busy() && !self.held_idle()) || self.loading() || self.details_loading();
         let compiling = compile::compiling();
-        zooming || in_flight || busy || compiling || self.rivers.pending() || self.export.is_some()
+        let edges = self.link.take_edges_pending();
+        zooming
+            || in_flight
+            || busy
+            || compiling
+            || edges
+            || self.rivers.pending()
+            || self.export.is_some()
     }
 
     /// After a failure, the GPU heightmap and its readbacks are not valid,

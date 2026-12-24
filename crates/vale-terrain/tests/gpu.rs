@@ -4,11 +4,11 @@ use std::sync::{Arc, OnceLock, mpsc};
 
 use vale_terrain::math::{V3, add, angle, arc_motion, cross, dot, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
-    AbyssalHills, AbyssalStroke, CHANNEL_WIDTHS_KM, ChannelMap, ChannelShape, ChannelWindow,
-    CoarseHeights, Elevation, ErodeBrush, ErodeStep, Erosion, FACES, FIELD_WGSL, FLOODPLAINS_KM,
-    FlowMap, GROUP_STAMPS, GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine,
-    HotspotPlan, Inlet, InletKind, LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin,
-    MarginStroke, Mode, OuterFlow, PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS,
+    AbyssalHills, AbyssalStroke, BandEdges, CHANNEL_WIDTHS_KM, ChannelMap, ChannelShape,
+    ChannelWindow, CoarseHeights, Elevation, ErodeBrush, ErodeStep, Erosion, FACES, FIELD_WGSL,
+    FLOODPLAINS_KM, FlowMap, GROUP_STAMPS, GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot,
+    HotspotLine, HotspotPlan, Inlet, InletKind, LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan,
+    Margin, MarginStroke, Mode, OuterFlow, PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS,
     RangeLine, RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan,
     SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan,
     StrokeLine, TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan,
@@ -3590,6 +3590,10 @@ fn an_update_after_stamps_matches_a_full_build() {
 /// A shader that writes `field` and its slope at a list of points, one pixel
 /// each.
 const FIELD_TEST_WGSL: &str = "
+fn band_stop_count() -> i32 { return 0; }
+fn band_stop(i: i32) -> f32 { return 0.0; }
+fn band_texel_points() -> f32 { return 0.0; }
+
 struct Params {
     n: u32,
     max_level: u32,
@@ -3608,7 +3612,7 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs_main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = points[u32(at.x)];
-    return vec4<f32>(field(p.xyz, params.n, p.w, params.max_level), 1.0);
+    return vec4<f32>(field(p.xyz, params.n, p.w, params.max_level, true), 1.0);
 }
 ";
 
@@ -3879,7 +3883,9 @@ fn the_shader_field_matches_the_cpu_field_across_the_tile_edges() {
 /// Checks that the shader field and its slope at each point are within 1e-3
 /// of the range of the map from the CPU field.
 fn assert_fields_match(points: &[[f32; 4]], values: &[[f32; 3]], field: &Pyramid) {
-    assert_values_match(points, values, field, |d, lod| field.field_slope(d, lod));
+    assert_values_match(points, values, field, |d, lod| {
+        field.field_slope(d, lod, BandEdges::NONE)
+    });
 }
 
 /// Checks that each value and slope from the shader is within 1e-3 of the
@@ -3910,6 +3916,10 @@ fn assert_values_match(
 /// A fragment shader that gives `shown_field` at each point: a direction and
 /// a land lod.
 const SHOWN_TEST_WGSL: &str = "
+fn band_stop_count() -> i32 { return 0; }
+fn band_stop(i: i32) -> f32 { return 0.0; }
+fn band_texel_points() -> f32 { return 0.0; }
+
 struct Params {
     n: u32,
     max_level: u32,
@@ -3934,7 +3944,7 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 fn fs_main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = points[u32(at.x)];
     let shown = shown_field(
-        p.xyz, params.n, p.w, params.sea_lod, params.max_level, params.sea, params.depth,
+        p.xyz, params.n, p.w, params.sea_lod, params.max_level, params.sea, params.depth, true,
     );
     return vec4<f32>(shown, 1.0);
 }
@@ -3978,14 +3988,89 @@ fn the_shader_shown_field_matches_the_cpu() {
             assert_values_match(&points, &values, &field, |d, lod| {
                 field.shown_slope(
                     d,
-                    lod,
-                    f64::from(sea_lod as f32),
-                    f64::from(sea),
-                    f64::from(depth as f32),
+                    [lod, f64::from(sea_lod as f32)],
+                    [f64::from(sea), f64::from(depth as f32)],
+                    BandEdges::NONE,
                 )
             });
         }
     }
+}
+
+/// The stops of the test of the band edges, from 0 to 1.
+const EDGE_STOPS: [f64; 4] = [0.2, 0.4, 0.45, 0.7];
+
+#[test]
+#[ignore = "gpu"]
+fn the_band_edges_of_the_shader_match_the_cpu() {
+    let gpu = gpu();
+    let n = 64;
+    // Steps of flat ground, with cliffs, thin features, and noise.
+    let mut cpu = Heightmap::new(n, 0);
+    for face in 0..FACES {
+        for y in 0..n {
+            for x in 0..n {
+                let d = cpu.texel_dir(face, x, y);
+                let wave = (9.0 * d[0]).sin() + (11.0 * d[1]).sin() + (13.0 * d[2]).sin();
+                let step = ((wave + 3.0) / 6.0 * 5.0).floor() / 5.0;
+                let spot = if (x * 7 + y * 13 + face) % 53 == 0 {
+                    0.35
+                } else {
+                    0.0
+                };
+                let level = (step + spot).clamp(0.0, 1.0);
+                cpu.set(face, x, y, (level * 65535.0) as u16);
+            }
+        }
+    }
+    let (tiles, pyramid) = tiles_and_pyramid(gpu, &cpu, 16);
+    let field = Pyramid::new(&cpu);
+    let list = EDGE_STOPS.map(|s| format!("{s:?}")).join(", ");
+    let shader = FIELD_TEST_WGSL
+        .replace("return 0;", "return 4;")
+        .replace(
+            "return 0.0; }\nfn band_texel_points() -> f32 { return 0.0; }",
+            &format!(
+                "var s = array<f32, 4>({list}); return s[i]; }}\nfn band_texel_points() -> f32 {{ return 9.0; }}"
+            ),
+        );
+    let stops = EDGE_STOPS.map(|s| f64::from(s as f32));
+    let edges = BandEdges {
+        stops: &stops,
+        texel_points: 9.0,
+    };
+    let mut dirs = test_directions();
+    for i in 0..2000 {
+        let t = f64::from(i);
+        dirs.push(lonlat_to_dir(
+            (t * 137.508) % 360.0 - 180.0,
+            (t * 0.731).sin() * 85.0,
+        ));
+    }
+    let params: Vec<u8> = [pyramid.face_size(), pyramid.max_level()]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let mut changed = 0;
+    for lod in [0.0, 0.5, 2.0] {
+        let points: Vec<[f32; 4]> = dirs
+            .iter()
+            .map(|d| [d[0] as f32, d[1] as f32, d[2] as f32, lod])
+            .collect();
+        let values: Vec<[f32; 3]> = points
+            .chunks(1024)
+            .flat_map(|part| shader_values(gpu, &tiles, &pyramid, part, &shader, &params))
+            .collect();
+        for (point, value) in points.iter().zip(&values) {
+            let d = [point[0], point[1], point[2]].map(f64::from);
+            let want = field.field_slope(d, f64::from(lod), edges)[0];
+            let plain = field.field_slope(d, f64::from(lod), BandEdges::NONE)[0];
+            changed += usize::from((want - plain).abs() > 1e-3);
+            let off = (f64::from(value[0]) - want).abs();
+            assert!(off < 2e-3, "{point:?}: {} and {want}, {plain}", value[0]);
+        }
+    }
+    assert!(changed > 300, "{changed}");
 }
 
 #[test]

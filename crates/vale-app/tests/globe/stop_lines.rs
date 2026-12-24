@@ -20,6 +20,45 @@ fn a_stroke_across_a_stop_line_with_hillshade_and_smoothing_keeps_a_picture_equa
     assert_stroke_draws_its_rectangle(&mut h, &render_state);
 }
 
+/// The stroke is in the middle of a face, across a corner of the cube, and
+/// across the 180 degree meridian of a small map. The others are near a pole
+/// and on other projections.
+#[test]
+#[ignore = "gpu"]
+fn a_stroke_in_the_flat_view_draws_its_rectangle_and_keeps_a_picture_equal_to_a_full_draw() {
+    use vale_app::globe::WorldView;
+    use vale_app::globe::flat::FlatView;
+    use vale_sphere::{ProjectionKind, ProjectionSpec};
+    let _gpu = one_gpu_test();
+    for (kind, zoom, lon, lat, shade) in [
+        (ProjectionKind::Equirectangular, 4.0, 0.0, 0.0, true),
+        (ProjectionKind::Equirectangular, 40.0, 45.0, 35.3, true),
+        (ProjectionKind::Equirectangular, 0.45, 90.0, 0.0, false),
+        (ProjectionKind::EqualEarth, 12.0, 100.0, 50.0, false),
+        (ProjectionKind::LambertAzimuthal, 6.0, 0.0, 89.0, true),
+        (ProjectionKind::Orthographic, 6.0, 20.0, -30.0, false),
+    ] {
+        println!("{kind:?} at a zoom of {zoom}");
+        let render_state = render_state();
+        let mut h = gpu_harness_of(render_state.clone(), 1.0, 2048);
+        let globe = &mut h.state_mut().globe;
+        globe.world_view = WorldView::Flat;
+        globe.flat = FlatView::new(ProjectionSpec::new(kind, 0.0, 0.0));
+        globe.flat.zoom = zoom;
+        globe.flat.look_at(lon, lat);
+        globe.brush.size_points = 12.0;
+        let level = f64::to_radians(lat).sin();
+        set_heights(&mut globe.map, |d| 4000.0 * (d[2] - level) - 20.0);
+        set_coast_line(&mut h, true);
+        let id = brush_layer(&h);
+        h.state_mut().set_raster_hillshade(id, shade);
+        // The near view shows the texels with no smoothing.
+        set_smoothing(&mut h, id, zoom < 20.0, 2.0);
+        h.run_steps(3);
+        assert_stroke_draws_its_rectangle(&mut h, &render_state);
+    }
+}
+
 #[test]
 #[ignore = "gpu"]
 fn a_layer_that_is_not_selected_shows_its_full_detail_when_the_view_zooms_in() {

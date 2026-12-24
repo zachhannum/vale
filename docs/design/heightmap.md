@@ -71,6 +71,32 @@ A new stop splits a band, and both parts keep its color and name. A removed stop
 
 Each stop other than the ends of the range can have a line, with a weight in points and a color. The color is "Custom", or "From fill" with an amount of Darken on the band above. Lines draw in the Bands display only, with the same weight at each zoom. On a height layer, the line at sea level is the coast, and the other lines are contours, with no vector step. The switch "Band lines" hides all lines of a layer.
 
+### Band edges
+
+The edge of a band is where the smooth field of the display crosses the stop. The field is a cubic spline of the texels, so on an even slope the edge is smooth. Next to flat ground at a stop, and at a cliff, a spline edge follows the outline of the texels and shows stairs.
+
+There, the display takes the edge from the sides of the texels. A texel is above the stop or below it, and the edge is where the mean side of the 8 by 8 texels around a place is 0. A straight edge at a small angle to the grid then has no clear stairs, and flat ground at the stop does not move the edge. An island or a channel 1 to 3 texels wide has more weight, so it stays visible, and a channel stays connected.
+
+The two edges blend by the shape of the ground around the place:
+
+- An even slope keeps the edge of the spline.
+- Rough ground with heights on both sides of the stop that differ much also keeps it, so natural contours keep their detail.
+- Within 2 texels of a cube corner, where three faces meet, the edge is the edge of the spline.
+- Where a texel is smaller than one point, the edge is the edge of the spline. The change is full from 2 points.
+
+The change moves the field near the stop, not only the color. Thus the fills, the lines, the hillshade, and the snap target of a stop have the same edge, on the globe, in the flat view, in a map frame, and in an export. The Gradient display has this edge only at sea level, and the Grey display has none. The stored heights do not change.
+
+Where some stops cross at one cliff, their edges go a small distance apart, in the order of the stops. Polygonize uses the same edges at full detail. At the smallest value of Simplify, it also keeps near outlines apart, so the polygons have no gap and no overlap. A larger value gives fewer points, and near outlines can cross.
+
+The globe and the flat view read these edges from a cache on the GPU, so a pan does not calculate them again. The cache has tiles of 64 by 64 cells at each level of detail that the view reads. A cell is the ground between 4 texels. For each stop that crosses a cell, the cache has the position of the edge at 16 places. The lines, the hillshade, and the raster masks of the view read the same cache as the fills. A map frame, an export, and Polygonize calculate the edges from the texels.
+
+- All layers share one cache. It takes at most 128 MB on iOS and Android and 168 MB on other systems, and a small view takes less. New tiles replace the tiles that no view read for the longest time. When no layer shows band edges, the app frees the memory.
+- A frame makes up to 32 missing tiles before it draws, from the middle of the view outward. The app draws more frames until all tiles are ready.
+- A tile that is not ready shows the edge of the spline.
+- After a change of the stops, or a change of the heights in a large area, the view calculates the edges from the texels until its tiles are ready. It also does this if the cache cannot hold the view. Until the shader for this is compiled, the view shows the edge of the spline there.
+- A brush stroke makes only the changed blocks of 8 by 8 cells again, in the same frame.
+- If a block has too many crossings, each of its cells keeps the stops nearest to its mean height.
+
 ### Color stops page
 
 The bar of the Style section opens this page. It has a histogram of the area at each value, a row for each band from the top down, and the rows "Reset colors", "Color ramps", and "Save as ramp…". The sea stop shows "Sea level" and does not move.

@@ -9,6 +9,7 @@
 
 mod abyssal;
 mod area;
+mod band_edge;
 mod bands;
 mod basin;
 mod basin_evolve;
@@ -56,6 +57,7 @@ mod trench;
 mod zonal;
 
 pub use abyssal::{AbyssalHills, AbyssalPlan, AbyssalStroke};
+pub use band_edge::BandEdges;
 pub use bands::{
     Area, Band, Bands, FLAT_SEA, MAX_BANDS, MIN_BAND, Part, RampColors, Rgb, Round, SEA_LEVEL,
     SERIES, Stop, StopLine, default_interval, sample_ramp, sea_colors,
@@ -119,7 +121,7 @@ pub use plateau::{
 };
 pub use polygonize::{BandRings, Contours, Trace, polygonize};
 #[cfg(feature = "gpu")]
-pub use pyramid::{FIELD_WGSL, GpuPyramid, PyramidPipelines, pyramid_layout};
+pub use pyramid::{FIELD_BASE_WGSL, FIELD_WGSL, GpuPyramid, PyramidPipelines, pyramid_layout};
 pub use rain::Rain;
 pub use reduce::{reduced_bytes, reduced_cap, reduced_face_size, reduction_factor};
 pub use ridge::{

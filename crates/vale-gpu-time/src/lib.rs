@@ -121,6 +121,15 @@ impl PassTime {
         }
     }
 
+    /// The timestamp writes for a compute pass descriptor.
+    pub fn compute(&self) -> wgpu::ComputePassTimestampWrites<'_> {
+        wgpu::ComputePassTimestampWrites {
+            query_set: &self.set,
+            beginning_of_pass_write_index: Some(self.begin),
+            end_of_pass_write_index: Some(self.begin + 1),
+        }
+    }
+
     /// The query set and the index of the begin timestamp. The end timestamp
     /// is at the next index.
     pub fn parts(&self) -> (wgpu::QuerySet, u32) {

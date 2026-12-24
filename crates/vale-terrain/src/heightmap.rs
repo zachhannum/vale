@@ -483,7 +483,8 @@ pub struct TexelRect {
 }
 
 impl TexelRect {
-    pub(crate) fn union(self, o: TexelRect) -> TexelRect {
+    /// The smallest rectangle around both.
+    pub fn union(self, o: TexelRect) -> TexelRect {
         TexelRect {
             x0: self.x0.min(o.x0),
             y0: self.y0.min(o.y0),
