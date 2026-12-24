@@ -212,9 +212,17 @@ fn the_keyboard_does_not_cover_the_focused_field_of_the_raster_form() {
 
 #[test]
 fn a_finger_draws_on_an_android_phone_and_a_stylus_is_still_a_pen() {
-    let mut h = safe_pad((412.0, 915.0), ANDROID_PHONES[0].1);
+    finger_and_stylus_draw(safe_pad((412.0, 915.0), ANDROID_PHONES[0].1));
+}
+
+#[test]
+fn a_finger_draws_on_an_android_tablet_and_a_stylus_is_still_a_pen() {
+    finger_and_stylus_draw(tablet());
+}
+
+fn finger_and_stylus_draw(mut h: Pad) {
     assert!(!h.state().finger_paints());
-    h.state_mut().phone = true;
+    h.state_mut().finger_first = true;
     let lines = h.state_mut().doc.add_layer(GeometryKind::Line);
     h.state_mut().select(Some(LayerRef::Vector(lines)));
     h.state_mut().globe.tool = Tool::Line;

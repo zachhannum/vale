@@ -58,7 +58,7 @@ The project file is in format 1. Each change to its schema increments the format
 
 ## Android
 
-Vale runs on Android tablets and phones with Android 10 or later. An Android tablet has the iPad layout and the touch-size controls of the iPad. An Android phone has the iPhone layout: the short side of its screen is below 600 dp. On a phone, a finger paints at first, and a stylus also paints, with pressure. The Rust library `vale-android` starts the app through `GameActivity`, and the globe draws through Vulkan. The Java class `MainActivity` sends the window insets, the height of the soft keyboard, and the back gesture to the library.
+Vale runs on Android tablets and phones with Android 10 or later. An Android tablet has the iPad layout and the touch-size controls of the iPad. An Android phone has the iPhone layout: the short side of its screen is below 600 dp. On both, a finger paints at first, and a stylus also paints, with pressure. The Rust library `vale-android` starts the app through `GameActivity`, and the globe draws through Vulkan. The Java class `MainActivity` sends the window insets, the height of the soft keyboard, and the back gesture to the library.
 
 - The insets of the system bars and of a display cutout are the safe area of the layout, as on the iPad.
 - The back gesture closes the open panel, card, or form, one for each gesture. On the workspace with nothing open, it does nothing, and the app stays open.
