@@ -5,6 +5,7 @@ pub use vale_shell::compile;
 mod brushes;
 mod compiles;
 pub mod detail;
+pub mod edge_cache;
 pub mod edges;
 pub mod extent;
 pub mod flat;
