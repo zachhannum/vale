@@ -771,8 +771,8 @@ impl Globe {
         Some(copy.key.face_size)
     }
 
-    /// True when the globe has no renderer, or when the core pipelines of
-    /// its renderer are ready.
+    /// True when the globe has no renderer, or when the compiles that its
+    /// view needs ended.
     pub fn pipelines_ready(&self) -> bool {
         self.format.is_none() || self.link.ready()
     }
@@ -969,7 +969,8 @@ impl Globe {
     /// than the largest texture of the device.
     pub fn attach(&mut self, render_state: &egui_wgpu::RenderState) {
         self.format = Some(render_state.target_format);
-        gpu::start(render_state, &self.link);
+        let flat = self.world_view == WorldView::Flat;
+        gpu::start(render_state, &self.link, flat);
         let info = render_state.adapter.get_info();
         self.stats.adapter = format!("{} ({:?})", info.name, info.backend);
         let limit = render_state.device.limits().max_texture_dimension_2d as usize;

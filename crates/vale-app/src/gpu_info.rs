@@ -52,7 +52,7 @@ pub fn log_gpu(device: &Device, info: &GpuInfo) {
     log_file::write(&info.log_line());
     compile::install(compile::Hooks {
         log: log_file::write,
-        checkpoint: || {},
+        checkpoint: crate::pipeline_cache::save,
     });
     device.set_device_lost_callback(|reason, text| {
         // The drop of the device calls this too.

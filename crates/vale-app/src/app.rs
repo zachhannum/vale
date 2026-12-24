@@ -504,6 +504,8 @@ pub fn run_window(
                 if let Some(render_state) = &cc.wgpu_render_state {
                     state.gpu = GpuInfo::new(&render_state.adapter.get_info());
                     crate::gpu_info::log_gpu(&render_state.device, &state.gpu);
+                    let dir = crate::projects::default_state_dir();
+                    crate::pipeline_cache::install(render_state, dir);
                     // The globe starts its compiles here.
                     state.globe.attach(render_state);
                     crate::trace::attach_gpu(render_state);
