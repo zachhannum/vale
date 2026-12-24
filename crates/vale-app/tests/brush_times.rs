@@ -6,7 +6,7 @@ mod gpu_times;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use gpu_times::{Times, add_trace_times, summary, timed_setup};
+use gpu_times::{Times, add_trace_times, summary, timed_setup, worst};
 use vale_app::document::Document;
 use vale_app::globe::Tool;
 use vale_app::globe::WorldView;
@@ -15,7 +15,7 @@ use vale_app::globe::math::{V3, lonlat_to_dir};
 use vale_app::globe::view::GlobeView;
 use vale_app::headless;
 use vale_app::ui::AppState;
-use vale_terrain::{Elevation, Mode, StopLine};
+use vale_terrain::{Elevation, Mode, Stop, StopLine};
 
 /// The face size of the layer.
 const FACE: usize = 8192;
@@ -444,6 +444,75 @@ fn manual_gpu_times_of_a_stroke_in_bands() {
                 eprintln!(
                     "{name}, hillshade {shade}, lines {lines}, zoom {zoom}, median/95% in ms: {}",
                     summary(times)
+                );
+            }
+        }
+    }
+}
+
+/// Gives the layer 30 stops, 100 m apart, and sea level, in the Bands display.
+fn thirty_bands(h: &mut Harness<'static, AppState>) {
+    let id = h.state().globe.raster().unwrap();
+    h.state_mut().set_raster_rivers(id, false);
+    h.state_mut()
+        .set_raster_display(id, vale_store::RasterDisplay::Bands);
+    let bands = &mut h.state_mut().globe.map.bands;
+    let (min, max) = (bands.min(), bands.max());
+    let inner = (0..30).map(|i| 100.0 * f64::from(i));
+    let values = std::iter::once(min).chain(inner).chain([max]);
+    let stops: Vec<Stop> = values
+        .map(|value| Stop {
+            value,
+            line: StopLine::default(),
+        })
+        .collect();
+    let colors: Vec<[u8; 3]> = (0..31).map(|i| [8 * i, 140, 190]).collect();
+    *bands = vale_terrain::Bands::from_range_parts(min, max, true, &stops, &colors).unwrap();
+}
+
+/// Prints the GPU and CPU times of the frames of a pan with 30 stops, at the
+/// pixels of an iPad and at one screen for each second: the median, the 95th
+/// percentile, and the longest.
+#[test]
+#[ignore = "manual"]
+fn manual_gpu_times_of_a_pan_in_bands() {
+    let mut h = harness_with(2.0, timed_setup());
+    vale_app::trace::install();
+    thirty_bands(&mut h);
+    let id = h.state().globe.raster().unwrap();
+    for (view, name) in [(WorldView::Globe, "globe"), (WorldView::Flat, "flat")] {
+        h.state_mut().globe.world_view = view;
+        for shade in [false, true] {
+            h.state_mut().set_raster_hillshade(id, shade);
+            for zoom in [16.0, 24.0, 48.0, 100.0] {
+                // The pan crosses the coast and the land to the west of it.
+                let step = {
+                    let globe = &mut h.state_mut().globe;
+                    globe.view = GlobeView::centered(0.0, 0.0);
+                    globe.view.zoom = zoom;
+                    globe.flat.zoom = zoom;
+                    globe.flat.look_at(0.0, 0.0);
+                    h.run_steps(5);
+                    let globe = &h.state().globe;
+                    let at = |lon| globe.project(lonlat_to_dir(lon, 0.0)).unwrap().x;
+                    f64::from(globe.rect.width() / 60.0 / (at(0.01) - at(0.0))) * 0.01
+                };
+                let dir = tempfile::tempdir().unwrap();
+                let path = vale_app::trace::start(dir.path()).unwrap();
+                for i in 1..=120 {
+                    let lon = -step * f64::from(i);
+                    let globe = &mut h.state_mut().globe;
+                    globe.view = GlobeView::centered(lon, 0.0);
+                    globe.view.zoom = zoom;
+                    globe.flat.look_at(lon, 0.0);
+                    h.step();
+                }
+                vale_app::trace::stop();
+                let mut times = Times::new();
+                add_trace_times(&path, &mut times);
+                eprintln!(
+                    "pan, {name}, hillshade {shade}, zoom {zoom}, median/95%/worst in ms: {}",
+                    worst(times)
                 );
             }
         }
