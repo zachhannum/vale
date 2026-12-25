@@ -77,10 +77,10 @@ cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/wor
 - The GitHub project "Vale roadmap" shows the issues on a board. Add each new issue to it, and set its Topic and its Status. Each status has one meaning:
   - Now: someone works on the issue. Set it when you start.
   - Next: the short list that comes directly after Now, with 12 issues at most. Only the user adds an issue to it.
-  - Before beta: the first beta needs the issue, but it is not on the short list.
-  - After beta: the issue comes after the first beta.
+  - Backlog: the issue is planned, but it is not on the short list yet.
+  - Later: the issue is not planned soon.
   - Done: the issue is closed. This status closes the issue, so do not set it by hand.
-- An issue in Before beta has the milestone "First beta", and an issue in After beta does not.
+- An issue that the first beta needs is in Now, Next, or Backlog, and not in Later.
 - Each issue has a list that starts with "This task is done when". That list is the definition of done.
 
 ## Implementing changes
