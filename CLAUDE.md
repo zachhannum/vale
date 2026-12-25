@@ -76,9 +76,11 @@ cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/wor
 - Put each new issue under one topic, at its place in the order. If the first beta needs the issue, add the milestone "First beta".
 - The GitHub project "Vale roadmap" shows the issues on a board. Add each new issue to it, and set its Topic and its Status. Each status has one meaning:
   - Now: someone works on the issue. Set it when you start.
-  - Next: the first beta needs the issue, and the work did not start. The issue has the milestone "First beta".
-  - Later: the issue comes after the first beta, and it has no milestone.
+  - Next: the short list that comes directly after Now, with 12 issues at most. Only the user adds an issue to it.
+  - Before beta: the first beta needs the issue, but it is not on the short list.
+  - After beta: the issue comes after the first beta.
   - Done: the issue is closed. This status closes the issue, so do not set it by hand.
+- An issue in Before beta has the milestone "First beta", and an issue in After beta does not.
 - Each issue has a list that starts with "This task is done when". That list is the definition of done.
 
 ## Implementing changes
