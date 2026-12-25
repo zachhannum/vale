@@ -74,7 +74,7 @@ cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/wor
 - GitHub issues track the work.
 - The issue "Vale roadmap" has the topics as its sub-issues, and each topic has its issues as sub-issues, in the order of the work. Topics have the label `topic`, and they do not close. Do not make epics.
 - Put each new issue under one topic, at its place in the order. If the beta needs the issue, add the milestone "Beta".
-- The GitHub project "Vale roadmap" shows the issues on a board. Add each new issue to it, and set its Topic and its Status. Each status has one meaning:
+- The GitHub project "Vale roadmap" of the organization `vale-atlas` shows the issues on a board. Add each new issue to it, and set its Topic and its Status. Each status has one meaning:
   - Now: someone works on the issue. Set it when you start.
   - Next: the short list that comes directly after Now, with 12 issues at most. Only the user adds an issue to it.
   - Backlog: the issue is planned, but it is not on the short list yet.
@@ -82,7 +82,31 @@ cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/wor
   - Done: the issue is closed. This status closes the issue, so do not set it by hand.
 - An issue that the beta needs is in Now, Next, or Backlog, and not in Later.
 - If the work of an issue is only for some devices, add the label of the device: `windows`, `macos`, `linux`, `desktop` (all three), `ios` (iPad and iPhone), `android`, or `mobile` (iOS and Android). An issue for all devices has none of them.
+- If the issue is a fault in the app, add the label `bug`.
+- If a user of the app gets nothing from the issue, add the label `internal`. Examples are tests, CI, scripts, measurements, and plans.
+- Do not use the label `beta`. The milestone "Beta" is the only mark of the beta.
+- The public roadmap at https://vale.typeworks.dev shows each issue of the project, with its title, its text, and its labels. It leaves out the issues with the label `internal`. Do not put private information in an issue.
 - Each issue has a list that starts with "This task is done when". That list is the definition of done.
+
+This command makes an issue under the topic "Rock layers". Leave out the flags that the issue does not need. `gh issue list --label topic` gives the numbers of the topics.
+
+```sh
+gh issue create --title "<title>" --body-file <file> --parent 338 --milestone Beta --label bug --label android
+```
+
+These commands add the issue to the project, and set its Topic and its Status. The token of `gh` needs the scope `project`.
+
+```sh
+issue=<number> topic="Rock layers" status=Backlog
+project=(1 --owner vale-atlas)
+item=$(gh project item-add "${project[@]}" --url "https://github.com/zachhannum/vale/issues/$issue" --format json --jq .id)
+id=$(gh project view "${project[@]}" --format json --jq .id)
+for value in "Topic=$topic" "Status=$status"; do
+  read -r field option < <(gh project field-list "${project[@]}" --format json |
+    jq -r --arg f "${value%%=*}" --arg o "${value#*=}" '.fields[] | select(.name == $f) | "\(.id) \(.options[] | select(.name == $o) | .id)"')
+  gh project item-edit --project-id "$id" --id "$item" --field-id "$field" --single-select-option-id "$option"
+done
+```
 
 ## Implementing changes
 
