@@ -1,0 +1,41 @@
+/* Paper is the default scheme. `data-theme="dark"` on the root swaps in
+   Stone, after the dark theme of the app. */
+:root {
+  --bg: #efeee9;
+  --raised: #f7f6f2;
+  --sunken: #e4e3dd;
+  --ink: #121210;
+  --ink-strong: #000000;
+  --muted: rgba(18, 18, 16, 0.62);
+  --faint: rgba(18, 18, 16, 0.38);
+  --line: rgba(18, 18, 16, 0.16);
+  --line-strong: rgba(18, 18, 16, 0.42);
+  --accent: #3e6b3a;
+  --accent-ink: #2c4f29;
+  --on-accent: #ffffff;
+  --code-bg: #e4e3dd;
+
+  --display: 'Archivo Variable', system-ui, sans-serif;
+  --body: 'Instrument Sans Variable', system-ui, sans-serif;
+  --serif: 'Instrument Serif', Georgia, serif;
+  --mono: 'IBM Plex Mono', ui-monospace, monospace;
+
+  --rail: 80px;
+  --bar: 48px;
+}
+
+:root[data-theme='dark'] {
+  --bg: #121210;
+  --raised: #191917;
+  --sunken: #0c0c0b;
+  --ink: #efeee9;
+  --ink-strong: #ffffff;
+  --muted: rgba(239, 238, 233, 0.62);
+  --faint: rgba(239, 238, 233, 0.36);
+  --line: rgba(255, 255, 240, 0.12);
+  --line-strong: rgba(255, 255, 240, 0.36);
+  --accent: #a3b59c;
+  --accent-ink: #b6c6af;
+  --on-accent: #121610;
+  --code-bg: #1d1d1a;
+}

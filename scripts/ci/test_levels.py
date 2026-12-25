@@ -17,6 +17,10 @@ class Levels(unittest.TestCase):
         files = ["README.md", "CLAUDE.md", "docs/DESIGN.md", "crates/vale-store/README.md", "scripts/app-ipad.sh"]
         self.assertEqual(levels.level(files), "none")
 
+    def test_the_site_runs_nothing(self):
+        files = ["site/package.json", "site/src/pages/index.astro", "site/src/content/docs/start/install.mdx"]
+        self.assertEqual(levels.level(files), "none")
+
     def test_a_document_that_a_test_reads(self):
         self.assertEqual(levels.level(["docs/EXPRESSIONS.md"]), "full")
 

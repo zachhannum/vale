@@ -1,0 +1,40 @@
+{/* Inlined, so the scheme is on the root before the first paint. */}
+<script is:inline>
+  window.valeTheme = (() => {
+    const key = 'starlight-theme';
+    const read = () => {
+      try {
+        const stored = localStorage.getItem(key);
+        return stored === 'light' || stored === 'dark' ? stored : null;
+      } catch {
+        return null;
+      }
+    };
+    // Paper is the default, so an unset preference is light.
+    const apply = (theme) => {
+      document.documentElement.dataset.theme = theme;
+    };
+    apply(read() ?? 'light');
+    return {
+      current: () => document.documentElement.dataset.theme ?? 'light',
+      set(theme) {
+        apply(theme);
+        try {
+          localStorage.setItem(key, theme);
+        } catch {}
+      },
+      // Starlight's own picker calls this after it loads.
+      updatePickers() {},
+    };
+  })();
+  window.StarlightThemeProvider = window.valeTheme;
+
+  // One listener for every toggle on the page. A docs page draws one in the
+  // header and one in the mobile menu.
+  document.addEventListener('click', (event) => {
+    const target = event.target;
+    if (target instanceof Element && target.closest('[data-theme-toggle]')) {
+      window.valeTheme.set(window.valeTheme.current() === 'light' ? 'dark' : 'light');
+    }
+  });
+</script>

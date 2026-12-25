@@ -32,6 +32,8 @@ RULES = (
     ("scripts/testflight/**", "full"),
     ("*.md", "none"),
     ("docs/**", "none"),
+    # The site has its own workflow.
+    ("site/**", "none"),
     ("LICENSE-*", "none"),
     (".gitignore", "none"),
     # CI does not run the other scripts.
