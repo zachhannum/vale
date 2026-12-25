@@ -8,5 +8,5 @@ The pictures are not in git. First make the pictures of `../pad-layout/assets` w
 
 | Screen | Content |
 | --- | --- |
-| `grid` | The search field and a tile for each operation of version 1, in the groups Terrain, Lines, and Polygons. |
+| `grid` | The search field and a tile for each operation, in the groups Terrain, Lines, and Polygons. |
 | `page` | The page of "Orient lines downhill", with its inputs, Output, Run, and the result of the last run. |

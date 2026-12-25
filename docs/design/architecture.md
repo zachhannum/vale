@@ -22,7 +22,7 @@
 | Heightmap storage | Cube map (six square images that wrap the sphere) in 16-bit tiles | Near-uniform pixel size, and no pinch at a pole. |
 | Heightmap painting | Own brush engine in wgpu shaders | The brush stamps into the cube map tiles. |
 
-GDAL is not in version 1. Pure-Rust readers cover the usual fantasy map sources, and GDAL is hard to package on all platforms. It can come later behind the import interface.
+Vale does not use GDAL. Pure-Rust readers cover the usual fantasy map sources, and GDAL is hard to package on all platforms.
 
 The renderer writes a display list (a flat list of paths, glyph runs, and images in page coordinates), and each output backend reads it. Screen and print output stay identical, and Vello or Krilla can change with no change to the map pipeline. In the window, Vello draws the list on the GPU. With no window, `vello_cpu` draws it, so the headless commands and the tests need no GPU. The PNG export draws each page in one pass with `vello_cpu`.
 

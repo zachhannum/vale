@@ -53,7 +53,7 @@ Each format has a fixture project in `crates/vale-store/tests/fixtures`: a small
 
 ## Raster tiles
 
-A raster tile holds 256 by 256 pixels. Its key is the raster, the level, the face (0 to 5), and the column and the row from the corner of the face. The level is always 0 in version 1, and higher levels are for finer regional tiles later. A place with no tile has the base level of the raster.
+A raster tile holds 256 by 256 pixels. Its key is the raster, the level, the face (0 to 5), and the column and the row from the corner of the face. The level is always 0. A place with no tile has the base level of the raster.
 
 The pixels of a tile are one lossless blob, and the first byte gives the codec. Codec 1 stores the difference of each pixel from its left neighbor, with the low and the high bytes deflated apart.
 

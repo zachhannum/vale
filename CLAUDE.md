@@ -72,10 +72,39 @@ cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/wor
 ## Work tracking
 
 - GitHub issues track the work.
+- The issue "Vale roadmap" has the topics as its sub-issues, and each topic has its issues as sub-issues, in the order of the work. Topics have the label `topic`, and they do not close. Do not make epics.
+- Put each new issue under one topic, at its place in the order. If the beta needs the issue, add the milestone "Beta".
+- The GitHub project "Vale roadmap" of the organization `vale-atlas` shows the issues on a board. Add each new issue to it, and set its Topic and its Status. Each status has one meaning:
+  - Now: someone works on the issue. Set it when you start.
+  - Next: the short list that comes directly after Now, with 12 issues at most. Only the user adds an issue to it.
+  - Backlog: the issue is planned, but it is not on the short list yet.
+  - Later: the issue is not planned soon.
+  - Done: the issue is closed. This status closes the issue, so do not set it by hand.
+- An issue that the beta needs is in Now, Next, or Backlog, and not in Later.
+- If the work of an issue is only for some devices, add the label of the device: `windows`, `macos`, `linux`, `desktop` (all three), `ios` (iPad and iPhone), `android`, or `mobile` (iOS and Android). An issue for all devices has none of them.
+- If the issue is a fault in the app, add the label `bug`.
+- If a user of the app gets nothing from the issue, add the label `internal`. Examples are tests, CI, scripts, measurements, and plans.
+- Do not use the label `beta`. The milestone "Beta" is the only mark of the beta.
+- The public roadmap at https://vale.typeworks.dev shows each issue of the project, with its title, its text, and its labels. It leaves out the issues with the label `internal`. Do not put private information in an issue.
 - Each issue has a list that starts with "This task is done when". That list is the definition of done.
+
+This command makes an issue under the topic "Rock layers". Leave out the flags that the issue does not need. `gh issue list --label topic` gives the numbers of the topics.
+
+```sh
+gh issue create --title "<title>" --body-file <file> --parent 338 --milestone Beta --label bug --label android
+```
+
+This command adds the issue to the project, and sets its Status and its Topic. Without a topic, it changes only the Status. The token of `gh` needs the scope `project`.
+
+```sh
+scripts/roadmap.sh <issue> Backlog "Rock layers"
+```
 
 ## Implementing changes
 
+- Before you start the work on an issue, set its Status to Now: `scripts/roadmap.sh <issue> Now`. A plan or a question about an issue does not change its Status.
+- While the PR is open, the Status stays Now. The merge closes the issue, and the project then sets Done.
+- If you stop the work and no PR is open, set the Status that the issue had before.
 - Commit as you go, in small chunks that you can test. Do not make one large commit at the end of a feature.
 - Keep the work inside the "done when" list of the issue. A small fix that you see on the way can go in the same PR.
 - Write one test for each item of the "done when" list that a test can prove.
@@ -192,5 +221,6 @@ Do not do these things:
 - Do not repeat what the code or another document already says.
 - Do not document deletions.
 - Do not document changes over time. The history is in git.
+- Do not track plans, releases, or the state of the work in `docs/`. The documents describe the current design, and the roadmap on GitHub tracks the work.
 - Do not include links to code, PRs, issues, or error pages.
 - Do not explain why you did not use an alternative.

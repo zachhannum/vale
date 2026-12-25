@@ -17,9 +17,9 @@ The stack is Rust, with PROJ for projections, GeoPackage for storage, Vello for 
 
 ## Goals and non-goals
 
-Version 1 has ten goals.
+Vale has ten goals.
 
-- Run on macOS, Windows, Linux, iPad, and iPhone, with pen input on each platform but iPhone. iPad is an equal platform and not a later port. On iPhone, a finger paints.
+- Run on macOS, Windows, Linux, iPad, iPhone, and Android, with the same features on each platform. Each platform has pen input, but on a phone with no pen, a finger paints.
 - Paint a heightmap on a globe with a pressure-sensitive brush, and see it as stepped elevation tints while you paint.
 - Draw the heightmap on maps as elevation bands, with a line at each color stop.
 - Import equirectangular vector and raster sources, and georeference them (assign world coordinates to them) in under a minute.
@@ -30,12 +30,12 @@ Version 1 has ten goals.
 - Export an atlas as print-quality PDF, SVG, and raster files.
 - Stay compatible with QGIS through open formats.
 
-Version 1 does not include these items.
+Vale does not include these items.
 
 - Wholesale procedural world generation. This is a permanent non-goal, because the app presents a world that you designed. A brush mode can use noise or a seed only under the brush, near the stroke, or inside the area that you paint.
 - A general painting or illustration tool. The app paints one thing, the heightmap. Photoshop and Illustrator keep color artwork and textures.
 - Erosion and other terrain effects over the whole world. The brush modes change the ground only where you paint. The live rivers do not change the ground.
-- Time-based data such as historical borders, and non-spherical worlds. These items come after version 1.
+- Time-based data such as historical borders, and non-spherical worlds.
 - Real-world GIS analysis such as routing or geocoding.
 - A web version.
 
@@ -88,13 +88,9 @@ Each topic has its own file in `docs/design/`.
 | `labeling.md` | The labeling engine |
 | `atlas.md` | Maps, pages, map frames, furniture, and export |
 
-## Risks and open questions
+## Risks
 
 | Risk | Response |
 | --- | --- |
 | Vello, Parley, and Krilla are before 1.0, and Vello and eframe must use the same `wgpu` version, so each upgrade has a cost. | The display list keeps the renderer in one place, and `vello_cpu` draws the same list with no GPU. |
 | Two devices change the same project in iCloud Drive, and a bug in the conflict flow loses a world. | The app never merges. It keeps both versions and asks which one stays, as in `design/data-model.md`. |
-
-One question is open.
-
-- [ ] Does export need CMYK for commercial print?

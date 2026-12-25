@@ -17,9 +17,9 @@ Vale is in active development. The app works, and most of the core workflow is i
 - Lays out an atlas of pages with map frames, legends, scale bars, and labels, and exports the pages to PDF or PNG.
 - Saves each world to one GeoPackage file, which QGIS can also open. It imports GeoJSON and heightmaps, and it exports heightmaps to GeoTIFF, PNG, or RAW.
 
-## Try the beta
+## Try the alpha
 
-- iPad and iPhone: join the TestFlight beta at https://testflight.apple.com/join/uB5hwKm7.
+- iPad and iPhone: join the TestFlight group at https://testflight.apple.com/join/uB5hwKm7.
 - Android tablets: download `Vale-android.apk` from the pre-release "Dailies", and open it on the tablet. It is a daily build.
 - macOS, Windows, and Linux: download the files of the latest release at https://github.com/zachhannum/vale/releases/latest.
 - Daily builds of the newest changes, which can be unstable: join https://testflight.apple.com/join/yzWeY8pE on iPad and iPhone, or download the files of the pre-release "Dailies" at https://github.com/zachhannum/vale/releases/tag/dailies.
@@ -64,6 +64,10 @@ The first time, the app opens on a start screen. Click "New world…" to make a 
 | `vale-gpu-time` | GPU time of render passes for the performance trace |
 
 `vendor/` holds patched copies of third-party crates. `docs/mockups/` holds the HTML mockups of the UI.
+
+## Roadmap
+
+The pinned issue "Vale roadmap" shows the work by topic.
 
 ## Community
 

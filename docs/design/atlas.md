@@ -152,6 +152,6 @@ Cut, Copy, and Paste move a frame or an item to another page. A pasted frame get
 
 The Export form sets the pages (All, This page, or a range such as "1–4, 7"), the format, the name, and "Transparent paper" for a PNG. The name starts as the name of the world. Several PNG pages give the files `<name>-<page number>.png`.
 
-In a PDF, the frame lines and label masks are vector, and a brush line is a raster image. Export uses RGB color. CMYK output for commercial print is an open question.
+In a PDF, the frame lines and label masks are vector, and a brush line is a raster image. Export uses RGB color.
 
-A place-name index with grid references comes after version 1. The data model supports it, because labels come from stored features.
+The atlas has no place-name index.

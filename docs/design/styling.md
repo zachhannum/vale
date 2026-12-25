@@ -79,7 +79,7 @@ A raster mask follows the raster as each view draws it, and its layer does not h
 
 The symbolizers must give enough artistic range that the output does not look like a survey map.
 
-| Symbolizer | Options in version 1 |
+| Symbolizer | Options |
 | --- | --- |
 | Stroke | Solid, dashed, dotted, dash-dot, textured brush, taper along the line, width from the drainage for rivers |
 | Fill | Solid color, pattern, texture image, hatch lines |
