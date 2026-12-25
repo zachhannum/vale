@@ -1,0 +1,141 @@
+---
+import ThemeBoot from '../components/ThemeBoot.astro';
+import ThemeToggle from '../components/ThemeToggle.astro';
+import '../styles/fonts.css';
+import '../styles/tokens.css';
+import '../styles/landing.css';
+import '../styles/roadmap.css';
+
+const base = import.meta.env.BASE_URL;
+const repo = 'https://github.com/zachhannum/vale';
+const discord = 'https://discord.gg/GA8pYWJ8Qa';
+
+/** The number of placeholder rows in each cell while the board loads. */
+const skeleton = [
+  [3, 4, 5, 2, 4],
+  [2, 2, 5, 1, 3],
+  [2, 1, 6, 4, 1],
+  [2, 1, 4, 5, 2],
+];
+
+const links = [
+  ['TestFlight', 'iPad and iPhone', 'https://testflight.apple.com/join/uB5hwKm7'],
+  ['Daily builds', 'Desktop and Android', `${repo}/releases/tag/dailies`],
+  ['Discord', '', discord],
+  ['GitHub', '', repo],
+];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Roadmap · Vale</title>
+    <meta name="description" content="The roadmap of Vale, a map editor for fictional worlds." />
+    <meta property="og:title" content="Vale roadmap" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={Astro.url.href} />
+    <link rel="canonical" href={Astro.url.href} />
+    <link rel="icon" href={`${base}favicon.svg`} type="image/svg+xml" />
+    <ThemeBoot />
+  </head>
+  <body>
+    <header class="bar">
+      <a class="brand" href={base} aria-label="Vale">
+        <span class="mark" aria-hidden="true"></span>
+        <span class="word" translate="no">VALE</span>
+      </a>
+      <nav class="nav" aria-label="Site">
+        <a href={`${base}roadmap/`} aria-current="page">Roadmap</a>
+        <a href={discord}>Discord</a>
+        <a href={repo}>GitHub</a>
+      </nav>
+      <div class="bar-end">
+        <ThemeToggle />
+        <a class="bar-cta" href="#try">Try Vale</a>
+      </div>
+    </header>
+
+    <main>
+      <form class="tools" id="tools" role="search" aria-label="Filters">
+        <h1>Roadmap</h1>
+        <label class="search">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m15.5 15.5 5 5"></path></svg>
+          <input type="search" name="q" placeholder="Search" aria-label="Search" autocomplete="off" />
+          <kbd aria-hidden="true">/</kbd>
+        </label>
+        {[['topic', 'Topic', 'All topics'], ['tag', 'Tag', 'All tags']].map(([name, label, none]) => (
+          <label class="select">
+            <select name={name} aria-label={label}>
+              <option value="">{none}</option>
+            </select>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m5 9 7 7 7-7"></path></svg>
+          </label>
+        ))}
+      </form>
+
+      <div class="work">
+        <div class="board" id="board">
+          <div class="columns" aria-hidden="true">
+            {skeleton[0]!.map(() => <span class="bone-cell"><i class="bone" style="width: 64px"></i></span>)}
+          </div>
+          <div class="lanes" aria-hidden="true">
+            {skeleton.map((counts, lane) => (
+              <section class="lane">
+                <h2 class="bone-lane"><i class="bone" style={`width: ${[118, 204, 96, 132][lane]}px`}></i></h2>
+                <div class="cells">
+                  {counts.map((count, column) => (
+                    <ul class:list={{ current: column === 0 }}>
+                      {Array.from({ length: count }, (_, row) => (
+                        <li class="bone-card"><i class="bone" style={`width: ${52 + ((lane * 17 + column * 23 + row * 31) % 40)}%`}></i></li>
+                      ))}
+                    </ul>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+          <p class="none loading" role="status">Loading</p>
+          <noscript><p class="none"><a href="https://github.com/orgs/vale-atlas/projects/1">Roadmap on GitHub</a></p></noscript>
+        </div>
+
+        <dialog class="panel" id="panel" aria-labelledby="panel-title">
+          <div class="panel-bar">
+            <button type="button" data-step="-1" aria-label="Previous">←</button>
+            <button type="button" data-step="1" aria-label="Next">→</button>
+            <button type="button" class="close" data-close aria-label="Close">×</button>
+          </div>
+          <div class="panel-body">
+            <p class="panel-status"></p>
+            <h2 id="panel-title"></h2>
+            <div class="panel-tags"></div>
+            <div class="panel-actions">
+              <a class="btn solid" data-github></a>
+              <button type="button" class="btn" data-copy>Copy link</button>
+            </div>
+            <div class="issue"></div>
+          </div>
+        </dialog>
+      </div>
+
+      <section class="try" id="try" aria-label="Links">
+        {links.map(([name, devices, href]) => (
+          <a href={href}>
+            {name} <span aria-hidden="true">→</span>
+            {devices && <small>{devices}</small>}
+          </a>
+        ))}
+      </section>
+    </main>
+
+    <footer class="foot-meta">
+      <span>Vale</span>
+      <span>MIT or Apache-2.0</span>
+    </footer>
+
+    <script>
+      import '../scripts/roadmap';
+    </script>
+  </body>
+</html>
