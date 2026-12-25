@@ -8,7 +8,8 @@ use vale_terrain::{
     AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, COMPRESS_CURVE,
     COMPRESS_CURVE_RANGE, COMPRESS_FEATHER_KM, COMPRESS_FEATHER_KM_RANGE, COMPRESS_TARGET_M,
     COMPRESS_TARGET_RANGE, ChannelShape, CompressArea, ELEV_LIMIT, Elevation, FLOODPLAIN_KM,
-    FLOODPLAINS_KM, FarSide, GROUP_STAMPS, HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_CHAIN_AGE_RANGE,
+    FLOODPLAINS_KM, FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH,
+    FarSide, FoldsSpec, GROUP_STAMPS, HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_CHAIN_AGE_RANGE,
     HOTSPOT_HEIGHT_M, HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING,
     HOTSPOT_SPACING_RANGE, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot, ISLAND_FOLLOW,
     ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM,
@@ -131,6 +132,15 @@ pub const ISLANDS_HEIGHT: std::ops::RangeInclusive<f64> =
 /// meters.
 pub const MOUNTAINS_HEIGHT: std::ops::RangeInclusive<f64> =
     MOUNTAINS_HEIGHT_RANGE.0..=MOUNTAINS_HEIGHT_RANGE.1;
+
+/// The limits of the uplift of the folds mode, in meters.
+pub const FOLDS_HEIGHT: std::ops::RangeInclusive<f64> = 0.0..=3000.0;
+
+/// The limits of the height of a full fold of the folds mode, in meters.
+pub const FOLDS_FOLD: std::ops::RangeInclusive<f64> = 0.0..=2000.0;
+
+/// The limits of the turn of the folds of the folds mode.
+pub const FOLDS_SKEW: std::ops::RangeInclusive<f64> = -1.0..=1.0;
 /// The limits of the target of the Compress mode in meters, of its curve,
 /// and of its feather in kilometers.
 pub const COMPRESS_TARGET_LIMITS: std::ops::RangeInclusive<f64> =
@@ -328,6 +338,20 @@ pub struct BrushSettings {
     /// The mean distance between two ridges of the range mode, in
     /// kilometers.
     pub range_spacing_km: f64,
+    /// The rise of the ground at the high side of the belt of the folds mode,
+    /// in meters.
+    pub folds_height_m: f64,
+    /// The height of a full fold in the ground, in meters. With this height
+    /// and `folds_height_m` at 0, the mode bends only the rock.
+    pub folds_fold_m: f64,
+    /// The number and the steepness of the folds of the folds mode, and
+    /// their length, each from 0 to 1.
+    pub folds_intensity: f64,
+    pub folds_length: f64,
+    /// The turn of the folds against the stroke, from -1 to 1.
+    pub folds_skew: f64,
+    /// The strength of the erosion of the folds mode, from 0 to 1.
+    pub folds_erosion: f64,
     /// The height of the highest peaks of the Mountains mode, in meters.
     pub mountains_height_m: f64,
     /// How much of a wide area of the Mountains mode becomes a plateau, from 0
@@ -523,6 +547,12 @@ impl Default for BrushSettings {
             ridge_bend: 0.0,
             ridge_fit: true,
             range_spacing_km: 30.0,
+            folds_height_m: FOLDS_HEIGHT_M,
+            folds_fold_m: FOLDS_FOLD_M,
+            folds_intensity: FOLDS_INTENSITY,
+            folds_length: FOLDS_LENGTH,
+            folds_skew: 0.0,
+            folds_erosion: FOLDS_EROSION,
             mountains_height_m: MOUNTAINS_HEIGHT_M,
             mountains_plateau: 0.0,
             area_paint: AreaPaint::Add,
@@ -615,6 +645,7 @@ pub fn needs_height(mode: Mode) -> bool {
             | Uplift
             | OceanRidge
             | Range
+            | Folds
             | Basin
             | Terrace
             | Shape
@@ -729,6 +760,9 @@ impl BrushSettings {
             self.plateau_height_limits(),
             self.mountains_height_limits(),
         );
+        let (uplift, fold) = (self.folds_height_limits(), self.folds_fold_limits());
+        clamp(&mut self.folds_height_m, uplift);
+        clamp(&mut self.folds_fold_m, fold);
         clamp(&mut self.seamount_height_m, seamount);
         clamp(&mut self.margin_shelf_m, shelf);
         clamp(&mut self.hotspot_height_m, hotspot);
@@ -840,6 +874,16 @@ impl BrushSettings {
     /// mode, in meters.
     pub fn islands_height_limits(&self) -> std::ops::RangeInclusive<f64> {
         self.in_span(ISLANDS_HEIGHT)
+    }
+
+    /// The limits of the uplift of the folds mode, in meters.
+    pub fn folds_height_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(FOLDS_HEIGHT)
+    }
+
+    /// The limits of the height of a full fold of the folds mode, in meters.
+    pub fn folds_fold_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(FOLDS_FOLD)
     }
 
     /// The limits of the height of the highest peaks of the Mountains mode, in
@@ -1058,6 +1102,24 @@ impl BrushSettings {
             spacing: self.range_spacing_km / world_km,
             seed,
             limits: self.limits(),
+        }
+    }
+
+    /// The settings of a folds stroke with this brush radius, in radians.
+    /// `world_km` is the radius of the world.
+    pub fn folds_spec(&self, radius: f64, world_km: f64, seed: u32, rain: Rain) -> FoldsSpec {
+        FoldsSpec {
+            radius,
+            intensity: self.folds_intensity.clamp(0.0, 1.0),
+            length: self.folds_length.clamp(0.0, 1.0),
+            skew: clamped(self.folds_skew, FOLDS_SKEW),
+            height_m: clamped(self.folds_height_m, self.folds_height_limits()),
+            fold_m: clamped(self.folds_fold_m, self.folds_fold_limits()),
+            erosion: self.folds_erosion.clamp(0.0, 1.0),
+            seed,
+            limits: self.limits(),
+            rain,
+            channel: self.channel_shape(world_km),
         }
     }
 
@@ -1303,7 +1365,7 @@ pub fn max_radius_km(mode: Mode) -> f64 {
         Mode::Carve | Mode::Ridge | Mode::Deposit => 300.0,
         Mode::Coastline => 300.0,
         Mode::Compress => 1000.0,
-        Mode::Range | Mode::Mountains => 300.0,
+        Mode::Range | Mode::Folds | Mode::Mountains => 300.0,
         Mode::Island => 500.0,
         Mode::Basin => 400.0,
         Mode::Plateau => 750.0,
@@ -1452,6 +1514,7 @@ impl Tip<'_> {
                 // mode.
                 Mode::OceanRidge
                 | Mode::Range
+                | Mode::Folds
                 | Mode::Basin
                 | Mode::Paint
                 | Mode::Hotspot
@@ -1556,13 +1619,15 @@ pub fn set_world(
 pub const BASIN_SPACING_TEXELS: f64 = 1.5;
 
 /// The distance between the stamps of a mode, as a part of the brush radius.
-/// The stamps of the ocean ridge, range, hotspot track, and trench modes
+/// The stamps of the ocean ridge, range, folds, hotspot track, and trench modes
 /// are the points of the line of the stroke. The points of a hotspot track
 /// are as far apart as for a brush as wide as its swell.
 fn stamp_spacing(mode: Mode) -> f64 {
     match mode {
         Mode::Hotspot => LINE_SPACING * SWELL_REACH,
-        Mode::OceanRidge | Mode::Range | Mode::IslandChain | Mode::Trench => LINE_SPACING,
+        Mode::OceanRidge | Mode::Range | Mode::Folds | Mode::IslandChain | Mode::Trench => {
+            LINE_SPACING
+        }
         _ => STAMP_SPACING,
     }
 }
@@ -1673,11 +1738,12 @@ impl Stroke {
         if let (Some(last), Some(level)) = (self.last, self.level) {
             let tip = self.tip(brush, face_size, level);
             self.line_to(&tip, last, out);
-            // The line of a ridge, a range, a hotspot track, a trench, or a
-            // river of a basin ends at the last sample.
+            // The line of a ridge, a range, a belt of folds, a hotspot track,
+            // a trench, or a river of a basin ends at the last sample.
             let line = match brush.mode {
                 Mode::OceanRidge
                 | Mode::Range
+                | Mode::Folds
                 | Mode::Hotspot
                 | Mode::IslandChain
                 | Mode::Trench => true,
@@ -1715,6 +1781,7 @@ fn stamp_cost(plan: &StampPlan) -> usize {
         | Mode::Uplift
         | Mode::OceanRidge
         | Mode::Range
+        | Mode::Folds
         | Mode::Basin
         | Mode::Seamounts
         | Mode::AbyssalHills
@@ -2446,6 +2513,7 @@ mod tests {
             (Mode::Coastline, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Compress, 1000.0, MAX_BRUSH_RADIUS),
             (Mode::Range, 300.0, MAX_BRUSH_RADIUS),
+            (Mode::Folds, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Mountains, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Island, 500.0, MAX_BRUSH_RADIUS),
             (Mode::Basin, 400.0, MAX_BRUSH_RADIUS),

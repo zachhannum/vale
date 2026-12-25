@@ -69,6 +69,7 @@ impl Heightmap {
             Mode::Erode
                 | Mode::OceanRidge
                 | Mode::Range
+                | Mode::Folds
                 | Mode::Mountains
                 | Mode::Island
                 | Mode::Compress
@@ -249,6 +250,7 @@ impl Heightmap {
                             Mode::Erode
                             | Mode::OceanRidge
                             | Mode::Range
+                            | Mode::Folds
                             | Mode::Mountains
                             | Mode::Island
                             | Mode::Compress

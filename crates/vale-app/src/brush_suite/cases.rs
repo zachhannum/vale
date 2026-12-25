@@ -144,6 +144,7 @@ table! {
     // face, so a move of a few meters changes some levels.
     OceanRidge => Case { tolerance: 6, reach: LINE_REACH, ..plain(Pass::Ridge, Ground::Sea) },
     Range => Case { tolerance: 4, reach: LINE_REACH, ..plain(Pass::Range, Ground::Hills) },
+    Folds => Case { reach: LINE_REACH, ..plain(Pass::Upload, Ground::Hills) },
     // The foot of the mountains bends across the edge of the paint.
     Mountains => Case { reach: 1.2, ..plain(Pass::Upload, Ground::Hills) },
     // The rise under an island is wider than the paint.

@@ -22,6 +22,7 @@ use crate::margin::MarginPlan;
 use crate::math::{V3, add, angle, cross, dot, length, normalize, scale};
 use crate::range::RangePlan;
 use crate::ridge::RidgePlan;
+use crate::rock::RockMap;
 use crate::scarp::ScarpPlan;
 use crate::seamount::SeamountPlan;
 use crate::trench::TrenchPlan;
@@ -123,6 +124,9 @@ pub enum Mode {
     /// The mode of the range brush. A stamp of this mode changes nothing.
     /// `Heightmap::range` makes the change.
     Range,
+    /// The mode of the folds brush. A stamp of this mode changes nothing.
+    /// A `FoldsStroke` makes the change.
+    Folds,
     /// The mode of the mountains brush. A stamp of this mode changes
     /// nothing. `Heightmap::mountain_changes_over` makes the change.
     Mountains,
@@ -567,13 +571,17 @@ fn stretch(old: Elevation, new: Elevation, m: f64) -> f64 {
 struct Saved {
     base: u16,
     tiles: HashMap<usize, Option<Tile>>,
+    /// `None`: the stroke did not change the rock.
+    rock: Option<RockMap>,
+    /// The memory of the rock that the stroke changed, in bytes.
+    rock_bytes: usize,
 }
 
 impl Saved {
-    /// The memory of the tiles, in bytes.
+    /// The memory of the tiles and of the rock, in bytes.
     fn bytes(&self) -> usize {
         let texels: usize = self.tiles.values().flatten().map(|tile| tile.len()).sum();
-        texels * size_of::<u16>()
+        texels * size_of::<u16>() + self.rock_bytes
     }
 }
 
@@ -617,6 +625,8 @@ pub struct Heightmap {
     /// The `inlet_curves` of the bins of the stroke, for the inlets and the
     /// reference area of the channels of its coastline stamps.
     inlet_near: InletNear,
+    /// The rock layers under the ground.
+    rock: RockMap,
     /// The color stops of the preview.
     pub bands: Bands,
 }

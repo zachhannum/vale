@@ -2,6 +2,7 @@
 //! raster layer a short time after a change. Each save is one step of the undo
 //! log of the file, and it runs on a thread of its own.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
@@ -12,7 +13,7 @@ use vale_store::{
     ImageId, Project, ProjectFile, Raster, RasterId, Restored, SaveStats, StepSelection,
     StoreError, TileChanges, TileKey, TileReader, TileTimes,
 };
-use vale_terrain::{Bands, FACES, Heightmap, Stop, StopLine, reduced_face_size};
+use vale_terrain::{Bands, FACES, Heightmap, RockMap, Stop, StopLine, reduced_face_size};
 
 use crate::document::{Document, Tracked};
 use crate::files::Files;
@@ -156,6 +157,100 @@ struct Stepping {
     result: Option<StepResult>,
 }
 
+/// The rock layers of a raster from before and from after an edit.
+struct RockChange {
+    id: RasterId,
+    before: RockMap,
+    after: RockMap,
+}
+
+/// The rock of an undo step of the log.
+struct RockStep {
+    changes: Vec<RockChange>,
+    /// The step is a redo step.
+    undone: bool,
+}
+
+/// The rock layers of the rasters. The project file does not hold them, so
+/// they go away when the project closes. The undo steps of the log get their
+/// rock from here.
+#[derive(Default)]
+struct Rocks {
+    /// The rock of each raster at the last save.
+    saved: HashMap<RasterId, RockMap>,
+    /// The changes of the running save.
+    in_flight: Vec<RockChange>,
+    /// The changes of the saves that failed.
+    unsaved: Vec<RockChange>,
+    /// The changes of each undo step and redo step, by the ID of the step.
+    steps: HashMap<i64, RockStep>,
+}
+
+impl Rocks {
+    fn is_saved(&self, id: RasterId, map: &Heightmap) -> bool {
+        match self.saved.get(&id) {
+            Some(rock) => rock.same(map.rock()),
+            None => map.rock().is_empty(),
+        }
+    }
+
+    /// Takes the rock of the maps for a save. Returns true if the save has a
+    /// change of the rock.
+    fn start_save(&mut self, maps: &Maps) -> bool {
+        self.in_flight = std::mem::take(&mut self.unsaved);
+        for (id, map) in maps {
+            if self.is_saved(*id, map) {
+                continue;
+            }
+            let after = map.rock().clone();
+            let before = self.saved.insert(*id, after.clone()).unwrap_or_default();
+            match self.in_flight.iter_mut().find(|change| change.id == *id) {
+                Some(change) => change.after = after,
+                None => self.in_flight.push(RockChange {
+                    id: *id,
+                    before,
+                    after,
+                }),
+            }
+        }
+        !self.in_flight.is_empty()
+    }
+
+    /// Gives the changes of the save that ended to its undo step. `None`: the
+    /// save failed.
+    fn end_save(&mut self, step: Option<i64>) {
+        let changes = std::mem::take(&mut self.in_flight);
+        match step {
+            None => self.unsaved = changes,
+            // The log has no step of the save.
+            Some(0) => {}
+            Some(step) => {
+                // A new step makes the redo steps invalid.
+                self.steps.retain(|_, step| !step.undone);
+                if !changes.is_empty() {
+                    let undone = false;
+                    self.steps.insert(step, RockStep { changes, undone });
+                }
+            }
+        }
+    }
+
+    /// Puts back the rock of a step of the log.
+    fn restore(&mut self, step: i64, redo: bool, maps: &mut Maps) {
+        let Some(step) = self.steps.get_mut(&step) else {
+            return;
+        };
+        step.undone = !redo;
+        for change in &step.changes {
+            let rock = if redo { &change.after } else { &change.before };
+            self.saved.insert(change.id, rock.clone());
+            if let Some((_, map)) = maps.iter_mut().find(|(id, _)| *id == change.id) {
+                map.set_rock(rock.clone());
+            }
+        }
+    }
+}
+
 pub struct Session {
     /// The thread of a save holds the lock while it writes.
     file: Arc<Mutex<ProjectFile>>,
@@ -174,6 +269,7 @@ pub struct Session {
     in_flight: Vec<(RasterId, bool, Vec<TileKey>)>,
     /// The tiles of the saves that failed. The next save writes them.
     unsaved: Vec<(RasterId, bool, Vec<TileKey>)>,
+    rocks: Rocks,
     /// The working copy that holds the database, for a project in a folder
     /// that a sync service owns.
     work: Option<WorkCopy>,
@@ -412,6 +508,7 @@ impl Session {
             stepping: None,
             in_flight: Vec::new(),
             unsaved: Vec::new(),
+            rocks: Rocks::default(),
             saved: Arc::new(file.project().clone()),
             undo_bytes: file.undo_bytes(),
             undo_limit: file.undo_limit(),
@@ -461,6 +558,8 @@ impl Session {
     /// Takes the result of a save that ended.
     fn end_save(&mut self, result: SaveResult) -> Result<(), StoreError> {
         let in_flight = std::mem::take(&mut self.in_flight);
+        self.rocks
+            .end_save(result.as_ref().ok().map(|stats| stats.step));
         if result.is_err() {
             // The next save writes the project and the tiles again.
             self.unsaved.extend(in_flight);
@@ -787,7 +886,15 @@ impl Session {
                 &pixels,
             );
         })?;
+        self.give_rock(raster.id, &mut map);
         Ok(map)
+    }
+
+    /// Gives a heightmap from the file the rock of its raster.
+    pub fn give_rock(&self, id: RasterId, map: &mut Heightmap) {
+        if let Some(rock) = self.rocks.saved.get(&id) {
+            map.set_rock(rock.clone());
+        }
     }
 
     /// Reads the whole heightmap of a raster layer from a database with a
@@ -908,6 +1015,8 @@ impl Session {
             }
         }
         self.in_flight = changes.iter().map(SharedChanges::keys).collect();
+        // The file does not hold the rock, but its undo step must exist.
+        let keep_empty = self.rocks.start_save(maps);
         let saved = Arc::new(project.clone());
         self.saved = Arc::clone(&saved);
         let selection = self.step_selection.clone();
@@ -920,7 +1029,7 @@ impl Session {
             let _ = locked.send(());
             let changes: Vec<TileChanges> = changes.iter().map(SharedChanges::borrow).collect();
             let selection = selection.as_ref().map(|(b, a)| (b, a));
-            file.save_step(&saved, &changes, selection)
+            file.save_step_with(&saved, &changes, selection, keep_empty)
         }));
         // A read of the file after this waits for the save.
         let _ = wait.recv();
@@ -960,7 +1069,9 @@ impl Session {
             && maps.iter().all(|(id, map)| {
                 let raster = project.raster(*id);
                 let raster = raster.filter(|r| r.face_size as usize == map.face_size());
-                raster.is_none_or(|r| !map.has_changes() && record_is_current(r, map))
+                raster.is_none_or(|r| {
+                    !map.has_changes() && record_is_current(r, map) && self.rocks.is_saved(*id, map)
+                })
             })
     }
 
@@ -1086,12 +1197,16 @@ impl Session {
             return None;
         }
         self.wait_for_step();
-        let (save, step) = self.stepping.take()?.result?;
+        let Stepping { redo, result, .. } = self.stepping.take()?;
+        let (save, step) = result?;
         self.last_restored.clear();
         self.restored_selection = None;
         let result = save.map_or(Ok(()), |save| self.end_save(save));
         Some(result.and(step).and_then(|restored| match restored {
-            Some(restored) => self.apply(restored, doc, maps).map(|()| true),
+            Some(restored) => {
+                self.rocks.restore(restored.step, redo, maps);
+                self.apply(restored, doc, maps).map(|()| true)
+            }
             None => Ok(false),
         }))
     }
@@ -1180,13 +1295,16 @@ impl Session {
                 continue;
             };
             sync_record(raster, map);
-            painted |= map.has_changes();
+            painted |= map.has_changes() || !self.rocks.is_saved(*id, map);
         }
         // A change of the colors and the change of the style are one save.
         store_raster_styles(project);
         store_image_styles(project);
         crate::map_styles::fill(project);
-        painted || !self.unsaved.is_empty() || project != &*self.saved
+        painted
+            || !self.unsaved.is_empty()
+            || !self.rocks.unsaved.is_empty()
+            || project != &*self.saved
     }
 }
 

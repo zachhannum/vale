@@ -162,16 +162,21 @@ pub struct TileChanges<'a> {
     pub delete: Vec<TileKey>,
 }
 
-/// The raster tile rows that a save changed.
+/// The raster tile rows that a save changed, and the undo step of the save.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SaveStats {
     pub tiles_written: usize,
     pub tiles_deleted: usize,
+    /// The ID of the undo step. 0: the log holds no step of this save. The
+    /// log does not use an ID again.
+    pub step: i64,
 }
 
 /// The tiles that an undo or a redo changed in the file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Restored {
+    /// The ID of the step, as in [`SaveStats::step`].
+    pub step: i64,
     pub tiles: Vec<(RasterId, TileKey)>,
     /// The pixels of each tile in `tiles`. `None`: the file has no such
     /// tile.
@@ -591,7 +596,7 @@ impl ProjectFile {
         let mut conn = Connection::open(path)?;
         let tx = conn.transaction()?;
         create_schema(&tx)?;
-        write_edit(&tx, None, project, &[], 0)?;
+        write_edit(&tx, None, project, &[], 0, false)?;
         tx.commit()?;
         ProjectFile::with(conn, project.clone())
     }
@@ -640,6 +645,7 @@ impl ProjectFile {
     ) -> Result<(ProjectFile, Project), StoreError> {
         let conn = open_migrated(database, backup, MIGRATIONS)?;
         let project = load(&conn)?;
+        undo::remove_empty(&conn)?;
         remove_image_tiles(&conn)?;
         Ok((ProjectFile::with(conn, project.clone())?, project))
     }
@@ -734,16 +740,29 @@ impl ProjectFile {
 
     /// `save_tiles`, and the step keeps the selection from before and from
     /// after the edit.
-    #[tracing::instrument(name = "store.save_step", skip_all)]
     pub fn save_step(
         &mut self,
         project: &Project,
         changes: &[TileChanges],
         selection: Option<(&StepSelection, &StepSelection)>,
     ) -> Result<SaveStats, StoreError> {
+        self.save_step_with(project, changes, selection, false)
+    }
+
+    /// `save_step`, and with `keep_empty`, an edit that changes nothing in
+    /// the file also makes a step. The caller holds the state of such a step
+    /// in memory, so the next open of the file removes the step.
+    #[tracing::instrument(name = "store.save_step", skip_all)]
+    pub fn save_step_with(
+        &mut self,
+        project: &Project,
+        changes: &[TileChanges],
+        selection: Option<(&StepSelection, &StepSelection)>,
+        keep_empty: bool,
+    ) -> Result<SaveStats, StoreError> {
         let tx = self.conn.transaction()?;
         let old = Some((&self.project, selection));
-        let stats = write_edit(&tx, old, project, changes, self.undo_limit)?;
+        let stats = write_edit(&tx, old, project, changes, self.undo_limit, keep_empty)?;
         tx.commit()?;
         self.project = project.clone();
         self.read_log()?;
@@ -754,7 +773,7 @@ impl ProjectFile {
     /// each step of the log. Each raster keeps its tiles.
     pub fn save_base(&mut self, project: &Project) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
-        write_edit(&tx, None, project, &[], 0)?;
+        write_edit(&tx, None, project, &[], 0, false)?;
         undo::clear(&tx)?;
         tx.commit()?;
         self.project = project.clone();
@@ -808,6 +827,7 @@ impl ProjectFile {
         self.project = project;
         self.read_log()?;
         Ok(Some(Restored {
+            step,
             tiles,
             pixels,
             selection,
@@ -1381,13 +1401,15 @@ fn quote(identifier: &str) -> String {
 }
 
 /// Writes one edit. With `old`, the project that the file holds, the edit
-/// gets an undo step.
+/// gets an undo step. With `keep_empty`, the step stays if the edit changes
+/// nothing.
 fn write_edit(
     tx: &Transaction,
     old: Option<(&Project, Option<(&StepSelection, &StepSelection)>)>,
     project: &Project,
     changes: &[TileChanges],
     undo_limit: u64,
+    keep_empty: bool,
 ) -> Result<SaveStats, StoreError> {
     let step = match old {
         Some((old, selection)) => {
@@ -1400,7 +1422,7 @@ fn write_edit(
     let old = old.map(|(old, _)| old);
     let mut stats = SaveStats {
         tiles_deleted: remove_old_tiles(tx, project, step)?,
-        tiles_written: 0,
+        ..SaveStats::default()
     };
     if old.is_none_or(|old| !same_base(old, project)) {
         write_base(tx, project)?;
@@ -1424,8 +1446,10 @@ fn write_edit(
     for change in changes {
         write_tiles(tx, change, step, &mut stats)?;
     }
-    if let Some(step) = step {
-        undo::end(tx, step, undo_limit)?;
+    if let Some(step) = step
+        && undo::end(tx, step, undo_limit, keep_empty)?
+    {
+        stats.step = step;
     }
     Ok(stats)
 }
@@ -5940,6 +5964,86 @@ mod tests {
     }
 
     #[test]
+    fn a_save_and_its_undo_and_redo_give_the_same_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut project, _, _) = rasters();
+        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
+        let mut ids = Vec::new();
+        for name in ["One", "Two"] {
+            project.world.name = name.into();
+            ids.push(file.save_step(&project, &[], None).unwrap().step);
+        }
+        assert!(0 < ids[0] && ids[0] < ids[1]);
+        assert_eq!(file.undo().unwrap().unwrap().step, ids[1]);
+        assert_eq!(file.undo().unwrap().unwrap().step, ids[0]);
+        assert_eq!(file.redo().unwrap().unwrap().step, ids[0]);
+
+        // The new step takes the place of the redo step, with a new ID.
+        project.world.name = "Three".into();
+        assert!(file.save_step(&project, &[], None).unwrap().step > ids[1]);
+
+        // The log does not hold a step that is over the limit.
+        file.set_undo_limit(0);
+        project.world.name = "Four".into();
+        assert_eq!(file.save_step(&project, &[], None).unwrap().step, 0);
+    }
+
+    #[test]
+    fn an_empty_step_stays_only_with_keep_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut file, states) = three_edits(&dir);
+        let project = file.project().clone();
+        assert!(file.undo().unwrap().is_some());
+        assert!(file.redo().unwrap().is_some());
+        let stats = file.save_step(&project, &[], None).unwrap();
+        assert_eq!((stats.step, steps(&file)), (0, 3));
+
+        let stats = file.save_step_with(&project, &[], None, true).unwrap();
+        assert_eq!(steps(&file), 4);
+        let undone = file.undo().unwrap().unwrap();
+        assert_eq!((undone.step, undone.tiles.len()), (stats.step, 0));
+        assert_eq!(content(&file), states[3]);
+        assert_eq!(file.redo().unwrap().unwrap().step, stats.step);
+        assert_eq!(content(&file), states[3]);
+
+        file.undo().unwrap();
+        file.undo().unwrap();
+        assert_eq!(content(&file), states[2]);
+        let project = file.project().clone();
+        file.save_step_with(&project, &[], None, true).unwrap();
+        assert!(!file.can_redo());
+        assert_eq!(steps(&file), 3);
+    }
+
+    #[test]
+    fn an_open_removes_only_the_empty_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut file, states) = three_edits(&dir);
+        let project = file.project().clone();
+        file.save_step_with(&project, &[], None, true).unwrap();
+        file.undo().unwrap();
+        file.undo().unwrap();
+        // The log holds two undo steps, a redo step, and an empty redo step.
+        assert_eq!(steps(&file), 4);
+        drop(file);
+
+        let (mut file, _) = ProjectFile::open(&path(&dir)).unwrap();
+        assert_eq!(steps(&file), 3);
+        assert!(file.redo().unwrap().is_some());
+        assert_eq!(content(&file), states[3]);
+        assert!(!file.can_redo());
+        for state in states[..3].iter().rev() {
+            assert!(file.undo().unwrap().is_some());
+            assert_eq!(&content(&file), state);
+        }
+        drop(file);
+
+        // An undo step with no record on one side also stays.
+        let (file, _) = ProjectFile::open(&path(&dir)).unwrap();
+        assert_eq!(steps(&file), 3);
+    }
+
+    #[test]
     fn undo_works_after_a_close_and_an_open() {
         let dir = tempfile::tempdir().unwrap();
         let (file, states) = three_edits(&dir);
@@ -6101,6 +6205,7 @@ mod tests {
             &project,
             &changes,
             UNDO_LIMIT,
+            false,
         )
         .unwrap();
 

@@ -19,8 +19,8 @@ use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panel
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_DEPOSITION, BASIN_LAKES, BASIN_RIVER_CUT,
     BRANCHING, CHANNEL_KM, COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS,
-    DEPOSITION, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND,
-    HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
+    DEPOSITION, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW,
+    HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
     INLET_WIDTH_KM, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
     RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED,
     SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM,
@@ -250,9 +250,10 @@ pub const SCULPT_MODES: [(&str, Icon, Mode); 8] = [
     ("Noise", Icon::Noise, Mode::Noise),
 ];
 /// The modes of the Terrain cell, by section: land, erosion, and sea floor.
-pub const TERRAIN_MODES: [(&str, Icon, Mode); 23] = [
+pub const TERRAIN_MODES: [(&str, Icon, Mode); 24] = [
     (panels::MOUNTAINS, Icon::Mountains, Mode::Mountains),
     (panels::RANGE, Icon::Range, Mode::Range),
+    (panels::FOLDS, Icon::Folds, Mode::Folds),
     ("Uplift", Icon::Uplift, Mode::Uplift),
     (panels::BASIN, Icon::Basin, Mode::Basin),
     (panels::ISLAND, Icon::Island, Mode::Island),
@@ -283,9 +284,9 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 23] = [
 /// tooltip shows, the name of the control, the icon, and the modes in
 /// `TERRAIN_MODES`. Each section opens a submenu.
 pub const TERRAIN_SECTIONS: [Section; 3] = [
-    ("Land", "Land modes", Icon::Land, 0..8),
-    ("Erosion", "Erosion modes", Icon::Erosion, 8..15),
-    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 15..23),
+    ("Land", "Land modes", Icon::Land, 0..9),
+    ("Erosion", "Erosion modes", Icon::Erosion, 9..16),
+    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 16..24),
 ];
 /// A section of the flyout of a brush cell.
 pub type Section = (&'static str, &'static str, Icon, std::ops::Range<usize>);
@@ -3550,6 +3551,28 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         row(ui, controls, state, Slider::Spacing);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
+    if mode == Mode::Folds {
+        let brush = &mut state.globe.brush;
+        // A height in meters as a value of the layer.
+        let factor = brush.meters_value(1.0);
+        let span = brush.value_range.1 - brush.value_range.0;
+        let number = Number::new(FOLD_HEIGHT, brush.folds_fold_m, brush.folds_fold_limits())
+            .label(panels::FOLD_HEIGHT)
+            .shown(factor, &unit)
+            .text(|meters| world::value_text(meters * factor, span, &unit))
+            .step(50.0)
+            .default(BrushSettings::default().folds_fold_m);
+        apply(number.slider(ui, controls), &mut brush.folds_fold_m);
+        for slider in [
+            Slider::Intensity,
+            Slider::Length,
+            Slider::Skew,
+            Slider::Erosion,
+        ] {
+            row(ui, controls, state, slider);
+        }
+        seed_stepper(ui, controls, &mut state.doc.project.world.seed);
+    }
     if mode == Mode::Seamounts {
         row(ui, controls, state, Slider::Density);
         raster::note(ui, SEAMOUNT_DENSITY_NOTE);
@@ -3690,7 +3713,10 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     if mode == Mode::Erode {
         row(ui, controls, state, Slider::Deposition);
     }
-    if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Range | Mode::Basin) {
+    if matches!(
+        mode,
+        Mode::Erode | Mode::Uplift | Mode::Range | Mode::Folds | Mode::Basin
+    ) {
         let world = &mut state.doc.project.world;
         let mut degrees = world.wind_deg as f32;
         if widgets::compass_row(ui, controls, "Brush wind", "Wind", &mut degrees) {
@@ -3820,6 +3846,8 @@ pub fn slider_name(slider: Slider) -> &'static str {
         Slider::Length => "Brush length",
         Slider::Bend => "Brush bend",
         Slider::Detail => "Brush detail",
+        Slider::Intensity => "Brush intensity",
+        Slider::Skew => "Brush skew",
     }
 }
 
@@ -3857,6 +3885,8 @@ pub fn slider_label(mode: Mode, slider: Slider) -> &'static str {
         Slider::Length => "Length",
         Slider::Bend => "Bend",
         Slider::Detail => "Detail",
+        Slider::Intensity => "Intensity",
+        Slider::Skew => "Skew",
     }
 }
 
@@ -3942,6 +3972,27 @@ pub(super) fn brush_slider(
                     .log()
                     .default(defaults.island_height_m);
                 set(number, &mut brush.island_height_m);
+            }
+            Slider::Strength if mode == Mode::Folds => {
+                let number = meters(brush.folds_height_m, brush.folds_height_limits())
+                    .step(50.0)
+                    .default(defaults.folds_height_m);
+                set(number, &mut brush.folds_height_m);
+            }
+            Slider::Intensity => {
+                let number =
+                    fraction(brush.folds_intensity, 0.0..=1.0).default(defaults.folds_intensity);
+                set(number, &mut brush.folds_intensity);
+            }
+            Slider::Skew => {
+                let number = fraction(brush.folds_skew, FOLDS_SKEW)
+                    .text(panels::signed_percent)
+                    .default(defaults.folds_skew);
+                set(number, &mut brush.folds_skew);
+            }
+            Slider::Length if mode == Mode::Folds => {
+                let number = fraction(brush.folds_length, 0.0..=1.0).default(defaults.folds_length);
+                set(number, &mut brush.folds_length);
             }
             Slider::Strength if mode == Mode::Mountains => {
                 let number = meters(brush.mountains_height_m, brush.mountains_height_limits())
@@ -4148,6 +4199,11 @@ pub(super) fn brush_slider(
                     deposition.default(defaults.deposition),
                     &mut brush.deposition,
                 );
+            }
+            Slider::Erosion if mode == Mode::Folds => {
+                let number =
+                    fraction(brush.folds_erosion, 0.0..=1.0).default(defaults.folds_erosion);
+                set(number, &mut brush.folds_erosion);
             }
             Slider::Erosion => {
                 let number = fraction(brush.erosion, EROSION).default(defaults.erosion);
@@ -4375,6 +4431,8 @@ pub const HOTSPOT_REEFS: &str = "Brush reefs";
 pub const HOTSPOT_AGE_PROGRESSION: &str = "Brush age progression";
 /// The name of the age stepper of a hotspot track with no age progression.
 pub const HOTSPOT_CHAIN_AGE_NAME: &str = "Brush chain age";
+/// The name of the fold height slider of the folds mode.
+pub const FOLD_HEIGHT: &str = "Brush fold height";
 /// The name of the land slider of the island chain mode.
 pub const ISLANDS_LAND: &str = "Brush land";
 /// The names of the plateau, valleys, and variance sliders of the

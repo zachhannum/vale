@@ -594,7 +594,8 @@ fn a_save_after_one_stroke_writes_only_the_changed_tiles() {
     // A change of the bands writes the record and no tile.
     map.bands.add(77.0).unwrap();
     session.flush(project, &mut maps(&mut map)).unwrap();
-    assert_eq!(session.last_save(), Default::default());
+    let save = session.last_save();
+    assert_eq!((save.tiles_written, save.tiles_deleted), (0, 0));
     drop(session);
     let (_, _, loaded) = reopen(&path);
     assert_eq!(loaded.bands, map.bands);
@@ -783,7 +784,8 @@ fn a_heightmap_opens_again_with_its_face_size() {
     session
         .flush(&mut doc.project, &mut maps(&mut small))
         .unwrap();
-    assert_eq!(session.last_save(), Default::default());
+    let save = session.last_save();
+    assert_eq!((save.tiles_written, save.tiles_deleted), (0, 0));
     assert!(small.has_changes());
     drop(session);
     let (_, doc, again) = reopen(&path);
@@ -2916,6 +2918,136 @@ fn two_strokes(path: &std::path::Path) -> (Session, Document, Heightmap, [Vec<u1
         .unwrap();
     let second = texels(&map);
     (session, doc, map, [first, second])
+}
+
+/// A stroke of the folds brush with no height, which changes only the rock.
+fn fold(map: &mut Heightmap, lat: f64) {
+    let spec = vale_terrain::FoldsSpec {
+        radius: 0.06,
+        intensity: 0.6,
+        length: 0.7,
+        skew: 0.0,
+        height_m: 0.0,
+        fold_m: 0.0,
+        erosion: 0.0,
+        seed: 3,
+        limits: Limits::default(),
+        rain: vale_terrain::Rain::default(),
+        channel: vale_terrain::ChannelShape::default(),
+    };
+    let coarse = vale_terrain::CoarseHeights::new(map);
+    let mut stroke = vale_terrain::FoldsStroke::new(spec, map.snapshot(), coarse);
+    (0..20).for_each(|lon| stroke.push(lonlat_to_dir(f64::from(lon), lat)));
+    stroke.end();
+    while stroke.step().is_some() {}
+    assert!(!stroke.rock().same(map.rock()));
+    map.set_rock(stroke.rock());
+}
+
+#[test]
+fn an_undo_and_a_redo_in_the_file_give_the_rock_of_their_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let (mut session, mut doc, mut map, [first, second]) = two_strokes(&path);
+    let flush = |session: &mut Session, doc: &mut Document, map: &mut Heightmap| {
+        session.flush(&mut doc.project, &mut maps(map)).unwrap();
+    };
+    // One step has the ground and the rock, and one step has only the rock.
+    paint(&mut map, 10.0, -20.0, 0.1);
+    fold(&mut map, 0.0);
+    flush(&mut session, &mut doc, &mut map);
+    let (third, one) = (texels(&map), map.rock().clone());
+    fold(&mut map, 30.0);
+    flush(&mut session, &mut doc, &mut map);
+    let two = map.rock().clone();
+    // With no change, there is no step.
+    let saves = session.saves();
+    flush(&mut session, &mut doc, &mut map);
+    assert_eq!(session.saves(), saves);
+
+    let empty = vale_terrain::RockMap::default();
+    for _ in 0..2 {
+        for (ground, rock) in [(&third, &one), (&second, &empty), (&first, &empty)] {
+            assert!(session.undo(&mut doc, &mut maps(&mut map)).unwrap());
+            assert!(map.rock().same(rock));
+            assert!(texels(&map) == *ground);
+        }
+        for (ground, rock) in [(&second, &empty), (&third, &one), (&third, &two)] {
+            assert!(session.redo(&mut doc, &mut maps(&mut map)).unwrap());
+            assert!(map.rock().same(rock));
+            assert!(texels(&map) == *ground);
+        }
+        assert!(!session.can_redo());
+    }
+
+    // A new step takes the place of the redo steps.
+    session.undo(&mut doc, &mut maps(&mut map)).unwrap();
+    fold(&mut map, -30.0);
+    flush(&mut session, &mut doc, &mut map);
+    assert!(!session.can_redo());
+    session.undo(&mut doc, &mut maps(&mut map)).unwrap();
+    assert!(map.rock().same(&one));
+
+    // The heightmap of the layer from the file gets its rock.
+    let raster = doc.project.rasters()[0].clone();
+    assert!(session.load_map(&raster).unwrap().rock().same(&one));
+    drop(session);
+    let (_, _, map) = reopen(&path);
+    assert!(map.rock().is_empty());
+}
+
+#[test]
+fn the_rock_stays_when_the_layer_leaves_the_memory_and_when_it_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, a, b) = large_world(&dir.path().join("project.gpkg"));
+    state.select(Some(LayerRef::Raster(a)));
+    fold(&mut state.globe.map, 0.0);
+    state.save_waiting().unwrap();
+    let rock = state.globe.map.rock().clone();
+    state.select(Some(LayerRef::Raster(b)));
+    assert!(state.globe.raster_map(a).is_none());
+    assert!(state.globe.map.rock().is_empty());
+    state.select(Some(LayerRef::Raster(a)));
+    assert!(state.globe.map.rock().same(&rock));
+
+    // An undo of the rock while the layer is not in memory.
+    state.select(Some(LayerRef::Raster(b)));
+    state.undo();
+    state.select(Some(LayerRef::Raster(a)));
+    assert!(state.globe.map.rock().is_empty());
+    state.redo();
+    assert!(state.globe.map.rock().same(&rock));
+
+    // A layer that a delete took away comes back with its rock.
+    let layer = state.doc.project.raster_layer(a).unwrap().id;
+    assert!(state.remove_layer(layer));
+    state.save_waiting().unwrap();
+    assert!(!state.globe.holds(a));
+    state.undo();
+    state.select(Some(LayerRef::Raster(a)));
+    assert!(state.globe.map.rock().same(&rock));
+}
+
+#[test]
+fn a_stretch_of_the_range_removes_the_rock_and_a_new_range_that_keeps_the_heights_does_not() {
+    use vale_terrain::RangeMode;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, a, _) = large_world(&dir.path().join("project.gpkg"));
+    state.select(Some(LayerRef::Raster(a)));
+    fold(&mut state.globe.map, 0.0);
+    state.save_waiting().unwrap();
+    let rock = state.globe.map.rock().clone();
+    let range = |max| Elevation::new(-6000.0, max).unwrap();
+    state
+        .set_raster_range(a, range(8000.0), RangeMode::Keep)
+        .unwrap();
+    assert!(state.globe.map.rock().same(&rock));
+    state
+        .set_raster_range(a, range(9000.0), RangeMode::Stretch)
+        .unwrap();
+    assert!(state.globe.map.rock().is_empty());
+    state.undo();
+    assert!(state.globe.map.rock().same(&rock));
 }
 
 #[test]

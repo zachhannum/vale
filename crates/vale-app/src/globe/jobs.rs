@@ -193,6 +193,8 @@ impl Globe {
             };
             if !job.started {
                 self.map.begin_stroke();
+                // The layers do not follow the new ground.
+                self.map.set_rock(vale_terrain::RockMap::default());
                 job.started = true;
             }
             // One frame takes a band of rows, so that the frame stays short.

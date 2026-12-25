@@ -11,7 +11,7 @@ use vale_store::{ImageId, LayerId, LonLat, RasterId, Smoothing, Uuid};
 use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
     ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, LinePlan, MarginPlan, MarginStroke, Mode,
-    PenPlace, PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, ScarpStroke,
+    PenPlace, PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, RockMap, ScarpStroke,
     SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, Window,
 };
 
@@ -26,6 +26,7 @@ pub mod erode;
 pub mod export;
 mod features;
 pub mod fit;
+pub mod folds;
 mod frames;
 mod held;
 mod history;
@@ -81,6 +82,7 @@ pub use draw::{AreaPreview, MaskedPass, Paint, PictureLayer, RasterMask, StackIt
 use erode::Eroder;
 use export::ExportResult;
 use flat::FlatView;
+use folds::Folder;
 use gpu::{Event, LayerKey, LineOp, Link, MapKey, MapKind, Op, SeaOp, Uploads};
 use import::{ImportResult, Job};
 use island::{Painter, ReliefArea};
@@ -1438,6 +1440,16 @@ fn rect_texels(rects: &[Option<TexelRect>; FACES]) -> u64 {
     rects.map(|r| ((r.x1 - r.x0) * (r.y1 - r.y0)) as u64).sum()
 }
 
+/// The state of a folds stroke.
+#[derive(Default)]
+struct Folding {
+    /// The last texels went to the GPU.
+    done: bool,
+    /// The rock after the stroke. The heightmap gets it at the end of the
+    /// stroke.
+    rock: Option<RockMap>,
+}
+
 /// The stroke that the GPU works on.
 struct Active {
     id: u64,
@@ -1457,6 +1469,8 @@ struct Active {
     basin: Option<Basining>,
     /// `Some`: the stroke is an island chain stroke.
     island: Option<Islanding>,
+    /// `Some`: the stroke is a folds stroke.
+    folds: Option<Folding>,
     /// `Some`: the stroke paints a held area of the Mountains mode.
     mountains: Option<Mountaining>,
     /// `Some`: the stroke is a seamounts, abyssal hills, margin, plateau, or
@@ -1765,6 +1779,8 @@ pub struct Globe {
     islander: Islander,
     /// The worker of the Mountains brush and of the Island brush.
     mountaineer: Painter,
+    /// The worker of the folds brush.
+    folder: Folder,
     /// The elevation range of `map` that the brush and the rivers follow.
     range: Elevation,
     /// The newest channel map that went to the GPU.
@@ -1843,6 +1859,7 @@ impl Globe {
             basiner: Basiner::new(false),
             islander: Islander::new(false),
             mountaineer: Painter::new(false),
+            folder: Folder::new(false),
             range: Elevation::default(),
             channels: None,
             chosen: None,

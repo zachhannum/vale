@@ -1544,7 +1544,10 @@ impl AppState {
             }
         };
         match loaded {
-            Ok(Some(map)) => {
+            Ok(Some(mut map)) => {
+                if let Some(session) = &self.session {
+                    session.give_rock(id, &mut map);
+                }
                 self.globe.give_full(id, map);
                 self.status.clear();
                 self.memory_note = None;

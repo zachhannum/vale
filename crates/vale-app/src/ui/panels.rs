@@ -24,7 +24,7 @@ use crate::globe::brush::{
     ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_DEPOSITION, BASIN_LAKES,
     BASIN_RIVER_CUT, BRANCHING, CHANNEL_HELP, CHANNEL_KM, COMPRESS_CURVE_LIMITS,
     COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, DEPOSITION, EROSION, FLATTEN_RATE,
-    FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
+    FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
     HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN,
     OPACITY as BRUSH_OPACITY, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
     RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED,
@@ -42,6 +42,10 @@ use crate::world::{self, three_significant};
 pub const OCEAN_RIDGE: &str = "Ocean ridge";
 /// The name of the range mode of the brush.
 pub const RANGE: &str = "Range";
+/// The name of the folds mode of the brush.
+pub const FOLDS: &str = "Folds";
+/// The label of the fold height of the folds mode.
+pub const FOLD_HEIGHT: &str = "Fold height";
 /// The name of the basin mode of the brush.
 pub const BASIN: &str = "Basin";
 /// The name of the seamounts mode of the brush.
@@ -1614,6 +1618,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, blocks: &super::block::Blo
             (Mode::Noise, "Noise"),
             (Mode::Mountains, MOUNTAINS),
             (Mode::Range, RANGE),
+            (Mode::Folds, FOLDS),
             (Mode::Uplift, "Uplift"),
             (Mode::Basin, BASIN),
             (Mode::Island, ISLAND),
@@ -1751,7 +1756,7 @@ fn coastline_rows(ui: &mut egui::Ui, brush: &mut crate::globe::brush::BrushSetti
 /// of the ground.
 pub(super) fn strength_name(mode: Mode) -> &'static str {
     match mode {
-        Mode::Uplift => "Uplift",
+        Mode::Uplift | Mode::Folds => "Uplift",
         Mode::Range
         | Mode::Basin
         | Mode::Seamounts
@@ -1806,6 +1811,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         globe.brush.mode,
         Mode::OceanRidge
             | Mode::Range
+            | Mode::Folds
             | Mode::Basin
             | Mode::Hotspot
             | Mode::IslandChain
@@ -1818,7 +1824,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     }
     if !matches!(
         globe.brush.mode,
-        Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress
+        Mode::Folds | Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress
     ) {
         number::slider("Flow", &mut globe.brush.flow, FLOW).show(ui);
     }
@@ -1954,6 +1960,34 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .suffix(" m")
             .show(ui);
         number::slider("Land", &mut brush.islands_land, 0.0..=1.0)
+            .percent()
+            .show(ui);
+        seed(ui, state);
+    } else if globe.brush.mode == Mode::Folds {
+        let brush = &mut globe.brush;
+        let limits = (brush.folds_height_limits(), brush.folds_fold_limits());
+        for (label, value, limits) in [
+            ("Uplift", &mut brush.folds_height_m, limits.0),
+            (FOLD_HEIGHT, &mut brush.folds_fold_m, limits.1),
+        ] {
+            number::slider(label, value, limits)
+                .step(50.0)
+                .decimals(0)
+                .suffix(" m")
+                .show(ui);
+        }
+        for (label, value) in [
+            ("Intensity", &mut brush.folds_intensity),
+            ("Length", &mut brush.folds_length),
+        ] {
+            number::slider(label, value, 0.0..=1.0).percent().show(ui);
+        }
+        number::slider("Skew", &mut brush.folds_skew, FOLDS_SKEW)
+            .factor(100.0)
+            .step(1.0)
+            .format(|percent| signed_percent(percent / 100.0))
+            .show(ui);
+        number::slider("Erosion", &mut brush.folds_erosion, 0.0..=1.0)
             .percent()
             .show(ui);
         seed(ui, state);
@@ -2310,7 +2344,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     }
     if matches!(
         globe.brush.mode,
-        Mode::Erode | Mode::Uplift | Mode::Range | Mode::Basin
+        Mode::Erode | Mode::Uplift | Mode::Range | Mode::Folds | Mode::Basin
     ) {
         // The wind and the rain shadow are properties of the world, so each
         // brush gets the same rain.

@@ -72,6 +72,7 @@ The log is three tables. A step is one edit. A step holds an image (one compress
 - An undo does not put back the next ID of a layer, a raster, or a collection, so an ID is not used again.
 - A step also holds the selection (features with the key feature, and the atlas frame or item) from before and after the edit, and undo and redo restore it. A change of the selection alone makes no step. Vertex selections are not in a step.
 - The log has a limit of 256 MB of images, and the oldest steps go first.
+- The rock of a Folds stroke is not in the file. The app holds it in memory by the ID of the step. A stroke that changes only the rock makes an empty step, and the next open of the file removes the empty steps.
 
 One stroke, one import, one drag of a control, and one rename are each one undo step.
 

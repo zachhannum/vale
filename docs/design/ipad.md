@@ -47,7 +47,7 @@ The tool column:
 
 The brush modes are in two cells. The Sculpt cell holds the modes that shape the ground directly: Raise, Lower, Smooth, Flatten, Paint, Warp, Push, and Noise. The Terrain cell holds the modes that need heights in meters, in three sections:
 
-- Land: Mountains, Range, Uplift, Basin, Island, Compress, Island chain, and Coastline.
+- Land: Mountains, Range, Folds, Uplift, Basin, Island, Compress, Island chain, and Coastline.
 - Erosion: Erode, Carve, Ridge, Deposit, Weather, Shape, and Terrace.
 - Sea floor: Margin, Ocean ridge, Abyssal hills, Trench, Plateau, Scarp, Seamounts, and Hotspot track.
 

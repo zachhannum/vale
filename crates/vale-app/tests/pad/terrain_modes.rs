@@ -70,7 +70,7 @@ fn the_values_of_a_raster_layer_have_the_unit_and_the_range_of_the_layer() {
 }
 
 #[test]
-fn scarp_is_a_sea_floor_mode_and_each_section_has_at_most_8_modes() {
+fn scarp_is_a_sea_floor_mode_and_each_section_has_at_most_9_modes() {
     let sections = ModeGroup::Terrain.sections();
     let modes = ModeGroup::Terrain.modes();
     let section = |mode: Mode| {
@@ -79,7 +79,7 @@ fn scarp_is_a_sea_floor_mode_and_each_section_has_at_most_8_modes() {
     };
     assert_eq!(section(Mode::Scarp), "Sea floor");
     for (name, _, _, range) in sections {
-        assert!(range.len() <= 8, "{name}: {}", range.len());
+        assert!(range.len() <= 9, "{name}: {}", range.len());
     }
 }
 
@@ -1479,6 +1479,74 @@ fn the_tool_strip_has_the_range_mode() {
         assert_eq!(s.pad.brush_faces[1], Some(("Range", Icon::Range)));
         assert_eq!(toggled(&h, TERRAIN), Some(true));
         check_controls(&h, &format!("{size:?} with the Range mode"));
+    }
+}
+
+#[test]
+fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
+    for board in [(1133.0, 744.0), BOARDS[0]] {
+        let mut h = pad(board);
+        open_group(&mut h, ModeGroup::Terrain);
+        show_section(&mut h, "Folds");
+        // Each of the 9 modes of the section fits on the screen.
+        let screen = h.state().pad.rects.unwrap().screen;
+        assert!(screen.contains_rect(menu_of(&h)), "{:?}", menu_of(&h));
+        for (name, ..) in &ModeGroup::Terrain.modes()[..9] {
+            let row = control(&h, name).unwrap();
+            assert!(menu_of(&h).contains_rect(row), "{name}: {row:?}");
+        }
+        screenshot::save(&mut h, &format!("pad-folds-modes-{}", board.1));
+        tap(&mut h, "Folds");
+        assert_eq!(h.state().globe.brush.mode, Mode::Folds);
+        // The strip has Size and Intensity.
+        assert!(control(&h, "Strip size").is_some());
+        assert!(control(&h, "Strip intensity").is_some());
+        tap(&mut h, "Brush settings");
+        screenshot::save(&mut h, &format!("pad-folds-{}", board.1));
+        for row in [
+            "Brush size",
+            "Brush strength",
+            "Brush fold height",
+            "Brush intensity",
+            "Brush length",
+            "Brush skew",
+            "Brush erosion",
+        ] {
+            assert!(row_of(&h, row).is_some(), "{row}");
+        }
+        for row in ["Brush hardness", "Brush flow"] {
+            assert!(row_of(&h, row).is_none(), "{row}");
+        }
+        check_controls(&h, "the Folds mode");
+        let label = vale_app::ui::pad::slider_label(Mode::Folds, vale_app::strip::Slider::Strength);
+        assert_eq!(label, "Uplift");
+        for (row, text, value) in [
+            ("Brush strength", "0", 0.0),
+            ("Brush fold height", "0", 0.0),
+            ("Brush fold height", "9000", 2000.0),
+            ("Brush erosion", "80", 0.8),
+            ("Brush strength", "9000", 3000.0),
+            ("Brush intensity", "25", 0.25),
+            ("Brush length", "40", 0.4),
+            ("Brush skew", "-50", -0.5),
+            ("Brush skew", "300", 1.0),
+        ] {
+            type_value(&mut h, row, text);
+            let brush = h.state().globe.brush;
+            let got = match row {
+                "Brush strength" => brush.folds_height_m,
+                "Brush fold height" => brush.folds_fold_m,
+                "Brush erosion" => brush.folds_erosion,
+                "Brush intensity" => brush.folds_intensity,
+                "Brush length" => brush.folds_length,
+                _ => brush.folds_skew,
+            };
+            assert!((got - value).abs() < 1e-6, "{row} {text}: {got}");
+        }
+        for row in ["Brush seed value", "Brush wind", "Brush rain shadow"] {
+            scroll_brush_to(&mut h, row);
+            assert!(control(&h, row).is_some(), "{row}");
+        }
     }
 }
 

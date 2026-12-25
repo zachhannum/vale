@@ -8,6 +8,7 @@ use vale_terrain::{Mode, WindowHeights, hotspot_windows, margin_window, trench_w
 
 use super::draw::union;
 use super::erode::{Ground, Lift, near_side, range_window};
+use super::folds::Folded;
 use super::island::Relief;
 use super::islands::ChainErosion;
 use super::mountains::Step as MountainStep;
@@ -512,6 +513,38 @@ impl Globe {
             self.link.push(tag, Op::Upload { face, rect, data });
         }
         basin.done = true;
+    }
+
+    /// Sends the texels of the steps of a folds stroke to the GPU when they
+    /// arrive. The rock of the last result waits for the end of the stroke.
+    pub(super) fn folds(&mut self) {
+        let tag = self.tag();
+        let Some(active) = &mut self.stroke else {
+            return;
+        };
+        let Some(folds) = active.folds.as_mut().filter(|f| !f.done) else {
+            return;
+        };
+        while let Some(folded) = self.folder.poll() {
+            let texels = match folded {
+                Folded::Texels(texels) => texels,
+                Folded::Last(rock) => {
+                    (folds.rock, folds.done) = (Some(rock), true);
+                    return;
+                }
+            };
+            let count = texels.iter().map(|(_, _, data)| data.len() as u64).sum();
+            self.stats.stamps(active.id, 1, count);
+            for (face, rect, data) in texels {
+                active.touched[face] = Some(union(active.touched[face], rect));
+                let face = face as u32;
+                self.link.push(tag, Op::Upload { face, rect, data });
+            }
+        }
+        if !self.folder.pending() {
+            // A reset of the heightmap canceled the stroke.
+            folds.done = true;
+        }
     }
 
     /// While the pen of an island chain stroke draws, sends the line so far to
