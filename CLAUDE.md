@@ -73,14 +73,14 @@ cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/wor
 
 - GitHub issues track the work.
 - The issue "Vale roadmap" has the topics as its sub-issues, and each topic has its issues as sub-issues, in the order of the work. Topics have the label `topic`, and they do not close. Do not make epics.
-- Put each new issue under one topic, at its place in the order. If the first beta needs the issue, add the milestone "First beta".
+- Put each new issue under one topic, at its place in the order. If the beta needs the issue, add the milestone "Beta".
 - The GitHub project "Vale roadmap" shows the issues on a board. Add each new issue to it, and set its Topic and its Status. Each status has one meaning:
   - Now: someone works on the issue. Set it when you start.
   - Next: the short list that comes directly after Now, with 12 issues at most. Only the user adds an issue to it.
   - Backlog: the issue is planned, but it is not on the short list yet.
   - Later: the issue is not planned soon.
   - Done: the issue is closed. This status closes the issue, so do not set it by hand.
-- An issue that the first beta needs is in Now, Next, or Backlog, and not in Later.
+- An issue that the beta needs is in Now, Next, or Backlog, and not in Later.
 - Each issue has a list that starts with "This task is done when". That list is the definition of done.
 
 ## Implementing changes
