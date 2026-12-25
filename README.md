@@ -67,7 +67,7 @@ The first time, the app opens on a start screen. Click "New world…" to make a 
 
 ## Roadmap
 
-The pinned issue "Vale roadmap" shows the work by topic. The current builds are the alpha, and the milestone "First beta" marks the work that the first beta needs.
+The pinned issue "Vale roadmap" shows the work by topic.
 
 ## Community
 

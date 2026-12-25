@@ -199,5 +199,6 @@ Do not do these things:
 - Do not repeat what the code or another document already says.
 - Do not document deletions.
 - Do not document changes over time. The history is in git.
+- Do not track plans, releases, or the state of the work in `docs/`. The documents describe the current design, and the roadmap on GitHub tracks the work.
 - Do not include links to code, PRs, issues, or error pages.
 - Do not explain why you did not use an alternative.

@@ -184,7 +184,7 @@ The service has a position snap, which gives the point, the feature, and the sto
 
 ## Editing scope
 
-Version 1 draws the shape of the world and leaves color artwork to tools such as Photoshop. Its editing tools:
+Vale draws the shape of the world and leaves color artwork to tools such as Photoshop. Its editing tools:
 
 - Heightmap painting on the globe.
 - The toolbox and its seven operations.
@@ -194,4 +194,4 @@ Version 1 draws the shape of the world and leaves color artwork to tools such as
 - Line and polygon editing: Vertex, Reshape, Add and Subtract strokes, Split, the Polygon brush, Subtract, and Merge, with snapping and smoothing.
 - Label editing on the map: pin, move, select a candidate, exclude.
 
-A full vector drawing tool set comes after version 1.
+Vale has no full vector drawing tool set.
