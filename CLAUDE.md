@@ -81,6 +81,7 @@ cargo run --release -p vale-labeler-demo -- --preset world --out target/demo/wor
   - Later: the issue is not planned soon.
   - Done: the issue is closed. This status closes the issue, so do not set it by hand.
 - An issue that the beta needs is in Now, Next, or Backlog, and not in Later.
+- If the work of an issue is only for some devices, add the label of the device: `windows`, `macos`, `linux`, `desktop` (all three), `ios` (iPad and iPhone), `android`, or `mobile` (iOS and Android). An issue for all devices has none of them.
 - Each issue has a list that starts with "This task is done when". That list is the definition of done.
 
 ## Implementing changes
