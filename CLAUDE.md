@@ -94,22 +94,17 @@ This command makes an issue under the topic "Rock layers". Leave out the flags t
 gh issue create --title "<title>" --body-file <file> --parent 338 --milestone Beta --label bug --label android
 ```
 
-These commands add the issue to the project, and set its Topic and its Status. The token of `gh` needs the scope `project`.
+This command adds the issue to the project, and sets its Status and its Topic. Without a topic, it changes only the Status. The token of `gh` needs the scope `project`.
 
 ```sh
-issue=<number> topic="Rock layers" status=Backlog
-project=(1 --owner vale-atlas)
-item=$(gh project item-add "${project[@]}" --url "https://github.com/zachhannum/vale/issues/$issue" --format json --jq .id)
-id=$(gh project view "${project[@]}" --format json --jq .id)
-for value in "Topic=$topic" "Status=$status"; do
-  read -r field option < <(gh project field-list "${project[@]}" --format json |
-    jq -r --arg f "${value%%=*}" --arg o "${value#*=}" '.fields[] | select(.name == $f) | "\(.id) \(.options[] | select(.name == $o) | .id)"')
-  gh project item-edit --project-id "$id" --id "$item" --field-id "$field" --single-select-option-id "$option"
-done
+scripts/roadmap.sh <issue> Backlog "Rock layers"
 ```
 
 ## Implementing changes
 
+- Before you start the work on an issue, set its Status to Now: `scripts/roadmap.sh <issue> Now`. A plan or a question about an issue does not change its Status.
+- While the PR is open, the Status stays Now. The merge closes the issue, and the project then sets Done.
+- If you stop the work and no PR is open, set the Status that the issue had before.
 - Commit as you go, in small chunks that you can test. Do not make one large commit at the end of a feature.
 - Keep the work inside the "done when" list of the issue. A small fix that you see on the way can go in the same PR.
 - Write one test for each item of the "done when" list that a test can prove.
