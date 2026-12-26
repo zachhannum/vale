@@ -18,6 +18,39 @@ Only the active layer in the globe workspace holds all its tiles at full size. O
 
 A world opens in the editor before its raster layers have their tiles. A thread reads the tiles from the file, and each layer fills in on the globe while the thread reads it. The faces in the middle of the last view come first. A card at the bottom of the canvas shows "Loading layers…" with the part that is loaded. Until a layer is loaded, the brush, the elevation range, Polygonize, and the values of the layer wait. Its rivers start when its last tile is in. Undo and redo wait for each layer. A save writes no tile of a layer that loads.
 
+### Rock
+
+A height layer can have rock layers under its ground, and Erode cuts soft rock faster than hard rock. A place with no rock layers has plain rock. A height layer with only plain rock erodes the same as a layer with no rock.
+
+A rock column is a list of layers from the top down. Each layer has a thickness in meters and a hardness from 0 (soft) to 1 (hard). The last layer has no bottom, and the list does not repeat below it. A height layer has a list of columns, and the Raster record holds the list.
+
+The ground is divided into square rock cells. Each cell holds 5 bytes:
+
+- The number of its column, or 0 for plain rock.
+- The elevation of the top of the column in whole meters. It can be above the ground or below sea level.
+- The part of the column in the rock. The rest is plain rock, so the layers fade to plain rock at their edge.
+- The part of a crack, which makes the rock softer.
+
+A cell has one column. Where two sets of layers meet, each set fades to plain rock.
+
+The Raster record holds the size of a rock cell: 1, 2, or 4 pixels. You choose the size when you add the layer, and 2 is the default. The control shows only while the feature `rock-layers` is on. The rock is in blocks of 64 pixels on a side, and a block with only plain rock takes no memory. The table gives the memory of a face of 8,192 pixels with layers in all its cells.
+
+| Rock cell | One block | The whole world |
+| --- | --- | --- |
+| 1 pixel | 20 KB | 2.0 GB |
+| 2 pixels | 5 KB | 503 MB |
+| 4 pixels | 1.3 KB | 126 MB |
+
+The format has these limits:
+
+- A height layer has at most 255 columns.
+- A column has at most 64 layers, and the layers above the last one have a total thickness of at most 60,000 m.
+- The top of a column is from -32,768 m to 32,767 m.
+
+If the heights and the rock of a layer do not fit in the memory of the device, the brush does not paint the layer, and the file keeps its data. A smaller copy of a layer has no rock.
+
+An import into a layer replaces its rock with plain rock, in the same undo step.
+
 ### New raster layer
 
 The form has the presets "Height", "Precipitation", "Temperature", "Pressure", and "Custom", and it opens on "Height". A preset fills the name, the unit, the value range, and the face size. Only a height layer changes what the app does. A height layer has the unit `m`: the preset "Height", or another preset with the unit `m`. A new layer that is not a height layer starts at the lowest value of its range. If the form rejects a value, an error is below the field. After you add the layer, the app selects it, and the brush is the tool.
@@ -49,9 +82,9 @@ The preset "Height" has the fields Lowest and Highest. A new height layer starts
 The row "Elevation range" opens a page with Lowest, Highest, and two modes:
 
 - Keep elevations, the default. Each pixel keeps its elevation, or gets the nearest end of the new range. The stops outside the new range go.
-- Stretch terrain. The depths and the heights scale to the new ends, and the coast stays at 0 m. In both modes, a place on a range with sea and land stays on its side of the coast. If one of the two ranges has no sea or no land, the levels keep their place between the ends. The stops move with the terrain, so each place keeps its color.
+- Stretch terrain. The depths and the heights scale to the new ends, and the coast stays at 0 m. In both modes, a place on a range with sea and land stays on its side of the coast. If one of the two ranges has no sea or no land, the levels keep their place between the ends. The stops move with the terrain, so each place keeps its color. The top of the rock layers moves with the ground above it. With "Keep elevations", the rock stays.
 
-"Apply range" applies the change in one undo step, with the tiles and the stops. If the tiles are larger than the undo limit, the change has no undo step, and the page warns first. After a change, the rivers start again, and a running erosion or basin job stops.
+"Apply range" applies the change in one undo step, with the tiles and the stops. If the tiles or the rock tiles that change are larger than the undo limit, the change has no undo step, and the page warns first. After a change, the rivers start again, and a running erosion or basin job stops.
 
 ## Stepped preview
 

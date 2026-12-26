@@ -64,6 +64,8 @@ Erode uses stream power. A worker repeats a step while you hold the brush, so th
 - Deposition sets the part of the excess sediment that a cell keeps, as for Basin. At 0 percent, the default, Erode only lowers the ground.
 - Wind and Rain shadow are settings of the world. See Rain below.
 
+If the layer has rock layers, each step reads the hardness of the rock at the elevation of the ground. Soft rock erodes faster and hard rock erodes slower than plain rock. `heightmap.md` describes the rock.
+
 The flow continues below the coast, so a river mouth becomes an inlet and a slope of the sea floor gets canyons.
 
 Each Erode step routes the water one time, as Routing below gives. The implicit stream-power step uses the receiver of each cell, with a slope exponent of 1. With Deposition above 0, the step has 8 smaller steps. Each one erodes and then deposits sediment over the transport capacity, as Basin does. A slope cell keeps half of its deposit and gives half to its receiver, and no deposit goes above the higher neighbor of its cell. Thus the deposit makes no knobs one cell wide. Sediment that leaves the brush is lost.

@@ -6,8 +6,9 @@ A project is one GeoPackage file. Features live in standard GeoPackage tables, a
 | --- | --- |
 | World | Radius, name, display units, seed, wind, rain shadow |
 | Source | Name of the imported file, extents, and the pixels of an imported image |
-| Raster | Face size, unit, value range, base level, smoothing with its sizes and blend depth, river switch, band line switch, and a copy of the colors and the band names of the style of its layer |
+| Raster | Face size, unit, value range, base level, smoothing with its sizes and blend depth, river switch, band line switch, a copy of the colors and the band names of the style of its layer, the size of a rock cell, and the rock columns as JSON |
 | Raster tile | Raster, level, face, column, row, and the pixels of one tile |
+| Rock tile | Raster, face, column, row, and the rock cells of one tile |
 | Image | Width and height in pixels, number of levels, and a copy of the opacity and the blend mode of the style of its layer |
 | Image tile | Image, level, column, row, and the RGBA pixels of one tile as a PNG |
 | Thumbnail | A small picture of the globe, for the list of projects |
@@ -59,13 +60,15 @@ The pixels of a tile are one lossless blob, and the first byte gives the codec. 
 
 A save writes the changed tiles with the Raster record in one transaction. A new face size removes the old tiles.
 
+A rock tile holds the rock cells of the ground of one raster tile, and it has the same face, column, and row. It holds 256, 128, or 64 cells on a side, for a rock cell of 1, 2, or 4 pixels. A place with no rock tile has plain rock. The tile is one compressed blob with a codec in the first byte, and the codec stores each value of the cells apart. A tile can have rock with no pixels, or pixels with no rock.
+
 The tiles of an image never change after the import, and they are not in the undo log. The store removes the tiles of each image that no record and no undo step holds.
 
 ## Undo log
 
 Each edit is one SQLite transaction with an entry in an undo log table. Undo and redo work across sessions, and a crash cannot leave a half-written project.
 
-The log is three tables. A step is one edit. A step holds an image (one compressed blob) of each record and each raster tile that the edit changed, from before the edit. A record is the world, one raster, one vector layer with its features, the atlas, or the collections. The image is empty if the record or the tile was not there.
+The log is four tables: the steps, and the images of the records, of the raster tiles, and of the rock tiles. A step is one edit. A step holds an image (one compressed blob) of each record, each raster tile, and each rock tile that the edit changed, from before the edit. A record is the world, one raster, one vector layer with its features, the atlas, or the collections. The image is empty if the record or the tile was not there.
 
 - An undo swaps each image of the step with the record or the tile in the file, in one transaction. The step then holds the images from after the edit, and a redo swaps them back.
 - A new edit removes the redo steps.
@@ -79,7 +82,7 @@ One stroke, one import, one drag of a control, and one rename are each one undo 
 
 The app edits a project in a plain folder in place. For a project in an iCloud Drive folder, the app copies the file into its private storage and edits that working copy. Each edit is in the file or the working copy a short time after it ends.
 
-The open project is in memory. A save that changes the world, a raster record, or a layer writes all the vector layers again, and it writes only the raster tiles that changed. In memory, a feature ID is the index of the feature in its layer, and the UUID is its lasting identity.
+The open project is in memory. A save that changes the world, a raster record, or a layer writes all the vector layers again, and it writes only the raster tiles and the rock tiles that changed. In memory, a feature ID is the index of the feature in its layer, and the UUID is its lasting identity.
 
 The app writes the working copy back as one whole file, in one atomic step, with no action from you: on close, when the app goes to the background, and a short time after a change. The Save command writes it back at once. On Apple platforms, the write uses file coordination, so iCloud Drive sees only complete files. If the app stops before it writes back, the app writes the working copy back at the next start.
 

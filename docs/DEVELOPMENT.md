@@ -173,7 +173,7 @@ The log holds no name of the user. The home folder shows as `~`, and the name of
 
 On Windows, the window uses DX12, or GL if no DX12 adapter is found. The Windows build links DXC, the shader compiler of DX12, into the exe. To use another backend, change "Graphics backend" on the Settings page, or set `WGPU_BACKEND`, for example to `vulkan`. `WGPU_BACKEND` has priority over the setting.
 
-To turn on such a feature in a build on a device, turn on "Debug", open the Settings page, and use the switch below "Experiments". The switch hides and shows only the controls. A project keeps its data while the feature is off.
+A feature that is not complete is off until you turn it on. On the desktop, use the flag `--feature`. On a device, turn on "Debug", open the Settings page, and use the switch below "Experiments". The switch hides and shows only the controls. A project keeps its data while the feature is off.
 
 The settings are in `settings.txt`. On the desktop, the file is in the folder of the log. On the iPad and the iPhone, it is in the Application Support folder, and on Android, it is in the private folder of the app. To go back to the default settings, delete the file. While the app starts with a backend that the user chose, the file `gpu-start.txt` is in the same folder.
 
