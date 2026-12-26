@@ -32,8 +32,8 @@ use crate::undo::{self, StepSelection, UNDO_LIMIT};
 use crate::{
     BlendMode, Collection, CollectionId, Feature, Field, FieldType, Geometry, GeometryKind,
     Hillshade, Image, ImageId, Layer, LayerId, LayerKind, LonLat, Project, Raster, RasterDisplay,
-    RasterId, Rgb, Rgba, RockColumn, RockLayer, Smoothing, SnapTypes, Stop, StopLine, SymbolRecord,
-    Units, Uuid, Value, World, clamp_blend_depth, clamp_feature_size, clamp_opacity, valid_rock,
+    RasterId, RasterRock, Rgb, Rgba, Smoothing, SnapTypes, Stop, StopLine, SymbolRecord, Units,
+    Uuid, Value, World, clamp_blend_depth, clamp_feature_size, clamp_opacity,
 };
 
 /// The format of the `vale_` tables that this code writes.
@@ -47,11 +47,11 @@ type Step = fn(&Transaction) -> rusqlite::Result<()>;
 /// an old one.
 const MIGRATIONS: &[Step] = &[add_rock];
 
-/// Format 2: each raster has rock columns and rock tiles.
+/// Format 2: a raster can have rock layers and rock tiles.
 fn add_rock(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch(
-        "ALTER TABLE vale_raster ADD COLUMN rock_cell INTEGER NOT NULL DEFAULT 2;
-         ALTER TABLE vale_raster ADD COLUMN rock_columns TEXT NOT NULL DEFAULT '[]';
+        "ALTER TABLE vale_raster ADD COLUMN rock_cell INTEGER;
+         ALTER TABLE vale_raster ADD COLUMN rock_lists TEXT;
          CREATE TABLE vale_rock_tile (
            raster_id INTEGER NOT NULL,
            face INTEGER NOT NULL CHECK (face BETWEEN 0 AND 5),
@@ -201,9 +201,9 @@ pub struct RockChanges<'a> {
     /// The file must hold no rock tile of the raster other than `keys`.
     pub all: bool,
     pub keys: Vec<TileKey>,
-    /// The planes of a rock tile: the column numbers, the low bytes and the
-    /// high bytes of the tops, the parts, and the cracks, with one byte for
-    /// each cell. `None`: the tile has only plain rock, and the save removes
+    /// The planes of a rock tile: the numbers of the lists, the low bytes and
+    /// the high bytes of the meters that are gone, and the cracks, with one
+    /// byte for each cell. `None`: the tile is untouched, and the save removes
     /// it from the file. The save calls this on several threads, and it holds
     /// the planes of one tile for each thread at most.
     pub read: &'a (dyn Fn(TileKey) -> Option<Vec<u8>> + Sync),
@@ -226,8 +226,8 @@ pub struct Restored {
     /// tile.
     pub pixels: Vec<Option<Vec<u16>>>,
     /// The blob of each rock tile that changed, for `rock_tile::decode` with
-    /// the cell size that the raster has after the step. `None`: the place
-    /// has plain rock.
+    /// the rock that the raster has after the step. `None`: the tile is
+    /// untouched.
     pub rock: Vec<(RasterId, TileKey, Option<Vec<u8>>)>,
     /// The selection from before the step after an undo, and from after it
     /// after a redo.
@@ -429,7 +429,7 @@ pub(crate) const DELETE_ROCK_TILE: &str = "DELETE FROM vale_rock_tile
      WHERE raster_id = ?1 AND face = ?2 AND tile_column = ?3 AND tile_row = ?4";
 
 /// Reads the rock tiles of one row of tiles of one face of a raster, in the
-/// order of the columns.
+/// order of the columns. A raster with the rock layers off has no rock tiles.
 fn read_rock_row(
     conn: &Connection,
     raster: &Raster,
@@ -438,9 +438,9 @@ fn read_rock_row(
     tile: &mut dyn FnMut(TileKey, Vec<u8>),
 ) -> Result<(), StoreError> {
     let per_side = (raster.face_size as usize).div_ceil(TILE_SIZE);
-    if face >= 6 || row >= per_side {
+    let Some(rock) = raster.rock.as_ref().filter(|_| face < 6 && row < per_side) else {
         return Ok(());
-    }
+    };
     let blobs: Vec<(i64, Vec<u8>)> = conn
         .prepare(
             "SELECT tile_column, data FROM vale_rock_tile
@@ -450,9 +450,7 @@ fn read_rock_row(
             Ok((r.get(0)?, r.get(1)?))
         })?
         .collect::<Result<_, _>>()?;
-    let cells = tile::parallel_map(&blobs, |(_, blob)| {
-        rock_tile::decode(blob, raster.rock_cell)
-    });
+    let cells = tile::parallel_map(&blobs, |(_, blob)| rock_tile::decode(blob, rock));
     for ((column, _), cells) in blobs.iter().zip(cells) {
         if !(0..per_side as i64).contains(column) {
             return Err(corrupt(format!("rock tile column {column}")));
@@ -851,9 +849,9 @@ impl ProjectFile {
     /// Writes the project and the changed raster tiles as one edit: one
     /// transaction with one undo step. Each other tile stays as it is. A
     /// raster that is not in the project loses its tiles, and so does a
-    /// raster with a new face size. A raster with a new size of a rock cell
-    /// loses its rock tiles. An edit that changes nothing makes no
-    /// step. Any other edit removes the redo steps.
+    /// raster with a new face size. A raster with a new size of a rock cell,
+    /// or with the rock layers off, loses its rock tiles. An edit that changes
+    /// nothing makes no step. Any other edit removes the redo steps.
     pub fn save_tiles(
         &mut self,
         project: &Project,
@@ -1369,8 +1367,8 @@ fn create_schema(tx: &Transaction) -> rusqlite::Result<()> {
            hillshade_color TEXT NOT NULL,
            rivers INTEGER NOT NULL,
            lines INTEGER NOT NULL,
-           rock_cell INTEGER NOT NULL DEFAULT 2,
-           rock_columns TEXT NOT NULL DEFAULT '[]');
+           rock_cell INTEGER,
+           rock_lists TEXT);
          CREATE TABLE vale_raster_tile (
            raster_id INTEGER NOT NULL,
            level INTEGER NOT NULL,
@@ -2307,47 +2305,16 @@ fn parse_bands(stops: &str, colors: &str) -> (Vec<Stop>, Vec<Rgb>) {
     }
 }
 
-/// The rock columns as a JSON list. A column is a list of layers, and a layer
-/// is `[thickness, hardness]`. The thickness of the last layer is null.
-fn columns_text(columns: &[RockColumn]) -> String {
-    let column = |layers: &RockColumn| -> Vec<(Option<f64>, f64)> {
-        let layer = |(i, l): (usize, &RockLayer)| {
-            let last = i + 1 == layers.len();
-            ((!last).then_some(l.thickness), l.hardness)
-        };
-        layers.iter().enumerate().map(layer).collect()
-    };
-    let columns: Vec<_> = columns.iter().map(column).collect();
-    serde_json::json!(columns).to_string()
-}
-
-/// The rock columns of [`columns_text`]. `None`: the text is not valid.
-fn parse_columns(text: &str) -> Option<Vec<RockColumn>> {
-    let columns: Vec<Vec<(Option<f64>, f64)>> = serde_json::from_str(text).ok()?;
-    let column = |layers: Vec<(Option<f64>, f64)>| {
-        let n = layers.len();
-        let layer = |(i, (thickness, hardness)): (usize, (Option<f64>, f64))| {
-            let last = i + 1 == n;
-            (thickness.is_none() == last).then_some(RockLayer {
-                thickness: thickness.unwrap_or(0.0),
-                hardness,
-            })
-        };
-        layers.into_iter().enumerate().map(layer).collect()
-    };
-    columns.into_iter().map(column).collect()
-}
-
 /// Removes the tiles of each raster that is no longer in the project or has
 /// a new face size. The rock tiles go too, and also for a new size of a rock
-/// cell. A step keeps their images.
+/// cell or with the rock layers off. A step keeps their images.
 fn remove_old_tiles(
     tx: &Transaction,
     project: &Project,
     step: Option<i64>,
     stats: &mut SaveStats,
 ) -> Result<(), StoreError> {
-    let stored: Vec<(u32, u32, u32)> = tx
+    let stored: Vec<(u32, u32, Option<u32>)> = tx
         .prepare("SELECT id, face_size, rock_cell FROM vale_raster")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_, _>>()?;
@@ -2360,7 +2327,9 @@ fn remove_old_tiles(
             stats.tiles_deleted +=
                 tx.execute("DELETE FROM vale_raster_tile WHERE raster_id = ?1", [id])?;
         }
-        if raster.is_none_or(|r| (r.face_size, r.rock_cell) != (face_size, rock_cell)) {
+        if raster.is_none_or(|r| {
+            (r.face_size, r.rock.as_ref().map(|rock| rock.cell)) != (face_size, rock_cell)
+        }) {
             if let Some(step) = step {
                 undo::keep_rock_tiles(tx, step, id)?;
             }
@@ -2389,7 +2358,7 @@ fn remove_rasters(tx: &Transaction, project: &Project) -> Result<(), StoreError>
 /// Writes the raster records.
 fn write_rasters(tx: &Transaction, project: &Project) -> Result<(), StoreError> {
     for r in &project.rasters {
-        if !valid_rock(r.rock_cell, &r.rock_columns) {
+        if r.rock.as_ref().is_some_and(|rock| !rock.is_valid()) {
             return Err(corrupt(format!("the rock of raster {}", r.id.0)));
         }
         let shade = r.hillshade.clamped();
@@ -2399,7 +2368,7 @@ fn write_rasters(tx: &Transaction, project: &Project) -> Result<(), StoreError> 
                opacity, display, stops, colors, smooth, feature_size, hillshade,
                hillshade_opacity, hillshade_highlights, hillshade_azimuth,
                hillshade_altitude, hillshade_exaggeration, hillshade_color, rivers, lines, blend,
-               names, sea_feature_size, blend_depth, rock_cell, rock_columns)
+               names, sea_feature_size, blend_depth, rock_cell, rock_lists)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
              ON CONFLICT (id) DO UPDATE SET
@@ -2421,7 +2390,7 @@ fn write_rasters(tx: &Transaction, project: &Project) -> Result<(), StoreError> 
                blend = excluded.blend, names = excluded.names,
                sea_feature_size = excluded.sea_feature_size,
                blend_depth = excluded.blend_depth,
-               rock_cell = excluded.rock_cell, rock_columns = excluded.rock_columns",
+               rock_cell = excluded.rock_cell, rock_lists = excluded.rock_lists",
             params![
                 r.id.0,
                 r.face_size,
@@ -2448,8 +2417,8 @@ fn write_rasters(tx: &Transaction, project: &Project) -> Result<(), StoreError> 
                 names_text(&r.names),
                 f64::from(clamp_feature_size(r.smoothing.sea_feature_size)),
                 f64::from(clamp_blend_depth(r.smoothing.blend_depth)),
-                r.rock_cell,
-                columns_text(&r.rock_columns),
+                r.rock.as_ref().map(|rock| rock.cell),
+                r.rock.as_ref().map(RasterRock::lists_text),
             ],
         )?;
     }
@@ -2600,7 +2569,7 @@ fn write_rock(
     stats: &mut SaveStats,
 ) -> Result<(), StoreError> {
     use rusqlite::OptionalExtension;
-    let (id, cell, read) = (raster.id.0, raster.rock_cell, rock.read);
+    let (id, read) = (raster.id.0, rock.read);
     let mut old = tx.prepare(
         "SELECT data FROM vale_rock_tile
          WHERE raster_id = ?1 AND face = ?2 AND tile_column = ?3 AND tile_row = ?4",
@@ -2645,10 +2614,15 @@ fn write_rock(
     }
     for batch in rock.keys.chunks(TILE_BATCH) {
         let blobs = tile::parallel_map(batch, |&key| {
-            read(key).map(|planes| rock_tile::encode(&planes, cell))
+            let encode = |planes: Vec<u8>| {
+                let rock = raster.rock.as_ref();
+                let blob = rock.and_then(|rock| rock_tile::encode(&planes, rock));
+                blob.ok_or_else(|| corrupt(format!("a new rock tile of raster {id}")))
+            };
+            read(key).map(encode).transpose()
         });
         for (key, blob) in batch.iter().zip(blobs) {
-            write(key, blob)?;
+            write(key, blob?)?;
         }
     }
     Ok(())
@@ -2660,7 +2634,7 @@ fn load_rasters(conn: &Connection) -> Result<Vec<Raster>, StoreError> {
            colors, smooth, feature_size, hillshade, hillshade_opacity,
            hillshade_highlights, hillshade_azimuth, hillshade_altitude,
            hillshade_exaggeration, hillshade_color, rivers, lines, blend, names,
-           sea_feature_size, blend_depth, rock_cell, rock_columns
+           sea_feature_size, blend_depth, rock_cell, rock_lists
          FROM vale_raster ORDER BY id",
     )?;
     let mut rows = rows.query([])?;
@@ -2668,14 +2642,22 @@ fn load_rasters(conn: &Connection) -> Result<Vec<Raster>, StoreError> {
     while let Some(r) = rows.next()? {
         let id: u32 = r.get(0)?;
         let bad = |what: &str| corrupt(format!("the {what} of raster {id}"));
+        if id == undo::RASTER_MARKER {
+            return Err(bad("ID"));
+        }
         let (face_size, base): (i64, i64) = (r.get(1)?, r.get(5)?);
         let text = |i: usize| r.get::<_, String>(i);
         let (stops, colors) = parse_bands(&text(8)?, &text(9)?);
         let names = parse_names(&text(22)?, colors.len());
-        let rock_cell = u32::try_from(r.get::<_, i64>(25)?).unwrap_or(0);
-        let rock_columns = parse_columns(&text(26)?)
-            .filter(|columns| valid_rock(rock_cell, columns))
-            .ok_or_else(|| bad("rock"))?;
+        let rock = match (r.get::<_, Option<i64>>(25)?, r.get(26)?) {
+            (None, None) => None,
+            (Some(cell), Some::<String>(lists)) => {
+                let cell = u32::try_from(cell).ok();
+                let rock = cell.and_then(|cell| RasterRock::parse(cell, &lists));
+                Some(rock.ok_or_else(|| bad("rock"))?)
+            }
+            _ => return Err(bad("rock")),
+        };
         rasters.push(Raster {
             id: RasterId(id),
             opacity: clamp_opacity(r.get::<_, f64>(6)? as f32),
@@ -2710,8 +2692,7 @@ fn load_rasters(conn: &Connection) -> Result<Vec<Raster>, StoreError> {
             rivers: r.get::<_, i64>(19)? != 0,
             lines: r.get::<_, i64>(20)? != 0,
             blend: BlendMode::from_id(&text(21)?).unwrap_or_default(),
-            rock_cell,
-            rock_columns,
+            rock,
         });
     }
     Ok(rasters)
@@ -2775,9 +2756,9 @@ fn load(conn: &Connection) -> Result<Project, StoreError> {
         .parse()
         .map_err(|_| corrupt(format!("next layer ID {next_id:?}")))?;
     let next_raster_id = meta(conn, "next_raster_id")?;
-    let next_raster_id = next_raster_id
-        .parse()
-        .map_err(|_| corrupt(format!("next raster ID {next_raster_id:?}")))?;
+    let next_raster_id = (next_raster_id.parse().ok())
+        .filter(|&id: &u32| id < undo::RASTER_MARKER)
+        .ok_or_else(|| corrupt(format!("next raster ID {next_raster_id:?}")))?;
 
     let next_image_id = counter(conn, "next_image_id")?;
 
@@ -3381,6 +3362,7 @@ pub(crate) fn decode_geometry(blob: &[u8], kind: GeometryKind) -> Option<Geometr
 mod tests {
     use super::*;
     use crate::atlas::{EdgeOrientation, Edges};
+    use crate::{RockLayer, RockList};
 
     fn attributes(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
         pairs
@@ -4900,17 +4882,25 @@ mod tests {
             rivers: true,
             lines: true,
             blend: BlendMode::Multiply,
-            rock_cell: 4,
-            rock_columns: vec![vec![
-                RockLayer {
-                    thickness: 260.1,
-                    hardness: 0.05,
-                },
-                RockLayer {
-                    thickness: 0.0,
-                    hardness: 1.0,
-                },
-            ]],
+            rock: Some(RasterRock {
+                cell: 4,
+                current: 3,
+                lists: vec![RockList {
+                    number: 3,
+                    seed: u32::MAX,
+                    variation: 1.2,
+                    layers: vec![
+                        RockLayer {
+                            thickness: 260.1,
+                            hardness: 0.05,
+                        },
+                        RockLayer {
+                            thickness: 0.0,
+                            hardness: 1.0,
+                        },
+                    ],
+                }],
+            }),
         };
         (project, height, rain)
     }

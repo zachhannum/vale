@@ -10,6 +10,7 @@ mod collection;
 mod fill;
 mod gpkg;
 mod image_tile;
+mod rock;
 pub mod rock_tile;
 mod scale_bar;
 mod tile;
@@ -31,6 +32,7 @@ pub use gpkg::{
     summary,
 };
 pub use image_tile::{IMAGE_TILE_SIZE, decode_tile, encode_tile, image_levels, level_size};
+pub use rock::{RasterRock, RockLayer, RockList};
 pub use scale_bar::{
     DivisionSpacing, ScaleBarItem, ScaleBarKind, ScaleFit, ScalePosition, ScaleUnit, TickFrequency,
     UnitLabelStyle, UnitPosition,
@@ -478,46 +480,9 @@ pub struct Raster {
     pub rivers: bool,
     /// The globe draws the lines of the stops.
     pub lines: bool,
-    /// The side of a rock cell, in texels: 1, 2, or 4. If it changes, the
-    /// next save removes the rock tiles of the old size.
-    pub rock_cell: u32,
-    /// The rock columns. A rock cell with number `n` has column `n - 1`, and
-    /// a cell with number 0 has plain rock.
-    pub rock_columns: Vec<RockColumn>,
-}
-
-/// The side of a rock cell of a new raster, in texels.
-pub const DEFAULT_ROCK_CELL: u32 = 2;
-
-/// The most rock columns of a raster.
-pub const MAX_ROCK_COLUMNS: usize = 255;
-
-/// One layer of a rock column.
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub struct RockLayer {
-    /// The thickness in meters. The last layer of a column has no bottom, and
-    /// its thickness is 0.
-    pub thickness: f64,
-    /// The hardness from 0 to 1.
-    pub hardness: f64,
-}
-
-/// The layers of a rock column from the top down. A column has one layer or
-/// more.
-pub type RockColumn = Vec<RockLayer>;
-
-/// True if a raster can have this cell size and these columns.
-fn valid_rock(cell: u32, columns: &[RockColumn]) -> bool {
-    let column = |layers: &RockColumn| {
-        layers.split_last().is_some_and(|(last, upper)| {
-            last.thickness == 0.0
-                && upper
-                    .iter()
-                    .all(|l| l.thickness.is_finite() && l.thickness > 0.0)
-                && layers.iter().all(|l| (0.0..=1.0).contains(&l.hardness))
-        })
-    };
-    matches!(cell, 1 | 2 | 4) && columns.len() <= MAX_ROCK_COLUMNS && columns.iter().all(column)
+    /// The rock layers. `None`: the rock layers are off, and the next save
+    /// removes the rock tiles.
+    pub rock: Option<RasterRock>,
 }
 
 impl Raster {
@@ -980,7 +945,7 @@ impl Project {
     /// bottom of a project with no raster layer. `value_min` is the value of
     /// pixel 0, and `value_max` is the value of pixel 65,535. The layer is
     /// visible, and the raster is opaque and shows bands. Its base is zero,
-    /// and it has no stops, no colors, and no rock columns.
+    /// it has no stops and no colors, and its rock layers are off.
     pub fn add_raster(
         &mut self,
         name: String,
@@ -1008,8 +973,7 @@ impl Project {
             rivers: false,
             lines: true,
             blend: BlendMode::Normal,
-            rock_cell: DEFAULT_ROCK_CELL,
-            rock_columns: Vec::new(),
+            rock: None,
         });
         let top = self.layers.iter().rposition(|l| l.raster().is_some());
         let layer = Layer {

@@ -1,9 +1,9 @@
 //! The undo log of the project file.
 //!
 //! A step is one edit. It holds an image of each record, each raster tile, and
-//! each rock tile that the edit changed, from before the edit. An undo swaps each image with
-//! the record or the tile in the file, so the step then holds the images from
-//! after the edit, and a redo swaps them back. A record is the world, one
+//! each rock tile that the edit changed, from before the edit. An undo swaps
+//! each image with the record or the tile in the file, so the step then holds
+//! the images from after the edit, and a redo swaps them back. A record is the world, one
 //! raster, one image, one layer with its features, the atlas, or the
 //! collections. The step of a new raster layer or of a removed one holds
 //! the image of the layer and the image of the raster. The same is true of
@@ -32,10 +32,10 @@ use crate::gpkg::{
 use crate::image_tile::image_levels;
 use crate::tile;
 use crate::{
-    BlendMode, Collection, CollectionId, DEFAULT_ROCK_CELL, Feature, Field, FieldType,
-    GeometryKind, Hillshade, Image, ImageId, Layer, LayerId, LayerKind, Project, Raster,
-    RasterDisplay, RasterId, RockLayer, Smoothing, Stop, StopLine, Units, Uuid, Value, World,
-    clamp_blend_depth, clamp_feature_size, clamp_opacity, valid_rock,
+    BlendMode, Collection, CollectionId, Feature, Field, FieldType, GeometryKind, Hillshade, Image,
+    ImageId, Layer, LayerId, LayerKind, Project, Raster, RasterDisplay, RasterId, RasterRock,
+    Smoothing, Stop, StopLine, Units, Uuid, Value, World, clamp_blend_depth, clamp_feature_size,
+    clamp_opacity,
 };
 
 /// The default limit of the size of the log, in bytes of compressed images.
@@ -1019,7 +1019,16 @@ fn f32(r: &mut Reader) -> Option<f32> {
     r.take().map(f32::from_le_bytes)
 }
 
+/// The first number of a raster image with a version byte. An image of format
+/// 1 starts with the raster ID, and no raster has this ID.
+pub(crate) const RASTER_MARKER: u32 = u32::MAX;
+
+/// The version byte of a raster image.
+const RASTER_VERSION: u8 = 2;
+
 fn put_raster(out: &mut Vec<u8>, raster: &Raster) {
+    put_u32(out, RASTER_MARKER as usize);
+    out.push(RASTER_VERSION);
     put_u32(out, raster.id.0 as usize);
     put_u32(out, raster.face_size as usize);
     put_bytes(out, raster.unit.as_bytes());
@@ -1061,14 +1070,10 @@ fn put_raster(out: &mut Vec<u8>, raster: &Raster) {
     out.extend_from_slice(&shade.color);
     put_flag(out, raster.rivers);
     put_flag(out, raster.lines);
-    put_u32(out, raster.rock_cell as usize);
-    put_u32(out, raster.rock_columns.len());
-    for column in &raster.rock_columns {
-        put_u32(out, column.len());
-        for layer in column {
-            put_f64(out, layer.thickness);
-            put_f64(out, layer.hardness);
-        }
+    put_flag(out, raster.rock.is_some());
+    if let Some(rock) = &raster.rock {
+        put_u32(out, rock.cell as usize);
+        put_bytes(out, rock.lists_text().as_bytes());
     }
 }
 
@@ -1084,9 +1089,18 @@ fn line(r: &mut Reader) -> Option<StopLine> {
 
 /// An unknown display gives bands, and an unknown blend mode blends as
 /// normal. Names that are not one for each band give no names. An image of
-/// format 1 ends after the lines, and the raster then has plain rock.
+/// format 1 has no version, and the rock layers are then off.
 fn raster(r: &mut Reader) -> Option<Raster> {
-    let id = RasterId(r.u32()?);
+    let first = r.u32()?;
+    let versioned = first == RASTER_MARKER;
+    let id = match versioned {
+        true => {
+            (r.take::<1>()? == [RASTER_VERSION]).then_some(())?;
+            r.u32()?
+        }
+        false => first,
+    };
+    let id = RasterId(id);
     let face_size = r.u32()?;
     let unit = string(r)?;
     let (value_min, value_max) = (r.f64()?, r.f64()?);
@@ -1129,21 +1143,9 @@ fn raster(r: &mut Reader) -> Option<Raster> {
     .clamped();
     let rivers = flag(r)?;
     let lines = flag(r)?;
-    let (rock_cell, rock_columns) = match r.0.is_empty() {
-        true => (DEFAULT_ROCK_CELL, Vec::new()),
-        false => {
-            let layer = |r: &mut Reader| {
-                Some(RockLayer {
-                    thickness: r.f64()?,
-                    hardness: r.f64()?,
-                })
-            };
-            let cell = r.u32()?;
-            let columns = (0..count(r)?)
-                .map(|_| (0..count(r)?).map(|_| layer(r)).collect())
-                .collect::<Option<Vec<_>>>()?;
-            valid_rock(cell, &columns).then_some((cell, columns))?
-        }
+    let rock = match versioned && flag(r)? {
+        true => Some(RasterRock::parse(r.u32()?, &string(r)?)?),
+        false => None,
     };
     r.0.is_empty().then_some(Raster {
         id,
@@ -1162,8 +1164,7 @@ fn raster(r: &mut Reader) -> Option<Raster> {
         hillshade,
         rivers,
         lines,
-        rock_cell,
-        rock_columns,
+        rock,
     })
 }
 
@@ -1324,6 +1325,7 @@ mod tests {
     use crate::atlas::{
         EdgeOrientation, LegendEntry, LegendItem, NorthArrowItem, ScaleBarItem, TextItem,
     };
+    use crate::{RockLayer, RockList};
 
     #[test]
     fn an_atlas_image_keeps_the_frames() {
@@ -1694,13 +1696,15 @@ mod tests {
     }
 
     #[test]
-    fn an_undo_image_keeps_the_rock_columns() {
+    fn an_undo_image_keeps_the_rock() {
         let mut rain = rain();
-        rain.rock_cell = 4;
-        rain.rock_columns = vec![
-            vec![
+        let list = |number, thickness| RockList {
+            number,
+            seed: 77,
+            variation: 1.0 / 3.0,
+            layers: vec![
                 RockLayer {
-                    thickness: 260.1,
+                    thickness,
                     hardness: 0.05,
                 },
                 RockLayer {
@@ -1708,27 +1712,46 @@ mod tests {
                     hardness: 1.0,
                 },
             ],
-            vec![RockLayer {
-                thickness: 0.0,
-                hardness: 0.3,
-            }],
-        ];
+        };
+        rain.rock = Some(RasterRock {
+            cell: 4,
+            current: 2,
+            lists: vec![list(1, 260.1), list(2, 340.0)],
+        });
         let mut out = Vec::new();
         put_raster(&mut out, &rain);
+        assert_eq!(out[..5], [255, 255, 255, 255, 2]);
         assert_eq!(raster(&mut Reader(&out)), Some(rain.clone()));
-        out.pop();
+        for end in 0..out.len() {
+            assert_eq!(raster(&mut Reader(&out[..end])), None, "{end} bytes");
+        }
+        // A version that this code does not know.
+        out[4] = 3;
         assert_eq!(raster(&mut Reader(&out)), None);
     }
 
+    /// The image that an app of format 1 wrote for `rain` with other names, a
+    /// blend mode, and rivers.
+    const FORMAT_1_IMAGE: &str = "\
+00000000e8030000020000006d6d0000000000000000000000000088b34000000000040000006772\
+6579030000000000000000000000000000803f282828000000003f0000000000506f400100002040\
+0a0b0c010000803e000000000088b340000000803f282828000000003f0200000001020304050602\
+00000003000000447279030000005765740000c03e0a000000736f66742d6c696768740100005040\
+0000b04000803b44000000003f0100809d43000034420000803f0000000100";
+
     #[test]
-    fn a_raster_image_of_format_1_has_plain_rock() {
-        let rain = rain();
-        let mut out = Vec::new();
-        put_raster(&mut out, &rain);
-        // The cell size and the count of columns.
-        out.truncate(out.len() - 8);
-        let old = raster(&mut Reader(&out)).unwrap();
-        assert_eq!((old.rock_cell, &old.rock_columns[..]), (2, &[][..]));
-        assert_eq!(old, rain);
+    fn a_raster_image_of_format_1_has_the_rock_off() {
+        let image: Vec<u8> = (0..FORMAT_1_IMAGE.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&FORMAT_1_IMAGE[i..i + 2], 16).unwrap())
+            .collect();
+        let mut want = rain();
+        want.names = vec!["Dry".into(), "Wet".into()];
+        want.blend = BlendMode::SoftLight;
+        want.rivers = true;
+        assert_eq!(raster(&mut Reader(&image)), Some(want));
+        for end in 0..image.len() {
+            assert_eq!(raster(&mut Reader(&image[..end])), None, "{end} bytes");
+        }
     }
 }

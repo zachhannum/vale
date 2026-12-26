@@ -13,8 +13,8 @@ use vale_store::{
     Border, ColorKeyItem, CoordFormat, FORMAT_VERSION, Feature, Field, FieldType, FrameBreak,
     FrameId, FrameRecord, FrameShape, Furniture, Geometry, GeometryKind, Graticule, LegendItem,
     MapStyleId, MapStyleRecord, Neatline, NorthArrowItem, Project, ProjectFile, RasterId,
-    RockChanges, RockLayer, ScaleBarItem, SnapTypes, StepSelection, TILE_SIZE, TextItem, Thumbnail,
-    TileChanges, TileKey, Units, Value, World, encode_tile,
+    RasterRock, RockChanges, RockLayer, RockList, ScaleBarItem, SnapTypes, StepSelection,
+    TILE_SIZE, TextItem, Thumbnail, TileChanges, TileKey, Units, Value, World, encode_tile,
 };
 
 fn fixture(version: u32) -> PathBuf {
@@ -42,16 +42,20 @@ fn pixels(seed: u16) -> Vec<u16> {
 /// The side of a rock cell of the fixture, in texels.
 const CELL: u32 = 4;
 
-/// The planes of a rock tile with tops from below sea level to above it.
+/// The planes of a rock tile with cells of list 1 and untouched cells.
 fn rock_planes(seed: u8) -> Vec<u8> {
     let side = TILE_SIZE / CELL as usize;
     let cells = side * side;
-    let mut planes = vec![seed; 5 * cells];
-    for i in 0..cells {
-        let top = (10 * (i % side)) as i16 - 300 + i16::from(seed);
-        let [low, high] = top.to_le_bytes();
-        (planes[cells + i], planes[2 * cells + i]) = (low, high);
-        planes[3 * cells + i] = (4 * (i / side)) as u8;
+    let mut planes = vec![0; 4 * cells];
+    for i in (0..cells).filter(|i| i % side > 9) {
+        let gone = (600 * (i % side)) as u16 + u16::from(seed);
+        let [low, high] = gone.to_le_bytes();
+        for (plane, byte) in [1, low, high, (4 * (i / side)) as u8]
+            .into_iter()
+            .enumerate()
+        {
+            planes[plane * cells + i] = byte;
+        }
     }
     planes
 }
@@ -66,16 +70,29 @@ fn second_rock() -> BTreeMap<TileKey, u8> {
     BTreeMap::from([(tile_key(0, 1, 0), 3), (tile_key(4, 0, 1), 4)])
 }
 
-/// The rock columns of the fixture.
-fn rock_columns() -> Vec<vale_store::RockColumn> {
+/// The rock record of the fixture after each step.
+fn rock_record(step: usize) -> RasterRock {
     let layer = |thickness, hardness| RockLayer {
         thickness,
         hardness,
     };
-    vec![
-        vec![layer(260.1, 0.05), layer(340.0, 1.0), layer(0.0, 0.3)],
-        vec![layer(0.0, 0.7)],
-    ]
+    let list = |number, seed, layers| RockList {
+        number,
+        seed,
+        variation: 1.2,
+        layers,
+    };
+    let layers = vec![layer(260.1, 0.05), layer(340.0, 1.0), layer(0.0, 0.3)];
+    let mut rock = RasterRock {
+        cell: CELL,
+        current: 1,
+        lists: vec![list(1, 77, layers)],
+    };
+    if step == 2 {
+        rock.current = 2;
+        rock.lists.push(list(2, 78, vec![layer(0.0, 0.7)]));
+    }
+    rock
 }
 
 /// Makes sure that the file has these rock tiles.
@@ -146,9 +163,8 @@ fn write_fixture(path: &Path) {
     );
     project.set_layer_style(roads, Some(r#"{"rules":[]}"#.into()));
     let height = project.add_raster("Height".into(), 512, "m".into(), -6000.0, 6000.0);
-    let raster = project.raster_mut(height).unwrap();
-    raster.rock_cell = CELL;
-    raster.rock_columns = rock_columns()[..1].to_vec();
+    project.raster_mut(height).unwrap().rock = Some(rock_record(1));
+    project.add_raster("No rock".into(), 512, "m".into(), -6000.0, 6000.0);
     let plates = project.add_image("Plates".into(), 300, 200);
     project.add_symbol("Star", "<svg/>".into(), &[]);
     let vector = SnapTypes {
@@ -291,7 +307,7 @@ fn write_fixture(path: &Path) {
         }),
     };
     project.set_layer_visible(lakes, false);
-    project.raster_mut(height).unwrap().rock_columns = rock_columns();
+    project.raster_mut(height).unwrap().rock = Some(rock_record(2));
     file.save_step(&project, &[changes], Some((&selection, &selection)))
         .unwrap();
     assert!(file.can_undo());
@@ -427,30 +443,32 @@ fn each_fixture_migrates_to_the_schema_of_a_new_file() {
         let vectors: Vec<_> = (project.layers().iter())
             .filter(|l| l.raster().is_none() && l.image().is_none())
             .collect();
-        assert_eq!(project.layers().len(), 5, "format {version}");
+        // Format 1 has no rock, and a later fixture has a second height layer
+        // with the rock off.
+        let has_rock = version > 1;
+        let rasters = if has_rock { 2 } else { 1 };
+        assert_eq!(project.layers().len(), 4 + rasters, "format {version}");
         assert_eq!(vectors.len(), 3, "format {version}");
         let features: usize = vectors.iter().map(|l| l.features.len()).sum();
         assert_eq!(features, 4, "format {version}");
         assert_eq!(vectors[0].fields.len(), 4, "format {version}");
-        assert_eq!(project.rasters().len(), 1, "format {version}");
+        assert_eq!(project.rasters().len(), rasters, "format {version}");
         assert_eq!(project.images().len(), 1, "format {version}");
         let mut tiles = 0;
         let raster = &project.rasters()[0];
         file.load_tiles(raster, |_, _| tiles += 1).unwrap();
         assert_eq!(tiles, 2, "format {version}");
-        // Format 1 has only plain rock.
-        let (id, has_rock) = (raster.id, version > 1);
+        let id = raster.id;
         let rock = |rock: BTreeMap<TileKey, u8>| match has_rock {
             true => rock,
             false => BTreeMap::new(),
         };
-        let columns = |n: usize| match has_rock {
-            true => rock_columns()[..n].to_vec(),
-            false => Vec::new(),
-        };
-        let cell = if has_rock { CELL } else { 2 };
-        assert_eq!(raster.rock_cell, cell, "format {version}");
-        assert_eq!(raster.rock_columns, columns(2), "format {version}");
+        let record = |step| has_rock.then(|| rock_record(step));
+        assert_eq!(raster.rock, record(2), "format {version}");
+        for other in &project.rasters()[1..] {
+            assert_eq!(other.rock, None, "format {version}");
+            assert_rock(&file, other.id, &BTreeMap::new());
+        }
         assert_rock(&file, id, &rock(second_rock()));
         let image = project.images()[0].id;
         assert!(file.load_image_tile(image, 0, 0, 0).unwrap().is_some());
@@ -478,7 +496,7 @@ fn each_fixture_migrates_to_the_schema_of_a_new_file() {
         assert_eq!(undo.rock.len(), changed, "format {version}");
         assert_rock(&file, id, &rock(first_rock()));
         let raster = file.project().raster(id).unwrap();
-        assert_eq!(raster.rock_columns, columns(1), "format {version}");
+        assert_eq!(raster.rock, record(1), "format {version}");
         assert!(file.undo().unwrap().is_some(), "format {version}");
         assert!(!file.can_undo(), "format {version}");
         assert_rock(&file, id, &BTreeMap::new());
