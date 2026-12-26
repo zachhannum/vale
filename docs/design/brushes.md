@@ -64,7 +64,7 @@ Erode uses stream power. A worker repeats a step while you hold the brush, so th
 - Deposition sets the part of the excess sediment that a cell keeps, as for Basin. At 0 percent, the default, Erode only lowers the ground.
 - Wind and Rain shadow are settings of the world. See Rain below.
 
-If the layer has rock layers, each step reads the hardness of the rock at the elevation of the ground. Soft rock erodes faster and hard rock erodes slower than plain rock. `heightmap.md` describes the rock.
+If the layer has rock layers, each step reads the hardness of the rock at the elevation of the ground. Soft rock erodes faster and hard rock erodes slower than ground with no rock layers. `heightmap.md` describes the rock and gives the change of the rock for each mode.
 
 The flow continues below the coast, so a river mouth becomes an inlet and a slope of the sea floor gets canyons.
 
