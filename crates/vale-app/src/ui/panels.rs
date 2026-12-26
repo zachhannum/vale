@@ -1788,15 +1788,18 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     let globe = &mut state.globe;
     let globe_radius = globe.radius();
     held_rows(ui, globe);
-    let mut size = globe.brush.radius_km(globe_radius, world_km);
-    let range = globe.brush.radius_km_range(globe_radius, world_km);
-    let slider = number::slider("Radius", &mut size, range)
-        .log()
-        .factor(1.0 / unit_km)
-        .suffix(format!(" {symbol}"))
-        .show(ui);
-    if slider.changed() {
-        globe.brush.set_radius_km(size, globe_radius, world_km);
+    // The settings of a trench set its size.
+    if globe.brush.mode != Mode::Trench {
+        let mut size = globe.brush.radius_km(globe_radius, world_km);
+        let range = globe.brush.radius_km_range(globe_radius, world_km);
+        let slider = number::slider("Radius", &mut size, range)
+            .log()
+            .factor(1.0 / unit_km)
+            .suffix(format!(" {symbol}"))
+            .show(ui);
+        if slider.changed() {
+            globe.brush.set_radius_km(size, globe_radius, world_km);
+        }
     }
     // The ocean ridge mode has no falloff and no strength, the range mode
     // the hotspot track mode, and the trench mode have no falloff, and the

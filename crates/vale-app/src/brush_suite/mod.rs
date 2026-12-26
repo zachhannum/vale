@@ -394,7 +394,7 @@ impl Run<'_> {
             self.fail(Check::Heightmap, 0, "");
             return;
         }
-        let radius = self.case.radius_km / world_km;
+        let radius = self.case.radius(world_km);
         let texel = std::f64::consts::FRAC_PI_2 / before.face_size() as f64;
         let limit = self.case.reach * radius + EDGE_TEXELS * texel;
         let (mut wrong, mut farthest) = (0, 0.0f64);
@@ -464,7 +464,12 @@ mod tests {
                 };
                 let world_km = options.world_km();
                 let most = crate::globe::brush::max_radius(case.mode, world_km);
-                assert!(case.radius_km / world_km <= most, "{:?}", case.mode);
+                let radius = case.radius_km / world_km;
+                assert!(
+                    case.radius_km.is_infinite() || radius <= most,
+                    "{:?}",
+                    case.mode
+                );
             }
         }
     }

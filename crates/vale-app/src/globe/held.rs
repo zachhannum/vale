@@ -249,17 +249,13 @@ impl Globe {
             held.size = size;
             held.radius = self.brush.radius(globe_radius);
         }
-        // The largest radius of a trench follows its settings.
-        if held.mode == Mode::Trench && self.brush.mode == held.mode {
-            held.radius = self.brush.radius(globe_radius);
-        }
         let spec = match held.spec {
             HeldSpec::Mountains(..) => HeldSpec::mountains(&self.brush, km, seed),
             HeldSpec::Island(..) => HeldSpec::area(Mode::Island, &self.brush, km, seed),
             HeldSpec::Compress(..) => HeldSpec::area(Mode::Compress, &self.brush, km, seed),
             HeldSpec::Ridge(_) => HeldSpec::Ridge(self.brush.ridge_spec(held.radius, km, seed)),
             HeldSpec::Basin(_) => HeldSpec::Basin(self.brush.basin_spec(km, seed, self.world_rain)),
-            HeldSpec::Trench(_) => HeldSpec::Trench(self.brush.trench_spec(held.radius, km, seed)),
+            HeldSpec::Trench(_) => HeldSpec::Trench(self.brush.trench_spec(km, seed)),
         };
         let wanted = (spec, self.brush.flow);
         if wanted != held.wanted {

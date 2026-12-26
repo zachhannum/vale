@@ -5302,7 +5302,7 @@ fn gpu_trench_wider_than_its_line_radius_matches_cpu() {
         gap_km: 150.0,
         ..far_spec(vale_terrain::FarSide::RemnantArc)
     };
-    spec.radius = spec.extent_km() / spec.world_km;
+    spec.radius = spec.fit_radius();
     assert!(spec.radius > vale_terrain::TRENCH_LINE_RADIUS);
     let run = arc_run_with(-3500.0, spec);
     assert_ridge("trench at the reach of a wide back-arc basin", &run, &[0]);

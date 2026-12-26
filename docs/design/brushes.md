@@ -9,7 +9,7 @@ The brush is a circle on the sphere with a radius in kilometers and a soft edge.
 
 A pen sets the flow from pressure. A mouse uses a fixed flow. The brush size follows the zoom unless you lock it. The size lock holds the radius as an angle on the sphere.
 
-Each mode has a largest radius, its cap. The cap is a distance on a world of the size of the Earth, and it comes from the size of the real feature of the mode. On a smaller world, the cap is an angle on the sphere: the angle that the mode can paint. The brush ring and the size controls stop at the cap.
+Each mode has a largest radius, its cap. The cap is a distance on a world of the size of the Earth, and it comes from the size of the real feature of the mode. On a smaller world, the cap is an angle on the sphere: the angle that the mode can paint. The brush ring and the size controls stop at the cap. Trench has no cap, because its settings set its radius.
 
 | Mode | Cap on the Earth | Largest angle |
 | --- | --- | --- |
@@ -22,7 +22,6 @@ Each mode has a largest radius, its cap. The cap is a distance on a world of the
 | Scarp | 150 km | 0.3 rad |
 | Hotspot track | 400 km | 0.12 rad |
 | Island chain | 200 km | 0.1875 rad |
-| Trench | 510 km, or more with Arc | 0.08 rad, or up to 0.3 rad with Arc |
 
 The settings show values in the unit of the active raster layer. On a height layer, the strength is in meters. On another layer, the strength is the same share of the value range. The modes that need heights in meters are in the Terrain cell, and they work only on a height layer.
 
@@ -280,7 +279,7 @@ The incoming plate bends as an elastic plate, with an outer rise and normal faul
 
 The land does not change, and the sea does not rise above -0.5 m. The axis does not go below the lowest elevation of the layer, so a deep trench needs a range that reaches deep enough. The ground farther from the line than 1.5 brush radii does not change.
 
-The arc and the back-arc basin have sizes in kilometers. With Arc, the cap grows to the far end of the arc, or of the basin and its far side. Dip, Gap, and Far side set that distance. The default Size is the cap. A held trench follows it.
+Trench has no Size setting. The brush radius is 510 km, or 0.08 rad on a world smaller than the Earth. With Arc, it grows to the far end of the arc, or of the basin and its far side, up to 0.3 rad. Dip, Gap, and Far side set that distance. The trench gets its full depth 150 km from each end of the line, or 1.2 brush radii if that is nearer.
 
 #### Scarp
 

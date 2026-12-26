@@ -690,15 +690,15 @@ fn the_trench_mode_is_in_the_terrain_cell_and_has_its_settings() {
     assert!(!brush.trench_back_arc);
     assert_eq!(brush.trench_far_side, FarSide::RemnantArc);
     assert_eq!(brush.trench_bend, 1.0);
-    // The strip has Size and Depth.
-    assert!(control(&h, "Strip size").is_some());
+    // The strip has Depth and Age, and the trench has no Size.
+    assert!(control(&h, "Strip size").is_none());
     assert!(control(&h, "Strip depth").is_some());
+    assert!(control(&h, "Strip age").is_some());
     assert!(
         h.query_by_label(vale_app::ui::panels::TRENCH_HINT)
             .is_some()
     );
     for row in [
-        "Brush size",
         "Brush flow",
         "Brush strength",
         "Flip side",
@@ -719,6 +719,7 @@ fn the_trench_mode_is_in_the_terrain_cell_and_has_its_settings() {
         assert!((got - value).abs() < 1e-6, "{text}: {got}");
     }
     for row in [
+        "Brush size",
         "Brush hardness",
         "Brush shelf depth value",
         "Brush erosion",
