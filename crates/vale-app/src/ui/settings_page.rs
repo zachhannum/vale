@@ -159,36 +159,48 @@ pub fn sheet(
     widgets::form_card(ctx, CARD, screen, rect, radius, false, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         close = widgets::title_row(ui, controls, TITLE, None, false).close;
-        let inner = ui.available_rect_before_wrap().shrink2(vec2(BODY_PAD, 0.0));
-        let layout = egui::Layout::top_down(egui::Align::Min);
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
-        let ui = &mut ui;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        widgets::section(ui, Some(GRAPHICS), |ui| {
-            info_row(ui, GPU, &state.gpu.name);
-            info_row(ui, DRIVER, &state.gpu.driver);
-            info_row(ui, BACKEND_IN_USE, state.gpu.backend);
-            if state.settings.has_choice {
-                backend_row(ui, state, controls, &mut page);
-            }
+        // A short screen scrolls the rows.
+        let scroll = egui::ScrollArea::vertical()
+            .id_salt(CARD)
+            .max_height(rect.height() - ROW)
+            .auto_shrink([false, false]);
+        let out = scroll.show(ui, |ui| {
+            let margin = egui::Margin::symmetric(BODY_PAD as i8, 0);
+            egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                rows(ui, state, controls, &mut page);
+                ui.add_space(BOTTOM);
+            });
         });
-        experiments(ui, state, controls, &mut page);
-        ui.add_space(BUTTON_GAP);
-        if state.settings.has_choice
-            && state.settings.needs_restart()
-            && widgets::accent_row(ui, controls, RESTART_NOW, !state.restart).clicked()
-        {
-            state.actions.push(Action::Restart);
-        }
-        if widgets::button_row(ui, controls, COPY, true).clicked() {
-            crate::clipboard::set(ui.ctx(), &state.gpu.report());
-        }
-        let bottom = ui.min_rect().bottom();
-        ctx.data_mut(|d| d.insert_temp(height_id, bottom - rect.top() + BOTTOM));
+        ctx.data_mut(|d| d.insert_temp(height_id, ROW + out.content_size.y));
     });
     if !close {
         state.settings_page = Some(page);
     }
+}
+
+/// The rows of the page: the graphics with their buttons, and then the
+/// features that are not complete.
+fn rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, page: &mut SettingsPage) {
+    widgets::section(ui, Some(GRAPHICS), |ui| {
+        info_row(ui, GPU, &state.gpu.name);
+        info_row(ui, DRIVER, &state.gpu.driver);
+        info_row(ui, BACKEND_IN_USE, state.gpu.backend);
+        if state.settings.has_choice {
+            backend_row(ui, state, controls, page);
+        }
+    });
+    ui.add_space(BUTTON_GAP);
+    if state.settings.has_choice
+        && state.settings.needs_restart()
+        && widgets::accent_row(ui, controls, RESTART_NOW, !state.restart).clicked()
+    {
+        state.actions.push(Action::Restart);
+    }
+    if widgets::button_row(ui, controls, COPY, true).clicked() {
+        crate::clipboard::set(ui.ctx(), &state.gpu.report());
+    }
+    experiments(ui, state, controls, page);
 }
 
 /// A row with a fact about the GPU. A value that is too long for the line of
@@ -213,18 +225,13 @@ fn info_row(ui: &mut egui::Ui, label: &str, value: &str) {
         .show(ui, |ui| ui.add(text.wrap()));
 }
 
-/// The switches of the features that are not complete. The section shows only
-/// while "Debug" is on or one of the features is on.
+/// The switches of the features that are not complete.
 fn experiments(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
     page: &mut SettingsPage,
 ) {
-    let on = |f: Feature| state.settings.feature(f);
-    if !state.globe.debug && !Feature::ALL.into_iter().any(on) {
-        return;
-    }
     widgets::section(ui, Some(EXPERIMENTS), |ui| {
         for feature in Feature::ALL {
             let mut on = state.settings.feature(feature);
