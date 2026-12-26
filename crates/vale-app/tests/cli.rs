@@ -359,3 +359,12 @@ fn ramp_editor_flag_opens_the_editor() {
     assert_eq!(state.pad.layer, Some(LayerRef::Raster(id)));
     assert_eq!(state.pad.page, Some(Page::RampEditor));
 }
+
+#[test]
+fn the_feature_flag_turns_on_a_feature() {
+    use vale_app::settings::Feature;
+    assert!(parse(&[]).feature.is_empty());
+    let args = parse(&["--feature", "rock-layers"]);
+    assert_eq!(args.feature, [Feature::RockLayers]);
+    assert!(Args::try_parse_from(["vale-app", "--feature", "moon"]).is_err());
+}

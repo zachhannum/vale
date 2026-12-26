@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 
 use eframe::egui::{self, Rect, pos2, vec2};
 use vale_store::World;
-use vale_terrain::{Bands, Elevation, face_size_values};
+use vale_terrain::{Bands, Elevation, ROCK_CELL, ROCK_CELLS, face_size_values};
 
 use super::collection_choice::CollectionChoice;
 use super::pad::collection_choice;
@@ -16,6 +16,7 @@ use super::{Action, AppState, HEIGHT_UNIT, LayerRef, NOT_A_NUMBER, RasterSpec, r
 use crate::globe::import::{Mapping, Preview, Probe, Source, file_name};
 use crate::globe::level_fit::{LevelFit, preview_bands};
 use crate::keyboard;
+use crate::settings::Feature;
 use crate::world;
 
 /// The title of the form.
@@ -205,6 +206,13 @@ pub fn face_size_name(face_size: usize) -> String {
     format!("Face size {}", world::grouped(face_size as u64))
 }
 
+/// The label of the size of a rock cell.
+pub const ROCK_CELL_SIZE: &str = "Rock cell size";
+
+fn rock_cell_text(cell: usize) -> String {
+    format!("{cell} px")
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RasterForm {
     pub name: String,
@@ -221,6 +229,8 @@ pub struct RasterForm {
     /// The face sizes that the form offers.
     pub sizes: Vec<usize>,
     pub face_size: usize,
+    /// Texels on one edge of a rock cell of a height layer.
+    pub rock_cell: usize,
     /// The face size of `--face-size`. With it, the face size does not
     /// follow the preset.
     flag: Option<usize>,
@@ -314,6 +324,7 @@ impl RasterForm {
             max: String::new(),
             sizes: face_sizes(flag, limit),
             face_size: 0,
+            rock_cell: ROCK_CELL,
             flag,
             from_file: false,
             image: None,
@@ -524,7 +535,10 @@ impl RasterForm {
         let (min, max) = self.range()?;
         if self.height() {
             let range = Elevation::new(min, max)?;
-            return Some(RasterSpec::height_in(name, self.face_size, range));
+            return Some(RasterSpec {
+                rock_cell: self.rock_cell,
+                ..RasterSpec::height_in(name, self.face_size, range)
+            });
         }
         Some(RasterSpec {
             name: name.to_string(),
@@ -532,6 +546,7 @@ impl RasterForm {
             min,
             max,
             face_size: self.face_size,
+            rock_cell: self.rock_cell,
         })
     }
 }
@@ -827,6 +842,15 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
                     }
                 });
                 ui.end_row();
+                if form.height() && state.settings.feature(Feature::RockLayers) {
+                    ui.label(ROCK_CELL_SIZE);
+                    ui.horizontal(|ui| {
+                        for cell in ROCK_CELLS {
+                            ui.radio_value(&mut form.rock_cell, cell, rock_cell_text(cell));
+                        }
+                    });
+                    ui.end_row();
+                }
             });
         collection_choice::desktop(ui, state, "raster-form", &mut form.collection);
         let note = form_note(&form, state);
@@ -1089,6 +1113,27 @@ pub fn sheet(
                     if widgets::option_row(ui, controls, &name, &title, &lines, on).clicked() {
                         form.face_size = size;
                     }
+                }
+                if form.height() && state.settings.feature(Feature::RockLayers) {
+                    ui.add_space(GROUP_GAP);
+                    let (label, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), LABEL),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().text(
+                        label.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        ROCK_CELL_SIZE,
+                        theme::body(),
+                        theme::mute(),
+                    );
+                    let names = ROCK_CELLS.map(rock_cell_text);
+                    let names = names.each_ref().map(String::as_str);
+                    let active = ROCK_CELLS.iter().position(|cell| *cell == form.rock_cell);
+                    if let Some(at) = widgets::segmented(ui, controls, &names, active, true) {
+                        form.rock_cell = ROCK_CELLS[at];
+                    }
+                    ui.add_space(GROUP_GAP);
                 }
                 let choice = form.collection.clone();
                 form.picking = collection_choice::row(ui, state, controls, choice.as_ref());

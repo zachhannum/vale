@@ -9,9 +9,11 @@ use egui_kittest::kittest::Queryable;
 use vale_app::document::Document;
 use vale_app::headless;
 use vale_app::session::Session;
-use vale_app::ui::{Action, AppState, Layout, RasterSpec, Screen, draw, panels};
+use vale_app::ui::{Action, AppState, LayerRef, Layout, RasterSpec, Screen, draw, panels};
 use vale_store::{RasterId, TILE_SIZE};
-use vale_terrain::{Elevation, FACES, Heightmap, RangeMode, TexelRect};
+use vale_terrain::{
+    Elevation, FACES, Heightmap, RangeMode, RockCell, RockColumn, RockMap, TexelRect,
+};
 
 /// Texels along one side of a face of the height layer.
 const FACE: usize = 8192;
@@ -58,6 +60,110 @@ fn large_world() -> PathBuf {
     path
 }
 
+/// Lays layers with a top that follows the ground near a place. A radius of
+/// 2 is the whole world.
+fn lay_rock(map: &mut Heightmap, center: [f64; 3], radius: f64, crack: u8) {
+    let mut rock = map.rock().clone();
+    let column = rock.add_column(&RockColumn::default()).unwrap();
+    rock.edit(center, radius, |d, _| RockCell {
+        column,
+        top: (f64::from(world_level(d)) / 6.0 - 5000.0) as i16,
+        part: 255 - (world_level(d) >> 9) as u8,
+        crack,
+    });
+    map.begin_stroke();
+    map.set_rock(rock);
+    assert!(map.end_stroke());
+}
+
+/// `large_world` with layers in every rock cell of `cell` texels, for a
+/// check on a device. The file stays for the next run.
+fn rock_world(cell: usize) -> PathBuf {
+    let name = format!("open/rock-world-{cell}.gpkg");
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    if path.exists() {
+        return path;
+    }
+    std::fs::copy(large_world(), &path).unwrap();
+    // The layer has no rock yet, so its cell size can change.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let sql = "UPDATE vale_raster SET rock_cell = ?1";
+    conn.execute(sql, [cell as i64]).unwrap();
+    drop(conn);
+    let mut state = AppState::new(Document::empty()).unwrap();
+    state.headless = true;
+    state.run_action(Action::OpenWorld(path.clone()));
+    let id = state.doc.project.rasters()[0].id;
+    state.select(Some(LayerRef::Raster(id)));
+    state.pump_layers(true);
+    lay_rock(&mut state.globe.map, [1.0, 0.0, 0.0], 2.0, 0);
+    state.save_waiting().unwrap();
+    path
+}
+
+/// The resident memory of this process, in MB.
+fn resident_mb() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let line = status.lines().find_map(|l| l.strip_prefix("VmRSS:"));
+    let kb = line.and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok());
+    kb.unwrap_or(0) >> 10
+}
+
+/// Prints the memory and the times of a world with layers in every cell,
+/// for `VALE_ROCK_CELL` texels on a cell (2 by default). It leaves the
+/// project file for a check on a device.
+#[test]
+#[ignore = "manual"]
+fn manual_rock_of_a_whole_world() {
+    let cell = std::env::var("VALE_ROCK_CELL").map_or(2, |cell| cell.parse().unwrap());
+    let source = rock_world(cell);
+    println!(
+        "{}: {} MB, without rock {} MB",
+        source.display(),
+        source.metadata().unwrap().len() >> 20,
+        large_world().metadata().unwrap().len() >> 20
+    );
+    let dir = tempfile::tempdir_in(source.parent().unwrap()).unwrap();
+    let path = dir.path().join("project.gpkg");
+    std::fs::copy(&source, &path).unwrap();
+    let mut state = AppState::new(Document::empty()).unwrap();
+    state.headless = true;
+    let time = |what: &str, state: &mut AppState, run: &dyn Fn(&mut AppState)| {
+        let start = Instant::now();
+        run(state);
+        println!(
+            "{what}: {:?}, {} MB resident",
+            start.elapsed(),
+            resident_mb()
+        );
+    };
+    time("open", &mut state, &|s| {
+        s.run_action(Action::OpenWorld(path.clone()));
+        let id = s.doc.project.rasters()[0].id;
+        s.select(Some(LayerRef::Raster(id)));
+        s.pump_layers(true);
+    });
+    let rock = state.globe.map.rock();
+    println!("rock: {} MB", rock.memory_bytes() >> 20);
+    let before = rock.clone();
+    time("stroke on the rock", &mut state, &|s| {
+        lay_rock(&mut s.globe.map, [0.0, 1.0, 0.0], 0.05, 99);
+    });
+    time("save", &mut state, &|s| s.save_waiting().unwrap());
+    time("undo", &mut state, &|s| s.undo());
+    assert!(
+        state
+            .globe
+            .map
+            .rock()
+            .changed_tiles(&before)
+            .iter()
+            .all(|&(f, c, r)| {
+                state.globe.map.rock().tile_bytes(f, c, r) == before.tile_bytes(f, c, r)
+            })
+    );
+}
+
 /// Texels along one side of a face of the small layer of `small_world`.
 const SMALL_FACE: usize = 1024;
 
@@ -93,6 +199,7 @@ fn small_world(path: &Path) -> Vec<(RasterId, Heightmap)> {
                 &(0..side * side).map(texel).collect::<Vec<u16>>(),
             );
         }
+        lay_rock(map, [1.0, 0.0, 0.0], 0.05, 0);
         layers.push((id, map.snapshot()));
     }
     state.save_waiting().unwrap();
@@ -107,6 +214,21 @@ fn assert_same_heights(state: &AppState, layers: &[(RasterId, Heightmap)]) {
         let shown = state.globe.display_map(*id).unwrap();
         assert_eq!(shown.face_size(), size);
         assert!(reduced_texels(shown, size) == reduced_texels(whole, size));
+        // Only a whole heightmap has the rock.
+        if whole.face_size() == size {
+            assert_same_rock(shown.rock(), whole.rock());
+        }
+    }
+}
+
+/// The two maps have the same columns and the same cells.
+fn assert_same_rock(a: &RockMap, b: &RockMap) {
+    assert!(a.same_columns(b) && !b.is_empty());
+    let keys = b.tiles();
+    assert_eq!(a.tiles().len(), keys.len());
+    for (face, column, row) in keys {
+        let cells = |map: &RockMap| map.tile_bytes(face, column, row);
+        assert!(cells(a) == cells(b), "{face}/{column}/{row}");
     }
 }
 

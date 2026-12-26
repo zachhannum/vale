@@ -78,6 +78,7 @@ fn the_note_of_an_import_shows_only_in_the_panel_of_its_layer_and_goes_away() {
         min: 0.0,
         max: 4000.0,
         face_size: 64,
+        rock_cell: vale_terrain::ROCK_CELL,
     };
     h.state_mut().add_raster(rain).unwrap();
     h.run_steps(2);

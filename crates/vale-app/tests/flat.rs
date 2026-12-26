@@ -588,6 +588,7 @@ fn the_flat_view_blends_the_raster_layers_by_their_opacity() {
         min: 0.0,
         max: 4000.0,
         face_size: 128,
+        rock_cell: vale_terrain::ROCK_CELL,
     };
     let rain = h.state_mut().add_raster(rain).unwrap();
     show_as(h.state_mut(), RasterDisplay::Grey);
@@ -630,6 +631,7 @@ fn paint_harness() -> App {
         min: 0.0,
         max: 4000.0,
         face_size: 128,
+        rock_cell: vale_terrain::ROCK_CELL,
     };
     let rain = h.state_mut().add_raster(rain).unwrap();
     let state = h.state_mut();
@@ -716,6 +718,7 @@ fn the_flat_view_mixes_a_layer_with_the_layers_below_by_its_blend_mode() {
         min: 0.0,
         max: 4000.0,
         face_size: 128,
+        rock_cell: vale_terrain::ROCK_CELL,
     };
     let rain = h.state_mut().add_raster(rain).unwrap();
     show_as(h.state_mut(), RasterDisplay::Grey);

@@ -166,6 +166,7 @@ fn the_layer_export_form_remembers_the_settings_of_each_layer() {
         min: 0.0,
         max: 4000.0,
         face_size: 64,
+        rock_cell: vale_terrain::ROCK_CELL,
     };
     let rain = h.state_mut().add_raster(spec).unwrap();
     let form = RasterExportForm::open(h.state(), rain).unwrap();

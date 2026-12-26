@@ -193,6 +193,10 @@ impl Globe {
             };
             if !job.started {
                 self.map.begin_stroke();
+                // The rock of the old ground goes, in the same undo step.
+                let mut rock = self.map.rock().clone();
+                rock.clear();
+                self.map.set_rock(rock);
                 job.started = true;
             }
             // One frame takes a band of rows, so that the frame stays short.

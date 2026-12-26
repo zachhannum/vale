@@ -443,6 +443,7 @@ fn the_map_workspace_does_not_list_a_raster_layer() {
         min: 0.0,
         max: 4000.0,
         face_size: 64,
+        rock_cell: vale_terrain::ROCK_CELL,
     };
     let rain = h.state_mut().add_raster(rain).unwrap();
     let layer = h.state().doc.project.raster_layer(rain).unwrap().id;
@@ -1325,6 +1326,7 @@ fn a_stroke_on_the_second_raster_layer_leaves_the_first() {
         min: 0.0,
         max: 4000.0,
         face_size: BRUSH_FACE_SIZE,
+        rock_cell: vale_terrain::ROCK_CELL,
     };
     let rain = h.state_mut().add_raster(rain).unwrap();
     let empty = [layer_texels(&h, height), layer_texels(&h, rain)];
@@ -3383,6 +3385,7 @@ fn a_new_layer_snaps_only_to_itself() {
         min: 0.0,
         max: 4000.0,
         face_size: 64,
+        rock_cell: vale_terrain::ROCK_CELL,
     };
     let rain = h.state_mut().add_raster(rain).unwrap();
     h.state_mut().select(Some(LayerRef::Raster(rain)));
@@ -3645,6 +3648,7 @@ fn the_desktop_style_section_has_the_land_and_the_sea_floor_sizes() {
         min: 0.0,
         max: 4000.0,
         face_size: 64,
+        rock_cell: vale_terrain::ROCK_CELL,
     };
     let rain = h.state_mut().add_raster(rain).unwrap();
     h.state_mut().select(Some(LayerRef::Raster(rain)));

@@ -477,7 +477,9 @@ impl Globe {
     pub fn load_block(&mut self, id: RasterId, block: &LoadBlock) -> bool {
         let budget = self.uploads.budget;
         let face = match block {
-            LoadBlock::Tile { face, .. } | LoadBlock::Rect { face, .. } => *face,
+            LoadBlock::Tile { face, .. }
+            | LoadBlock::Rock { face, .. }
+            | LoadBlock::Rect { face, .. } => *face,
         };
         let Some(layer) = self.layer_mut(id).filter(|l| l.loading && face < FACES) else {
             return false;

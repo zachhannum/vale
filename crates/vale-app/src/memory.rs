@@ -20,10 +20,10 @@ pub fn heightmap_bytes(face_size: usize) -> u64 {
     (texels * BYTES_PER_TEXEL) as u64
 }
 
-/// True if a whole heightmap fits in `available` bytes and leaves
-/// `RESERVE`. With no limit, each heightmap fits.
-pub fn heightmap_fits(face_size: usize, available: Option<u64>) -> bool {
-    available.is_none_or(|bytes| heightmap_bytes(face_size) + RESERVE <= bytes)
+/// True if a whole heightmap with `rock` bytes of rock fits in `available`
+/// bytes and leaves `RESERVE`. With no limit, each heightmap fits.
+pub fn heightmap_fits(face_size: usize, rock: u64, available: Option<u64>) -> bool {
+    available.is_none_or(|bytes| heightmap_bytes(face_size) + rock + RESERVE <= bytes)
 }
 
 #[cfg(test)]
@@ -40,9 +40,10 @@ mod tests {
     #[test]
     fn a_heightmap_fits_only_with_the_reserve_left() {
         let need = heightmap_bytes(4096);
-        assert!(heightmap_fits(4096, None));
-        assert!(heightmap_fits(4096, Some(need + RESERVE)));
-        assert!(!heightmap_fits(4096, Some(need + RESERVE - 1)));
-        assert!(!heightmap_fits(8192, Some(2 << 30)));
+        assert!(heightmap_fits(4096, 0, None));
+        assert!(heightmap_fits(4096, 0, Some(need + RESERVE)));
+        assert!(!heightmap_fits(4096, 1, Some(need + RESERVE)));
+        assert!(!heightmap_fits(4096, 0, Some(need + RESERVE - 1)));
+        assert!(!heightmap_fits(8192, 0, Some(2 << 30)));
     }
 }

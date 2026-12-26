@@ -59,6 +59,7 @@ fn the_hillshade_row_of_a_height_layer_opens_its_page() {
             min: 0.0,
             max: 4000.0,
             face_size: 128,
+            rock_cell: vale_terrain::ROCK_CELL,
         };
         let rain = h.state_mut().add_raster(spec).unwrap();
         h.state_mut().pad.layer = Some(LayerRef::Raster(rain));

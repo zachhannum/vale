@@ -439,3 +439,38 @@ fn custom_values_show_the_lowest_and_the_highest_and_a_float_hides_the_values() 
         ));
     }
 }
+
+#[test]
+fn the_rock_cell_size_shows_only_for_a_height_layer_with_the_rock_layers_on() {
+    use vale_app::settings::Feature;
+    for size in [BOARDS[0], BOARDS[3]] {
+        let mut h = empty_pad(size);
+        h.state_mut().form_face_size = Some(64);
+        open_panel(&mut h, "Layers");
+        open_raster_form(&mut h);
+        assert!(control(&h, "4 px").is_none(), "{size:?}");
+        h.state_mut()
+            .settings
+            .set_feature(Feature::RockLayers, true)
+            .unwrap();
+        h.run();
+        check_controls(&h, &format!("{size:?} with the rock cell size"));
+        assert_eq!(h.state().raster_form.as_ref().unwrap().rock_cell, 2);
+        form_tap(&mut h, "4 px");
+        form_tap(&mut h, raster_form::ADD);
+        let state = h.state();
+        let raster = &state.doc.project.rasters()[0];
+        assert_eq!(raster.rock_cell, 4, "{size:?}");
+        let map = state.globe.raster_map(raster.id).unwrap();
+        assert_eq!(map.rock().cell_size(), 4);
+
+        // A layer of another unit has no rock.
+        open_raster_form(&mut h);
+        let mut form = h.state().raster_form.clone().unwrap();
+        form.set_preset(raster_form::HEIGHT + 1, h.state());
+        assert!(!form.height());
+        h.state_mut().raster_form = Some(form);
+        h.run();
+        assert!(control(&h, "4 px").is_none(), "{size:?}");
+    }
+}

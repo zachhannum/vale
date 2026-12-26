@@ -1048,7 +1048,7 @@ pub fn export_heightmap(args: &Args) -> anyhow::Result<Option<Exported>> {
         anyhow!("the world of {path} has no height layer: no raster layer has the unit m")
     })?;
     let map = session
-        .load_map(raster)
+        .load_heights(raster)
         .with_context(|| format!("{}", path.display()))?;
     let options = export_options(args)?;
     let world = &project.world;

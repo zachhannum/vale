@@ -15,7 +15,7 @@ use vale_store::{
     StoreError, World,
 };
 use vale_style::LabelClass;
-use vale_terrain::{Bands, Elevation, FACES, Heightmap, Mode, RangeMode};
+use vale_terrain::{Bands, Elevation, FACES, Heightmap, Mode, RangeMode, RockMap};
 
 use crate::atlas_export::{ExportOptions, ExportStep, PdfExport};
 use crate::document::{Document, Target, Tracked};
@@ -489,6 +489,8 @@ pub struct RasterSpec {
     pub max: f64,
     /// Texels on one edge of a cube face.
     pub face_size: usize,
+    /// Texels on one edge of a rock cell.
+    pub rock_cell: usize,
 }
 
 impl RasterSpec {
@@ -505,6 +507,7 @@ impl RasterSpec {
             min: range.min,
             max: range.max,
             face_size,
+            rock_cell: vale_terrain::ROCK_CELL,
         }
     }
 
@@ -1439,7 +1442,10 @@ impl AppState {
         self.load_layer(all);
         if self.globe.has_spare() {
             self.save_edit();
-            self.globe.release_saved();
+            // The next save needs the heightmap of a save that failed.
+            if self.session.as_ref().is_none_or(|s| !s.has_unsaved()) {
+                self.globe.release_saved();
+            }
         }
     }
 
@@ -1467,7 +1473,16 @@ impl AppState {
             return;
         };
         let available = memory::available();
-        if self.loader.is_none() && !memory::heightmap_fits(face_size, available) {
+        let mut rock = 0;
+        if self.loader.is_none()
+            && available.is_some()
+            && let Some(session) = &self.session
+            && let Some(raster) = self.doc.project.raster(id)
+        {
+            // An error of the file shows when the read of the layer fails.
+            rock = session.rock_memory(raster).unwrap_or(0);
+        }
+        if self.loader.is_none() && !memory::heightmap_fits(face_size, rock, available) {
             // The brush paints no layer, not the layer of the last brush,
             // and that layer gives back its whole heightmap after its save.
             self.globe.cancel_activation();
@@ -1486,7 +1501,7 @@ impl AppState {
             let text = format!("Not enough memory to paint {name}");
             crate::log_file::write(&format!(
                 "{text}: needs {} MB, {} MB available; {}",
-                memory::heightmap_bytes(face_size) >> 20,
+                (memory::heightmap_bytes(face_size) + rock) >> 20,
                 available.unwrap_or(0) >> 20,
                 crate::log_file::memory()
             ));
@@ -1646,9 +1661,11 @@ impl AppState {
         };
         let mut map = Heightmap::new(face_size, start);
         map.bands = bands;
+        map.load_rock(RockMap::new(face_size, spec.rock_cell));
         let project = &mut self.doc.project;
         let id = project.add_raster(spec.name, face_size as u32, spec.unit, spec.min, spec.max);
         let raster = project.raster_mut(id).expect("the raster of the ID");
+        raster.rock_cell = spec.rock_cell as u32;
         session::sync_record(raster, &map);
         raster_style::store_raster_styles(project);
         self.globe.add_raster(id, map, height);
@@ -1797,20 +1814,33 @@ impl AppState {
         set
     }
 
-    /// True if a change of the elevation range of a raster layer with
-    /// `RangeMode::Keep` makes an undo step larger than the undo limit. Such
-    /// a change has no undo step.
-    pub fn range_change_too_large(&self, id: RasterId) -> bool {
+    /// True if a change of the elevation range of a raster layer makes an
+    /// undo step larger than the undo limit. Such a change has no undo step.
+    /// `RangeMode::Keep` changes the levels, and `RangeMode::Stretch` changes
+    /// the rock.
+    pub fn range_change_too_large(&self, id: RasterId, mode: RangeMode) -> bool {
         let Some(session) = self.session.as_ref().filter(|_| self.file_log()) else {
             return false;
         };
         // The tiles in the main memory that the file does not hold yet.
-        let memory = self.globe.raster_map(id).map_or(0, |map| {
-            let texels = map.changed().count() * map.tile_size() * map.tile_size();
-            2 * texels as u64
-        });
-        let file = session.raster_tile_bytes(id).unwrap_or(0);
-        file + memory > session.undo_limit()
+        let map = self.globe.raster_map(id);
+        let (file, memory) = match mode {
+            RangeMode::Keep => {
+                let memory = map.map_or(0, |map| {
+                    let texels = map.changed().count() * map.tile_size() * map.tile_size();
+                    2 * texels as u64
+                });
+                (session.raster_tile_bytes(id), memory)
+            }
+            RangeMode::Stretch => {
+                let memory = map.map_or(0, |map| {
+                    let rock = map.rock();
+                    map.changed_rock().len() * RockMap::tile_len(rock.cell_size())
+                });
+                (session.rock_tile_bytes(id), memory as u64)
+            }
+        };
+        file.unwrap_or(0) + memory > session.undo_limit()
     }
 
     /// Changes the elevation range of a height layer as one undo step, with
@@ -3012,6 +3042,8 @@ impl AppState {
         match result.and_then(|_| self.restore_rasters()) {
             Ok(()) => {
                 self.history += 1;
+                // The thread can hold tiles from before the step.
+                self.loader = None;
                 if let Some(selection) = &restored {
                     self.restore_selection(selection);
                 }
@@ -5549,7 +5581,7 @@ impl AppState {
         };
         let loaded = match &self.session {
             Some(session) if self.globe.raster_map(id).is_none() => {
-                session.load_map(raster).map(Some)
+                session.load_heights(raster).map(Some)
             }
             _ => Ok(None),
         };
