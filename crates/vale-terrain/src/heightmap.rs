@@ -22,7 +22,7 @@ use crate::margin::MarginPlan;
 use crate::math::{V3, add, angle, cross, dot, length, normalize, scale};
 use crate::range::RangePlan;
 use crate::ridge::RidgePlan;
-use crate::rock::{ROCK_CELL, RockColumn, RockMap};
+use crate::rock::{RockMap, RockRule, same_rock, step_bytes};
 use crate::scarp::ScarpPlan;
 use crate::seamount::SeamountPlan;
 use crate::trench::TrenchPlan;
@@ -568,8 +568,9 @@ fn stretch(old: Elevation, new: Elevation, m: f64) -> f64 {
 struct Saved {
     base: u16,
     tiles: HashMap<usize, Option<Tile>>,
-    /// `None`: the stroke did not change the rock.
-    rock: Option<RockMap>,
+    /// `None`: the stroke did not change the rock. `Some(None)`: the rock
+    /// layers are off.
+    rock: Option<Option<RockMap>>,
     /// The memory of the rock that the stroke changed, in bytes.
     rock_bytes: usize,
 }
@@ -600,6 +601,8 @@ pub struct Heightmap {
     /// The base level or the full set of tiles is new.
     reset: bool,
     stroke: Option<Saved>,
+    /// How the open stroke changes the rock.
+    rock_rule: RockRule,
     /// The undo steps, from the oldest to the newest.
     undo: VecDeque<Saved>,
     /// The redo steps. The last one is the next redo.
@@ -622,10 +625,10 @@ pub struct Heightmap {
     /// The `inlet_curves` of the bins of the stroke, for the inlets and the
     /// reference area of the channels of its coastline stamps.
     inlet_near: InletNear,
-    /// The rock layers under the ground.
-    rock: RockMap,
+    /// The rock layers under the ground. `None`: they are off.
+    rock: Option<RockMap>,
     /// The rock at the last `clear_changes`.
-    saved_rock: RockMap,
+    saved_rock: Option<RockMap>,
     /// The color stops of the preview.
     pub bands: Bands,
 }

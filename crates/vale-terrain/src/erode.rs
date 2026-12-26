@@ -7,6 +7,7 @@
 //! the cells of the coarse copy of the heightmap or the cells of a window.
 
 use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
 
 use crate::basin_evolve::{Sediment, Valley, spread};
 use crate::channel::{ChannelCut, ChannelLines, ChannelShape};
@@ -24,7 +25,7 @@ use crate::margin::{reach_window, window_reach};
 use crate::math::{V3, add, dot, normalize};
 use crate::par;
 use crate::rain::{Rain, TRACE_SPACING};
-use crate::rock::{RockMap, RockPlace};
+use crate::rock::{RockGround, RockPlace};
 
 /// The number of cells at each side of a window where the effect of the
 /// brush goes down to 0.
@@ -1107,8 +1108,8 @@ pub struct Erosion {
     route: Vec<f32>,
     /// The elevation range of the levels.
     elevation: Elevation,
-    /// The rock layers. `None`: all the rock is plain.
-    rock: Option<RockMap>,
+    /// The rock layers. `None`: all the ground erodes at one rate.
+    rock: Option<Arc<RockGround>>,
     /// The rock of each cell that a step reached. It is empty with no
     /// layers.
     rock_cells: Vec<Option<RockPlace>>,
@@ -1332,13 +1333,13 @@ impl Erosion {
         self.channel = channel;
     }
 
-    /// Sets the rock layers of each later step. Hard rock erodes slower than
-    /// plain rock, and soft rock erodes faster. With `None` or an empty map,
-    /// all the rock is plain.
-    pub fn set_rock(&mut self, rock: Option<RockMap>) {
-        let rock = rock.filter(|rock| !rock.is_empty());
+    /// Sets the rock layers of each later step, with the ground at the start
+    /// of the stroke. Hard rock erodes slower than ground with no layers, and
+    /// soft rock erodes faster. With `None`, and at 0 m and below, the ground
+    /// has no layers.
+    pub fn set_rock(&mut self, rock: Option<Arc<RockGround>>) {
         let same = match (&self.rock, &rock) {
-            (Some(old), Some(new)) => old.same(new),
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
             (old, new) => old.is_none() && new.is_none(),
         };
         if !same {

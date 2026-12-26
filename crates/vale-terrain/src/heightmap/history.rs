@@ -3,7 +3,15 @@
 use super::*;
 
 impl Heightmap {
+    /// Starts a stroke that moves the rock layers with the ground.
     pub fn begin_stroke(&mut self) {
+        self.begin_stroke_with(RockRule::Follow);
+    }
+
+    /// Starts a stroke. At its end, the rock changes by the rule. If the
+    /// stroke sets the rock, the rule has no effect.
+    pub fn begin_stroke_with(&mut self, rule: RockRule) {
+        self.rock_rule = rule;
         self.stroke = Some(Saved {
             base: self.base,
             tiles: HashMap::new(),
@@ -12,6 +20,10 @@ impl Heightmap {
         });
         self.stroke_rivers = Some((self.channels.clone(), self.window.clone()));
         self.inlet_near = InletNear::default();
+    }
+
+    pub(crate) fn in_stroke(&self) -> bool {
+        self.stroke.is_some()
     }
 
     /// The face and the texel next to a texel, where `x` and `y` can be one
@@ -168,16 +180,45 @@ impl Heightmap {
         let Some(mut saved) = self.stroke.take() else {
             return false;
         };
-        saved.rock = saved.rock.filter(|rock| !rock.same(&self.rock));
-        if let Some(rock) = &saved.rock {
-            let bytes = [rock.bytes_beside(&self.rock), self.rock.bytes_beside(rock)];
-            saved.rock_bytes = bytes[0].max(bytes[1]);
+        if self.rock_rule == RockRule::Surface {
+            self.cut_rock(&saved);
+        }
+        let rock = self.rock.as_ref();
+        saved.rock = (saved.rock).filter(|old| !same_rock(old.as_ref(), rock));
+        if let Some(old) = &saved.rock {
+            saved.rock_bytes = step_bytes(old.as_ref(), rock);
         }
         let changed = !saved.tiles.is_empty() || saved.rock.is_some();
         if changed {
             self.push_undo(saved);
         }
         changed
+    }
+
+    /// Changes the rock by `RockRule::Surface` where the stroke changed the
+    /// ground.
+    fn cut_rock(&mut self, saved: &Saved) {
+        let before = saved.rock.as_ref().and_then(Option::as_ref);
+        let Some(rock) = &self.rock else {
+            return;
+        };
+        if !same_rock(before, Some(rock)) {
+            return;
+        }
+        let mut old = self.snapshot();
+        old.base = saved.base;
+        for (&index, tile) in &saved.tiles {
+            old.tiles[index] = tile.clone();
+        }
+        let mut rock = rock.clone();
+        if saved.base == self.base {
+            let rects = saved.tiles.keys().map(|&index| self.tile_rect(index));
+            rock.cut(&old, self, rects);
+        } else {
+            let all = 0..self.tiles.len();
+            rock.cut(&old, self, all.map(|index| self.tile_rect(index)));
+        }
+        self.rock = Some(rock);
     }
 
     /// Ends the stroke and puts back the tiles from before it. The undo and

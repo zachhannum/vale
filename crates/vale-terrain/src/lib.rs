@@ -128,8 +128,8 @@ pub use ridge::{
     RidgePlan,
 };
 pub use rock::{
-    MAX_ROCK_COLUMNS, MAX_ROCK_LAYERS, ROCK_CELL, ROCK_CELL_BYTES, ROCK_CELLS, RockCell,
-    RockColumn, RockLayer, RockMap,
+    MAX_ROCK_LAYERS, MAX_VARIATION, ROCK_CELL_BYTES, ROCK_CELLS, RockCell, RockGround, RockLayer,
+    RockList, RockMap, RockRule, Variation,
 };
 pub use route::{MAX_GRADE, RouteSpec, fit_route, is_water};
 pub use scarp::{

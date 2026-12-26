@@ -181,6 +181,7 @@ impl Heightmap {
         for face in 0..FACES {
             self.store_face(face, &src.face(face, self.face_size()));
         }
+        self.rebuild_rock();
         self.end_stroke();
     }
 }
