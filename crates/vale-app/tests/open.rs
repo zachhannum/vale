@@ -89,6 +89,9 @@ fn rock_world(cell: usize) -> PathBuf {
     let conn = rusqlite::Connection::open(&path).unwrap();
     let sql = "UPDATE vale_raster SET rock_cell = ?1";
     conn.execute(sql, [cell as i64]).unwrap();
+    let name = format!("Rock {cell} px");
+    conn.execute("UPDATE vale_world SET name = ?1", [name])
+        .unwrap();
     drop(conn);
     let mut state = AppState::new(Document::empty()).unwrap();
     state.headless = true;
