@@ -196,6 +196,7 @@ pub fn import_picked(file: BorrowedFd, name: Option<&str>, mime: Option<&str>) {
     match copy() {
         Ok(path) => {
             PICKING.store(false, Ordering::Relaxed);
+            log_file::write("pick file: copied");
             host.picked.push([path]);
             host.system.set_file_note(None);
         }
@@ -216,6 +217,7 @@ pub fn end_pick(error: Option<&str>) {
 
 /// The user saved the files of the share sheet to a folder.
 pub fn end_save() {
+    log_file::write("share export: saved");
     if let Some(host) = HOST.get() {
         host.exports.push(ExportEvent::Saved);
     }
