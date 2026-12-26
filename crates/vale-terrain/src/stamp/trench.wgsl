@@ -229,8 +229,13 @@ const TRENCH_REMNANT_RATIO_HIGH = 0.14;
 const TRENCH_REMNANT_CAP_LOW_M = 100.0;
 const TRENCH_REMNANT_CAP_HIGH_M = 900.0;
 const TRENCH_CAP_ROUND_M = 120.0;
-const TRENCH_REMNANT_SUNK_FROM_M = -1200.0;
-const TRENCH_REMNANT_SUNK_MOST_M = -250.0;
+const TRENCH_REMNANT_SINK_M = vec2<f32>(-2000.0, -1000.0);
+const TRENCH_REMNANT_TOP_M = vec2<f32>(-400.0, -60.0);
+const TRENCH_ISLE_PART = 0.35;
+const TRENCH_ISLE_LEAST_M = 1500.0;
+const TRENCH_ISLE_CAP_M = vec2<f32>(-300.0, 700.0);
+const TRENCH_ISLE_SINK_M = vec2<f32>(200.0, 900.0);
+const TRENCH_ISLE_ROUND_M = 500.0;
 const TRENCH_TERRACE_M = -1300.0;
 const TRENCH_TERRACE_ROUGH_M = 120.0;
 const TRENCH_TERRACE_KM = 60.0;
@@ -911,10 +916,10 @@ fn trench_crust(u_km: f32, y: f32) -> f32 {
 }
 
 // `TrenchPlan::massif_m`: the rise of the shared high of the overriding
-// plate.
-fn trench_massif(u_km: f32, y: f32, amp: f32, wall: f32) -> f32 {
+// plate, and the height of its blocks and lumps.
+fn trench_massif(u_km: f32, y: f32, amp: f32, wall: f32) -> vec2<f32> {
     if ridge.crest <= 0.0 {
-        return 0.0;
+        return vec2<f32>(0.0);
     }
     let start = TRENCH_MASSIF_FROM * wall;
     var end = trench_front(u_km) + TRENCH_PLATFORM_BEHIND_KM + TRENCH_MASSIF_PAST_KM;
@@ -927,11 +932,13 @@ fn trench_massif(u_km: f32, y: f32, amp: f32, wall: f32) -> f32 {
     let shape = smooth_between(start, start + TRENCH_MASSIF_RISE_KM, y)
         * (1.0 - smooth_between(end, end + TRENCH_MASSIF_FALL_KM, y));
     if shape <= 0.0 {
-        return 0.0;
+        return vec2<f32>(0.0);
     }
     let vary = noise1(u_km / TRENCH_MASSIF_VARY_KM, 0u, 0u, ridge.seed ^ SALT_TRENCH_MASSIF).x;
-    return amp * shape * (TRENCH_MASSIF_M * (1.0 + TRENCH_MASSIF_VARY * vary)
-        + TRENCH_CRUST_M * trench_crust(u_km, y));
+    return amp * shape * vec2<f32>(
+        TRENCH_MASSIF_M * (1.0 + TRENCH_MASSIF_VARY * vary),
+        TRENCH_CRUST_M * trench_crust(u_km, y),
+    );
 }
 
 // `TrenchPlan::half_on`: the half of the basin on side 1 or 2 of the axis.
@@ -1038,6 +1045,8 @@ struct TrenchFar {
     apron: f32,
     top: f32,
     cap: f32,
+    // The highest volcano that can be an island.
+    isle: f32,
 }
 
 const TRENCH_NO_CAP = 1e30;
@@ -1086,7 +1095,13 @@ fn trench_remnant_cell(j: i32, u_km: f32, y: f32, far_in: TrenchFar) -> TrenchFa
             vec2<f32>(0.0),
         );
         let depth = ridge_mix(TRENCH_REMNANT_CAP_LOW_M, TRENCH_REMNANT_CAP_HIGH_M, trench_far_r(j, 10u, i));
-        far = trench_add_far(v, -depth, u_km, y, far);
+        if trench_far_r(j, 0u, i) < TRENCH_ISLE_PART && height > TRENCH_ISLE_LEAST_M {
+            let one = trench_add_far(v, TRENCH_NO_CAP, u_km, y, TrenchFar(0.0, 0.0, TRENCH_NO_CAP, 0.0));
+            far.isle = max(far.isle, one.top);
+            far.apron += one.apron;
+        } else {
+            far = trench_add_far(v, -depth, u_km, y, far);
+        }
     }
     return far;
 }
@@ -1153,13 +1168,15 @@ struct TrenchBackArc {
     rise_m: f32,
     cone_m: f32,
     cap_m: f32,
+    isle_m: f32,
+    ridge_m: f32,
     remnant: bool,
 }
 
 // `TrenchPlan::back_arc`. All numbers are 0 outside the basin and its far
 // side. A pass with a back-arc basin has 1 in `spread`.
 fn trench_back_arc(u_km: f32, y: f32, amp: f32, bend: vec2<f32>) -> TrenchBackArc {
-    var out = TrenchBackArc(0.0, 0.0, 0.0, 0.0, TRENCH_NO_CAP, false);
+    var out = TrenchBackArc(0.0, 0.0, 0.0, 0.0, TRENCH_NO_CAP, 0.0, 0.0, false);
     if ridge.crest <= 0.0 || ridge.spread < 0.5 {
         return out;
     }
@@ -1196,8 +1213,8 @@ fn trench_back_arc(u_km: f32, y: f32, amp: f32, bend: vec2<f32>) -> TrenchBackAr
             * (1.0 - smooth_between(face, face + TRENCH_REMNANT_BACK_KM, past));
         if shape > 0.0 {
             let rough = trench_platform_roughness(u_km, y);
-            out.rise_m = amp * shape
-                * (TRENCH_REMNANT_M * (1.0 + TRENCH_REMNANT_VARY * vary) + TRENCH_REMNANT_ROUGH_M * rough);
+            out.ridge_m = amp * shape * TRENCH_REMNANT_M * (1.0 + TRENCH_REMNANT_VARY * vary);
+            out.rise_m = out.ridge_m + amp * shape * TRENCH_REMNANT_ROUGH_M * rough;
         }
     }
     if out.weight > 0.0 {
@@ -1224,7 +1241,7 @@ fn trench_back_arc(u_km: f32, y: f32, amp: f32, bend: vec2<f32>) -> TrenchBackAr
     // No volcano of the far side or its apron reaches farther than this
     // from the far edge of the basin.
     let reach = 300.0 + TRENCH_APRON_RADII * TRENCH_VOLCANO_TEXELS * 2.0 * ridge.half_texel;
-    var far = TrenchFar(0.0, 0.0, TRENCH_NO_CAP);
+    var far = TrenchFar(0.0, 0.0, TRENCH_NO_CAP, 0.0);
     if abs(off - half) < reach {
         if continent {
             let k = i32(floor(u_km / TRENCH_ISLAND_CELL_KM));
@@ -1243,12 +1260,25 @@ fn trench_back_arc(u_km: f32, y: f32, amp: f32, bend: vec2<f32>) -> TrenchBackAr
         }
     }
     out.rise_m += amp * sqrt(sqrt(far.apron));
-    if far.top > 0.0 {
-        out.cone_m = amp * far.top * (1.0 + TRENCH_GULLY * trench_gullies(u_km, y));
+    if far.top > 0.0 || far.isle > 0.0 {
+        let gullies = 1.0 + TRENCH_GULLY * trench_gullies(u_km, y);
+        out.cone_m = amp * far.top * gullies;
+        out.isle_m = amp * far.isle * gullies;
     }
     // The cut of a flat top reaches past its cone, over its apron.
     out.cap_m = far.cap;
     return out;
+}
+
+// A level that comes near the elevation `range.y` above the elevation
+// `range.x`. Ground that is higher before the stroke keeps its level.
+fn trench_below(v: f32, range: vec2<f32>, old: f32, per_m: f32) -> f32 {
+    let start = max((range.x - group.elevation.x) * per_m, old);
+    if v <= start {
+        return v;
+    }
+    let room = max((range.y - group.elevation.x) * per_m - start, 0.0);
+    return start + room * (1.0 - exp((start - v) / max(room, 1.0)));
 }
 
 // The level of a texel on the trench. `old` is its level from before the
@@ -1271,7 +1301,9 @@ fn trench_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     // land and the highest level of the sea after the stroke in the free
     // numbers of the elevation.
     let land = old >= group.elevation.z;
+    // `base` is the level with no relief of the arc or of the basin.
     var level = old;
+    var base = old;
     if !land {
         // The move of the axis across the line, as `TrenchPlan::axis_bend`.
         let hold = 1.0 - smooth_between(r, RIDGE_REACH * r, sqrt(at.across * at.across + at.past2));
@@ -1300,7 +1332,9 @@ fn trench_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
             let dent = trench_dent(u_km, max(raw, 0.0), s, relief);
             change = trench_overriding(u_km, dent.x, s) + dent.y;
         }
-        change += trench_massif(u_km, -x, amp, trench_wall(u_km, s));
+        let massif = trench_massif(u_km, -x, amp, trench_wall(u_km, s));
+        change += massif.x + massif.y;
+        base += massif.x * per_m;
         level += change * per_m;
     }
     // The move of the hills of the back-arc basin, as `TrenchPlan::bends`.
@@ -1320,19 +1354,23 @@ fn trench_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     if back.weight > 0.0 {
         let floor_level = (back.floor_m - group.elevation.x) * per_m;
         level += back.weight * (floor_level - level);
+        base += back.weight * (floor_level - base);
     }
+    base += back.ridge_m * per_m;
     let rise = trench_arc(u_km, -x, amp) + back.rise_m;
     let ceiling = select(max(group.elevation.w, old), old, land);
     var next = clamp(floor(level + 0.5), 0.0, ceiling);
     next = clamp(next + floor(rise * per_m + 0.5), 0.0, 65535.0);
+    var isle = 0.0;
     if back.remnant {
-        // The remnant arc sank. Ground that is higher before the stroke
-        // keeps its level.
-        let sunk = max((TRENCH_REMNANT_SUNK_FROM_M - group.elevation.x) * per_m, old);
-        let most = (TRENCH_REMNANT_SUNK_MOST_M - group.elevation.x) * per_m;
-        if next > sunk {
-            let room = max(most - sunk, 0.0);
-            next = floor(sunk + room * (1.0 - exp((sunk - next) / max(room, 1.0))) + 0.5);
+        let sink = base - trench_below(base, TRENCH_REMNANT_SINK_M, old, per_m);
+        let ground = trench_below(next - sink, TRENCH_REMNANT_TOP_M, old, per_m);
+        next = floor(max(ground, min(next, old)) + 0.5);
+        if back.isle_m > 0.0 {
+            let up = smooth_between(TRENCH_ISLE_SINK_M.x * per_m, TRENCH_ISLE_SINK_M.y * per_m, sink);
+            let cap_m = TRENCH_ISLE_CAP_M.x + (TRENCH_ISLE_CAP_M.y - TRENCH_ISLE_CAP_M.x) * up;
+            let cap = (cap_m - group.elevation.x) * per_m;
+            isle = smooth_min(next + back.isle_m * per_m, cap, TRENCH_ISLE_ROUND_M * per_m);
         }
     }
     if back.cone_m > 0.0 || back.cap_m < 0.5 * TRENCH_NO_CAP {
@@ -1345,6 +1383,6 @@ fn trench_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
         }
         next = clamp(floor(flat + 0.5), 0.0, 65535.0);
     }
-    return next;
+    return max(next, floor(isle + 0.5));
 }
 

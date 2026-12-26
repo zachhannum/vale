@@ -284,7 +284,7 @@ The incoming plate bends as an elastic plate, with an outer rise and normal faul
 - Bend sets how much the axis bends.
 - Arc adds a volcanic arc of stratovolcanoes behind the trench, on one raised high of the overriding plate. Dip sets the angle of the sinking plate, which sets the distance to the arc. The volcanoes above the sea erode at the Erosion setting.
 - Back-arc adds a spreading basin behind the arc. It needs Arc. Gap is the distance from the arc to the basin.
-- Far side is Remnant arc or Continent. It shows while Arc and Back-arc are on. A remnant arc stays below the sea, also on a shallow floor.
+- Far side is Remnant arc or Continent. It shows while Arc and Back-arc are on. The ridge of a remnant arc stays below the sea. On a shallow floor, a few of its volcanoes can be islands.
 - Seed.
 
 The land does not change, and the sea does not rise above -0.5 m. The axis does not go below the lowest elevation of the layer, so a deep trench needs a range that reaches deep enough. The ground farther from the line than 1.5 brush radii does not change.
