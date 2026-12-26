@@ -8,7 +8,7 @@
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_foundation::{NSDictionary, NSURL};
+use objc2_foundation::{NSDictionary, NSURL, ns_string};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDelegate, UIApplicationDidFinishLaunchingNotification,
     UIApplicationOpenURLOptionsKey,
@@ -75,6 +75,11 @@ pub fn install(system: SystemEvents) {
         unsafe { app.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
         std::mem::forget(delegate);
     });
+
+    let events = system.clone();
+    // The name of the notification is the text of its constant.
+    let warning = ns_string!("UIApplicationDidReceiveMemoryWarningNotification");
+    observe(warning, move |_| events.warn_memory());
 
     watch_container(move |dir| system.set_cloud(dir));
 }

@@ -331,7 +331,7 @@ fn long_press(ui: &egui::Ui) -> bool {
 
 /// A fill over the whole screen that takes each touch. Returns `true` at a
 /// tap on the fill.
-fn scrim(ctx: &egui::Context, id: &str, screen: Rect, alpha: u8) -> bool {
+pub(super) fn scrim(ctx: &egui::Context, id: &str, screen: Rect, alpha: u8) -> bool {
     let area = egui::Area::new(egui::Id::new(id))
         .order(Order::Foreground)
         .fixed_pos(screen.min)
@@ -350,7 +350,7 @@ fn scrim(ctx: &egui::Context, id: &str, screen: Rect, alpha: u8) -> bool {
 
 /// Draws a card above a scrim. A touch on the scrim does not put it above
 /// the card. A card with an `origin` grows from it when it appears.
-fn card_above(
+pub(super) fn card_above(
     ctx: &egui::Context,
     id: &str,
     rect: Rect,

@@ -156,6 +156,18 @@ pub enum TextPart {
 }
 
 impl TextPart {
+    pub const ALL: [TextPart; 9] = [
+        TextPart::Text,
+        TextPart::Title,
+        TextPart::Entries,
+        TextPart::Numbers,
+        TextPart::Units,
+        TextPart::Letter,
+        TextPart::Values,
+        TextPart::SecondUnit,
+        TextPart::BoxNames,
+    ];
+
     /// The style of the part in an item, if the item has the part.
     pub fn of(self, item: &Furniture) -> Option<&FurnitureText> {
         match (self, item) {

@@ -280,3 +280,103 @@ fn the_screenshots_of_an_android_phone_keep_the_controls_in_the_safe_area() {
         }
     }
 }
+
+/// A pad with the fonts of the app and Silkscreen, which stands for a font
+/// of the system, and with the open font picker of the layer Places.
+fn font_pad(mut h: Pad) -> (Pad, vale_store::LayerId) {
+    let mut fonts = vale_app::fonts::bundled().unwrap();
+    let silkscreen = include_bytes!("../data/fonts/Silkscreen-Regular.ttf");
+    fonts.register(silkscreen.to_vec()).unwrap();
+    h.state_mut().set_fonts(fonts);
+    let places = vector(&h, "Places");
+    open_fonts(&mut h, places);
+    (h, places)
+}
+
+fn open_fonts(h: &mut Pad, layer: vale_store::LayerId) {
+    let dialog = vale_app::ui::font_dialog::FontDialog::new(FontTarget::Layer(layer));
+    h.state_mut().font_dialog = Some(dialog);
+    h.run_steps(3);
+}
+
+fn font_of(h: &Pad, layer: vale_store::LayerId) -> Option<String> {
+    let entry = h.state().doc.entry(layer).unwrap();
+    entry.style.label.font.clone()
+}
+
+#[test]
+fn the_font_picker_lists_the_fonts_of_the_system_and_of_the_project() {
+    use vale_app::ui::pad::font_picker::{IN_PROJECT, IN_SYSTEM, row_name};
+    let system = |family: &str| row_name(IN_SYSTEM, family);
+    let project = |family: &str| row_name(IN_PROJECT, family);
+    let tablets = BOARDS.map(|size| (size, [24.0, 0.0, 20.0, 0.0]));
+    for (size, safe) in tablets.into_iter().chain(ANDROID_PHONES) {
+        let (mut h, places) = font_pad(safe_pad(size, safe));
+        let screen = h.ctx.viewport_rect();
+        let what = format!("{:?}", screen.size());
+        assert!(control(&h, &system("Noto Sans")).is_some(), "{what}");
+        assert_eq!(control(&h, &project("Silkscreen")), None, "{what}");
+        for c in &h.state().pad.controls {
+            let size = c.rect.size();
+            assert!(size.x >= 44.0 && size.y >= 44.0, "{what}: {}", c.name);
+            assert!(screen.contains_rect(c.rect), "{what}: {}", c.name);
+        }
+        screenshot::save(&mut h, &format!("pad-font-picker-{}", screen.width()));
+
+        // A pick closes the picker, and the labels take the font.
+        tap(&mut h, &system("Silkscreen"));
+        assert!(h.state().font_dialog.is_none(), "{what}");
+        assert_eq!(font_of(&h, places).as_deref(), Some("Silkscreen"), "{what}");
+        open_fonts(&mut h, places);
+        assert!(control(&h, &project("Silkscreen")).is_some(), "{what}");
+    }
+}
+
+#[test]
+fn the_font_picker_searches_above_the_keyboard_and_closes_with_no_pick() {
+    use vale_app::ui::font_dialog::SEARCH;
+    use vale_app::ui::pad::font_picker::{IN_SYSTEM, row_name};
+    let (mut h, places) = font_pad(tablet());
+    vale_app::keyboard::set_cover(Some(400.0));
+    type_text(&mut h, SEARCH, "silk");
+    let row = control(&h, &row_name(IN_SYSTEM, "Silkscreen")).unwrap();
+    assert!(row.bottom() <= 400.0, "{row:?}");
+    assert_eq!(control(&h, &row_name(IN_SYSTEM, "Noto Sans")), None);
+    vale_app::keyboard::set_cover(None);
+
+    // The back key, and a tap outside the card.
+    vale_app::ui::pad::back(&h.ctx.clone(), h.state_mut());
+    assert!(h.state().font_dialog.is_none());
+    open_fonts(&mut h, places);
+    assert!(h.state().font_dialog.is_some());
+    let at = pos2(20.0, 700.0);
+    touch(&mut h, egui::TouchPhase::Start, at, None);
+    touch(&mut h, egui::TouchPhase::End, at, None);
+    h.run_steps(2);
+    assert!(h.state().font_dialog.is_none());
+    assert_eq!(font_of(&h, places), None);
+}
+
+#[test]
+fn a_banner_shows_the_copy_of_a_picked_file_and_its_error() {
+    use vale_app::files::FileNote;
+    let mut h = tablet();
+    let system = h.state().system.clone();
+    let banner = |h: &mut Pad, note: Option<FileNote>| {
+        system.set_file_note(note);
+        h.state_mut().poll_system();
+        h.run_steps(2);
+        h.state().pad.banner
+    };
+    let copying = FileNote::Copying("Terra.png".into());
+    assert!(banner(&mut h, Some(copying)).is_some());
+    screenshot::save(&mut h, "pad-file-banner");
+    assert!(banner(&mut h, None).is_none());
+    assert!(banner(&mut h, Some(FileNote::ImportFailed)).is_some());
+    // The error goes after its time.
+    let (_, at) = h.state_mut().file_note.as_mut().unwrap();
+    *at -= std::time::Duration::from_secs(6);
+    h.run_steps(2);
+    assert!(h.state().pad.banner.is_none());
+    assert_eq!(h.state().file_note, None);
+}
