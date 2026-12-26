@@ -19,6 +19,7 @@
 //! mode with its back-arc basin on, next to the Mariana Trough. The variables
 //! `SEA_LOOK_DIP` and `SEA_LOOK_GAP` set the dip in degrees and the gap in
 //! kilometers. With `SEA_LOOK_CONTINENT` set, the far side is a continent.
+//! `SEA_LOOK_FLOOR` sets the depth of the floor in meters.
 //! `SEA_LOOK_RADIUS` sets the brush radius, and `SEA_LOOK_LENGTH` sets the
 //! length of the stroke, in kilometers.
 //!
@@ -1650,7 +1651,7 @@ impl Strokes {
     /// `TRENCH_CURVE_KM`, convex toward the incoming plate, as the
     /// Aleutian Trench and the Mariana Trench are.
     fn trench(&self, east: f64, back_arc: bool) -> Heightmap {
-        let mut map = flat(-5000.0);
+        let mut map = flat(env_or("SEA_LOOK_FLOOR", -5000.0));
         self.incoming(&mut map, east);
         let mut spec = Trench {
             radius: TRENCH_LINE_RADIUS,

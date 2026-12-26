@@ -229,6 +229,8 @@ const TRENCH_REMNANT_RATIO_HIGH = 0.14;
 const TRENCH_REMNANT_CAP_LOW_M = 100.0;
 const TRENCH_REMNANT_CAP_HIGH_M = 900.0;
 const TRENCH_CAP_ROUND_M = 120.0;
+const TRENCH_REMNANT_SUNK_FROM_M = -1200.0;
+const TRENCH_REMNANT_SUNK_MOST_M = -250.0;
 const TRENCH_TERRACE_M = -1300.0;
 const TRENCH_TERRACE_ROUGH_M = 120.0;
 const TRENCH_TERRACE_KM = 60.0;
@@ -1151,12 +1153,13 @@ struct TrenchBackArc {
     rise_m: f32,
     cone_m: f32,
     cap_m: f32,
+    remnant: bool,
 }
 
 // `TrenchPlan::back_arc`. All numbers are 0 outside the basin and its far
 // side. A pass with a back-arc basin has 1 in `spread`.
 fn trench_back_arc(u_km: f32, y: f32, amp: f32, bend: vec2<f32>) -> TrenchBackArc {
-    var out = TrenchBackArc(0.0, 0.0, 0.0, 0.0, TRENCH_NO_CAP);
+    var out = TrenchBackArc(0.0, 0.0, 0.0, 0.0, TRENCH_NO_CAP, false);
     if ridge.crest <= 0.0 || ridge.spread < 0.5 {
         return out;
     }
@@ -1167,6 +1170,7 @@ fn trench_back_arc(u_km: f32, y: f32, amp: f32, bend: vec2<f32>) -> TrenchBackAr
     let near = axis - trench_near_edge(u_km);
     let half = near + (trench_back_half(u_km) - near) * side + trench_ragged(u_km, off);
     let continent = trench_continent();
+    out.remnant = off > 0.0 && !continent;
     // The wall steps down in fault blocks.
     let t = smooth_between(half - TRENCH_BACK_EDGE_KM, half, d) * TRENCH_BACK_STEPS;
     let k = min(floor(t), TRENCH_BACK_STEPS - 1.0);
@@ -1321,13 +1325,23 @@ fn trench_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     let ceiling = select(max(group.elevation.w, old), old, land);
     var next = clamp(floor(level + 0.5), 0.0, ceiling);
     next = clamp(next + floor(rise * per_m + 0.5), 0.0, 65535.0);
+    if back.remnant {
+        // The remnant arc sank. Ground that is higher before the stroke
+        // keeps its level.
+        let sunk = max((TRENCH_REMNANT_SUNK_FROM_M - group.elevation.x) * per_m, old);
+        let most = (TRENCH_REMNANT_SUNK_MOST_M - group.elevation.x) * per_m;
+        if next > sunk {
+            let room = max(most - sunk, 0.0);
+            next = floor(sunk + room * (1.0 - exp((sunk - next) / max(room, 1.0))) + 0.5);
+        }
+    }
     if back.cone_m > 0.0 || back.cap_m < 0.5 * TRENCH_NO_CAP {
         var flat = next + floor(back.cone_m * per_m + 0.5);
-        // Only the old volcanoes of a remnant arc have flat tops, and the
-        // cut also flattens the ground under them.
+        // Only the old volcanoes of a remnant arc have flat tops. The cut
+        // does not lower the ridge under them.
         if back.cap_m < 0.5 * TRENCH_NO_CAP {
             let cap = floor((back.cap_m - group.elevation.x) * per_m);
-            flat = smooth_min(flat, cap, TRENCH_CAP_ROUND_M * per_m);
+            flat = max(smooth_min(flat, cap, TRENCH_CAP_ROUND_M * per_m), next);
         }
         next = clamp(floor(flat + 0.5), 0.0, 65535.0);
     }

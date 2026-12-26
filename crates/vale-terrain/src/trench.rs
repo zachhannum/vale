@@ -581,6 +581,11 @@ const REMNANT_RATIO: (f64, f64) = (0.09, 0.14);
 /// volcanoes stop deeper than that.
 const REMNANT_CAP_M: (f64, f64) = (100.0, 900.0);
 
+/// The remnant arc sank, so its ridge stays below the sea on a shallow
+/// floor too. The part of the ridge above the first level gets lower, so the
+/// ridge comes near the second level and does not reach it, in meters.
+const REMNANT_SUNK_M: (f64, f64) = (-1200.0, -250.0);
+
 /// The edge of a flat top is round over about this number of meters.
 const CAP_ROUND_M: f64 = 120.0;
 
@@ -971,6 +976,8 @@ pub(crate) struct BackArc {
     /// highest level of its top in meters.
     pub cone_m: f64,
     pub cap_m: f64,
+    /// The texel is on the side of a remnant arc.
+    pub remnant: bool,
 }
 
 /// The moves of the line fields at a texel.
@@ -1957,6 +1964,7 @@ impl TrenchPlan {
             rise_m: 0.0,
             cone_m: 0.0,
             cap_m: f64::INFINITY,
+            remnant: off > 0.0 && !continent,
         };
         let seed = self.seed(SALT_FAR);
         let past = d - half;
@@ -2061,9 +2069,9 @@ impl TrenchPlan {
     /// The new level of a texel with the level `start` from before the
     /// stroke, at a place on the line. The trench does not change land, and
     /// the sea does not rise above `TOP_M` with it or with the back-arc
-    /// basin. The basin opens land too. The arc and the far side of the
-    /// basin rise on land and above the sea, but the old volcanoes of a
-    /// remnant arc stop at their flat tops. `bend` is the move of the axis
+    /// basin. The basin opens land too. The arc and the shoulder of
+    /// a continent rise on land and above the sea. A remnant arc stays below
+    /// the sea, and its old volcanoes stop at their flat tops. `bend` is the move of the axis
     /// across the line in radians, and `relief_m` is the relief of the
     /// incoming plate that dents the inner wall.
     pub(crate) fn level(&self, start: u16, at: LinePoint, bends: Bends, relief_m: f64) -> u16 {
@@ -2093,13 +2101,23 @@ impl TrenchPlan {
         let ceiling = if land { old } else { top.max(old) };
         let mut new = (level + 0.5).floor().clamp(0.0, ceiling);
         new = (new + (rise * per_m + 0.5).floor()).clamp(0.0, 65535.0);
+        if back.is_some_and(|b| b.remnant) {
+            let level = |m: f64| (m - self.elevation.min) * per_m;
+            let (from, most) = (level(REMNANT_SUNK_M.0).max(old), level(REMNANT_SUNK_M.1));
+            if new > from {
+                // Ground that is higher before the stroke keeps its level.
+                let room = (most - from).max(0.0);
+                let part = (from - new) / room.max(1.0);
+                new = (from + room * (1.0 - part.exp()) + 0.5).floor();
+            }
+        }
         if let Some(b) = back.filter(|b| b.cone_m > 0.0 || b.cap_m.is_finite()) {
             let cap = ((b.cap_m - self.elevation.min) * per_m).floor();
             let cone = new + (b.cone_m * per_m + 0.5).floor();
-            // Only the old volcanoes of a remnant arc have flat tops, and
-            // the cut also flattens the ground under them.
+            // Only the old volcanoes of a remnant arc have flat tops. The
+            // cut does not lower the ridge under them.
             let flat = if b.cap_m.is_finite() {
-                smooth_min(cone, cap, CAP_ROUND_M * per_m)
+                smooth_min(cone, cap, CAP_ROUND_M * per_m).max(new)
             } else {
                 cone
             };
@@ -3357,13 +3375,32 @@ mod tests {
             let (list, count) = plan.remnant_cones(j);
             for (v, depth) in &list[..count] {
                 let top = after(&plan, v.u, v.y, ground);
-                assert!(top < -depth + 60.0, "a top at {top} m, cut at {} m", -depth);
+                assert!(top < 0.0, "a top at {top} m");
                 cones += 1;
-                flat += usize::from(top > -depth - 60.0);
+                flat += usize::from((top + depth).abs() < 60.0);
             }
         }
         assert!(cones > 150, "{cones} volcanoes in 1,600 km");
         assert!(flat > 5, "{flat} flat tops");
+    }
+
+    #[test]
+    fn the_flat_tops_do_not_cut_the_ridge_and_the_ridge_stays_below_the_sea() {
+        let plan = far_plan(FarSide::RemnantArc);
+        for ground in [-4000.0, -3000.0, -1500.0, -300.0] {
+            for j in 0..40 {
+                let (list, count) = plan.remnant_cones(j);
+                for (v, _) in &list[..count] {
+                    let top = after(&plan, v.u, v.y, ground);
+                    assert!(top < 0.0, "a top at {top} m on ground at {ground} m");
+                    let beside = after(&plan, v.u, v.y + 0.9 * v.radius, ground);
+                    assert!(beside < 0.0);
+                    if v.y > plan.back_axis_km(v.u) + plan.back_half_km(v.u) + 40.0 {
+                        assert!(top >= ground - 1.0, "{top} m is a cut in {ground} m");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -5322,8 +5322,10 @@ fn gpu_trench_wider_than_its_line_radius_matches_cpu() {
     };
     spec.radius = spec.fit_radius();
     assert!(spec.radius > vale_terrain::TRENCH_LINE_RADIUS);
-    let run = arc_run_with(-3500.0, spec);
-    assert_ridge("trench at the reach of a wide back-arc basin", &run, &[0]);
+    for ground in [-3500.0, -2000.0] {
+        let run = arc_run_with(ground, spec);
+        assert_ridge("trench at the reach of a wide back-arc basin", &run, &[0]);
+    }
 }
 
 /// The number of texels that a run raised by more than `meters` over the
