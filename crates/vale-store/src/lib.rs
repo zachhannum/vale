@@ -10,6 +10,7 @@ mod collection;
 mod fill;
 mod gpkg;
 mod image_tile;
+pub mod rock_tile;
 mod scale_bar;
 mod tile;
 mod undo;
