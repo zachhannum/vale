@@ -24,6 +24,7 @@ use crate::margin::{reach_window, window_reach};
 use crate::math::{V3, add, dot, normalize};
 use crate::par;
 use crate::rain::{Rain, TRACE_SPACING};
+use crate::rock::{RockMap, RockPlace};
 
 /// The number of cells at each side of a window where the effect of the
 /// brush goes down to 0.
@@ -1106,6 +1107,11 @@ pub struct Erosion {
     route: Vec<f32>,
     /// The elevation range of the levels.
     elevation: Elevation,
+    /// The rock layers. `None`: all the rock is plain.
+    rock: Option<RockMap>,
+    /// The rock of each cell that a step reached. It is empty with no
+    /// layers.
+    rock_cells: Vec<Option<RockPlace>>,
 }
 
 /// The effect of the brushes of one step.
@@ -1223,6 +1229,7 @@ impl Erosion {
         erosion.rain = self.rain;
         erosion.route_seed = self.route_seed;
         erosion.branching = self.branching;
+        erosion.set_rock(self.rock.clone());
         erosion
     }
 
@@ -1264,6 +1271,8 @@ impl Erosion {
             route: Vec::new(),
             dry: None,
             elevation,
+            rock: None,
+            rock_cells: Vec::new(),
         }
     }
 
@@ -1321,6 +1330,40 @@ impl Erosion {
     /// grid.
     pub fn set_channel(&mut self, channel: ChannelShape) {
         self.channel = channel;
+    }
+
+    /// Sets the rock layers of each later step. Hard rock erodes slower than
+    /// plain rock, and soft rock erodes faster. With `None` or an empty map,
+    /// all the rock is plain.
+    pub fn set_rock(&mut self, rock: Option<RockMap>) {
+        let rock = rock.filter(|rock| !rock.is_empty());
+        let same = match (&self.rock, &rock) {
+            (Some(old), Some(new)) => old.same(new),
+            (old, new) => old.is_none() && new.is_none(),
+        };
+        if !same {
+            self.rock = rock;
+            self.rock_cells.clear();
+        }
+    }
+
+    /// Reads the rock of each cell with a weight.
+    fn fill_rock(&mut self, weights: &[f32]) {
+        let Some(rock) = &self.rock else {
+            return;
+        };
+        self.rock_cells.resize(weights.len(), None);
+        let new: Vec<usize> = (0..weights.len())
+            .filter(|&i| weights[i] > 0.0 && self.rock_cells[i].is_none())
+            .collect();
+        let texels = self.cell_angle() / FRAC_PI_2 * self.face_size as f64;
+        let reach = (0.5 * texels).round().max(1.0) as usize;
+        let found = par::cells(new.len(), |k| {
+            Some(rock.place(self.cell_dir(new[k]), reach))
+        });
+        for (i, place) in new.into_iter().zip(found) {
+            self.rock_cells[i] = place;
+        }
     }
 
     /// Sets the rain of each later step.
@@ -2040,6 +2083,10 @@ impl Erosion {
             }
             let area = flow.water[at as usize] / self.min_area;
             let mut power = rate * f64::from(weights[i]) * area.sqrt();
+            if let (Some(rock), Some(Some(place))) = (&self.rock, self.rock_cells.get(i)) {
+                let meters = self.elevation.min + height * self.elevation.meters_per_level();
+                power *= rock.factor(place, meters);
+            }
             if count > 1 {
                 let total: f64 = lower.iter().map(|&(_, weight, _)| weight).sum();
                 let factor = lower.iter().map(|&(_, w, run)| w / total / run).sum();
@@ -2099,6 +2146,7 @@ impl Erosion {
         if spans.iter().all(Option::is_none) {
             return step;
         }
+        self.fill_rock(weights);
         let window = matches!(self.cells, Cells::Window { .. });
         let near = window
             && match reach {
@@ -2308,6 +2356,7 @@ impl Erosion {
         if spans.iter().all(Option::is_none) {
             return;
         }
+        self.fill_rock(&weights);
         let side = self.side;
         let near = self.near(&spans);
         let Some((x0, y0, width, height)) = open_rect(near, fixed, side) else {
