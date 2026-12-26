@@ -40,10 +40,20 @@ use crate::math::{V3, add, cross, dot, normalize, scale};
 use crate::ridge::{Faulting, RidgePlan};
 use crate::seamount::{GRAVITY, MANTLE, POISSON, WATER, YOUNG, elastic_km, gdh1_depth};
 
-/// The largest radius of a trench stroke, in radians. On a world of the
-/// size of the Earth, the brush changes the ground up to 760 km from the
-/// axis.
-pub const MAX_TRENCH_RADIUS: f64 = 0.08;
+/// The largest radius of a trench stroke, in radians.
+pub const MAX_TRENCH_RADIUS: f64 = crate::heightmap::MAX_BRUSH_RADIUS;
+
+/// The largest radius that sets the bend of the axis and the dents of the
+/// inner wall, in radians. A wider brush only reaches
+/// farther from the axis. It is also the radius of a trench with no arc.
+pub const TRENCH_LINE_RADIUS: f64 = 0.08;
+
+/// The trench gets its full depth at this number of kilometers from an end
+/// of the line, or at `TAPER` radii if that is nearer.
+const TRENCH_TAPER_KM: f64 = 150.0;
+
+/// The radius of the Earth, in kilometers.
+const EARTH_KM: f64 = 6371.0;
 
 /// The highest level of the sea after a stroke, in meters.
 const TOP_M: f64 = -0.5;
@@ -811,6 +821,34 @@ pub struct Trench {
     pub limits: Limits,
 }
 
+impl Trench {
+    /// The brush radius that holds the trench, the arc, and the back-arc
+    /// basin, in radians.
+    pub fn fit_radius(&self) -> f64 {
+        let trench_km = TRENCH_LINE_RADIUS * self.world_km.min(EARTH_KM);
+        (trench_km.max(self.extent_km()) / self.world_km).min(MAX_TRENCH_RADIUS)
+    }
+
+    /// The mean distance from the axis to the far end of the arc, or of the
+    /// back-arc basin and its far side, in kilometers. It is 0 with no arc.
+    /// A brush with this radius holds them at their full height.
+    fn extent_km(&self) -> f64 {
+        if !self.arc {
+            return 0.0;
+        }
+        let front = arc_front_km(self.dip_deg);
+        if !self.back_arc {
+            return front + PLATFORM_BEHIND_KM + MASSIF_PAST_KM;
+        }
+        let basin = front + self.gap_km + 2.0 * BACK_HALF_KM;
+        basin
+            + match self.far_side {
+                FarSide::RemnantArc => REMNANT_FACE_KM + REMNANT_BACK_KM,
+                FarSide::Continent => TERRACE_KM + SLOPE_KM + SHOULDER_IN_KM + SHOULDER_OUT_KM,
+            }
+    }
+}
+
 /// The line of one trench stroke.
 #[derive(Clone, Debug)]
 pub struct TrenchLine {
@@ -997,6 +1035,11 @@ impl TrenchPlan {
         alpha_km(self.trench.age_myr)
     }
 
+    /// The radius that sets the bend of the axis and the dents, in radians.
+    fn line_radius(&self) -> f64 {
+        self.trench.radius.min(TRENCH_LINE_RADIUS)
+    }
+
     /// The width of a texel at the center of a face, in kilometers.
     pub(crate) fn texel_km(&self) -> f64 {
         FRAC_PI_2 / self.line.face_size as f64 * self.trench.world_km
@@ -1073,7 +1116,7 @@ impl TrenchPlan {
 
     /// The field that bends the axis.
     pub(crate) fn line_field(&self) -> LineField {
-        let r = self.trench.radius;
+        let r = self.line_radius();
         LineField {
             seed: self.seed(SALT_LINE),
             coarse: LINE_COARSE * r,
@@ -1116,7 +1159,7 @@ impl TrenchPlan {
         }
         let side = scale(at.n, dot(p, at.n));
         let flat = normalize([p[0] - side[0], p[1] - side[1], p[2] - side[2]]);
-        let r_km = self.trench.radius * km;
+        let r_km = self.line_radius() * km;
         let mut parts = DENT_NEAR.into_iter().chain(DENT_FAR);
         Some(std::array::from_fn(|_| {
             let d = (parts.next().unwrap_or(0.0) * s.bend).min(r_km);
@@ -1390,7 +1433,7 @@ impl TrenchPlan {
         let r = self.trench.radius;
         let km = self.trench.world_km;
         let window = 1.0 - smoothstep(r, REACH * r, at.across.hypot(at.past));
-        let taper = smoothstep(0.0, TAPER * r, at.end);
+        let taper = smoothstep(0.0, (TAPER * r).min(TRENCH_TAPER_KM / km), at.end);
         let amp = at.flow * taper * window;
         (amp > 0.0).then(|| (at.u * km, self.toward() * at.across * km, amp))
     }
@@ -2450,10 +2493,11 @@ mod tests {
                     assert!(elevation.meters(*a) <= -0.5 || a == b);
                 }
             }
+            // The default range ends above the deepest places.
             depths.push(
                 after
                     .iter()
-                    .map(|&l| elevation.meters(l))
+                    .map(|&l| elevation.meters(l).max(DEFAULT_ELEV_MIN))
                     .collect::<Vec<_>>(),
             );
         }
@@ -2696,7 +2740,8 @@ mod tests {
         let r = line.spec().radius;
         let axis = |lon: f64| floor - map.sample(lonlat_to_dir(lon, 0.0));
         let middle = axis(0.0);
-        let near_end = axis(10.0 - 0.3 * r.to_degrees());
+        let taper = TRENCH_TAPER_KM / line.spec().world_km;
+        let near_end = axis(10.0 - 0.25 * taper.to_degrees());
         assert!(near_end < middle / 3, "{near_end} near the end, {middle}");
         assert_eq!(axis(10.0 + 0.2 * r.to_degrees()), 0);
         let reach = REACH * r;
@@ -2720,6 +2765,21 @@ mod tests {
             }
         }
         assert!(changed > 10_000, "{changed} texels changed");
+    }
+
+    #[test]
+    fn a_short_trench_has_its_full_depth_in_the_middle() {
+        let trench = Trench {
+            radius: TRENCH_LINE_RADIUS,
+            ..spec(TrenchMargin::Eroding)
+        };
+        let half = 0.5 * 400.0 / trench.world_km;
+        let line = straight(trench, 1024, -half.to_degrees(), half.to_degrees());
+        let plan = line.plan_all();
+        let LinePlace::On(at) = plan.line.place(lonlat_to_dir(0.0, 0.0)) else {
+            panic!("no place on the line");
+        };
+        assert_eq!(plan.place_km(at).unwrap().2, 1.0);
     }
 
     #[test]
@@ -3236,13 +3296,13 @@ mod tests {
     }
 
     /// The plan of a long straight line with an arc and a back-arc basin
-    /// with `far_side`, with the largest radius, so the far side is inside
+    /// with `far_side`, with a radius that holds the far side inside
     /// the brush.
     fn far_plan(far_side: FarSide) -> TrenchPlan {
         let plan = plan(TrenchMargin::Eroding);
         TrenchPlan {
             trench: Trench {
-                radius: MAX_TRENCH_RADIUS,
+                radius: TRENCH_LINE_RADIUS,
                 far_side,
                 ..arc_spec(true)
             },

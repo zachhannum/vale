@@ -623,7 +623,7 @@ fn line_of(brush: &BrushSettings, km: f64, seed: u32, n: usize, radius: f64) -> 
             )
         }
         Mode::Trench => {
-            let spec = brush.trench_spec(radius, km, seed);
+            let spec = brush.trench_spec(km, seed);
             (
                 BrushLine::Trench(TrenchLine::new(spec, n, brush.elevation)),
                 None,

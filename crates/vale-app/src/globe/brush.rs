@@ -13,11 +13,11 @@ use vale_terrain::{
     HOTSPOT_SPACING_RANGE, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot, ISLAND_FOLLOW,
     ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM,
     ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS,
-    MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode,
-    MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain,
-    RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
-    SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
-    TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
+    MAX_RIDGE_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, MountainArea,
+    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge,
+    SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE,
+    SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG,
+    TRENCH_LINE_RADIUS, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -681,6 +681,8 @@ impl BrushSettings {
     /// always has.
     fn locked(&self) -> Option<f64> {
         match self.lock {
+            // The trench mode has no size setting.
+            _ if self.mode == Mode::Trench => Some(self.max_radius()),
             None if self.size_is_fixed() => Some(self.fixed_radius()),
             lock => lock,
         }
@@ -961,11 +963,11 @@ impl BrushSettings {
         };
     }
 
-    /// The settings of a trench stroke with this brush radius, in radians.
-    /// `world_km` is the radius of the world.
-    pub fn trench_spec(&self, radius: f64, world_km: f64, seed: u32) -> Trench {
-        Trench {
-            radius,
+    /// The settings of a trench stroke. `world_km` is the radius of the
+    /// world. The settings set the brush radius.
+    pub fn trench_spec(&self, world_km: f64, seed: u32) -> Trench {
+        let mut spec = Trench {
+            radius: 0.0,
             depth_m: self
                 .trench_depth_m
                 .clamp(*TRENCH_DEPTH_M.start(), *TRENCH_DEPTH_M.end()),
@@ -983,7 +985,9 @@ impl BrushSettings {
             world_km,
             seed,
             limits: self.limits(),
-        }
+        };
+        spec.radius = spec.fit_radius();
+        spec
     }
 
     /// The settings of a margin stroke. `world_km` is the radius of the
@@ -1219,9 +1223,13 @@ impl BrushSettings {
         radius.min(self.max_radius())
     }
 
-    /// The largest brush radius of the mode, in radians.
+    /// The largest brush radius of the mode, in radians. The settings of a
+    /// trench set its radius.
     fn max_radius(&self) -> f64 {
-        max_radius(self.mode, self.world_km)
+        match self.mode {
+            Mode::Trench => self.trench_spec(self.world_km, 0).radius,
+            mode => max_radius(mode, self.world_km),
+        }
     }
 
     /// The brush radius on screen, in points.
@@ -1314,7 +1322,8 @@ pub fn max_radius_km(mode: Mode) -> f64 {
         Mode::OceanRidge => f64::INFINITY,
         Mode::Hotspot => 400.0,
         Mode::IslandChain => 200.0,
-        Mode::Trench => MAX_TRENCH_RADIUS * EARTH_KM,
+        // The arc and the back-arc basin make it larger.
+        Mode::Trench => TRENCH_LINE_RADIUS * EARTH_KM,
         Mode::Scarp => 150.0,
     }
 }
@@ -1327,7 +1336,7 @@ fn limit_radius(mode: Mode) -> f64 {
         Mode::Hotspot => MAX_RIDGE_RADIUS / SWELL_REACH,
         // The ridge under the islands is wider than the brush.
         Mode::IslandChain => MAX_RIDGE_RADIUS / ISLANDS_RIDGE,
-        Mode::Trench => MAX_TRENCH_RADIUS,
+        Mode::Trench => TRENCH_LINE_RADIUS,
         _ => MAX_BRUSH_RADIUS,
     }
 }
@@ -2458,8 +2467,8 @@ mod tests {
             (Mode::IslandChain, 200.0, MAX_RIDGE_RADIUS / ISLANDS_RIDGE),
             (
                 Mode::Trench,
-                MAX_TRENCH_RADIUS * EARTH_KM,
-                MAX_TRENCH_RADIUS,
+                TRENCH_LINE_RADIUS * EARTH_KM,
+                TRENCH_LINE_RADIUS,
             ),
             (Mode::Scarp, 150.0, MAX_BRUSH_RADIUS),
         ];
@@ -2492,6 +2501,35 @@ mod tests {
             let earth = (km / EARTH_KM).min(limit);
             assert!(close(max_radius(mode, EARTH_KM), earth), "{mode:?}");
             assert_eq!(max_radius(mode, 200.0), limit, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_settings_of_a_trench_set_its_radius() {
+        for world_km in [EARTH_KM, 3390.0] {
+            for far_side in [FarSide::RemnantArc, FarSide::Continent] {
+                for (dip, gap) in [(30.0, 60.0), (15.0, 150.0), (60.0, 10.0)] {
+                    let mut brush = BrushSettings {
+                        mode: Mode::Trench,
+                        world_km,
+                        trench_dip_deg: dip,
+                        trench_gap_km: gap,
+                        trench_far_side: far_side,
+                        ..BrushSettings::default()
+                    };
+                    let plain = max_radius(Mode::Trench, world_km);
+                    assert_eq!(brush.radius(360.0), plain);
+                    (brush.trench_arc, brush.trench_back_arc) = (true, true);
+                    let radius = brush.radius(360.0);
+                    assert!(radius >= plain);
+                    if (dip, gap) == (15.0, 150.0) {
+                        assert!(radius > plain);
+                    }
+                    // A size from a tool file does not cut the trench.
+                    brush.lock = Some(0.01);
+                    assert_eq!(brush.radius(360.0), radius);
+                }
+            }
         }
     }
 

@@ -16,7 +16,11 @@
 //! 0.3 and a flow of 1. The Margin mode paints along the outer edge of a
 //! shelf. The Trench mode has its arc on, and it paints over abyssal hills
 //! and seamounts on the incoming plate. The mode `backarc` is the Trench
-//! mode with its back-arc basin on, next to the Mariana Trough.
+//! mode with its back-arc basin on, next to the Mariana Trough. The variables
+//! `SEA_LOOK_DIP` and `SEA_LOOK_GAP` set the dip in degrees and the gap in
+//! kilometers. With `SEA_LOOK_CONTINENT` set, the far side is a continent.
+//! `SEA_LOOK_RADIUS` sets the brush radius, and `SEA_LOOK_LENGTH` sets the
+//! length of the stroke, in kilometers.
 //!
 //! With the feature `gpu` and the variable `SEA_LOOK_GPU` set, the modes
 //! `ridge`, `seamounts`, `abyssal`, and `plateau` paint with the GPU shader in place of
@@ -127,11 +131,12 @@ use vale_terrain::{
     FLOODPLAIN_KM, FarSide, HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM,
     HOTSPOT_SPACING, HOTSPOT_SPEED_MM, Heightmap, Hotspot, HotspotLine, ISLANDS_HEIGHT_M,
     ISLANDS_LAND, ISLANDS_RADIUS_KM, IslandErosion, IslandLine, Islands, LINE_SPACING, Limits,
-    MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M,
-    PLATEAU_RATE, Patch, PenPlace, Plateau, PlateauStroke, Rain, RangeMode, Ridge, RidgeLine,
-    SCARP_DROP_M, SCARP_WIDTH_KM, SEAMOUNT_RATE, SWELL_REACH, Scarp, ScarpStroke, SeamountStroke,
-    Seamounts, Trench, TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_islands,
-    erode_margin, erode_trench, hotspot_windows, margin_window, refine_island, trench_window,
+    MAX_RIDGE_RADIUS, Margin, MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_RATE, Patch,
+    PenPlace, Plateau, PlateauStroke, Rain, RangeMode, Ridge, RidgeLine, SCARP_DROP_M,
+    SCARP_WIDTH_KM, SEAMOUNT_RATE, SWELL_REACH, Scarp, ScarpStroke, SeamountStroke, Seamounts,
+    TRENCH_LINE_RADIUS, Trench, TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights,
+    erode_islands, erode_margin, erode_trench, hotspot_windows, margin_window, refine_island,
+    trench_window,
 };
 use vale_terrain::{
     CoarseHeights, FJORD_DEPTH_M, FJORD_REACH_M, FJORD_WIDTH_KM, FlowMap, Inlet, InletKind,
@@ -1647,27 +1652,33 @@ impl Strokes {
     fn trench(&self, east: f64, back_arc: bool) -> Heightmap {
         let mut map = flat(-5000.0);
         self.incoming(&mut map, east);
-        let radius = MAX_TRENCH_RADIUS;
-        let spec = Trench {
-            radius,
+        let mut spec = Trench {
+            radius: TRENCH_LINE_RADIUS,
             depth_m: 2000.0,
             age_myr: 100.0,
             side: TrenchSide::Left,
             margin: TrenchMargin::Accretionary,
             arc: true,
-            dip_deg: 30.0,
+            dip_deg: env_or("SEA_LOOK_DIP", 30.0),
             back_arc,
-            far_side: FarSide::RemnantArc,
+            far_side: if std::env::var_os("SEA_LOOK_CONTINENT").is_some() {
+                FarSide::Continent
+            } else {
+                FarSide::RemnantArc
+            },
             bend: 1.0,
-            gap_km: 60.0,
+            gap_km: env_or("SEA_LOOK_GAP", 60.0),
             world_km: KM,
             seed: self.seed,
             limits: Limits::default(),
         };
+        spec.radius = env_or("SEA_LOOK_RADIUS", spec.fit_radius() * KM) / KM;
+        let radius = spec.radius;
         let mut line = TrenchLine::new(spec, FACE, elev());
+        let half_km = 0.5 * env_or("SEA_LOOK_LENGTH", 1600.0);
         let curve: Vec<(f64, f64)> = (-8..=8)
             .map(|i| {
-                let angle = f64::from(i) * 800.0 / TRENCH_CURVE_KM / 8.0;
+                let angle = f64::from(i) * half_km / TRENCH_CURVE_KM / 8.0;
                 (
                     east + TRENCH_CURVE_KM * (angle.cos() - 1.0),
                     TRENCH_CURVE_KM * angle.sin(),

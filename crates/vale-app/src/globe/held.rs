@@ -255,7 +255,7 @@ impl Globe {
             HeldSpec::Compress(..) => HeldSpec::area(Mode::Compress, &self.brush, km, seed),
             HeldSpec::Ridge(_) => HeldSpec::Ridge(self.brush.ridge_spec(held.radius, km, seed)),
             HeldSpec::Basin(_) => HeldSpec::Basin(self.brush.basin_spec(km, seed, self.world_rain)),
-            HeldSpec::Trench(_) => HeldSpec::Trench(self.brush.trench_spec(held.radius, km, seed)),
+            HeldSpec::Trench(_) => HeldSpec::Trench(self.brush.trench_spec(km, seed)),
         };
         let wanted = (spec, self.brush.flow);
         if wanted != held.wanted {

@@ -281,7 +281,7 @@ impl Stage {
 
     /// Paints the stroke of a case, with one place of the pen in each frame.
     pub(super) fn stroke(&mut self, case: &Case) -> Result<(), String> {
-        let radius = case.radius_km / self.state.globe.world_km;
+        let radius = case.radius(self.state.globe.world_km);
         self.state.globe.pen_down();
         for dir in self.places(case) {
             let sample = Sample {

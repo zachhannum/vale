@@ -8,6 +8,8 @@ const TRENCH_BEND_VARY_KM = 300.0;
 const TRENCH_BEND_FINE = 0.08;
 const TRENCH_BEND_FINE_KM = 90.0;
 const TRENCH_LINE_COARSE = 2.0;
+const TRENCH_LINE_RADIUS = 0.08;
+const TRENCH_TAPER_KM = 150.0;
 const TRENCH_LINE_SLOPE = 0.05;
 const TRENCH_DENT_FROM_M = 300.0;
 const TRENCH_DENT_KM_PER_M = 0.008;
@@ -578,13 +580,18 @@ fn start_level_between(d: vec3<f32>) -> f32 {
     return blend(levels, place.yz - whole);
 }
 
+// `TrenchPlan::line_radius`.
+fn trench_line_radius() -> f32 {
+    return min(ridge.radius, TRENCH_LINE_RADIUS);
+}
+
 // `TrenchPlan::dent_places` and `TrenchPlan::relief_m`: the relief of the
 // incoming plate that dents the inner wall at the direction `p`, with the
 // move `bend` of the axis. The bend distance is `s.bend`.
 fn trench_relief(p: vec3<f32>, point: RidgePoint, bend: f32, s: TrenchSection) -> f32 {
     let n = ridge.segments[point.segment].n;
     let flat = normalize(p - n * dot(p, n));
-    let r_km = ridge.radius * ridge.world_km;
+    let r_km = trench_line_radius() * ridge.world_km;
     var parts = array<f32, 6>(0.0, 0.2, 0.4, 0.6, 1.2, 1.6);
     var near = -1e30;
     var low = 1e30;
@@ -1248,7 +1255,7 @@ fn trench_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     let r = ridge.radius;
     let km = ridge.world_km;
     let window = 1.0 - smooth_between(r, RIDGE_REACH * r, sqrt(at.across * at.across + at.past2));
-    let taper = smooth_between(0.0, TAPER * r, at.end);
+    let taper = smooth_between(0.0, min(TAPER * r, TRENCH_TAPER_KM / km), at.end);
     let amp = at.flow * taper * window;
     if amp <= 0.0 {
         return old;
@@ -1267,9 +1274,9 @@ fn trench_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
         let bend = hold * line_bend(
             p,
             ridge.seed ^ SALT_TRENCH_LINE,
-            TRENCH_LINE_COARSE * r,
+            TRENCH_LINE_COARSE * trench_line_radius(),
             ridge.texel,
-            TRENCH_LINE_COARSE * r,
+            TRENCH_LINE_COARSE * trench_line_radius(),
             TRENCH_LINE_SLOPE * ridge.magma,
             0.0,
         ).x;
