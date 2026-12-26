@@ -887,6 +887,7 @@ impl Globe {
         self.map.set_undo_steps(self.memory_undo);
         self.rivers = Rivers::new(&self.map, self.rivers.sync());
         self.eroder.cancel();
+        self.eroder.set_rock(None);
         self.basiner.cancel();
         self.islander.cancel();
         self.mountaineer.cancel();
@@ -916,6 +917,7 @@ impl Globe {
     /// the rivers move with the range.
     pub(super) fn range_changed(&mut self) {
         self.eroder.cancel();
+        self.eroder.set_rock(None);
         self.basiner.cancel();
         self.islander.cancel();
         self.mountaineer.cancel();

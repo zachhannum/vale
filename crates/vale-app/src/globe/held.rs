@@ -114,6 +114,7 @@ impl Globe {
         self.eroder
             .set_branching(self.world_seed, self.brush.branching);
         self.eroder.set_deposition(self.brush.deposition);
+        self.eroder.set_rock(Some(self.map.rock().clone()));
         self.eroder
             .set_channel(self.brush.channel_shape(self.world_km));
         self.eroder
