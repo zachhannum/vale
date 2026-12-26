@@ -117,6 +117,7 @@ fn run() -> anyhow::Result<u8> {
         let world = &state.doc.project.world;
         state.world_form = args.world_form.map(|mode| WorldForm::open(mode, world));
         state.settings_page = args.settings.then(Default::default);
+        state.settings.forced.clone_from(&args.feature);
         // `run_window` reads the settings of the computer.
         state.settings.has_choice = args.platform == Platform::Win;
         if args.worlds_menu && args.layout == vale_app::ui::Layout::Desktop {

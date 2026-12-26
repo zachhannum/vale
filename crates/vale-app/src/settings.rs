@@ -17,6 +17,8 @@ const SETTINGS_FILE: &str = "settings.txt";
 /// The marker file. It holds the key of the backend.
 const MARKER_FILE: &str = "gpu-start.txt";
 const BACKEND_KEY: &str = "graphics-backend";
+/// The value of a feature that is on.
+const ON: &str = "on";
 
 /// The graphics backend that the user chose.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -72,6 +74,31 @@ impl GraphicsBackend {
     }
 }
 
+/// A feature that is not complete. It is off until the user turns it on, and
+/// it hides only controls. A project keeps the data of a feature that is off.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Feature {
+    /// The rock layers under the ground.
+    RockLayers,
+}
+
+impl Feature {
+    pub const ALL: [Feature; 1] = [Feature::RockLayers];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Feature::RockLayers => "Rock layers",
+        }
+    }
+
+    /// The key in the settings file.
+    fn key(self) -> &'static str {
+        match self {
+            Feature::RockLayers => "feature-rock-layers",
+        }
+    }
+}
+
 /// The settings, and the state of the start with them.
 #[derive(Debug, Default)]
 pub struct Settings {
@@ -79,6 +106,10 @@ pub struct Settings {
     /// the memory.
     dir: Option<PathBuf>,
     backend: GraphicsBackend,
+    /// The features that the user turned on.
+    features: Vec<Feature>,
+    /// The features of `--feature`. They are on in this run only.
+    pub forced: Vec<Feature>,
     /// The backend of this run.
     started: GraphicsBackend,
     /// The backend that stopped the last start.
@@ -98,12 +129,14 @@ impl Settings {
     /// gives the default settings.
     pub fn open(dir: Option<PathBuf>) -> Settings {
         let text = dir.as_ref().and_then(|d| read(d, SETTINGS_FILE));
-        let backend =
-            text.and_then(|t| GraphicsBackend::from_key(Lines::new(&t).value(BACKEND_KEY)?));
+        let value = |key: &str| Lines::new(text.as_ref()?).value(key).map(str::to_owned);
+        let backend = value(BACKEND_KEY).and_then(|key| GraphicsBackend::from_key(&key));
         let backend = backend.unwrap_or_default();
+        let on = |f: &Feature| value(f.key()).is_some_and(|v| v.trim() == ON);
         Settings {
             dir,
             backend,
+            features: Feature::ALL.into_iter().filter(on).collect(),
             started: backend,
             ..Settings::default()
         }
@@ -174,6 +207,21 @@ impl Settings {
         self.save()
     }
 
+    /// True: the app shows the controls of the feature.
+    pub fn feature(&self, feature: Feature) -> bool {
+        self.features.contains(&feature) || self.forced.contains(&feature)
+    }
+
+    /// Turns a feature on or off, and saves the settings.
+    pub fn set_feature(&mut self, feature: Feature, on: bool) -> std::io::Result<()> {
+        self.features.retain(|f| *f != feature);
+        self.forced.retain(|f| *f != feature);
+        if on {
+            self.features.push(feature);
+        }
+        self.save()
+    }
+
     /// Call this in each frame, with the number of the frame. The second
     /// frame removes the marker, because the first frame is then complete.
     /// Returns true if the marker waits for one more frame.
@@ -197,7 +245,11 @@ impl Settings {
         };
         std::fs::create_dir_all(dir)?;
         let partial = dir.join(format!("{SETTINGS_FILE}.partial"));
-        std::fs::write(&partial, format!("{BACKEND_KEY} {}\n", self.backend.key()))?;
+        let mut text = format!("{BACKEND_KEY} {}\n", self.backend.key());
+        for feature in &self.features {
+            text += &format!("{} {ON}\n", feature.key());
+        }
+        std::fs::write(&partial, text)?;
         std::fs::rename(partial, dir.join(SETTINGS_FILE))
     }
 }
@@ -250,6 +302,32 @@ mod tests {
             assert_eq!((again.backend(), again.started()), (backend, backend));
             assert!(!again.needs_restart());
         }
+    }
+
+    #[test]
+    fn a_feature_is_off_until_the_user_turns_it_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let rock = Feature::RockLayers;
+        let mut settings = start(dir.path());
+        assert!(!settings.feature(rock));
+        settings.set_feature(rock, true).unwrap();
+        settings.set_backend(GraphicsBackend::OpenGl).unwrap();
+        let mut again = start(dir.path());
+        assert!(again.feature(rock));
+        assert_eq!(again.backend(), GraphicsBackend::OpenGl);
+        again.set_feature(rock, false).unwrap();
+        assert!(!start(dir.path()).feature(rock));
+    }
+
+    #[test]
+    fn a_feature_of_the_command_line_does_not_go_to_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let rock = Feature::RockLayers;
+        let mut settings = start(dir.path());
+        settings.forced = vec![rock];
+        assert!(settings.feature(rock));
+        settings.set_backend(GraphicsBackend::OpenGl).unwrap();
+        assert!(!start(dir.path()).feature(rock));
     }
 
     #[test]

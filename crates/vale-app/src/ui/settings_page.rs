@@ -6,7 +6,7 @@ use super::pad::geometry::{GAP, MARGIN, ROW, Rects};
 use super::pad::theme;
 use super::pad::widgets::{self, BODY_PAD, Controls, LABEL_GAP, panel_row};
 use super::{Action, AppState};
-use crate::settings::GraphicsBackend;
+use crate::settings::{Feature, GraphicsBackend};
 
 /// The control that opens the page.
 pub const SETTINGS: &str = "Settings…";
@@ -17,6 +17,8 @@ pub const DRIVER: &str = "Driver";
 pub const BACKEND_IN_USE: &str = "Backend in use";
 /// The row that chooses the backend of the next start.
 pub const BACKEND: &str = "Graphics backend";
+/// The section of the features that are not complete.
+pub const EXPERIMENTS: &str = "Experiments";
 pub const COPY: &str = "Copy GPU info";
 pub const RESTART: &str = "Restart Vale to change the backend.";
 /// The button that starts the app again with the new backend.
@@ -170,6 +172,7 @@ pub fn sheet(
                 backend_row(ui, state, controls, &mut page);
             }
         });
+        experiments(ui, state, controls, &mut page);
         ui.add_space(BUTTON_GAP);
         if state.settings.has_choice
             && state.settings.needs_restart()
@@ -210,6 +213,36 @@ fn info_row(ui: &mut egui::Ui, label: &str, value: &str) {
         .show(ui, |ui| ui.add(text.wrap()));
 }
 
+/// The switches of the features that are not complete. The section shows only
+/// while "Debug" is on or one of the features is on.
+fn experiments(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    page: &mut SettingsPage,
+) {
+    let on = |f: Feature| state.settings.feature(f);
+    if !state.globe.debug && !Feature::ALL.into_iter().any(on) {
+        return;
+    }
+    widgets::section(ui, Some(EXPERIMENTS), |ui| {
+        for feature in Feature::ALL {
+            let mut on = state.settings.feature(feature);
+            if widgets::switch_row(ui, controls, feature.name(), feature.name(), &mut on) {
+                let saved = state.settings.set_feature(feature, on);
+                page.error = saved.err().map(save_error);
+            }
+        }
+        if let Some(error) = page.error.as_ref().filter(|_| !state.settings.has_choice) {
+            widgets::form_note(ui, error, NOTE);
+        }
+    });
+}
+
+fn save_error(e: std::io::Error) -> String {
+    format!("Could not save settings: {e}")
+}
+
 /// The choice of the backend, with the note below it.
 fn backend_row(
     ui: &mut egui::Ui,
@@ -225,7 +258,7 @@ fn backend_row(
     let picked = widgets::drop_down_row(ui, controls, BACKEND, &names, current, open);
     if let Some(index) = picked {
         let saved = state.settings.set_backend(GraphicsBackend::ALL[index]);
-        page.error = saved.err().map(|e| format!("Could not save settings: {e}"));
+        page.error = saved.err().map(save_error);
     }
     if let Some(note) = note(state, page) {
         widgets::form_note(ui, &note, NOTE);

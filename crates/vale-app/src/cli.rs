@@ -212,6 +212,10 @@ pub struct Args {
     /// graphics backend.
     #[arg(long)]
     pub settings: bool,
+    /// Turn on a feature that is not complete, for this run. You can give the
+    /// flag more than once.
+    #[arg(long, value_enum, value_name = "FEATURE")]
+    pub feature: Vec<crate::settings::Feature>,
     /// GeoJSON files to open in place of the sample world.
     #[arg(value_name = "FILES")]
     pub files: Vec<PathBuf>,
