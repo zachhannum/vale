@@ -8,6 +8,7 @@ use vale_app::ui::desk::docks::{self, DockModel, PanelId};
 use vale_app::ui::pad::collection::{COLLECTION_MENU, NEW_COLLECTION};
 use vale_app::ui::pad::list::DESELECT_ALL;
 use vale_app::ui::pad::manage::MANAGE_COLLECTIONS;
+use vale_app::ui::pad::rock;
 use vale_app::ui::pad::{
     ADD_HEIGHT, ADD_LAYER, DELETE_LAYER, DELETE_LAYERS, LAYER_NAME, LayerRef, NEW_GEOJSON,
     NEW_HEIGHTMAP, NEW_IMAGE, NEW_RASTER, Page, RENAME_LAYER,
@@ -122,7 +123,7 @@ fn new_raster_opens_the_raster_form_as_a_sheet_of_the_window() {
 }
 
 #[test]
-fn the_raster_form_sets_the_rock_cell_size_with_the_rock_layers_on() {
+fn the_raster_form_sets_the_rock_layers_with_the_experiment_on() {
     let mut st = state();
     st.form_face_size = Some(64);
     st.settings
@@ -131,10 +132,33 @@ fn the_raster_form_sets_the_rock_cell_size_with_the_rock_layers_on() {
     let mut h = desk_with(st, WINDOW);
     click(&mut h, ADD_LAYER);
     click_label(&mut h, NEW_RASTER);
-    click_label(&mut h, "1 px");
+    click_label(&mut h, rock::DETAILS[3]);
+    crate::screenshot::save(&mut h, "desk-rock-form");
     click_label(&mut h, raster_form::ADD);
     let raster = h.state().doc.project.rasters().last().unwrap();
-    assert_eq!(raster.rock_cell, 1);
+    assert_eq!(raster.rock.as_ref().unwrap().cell, 1);
+}
+
+#[test]
+fn the_page_of_a_height_layer_changes_the_rock_layers() {
+    let (mut h, height) = height_page();
+    assert!(control(&h, rock::ROCK_LAYERS).is_none());
+    h.state_mut()
+        .settings
+        .set_feature(vale_app::settings::Feature::RockLayers, true)
+        .unwrap();
+    h.run_steps(2);
+    crate::screenshot::save(&mut h, "desk-rock-row");
+    click(&mut h, rock::ROCK_LAYERS);
+    assert_eq!(h.state().pad.page, Some(Page::Rock));
+    click(&mut h, rock::DETAILS[2]);
+    click(&mut h, rock::APPLY);
+    assert_eq!(h.state().rock_detail(height), Some(2));
+    click(&mut h, rock::DETAILS[0]);
+    assert!(painted_texts(&h).iter().any(|t| t == rock::REMOVES));
+    crate::screenshot::save(&mut h, "desk-rock-page");
+    click(&mut h, rock::APPLY);
+    assert_eq!(h.state().rock_detail(height), None);
 }
 
 #[test]

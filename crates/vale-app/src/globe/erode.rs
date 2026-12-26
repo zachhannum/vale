@@ -9,7 +9,7 @@ use std::f64::consts::FRAC_PI_2;
 use vale_terrain::{
     ChannelShape, CoarseHeights, ErodeBrush, ErodeGrid, ErodeStep, Erosion, FineErosion, FlowMap,
     Heightmap, HotspotLine, HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow, Rain,
-    RangeLine, RangeSpec, RockMap, Stamp, TrenchLine, WINDOW_CELLS, Window, WindowHeights,
+    RangeLine, RangeSpec, RockGround, Stamp, TrenchLine, WINDOW_CELLS, Window, WindowHeights,
     erode_hotspot, erode_islands, erode_margin, erode_range, erode_trench,
 };
 
@@ -323,8 +323,8 @@ struct StepSettings {
     branching: (u32, f64),
     /// The deposition of a request with no lift.
     deposition: f64,
-    /// The rock layers of a request with no lift. `None`: plain rock.
-    rock: Option<RockMap>,
+    /// The rock layers of a request with no lift. `None`: they are off.
+    rock: Option<Arc<RockGround>>,
 }
 
 /// What a request does to the cells before its steps.
@@ -387,7 +387,7 @@ pub struct Eroder {
     /// The deposition of each later request with no lift.
     deposition: f64,
     /// The rock layers of each later request with no lift.
-    rock: Option<RockMap>,
+    rock: Option<Arc<RockGround>>,
 }
 
 /// The number of steps that lower the cells after an uplift.
@@ -601,9 +601,9 @@ impl Eroder {
         self.deposition = deposition;
     }
 
-    /// Sets the rock layers of each later request with no lift. The other
-    /// requests have plain rock.
-    pub fn set_rock(&mut self, rock: Option<RockMap>) {
+    /// Sets the rock layers of each later request with no lift, with the ground
+    /// at the start of the stroke. The other requests do not read them.
+    pub fn set_rock(&mut self, rock: Option<Arc<RockGround>>) {
         self.rock = rock;
     }
 
@@ -749,8 +749,6 @@ impl Eroder {
 
 #[cfg(test)]
 mod tests {
-    use vale_terrain::{RockCell, RockColumn};
-
     use std::time::Duration;
 
     use vale_terrain::{Elevation, Heightmap, WINDOW_CELLS, Window};
@@ -891,24 +889,18 @@ mod tests {
         assert!(!eroder.poll().unwrap().is_empty());
     }
 
-    /// Layers under the whole world, with their top at 3,000 m.
-    fn layers(map: &Heightmap) -> RockMap {
-        let mut rock = map.rock().clone();
-        let column = rock.add_column(&RockColumn::default()).unwrap();
-        rock.edit([1.0, 0.0, 0.0], std::f64::consts::PI, |_, _| RockCell {
-            column,
-            top: 3000,
-            part: 255,
-            crack: 0,
-        });
-        rock
+    /// Rock layers under the ground of the map.
+    fn layers(map: &Heightmap) -> Option<Arc<RockGround>> {
+        let mut map = map.snapshot();
+        assert!(map.set_rock_detail(Some(4), 1));
+        RockGround::new(&map)
     }
 
     #[test]
     fn a_step_reads_the_rock_only_with_no_lift() {
         let map = hill();
         let rock = layers(&map);
-        let step = |rock: Option<RockMap>, lift: fn() -> Lift| {
+        let step = |rock: Option<Arc<RockGround>>, lift: fn() -> Lift| {
             let mut eroder = Eroder::new(true);
             eroder.set_rock(rock);
             eroder.begin(global(&map));
@@ -916,9 +908,9 @@ mod tests {
             eroder.poll().unwrap().drops().to_vec()
         };
         let [none, raise]: [fn() -> Lift; 2] = [|| Lift::None, || uplift(2000.0)];
-        assert!(step(Some(rock.clone()), none) != step(None, none));
-        assert!(step(Some(map.rock().clone()), none) == step(None, none));
-        assert!(step(Some(rock), raise) == step(None, raise));
+        assert!(rock.is_some());
+        assert!(step(rock.clone(), none) != step(None, none));
+        assert!(step(rock, raise) == step(None, raise));
     }
 
     #[test]
@@ -1043,7 +1035,7 @@ mod tests {
             }
         }
         let center = lonlat_to_dir(0.0, 0.0);
-        let run = |radius_texels: f64, sync: bool, rock: Option<RockMap>| {
+        let run = |radius_texels: f64, sync: bool, rock: Option<Arc<RockGround>>| {
             let radius = radius_texels * FRAC_PI_2 / n as f64;
             let window = erode_window(None, center, radius, n).unwrap();
             let mut eroder = Eroder::new(sync);
@@ -1079,7 +1071,7 @@ mod tests {
         assert_eq!(fine.cell, 1);
         assert!(!now[0].is_empty());
         assert_eq!(now[0].drops(), later[0].drops());
-        let (_, on_rock) = run(200.0, true, Some(layers(&map)));
+        let (_, on_rock) = run(200.0, true, layers(&map));
         assert!(on_rock[0].drops() != now[0].drops());
         // The cells of a small brush are texels, so it has no fine pass.
         let (cell, steps) = run(60.0, true, None);

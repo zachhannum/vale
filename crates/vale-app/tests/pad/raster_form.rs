@@ -441,28 +441,35 @@ fn custom_values_show_the_lowest_and_the_highest_and_a_float_hides_the_values() 
 }
 
 #[test]
-fn the_rock_cell_size_shows_only_for_a_height_layer_with_the_rock_layers_on() {
+fn the_rock_layers_show_only_for_a_height_layer_with_the_experiment_on() {
     use vale_app::settings::Feature;
+    use vale_app::ui::pad::rock::DETAILS;
     for size in [BOARDS[0], BOARDS[3]] {
         let mut h = empty_pad(size);
         h.state_mut().form_face_size = Some(64);
         open_panel(&mut h, "Layers");
         open_raster_form(&mut h);
-        assert!(control(&h, "4 px").is_none(), "{size:?}");
+        assert!(control(&h, DETAILS[1]).is_none(), "{size:?}");
         h.state_mut()
             .settings
             .set_feature(Feature::RockLayers, true)
             .unwrap();
         h.run();
-        check_controls(&h, &format!("{size:?} with the rock cell size"));
-        assert_eq!(h.state().raster_form.as_ref().unwrap().rock_cell, 2);
-        form_tap(&mut h, "4 px");
+        check_controls(&h, &format!("{size:?} with the rock layers"));
+        form_scroll_to(&mut h, DETAILS[1]);
+        for name in DETAILS {
+            assert!(control(&h, name).unwrap().height() >= 44.0, "{size:?}");
+        }
+        screenshot::save(&mut h, &format!("pad-rock-form-{}", size.0));
+        // A new layer starts at Off.
+        assert_eq!(h.state().raster_form.as_ref().unwrap().rock_cell, None);
+        form_tap(&mut h, DETAILS[1]);
         form_tap(&mut h, raster_form::ADD);
         let state = h.state();
         let raster = &state.doc.project.rasters()[0];
-        assert_eq!(raster.rock_cell, 4, "{size:?}");
+        assert_eq!(raster.rock.as_ref().unwrap().cell, 4, "{size:?}");
         let map = state.globe.raster_map(raster.id).unwrap();
-        assert_eq!(map.rock().cell_size(), 4);
+        assert_eq!(map.rock().unwrap().cell_size(), 4);
 
         // A layer of another unit has no rock.
         open_raster_form(&mut h);
@@ -471,6 +478,6 @@ fn the_rock_cell_size_shows_only_for_a_height_layer_with_the_rock_layers_on() {
         assert!(!form.height());
         h.state_mut().raster_form = Some(form);
         h.run();
-        assert!(control(&h, "4 px").is_none(), "{size:?}");
+        assert!(control(&h, DETAILS[1]).is_none(), "{size:?}");
     }
 }

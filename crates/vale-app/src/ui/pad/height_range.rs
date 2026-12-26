@@ -143,7 +143,7 @@ pub fn open_row(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls
 }
 
 /// A small text across the panel in the warning color.
-fn warning(ui: &mut egui::Ui, text: &str) {
+pub(super) fn warning(ui: &mut egui::Ui, text: &str) {
     ui.add_space(6.0);
     let text = egui::RichText::new(text)
         .font(theme::small())

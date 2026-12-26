@@ -9,7 +9,8 @@ use vale_app::ramps::DraftFrom;
 use vale_app::session::{SAVE_DELAY, STEP_POLL, Session, latest_project, new_project_path, worlds};
 use vale_app::ui::block::Block;
 use vale_app::ui::{
-    Action, AppState, LayerRef, Layout, RampApply, RampSource, RasterSpec, Workspace,
+    Action, AppState, LayerRef, Layout, NO_ROCK_MEMORY, RampApply, RampSource, RasterSpec,
+    Workspace,
 };
 use vale_store::{
     BlendMode, GeometryKind, Hillshade, Project, ProjectFile, RasterDisplay, RasterId, Smoothing,
@@ -19,7 +20,7 @@ use vale_style::expr::Filter;
 use vale_style::{LayerStyle, PointSymbolizer, Rule, Style, Symbolizer};
 use vale_terrain::math::lonlat_to_dir;
 use vale_terrain::{
-    Bands, Elevation, FACES, Heightmap, Limits, Mode, RangeMode, RockCell, RockColumn, RockMap,
+    Bands, Elevation, FACES, Heightmap, Limits, Mode, RangeMode, RockCell, RockList, RockMap,
     Stamp, TexelRect,
 };
 
@@ -440,7 +441,7 @@ fn applying_a_labeled_ramp_names_the_bands() {
         min: 0.0,
         max: 300.0,
         face_size: 128,
-        rock_cell: vale_terrain::ROCK_CELL,
+        rock_cell: None,
     };
     let climate = state.add_raster(climate).unwrap();
     let ramps = state.ramps.list();
@@ -755,6 +756,7 @@ fn the_next_save_writes_the_tiles_of_a_save_that_failed() {
     assert_eq!(session.last_save().tiles_written, map.allocated_tiles());
 
     // The next save also writes the rock of a save that failed.
+    map.load_rock(Some(RockMap::new(1024, 2, RockList::mixed(5))));
     lay_rock(&mut map, -100.0, 5.0, 300);
     std::fs::set_permissions(dir.path(), mode(0o555)).unwrap();
     session
@@ -1104,7 +1106,7 @@ fn undo_and_redo_work_for_a_stroke_on_each_raster_layer() {
             min: 0.0,
             max: 4000.0,
             face_size: 512,
-            rock_cell: vale_terrain::ROCK_CELL,
+            rock_cell: None,
         })
         .unwrap();
     let empty = [layer_texels(&state, a), layer_texels(&state, b)];
@@ -1259,7 +1261,7 @@ fn large_world(path: &std::path::Path) -> (AppState, RasterId, RasterId) {
         min: 0.0,
         max: 4000.0,
         face_size: LARGE,
-        rock_cell: vale_terrain::ROCK_CELL,
+        rock_cell: None,
     };
     let rain = state.add_raster(rain).unwrap();
     (state, height, rain)
@@ -1631,7 +1633,7 @@ fn each_raster_layer_keeps_its_own_smoothing() {
         min: 0.0,
         max: 4000.0,
         face_size: 128,
-        rock_cell: vale_terrain::ROCK_CELL,
+        rock_cell: None,
     };
     let rain = state.add_raster(rain).unwrap();
     assert!(state.set_raster_smoothing(height, true));
@@ -1671,7 +1673,7 @@ fn each_raster_layer_keeps_its_own_smoothing() {
         min: 200.0,
         max: 330.0,
         face_size: 128,
-        rock_cell: vale_terrain::ROCK_CELL,
+        rock_cell: None,
     };
     state.add_raster(next).unwrap();
     let (_, stored) = ProjectFile::open(&path).unwrap();
@@ -1696,7 +1698,7 @@ fn each_raster_layer_keeps_its_own_hillshade() {
         min: 0.0,
         max: 4000.0,
         face_size: 128,
-        rock_cell: vale_terrain::ROCK_CELL,
+        rock_cell: None,
     };
     let rain = state.add_raster(rain).unwrap();
     assert!(state.set_raster_hillshade(height, true));
@@ -1747,7 +1749,7 @@ fn each_raster_layer_keeps_its_own_hillshade() {
         min: 200.0,
         max: 330.0,
         face_size: 128,
-        rock_cell: vale_terrain::ROCK_CELL,
+        rock_cell: None,
     };
     state.add_raster(next).unwrap();
     let (_, stored) = ProjectFile::open(&path).unwrap();
@@ -1796,7 +1798,7 @@ fn each_raster_layer_keeps_its_own_unit_ramp_band_limits_and_display() {
         min: 0.0,
         max: 4000.0,
         face_size: 128,
-        rock_cell: vale_terrain::ROCK_CELL,
+        rock_cell: None,
     };
     let rain = state.add_raster(rain).unwrap();
     let bands = |state: &AppState, id| state.globe.display_map(id).unwrap().bands.clone();
@@ -1832,7 +1834,7 @@ fn each_raster_layer_keeps_its_own_unit_ramp_band_limits_and_display() {
         min: 200.0,
         max: 330.0,
         face_size: 128,
-        rock_cell: vale_terrain::ROCK_CELL,
+        rock_cell: None,
     };
     state.add_raster(next).unwrap();
     let (_, stored) = ProjectFile::open(&path).unwrap();
@@ -2224,7 +2226,7 @@ fn a_raster_layer_from_an_image_and_its_levels_are_one_undo_step() {
         min: 0.0,
         max: 4000.0,
         face_size: 16,
-        rock_cell: vale_terrain::ROCK_CELL,
+        rock_cell: None,
     };
     let source = Source::Image {
         name: "rain.png".into(),
@@ -2516,7 +2518,7 @@ fn a_saved_draft_adds_a_custom_ramp() {
         min: 0.0,
         max: 300.0,
         face_size: 128,
-        rock_cell: vale_terrain::ROCK_CELL,
+        rock_cell: None,
     };
     let climate = state.add_raster(climate).unwrap();
     let count = state.ramps.custom().len();
@@ -3100,43 +3102,48 @@ fn a_raster_layer_that_the_device_cannot_show_turns_the_brush_off() {
     assert!(!state.globe.paintable);
 }
 
-/// One stroke that lays layers near a place and does not change the ground.
-fn lay_rock(map: &mut Heightmap, lon: f64, lat: f64, top: i16) {
-    let mut rock = map.rock().clone();
-    let column = rock.add_column(&RockColumn::default()).unwrap();
+/// One stroke that takes `gone` meters of the rock list away near a place and
+/// does not change the ground.
+fn lay_rock(map: &mut Heightmap, lon: f64, lat: f64, gone: u16) {
+    let mut rock = map.rock().unwrap().clone();
     let cell = RockCell {
-        column,
-        top,
-        part: 200,
+        list: rock.current(),
+        gone,
         crack: 40,
     };
     rock.edit(lonlat_to_dir(lon, lat), 0.1, |_, _| cell);
     map.begin_stroke();
-    map.set_rock(rock);
+    map.set_rock(Some(rock));
     assert!(map.end_stroke());
 }
 
-/// The two maps have the same columns and the same cells.
-fn assert_same_rock(a: &RockMap, b: &RockMap) {
-    assert_eq!(
-        (a.face_size(), a.cell_size()),
-        (b.face_size(), b.cell_size())
-    );
-    assert!(a.same_columns(b), "the columns are not the same");
+/// The rock layers of the two maps are off, or they have the same lists and
+/// the same cells.
+fn assert_same_rock(a: Option<&RockMap>, b: Option<&RockMap>) {
+    let (Some(a), Some(b)) = (a, b) else {
+        assert!(a.is_none() && b.is_none(), "one rock is off");
+        return;
+    };
+    assert_eq!(a.cell_size(), b.cell_size());
+    assert!(a.same_header(b), "the lists are not the same");
     let tiles = |map: &RockMap| {
-        let mut keys = map.tiles();
-        keys.sort_unstable();
         let read = |key: (usize, usize, usize)| (key, map.tile_bytes(key.0, key.1, key.2));
-        let tiles = keys.into_iter().map(read);
-        tiles
-            .filter(|(_, cells)| cells.is_some())
-            .collect::<Vec<_>>()
+        map.tiles().into_iter().map(read).collect::<Vec<_>>()
     };
     assert!(tiles(a) == tiles(b), "the cells are not the same");
 }
 
+/// The rock of a raster layer of the app that has its whole heightmap.
+fn rock_of(state: &AppState, id: RasterId) -> Option<RockMap> {
+    state.globe.raster_map(id).unwrap().rock().cloned()
+}
+
 /// A world with a project file and one height layer.
-fn rock_world(path: &std::path::Path, face_size: usize, rock_cell: usize) -> (AppState, RasterId) {
+fn rock_world(
+    path: &std::path::Path,
+    face_size: usize,
+    rock_cell: Option<usize>,
+) -> (AppState, RasterId) {
     let mut state = AppState::new(Document::empty()).unwrap();
     state.headless = true;
     state.session = Some(Session::open(path, &mut state.doc).unwrap());
@@ -3150,33 +3157,54 @@ fn rock_world(path: &std::path::Path, face_size: usize, rock_cell: usize) -> (Ap
     (state, id)
 }
 
+fn open_world(path: &std::path::Path) -> AppState {
+    let mut state = AppState::new(Document::empty()).unwrap();
+    state.headless = true;
+    state.run_action(Action::OpenWorld(path.to_path_buf()));
+    state
+}
+
 #[test]
 fn the_rock_of_each_cell_size_is_the_same_after_a_close_and_an_open() {
     for rock_cell in vale_terrain::ROCK_CELLS {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("project.gpkg");
-        let (mut state, id) = rock_world(&path, 256, rock_cell);
+        let (mut state, id) = rock_world(&path, 256, Some(rock_cell));
         lay_rock(&mut state.globe.map, 45.0, 35.3, 900);
-        // The ground of the layer is sea, and these layers are below it.
-        lay_rock(&mut state.globe.map, -100.0, 5.0, -4000);
-        let rock = state.globe.map.rock().clone();
-        assert_eq!(rock.cell_size(), rock_cell);
-        assert!(!rock.is_empty());
+        lay_rock(&mut state.globe.map, -100.0, 5.0, 40_000);
+        let rock = rock_of(&state, id);
+        assert_eq!(rock.as_ref().unwrap().cell_size(), rock_cell);
         state.save_waiting().unwrap();
         drop(state);
 
-        let mut state = AppState::new(Document::empty()).unwrap();
-        state.headless = true;
-        state.run_action(Action::OpenWorld(path));
-        let raster = state.doc.project.raster(id).unwrap();
-        assert_eq!(raster.rock_cell as usize, rock_cell);
-        assert_eq!(raster.rock_columns.len(), 1);
+        let state = open_world(&path);
+        let record = &state.doc.project.raster(id).unwrap().rock;
+        assert_eq!(record.as_ref().unwrap().cell as usize, rock_cell);
         let map = state.globe.raster_map(id).unwrap();
-        assert_same_rock(map.rock(), &rock);
-        assert_eq!(map.rock().at(lonlat_to_dir(-100.0, 5.0)).top, -4000);
+        assert_same_rock(map.rock(), rock.as_ref());
+        let place = lonlat_to_dir(-100.0, 5.0);
+        assert_eq!(map.rock().unwrap().at(place).gone, 40_000);
         assert!(!map.has_changes());
-        assert_same_rock(stored_map(&state, id).rock(), &rock);
+        assert_same_rock(stored_map(&state, id).rock(), rock.as_ref());
     }
+}
+
+#[test]
+fn a_new_layer_with_rock_is_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let (mut state, id) = rock_world(&path, 256, Some(4));
+    let rock = rock_of(&state, id);
+    assert!(rock.as_ref().unwrap().is_empty());
+    state.undo();
+    assert!(state.doc.project.raster(id).is_none());
+    assert!(!state.can_undo());
+    state.redo();
+    assert_same_rock(rock_of(&state, id).as_ref(), rock.as_ref());
+    // Without the choice, the rock layers are off.
+    let plain = state.add_raster(RasterSpec::height("Plain", 256)).unwrap();
+    assert!(state.doc.project.raster(plain).unwrap().rock.is_none());
+    assert!(rock_of(&state, plain).is_none());
 }
 
 #[test]
@@ -3184,49 +3212,161 @@ fn a_stroke_that_changes_only_the_rock_is_one_undo_step() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("project.gpkg");
     let (mut session, mut doc, mut map) = start(&path);
+    map.load_rock(Some(RockMap::new(1024, 2, RockList::mixed(5))));
     let save = |session: &mut Session, doc: &mut Document, map: &mut Heightmap| {
         session.flush(&mut doc.project, &mut maps(map)).unwrap();
     };
     save(&mut session, &mut doc, &mut map);
-    let plain = map.rock().clone();
+    let whole = map.rock().cloned();
     lay_rock(&mut map, 45.0, 35.3, 900);
     save(&mut session, &mut doc, &mut map);
-    let first = map.rock().clone();
+    let first = map.rock().cloned();
     // This stroke changes the ground and the rock.
     let ground = texels(&map);
-    let mut rock = map.rock().clone();
+    let mut rock = first.clone().unwrap();
     rock.edit(lonlat_to_dir(45.0, 35.3), 0.05, |_, cell| RockCell {
-        top: cell.top + 50,
+        gone: cell.gone + 50,
         ..cell
     });
     map.begin_stroke();
     map.set(0, 100, 100, BASE + 500);
-    map.set_rock(rock);
+    map.set_rock(Some(rock));
     assert!(map.end_stroke());
     save(&mut session, &mut doc, &mut map);
-    let second = map.rock().clone();
+    let second = map.rock().cloned();
     let raised = texels(&map);
 
     // The steps are in the file, and not in the memory.
     assert!(!map.can_undo());
     drop(session);
     let (mut session, mut doc, mut map) = reopen(&path);
-    assert_same_rock(map.rock(), &second);
+    assert_same_rock(map.rock(), second.as_ref());
     assert!(session.undo(&mut doc, &mut maps(&mut map)).unwrap());
-    assert_same_rock(map.rock(), &first);
+    assert_same_rock(map.rock(), first.as_ref());
     assert!(texels(&map) == ground);
     assert!(session.undo(&mut doc, &mut maps(&mut map)).unwrap());
-    assert_same_rock(map.rock(), &plain);
+    assert_same_rock(map.rock(), whole.as_ref());
     assert!(texels(&map) == ground);
     assert!(!map.has_changes());
     assert!(session.redo(&mut doc, &mut maps(&mut map)).unwrap());
-    assert_same_rock(map.rock(), &first);
+    assert_same_rock(map.rock(), first.as_ref());
     drop(session);
     let (mut session, mut doc, mut map) = reopen(&path);
-    assert_same_rock(map.rock(), &first);
+    assert_same_rock(map.rock(), first.as_ref());
     assert!(session.redo(&mut doc, &mut maps(&mut map)).unwrap());
-    assert_same_rock(map.rock(), &second);
+    assert_same_rock(map.rock(), second.as_ref());
     assert!(texels(&map) == raised);
+}
+
+/// One stroke with a steep mountain on a raster layer of the app, and its save.
+fn paint_mountain(state: &mut AppState, id: RasterId) {
+    state.select(Some(LayerRef::Raster(id)));
+    assert_eq!(state.globe.raster(), Some(id));
+    let map = &mut state.globe.map;
+    map.begin_stroke();
+    for (x, y) in (0..160).flat_map(|x| (0..160).map(move |y| (x, y))) {
+        let edge = x.min(y).min(159 - x).min(159 - y);
+        let level = Elevation::default().level(60.0 * edge as f64);
+        map.set(0, 200 + x, 200 + y, level);
+    }
+    assert!(map.end_stroke());
+    state.save_waiting().unwrap();
+}
+
+/// Changes the rock layers to on, to a finer detail, to a coarser detail, and
+/// to off. Each change is one undo step: `rock` gives the rock of the layer
+/// after it, and `reopen` closes the world and opens it again.
+fn check_rock_steps(
+    mut state: AppState,
+    id: RasterId,
+    rock: impl Fn(&AppState) -> Option<RockMap>,
+    reopen: impl Fn(AppState) -> AppState,
+) {
+    let mut seen = vec![rock(&state)];
+    assert!(seen[0].is_none());
+    for cell in [Some(2), Some(1), Some(4), None] {
+        assert_eq!(state.set_rock_detail(id, cell), Ok(true));
+        assert_eq!(state.set_rock_detail(id, cell), Ok(false));
+        assert_eq!(state.rock_detail(id), cell);
+        let now = rock(&state);
+        assert_eq!(now.as_ref().map(RockMap::cell_size), cell);
+        // The mountain has rock that is gone.
+        assert!(now.as_ref().is_none_or(|rock| !rock.is_empty()));
+        // A new detail keeps the list.
+        if let (Some(old), Some(new)) = (seen.last().unwrap(), &now) {
+            assert!(old.lists() == new.lists());
+        }
+        seen.push(now);
+    }
+    for again in [false, true] {
+        if again {
+            state = reopen(state);
+        }
+        for want in seen.iter().rev().skip(1) {
+            state.undo();
+            assert_same_rock(rock(&state).as_ref(), want.as_ref());
+        }
+        if again {
+            state = reopen(state);
+        }
+        for want in &seen[1..] {
+            state.redo();
+            assert_same_rock(rock(&state).as_ref(), want.as_ref());
+        }
+    }
+}
+
+#[test]
+fn each_change_of_the_rock_layers_is_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let (mut state, id) = rock_world(&path, 512, None);
+    paint_mountain(&mut state, id);
+    let ground = layer_texels(&state, id);
+    let rock = |state: &AppState| {
+        let map = state.globe.raster_map(id).unwrap();
+        assert!(texels(map) == ground && !map.has_changes());
+        // The file has the same rock.
+        assert_same_rock(stored_map(state, id).rock(), map.rock());
+        map.rock().cloned()
+    };
+    check_rock_steps(state, id, rock, |state| {
+        drop(state);
+        open_world(&path)
+    });
+}
+
+/// `large_world` with a mountain on the first layer, and the second layer under
+/// the brush. The main memory has no whole heightmap of the first layer.
+fn mountain_beside_the_brush(path: &std::path::Path) -> (AppState, RasterId, RasterId) {
+    let (mut state, height, rain) = large_world(path);
+    paint_mountain(&mut state, height);
+    state.select(Some(LayerRef::Raster(rain)));
+    state.pump_layers(true);
+    state.save_waiting().unwrap();
+    state.pump_layers(true);
+    assert!(state.globe.raster_map(height).is_none());
+    (state, height, rain)
+}
+
+#[test]
+fn each_change_of_the_rock_layers_is_one_undo_step_in_a_layer_with_no_brush() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let (state, height, rain) = mountain_beside_the_brush(&path);
+    let rock = |state: &AppState| {
+        assert!(state.globe.raster_map(height).is_none());
+        stored_map(state, height).rock().cloned()
+    };
+    check_rock_steps(state, height, rock, |state| {
+        drop(state);
+        let mut state = open_world(&path);
+        state.select(Some(LayerRef::Raster(rain)));
+        state.pump_layers(true);
+        state.save_waiting().unwrap();
+        state.pump_layers(true);
+        state
+    });
 }
 
 #[test]
@@ -3235,20 +3375,45 @@ fn an_undo_restores_the_rock_of_a_layer_that_is_not_the_brush_layer() {
     let (mut state, height, rain) = large_world(&dir.path().join("project.gpkg"));
     state.select(Some(LayerRef::Raster(height)));
     assert_eq!(state.globe.raster(), Some(height));
+    assert_eq!(state.set_rock_detail(height, Some(2)), Ok(true));
     lay_rock(&mut state.globe.map, 45.0, 35.3, 900);
-    let rock = state.globe.map.rock().clone();
+    let rock = rock_of(&state, height);
     state.save_waiting().unwrap();
     state.select(Some(LayerRef::Raster(rain)));
     state.pump_layers(true);
     state.save_waiting().unwrap();
     assert!(state.globe.raster_map(height).is_none());
-    assert_same_rock(stored_map(&state, height).rock(), &rock);
+    assert_same_rock(stored_map(&state, height).rock(), rock.as_ref());
     state.undo();
-    assert!(stored_map(&state, height).rock().is_empty());
+    assert!(stored_map(&state, height).rock().unwrap().is_empty());
     state.redo();
     state.select(Some(LayerRef::Raster(height)));
     state.pump_layers(true);
-    assert_same_rock(state.globe.raster_map(height).unwrap().rock(), &rock);
+    assert_same_rock(rock_of(&state, height).as_ref(), rock.as_ref());
+}
+
+#[test]
+fn a_read_of_a_layer_from_before_an_undo_is_not_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, height, _) = mountain_beside_the_brush(&dir.path().join("project.gpkg"));
+    assert_eq!(state.set_rock_detail(height, Some(2)), Ok(true));
+    let rock = stored_map(&state, height).rock().cloned();
+    assert_eq!(state.set_rock_detail(height, Some(4)), Ok(true));
+    // The brush asks for the layer while the undo runs on its thread, so the
+    // read starts with the record from before the undo.
+    state.wait_steps = false;
+    state.undo();
+    assert!(state.stepping());
+    state.headless = false;
+    state.select(Some(LayerRef::Raster(height)));
+    state.pump_layers(false);
+    assert!(state.loading_layer());
+    while state.stepping() {
+        state.save_tick(false, Instant::now());
+    }
+    state.pump_layers(true);
+    assert_same_rock(rock_of(&state, height).as_ref(), rock.as_ref());
+    assert_eq!(state.rock_detail(height), Some(2));
 }
 
 #[test]
@@ -3257,8 +3422,9 @@ fn a_layer_whose_rock_does_not_fit_in_the_memory_does_not_load() {
     let (mut state, height, rain) = large_world(&dir.path().join("project.gpkg"));
     state.select(Some(LayerRef::Raster(height)));
     assert_eq!(state.globe.raster(), Some(height));
+    assert_eq!(state.set_rock_detail(height, Some(2)), Ok(true));
     lay_rock(&mut state.globe.map, 45.0, 35.3, 900);
-    let rock = state.globe.map.rock().clone();
+    let rock = rock_of(&state, height);
     state.save_waiting().unwrap();
     state.select(Some(LayerRef::Raster(rain)));
     state.pump_layers(true);
@@ -3271,20 +3437,54 @@ fn a_layer_whose_rock_does_not_fit_in_the_memory_does_not_load() {
     state.pump_layers(true);
     assert!(state.globe.raster_map(height).is_none());
     assert_eq!(state.status, "Not enough memory to paint Height");
-    assert_same_rock(stored_map(&state, height).rock(), &rock);
+    assert_same_rock(stored_map(&state, height).rock(), rock.as_ref());
     memory::set_test_available(None);
 }
 
 #[test]
-fn a_new_range_keeps_the_rock_or_moves_it_with_the_ground() {
+fn rock_layers_that_do_not_fit_in_the_memory_do_not_turn_on() {
+    let refused = Err(NO_ROCK_MEMORY.to_string());
     let dir = tempfile::tempdir().unwrap();
-    let (mut state, id) = rock_world(&dir.path().join("project.gpkg"), 256, 2);
+    let (mut state, id) = rock_world(&dir.path().join("small.gpkg"), 512, None);
+    paint_mountain(&mut state, id);
+    // The brush layer has its heightmap, so only the rock needs memory.
+    let map = state.globe.raster_map(id).unwrap();
+    let need = |cell| memory::rock_bytes(map, cell) + memory::RESERVE;
+    let (medium, fine) = (need(2), need(1));
+    assert!(memory::RESERVE < medium && medium < fine);
+    memory::set_test_available(Some(medium - 1));
+    assert_eq!(state.set_rock_detail(id, Some(2)), refused);
+    assert_eq!(state.rock_detail(id), None);
+    memory::set_test_available(Some(medium));
+    assert_eq!(state.set_rock_detail(id, Some(2)), Ok(true));
+    // A finer detail needs more memory. A coarser one and Off need no more.
+    memory::set_test_available(Some(memory::RESERVE));
+    assert_eq!(state.set_rock_detail(id, Some(1)), refused);
+    assert_eq!(state.rock_detail(id), Some(2));
+    assert_eq!(state.set_rock_detail(id, Some(4)), Ok(true));
+    assert_eq!(state.set_rock_detail(id, None), Ok(true));
+    memory::set_test_available(None);
+
+    // A layer that the brush does not paint first reads its heightmap.
+    let (mut state, id, _) = mountain_beside_the_brush(&dir.path().join("large.gpkg"));
+    let heights = memory::heightmap_bytes(LARGE) + memory::RESERVE;
+    memory::set_test_available(Some(heights - 1));
+    assert_eq!(state.set_rock_detail(id, Some(4)), refused);
+    memory::set_test_available(Some(heights));
+    assert_eq!(state.set_rock_detail(id, Some(4)), Ok(true));
+    memory::set_test_available(None);
+}
+
+#[test]
+fn a_new_range_keeps_the_rock_or_scales_it_with_the_ground() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, id) = rock_world(&dir.path().join("project.gpkg"), 256, Some(2));
     lay_rock(&mut state.globe.map, 45.0, 35.3, 900);
     state.save_waiting().unwrap();
-    let rock = state.globe.map.rock().clone();
-    let range = Elevation::new(-11000.0, 9000.0).unwrap();
+    let rock = rock_of(&state, id);
+    let range = Elevation::new(-11000.0, 12000.0).unwrap();
     assert_eq!(state.set_raster_range(id, range, RangeMode::Keep), Ok(true));
-    assert_same_rock(state.globe.raster_map(id).unwrap().rock(), &rock);
+    assert_same_rock(rock_of(&state, id).as_ref(), rock.as_ref());
     state.undo();
 
     assert!(!state.range_change_too_large(id, RangeMode::Stretch));
@@ -3294,44 +3494,86 @@ fn a_new_range_keeps_the_rock_or_moves_it_with_the_ground() {
     );
     let place = lonlat_to_dir(45.0, 35.3);
     let map = state.globe.raster_map(id).unwrap();
-    assert_ne!(map.rock().at(place).top, 900);
+    assert_eq!(map.rock().unwrap().at(place).gone, 1800);
     assert_same_rock(stored_map(&state, id).rock(), map.rock());
     state.undo();
-    assert_same_rock(state.globe.raster_map(id).unwrap().rock(), &rock);
+    assert_same_rock(rock_of(&state, id).as_ref(), rock.as_ref());
     state.session.as_mut().unwrap().set_undo_limit(10);
     assert!(state.range_change_too_large(id, RangeMode::Stretch));
+    assert!(state.rock_change_too_large(id));
 }
 
-#[test]
-fn an_import_takes_the_rock_away_in_the_same_undo_step() {
+/// An image with hills for an import.
+fn hills() -> vale_app::globe::import::Source {
     use vale_app::globe::import::{Mapping, Source};
-    let dir = tempfile::tempdir().unwrap();
-    let (mut state, id) = rock_world(&dir.path().join("project.gpkg"), 256, 2);
-    lay_rock(&mut state.globe.map, 45.0, 35.3, 900);
-    state.save_waiting().unwrap();
-    let rock = state.globe.map.rock().clone();
-    let old = layer_texels(&state, id);
-    let image = vale_import::Greyscale {
-        width: 8,
-        height: 4,
-        levels: (0..32).map(|i| i * 2000).collect(),
-        bits: 16,
-    };
-    let source = Source::Image {
+    Source::Image {
         name: "ground.png".into(),
-        image,
+        image: vale_import::Greyscale {
+            width: 64,
+            height: 32,
+            levels: (0..64 * 32).map(|i| (i * 7919 % 60000) as u16).collect(),
+            bits: 16,
+        },
         mapping: Mapping {
             levels: (0, 65535),
             values: (-6000.0, 6000.0),
             range: (-6000.0, 6000.0),
         },
-    };
-    state.globe.start_import_into(Some(id), source);
+    }
+}
+
+/// The rock that `rebuild_rock` puts under the ground of the map.
+fn rebuilt(map: &Heightmap) -> Option<RockMap> {
+    let mut map = map.snapshot();
+    map.rebuild_rock();
+    map.rock().cloned()
+}
+
+#[test]
+fn an_import_makes_the_rock_of_its_ground_in_the_same_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, id) = rock_world(&dir.path().join("project.gpkg"), 256, Some(2));
+    lay_rock(&mut state.globe.map, 45.0, 35.3, 900);
+    state.save_waiting().unwrap();
+    let rock = rock_of(&state, id);
+    let old = layer_texels(&state, id);
+    state.globe.start_import_into(Some(id), hills());
     state.globe.wait_import();
     state.save_waiting().unwrap();
-    assert!(layer_texels(&state, id) != old);
-    assert!(state.globe.raster_map(id).unwrap().rock().is_empty());
+    let new = layer_texels(&state, id);
+    assert!(new != old);
+    let map = state.globe.raster_map(id).unwrap();
+    let imported = map.rock().cloned();
+    assert!(!imported.as_ref().unwrap().is_empty());
+    assert_same_rock(imported.as_ref(), rebuilt(map).as_ref());
     state.undo();
     assert!(layer_texels(&state, id) == old);
-    assert_same_rock(state.globe.raster_map(id).unwrap().rock(), &rock);
+    assert_same_rock(rock_of(&state, id).as_ref(), rock.as_ref());
+    state.redo();
+    assert!(layer_texels(&state, id) == new);
+    assert_same_rock(rock_of(&state, id).as_ref(), imported.as_ref());
+}
+
+#[test]
+fn a_new_layer_from_an_image_has_its_rock_in_the_same_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::new(Document::empty()).unwrap();
+    state.headless = true;
+    let path = dir.path().join("project.gpkg");
+    state.session = Some(Session::open(&path, &mut state.doc).unwrap());
+    let spec = RasterSpec {
+        rock_cell: Some(4),
+        ..RasterSpec::height("Height", 256)
+    };
+    let id = state.add_raster_from(spec, hills()).unwrap();
+    state.save_waiting().unwrap();
+    let map = state.globe.raster_map(id).unwrap();
+    let rock = map.rock().cloned();
+    assert!(!rock.as_ref().unwrap().is_empty());
+    assert_same_rock(rock.as_ref(), rebuilt(map).as_ref());
+    state.undo();
+    assert!(state.doc.project.raster(id).is_none());
+    assert!(!state.can_undo());
+    state.redo();
+    assert_same_rock(rock_of(&state, id).as_ref(), rock.as_ref());
 }

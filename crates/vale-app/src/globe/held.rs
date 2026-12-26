@@ -4,7 +4,7 @@ use std::f64::consts::FRAC_PI_2;
 use std::time::Instant;
 
 use vale_globe::gpu::Op;
-use vale_terrain::{ErodeBrush, Mode, RidgeLine, Stamp, TrenchLine, WindowHeights};
+use vale_terrain::{ErodeBrush, Mode, RidgeLine, RockGround, Stamp, TrenchLine, WindowHeights};
 
 use super::draw::union;
 use super::erode::{Ground, Lift, erode_window, near_side, stroke_window};
@@ -97,6 +97,7 @@ impl Globe {
             next = erode_window(self.chosen, first.center, first.radius, face_size);
             let ground = self.erode_ground(next);
             self.eroder.begin_fine(ground, self.map.snapshot());
+            self.eroder.set_rock(RockGround::new(&self.map));
         } else if let Some(window) = window
             && near_side(&window, last.center, last.radius)
         {
@@ -114,7 +115,6 @@ impl Globe {
         self.eroder
             .set_branching(self.world_seed, self.brush.branching);
         self.eroder.set_deposition(self.brush.deposition);
-        self.eroder.set_rock(Some(self.map.rock().clone()));
         self.eroder
             .set_channel(self.brush.channel_shape(self.world_km));
         self.eroder

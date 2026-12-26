@@ -54,6 +54,7 @@ mod globe {
     mod navigation;
     mod render;
     mod rivers;
+    mod rock;
     mod sea_floor;
     mod stop_lines;
 }
@@ -997,7 +998,7 @@ fn plain_layer(state: &mut AppState, name: &str, face_size: usize) -> RasterId {
         min: 0.0,
         max: 100.0,
         face_size,
-        rock_cell: vale_terrain::ROCK_CELL,
+        rock_cell: None,
     };
     let id = state.add_raster(spec).unwrap();
     state.set_raster_display(id, RasterDisplay::Grey);
@@ -1401,7 +1402,7 @@ fn large_project(dir: &std::path::Path) -> Harness<'static, AppState> {
         min: -6000.0,
         max: 6000.0,
         face_size: 8192,
-        rock_cell: vale_terrain::ROCK_CELL,
+        rock_cell: None,
     };
     let id = state.add_raster(spec).unwrap();
     state.select(Some(LayerRef::Raster(id)));

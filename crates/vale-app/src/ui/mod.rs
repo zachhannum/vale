@@ -15,7 +15,7 @@ use vale_store::{
     StoreError, World,
 };
 use vale_style::LabelClass;
-use vale_terrain::{Bands, Elevation, FACES, Heightmap, Mode, RangeMode, RockMap};
+use vale_terrain::{Bands, Elevation, FACES, Heightmap, Mode, RangeMode, RockList, RockMap};
 
 use crate::atlas_export::{ExportOptions, ExportStep, PdfExport};
 use crate::document::{Document, Target, Tracked};
@@ -477,6 +477,14 @@ pub fn range_error(min: f64, max: f64) -> Option<&'static str> {
     })
 }
 
+/// The text for rock layers that do not fit in the memory of the device.
+pub const NO_ROCK_MEMORY: &str = "Not enough memory for these rock layers.";
+
+/// A random seed for the rock list of a height layer.
+fn rock_seed() -> u32 {
+    vale_store::Uuid::new_v4().as_u128() as u32
+}
+
 /// The values of a new raster layer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RasterSpec {
@@ -489,8 +497,9 @@ pub struct RasterSpec {
     pub max: f64,
     /// Texels on one edge of a cube face.
     pub face_size: usize,
-    /// Texels on one edge of a rock cell.
-    pub rock_cell: usize,
+    /// Texels on one edge of a rock cell of a height layer. `None`: the rock
+    /// layers are off.
+    pub rock_cell: Option<usize>,
 }
 
 impl RasterSpec {
@@ -507,7 +516,7 @@ impl RasterSpec {
             min: range.min,
             max: range.max,
             face_size,
-            rock_cell: vale_terrain::ROCK_CELL,
+            rock_cell: None,
         }
     }
 
@@ -1661,11 +1670,14 @@ impl AppState {
         };
         let mut map = Heightmap::new(face_size, start);
         map.bands = bands;
-        map.load_rock(RockMap::new(face_size, spec.rock_cell));
+        let rock_cell = spec.rock_cell.filter(|_| height);
+        map.load_rock(rock_cell.map(|cell| {
+            let list = RockList::mixed(rock_seed());
+            RockMap::new(face_size, cell, list)
+        }));
         let project = &mut self.doc.project;
         let id = project.add_raster(spec.name, face_size as u32, spec.unit, spec.min, spec.max);
         let raster = project.raster_mut(id).expect("the raster of the ID");
-        raster.rock_cell = spec.rock_cell as u32;
         session::sync_record(raster, &map);
         raster_style::store_raster_styles(project);
         self.globe.add_raster(id, map, height);
@@ -1822,25 +1834,126 @@ impl AppState {
         let Some(session) = self.session.as_ref().filter(|_| self.file_log()) else {
             return false;
         };
+        if mode == RangeMode::Stretch {
+            return self.rock_change_too_large(id);
+        }
+        // The tiles in the main memory that the file does not hold yet.
+        let memory = self.globe.raster_map(id).map_or(0, |map| {
+            let texels = map.changed().count() * map.tile_size() * map.tile_size();
+            2 * texels as u64
+        });
+        session.raster_tile_bytes(id).unwrap_or(0) + memory > session.undo_limit()
+    }
+
+    /// True if a change of all the rock of a raster layer makes an undo step
+    /// larger than the undo limit. Such a change has no undo step.
+    pub fn rock_change_too_large(&self, id: RasterId) -> bool {
+        let Some(session) = self.session.as_ref().filter(|_| self.file_log()) else {
+            return false;
+        };
         // The tiles in the main memory that the file does not hold yet.
         let map = self.globe.raster_map(id);
-        let (file, memory) = match mode {
-            RangeMode::Keep => {
-                let memory = map.map_or(0, |map| {
-                    let texels = map.changed().count() * map.tile_size() * map.tile_size();
-                    2 * texels as u64
-                });
-                (session.raster_tile_bytes(id), memory)
+        let memory = map.map_or(0, |map| {
+            let tile = map.rock().map_or(0, |r| RockMap::tile_len(r.cell_size()));
+            (map.changed_rock().len() * tile) as u64
+        });
+        session.rock_tile_bytes(id).unwrap_or(0) + memory > session.undo_limit()
+    }
+
+    /// The side of a rock cell of a raster layer, in texels. `None`: the rock
+    /// layers are off.
+    pub fn rock_detail(&self, id: RasterId) -> Option<usize> {
+        match self.globe.raster_map(id) {
+            Some(map) => map.rock().map(RockMap::cell_size),
+            None => (self.doc.project.raster(id)?.rock.as_ref()).map(|rock| rock.cell as usize),
+        }
+    }
+
+    /// Turns the rock layers of a height layer off with `None`, or on with
+    /// cells of a size in `ROCK_CELLS`, as one undo step. A new size keeps the
+    /// layers. A step that is larger than the undo limit goes, so such a
+    /// change has no undo step. Returns whether the setting changed, or a text
+    /// for the user.
+    pub fn set_rock_detail(&mut self, id: RasterId, cell: Option<usize>) -> Result<bool, String> {
+        let raster = self.height_layer(id)?;
+        let old = self.rock_detail(id);
+        if cell == old {
+            return Ok(false);
+        }
+        self.check_idle(id)?;
+        self.save_edit();
+        // Only new rock and smaller cells need more memory.
+        let more = cell.filter(|cell| old.is_none_or(|old| *cell < old));
+        if let Some(map) = self.globe.raster_map_mut(id) {
+            let fits = |cell| memory::fits(memory::rock_bytes(map, cell), memory::available());
+            if !more.is_none_or(fits) {
+                return Err(NO_ROCK_MEMORY.into());
             }
-            RangeMode::Stretch => {
-                let memory = map.map_or(0, |map| {
-                    let rock = map.rock();
-                    map.changed_rock().len() * RockMap::tile_len(rock.cell_size())
-                });
-                (session.rock_tile_bytes(id), memory as u64)
-            }
+            map.set_rock_detail(cell, rock_seed());
+            let record = self.doc.project.raster_mut(id).expect("checked above");
+            session::sync_record(record, map);
+        } else if let Some(cell) = cell {
+            self.set_saved_rock(&raster, cell, more.is_some())?;
+        } else {
+            // The save removes the rock tiles from the file.
+            let record = self.doc.project.raster_mut(id).expect("checked above");
+            record.rock = None;
+        }
+        self.save_edit();
+        self.touch();
+        Ok(true)
+    }
+
+    /// `set_rock_detail` for a layer with only its reduced heightmap in the
+    /// main memory: the whole heightmap comes from the file. `more`: the rock
+    /// needs more memory than before.
+    fn set_saved_rock(&mut self, raster: &Raster, cell: usize, more: bool) -> Result<(), String> {
+        let failed = |e: StoreError| format!("Could not change the rock layers: {e}");
+        let Some(session) = &mut self.session else {
+            return Err("The layer has no file.".into());
         };
-        file.unwrap_or(0) + memory > session.undo_limit()
+        let rock = session.rock_memory(raster).map_err(failed)?;
+        if !memory::heightmap_fits(raster.face_size as usize, rock, memory::available()) {
+            return Err(NO_ROCK_MEMORY.into());
+        }
+        let mut map = session.load_map(raster).map_err(failed)?;
+        if more && !memory::fits(memory::rock_bytes(&map, cell), memory::available()) {
+            return Err(NO_ROCK_MEMORY.into());
+        }
+        map.set_undo_steps(false);
+        map.set_rock_detail(Some(cell), rock_seed());
+        let project = &mut self.doc.project;
+        let record = project.raster_mut(raster.id).expect("the layer has a file");
+        session::sync_record(record, &map);
+        let mut maps = self.globe.raster_maps();
+        maps.push((raster.id, &mut map));
+        let saved = session.flush(project, &mut maps);
+        if saved.is_err()
+            && let Some(record) = project.raster_mut(raster.id)
+        {
+            // The file still has the old rock.
+            record.rock.clone_from(&raster.rock);
+        }
+        saved.map_err(failed)
+    }
+
+    /// The record of a height layer, or a text for the user.
+    fn height_layer(&self, id: RasterId) -> Result<Raster, String> {
+        let raster = self.doc.project.raster(id).filter(|r| is_height(r));
+        let raster = raster.cloned();
+        raster.ok_or_else(|| "The layer is not a height layer.".into())
+    }
+
+    /// An error with a text for the user while the brush, an import, or a load
+    /// uses the raster layer.
+    fn check_idle(&self, id: RasterId) -> Result<(), String> {
+        if self.globe.busy() || self.globe.importing() {
+            return Err("Wait for the brush to finish.".into());
+        }
+        if self.globe.loading_raster(id) {
+            return Err(format!("{}.", block::Block::Loading.text()));
+        }
+        Ok(())
     }
 
     /// Changes the elevation range of a height layer as one undo step, with
@@ -1853,10 +1966,7 @@ impl AppState {
         range: Elevation,
         mode: RangeMode,
     ) -> Result<bool, String> {
-        let raster = self.doc.project.raster(id).filter(|r| is_height(r));
-        let Some(raster) = raster.cloned() else {
-            return Err("The layer is not a height layer.".into());
-        };
+        let raster = self.height_layer(id)?;
         if !range.is_valid() {
             return Err(range_error(range.min, range.max)
                 .unwrap_or(NOT_A_NUMBER)
@@ -1865,12 +1975,7 @@ impl AppState {
         if (raster.value_min, raster.value_max) == (range.min, range.max) {
             return Ok(false);
         }
-        if self.globe.busy() || self.globe.importing() {
-            return Err("Wait for the brush to finish.".into());
-        }
-        if self.globe.loading_raster(id) {
-            return Err(format!("{}.", block::Block::Loading.text()));
-        }
+        self.check_idle(id)?;
         self.save_edit();
         if let Some(map) = self.globe.raster_map_mut(id) {
             map.set_range(range, mode);

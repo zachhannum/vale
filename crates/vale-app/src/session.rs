@@ -9,11 +9,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use vale_store::{
-    ImageId, Project, ProjectFile, Raster, RasterId, Restored, SaveStats, StepSelection,
-    StoreError, TileChanges, TileKey, TileReader, TileTimes,
+    ImageId, Project, ProjectFile, Raster, RasterId, RasterRock, Restored, SaveStats,
+    StepSelection, StoreError, TileChanges, TileKey, TileReader, TileTimes,
 };
 use vale_terrain::{
-    Bands, FACES, Heightmap, RockColumn, RockLayer, RockMap, Stop, StopLine, reduced_face_size,
+    Bands, FACES, Heightmap, RockLayer, RockList, RockMap, Stop, StopLine, Variation,
+    reduced_face_size,
 };
 
 use crate::document::{Document, Tracked};
@@ -657,9 +658,7 @@ impl Session {
         }
         let mut map = Heightmap::new(raster.face_size as usize, raster.base);
         map.bands = bands_of(raster);
-        let mut rock = RockMap::new(raster.face_size as usize, raster.rock_cell as usize);
-        rock.load_columns(rock_columns(raster)?);
-        map.load_rock(rock);
+        map.load_rock(rock_of(raster)?);
         Ok(map)
     }
 
@@ -858,8 +857,11 @@ impl Session {
 
     /// The memory of the rock of a raster layer of the file, in bytes.
     pub fn rock_memory(&self, raster: &Raster) -> Result<u64, StoreError> {
+        let Some(rock) = &raster.rock else {
+            return Ok(0);
+        };
         let tiles = self.file().rock_tiles(raster.id)?;
-        Ok((tiles * RockMap::tile_len(raster.rock_cell as usize)) as u64)
+        Ok((tiles * RockMap::tile_len(rock.cell as usize)) as u64)
     }
 
     /// Reads the whole heightmap of a raster layer from a database with a
@@ -1235,11 +1237,10 @@ impl Session {
             if raster.is_some_and(|r| r.face_size as usize != map.face_size()) {
                 continue;
             }
-            // A raster that the step took away leaves no rock.
-            let cells = match (blob, raster) {
-                (Some(blob), Some(raster)) => {
-                    Some(vale_store::rock_tile::decode(&blob, raster.rock_cell)?)
-                }
+            // A raster that the step took away leaves no rock, and neither
+            // does one with the rock layers off after the step.
+            let cells = match (blob, raster.and_then(|r| r.rock.as_ref())) {
+                (Some(blob), Some(rock)) => Some(vale_store::rock_tile::decode(&blob, rock)?),
                 _ => None,
             };
             let at = (key.face as usize, key.column as usize, key.row as usize);
@@ -1489,42 +1490,88 @@ pub fn bands_of(raster: &Raster) -> Bands {
         .unwrap_or_default()
 }
 
-/// The rock columns of a raster record.
-fn rock_columns(raster: &Raster) -> Result<Vec<RockColumn>, StoreError> {
+/// The rock layers of a raster record, with untouched cells. `None`: they are
+/// off.
+fn rock_of(raster: &Raster) -> Result<Option<RockMap>, StoreError> {
+    let Some(rock) = &raster.rock else {
+        return Ok(None);
+    };
     let layer = |l: &vale_store::RockLayer| RockLayer {
         thickness: l.thickness,
         hardness: l.hardness,
     };
-    let columns = raster.rock_columns.iter();
-    let columns = columns.map(|column| RockColumn::new(column.iter().map(layer).collect()));
-    columns.collect::<Option<_>>().ok_or_else(|| {
-        StoreError::Corrupt(format!("a rock column of raster {} is wrong", raster.id.0))
-    })
+    let list = |list: &vale_store::RockList| {
+        let variation = Variation {
+            seed: list.seed,
+            strength: list.variation,
+        };
+        let layers = list.layers.iter().map(layer).collect();
+        Some((list.number, RockList::new(layers, variation)?))
+    };
+    let lists = rock.lists.iter().map(list).collect::<Option<_>>();
+    let (n, cell) = (raster.face_size as usize, rock.cell as usize);
+    lists
+        .and_then(|lists| RockMap::with_lists(n, cell, rock.current, lists))
+        .map(Some)
+        .ok_or_else(|| StoreError::Corrupt(format!("the rock of raster {} is wrong", raster.id.0)))
 }
 
-/// True if the record and the heightmap have equal rock columns. A reduced
+/// The rock of a heightmap for its raster record.
+fn rock_record(rock: &RockMap) -> RasterRock {
+    let layer = |l: &RockLayer| vale_store::RockLayer {
+        thickness: l.thickness,
+        hardness: l.hardness,
+    };
+    let list = |(&number, list): (&u8, &RockList)| vale_store::RockList {
+        number,
+        seed: list.variation().seed,
+        variation: list.variation().strength,
+        layers: list.layers().iter().map(layer).collect(),
+    };
+    RasterRock {
+        cell: rock.cell_size() as u32,
+        current: rock.current(),
+        lists: rock.lists().iter().map(list).collect(),
+    }
+}
+
+/// True if the record and the heightmap have the same rock lists and the same
+/// size of a rock cell, or if both have the rock layers off. A reduced
 /// heightmap has no rock, so it agrees with each record.
-fn same_columns(raster: &Raster, map: &Heightmap) -> bool {
+fn same_rock(raster: &Raster, map: &Heightmap) -> bool {
     if raster.face_size as usize != map.face_size() {
         return true;
     }
-    let columns = map.rock().columns();
-    raster.rock_columns.len() == columns.len()
-        && (raster.rock_columns.iter().zip(columns)).all(|(a, b)| {
-            let same = |(a, b): (&vale_store::RockLayer, &RockLayer)| {
+    match (&raster.rock, map.rock()) {
+        (None, None) => true,
+        (Some(record), Some(rock)) => {
+            let same_layer = |(a, b): (&vale_store::RockLayer, &RockLayer)| {
                 a.thickness == b.thickness && a.hardness == b.hardness
             };
-            a.len() == b.layers().len() && a.iter().zip(b.layers()).all(same)
-        })
+            let same_list = |list: &vale_store::RockList| {
+                rock.lists().get(&list.number).is_some_and(|other| {
+                    let (layers, variation) = (other.layers(), other.variation());
+                    (list.seed, list.variation) == (variation.seed, variation.strength)
+                        && list.layers.len() == layers.len()
+                        && list.layers.iter().zip(layers).all(same_layer)
+                })
+            };
+            (record.cell as usize, record.current) == (rock.cell_size(), rock.current())
+                && record.lists.len() == rock.lists().len()
+                && record.lists.iter().all(same_list)
+        }
+        _ => false,
+    }
 }
 
-/// Puts the base level, the rock columns, and the color stops of a raster
-/// record into the heightmap. The call makes no change for a save.
+/// Puts the base level, the rock lists, the size of a rock cell, and the color
+/// stops of a raster record into the heightmap. A new size leaves all the rock
+/// untouched. The call makes no change for a save.
 fn load_record(map: &mut Heightmap, raster: &Raster) {
-    if !same_columns(raster, map)
-        && let Ok(columns) = rock_columns(raster)
+    if !same_rock(raster, map)
+        && let Ok(rock) = rock_of(raster)
     {
-        map.load_rock_columns(columns);
+        map.load_rock_header(rock.as_ref());
     }
     map.load_base(raster.base);
     if let Some(bands) = record_bands(raster) {
@@ -1533,18 +1580,11 @@ fn load_record(map: &mut Heightmap, raster: &Raster) {
 }
 
 /// Puts the base level, the value range, the color stops, the band colors, and
-/// the rock columns of a heightmap into its raster record. The unit, the
-/// opacity, the face size, and the size of a rock cell of the record stay.
+/// the rock lists with the size of a rock cell of a heightmap into its raster
+/// record. The unit, the opacity, and the face size of the record stay.
 pub fn sync_record(raster: &mut Raster, map: &Heightmap) {
-    if !same_columns(raster, map) {
-        let layer = |l: &RockLayer| vale_store::RockLayer {
-            thickness: l.thickness,
-            hardness: l.hardness,
-        };
-        let columns = map.rock().columns().iter();
-        raster.rock_columns = columns
-            .map(|column| column.layers().iter().map(layer).collect())
-            .collect();
+    if !same_rock(raster, map) {
+        raster.rock = map.rock().map(rock_record);
     }
     raster.value_min = map.bands.min();
     raster.value_max = map.bands.max();
@@ -1565,7 +1605,7 @@ pub fn record_is_current(raster: &Raster, map: &Heightmap) -> bool {
     raster.value_min == map.bands.min()
         && raster.value_max == map.bands.max()
         && raster.base == map.base()
-        && same_columns(raster, map)
+        && same_rock(raster, map)
         && same_stops(&raster.stops, map.bands.stops())
         && raster.colors == map.bands.colors()
         && raster.names == map.bands.names()
@@ -1675,7 +1715,7 @@ fn tile_changes(map: &Heightmap, retry: &SavedKeys) -> SharedChanges {
     };
     let rock_all = retry.rock_all;
     let tiles = if rock_all {
-        map.rock().tiles()
+        map.rock().map_or_else(Vec::new, RockMap::tiles)
     } else {
         map.changed_rock()
     };
@@ -1689,7 +1729,7 @@ fn tile_changes(map: &Heightmap, retry: &SavedKeys) -> SharedChanges {
     rock.extend(&retry.rock);
     rock.sort_unstable();
     rock.dedup();
-    let cells = map.rock().clone();
+    let cells = map.rock().cloned();
     let mut changes = SharedChanges {
         raster: retry.raster,
         all,
@@ -1698,7 +1738,8 @@ fn tile_changes(map: &Heightmap, retry: &SavedKeys) -> SharedChanges {
         rock_all,
         rock,
         read_rock: Box::new(move |key| {
-            cells.tile_bytes(key.face as usize, key.column as usize, key.row as usize)
+            let (face, column, row) = (key.face as usize, key.column as usize, key.row as usize);
+            cells.as_ref()?.tile_bytes(face, column, row)
         }),
     };
     for index in indexes {

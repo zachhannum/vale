@@ -73,6 +73,7 @@ pub mod popover;
 pub mod ramp_editor;
 pub mod raster;
 pub mod readout;
+pub mod rock;
 pub mod rules;
 pub mod selectable;
 pub mod stops;
@@ -494,6 +495,8 @@ pub enum Page {
     Blend,
     /// The elevation range of a height layer.
     Range,
+    /// The rock layers of a height layer.
+    Rock,
     /// The field with this index.
     Field(usize),
     NewField,
@@ -542,6 +545,8 @@ pub struct PadState {
     pub dock_ui: dock_ui::DockUi<Panel>,
     /// The edit of the elevation range of a height layer.
     pub range: Option<height_range::RangeEdit>,
+    /// The edit of the rock layers of a height layer.
+    pub rock: Option<rock::RockEdit>,
     /// The range on the card of the fit of a heightmap.
     pub fit: Option<height_fit::FitDraft>,
     /// The card of the fit of a heightmap in the last frame.
@@ -2500,6 +2505,7 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
                 | Page::Rivers
                 | Page::Blend
                 | Page::Range
+                | Page::Rock
                 | Page::RampLabels(_),
             ),
         ) => true,
@@ -2594,6 +2600,9 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         }
         (Panel::Layers, Some(LayerRef::Raster(_))) if page == Some(Page::Range) => {
             ("pad-range", height_range::RANGE, Some(name))
+        }
+        (Panel::Layers, Some(LayerRef::Raster(_))) if page == Some(Page::Rock) => {
+            ("pad-rock", rock::ROCK_LAYERS, Some(name))
         }
         (Panel::Layers, Some(LayerRef::Raster(_))) => (
             "pad-layer",
@@ -2949,6 +2958,7 @@ pub(super) fn panel_body(
             Some(Page::Rivers) => raster::rivers_body(ui, state, controls, id),
             Some(Page::Blend) => raster::blend_body(ui, state, controls, id),
             Some(Page::Range) => height_range::body(ui, state, controls, id),
+            Some(Page::Rock) => rock::body(ui, state, controls, id),
             _ => raster_body(ui, state, controls, id),
         },
         (Panel::Layers, Some(LayerRef::Image(id))) => match page {
@@ -4911,6 +4921,7 @@ fn raster_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls,
         raster::unit_row(ui, state, controls, id);
         if height {
             height_range::open_row(ui, state, controls, id);
+            rock::open_row(ui, state, controls, id);
         } else {
             widgets::value_row(ui, "Values", &range);
         }

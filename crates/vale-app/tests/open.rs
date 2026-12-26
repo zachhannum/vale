@@ -11,9 +11,7 @@ use vale_app::headless;
 use vale_app::session::Session;
 use vale_app::ui::{Action, AppState, LayerRef, Layout, RasterSpec, Screen, draw, panels};
 use vale_store::{RasterId, TILE_SIZE};
-use vale_terrain::{
-    Elevation, FACES, Heightmap, RangeMode, RockCell, RockColumn, RockMap, TexelRect,
-};
+use vale_terrain::{Elevation, FACES, Heightmap, RangeMode, RockCell, RockMap, TexelRect};
 
 /// Texels along one side of a face of the height layer.
 const FACE: usize = 8192;
@@ -60,23 +58,29 @@ fn large_world() -> PathBuf {
     path
 }
 
-/// Lays layers with a top that follows the ground near a place. A radius of
-/// 2 is the whole world.
-fn lay_rock(map: &mut Heightmap, center: [f64; 3], radius: f64, crack: u8) {
-    let mut rock = map.rock().clone();
-    let column = rock.add_column(&RockColumn::default()).unwrap();
-    rock.edit(center, radius, |d, _| RockCell {
-        column,
-        top: (f64::from(world_level(d)) / 6.0 - 5000.0) as i16,
-        part: 255 - (world_level(d) >> 9) as u8,
-        crack,
+/// Takes 1 to 4,000 m of the rock list away in each cell with land near a
+/// place. A radius of 2 is the whole world.
+fn wear_rock(map: &mut Heightmap, center: [f64; 3], radius: f64, crack: u8) {
+    let elevation = map.elevation();
+    let mut rock = map.rock().expect("the rock layers are on").clone();
+    let list = rock.current();
+    rock.edit(center, radius, |d, cell| {
+        let land = elevation.meters(world_level(d));
+        if land < 1.0 {
+            return cell;
+        }
+        RockCell {
+            list,
+            gone: 1 + (land * 7.0) as u16 % 4000,
+            crack,
+        }
     });
     map.begin_stroke();
-    map.set_rock(rock);
+    map.set_rock(Some(rock));
     assert!(map.end_stroke());
 }
 
-/// `large_world` with layers in every rock cell of `cell` texels, for a
+/// `large_world` with rock gone in each cell of `cell` texels with land, for a
 /// check on a device. The file stays for the next run.
 fn rock_world(cell: usize) -> PathBuf {
     let name = format!("open/rock-world-{cell}.gpkg");
@@ -85,10 +89,7 @@ fn rock_world(cell: usize) -> PathBuf {
         return path;
     }
     std::fs::copy(large_world(), &path).unwrap();
-    // The layer has no rock yet, so its cell size can change.
     let conn = rusqlite::Connection::open(&path).unwrap();
-    let sql = "UPDATE vale_raster SET rock_cell = ?1";
-    conn.execute(sql, [cell as i64]).unwrap();
     let name = format!("Rock {cell} px");
     conn.execute("UPDATE vale_world SET name = ?1", [name])
         .unwrap();
@@ -99,7 +100,8 @@ fn rock_world(cell: usize) -> PathBuf {
     let id = state.doc.project.rasters()[0].id;
     state.select(Some(LayerRef::Raster(id)));
     state.pump_layers(true);
-    lay_rock(&mut state.globe.map, [1.0, 0.0, 0.0], 2.0, 0);
+    assert_eq!(state.set_rock_detail(id, Some(cell)), Ok(true));
+    wear_rock(&mut state.globe.map, [1.0, 0.0, 0.0], 2.0, 0);
     state.save_waiting().unwrap();
     path
 }
@@ -112,8 +114,8 @@ fn resident_mb() -> u64 {
     kb.unwrap_or(0) >> 10
 }
 
-/// Prints the memory and the times of a world with layers in every cell,
-/// for `VALE_ROCK_CELL` texels on a cell (2 by default). It leaves the
+/// Prints the memory and the times of a world with rock gone in each cell with
+/// land, for `VALE_ROCK_CELL` texels on a cell (2 by default). It leaves the
 /// project file for a check on a device.
 #[test]
 #[ignore = "manual"]
@@ -146,25 +148,68 @@ fn manual_rock_of_a_whole_world() {
         s.select(Some(LayerRef::Raster(id)));
         s.pump_layers(true);
     });
-    let rock = state.globe.map.rock();
+    let rock = state.globe.map.rock().unwrap();
     println!("rock: {} MB", rock.memory_bytes() >> 20);
     let before = rock.clone();
     time("stroke on the rock", &mut state, &|s| {
-        lay_rock(&mut s.globe.map, [0.0, 1.0, 0.0], 0.05, 99);
+        wear_rock(&mut s.globe.map, [0.0, 1.0, 0.0], 0.05, 99);
     });
     time("save", &mut state, &|s| s.save_waiting().unwrap());
     time("undo", &mut state, &|s| s.undo());
-    assert!(
-        state
-            .globe
-            .map
-            .rock()
-            .changed_tiles(&before)
-            .iter()
-            .all(|&(f, c, r)| {
-                state.globe.map.rock().tile_bytes(f, c, r) == before.tile_bytes(f, c, r)
-            })
-    );
+    assert_same_rock(state.globe.map.rock(), Some(&before));
+    let other = if cell == 4 { 2 } else { 4 };
+    time(&format!("change to {other} px"), &mut state, &|s| {
+        let id = s.doc.project.rasters()[0].id;
+        assert_eq!(s.set_rock_detail(id, Some(other)), Ok(true));
+    });
+    time("off", &mut state, &|s| {
+        let id = s.doc.project.rasters()[0].id;
+        assert_eq!(s.set_rock_detail(id, None), Ok(true));
+    });
+}
+
+/// Prints the time of each change of the rock layers of a face of `FACE` texels
+/// with land everywhere.
+#[test]
+#[ignore = "manual"]
+fn manual_times_of_the_rock_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::new(Document::empty()).unwrap();
+    state.headless = true;
+    let path = dir.path().join("project.gpkg");
+    state.session = Some(Session::open(&path, &mut state.doc).unwrap());
+    let id = state
+        .add_raster(RasterSpec::height("Height", FACE))
+        .unwrap();
+    let map = state.globe.raster_map_mut(id).expect("the brush layer");
+    for face in 0..FACES {
+        for y0 in (0..FACE).step_by(TILE_SIZE) {
+            let ys: Vec<usize> = (y0..y0 + TILE_SIZE).collect();
+            let rows = vale_store::parallel_map(&ys, |&y| {
+                // The levels of the upper half of the range are land.
+                let texel = |x: usize| 33_000 + world_level(map.texel_dir(face, x, y)) / 2;
+                (0..FACE).map(texel).collect::<Vec<u16>>()
+            });
+            map.store_rows(face, y0, &rows.concat());
+        }
+    }
+    state.save_waiting().unwrap();
+    for cell in [Some(2), Some(4), Some(1), None, Some(1), None] {
+        let mut map = state.globe.map.snapshot();
+        let start = Instant::now();
+        map.set_rock_detail(cell, 1);
+        let rock = start.elapsed();
+        drop(map);
+        let start = Instant::now();
+        assert_eq!(state.set_rock_detail(id, cell), Ok(true));
+        let all = start.elapsed();
+        let map = state.globe.map.rock();
+        println!(
+            "{cell:?}: {all:?} with the save, {rock:?} for the rock alone, {} MB of rock, {} MB resident",
+            map.map_or(0, RockMap::memory_bytes) >> 20,
+            resident_mb()
+        );
+    }
 }
 
 /// Texels along one side of a face of the small layer of `small_world`.
@@ -180,7 +225,10 @@ fn small_world(path: &Path) -> Vec<(RasterId, Heightmap)> {
     let mut layers = Vec::new();
     for (name, face_size) in [("Height", FACE), ("Small", SMALL_FACE)] {
         let id = state
-            .add_raster(RasterSpec::height(name, face_size))
+            .add_raster(RasterSpec {
+                rock_cell: Some(2),
+                ..RasterSpec::height(name, face_size)
+            })
             .unwrap();
         state.set_raster_rivers(id, true);
         let map = state.globe.raster_map_mut(id).expect("the brush layer");
@@ -202,7 +250,7 @@ fn small_world(path: &Path) -> Vec<(RasterId, Heightmap)> {
                 &(0..side * side).map(texel).collect::<Vec<u16>>(),
             );
         }
-        lay_rock(map, [1.0, 0.0, 0.0], 0.05, 0);
+        wear_rock(map, [1.0, 0.0, 0.0], 0.05, 0);
         layers.push((id, map.snapshot()));
     }
     state.save_waiting().unwrap();
@@ -224,9 +272,10 @@ fn assert_same_heights(state: &AppState, layers: &[(RasterId, Heightmap)]) {
     }
 }
 
-/// The two maps have the same columns and the same cells.
-fn assert_same_rock(a: &RockMap, b: &RockMap) {
-    assert!(a.same_columns(b) && !b.is_empty());
+/// The two maps have the same lists and the same cells.
+fn assert_same_rock(a: Option<&RockMap>, b: Option<&RockMap>) {
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert!(a.same_header(b) && !b.is_empty());
     let keys = b.tiles();
     assert_eq!(a.tiles().len(), keys.len());
     for (face, column, row) in keys {

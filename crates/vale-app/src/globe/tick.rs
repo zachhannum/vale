@@ -319,7 +319,8 @@ impl Globe {
                         ceiling = ?self.brush.ceiling_on.then_some(self.brush.ceiling_m),
                         "stroke.begin"
                     );
-                    self.map.begin_stroke();
+                    // The mode can change before a held stroke ends.
+                    self.map.begin_stroke_with(self.brush.mode.rock_rule());
                     if matches!(
                         self.brush.mode,
                         Mode::Paint

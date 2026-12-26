@@ -2,7 +2,7 @@
 //! whole heightmap needs.
 
 pub use vale_shell::memory::{available, set_test_available};
-use vale_terrain::FACES;
+use vale_terrain::{FACES, Heightmap, RockMap};
 
 /// The bytes of one texel of a whole heightmap, as an iPhone measured: 2 in
 /// the main memory, 2 on the GPU with a third more for the coarser levels,
@@ -23,7 +23,28 @@ pub fn heightmap_bytes(face_size: usize) -> u64 {
 /// True if a whole heightmap with `rock` bytes of rock fits in `available`
 /// bytes and leaves `RESERVE`. With no limit, each heightmap fits.
 pub fn heightmap_fits(face_size: usize, rock: u64, available: Option<u64>) -> bool {
-    available.is_none_or(|bytes| heightmap_bytes(face_size) + rock + RESERVE <= bytes)
+    fits(heightmap_bytes(face_size) + rock, available)
+}
+
+/// True if `need` more bytes fit in `available` bytes and leave `RESERVE`.
+/// With no limit, they fit.
+pub fn fits(need: u64, available: Option<u64>) -> bool {
+    available.is_none_or(|bytes| need + RESERVE <= bytes)
+}
+
+/// The most memory that the rock layers of a heightmap need after they turn
+/// on, or after their cells get the size `cell`, in bytes. Only a tile with
+/// land has rock.
+pub fn rock_bytes(map: &Heightmap, cell: usize) -> u64 {
+    if let Some(rock) = map.rock() {
+        return (rock.memory_bytes() * rock.cell_size().pow(2) / cell.pow(2)) as u64;
+    }
+    let sea = map.elevation().sea_level();
+    let land = |tile: &usize| {
+        let levels = map.shared_tile(*tile);
+        levels.is_some_and(|levels| levels.iter().any(|&level| u32::from(level) >= sea))
+    };
+    (map.allocated().filter(land).count() * RockMap::tile_len(cell)) as u64
 }
 
 #[cfg(test)]
