@@ -249,6 +249,10 @@ impl Globe {
             held.size = size;
             held.radius = self.brush.radius(globe_radius);
         }
+        // The largest radius of a trench follows its settings.
+        if held.mode == Mode::Trench && self.brush.mode == held.mode {
+            held.radius = self.brush.radius(globe_radius);
+        }
         let spec = match held.spec {
             HeldSpec::Mountains(..) => HeldSpec::mountains(&self.brush, km, seed),
             HeldSpec::Island(..) => HeldSpec::area(Mode::Island, &self.brush, km, seed),

@@ -40,10 +40,13 @@ use crate::math::{V3, add, cross, dot, normalize, scale};
 use crate::ridge::{Faulting, RidgePlan};
 use crate::seamount::{GRAVITY, MANTLE, POISSON, WATER, YOUNG, elastic_km, gdh1_depth};
 
-/// The largest radius of a trench stroke, in radians. On a world of the
-/// size of the Earth, the brush changes the ground up to 760 km from the
-/// axis.
-pub const MAX_TRENCH_RADIUS: f64 = 0.08;
+/// The largest radius of a trench stroke, in radians.
+pub const MAX_TRENCH_RADIUS: f64 = crate::heightmap::MAX_BRUSH_RADIUS;
+
+/// The largest radius that sets the bend of the axis, the dents of the inner
+/// wall, and the taper of the ends, in radians. A wider brush only reaches
+/// farther from the axis. It is also the radius of a trench with no arc.
+pub const TRENCH_LINE_RADIUS: f64 = 0.08;
 
 /// The highest level of the sea after a stroke, in meters.
 const TOP_M: f64 = -0.5;
@@ -811,6 +814,27 @@ pub struct Trench {
     pub limits: Limits,
 }
 
+impl Trench {
+    /// The mean distance from the axis to the far end of the arc, or of the
+    /// back-arc basin and its far side, in kilometers. It is 0 with no arc.
+    /// A brush with this radius holds them at their full height.
+    pub fn extent_km(&self) -> f64 {
+        if !self.arc {
+            return 0.0;
+        }
+        let front = arc_front_km(self.dip_deg);
+        if !self.back_arc {
+            return front + PLATFORM_BEHIND_KM + MASSIF_PAST_KM;
+        }
+        let basin = front + self.gap_km + 2.0 * BACK_HALF_KM;
+        basin
+            + match self.far_side {
+                FarSide::RemnantArc => REMNANT_FACE_KM + REMNANT_BACK_KM,
+                FarSide::Continent => TERRACE_KM + SLOPE_KM + SHOULDER_IN_KM + SHOULDER_OUT_KM,
+            }
+    }
+}
+
 /// The line of one trench stroke.
 #[derive(Clone, Debug)]
 pub struct TrenchLine {
@@ -997,6 +1021,12 @@ impl TrenchPlan {
         alpha_km(self.trench.age_myr)
     }
 
+    /// The radius that sets the bend of the axis, the dents, and the taper,
+    /// in radians.
+    fn line_radius(&self) -> f64 {
+        self.trench.radius.min(TRENCH_LINE_RADIUS)
+    }
+
     /// The width of a texel at the center of a face, in kilometers.
     pub(crate) fn texel_km(&self) -> f64 {
         FRAC_PI_2 / self.line.face_size as f64 * self.trench.world_km
@@ -1073,7 +1103,7 @@ impl TrenchPlan {
 
     /// The field that bends the axis.
     pub(crate) fn line_field(&self) -> LineField {
-        let r = self.trench.radius;
+        let r = self.line_radius();
         LineField {
             seed: self.seed(SALT_LINE),
             coarse: LINE_COARSE * r,
@@ -1116,7 +1146,7 @@ impl TrenchPlan {
         }
         let side = scale(at.n, dot(p, at.n));
         let flat = normalize([p[0] - side[0], p[1] - side[1], p[2] - side[2]]);
-        let r_km = self.trench.radius * km;
+        let r_km = self.line_radius() * km;
         let mut parts = DENT_NEAR.into_iter().chain(DENT_FAR);
         Some(std::array::from_fn(|_| {
             let d = (parts.next().unwrap_or(0.0) * s.bend).min(r_km);
@@ -1390,7 +1420,7 @@ impl TrenchPlan {
         let r = self.trench.radius;
         let km = self.trench.world_km;
         let window = 1.0 - smoothstep(r, REACH * r, at.across.hypot(at.past));
-        let taper = smoothstep(0.0, TAPER * r, at.end);
+        let taper = smoothstep(0.0, TAPER * self.line_radius(), at.end);
         let amp = at.flow * taper * window;
         (amp > 0.0).then(|| (at.u * km, self.toward() * at.across * km, amp))
     }
@@ -3236,13 +3266,13 @@ mod tests {
     }
 
     /// The plan of a long straight line with an arc and a back-arc basin
-    /// with `far_side`, with the largest radius, so the far side is inside
+    /// with `far_side`, with a radius that holds the far side inside
     /// the brush.
     fn far_plan(far_side: FarSide) -> TrenchPlan {
         let plan = plan(TrenchMargin::Eroding);
         TrenchPlan {
             trench: Trench {
-                radius: MAX_TRENCH_RADIUS,
+                radius: TRENCH_LINE_RADIUS,
                 far_side,
                 ..arc_spec(true)
             },

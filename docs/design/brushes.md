@@ -22,7 +22,7 @@ Each mode has a largest radius, its cap. The cap is a distance on a world of the
 | Scarp | 150 km | 0.3 rad |
 | Hotspot track | 400 km | 0.12 rad |
 | Island chain | 200 km | 0.1875 rad |
-| Trench | 510 km | 0.08 rad |
+| Trench | 510 km, or more with Arc | 0.08 rad, or up to 0.3 rad with Arc |
 
 The settings show values in the unit of the active raster layer. On a height layer, the strength is in meters. On another layer, the strength is the same share of the value range. The modes that need heights in meters are in the Terrain cell, and they work only on a height layer.
 
@@ -279,6 +279,8 @@ The incoming plate bends as an elastic plate, with an outer rise and normal faul
 - Seed.
 
 The land does not change, and the sea does not rise above -0.5 m. The axis does not go below the lowest elevation of the layer, so a deep trench needs a range that reaches deep enough. The ground farther from the line than 1.5 brush radii does not change.
+
+The arc and the back-arc basin have sizes in kilometers. With Arc, the cap grows to the far end of the arc, or of the basin and its far side. Dip, Gap, and Far side set that distance. The default Size is the cap. A held trench follows it.
 
 #### Scarp
 
