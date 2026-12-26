@@ -12,6 +12,7 @@ fn the_values_of_a_raster_layer_have_the_unit_and_the_range_of_the_layer() {
         min: 0.0,
         max: 4000.0,
         face_size: 64,
+        rock_cell: vale_terrain::ROCK_CELL,
     };
     let rain = h.state_mut().add_raster(rain).unwrap();
     h.run_steps(2);

@@ -12,7 +12,9 @@ use vale_store::{
     ImageId, Project, ProjectFile, Raster, RasterId, Restored, SaveStats, StepSelection,
     StoreError, TileChanges, TileKey, TileReader, TileTimes,
 };
-use vale_terrain::{Bands, FACES, Heightmap, Stop, StopLine, reduced_face_size};
+use vale_terrain::{
+    Bands, FACES, Heightmap, RockColumn, RockLayer, RockMap, Stop, StopLine, reduced_face_size,
+};
 
 use crate::document::{Document, Tracked};
 use crate::files::Files;
@@ -156,6 +158,17 @@ struct Stepping {
     result: Option<StepResult>,
 }
 
+/// The tiles of one raster that a save writes.
+struct SavedKeys {
+    raster: RasterId,
+    /// The save writes all tiles of the raster.
+    all: bool,
+    keys: Vec<TileKey>,
+    /// The save writes all the rock of the raster.
+    rock_all: bool,
+    rock: Vec<TileKey>,
+}
+
 pub struct Session {
     /// The thread of a save holds the lock while it writes.
     file: Arc<Mutex<ProjectFile>>,
@@ -169,11 +182,10 @@ pub struct Session {
     undo_bytes: u64,
     /// The limit of the size of the undo log of the file.
     undo_limit: u64,
-    /// The tiles that the running save writes, for each raster, and true
-    /// if it writes all tiles of the raster.
-    in_flight: Vec<(RasterId, bool, Vec<TileKey>)>,
+    /// The tiles that the running save writes, for each raster.
+    in_flight: Vec<SavedKeys>,
     /// The tiles of the saves that failed. The next save writes them.
-    unsaved: Vec<(RasterId, bool, Vec<TileKey>)>,
+    unsaved: Vec<SavedKeys>,
     /// The working copy that holds the database, for a project in a folder
     /// that a sync service owns.
     work: Option<WorkCopy>,
@@ -232,6 +244,8 @@ enum Chunk {
         rows: usize,
         read: Duration,
     },
+    /// The rock of a row of tiles of raster `at`.
+    Rock { at: usize, blocks: Vec<LoadBlock> },
     /// The end of raster `at`. An error stops its read.
     End {
         at: usize,
@@ -276,6 +290,30 @@ fn read_chunks(
                         })
                         .is_err()
                     {
+                        return Ok(false);
+                    }
+                }
+            }
+            // A reduced heightmap has no rock.
+            if raster.face_size > DISPLAY_CAP || reader.rock_tiles(raster.id)? == 0 {
+                return Ok(true);
+            }
+            for face in faces {
+                for row in 0..per_side {
+                    if stop.load(Ordering::Relaxed) {
+                        return Ok(false);
+                    }
+                    let mut blocks = Vec::new();
+                    reader.load_rock_row(raster, face, row, |key, cells| {
+                        let column = key.column as usize;
+                        blocks.push(LoadBlock::Rock {
+                            face,
+                            column,
+                            row,
+                            cells,
+                        });
+                    })?;
+                    if !blocks.is_empty() && send.send(Chunk::Rock { at, blocks }).is_err() {
                         return Ok(false);
                     }
                 }
@@ -619,6 +657,9 @@ impl Session {
         }
         let mut map = Heightmap::new(raster.face_size as usize, raster.base);
         map.bands = bands_of(raster);
+        let mut rock = RockMap::new(raster.face_size as usize, raster.rock_cell as usize);
+        rock.load_columns(rock_columns(raster)?);
+        map.load_rock(rock);
         Ok(map)
     }
 
@@ -743,7 +784,16 @@ impl Session {
             // A return drops the receiver, and the thread of the read ends.
             for chunk in chunks {
                 let msg = match chunk {
-                    Chunk::Blobs { at, .. } | Chunk::End { at, .. } if failed[at] => continue,
+                    Chunk::Blobs { at, .. } | Chunk::Rock { at, .. } | Chunk::End { at, .. }
+                        if failed[at] =>
+                    {
+                        continue;
+                    }
+                    Chunk::Rock { at, blocks } => Streamed::Blocks {
+                        id: rasters[at].id,
+                        blocks,
+                        rows: 0,
+                    },
                     Chunk::Blobs {
                         at,
                         blobs,
@@ -776,8 +826,24 @@ impl Session {
         });
     }
 
-    /// The heightmap of one raster layer of the file.
+    /// The heightmap of one raster layer of the file, with its rock.
     pub fn load_map(&self, raster: &Raster) -> Result<Heightmap, StoreError> {
+        let mut map = self.load_heights(raster)?;
+        let file = self.file();
+        if file.rock_tiles(raster.id)? > 0 {
+            let per_side = (raster.face_size as usize).div_ceil(vale_store::TILE_SIZE);
+            for (face, row) in (0..FACES).flat_map(|f| (0..per_side).map(move |row| (f, row))) {
+                file.load_rock_row(raster, face, row, |key, cells| {
+                    map.load_rock_tile((face, key.column as usize, row), Some(&cells));
+                })?;
+            }
+        }
+        Ok(map)
+    }
+
+    /// The heightmap of one raster layer of the file with no rock cells, for
+    /// a job that does not change the layer.
+    pub fn load_heights(&self, raster: &Raster) -> Result<Heightmap, StoreError> {
         let mut map = Session::empty_map(raster)?;
         self.file().load_tiles(raster, |key, pixels| {
             map.load_tile(
@@ -790,12 +856,37 @@ impl Session {
         Ok(map)
     }
 
+    /// The memory of the rock of a raster layer of the file, in bytes.
+    pub fn rock_memory(&self, raster: &Raster) -> Result<u64, StoreError> {
+        let tiles = self.file().rock_tiles(raster.id)?;
+        Ok((tiles * RockMap::tile_len(raster.rock_cell as usize)) as u64)
+    }
+
     /// Reads the whole heightmap of a raster layer from a database with a
     /// connection of its own, one row of tiles at a time, so that another
     /// thread can call it. `None`: `stop` became true.
     pub fn read_map(
         database: &Path,
         raster: &Raster,
+        stop: &AtomicBool,
+    ) -> Result<Option<Heightmap>, StoreError> {
+        Session::read_rows(database, raster, true, stop)
+    }
+
+    /// `read_map` with no rock cells, for a job that does not change the
+    /// layer.
+    pub fn read_heights(
+        database: &Path,
+        raster: &Raster,
+        stop: &AtomicBool,
+    ) -> Result<Option<Heightmap>, StoreError> {
+        Session::read_rows(database, raster, false, stop)
+    }
+
+    fn read_rows(
+        database: &Path,
+        raster: &Raster,
+        rock: bool,
         stop: &AtomicBool,
     ) -> Result<Option<Heightmap>, StoreError> {
         let reader = TileReader::open(database)?;
@@ -809,6 +900,11 @@ impl Session {
                 reader.load_row(raster, face, row, |key, pixels| {
                     map.load_tile(face, key.column as usize, row, &pixels);
                 })?;
+                if rock {
+                    reader.load_rock_row(raster, face, row, |key, cells| {
+                        map.load_rock_tile((face, key.column as usize, row), Some(&cells));
+                    })?;
+                }
             }
         }
         Ok(Some(map))
@@ -892,15 +988,24 @@ impl Session {
             // The file has no tile of a raster that is new to it.
             let stored = self.saved.raster(*id);
             let new = stored.is_none_or(|stored| stored.face_size != raster.face_size);
-            let retry = unsaved.iter().filter(|(of, _, _)| of == id);
-            let all = new || retry.clone().any(|(_, all, _)| *all);
-            let retry: Vec<TileKey> = retry
-                .flat_map(|(_, _, keys)| keys.iter().copied())
-                .collect();
-            if all || map.has_changes() || !retry.is_empty() {
+            let mut keys = SavedKeys {
+                raster: *id,
+                all: new,
+                keys: Vec::new(),
+                rock_all: new,
+                rock: Vec::new(),
+            };
+            for old in unsaved.iter().filter(|old| old.raster == *id) {
+                keys.all |= old.all;
+                keys.keys.extend(&old.keys);
+                keys.rock_all |= old.rock_all;
+                keys.rock.extend(&old.rock);
+            }
+            let retry = !keys.keys.is_empty() || !keys.rock.is_empty();
+            if keys.all || keys.rock_all || map.has_changes() || retry {
                 let span = tracing::info_span!("session.tile_changes", put = tracing::field::Empty);
                 let change = span.in_scope(|| {
-                    let change = tile_changes(raster, map, all, &retry);
+                    let change = tile_changes(map, &keys);
                     tracing::Span::current().record("put", change.put.len());
                     change
                 });
@@ -962,6 +1067,11 @@ impl Session {
                 let raster = raster.filter(|r| r.face_size as usize == map.face_size());
                 raster.is_none_or(|r| !map.has_changes() && record_is_current(r, map))
             })
+    }
+
+    /// True if a save failed, and the file does not hold its tiles yet.
+    pub fn has_unsaved(&self) -> bool {
+        !self.unsaved.is_empty()
     }
 
     /// True if a change waits for its save.
@@ -1117,6 +1227,24 @@ impl Session {
                 load_record(map, raster);
             }
         }
+        for (id, key, blob) in restored.rock {
+            let Some((_, map)) = maps.iter_mut().find(|(of, _)| *of == id) else {
+                continue;
+            };
+            let raster = project.raster(id);
+            if raster.is_some_and(|r| r.face_size as usize != map.face_size()) {
+                continue;
+            }
+            // A raster that the step took away leaves no rock.
+            let cells = match (blob, raster) {
+                (Some(blob), Some(raster)) => {
+                    Some(vale_store::rock_tile::decode(&blob, raster.rock_cell)?)
+                }
+                _ => None,
+            };
+            let at = (key.face as usize, key.column as usize, key.row as usize);
+            map.load_rock_tile(at, cells.as_deref());
+        }
         self.last_restored.clear();
         for ((id, key), pixels) in restored.tiles.into_iter().zip(restored.pixels) {
             let Some(at) = maps.iter().position(|(of, _)| *of == id) else {
@@ -1164,6 +1292,12 @@ impl Session {
     /// the file holds, in bytes.
     pub fn raster_tile_bytes(&self, id: RasterId) -> Result<u64, StoreError> {
         self.file().raster_tile_bytes(id)
+    }
+
+    /// The size of the undo step of a change to all the rock of a raster
+    /// that the file holds, in bytes.
+    pub fn rock_tile_bytes(&self, id: RasterId) -> Result<u64, StoreError> {
+        self.file().rock_tile_bytes(id)
     }
 
     /// Updates the record of each raster from its heightmap, the style of
@@ -1355,19 +1489,63 @@ pub fn bands_of(raster: &Raster) -> Bands {
         .unwrap_or_default()
 }
 
-/// Puts the base level and the color stops of a raster record into the
-/// heightmap. The call makes no change for a save.
+/// The rock columns of a raster record.
+fn rock_columns(raster: &Raster) -> Result<Vec<RockColumn>, StoreError> {
+    let layer = |l: &vale_store::RockLayer| RockLayer {
+        thickness: l.thickness,
+        hardness: l.hardness,
+    };
+    let columns = raster.rock_columns.iter();
+    let columns = columns.map(|column| RockColumn::new(column.iter().map(layer).collect()));
+    columns.collect::<Option<_>>().ok_or_else(|| {
+        StoreError::Corrupt(format!("a rock column of raster {} is wrong", raster.id.0))
+    })
+}
+
+/// True if the record and the heightmap have equal rock columns. A reduced
+/// heightmap has no rock, so it agrees with each record.
+fn same_columns(raster: &Raster, map: &Heightmap) -> bool {
+    if raster.face_size as usize != map.face_size() {
+        return true;
+    }
+    let columns = map.rock().columns();
+    raster.rock_columns.len() == columns.len()
+        && (raster.rock_columns.iter().zip(columns)).all(|(a, b)| {
+            let same = |(a, b): (&vale_store::RockLayer, &RockLayer)| {
+                a.thickness == b.thickness && a.hardness == b.hardness
+            };
+            a.len() == b.layers().len() && a.iter().zip(b.layers()).all(same)
+        })
+}
+
+/// Puts the base level, the rock columns, and the color stops of a raster
+/// record into the heightmap. The call makes no change for a save.
 fn load_record(map: &mut Heightmap, raster: &Raster) {
+    if !same_columns(raster, map)
+        && let Ok(columns) = rock_columns(raster)
+    {
+        map.load_rock_columns(columns);
+    }
     map.load_base(raster.base);
     if let Some(bands) = record_bands(raster) {
         map.bands = bands;
     }
 }
 
-/// Puts the base level, the value range, the color stops, and the band
-/// colors of a heightmap into its raster record. The unit, the opacity, and
-/// the face size of the record stay.
+/// Puts the base level, the value range, the color stops, the band colors, and
+/// the rock columns of a heightmap into its raster record. The unit, the
+/// opacity, the face size, and the size of a rock cell of the record stay.
 pub fn sync_record(raster: &mut Raster, map: &Heightmap) {
+    if !same_columns(raster, map) {
+        let layer = |l: &RockLayer| vale_store::RockLayer {
+            thickness: l.thickness,
+            hardness: l.hardness,
+        };
+        let columns = map.rock().columns().iter();
+        raster.rock_columns = columns
+            .map(|column| column.layers().iter().map(layer).collect())
+            .collect();
+    }
     raster.value_min = map.bands.min();
     raster.value_max = map.bands.max();
     raster.base = map.base();
@@ -1387,6 +1565,7 @@ pub fn record_is_current(raster: &Raster, map: &Heightmap) -> bool {
     raster.value_min == map.bands.min()
         && raster.value_max == map.bands.max()
         && raster.base == map.base()
+        && same_columns(raster, map)
         && same_stops(&raster.stops, map.bands.stops())
         && raster.colors == map.bands.colors()
         && raster.names == map.bands.names()
@@ -1434,14 +1613,23 @@ struct SharedChanges {
     all: bool,
     put: Vec<(TileKey, Arc<[u16]>)>,
     delete: Vec<TileKey>,
+    rock_all: bool,
+    rock: Vec<TileKey>,
+    /// Reads a tile of the rock.
+    read_rock: Box<dyn Fn(TileKey) -> Option<Vec<u8>> + Send + Sync>,
 }
 
 impl SharedChanges {
-    /// The raster, `all`, and the key of each tile.
-    fn keys(&self) -> (RasterId, bool, Vec<TileKey>) {
+    /// The keys of the tiles, for a retry.
+    fn keys(&self) -> SavedKeys {
         let put = self.put.iter().map(|(key, _)| *key);
-        let keys = put.chain(self.delete.iter().copied()).collect();
-        (self.raster, self.all, keys)
+        SavedKeys {
+            raster: self.raster,
+            all: self.all,
+            keys: put.chain(self.delete.iter().copied()).collect(),
+            rock_all: self.rock_all,
+            rock: self.rock.clone(),
+        }
     }
 
     fn borrow(&self) -> TileChanges<'_> {
@@ -1454,15 +1642,20 @@ impl SharedChanges {
                 .map(|(key, pixels)| (*key, &pixels[..]))
                 .collect(),
             delete: self.delete.clone(),
+            rock: (self.rock_all || !self.rock.is_empty()).then(|| vale_store::RockChanges {
+                all: self.rock_all,
+                keys: self.rock.clone(),
+                read: &*self.read_rock,
+            }),
         }
     }
 }
 
 /// The tiles of the heightmap that the file does not hold, with the tiles of
-/// `retry`. With `all`, they are all the tiles.
-fn tile_changes(raster: &Raster, map: &Heightmap, all: bool, retry: &[TileKey]) -> SharedChanges {
+/// `retry`. With `all`, they are all the tiles. The same applies to the rock.
+fn tile_changes(map: &Heightmap, retry: &SavedKeys) -> SharedChanges {
     assert_eq!(map.tile_size(), vale_store::TILE_SIZE, "the tile size");
-    let all = all || map.changed_all();
+    let all = retry.all || map.changed_all();
     let indexes: Vec<usize> = if all {
         map.allocated().collect()
     } else {
@@ -1474,26 +1667,42 @@ fn tile_changes(raster: &Raster, map: &Heightmap, all: bool, retry: &[TileKey]) 
         };
         let mut indexes: Vec<usize> = map
             .changed()
-            .chain(retry.iter().filter_map(index))
+            .chain(retry.keys.iter().filter_map(index))
             .collect();
         indexes.sort_unstable();
         indexes.dedup();
         indexes
     };
+    let rock_all = retry.rock_all;
+    let tiles = if rock_all {
+        map.rock().tiles()
+    } else {
+        map.changed_rock()
+    };
+    let key = |(face, column, row): (usize, usize, usize)| TileKey {
+        level: 0,
+        face: face as u8,
+        column: column as u32,
+        row: row as u32,
+    };
+    let mut rock: Vec<TileKey> = tiles.into_iter().map(key).collect();
+    rock.extend(&retry.rock);
+    rock.sort_unstable();
+    rock.dedup();
+    let cells = map.rock().clone();
     let mut changes = SharedChanges {
-        raster: raster.id,
+        raster: retry.raster,
         all,
         put: Vec::new(),
         delete: Vec::new(),
+        rock_all,
+        rock,
+        read_rock: Box::new(move |key| {
+            cells.tile_bytes(key.face as usize, key.column as usize, key.row as usize)
+        }),
     };
     for index in indexes {
-        let (face, column, row) = map.tile_key(index);
-        let key = TileKey {
-            level: 0,
-            face: face as u8,
-            column: column as u32,
-            row: row as u32,
-        };
+        let key = key(map.tile_key(index));
         match map.shared_tile(index) {
             Some(pixels) => changes.put.push((key, pixels)),
             None => changes.delete.push(key),

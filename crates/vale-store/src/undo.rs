@@ -1,7 +1,7 @@
 //! The undo log of the project file.
 //!
-//! A step is one edit. It holds an image of each record and each raster tile
-//! that the edit changed, from before the edit. An undo swaps each image with
+//! A step is one edit. It holds an image of each record, each raster tile, and
+//! each rock tile that the edit changed, from before the edit. An undo swaps each image with
 //! the record or the tile in the file, so the step then holds the images from
 //! after the edit, and a redo swaps them back. A record is the world, one
 //! raster, one image, one layer with its features, the atlas, or the
@@ -26,14 +26,16 @@ use crate::atlas::{
     read_rings,
 };
 use crate::gpkg::{
-    Reader, StoreError, TileKey, corrupt, decode_geometry, encode_geometry, remove_image_tiles,
+    DELETE_ROCK_TILE, PUT_ROCK_TILE, Reader, StoreError, TileKey, corrupt, decode_geometry,
+    encode_geometry, remove_image_tiles,
 };
 use crate::image_tile::image_levels;
 use crate::tile;
 use crate::{
-    BlendMode, Collection, CollectionId, Feature, Field, FieldType, GeometryKind, Hillshade, Image,
-    ImageId, Layer, LayerId, LayerKind, Project, Raster, RasterDisplay, RasterId, Smoothing, Stop,
-    StopLine, Units, Uuid, Value, World, clamp_blend_depth, clamp_feature_size, clamp_opacity,
+    BlendMode, Collection, CollectionId, DEFAULT_ROCK_CELL, Feature, Field, FieldType,
+    GeometryKind, Hillshade, Image, ImageId, Layer, LayerId, LayerKind, Project, Raster,
+    RasterDisplay, RasterId, RockLayer, Smoothing, Stop, StopLine, Units, Uuid, Value, World,
+    clamp_blend_depth, clamp_feature_size, clamp_opacity, valid_rock,
 };
 
 /// The default limit of the size of the log, in bytes of compressed images.
@@ -61,6 +63,12 @@ pub(crate) const KEEP_OLD_TILE: &str = "INSERT OR IGNORE INTO vale_undo_tile
        (step_id, raster_id, level, face, tile_column, tile_row, data)
      SELECT ?1, raster_id, level, face, tile_column, tile_row, data FROM vale_raster_tile
      WHERE raster_id = ?2 AND level = ?3 AND face = ?4 AND tile_column = ?5 AND tile_row = ?6";
+
+/// The SQL that keeps the image `?6` of one rock tile for a step, as
+/// `KEEP_TILE` does for a raster tile.
+pub(crate) const KEEP_ROCK_TILE: &str = "INSERT OR IGNORE INTO vale_undo_rock_tile
+       (step_id, raster_id, face, tile_column, tile_row, data)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
 /// The selection of the app from before or from after a step. It is not a
 /// record, so an undo does not swap it.
@@ -233,12 +241,25 @@ pub(crate) fn keep_raster_tiles(
     Ok(())
 }
 
+/// Keeps the image of each rock tile of a raster.
+pub(crate) fn keep_rock_tiles(tx: &Transaction, step: i64, raster: u32) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT OR IGNORE INTO vale_undo_rock_tile
+           (step_id, raster_id, face, tile_column, tile_row, data)
+         SELECT ?1, raster_id, face, tile_column, tile_row, data
+         FROM vale_rock_tile WHERE raster_id = ?2",
+        params![step, raster],
+    )?;
+    Ok(())
+}
+
 /// Ends the step of an edit. A step with no image goes, and the redo steps
 /// stay. Any other step makes the redo steps invalid.
 pub(crate) fn end(tx: &Transaction, step: i64, limit: u64) -> Result<(), StoreError> {
     let empty: bool = tx.query_row(
         "SELECT NOT EXISTS (SELECT 1 FROM vale_undo_record WHERE step_id = ?1)
-           AND NOT EXISTS (SELECT 1 FROM vale_undo_tile WHERE step_id = ?1)",
+           AND NOT EXISTS (SELECT 1 FROM vale_undo_tile WHERE step_id = ?1)
+           AND NOT EXISTS (SELECT 1 FROM vale_undo_rock_tile WHERE step_id = ?1)",
         [step],
         |r| r.get(0),
     )?;
@@ -419,6 +440,46 @@ pub(crate) fn swap_tiles(tx: &Transaction, step: i64) -> Result<Vec<SwappedTile>
 /// pixels. `None`: the file has no such tile.
 pub(crate) type SwappedTile = (RasterId, TileKey, Option<Vec<u16>>);
 
+/// The blob of one rock tile. `None`: the file has no such tile.
+pub(crate) type RockBlob = (RasterId, TileKey, Option<Vec<u8>>);
+
+/// Swaps the rock tile images of a step with the rock tiles of the file.
+/// Returns each rock tile after the swap.
+pub(crate) fn swap_rock_tiles(tx: &Transaction, step: i64) -> Result<Vec<RockBlob>, StoreError> {
+    let rows: Vec<RockBlob> = tx
+        .prepare(
+            "SELECT raster_id, face, tile_column, tile_row, data FROM vale_undo_rock_tile
+             WHERE step_id = ?1 ORDER BY raster_id, face, tile_row, tile_column",
+        )?
+        .query_map([step], |r| {
+            let key = TileKey {
+                level: 0,
+                face: r.get(1)?,
+                column: r.get(2)?,
+                row: r.get(3)?,
+            };
+            Ok((RasterId(r.get(0)?), key, r.get(4)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut keep = tx.prepare(
+        "UPDATE vale_undo_rock_tile SET data =
+           (SELECT data FROM vale_rock_tile WHERE raster_id = ?2 AND face = ?3
+              AND tile_column = ?4 AND tile_row = ?5)
+         WHERE step_id = ?1 AND raster_id = ?2 AND face = ?3
+           AND tile_column = ?4 AND tile_row = ?5",
+    )?;
+    let mut put = tx.prepare(PUT_ROCK_TILE)?;
+    let mut delete = tx.prepare(DELETE_ROCK_TILE)?;
+    for (raster, key, image) in &rows {
+        keep.execute(params![step, raster.0, key.face, key.column, key.row])?;
+        match image {
+            Some(blob) => put.execute(params![raster.0, key.face, key.column, key.row, blob])?,
+            None => delete.execute(params![raster.0, key.face, key.column, key.row])?,
+        };
+    }
+    Ok(rows)
+}
+
 /// Ends an undo or a redo. The step is a redo step after an undo.
 pub(crate) fn moved(tx: &Transaction, step: i64, redo: bool, limit: u64) -> Result<(), StoreError> {
     tx.execute(
@@ -448,6 +509,7 @@ fn measure(tx: &Transaction, step: i64) -> rusqlite::Result<()> {
         "UPDATE vale_undo_step SET bytes =
            (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM vale_undo_record WHERE step_id = ?1)
            + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM vale_undo_tile WHERE step_id = ?1)
+           + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM vale_undo_rock_tile WHERE step_id = ?1)
          WHERE id = ?1",
         [step],
     )?;
@@ -489,7 +551,8 @@ fn trim(tx: &Transaction, limit: u64) -> Result<(), StoreError> {
 /// Removes each step.
 pub(crate) fn clear(tx: &Transaction) -> Result<(), StoreError> {
     tx.execute_batch(
-        "DELETE FROM vale_undo_record; DELETE FROM vale_undo_tile; DELETE FROM vale_undo_step;",
+        "DELETE FROM vale_undo_record; DELETE FROM vale_undo_tile;
+         DELETE FROM vale_undo_rock_tile; DELETE FROM vale_undo_step;",
     )?;
     remove_image_tiles(tx)?;
     Ok(())
@@ -498,6 +561,7 @@ pub(crate) fn clear(tx: &Transaction) -> Result<(), StoreError> {
 fn remove(tx: &Transaction, step: i64) -> Result<(), StoreError> {
     tx.execute("DELETE FROM vale_undo_record WHERE step_id = ?1", [step])?;
     tx.execute("DELETE FROM vale_undo_tile WHERE step_id = ?1", [step])?;
+    tx.execute("DELETE FROM vale_undo_rock_tile WHERE step_id = ?1", [step])?;
     tx.execute("DELETE FROM vale_undo_step WHERE id = ?1", [step])?;
     Ok(())
 }
@@ -997,6 +1061,15 @@ fn put_raster(out: &mut Vec<u8>, raster: &Raster) {
     out.extend_from_slice(&shade.color);
     put_flag(out, raster.rivers);
     put_flag(out, raster.lines);
+    put_u32(out, raster.rock_cell as usize);
+    put_u32(out, raster.rock_columns.len());
+    for column in &raster.rock_columns {
+        put_u32(out, column.len());
+        for layer in column {
+            put_f64(out, layer.thickness);
+            put_f64(out, layer.hardness);
+        }
+    }
 }
 
 fn line(r: &mut Reader) -> Option<StopLine> {
@@ -1010,7 +1083,8 @@ fn line(r: &mut Reader) -> Option<StopLine> {
 }
 
 /// An unknown display gives bands, and an unknown blend mode blends as
-/// normal. Names that are not one for each band give no names.
+/// normal. Names that are not one for each band give no names. An image of
+/// format 1 ends after the lines, and the raster then has plain rock.
 fn raster(r: &mut Reader) -> Option<Raster> {
     let id = RasterId(r.u32()?);
     let face_size = r.u32()?;
@@ -1055,6 +1129,22 @@ fn raster(r: &mut Reader) -> Option<Raster> {
     .clamped();
     let rivers = flag(r)?;
     let lines = flag(r)?;
+    let (rock_cell, rock_columns) = match r.0.is_empty() {
+        true => (DEFAULT_ROCK_CELL, Vec::new()),
+        false => {
+            let layer = |r: &mut Reader| {
+                Some(RockLayer {
+                    thickness: r.f64()?,
+                    hardness: r.f64()?,
+                })
+            };
+            let cell = r.u32()?;
+            let columns = (0..count(r)?)
+                .map(|_| (0..count(r)?).map(|_| layer(r)).collect())
+                .collect::<Option<Vec<_>>>()?;
+            valid_rock(cell, &columns).then_some((cell, columns))?
+        }
+    };
     r.0.is_empty().then_some(Raster {
         id,
         opacity,
@@ -1072,6 +1162,8 @@ fn raster(r: &mut Reader) -> Option<Raster> {
         hillshade,
         rivers,
         lines,
+        rock_cell,
+        rock_columns,
     })
 }
 
@@ -1599,5 +1691,44 @@ mod tests {
         // An image that ends early is not valid.
         out.pop();
         assert_eq!(raster(&mut Reader(&out)), None);
+    }
+
+    #[test]
+    fn an_undo_image_keeps_the_rock_columns() {
+        let mut rain = rain();
+        rain.rock_cell = 4;
+        rain.rock_columns = vec![
+            vec![
+                RockLayer {
+                    thickness: 260.1,
+                    hardness: 0.05,
+                },
+                RockLayer {
+                    thickness: 0.0,
+                    hardness: 1.0,
+                },
+            ],
+            vec![RockLayer {
+                thickness: 0.0,
+                hardness: 0.3,
+            }],
+        ];
+        let mut out = Vec::new();
+        put_raster(&mut out, &rain);
+        assert_eq!(raster(&mut Reader(&out)), Some(rain.clone()));
+        out.pop();
+        assert_eq!(raster(&mut Reader(&out)), None);
+    }
+
+    #[test]
+    fn a_raster_image_of_format_1_has_plain_rock() {
+        let rain = rain();
+        let mut out = Vec::new();
+        put_raster(&mut out, &rain);
+        // The cell size and the count of columns.
+        out.truncate(out.len() - 8);
+        let old = raster(&mut Reader(&out)).unwrap();
+        assert_eq!((old.rock_cell, &old.rock_columns[..]), (2, &[][..]));
+        assert_eq!(old, rain);
     }
 }

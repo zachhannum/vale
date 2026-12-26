@@ -29,6 +29,7 @@ fn the_brush_cells_are_on_for_a_selected_raster_layer_only() {
         min: 0.0,
         max: 4000.0,
         face_size: 256,
+        rock_cell: vale_terrain::ROCK_CELL,
     };
     h.state_mut().globe.brush.mode = Mode::Carve;
     h.state_mut().add_raster(rain).unwrap();

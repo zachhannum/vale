@@ -477,7 +477,9 @@ impl Globe {
     pub fn load_block(&mut self, id: RasterId, block: &LoadBlock) -> bool {
         let budget = self.uploads.budget;
         let face = match block {
-            LoadBlock::Tile { face, .. } | LoadBlock::Rect { face, .. } => *face,
+            LoadBlock::Tile { face, .. }
+            | LoadBlock::Rock { face, .. }
+            | LoadBlock::Rect { face, .. } => *face,
         };
         let Some(layer) = self.layer_mut(id).filter(|l| l.loading && face < FACES) else {
             return false;
@@ -887,6 +889,7 @@ impl Globe {
         self.map.set_undo_steps(self.memory_undo);
         self.rivers = Rivers::new(&self.map, self.rivers.sync());
         self.eroder.cancel();
+        self.eroder.set_rock(None);
         self.basiner.cancel();
         self.islander.cancel();
         self.mountaineer.cancel();
@@ -916,6 +919,7 @@ impl Globe {
     /// the rivers move with the range.
     pub(super) fn range_changed(&mut self) {
         self.eroder.cancel();
+        self.eroder.set_rock(None);
         self.basiner.cancel();
         self.islander.cancel();
         self.mountaineer.cancel();

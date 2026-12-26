@@ -340,6 +340,7 @@ fn polygonize_runs_on_a_raster_layer_that_is_not_a_heightmap() {
         min: 0.0,
         max: 4000.0,
         face_size: 64,
+        rock_cell: vale_terrain::ROCK_CELL,
     };
     let rain = state.add_raster(spec).unwrap();
     let map = state.globe.raster_map_mut(rain).unwrap();

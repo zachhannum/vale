@@ -757,6 +757,7 @@ fn rain() -> vale_app::ui::RasterSpec {
         min: 0.0,
         max: 4000.0,
         face_size: 256,
+        rock_cell: vale_terrain::ROCK_CELL,
     }
 }
 

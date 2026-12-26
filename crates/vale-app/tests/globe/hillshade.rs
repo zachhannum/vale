@@ -202,6 +202,7 @@ fn a_layer_that_is_not_a_height_layer_has_no_hillshade() {
         min: 0.0,
         max: 1.0e6,
         face_size: FINE_FACE_SIZE,
+        rock_cell: vale_terrain::ROCK_CELL,
     };
     let id = state.add_raster(spec).unwrap();
     state.set_raster_display(id, RasterDisplay::Grey);

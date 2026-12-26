@@ -36,7 +36,7 @@ pub struct RangeEdit {
     from: (f64, f64),
     /// The count of the saves of the project file and the result of
     /// `AppState::range_change_too_large` after it.
-    too_large: Option<(u64, bool)>,
+    too_large: Option<(u64, RangeMode, bool)>,
 }
 
 impl RangeEdit {
@@ -97,17 +97,17 @@ fn view(state: &AppState, edit: &mut RangeEdit) -> View {
     };
     let saves = state.session.as_ref().map_or(0, |s| s.saves());
     let large = match edit.too_large {
-        Some((at, large)) if at == saves => large,
+        Some((at, mode, large)) if (at, mode) == (saves, edit.mode) => large,
         _ => {
-            let large = state.range_change_too_large(edit.id);
-            edit.too_large = Some((saves, large));
+            let large = state.range_change_too_large(edit.id, edit.mode);
+            edit.too_large = Some((saves, edit.mode, large));
             large
         }
     };
     View {
         range,
         same,
-        too_large: large && edit.mode == RangeMode::Keep,
+        too_large: large,
     }
 }
 

@@ -140,6 +140,14 @@ pub enum LoadBlock {
         row: usize,
         pixels: Vec<u16>,
     },
+    /// The rock of one tile of such a heightmap, as `RockMap::tile_bytes`
+    /// gives it.
+    Rock {
+        face: usize,
+        column: usize,
+        row: usize,
+        cells: Vec<u8>,
+    },
     /// A rectangle of the reduced heightmap of a larger layer.
     Rect {
         face: usize,

@@ -1299,6 +1299,7 @@ fn the_snap_panel_has_a_color_stops_toggle_for_each_visible_raster_layer() {
             min: 0.0,
             max: 4000.0,
             face_size: 256,
+            rock_cell: vale_terrain::ROCK_CELL,
         };
         h.state_mut().add_raster(rain).unwrap();
         show_as(h.state_mut(), RasterDisplay::Bands);

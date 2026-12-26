@@ -402,7 +402,7 @@ fn set_format(path: &Path, blocked: projects::Blocked) {
         projects::Blocked::Development => {
             "UPDATE vale_meta SET key = 'format_version', value = '47' WHERE key = 'format'"
         }
-        projects::Blocked::Newer => "UPDATE vale_meta SET value = '2' WHERE key = 'format'",
+        projects::Blocked::Newer => "UPDATE vale_meta SET value = '9999' WHERE key = 'format'",
     };
     conn.execute_batch(sql).unwrap();
 }

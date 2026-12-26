@@ -11,7 +11,8 @@ tracing = "0.1.44"
 flate2.workspace = true
 png.workspace = true
 rusqlite.workspace = true
-serde_json.workspace = true
+# A number of a record is the same after a save and a load.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 uuid.workspace = true
 
 [dev-dependencies]

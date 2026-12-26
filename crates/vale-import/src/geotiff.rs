@@ -589,6 +589,8 @@ mod tests {
             value_min: -40.0,
             value_max: 25.535,
             base: 0,
+            rock_cell: vale_store::DEFAULT_ROCK_CELL,
+            rock_columns: Vec::new(),
             stops: Vec::new(),
             colors: Vec::new(),
             names: Vec::new(),

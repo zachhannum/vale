@@ -6,7 +6,7 @@ use super::pad::geometry::{GAP, MARGIN, ROW, Rects};
 use super::pad::theme;
 use super::pad::widgets::{self, BODY_PAD, Controls, LABEL_GAP, panel_row};
 use super::{Action, AppState};
-use crate::settings::GraphicsBackend;
+use crate::settings::{Feature, GraphicsBackend};
 
 /// The control that opens the page.
 pub const SETTINGS: &str = "Settings…";
@@ -17,6 +17,8 @@ pub const DRIVER: &str = "Driver";
 pub const BACKEND_IN_USE: &str = "Backend in use";
 /// The row that chooses the backend of the next start.
 pub const BACKEND: &str = "Graphics backend";
+/// The section of the features that are not complete.
+pub const EXPERIMENTS: &str = "Experiments";
 pub const COPY: &str = "Copy GPU info";
 pub const RESTART: &str = "Restart Vale to change the backend.";
 /// The button that starts the app again with the new backend.
@@ -157,35 +159,48 @@ pub fn sheet(
     widgets::form_card(ctx, CARD, screen, rect, radius, false, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         close = widgets::title_row(ui, controls, TITLE, None, false).close;
-        let inner = ui.available_rect_before_wrap().shrink2(vec2(BODY_PAD, 0.0));
-        let layout = egui::Layout::top_down(egui::Align::Min);
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
-        let ui = &mut ui;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        widgets::section(ui, Some(GRAPHICS), |ui| {
-            info_row(ui, GPU, &state.gpu.name);
-            info_row(ui, DRIVER, &state.gpu.driver);
-            info_row(ui, BACKEND_IN_USE, state.gpu.backend);
-            if state.settings.has_choice {
-                backend_row(ui, state, controls, &mut page);
-            }
+        // A short screen scrolls the rows.
+        let scroll = egui::ScrollArea::vertical()
+            .id_salt(CARD)
+            .max_height(rect.height() - ROW)
+            .auto_shrink([false, false]);
+        let out = scroll.show(ui, |ui| {
+            let margin = egui::Margin::symmetric(BODY_PAD as i8, 0);
+            egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                rows(ui, state, controls, &mut page);
+                ui.add_space(BOTTOM);
+            });
         });
-        ui.add_space(BUTTON_GAP);
-        if state.settings.has_choice
-            && state.settings.needs_restart()
-            && widgets::accent_row(ui, controls, RESTART_NOW, !state.restart).clicked()
-        {
-            state.actions.push(Action::Restart);
-        }
-        if widgets::button_row(ui, controls, COPY, true).clicked() {
-            crate::clipboard::set(ui.ctx(), &state.gpu.report());
-        }
-        let bottom = ui.min_rect().bottom();
-        ctx.data_mut(|d| d.insert_temp(height_id, bottom - rect.top() + BOTTOM));
+        ctx.data_mut(|d| d.insert_temp(height_id, ROW + out.content_size.y));
     });
     if !close {
         state.settings_page = Some(page);
     }
+}
+
+/// The rows of the page: the graphics with their buttons, and then the
+/// features that are not complete.
+fn rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, page: &mut SettingsPage) {
+    widgets::section(ui, Some(GRAPHICS), |ui| {
+        info_row(ui, GPU, &state.gpu.name);
+        info_row(ui, DRIVER, &state.gpu.driver);
+        info_row(ui, BACKEND_IN_USE, state.gpu.backend);
+        if state.settings.has_choice {
+            backend_row(ui, state, controls, page);
+        }
+    });
+    ui.add_space(BUTTON_GAP);
+    if state.settings.has_choice
+        && state.settings.needs_restart()
+        && widgets::accent_row(ui, controls, RESTART_NOW, !state.restart).clicked()
+    {
+        state.actions.push(Action::Restart);
+    }
+    if widgets::button_row(ui, controls, COPY, true).clicked() {
+        crate::clipboard::set(ui.ctx(), &state.gpu.report());
+    }
+    experiments(ui, state, controls, page);
 }
 
 /// A row with a fact about the GPU. A value that is too long for the line of
@@ -210,6 +225,31 @@ fn info_row(ui: &mut egui::Ui, label: &str, value: &str) {
         .show(ui, |ui| ui.add(text.wrap()));
 }
 
+/// The switches of the features that are not complete.
+fn experiments(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    page: &mut SettingsPage,
+) {
+    widgets::section(ui, Some(EXPERIMENTS), |ui| {
+        for feature in Feature::ALL {
+            let mut on = state.settings.feature(feature);
+            if widgets::switch_row(ui, controls, feature.name(), feature.name(), &mut on) {
+                let saved = state.settings.set_feature(feature, on);
+                page.error = saved.err().map(save_error);
+            }
+        }
+        if let Some(error) = page.error.as_ref().filter(|_| !state.settings.has_choice) {
+            widgets::form_note(ui, error, NOTE);
+        }
+    });
+}
+
+fn save_error(e: std::io::Error) -> String {
+    format!("Could not save settings: {e}")
+}
+
 /// The choice of the backend, with the note below it.
 fn backend_row(
     ui: &mut egui::Ui,
@@ -225,7 +265,7 @@ fn backend_row(
     let picked = widgets::drop_down_row(ui, controls, BACKEND, &names, current, open);
     if let Some(index) = picked {
         let saved = state.settings.set_backend(GraphicsBackend::ALL[index]);
-        page.error = saved.err().map(|e| format!("Could not save settings: {e}"));
+        page.error = saved.err().map(save_error);
     }
     if let Some(note) = note(state, page) {
         widgets::form_note(ui, &note, NOTE);

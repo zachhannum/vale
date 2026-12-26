@@ -329,6 +329,7 @@ fn a_click_on_an_off_mode_says_to_select_a_height_layer() {
         min: 0.0,
         max: 4000.0,
         face_size: 256,
+        rock_cell: vale_terrain::ROCK_CELL,
     };
     s.add_raster(rain).unwrap();
     let mut h = desk_with(s, WINDOW);

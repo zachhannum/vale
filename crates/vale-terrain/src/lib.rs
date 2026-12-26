@@ -42,6 +42,7 @@ mod rain;
 mod range;
 mod reduce;
 mod ridge;
+mod rock;
 mod route;
 mod scarp;
 mod seamount;
@@ -125,6 +126,10 @@ pub use reduce::{reduced_bytes, reduced_cap, reduced_face_size, reduction_factor
 pub use ridge::{
     HILL_LENGTH_RANGE, HILL_WARP_RANGE, MAX_RIDGE_GUIDES, MAX_RIDGE_RADIUS, Ridge, RidgeLine,
     RidgePlan,
+};
+pub use rock::{
+    MAX_ROCK_COLUMNS, MAX_ROCK_LAYERS, ROCK_CELL, ROCK_CELL_BYTES, ROCK_CELLS, RockCell,
+    RockColumn, RockLayer, RockMap,
 };
 pub use route::{MAX_GRADE, RouteSpec, fit_route, is_water};
 pub use scarp::{

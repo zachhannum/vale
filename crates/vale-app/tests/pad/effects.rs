@@ -68,6 +68,7 @@ fn the_smoothing_page_of_another_raster_layer_has_one_feature_size() {
             min: 0.0,
             max: 4000.0,
             face_size: 128,
+            rock_cell: vale_terrain::ROCK_CELL,
         };
         let rain = h.state_mut().add_raster(spec).unwrap();
         h.run_steps(2);
@@ -101,6 +102,7 @@ fn the_effects_of_another_raster_layer_have_the_smoothing_alone() {
             min: 0.0,
             max: 4000.0,
             face_size: 64,
+            rock_cell: vale_terrain::ROCK_CELL,
         };
         h.state_mut().add_raster(spec).unwrap();
         h.run_steps(2);

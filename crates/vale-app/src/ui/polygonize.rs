@@ -704,7 +704,7 @@ impl AppState {
                 let session = self.session.as_ref()?;
                 session.wait_for_save();
                 let database = session.database().to_path_buf();
-                Source::File(database, record)
+                Source::File(database, Box::new(record))
             }
         };
         // The snapshot to compare later is of the heightmap that the globe
@@ -802,7 +802,7 @@ pub const CANCEL: &str = "Cancel";
 /// Where the worker gets the heightmap.
 enum Source {
     Map(Box<Heightmap>),
-    File(PathBuf, vale_store::Raster),
+    File(PathBuf, Box<vale_store::Raster>),
 }
 
 /// The parameters of a run.
@@ -854,7 +854,7 @@ impl Job {
                 let map = match source {
                     Source::Map(map) => *map,
                     Source::File(database, record) => {
-                        match crate::session::Session::read_map(&database, &record, &stop) {
+                        match crate::session::Session::read_heights(&database, &record, &stop) {
                             Ok(Some(map)) => map,
                             Ok(None) => {
                                 let _ = tx.send(Ok(None));

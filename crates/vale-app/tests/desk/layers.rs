@@ -122,6 +122,22 @@ fn new_raster_opens_the_raster_form_as_a_sheet_of_the_window() {
 }
 
 #[test]
+fn the_raster_form_sets_the_rock_cell_size_with_the_rock_layers_on() {
+    let mut st = state();
+    st.form_face_size = Some(64);
+    st.settings
+        .set_feature(vale_app::settings::Feature::RockLayers, true)
+        .unwrap();
+    let mut h = desk_with(st, WINDOW);
+    click(&mut h, ADD_LAYER);
+    click_label(&mut h, NEW_RASTER);
+    click_label(&mut h, "1 px");
+    click_label(&mut h, raster_form::ADD);
+    let raster = h.state().doc.project.rasters().last().unwrap();
+    assert_eq!(raster.rock_cell, 1);
+}
+
+#[test]
 fn the_raster_form_opens_on_height_and_selects_the_new_layer_for_the_brush() {
     let mut st = state();
     st.globe.tool = Tool::Polygon;

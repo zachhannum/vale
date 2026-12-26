@@ -143,7 +143,7 @@ A feature session keeps its context small on purpose.
 
 ## Schema changes
 
-The project file is in format 1. `FORMAT_VERSION` and the migration steps are in `crates/vale-store/src/gpkg.rs`, and `docs/design/data-model.md` describes the format.
+The project file is in format 2. `FORMAT_VERSION` and the migration steps are in `crates/vale-store/src/gpkg.rs`, and `docs/design/data-model.md` describes the format.
 
 - One function, `create_schema`, makes the schema of a new file. A change to the schema changes `create_schema`.
 - Each change to the schema on `main` adds one migration step and increments `FORMAT_VERSION`. A PR adds one step for its final schema, and no step for its intermediate states.

@@ -324,6 +324,18 @@ impl Layer {
             ) => {
                 full.load_tile(*face, *column, *row, pixels);
             }
+            (
+                LoadBlock::Rock {
+                    face,
+                    column,
+                    row,
+                    cells,
+                },
+                Some(full),
+                None,
+            ) => {
+                full.load_rock_tile((*face, *column, *row), Some(cells));
+            }
             (LoadBlock::Rect { face, rect, data }, None, Some(reduced)) => {
                 reduced.store_rect(*face, *rect, data);
                 let changes = Changes {
