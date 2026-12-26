@@ -53,6 +53,7 @@ pub mod eyedropper;
 pub mod fields;
 pub mod filter;
 pub mod flyout;
+pub mod font_picker;
 pub mod fonts;
 pub mod frame_break;
 pub mod furniture;

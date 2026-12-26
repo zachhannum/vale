@@ -408,6 +408,36 @@ impl Document {
             .collect()
     }
 
+    /// The font families that the labels and the furniture of the project
+    /// name, sorted and without duplicates.
+    pub fn used_fonts(&self) -> Vec<String> {
+        use crate::ui::atlas::{EdgeSet, TextPart};
+        let atlas = &self.project.atlas;
+        let mut fonts: Vec<Option<String>> = (self.frame.entries.iter())
+            .map(|e| e.style.label.font.clone())
+            .collect();
+        let maps = atlas.maps.iter().map(|m| &m.labels);
+        for labels in maps.chain(atlas.map_styles.iter().map(|s| &s.labels)) {
+            let classes = labels
+                .values()
+                .filter_map(|text| vale_style::classes_from_json(text).ok());
+            fonts.extend(classes.flatten().map(|class| class.font));
+        }
+        for frame in atlas.pages.iter().flat_map(|page| &page.frames) {
+            let edges = EdgeSet::ALL.map(|set| set.of(&frame.graticule).font.clone());
+            fonts.extend(edges);
+            fonts.push(frame.border.grid_text.font.clone());
+        }
+        for item in atlas.pages.iter().flat_map(|page| &page.furniture) {
+            let parts = TextPart::ALL.into_iter();
+            fonts.extend(parts.filter_map(|part| Some(part.of(&item.item)?.font.clone())));
+        }
+        let mut fonts: Vec<String> = fonts.into_iter().flatten().collect();
+        fonts.sort();
+        fonts.dedup();
+        fonts
+    }
+
     /// The style of each vector layer whose project layer does not hold it, as JSON.
     pub fn changed_styles(&self) -> Vec<(LayerId, String)> {
         self.frame
