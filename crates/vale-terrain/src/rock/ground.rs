@@ -105,15 +105,18 @@ impl RockGround {
 
     /// The top of the list at the cell that holds a texel.
     pub(super) fn cell_top(&self, face: usize, x: usize, y: usize, keep: bool) -> RockTop {
-        let cell = self.rock.cell_of(face, x, y);
-        let mean = i32::from(self.mean(face, x, y, keep));
+        self.top_of(self.rock.cell_of(face, x, y), self.mean(face, x, y, keep))
+    }
+
+    /// The top of the list at a cell with a ground, as in `block_ground`.
+    pub(super) fn top_of(&self, cell: RockCell, ground: u16) -> RockTop {
         RockTop {
             list: match cell.list {
                 0 => self.rock.current,
                 list => list,
             },
             crack: cell.crack,
-            top: (mean + i32::from(cell.gone)) as f32,
+            top: (i32::from(ground) + i32::from(cell.gone)) as f32,
         }
     }
 

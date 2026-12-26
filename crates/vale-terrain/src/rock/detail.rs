@@ -2,7 +2,7 @@
 
 use std::f64::consts::FRAC_PI_2;
 
-use super::ground::{block_ground, mean_top};
+use super::ground::{RockTop, block_ground, mean_top};
 use super::*;
 use crate::reduce::reduction_factor;
 
@@ -210,31 +210,24 @@ impl RockGround {
         };
         new.edit_cells(keys, |key| {
             let ground = block_ground(ground, key, cell);
+            let near = NearCells::new(self, key);
             move |at, untouched| {
                 let (x, y) = key.texel(at, cell);
                 if x >= n || y >= n {
                     return untouched;
                 }
-                // The old cells in the new cell, or around its center.
-                let sources: Vec<_> = if cell > old.cell {
-                    let texels = |x: usize| (x..(x + cell).min(n)).step_by(old.cell);
-                    texels(y)
-                        .flat_map(|y| texels(x).map(move |x| ((key.face, x, y), 1.0)))
-                        .collect()
+                let (x, y) = (x % ROCK_BLOCK, y % ROCK_BLOCK);
+                let mut sources = [(RockTop::default(), 0.0); SOURCES];
+                let count = if cell > old.cell {
+                    near.inside(x, y, cell, &mut sources)
                 } else {
-                    let middle = |x: usize| x as f64 + 0.5 * cell as f64;
-                    self.around(key.face, middle(x), middle(y)).to_vec()
+                    near.around(x, y, cell, &mut sources)
                 };
-                let whole_rock = |((face, x, y), _): &((usize, usize, usize), f64)| {
-                    old.cell_of(*face, *x, *y) == RockCell::default()
-                };
-                if sources.iter().all(whole_rock) {
+                let sources = &sources[..count];
+                if sources.is_empty() {
                     return untouched;
                 }
-                let tops: Vec<_> = (sources.into_iter())
-                    .map(|((face, x, y), w)| (self.cell_top(face, x, y, true), w))
-                    .collect();
-                let top = mean_top(&tops);
+                let top = mean_top(sources);
                 RockCell {
                     list: top.list,
                     gone: whole(f64::from(top.top) - f64::from(ground[at])),
@@ -243,6 +236,123 @@ impl RockGround {
             }
         });
         new
+    }
+}
+
+/// The most old cells that give one new cell.
+const SOURCES: usize = 16;
+
+/// The cells of a block and one cell past each of its edges.
+struct NearCells {
+    /// The side of a cell, in texels.
+    cell: usize,
+    /// The cells along one side, with the cells past the edges.
+    side: usize,
+    /// Each cell with its top, and whether it is untouched. It is empty if
+    /// all the cells are untouched.
+    cells: Vec<(RockTop, bool)>,
+    /// The columns and the rows of texels of the block that are on the face.
+    on_face: [usize; 2],
+}
+
+impl NearCells {
+    fn new(from: &RockGround, key: RockKey) -> NearCells {
+        let (n, cell) = (from.rock.n, from.rock.cell);
+        let inner = ROCK_BLOCK / cell;
+        let side = inner + 2;
+        let on_face = [key.x, key.y].map(|k| (n - k * ROCK_BLOCK).min(ROCK_BLOCK));
+        let place = |at: usize, first: usize| {
+            let texel = (at as i64 - 1) * cell as i64 + (cell / 2) as i64;
+            texel + (first * ROCK_BLOCK) as i64
+        };
+        let texel = |at: usize| {
+            let (x, y) = (place(at % side, key.x), place(at / side, key.y));
+            texel_past(n, key.face, x, y)
+        };
+        // A cell of the block, or `None` for a cell past its edges.
+        let inside = |at: usize| {
+            let (x, y) = ((at % side).wrapping_sub(1), (at / side).wrapping_sub(1));
+            let on = |i: usize, end: usize| i < inner && i * cell < end;
+            (on(x, on_face[0]) && on(y, on_face[1])).then(|| y * inner + x)
+        };
+        let block = from.rock.blocks.get(&key);
+        let rock: Vec<RockCell> = (0..side * side)
+            .map(|at| match inside(at) {
+                Some(at) => block.map_or_else(RockCell::default, |b| read_cell(b, at)),
+                None => {
+                    let (face, x, y) = texel(at);
+                    from.rock.cell_of(face, x, y)
+                }
+            })
+            .collect();
+        let mut cells = Vec::new();
+        if rock.iter().any(|cell| *cell != RockCell::default()) {
+            let ground = block_ground(&from.ground, key, cell);
+            cells = (rock.into_iter().enumerate())
+                .map(|(at, rock)| {
+                    let top = match inside(at) {
+                        Some(at) => from.top_of(rock, ground[at]),
+                        None => {
+                            let (face, x, y) = texel(at);
+                            from.cell_top(face, x, y, true)
+                        }
+                    };
+                    (top, rock == RockCell::default())
+                })
+                .collect();
+        }
+        NearCells {
+            cell,
+            side,
+            cells,
+            on_face,
+        }
+    }
+
+    /// Writes the cells in a larger cell at a texel of the block, each with
+    /// its weight, and returns their count. It is 0 if they are untouched.
+    fn inside(&self, x: usize, y: usize, cell: usize, out: &mut [(RockTop, f64)]) -> usize {
+        let texels = |x: usize, end: usize| (x..(x + cell).min(end)).step_by(self.cell);
+        let places = texels(y, self.on_face[1])
+            .flat_map(|y| texels(x, self.on_face[0]).map(move |x| (x, y)))
+            .map(|(x, y)| ((y / self.cell + 1) * self.side + x / self.cell + 1, 1.0));
+        self.write(places, out)
+    }
+
+    /// As `inside`, for the 4 cells around the center of a smaller cell. The
+    /// weights are those of `RockGround::around`.
+    fn around(&self, x: usize, y: usize, cell: usize, out: &mut [(RockTop, f64)]) -> usize {
+        let place = |x: usize| {
+            let p = (x as f64 + 0.5 * cell as f64) / self.cell as f64 + 0.5;
+            (p as usize, p.fract())
+        };
+        let ((cx, tx), (cy, ty)) = (place(x), place(y));
+        let at = cy * self.side + cx;
+        let places = [
+            (at, (1.0 - tx) * (1.0 - ty)),
+            (at + 1, tx * (1.0 - ty)),
+            (at + self.side, (1.0 - tx) * ty),
+            (at + self.side + 1, tx * ty),
+        ];
+        self.write(places.into_iter(), out)
+    }
+
+    fn write(
+        &self,
+        places: impl Iterator<Item = (usize, f64)>,
+        out: &mut [(RockTop, f64)],
+    ) -> usize {
+        if self.cells.is_empty() {
+            return 0;
+        }
+        let (mut count, mut untouched) = (0, true);
+        for (at, weight) in places {
+            let (top, whole) = self.cells[at];
+            out[count] = (top, weight);
+            count += 1;
+            untouched &= whole;
+        }
+        if untouched { 0 } else { count }
     }
 }
 

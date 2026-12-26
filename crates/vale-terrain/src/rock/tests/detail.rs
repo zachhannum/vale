@@ -144,3 +144,59 @@ fn an_import_puts_all_the_rock_under_the_new_ground() {
     assert!(rock.is_empty() && rock.same_header(before.as_ref().unwrap()));
     assert!(map.undo() && map.rock() == before.as_ref());
 }
+
+#[test]
+fn each_new_cell_is_the_mean_of_the_old_cells_there() {
+    for from in ROCK_CELLS {
+        let mut map = world(4000.0);
+        map.set_rock_detail(Some(from), 1);
+        let mut rock = map.rock().unwrap().clone();
+        // Rock on both sides of a face edge, and untouched land beside it.
+        let edge = normalize([1.0, 1.0, 0.0]);
+        rock.edit(edge, 0.4, |dir, _| RockCell {
+            gone: (900.0 * (1.0 + (40.0 * dir[0]).sin() * (55.0 * dir[2]).cos())) as u16
+                * u16::from(angle(dir, edge) < 0.4),
+            crack: 0,
+            list: 0,
+        });
+        map.set_rock(Some(rock));
+        let old = RockGround::new(&map).unwrap();
+        for to in ROCK_CELLS.into_iter().filter(|to| *to != from) {
+            let mut map = map.snapshot();
+            map.set_rock_detail(Some(to), 1);
+            let new = map.rock().unwrap();
+            let after = RockGround::new(&map).unwrap();
+            let mut touched = 0;
+            for i in 0..FACES * (256 / to).pow(2) {
+                let side = 256 / to;
+                let (face, x, y) = (i / side.pow(2), i % side * to, i / side % side * to);
+                let sources: Vec<_> = if to > from {
+                    (0..(to / from).pow(2))
+                        .map(|k| (k % (to / from) * from, k / (to / from) * from))
+                        .map(|(dx, dy)| ((face, x + dx, y + dy), 1.0))
+                        .collect()
+                } else {
+                    let middle = |x: usize| x as f64 + 0.5 * to as f64;
+                    old.around(face, middle(x), middle(y)).to_vec()
+                };
+                let whole = |&((f, x, y), _): &((usize, usize, usize), f64)| {
+                    old.rock().cell_of(f, x, y) == RockCell::default()
+                };
+                let cell = new.cell_of(face, x, y);
+                if sources.iter().all(whole) {
+                    assert_eq!(cell, RockCell::default());
+                    continue;
+                }
+                let sum: f64 = sources.iter().map(|(_, w)| w).sum();
+                let top: f64 = (sources.iter())
+                    .map(|&((f, x, y), w)| w / sum * f64::from(old.cell_top(f, x, y, true).top))
+                    .sum();
+                let ground = f64::from(after.cell_top(face, x, y, true).top) - f64::from(cell.gone);
+                let gone = (top - ground).max(0.0);
+                assert!((f64::from(cell.gone) - gone).abs() < 0.51, "{from} to {to}");
+                touched += 1;
+            }
+            assert!(touched > 100);
+        }
+    }
+}
