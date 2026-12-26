@@ -19,6 +19,73 @@ pub static SET: AtomicUsize = AtomicUsize::new(0);
 /// 2: a second column with a blend.
 pub static MEET: AtomicUsize = AtomicUsize::new(0);
 
+/// The layer list of the prototype of the current state: the thickness in
+/// meters and the hardness of each layer from the top down. With a list, all
+/// land has layers.
+static LIST: OnceLock<List> = OnceLock::new();
+
+struct List {
+    layers: Vec<(f64, f64)>,
+    /// The mean hardness at each meter down from `BLEND_M` above the top.
+    table: Vec<f32>,
+    /// How much the thickness changes over the globe. 0: not at all.
+    vary: f64,
+}
+
+/// Sets the layer list. The last layer has no bottom.
+pub fn set_layers(layers: Vec<(f64, f64)>, vary: f64) {
+    let depth: f64 = layers.iter().map(|l| l.0).sum();
+    let hard = |down: f64| layers[list_layer(&layers, down)].1;
+    let table = (0..=depth as i32 + 2 * BLEND_M)
+        .map(|k| {
+            let steps = (-4..=4).map(|step| hard(f64::from(k - BLEND_M + step * BLEND_M / 4)));
+            (steps.sum::<f64>() / 9.0) as f32
+        })
+        .collect();
+    assert!(LIST.set(List { layers, table, vary }).is_ok(), "one list for each run");
+}
+
+/// Whether the rock has the layer list of `set_layers`.
+pub(crate) fn has_list() -> bool {
+    LIST.get().is_some()
+}
+
+fn list_layer(layers: &[(f64, f64)], down: f64) -> usize {
+    let mut bottom = 0.0;
+    for (k, layer) in layers.iter().enumerate() {
+        bottom += layer.0;
+        if down < bottom {
+            return k;
+        }
+    }
+    layers.len() - 1
+}
+
+impl List {
+    /// The thickness of the layers at a direction, as a part of the list.
+    fn stretch(&self, dir: V3) -> f64 {
+        if self.vary == 0.0 {
+            return 1.0;
+        }
+        let at = [dir[0] * 7.0, dir[1] * 7.0, dir[2] * 7.0];
+        let noise = crate::heightmap::noise3(at, 77);
+        (self.vary * noise[0]).exp2()
+    }
+
+    fn hardness(&self, down: f64) -> f64 {
+        let k = (down + f64::from(BLEND_M)).max(0.0) as usize;
+        f64::from(self.table[k.min(self.table.len() - 1)])
+    }
+}
+
+/// The rock that is there now, in cells of `CELL` texels: how far down the
+/// list the surface is, in meters. A block with 0 in all its cells is not
+/// there.
+#[derive(Clone, Default)]
+pub struct RockState {
+    pub blocks: HashMap<(usize, usize, usize), Vec<(i16, u8)>>,
+}
+
 type Column = &'static [(f64, bool)];
 const COLUMNS: [Column; 2] = [
     &[(260.0, false), (600.0, true), (1150.0, false), (1480.0, true),
@@ -189,6 +256,7 @@ pub(crate) fn texel_at(n: usize, dir: V3) -> (usize, usize, usize) {
 pub(crate) struct RockPlace {
     cells: [Cell; 4],
     part: u8,
+    stretch: f64,
 }
 
 impl RockPlace {
@@ -199,11 +267,26 @@ impl RockPlace {
         let sum: f64 = (self.cells.iter())
             .map(|cell| {
                 let crack = f64::from(cell.crack) / 255.0;
-                EVEN - cell.hard(meters) * (1.0 - CRACK * crack)
+                let hard = match LIST.get() {
+                    Some(list) => list.hardness((f64::from(cell.top) - meters) / self.stretch),
+                    None => cell.hard(meters),
+                };
+                EVEN - hard * (1.0 - CRACK * crack)
             })
             .sum();
         (0.25 * sum * CONTRAST.ln() * f64::from(self.part) / 255.0).exp()
     }
+}
+
+fn cell_mean(
+    face: usize,
+    x: usize,
+    y: usize,
+    c: usize,
+    ground: &impl Fn(usize, usize, usize) -> f64,
+) -> f64 {
+    let sum: f64 = (0..c * c).map(|k| ground(face, x + k % c, y + k / c)).sum();
+    sum / (c * c) as f64
 }
 
 /// The rock layers of a heightmap. A texel with no layers is plain rock. A
@@ -266,6 +349,69 @@ impl RockMap {
         let (face, x, y) = texel_at(self.n, dir);
         let c = self.texel(face, x, y);
         (c.part >= 38).then(|| f64::from(c.top) - meters)
+    }
+
+    /// The layer of the list at a height in meters.
+    pub fn list_layer(&self, dir: V3, meters: f64) -> Option<usize> {
+        let list = LIST.get()?;
+        let (face, x, y) = texel_at(self.n, dir);
+        let c = self.texel(face, x, y);
+        let down = (f64::from(c.top) - meters) / list.stretch(dir);
+        (c.part > 0).then(|| list_layer(&list.layers, down))
+    }
+
+    /// The rock for a stroke. The top of the list at a cell is the mean
+    /// ground of the cell and the part of the list that is gone.
+    pub fn open(
+        n: usize,
+        state: &RockState,
+        blocks: &[(usize, usize, usize)],
+        ground: impl Fn(usize, usize, usize) -> f64 + Sync,
+    ) -> RockMap {
+        let c = CELL.load(Relaxed);
+        let tiles = crate::par::tasks(blocks.len(), |k| {
+            let key = blocks[k];
+            let gone = state.blocks.get(&key);
+            let mut tile = RockTile::plain();
+            for (at, cell) in tile.cells.iter_mut().enumerate() {
+                let (cx, cy) = (at % BLOCK / c, at / BLOCK / c);
+                let (used, crack) = gone.map_or((0, 0), |g| g[cy * (BLOCK / c) + cx]);
+                let (x, y) = (key.1 * BLOCK + cx * c, key.2 * BLOCK + cy * c);
+                let mean = cell_mean(key.0, x, y, c, &ground);
+                *cell = Cell {
+                    top: (mean + f64::from(used)).round() as i16,
+                    part: 255,
+                    crack,
+                    ..Cell::default()
+                };
+            }
+            (key, tile)
+        });
+        let mut map = RockMap::default();
+        map.set_tiles(n, tiles);
+        map
+    }
+
+    /// The rock that is there after a stroke.
+    pub fn settle(&self, ground: impl Fn(usize, usize, usize) -> f64 + Sync) -> RockState {
+        let c = CELL.load(Relaxed);
+        let side = BLOCK / c;
+        let mut blocks = HashMap::new();
+        for (key, tile) in self.tiles.iter() {
+            let cells: Vec<(i16, u8)> = (0..side * side)
+                .map(|k| {
+                    let (cx, cy) = (k % side * c, k / side * c);
+                    let cell = tile.cells[cy * BLOCK + cx];
+                    let (x, y) = (key.1 * BLOCK + cx, key.2 * BLOCK + cy);
+                    let mean = cell_mean(key.0, x, y, c, &ground);
+                    ((f64::from(cell.top) - mean).round() as i16, cell.crack)
+                })
+                .collect();
+            if cells.iter().any(|cell| *cell != (0, 0)) {
+                blocks.insert(*key, cells);
+            }
+        }
+        RockState { blocks }
     }
 
     fn raw(&self, face: usize, x: usize, y: usize) -> Cell {
@@ -340,7 +486,7 @@ impl RockMap {
             let there = self.texel(face, x, y);
             if there.part > 0 { there } else { here }
         });
-        RockPlace { cells, part: here.part }
+        RockPlace { cells, part: here.part, stretch: LIST.get().map_or(1.0, |l| l.stretch(dir)) }
     }
 
     pub(crate) fn tile(&self, key: &BlockKey) -> Option<&Arc<RockTile>> {

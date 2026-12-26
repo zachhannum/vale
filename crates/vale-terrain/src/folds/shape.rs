@@ -192,6 +192,12 @@ impl Folds {
         (core + humps - sink, humps)
     }
 
+    /// The rise of all the layers of a belt in meters, so that no place of
+    /// the bend is below the ground. It is 0 with no layer list.
+    pub fn sink_shift(&self) -> f64 {
+        if crate::rock::has_list() { mix(150.0, 850.0, self.intensity) } else { 0.0 }
+    }
+
     /// The part of the height that the ground rises. The side of the core is
     /// high, and the ground goes down slowly to the other side.
     pub fn rise(&self, u: f64, d: f64) -> f64 {

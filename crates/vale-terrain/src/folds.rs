@@ -14,7 +14,7 @@ use crate::math::{V3, add, angle, normalize, scale};
 use crate::par;
 use crate::rain::Rain;
 use std::sync::atomic::Ordering::Relaxed;
-use crate::rock::{Cell, MEET, SET, BLOCK, BlockKey, RockMap, RockTile, block_of, texel_at, texel_past};
+use crate::rock::{Cell, MEET, SET, BLOCK, BlockKey, RockMap, RockTile, block_of, has_list, texel_at, texel_past};
 
 mod axis;
 mod shape;
@@ -251,6 +251,11 @@ impl MeanGround {
     }
 
     fn at(&self, dir: V3) -> f64 {
+        // With a layer list, the base is only the bend. The layers that are
+        // there bend with it.
+        if has_list() {
+            return 0.0;
+        }
         let last = self.window.cells - 1;
         let Some((u, v)) = self.window.place(dir) else {
             return 0.0;
@@ -796,7 +801,7 @@ impl FoldsStroke {
                     at,
                     u: belt.u,
                     // The bend has the arch in the ground, and the rise adds it.
-                    base: mean.at(dir) + (belt.bend - belt.arch) * belt.fade,
+                    base: mean.at(dir) + (belt.bend - belt.arch + self.folds.sink_shift()) * belt.fade,
                     rise: self.rise(&belt),
                     part: edge * smoothstep(0.0, 0.5, belt.taper),
                     crack: self.folds.crack(belt.u, belt.d),
@@ -954,6 +959,14 @@ impl FoldsStroke {
                 let mut there = tile.cells[at];
                 there.top = lifted(f32::from(there.top));
                 there.top2 = lifted(f32::from(there.top2));
+                if has_list() {
+                    tile.cells[at] = Cell {
+                        top: (f32::from(tile.cells[at].top) + block.base[at] + up).round() as i16,
+                        crack: own.crack.max(there.crack),
+                        ..there
+                    };
+                    continue;
+                }
                 let new = part >= there.part;
                 let sum = part.saturating_add(there.part);
                 tile.cells[at] = match MEET.load(Relaxed) {
