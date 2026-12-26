@@ -1,8 +1,9 @@
 #!/bin/sh
 # Installs the APK on the running emulator, starts the app, makes a new
 # world, and keeps the logcat and a screenshot of each step in the output
-# folder. The script fails if the app stops, or if the screen does not show
-# the globe.
+# folder. It then imports a GeoJSON file, copies a text, exports a PDF, and
+# reports low memory. The script fails if the app stops, if the screen does
+# not show the globe, or if one of the other steps fails.
 #
 # The taps are for the emulator of a Pixel Tablet in landscape, 2560 x 1600
 # pixels at a scale of 2.
@@ -95,3 +96,106 @@ tap_until "Create world" 3-globe 1280 936 1280 1200 || {
     exit 1
 }
 echo "The app made a world and shows the globe."
+
+fail() {
+    shot failed
+    check "$1"
+    adb shell cat "$log" > "$out/vale-log.txt"
+    echo "::error::$1"
+    exit 1
+}
+
+# Keeps the views of the screen in views.xml until one of them has the value
+# in the attribute, and then taps it. Vale has no views of its own.
+# Usage: tap_view <attribute> <value> <tries>
+tap_view() {
+    for i in $(seq "$3"); do
+        adb shell uiautomator dump /sdcard/views.xml > /dev/null 2>&1
+        adb exec-out cat /sdcard/views.xml > "$out/views.xml"
+        if at="$(python3 "$here/android-node.py" "$out/views.xml" "$1" "$2")"; then
+            echo "Tap $2 at $at"
+            # shellcheck disable=SC2086
+            adb shell input tap $at
+            return 0
+        fi
+        sleep 3
+    done
+    return 1
+}
+
+# Waits up to 60 seconds for a line of the log of Vale.
+logged() {
+    for i in $(seq 20); do
+        adb shell cat "$log" | grep -q "$1" && return 0
+        sleep 3
+    done
+    return 1
+}
+
+# The log is in the private folder of the app, so the script reads it as root.
+adb root
+adb wait-for-device
+log="/data/data/$package/files/Projects/vale-log.txt"
+
+# The plus button of the Layers panel, and "GeoJSON…".
+name="vale-ci.geojson"
+echo '{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Box"},"geometry":{"type":"Polygon","coordinates":[[[-30,-30],[30,-30],[30,30],[-30,30],[-30,-30]]]}}]}' > "$out/$name"
+adb push "$out/$name" "/sdcard/Download/$name"
+adb shell input tap 2488 236
+sleep 5
+shot 4-add
+adb shell input tap 1624 932
+tap_view text "$name" 5 || {
+    tap_view text "Downloads" 10
+    tap_view text "$name" 10
+} || fail "The document picker does not show the GeoJSON file."
+logged "pick file: copied" || fail "The app did not copy the picked file."
+sleep 10
+shot 5-import
+check "GeoJSON"
+
+# The menu of the worlds, "About Vale", "Copy version", and the close button.
+adb shell input tap 72 108
+sleep 5
+adb shell input tap 332 978
+sleep 5
+adb shell input tap 1280 856
+sleep 3
+shot 6-copy
+adb shell input tap 1588 236
+sleep 5
+
+# The menu of the worlds, "Export…", and the button of the form.
+adb shell input tap 72 108
+sleep 5
+adb shell input tap 332 858
+sleep 5
+shot 7-export
+adb shell input tap 1692 236
+sleep 10
+shot 8-share
+tap_view text "Save to device" 15 || fail "The share sheet does not have the target Save to device."
+
+# The name of the file is the text from the clipboard: Control and A, and
+# then Paste.
+tap_view class "EditText" 15 || fail "Android did not ask for the place of the export."
+adb shell input keycombination 113 29
+adb shell input keyevent KEYCODE_PASTE
+sleep 3
+shot 9-save
+tap_view resource-id "button1" 5 || tap_view text "Save" 5 || fail "The save dialog has no button."
+logged "share export: saved" || fail "The app did not save the export."
+adb shell ls /sdcard/Download | tee "$out/downloads.txt"
+grep -q '^Vale 0' "$out/downloads.txt" || fail "The clipboard did not have the text of Vale."
+pdf="$(grep '^Vale 0' "$out/downloads.txt" | head -n 1)"
+adb exec-out "cat '/sdcard/Download/$pdf'" > "$out/export.pdf"
+[ "$(head -c 5 "$out/export.pdf")" = "%PDF-" ] || fail "The saved file is not a PDF."
+sleep 5
+shot 10-saved
+check "Export"
+
+adb shell am send-trim-memory "$package" RUNNING_CRITICAL
+logged "free the caches" || fail "The app did not free its caches."
+check "Low memory"
+adb shell cat "$log" > "$out/vale-log.txt"
+echo "The document picker, the clipboard, the share sheet, and the report of low memory work."
