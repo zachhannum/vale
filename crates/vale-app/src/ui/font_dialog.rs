@@ -1,5 +1,6 @@
 //! The font dialog of the desktop: a search field and the font families of
-//! the system. On iOS, the font picker of the system takes its place.
+//! the system. The iPad layout has the picker of `pad::font_picker`, and on
+//! iOS, the font picker of the system takes its place.
 
 use super::{Action, AppState, FontTarget};
 use crate::fonts::DEFAULT_FAMILY;

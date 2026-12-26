@@ -229,6 +229,8 @@ pub enum FontTarget {
     Grid(vale_store::FrameId),
 }
 
+pub use crate::files::FileNote;
+
 /// The time between two reads of the projects folders while a download runs.
 pub const DOWNLOAD_POLL: Duration = Duration::from_secs(1);
 
@@ -929,6 +931,9 @@ pub struct AppState {
     /// The raster layer whose whole heightmap did not fit in the memory, and
     /// the text that says so. It clears when the brush gets another layer.
     pub memory_note: Option<(RasterId, String)>,
+    /// The state of a file that the system gives or takes, and the time of
+    /// the note. The iPad layout shows it as a banner.
+    pub file_note: Option<(FileNote, Instant)>,
     /// The Atlas workspace was open after the last load of a whole
     /// heightmap, so its caches can hold memory.
     atlas_caches: bool,
@@ -1134,6 +1139,7 @@ impl AppState {
             system: SystemEvents::default(),
             loader: None,
             memory_note: None,
+            file_note: None,
             atlas_caches: false,
             detail_reader: None,
             screen_frames: (0, Vec::new()),
@@ -1570,6 +1576,15 @@ impl AppState {
             "free the caches of the Atlas; {}",
             crate::log_file::memory()
         ));
+    }
+
+    /// Frees the memory that the app can make again. Call this before a
+    /// frame draws, when the system has little free memory.
+    pub fn free_caches(&mut self) {
+        self.free_atlas_caches();
+        if self.workspace == Workspace::Globe && self.atlas_export.is_none() {
+            self.pipeline.clear_page_masks();
+        }
     }
 
     /// True while the whole heightmap of a raster layer comes from the
@@ -3671,6 +3686,12 @@ impl AppState {
                 self.reload_projects();
             }
         }
+        if self.system.take_low_memory() {
+            self.free_caches();
+        }
+        if let Some(note) = self.system.take_file_note() {
+            self.file_note = note.map(|note| (note, Instant::now()));
+        }
         for path in self.system.take_opened() {
             self.open_external(&path);
         }
@@ -5490,9 +5511,14 @@ impl AppState {
     pub fn end_share(&mut self, event: ExportEvent, paths: &[PathBuf]) {
         match event {
             ExportEvent::Saved => {
+                let place = if cfg!(target_os = "android") {
+                    ""
+                } else {
+                    " to Files"
+                };
                 let text = match paths {
-                    [path] => format!("Saved {} to Files", file_name(path)),
-                    _ => format!("Saved {} files to Files", paths.len()),
+                    [path] => format!("Saved {}{place}", file_name(path)),
+                    _ => format!("Saved {} files{place}", paths.len()),
                 };
                 self.status = text.clone();
                 self.export_note = Some(Note::new(text, false, self.export_layer));
@@ -6045,7 +6071,7 @@ fn draw_layout(ui: &mut egui::Ui, state: &mut AppState) {
         }
         pad::eyedropper::draw(ui.ctx(), &mut state.pad.controls);
         pad::browser::editor_dialog(ui.ctx(), state);
-        font_dialog::show(ui.ctx(), state);
+        pad::font_picker::show(ui.ctx(), state);
         pad::motion::paint_exits(ui.ctx());
         state.frames += 1;
         return;

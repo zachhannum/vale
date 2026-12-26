@@ -111,9 +111,9 @@ impl Fonts {
         }
     }
 
-    /// Whether a registered font has the family `name`.
+    /// Whether a font has the family `name`.
     pub fn has_family(&mut self, name: &str) -> bool {
-        self.fcx.collection.family_id(name).is_some()
+        self.fcx.collection.family_by_name(name).is_some()
     }
 
     /// The names of all families, registered and system, sorted and without
@@ -125,6 +125,10 @@ impl Fonts {
             .family_names()
             .map(String::from)
             .collect();
+        // Android also names generic families, which have no font of their own.
+        if cfg!(target_os = "android") {
+            names.retain(|name| self.has_family(name));
+        }
         names.sort();
         names.dedup();
         names

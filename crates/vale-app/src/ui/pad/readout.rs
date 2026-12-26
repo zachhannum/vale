@@ -12,7 +12,7 @@ use super::list;
 use super::widgets::{self, BODY_PAD, Controls, panel_row};
 use super::{DIVIDER, GRATICULE, PROJECTION, RECENTER, RESET, VIEW, VIEWS, theme};
 use crate::globe::WorldView;
-use crate::ui::{AppState, SaveMark, Workspace};
+use crate::ui::{AppState, FileNote, SaveMark, Workspace};
 
 /// The time that the place stays after the last touch on the canvas.
 pub const PLACE_TIME: Duration = Duration::from_secs(1);
@@ -614,7 +614,7 @@ pub(crate) fn projections(
 
 /// The banner at the top center of the screen below the top row: a save
 /// that failed, or else in the globe workspace, a raster layer that does not
-/// fit in the memory. It stays while its state stays, and a touch goes
+/// fit in the memory, or else the state of a file that the system gives. It stays while its state stays, and a touch goes
 /// through it.
 pub(super) fn banner(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
     // On a partially folded device, the banner is in one part of the
@@ -626,6 +626,14 @@ pub(super) fn banner(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
 /// The banner at the top center of `room`, with its top at `top`.
 pub(crate) fn banner_in(ctx: &egui::Context, state: &mut AppState, room: Rect, top: f32) {
     state.pad.banner = None;
+    let time = |(note, at): &(FileNote, Instant)| Some((note.time()?, at.elapsed()));
+    if let Some((time, age)) = state.file_note.as_ref().and_then(time) {
+        match time.checked_sub(age) {
+            Some(left) if !left.is_zero() => ctx.request_repaint_after(left),
+            _ => state.file_note = None,
+        }
+    }
+    let mut warning = true;
     let text = if state.save_mark(Instant::now()) == Some(SaveMark::Failed) {
         SAVE_FAILED.to_owned()
     } else if let Some((_, note)) = state
@@ -634,11 +642,14 @@ pub(crate) fn banner_in(ctx: &egui::Context, state: &mut AppState, room: Rect, t
         .filter(|_| state.workspace == Workspace::Globe)
     {
         note.clone()
+    } else if let Some((note, _)) = &state.file_note {
+        warning = *note == FileNote::ImportFailed;
+        note.text()
     } else {
         return;
     };
     let screen = room;
-    let lead = WARNING + 10.0;
+    let lead = if warning { WARNING + 10.0 } else { 0.0 };
     let side = BODY_PAD;
     let room = (screen.width() - 2.0 * side - lead).max(TOUCH);
     let galley = ctx.fonts_mut(|f| f.layout(text, theme::body(), theme::text_color(), room));
@@ -665,7 +676,9 @@ pub(crate) fn banner_in(ctx: &egui::Context, state: &mut AppState, room: Rect, t
                 pos2(rect.left() + side + WARNING / 2.0, y),
                 vec2(WARNING, WARNING),
             );
-            paint_warning(painter, sign, ALERT);
+            if warning {
+                paint_warning(painter, sign, ALERT);
+            }
             let at = pos2(rect.left() + side + lead, y - text.y / 2.0);
             painter.galley(at, galley, theme::text_color());
         });

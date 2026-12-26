@@ -123,10 +123,10 @@ fn header(ui: &mut egui::Ui, controls: &mut Controls) -> bool {
 /// The button of the log: the share sheet where the host shares files,
 /// and the file manager on the desktop.
 fn log_button(state: &AppState) -> Option<&'static str> {
-    if state.share_exports {
-        Some(SHARE_LOG)
-    } else if cfg!(target_os = "android") {
+    if cfg!(target_os = "android") {
         None
+    } else if state.share_exports {
+        Some(SHARE_LOG)
     } else {
         Some(SHOW_LOG)
     }

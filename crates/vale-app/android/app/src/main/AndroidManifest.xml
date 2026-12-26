@@ -26,5 +26,23 @@
             </intent-filter>
             <meta-data android:name="android.app.lib_name" android:value="vale_android" />
         </activity>
+
+        <!-- A target of the share sheet of Vale. No other app can start it. -->
+        <activity
+            android:name=".SaveActivity"
+            android:exported="false"
+            android:label="Save to device…"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- The share sheet gives another app access to one export at a time. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="dev.vale.app.exports"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/exports" />
+        </provider>
     </application>
 </manifest>

@@ -66,6 +66,10 @@ Vale runs on Android tablets and phones with Android 10 or later. An Android tab
 - A finger has no pressure, as on the iPad. A stylus has its pressure.
 - The app saves when it goes to the background, because Android can stop it there with no message. Android destroys the surface in the background, and the app makes it again when it comes back.
 - The projects and the state of the app are in the private folder of the app.
+- An import opens the document picker of Android with the file types of the command. The app copies the picked file to its cache folder, and a banner shows the copy.
+- An export opens the share sheet of Android. Its target "Save to device…" saves the file to a folder that the user picks. Android does not tell when another app finishes the read of a shared file. Thus an export stays in the cache folder for at least one hour.
+- Copy and paste use the clipboard of Android.
+- When Android reports low memory, the app frees the caches of the map frames, as on the iPad.
 
 ## Design files
 
