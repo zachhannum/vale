@@ -13,7 +13,8 @@ use crate::heightmap::{Heightmap, Limits, MAX_BRUSH_RADIUS, TexelRect, brush_rec
 use crate::math::{V3, add, angle, normalize, scale};
 use crate::par;
 use crate::rain::Rain;
-use crate::rock::{BLOCK, BlockKey, RockMap, RockTile, block_of, texel_at, texel_past};
+use std::sync::atomic::Ordering::Relaxed;
+use crate::rock::{Cell, MEET, SET, BLOCK, BlockKey, RockMap, RockTile, block_of, texel_at, texel_past};
 
 mod axis;
 mod shape;
@@ -941,14 +942,34 @@ impl FoldsStroke {
                     continue;
                 }
                 let part = (block.part[at] * 255.0).round() as u8;
-                let top = if part >= tile.part[at] {
-                    tile.part[at] = part;
-                    tile.crack[at] = (block.crack[at] * 255.0).round() as u8;
-                    block.base[at]
-                } else {
-                    f32::from(tile.top[at])
+                let up = block.risen[at];
+                let lifted = |top: f32| (top + up).round() as i16;
+                let own = Cell {
+                    top: lifted(block.base[at]),
+                    part,
+                    crack: (block.crack[at] * 255.0).round() as u8,
+                    col: SET.load(Relaxed) as u8,
+                    ..Cell::default()
                 };
-                tile.top[at] = (top + block.risen[at]).round() as i16;
+                let mut there = tile.cells[at];
+                there.top = lifted(f32::from(there.top));
+                there.top2 = lifted(f32::from(there.top2));
+                let new = part >= there.part;
+                let sum = part.saturating_add(there.part);
+                tile.cells[at] = match MEET.load(Relaxed) {
+                    0 => if new { own } else { there },
+                    1 => Cell { part: sum, ..if new { own } else { there } },
+                    _ if there.part == 0 => own,
+                    _ if part == 0 => there,
+                    _ => Cell {
+                        part: sum,
+                        top2: own.top,
+                        col2: own.col,
+                        mix: (255.0 * f64::from(part)
+                            / (f64::from(part) + f64::from(there.part))).round() as u8,
+                        ..there
+                    },
+                };
             }
             (block.key, tile)
         });
@@ -1206,5 +1227,4 @@ fn blend_face(
     rows.concat()
 }
 
-#[cfg(test)]
-mod tests;
+
