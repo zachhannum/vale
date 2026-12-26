@@ -2,10 +2,16 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+#[cfg(target_os = "android")]
+use std::time::SystemTime;
 
 use eframe::egui;
 
+#[cfg(any(target_os = "ios", target_os = "android"))]
+use crate::files::FileKind;
 use crate::files::{ExportQueue, PickQueue};
+#[cfg(target_os = "android")]
+use crate::files::{export_dir, new_folder};
 use crate::gpu_info::GpuInfo;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::projects::Location;
@@ -17,7 +23,7 @@ use crate::ui::{self, Action, AppState, desk};
 
 /// What a file from the file picker of the system is for.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 enum PickFor {
     #[default]
     Heightmap,
@@ -34,6 +40,34 @@ enum PickFor {
     GeoJson,
 }
 
+#[cfg(any(target_os = "ios", target_os = "android"))]
+impl PickFor {
+    fn kind(self) -> FileKind {
+        match self {
+            PickFor::Heightmap | PickFor::RasterImage => FileKind::Heightmap,
+            PickFor::Ramp(_) => FileKind::RampImage,
+            PickFor::Symbol => FileKind::Symbol,
+            PickFor::ImageLayer => FileKind::LayerImage,
+            PickFor::GeoJson => FileKind::GeoJson,
+        }
+    }
+}
+
+/// The file picker of the system.
+#[cfg(target_os = "ios")]
+type Picker = crate::files::uikit::Picker;
+#[cfg(target_os = "android")]
+type Picker = crate::android::Picker;
+
+/// Opens the file picker of the system for `to`. While another picker
+/// shows, it does nothing.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn pick(picker: &Option<Picker>, pick_for: &mut PickFor, to: PickFor) {
+    if picker.as_ref().is_some_and(|p| p.pick(to.kind())) {
+        *pick_for = to;
+    }
+}
+
 struct ValeApp {
     /// The observer of the life cycle of the app has the state too.
     state: Rc<RefCell<AppState>>,
@@ -43,12 +77,13 @@ struct ValeApp {
     picked: PickQueue,
     /// What the picked file is for.
     pick_for: PickFor,
-    /// The ends of the hand-offs of export files to the Files app.
+    /// The ends of the hand-offs of export files to the Files app or to the
+    /// share sheet.
     exports: ExportQueue,
-    /// The export files that the Files app shows.
+    /// The export files that the Files app or the share sheet shows.
     sharing: Option<Vec<std::path::PathBuf>>,
-    #[cfg(target_os = "ios")]
-    picker: Option<crate::files::uikit::Picker>,
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    picker: Option<Picker>,
     /// The families that the font picker of the system gave.
     #[cfg(target_os = "ios")]
     fonts: crate::font_picker::FontQueue,
@@ -138,6 +173,8 @@ impl eframe::App for ValeApp {
         }
         ui::draw(ui, state);
         self.probe.update(state);
+        #[cfg(target_os = "android")]
+        crate::android::copy_out(ui.ctx());
 
         let dropped = ui.ctx().input(|i| i.raw.dropped_files.clone());
         let paths = dropped.into_iter().map(|f| f.path().to_path_buf());
@@ -174,6 +211,11 @@ impl eframe::App for ValeApp {
         for event in self.exports.take() {
             if let Some(paths) = self.sharing.take() {
                 state.end_share(event, &paths);
+                #[cfg(target_os = "android")]
+                {
+                    let note = crate::files::FileNote::Saved(state.status.clone());
+                    state.system.set_file_note(Some(note));
+                }
             }
         }
         #[cfg(target_os = "ios")]
@@ -192,24 +234,24 @@ impl eframe::App for ValeApp {
                 }
             }
         }
+        // Android does not tell when the share sheet closes, so the next
+        // export does not wait for it.
+        #[cfg(target_os = "android")]
+        if !state.share.is_empty() {
+            let paths = std::mem::take(&mut state.share);
+            crate::android::share_exports(&paths);
+            self.sharing = Some(paths);
+        }
 
         for action in std::mem::take(&mut state.actions) {
             match action {
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 Action::ImportHeightmapDialog => {
-                    if let Some(picker) = &self.picker
-                        && picker.pick_heightmap()
-                    {
-                        self.pick_for = PickFor::Heightmap;
-                    }
+                    pick(&self.picker, &mut self.pick_for, PickFor::Heightmap);
                 }
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 Action::RasterImageDialog => {
-                    if let Some(picker) = &self.picker
-                        && picker.pick_heightmap()
-                    {
-                        self.pick_for = PickFor::RasterImage;
-                    }
+                    pick(&self.picker, &mut self.pick_for, PickFor::RasterImage);
                 }
                 #[cfg(target_os = "ios")]
                 Action::PickFont(id) => {
@@ -227,41 +269,25 @@ impl eframe::App for ValeApp {
                         sheet.share(&files, from);
                     }
                 }
-                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                #[cfg(not(target_os = "ios"))]
                 Action::PickFont(id) => {
                     state.font_dialog = Some(crate::ui::font_dialog::FontDialog::new(id));
                 }
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 Action::AddSymbolDialog => {
-                    if let Some(picker) = &self.picker
-                        && picker.pick_svg()
-                    {
-                        self.pick_for = PickFor::Symbol;
-                    }
+                    pick(&self.picker, &mut self.pick_for, PickFor::Symbol);
                 }
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 Action::ImageLayerDialog => {
-                    if let Some(picker) = &self.picker
-                        && picker.pick_layer_image()
-                    {
-                        self.pick_for = PickFor::ImageLayer;
-                    }
+                    pick(&self.picker, &mut self.pick_for, PickFor::ImageLayer);
                 }
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 Action::GeoJsonDialog => {
-                    if let Some(picker) = &self.picker
-                        && picker.pick_geojson()
-                    {
-                        self.pick_for = PickFor::GeoJson;
-                    }
+                    pick(&self.picker, &mut self.pick_for, PickFor::GeoJson);
                 }
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 Action::ImportRampDialog(id) => {
-                    if let Some(picker) = &self.picker
-                        && picker.pick_image()
-                    {
-                        self.pick_for = PickFor::Ramp(id);
-                    }
+                    pick(&self.picker, &mut self.pick_for, PickFor::Ramp(id));
                 }
                 // The export goes to a temporary file. The Files app moves it
                 // after the export is complete.
@@ -281,6 +307,27 @@ impl eframe::App for ValeApp {
                     };
                     state.run_action(Action::ExportPages(spec, path));
                 }
+                #[cfg(target_os = "android")]
+                Action::ExportRasterDialog(spec) => {
+                    match new_folder(&export_dir(), SystemTime::now()) {
+                        Ok(dir) => {
+                            let path = dir.join(&spec.name);
+                            state.run_action(Action::ExportRaster(spec, path));
+                        }
+                        Err(e) => state.status = format!("Could not export: {e}"),
+                    }
+                }
+                #[cfg(target_os = "android")]
+                Action::ExportDialog(spec) => match new_folder(&export_dir(), SystemTime::now()) {
+                    Ok(dir) => {
+                        let path = match spec.is_folder() {
+                            true => dir,
+                            false => dir.join(spec.file_name()),
+                        };
+                        state.run_action(Action::ExportPages(spec, path));
+                    }
+                    Err(e) => state.status = format!("Could not export: {e}"),
+                },
                 #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 Action::ExportRasterDialog(spec) => {
                     let (filter, exts) = spec.export.format.filter();
@@ -472,7 +519,7 @@ pub fn run_window(
         pick_for: PickFor::default(),
         exports: ExportQueue::default(),
         sharing: None,
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         picker: None,
         #[cfg(target_os = "ios")]
         fonts: Default::default(),
@@ -497,7 +544,7 @@ pub fn run_window(
         "Vale",
         options,
         Box::new(|cc| {
-            #[cfg_attr(not(target_os = "ios"), expect(unused_mut))]
+            #[cfg_attr(not(any(target_os = "ios", target_os = "android")), expect(unused_mut))]
             let mut app = app;
             {
                 let state = &mut *app.state.borrow_mut();
@@ -545,7 +592,12 @@ pub fn run_window(
             let wake = Box::new(move || ctx.request_repaint());
             app.state.borrow().globe.set_wake(wake);
             #[cfg(target_os = "android")]
-            crate::android::set_context(cc.egui_ctx.clone());
+            {
+                crate::android::set_context(cc.egui_ctx.clone());
+                let (picked, exports) = (app.picked.clone(), app.exports.clone());
+                let picker = crate::android::Picker::new(picked, exports, system);
+                app.picker = Some(picker);
+            }
             #[cfg(target_os = "ios")]
             {
                 use eframe::wgpu::rwh::{HasWindowHandle as _, RawWindowHandle};

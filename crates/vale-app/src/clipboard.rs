@@ -1,10 +1,10 @@
-//! The text of the system clipboard. On iPadOS it is the general pasteboard.
-//! On other systems, the app keeps its own copy, and a copy also goes to the
+//! The text of the system clipboard. On iPadOS it is the general pasteboard,
+//! and on Android it is the primary clip. On other systems, the app keeps its own copy, and a copy also goes to the
 //! clipboard of the window.
 
 use eframe::egui;
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 static TEXT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Puts a text on the clipboard.
@@ -16,7 +16,10 @@ pub fn set(ctx: &egui::Context, text: &str) {
         // SAFETY: the UI calls this on the main thread.
         unsafe { objc2_ui_kit::UIPasteboard::generalPasteboard().setString(Some(&text)) };
     }
-    #[cfg(not(target_os = "ios"))]
+    // The frame ends with a copy to the clipboard of Android.
+    #[cfg(target_os = "android")]
+    ctx.copy_text(text.to_owned());
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         ctx.copy_text(text.to_owned());
         *TEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_owned());
@@ -32,7 +35,11 @@ pub fn get() -> Option<String> {
         let text = unsafe { objc2_ui_kit::UIPasteboard::generalPasteboard().string() };
         text.map(|text| text.to_string())
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    {
+        crate::android::clipboard()
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         TEXT.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -46,7 +53,11 @@ pub fn has_text() -> bool {
         // SAFETY: the UI calls this on the main thread.
         unsafe { objc2_ui_kit::UIPasteboard::generalPasteboard().hasStrings() }
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    {
+        crate::android::clipboard_has_text()
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         TEXT.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
