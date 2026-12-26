@@ -9,6 +9,7 @@ const TRENCH_BEND_FINE = 0.08;
 const TRENCH_BEND_FINE_KM = 90.0;
 const TRENCH_LINE_COARSE = 2.0;
 const TRENCH_LINE_RADIUS = 0.08;
+const TRENCH_TAPER_KM = 150.0;
 const TRENCH_LINE_SLOPE = 0.05;
 const TRENCH_DENT_FROM_M = 300.0;
 const TRENCH_DENT_KM_PER_M = 0.008;
@@ -1254,7 +1255,7 @@ fn trench_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     let r = ridge.radius;
     let km = ridge.world_km;
     let window = 1.0 - smooth_between(r, RIDGE_REACH * r, sqrt(at.across * at.across + at.past2));
-    let taper = smooth_between(0.0, TAPER * trench_line_radius(), at.end);
+    let taper = smooth_between(0.0, min(TAPER * r, TRENCH_TAPER_KM / km), at.end);
     let amp = at.flow * taper * window;
     if amp <= 0.0 {
         return old;

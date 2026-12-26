@@ -791,7 +791,7 @@ fn cpu_trench(h: &Harness<'static, AppState>) -> (Vec<u16>, Vec<u16>) {
         stroke.add_sample(&brush, n, sample, |_| 0, &mut stamps);
     }
     stroke.finish(&brush, n, &mut stamps);
-    let spec = brush.trench_spec(0.1, globe.world_km, globe.world_seed);
+    let spec = brush.trench_spec(globe.world_km, globe.world_seed);
     let mut line = TrenchLine::new(spec, n, brush.elevation);
     for stamp in &stamps {
         line.push(stamp.center, stamp.flow);

@@ -19,7 +19,8 @@
 //! mode with its back-arc basin on, next to the Mariana Trough. The variables
 //! `SEA_LOOK_DIP` and `SEA_LOOK_GAP` set the dip in degrees and the gap in
 //! kilometers. With `SEA_LOOK_CONTINENT` set, the far side is a continent.
-//! `SEA_LOOK_RADIUS` sets the brush radius in kilometers.
+//! `SEA_LOOK_RADIUS` sets the brush radius, and `SEA_LOOK_LENGTH` sets the
+//! length of the stroke, in kilometers.
 //!
 //! With the feature `gpu` and the variable `SEA_LOOK_GPU` set, the modes
 //! `ridge`, `seamounts`, `abyssal`, and `plateau` paint with the GPU shader in place of
@@ -1671,13 +1672,13 @@ impl Strokes {
             seed: self.seed,
             limits: Limits::default(),
         };
-        let cap_km = spec.extent_km().max(TRENCH_LINE_RADIUS * KM);
-        spec.radius = env_or("SEA_LOOK_RADIUS", cap_km) / KM;
+        spec.radius = env_or("SEA_LOOK_RADIUS", spec.fit_radius() * KM) / KM;
         let radius = spec.radius;
         let mut line = TrenchLine::new(spec, FACE, elev());
+        let half_km = 0.5 * env_or("SEA_LOOK_LENGTH", 1600.0);
         let curve: Vec<(f64, f64)> = (-8..=8)
             .map(|i| {
-                let angle = f64::from(i) * 800.0 / TRENCH_CURVE_KM / 8.0;
+                let angle = f64::from(i) * half_km / TRENCH_CURVE_KM / 8.0;
                 (
                     east + TRENCH_CURVE_KM * (angle.cos() - 1.0),
                     TRENCH_CURVE_KM * angle.sin(),
