@@ -411,6 +411,7 @@ impl Particles {
     /// has the rivers.
     pub fn settle(&mut self, steps: usize) {
         let known = self.has_water();
+        self.flood();
         for k in 0..steps {
             // Without a run before, the maps are the mean of these runs.
             let blend = if known { 0.5 } else { 1.0 / (k + 1) as f32 };
@@ -420,6 +421,7 @@ impl Particles {
 
     /// One step of the erosion.
     pub fn step(&mut self) {
+        self.flood();
         self.run(true, BLEND);
     }
 
@@ -474,8 +476,8 @@ impl Particles {
         });
     }
 
+    /// Runs the water after a flood of the ground.
     fn run(&mut self, erode: bool, blend: f32) {
-        self.flood();
         let sigma = self.sigma();
         let (level, fill) = (&self.level, &self.fill);
         let surface = par::cells(level.len(), |i| {
