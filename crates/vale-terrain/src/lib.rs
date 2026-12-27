@@ -32,6 +32,7 @@ mod margin;
 pub mod math;
 mod mountains;
 mod par;
+mod particles;
 mod patch;
 mod plateau;
 mod polygonize;
@@ -111,6 +112,7 @@ pub use margin::{
     FIELD_CELLS, FIELD_FLOATS, Margin, MarginField, MarginInputs, MarginPlan, MarginStroke,
     SHELF_DEPTH_RANGE, erode_margin, margin_window,
 };
+pub use particles::{Momentum, ParticleSettings, Particles, Water};
 pub use patch::Patch;
 pub use plateau::{
     PLATEAU_AGE_MYR, PLATEAU_DRAW_TEXELS, PLATEAU_FLOATS, PLATEAU_HEADER, PLATEAU_HEIGHT_M,
