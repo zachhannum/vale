@@ -840,7 +840,9 @@ impl Particles {
                 (y + 1).min(n - 1) * n + x,
                 y.saturating_sub(1) * n + x,
             ];
-            let bend: f32 = near.iter().map(|&k| level[k] - z).sum();
+            // The slopes of the land creep down to the sea and not to its floor.
+            let least = if z > 0.0 { 0.0 } else { f32::MIN };
+            let bend: f32 = near.iter().map(|&k| level[k].max(least) - z).sum();
             let filled = lakes[lake[i] as usize].1 * (self.fill[i] - z).max(0.0);
             z + rise[i] + weight[i] * filled + weight[i] * creep * bend
         });
@@ -895,5 +897,22 @@ mod tests {
         };
         assert!((steepness(0) - 8.0).abs() < 1.0, "{}", steepness(0));
         assert!((steepness(44) - steepness(0)).abs() < 0.5);
+    }
+
+    /// Low land beside a deep sea.
+    #[test]
+    fn land_beside_a_deep_sea_stays_above_the_sea() {
+        const SIDE: usize = 64;
+        let level: Vec<f32> = (0..SIDE * SIDE)
+            .map(|i| if i % SIDE < 20 { -4000.0 } else { 2.0 })
+            .collect();
+        let mut sim = Particles::new(level.clone(), SIDE, 1.2, 5);
+        sim.settle(5);
+        for _ in 0..50 {
+            sim.step();
+        }
+        for (&new, &old) in sim.level().iter().zip(&level) {
+            assert!(old < 0.0 || new > 0.0, "{new}");
+        }
     }
 }
