@@ -129,3 +129,90 @@ impl Erosion {
         step
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cube::Elevation;
+    use crate::flow::{Window, WindowHeights};
+    use crate::heightmap::{Heightmap, Limits};
+
+    const N: usize = 8192;
+
+    /// Rough land that goes down to the right.
+    fn erosion() -> (Erosion, ErodeBrush) {
+        let elevation = Elevation::default();
+        let mut map = Heightmap::new(N, elevation.level(0.0));
+        let window = Window::centered([1.0, 0.0, 0.0], N, 1, 128);
+        for y in 0..128 {
+            for x in 0..128 {
+                let bump = f64::from(mix((y * 128 + x) as u32) % 100);
+                let level = elevation.level(2000.0 - 10.0 * x as f64 + bump);
+                map.set(0, window.x0 as usize + x, window.y0 as usize + y, level);
+            }
+        }
+        let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
+        erosion.set_branching(3, 0.5);
+        let brush = ErodeBrush {
+            center: [1.0, 0.0, 0.0],
+            radius: 40.0 * std::f64::consts::FRAC_PI_2 / N as f64,
+            hardness: 0.5,
+            flow: 1.0,
+        };
+        (erosion, brush)
+    }
+
+    fn particles() -> ParticleBrush {
+        ParticleBrush {
+            settings: ParticleSettings::default(),
+            world_km: 6371.0,
+        }
+    }
+
+    #[test]
+    fn equal_input_gives_equal_steps_with_particles() {
+        let run = || {
+            let (mut erosion, brush) = erosion();
+            for _ in 0..4 {
+                erosion.particle_step(&[brush], &particles());
+            }
+            erosion.levels
+        };
+        assert!(run() == run());
+    }
+
+    #[test]
+    fn a_step_with_particles_changes_only_the_cells_under_the_brush() {
+        let (mut erosion, brush) = erosion();
+        let weights = erosion.weights(&[brush]).cells;
+        let before = erosion.levels.clone();
+        let mut sum = erosion.particle_step(&[brush], &particles());
+        sum.merge(&erosion.particle_step(&[brush], &particles()));
+        let mut changed = 0;
+        for (i, &old) in before.iter().enumerate() {
+            let rise = sum.rises().get(i).copied().unwrap_or(0);
+            assert_eq!(erosion.levels[i], old + rise - sum.drops()[i]);
+            assert!(weights[i] > 0.0 || erosion.levels[i] == old);
+            changed += usize::from(erosion.levels[i] != old);
+        }
+        assert!(changed > 1000, "{changed}");
+        assert!(!sum.is_empty());
+    }
+
+    #[test]
+    fn a_step_with_particles_keeps_the_limits() {
+        let (mut erosion, brush) = erosion();
+        let floor = Elevation::default().level(1500.0);
+        erosion.set_limits(Limits {
+            floor,
+            ..Limits::default()
+        });
+        let before = erosion.levels.clone();
+        for _ in 0..10 {
+            erosion.particle_step(&[brush], &particles());
+        }
+        for (&new, &old) in erosion.levels.iter().zip(&before) {
+            assert!(new >= old.min(floor));
+        }
+    }
+}

@@ -883,6 +883,20 @@ mod tests {
     }
 
     #[test]
+    fn the_cells_of_a_particle_stroke_do_not_follow_the_brush() {
+        let center = [1.0, 0.0, 0.0];
+        for (world_km, face_size) in [(6371.0, 8192), (6371.0, 1024), (1000.0, 8192)] {
+            let window = |km: f64| particle_window(center, km / world_km, face_size, world_km);
+            let cell = window(20.0).cell;
+            for km in [20.0, 100.0, 300.0] {
+                let window = window(km);
+                assert_eq!(window.cell, cell);
+                assert!(!leaves_window(&window, center, km / world_km), "{km}");
+            }
+        }
+    }
+
+    #[test]
     fn the_worker_gives_each_step_of_the_stroke() {
         let mut eroder = Eroder::new(false);
         assert!(!eroder.pending());

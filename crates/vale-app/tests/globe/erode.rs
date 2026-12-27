@@ -997,3 +997,20 @@ fn manual_times_of_erode_changes() {
         }
     }
 }
+
+#[test]
+#[ignore = "gpu"]
+fn one_undo_puts_back_an_erode_stroke_with_particles() {
+    let _gpu = one_gpu_test();
+    let mut h = erode_harness();
+    h.state_mut().globe.brush.erode_particles = true;
+    save(&canvas_image(&mut h), "particles-before");
+    let before = all_levels(&h);
+    let pos = h.state().globe.rect.center() + Vec2::new(60.0, 20.0);
+    hold(&mut h, pos, 40);
+    save(&canvas_image(&mut h), "particles-after");
+    assert!(all_levels(&h) != before);
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before);
+}

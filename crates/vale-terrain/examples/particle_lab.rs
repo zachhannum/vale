@@ -9,10 +9,19 @@
 //! `width`, `turn`, `push`, `cut`, `capacity`, `settle`, `creep`, `time`,
 //! `noise` (m),
 //! and `scale` (pixels for each km).
+//!
+//! With `brush` (the radius in km), a brush paints the ground on a heightmap of
+//! the Earth, as the app does. `path` is `hold`, or `sweep` for a stroke that
+//! covers the square of `area` km around the middle. `myr` is the time that
+//! each place gets. `method=stream` paints with the stream power of Erode, and
+//! `rate` is its strength.
 
 use std::time::Instant;
 
-use vale_terrain::{Momentum, ParticleSettings, Particles, Water};
+use vale_terrain::{
+    CoarseHeights, Elevation, ErodeBrush, Erosion, FineErosion, Heightmap, Momentum, OuterFlow,
+    ParticleBrush, ParticleSettings, Particles, Water, Window, WindowHeights, face_dir, unwarp,
+};
 
 fn hash(x: i64, y: i64, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x9e37_79b1)
@@ -117,6 +126,86 @@ fn picture(path: &str, sim: &Particles, side: usize, cell: f32, scale: f32, crop
     image.save(path).expect("the picture can be written");
 }
 
+const N: usize = 8192;
+const WORLD_KM: f64 = 6371.0;
+const TEXEL_KM: f64 = WORLD_KM * std::f64::consts::FRAC_PI_2 / N as f64;
+
+/// The direction of a place on the picture, in km from the middle of face 0.
+fn dir_at(x: f64, y: f64) -> [f64; 3] {
+    let flat = |km: f64| unwarp(km / TEXEL_KM / (N as f64 / 2.0));
+    face_dir(0, flat(x), flat(y))
+}
+
+/// Paints one stroke the way the app does.
+fn paint(
+    map: &mut Heightmap,
+    path: &[[f64; 2]],
+    radius_km: f64,
+    steps: usize,
+    stream: Option<f64>,
+    particles: &ParticleBrush,
+) {
+    let radius = radius_km / WORLD_KM;
+    let outer = OuterFlow::global(&CoarseHeights::new(map), N);
+    let texels = radius_km / TEXEL_KM;
+    let mut cell = 1;
+    let mut cells = ((2.7 * texels).ceil() as usize)
+        .next_multiple_of(8)
+        .max(128);
+    if stream.is_some() {
+        while texels / (2 * cell) as f64 >= 64.0 {
+            cell *= 2;
+        }
+        cells = 1024;
+    }
+    let mut erosion: Option<(Window, Erosion)> = None;
+    let mut fine = FineErosion::default();
+    for place in path {
+        let center = dir_at(place[0], place[1]);
+        let near = |window: &Window| {
+            let (u, v) = window.place(center).unwrap_or_default();
+            let cells = window.cells as f64;
+            let reach = 1.05 * texels / cell as f64;
+            u.min(v).min(cells - u).min(cells - v) < reach
+        };
+        if erosion.as_ref().is_none_or(|(window, _)| near(window)) {
+            let window = Window::centered(center, N, cell, cells);
+            let heights = WindowHeights::new(map, window);
+            let next = match &erosion {
+                Some((_, old)) => old.moved(&heights, Some(&outer)),
+                None => Erosion::window_in(&heights, &outer),
+            };
+            erosion = Some((window, next));
+        }
+        let (_, work) = erosion.as_mut().expect("a window");
+        work.set_branching(1, 0.5);
+        let brush = [ErodeBrush {
+            center,
+            radius,
+            hardness: 0.5,
+            flow: 1.0,
+        }];
+        for _ in 0..steps {
+            let step = match stream {
+                Some(rate) => {
+                    fine.push(&brush, rate);
+                    work.brush_step(&brush, rate)
+                }
+                None => work.particle_step(&brush, particles),
+            };
+            map.erode(&step);
+        }
+    }
+    if stream.is_some() {
+        for part in fine.parts(cell, N) {
+            let heights = WindowHeights::new(map, part.window());
+            let mut work = Erosion::window_in(&heights, &outer);
+            work.set_branching(1, 0.5);
+            map.erode(&work.fine(&part));
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (folder, name) = (&args[0], &args[1]);
@@ -160,6 +249,76 @@ fn main() {
             ground(x * cell, y * cell, size, seed, rough)
         })
         .collect();
+    if let Some(radius) = find("brush") {
+        let radius: f64 = radius.parse().expect("a radius in km");
+        let elevation = Elevation::default();
+        let mut map = Heightmap::new(N, elevation.level(0.0));
+        let half = f64::from(size) / 2.0;
+        let reach = (half / TEXEL_KM) as usize + 200;
+        let middle = N / 2;
+        for y in middle - reach..middle + reach {
+            for x in middle - reach..middle + reach {
+                let at = |i: usize| ((i as f64 + 0.5 - middle as f64) * TEXEL_KM + half) as f32;
+                let z = ground(at(x), at(y), size, seed, rough);
+                map.set(0, x, y, elevation.level(f64::from(z)));
+            }
+        }
+        let area = f64::from(number("area", size));
+        let myr = number("myr", 6.0);
+        let mut path = vec![[0.0, 0.0]];
+        // Each place of a sweep is under the full part of the brush for the
+        // time of `myr`, about.
+        let mut steps = (myr / settings.time) as usize;
+        if find("path").as_deref() == Some("sweep") {
+            let gap = 0.5 * radius;
+            let count = (area / gap).ceil() as i64;
+            path.clear();
+            for j in 0..=count {
+                for i in 0..=count {
+                    let i = if j % 2 == 0 { i } else { count - i };
+                    let at = |k: i64| (k as f64 / count as f64 - 0.5) * area;
+                    path.push([at(i), at(j)]);
+                }
+            }
+            steps = steps.div_ceil(4);
+        }
+        let stream =
+            (find("method").as_deref() == Some("stream")).then(|| f64::from(number("rate", 0.5)));
+        let start = Instant::now();
+        let brush = ParticleBrush {
+            settings,
+            world_km: WORLD_KM,
+        };
+        paint(&mut map, &path, radius, steps, stream, &brush);
+        let spent = start.elapsed().as_secs_f64();
+        let total = steps * path.len();
+        println!(
+            "{name}: {total} steps, {spent:.1} s, {:.0} ms for each step",
+            spent / total as f64 * 1e3
+        );
+        // The rivers of the picture are those of the new ground.
+        let side = (f64::from(size) / TEXEL_KM) as usize;
+        let first = middle - side / 2;
+        let level = (0..side * side).map(|i| {
+            let level = map.get(0, (first + i % side) as i64, (first + i / side) as i64);
+            elevation.meters(level) as f32
+        });
+        let cell = TEXEL_KM as f32;
+        let mut sim = Particles::new(level.collect(), side, cell, seed);
+        sim.set_settings(settings);
+        sim.settle(10);
+        sim.flood();
+        let edge = [0.0, 0.0, size - 2.0, size - 2.0];
+        picture(
+            &format!("{folder}/{name}.png"),
+            &sim,
+            side,
+            cell,
+            scale,
+            edge,
+        );
+        return;
+    }
     let sum = |level: &[f32]| level.iter().map(|&z| f64::from(z)).sum::<f64>();
     let before = sum(&level);
     let mut sim = Particles::new(level, side, cell, seed);

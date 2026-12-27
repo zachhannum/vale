@@ -688,3 +688,37 @@ impl Particles {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A slope down to the right with a round pit in the middle.
+    #[test]
+    fn a_river_leaves_its_sediment_in_a_pit_and_goes_on_at_the_outlet() {
+        const SIDE: usize = 96;
+        let level: Vec<f32> = (0..SIDE * SIDE)
+            .map(|i| {
+                let (x, y) = ((i % SIDE) as f32, (i / SIDE) as f32);
+                let valley = 4.0 * (y - 48.0).abs();
+                let pit = (15.0 - (x - 60.0).hypot(y - 48.0)).max(0.0);
+                2000.0 - 10.0 * x + valley - 40.0 * pit
+            })
+            .collect();
+        let pit = 48 * SIDE + 60;
+        let mut sim = Particles::new(level.clone(), SIDE, 1.2, 5);
+        sim.settle(10);
+        // The water of the river leaves the pit at its outlet.
+        let area = |x: usize| {
+            let across = (44..=52).map(|y| sim.area()[y * SIDE + x]);
+            across.fold(0.0, f32::max)
+        };
+        assert!(area(84) > area(40), "{} {}", area(84), area(40));
+        for _ in 0..5 {
+            sim.step();
+        }
+        assert!(sim.level()[pit] > level[pit] + 1.0);
+        sim.flood();
+        assert!(sim.level()[pit] <= sim.surface()[pit] + 1.0);
+    }
+}
