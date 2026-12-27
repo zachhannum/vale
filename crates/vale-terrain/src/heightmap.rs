@@ -23,6 +23,7 @@ use crate::math::{V3, add, angle, cross, dot, length, normalize, scale};
 use crate::range::RangePlan;
 use crate::ridge::RidgePlan;
 use crate::rock::{RockMap, RockRule, same_rock, step_bytes};
+use crate::rock_stack::RockStacks;
 use crate::scarp::ScarpPlan;
 use crate::seamount::SeamountPlan;
 use crate::trench::TrenchPlan;
@@ -30,6 +31,7 @@ use crate::trench::TrenchPlan;
 mod features;
 mod history;
 mod noise;
+mod stack;
 mod stamp;
 mod storage;
 
@@ -629,6 +631,8 @@ pub struct Heightmap {
     rock: Option<RockMap>,
     /// The rock at the last `clear_changes`.
     saved_rock: Option<RockMap>,
+    /// The rock stacks of the prototype. `None`: they are off.
+    stacks: Option<Box<RockStacks>>,
     /// The color stops of the preview.
     pub bands: Bands,
 }

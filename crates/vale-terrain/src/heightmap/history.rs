@@ -12,6 +12,9 @@ impl Heightmap {
     /// stroke sets the rock, the rule has no effect.
     pub fn begin_stroke_with(&mut self, rule: RockRule) {
         self.rock_rule = rule;
+        if let Some(stacks) = &mut self.stacks {
+            stacks.stroke = None;
+        }
         self.stroke = Some(Saved {
             base: self.base,
             tiles: HashMap::new(),
@@ -190,6 +193,7 @@ impl Heightmap {
         }
         let changed = !saved.tiles.is_empty() || saved.rock.is_some();
         if changed {
+            self.end_stack_stroke(&saved);
             self.push_undo(saved);
         }
         changed
@@ -296,6 +300,7 @@ impl Heightmap {
             return false;
         };
         self.swap(&mut step);
+        self.find_step_stacks(&step);
         self.redo.push_back(step);
         self.trim();
         true
@@ -307,9 +312,20 @@ impl Heightmap {
             return false;
         };
         self.swap(&mut step);
+        self.find_step_stacks(&step);
         self.undo.push_back(step);
         self.trim();
         true
+    }
+
+    fn find_step_stacks(&mut self, step: &Saved) {
+        if self.stacks.is_none() {
+            return;
+        }
+        if step.base != self.base {
+            self.find_stacks(self.base_tiles());
+        }
+        self.find_stacks(step.tiles.keys().copied());
     }
 
     /// Exchanges the base level, the tiles, and the rock of a step with the

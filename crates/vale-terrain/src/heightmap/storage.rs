@@ -40,6 +40,7 @@ impl Heightmap {
             inlet_near: InletNear::default(),
             rock: None,
             saved_rock: None,
+            stacks: None,
             bands: Bands::default(),
         };
         map.mark_all_dirty();
@@ -74,6 +75,7 @@ impl Heightmap {
             inlet_near: InletNear::default(),
             rock: self.rock.clone(),
             saved_rock: self.rock.clone(),
+            stacks: None,
             bands: self.bands.clone(),
         }
     }
@@ -243,7 +245,11 @@ impl Heightmap {
         );
         assert_eq!(data.len(), self.tile * self.tile, "the data size");
         let index = (face * self.per_side + row) * self.per_side + column;
+        let same = self.tiles[index].as_deref() == Some(data);
         self.tiles[index] = Some(data.into());
+        if !same {
+            self.find_stacks([index]);
+        }
         let (face, rect) = self.tile_rect(index);
         self.mark_dirty(face, rect);
     }
@@ -257,6 +263,7 @@ impl Heightmap {
         );
         let index = (face * self.per_side + row) * self.per_side + column;
         if self.tiles[index].take().is_some() {
+            self.find_stacks([index]);
             let (face, rect) = self.tile_rect(index);
             self.mark_dirty(face, rect);
         }
@@ -267,6 +274,9 @@ impl Heightmap {
     pub fn load_base(&mut self, level: u16) {
         if self.base != level {
             self.base = level;
+            if self.stacks.is_some() {
+                self.find_stacks(self.base_tiles());
+            }
             self.mark_all_dirty();
             self.reset = true;
         }
@@ -423,6 +433,8 @@ impl Heightmap {
         if saved.base != level || !saved.tiles.is_empty() || saved.rock.is_some() {
             self.changed_all |= saved.base != level;
             self.base = level;
+            // The new ground is plain rock.
+            self.clear_stacks(&saved);
             self.push_undo(saved);
             self.mark_all_dirty();
             self.reset = true;

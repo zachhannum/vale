@@ -43,6 +43,7 @@ mod range;
 mod reduce;
 mod ridge;
 mod rock;
+mod rock_stack;
 mod route;
 mod scarp;
 mod seamount;
@@ -132,6 +133,10 @@ pub use ridge::{
 pub use rock::{
     MAX_ROCK_LAYERS, MAX_VARIATION, ROCK_CELL_BYTES, ROCK_CELLS, RockCell, RockGround, RockLayer,
     RockList, RockMap, RockRule, Variation,
+};
+pub use rock_stack::{
+    ROCK_STACK_CELL, ROCK_STACK_COLORS, ROCK_STACK_HARDNESS, ROCK_STACK_PIECES, ROCK_STACK_SEA,
+    RockStackStats,
 };
 pub use route::{MAX_GRADE, RouteSpec, fit_route, is_water};
 pub use scarp::{
