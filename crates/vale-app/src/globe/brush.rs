@@ -14,10 +14,10 @@ use vale_terrain::{
     ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM,
     ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS,
     MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode,
-    MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain,
-    RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
-    SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
-    TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
+    Momentum, MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE,
+    ParticleSettings, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS,
+    SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp,
+    StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -198,6 +198,11 @@ pub const BASIN_RIVER_CUT: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 pub const BASIN_DEPOSITION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The limits of the deposition of the erode mode.
 pub const DEPOSITION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
+/// The limits of the rivers of the erode mode with particles.
+pub const RIVER_WIDTH_KM: std::ops::RangeInclusive<f64> = 3.0..=16.0;
+pub const RIVER_BENDS: std::ops::RangeInclusive<f64> = 0.0..=1.0;
+/// The distance in which a large river turns, for bends of 1, in kilometers.
+const RIVER_TURN_KM: f64 = 120.0;
 pub const SIZE_POINTS: std::ops::RangeInclusive<f32> = 4.0..=160.0;
 /// The most passes that the stamps of one frame cost. A smooth stamp costs
 /// one pass. A stamp of another mode costs one part in `GROUP_STAMPS` of a
@@ -264,6 +269,13 @@ pub struct BrushSettings {
     /// The part of the sediment over the transport capacity that the rivers
     /// of the erode mode drop, from 0 to 1.
     pub deposition: f64,
+    /// The erode mode erodes with particles of water.
+    pub erode_particles: bool,
+    /// The width of the rivers of the particles, in kilometers.
+    pub river_width_km: f64,
+    /// How far the rivers of the particles swing, from 0 to 1. At 0, the water
+    /// has no momentum.
+    pub river_bends: f64,
     /// The largest distance that one pass of the warp mode moves the ground,
     /// in kilometers.
     pub warp_km: f64,
@@ -497,6 +509,9 @@ impl Default for BrushSettings {
             erosion: 0.5,
             branching: 0.5,
             deposition: 0.0,
+            erode_particles: false,
+            river_width_km: 4.0,
+            river_bends: 0.5,
             warp_km: 50.0,
             scale_km: 200.0,
             noise_ridged: false,
@@ -1047,6 +1062,22 @@ impl BrushSettings {
     /// a radius of `world_km`.
     pub fn channel_shape(&self, world_km: f64) -> ChannelShape {
         ChannelShape::new(self.channel_km, self.floodplain_km, world_km)
+    }
+
+    /// The particles of an erode step that stands for `time` million years.
+    pub fn particle_settings(&self, time: f64) -> ParticleSettings {
+        let bends = self.river_bends;
+        ParticleSettings {
+            momentum: if bends > 0.0 {
+                Momentum::Shared
+            } else {
+                Momentum::None
+            },
+            width_km: self.river_width_km as f32,
+            turn_km: (RIVER_TURN_KM * bends) as f32,
+            time: time as f32,
+            ..ParticleSettings::default()
+        }
     }
 
     /// The settings of a range stroke with this brush radius, in radians.

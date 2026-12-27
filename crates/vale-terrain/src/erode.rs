@@ -6,7 +6,11 @@
 //! drains through the cell and with the slope to the receiver. The cells are
 //! the cells of the coarse copy of the heightmap or the cells of a window.
 
+mod particle_step;
+
 use std::f64::consts::FRAC_PI_2;
+
+pub use particle_step::ParticleBrush;
 
 use crate::basin_evolve::{Sediment, Valley, spread};
 use crate::channel::{ChannelCut, ChannelLines, ChannelShape};
@@ -1054,6 +1058,37 @@ pub(crate) fn near_start(window: &Window, brushes: &[ErodeBrush]) -> Option<[usi
     Some([x0, y0])
 }
 
+/// Puts the whole levels that the cells of `spans` moved into `levels` and
+/// into the drops and the rises of `step`. Returns whether a cell changed.
+fn add_changes(
+    heights: &[f32],
+    levels: &mut [u16],
+    spans: &[Option<(usize, usize)>],
+    side: usize,
+    step: &mut ErodeStep,
+) -> bool {
+    let mut changed = false;
+    for (row, span) in spans.iter().enumerate() {
+        let Some((first, last)) = *span else {
+            continue;
+        };
+        for i in row * side + first..=row * side + last {
+            let level = heights[i].round() as u16;
+            if level < levels[i] {
+                step.drops[i] = levels[i] - level;
+            } else if level > levels[i] {
+                if step.rises.is_empty() {
+                    step.rises = vec![0; heights.len()];
+                }
+                step.rises[i] = level - levels[i];
+            }
+            changed |= level != levels[i];
+            levels[i] = level;
+        }
+    }
+    changed
+}
+
 /// The cells of one stroke of the erode brush. The heights are fractions of
 /// a level, so a weak brush adds up over the steps.
 pub struct Erosion {
@@ -1106,6 +1141,8 @@ pub struct Erosion {
     route: Vec<f32>,
     /// The elevation range of the levels.
     elevation: Elevation,
+    /// The water of the steps with particles.
+    water: Option<Box<particle_step::Water>>,
 }
 
 /// The effect of the brushes of one step.
@@ -1223,6 +1260,12 @@ impl Erosion {
         erosion.rain = self.rain;
         erosion.route_seed = self.route_seed;
         erosion.branching = self.branching;
+        if old.face == window.face && old.cell == window.cell {
+            let cell = window.cell as i64;
+            let from = [(window.x0 - old.x0) / cell, (window.y0 - old.y0) / cell];
+            let moved = |water: &particle_step::Water| Box::new(water.moved(window.cells, from));
+            erosion.water = self.water.as_deref().map(moved);
+        }
         erosion
     }
 
@@ -1264,6 +1307,7 @@ impl Erosion {
             route: Vec::new(),
             dry: None,
             elevation,
+            water: None,
         }
     }
 
@@ -2069,6 +2113,20 @@ impl Erosion {
         self.step_under(&weights, brushes, rate, reach, deposition)
     }
 
+    /// A step that changes no cell.
+    fn empty_step(&self) -> ErodeStep {
+        ErodeStep {
+            grid: self.grid(),
+            drops: vec![0; self.heights.len()],
+            rises: Vec::new(),
+            rects: [None; FACES],
+            limits: self.limits,
+            hill: Vec::new(),
+            lines: None,
+            channel: self.channel,
+        }
+    }
+
     /// The step of `step_on` with the `weights` of the brushes.
     fn step_under(
         &mut self,
@@ -2078,16 +2136,7 @@ impl Erosion {
         reach: Reach,
         deposition: f64,
     ) -> ErodeStep {
-        let mut step = ErodeStep {
-            grid: self.grid(),
-            drops: vec![0; self.heights.len()],
-            rises: Vec::new(),
-            rects: [None; FACES],
-            limits: self.limits,
-            hill: Vec::new(),
-            lines: None,
-            channel: self.channel,
-        };
+        let mut step = self.empty_step();
         if rate.is_nan() || rate <= 0.0 {
             return step;
         }

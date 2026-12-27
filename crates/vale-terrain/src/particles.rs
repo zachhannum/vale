@@ -72,8 +72,8 @@ impl Default for ParticleSettings {
             momentum: Momentum::Shared,
             water: Water::River,
             width_km: 4.0,
-            turn_km: 20.0,
-            push: 1.0,
+            turn_km: 60.0,
+            push: 3.0,
             cut: 100.0,
             capacity: 2.0,
             settle_km: 10.0,
@@ -212,6 +212,43 @@ impl Particles {
         }
     }
 
+    /// The same rivers on `side` cells of other ground. Cell 0 of the new
+    /// cells is the cell `from` of the old ones. The new ground has no levels
+    /// yet.
+    pub(crate) fn moved(&self, side: usize, from: [i64; 2]) -> Particles {
+        let mut new = Particles::new(vec![0.0; side * side], side, self.cell_km, self.seed);
+        let old = self.side as i64;
+        let map = |data: &[f32]| {
+            par::cells(side * side, |i| {
+                let (x, y) = ((i % side) as i64 + from[0], (i / side) as i64 + from[1]);
+                if x < 0 || y < 0 || x >= old || y >= old {
+                    return 0.0;
+                }
+                data[(y * old + x) as usize]
+            })
+        };
+        new.area = map(&self.area);
+        new.along = [map(&self.along[0]), map(&self.along[1])];
+        new.settings = self.settings;
+        new.steps = self.steps;
+        new
+    }
+
+    pub(crate) fn cell_km(&self) -> f32 {
+        self.cell_km
+    }
+
+    /// Whether the maps have the water of a run.
+    pub(crate) fn has_water(&self) -> bool {
+        self.steps > 0
+    }
+
+    /// Sets the levels of the ground, in meters above the sea.
+    pub fn set_level(&mut self, level: Vec<f32>) {
+        assert_eq!(level.len(), self.level.len(), "the number of cells");
+        self.level = level;
+    }
+
     pub fn set_settings(&mut self, settings: ParticleSettings) {
         self.settings = settings;
     }
@@ -312,8 +349,11 @@ impl Particles {
     /// Runs the water with no change of the ground, so that the first step
     /// has the rivers.
     pub fn settle(&mut self, steps: usize) {
+        let known = self.has_water();
         for k in 0..steps {
-            self.run(false, 1.0 / (k + 1) as f32);
+            // Without a run before, the maps are the mean of these runs.
+            let blend = if known { 0.5 } else { 1.0 / (k + 1) as f32 };
+            self.run(false, blend);
         }
     }
 
@@ -467,7 +507,12 @@ impl Particles {
             add(2, i, area / self.cell_km * step * d[1], WATER_SCALE);
 
             own += own_rain;
-            add(3, i, area / self.cell_km * step * own / REFERENCE_KM2, WATER_SCALE);
+            add(
+                3,
+                i,
+                area / self.cell_km * step * own / REFERENCE_KM2,
+                WATER_SCALE,
+            );
             if in_sea {
                 sea += way_km;
                 if sea > 8.0 * set.width_km {
@@ -524,7 +569,11 @@ impl Particles {
         let cell = self.cell_km;
         let far = |i: usize, to: usize| {
             let turned = i % n != to % n && i / n != to / n;
-            if turned { cell * std::f32::consts::SQRT_2 } else { cell }
+            if turned {
+                cell * std::f32::consts::SQRT_2
+            } else {
+                cell
+            }
         };
         let least = cell * cell;
         let root = |i: usize| (self.area[i].max(least) / REFERENCE_KM2).sqrt();
@@ -602,7 +651,11 @@ impl Particles {
             let put = if level[i] <= 0.0 {
                 excess.min(-level[i])
             } else {
-                let room = if above[i] == f32::MAX { 0.0 } else { above[i] - level[i] };
+                let room = if above[i] == f32::MAX {
+                    0.0
+                } else {
+                    above[i] - level[i]
+                };
                 (excess * settle).min(MOST * room.max(0.0))
             };
             let put = put * self.weight[i];

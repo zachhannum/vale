@@ -27,9 +27,9 @@ use crate::globe::brush::{
     FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
     HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN,
     OPACITY as BRUSH_OPACITY, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
-    RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED,
-    SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM,
-    range_spacing_limits, shape_text,
+    RIDGE_SPREAD_MM, RIVER_BENDS, RIVER_WIDTH_KM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT,
+    SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND,
+    TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, range_spacing_limits, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::sweep;
@@ -2257,7 +2257,21 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         seed(ui, state);
     }
     let globe = &mut state.globe;
-    if matches!(globe.brush.mode, Mode::Carve | Mode::Erode) {
+    let particles = globe.brush.mode == Mode::Erode && globe.brush.erode_particles;
+    if globe.brush.mode == Mode::Erode {
+        ui.checkbox(&mut globe.brush.erode_particles, "Particles");
+    }
+    if particles {
+        number::stepper("River width", &mut globe.brush.river_width_km)
+            .range(RIVER_WIDTH_KM)
+            .step(1.0)
+            .suffix(" km")
+            .show(ui);
+        number::slider("Bends", &mut globe.brush.river_bends, RIVER_BENDS)
+            .percent()
+            .show(ui);
+    }
+    if matches!(globe.brush.mode, Mode::Carve | Mode::Erode) && !particles {
         number::stepper("Channel width", &mut globe.brush.channel_km)
             .range(CHANNEL_KM)
             .suffix(" km")
@@ -2304,14 +2318,15 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .percent()
             .show(ui);
     }
-    if globe.brush.mode == Mode::Erode {
+    if globe.brush.mode == Mode::Erode && !particles {
         let deposition = &mut globe.brush.deposition;
         number::slider("Deposition", deposition, DEPOSITION).show(ui);
     }
     if matches!(
         globe.brush.mode,
         Mode::Erode | Mode::Uplift | Mode::Range | Mode::Basin
-    ) {
+    ) && !particles
+    {
         // The wind and the rain shadow are properties of the world, so each
         // brush gets the same rain.
         let world = &mut state.doc.project.world;

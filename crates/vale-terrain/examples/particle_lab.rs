@@ -147,7 +147,10 @@ fn main() {
         time: number("time", base.time),
     };
     let (cell, size) = (number("cell", 1.2), number("size", 614.4));
-    let (steps, frames) = (number("steps", 60.0) as usize, number("frames", 1.0) as usize);
+    let (steps, frames) = (
+        number("steps", 60.0) as usize,
+        number("frames", 1.0) as usize,
+    );
     let (seed, scale) = (number("seed", 1.0) as u32, number("scale", 1.6));
     let rough = find("ground").as_deref() != Some("smooth");
     let side = (size / cell).round() as usize;
@@ -172,14 +175,21 @@ fn main() {
     );
     let start = Instant::now();
     sim.settle(10);
-    println!("{name}: {side} cells, water {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
+    println!(
+        "{name}: {side} cells, water {:.0} ms",
+        start.elapsed().as_secs_f64() * 1e3
+    );
     let mut spent = 0.0;
     for k in 1..=steps {
         let start = Instant::now();
         sim.step();
         spent += start.elapsed().as_secs_f64();
         if k * frames % steps < frames {
-            let tag = if frames > 1 { format!("-{k:04}") } else { String::new() };
+            let tag = if frames > 1 {
+                format!("-{k:04}")
+            } else {
+                String::new()
+            };
             let path = format!("{folder}/{name}{tag}.png");
             sim.flood();
             picture(&path, &sim, side, cell, scale, [0.0, 0.0, size, size]);

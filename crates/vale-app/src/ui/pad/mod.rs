@@ -22,9 +22,9 @@ use crate::globe::brush::{
     DEPOSITION, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND,
     HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
     INLET_WIDTH_KM, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
-    RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED,
-    SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM,
-    needs_height, range_spacing_limits, shape_text,
+    RIDGE_SPREAD_MM, RIVER_WIDTH_KM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
+    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
+    TRENCH_GAP_KM, WARP_KM, needs_height, range_spacing_limits, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -3647,7 +3647,26 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
     let brush = &mut state.globe.brush;
-    if matches!(mode, Mode::Carve | Mode::Erode) {
+    let particles = mode == Mode::Erode && brush.erode_particles;
+    if mode == Mode::Erode {
+        let on = &mut brush.erode_particles;
+        widgets::switch_row(ui, controls, "Brush particles", "Particles", on);
+    }
+    if particles {
+        let width = Number::new("Brush river width", brush.river_width_km, RIVER_WIDTH_KM)
+            .label("River width")
+            .unit("km")
+            .step(1.0);
+        apply(width.stepper(ui, controls), &mut brush.river_width_km);
+        let bends = Number::new("Brush bends", brush.river_bends * 100.0, 0.0..=100.0)
+            .label("Bends")
+            .unit("%")
+            .step(10.0);
+        let mut percent = brush.river_bends * 100.0;
+        apply(bends.stepper(ui, controls), &mut percent);
+        brush.river_bends = percent / 100.0;
+    }
+    if matches!(mode, Mode::Carve | Mode::Erode) && !particles {
         let name = "Brush channel width";
         let number = Number::new(name, brush.channel_km, CHANNEL_KM)
             .label("Channel width")
@@ -3687,10 +3706,10 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     ) {
         row(ui, controls, state, Slider::Branching);
     }
-    if mode == Mode::Erode {
+    if mode == Mode::Erode && !particles {
         row(ui, controls, state, Slider::Deposition);
     }
-    if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Range | Mode::Basin) {
+    if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Range | Mode::Basin) && !particles {
         let world = &mut state.doc.project.world;
         let mut degrees = world.wind_deg as f32;
         if widgets::compass_row(ui, controls, "Brush wind", "Wind", &mut degrees) {

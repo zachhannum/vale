@@ -4,14 +4,16 @@ use std::f64::consts::FRAC_PI_2;
 use std::time::Instant;
 
 use vale_globe::gpu::Op;
-use vale_terrain::{ErodeBrush, Mode, RidgeLine, Stamp, TrenchLine, WindowHeights};
+use vale_terrain::{ErodeBrush, Mode, ParticleBrush, RidgeLine, Stamp, TrenchLine, WindowHeights};
 
 use super::draw::union;
-use super::erode::{Ground, Lift, erode_window, near_side, stroke_window};
+use super::erode::{
+    Ground, Lift, erode_window, leaves_window, near_side, particle_window, stroke_window,
+};
 use super::{
     Basining, BrushLine, ERODE_PART_SECONDS, ERODE_PARTS, ERODE_RATE, ERODE_SECONDS,
-    ERODE_SYNC_SECONDS, Finish, Globe, HOLD_SETTLE, Held, HeldSpec, Playing, Ridging, Tool,
-    UPLIFT_ERODE_RATE, UPLIFT_WEATHER_EVERY, restore,
+    ERODE_SYNC_SECONDS, Finish, Globe, HOLD_SETTLE, Held, HeldSpec, PARTICLE_RATE,
+    PARTICLE_STEP_MYR, Playing, Ridging, Tool, UPLIFT_ERODE_RATE, UPLIFT_WEATHER_EVERY, restore,
 };
 
 impl Globe {
@@ -80,10 +82,15 @@ impl Globe {
             }
             return;
         }
+        let particles = self.brush.erode_particles;
+        let mut longest = *ERODE_SECONDS.end();
+        if particles {
+            longest = PARTICLE_STEP_MYR / (PARTICLE_RATE * self.brush.strength_m.max(1.0));
+        }
         let seconds = match erode.stepped {
             Some(last) if !self.rivers.sync() => {
                 let seconds = now.saturating_duration_since(last).as_secs_f64();
-                seconds.clamp(*ERODE_SECONDS.start(), *ERODE_SECONDS.end())
+                seconds.clamp(*ERODE_SECONDS.start(), longest.max(*ERODE_SECONDS.start()))
             }
             _ => ERODE_SYNC_SECONDS,
         };
@@ -94,13 +101,26 @@ impl Globe {
         let (begun, window) = (erode.begun, erode.window);
         let mut next = window;
         if !begun {
-            next = erode_window(self.chosen, first.center, first.radius, face_size);
+            next = if particles {
+                let (center, radius) = (first.center, first.radius);
+                Some(particle_window(center, radius, face_size, self.world_km))
+            } else {
+                erode_window(self.chosen, first.center, first.radius, face_size)
+            };
             let ground = self.erode_ground(next);
             self.eroder.begin_fine(ground, self.map.snapshot());
         } else if let Some(window) = window
-            && near_side(&window, last.center, last.radius)
+            && (if particles { leaves_window } else { near_side })(
+                &window,
+                last.center,
+                last.radius,
+            )
         {
-            let moved = stroke_window(last.center, last.radius, face_size);
+            let moved = if particles {
+                particle_window(last.center, last.radius, face_size, self.world_km)
+            } else {
+                stroke_window(last.center, last.radius, face_size)
+            };
             if moved != window {
                 self.eroder.follow(moved);
                 next = Some(moved);
@@ -114,6 +134,11 @@ impl Globe {
         self.eroder
             .set_branching(self.world_seed, self.brush.branching);
         self.eroder.set_deposition(self.brush.deposition);
+        let time = self.brush.strength_m * PARTICLE_RATE * seconds;
+        self.eroder.set_particles(particles.then(|| ParticleBrush {
+            settings: self.brush.particle_settings(time),
+            world_km: self.world_km,
+        }));
         self.eroder
             .set_channel(self.brush.channel_shape(self.world_km));
         self.eroder
