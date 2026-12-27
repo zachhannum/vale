@@ -80,7 +80,7 @@ A step cuts each bed with an implicit stream-power step. The particles give the 
 - Bends sets the distance in which the water turns. At 0 percent, the water has no momentum.
 - Branching sets the height of a noise that turns the water. The noise does not change the ground.
 
-Each length of the model is in kilometers on the ground. The size of the cells comes from the world, and it is at most 1.6 km, or one texel if the texels are larger. If the window of a large brush needs more than 512 cells along one side, its cells are larger. Each step stands for 0.1 million years, and the strength sets the number of steps in a second. A slow worker makes the steps later. Thus the large rivers keep their width and their spacing with each size of the brush, until 1.6 cells are wider than the river width. A river is at least 1.6 cells wide. A stroke with particles has no fine pass, no Deposition, and no rain shadow.
+Each length of the model is in kilometers on the ground. The size of the cells comes from the world, and it is at most 1.6 km, or one texel if the texels are larger. If the window of a large brush needs more than 512 cells along one side, its cells are larger. Each step stands for 0.1 million years, and the strength sets the number of steps in a second. A slow worker makes the steps later. Thus the large rivers keep their width and their spacing with each size of the brush, until 0.8 cells are wider than the river width. A river is at least 0.8 cells wide. A stroke with particles has no fine pass, no Deposition, and no rain shadow.
 
 #### Routing
 

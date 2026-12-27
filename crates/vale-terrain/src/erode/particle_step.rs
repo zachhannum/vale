@@ -14,7 +14,7 @@ const NOISE_KM: f64 = 60.0;
 const NOISE_M: f64 = 40.0;
 
 /// The smallest width of a river, in cells.
-const LEAST_CELLS: f32 = 1.6;
+const LEAST_CELLS: f32 = 0.8;
 
 /// The number of runs of the water before the first step, and after the cells
 /// of the stroke move.
@@ -84,7 +84,6 @@ impl Erosion {
             (low + f64::from(self.heights[i]) * per_level) as f32
         });
         particles.set_level(level);
-        // A river needs more than one cell across.
         let width_km = brush
             .settings
             .width_km
@@ -184,6 +183,21 @@ mod tests {
             erosion.levels
         };
         assert!(run() == run());
+    }
+
+    #[test]
+    fn a_river_can_be_one_kilometer_wide_on_the_texels_of_the_earth() {
+        let run = |width_km: f32| {
+            let (mut erosion, brush) = erosion();
+            let mut particles = particles();
+            particles.settings.width_km = width_km;
+            for _ in 0..4 {
+                erosion.particle_step(&[brush], &particles);
+            }
+            erosion.levels
+        };
+        assert!(run(1.0) != run(1.2));
+        assert!(run(1.2) != run(2.0));
     }
 
     #[test]

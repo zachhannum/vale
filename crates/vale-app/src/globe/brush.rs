@@ -199,7 +199,7 @@ pub const BASIN_DEPOSITION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The limits of the deposition of the erode mode.
 pub const DEPOSITION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The limits of the rivers of the erode mode with particles.
-pub const RIVER_WIDTH_KM: std::ops::RangeInclusive<f64> = 2.0..=16.0;
+pub const RIVER_WIDTH_KM: std::ops::RangeInclusive<f64> = 1.0..=16.0;
 pub const RIVER_BENDS: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The distance in which a large river turns, for bends of 1, in kilometers.
 const RIVER_TURN_KM: f64 = 120.0;
