@@ -808,3 +808,110 @@ fn manual_rock_of_many_strokes() {
         h.run_steps(3);
     }
 }
+
+/// Saves a sheet of a folds stroke across an older range on land from the
+/// strokes of the app: the ground and the rock colors, after the folds and after
+/// Erode. `VALE_FOLDS_LON` is the longitude of the middle, and 45 is on the edge
+/// of a cube face. `VALE_ROCK_SHEET` is the path.
+#[test]
+#[ignore = "manual"]
+fn manual_folds_sheet() {
+    use vale_app::settings::Feature;
+    const PANEL: (u32, u32) = (790, 560);
+    let lon: f64 = std::env::var("VALE_FOLDS_LON").map_or(-12.0, |v| v.parse().unwrap());
+    let path = std::env::var("VALE_ROCK_SHEET").unwrap_or("../../target/folds.png".into());
+    let lat = 4.0;
+    let mut h = harness();
+    let globe = &mut h.state_mut().globe;
+    globe.set_map(Heightmap::new(FACE, Elevation::default().level(-300.0)));
+    let id = h.state().selected_raster().unwrap();
+    h.state_mut().set_raster_hillshade(id, true);
+    h.state_mut().set_raster_rivers(id, false);
+    let settings = &mut h.state_mut().settings;
+    settings.set_feature(Feature::RockStack, true).unwrap();
+    let globe = &mut h.state_mut().globe;
+    globe.view = GlobeView::centered(lon, lat);
+    let km_each = globe.world_km / globe.radius();
+    globe.view.zoom *= km_each * f64::from(PANEL.0) / 1050.0;
+    let world_km = globe.world_km;
+    let ready = |s: &AppState| !s.globe.busy() && !s.globe.rivers_pending() && !s.globe.loading();
+    run_until(&mut h, ready);
+    let place = |x: f64, y: f64| {
+        let deg = |km: f64| (km / world_km).to_degrees();
+        lonlat_to_dir(lon + deg(x), lat + deg(y))
+    };
+    let mut panels = Vec::new();
+    let mut shoot = |h: &mut Harness<'static, AppState>| {
+        for colors in [false, true] {
+            h.state_mut().rock_colors = colors;
+            h.run_steps(3);
+            run_until(h, ready);
+            h.run_steps(40);
+            let image = h.render().unwrap();
+            let c = h.state().globe.rect.center();
+            let (x, y) = (c.x as u32 - PANEL.0 / 2, c.y as u32 - PANEL.1 / 2 + 45);
+            let view = image::imageops::crop_imm(&image, x, y, PANEL.0, PANEL.1);
+            panels.push(view.to_image());
+        }
+        h.state_mut().rock_colors = false;
+        h.run_steps(3);
+    };
+    let strokes = [
+        (Mode::Raise, 330.0, [-300.0, 10.0, 300.0, -10.0]),
+        (Mode::Range, 50.0, [-160.0, 230.0, 60.0, -230.0]),
+        (Mode::Folds, 90.0, [-360.0, -40.0, 360.0, -20.0]),
+    ];
+    for (mode, km, [x0, y0, x1, y1]) in strokes {
+        if mode == Mode::Folds {
+            shoot(&mut h);
+        }
+        h.state_mut().globe.brush.mode = mode;
+        if mode == Mode::Raise {
+            h.state_mut().globe.brush.strength_m = 900.0;
+        }
+        h.run_steps(2);
+        let edits = h.state().globe.edits();
+        let line = |t: f64| {
+            let bend = 80.0 * (t * std::f64::consts::PI).sin();
+            place(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t + bend)
+        };
+        let draw = paint(&mut h, km / world_km, 4.0, line);
+        let end = run_until(&mut h, |s| !s.globe.busy());
+        assert!(h.state().globe.edits() != edits);
+        eprintln!("{mode:?}: draw {}, end {}", draw.text(), end.text());
+    }
+    eprintln!("{:?}", h.state().globe.map.rock_stack_stats());
+    shoot(&mut h);
+    h.state_mut().globe.brush.mode = Mode::Erode;
+    h.run_steps(2);
+    for _ in 0..3 {
+        let draw = paint(&mut h, 130.0 / world_km, 5.0, |t| {
+            let row = (t * 4.0).min(3.999);
+            let along = row.fract();
+            let side = if row as i32 % 2 == 0 {
+                along
+            } else {
+                1.0 - along
+            };
+            place(-420.0 + 840.0 * side, 190.0 - 115.0 * row.floor())
+        });
+        let end = run_until(&mut h, |s| !s.globe.busy());
+        eprintln!("Erode: draw {}, end {}", draw.text(), end.text());
+    }
+    shoot(&mut h);
+    for (part, name) in [(&panels[..2], "before"), (&panels[2..], "sheet")] {
+        let rows = part.len() as u32 / 2;
+        let mut sheet = image::RgbaImage::new(PANEL.0 * 2 + 10, (PANEL.1 + 10) * rows - 10);
+        for (i, panel) in part.iter().enumerate() {
+            let (x, y) = (i as u32 % 2, i as u32 / 2);
+            let at = (x * (PANEL.0 + 10), y * (PANEL.1 + 10));
+            image::imageops::replace(&mut sheet, panel, at.0.into(), at.1.into());
+        }
+        let path = if name == "sheet" {
+            path.clone()
+        } else {
+            path.replace(".png", "-before.png")
+        };
+        sheet.save(path).unwrap();
+    }
+}
