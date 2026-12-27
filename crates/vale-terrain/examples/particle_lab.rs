@@ -6,7 +6,7 @@
 //!
 //! The keys are `cell` (km), `size` (km), `steps`, `seed`, `ground` (rough or
 //! smooth), `frames`, `momentum` (none, local, shared), `water` (own, river),
-//! `width`, `turn`, `push`, `cut`, `capacity`, `settle`, `creep`, `time`,
+//! `width`, `turn`, `push`, `cut`, `capacity`, `settle`, `tree`, `creep`, `time`,
 //! `noise` (m),
 //! and `scale` (pixels for each km).
 //!
@@ -232,6 +232,7 @@ fn main() {
         capacity: number("capacity", base.capacity),
         cut: number("cut", base.cut),
         settle_km: number("settle", base.settle_km),
+        tree_km2: number("tree", base.tree_km2),
         creep: number("creep", base.creep),
         time: number("time", base.time),
     };
@@ -288,6 +289,7 @@ fn main() {
         let brush = ParticleBrush {
             settings,
             world_km: WORLD_KM,
+            runs: 1,
         };
         paint(&mut map, &path, radius, steps, stream, &brush);
         let spent = start.elapsed().as_secs_f64();

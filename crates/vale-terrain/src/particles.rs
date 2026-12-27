@@ -57,6 +57,10 @@ pub struct ParticleSettings {
     pub capacity: f32,
     /// The distance in which water leaves its excess sediment.
     pub settle_km: f32,
+    /// The drained area up to which the drainage tree of the ground cuts the
+    /// valleys, in square kilometers. The particles cut the larger rivers. 0:
+    /// the particles cut all of them.
+    pub tree_km2: f32,
     /// The creep of the slopes, in square kilometers for each million years.
     pub creep: f32,
     /// The time of a step, in million years.
@@ -71,13 +75,14 @@ impl Default for ParticleSettings {
         ParticleSettings {
             momentum: Momentum::Shared,
             water: Water::River,
-            width_km: 4.0,
+            width_km: 2.5,
             turn_km: 60.0,
             push: 3.0,
-            cut: 100.0,
+            cut: 200.0,
             capacity: 2.0,
             settle_km: 10.0,
-            creep: 0.5,
+            tree_km2: 1000.0,
+            creep: 0.03,
             time: 0.1,
         }
     }
@@ -99,6 +104,9 @@ const LOST: u32 = 6;
 /// The largest part of the way up to the next cell upstream that a deposit
 /// fills in a step.
 const MOST: f32 = 0.5;
+
+/// The largest part of the slope to a neighbor that a small valley ignores.
+const UNEVEN: f32 = 0.7;
 
 /// The least cost of one cell of flat water in the flood, in meters.
 const FLAT_COST: f64 = 1e-4;
@@ -336,6 +344,7 @@ impl Particles {
             }
         }
         // Outside of the pits, the water goes to the lowest neighbor.
+        let uneven = self.settings.tree_km2 > 0.0;
         let to = par::cells(count, |i| {
             if to[i] == EDGE || fill[i] > level[i] {
                 return to[i];
@@ -346,7 +355,13 @@ impl Particles {
                 for a in x - 1..=x + 1 {
                     let next = b * n + a;
                     let far = if a != x && b != y { 1.414 } else { 1.0 };
-                    let drop = (fill[i] - fill[next]) / far;
+                    let mut drop = (fill[i] - fill[next]) / far;
+                    if uneven {
+                        // Without this, the small valleys of an even slope
+                        // are straight and parallel.
+                        let mut key = mix(i as u32 ^ self.seed) ^ next as u32;
+                        drop *= 1.0 - UNEVEN * draw(&mut key);
+                    }
                     if rank[next] < rank[i] && drop > best.0 {
                         best = (drop, next as u32);
                     }
@@ -581,6 +596,31 @@ impl Particles {
         }
     }
 
+    /// The drained area that cuts each cell, in square kilometers. A valley
+    /// of the drainage tree is one cell wide, and the particles place the
+    /// rivers that are larger than `tree_km2`.
+    fn discharge(&self) -> Vec<f32> {
+        let most = self.settings.tree_km2;
+        if most <= 0.0 {
+            return self.area.clone();
+        }
+        let mut tree = vec![self.cell_km * self.cell_km; self.area.len()];
+        for &(cell, area) in &self.inflow {
+            tree[cell as usize] += area;
+        }
+        for &i in self.order.iter().rev() {
+            let to = self.to[i as usize];
+            if to != EDGE {
+                tree[to as usize] += tree[i as usize];
+            }
+        }
+        par::cells(tree.len(), |i| {
+            let river = self.area[i];
+            let part = (river / most - 0.5).clamp(0.0, 1.0);
+            tree[i].min(most) * (1.0 - part) + river * part
+        })
+    }
+
     /// Cuts the beds with the stream power law, and then puts down the
     /// sediment that the water cannot carry.
     fn erode(&mut self) {
@@ -595,7 +635,8 @@ impl Particles {
             }
         };
         let least = cell * cell;
-        let root = |i: usize| (self.area[i].max(least) / REFERENCE_KM2).sqrt();
+        let flow = self.discharge();
+        let root = |i: usize| (flow[i].max(least) / REFERENCE_KM2).sqrt();
         let before = self.level.clone();
         let mut level = std::mem::take(&mut self.level);
         // The bed of a lake does not go down, and its outlet does.
@@ -665,7 +706,7 @@ impl Particles {
             if to != EDGE {
                 fall = (level[i] - level[to as usize]).max(0.0) / (far(i, to as usize) * 1000.0);
             }
-            let can = set.capacity * root(i) * fall * self.area[i].max(least) * water * share;
+            let can = set.capacity * root(i) * fall * flow[i].max(least) * water * share;
             let excess = (have - can).max(0.0);
             let put = if level[i] <= 0.0 {
                 excess.min(-level[i])

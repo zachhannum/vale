@@ -18,7 +18,7 @@ const LEAST_CELLS: f32 = 1.6;
 
 /// The number of runs of the water before the first step, and after the cells
 /// of the stroke move.
-const SETTLE: usize = 10;
+const SETTLE: usize = 5;
 const SETTLE_MOVED: usize = 3;
 
 /// The settings of a step with particles.
@@ -27,6 +27,8 @@ pub struct ParticleBrush {
     pub settings: ParticleSettings,
     /// The radius of the world, in kilometers.
     pub world_km: f64,
+    /// The number of steps of the particles in one step of the brush.
+    pub runs: usize,
 }
 
 /// The particles of a stroke.
@@ -113,7 +115,9 @@ impl Erosion {
             particles.settle(runs);
             water.settled = true;
         }
-        water.particles.step();
+        for _ in 0..brush.runs {
+            water.particles.step();
+        }
         let level = water.particles.level();
         let limits = self.limits;
         let old = std::mem::take(&mut self.heights);
@@ -164,6 +168,7 @@ mod tests {
 
     fn particles() -> ParticleBrush {
         ParticleBrush {
+            runs: 1,
             settings: ParticleSettings::default(),
             world_km: 6371.0,
         }
