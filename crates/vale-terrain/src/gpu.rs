@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::abyssal::AbyssalPlan;
@@ -597,6 +597,8 @@ pub struct GpuHeightmap {
     uniforms: wgpu::Buffer,
     slot_size: u32,
     used_slots: AtomicU32,
+    /// The passes leave out all their tiles.
+    skip_draws: AtomicBool,
     /// One slot of `ridge_slot_size` bytes for each ridge plan of a batch.
     ridge_uniforms: wgpu::Buffer,
     ridge_slot_size: u32,
@@ -865,6 +867,7 @@ impl GpuHeightmap {
             bind: Mutex::new(bind),
             slot_size,
             used_slots: AtomicU32::new(0),
+            skip_draws: AtomicBool::new(false),
             ridge_slot_size,
             used_ridge_slots: AtomicU32::new(0),
             volcano_slot_size,
@@ -1430,8 +1433,41 @@ impl GpuHeightmap {
         offsets: [u32; 3],
     ) {
         self.ensure(queue, state, face, rect);
+        if kind == StampKind::Erode {
+            self.fill_scratch(enc, state, face, rect);
+        }
         self.draw(kind, enc, state, 0, rect, offsets);
         self.copy(enc, state, 0, face, rect);
+    }
+
+    /// Makes each pass act as if the GPU left out all its tiles, for a test.
+    #[doc(hidden)]
+    pub fn skip_draws(&self) {
+        self.skip_draws.store(true, Ordering::Relaxed);
+    }
+
+    /// Copies the texels of a rectangle to the first render target, which the
+    /// pass then loads. If the GPU leaves out some tiles of the pass, they
+    /// keep their ground. A clear gives them zeros, the lowest level.
+    fn fill_scratch(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        state: &mut State,
+        face: usize,
+        rect: TexelRect,
+    ) {
+        let scratch = self.scratch(&mut state.scratch[0], rect);
+        for (tx, ty, part) in state.pool.tiles_in(0, rect) {
+            let slot = state
+                .pool
+                .slot(0, face, tx, ty)
+                .expect("the tile has memory");
+            enc.copy_texture_to_texture(
+                state.pool.texels(slot, part.x0, part.y0),
+                texels(&scratch.texture, part.x0 - rect.x0, part.y0 - rect.y0, 0),
+                extent(part),
+            );
+        }
     }
 
     /// Gives memory to each tile of a rectangle. A pass reads each tile from
@@ -1530,7 +1566,11 @@ impl GpuHeightmap {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    load: if kind == StampKind::Erode {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                    },
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -1543,7 +1583,9 @@ impl GpuHeightmap {
         let group = self.bind().group.clone();
         pass.set_bind_group(0, &group, &offsets);
         pass.set_bind_group(1, state.pool.bind_group(), &[]);
-        pass.set_scissor_rect(0, 0, size.width, size.height);
+        let skip = self.skip_draws.load(Ordering::Relaxed);
+        let width = if skip { 0 } else { size.width };
+        pass.set_scissor_rect(0, 0, width, size.height);
         pass.draw(0..3, 0..1);
     }
 
@@ -1604,7 +1646,9 @@ impl GpuHeightmap {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
