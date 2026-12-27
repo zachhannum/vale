@@ -74,13 +74,13 @@ When the pen goes up, a fine pass cuts the small valleys: 2 steps on cells that 
 
 The setting Particles changes the method of Erode. Particles of water start at random places under the brush and in the window around it, and the rivers from outside also bring particles. A particle goes downhill, and it keeps a part of its direction. The particles share two maps: the discharge, and the mean direction of the water, which also pushes them (McDonald 2023). Thus a river swings to the outer bank of a bend, and the bend grows and moves.
 
-A step cuts each bed with an implicit stream-power step from the discharge of the particles. Then it puts down the sediment that the water cannot carry. A lake keeps the sediment that comes in, up to its rim, and its river goes on at the outlet. The land takes the change only under the brush.
+A step cuts each bed with an implicit stream-power step. The particles give the discharge of the rivers that drain more than 1,000 square kilometers. The drainage tree of the ground gives the discharge of the smaller valleys, which are one cell wide. Then it puts down the sediment that the water cannot carry. A lake keeps the sediment that comes in, up to its rim, and its river goes on at the outlet. The land takes the change only under the brush.
 
 - River width is the width of the river beds. The rivers and the valleys get their distance from it.
 - Bends sets the distance in which the water turns. At 0 percent, the water has no momentum.
 - Branching sets the height of a noise that turns the water. The noise does not change the ground.
 
-Each length of the model is in kilometers on the ground. The size of the cells comes from the world, and it is at most 1.6 km, or one texel if the texels are larger. Each step stands for 0.1 million years, and the strength sets the number of steps in a second. Thus the rivers do not change with the size of the brush. A river is at least 1.6 cells wide. A stroke with particles has no fine pass, no Deposition, and no rain shadow.
+Each length of the model is in kilometers on the ground. The size of the cells comes from the world, and it is at most 1.6 km, or one texel if the texels are larger. If the window of a large brush needs more than 512 cells along one side, its cells are larger. Each step stands for 0.1 million years, and the strength sets the number of steps in a second. A slow worker makes the steps later. Thus the large rivers keep their width and their spacing with each size of the brush, until 1.6 cells are wider than the river width. A river is at least 1.6 cells wide. A stroke with particles has no fine pass, no Deposition, and no rain shadow.
 
 #### Routing
 

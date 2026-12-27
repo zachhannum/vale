@@ -199,7 +199,7 @@ pub const BASIN_DEPOSITION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The limits of the deposition of the erode mode.
 pub const DEPOSITION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The limits of the rivers of the erode mode with particles.
-pub const RIVER_WIDTH_KM: std::ops::RangeInclusive<f64> = 3.0..=16.0;
+pub const RIVER_WIDTH_KM: std::ops::RangeInclusive<f64> = 2.0..=16.0;
 pub const RIVER_BENDS: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The distance in which a large river turns, for bends of 1, in kilometers.
 const RIVER_TURN_KM: f64 = 120.0;
@@ -510,7 +510,7 @@ impl Default for BrushSettings {
             branching: 0.5,
             deposition: 0.0,
             erode_particles: false,
-            river_width_km: 4.0,
+            river_width_km: 2.5,
             river_bends: 0.5,
             warp_km: 50.0,
             scale_km: 200.0,

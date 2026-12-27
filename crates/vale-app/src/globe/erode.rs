@@ -56,6 +56,10 @@ pub fn stroke_window(center: V3, radius: f64, face_size: usize) -> Window {
 /// rivers are some cells wide.
 const PARTICLE_CELL_KM: f64 = 1.6;
 
+/// The most cells along one side of the window of a stroke with particles,
+/// so that its steps are fast.
+const PARTICLE_MOST_CELLS: usize = 512;
+
 /// The room around the brush in the window of a stroke with particles, in
 /// brush radii, and the smallest number of cells along one side.
 const PARTICLE_ROOM: f64 = 0.35;
@@ -63,7 +67,8 @@ const PARTICLE_LEAST_CELLS: usize = 128;
 
 /// The window of an erode stroke with particles. The size of its cells comes
 /// from the world and not from the brush, so the rivers do not follow the
-/// size of the brush.
+/// size of the brush. Only a brush that is too large for
+/// `PARTICLE_MOST_CELLS` cells gets larger ones.
 pub fn particle_window(center: V3, radius: f64, face_size: usize, world_km: f64) -> Window {
     let texel_km = world_km * FRAC_PI_2 / face_size as f64;
     let mut cell = 1;
@@ -72,9 +77,16 @@ pub fn particle_window(center: V3, radius: f64, face_size: usize, world_km: f64)
     {
         cell *= 2;
     }
-    let across = 2.0 * (1.0 + PARTICLE_ROOM) * radius * world_km / (cell as f64 * texel_km);
+    let texels = 2.0 * (1.0 + PARTICLE_ROOM) * radius * world_km / texel_km;
+    while texels / cell as f64 > PARTICLE_MOST_CELLS as f64
+        && 2 * cell <= face_size / PARTICLE_LEAST_CELLS
+    {
+        cell *= 2;
+    }
+    let across = texels / cell as f64;
     let cells = (across.ceil() as usize).next_multiple_of(8);
-    let cells = cells.max(PARTICLE_LEAST_CELLS).min(face_size / cell);
+    let cells = cells.clamp(PARTICLE_LEAST_CELLS, PARTICLE_MOST_CELLS);
+    let cells = cells.min(face_size / cell);
     let window = Window::centered(center, face_size, cell, cells);
     within_reach(window)
 }
@@ -888,10 +900,21 @@ mod tests {
         for (world_km, face_size) in [(6371.0, 8192), (6371.0, 1024), (1000.0, 8192)] {
             let window = |km: f64| particle_window(center, km / world_km, face_size, world_km);
             let cell = window(20.0).cell;
-            for km in [20.0, 100.0, 300.0] {
+            for km in [20.0, 60.0, 0.03 * world_km] {
                 let window = window(km);
                 assert_eq!(window.cell, cell);
                 assert!(!leaves_window(&window, center, km / world_km), "{km}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_window_of_a_particle_stroke_has_a_limit() {
+        for radius in [0.02, 0.1, 0.2, 0.5, 1.0, 1.5] {
+            for face_size in [256, 1024, 8192] {
+                let window = particle_window([1.0, 0.0, 0.0], radius, face_size, 6371.0);
+                assert!(window.cells <= PARTICLE_MOST_CELLS, "{radius} {face_size}");
+                assert!(window.cells * window.cell <= face_size);
             }
         }
     }

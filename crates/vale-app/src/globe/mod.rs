@@ -176,11 +176,20 @@ const ERODE_SECONDS: std::ops::RangeInclusive<f64> = 1.0 / 60.0..=0.25;
 const ERODE_SYNC_SECONDS: f64 = 1.0 / 30.0;
 
 /// The time that a second of an erode stroke with particles stands for, in
-/// million years for a strength of one meter. A slow worker makes fewer steps.
-const PARTICLE_RATE: f64 = 0.001;
+/// million years for a strength of one meter.
+const PARTICLE_RATE: f64 = 0.002;
 
 /// The time of one step with particles, in million years.
 const PARTICLE_STEP_MYR: f64 = 0.1;
+
+/// The most steps with particles that wait for a slow worker, and the most of
+/// them that are left after the pen goes up.
+const PARTICLE_OWED: f64 = 40.0;
+const PARTICLE_OWED_END: f64 = 10.0;
+
+/// The number of cells that the steps of one request work on, so that the
+/// ground changes several times in a second.
+const PARTICLE_REQUEST_CELLS: usize = 400_000;
 
 /// The rate of the erode steps of one uplift stamp, for an erosion setting
 /// of 1 and a brush radius of 16 cells.
@@ -375,6 +384,10 @@ struct Eroding {
     refined: bool,
     /// The time that the step at the worker stands for, in seconds.
     seconds: f64,
+    /// The steps with particles that the stroke still needs, and the time of
+    /// the last count.
+    owed: f64,
+    counted: Option<Instant>,
     /// The step that goes to the GPU in parts.
     playing: Option<Playing>,
     /// The window of the brush. `None`: the stroke works on the cells of the
