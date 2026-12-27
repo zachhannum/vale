@@ -1014,3 +1014,18 @@ fn one_undo_puts_back_an_erode_stroke_with_particles() {
     h.run_steps(2);
     assert!(all_levels(&h) == before);
 }
+
+#[test]
+fn the_brush_panel_has_the_rivers_of_the_erode_mode_with_particles() {
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(2);
+    h.get_by_label("Erode").click();
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Bends").next().is_none());
+    h.get_by_label("Particles").click();
+    h.run_steps(2);
+    assert!(h.state().globe.brush.erode_particles);
+    assert!(h.query_all_by_label("Bends").next().is_some());
+    assert!(h.query_all_by_label("Deposition").next().is_none());
+}

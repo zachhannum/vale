@@ -87,6 +87,22 @@ fn the_tool_panel_has_the_deposition_of_the_basin_and_erode_brushes() {
 }
 
 #[test]
+fn the_tool_panel_has_the_rivers_of_the_erode_brush_with_particles() {
+    let mut h = desk();
+    h.state_mut().add_height();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.state_mut().globe.brush.mode = Mode::Erode;
+    for on in [false, true] {
+        h.state_mut().globe.brush.erode_particles = on;
+        h.run_steps(3);
+        assert!(control(&h, "Brush particles").is_some());
+        assert_eq!(control(&h, "Brush river width").is_some(), on);
+        assert_eq!(control(&h, "Brush bends").is_some(), on);
+        assert_eq!(control(&h, "Brush deposition").is_some(), !on);
+    }
+}
+
+#[test]
 fn the_tool_panel_has_the_branching_of_the_basin_brush() {
     let mut h = desk();
     h.state_mut().add_height();

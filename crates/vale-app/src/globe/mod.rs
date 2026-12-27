@@ -176,12 +176,11 @@ const ERODE_SECONDS: std::ops::RangeInclusive<f64> = 1.0 / 60.0..=0.25;
 const ERODE_SYNC_SECONDS: f64 = 1.0 / 30.0;
 
 /// The time that a second of an erode stroke with particles stands for, in
-/// million years for a strength of one meter.
+/// million years for a strength of one meter. A slow worker makes fewer steps.
 const PARTICLE_RATE: f64 = 0.001;
 
-/// The longest time of one step with particles, in million years. The bends of
-/// the rivers grow over many steps.
-const PARTICLE_STEP_MYR: f64 = 0.2;
+/// The time of one step with particles, in million years.
+const PARTICLE_STEP_MYR: f64 = 0.1;
 
 /// The rate of the erode steps of one uplift stamp, for an erosion setting
 /// of 1 and a brush radius of 16 cells.

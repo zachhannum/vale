@@ -100,6 +100,12 @@ const LOST: u32 = 6;
 /// fills in a step.
 const MOST: f32 = 0.5;
 
+/// The least cost of one cell of flat water in the flood, in meters.
+const FLAT_COST: f64 = 1e-4;
+
+/// The number of cells that a particle looks ahead on standing water.
+const AHEAD: usize = 4;
+
 /// The cells of a receiver that is outside of the grid.
 const EDGE: u32 = u32::MAX;
 
@@ -309,6 +315,9 @@ impl Particles {
                 queue.push(f64::from(fill[i]), i as u32);
             }
         }
+        // On flat water, a small random cost of each cell gives the way out
+        // bends. Without it, the way follows the 8 directions of the cells.
+        let cost = |i: usize| FLAT_COST * f64::from(1 + (mix(i as u32 ^ self.seed) & 7));
         while let Some((at, i)) = queue.pop() {
             rank[i as usize] = order.len() as u32;
             order.push(i);
@@ -317,9 +326,11 @@ impl Particles {
                 for a in x.saturating_sub(1)..(x + 2).min(n) {
                     let next = b * n + a;
                     if fill[next].is_nan() {
-                        fill[next] = level[next].max(at as f32);
+                        fill[next] = level[next].max(fill[i as usize]);
                         to[next] = i;
-                        queue.push(f64::from(fill[next]), next as u32);
+                        let far = if a != x && b != y { 1.414 } else { 1.0 };
+                        let at = at + cost(next) * far;
+                        queue.push(at.max(f64::from(level[next])), next as u32);
                     }
                 }
             }
@@ -471,9 +482,17 @@ impl Particles {
                 if to == EDGE {
                     return;
                 }
-                let goal = [to as usize % n, to as usize / n].map(|c| c as f32 + 0.5);
+                // The particle heads for a cell some way ahead.
+                let mut goal = to;
+                for _ in 1..AHEAD {
+                    match self.to[goal as usize] {
+                        EDGE => break,
+                        next => goal = next,
+                    }
+                }
+                let goal = [goal as usize % n, goal as usize / n].map(|c| c as f32 + 0.5);
                 let way = [goal[0] - x, goal[1] - y];
-                step = (way[0] * way[0] + way[1] * way[1]).sqrt();
+                step = (way[0] * way[0] + way[1] * way[1]).sqrt().min(STRIDE);
                 d = unit(way).unwrap_or(d);
             } else {
                 let down = unit([-slope[0], -slope[1]]);

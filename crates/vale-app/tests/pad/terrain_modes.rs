@@ -1517,6 +1517,24 @@ fn the_brush_panel_has_the_branching_of_the_erode_and_uplift_modes() {
 }
 
 #[test]
+fn the_brush_panel_has_the_rivers_of_the_erode_mode_with_particles() {
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    choose_mode(&mut h, "Erode");
+    assert!(row_of(&h, "Brush bends").is_none());
+    h.state_mut().globe.brush.erode_particles = true;
+    h.run_steps(3);
+    for name in ["Brush particles", "Brush river width", "Brush bends"] {
+        assert!(row_of(&h, name).is_some(), "{name}");
+    }
+    for name in ["Brush deposition", "Brush rain shadow"] {
+        assert!(row_of(&h, name).is_none(), "{name}");
+    }
+    assert_eq!(h.state().globe.brush.river_bends, 0.5);
+    check_controls(&h, "the Erode mode with particles");
+}
+
+#[test]
 fn the_brush_panel_has_the_deposition_of_the_erode_mode() {
     let mut h = pad(BOARDS[0]);
     tap(&mut h, "Brush settings");

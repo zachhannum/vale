@@ -71,6 +71,18 @@ impl Globe {
         if self.eroder.pending() {
             return;
         }
+        // The bends of the rivers grow with the number of steps, so each step
+        // with particles stands for the same time.
+        let particles = self.brush.erode_particles;
+        let particle_seconds = PARTICLE_STEP_MYR / (PARTICLE_RATE * self.brush.strength_m.max(1.0));
+        if particles
+            && !self.rivers.sync()
+            && !active.ended
+            && let Some(last) = erode.stepped
+            && now.saturating_duration_since(last).as_secs_f64() < particle_seconds
+        {
+            return;
+        }
         let mut brushes = std::mem::take(&mut erode.brushes);
         if brushes.is_empty() && !active.ended {
             brushes.extend(erode.held);
@@ -82,15 +94,10 @@ impl Globe {
             }
             return;
         }
-        let particles = self.brush.erode_particles;
-        let mut longest = *ERODE_SECONDS.end();
-        if particles {
-            longest = PARTICLE_STEP_MYR / (PARTICLE_RATE * self.brush.strength_m.max(1.0));
-        }
         let seconds = match erode.stepped {
             Some(last) if !self.rivers.sync() => {
                 let seconds = now.saturating_duration_since(last).as_secs_f64();
-                seconds.clamp(*ERODE_SECONDS.start(), longest.max(*ERODE_SECONDS.start()))
+                seconds.clamp(*ERODE_SECONDS.start(), *ERODE_SECONDS.end())
             }
             _ => ERODE_SYNC_SECONDS,
         };
@@ -134,9 +141,8 @@ impl Globe {
         self.eroder
             .set_branching(self.world_seed, self.brush.branching);
         self.eroder.set_deposition(self.brush.deposition);
-        let time = self.brush.strength_m * PARTICLE_RATE * seconds;
         self.eroder.set_particles(particles.then(|| ParticleBrush {
-            settings: self.brush.particle_settings(time),
+            settings: self.brush.particle_settings(PARTICLE_STEP_MYR),
             world_km: self.world_km,
         }));
         self.eroder
