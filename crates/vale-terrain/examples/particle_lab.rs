@@ -7,6 +7,7 @@
 //! The keys are `cell` (km), `size` (km), `steps`, `seed`, `ground` (rough or
 //! smooth), `frames`, `momentum` (none, local, shared), `water` (own, river),
 //! `width`, `turn`, `push`, `cut`, `capacity`, `settle`, `creep`, `time`,
+//! `noise` (m),
 //! and `scale` (pixels for each km).
 
 use std::time::Instant;
@@ -160,6 +161,15 @@ fn main() {
     let before = sum(&level);
     let mut sim = Particles::new(level, side, cell, seed);
     sim.set_settings(settings);
+    let relief = number("noise", 0.0);
+    sim.set_noise(
+        (0..side * side)
+            .map(|i| {
+                let (x, y) = ((i % side) as f32 * cell, (i / side) as f32 * cell);
+                relief * octaves(x, y, 60.0, 4, seed + 70)
+            })
+            .collect(),
+    );
     let start = Instant::now();
     sim.settle(10);
     println!("{name}: {side} cells, water {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
@@ -171,6 +181,7 @@ fn main() {
         if k * frames % steps < frames {
             let tag = if frames > 1 { format!("-{k:04}") } else { String::new() };
             let path = format!("{folder}/{name}{tag}.png");
+            sim.flood();
             picture(&path, &sim, side, cell, scale, [0.0, 0.0, size, size]);
         }
     }

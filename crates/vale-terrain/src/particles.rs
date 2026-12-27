@@ -117,6 +117,8 @@ pub struct Particles {
     weight: Vec<f32>,
     /// The water that comes in at a cell, in square kilometers.
     inflow: Vec<(u32, f32)>,
+    /// Levels that only turn the water, in meters. Empty: none.
+    noise: Vec<f32>,
     settings: ParticleSettings,
     seed: u32,
     steps: usize,
@@ -195,6 +197,7 @@ impl Particles {
             cell_km,
             weight: vec![1.0; count],
             inflow: Vec::new(),
+            noise: Vec::new(),
             settings: ParticleSettings::default(),
             seed,
             steps: 0,
@@ -225,6 +228,11 @@ impl Particles {
         self.inflow = inflow;
     }
 
+    /// Sets levels that turn the water and do not change the ground, in meters.
+    pub fn set_noise(&mut self, noise: Vec<f32>) {
+        self.noise = noise;
+    }
+
     /// The levels of the ground, in meters above the sea.
     pub fn level(&self) -> &[f32] {
         &self.level
@@ -247,8 +255,9 @@ impl Particles {
         self.settings.width_km / (2.0 * std::f32::consts::PI).sqrt() / self.cell_km
     }
 
-    /// Fills the pits and finds the way out of each cell.
-    fn flood(&mut self) {
+    /// Fills the pits and finds the way out of each cell. `surface` then
+    /// belongs to the ground after the last step.
+    pub fn flood(&mut self) {
         let n = self.side;
         let (level, count) = (&self.level, self.level.len());
         let mut fill = vec![f32::NAN; count];
@@ -317,7 +326,9 @@ impl Particles {
         self.flood();
         let sigma = self.sigma();
         let (level, fill) = (&self.level, &self.fill);
-        let surface = par::cells(level.len(), |i| level[i].max(fill[i]));
+        let surface = par::cells(level.len(), |i| {
+            level[i].max(fill[i]) + self.noise.get(i).copied().unwrap_or(0.0)
+        });
         self.steer = blur(&surface, self.side, sigma);
 
         let n = self.side;
@@ -534,6 +545,27 @@ impl Particles {
             }
         }
 
+        // Each lake is one body: its sediment fills each place by the same part
+        // of its depth.
+        let standing = |i: usize| before[i] > 0.0 && self.fill[i] > before[i] + 0.01;
+        let mut lake = vec![0u32; n * n];
+        // The room and the filled part of each lake. Number 0 is no lake.
+        let mut lakes = vec![(0.0f32, 0.0f32)];
+        for &i in &self.order {
+            let i = i as usize;
+            if !standing(i) {
+                continue;
+            }
+            let to = self.to[i] as usize;
+            if self.to[i] == EDGE || lake[to] == 0 {
+                lakes.push((0.0, 0.0));
+                lake[i] = lakes.len() as u32 - 1;
+            } else {
+                lake[i] = lake[to];
+            }
+            lakes[lake[i] as usize].0 += (self.fill[i] - before[i]) * self.weight[i];
+        }
+
         // The load of a cell is a height of ground on one cell.
         let mut load = vec![0.0f32; n * n];
         let mut above = vec![f32::MAX; n * n];
@@ -547,16 +579,28 @@ impl Particles {
             let i = i as usize;
             let mut have = load[i] + before[i] - level[i];
             let to = self.to[i];
-            let depth = (self.fill[i] - level[i]).max(0.0);
-            let standing = level[i] <= 0.0 || self.fill[i] > before[i] + 0.01;
+            if lake[i] > 0 {
+                let lake_of = lake[i];
+                if to == EDGE || lake[to as usize] != lake_of {
+                    // All the water of the lake is here, at its outlet.
+                    let (room, part) = &mut lakes[lake_of as usize];
+                    let put = have.min(*room);
+                    *part = put / room.max(1e-6);
+                    have -= put;
+                }
+                if to != EDGE {
+                    load[to as usize] += have;
+                }
+                continue;
+            }
             let mut fall = 0.0;
             if to != EDGE {
                 fall = (level[i] - level[to as usize]).max(0.0) / (far(i, to as usize) * 1000.0);
             }
             let can = set.capacity * root(i) * fall * self.area[i].max(least) * water * share;
             let excess = (have - can).max(0.0);
-            let put = if standing {
-                excess.min(depth)
+            let put = if level[i] <= 0.0 {
+                excess.min(-level[i])
             } else {
                 let room = if above[i] == f32::MAX { 0.0 } else { above[i] - level[i] };
                 (excess * settle).min(MOST * room.max(0.0))
@@ -586,7 +630,8 @@ impl Particles {
                 y.saturating_sub(1) * n + x,
             ];
             let bend: f32 = near.iter().map(|&k| level[k] - z).sum();
-            z + rise[i] + weight[i] * creep * bend
+            let filled = lakes[lake[i] as usize].1 * (self.fill[i] - z).max(0.0);
+            z + rise[i] + weight[i] * filled + weight[i] * creep * bend
         });
     }
 }
