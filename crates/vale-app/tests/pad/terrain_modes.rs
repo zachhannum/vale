@@ -1036,6 +1036,9 @@ fn the_brush_panel_has_the_wind_and_the_rain_shadow_of_the_erode_and_uplift_mode
             choose_mode(&mut h, mode);
         }
         let shown = matches!(mode, Some("Erode" | "Uplift"));
+        if shown {
+            scroll_brush_to(&mut h, ROWS[1]);
+        }
         for name in ROWS {
             assert_eq!(control(&h, name).is_some(), shown, "{mode:?} {name}");
         }
