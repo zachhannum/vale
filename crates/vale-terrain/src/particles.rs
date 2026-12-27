@@ -67,8 +67,8 @@ pub struct ParticleSettings {
     /// The slope at which the smallest valley stops cutting, in meters for
     /// each kilometer. A larger river stops at a smaller slope.
     pub grade: f32,
-    /// The same as a part of the slope of the land around the valley before
-    /// the stroke. The smaller of the two counts.
+    /// The same as a part of the steepness of the valleys around it before the
+    /// stroke. The smaller of the two counts.
     pub ease: f32,
     /// The side slope that halves the push of the bends, in meters for each
     /// kilometer. 0: the slopes do not hold the river.
@@ -125,8 +125,8 @@ const MOST: f32 = 0.5;
 /// kilometers. A smaller valley has the slope of this one.
 const GRADED_KM2: f32 = 25.0;
 
-/// The deviation of the bell that gives the slope of the land around a
-/// valley, in kilometers.
+/// The deviation of the bell that gives the steepness of the valleys around a
+/// cell, in kilometers.
 const AROUND_KM: f32 = 12.0;
 
 /// The largest part of the slope to a neighbor that a small valley ignores.
@@ -169,8 +169,9 @@ pub struct Particles {
     /// The drained area and the direction of the water at each cell.
     area: Vec<f32>,
     along: [Vec<f32>; 2],
-    /// The slope of the land around each cell before the first step, in
-    /// meters for each kilometer. `NAN`: not known yet.
+    /// The steepness of the valleys around each cell before the first step:
+    /// the slope of a valley of `GRADED_KM2`, in meters for each kilometer.
+    /// `NAN`: not known yet.
     around: Vec<f32>,
     /// The cells in the order of the flood, from the outlets.
     order: Vec<u32>,
@@ -417,32 +418,59 @@ impl Particles {
         self.run(true, BLEND);
     }
 
-    /// Finds the slope of the land around each cell that has none yet.
-    fn find_slopes(&mut self) {
-        if !self.around.iter().any(|slope| slope.is_nan()) {
+    /// How much steeper the smallest valley is than a valley of the drained
+    /// area `area`, for equal steepness.
+    fn steeper(area: f32) -> f32 {
+        (area.max(GRADED_KM2) / GRADED_KM2).sqrt()
+    }
+
+    /// The length of the way from a cell to its neighbor, in kilometers.
+    fn far(&self, i: usize, to: usize) -> f32 {
+        let n = self.side;
+        if i % n != to % n && i / n != to / n {
+            self.cell_km * std::f32::consts::SQRT_2
+        } else {
+            self.cell_km
+        }
+    }
+
+    /// Finds the steepness of the valleys around each cell that has none yet.
+    /// `flow` is the drained area that cuts each cell.
+    ///
+    /// Valleys that a stroke cut to their lowest slope have that same
+    /// steepness, so one more stroke does not make them flatter.
+    fn find_steepness(&mut self, flow: &[f32]) {
+        if !self.around.iter().any(|steep| steep.is_nan()) {
             return;
         }
-        let (n, cell) = (self.side, self.cell_km);
-        // The sea is flat.
-        let land = par::cells(n * n, |i| self.level[i].max(0.0));
-        let wide = blur(&land, n, AROUND_KM / cell);
+        let n = self.side;
+        let steep = par::cells(n * n, |i| {
+            let (level, to) = (self.level[i], self.to[i]);
+            // The sea and the lakes have no valleys.
+            if level <= 0.0 || to == EDGE || self.fill[i] > level + 0.01 {
+                return 0.0;
+            }
+            let to = to as usize;
+            let fall = (level - self.fill[to]).max(0.0);
+            fall / self.far(i, to) * Self::steeper(flow[i])
+        });
+        let sigma = AROUND_KM / self.cell_km;
+        // The steepness is its own weight in the mean. Without this, the flat
+        // beds of the rivers make the land flatter with each stroke.
+        let square: Vec<f32> = steep.iter().map(|s| s * s).collect();
+        let (sum, weight) = (blur(&square, n, sigma), blur(&steep, n, sigma));
         let known = &self.around;
         self.around = par::cells(n * n, |i| {
-            if !known[i].is_nan() {
-                return known[i];
+            if known[i].is_nan() {
+                sum[i] / weight[i].max(1e-6)
+            } else {
+                known[i]
             }
-            let (x, y) = (i % n, i / n);
-            let (x0, x1) = (x.saturating_sub(1), (x + 1).min(n - 1));
-            let (y0, y1) = (y.saturating_sub(1), (y + 1).min(n - 1));
-            let east = (wide[y * n + x1] - wide[y * n + x0]) / (x1 - x0) as f32;
-            let south = (wide[y1 * n + x] - wide[y0 * n + x]) / (y1 - y0) as f32;
-            (east * east + south * south).sqrt() / cell
         });
     }
 
     fn run(&mut self, erode: bool, blend: f32) {
         self.flood();
-        self.find_slopes();
         let sigma = self.sigma();
         let (level, fill) = (&self.level, &self.fill);
         let surface = par::cells(level.len(), |i| {
@@ -700,16 +728,9 @@ impl Particles {
     fn erode(&mut self) {
         let (n, set) = (self.side, self.settings);
         let cell = self.cell_km;
-        let far = |i: usize, to: usize| {
-            let turned = i % n != to % n && i / n != to / n;
-            if turned {
-                cell * std::f32::consts::SQRT_2
-            } else {
-                cell
-            }
-        };
         let least = cell * cell;
         let flow = self.discharge();
+        self.find_steepness(&flow);
         let root = |i: usize| (flow[i].max(least) / REFERENCE_KM2).sqrt();
         let before = self.level.clone();
         let mut level = std::mem::take(&mut self.level);
@@ -721,10 +742,9 @@ impl Particles {
                 continue;
             }
             let to = to as usize;
-            let part = set.cut * set.time * root(i) * self.weight[i] / far(i, to);
-            let drained = flow[i].max(GRADED_KM2) / GRADED_KM2;
-            let least_slope = set.grade.min(set.ease * self.around[i]) / drained.sqrt();
-            let rest = least_slope * far(i, to);
+            let part = set.cut * set.time * root(i) * self.weight[i] / self.far(i, to);
+            let least_slope = set.grade.min(set.ease * self.around[i]) / Self::steeper(flow[i]);
+            let rest = least_slope * self.far(i, to);
             let goal = (level[to] + rest).max(self.fill[to].min(level[i]));
             if goal < level[i] {
                 level[i] = (level[i] + part * goal) / (1.0 + part);
@@ -781,7 +801,8 @@ impl Particles {
             }
             let mut fall = 0.0;
             if to != EDGE {
-                fall = (level[i] - level[to as usize]).max(0.0) / (far(i, to as usize) * 1000.0);
+                fall =
+                    (level[i] - level[to as usize]).max(0.0) / (self.far(i, to as usize) * 1000.0);
             }
             let can = set.capacity * root(i) * fall * flow[i].max(least) * water * share;
             let excess = (have - can).max(0.0);
@@ -857,5 +878,22 @@ mod tests {
         assert!(sim.level()[pit] > level[pit] + 1.0);
         sim.flood();
         assert!(sim.level()[pit] <= sim.surface()[pit] + 1.0);
+    }
+
+    /// A slope of 4 m for each kilometer, with a flat side.
+    #[test]
+    fn flat_ground_does_not_lower_the_steepness_of_the_valleys_beside_it() {
+        const SIDE: usize = 96;
+        let steepness = |flat: usize| {
+            let level = (0..SIDE * SIDE)
+                .map(|i| 1000.0 - 4.0 * (i % SIDE).max(flat) as f32)
+                .collect();
+            let mut sim = Particles::new(level, SIDE, 1.0, 5);
+            sim.flood();
+            sim.find_steepness(&vec![4.0 * GRADED_KM2; SIDE * SIDE]);
+            sim.around[48 * SIDE + 48]
+        };
+        assert!((steepness(0) - 8.0).abs() < 1.0, "{}", steepness(0));
+        assert!((steepness(44) - steepness(0)).abs() < 0.5);
     }
 }

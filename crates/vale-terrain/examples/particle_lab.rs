@@ -13,8 +13,12 @@
 //! With `brush` (the radius in km), a brush paints the ground on a heightmap of
 //! the Earth, as the app does. `path` is `hold`, or `sweep` for a stroke that
 //! covers the square of `area` km around the middle. `myr` is the time that
-//! each place gets. `method=stream` paints with the stream power of Erode, and
+//! each place gets in a stroke, and `strokes` is the number of equal strokes.
+//! `method=stream` paints with the stream power of Erode, and
 //! `rate` is its strength.
+//!
+//! `real` is the path of an Esri ASCII grid of real ground in degrees. The lab
+//! then draws the square around its middle, and no erosion changes it.
 
 use std::time::Instant;
 
@@ -124,6 +128,36 @@ fn picture(path: &str, sim: &Particles, side: usize, cell: f32, scale: f32, crop
         image::Rgb(c.map(|c| c.clamp(0.0, 255.0) as u8))
     });
     image.save(path).expect("the picture can be written");
+}
+
+/// Reads a square of `side` cells around the middle of an Esri ASCII grid.
+fn real_ground(path: &str, side: usize, cell: f32) -> Vec<f32> {
+    let text = std::fs::read_to_string(path).expect("the grid of `real`");
+    let mut words = text.split_whitespace();
+    let mut head = || {
+        words.next();
+        words.next().unwrap().parse::<f64>().unwrap()
+    };
+    let (columns, rows) = (head() as usize, head() as usize);
+    let (_, south, step, _) = (head(), head(), head(), head());
+    let heights: Vec<f32> = words.map(|w| w.parse().unwrap()).collect();
+    let lat = south + 0.5 * rows as f64 * step;
+    let per_km = 1.0 / (WORLD_KM.to_radians() * step);
+    let half = side as f64 / 2.0;
+    (0..side * side)
+        .map(|i| {
+            let east = ((i % side) as f64 + 0.5 - half) * f64::from(cell);
+            let south = ((i / side) as f64 + 0.5 - half) * f64::from(cell);
+            let u = 0.5 * columns as f64 + east * per_km / lat.to_radians().cos();
+            let v = 0.5 * rows as f64 + south * per_km;
+            let u = u.clamp(0.0, (columns - 2) as f64);
+            let v = v.clamp(0.0, (rows - 2) as f64);
+            let (a, b) = (u.fract() as f32, v.fract() as f32);
+            let at = |x: usize, y: usize| heights[(v as usize + y) * columns + u as usize + x];
+            (at(0, 0) * (1.0 - a) + at(1, 0) * a) * (1.0 - b)
+                + (at(0, 1) * (1.0 - a) + at(1, 1) * a) * b
+        })
+        .collect()
 }
 
 const N: usize = 8192;
@@ -254,6 +288,15 @@ fn main() {
             ground(x * cell, y * cell, size, seed, rough)
         })
         .collect();
+    if let Some(path) = find("real") {
+        let mut sim = Particles::new(real_ground(&path, side, cell), side, cell, seed);
+        sim.set_settings(settings);
+        sim.settle(10);
+        sim.flood();
+        let path = format!("{folder}/{name}.png");
+        picture(&path, &sim, side, cell, scale, [0.0, 0.0, size, size]);
+        return;
+    }
     if let Some(radius) = find("brush") {
         let radius: f64 = radius.parse().expect("a radius in km");
         let elevation = Elevation::default();
@@ -295,9 +338,12 @@ fn main() {
             world_km: WORLD_KM,
             runs: 1,
         };
-        paint(&mut map, &path, radius, steps, stream, &brush);
+        let strokes = number("strokes", 1.0) as usize;
+        for _ in 0..strokes {
+            paint(&mut map, &path, radius, steps, stream, &brush);
+        }
         let spent = start.elapsed().as_secs_f64();
-        let total = steps * path.len();
+        let total = strokes * steps * path.len();
         println!(
             "{name}: {total} steps, {spent:.1} s, {:.0} ms for each step",
             spent / total as f64 * 1e3
