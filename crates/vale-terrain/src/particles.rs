@@ -64,8 +64,9 @@ pub struct ParticleSettings {
     /// How much of the edge of a river does not cut. 0: the whole width of
     /// the river cuts its bed.
     pub core: f32,
-    /// The slope at which the smallest valley stops cutting, in meters for
-    /// each kilometer. A larger river stops at a smaller slope.
+    /// The slope at which a valley of 25 square kilometers stops cutting, in
+    /// meters for each kilometer. A larger river stops at a smaller slope, and
+    /// a smaller valley at a steeper one.
     pub grade: f32,
     /// The same as a part of the steepness of the valleys around it before the
     /// stroke. The smaller of the two counts.
@@ -121,9 +122,13 @@ const LOST: u32 = 6;
 /// fills in a step.
 const MOST: f32 = 0.5;
 
-/// The smallest drained area that has its own lowest slope, in square
-/// kilometers. A smaller valley has the slope of this one.
+/// The drained area of a valley with the lowest slope `grade`, in square
+/// kilometers.
 const GRADED_KM2: f32 = 25.0;
+
+/// The smallest drained area that has its own lowest slope, in square
+/// kilometers. The steep heads of the valleys keep the ridges sharp.
+const HEAD_KM2: f32 = 2.0;
 
 /// The deviation of the bell that gives the steepness of the valleys around a
 /// cell, in kilometers.
@@ -418,10 +423,10 @@ impl Particles {
         self.run(true, BLEND);
     }
 
-    /// How much steeper the smallest valley is than a valley of the drained
-    /// area `area`, for equal steepness.
+    /// How much steeper a valley of `GRADED_KM2` is than a valley of the
+    /// drained area `area`, for equal steepness.
     fn steeper(area: f32) -> f32 {
-        (area.max(GRADED_KM2) / GRADED_KM2).sqrt()
+        (area.max(HEAD_KM2) / GRADED_KM2).sqrt()
     }
 
     /// The length of the way from a cell to its neighbor, in kilometers.

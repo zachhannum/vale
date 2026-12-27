@@ -15,7 +15,8 @@
 //! covers the square of `area` km around the middle. `myr` is the time that
 //! each place gets in a stroke, and `strokes` is the number of equal strokes.
 //! `method=stream` paints with the stream power of Erode, and
-//! `rate` is its strength.
+//! `rate` is its strength. `coarse` is the size of a cell of the particles in
+//! texels, and `near` is the size of the part in the picture, in km.
 //!
 //! `real` is the path of an Esri ASCII grid of real ground in degrees. The lab
 //! then draws the square around its middle, and no erosion changes it.
@@ -178,6 +179,7 @@ fn paint(
     steps: usize,
     stream: Option<f64>,
     particles: &ParticleBrush,
+    coarse: usize,
 ) {
     let radius = radius_km / WORLD_KM;
     let outer = OuterFlow::global(&CoarseHeights::new(map), N);
@@ -191,6 +193,9 @@ fn paint(
             cell *= 2;
         }
         cells = 1024;
+    } else if coarse > 1 {
+        cell = coarse;
+        cells = (cells / coarse).next_multiple_of(8).max(128);
     }
     let mut erosion: Option<(Window, Erosion)> = None;
     let mut fine = FineErosion::default();
@@ -340,7 +345,15 @@ fn main() {
         };
         let strokes = number("strokes", 1.0) as usize;
         for _ in 0..strokes {
-            paint(&mut map, &path, radius, steps, stream, &brush);
+            paint(
+                &mut map,
+                &path,
+                radius,
+                steps,
+                stream,
+                &brush,
+                number("coarse", 1.0) as usize,
+            );
         }
         let spent = start.elapsed().as_secs_f64();
         let total = strokes * steps * path.len();
@@ -360,7 +373,9 @@ fn main() {
         sim.set_settings(settings);
         sim.settle(10);
         sim.flood();
-        let edge = [0.0, 0.0, size - 2.0, size - 2.0];
+        let near = number("near", size - 2.0);
+        let (a, b) = (0.5 * (size - near), 0.5 * (size + near));
+        let edge = [a, a, b, b];
         picture(
             &format!("{folder}/{name}.png"),
             &sim,

@@ -58,7 +58,7 @@ const PARTICLE_CELL_KM: f64 = 1.6;
 
 /// The most cells along one side of the window of a stroke with particles,
 /// so that its steps are fast.
-const PARTICLE_MOST_CELLS: usize = 512;
+const PARTICLE_MOST_CELLS: usize = 768;
 
 /// The room around the brush in the window of a stroke with particles, in
 /// brush radii, and the smallest number of cells along one side.
