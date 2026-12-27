@@ -311,8 +311,48 @@ mod tests {
         stroke(&mut map, Mode::Lower, 42, -9000.0);
         stroke(&mut map, Mode::Paint, 43, 12000.0);
         fits(&map);
-        assert!(map.rock_stack_type_at(map.texel_dir(0, 250, 250)) > Some(0));
+        assert_eq!(map.rock_stack_type_at(map.texel_dir(0, 250, 250)), Some(0));
         assert_eq!(map.rock_stack_type_at(map.texel_dir(0, 2, 2)), None);
+    }
+
+    /// Raise and Lower keep the rock at the surface, and Erode cuts it.
+    #[test]
+    fn raise_and_lower_move_the_rock() {
+        let mut map = world(Some(1));
+        stroke(&mut map, Mode::Raise, 1, 300.0);
+        stroke(&mut map, Mode::Uplift, 2, 3000.0);
+        let place = map.texel_dir(0, 250, 250);
+        let top = map.rock_stack_type_at(place);
+        for (k, mode, up) in [(3, Mode::Raise, 800.0), (4, Mode::Lower, -2500.0)] {
+            stroke(&mut map, mode, k, up);
+            fits(&map);
+            assert_eq!(map.rock_stack_type_at(place), top, "{mode:?}");
+        }
+        let mut cut = false;
+        for k in 5..10 {
+            stroke(&mut map, Mode::Erode, k, -200.0);
+            fits(&map);
+            cut |= map.rock_stack_type_at(place) != top;
+        }
+        assert!(cut);
+    }
+
+    /// Only the modes that model land or the sea floor bring random rock.
+    #[test]
+    fn a_sculpt_stroke_brings_plain_rock() {
+        let new_rock = |mode| {
+            let mut map = world(Some(1));
+            stroke(&mut map, Mode::Lower, 1, -9000.0);
+            stroke(&mut map, mode, 2, 12000.0);
+            fits(&map);
+            map.rock_stack_type_at(map.texel_dir(0, 250, 250)).unwrap() > 0
+        };
+        for mode in [Mode::Raise, Mode::Paint, Mode::Noise, Mode::Coastline] {
+            assert!(!new_rock(mode), "{mode:?}");
+        }
+        for mode in [Mode::Uplift, Mode::Range, Mode::Mountains, Mode::Hotspot] {
+            assert!(new_rock(mode), "{mode:?}");
+        }
     }
 
     #[test]

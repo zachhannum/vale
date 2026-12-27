@@ -48,6 +48,46 @@ pub const ROCK_STACK_COLORS: [[u8; 3]; 13] = [
 ];
 
 const LOOSE: u8 = 12;
+
+/// True: a stroke of the mode brings new random rock where it lifts the
+/// ground. These are the modes that model land or the sea floor. The rock of
+/// the other modes is plain or loose.
+fn brings_rock(mode: Mode) -> bool {
+    match mode {
+        Mode::Mountains
+        | Mode::Range
+        | Mode::Folds
+        | Mode::Uplift
+        | Mode::Basin
+        | Mode::Island
+        | Mode::Compress
+        | Mode::IslandChain
+        | Mode::Margin
+        | Mode::OceanRidge
+        | Mode::AbyssalHills
+        | Mode::Trench
+        | Mode::Plateau
+        | Mode::Scarp
+        | Mode::Seamounts
+        | Mode::Hotspot => true,
+        Mode::Raise
+        | Mode::Lower
+        | Mode::Smooth
+        | Mode::Flatten
+        | Mode::Paint
+        | Mode::Warp
+        | Mode::Push
+        | Mode::Noise
+        | Mode::Coastline
+        | Mode::Erode
+        | Mode::Carve
+        | Mode::Ridge
+        | Mode::Deposit
+        | Mode::Weather
+        | Mode::Shape
+        | Mode::Terrace => false,
+    }
+}
 /// The size of the thickness noise, in radians.
 const NOISE_SIZE: f64 = 0.08;
 /// The rock over this height above and below a place sets its hardness, in
@@ -245,6 +285,19 @@ impl Column {
         }
     }
 
+    fn take_bottom(&mut self, mut depth: u16) {
+        while depth > 0
+            && let Some(last) = self.pieces.last_mut()
+        {
+            let part = depth.min(last.1);
+            last.1 -= part;
+            depth -= part;
+            if last.1 == 0 {
+                self.pieces.pop();
+            }
+        }
+    }
+
     /// Makes the pieces as thick as the ground.
     fn fit(&mut self, ground: u16) {
         let now = self.thickness();
@@ -436,12 +489,16 @@ impl RockStacks {
         }
         let rule = self.stroke.map(|s| s.mode.rock_rule());
         let follow = rule == Some(crate::rock::RockRule::Follow);
+        // The rock goes down with the ground.
+        let sinks =
+            (self.stroke).is_some_and(|s| matches!(s.mode, Mode::Lower | Mode::Warp | Mode::Push));
         let put = match self.stroke.map(|s| s.mode) {
             Some(Mode::Erode | Mode::Weather | Mode::Deposit) => LOOSE,
             _ => 0,
         };
-        let mut source =
-            (self.stroke).map(|s| Source::new(mix(mix(self.seed).wrapping_add(s.seed)), *place));
+        let mut source = (self.stroke)
+            .filter(|s| brings_rock(s.mode))
+            .map(|s| Source::new(mix(mix(self.seed).wrapping_add(s.seed)), *place));
         let side = place.tile.div_ceil(ROCK_STACK_CELL);
         let mut rows = Vec::with_capacity(side);
         let (mut ends, mut added) = (Vec::with_capacity(side * side), Vec::new());
@@ -474,12 +531,13 @@ impl RockStacks {
             } else if old != new {
                 cell.fit(old);
                 match &mut source {
+                    _ if new < old && sinks => cell.take_bottom(old - new),
                     _ if new < old => cell.take_top(old - new),
-                    Some(source) if follow || old == 0 => {
+                    Some(source) => {
                         cell.lift(new - old, source, i % side, i / side, self.min_layer);
                     }
-                    Some(_) => cell.add_top(put, new - old),
-                    None => cell.add_bottom(0, new - old),
+                    None if follow || self.stroke.is_none() => cell.add_bottom(0, new - old),
+                    None => cell.add_top(put, new - old),
                 }
                 cell.limit();
             }
