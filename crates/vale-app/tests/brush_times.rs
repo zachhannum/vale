@@ -11,7 +11,7 @@ use vale_app::globe::math::{V3, lonlat_to_dir};
 use vale_app::globe::view::GlobeView;
 use vale_app::headless;
 use vale_app::ui::AppState;
-use vale_terrain::{Elevation, Heightmap, Mode};
+use vale_terrain::{Elevation, Heightmap, Mode, ROCK_STACK_CELL, ROCK_STACK_HARDNESS};
 
 /// The face size of the layer.
 const FACE: usize = 8192;
@@ -506,4 +506,304 @@ fn manual_rock_stack_sheet() {
     }
     let path = std::env::var("VALE_ROCK_SHEET").unwrap_or("../../target/rock-stack.png".into());
     sheet.save(path).unwrap();
+}
+
+/// The hardness that the erosion sees around a height, from its rate.
+fn hardness_of(rate: f64) -> f64 {
+    ROCK_STACK_HARDNESS[0] - rate.ln() / 14f64.ln()
+}
+
+/// The mean and the standard deviation.
+fn spread(values: &[f64]) -> (f64, f64) {
+    let n = values.len().max(1) as f64;
+    let mean = values.iter().sum::<f64>() / n;
+    let sum: f64 = values.iter().map(|v| (v - mean).powi(2)).sum();
+    (mean, (sum / n).sqrt())
+}
+
+/// Paints one mountain from the sea with many strokes, erodes it with plain
+/// rock, with new rock for each stroke, and with a least layer thickness, and
+/// saves a picture of each. Prints the size of the stacks and the contrast of
+/// the rock. `VALE_MODES` is one of Range, Uplift, and Mountains,
+/// `VALE_STROKES` is a list of `count:height in meters`, `VALE_MIN_LAYER` is
+/// the least thickness, and `VALE_ROCK_DIR` is the folder of the pictures.
+/// With no `VALE_ROCK_DIR`, it only paints and prints the heights.
+#[test]
+#[ignore = "manual"]
+fn manual_rock_of_many_strokes() {
+    use vale_app::settings::Feature;
+    const PANEL: (u32, u32) = (525, 270);
+    const SEA_M: f64 = -50.0;
+    let var = |name: &str, or: &str| std::env::var(name).unwrap_or(or.into());
+    let modes = [Mode::Range, Mode::Uplift, Mode::Mountains];
+    let name = var("VALE_MODES", "Range");
+    let mode = modes
+        .into_iter()
+        .find(|m| format!("{m:?}") == name)
+        .unwrap();
+    let least: f64 = var("VALE_MIN_LAYER", "150").parse().unwrap();
+    let dir = std::env::var("VALE_ROCK_DIR").ok();
+    let mut h = harness();
+    h.state_mut().globe.set_rivers_sync(true);
+    let id = h.state().selected_raster().unwrap();
+    h.state_mut().set_raster_hillshade(id, true);
+    h.state_mut().set_raster_rivers(id, false);
+    let (lon, lat) = (-12.0, 4.0);
+    let globe = &mut h.state_mut().globe;
+    globe.view = GlobeView::centered(lon, lat);
+    let world_km = globe.world_km;
+    globe.view.zoom *= world_km / globe.radius() * f64::from(PANEL.0) / 620.0;
+    let radius = 80.0 / world_km;
+    let place = |x: f64, y: f64| {
+        let deg = |km: f64| (km / world_km).to_degrees();
+        lonlat_to_dir(lon + deg(x), lat + deg(y))
+    };
+    // A fixed number of samples for each frame gives equal strokes.
+    let stroke = |h: &mut Harness<'static, AppState>, radius: f64, place: &dyn Fn(f64) -> V3| {
+        h.run_steps(2);
+        h.state_mut().globe.pen_down();
+        for i in 0..200 {
+            let dir = Some(place(f64::from(i) / 199.0));
+            let flow = 0.5;
+            let sample = Sample { dir, flow, radius };
+            h.state_mut().globe.pen_sample(sample, Instant::now());
+            if i % 5 == 4 {
+                h.step();
+            }
+        }
+        h.state_mut().globe.pen_up();
+        let held = |s: &AppState| s.globe.holding().is_some() && s.globe.held_idle();
+        run_until(h, |s| !s.globe.busy() || held(s));
+        h.state_mut().globe.apply_held();
+        run_until(h, |s| !s.globe.busy());
+    };
+    let shoot = |h: &mut Harness<'static, AppState>, name: String| {
+        run_until(h, |s| !s.globe.busy() && !s.globe.loading());
+        h.run_steps(30);
+        let image = h.render().unwrap();
+        let c = h.state().globe.rect.center();
+        let (x, y) = (c.x as u32 - PANEL.0 / 2, c.y as u32 - PANEL.1 / 2);
+        let view = image::imageops::crop_imm(&image, x, y, PANEL.0, PANEL.1);
+        let path = format!("{}/{name}.png", dir.as_deref().unwrap());
+        view.to_image().save(path).unwrap();
+    };
+    // The ground of one texel of each cell of the painted tiles.
+    let grounds = |map: &Heightmap, tiles: &[usize]| -> Vec<Vec<f64>> {
+        let elevation = map.elevation();
+        let side = map.tile_size() / ROCK_STACK_CELL;
+        let cells = |&index: &usize| {
+            let tile = map.tile(index);
+            (0..side * side)
+                .map(|i| {
+                    let at = (i / side * map.tile_size() + i % side) * ROCK_STACK_CELL;
+                    tile.map_or(SEA_M, |t| elevation.meters(t[at]))
+                })
+                .collect()
+        };
+        tiles.iter().map(cells).collect()
+    };
+    for part in var("VALE_STROKES", "5:1000").split(',') {
+        let (count, height) = part.split_once(':').unwrap();
+        let (count, height): (u64, f64) = (count.parse().unwrap(), height.parse().unwrap());
+        let plain = || Heightmap::new(FACE, Elevation::default().level(SEA_M));
+        h.state_mut().globe.set_map(plain());
+        let brush = &mut h.state_mut().globe.brush;
+        brush.mode = mode;
+        // The mode brings its own strength in the next frame.
+        h.run_steps(3);
+        let brush = &mut h.state_mut().globe.brush;
+        (brush.strength_m, brush.mountains_height_m) = (height, height);
+        // The first two maps are for Erode. The others have other seeds.
+        let mut copies: Vec<Heightmap> = (0..6)
+            .map(|k| {
+                let mut map = plain();
+                map.set_rock_stack(Some(7 + k / 2));
+                map.set_rock_stack_min_layer(if k % 2 == 1 { least } else { 0.0 });
+                map
+            })
+            .collect();
+        if dir.is_none() {
+            copies.clear();
+        }
+        for k in 0..count {
+            let off = |n: u64| 15.0 * value_noise([k as f64 + 0.5, n as f64 + 0.5, 0.5]);
+            let bend = |t: f64| 20.0 * (t * 7.0).sin();
+            stroke(&mut h, radius, &|t| {
+                place(
+                    -300.0 + 600.0 * t + off(1),
+                    bend(t) + off(2) + off(3) * (t - 0.5),
+                )
+            });
+            // The copies take the same heights and the same seed of the stroke.
+            let live = &h.state().globe.map;
+            let size = live.tile_size();
+            for map in &mut copies {
+                map.begin_stroke_as(mode, k + 1);
+                for index in 0..6 * (FACE / live.tile_size()).pow(2) {
+                    let Some(tile) = live.tile(index) else {
+                        continue;
+                    };
+                    if map.tile(index) == Some(tile) {
+                        continue;
+                    }
+                    let (face, rect) = live.tile_rect(index);
+                    for (i, &level) in tile.iter().enumerate() {
+                        map.set(face, rect.x0 + i % size, rect.y0 + i / size, level);
+                    }
+                }
+                map.end_stroke();
+            }
+        }
+        let live = &h.state().globe.map;
+        let tiles: Vec<usize> = (0..6 * (FACE / live.tile_size()).pow(2))
+            .filter(|&i| live.tile(i).is_some())
+            .collect();
+        let before = grounds(live, &tiles);
+        let mut land: Vec<f64> = before
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&m| m > 0.0)
+            .collect();
+        land.sort_by(f64::total_cmp);
+        let at = |p: f64| {
+            land.get((land.len() as f64 * p) as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        println!(
+            "{name} {count} x {height} m: land cells {}, mean {:.0} m, median {:.0}, 95% {:.0}, top {:.0}",
+            land.len(),
+            spread(&land).0,
+            at(0.5),
+            at(0.95),
+            at(0.9999)
+        );
+        if dir.is_none() {
+            continue;
+        }
+        for (k, map) in copies.iter().enumerate() {
+            let stats = map.rock_stack_stats().unwrap();
+            let rate = map.rock_stack_rate().unwrap();
+            let (mut in_depth, mut all, mut thick) = (Vec::new(), Vec::new(), Vec::new());
+            for (cells, &index) in before.iter().zip(&tiles) {
+                let (face, rect) = map.tile_rect(index);
+                let side = map.tile_size() / ROCK_STACK_CELL;
+                for (i, &m) in cells.iter().enumerate().step_by(5) {
+                    if m < 600.0 {
+                        continue;
+                    }
+                    let (x, y) = (i % side * ROCK_STACK_CELL, i / side * ROCK_STACK_CELL);
+                    let d = map.texel_dir(face, rect.x0 + x, rect.y0 + y);
+                    let down: Vec<f64> = (0..)
+                        .map(|k| m - 60.0 * f64::from(k))
+                        .take_while(|&z| z > 0.0)
+                        .map(|z| hardness_of(rate(d, z)))
+                        .collect();
+                    in_depth.push(spread(&down).1);
+                    thick.push(m);
+                    all.extend(down);
+                }
+            }
+            println!(
+                "  seed {} least {:>3}: pieces {:.1}, full {:.0}%, {:.0} B a cell, layer {:.0} m, hardness mean {:.2}, spread in depth {:.3}, in all {:.3}",
+                k / 2,
+                if k % 2 == 1 { least } else { 0.0 },
+                stats.mean_pieces,
+                100.0 * stats.full as f64 / stats.painted as f64,
+                stats.bytes as f64 / stats.painted as f64,
+                spread(&land).0 / stats.mean_pieces,
+                spread(&all).0,
+                spread(&in_depth).0,
+                spread(&all).1
+            );
+        }
+        copies.truncate(2);
+        let mut control: Vec<Vec<f64>> = Vec::new();
+        let layered = copies.split_off(1).pop().unwrap();
+        let each = copies.pop().unwrap();
+        let runs = [
+            ("plain", None),
+            ("again", None),
+            ("stroke", Some(each)),
+            ("least", Some(layered)),
+        ];
+        for (run, map) in runs {
+            let on = map.is_some();
+            if let Some(map) = map {
+                h.state_mut().globe.set_map(map);
+            }
+            // The switch and the maps have the same seed.
+            h.state_mut().globe.world_seed = 7;
+            let settings = &mut h.state_mut().settings;
+            settings.set_feature(Feature::RockStack, on).unwrap();
+            h.state_mut().globe.brush.mode = Mode::Erode;
+            h.run_steps(3);
+            h.state_mut().globe.brush.strength_m = 7000.0;
+            let steps = 3;
+            for _ in 0..steps {
+                stroke(&mut h, 130.0 / world_km, &|t| {
+                    let row = (t * 3.0).min(2.999);
+                    let part = row.fract();
+                    let side = if row as i32 % 2 == 0 {
+                        part
+                    } else {
+                        1.0 - part
+                    };
+                    place(-360.0 + 720.0 * side, 75.0 - 75.0 * row.floor())
+                });
+            }
+            assert_eq!(h.state().globe.map.has_rock_stack(), on);
+            shoot(&mut h, format!("{name}-{count}-{run}"));
+            let map = &h.state().globe.map;
+            let after = grounds(map, &tiles);
+            let (mut cut, mut far) = (Vec::new(), Vec::new());
+            for (t, cells) in before.iter().enumerate() {
+                for (i, &m) in cells.iter().enumerate().filter(|c| *c.1 > 0.0) {
+                    cut.push(m - after[t][i].max(0.0));
+                    if !control.is_empty() {
+                        far.push(after[t][i].max(0.0) - control[t][i].max(0.0));
+                    }
+                }
+            }
+            let (mean, sd) = spread(&far);
+            print!(
+                "  {run}: cut {:.0} m, from control: mean {mean:.1} m, spread {sd:.1} m",
+                spread(&cut).0
+            );
+            if on {
+                let side = map.tile_size() / ROCK_STACK_CELL;
+                let (mut top, mut near) = (Vec::new(), Vec::new());
+                for (t, &index) in tiles.iter().enumerate() {
+                    let hard = map.rock_stack_hardness(index).unwrap();
+                    for i in (0..side * side).filter(|i| after[t][*i] > 0.0) {
+                        top.push(f64::from(hard[i]));
+                        if i % side + 1 < side && after[t][i + 1] > 0.0 {
+                            near.push(f64::from((hard[i] - hard[i + 1]).abs()));
+                        }
+                    }
+                }
+                print!(
+                    ", surface hardness {:.2} spread {:.3}, step to the next cell {:.3}",
+                    spread(&top).0,
+                    spread(&top).1,
+                    spread(&near).0
+                );
+            }
+            println!();
+            if control.is_empty() {
+                control = after;
+            }
+            if !on {
+                for _ in 0..steps {
+                    assert!(h.state_mut().globe.undo());
+                    run_until(&mut h, |s| !s.globe.busy());
+                }
+            }
+        }
+        let settings = &mut h.state_mut().settings;
+        settings.set_feature(Feature::RockStack, false).unwrap();
+        h.state_mut().globe.world_seed = 0;
+        h.run_steps(3);
+    }
 }
