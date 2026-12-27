@@ -468,3 +468,17 @@ fn a_ring_of_a_preview_breaks_at_the_edge_of_the_globe_and_of_the_flat_map() {
         assert!(pair[0].distance(pair[1]) < 0.1 * radius);
     }
 }
+
+#[test]
+fn the_steps_of_a_short_hold_stay_after_the_pen_goes_up() {
+    let start = Instant::now();
+    let mut erode = Eroding::default();
+    erode.count(start, 1000.0, false);
+    // No step starts in this time, because the worker has one.
+    let up = start + std::time::Duration::from_millis(400);
+    erode.count(up, 1000.0, false);
+    let owed = erode.owed;
+    assert!(owed >= 1.0, "{owed}");
+    erode.count(up + std::time::Duration::from_secs(5), 1000.0, true);
+    assert_eq!(erode.owed, owed.min(PARTICLE_OWED_END));
+}

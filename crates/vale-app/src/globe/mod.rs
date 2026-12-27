@@ -395,6 +395,22 @@ struct Eroding {
     window: Option<Window>,
 }
 
+impl Eroding {
+    /// Adds the steps with particles for the time since the last count. The
+    /// time that the worker needs for a step counts too, so a short stroke
+    /// keeps its strength on a slow device.
+    fn count(&mut self, now: Instant, strength_m: f64, ended: bool) {
+        let last = self.counted.replace(now).unwrap_or(now);
+        if ended {
+            self.owed = self.owed.min(PARTICLE_OWED_END);
+            return;
+        }
+        let seconds = now.saturating_duration_since(last).as_secs_f64();
+        let myr = seconds * PARTICLE_RATE * strength_m.max(1.0);
+        self.owed = (self.owed + myr / PARTICLE_STEP_MYR).min(PARTICLE_OWED);
+    }
+}
+
 /// An erode step that goes to the GPU over several frames, so that the ground
 /// does not jump.
 struct Playing {

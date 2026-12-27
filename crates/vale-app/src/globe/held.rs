@@ -12,9 +12,8 @@ use super::erode::{
 };
 use super::{
     Basining, BrushLine, ERODE_PART_SECONDS, ERODE_PARTS, ERODE_RATE, ERODE_SECONDS,
-    ERODE_SYNC_SECONDS, Finish, Globe, HOLD_SETTLE, Held, HeldSpec, PARTICLE_OWED,
-    PARTICLE_OWED_END, PARTICLE_RATE, PARTICLE_REQUEST_CELLS, PARTICLE_STEP_MYR, Playing, Ridging,
-    Tool, UPLIFT_ERODE_RATE, UPLIFT_WEATHER_EVERY, restore,
+    ERODE_SYNC_SECONDS, Finish, Globe, HOLD_SETTLE, Held, HeldSpec, PARTICLE_REQUEST_CELLS,
+    PARTICLE_STEP_MYR, Playing, Ridging, Tool, UPLIFT_ERODE_RATE, UPLIFT_WEATHER_EVERY, restore,
 };
 
 impl Globe {
@@ -34,6 +33,14 @@ impl Globe {
             return;
         };
         let stroke = active.id;
+        // The bends of the rivers grow with the number of steps, so each step
+        // with particles stands for the same time. A slow worker gets the
+        // steps later.
+        let particles = self.brush.erode_particles;
+        let counts = particles && !self.rivers.sync();
+        if counts {
+            erode.count(now, self.brush.strength_m, active.ended);
+        }
         if let Some(step) = self.eroder.poll().filter(|step| !step.is_empty()) {
             for (touched, rect) in active.touched.iter_mut().zip(step.rects()) {
                 if let Some(rect) = rect {
@@ -72,20 +79,7 @@ impl Globe {
         if self.eroder.pending() {
             return;
         }
-        // The bends of the rivers grow with the number of steps, so each step
-        // with particles stands for the same time. A slow worker gets the
-        // steps later.
-        let particles = self.brush.erode_particles;
-        if particles && !self.rivers.sync() {
-            let last = erode.counted.replace(now).unwrap_or(now);
-            if active.ended {
-                erode.owed = erode.owed.min(PARTICLE_OWED_END);
-            } else {
-                let myr = now.saturating_duration_since(last).as_secs_f64()
-                    * PARTICLE_RATE
-                    * self.brush.strength_m.max(1.0);
-                erode.owed = (erode.owed + myr / PARTICLE_STEP_MYR).min(PARTICLE_OWED);
-            }
+        if counts {
             if erode.owed < 1.0 && !active.ended {
                 return;
             }
