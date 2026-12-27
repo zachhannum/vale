@@ -14,6 +14,11 @@ use crate::erode::RateAt;
 use crate::heightmap::Mode;
 use crate::math::V3;
 
+mod fold;
+
+pub(crate) use fold::FoldChange;
+pub use fold::FoldRock;
+
 /// The side of a rock cell, in texels.
 pub const ROCK_STACK_CELL: usize = 2;
 /// The most pieces in a cell.
@@ -301,6 +306,29 @@ impl Column {
     }
 }
 
+/// The mean hardness around a height, of pieces from the top down. The top
+/// piece goes on above the ground, and the last one below it.
+fn mean_hardness(mut pieces: impl Iterator<Item = (u8, f64)>, mut top: f64, meters: f64) -> f64 {
+    let (high, low) = (meters + BLEND_M, meters - BLEND_M);
+    let (mut sum, mut from) = (0.0, high);
+    let mut kind = 0;
+    while from > low {
+        let to = match pieces.next() {
+            Some(piece) => {
+                kind = piece.0;
+                top -= piece.1;
+                top.max(low)
+            }
+            None => low,
+        };
+        if to < from {
+            sum += (from - to) * ROCK_STACK_HARDNESS[usize::from(kind)];
+            from = to;
+        }
+    }
+    sum / (high - low)
+}
+
 /// The stacks of the cells of one tile, row by row.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Block {
@@ -335,27 +363,9 @@ impl Block {
 
     /// The mean hardness around a height.
     fn hardness(&self, i: usize, meters: f64) -> f64 {
-        let range = self.range(i);
-        if range.is_empty() {
-            return ROCK_STACK_HARDNESS[0];
-        }
-        let mut top: f64 = self.thick[range.clone()]
-            .iter()
-            .map(|&t| f64::from(t))
-            .sum();
-        let (high, low) = (meters + BLEND_M, meters - BLEND_M);
-        // The top piece goes on above the ground, and the last one below it.
-        let (mut sum, mut from) = (0.0, high);
-        let last = range.end - 1;
-        for k in range {
-            top -= f64::from(self.thick[k]);
-            let to = if k == last { low } else { top.max(low) };
-            if to < from {
-                sum += (from - to) * ROCK_STACK_HARDNESS[self.kinds[k] as usize];
-                from = to;
-            }
-        }
-        sum / (high - low)
+        let top = self.pieces(i).map(|p| f64::from(p.1)).sum();
+        let pieces = self.pieces(i).map(|(kind, t)| (kind, f64::from(t)));
+        mean_hardness(pieces, top, meters)
     }
 
     fn bytes(&self) -> usize {
@@ -385,6 +395,8 @@ pub(crate) struct RockStacks {
     pub blocks: Vec<Option<Arc<Block>>>,
     /// The open stroke. `None`: it brings no new rock.
     pub stroke: Option<StackStroke>,
+    /// The folds of the open stroke.
+    pub fold: Option<FoldRock>,
     kept: HashMap<Key, (Option<Arc<Block>>, u64)>,
     order: VecDeque<(Key, u64)>,
     kept_bytes: usize,
@@ -400,6 +412,7 @@ impl RockStacks {
             min_layer: 0,
             blocks: vec![None; tiles],
             stroke: None,
+            fold: None,
             kept: HashMap::new(),
             order: VecDeque::new(),
             kept_bytes: 0,
@@ -448,6 +461,16 @@ impl RockStacks {
             if new == 0 {
                 cell.pieces.clear();
                 cell.added = 0;
+            } else if let Some(fold) = &self.fold
+                && fold.cut(
+                    place.face,
+                    place.x0 / ROCK_STACK_CELL + i % side,
+                    place.y0 / ROCK_STACK_CELL + i / side,
+                    new,
+                    &mut cell,
+                )
+            {
+                cell.limit();
             } else if old != new {
                 cell.fit(old);
                 match &mut source {
@@ -511,6 +534,11 @@ impl RockStacks {
     pub fn tops(&self, index: usize) -> Option<Vec<u8>> {
         let block = self.blocks[index].as_ref()?;
         Some((0..block.side * block.side).map(|i| block.top(i)).collect())
+    }
+
+    pub fn pieces_of(&self, index: usize, cell: usize) -> Vec<(u8, u16)> {
+        let block = self.blocks[index].as_ref();
+        block.map_or(Vec::new(), |b| b.pieces(cell).collect())
     }
 
     pub fn top_of(&self, index: usize, cell: usize) -> u8 {

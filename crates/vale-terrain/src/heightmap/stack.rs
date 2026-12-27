@@ -4,8 +4,8 @@ use super::*;
 use crate::erode::RateAt;
 use crate::par;
 use crate::rock_stack::{
-    ROCK_STACK_CELL, ROCK_STACK_HARDNESS, ROCK_STACK_SEA, RockStackStats, RockStacks, StackStroke,
-    TileChange, TilePlace, hash_levels,
+    FoldRock, ROCK_STACK_CELL, ROCK_STACK_HARDNESS, ROCK_STACK_SEA, RockStackStats, RockStacks,
+    StackStroke, TileChange, TilePlace, hash_levels,
 };
 
 impl Heightmap {
@@ -38,6 +38,31 @@ impl Heightmap {
         if let Some(stacks) = &mut self.stacks {
             stacks.stroke = Some(StackStroke { mode, seed });
         }
+    }
+
+    /// The present stacks, for a folds stroke that brings new rock with `seed`.
+    /// `None`: the stacks are off.
+    pub fn fold_rock(&self, seed: u64) -> Option<FoldRock> {
+        let stacks = self.stacks.as_ref()?;
+        Some(FoldRock::new(stacks, seed, self.n, self.tile))
+    }
+
+    /// Gives the open stroke the rock of a folds stroke. The end of the stroke
+    /// cuts it at the ground.
+    pub fn set_fold_rock(&mut self, fold: FoldRock) {
+        if let Some(stacks) = &mut self.stacks {
+            stacks.fold = Some(fold);
+        }
+    }
+
+    /// The pieces at a direction, from the top down: the type and the thickness
+    /// in meters. A place with no pieces is plain rock.
+    pub fn rock_stack_pieces_at(&self, dir: V3) -> Vec<(u8, u16)> {
+        let (face, x, y) = self.texel_of(dir);
+        let side = self.tile.div_ceil(ROCK_STACK_CELL);
+        let cell = y % self.tile / ROCK_STACK_CELL * side + x % self.tile / ROCK_STACK_CELL;
+        let index = self.tile_index(face, x, y);
+        (self.stacks.as_ref()).map_or(Vec::new(), |s| s.pieces_of(index, cell))
     }
 
     /// The ground of each cell of a tile in whole meters. The sea is 0.
@@ -115,6 +140,7 @@ impl Heightmap {
             stacks.dirty.insert(index);
         }
         stacks.stroke = None;
+        stacks.fold = None;
         self.stacks = Some(stacks);
     }
 
@@ -413,5 +439,54 @@ mod tests {
         let start = std::time::Instant::now();
         map.undo();
         println!("undo: {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn folds_bend_the_old_rock_and_the_new_rock() {
+        use crate::cube::unwarp;
+        use crate::{CoarseHeights, FoldsSpec, FoldsStroke, Limits};
+        let mut map = world(Some(3));
+        map.fill(map.elevation().level(400.0));
+        stroke(&mut map, Mode::Uplift, 1, 1500.0);
+        let old = blocks(&map).clone();
+        let spec = FoldsSpec {
+            radius: 60.0 * std::f64::consts::FRAC_PI_2 / N as f64,
+            intensity: 0.6,
+            length: 0.7,
+            skew: 0.0,
+            height_m: 900.0,
+            fold_m: 600.0,
+            erosion: 0.3,
+            seed: 2,
+            limits: Limits::default(),
+            rain: Default::default(),
+            channel: Default::default(),
+        };
+        let mut folds = FoldsStroke::new(spec, map.snapshot(), CoarseHeights::new(&map));
+        folds.use_stacks(map.fold_rock(2));
+        for k in 0..60 {
+            let flat = |t: f64| unwarp(t / N as f64 * 2.0 - 1.0);
+            folds.push(crate::cube::face_dir(
+                0,
+                flat(150.0 + 4.0 * f64::from(k)),
+                flat(250.0),
+            ));
+        }
+        folds.end();
+        map.begin_stroke_as(Mode::Erode, 2);
+        while let Some(parts) = folds.step() {
+            for (face, rect, levels) in parts {
+                map.store_rect(face, rect, &levels);
+            }
+        }
+        map.set_fold_rock(folds.stacks().unwrap());
+        map.end_stroke();
+        fits(&map);
+        let new = blocks(&map).clone();
+        assert!(new != old);
+        assert!(map.undo());
+        assert_eq!(*blocks(&map), old);
+        assert!(map.redo());
+        assert_eq!(*blocks(&map), new);
     }
 }

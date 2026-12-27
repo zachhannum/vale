@@ -14,6 +14,7 @@ impl Heightmap {
         self.rock_rule = rule;
         if let Some(stacks) = &mut self.stacks {
             stacks.stroke = None;
+            stacks.fold = None;
         }
         self.stroke = Some(Saved {
             base: self.base,

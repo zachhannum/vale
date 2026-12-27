@@ -1788,6 +1788,52 @@ impl Erosion {
         }
     }
 
+    /// Sets the cells of a window near `centers` as `lift` does, on all
+    /// threads. `radius` is an angle in radians.
+    pub(crate) fn lift_near(
+        &mut self,
+        centers: &[V3],
+        radius: f64,
+        level: impl Fn(V3, u16) -> Option<u16> + Sync,
+    ) {
+        let Cells::Window { window, .. } = &self.cells else {
+            panic!("the erosion has no window");
+        };
+        let cells = window.cells as f64;
+        // A cell is smallest at the corners of a face.
+        let room = 2.0 * radius / self.cell_angle();
+        let mut sides = [cells, cells, 0.0, 0.0];
+        for &center in centers {
+            let (u, v) = window.place(center).unwrap_or((0.5 * cells, 0.5 * cells));
+            let room = if window.place(center).is_some() {
+                room
+            } else {
+                cells
+            };
+            sides = [
+                sides[0].min(u - room),
+                sides[1].min(v - room),
+                sides[2].max(u + room),
+                sides[3].max(v + room),
+            ];
+        }
+        let [x0, y0, x1, y1] = sides.map(|side| side.clamp(0.0, cells) as usize);
+        let width = x1.saturating_sub(x0);
+        let cell = |k: usize| (y0 + k / width) * self.side + x0 + k % width;
+        let new = par::cells(width * y1.saturating_sub(y0), |k| {
+            let i = cell(k);
+            level(self.cell_dir(i), self.levels[i])
+        });
+        let new: Vec<(usize, u16)> = (new.into_iter().enumerate())
+            .filter_map(|(k, new)| Some((cell(k), new?)))
+            .collect();
+        for (i, new) in new {
+            self.heights[i] = f32::from(new);
+            self.stale |= new != self.levels[i];
+            self.levels[i] = new;
+        }
+    }
+
     /// The branching of `set_branching`, from 0 to 1.
     pub(crate) fn branching(&self) -> f64 {
         self.branching
