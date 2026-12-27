@@ -6,7 +6,7 @@
 //!
 //! The keys are `cell` (km), `size` (km), `steps`, `seed`, `ground` (rough or
 //! smooth), `frames`, `momentum` (none, local, shared), `water` (own, river),
-//! `width`, `turn`, `push`, `cut`, `capacity`, `settle`, `tree`, `creep`, `time`,
+//! `width`, `turn`, `push`, `cut`, `capacity`, `settle`, `tree`, `core`, `grade`, `ease`, `confine`, `creep`, `time`,
 //! `noise` (m),
 //! and `scale` (pixels for each km).
 //!
@@ -233,6 +233,10 @@ fn main() {
         cut: number("cut", base.cut),
         settle_km: number("settle", base.settle_km),
         tree_km2: number("tree", base.tree_km2),
+        core: number("core", base.core),
+        grade: number("grade", base.grade),
+        ease: number("ease", base.ease),
+        confine: number("confine", base.confine),
         creep: number("creep", base.creep),
         time: number("time", base.time),
     };

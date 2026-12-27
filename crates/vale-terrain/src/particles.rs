@@ -61,6 +61,18 @@ pub struct ParticleSettings {
     /// valleys, in square kilometers. The particles cut the larger rivers. 0:
     /// the particles cut all of them.
     pub tree_km2: f32,
+    /// How much of the edge of a river does not cut. 0: the whole width of
+    /// the river cuts its bed.
+    pub core: f32,
+    /// The slope at which the smallest valley stops cutting, in meters for
+    /// each kilometer. A larger river stops at a smaller slope.
+    pub grade: f32,
+    /// The same as a part of the slope of the land around the valley before
+    /// the stroke. The smaller of the two counts.
+    pub ease: f32,
+    /// The side slope that halves the push of the bends, in meters for each
+    /// kilometer. 0: the slopes do not hold the river.
+    pub confine: f32,
     /// The creep of the slopes, in square kilometers for each million years.
     pub creep: f32,
     /// The time of a step, in million years.
@@ -78,10 +90,14 @@ impl Default for ParticleSettings {
             width_km: 2.5,
             turn_km: 60.0,
             push: 3.0,
-            cut: 200.0,
+            cut: 800.0,
             capacity: 2.0,
             settle_km: 10.0,
             tree_km2: 1000.0,
+            core: 1.5,
+            grade: 10.0,
+            ease: 1.0,
+            confine: 30.0,
             creep: 0.03,
             time: 0.1,
         }
@@ -104,6 +120,14 @@ const LOST: u32 = 6;
 /// The largest part of the way up to the next cell upstream that a deposit
 /// fills in a step.
 const MOST: f32 = 0.5;
+
+/// The smallest drained area that has its own lowest slope, in square
+/// kilometers. A smaller valley has the slope of this one.
+const GRADED_KM2: f32 = 25.0;
+
+/// The deviation of the bell that gives the slope of the land around a
+/// valley, in kilometers.
+const AROUND_KM: f32 = 12.0;
 
 /// The largest part of the slope to a neighbor that a small valley ignores.
 const UNEVEN: f32 = 0.7;
@@ -145,6 +169,9 @@ pub struct Particles {
     /// The drained area and the direction of the water at each cell.
     area: Vec<f32>,
     along: [Vec<f32>; 2],
+    /// The slope of the land around each cell before the first step, in
+    /// meters for each kilometer. `NAN`: not known yet.
+    around: Vec<f32>,
     /// The cells in the order of the flood, from the outlets.
     order: Vec<u32>,
     sums: [Vec<AtomicI64>; 4],
@@ -220,6 +247,7 @@ impl Particles {
             steer: Vec::new(),
             area: vec![0.0; count],
             along: [vec![0.0; count], vec![0.0; count]],
+            around: vec![f32::NAN; count],
             order: Vec::new(),
             sums: std::array::from_fn(|_| (0..count).map(|_| AtomicI64::new(0)).collect()),
             level,
@@ -232,17 +260,18 @@ impl Particles {
     pub(crate) fn moved(&self, side: usize, from: [i64; 2]) -> Particles {
         let mut new = Particles::new(vec![0.0; side * side], side, self.cell_km, self.seed);
         let old = self.side as i64;
-        let map = |data: &[f32]| {
+        let map = |data: &[f32], or: f32| {
             par::cells(side * side, |i| {
                 let (x, y) = ((i % side) as i64 + from[0], (i / side) as i64 + from[1]);
                 if x < 0 || y < 0 || x >= old || y >= old {
-                    return 0.0;
+                    return or;
                 }
                 data[(y * old + x) as usize]
             })
         };
-        new.area = map(&self.area);
-        new.along = [map(&self.along[0]), map(&self.along[1])];
+        new.area = map(&self.area, 0.0);
+        new.around = map(&self.around, f32::NAN);
+        new.along = [map(&self.along[0], 0.0), map(&self.along[1], 0.0)];
         new.settings = self.settings;
         new.steps = self.steps;
         new
@@ -388,8 +417,32 @@ impl Particles {
         self.run(true, BLEND);
     }
 
+    /// Finds the slope of the land around each cell that has none yet.
+    fn find_slopes(&mut self) {
+        if !self.around.iter().any(|slope| slope.is_nan()) {
+            return;
+        }
+        let (n, cell) = (self.side, self.cell_km);
+        // The sea is flat.
+        let land = par::cells(n * n, |i| self.level[i].max(0.0));
+        let wide = blur(&land, n, AROUND_KM / cell);
+        let known = &self.around;
+        self.around = par::cells(n * n, |i| {
+            if !known[i].is_nan() {
+                return known[i];
+            }
+            let (x, y) = (i % n, i / n);
+            let (x0, x1) = (x.saturating_sub(1), (x + 1).min(n - 1));
+            let (y0, y1) = (y.saturating_sub(1), (y + 1).min(n - 1));
+            let east = (wide[y * n + x1] - wide[y * n + x0]) / (x1 - x0) as f32;
+            let south = (wide[y1 * n + x] - wide[y0 * n + x]) / (y1 - y0) as f32;
+            (east * east + south * south).sqrt() / cell
+        });
+    }
+
     fn run(&mut self, erode: bool, blend: f32) {
         self.flood();
+        self.find_slopes();
         let sigma = self.sigma();
         let (level, fill) = (&self.level, &self.fill);
         let surface = par::cells(level.len(), |i| {
@@ -519,10 +572,18 @@ impl Particles {
                     Momentum::None => 0.0,
                     _ => (-STRIDE * self.cell_km / turn.max(1e-3)).exp(),
                 };
+                // The walls of a valley hold the river.
+                let hold = if set.confine > 0.0 {
+                    let side = (slope[0] * d[1] - slope[1] * d[0]).abs() / self.cell_km;
+                    1.0 / (1.0 + side / set.confine)
+                } else {
+                    1.0
+                };
+                let keep = keep * hold;
                 let mut goal = down;
                 if set.momentum == Momentum::Shared {
                     let m = [self.along[0][i], self.along[1][i]];
-                    let same = (m[0] * d[0] + m[1] * d[1]).max(0.0);
+                    let same = (m[0] * d[0] + m[1] * d[1]).max(0.0) * hold;
                     goal = [
                         goal[0] + set.push * same * m[0],
                         goal[1] + set.push * same * m[1],
@@ -614,8 +675,21 @@ impl Particles {
                 tree[to as usize] += tree[i as usize];
             }
         }
+        let n = self.side;
+        let reach = (1.5 * self.sigma()).ceil() as usize;
+        let core = self.settings.core;
         par::cells(tree.len(), |i| {
-            let river = self.area[i];
+            let mut river = self.area[i];
+            if core > 0.0 && river > 0.5 * most {
+                let (x, y) = (i % n, i / n);
+                let mut top = river;
+                for b in y.saturating_sub(reach)..(y + reach + 1).min(n) {
+                    for a in x.saturating_sub(reach)..(x + reach + 1).min(n) {
+                        top = top.max(self.area[b * n + a]);
+                    }
+                }
+                river *= (river / top).powf(core);
+            }
             let part = (river / most - 0.5).clamp(0.0, 1.0);
             tree[i].min(most) * (1.0 - part) + river * part
         })
@@ -648,7 +722,10 @@ impl Particles {
             }
             let to = to as usize;
             let part = set.cut * set.time * root(i) * self.weight[i] / far(i, to);
-            let goal = level[to].max(self.fill[to].min(level[i]));
+            let drained = flow[i].max(GRADED_KM2) / GRADED_KM2;
+            let least_slope = set.grade.min(set.ease * self.around[i]) / drained.sqrt();
+            let rest = least_slope * far(i, to);
+            let goal = (level[to] + rest).max(self.fill[to].min(level[i]));
             if goal < level[i] {
                 level[i] = (level[i] + part * goal) / (1.0 + part);
             }
