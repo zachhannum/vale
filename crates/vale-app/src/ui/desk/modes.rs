@@ -155,7 +155,11 @@ fn contents(ui: &mut egui::Ui, state: &mut AppState) {
     ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
     let mut chosen = None;
     let mut why = None;
-    let recent: Vec<Entry> = state.desk.modes.recent.iter().map(|&m| entry(m)).collect();
+    let recent = state.desk.modes.recent.iter();
+    let recent: Vec<Entry> = recent
+        .filter(|&&m| state.has_mode(m))
+        .map(|&m| entry(m))
+        .collect();
     if !recent.is_empty() {
         ui.horizontal(|ui| {
             for e in recent {
@@ -170,7 +174,11 @@ fn contents(ui: &mut egui::Ui, state: &mut AppState) {
     }
     search(ui, &mut state.desk.modes.query);
     ui.add_space(6.0);
-    let groups = visible(&state.desk.modes.query);
+    let mut groups = visible(&state.desk.modes.query);
+    for (_, modes) in &mut groups {
+        modes.retain(|e| state.has_mode(e.2));
+    }
+    groups.retain(|(_, modes)| !modes.is_empty());
     if groups.is_empty() {
         ui.label(egui::RichText::new("No modes").color(theme::mute()));
     }

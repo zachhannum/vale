@@ -897,6 +897,7 @@ impl Globe {
         self.basiner.cancel();
         self.islander.cancel();
         self.mountaineer.cancel();
+        self.folder.cancel();
         self.channels = None;
         self.channels_sent = false;
         self.chosen = None;
@@ -927,6 +928,7 @@ impl Globe {
         self.basiner.cancel();
         self.islander.cancel();
         self.mountaineer.cancel();
+        self.folder.cancel();
         self.channels = None;
         self.channels_sent = false;
         self.window = None;

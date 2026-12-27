@@ -230,6 +230,7 @@ fn manual_times_of_each_mode_at_its_largest_radius() {
         Warp,
         OceanRidge,
         Range,
+        Folds,
         Mountains,
         Island,
         Compress,

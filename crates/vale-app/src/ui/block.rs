@@ -156,6 +156,12 @@ impl Blocks {
 }
 
 impl AppState {
+    /// True if the brush has the mode. Only the experiment "Rock stack" has the
+    /// Folds mode.
+    pub fn has_mode(&self, mode: Mode) -> bool {
+        mode != Mode::Folds || self.settings.feature(crate::settings::Feature::RockStack)
+    }
+
     /// What the tools can edit now.
     pub fn blocks(&self) -> Blocks {
         let project = &self.doc.project;

@@ -6070,6 +6070,10 @@ fn draw_wait(
 /// Draws the whole UI.
 #[tracing::instrument(name = "app.draw", skip_all)]
 pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
+    // The settings of the last run can name a mode of an experiment that is off.
+    if !state.has_mode(state.globe.brush.mode) {
+        state.globe.brush.mode = Mode::Range;
+    }
     draw_layout(ui, state);
     crate::keyboard::keep_field(ui.ctx());
 }

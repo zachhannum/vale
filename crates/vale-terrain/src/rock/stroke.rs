@@ -36,6 +36,7 @@ impl Mode {
             | Mode::Warp
             | Mode::OceanRidge
             | Mode::Range
+            | Mode::Folds
             | Mode::Mountains
             | Mode::Island
             | Mode::Compress

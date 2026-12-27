@@ -382,7 +382,7 @@ impl Globe {
             };
             return Some(Finish::Drawing(share));
         }
-        if self.eroder.pending() || self.islander.pending() {
+        if self.eroder.pending() || self.islander.pending() || self.folder.pending() {
             return Some(Finish::Eroding);
         }
         Some(Finish::Finishing)
@@ -437,7 +437,8 @@ impl Globe {
     }
 
     /// True while the work of the stroke after the pen goes up can stop with
-    /// no change: an island chain that the worker lays or erodes.
+    /// no change: an island chain that the worker lays or erodes, or a
+    /// belt of folds.
     pub fn can_cancel_finish(&self) -> bool {
         let active = self.stroke.as_ref().filter(|a| a.ended && a.held.is_none());
         let island = active.and_then(|a| a.mountains.as_ref());
@@ -446,6 +447,9 @@ impl Globe {
             || active
                 .and_then(|a| a.island.as_ref())
                 .is_some_and(|i| !i.done)
+            || active
+                .and_then(|a| a.folds.as_ref())
+                .is_some_and(|f| !f.done)
     }
 
     /// Stops the work of the stroke after the pen goes up, if
@@ -487,10 +491,11 @@ impl Globe {
         if let Some(active) = &mut self.stroke {
             self.islander.cancel();
             self.mountaineer.cancel();
+            self.folder.cancel();
             restore(&self.map, &self.link, tag, &mut active.touched);
         }
-        // The heightmap gets the texels of an island chain only after its
-        // work, so it holds the ground from before the stroke.
+        // The heightmap gets the texels of the stroke only after its work, so
+        // it holds the ground from before the stroke.
         self.map.cancel_stroke();
         self.stroke = None;
     }

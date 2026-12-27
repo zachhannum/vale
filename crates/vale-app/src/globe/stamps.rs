@@ -127,6 +127,10 @@ impl Globe {
         if active.island.as_ref().is_some_and(|i| !i.done) {
             return;
         }
+        // The readback of a folds stroke follows its texels.
+        if active.folds.as_ref().is_some_and(|f| !f.done) {
+            return;
+        }
         // A held stroke waits for `apply_held`.
         if active.held.is_some() {
             return;
