@@ -9,8 +9,8 @@ use std::f64::consts::FRAC_PI_2;
 use vale_terrain::{
     ChannelShape, CoarseHeights, ErodeBrush, ErodeGrid, ErodeStep, Erosion, FineErosion, FlowMap,
     Heightmap, HotspotLine, HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow, Rain,
-    RangeLine, RangeSpec, RockGround, Stamp, TrenchLine, WINDOW_CELLS, Window, WindowHeights,
-    erode_hotspot, erode_islands, erode_margin, erode_range, erode_trench,
+    RangeLine, RangeSpec, RateAt, RockGround, Stamp, TrenchLine, WINDOW_CELLS, Window,
+    WindowHeights, erode_hotspot, erode_islands, erode_margin, erode_range, erode_trench,
 };
 
 use super::math::V3;
@@ -325,6 +325,8 @@ struct StepSettings {
     deposition: f64,
     /// The rock layers of a request with no lift. `None`: they are off.
     rock: Option<Arc<RockGround>>,
+    /// The factor of the rock stacks for a request with no lift.
+    rock_rate: Option<Arc<RateAt>>,
 }
 
 /// What a request does to the cells before its steps.
@@ -388,6 +390,8 @@ pub struct Eroder {
     deposition: f64,
     /// The rock layers of each later request with no lift.
     rock: Option<Arc<RockGround>>,
+    /// The factor of the rock stacks for each later request with no lift.
+    rock_rate: Option<Arc<RateAt>>,
 }
 
 /// The number of steps that lower the cells after an uplift.
@@ -440,6 +444,7 @@ fn step(
     };
     erosion.set_deposition(deposition);
     erosion.set_rock(settings.rock.filter(|_| matches!(lift, Lift::None)));
+    erosion.set_rate_at(settings.rock_rate.filter(|_| matches!(lift, Lift::None)));
     match lift {
         Lift::Raise(stamp) if stamp.strength > 0.0 => {
             erosion.uplift(brushes, &stamp);
@@ -509,6 +514,7 @@ impl Work {
             erosion.set_branching(settings.branching.0, settings.branching.1);
             erosion.set_deposition(settings.deposition);
             erosion.set_rock(settings.rock.clone());
+            erosion.set_rate_at(settings.rock_rate.clone());
             let step = erosion.fine(part);
             fine.map.erode(&step);
             if !send(step) {
@@ -577,6 +583,7 @@ impl Eroder {
             branching: (0, 0.0),
             deposition: 0.0,
             rock: None,
+            rock_rate: None,
         }
     }
 
@@ -605,6 +612,11 @@ impl Eroder {
     /// at the start of the stroke. The other requests do not read them.
     pub fn set_rock(&mut self, rock: Option<Arc<RockGround>>) {
         self.rock = rock;
+    }
+
+    /// Sets the factor of the rock stacks for each later request with no lift.
+    pub fn set_rock_rate(&mut self, rate: Option<Arc<RateAt>>) {
+        self.rock_rate = rate;
     }
 
     /// Sets the channels of each later request.
@@ -720,6 +732,7 @@ impl Eroder {
             branching: self.branching,
             deposition: self.deposition,
             rock: self.rock.clone(),
+            rock_rate: self.rock_rate.clone(),
         }
     }
 

@@ -98,6 +98,7 @@ impl Globe {
             let ground = self.erode_ground(next);
             self.eroder.begin_fine(ground, self.map.snapshot());
             self.eroder.set_rock(RockGround::new(&self.map));
+            self.eroder.set_rock_rate(self.map.rock_stack_rate());
         } else if let Some(window) = window
             && near_side(&window, last.center, last.radius)
         {

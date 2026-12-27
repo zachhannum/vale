@@ -80,14 +80,17 @@ impl GraphicsBackend {
 pub enum Feature {
     /// The rock layers under the ground.
     RockLayers,
+    /// The prototype with a stack of rock layers in each cell.
+    RockStack,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 1] = [Feature::RockLayers];
+    pub const ALL: [Feature; 2] = [Feature::RockLayers, Feature::RockStack];
 
     pub fn name(self) -> &'static str {
         match self {
             Feature::RockLayers => "Rock layers",
+            Feature::RockStack => "Rock stack",
         }
     }
 
@@ -95,6 +98,7 @@ impl Feature {
     fn key(self) -> &'static str {
         match self {
             Feature::RockLayers => "feature-rock-layers",
+            Feature::RockStack => "feature-rock-stack",
         }
     }
 }

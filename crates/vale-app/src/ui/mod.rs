@@ -728,6 +728,8 @@ fn open_project(
 pub struct AppState {
     pub screen: Screen,
     pub browser: browser::BrowserState,
+    /// True: the prototype of the rock stacks shows the rock colors.
+    pub rock_colors: bool,
     pub workspace: Workspace,
     pub layout: Layout,
     pub pad: pad::PadState,
@@ -1047,6 +1049,7 @@ impl AppState {
         let mut state = AppState {
             screen: Screen::default(),
             browser: browser::BrowserState::default(),
+            rock_colors: false,
             workspace: Workspace::default(),
             layout: Layout::default(),
             pad: pad::PadState::default(),

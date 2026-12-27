@@ -47,6 +47,7 @@ mod rasters;
 pub mod region;
 pub mod reshape;
 pub mod rivers;
+mod rock_view;
 pub mod select;
 mod shaders;
 pub mod shapes;
@@ -1643,6 +1644,9 @@ pub struct Globe {
     full_loaded: bool,
     /// The largest face size of a reduced copy.
     display_cap: u32,
+    /// The height layer whose rock colors show, and their picture.
+    rock_shown: Option<RasterId>,
+    rock_view: Option<rock_view::RockView>,
     /// The memory of the GPU for the reduced copies, in bytes.
     pub display_budget: u64,
     /// The count of the sets of reduced copies before this one.
@@ -1860,6 +1864,8 @@ impl Globe {
             height: true,
             layers: Vec::new(),
             images: Vec::new(),
+            rock_shown: None,
+            rock_view: None,
             stack: None,
             raster_masks: Vec::new(),
             marker_masks: Vec::new(),

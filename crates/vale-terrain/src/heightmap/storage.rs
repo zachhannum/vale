@@ -328,7 +328,7 @@ impl Heightmap {
     }
 
     /// The texels of one tile, clipped to the face.
-    pub(super) fn tile_rect(&self, index: usize) -> (usize, TexelRect) {
+    pub fn tile_rect(&self, index: usize) -> (usize, TexelRect) {
         let (tx, ty) = (index % self.per_side, index / self.per_side % self.per_side);
         let rect = TexelRect {
             x0: tx * self.tile,

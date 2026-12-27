@@ -55,6 +55,7 @@ mod globe {
     mod render;
     mod rivers;
     mod rock;
+    mod rock_stack;
     mod sea_floor;
     mod stop_lines;
 }

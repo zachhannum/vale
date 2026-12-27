@@ -146,6 +146,7 @@ fn run() -> anyhow::Result<u8> {
         }
         let mut state = new_state(doc, WINDOW_FACE_SIZE)?;
         state.text_size = args.text_size;
+        state.settings.forced.clone_from(&args.feature);
         apply_import(&args, &mut state, false)?;
         apply_tool(&args, &mut state)?;
         // The start screen opens only if the last run ended there.

@@ -186,6 +186,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     sheets::draw(&ctx, state, &rects);
     docking::draw(&ctx, state, &rects);
     if let Some(rect) = canvas {
+        globe::rock_toggle(&ctx, state, rects.free.center_top() + egui::vec2(0.0, 12.0));
         globe::paint_canvas(ui, state, rect, theme::canvas());
     }
     let top = rects.title_bar.bottom() + geometry::MARGIN;

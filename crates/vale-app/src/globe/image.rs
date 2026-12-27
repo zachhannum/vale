@@ -217,12 +217,16 @@ impl Globe {
     /// The copy of each image on the GPU.
     pub(super) fn image_keys(&self) -> Vec<ImageKey> {
         let copies = self.images.iter().filter_map(|layer| layer.copy.as_ref());
-        copies.map(|copy| copy.key).collect()
+        let keys = copies.map(|copy| copy.key);
+        keys.chain(self.rock_key()).collect()
     }
 
     /// The copy that the globe draws an image from. `None`: the copy does
     /// not have each tile.
     pub(super) fn image_source(&self, id: ImageId) -> Option<ImageKey> {
+        if Self::is_rock_image(id) {
+            return self.rock_key();
+        }
         let layer = self.images.iter().find(|layer| layer.id == id)?;
         let copy = layer.copy.as_ref().filter(|copy| copy.loaded())?;
         Some(copy.key)
@@ -237,6 +241,7 @@ impl Globe {
 
     /// Takes the copy from each image, so each one gets a new copy.
     pub(super) fn reset_images(&mut self) {
+        self.reset_rock_view();
         for layer in &mut self.images {
             layer.copy = None;
         }

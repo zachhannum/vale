@@ -944,6 +944,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     map_card::show(&ctx, state, &mut controls, &rects);
     dock_ui::handle(&ctx, state, &mut controls, &rects);
     if let Some(rect) = canvas.inner {
+        globe::rock_toggle(&ctx, state, rect.center_top() + vec2(0.0, 92.0));
         globe::paint_canvas(ui, state, rect, theme::canvas());
     }
 

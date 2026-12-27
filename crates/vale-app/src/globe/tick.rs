@@ -44,6 +44,7 @@ impl Globe {
         // An undo or a redo goes to the GPU before the stamps of the next
         // stroke.
         self.queue_changes();
+        let painting = self.paint_rock();
         self.run_test(now, in_flight);
         self.read_inputs();
         self.erode(now);
@@ -67,7 +68,13 @@ impl Globe {
         // A held stroke with no work in progress needs no frames.
         let busy = (self.busy() && !self.held_idle()) || self.loading() || self.details_loading();
         let compiling = compile::compiling();
-        zooming || in_flight || busy || compiling || self.rivers.pending() || self.export.is_some()
+        zooming
+            || in_flight
+            || busy
+            || painting
+            || compiling
+            || self.rivers.pending()
+            || self.export.is_some()
     }
 
     /// After a failure, the GPU heightmap and its readbacks are not valid,
@@ -320,7 +327,8 @@ impl Globe {
                         "stroke.begin"
                     );
                     // The mode can change before a held stroke ends.
-                    self.map.begin_stroke_with(self.brush.mode.rock_rule());
+                    let seed = self.rock_seed();
+                    self.map.begin_stroke_as(self.brush.mode, seed);
                     if matches!(
                         self.brush.mode,
                         Mode::Paint

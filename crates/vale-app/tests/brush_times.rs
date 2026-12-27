@@ -11,7 +11,7 @@ use vale_app::globe::math::{V3, lonlat_to_dir};
 use vale_app::globe::view::GlobeView;
 use vale_app::headless;
 use vale_app::ui::AppState;
-use vale_terrain::{Elevation, Mode};
+use vale_terrain::{Elevation, Heightmap, Mode};
 
 /// The face size of the layer.
 const FACE: usize = 8192;
@@ -373,4 +373,137 @@ fn manual_times_of_abyssal_strokes() {
             run_until(&mut h, |s| !s.globe.busy() && !s.globe.rivers_pending());
         }
     }
+}
+
+/// Paints ranges that cross with the rock stacks on, erodes them, and saves a
+/// sheet of the relief and the rock colors before and after Erode. Prints the
+/// times. `VALE_ROCK_SHEET` is the path of the sheet.
+#[test]
+#[ignore = "manual"]
+fn manual_rock_stack_sheet() {
+    use vale_app::settings::Feature;
+    const PANEL: (u32, u32) = (790, 560);
+    let mut h = harness();
+    // The land of the sheet comes from strokes too, as in a new world.
+    let globe = &mut h.state_mut().globe;
+    let map = Heightmap::new(FACE, Elevation::default().level(-300.0));
+    globe.set_map(map);
+    let id = h.state().selected_raster().unwrap();
+    h.state_mut().set_raster_hillshade(id, true);
+    h.state_mut().set_raster_rivers(id, false);
+    let settings = &mut h.state_mut().settings;
+    settings.set_feature(Feature::RockStack, true).unwrap();
+    let (lon, lat) = (-12.0, 4.0);
+    let globe = &mut h.state_mut().globe;
+    globe.view = GlobeView::centered(lon, lat);
+    let km_wide = 850.0;
+    let km_each = globe.world_km / globe.radius();
+    globe.view.zoom *= km_each * f64::from(PANEL.0) / km_wide;
+    let world_km = globe.world_km;
+    let ready = |s: &AppState| !s.globe.busy() && !s.globe.rivers_pending() && !s.globe.loading();
+    run_until(&mut h, ready);
+    let place = |x: f64, y: f64| {
+        let deg = |km: f64| (km / world_km).to_degrees();
+        lonlat_to_dir(lon + deg(x), lat + deg(y))
+    };
+    let mut panels = Vec::new();
+    let mut shoot = |h: &mut Harness<'static, AppState>| {
+        for colors in [false, true] {
+            h.state_mut().rock_colors = colors;
+            h.run_steps(3);
+            let phase = run_until(h, ready);
+            eprintln!("colors {colors}: {}", phase.text());
+            h.run_steps(40);
+            let image = h.render().unwrap();
+            let c = h.state().globe.rect.center();
+            let (x, y) = (c.x as u32 - PANEL.0 / 2, c.y as u32 - PANEL.1 / 2 + 45);
+            let view = image::imageops::crop_imm(&image, x, y, PANEL.0, PANEL.1);
+            panels.push(view.to_image());
+        }
+    };
+    let strokes = [
+        (Mode::Raise, 260.0, [-300.0, 10.0, 300.0, -10.0]),
+        (Mode::Range, 60.0, [-330.0, -90.0, 250.0, 60.0]),
+        (Mode::Uplift, 45.0, [-120.0, 190.0, 90.0, -180.0]),
+        (Mode::Mountains, 60.0, [-60.0, 100.0, 330.0, 130.0]),
+        (Mode::Uplift, 35.0, [-300.0, 20.0, 40.0, 130.0]),
+        (Mode::Range, 50.0, [20.0, -150.0, 330.0, -40.0]),
+        (Mode::Uplift, 50.0, [-200.0, -60.0, 220.0, 100.0]),
+    ];
+    for (mode, km, [x0, y0, x1, y1]) in strokes {
+        h.state_mut().globe.brush.mode = mode;
+        // Raise makes low land, and the other modes keep their own strength.
+        if mode == Mode::Raise {
+            h.state_mut().globe.brush.strength_m = 900.0;
+        }
+        h.run_steps(2);
+        let edits = h.state().globe.edits();
+        let bend = 25.0;
+        let line = |t: f64| {
+            let wave = bend * (t * 9.0).sin();
+            place(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t + wave)
+        };
+        paint(&mut h, km / world_km, 1.5, line);
+        run_until(&mut h, |s| {
+            !s.globe.busy() || (s.globe.holding().is_some() && s.globe.held_idle())
+        });
+        h.state_mut().globe.apply_held();
+        let end = run_until(&mut h, |s| !s.globe.busy());
+        eprintln!(
+            "{mode:?} changed {}: {}",
+            h.state().globe.edits() != edits,
+            end.text()
+        );
+    }
+    let map = &h.state().globe.map;
+    eprintln!("{:?}", map.rock_stack_stats());
+    for y in [-250.0, -100.0, 0.0, 100.0, 250.0] {
+        let d = place(-100.0, y);
+        let meters = map.elevation().meters(map.sample(d));
+        eprintln!("{y}: {meters:.0} m, rock {:?}", map.rock_stack_type_at(d));
+    }
+    shoot(&mut h);
+    let erode = |h: &mut Harness<'static, AppState>| {
+        let brush = &mut h.state_mut().globe.brush;
+        brush.mode = Mode::Erode;
+        h.run_steps(2);
+        for pass in 0..3 {
+            let radius = 130.0 / world_km;
+            let draw = paint(h, radius, 5.0, |t| {
+                let row = (t * 4.0).min(3.999);
+                let side = if row as i32 % 2 == 0 {
+                    row.fract()
+                } else {
+                    1.0 - row.fract()
+                };
+                place(-340.0 + 680.0 * side, 170.0 - 115.0 * row.floor())
+            });
+            let end = run_until(h, |s| !s.globe.busy());
+            let stack = h.state().globe.map.has_rock_stack();
+            eprintln!(
+                "Erode {pass} stack {stack}: {} then {}",
+                draw.text(),
+                end.text()
+            );
+        }
+    };
+    erode(&mut h);
+    shoot(&mut h);
+    eprintln!("{:?}", h.state().globe.map.rock_stack_stats());
+    for _ in 0..3 {
+        assert!(h.state_mut().globe.undo());
+        run_until(&mut h, |s| !s.globe.busy());
+    }
+    let settings = &mut h.state_mut().settings;
+    settings.set_feature(Feature::RockStack, false).unwrap();
+    h.run_steps(3);
+    erode(&mut h);
+    let mut sheet = image::RgbaImage::new(PANEL.0 * 2 + 10, PANEL.1 * 2 + 10);
+    for (i, panel) in panels.iter().enumerate() {
+        let (x, y) = (i as u32 % 2, i as u32 / 2);
+        let at = (x * (PANEL.0 + 10), y * (PANEL.1 + 10));
+        image::imageops::replace(&mut sheet, panel, at.0.into(), at.1.into());
+    }
+    let path = std::env::var("VALE_ROCK_SHEET").unwrap_or("../../target/rock-stack.png".into());
+    sheet.save(path).unwrap();
 }

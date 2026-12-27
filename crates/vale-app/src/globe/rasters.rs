@@ -253,7 +253,9 @@ impl Globe {
         let waits = self.pending.flatten();
         for layer in &mut self.layers {
             let saved = layer.full.as_ref().is_some_and(|map| !map.has_changes());
-            if saved && layer.reduced.is_some() && Some(layer.id) != waits {
+            // The project file does not have the rock stacks.
+            let stacks = layer.full.as_ref().is_some_and(Heightmap::has_rock_stack);
+            if saved && !stacks && layer.reduced.is_some() && Some(layer.id) != waits {
                 layer.full = None;
             }
         }
@@ -569,7 +571,7 @@ impl Globe {
             .stack
             .as_ref()
             .is_some_and(|old| rasters(old) == rasters(&stack));
-        self.stack = Some(stack);
+        self.stack = Some(self.with_rock(stack));
         if solo && self.raster.is_none() {
             // The GPU holds no heightmap that no layer has.
             self.begin_full();
@@ -890,6 +892,8 @@ impl Globe {
         self.rivers = Rivers::new(&self.map, self.rivers.sync());
         self.eroder.cancel();
         self.eroder.set_rock(None);
+        self.eroder.set_rock_rate(None);
+        self.reset_rock_view();
         self.basiner.cancel();
         self.islander.cancel();
         self.mountaineer.cancel();

@@ -1961,6 +1961,7 @@ pub(super) fn canvas(ui: &mut egui::Ui, state: &mut AppState, background: egui::
     if let Some(rect) = canvas_input(ui, state, background) {
         paint_canvas(ui, state, rect, background);
         held_buttons(ui, state, rect);
+        rock_toggle(ui.ctx(), state, rect.center_top() + egui::vec2(0.0, 72.0));
         map_card(ui, state, rect);
     }
 }
@@ -2003,6 +2004,26 @@ fn map_card(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
         (false, _, true) => state.close_map_on_globe(),
         _ => {}
     }
+}
+
+/// The switch of the rock colors, while the prototype of the rock stacks is on.
+///
+/// `top` is the middle of its top edge.
+pub(super) fn rock_toggle(ctx: &egui::Context, state: &mut AppState, top: egui::Pos2) {
+    if !state.settings.feature(crate::settings::Feature::RockStack) {
+        return;
+    }
+    egui::Area::new(egui::Id::new("rock-colors"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(top)
+        .pivot(egui::Align2::CENTER_TOP)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.spacing_mut().interact_size.y = 32.0;
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                ui.checkbox(&mut state.rock_colors, "Rock colors");
+            });
+        });
 }
 
 /// The state and the Discard and Apply buttons of a held ocean ridge or
@@ -2150,6 +2171,8 @@ pub(super) fn canvas_input(
     globe.world_km = state.doc.project.world.radius_km;
     globe.brush.world_km = globe.world_km;
     globe.world_seed = state.doc.project.world.seed;
+    let stack = state.settings.feature(crate::settings::Feature::RockStack);
+    globe.set_rock(stack, state.rock_colors);
     let world = &state.doc.project.world;
     globe.world_rain = vale_terrain::Rain {
         wind: world.wind_deg,
