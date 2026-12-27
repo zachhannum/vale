@@ -1113,7 +1113,12 @@ pub struct Erosion {
     /// The rock of each cell that a step reached. It is empty with no
     /// layers.
     rock_cells: Vec<Option<RockPlace>>,
+    /// A factor of the rate from the direction and the height in meters.
+    rate_at: Option<Arc<RateAt>>,
 }
+
+/// A factor of the erosion rate at a direction and a height in meters.
+pub type RateAt = dyn Fn(V3, f64) -> f64 + Send + Sync;
 
 /// The effect of the brushes of one step.
 struct Weights {
@@ -1231,6 +1236,7 @@ impl Erosion {
         erosion.route_seed = self.route_seed;
         erosion.branching = self.branching;
         erosion.set_rock(self.rock.clone());
+        erosion.rate_at = self.rate_at.clone();
         erosion
     }
 
@@ -1274,6 +1280,7 @@ impl Erosion {
             elevation,
             rock: None,
             rock_cells: Vec::new(),
+            rate_at: None,
         }
     }
 
@@ -1346,6 +1353,11 @@ impl Erosion {
             self.rock = rock;
             self.rock_cells.clear();
         }
+    }
+
+    /// Sets a factor of the erosion rate for each later step.
+    pub fn set_rate_at(&mut self, rate: Option<Arc<RateAt>>) {
+        self.rate_at = rate;
     }
 
     /// Reads the rock of each cell with a weight.
@@ -2087,6 +2099,10 @@ impl Erosion {
             if let (Some(rock), Some(Some(place))) = (&self.rock, self.rock_cells.get(i)) {
                 let meters = self.elevation.min + height * self.elevation.meters_per_level();
                 power *= rock.factor(place, meters);
+            }
+            if let Some(rate_at) = &self.rate_at {
+                let meters = self.elevation.min + height * self.elevation.meters_per_level();
+                power *= rate_at(self.cell_dir(i), meters);
             }
             if count > 1 {
                 let total: f64 = lower.iter().map(|&(_, weight, _)| weight).sum();
