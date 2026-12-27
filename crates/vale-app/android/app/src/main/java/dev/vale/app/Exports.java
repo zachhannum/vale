@@ -10,11 +10,19 @@ import androidx.core.content.FileProvider;
 import java.io.File;
 import java.util.ArrayList;
 
-/** Opens the share sheet with export files. */
+/** Gives export files to a folder of the device or to the share sheet. */
 final class Exports {
     private static final String AUTHORITY = "dev.vale.app.exports";
 
     private Exports() {}
+
+    /** The user picks the place. The files have the MIME type `type`. */
+    static void save(Activity activity, String[] paths, String type) {
+        Intent save = new Intent(activity, SaveActivity.class);
+        save.putExtra(SaveActivity.PATHS, paths);
+        save.putExtra(SaveActivity.TYPE, type);
+        activity.startActivity(save);
+    }
 
     /** The files have the MIME type `type`. */
     static void share(Activity activity, String[] paths, String type) {
@@ -38,12 +46,6 @@ final class Exports {
         }
         send.setClipData(clip);
         send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-
-        Intent save = new Intent(activity, SaveActivity.class);
-        save.putExtra(SaveActivity.PATHS, paths);
-        save.putExtra(SaveActivity.TYPE, type);
-        Intent chooser = Intent.createChooser(send, null);
-        chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[] {save});
-        activity.startActivity(chooser);
+        activity.startActivity(Intent.createChooser(send, null));
     }
 }

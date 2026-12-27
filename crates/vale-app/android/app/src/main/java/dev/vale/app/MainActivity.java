@@ -146,6 +146,11 @@ public class MainActivity extends GameActivity {
         }
     }
 
+    /** Asks for a place and saves export files there. The library calls it. */
+    void saveExports(String[] paths, String type) {
+        runOnUiThread(() -> Exports.save(this, paths, type));
+    }
+
     /** Opens the share sheet with export files. The library calls it. */
     void shareExports(String[] paths, String type) {
         runOnUiThread(() -> Exports.share(this, paths, type));

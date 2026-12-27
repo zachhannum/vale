@@ -87,11 +87,12 @@ mod android {
     }
 
     #[unsafe(no_mangle)]
-    extern "system" fn Java_dev_vale_app_SaveActivity_nativeSaved(
+    extern "system" fn Java_dev_vale_app_SaveActivity_nativeEnded(
         _env: *mut c_void,
         _class: *mut c_void,
+        saved: bool,
     ) {
-        vale_app::android::end_save();
+        vale_app::android::end_save(saved);
     }
 
     /// The text of a Java string. `None`: the string is null.

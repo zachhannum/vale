@@ -8,6 +8,7 @@ use eframe::egui::{self, Align2, Rect, Sense, pos2, vec2};
 use vale_store::{RasterId, World};
 use vale_terrain::{EquirectGrid, LonLatBounds};
 
+use super::export_form::SHARE;
 use super::pad::geometry::{ROW, Rects, TOUCH, WidthClass};
 use super::pad::height_range::range_text;
 use super::pad::theme;
@@ -908,6 +909,7 @@ enum Did {
     Nothing,
     Close,
     Export,
+    Share,
 }
 
 /// Keeps the form open, closes it, or asks for the file of the export. A
@@ -920,8 +922,9 @@ fn finish(state: &mut AppState, mut form: RasterExportForm, did: Did, busy: bool
                 state.actions.push(Action::CancelRasterExport);
             }
         }
-        Did::Export => {
+        Did::Export | Did::Share => {
             form.error = None;
+            state.to_share_sheet = did == Did::Share;
             state.layer_exports.insert(form.id, form.remembered());
             state.actions.push(Action::ExportRasterDialog(form.spec()));
             state.raster_export_form = Some(form);
@@ -990,11 +993,14 @@ pub fn sheet(
     widgets::form_card(ctx, CARD, screen, rect, radius, compact, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let ready = form.can_export() && !busy;
-        let bar = widgets::form_bar(ui, controls, TITLE, CANCEL, EXPORT, ready);
+        let share = state.share_button.then_some(SHARE);
+        let bar = widgets::form_bar(ui, controls, TITLE, CANCEL, EXPORT, share, ready);
         if bar.cancel {
             did = Did::Close;
         } else if bar.action {
             did = Did::Export;
+        } else if bar.share {
+            did = Did::Share;
         }
         let out = egui::ScrollArea::vertical()
             .id_salt(CARD)

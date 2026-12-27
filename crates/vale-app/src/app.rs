@@ -78,9 +78,10 @@ struct ValeApp {
     /// What the picked file is for.
     pick_for: PickFor,
     /// The ends of the hand-offs of export files to the Files app or to the
-    /// share sheet.
+    /// save dialog of Android.
     exports: ExportQueue,
-    /// The export files that the Files app or the share sheet shows.
+    /// The export files that the Files app or the save dialog of Android
+    /// shows.
     sharing: Option<Vec<std::path::PathBuf>>,
     #[cfg(any(target_os = "ios", target_os = "android"))]
     picker: Option<Picker>,
@@ -212,7 +213,7 @@ impl eframe::App for ValeApp {
             if let Some(paths) = self.sharing.take() {
                 state.end_share(event, &paths);
                 #[cfg(target_os = "android")]
-                {
+                if event == crate::files::ExportEvent::Saved {
                     let note = crate::files::FileNote::Saved(state.status.clone());
                     state.system.set_file_note(Some(note));
                 }
@@ -234,13 +235,17 @@ impl eframe::App for ValeApp {
                 }
             }
         }
-        // Android does not tell when the share sheet closes, so the next
-        // export does not wait for it.
+        // Android does not tell when the share sheet closes, so the app does
+        // not wait for it.
         #[cfg(target_os = "android")]
         if !state.share.is_empty() {
             let paths = std::mem::take(&mut state.share);
-            crate::android::share_exports(&paths);
-            self.sharing = Some(paths);
+            if state.to_share_sheet {
+                crate::android::share_exports(&paths);
+            } else {
+                crate::android::save_exports(&paths);
+                self.sharing = Some(paths);
+            }
         }
 
         for action in std::mem::take(&mut state.actions) {

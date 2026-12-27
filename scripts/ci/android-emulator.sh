@@ -195,9 +195,6 @@ adb shell input tap 332 858
 sleep 5
 shot 7-export
 adb shell input tap 1692 236
-sleep 10
-shot 8-share
-tap_view text "Save to device" 15 || fail "The share sheet does not have the target Save to device."
 
 # The name of the file is the text from the clipboard: Control and A, and
 # then Paste.
@@ -205,17 +202,38 @@ tap_view class "EditText" 15 || fail "Android did not ask for the place of the e
 adb shell input keycombination 113 29
 adb shell input keyevent KEYCODE_PASTE
 sleep 3
-shot 9-save
+shot 8-save
 tap_view resource-id "button1" 5 || tap_view text "Save" 5 || fail "The save dialog has no button."
-logged "share export: saved" || fail "The app did not save the export."
+logged "save export: saved" || fail "The app did not save the export."
 adb shell ls /sdcard/Download | tee "$out/downloads.txt"
 grep -q '^Vale 0' "$out/downloads.txt" || fail "The clipboard did not have the text of Vale."
 pdf="$(grep '^Vale 0' "$out/downloads.txt" | head -n 1)"
 adb exec-out "cat '/sdcard/Download/$pdf'" > "$out/export.pdf"
 [ "$(head -c 5 "$out/export.pdf")" = "%PDF-" ] || fail "The saved file is not a PDF."
 sleep 5
-shot 10-saved
+shot 9-saved
 check "Export"
+
+# The form again, and its share icon.
+adb shell input tap 72 108
+sleep 5
+adb shell input tap 332 858
+sleep 5
+adb shell input tap 1552 236
+shared=no
+for i in $(seq 20); do
+    if adb shell dumpsys activity activities | grep -q 'ResumedActivity.*Chooser'; then
+        shared=yes
+        break
+    fi
+    sleep 3
+done
+[ "$shared" = yes ] || fail "The share sheet did not open."
+sleep 5
+shot 10-share
+adb shell input keyevent KEYCODE_BACK
+sleep 5
+check "Share"
 
 adb shell am send-trim-memory "$package" RUNNING_CRITICAL
 logged "free the caches" || fail "The app did not free its caches."

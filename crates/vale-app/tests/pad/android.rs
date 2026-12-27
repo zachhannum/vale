@@ -380,3 +380,62 @@ fn a_banner_shows_the_copy_of_a_picked_file_and_its_error() {
     assert!(h.state().pad.banner.is_none());
     assert_eq!(h.state().file_note, None);
 }
+
+/// The iPad has only "Export…", which opens the Files app.
+#[test]
+fn an_export_form_has_a_button_that_saves_and_a_button_that_shares() {
+    use vale_app::ui::export_form::{self, CANCEL, EXPORT, ExportForm, SHARE};
+    let tablets = [(1280.0, 800.0), (800.0, 1280.0)].map(|size| (size, [24.0, 0.0, 20.0, 0.0]));
+    let small = ((360.0, 740.0), [24.0, 0.0, 24.0, 0.0]);
+    let devices = tablets.into_iter().chain(ANDROID_PHONES).chain([small]);
+    for (size, safe) in devices {
+        for layer in [false, true] {
+            let what = format!("{size:?}, layer: {layer}");
+            let mut h = safe_pad(size, safe);
+            let id = h.state_mut().add_height();
+            let open = |h: &mut Pad| {
+                let state = h.state_mut();
+                if layer {
+                    state.open_raster_export(id);
+                } else {
+                    state.export_form = Some(ExportForm::new(state));
+                }
+                h.run_steps(3);
+            };
+            open(&mut h);
+            assert_eq!(control(&h, SHARE), None, "{what}");
+            h.state_mut().share_button = true;
+            h.run_steps(3);
+
+            let export = control(&h, EXPORT).unwrap();
+            let share = control(&h, SHARE).unwrap();
+            assert!(share.width() >= 44.0 && share.height() >= 44.0, "{what}");
+            assert!(share.right() <= export.left(), "{what}");
+            let title = match layer {
+                true => raster_export_form::TITLE,
+                false => export_form::TITLE,
+            };
+            let texts = painted_texts(&h);
+            let at = texts
+                .iter()
+                .find(|(t, r)| t == title && (r.center().y - share.center().y).abs() < 4.0);
+            let at = at.unwrap_or_else(|| panic!("{what}: no title")).1;
+            assert!(at.right() <= share.left(), "{what}: {at:?} {share:?}");
+            assert!(at.left() >= control(&h, CANCEL).unwrap().right(), "{what}");
+            let kind = if layer { "layer" } else { "atlas" };
+            screenshot::save(&mut h, &format!("pad-android-export-{kind}-{}", size.0));
+
+            for (name, shares) in [(SHARE, true), (EXPORT, false)] {
+                h.state_mut().actions.clear();
+                tap(&mut h, name);
+                let action = match h.state().actions.as_slice() {
+                    [Action::ExportRasterDialog(_)] => Some(true),
+                    [Action::ExportDialog(_)] => Some(false),
+                    _ => None,
+                };
+                assert_eq!(action, Some(layer), "{what}: {name}");
+                assert_eq!(h.state().to_share_sheet, shares, "{what}: {name}");
+            }
+        }
+    }
+}

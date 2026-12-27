@@ -2246,16 +2246,20 @@ pub fn file_name_field(
 pub struct FormBar {
     pub cancel: bool,
     pub action: bool,
+    pub share: bool,
 }
 
 /// The bar at the top of a form: the cancel button at the left, the title
 /// in the middle, and the action button on the accent color at the right.
+/// `share` is the name of a button with the share icon beside the action
+/// button.
 pub fn form_bar(
     ui: &mut egui::Ui,
     controls: &mut Controls,
     title: &str,
     cancel: &str,
     action: &str,
+    share: Option<&str>,
     enabled: bool,
 ) -> FormBar {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
@@ -2273,8 +2277,19 @@ pub fn form_bar(
     );
     let right = pos2(rect.right() - BODY_PAD, y);
     let action = accent_button_in(ui, controls, right, action, enabled);
+    let share = share.map(|name| {
+        let at = pos2(action.rect.left() - TOUCH, y - TOUCH / 2.0);
+        let place = Rect::from_min_size(at, vec2(TOUCH, TOUCH));
+        icon_button_at(ui, controls, place, name, Icon::Share, false, enabled)
+    });
+    // On a narrow phone, the title moves away from the buttons.
+    let half = text_width(ui, title, theme::title()) / 2.0;
+    let end = share.as_ref().map_or(action.rect.left(), |s| s.rect.left());
+    let middle = (rect.center().x)
+        .min(end - PAD - half)
+        .max(left.right() + half);
     ui.painter().text(
-        rect.center(),
+        pos2(middle, y),
         Align2::CENTER_CENTER,
         title,
         theme::title(),
@@ -2285,6 +2300,7 @@ pub fn form_bar(
     FormBar {
         cancel: resp.clicked(),
         action: action.clicked(),
+        share: share.is_some_and(|s| s.clicked()),
     }
 }
 

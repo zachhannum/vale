@@ -13,6 +13,7 @@ use std::time::SystemTime;
 
 use eframe::egui;
 use jni::objects::{JObject, JObjectArray, JString};
+use jni::strings::JNIStr;
 use jni::{Env, JavaVM, jni_sig, jni_str};
 
 pub use winit::platform::android::activity::AndroidApp;
@@ -215,11 +216,16 @@ pub fn end_pick(error: Option<&str>) {
     }
 }
 
-/// The user saved the files of the share sheet to a folder.
-pub fn end_save() {
-    log_file::write("share export: saved");
+/// The end of `save_exports`. `saved` is false if the user picked no place or
+/// if the copy failed.
+pub fn end_save(saved: bool) {
+    let (text, event) = match saved {
+        true => ("saved", ExportEvent::Saved),
+        false => ("not saved", ExportEvent::Cancelled),
+    };
+    log_file::write(&format!("save export: {text}"));
     if let Some(host) = HOST.get() {
-        host.exports.push(ExportEvent::Saved);
+        host.exports.push(event);
     }
     redraw();
 }
@@ -231,19 +237,30 @@ pub fn low_memory() {
     }
 }
 
+/// Asks for a place on the device and copies the export files there.
+/// `end_save` gets the result.
+pub fn save_exports(paths: &[PathBuf]) {
+    hand_off("save export", jni_str!("saveExports"), paths);
+}
+
 /// Opens the share sheet with export files.
 pub fn share_exports(paths: &[PathBuf]) {
+    hand_off("share export", jni_str!("shareExports"), paths);
+}
+
+/// Gives export files and their MIME type to a method of the activity.
+fn hand_off(what: &'static str, method: &'static JNIStr, paths: &[PathBuf]) {
     let Some(first) = paths.first() else {
         return;
     };
     let mime = files::kind::export_mime_type(first);
     let names: Vec<&str> = paths.iter().filter_map(|path| path.to_str()).collect();
-    with_activity("share export", |env, activity| {
+    with_activity(what, |env, activity| {
         let names = strings(env, &names)?;
         let mime = env.new_string(mime)?;
         let signature = jni_sig!("([Ljava/lang/String;Ljava/lang/String;)V");
         let args = [(&names).into(), (&mime).into()];
-        env.call_method(activity, jni_str!("shareExports"), signature, &args)?;
+        env.call_method(activity, method, signature, &args)?;
         Ok(())
     });
 }
@@ -370,6 +387,7 @@ pub fn run(android: AndroidApp) {
     let result = ui::AppState::new(document::Document::sample()).and_then(|mut state| {
         state.file_buttons = false;
         state.share_exports = true;
+        state.share_button = true;
         state.projects = projects::default_locations();
         state.recover_projects();
         state.globe.set_face_size(globe::WINDOW_FACE_SIZE);

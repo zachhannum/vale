@@ -825,7 +825,13 @@ pub struct AppState {
     pub export_stats: crate::export_stats::ExportStats,
     /// True: a complete export goes to `share`.
     pub share_exports: bool,
-    /// The files of a complete export that the host gives to the Files app.
+    /// True: the export forms have the button "Share…", because the host can
+    /// open a share sheet with the export.
+    pub share_button: bool,
+    /// True: the user started the last export with "Share…".
+    pub to_share_sheet: bool,
+    /// The files of a complete export that the host gives to the Files app,
+    /// to the save dialog of Android, or to the share sheet.
     pub share: Vec<PathBuf>,
     /// The open form of a new world or of the world of the project.
     pub world_form: Option<world_form::WorldForm>,
@@ -1094,6 +1100,8 @@ impl AppState {
             raster_export_form: None,
             export_stats: Default::default(),
             share_exports: false,
+            share_button: false,
+            to_share_sheet: false,
             share: Vec::new(),
             world_form: None,
             settings: Default::default(),
@@ -5506,8 +5514,8 @@ impl AppState {
         self.status = format!("Canceled export of {}", file_name(job.path()));
     }
 
-    /// Ends the hand-off of the export files `paths` to the Files app. A
-    /// cancelled hand-off removes the files and the text of the export.
+    /// Ends the hand-off of the export files `paths` to the Files app or to
+    /// the save dialog of Android. A cancelled hand-off removes the files and the text of the export.
     pub fn end_share(&mut self, event: ExportEvent, paths: &[PathBuf]) {
         match event {
             ExportEvent::Saved => {

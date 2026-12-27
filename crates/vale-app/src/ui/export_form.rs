@@ -16,6 +16,8 @@ use crate::document::Document;
 /// The row of the world menu that opens the form, and the button of the
 /// form that starts the export.
 pub const EXPORT: &str = "Export…";
+/// The button with the share icon.
+pub const SHARE: &str = "Share…";
 pub const TITLE: &str = "Export";
 pub const CANCEL: &str = "Cancel";
 pub const CANCEL_EXPORT: &str = "Cancel export";
@@ -532,6 +534,7 @@ enum Did {
     Nothing,
     Close,
     Export,
+    Share,
 }
 
 /// The form in the iPad layout: a form sheet near the top of the screen,
@@ -619,11 +622,14 @@ pub fn sheet(
     widgets::form_card(ctx, CARD, screen, rect, radius, compact, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let ready = form.can_export() && !busy;
-        let bar = widgets::form_bar(ui, controls, TITLE, CANCEL, EXPORT, ready);
+        let share = state.share_button.then_some(SHARE);
+        let bar = widgets::form_bar(ui, controls, TITLE, CANCEL, EXPORT, share, ready);
         if bar.cancel {
             did = Did::Close;
         } else if bar.action {
             did = Did::Export;
+        } else if bar.share {
+            did = Did::Share;
         }
         let out = egui::ScrollArea::vertical()
             .id_salt(CARD)
@@ -666,8 +672,9 @@ fn finish(state: &mut AppState, mut form: ExportForm, did: Did, busy: bool) {
                 state.actions.push(Action::CancelExport);
             }
         }
-        Did::Export => {
+        Did::Export | Did::Share => {
             form.error = None;
+            state.to_share_sheet = did == Did::Share;
             state.export_options = form.options();
             state.actions.push(Action::ExportDialog(form.spec()));
             state.export_form = Some(form);

@@ -19,9 +19,8 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 
 /**
- * The target "Save to device…" of the share sheet. One file goes to the name
- * and the folder that the user picks. Several files go to a folder. The
- * activity has no content of its own.
+ * Saves export files. One file goes to the name and the folder that the user
+ * picks. Several files go to a folder. The activity has no content of its own.
  */
 public class SaveActivity extends ComponentActivity {
     static final String PATHS = "paths";
@@ -36,8 +35,8 @@ public class SaveActivity extends ComponentActivity {
     private ActivityResultLauncher<String> file;
     private ActivityResultLauncher<Uri> folder;
 
-    /** The files are at the place that the user picked. */
-    private static native void nativeSaved();
+    /** `saved`: the files are at the place that the user picked. */
+    private static native void nativeEnded(boolean saved);
 
     private interface Copy {
         void run() throws IOException;
@@ -69,6 +68,7 @@ public class SaveActivity extends ComponentActivity {
             }
         } catch (ActivityNotFoundException e) {
             fail(e);
+            nativeEnded(false);
             finish();
         }
     }
@@ -77,14 +77,16 @@ public class SaveActivity extends ComponentActivity {
     // stays until the copy ends.
     private void save(Uri uri, Copy copy) {
         if (uri == null) {
+            nativeEnded(false);
             finish();
             return;
         }
         new Thread(() -> {
             try {
                 copy.run();
-                nativeSaved();
+                nativeEnded(true);
             } catch (IOException | RuntimeException e) {
+                nativeEnded(false);
                 runOnUiThread(() -> fail(e));
             }
             runOnUiThread(this::finish);
