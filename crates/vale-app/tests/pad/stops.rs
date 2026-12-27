@@ -6,6 +6,7 @@ use crate::*;
 fn each_control_is_large_and_is_outside_the_system_bands() {
     for size in BOARDS {
         let mut h = painted_pad(size);
+        show_all_modes(&mut h);
         check_controls(&h, &format!("{size:?}"));
         for name in [
             "Layers",

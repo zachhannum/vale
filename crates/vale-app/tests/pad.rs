@@ -142,6 +142,14 @@ fn pad(size: (f32, f32)) -> Pad {
     h
 }
 
+/// Turns on the experiment that has the Folds mode, so each mode shows.
+fn show_all_modes(h: &mut Pad) {
+    let settings = &mut h.state_mut().settings;
+    let feature = vale_app::settings::Feature::RockStack;
+    settings.set_feature(feature, true).unwrap();
+    h.run_steps(2);
+}
+
 /// The layout of a world with a painted height layer.
 fn painted_pad(size: (f32, f32)) -> Pad {
     let mut h = pad(size);

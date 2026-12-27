@@ -884,6 +884,8 @@ fn manual_folds_sheet() {
     shoot(&mut h);
     h.state_mut().globe.brush.mode = Mode::Erode;
     h.run_steps(2);
+    // At the default strength the change is hard to see in the picture.
+    h.state_mut().globe.brush.strength_m = 7000.0;
     for _ in 0..3 {
         let draw = paint(&mut h, 130.0 / world_km, 5.0, |t| {
             let row = (t * 4.0).min(3.999);

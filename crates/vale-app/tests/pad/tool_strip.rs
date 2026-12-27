@@ -326,6 +326,7 @@ fn each_flyout_lists_the_modes_of_its_group_and_fits_on_each_screen() {
     let duo = DUO.map(|(_, (w, h), safe)| ((w as f32, h as f32), safe));
     for (size, safe) in measure_screens().into_iter().chain(duo) {
         let mut h = safe_pad(size, safe);
+        show_all_modes(&mut h);
         let screen = Rect::from_min_size(Pos2::ZERO, size.into());
         for group in ModeGroup::ALL {
             let what = format!("{size:?} {}", group.name());
@@ -382,6 +383,7 @@ fn each_flyout_lists_the_modes_of_its_group_and_fits_on_each_screen() {
 #[test]
 fn a_hold_or_a_second_tap_on_the_brush_cell_opens_the_flyout() {
     let mut h = pad(BOARDS[0]);
+    show_all_modes(&mut h);
     let tools = h.state().pad.rects.unwrap().tools;
     quick_tap(&mut h, "Pan");
     // A hold opens the flyout, and the end of the hold is not a tap.
@@ -466,6 +468,7 @@ fn the_terrain_flyout_opens_a_submenu_for_each_section() {
     assert_eq!(count, modes.len());
     for board in [(1133.0, 744.0), (1194.0, 834.0)] {
         let mut h = pad(board);
+        show_all_modes(&mut h);
         let screen = h.state().pad.rects.unwrap().screen;
         choose_mode(&mut h, panels::HOTSPOT);
         // The flyout lists the sections, and no mode.
@@ -539,6 +542,7 @@ fn a_hold_on_a_section_shows_its_name() {
 #[test]
 fn a_mode_of_the_flyout_sets_the_mode_and_the_face_of_the_cell() {
     let mut h = pad(BOARDS[0]);
+    show_all_modes(&mut h);
     for group in ModeGroup::ALL {
         for &(name, icon, mode) in group.modes() {
             // A row of the flyout also chooses the brush.

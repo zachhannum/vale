@@ -1490,10 +1490,7 @@ fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
         open_group(&mut h, ModeGroup::Terrain);
         show_section(&mut h, "Range");
         assert!(control(&h, "Folds").is_none());
-        let settings = &mut h.state_mut().settings;
-        let feature = vale_app::settings::Feature::RockStack;
-        settings.set_feature(feature, true).unwrap();
-        h.run_steps(2);
+        show_all_modes(&mut h);
         // Each of the 9 modes of the section fits on the screen.
         let screen = h.state().pad.rects.unwrap().screen;
         assert!(screen.contains_rect(menu_of(&h)), "{:?}", menu_of(&h));
