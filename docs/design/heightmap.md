@@ -59,6 +59,18 @@ The format has these limits:
 
 If the heights and the rock of a layer do not fit in the memory of the device, the brush does not paint the layer, and the file keeps its data. A smaller copy of a layer has no rock.
 
+### Rock overlay
+
+The rock overlay colors the ground by the rock at the surface: the top layer of each rock cell. It shows the layer that the brush paints, on the globe and in the flat view, above the raster layers and the image layers. A map frame, an export, and the picture of a project do not show it.
+
+The color of a type of rock comes from its hardness. Soft rock is light and warm, from yellow to orange. Hard rock is dark and cold, from cyan to blue and purple. Plain rock and the sea have no color, so the ground shows through.
+
+The switch "Rock overlay" is in the View popover, if the active layer has rock layers. It is off at the start of the app. While the brush changes only the rock, the overlay is on and the switch is dim. After that, the overlay goes back to the choice of the user.
+
+The overlay follows each change of the rock: the end of a stroke, an undo, and a redo. A held stroke changes the rock when the user applies it.
+
+The overlay draws from tiles, in the same atlas as the vector layers. Worker threads make the tiles from the compressed rock, and a change makes only the tiles over the changed rock again. A coarse tile has the mean color of its cells, and a tile finer than the cells has smooth edges between the layers. The atlas takes 96 MB on the GPU, and the page table of the overlay takes 2 MB. When the overlay is off, the app frees the page table, and it frees the atlas if no vector layer draws from tiles.
+
 ### New raster layer
 
 The form has the presets "Height", "Precipitation", "Temperature", "Pressure", and "Custom", and it opens on "Height". A preset fills the name, the unit, the value range, and the face size. Only a height layer changes what the app does. A height layer has the unit `m`: the preset "Height", or another preset with the unit `m`. A new layer that is not a height layer starts at the lowest value of its range. If the form rejects a value, an error is below the field. After you add the layer, the app selects it, and the brush is the tool.

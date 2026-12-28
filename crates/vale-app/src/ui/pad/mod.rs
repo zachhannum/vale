@@ -769,6 +769,8 @@ pub const RESET: &str = "Reset view";
 pub const PROJECTION: &str = "Projection";
 /// The switch of the View popover that shows the graticule.
 pub const GRATICULE: &str = "Graticule";
+/// The switch of the colors of the rock at the surface.
+pub const ROCK_OVERLAY: &str = "Rock overlay";
 /// The width of the space of a divider in a row of buttons.
 pub(super) const DIVIDER: f32 = 9.0;
 

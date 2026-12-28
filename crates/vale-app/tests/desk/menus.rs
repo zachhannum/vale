@@ -11,7 +11,7 @@ use vale_app::ui::desk::command::{Command, Item, Menu};
 use vale_app::ui::desk::menu::{ITEM, MENU_PAD};
 use vale_app::ui::desk::{Platform, Theme, frame, sheets, view_control};
 use vale_app::ui::pad::readout::SAVE_FAILED;
-use vale_app::ui::pad::{GRATICULE, PROJECTION, RECENTER, RESET};
+use vale_app::ui::pad::{GRATICULE, PROJECTION, RECENTER, RESET, ROCK_OVERLAY};
 use vale_app::ui::world_form::{self, FormMode};
 use vale_app::ui::{Action, Workspace};
 use vale_app::ui::{about, export_form};
@@ -233,6 +233,24 @@ fn the_banner_of_a_failed_save_shows() {
     let rects = h.state().desk.rects.unwrap();
     assert!(banner.top() > rects.title_bar.bottom());
     assert!(rects.free.contains_rect(banner), "{banner:?}");
+}
+
+#[test]
+fn the_view_popover_shows_and_hides_the_rock_overlay() {
+    let mut h = desk();
+    click(&mut h, view_control::VIEW);
+    assert!(h.query_by_label(ROCK_OVERLAY).is_none());
+    let state = h.state_mut();
+    let id = state.add_height();
+    assert_eq!(state.set_rock_detail(id, Some(2)), Ok(true));
+    h.run_steps(2);
+    let popover = h.state().desk.view.popover.unwrap();
+    assert!(popover.contains_rect(h.get_by_label(ROCK_OVERLAY).rect()));
+    assert!(!h.state().globe.rock_overlay());
+    click(&mut h, ROCK_OVERLAY);
+    assert!(h.state().globe.rock_overlay());
+    click(&mut h, ROCK_OVERLAY);
+    assert!(!h.state().globe.rock_overlay());
 }
 
 #[test]

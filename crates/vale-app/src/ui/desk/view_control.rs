@@ -154,9 +154,7 @@ pub fn popover(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
     if !flat {
         state.pad.projections = false;
     }
-    // The Graticule switch, and in the flat view three more rows with
-    // dividers.
-    let rows = if flat { 4.0 } else { 1.0 };
+    let rows = readout::view_option_rows(state, flat);
     let height = 2.0 * menu::MENU_PAD + rows * panel_row();
     let control = rects.view_control;
     let rect = Rect::from_min_size(
