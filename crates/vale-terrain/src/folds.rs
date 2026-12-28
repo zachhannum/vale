@@ -44,12 +44,15 @@ pub const FOLDS_HEIGHT_M: f64 = 900.0;
 /// The default height of the folds in the ground, in meters.
 pub const FOLDS_FOLD_M: f64 = 600.0;
 /// The default strength of the erosion.
-pub const FOLDS_EROSION: f64 = 0.3;
+pub const FOLDS_EROSION: f64 = 0.5;
 
 /// A place folds when the axis is this far past it.
 const LAG: f64 = 0.5 * R;
 /// The belt fades in and out over this length at the ends of the stroke.
 const TAPER: f64 = R;
+/// The ends are round. They fade in while the distance to the end of the axis
+/// gets larger than the distance to the axis by this length.
+const ROUND: f64 = 0.36 * R;
 /// The length of the belt that one step folds.
 const REQUEST: f64 = 0.25 * R;
 /// The ground of the stroke rises while the pen moves on by this length, so
@@ -66,7 +69,7 @@ const ZONE: f64 = R;
 const REACH: f64 = 1.2 * R;
 
 /// The strength of the erosion of a place by the whole stroke.
-const EROSION: f64 = 60.0;
+const EROSION: f64 = 36.0;
 const EROSION_RADIUS: f64 = 1.15 * R;
 const BRANCHING: f64 = 0.5;
 /// The brush radius in cells of the erosion, if the texels are small enough.
@@ -89,11 +92,14 @@ const CREASE: f64 = 12.0;
 /// The rock and the rise blend over this distance at a crease.
 const BLEND: f64 = 14.0;
 
+/// The belt gets a slope where it ends with a larger rise, in meters.
+const STEP_M: f32 = 15.0;
+
 /// The largest side of a rock cell of the erosion.
 const CELL: f64 = 2.0;
 
 /// The smallest distance between two rows of folds, in texels.
-const GAP_TEXELS: f64 = 6.0;
+const GAP_TEXELS: f64 = 8.0;
 /// The smallest radius, in texels.
 const LEAST_TEXELS: f64 = 6.0;
 
@@ -142,8 +148,8 @@ struct Block {
     risen: Vec<f32>,
     part: Vec<f32>,
     crack: Vec<f32>,
-    /// Whether the last fold set the texel.
-    fresh: Vec<bool>,
+    /// The base and the full rise with no blend at the creases.
+    raw: Vec<[f32; 2]>,
     /// The levels that the ground rose after the last erosion. It is empty
     /// with no rise.
     lifted: Vec<u16>,
@@ -167,7 +173,7 @@ impl Block {
             risen: zero(),
             part: zero(),
             crack: zero(),
-            fresh: vec![false; BLOCK * BLOCK],
+            raw: vec![[0.0; 2]; BLOCK * BLOCK],
             lifted: Vec::new(),
             last: 0.0,
             grows: false,
@@ -321,11 +327,18 @@ struct Dense {
     texels: Vec<DenseTexel>,
 }
 
+impl Dense {
+    /// The block of a texel that is on the face, and its number there.
+    fn texel(&self, x: usize, y: usize) -> (BlockKey, usize) {
+        let (x, y) = (self.x0 + x as i64, self.y0 + y as i64);
+        block_of(self.face, x as usize, y as usize)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct DenseTexel {
     /// The place along the axis. `None`: not folded.
     u: Option<f32>,
-    fresh: bool,
     base: f32,
     rise: f32,
 }
@@ -741,17 +754,14 @@ impl FoldsStroke {
             return None;
         }
         let past = request.end.map_or(f64::MAX, |end| end - u).min(u);
-        // Past an end, the nearest place can jump from the end to another
-        // part of a bent axis. The belt is 0 on both sides.
-        let fade = |far: f64, along: f64, clear: (f64, f64)| {
-            let near = smoothstep(0.0, TAPER, far);
-            near + (1.0 - near) * smoothstep(clear.0 * R, clear.1 * R, along)
-        };
-        let start = fade(axis.past_start(moved), u, (1.5, 2.5));
-        let end = request
-            .end
-            .map_or(1.0, |end| fade(axis.before_end(moved), end - u, (0.6, 1.0)));
-        let taper = smoothstep(0.0, TAPER, past) * start * end;
+        // Where the nearest place jumps from an end to another part of a bent
+        // axis, the end is as far away as that part. The belt is 0 there, so
+        // it has no step.
+        let ends = [Some(axis.first()), request.end.map(|_| axis.last())];
+        let taper = (ends.into_iter().flatten())
+            .map(|end| angle(end, moved) / self.unit - place.d.abs())
+            .map(|far| smoothstep(0.0, ROUND, far))
+            .fold(smoothstep(0.0, TAPER, past), |all, fade| all * fade);
         let wide = REACH * (0.45 + 0.55 * taper);
         let part = 1.0 - smoothstep(0.82, 1.0, place.d.abs() / wide);
         if taper <= 0.0 || part <= 0.0 {
@@ -790,10 +800,6 @@ impl FoldsStroke {
 
     /// Folds the texels with a place in the new part of the belt.
     fn fold(&mut self, request: &Request) {
-        for block in &mut self.blocks {
-            block.fresh.fill(false);
-        }
-        let n = self.ground.face_size();
         let points = near_points(&self.axis, request);
         let Some(&center) = points.get(points.len() / 2) else {
             return;
@@ -808,11 +814,7 @@ impl FoldsStroke {
             if texels.is_empty() {
                 continue;
             }
-            let index = *self.index.entry(key).or_insert_with(|| {
-                self.blocks.push(Block::new(key));
-                self.blocks.len() - 1
-            });
-            let block = &mut self.blocks[index];
+            let block = self.block_mut(key);
             for t in texels {
                 block.u[t.at] = t.u as f32;
                 block.base[t.at] = t.base as f32;
@@ -820,13 +822,16 @@ impl FoldsStroke {
                 block.rise[t.at] = t.rise as f32;
                 block.part[t.at] = t.part as f32;
                 block.crack[t.at] = t.crack as f32;
-                block.fresh[t.at] = true;
+                block.raw[t.at] = [t.base as f32, t.rise as f32];
                 block.last = block.last.max(t.u);
             }
             block.grows = true;
             block.stale = true;
         }
-        self.blend(n, request, &mean);
+        self.blend(request);
+        if request.end == Some(request.to) {
+            self.add_slope(request, &mean);
+        }
     }
 
     fn fold_block(
@@ -910,9 +915,8 @@ impl FoldsStroke {
                 {
                     *out = DenseTexel {
                         u: Some(block.u[at]),
-                        fresh: block.fresh[at],
-                        base: block.base[at],
-                        rise: block.rise[at],
+                        base: block.raw[at][0],
+                        rise: block.raw[at][1],
                     };
                 }
             }
@@ -926,27 +930,65 @@ impl FoldsStroke {
         }
     }
 
-    /// Blends the two arms of a bend where the new texels touch texels with
-    /// another place along the axis. Near the start of the stroke, it also
-    /// blends a step between the belt and the old ground.
-    fn blend(&mut self, n: usize, request: &Request, mean: &MeanGround) {
-        let reach = (BLEND * self.unit_texels).round().max(2.0) as usize;
+    /// Blends the two arms of a bend where texels touch texels with another
+    /// place along the axis. It does all the blends again that read the new
+    /// texels, so the steps leave no edge in a blend.
+    fn blend(&mut self, request: &Request) {
+        let reach = self.blend_texels();
         let crease = CREASE.max(3.0 / self.unit_texels) as f32;
-        let edge = (request.to < 2.0 * R)
-            .then(|| (request.to - f64::max(8.0, 2.0 / self.unit_texels)) as f32);
         let mut new = Vec::new();
         for (face, rect) in self.rects(request, BLEND).into_iter().enumerate() {
             let Some(rect) = rect else { continue };
             let dense = self.dense(face, rect, 2 * reach);
-            new.extend(blend_face(n, &dense, reach, crease, edge, mean));
+            new.extend(blend_face(&dense, reach, crease));
         }
         for ((key, at), base, rise) in new {
             let block = &mut self.blocks[self.index[&key]];
-            block.base[at] = base;
+            if (block.base[at], block.rise[at]) != (base, rise) {
+                (block.base[at], block.rise[at]) = (base, rise);
+                block.grows = true;
+                block.stale = true;
+            }
+        }
+    }
+
+    /// The distance of a blend in texels.
+    fn blend_texels(&self) -> usize {
+        (BLEND * self.unit_texels).round().max(2.0) as usize
+    }
+
+    /// Adds a slope outside the belt where the belt ends in a step. If the
+    /// axis bends near its end, the steps before the end can leave one.
+    fn add_slope(&mut self, request: &Request, mean: &MeanGround) {
+        let n = self.ground.face_size();
+        let reach = 2 * self.blend_texels();
+        let mut new = Vec::new();
+        for (face, rect) in self.rects(request, 2.0 * BLEND).into_iter().enumerate() {
+            let Some(rect) = rect else { continue };
+            new.extend(slope_face(&self.dense(face, rect, reach), reach));
+        }
+        for ((key, at), rise) in new {
+            let block = self.block_mut(key);
+            let (x, y) = (key.1 * BLOCK + at % BLOCK, key.2 * BLOCK + at / BLOCK);
+            let ground = mean.at(face_dir(key.0, flat_of(n, x), flat_of(n, y))) as f32;
+            if block.u[at].is_nan() {
+                // Plain rock stays plain here, and layers go up with the ground.
+                block.u[at] = request.to as f32;
+                (block.base[at], block.under[at]) = (ground, -ground);
+            }
             block.rise[at] = rise;
+            block.last = block.last.max(request.to);
             block.grows = true;
             block.stale = true;
         }
+    }
+
+    fn block_mut(&mut self, key: BlockKey) -> &mut Block {
+        let index = *self.index.entry(key).or_insert_with(|| {
+            self.blocks.push(Block::new(key));
+            self.blocks.len() - 1
+        });
+        &mut self.blocks[index]
     }
 
     /// Raises the ground and its rock to the rise at the head of the belt.
@@ -1147,6 +1189,11 @@ impl FoldsStroke {
     }
 }
 
+/// The flat coordinate of the center of a texel.
+fn flat_of(n: usize, texel: usize) -> f64 {
+    unwarp((texel as f64 + 0.5) / n as f64 * 2.0 - 1.0)
+}
+
 /// The points of the axis at the new part of the belt.
 fn near_points(axis: &Axis, request: &Request) -> Vec<V3> {
     let room = 0.1 * R;
@@ -1172,34 +1219,103 @@ fn nearest(points: &[V3], p: V3) -> f64 {
     points.iter().map(far).fold(f64::MAX, f64::min).sqrt()
 }
 
+/// The sums of the base, of the rise, and of the count of the folded texels
+/// above and to the left of each texel.
+struct Sums {
+    wide: usize,
+    sums: Vec<[f64; 3]>,
+}
+
+impl Sums {
+    fn new(dense: &Dense) -> Sums {
+        let width = dense.width;
+        let wide = width + 1;
+        let height = dense.texels.len() / width;
+        let mut sums = vec![[0.0f64; 3]; wide * (height + 1)];
+        for y in 0..height {
+            let mut row = [0.0; 3];
+            for x in 0..width {
+                let t = dense.texels[y * width + x];
+                let add = match t.u {
+                    Some(_) => [f64::from(t.base), f64::from(t.rise), 1.0],
+                    None => [0.0; 3],
+                };
+                for c in 0..3 {
+                    row[c] += add[c];
+                    sums[(y + 1) * wide + x + 1][c] = sums[y * wide + x + 1][c] + row[c];
+                }
+            }
+        }
+        Sums { wide, sums }
+    }
+
+    /// The sums over the square with `half` texels to each side of a texel.
+    fn square(&self, x: usize, y: usize, half: usize) -> [f64; 3] {
+        let at = |x: usize, y: usize| self.sums[y * self.wide + x];
+        let (a, b) = (at(x - half, y - half), at(x + half + 1, y - half));
+        let (c, d) = (at(x - half, y + half + 1), at(x + half + 1, y + half + 1));
+        [0, 1, 2].map(|k| d[k] - b[k] - c[k] + a[k])
+    }
+}
+
+/// The rise of each texel of one face that a slope beside a step of the belt
+/// raises. The slope goes down to 0 at `reach` texels from the step.
+fn slope_face(dense: &Dense, reach: usize) -> Vec<((BlockKey, usize), f32)> {
+    let width = dense.width;
+    let height = dense.texels.len() / width;
+    let texels = &dense.texels;
+    let is_step = |i: usize| {
+        texels[i].u.is_some()
+            && texels[i].rise > STEP_M
+            && ([i - 1, i + 1, i - width, i + width].iter()).any(|&j| texels[j].u.is_none())
+    };
+    let steps = par::tasks(height - 2, |row| {
+        let row = (row + 1) * width;
+        (row + 1..row + width - 1)
+            .filter(|&i| is_step(i))
+            .collect::<Vec<_>>()
+    });
+    let mut slope = BTreeMap::new();
+    for i in steps.concat() {
+        let (x, y) = (i % width, i / width);
+        let around = |x: usize, size: usize| {
+            x.saturating_sub(reach).max(reach)..(x + reach + 1).min(size - reach)
+        };
+        for b in around(y, height) {
+            for a in around(x, width) {
+                let far = (a.abs_diff(x) as f64).hypot(b.abs_diff(y) as f64);
+                let part = 1.0 - smoothstep(0.0, 1.0, far / reach as f64);
+                let rise = texels[i].rise * part as f32;
+                let j = b * width + a;
+                if rise > texels[j].rise {
+                    let most = slope.entry(j).or_insert(rise);
+                    *most = rise.max(*most);
+                }
+            }
+        }
+    }
+    (slope.into_iter())
+        .map(|(i, rise)| (dense.texel(i % width, i / width), rise))
+        .collect()
+}
+
 /// The new base and the new rise of the texels of one face near a crease. A
 /// texel gets the mean of a square that ends at the edge of the blend.
-fn blend_face(
-    n: usize,
-    dense: &Dense,
-    reach: usize,
-    crease: f32,
-    edge: Option<f32>,
-    mean: &MeanGround,
-) -> Vec<((BlockKey, usize), f32, f32)> {
+fn blend_face(dense: &Dense, reach: usize, crease: f32) -> Vec<((BlockKey, usize), f32, f32)> {
     let width = dense.width;
     let height = dense.texels.len() / width;
     let texels = &dense.texels;
     let is_crease = par::cells(texels.len(), |i| {
         let (x, y) = (i % width, i / width);
-        let t = texels[i];
-        let (Some(u), true) = (t.u, t.fresh) else {
+        let Some(u) = texels[i].u else {
             return false;
         };
         if x == 0 || y == 0 || x + 1 == width || y + 1 == height {
             return false;
         }
-        [i - 1, i + 1, i - width, i + width].into_iter().any(|j| {
-            texels[j].u.map_or_else(
-                || edge.is_some_and(|edge| u < edge && t.rise > 15.0),
-                |other| (other - u).abs() > crease,
-            )
-        })
+        [i - 1, i + 1, i - width, i + width]
+            .into_iter()
+            .any(|j| (texels[j].u).is_some_and(|other| (other - u).abs() > crease))
     });
     if !is_crease.contains(&true) {
         return Vec::new();
@@ -1227,38 +1343,7 @@ fn blend_face(
             *out = far.min(*out);
         }
     });
-    // The sums of the base, of the rise, and of the count above and to the
-    // left of each texel.
-    let flat = |i: i64| unwarp(((i as f64 + 0.5) / n as f64 * 2.0 - 1.0).clamp(-1.99, 1.99));
-    let old_ground: Vec<f32> = if edge.is_some() {
-        par::cells(texels.len(), |i| {
-            if texels[i].u.is_some() {
-                return 0.0;
-            }
-            let (x, y) = (dense.x0 + (i % width) as i64, dense.y0 + (i / width) as i64);
-            mean.at(face_dir(dense.face, flat(x), flat(y))) as f32
-        })
-    } else {
-        Vec::new()
-    };
-    let wide = width + 1;
-    let mut sums = vec![[0.0f64; 3]; wide * (height + 1)];
-    for y in 0..height {
-        let mut row = [0.0; 3];
-        for x in 0..width {
-            let i = y * width + x;
-            let t = texels[i];
-            let add = match (t.u, old_ground.get(i)) {
-                (Some(_), _) => [f64::from(t.base), f64::from(t.rise), 1.0],
-                (None, Some(&ground)) => [f64::from(ground), 0.0, 1.0],
-                (None, None) => [0.0; 3],
-            };
-            for c in 0..3 {
-                row[c] += add[c];
-                sums[(y + 1) * wide + x + 1][c] = sums[y * wide + x + 1][c] + row[c];
-            }
-        }
-    }
+    let sums = Sums::new(dense);
     let margin = 2 * reach;
     let rows = par::tasks(height - 2 * margin, |row| {
         let y = row + margin;
@@ -1279,13 +1364,12 @@ fn blend_face(
                 continue;
             }
             let half = (reach as f64 - far) as usize;
-            let at = |x: usize, y: usize| sums[y * wide + x];
-            let (a, b) = (at(x - half, y - half), at(x + half + 1, y - half));
-            let (c, d) = (at(x - half, y + half + 1), at(x + half + 1, y + half + 1));
-            let sum = [0, 1, 2].map(|k| d[k] - b[k] - c[k] + a[k]);
-            let (px, py) = (dense.x0 + x as i64, dense.y0 + y as i64);
-            let texel = block_of(dense.face, px as usize, py as usize);
-            out.push((texel, (sum[0] / sum[2]) as f32, (sum[1] / sum[2]) as f32));
+            let sum = sums.square(x, y, half);
+            out.push((
+                dense.texel(x, y),
+                (sum[0] / sum[2]) as f32,
+                (sum[1] / sum[2]) as f32,
+            ));
         }
         out
     });

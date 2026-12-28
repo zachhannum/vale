@@ -20,8 +20,8 @@ use vale_style::expr::Filter;
 use vale_style::{LayerStyle, PointSymbolizer, Rule, Style, Symbolizer};
 use vale_terrain::math::lonlat_to_dir;
 use vale_terrain::{
-    Bands, Elevation, FACES, Heightmap, Limits, Mode, RangeMode, RockMap, RockRule, Stamp,
-    TexelRect,
+    Bands, CoarseHeights, Elevation, ErodeBrush, Erosion, FACES, FoldsSpec, FoldsStroke, Heightmap,
+    Limits, Mode, RangeMode, RockMap, RockRule, Stamp, TexelRect, Window, WindowHeights,
 };
 
 const BASE: u16 = 19114;
@@ -3177,6 +3177,72 @@ fn the_rock_of_each_cell_size_is_the_same_after_a_close_and_an_open() {
         assert!(!map.has_changes());
         assert_eq!(stored_map(&state, id).rock(), rock.as_ref());
     }
+}
+
+/// Paints one belt of folds to the east.
+fn fold_belt(map: &mut Heightmap) {
+    let spec = FoldsSpec {
+        radius: 0.1,
+        intensity: 0.6,
+        length: 0.7,
+        skew: 0.0,
+        height_m: 900.0,
+        fold_m: 600.0,
+        erosion: 0.3,
+        seed: 3,
+        limits: Default::default(),
+        rain: Default::default(),
+        channel: Default::default(),
+        replace: false,
+    };
+    map.begin_stroke_with(Mode::Folds.rock_rule(), 1, 0.003);
+    let mut stroke = FoldsStroke::new(spec, map.snapshot(), CoarseHeights::new(map));
+    (0..=40).for_each(|k| stroke.push(lonlat_to_dir(f64::from(k), 0.0)));
+    stroke.end();
+    while let Some(parts) = stroke.step() {
+        for (face, rect, levels) in parts {
+            map.store_rect(face, rect, &levels);
+        }
+    }
+    map.set_rock(stroke.rock());
+    assert!(map.end_stroke());
+}
+
+/// The drops of an Erode step across the middle of the belt.
+fn erode_belt(map: &Heightmap) -> Vec<u16> {
+    let center = lonlat_to_dir(20.0, 0.0);
+    let window = Window::centered(center, map.face_size(), 1, 256);
+    let mut erosion = Erosion::window_alone(&WindowHeights::new(map, window));
+    erosion.set_rock(map.rock().cloned());
+    let brush = ErodeBrush {
+        center,
+        radius: 0.1,
+        hardness: 0.4,
+        flow: 1.0,
+    };
+    erosion.steps(&[brush], 2.0, 2).drops().to_vec()
+}
+
+#[test]
+fn erode_reads_the_rock_of_a_belt_of_folds_after_a_close_and_an_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let (mut state, id) = rock_world(&path, 512, Some(1));
+    raise_land(&mut state.globe.map, 20.0, 0.0, 400.0);
+    state.globe.map.clear_rock();
+    fold_belt(&mut state.globe.map);
+    let rock = rock_of(&state, id);
+    let before = erode_belt(&state.globe.map);
+    let mut plain = state.globe.map.snapshot();
+    plain.clear_rock();
+    assert!(erode_belt(&plain) != before);
+    state.save_waiting().unwrap();
+    drop(state);
+
+    let state = open_world(&path);
+    let map = state.globe.raster_map(id).unwrap();
+    assert!(!rock.as_ref().unwrap().is_empty() && map.rock() == rock.as_ref());
+    assert!(erode_belt(map) == before);
 }
 
 #[test]

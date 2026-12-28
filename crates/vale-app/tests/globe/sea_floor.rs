@@ -1766,7 +1766,7 @@ fn the_brush_panel_has_the_folds_mode_and_its_settings() {
         brush.folds_skew,
         brush.folds_erosion,
     ];
-    assert_eq!(folds, [900.0, 600.0, 0.6, 0.7, 0.0, 0.3]);
+    assert_eq!(folds, [900.0, 600.0, 0.6, 0.7, 0.0, 0.5]);
     for name in [
         "Radius",
         "Uplift",
