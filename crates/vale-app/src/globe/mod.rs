@@ -187,6 +187,10 @@ const PARTICLE_STEP_MYR: f64 = 0.1;
 const PARTICLE_OWED: f64 = 40.0;
 const PARTICLE_OWED_END: f64 = 10.0;
 
+/// The time after the pen goes up in which steps with particles can start, in
+/// seconds. A slow worker drops the steps that are left.
+const PARTICLE_END_SECONDS: f64 = 1.0;
+
 /// The number of cells that the steps of one request work on, so that the
 /// ground changes several times in a second.
 const PARTICLE_REQUEST_CELLS: usize = 400_000;
@@ -388,6 +392,8 @@ struct Eroding {
     /// the last count.
     owed: f64,
     counted: Option<Instant>,
+    /// The time of the first count after the pen went up.
+    lifted: Option<Instant>,
     /// The step that goes to the GPU in parts.
     playing: Option<Playing>,
     /// The window of the brush. `None`: the stroke works on the cells of the
@@ -402,7 +408,13 @@ impl Eroding {
     fn count(&mut self, now: Instant, strength_m: f64, ended: bool) {
         let last = self.counted.replace(now).unwrap_or(now);
         if ended {
-            self.owed = self.owed.min(PARTICLE_OWED_END);
+            let lifted = *self.lifted.get_or_insert(now);
+            let seconds = now.saturating_duration_since(lifted).as_secs_f64();
+            self.owed = if seconds < PARTICLE_END_SECONDS {
+                self.owed.min(PARTICLE_OWED_END)
+            } else {
+                0.0
+            };
             return;
         }
         let seconds = now.saturating_duration_since(last).as_secs_f64();
