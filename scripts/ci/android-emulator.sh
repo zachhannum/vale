@@ -170,7 +170,10 @@ adb shell input tap 2488 236
 sleep 5
 shot 4-add
 adb shell input tap 1624 932
+# The picker opens on "Recent", which can stay empty. "Downloads" is in the
+# drawer.
 tap_view text "$name" 5 || {
+    tap_view content-desc "Show roots" 5
     tap_view text "Downloads" 10
     tap_view text "$name" 10
 } || fail "The document picker does not show the GeoJSON file."
