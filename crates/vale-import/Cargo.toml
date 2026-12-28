@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+vale-sphere.workspace = true
 vale-store.workspace = true
 serde_json.workspace = true
 image = { workspace = true, features = ["tiff"] }

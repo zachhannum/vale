@@ -3,6 +3,7 @@
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufWriter, Seek, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::thread;
 
@@ -10,12 +11,16 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use tiff::encoder::{TiffEncoder, TiffKind};
 use tiff::tags::Tag;
+use vale_sphere::{ProjectionKind, ProjectionSpec};
 
 /// The number of rows in one strip of the file.
 pub const ROWS_PER_STRIP: u32 = 16;
 
 /// The tag of the GDAL metadata, which holds the offset, the scale, and the unit.
 const GDAL_METADATA: Tag = Tag::Unknown(42112);
+
+/// The tag of the sample that stands for no data, as text.
+const GDAL_NODATA: Tag = Tag::Unknown(42113);
 
 /// The CRS name of a world with an empty name.
 const FALLBACK_NAME: &str = "World";
@@ -78,6 +83,9 @@ pub enum Sample {
     Level16,
     /// 32-bit floating-point values.
     Float32,
+    /// 8-bit red, green, blue, and alpha. The colors are not multiplied by
+    /// the alpha.
+    Rgba8,
 }
 
 /// The source of the rows of a GeoTIFF. The variant must match [`GeoTiff::sample`].
@@ -102,18 +110,29 @@ impl Sample {
     fn bytes(self) -> u64 {
         match self {
             Sample::Level16 => 2,
-            Sample::Float32 => 4,
+            Sample::Float32 | Sample::Rgba8 => 4,
         }
     }
 }
 
-/// The size and the tags of an equirectangular image.
+/// True if a GeoTIFF can describe the projection. It cannot describe an
+/// oblique aspect.
+pub fn describes(spec: &ProjectionSpec) -> bool {
+    spec.normalized().azimuth.is_none()
+}
+
+/// The size and the tags of an image.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeoTiff {
     pub width: u32,
     pub height: u32,
-    /// West, east, south, and north edges, in degrees. East can be past 180.
+    /// The projection of the image. `None`: longitude and latitude.
+    pub projection: Option<ProjectionSpec>,
+    /// West, east, south, and north edges, in degrees, or in meters with a
+    /// projection. East can be past 180 degrees.
     pub bounds: [f64; 4],
+    /// The text of the sample that stands for no data.
+    pub nodata: Option<&'static str>,
     pub sample: Sample,
     /// The name of the CRS, the datum, and the sphere.
     pub crs_name: String,
@@ -142,7 +161,9 @@ impl GeoTiff {
         GeoTiff {
             width,
             height,
+            projection: None,
             bounds: [-180.0, 180.0, -90.0, 90.0],
+            nodata: None,
             sample: Sample::Level16,
             crs_name: world.name.clone(),
             radius_m: world.radius_km * 1000.0,
@@ -169,8 +190,15 @@ impl GeoTiff {
             .collect()
     }
 
-    /// The ASCII parameters and the key directory of a geographic CRS on a sphere.
-    fn geo_keys(&self) -> (String, Vec<u16>) {
+    /// The ASCII parameters, the key directory, and the numbers of the CRS.
+    /// `None`: a GeoTIFF cannot describe the projection.
+    fn geo_keys(&self) -> Option<(String, Vec<u16>, Vec<f64>)> {
+        let mut doubles = vec![self.radius_m, self.radius_m, 0.0];
+        let spec = match &self.projection {
+            Some(spec) if !describes(spec) => return None,
+            Some(spec) => Some(spec.normalized()),
+            None => None,
+        };
         let name = self.ascii_name();
         let citation = format!("{name}|");
         let geog =
@@ -179,7 +207,7 @@ impl GeoTiff {
         let a = citation.len() as u16;
         let b = geog.len() as u16;
         #[rustfmt::skip]
-        let keys = vec![
+        let mut keys = vec![
             1, 1, 0, 11,
             1024, 0, 1, 2, // The model is geographic.
             1025, 0, 1, 1, // A pixel is an area.
@@ -193,7 +221,34 @@ impl GeoTiff {
             2058, 34736, 1, 1, // The semi-minor axis.
             2061, 34736, 1, 2, // The longitude of the prime meridian.
         ];
-        (citation + &geog, keys)
+        let mut ascii = citation + &geog;
+        if let Some(spec) = spec {
+            match projected_keys(&spec) {
+                Some((method, numbers)) => {
+                    keys[7] = 1; // The model is projected.
+                    keys.extend([3072, 0, 1, USER_DEFINED]);
+                    keys.extend([3074, 0, 1, USER_DEFINED]);
+                    keys.extend([3075, 0, 1, method]);
+                    keys.extend([3076, 0, 1, 9001]); // The unit is the meter.
+                    for (key, number) in numbers {
+                        keys.extend([key, 34736, 1, doubles.len() as u16]);
+                        doubles.push(number);
+                    }
+                }
+                None => {
+                    // GDAL and ArcGIS read the projection from this text, if
+                    // the model is user-defined and the names are not there.
+                    let text = format!("{}|", esri_text(&spec, &name, self.radius_m));
+                    keys[7] = USER_DEFINED;
+                    keys.drain(20..24);
+                    keys.extend([3073, 34737, text.len() as u16, ascii.len() as u16]);
+                    keys.extend([3076, 0, 1, 9001]);
+                    ascii += &text;
+                }
+            }
+            keys[3] = (keys.len() / 4 - 1) as u16;
+        }
+        Some((ascii, keys, doubles))
     }
 
     /// The GDAL metadata. For levels, a level times the scale plus the offset is a value.
@@ -216,6 +271,90 @@ impl GeoTiff {
         xml += "</GDALMetadata>\n";
         xml
     }
+}
+
+/// The value of a GeoTIFF key for a part that other keys describe.
+const USER_DEFINED: u16 = 32767;
+
+/// The method of a projection in GeoTIFF, and its keys with their numbers in
+/// the order of the keys. `None`: GeoTIFF has no method for it.
+fn projected_keys(spec: &ProjectionSpec) -> Option<(u16, Vec<(u16, f64)>)> {
+    let ProjectionSpec {
+        lon0,
+        lat0,
+        lat1,
+        lat2,
+        ..
+    } = *spec;
+    // The false easting and the false northing.
+    let origin = [(3082, 0.0), (3083, 0.0)];
+    let center = vec![origin[0], origin[1], (3088, lon0), (3089, lat0)];
+    let natural = |lat: f64| {
+        let [east, north] = origin;
+        vec![(3080, lon0), (3081, lat), east, north, (3092, 1.0)]
+    };
+    Some(match spec.kind {
+        ProjectionKind::Equirectangular => {
+            let mut keys = vec![(3078, 0.0)];
+            keys.extend(center);
+            (17, keys)
+        }
+        ProjectionKind::EqualEarth => return None,
+        ProjectionKind::Mercator => (7, natural(0.0)),
+        ProjectionKind::TransverseMercator => (1, natural(lat0)),
+        ProjectionKind::LambertAzimuthal => (10, center),
+        ProjectionKind::Orthographic => (21, center),
+        ProjectionKind::Stereographic => {
+            let mut keys = center;
+            keys.push((3092, 1.0));
+            (14, keys)
+        }
+        ProjectionKind::PolarStereographic => (
+            15,
+            vec![
+                (3081, lat0),
+                origin[0],
+                origin[1],
+                (3092, 1.0),
+                (3095, lon0),
+            ],
+        ),
+        ProjectionKind::LambertConformal => (
+            8,
+            vec![
+                (3078, lat1),
+                (3079, lat2),
+                (3084, lon0),
+                (3085, lat0),
+                (3086, 0.0),
+                (3087, 0.0),
+            ],
+        ),
+        ProjectionKind::AlbersEqualArea => (
+            11,
+            vec![
+                (3078, lat1),
+                (3079, lat2),
+                (3080, lon0),
+                (3081, lat0),
+                origin[0],
+                origin[1],
+            ],
+        ),
+    })
+}
+
+/// The Equal Earth projection in the text format of Esri.
+fn esri_text(spec: &ProjectionSpec, name: &str, radius_m: f64) -> String {
+    let name = name.replace('"', "_");
+    let lon0 = spec.lon0;
+    format!(
+        "ESRI PE String = PROJCS[\"{name}\",GEOGCS[\"{name}\",DATUM[\"{name}\",\
+         SPHEROID[\"{name}\",{radius_m:?},0.0]],PRIMEM[\"Greenwich\",0.0],\
+         UNIT[\"Degree\",0.0174532925199433]],PROJECTION[\"Equal_Earth\"],\
+         PARAMETER[\"False_Easting\",0.0],PARAMETER[\"False_Northing\",0.0],\
+         PARAMETER[\"Central_Meridian\",{lon0:?}],UNIT[\"Meter\",1.0]]"
+    )
 }
 
 /// Escapes text for XML. A character outside ASCII becomes a character
@@ -319,11 +458,43 @@ fn write_with_limit<W: Write + Seek>(
             message: "the rows do not match the sample type".to_string(),
         });
     }
+    let mut pack = |strips: Range<u32>| -> Result<Vec<Vec<u8>>, GeoTiffError> {
+        Ok(in_threads(strips, |strip| pack_strip(strip, tags, rows))?)
+    };
+    write_strips(&mut out, tags, &mut pack, progress, limit)
+}
+
+/// Runs `pack` for each strip on a thread of its own.
+fn in_threads(
+    strips: Range<u32>,
+    pack: impl Fn(u32) -> std::io::Result<Vec<u8>> + Sync,
+) -> std::io::Result<Vec<Vec<u8>>> {
+    let pack = &pack;
+    thread::scope(|scope| {
+        let handles: Vec<_> = strips.map(|s| scope.spawn(move || pack(s))).collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    })
+}
+
+/// Makes the compressed bytes of a range of strips. The ranges come in order.
+type Pack<'a> = &'a mut dyn FnMut(Range<u32>) -> Result<Vec<Vec<u8>>, GeoTiffError>;
+
+/// Writes a BigTIFF if the sample bytes are more than `limit`.
+fn write_strips<W: Write + Seek>(
+    mut out: W,
+    tags: &GeoTiff,
+    pack: Pack,
+    progress: &(dyn Fn(u32) -> bool + Sync),
+    limit: u64,
+) -> Result<(), GeoTiffError> {
     let size = tags.width as u64 * tags.height as u64 * tags.sample.bytes();
     if size > limit {
-        write_kind(TiffEncoder::new_big(&mut out)?, true, tags, rows, progress)?;
+        write_kind(TiffEncoder::new_big(&mut out)?, true, tags, pack, progress)?;
     } else {
-        write_kind(TiffEncoder::new(&mut out)?, false, tags, rows, progress)?;
+        write_kind(TiffEncoder::new(&mut out)?, false, tags, pack, progress)?;
     }
     out.flush()?;
     Ok(())
@@ -333,7 +504,7 @@ fn write_kind<W: Write + Seek, K: TiffKind>(
     mut encoder: TiffEncoder<W, K>,
     big: bool,
     tags: &GeoTiff,
-    rows: Rows,
+    pack: Pack,
     progress: &(dyn Fn(u32) -> bool + Sync),
 ) -> Result<(), GeoTiffError> {
     let strips = tags.height.div_ceil(ROWS_PER_STRIP);
@@ -346,17 +517,8 @@ fn write_kind<W: Write + Seek, K: TiffKind>(
     while first < strips {
         let end = strips.min(first.saturating_add(threads));
         // The memory holds the strips of one batch only.
-        let batch: Vec<std::io::Result<Vec<u8>>> = thread::scope(|scope| {
-            let handles: Vec<_> = (first..end)
-                .map(|strip| scope.spawn(move || pack_strip(strip, tags, rows)))
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
-                .collect()
-        });
+        let batch = pack(first..end)?;
         for packed in batch {
-            let packed = packed?;
             let offset = dir.write_data(&packed[..])?;
             if !big {
                 offset_32(offset + packed.len() as u64)?;
@@ -370,15 +532,15 @@ fn write_kind<W: Write + Seek, K: TiffKind>(
         }
     }
 
-    let (ascii, keys) = tags.geo_keys();
+    let crs = tags.geo_keys();
     let metadata = tags.metadata();
     if big {
         dir.write_tag(Tag::StripOffsets, &offsets[..])?;
         dir.write_tag(Tag::StripByteCounts, &counts[..])?;
     } else {
         // The tag values and the directory come after the strips.
-        let tail =
-            8 * strips as u64 + (ascii.len() + metadata.len() + keys.len() * 2) as u64 + 1024;
+        let crs = (crs.as_ref()).map_or(0, |(ascii, keys, _)| ascii.len() + keys.len() * 2);
+        let tail = 8 * strips as u64 + (crs + metadata.len()) as u64 + 1024;
         if let Some((&offset, &count)) = offsets.last().zip(counts.last()) {
             offset_32(offset + count + tail)?;
         }
@@ -390,20 +552,26 @@ fn write_kind<W: Write + Seek, K: TiffKind>(
         dir.write_tag(Tag::StripOffsets, &narrow(&offsets)?[..])?;
         dir.write_tag(Tag::StripByteCounts, &narrow(&counts)?[..])?;
     }
-    let (bits, format, predictor) = match tags.sample {
-        Sample::Level16 => (16u16, 1u16, 2u16),
-        Sample::Float32 => (32, 3, 3),
+    let (bits, format, predictor, samples) = match tags.sample {
+        Sample::Level16 => (16u16, 1u16, 2u16, 1u16),
+        Sample::Float32 => (32, 3, 3, 1),
+        Sample::Rgba8 => (8, 1, 2, 4),
     };
+    let color = tags.sample == Sample::Rgba8;
     dir.write_tag(Tag::ImageWidth, tags.width)?;
     dir.write_tag(Tag::ImageLength, tags.height)?;
-    dir.write_tag(Tag::BitsPerSample, &[bits][..])?;
+    dir.write_tag(Tag::BitsPerSample, &vec![bits; samples.into()][..])?;
     dir.write_tag(Tag::Compression, 8u16)?;
-    dir.write_tag(Tag::PhotometricInterpretation, 1u16)?;
-    dir.write_tag(Tag::SamplesPerPixel, 1u16)?;
+    dir.write_tag(Tag::PhotometricInterpretation, if color { 2u16 } else { 1 })?;
+    dir.write_tag(Tag::SamplesPerPixel, samples)?;
     dir.write_tag(Tag::RowsPerStrip, ROWS_PER_STRIP)?;
     dir.write_tag(Tag::PlanarConfiguration, 1u16)?;
     dir.write_tag(Tag::Predictor, predictor)?;
-    dir.write_tag(Tag::SampleFormat, &[format][..])?;
+    dir.write_tag(Tag::SampleFormat, &vec![format; samples.into()][..])?;
+    if color {
+        // The fourth sample is an alpha that the colors do not include.
+        dir.write_tag(Tag::ExtraSamples, &[2u16][..])?;
+    }
     let [west, east, south, north] = tags.bounds;
     let scale = [
         (east - west) / tags.width as f64,
@@ -414,11 +582,17 @@ fn write_kind<W: Write + Seek, K: TiffKind>(
     // Pixel corner (0, 0) is at the north-west corner.
     let tiepoint = [0.0f64, 0.0, 0.0, west, north, 0.0];
     dir.write_tag(Tag::ModelTiepointTag, &tiepoint[..])?;
-    dir.write_tag(Tag::GeoKeyDirectoryTag, &keys[..])?;
-    let doubles = [tags.radius_m, tags.radius_m, 0.0f64];
-    dir.write_tag(Tag::GeoDoubleParamsTag, &doubles[..])?;
-    dir.write_tag(Tag::GeoAsciiParamsTag, ascii.as_str())?;
-    dir.write_tag(GDAL_METADATA, metadata.as_str())?;
+    if let Some((ascii, keys, doubles)) = crs {
+        dir.write_tag(Tag::GeoKeyDirectoryTag, &keys[..])?;
+        dir.write_tag(Tag::GeoDoubleParamsTag, &doubles[..])?;
+        dir.write_tag(Tag::GeoAsciiParamsTag, ascii.as_str())?;
+    }
+    if !color {
+        dir.write_tag(GDAL_METADATA, metadata.as_str())?;
+    }
+    if let Some(nodata) = tags.nodata {
+        dir.write_tag(GDAL_NODATA, nodata)?;
+    }
     dir.finish()?;
     Ok(())
 }
@@ -432,26 +606,78 @@ pub fn write_file(
     rows: Rows,
     progress: &(dyn Fn(u32) -> bool + Sync),
 ) -> Result<(), GeoTiffError> {
-    let io = |e: std::io::Error| GeoTiffError::Io {
+    with_file(path, |out| write(out, tags, rows, progress))
+}
+
+/// Writes a GeoTIFF file of [`Sample::Rgba8`]. `next(j, out)` fills row j
+/// with the bytes of its pixels. It gets each row one time, in order, and it
+/// returns false to stop the write. See [`write_file`].
+pub fn write_rgba_file(
+    path: &Path,
+    tags: &GeoTiff,
+    next: &mut dyn FnMut(usize, &mut [u8]) -> bool,
+    progress: &(dyn Fn(u32) -> bool + Sync),
+) -> Result<(), GeoTiffError> {
+    if tags.width == 0 || tags.height == 0 {
+        return Err(GeoTiffError::Empty);
+    }
+    let line = tags.width as usize * 4;
+    let mut pack = |strips: Range<u32>| -> Result<Vec<Vec<u8>>, GeoTiffError> {
+        let start = strips.start;
+        let top = start * ROWS_PER_STRIP;
+        let bottom = (strips.end * ROWS_PER_STRIP).min(tags.height);
+        let mut bytes = vec![0u8; line * (bottom - top) as usize];
+        for (row, out) in bytes.chunks_exact_mut(line).enumerate() {
+            if !next(top as usize + row, out) {
+                return Err(GeoTiffError::Stopped);
+            }
+        }
+        let parts: Vec<&[u8]> = bytes.chunks(line * ROWS_PER_STRIP as usize).collect();
+        let packed = in_threads(strips, |strip| {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(6));
+            let mut row = vec![0u8; line];
+            for source in parts[(strip - start) as usize].chunks_exact(line) {
+                row.copy_from_slice(source);
+                // The horizontal predictor of each channel.
+                for i in (4..line).rev() {
+                    row[i] = row[i].wrapping_sub(row[i - 4]);
+                }
+                encoder.write_all(&row)?;
+            }
+            encoder.finish()
+        });
+        Ok(packed?)
+    };
+    let tags = &GeoTiff {
+        sample: Sample::Rgba8,
+        ..tags.clone()
+    };
+    with_file(path, |out| {
+        write_strips(out, tags, &mut pack, progress, CLASSIC_LIMIT)
+    })
+}
+
+/// Makes the file and its parent folders, and runs `write` on it. Removes
+/// the file if `write` fails.
+fn with_file(
+    path: &Path,
+    write: impl FnOnce(BufWriter<File>) -> Result<(), GeoTiffError>,
+) -> Result<(), GeoTiffError> {
+    let io = |message: String| GeoTiffError::Io {
         path: path.to_path_buf(),
-        message: e.to_string(),
+        message,
     };
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(io)?;
+        fs::create_dir_all(parent).map_err(|e| io(e.to_string()))?;
     }
-    let file = File::create(path).map_err(io)?;
-    let result = write(BufWriter::new(file), tags, rows, progress);
-    if let Err(e) = result {
+    let file = File::create(path).map_err(|e| io(e.to_string()))?;
+    write(BufWriter::new(file)).map_err(|e| {
         let _ = fs::remove_file(path);
-        return Err(match e {
-            GeoTiffError::Write { message } => GeoTiffError::Io {
-                path: path.to_path_buf(),
-                message,
-            },
+        match e {
+            GeoTiffError::Write { message } => io(message),
             e => e,
-        });
-    }
-    Ok(())
+        }
+    })
 }
 
 #[cfg(test)]
@@ -840,5 +1066,86 @@ mod tests {
         write_with_limit(&mut out, &tags, rows, &|_| true, limit + 1).unwrap();
         let bytes = out.into_inner();
         assert_eq!(u16::from_ne_bytes([bytes[2], bytes[3]]), 42);
+    }
+
+    /// The numbers of the keys of a projection, by the key.
+    fn keys_of(spec: ProjectionSpec) -> (Vec<[u16; 4]>, Vec<f64>, String) {
+        let mut tags = tags(8, 4);
+        tags.projection = Some(spec);
+        let (ascii, keys, doubles) = tags.geo_keys().unwrap();
+        (keys.as_chunks::<4>().0.to_vec(), doubles, ascii)
+    }
+
+    #[test]
+    fn a_projection_has_its_method_and_its_numbers() {
+        for kind in ProjectionKind::ALL {
+            let mut spec = ProjectionSpec::new(kind, 25.0, 40.0);
+            (spec.lat1, spec.lat2) = (31.0, 52.0);
+            let spec = spec.normalized();
+            let (keys, doubles, ascii) = keys_of(spec);
+            assert_eq!(usize::from(keys[0][3]), keys.len() - 1, "{kind:?}");
+            assert!(keys[1..].is_sorted_by_key(|k| k[0]), "{kind:?}");
+            assert!(ascii.is_ascii());
+            let number = |key: u16| {
+                let found = keys.iter().find(|k| k[0] == key)?;
+                Some(doubles[usize::from(found[3])])
+            };
+            if kind == ProjectionKind::EqualEarth {
+                let text = keys.iter().find(|k| k[0] == 3073).unwrap();
+                let (len, at) = (usize::from(text[2]), usize::from(text[3]));
+                let text = &ascii[at..at + len];
+                assert!(text.starts_with("ESRI PE String = PROJCS["), "{text}");
+                assert!(text.contains("\"Central_Meridian\",25.0]"), "{text}");
+                assert!(text.ends_with("]|"), "{text}");
+                continue;
+            }
+            let longitudes = [3080, 3084, 3088, 3095].map(number);
+            assert_eq!(longitudes.into_iter().flatten().collect::<Vec<_>>(), [25.0]);
+            if kind.has_origin_latitude() {
+                let latitudes = [3081, 3085, 3089].map(number);
+                let latitudes: Vec<f64> = latitudes.into_iter().flatten().collect();
+                assert_eq!(latitudes, [spec.lat0], "{kind:?}");
+            }
+            if kind.is_conic() {
+                assert_eq!((number(3078), number(3079)), (Some(31.0), Some(52.0)));
+            }
+        }
+        let oblique = ProjectionSpec {
+            azimuth: Some(45.0),
+            ..ProjectionSpec::default()
+        };
+        assert!(!describes(&oblique));
+        let mut tags = tags(8, 4);
+        tags.projection = Some(oblique);
+        assert!(tags.geo_keys().is_none());
+    }
+
+    #[test]
+    fn a_color_file_reads_back_with_the_same_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.tif");
+        let (width, height) = (37, tall());
+        let color = |i: usize, j: usize, c: usize| (i * 7 + j * 13 + c * 91) as u8;
+        let mut seen = 0;
+        let mut next = |j: usize, out: &mut [u8]| {
+            assert_eq!(j, seen);
+            seen += 1;
+            for (k, v) in out.iter_mut().enumerate() {
+                *v = color(k / 4, j, k % 4);
+            }
+            true
+        };
+        write_rgba_file(&path, &tags(width, height), &mut next, &|_| true).unwrap();
+        let image = image::open(&path).unwrap().into_rgba8();
+        assert_eq!(image.dimensions(), (width, height));
+        for (x, y, p) in image.enumerate_pixels() {
+            let expected = [0, 1, 2, 3].map(|c| color(x as usize, y as usize, c));
+            assert_eq!(p.0, expected, "{x} {y}");
+        }
+
+        let mut stop = |j: usize, _: &mut [u8]| j < 5;
+        let result = write_rgba_file(&path, &tags(width, height), &mut stop, &|_| true);
+        assert!(matches!(result, Err(GeoTiffError::Stopped)));
+        assert!(!path.exists());
     }
 }

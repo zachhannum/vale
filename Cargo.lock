@@ -4209,6 +4209,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tiff",
+ "vale-sphere",
  "vale-store",
 ]
 

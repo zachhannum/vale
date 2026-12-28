@@ -1,4 +1,4 @@
-//! PNG and raw export of the levels of a raster layer.
+//! PNG and raw export of a raster layer.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -72,6 +72,37 @@ pub fn write_png(
                 PngDepth::Sixteen => bytes.extend(row.iter().flat_map(|v| v.to_be_bytes())),
             }
             stream.write_all(&bytes)?;
+            if !progress(j as u32 + 1) {
+                return Err(Failure::Stopped);
+            }
+        }
+        stream.finish()?;
+        Ok(())
+    })
+}
+
+/// Writes a PNG of 8-bit red, green, blue, and alpha. The colors are not
+/// multiplied by the alpha. `next(j, out)` fills row j with the bytes of its
+/// pixels. It gets each row one time, in order, and it returns false to stop
+/// the write. See [`write_png`] for `progress` and the file.
+pub fn write_rgba_png(
+    path: &Path,
+    width: usize,
+    height: usize,
+    next: &mut dyn FnMut(usize, &mut [u8]) -> bool,
+    progress: &(dyn Fn(u32) -> bool + Sync),
+) -> Result<(), WriteError> {
+    with_file(path, width, height, |file| {
+        let mut encoder = png::Encoder::new(file, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut stream = encoder.write_header()?.into_stream_writer()?;
+        let mut row = vec![0u8; width * 4];
+        for j in 0..height {
+            if !next(j, &mut row) {
+                return Err(Failure::Stopped);
+            }
+            stream.write_all(&row)?;
             if !progress(j as u32 + 1) {
                 return Err(Failure::Stopped);
             }
@@ -275,5 +306,27 @@ mod tests {
             .map(|b| u16::from_le_bytes([b[0], b[1]]))
             .collect();
         assert_eq!(levels, expected(37, 23, 0xffff));
+    }
+
+    #[test]
+    fn a_color_png_reads_back_with_the_same_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.png");
+        let mut next = |j: usize, out: &mut [u8]| {
+            for (k, v) in out.iter_mut().enumerate() {
+                *v = (k * 5 + j * 50) as u8;
+            }
+            true
+        };
+        write_rgba_png(&path, 3, 2, &mut next, &|_| true).unwrap();
+        let image = image::open(&path).unwrap().into_rgba8();
+        let expected: Vec<u8> = (0..2)
+            .flat_map(|j| (0..12).map(move |k| k * 5 + j * 50))
+            .collect();
+        assert_eq!(image.into_raw(), expected);
+
+        let result = write_rgba_png(&path, 3, 2, &mut |j, _| j < 1, &|_| true);
+        assert!(matches!(result, Err(WriteError::Stopped)));
+        assert!(!path.exists());
     }
 }
