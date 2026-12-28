@@ -1,0 +1,925 @@
+//! Erosion with particles of water.
+//!
+//! A particle starts at a random place with the rain of its share of the
+//! ground, and it goes downhill. It takes up and leaves sediment on its way.
+//! The particles of a step share the maps of the step before them: the
+//! discharge and the mean direction of the water (McDonald 2023).
+//!
+//! Each length of the model is a length on the ground: the width of a river,
+//! the distance in which the water turns, and the distance in which it takes
+//! up or leaves its sediment. Thus the rivers do not follow the size of the
+//! cells. The discharge at a place is the sum over the width of the river, so
+//! it is also equal for all sizes of the cells.
+
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+
+use crate::flow::mix;
+use crate::par;
+use crate::queue::FloodQueue;
+
+/// How a particle keeps its direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Momentum {
+    /// A particle always goes down the steepest slope.
+    None,
+    /// A particle keeps a part of its own direction.
+    Local,
+    /// The mean direction of the water also pushes the particle.
+    Shared,
+}
+
+/// The water that sets the sediment that a particle can carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Water {
+    /// The rain on the path of the particle.
+    Own,
+    /// The discharge of the river, with its tributaries.
+    River,
+}
+
+/// The settings of `Particles`. The lengths are in kilometers on the ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParticleSettings {
+    pub momentum: Momentum,
+    pub water: Water,
+    /// The width of the bed of a river.
+    pub width_km: f32,
+    /// The distance in which the water of the reference river turns into the
+    /// slope.
+    pub turn_km: f32,
+    /// The push of the mean direction of the water against the slope.
+    pub push: f32,
+    /// The speed at which the reference river cuts its bed upstream, in
+    /// kilometers for each million years (the stream power law).
+    pub cut: f32,
+    /// The sediment that the reference river carries on a slope of 1, as a
+    /// part of its water.
+    pub capacity: f32,
+    /// The distance in which water leaves its excess sediment.
+    pub settle_km: f32,
+    /// The drained area up to which the drainage tree of the ground cuts the
+    /// valleys, in square kilometers. The particles cut the larger rivers. 0:
+    /// the particles cut all of them.
+    pub tree_km2: f32,
+    /// How much of the edge of a river does not cut. 0: the whole width of
+    /// the river cuts its bed.
+    pub core: f32,
+    /// The slope at which a valley of 25 square kilometers stops cutting, in
+    /// meters for each kilometer. A larger river stops at a smaller slope, and
+    /// a smaller valley at a steeper one.
+    pub grade: f32,
+    /// The same as a part of the steepness of the valleys around it before the
+    /// stroke. The smaller of the two counts.
+    pub ease: f32,
+    /// The side slope that halves the push of the bends, in meters for each
+    /// kilometer. 0: the slopes do not hold the river.
+    pub confine: f32,
+    /// The creep of the slopes, in square kilometers for each million years.
+    pub creep: f32,
+    /// The time of a step, in million years.
+    pub time: f32,
+}
+
+/// The drainage area of the reference river, in square kilometers.
+const REFERENCE_KM2: f32 = 100_000.0;
+
+impl Default for ParticleSettings {
+    fn default() -> ParticleSettings {
+        ParticleSettings {
+            momentum: Momentum::Shared,
+            water: Water::River,
+            width_km: 2.5,
+            turn_km: 60.0,
+            push: 3.0,
+            cut: 800.0,
+            capacity: 2.0,
+            settle_km: 10.0,
+            tree_km2: 1000.0,
+            core: 1.5,
+            grade: 10.0,
+            ease: 1.0,
+            confine: 30.0,
+            creep: 0.03,
+            time: 0.1,
+        }
+    }
+}
+
+/// The cells along one side of the square that one particle rains on.
+const BLOCK: usize = 5;
+
+/// The part of the way through a cell that a particle goes at one time.
+const STRIDE: f32 = 0.75;
+
+/// The share of the newest step in the maps of the water.
+const BLEND: f32 = 0.2;
+
+/// The number of moves without a new lowest level after which a particle
+/// follows the outlet of its pit.
+const LOST: u32 = 6;
+
+/// The largest part of the way up to the next cell upstream that a deposit
+/// fills in a step.
+const MOST: f32 = 0.5;
+
+/// The drained area of a valley with the lowest slope `grade`, in square
+/// kilometers.
+const GRADED_KM2: f32 = 25.0;
+
+/// The smallest drained area that has its own lowest slope, in square
+/// kilometers. The steep heads of the valleys keep the ridges sharp.
+const HEAD_KM2: f32 = 2.0;
+
+/// The deviation of the bell that gives the steepness of the valleys around a
+/// cell, in kilometers.
+const AROUND_KM: f32 = 12.0;
+
+/// The largest part of the slope to a neighbor that a small valley ignores.
+const UNEVEN: f32 = 0.7;
+
+/// The least cost of one cell of flat water in the flood, in meters.
+const FLAT_COST: f64 = 1e-4;
+
+/// The number of cells that a particle looks ahead on standing water.
+const AHEAD: usize = 4;
+
+/// The cells of a receiver that is outside of the grid.
+const EDGE: u32 = u32::MAX;
+
+/// The fixed point of the sums. The sums of whole numbers do not follow the
+/// order of the threads.
+const WATER_SCALE: f32 = 65536.0;
+
+/// A square of ground with its rivers.
+pub struct Particles {
+    side: usize,
+    cell_km: f32,
+    /// The levels of the ground, in meters above the sea.
+    level: Vec<f32>,
+    /// The part of the effect on each cell, from 0 to 1.
+    weight: Vec<f32>,
+    /// The water that comes in at a cell, in square kilometers.
+    inflow: Vec<(u32, f32)>,
+    /// Levels that only turn the water, in meters. Empty: none.
+    noise: Vec<f32>,
+    settings: ParticleSettings,
+    seed: u32,
+    steps: usize,
+    /// The surface of the lakes and the sea, or the ground.
+    fill: Vec<f32>,
+    /// The next cell on the way out of the grid.
+    to: Vec<u32>,
+    /// The surface that steers the water.
+    steer: Vec<f32>,
+    /// The drained area and the direction of the water at each cell.
+    area: Vec<f32>,
+    along: [Vec<f32>; 2],
+    /// The steepness of the valleys around each cell before the first step:
+    /// the slope of a valley of `GRADED_KM2`, in meters for each kilometer.
+    /// `NAN`: not known yet.
+    around: Vec<f32>,
+    /// The cells in the order of the flood, from the outlets.
+    order: Vec<u32>,
+    sums: [Vec<AtomicI64>; 4],
+}
+
+/// Blurs `data` with a bell of the standard deviation `sigma`, in cells.
+fn blur(data: &[f32], side: usize, sigma: f32) -> Vec<f32> {
+    let reach = (3.0 * sigma).ceil() as i64;
+    if reach < 1 {
+        return data.to_vec();
+    }
+    let bell: Vec<f32> = (-reach..=reach)
+        .map(|d| (-(d * d) as f32 / (2.0 * sigma * sigma)).exp())
+        .collect();
+    let sum: f32 = bell.iter().sum();
+    let bell: Vec<f32> = bell.iter().map(|b| b / sum).collect();
+    let last = side as i64 - 1;
+    let r = reach as usize;
+    let mut across = vec![0.0; data.len()];
+    par::rows(&mut across, side, |y, out| {
+        let row = &data[y * side..(y + 1) * side];
+        for (x, out) in out.iter_mut().enumerate() {
+            *out = if x >= r && x + r < side {
+                let part = &row[x - r..=x + r];
+                part.iter().zip(&bell).map(|(v, b)| v * b).sum()
+            } else {
+                let at = |k: usize| row[(x as i64 + k as i64 - reach).clamp(0, last) as usize];
+                bell.iter().enumerate().map(|(k, b)| at(k) * b).sum()
+            };
+        }
+    });
+    let mut out = vec![0.0; data.len()];
+    par::rows(&mut out, side, |y, out| {
+        for (k, b) in bell.iter().enumerate() {
+            let from = (y as i64 + k as i64 - reach).clamp(0, last) as usize;
+            let row = &across[from * side..(from + 1) * side];
+            for (out, v) in out.iter_mut().zip(row) {
+                *out += v * b;
+            }
+        }
+    });
+    out
+}
+
+/// A random number from 0 to 1.
+fn draw(key: &mut u32) -> f32 {
+    *key = mix(key.wrapping_add(0x9e37_79b9));
+    (*key >> 8) as f32 / 16_777_216.0
+}
+
+fn unit(v: [f32; 2]) -> Option<[f32; 2]> {
+    let length = (v[0] * v[0] + v[1] * v[1]).sqrt();
+    (length > 1e-9).then(|| [v[0] / length, v[1] / length])
+}
+
+impl Particles {
+    /// Ground with the levels `level`, in meters above the sea, on `side`
+    /// cells along each side.
+    pub fn new(level: Vec<f32>, side: usize, cell_km: f32, seed: u32) -> Particles {
+        let count = side * side;
+        assert_eq!(level.len(), count, "the number of cells");
+        Particles {
+            side,
+            cell_km,
+            weight: vec![1.0; count],
+            inflow: Vec::new(),
+            noise: Vec::new(),
+            settings: ParticleSettings::default(),
+            seed,
+            steps: 0,
+            fill: Vec::new(),
+            to: Vec::new(),
+            steer: Vec::new(),
+            area: vec![0.0; count],
+            along: [vec![0.0; count], vec![0.0; count]],
+            around: vec![f32::NAN; count],
+            order: Vec::new(),
+            sums: std::array::from_fn(|_| (0..count).map(|_| AtomicI64::new(0)).collect()),
+            level,
+        }
+    }
+
+    /// The same rivers on `side` cells of other ground. Cell 0 of the new
+    /// cells is the cell `from` of the old ones. The new ground has no levels
+    /// yet.
+    pub(crate) fn moved(&self, side: usize, from: [i64; 2]) -> Particles {
+        let mut new = Particles::new(vec![0.0; side * side], side, self.cell_km, self.seed);
+        let old = self.side as i64;
+        let map = |data: &[f32], or: f32| {
+            par::cells(side * side, |i| {
+                let (x, y) = ((i % side) as i64 + from[0], (i / side) as i64 + from[1]);
+                if x < 0 || y < 0 || x >= old || y >= old {
+                    return or;
+                }
+                data[(y * old + x) as usize]
+            })
+        };
+        new.area = map(&self.area, 0.0);
+        new.around = map(&self.around, f32::NAN);
+        new.along = [map(&self.along[0], 0.0), map(&self.along[1], 0.0)];
+        new.settings = self.settings;
+        new.steps = self.steps;
+        new
+    }
+
+    pub(crate) fn cell_km(&self) -> f32 {
+        self.cell_km
+    }
+
+    /// Whether the maps have the water of a run.
+    pub(crate) fn has_water(&self) -> bool {
+        self.steps > 0
+    }
+
+    /// Sets the levels of the ground, in meters above the sea.
+    pub fn set_level(&mut self, level: Vec<f32>) {
+        assert_eq!(level.len(), self.level.len(), "the number of cells");
+        self.level = level;
+    }
+
+    pub fn set_settings(&mut self, settings: ParticleSettings) {
+        self.settings = settings;
+    }
+
+    /// Sets the part of the effect on each cell, from 0 to 1.
+    pub fn set_weight(&mut self, weight: Vec<f32>) {
+        assert_eq!(weight.len(), self.level.len(), "the number of cells");
+        self.weight = weight;
+    }
+
+    /// Sets the water that comes in from outside: a cell and a drained area
+    /// in square kilometers.
+    pub fn set_inflow(&mut self, inflow: Vec<(u32, f32)>) {
+        self.inflow = inflow;
+    }
+
+    /// Sets levels that turn the water and do not change the ground, in meters.
+    pub fn set_noise(&mut self, noise: Vec<f32>) {
+        self.noise = noise;
+    }
+
+    /// The levels of the ground, in meters above the sea.
+    pub fn level(&self) -> &[f32] {
+        &self.level
+    }
+
+    /// The drained area at each cell, in square kilometers.
+    pub fn area(&self) -> &[f32] {
+        &self.area
+    }
+
+    /// The surface of the lakes and the sea, or the ground.
+    pub fn surface(&self) -> &[f32] {
+        &self.fill
+    }
+
+    /// The width of the bell that spreads the maps, in cells.
+    fn sigma(&self) -> f32 {
+        // A bell with this deviation has the height of a box with the width
+        // of the river.
+        self.settings.width_km / (2.0 * std::f32::consts::PI).sqrt() / self.cell_km
+    }
+
+    /// Fills the pits and finds the way out of each cell. `surface` then
+    /// belongs to the ground after the last step.
+    pub fn flood(&mut self) {
+        let n = self.side;
+        let (level, count) = (&self.level, self.level.len());
+        let mut fill = vec![f32::NAN; count];
+        let mut to = vec![EDGE; count];
+        let mut rank = vec![u32::MAX; count];
+        let mut order: Vec<u32> = Vec::with_capacity(count);
+        let mut queue = FloodQueue::new();
+        for i in 0..count {
+            let (x, y) = (i % n, i / n);
+            if level[i] <= 0.0 || x == 0 || y == 0 || x == n - 1 || y == n - 1 {
+                fill[i] = level[i].max(0.0);
+                queue.push(f64::from(fill[i]), i as u32);
+            }
+        }
+        // On flat water, a small random cost of each cell gives the way out
+        // bends. Without it, the way follows the 8 directions of the cells.
+        let cost = |i: usize| FLAT_COST * f64::from(1 + (mix(i as u32 ^ self.seed) & 7));
+        while let Some((at, i)) = queue.pop() {
+            rank[i as usize] = order.len() as u32;
+            order.push(i);
+            let (x, y) = (i as usize % n, i as usize / n);
+            for b in y.saturating_sub(1)..(y + 2).min(n) {
+                for a in x.saturating_sub(1)..(x + 2).min(n) {
+                    let next = b * n + a;
+                    if fill[next].is_nan() {
+                        fill[next] = level[next].max(fill[i as usize]);
+                        to[next] = i;
+                        let far = if a != x && b != y { 1.414 } else { 1.0 };
+                        let at = at + cost(next) * far;
+                        queue.push(at.max(f64::from(level[next])), next as u32);
+                    }
+                }
+            }
+        }
+        // Outside of the pits, the water goes to the lowest neighbor.
+        let uneven = self.settings.tree_km2 > 0.0;
+        let to = par::cells(count, |i| {
+            if to[i] == EDGE || fill[i] > level[i] {
+                return to[i];
+            }
+            let (x, y) = (i % n, i / n);
+            let mut best = (0.0, to[i]);
+            for b in y - 1..=y + 1 {
+                for a in x - 1..=x + 1 {
+                    let next = b * n + a;
+                    let far = if a != x && b != y { 1.414 } else { 1.0 };
+                    let mut drop = (fill[i] - fill[next]) / far;
+                    if uneven {
+                        // Without this, the small valleys of an even slope
+                        // are straight and parallel.
+                        let mut key = mix(i as u32 ^ self.seed) ^ next as u32;
+                        drop *= 1.0 - UNEVEN * draw(&mut key);
+                    }
+                    if rank[next] < rank[i] && drop > best.0 {
+                        best = (drop, next as u32);
+                    }
+                }
+            }
+            best.1
+        });
+        (self.fill, self.to, self.order) = (fill, to, order);
+    }
+
+    /// Runs the water with no change of the ground, so that the first step
+    /// has the rivers.
+    pub fn settle(&mut self, steps: usize) {
+        let known = self.has_water();
+        self.flood();
+        for k in 0..steps {
+            // Without a run before, the maps are the mean of these runs.
+            let blend = if known { 0.5 } else { 1.0 / (k + 1) as f32 };
+            self.run(false, blend);
+        }
+    }
+
+    /// One step of the erosion.
+    pub fn step(&mut self) {
+        self.flood();
+        self.run(true, BLEND);
+    }
+
+    /// How much steeper a valley of `GRADED_KM2` is than a valley of the
+    /// drained area `area`, for equal steepness.
+    fn steeper(area: f32) -> f32 {
+        (area.max(HEAD_KM2) / GRADED_KM2).sqrt()
+    }
+
+    /// The length of the way from a cell to its neighbor, in kilometers.
+    fn far(&self, i: usize, to: usize) -> f32 {
+        let n = self.side;
+        if i % n != to % n && i / n != to / n {
+            self.cell_km * std::f32::consts::SQRT_2
+        } else {
+            self.cell_km
+        }
+    }
+
+    /// Finds the steepness of the valleys around each cell that has none yet.
+    /// `flow` is the drained area that cuts each cell.
+    ///
+    /// Valleys that a stroke cut to their lowest slope have that same
+    /// steepness, so one more stroke does not make them flatter.
+    fn find_steepness(&mut self, flow: &[f32]) {
+        if !self.around.iter().any(|steep| steep.is_nan()) {
+            return;
+        }
+        let n = self.side;
+        let steep = par::cells(n * n, |i| {
+            let (level, to) = (self.level[i], self.to[i]);
+            // The sea and the lakes have no valleys.
+            if level <= 0.0 || to == EDGE || self.fill[i] > level + 0.01 {
+                return 0.0;
+            }
+            let to = to as usize;
+            let fall = (level - self.fill[to]).max(0.0);
+            fall / self.far(i, to) * Self::steeper(flow[i])
+        });
+        let sigma = AROUND_KM / self.cell_km;
+        // The steepness is its own weight in the mean. Without this, the flat
+        // beds of the rivers make the land flatter with each stroke.
+        let square: Vec<f32> = steep.iter().map(|s| s * s).collect();
+        let (sum, weight) = (blur(&square, n, sigma), blur(&steep, n, sigma));
+        let known = &self.around;
+        self.around = par::cells(n * n, |i| {
+            if known[i].is_nan() {
+                sum[i] / weight[i].max(1e-6)
+            } else {
+                known[i]
+            }
+        });
+    }
+
+    /// Runs the water after a flood of the ground.
+    fn run(&mut self, erode: bool, blend: f32) {
+        let sigma = self.sigma();
+        let (level, fill) = (&self.level, &self.fill);
+        let surface = par::cells(level.len(), |i| {
+            level[i].max(fill[i]) + self.noise.get(i).copied().unwrap_or(0.0)
+        });
+        self.steer = blur(&surface, self.side, sigma);
+
+        let n = self.side;
+        let blocks = n.div_ceil(BLOCK);
+        let key = mix(self.seed ^ mix(self.steps as u32));
+        let rain = (BLOCK * BLOCK) as f32 * self.cell_km * self.cell_km;
+        // A river that comes in has one particle for each block that it
+        // drains, up to a limit.
+        let mut starts = Vec::new();
+        for &(cell, area) in &self.inflow {
+            let count = (area / rain).ceil().clamp(1.0, 64.0);
+            starts.extend((0..count as u32).map(|k| (cell, k, area / count)));
+        }
+        const TASK: usize = 1024;
+        let total = blocks * blocks + starts.len();
+        let this = &*self;
+        par::tasks(total.div_ceil(TASK), |task| {
+            for k in task * TASK..((task + 1) * TASK).min(total) {
+                let (at, area) = if k < blocks * blocks {
+                    let mut key = mix(key ^ k as u32);
+                    let (x, y) = (draw(&mut key), draw(&mut key));
+                    let block = BLOCK as f32;
+                    let x = ((k % blocks) as f32 + x) * block;
+                    let y = ((k / blocks) as f32 + y) * block;
+                    ([x, y], rain)
+                } else {
+                    let (cell, part, area) = starts[k - blocks * blocks];
+                    let mut key = mix(key ^ mix(cell) ^ part.wrapping_mul(0x85eb_ca6b));
+                    let (x, y) = (cell as usize % n, cell as usize / n);
+                    ([x as f32 + draw(&mut key), y as f32 + draw(&mut key)], area)
+                };
+                this.trace(at, area);
+            }
+        });
+        self.finish(erode, blend);
+        self.steps += 1;
+    }
+
+    /// The gradient of the steering surface at a place, in meters for each
+    /// cell.
+    fn gradient(&self, x: f32, y: f32) -> [f32; 2] {
+        let n = self.side;
+        let (u, v) = (
+            (x - 0.5).clamp(0.0, (n - 1) as f32 - 0.001),
+            (y - 0.5).clamp(0.0, (n - 1) as f32 - 0.001),
+        );
+        let (a, b) = (u as usize, v as usize);
+        let (fu, fv) = (u - a as f32, v - b as f32);
+        let at = |x: usize, y: usize| {
+            let z = |x: usize, y: usize| self.steer[y * n + x];
+            let (x0, x1) = (x.saturating_sub(1), (x + 1).min(n - 1));
+            let (y0, y1) = (y.saturating_sub(1), (y + 1).min(n - 1));
+            [
+                (z(x1, y) - z(x0, y)) / (x1 - x0) as f32,
+                (z(x, y1) - z(x, y0)) / (y1 - y0) as f32,
+            ]
+        };
+        let (p, q, r, s) = (at(a, b), at(a + 1, b), at(a, b + 1), at(a + 1, b + 1));
+        std::array::from_fn(|k| {
+            (p[k] * (1.0 - fu) + q[k] * fu) * (1.0 - fv) + (r[k] * (1.0 - fu) + s[k] * fu) * fv
+        })
+    }
+
+    /// Follows one particle that carries the water of `area` square
+    /// kilometers.
+    fn trace(&self, at: [f32; 2], area: f32) {
+        let (n, set) = (self.side, &self.settings);
+        let own_rain = area * STRIDE;
+        let add = |sum: usize, i: usize, value: f32, scale: f32| {
+            self.sums[sum][i].fetch_add((value * scale) as i64, Relaxed);
+        };
+        let [mut x, mut y] = at;
+        let mut d = [0.0f32; 2];
+        let mut own = area;
+        let (mut low, mut lost) = (f32::MAX, 0);
+        let mut lead = false;
+        let mut sea = 0.0f32;
+        for _ in 0..16 * n {
+            if x < 0.0 || y < 0.0 || x >= n as f32 || y >= n as f32 {
+                return;
+            }
+            let i = y as usize * n + x as usize;
+            let (ground, fill) = (self.level[i], self.fill[i]);
+            let pool = fill > ground + 0.01;
+            // A lake, a pit, or a dam that has grown after the flood.
+            if ground.max(fill) < low - 1e-4 {
+                low = ground.max(fill);
+                lost = 0;
+                lead = false;
+            } else {
+                lost += 1;
+                lead |= lost > LOST;
+            }
+            let slope = self.gradient(x, y);
+            let river = self.area[i].max(area);
+            let in_sea = ground <= 0.0;
+            let mut step = STRIDE;
+            if (pool || lead) && !in_sea {
+                let to = self.to[i];
+                if to == EDGE {
+                    return;
+                }
+                // The particle heads for a cell some way ahead.
+                let mut goal = to;
+                for _ in 1..AHEAD {
+                    match self.to[goal as usize] {
+                        EDGE => break,
+                        next => goal = next,
+                    }
+                }
+                let goal = [goal as usize % n, goal as usize / n].map(|c| c as f32 + 0.5);
+                let way = [goal[0] - x, goal[1] - y];
+                step = (way[0] * way[0] + way[1] * way[1]).sqrt().min(STRIDE);
+                d = unit(way).unwrap_or(d);
+            } else {
+                let down = unit([-slope[0], -slope[1]]);
+                let Some(down) = down.or(unit(d)) else {
+                    return;
+                };
+                let turn = set.turn_km * (river / REFERENCE_KM2).powf(0.4);
+                let keep = match set.momentum {
+                    Momentum::None => 0.0,
+                    _ => (-STRIDE * self.cell_km / turn.max(1e-3)).exp(),
+                };
+                // The walls of a valley hold the river.
+                let hold = if set.confine > 0.0 {
+                    let side = (slope[0] * d[1] - slope[1] * d[0]).abs() / self.cell_km;
+                    1.0 / (1.0 + side / set.confine)
+                } else {
+                    1.0
+                };
+                let keep = keep * hold;
+                let mut goal = down;
+                if set.momentum == Momentum::Shared {
+                    let m = [self.along[0][i], self.along[1][i]];
+                    let same = (m[0] * d[0] + m[1] * d[1]).max(0.0) * hold;
+                    goal = [
+                        goal[0] + set.push * same * m[0],
+                        goal[1] + set.push * same * m[1],
+                    ];
+                }
+                d = unit([
+                    keep * d[0] + (1.0 - keep) * goal[0],
+                    keep * d[1] + (1.0 - keep) * goal[1],
+                ])
+                .unwrap_or(down);
+            }
+
+            let way_km = step * self.cell_km;
+            add(0, i, area / self.cell_km * step, WATER_SCALE);
+            add(1, i, area / self.cell_km * step * d[0], WATER_SCALE);
+            add(2, i, area / self.cell_km * step * d[1], WATER_SCALE);
+
+            own += own_rain;
+            add(
+                3,
+                i,
+                area / self.cell_km * step * own / REFERENCE_KM2,
+                WATER_SCALE,
+            );
+            if in_sea {
+                sea += way_km;
+                if sea > 8.0 * set.width_km {
+                    return;
+                }
+            }
+            x += d[0] * step;
+            y += d[1] * step;
+        }
+    }
+
+    /// Puts the sums of a step into the maps and the ground.
+    fn finish(&mut self, erode: bool, blend: f32) {
+        let (n, set) = (self.side, self.settings);
+        let sigma = self.sigma();
+        let map = |sum: &[AtomicI64], scale: f32| {
+            let raw = par::cells(sum.len(), |i| sum[i].swap(0, Relaxed) as f32 / scale);
+            blur(&raw, n, sigma)
+        };
+        // The flow across a length of the front, times the width of a river,
+        // is the discharge of the river.
+        let water = map(&self.sums[0], WATER_SCALE);
+        let east = map(&self.sums[1], WATER_SCALE);
+        let south = map(&self.sums[2], WATER_SCALE);
+        let own = map(&self.sums[3], WATER_SCALE);
+        let width = set.width_km;
+        par::rows(&mut self.area, n, |y, row| {
+            for (x, area) in row.iter_mut().enumerate() {
+                let i = y * n + x;
+                let now = match set.water {
+                    Water::River => water[i] * width,
+                    Water::Own => own[i] / water[i].max(1e-6) * REFERENCE_KM2,
+                };
+                *area += blend * (now - *area);
+            }
+        });
+        for (along, sum) in self.along.iter_mut().zip([&east, &south]) {
+            par::rows(along, n, |y, row| {
+                for (x, along) in row.iter_mut().enumerate() {
+                    let i = y * n + x;
+                    *along += blend * (sum[i] / water[i].max(1e-6) - *along);
+                }
+            });
+        }
+        if erode {
+            self.erode();
+        }
+    }
+
+    /// The drained area that cuts each cell, in square kilometers. A valley
+    /// of the drainage tree is one cell wide, and the particles place the
+    /// rivers that are larger than `tree_km2`.
+    fn discharge(&self) -> Vec<f32> {
+        let most = self.settings.tree_km2;
+        if most <= 0.0 {
+            return self.area.clone();
+        }
+        let mut tree = vec![self.cell_km * self.cell_km; self.area.len()];
+        for &(cell, area) in &self.inflow {
+            tree[cell as usize] += area;
+        }
+        for &i in self.order.iter().rev() {
+            let to = self.to[i as usize];
+            if to != EDGE {
+                tree[to as usize] += tree[i as usize];
+            }
+        }
+        let n = self.side;
+        let reach = (1.5 * self.sigma()).ceil() as usize;
+        let core = self.settings.core;
+        par::cells(tree.len(), |i| {
+            let mut river = self.area[i];
+            if core > 0.0 && river > 0.5 * most {
+                let (x, y) = (i % n, i / n);
+                let mut top = river;
+                for b in y.saturating_sub(reach)..(y + reach + 1).min(n) {
+                    for a in x.saturating_sub(reach)..(x + reach + 1).min(n) {
+                        top = top.max(self.area[b * n + a]);
+                    }
+                }
+                river *= (river / top).powf(core);
+            }
+            let part = (river / most - 0.5).clamp(0.0, 1.0);
+            tree[i].min(most) * (1.0 - part) + river * part
+        })
+    }
+
+    /// Cuts the beds with the stream power law, and then puts down the
+    /// sediment that the water cannot carry.
+    fn erode(&mut self) {
+        let (n, set) = (self.side, self.settings);
+        let cell = self.cell_km;
+        let least = cell * cell;
+        let flow = self.discharge();
+        self.find_steepness(&flow);
+        let root = |i: usize| (flow[i].max(least) / REFERENCE_KM2).sqrt();
+        let before = self.level.clone();
+        let mut level = std::mem::take(&mut self.level);
+        // The bed of a lake does not go down, and its outlet does.
+        for &i in &self.order {
+            let i = i as usize;
+            let to = self.to[i];
+            if to == EDGE || self.weight[i] <= 0.0 || self.fill[i] > before[i] + 0.01 {
+                continue;
+            }
+            let to = to as usize;
+            let part = set.cut * set.time * root(i) * self.weight[i] / self.far(i, to);
+            let least_slope = set.grade.min(set.ease * self.around[i]) / Self::steeper(flow[i]);
+            let rest = least_slope * self.far(i, to);
+            let goal = (level[to] + rest).max(self.fill[to].min(level[i]));
+            if goal < level[i] {
+                level[i] = (level[i] + part * goal) / (1.0 + part);
+            }
+        }
+
+        // Each lake is one body: its sediment fills each place by the same part
+        // of its depth.
+        let standing = |i: usize| before[i] > 0.0 && self.fill[i] > before[i] + 0.01;
+        let mut lake = vec![0u32; n * n];
+        // The room and the filled part of each lake. Number 0 is no lake.
+        let mut lakes = vec![(0.0f32, 0.0f32)];
+        for &i in &self.order {
+            let i = i as usize;
+            if !standing(i) {
+                continue;
+            }
+            let to = self.to[i] as usize;
+            if self.to[i] == EDGE || lake[to] == 0 {
+                lakes.push((0.0, 0.0));
+                lake[i] = lakes.len() as u32 - 1;
+            } else {
+                lake[i] = lake[to];
+            }
+            lakes[lake[i] as usize].0 += (self.fill[i] - before[i]) * self.weight[i];
+        }
+
+        // The load of a cell is a height of ground on one cell.
+        let mut load = vec![0.0f32; n * n];
+        let mut above = vec![f32::MAX; n * n];
+        let mut rise = vec![0.0f32; n * n];
+        let share = (cell / set.width_km).min(1.0);
+        // The water of a step, as a height on one square kilometer: 1 m each
+        // year.
+        let water = set.time * 1e6 / (cell * cell);
+        let settle = 1.0 - (-cell / set.settle_km).exp();
+        for &i in self.order.iter().rev() {
+            let i = i as usize;
+            let mut have = load[i] + before[i] - level[i];
+            let to = self.to[i];
+            if lake[i] > 0 {
+                let lake_of = lake[i];
+                if to == EDGE || lake[to as usize] != lake_of {
+                    // All the water of the lake is here, at its outlet.
+                    let (room, part) = &mut lakes[lake_of as usize];
+                    let put = have.min(*room);
+                    *part = put / room.max(1e-6);
+                    have -= put;
+                }
+                if to != EDGE {
+                    load[to as usize] += have;
+                }
+                continue;
+            }
+            let mut fall = 0.0;
+            if to != EDGE {
+                fall =
+                    (level[i] - level[to as usize]).max(0.0) / (self.far(i, to as usize) * 1000.0);
+            }
+            let can = set.capacity * root(i) * fall * flow[i].max(least) * water * share;
+            let excess = (have - can).max(0.0);
+            let put = if level[i] <= 0.0 {
+                excess.min(-level[i])
+            } else {
+                let room = if above[i] == f32::MAX {
+                    0.0
+                } else {
+                    above[i] - level[i]
+                };
+                (excess * settle).min(MOST * room.max(0.0))
+            };
+            let put = put * self.weight[i];
+            rise[i] = put;
+            have -= put;
+            if to != EDGE {
+                let to = to as usize;
+                load[to] += have;
+                above[to] = above[to].min(level[i]);
+            }
+        }
+        let rise = blur(&rise, n, self.sigma());
+        let creep = (set.creep * set.time / (cell * cell)).min(0.2);
+        let weight = &self.weight;
+        self.level = par::cells(n * n, |i| {
+            let (x, y) = (i % n, i / n);
+            let z = level[i];
+            if weight[i] <= 0.0 {
+                return z;
+            }
+            let near = [
+                y * n + (x + 1).min(n - 1),
+                y * n + x.saturating_sub(1),
+                (y + 1).min(n - 1) * n + x,
+                y.saturating_sub(1) * n + x,
+            ];
+            // The slopes of the land creep down to the sea and not to its floor.
+            let least = if z > 0.0 { 0.0 } else { f32::MIN };
+            let bend: f32 = near.iter().map(|&k| level[k].max(least) - z).sum();
+            let filled = lakes[lake[i] as usize].1 * (self.fill[i] - z).max(0.0);
+            z + rise[i] + weight[i] * filled + weight[i] * creep * bend
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A slope down to the right with a round pit in the middle.
+    #[test]
+    fn a_river_leaves_its_sediment_in_a_pit_and_goes_on_at_the_outlet() {
+        const SIDE: usize = 96;
+        let level: Vec<f32> = (0..SIDE * SIDE)
+            .map(|i| {
+                let (x, y) = ((i % SIDE) as f32, (i / SIDE) as f32);
+                let valley = 4.0 * (y - 48.0).abs();
+                let pit = (15.0 - (x - 60.0).hypot(y - 48.0)).max(0.0);
+                2000.0 - 10.0 * x + valley - 40.0 * pit
+            })
+            .collect();
+        let pit = 48 * SIDE + 60;
+        let mut sim = Particles::new(level.clone(), SIDE, 1.2, 5);
+        sim.settle(10);
+        // The water of the river leaves the pit at its outlet.
+        let area = |x: usize| {
+            let across = (44..=52).map(|y| sim.area()[y * SIDE + x]);
+            across.fold(0.0, f32::max)
+        };
+        assert!(area(84) > area(40), "{} {}", area(84), area(40));
+        for _ in 0..5 {
+            sim.step();
+        }
+        assert!(sim.level()[pit] > level[pit] + 1.0);
+        sim.flood();
+        assert!(sim.level()[pit] <= sim.surface()[pit] + 1.0);
+    }
+
+    /// A slope of 4 m for each kilometer, with a flat side.
+    #[test]
+    fn flat_ground_does_not_lower_the_steepness_of_the_valleys_beside_it() {
+        const SIDE: usize = 96;
+        let steepness = |flat: usize| {
+            let level = (0..SIDE * SIDE)
+                .map(|i| 1000.0 - 4.0 * (i % SIDE).max(flat) as f32)
+                .collect();
+            let mut sim = Particles::new(level, SIDE, 1.0, 5);
+            sim.flood();
+            sim.find_steepness(&vec![4.0 * GRADED_KM2; SIDE * SIDE]);
+            sim.around[48 * SIDE + 48]
+        };
+        assert!((steepness(0) - 8.0).abs() < 1.0, "{}", steepness(0));
+        assert!((steepness(44) - steepness(0)).abs() < 0.5);
+    }
+
+    /// Low land beside a deep sea.
+    #[test]
+    fn land_beside_a_deep_sea_stays_above_the_sea() {
+        const SIDE: usize = 64;
+        let level: Vec<f32> = (0..SIDE * SIDE)
+            .map(|i| if i % SIDE < 20 { -4000.0 } else { 2.0 })
+            .collect();
+        let mut sim = Particles::new(level.clone(), SIDE, 1.2, 5);
+        sim.settle(5);
+        for _ in 0..50 {
+            sim.step();
+        }
+        for (&new, &old) in sim.level().iter().zip(&level) {
+            assert!(old < 0.0 || new > 0.0, "{new}");
+        }
+    }
+}

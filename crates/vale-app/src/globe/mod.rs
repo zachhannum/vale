@@ -175,6 +175,26 @@ const ERODE_SECONDS: std::ops::RangeInclusive<f64> = 1.0 / 60.0..=0.25;
 /// The time that one erode step stands for in the sync mode, in seconds.
 const ERODE_SYNC_SECONDS: f64 = 1.0 / 30.0;
 
+/// The time that a second of an erode stroke with particles stands for, in
+/// million years for a strength of one meter.
+const PARTICLE_RATE: f64 = 0.002;
+
+/// The time of one step with particles, in million years.
+const PARTICLE_STEP_MYR: f64 = 0.1;
+
+/// The most steps with particles that wait for a slow worker, and the most of
+/// them that are left after the pen goes up.
+const PARTICLE_OWED: f64 = 40.0;
+const PARTICLE_OWED_END: f64 = 10.0;
+
+/// The time after the pen goes up in which steps with particles can start, in
+/// seconds. A slow worker drops the steps that are left.
+const PARTICLE_END_SECONDS: f64 = 1.0;
+
+/// The number of cells that the steps of one request work on, so that the
+/// ground changes several times in a second.
+const PARTICLE_REQUEST_CELLS: usize = 400_000;
+
 /// The rate of the erode steps of one uplift stamp, for an erosion setting
 /// of 1 and a brush radius of 16 cells.
 const UPLIFT_ERODE_RATE: f64 = 6.0;
@@ -368,11 +388,39 @@ struct Eroding {
     refined: bool,
     /// The time that the step at the worker stands for, in seconds.
     seconds: f64,
+    /// The steps with particles that the stroke still needs, and the time of
+    /// the last count.
+    owed: f64,
+    counted: Option<Instant>,
+    /// The time of the first count after the pen went up.
+    lifted: Option<Instant>,
     /// The step that goes to the GPU in parts.
     playing: Option<Playing>,
     /// The window of the brush. `None`: the stroke works on the cells of the
     /// view.
     window: Option<Window>,
+}
+
+impl Eroding {
+    /// Adds the steps with particles for the time since the last count. The
+    /// time that the worker needs for a step counts too, so a short stroke
+    /// keeps its strength on a slow device.
+    fn count(&mut self, now: Instant, strength_m: f64, ended: bool) {
+        let last = self.counted.replace(now).unwrap_or(now);
+        if ended {
+            let lifted = *self.lifted.get_or_insert(now);
+            let seconds = now.saturating_duration_since(lifted).as_secs_f64();
+            self.owed = if seconds < PARTICLE_END_SECONDS {
+                self.owed.min(PARTICLE_OWED_END)
+            } else {
+                0.0
+            };
+            return;
+        }
+        let seconds = now.saturating_duration_since(last).as_secs_f64();
+        let myr = seconds * PARTICLE_RATE * strength_m.max(1.0);
+        self.owed = (self.owed + myr / PARTICLE_STEP_MYR).min(PARTICLE_OWED);
+    }
 }
 
 /// An erode step that goes to the GPU over several frames, so that the ground

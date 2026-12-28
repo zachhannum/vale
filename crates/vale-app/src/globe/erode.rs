@@ -8,9 +8,9 @@ use std::f64::consts::FRAC_PI_2;
 
 use vale_terrain::{
     ChannelShape, CoarseHeights, ErodeBrush, ErodeGrid, ErodeStep, Erosion, FineErosion, FlowMap,
-    Heightmap, HotspotLine, HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow, Rain,
-    RangeLine, RangeSpec, Stamp, TrenchLine, WINDOW_CELLS, Window, WindowHeights, erode_hotspot,
-    erode_islands, erode_margin, erode_range, erode_trench,
+    Heightmap, HotspotLine, HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow,
+    ParticleBrush, Rain, RangeLine, RangeSpec, Stamp, TrenchLine, WINDOW_CELLS, Window,
+    WindowHeights, erode_hotspot, erode_islands, erode_margin, erode_range, erode_trench,
 };
 
 use super::math::V3;
@@ -52,6 +52,58 @@ pub fn stroke_window(center: V3, radius: f64, face_size: usize) -> Window {
     )
 }
 
+/// The largest cell of an erode stroke with particles, in kilometers. The
+/// rivers are some cells wide.
+const PARTICLE_CELL_KM: f64 = 1.6;
+
+/// The most cells along one side of the window of a stroke with particles,
+/// so that its steps are fast.
+const PARTICLE_MOST_CELLS: usize = 768;
+
+/// The room around the brush in the window of a stroke with particles, in
+/// brush radii, and the smallest number of cells along one side.
+const PARTICLE_ROOM: f64 = 0.35;
+const PARTICLE_LEAST_CELLS: usize = 128;
+
+/// The window of an erode stroke with particles. The size of its cells comes
+/// from the world and not from the brush, so the rivers do not follow the
+/// size of the brush. Only a brush that is too large for
+/// `PARTICLE_MOST_CELLS` cells gets larger ones.
+pub fn particle_window(center: V3, radius: f64, face_size: usize, world_km: f64) -> Window {
+    let texel_km = world_km * FRAC_PI_2 / face_size as f64;
+    let mut cell = 1;
+    while 2 * cell <= face_size / PARTICLE_LEAST_CELLS
+        && (2 * cell) as f64 * texel_km <= PARTICLE_CELL_KM
+    {
+        cell *= 2;
+    }
+    let texels = 2.0 * (1.0 + PARTICLE_ROOM) * radius * world_km / texel_km;
+    while texels / cell as f64 > PARTICLE_MOST_CELLS as f64
+        && 2 * cell <= face_size / PARTICLE_LEAST_CELLS
+    {
+        cell *= 2;
+    }
+    let across = texels / cell as f64;
+    let cells = (across.ceil() as usize).next_multiple_of(8);
+    let cells = cells.clamp(PARTICLE_LEAST_CELLS, PARTICLE_MOST_CELLS);
+    let cells = cells.min(face_size / cell);
+    let window = Window::centered(center, face_size, cell, cells);
+    within_reach(window)
+}
+
+/// Whether the circle of the brush leaves the window of a stroke with
+/// particles.
+pub fn leaves_window(window: &Window, center: V3, radius: f64) -> bool {
+    let Some((u, v)) = window.place(center) else {
+        return true;
+    };
+    let cells = window.cells as f64;
+    let reach = 1.05 * radius * window.face_size as f64 / FRAC_PI_2 / window.cell as f64;
+    // A window as wide as a face cannot give more room.
+    let reach = reach.min(cells / 2.0 / (1.0 + PARTICLE_ROOM));
+    u.min(v).min(cells - u).min(cells - v) < reach
+}
+
 /// The window of `brush_window` with at least `radius_cells` cells in the
 /// radius and `window_cells` cells along one side.
 fn sized_window(
@@ -69,7 +121,12 @@ fn sized_window(
         cell *= 2;
     }
     let cells = window_cells.min(n / cell);
-    let mut window = Window::centered(center, n, cell, cells);
+    within_reach(Window::centered(center, n, cell, cells))
+}
+
+/// The window, moved so that it does not go too far past an edge of its face.
+fn within_reach(mut window: Window) -> Window {
+    let (n, cell, cells) = (window.face_size, window.cell, window.cells);
     // The window ends less than half a face past the face edge.
     let step = cell as i64;
     let past = (n as i64 / 2 - 1) / step * step;
@@ -323,6 +380,8 @@ struct StepSettings {
     branching: (u32, f64),
     /// The deposition of a request with no lift.
     deposition: f64,
+    /// `Some`: a request with no lift erodes with particles.
+    particles: Option<ParticleBrush>,
 }
 
 /// What a request does to the cells before its steps.
@@ -384,6 +443,8 @@ pub struct Eroder {
     branching: (u32, f64),
     /// The deposition of each later request with no lift.
     deposition: f64,
+    /// The particles of each later request with no lift.
+    particles: Option<ParticleBrush>,
 }
 
 /// The number of steps that lower the cells after an uplift.
@@ -435,6 +496,9 @@ fn step(
     };
     erosion.set_deposition(deposition);
     match lift {
+        Lift::None if let Some(particles) = &settings.particles => {
+            erosion.particle_step(brushes, particles)
+        }
         Lift::Raise(stamp) if stamp.strength > 0.0 => {
             erosion.uplift(brushes, &stamp);
             erosion.steps(brushes, rate, UPLIFT_STEPS)
@@ -481,6 +545,10 @@ impl Work {
         let Some(mut fine) = self.fine.take() else {
             return;
         };
+        // The cells of a stroke with particles are already small.
+        if settings.particles.is_some() {
+            return;
+        }
         let face_size = fine.map.face_size();
         let parts = fine.steps.parts(fine.cell, face_size);
         if parts.is_empty() {
@@ -569,6 +637,7 @@ impl Eroder {
             channel: ChannelShape::default(),
             branching: (0, 0.0),
             deposition: 0.0,
+            particles: None,
         }
     }
 
@@ -591,6 +660,12 @@ impl Eroder {
     /// uplift.
     pub fn set_deposition(&mut self, deposition: f64) {
         self.deposition = deposition;
+    }
+
+    /// Sets the particles of each later request with no lift. `None`: the
+    /// request erodes with the stream power.
+    pub fn set_particles(&mut self, particles: Option<ParticleBrush>) {
+        self.particles = particles;
     }
 
     /// Sets the channels of each later request.
@@ -705,6 +780,7 @@ impl Eroder {
             channel: self.channel,
             branching: self.branching,
             deposition: self.deposition,
+            particles: self.particles,
         }
     }
 
@@ -816,6 +892,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("the worker gave no result");
+    }
+
+    #[test]
+    fn the_cells_of_a_particle_stroke_do_not_follow_the_brush() {
+        let center = [1.0, 0.0, 0.0];
+        for (world_km, face_size) in [(6371.0, 8192), (6371.0, 1024), (1000.0, 8192)] {
+            let window = |km: f64| particle_window(center, km / world_km, face_size, world_km);
+            let cell = window(20.0).cell;
+            for km in [20.0, 60.0, 0.03 * world_km] {
+                let window = window(km);
+                assert_eq!(window.cell, cell);
+                assert!(!leaves_window(&window, center, km / world_km), "{km}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_window_of_a_particle_stroke_has_a_limit() {
+        for radius in [0.02, 0.1, 0.2, 0.5, 1.0, 1.5] {
+            for face_size in [256, 1024, 8192] {
+                let window = particle_window([1.0, 0.0, 0.0], radius, face_size, 6371.0);
+                assert!(window.cells <= PARTICLE_MOST_CELLS, "{radius} {face_size}");
+                assert!(window.cells * window.cell <= face_size);
+            }
+        }
     }
 
     #[test]

@@ -110,13 +110,15 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 76] = [
+const FLOATS: [Field<f64>; 78] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
     ("erosion", |b| &mut b.erosion),
     ("branching", |b| &mut b.branching),
     ("deposition", |b| &mut b.deposition),
+    ("river_width_km", |b| &mut b.river_width_km),
+    ("river_bends", |b| &mut b.river_bends),
     ("warp_km", |b| &mut b.warp_km),
     ("scale_km", |b| &mut b.scale_km),
     ("noise_relief", |b| &mut b.noise_relief),
@@ -189,7 +191,8 @@ const FLOATS: [Field<f64>; 76] = [
     ("paint_opacity", |b| &mut b.opacity),
 ];
 
-const BOOLS: [Field<bool>; 12] = [
+const BOOLS: [Field<bool>; 13] = [
+    ("erode_particles", |b| &mut b.erode_particles),
     ("noise_ridged", |b| &mut b.noise_ridged),
     ("noise_inverted", |b| &mut b.noise_inverted),
     ("floor_on", |b| &mut b.floor_on),

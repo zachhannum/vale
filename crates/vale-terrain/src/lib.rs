@@ -32,6 +32,7 @@ mod margin;
 pub mod math;
 mod mountains;
 mod par;
+mod particles;
 mod patch;
 mod plateau;
 mod polygonize;
@@ -75,7 +76,9 @@ pub use cube::{
     face_dir, face_of, face_size_values, unwarp, warp,
 };
 pub use equirect::{Equirect, EquirectGrid, LonLatBounds};
-pub use erode::{ErodeBrush, ErodeGrid, ErodeStep, Erosion, FineErosion, FinePart, OuterFlow};
+pub use erode::{
+    ErodeBrush, ErodeGrid, ErodeStep, Erosion, FineErosion, FinePart, OuterFlow, ParticleBrush,
+};
 pub use flow::{
     CHANNEL_SCALE, ChannelMap, ChannelWindow, CoarseHeights, FLOW_REACH, FLOW_SIZE, FlowMap,
     FlowSample, RIDGE_REACH, RIVER_MIN_AREA, RIVER_MIN_CELLS, RIVER_OCTAVES, WINDOW_CELLS,
@@ -111,6 +114,7 @@ pub use margin::{
     FIELD_CELLS, FIELD_FLOATS, Margin, MarginField, MarginInputs, MarginPlan, MarginStroke,
     SHELF_DEPTH_RANGE, erode_margin, margin_window,
 };
+pub use particles::{Momentum, ParticleSettings, Particles, Water};
 pub use patch::Patch;
 pub use plateau::{
     PLATEAU_AGE_MYR, PLATEAU_DRAW_TEXELS, PLATEAU_FLOATS, PLATEAU_HEADER, PLATEAU_HEIGHT_M,

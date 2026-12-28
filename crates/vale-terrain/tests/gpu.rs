@@ -2337,6 +2337,24 @@ fn gpu_erode_matches_cpu_for_a_global_step() {
     assert!(map.erode(&gpu.queue, &mut gpu.encoder(), &step));
 }
 
+/// A GPU can leave out tiles of a pass.
+#[test]
+#[ignore = "gpu"]
+fn an_erode_pass_with_no_drawn_tiles_keeps_the_ground() {
+    let cpu = window_land();
+    let coarse = CoarseHeights::new(&cpu);
+    let mut erosion = Erosion::global(&coarse, cpu.face_size());
+    let step = erosion.step(&[erode_brush(41.0, 3.0, 0.1)], 1.0);
+    assert!(!step.is_empty());
+    let gpu = gpu();
+    let map = gpu.copy_of(&cpu);
+    map.skip_draws();
+    let mut enc = gpu.encoder();
+    assert!(map.erode(&gpu.queue, &mut enc, &step));
+    gpu.submit(enc);
+    assert_eq!(max_difference(&cpu, &gpu.read_all(&map)), 0);
+}
+
 /// The cells of the window of the brush are 1 texel wide, and the water of a
 /// window with cells of 2 texels comes in.
 #[test]

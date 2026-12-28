@@ -1,0 +1,237 @@
+//! The steps of the erode brush with particles.
+
+use super::{Cells, ErodeBrush, ErodeStep, Erosion, Weights, add_changes};
+use crate::basin::fractal;
+use crate::cube::face_dir;
+use crate::flow::mix;
+use crate::par;
+use crate::particles::{ParticleSettings, Particles};
+
+/// The size of the features of the noise that turns the water, in kilometers.
+const NOISE_KM: f64 = 60.0;
+
+/// The height of the noise for a branching of 1, in meters.
+const NOISE_M: f64 = 40.0;
+
+/// The smallest width of a river, in cells.
+const LEAST_CELLS: f32 = 0.8;
+
+/// The number of runs of the water before the first step, and after the cells
+/// of the stroke move.
+const SETTLE: usize = 5;
+const SETTLE_MOVED: usize = 3;
+
+/// The settings of a step with particles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParticleBrush {
+    pub settings: ParticleSettings,
+    /// The radius of the world, in kilometers.
+    pub world_km: f64,
+    /// The number of steps of the particles in one step of the brush.
+    pub runs: usize,
+}
+
+/// The particles of a stroke.
+pub(super) struct Water {
+    particles: Particles,
+    settled: bool,
+}
+
+impl Water {
+    /// The water of this stroke on `side` cells. Cell 0 of the new cells is
+    /// the cell `from` of the old ones.
+    pub(super) fn moved(&self, side: usize, from: [i64; 2]) -> Water {
+        Water {
+            particles: self.particles.moved(side, from),
+            settled: false,
+        }
+    }
+}
+
+impl Erosion {
+    /// One step with particles, on the cells of a window. The other settings
+    /// of the erosion have no effect, except the branching, which gives the
+    /// noise that turns the water, and the limits.
+    pub fn particle_step(&mut self, brushes: &[ErodeBrush], brush: &ParticleBrush) -> ErodeStep {
+        let mut step = self.empty_step();
+        let Cells::Window {
+            window,
+            inflow,
+            solid,
+        } = &self.cells
+        else {
+            return step;
+        };
+        let Weights { cells, spans, hits } = self.weights(brushes);
+        if brush.settings.time <= 0.0 || spans.iter().all(Option::is_none) {
+            return step;
+        }
+        let km2 = brush.world_km * brush.world_km;
+        let (side, elevation) = (self.side, self.elevation);
+        let per_level = elevation.meters_per_level();
+        let low = elevation.meters(0);
+        let mut water = self.water.take().unwrap_or_else(|| {
+            let cell = (solid[solid.len() / 2 + side / 2] * km2).sqrt();
+            let start = mix(window.x0 as u32) ^ window.y0 as u32;
+            let seed = mix(self.route_seed) ^ mix(start);
+            Box::new(Water {
+                particles: Particles::new(vec![0.0; side * side], side, cell as f32, seed),
+                settled: false,
+            })
+        });
+        let particles = &mut water.particles;
+        let level = par::cells(side * side, |i| {
+            (low + f64::from(self.heights[i]) * per_level) as f32
+        });
+        particles.set_level(level);
+        let width_km = brush
+            .settings
+            .width_km
+            .max(LEAST_CELLS * particles.cell_km());
+        particles.set_settings(ParticleSettings {
+            width_km,
+            ..brush.settings
+        });
+        particles.set_weight(cells);
+        if !water.settled {
+            let area = |&(cell, solid): &(usize, f64)| (cell as u32, (solid * km2) as f32);
+            particles.set_inflow(inflow.iter().map(area).collect());
+            let relief = self.branching * NOISE_M;
+            particles.set_noise(if relief > 0.0 {
+                par::cells(side * side, |i| {
+                    let dir = face_dir(window.face, self.flat_u[i % side], self.flat_v[i / side]);
+                    let size = NOISE_KM / brush.world_km;
+                    (relief * fractal(dir, size, self.route_seed)) as f32
+                })
+            } else {
+                Vec::new()
+            });
+            let runs = if particles.has_water() {
+                SETTLE_MOVED
+            } else {
+                SETTLE
+            };
+            particles.settle(runs);
+            water.settled = true;
+        }
+        for _ in 0..brush.runs {
+            water.particles.step();
+        }
+        let level = water.particles.level();
+        let limits = self.limits;
+        let old = std::mem::take(&mut self.heights);
+        self.heights = par::cells(side * side, |i| {
+            let new = ((f64::from(level[i]) - low) / per_level).clamp(0.0, 65535.0);
+            limits.apply(f64::from(old[i]), new) as f32
+        });
+        self.water = Some(water);
+        if add_changes(&self.heights, &mut self.levels, &spans, side, &mut step) {
+            self.stale = true;
+            step.rects = self.rects(brushes, &hits);
+        }
+        step
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cube::Elevation;
+    use crate::flow::{Window, WindowHeights};
+    use crate::heightmap::{Heightmap, Limits};
+
+    const N: usize = 8192;
+
+    /// Rough land that goes down to the right.
+    fn erosion() -> (Erosion, ErodeBrush) {
+        let elevation = Elevation::default();
+        let mut map = Heightmap::new(N, elevation.level(0.0));
+        let window = Window::centered([1.0, 0.0, 0.0], N, 1, 128);
+        for y in 0..128 {
+            for x in 0..128 {
+                let bump = f64::from(mix((y * 128 + x) as u32) % 100);
+                let level = elevation.level(2000.0 - 10.0 * x as f64 + bump);
+                map.set(0, window.x0 as usize + x, window.y0 as usize + y, level);
+            }
+        }
+        let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
+        erosion.set_branching(3, 0.5);
+        let brush = ErodeBrush {
+            center: [1.0, 0.0, 0.0],
+            radius: 40.0 * std::f64::consts::FRAC_PI_2 / N as f64,
+            hardness: 0.5,
+            flow: 1.0,
+        };
+        (erosion, brush)
+    }
+
+    fn particles() -> ParticleBrush {
+        ParticleBrush {
+            runs: 1,
+            settings: ParticleSettings::default(),
+            world_km: 6371.0,
+        }
+    }
+
+    #[test]
+    fn equal_input_gives_equal_steps_with_particles() {
+        let run = || {
+            let (mut erosion, brush) = erosion();
+            for _ in 0..4 {
+                erosion.particle_step(&[brush], &particles());
+            }
+            erosion.levels
+        };
+        assert!(run() == run());
+    }
+
+    #[test]
+    fn a_river_can_be_one_kilometer_wide_on_the_texels_of_the_earth() {
+        let run = |width_km: f32| {
+            let (mut erosion, brush) = erosion();
+            let mut particles = particles();
+            particles.settings.width_km = width_km;
+            for _ in 0..4 {
+                erosion.particle_step(&[brush], &particles);
+            }
+            erosion.levels
+        };
+        assert!(run(1.0) != run(1.2));
+        assert!(run(1.2) != run(2.0));
+    }
+
+    #[test]
+    fn a_step_with_particles_changes_only_the_cells_under_the_brush() {
+        let (mut erosion, brush) = erosion();
+        let weights = erosion.weights(&[brush]).cells;
+        let before = erosion.levels.clone();
+        let mut sum = erosion.particle_step(&[brush], &particles());
+        sum.merge(&erosion.particle_step(&[brush], &particles()));
+        let mut changed = 0;
+        for (i, &old) in before.iter().enumerate() {
+            let rise = sum.rises().get(i).copied().unwrap_or(0);
+            assert_eq!(erosion.levels[i], old + rise - sum.drops()[i]);
+            assert!(weights[i] > 0.0 || erosion.levels[i] == old);
+            changed += usize::from(erosion.levels[i] != old);
+        }
+        assert!(changed > 1000, "{changed}");
+        assert!(!sum.is_empty());
+    }
+
+    #[test]
+    fn a_step_with_particles_keeps_the_limits() {
+        let (mut erosion, brush) = erosion();
+        let floor = Elevation::default().level(1500.0);
+        erosion.set_limits(Limits {
+            floor,
+            ..Limits::default()
+        });
+        let before = erosion.levels.clone();
+        for _ in 0..10 {
+            erosion.particle_step(&[brush], &particles());
+        }
+        for (&new, &old) in erosion.levels.iter().zip(&before) {
+            assert!(new >= old.min(floor));
+        }
+    }
+}
