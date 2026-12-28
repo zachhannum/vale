@@ -672,12 +672,6 @@ impl BrushSettings {
         }
     }
 
-    /// The stroke changes the rock layers and not the ground.
-    pub fn changes_only_rock(&self) -> bool {
-        // Each mode changes the rock through the ground.
-        false
-    }
-
     /// The zoom does not change the size of the mode, because the size sets
     /// the width of the ridge, of the swell, or of the trench.
     pub fn size_is_fixed(&self) -> bool {

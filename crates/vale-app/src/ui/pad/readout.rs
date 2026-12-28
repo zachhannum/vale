@@ -514,13 +514,8 @@ pub(crate) fn view_options(
     let legend = state.globe.rock_overlay();
     if state.globe.has_rock() {
         rule(ui);
-        // The switch is on and does not change while the brush shows the rock.
-        let by_brush = state.globe.rock_overlay_by_brush();
-        let mut on = state.globe.rock_overlay();
-        let (name, free) = (ROCK_OVERLAY, !by_brush);
-        if widgets::switch_row_enabled(ui, controls, name, name, &mut on, free) {
-            state.globe.preview.rock = on;
-        }
+        let on = &mut state.globe.preview.rock;
+        widgets::switch_row(ui, controls, ROCK_OVERLAY, ROCK_OVERLAY, on);
     }
     if legend {
         rock_legend(ui);

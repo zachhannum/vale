@@ -65,7 +65,7 @@ The rock overlay colors the ground by the rock at the surface: the top layer of 
 
 The color of a type of rock comes from its hardness. Soft rock is light and warm, from yellow to orange. Hard rock is dark and cold, from cyan to blue and purple. Plain rock and the sea have no color, so the ground shows through. While the overlay shows, a row below its switch has the colors, from "Soft" to "Hard".
 
-The switch "Rock overlay" is in the View popover, if the active layer has rock layers. It is off at the start of the app. While the brush changes only the rock, the overlay is on and the switch is dim. After that, the overlay goes back to the choice of the user.
+The switch "Rock overlay" is in the View popover, if the active layer has rock layers. It is off at the start of the app.
 
 The overlay follows each change of the rock: the end of a stroke, an undo, and a redo. A held stroke changes the rock when the user applies it.
 

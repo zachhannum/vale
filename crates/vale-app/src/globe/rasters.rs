@@ -17,7 +17,7 @@ use super::layer::{DisplayCopy, Layer, LayerRivers, copy_pyramid, reduce_map};
 use super::rivers::Rivers;
 use super::stops::{Lod, edge_stops, sea_of};
 use super::{
-    DISPLAY_CAP, DISPLAY_CAP_MIN, Globe, LoadBlock, NO_MAP, Tool, WorldView, start_level, vtiles,
+    DISPLAY_CAP, DISPLAY_CAP_MIN, Globe, LoadBlock, NO_MAP, WorldView, start_level, vtiles,
 };
 
 impl Globe {
@@ -604,15 +604,9 @@ impl Globe {
         visible && self.map.rock().is_some()
     }
 
-    /// True while the brush turns the rock overlay on, because it changes the
-    /// rock and not the ground.
-    pub fn rock_overlay_by_brush(&self) -> bool {
-        self.tool == Tool::Brush && self.brush.changes_only_rock()
-    }
-
     /// True if the view shows the rock overlay.
     pub fn rock_overlay(&self) -> bool {
-        self.has_rock() && (self.preview.rock || self.rock_overlay_by_brush())
+        self.has_rock() && self.preview.rock
     }
 
     /// Plans the tiles of the vector layers and of the rock overlay under the
