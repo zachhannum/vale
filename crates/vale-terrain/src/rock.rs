@@ -256,6 +256,14 @@ impl RockMap {
             .map_or(Vec::new(), |tile| tile.pieces(at).collect())
     }
 
+    /// The type of the top piece of each cell of a tile, row by row, or 0 for
+    /// plain rock and for the sea. `None`: the rock of the tile is plain.
+    pub fn top_types(&self, key: (usize, usize, usize)) -> Option<Vec<u8>> {
+        let tile = self.read(key)?;
+        let top = |at| tile.pieces(at).next().map_or(PLAIN, |piece| piece.0);
+        Some((0..tile::cell_count(self.cell)).map(top).collect())
+    }
+
     /// The tile that holds a texel, and the number of its cell there.
     fn cell_of(&self, face: usize, x: usize, y: usize) -> (Key, usize) {
         let at = |x: usize| x % TILE_SIZE / self.cell;

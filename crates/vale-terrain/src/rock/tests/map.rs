@@ -1,5 +1,28 @@
 use super::*;
 
+#[test]
+fn the_top_types_are_those_of_the_first_pieces() {
+    for cell in ROCK_CELLS {
+        let mut map = flat_world(cell, 300.0);
+        stroke(&mut map, (RockRule::New, 1), MIDDLE, |x, _, _| {
+            20.0 * x as f64
+        });
+        stroke(&mut map, (RockRule::Surface, 1), MIDDLE, |_, y, m| {
+            m - 5.0 * (y - 190) as f64
+        });
+        let rock = map.rock().unwrap();
+        let tops = rock.top_types((0, 0, 0)).unwrap();
+        let side = TILE_SIZE / cell;
+        for (at, &top) in tops.iter().enumerate().step_by(97) {
+            let place = (at % side * cell, at / side * cell);
+            let first = pieces(&map, place).first().map_or(PLAIN, |piece| piece.0);
+            assert_eq!(top, first, "{place:?}");
+        }
+        assert!(tops.iter().any(|&top| top != PLAIN));
+        assert_eq!(rock.top_types((3, 0, 0)), None);
+    }
+}
+
 /// Rock with layers in the four tiles of `MIDDLE`.
 fn layered(cell: usize) -> Heightmap {
     let mut map = flat_world(cell, 200.0);
