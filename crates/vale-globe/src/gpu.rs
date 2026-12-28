@@ -2578,6 +2578,8 @@ pub struct Group {
     /// square shows the target at its middle. A side of 0 shows each pixel of
     /// the target.
     pub pixel_grid: [f32; 3],
+    /// The opacity of the target on the screen, from 0 to 1.
+    pub opacity: f32,
     /// A one-time copy of the target. A captured group does not paint on the
     /// screen.
     pub capture: Option<Arc<Capture>>,
@@ -3129,7 +3131,7 @@ impl Resources {
             group.pixel_grid[0],
             group.pixel_grid[1],
             group.pixel_grid[2],
-            0.0,
+            group.opacity,
         ];
         queue.write_buffer(&target.place, 0, bytemuck::bytes_of(&place));
         let draws: Vec<Draw> = (group.draws.iter())

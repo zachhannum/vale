@@ -9,6 +9,30 @@ pub const LAKE_KM2: f64 = 2000.0;
 /// The range of the area of the smallest lake, in square kilometers.
 pub const LAKE_KM2_RANGE: std::ops::RangeInclusive<f64> = 100.0..=1_000_000.0;
 
+/// How the globe shows the rock overlay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RockLook {
+    /// From 0 to 1.
+    pub opacity: f32,
+    /// Plain rock has a color.
+    pub plain: bool,
+}
+
+impl RockLook {
+    /// The smallest opacity. The overlay has a switch to hide it.
+    pub const LEAST: f32 = 0.1;
+    pub const OPACITY: f32 = 0.72;
+}
+
+impl Default for RockLook {
+    fn default() -> RockLook {
+        RockLook {
+            opacity: RockLook::OPACITY,
+            plain: false,
+        }
+    }
+}
+
 /// How the globe shows the heightmap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preview {
@@ -18,6 +42,7 @@ pub struct Preview {
     pub graticule: bool,
     /// Shows the rock at the surface of the layer that the brush paints.
     pub rock: bool,
+    pub rock_look: RockLook,
     /// Draws the rivers over the colors of a globe with no list of layers.
     /// A raster layer of the list has its own switch.
     pub rivers: bool,
@@ -40,6 +65,7 @@ impl Default for Preview {
             display: RasterDisplay::Bands,
             graticule: true,
             rock: false,
+            rock_look: RockLook::default(),
             rivers: true,
             river_width: 1.0,
             river_opacity: 0.9,

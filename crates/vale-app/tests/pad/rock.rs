@@ -3,9 +3,9 @@
 use vale_app::memory;
 use vale_app::settings::Feature;
 use vale_app::ui::NO_ROCK_MEMORY;
-use vale_app::ui::pad::ROCK_OVERLAY;
 use vale_app::ui::pad::height_range::TOO_LARGE;
 use vale_app::ui::pad::rock::{APPLY, DETAILS, REMOVES, REMOVES_FOR_GOOD, ROCK_LAYERS};
+use vale_app::ui::pad::{OVERLAY_OPACITY, OVERLAY_SETTINGS, PLAIN_ROCK, ROCK_OVERLAY, ViewList};
 use vale_app::ui::section::{HARD, SOFT};
 use vale_terrain::RockRule;
 
@@ -172,5 +172,41 @@ fn the_view_popover_shows_and_hides_the_rock_overlay() {
         tap(&mut h, ROCK_OVERLAY);
         assert!(!h.state().globe.rock_overlay(), "{size:?}");
         assert!(!shows(&h, SOFT), "{size:?}");
+        assert!(control(&h, OVERLAY_SETTINGS).is_none(), "{size:?}");
+    }
+}
+
+#[test]
+fn the_overlay_settings_have_a_card_of_their_own() {
+    // The card is beside the popover on a wide screen, and in its place on
+    // a narrow one.
+    for (size, beside) in [(BOARDS[0], true), (BOARDS[3], false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, id) = rock_pad(size, dir.path());
+        assert_eq!(h.state_mut().set_rock_detail(id, Some(2)), Ok(true));
+        h.state_mut().globe.preview.rock = true;
+        tap(&mut h, VIEW);
+        assert!(control(&h, OVERLAY_OPACITY).is_none(), "{size:?}");
+        assert!(control(&h, PLAIN_ROCK).is_none(), "{size:?}");
+        tap(&mut h, OVERLAY_SETTINGS);
+        assert_eq!(h.state().pad.view_list, Some(ViewList::Overlay));
+        assert_eq!(h.state().pad.view_menu_rect.is_some(), beside, "{size:?}");
+        let card = h.state().pad.view_list_rect.unwrap();
+        for name in [OVERLAY_OPACITY, PLAIN_ROCK] {
+            let rect = control(&h, name).unwrap();
+            assert!(card.contains_rect(rect), "{size:?}: {name} is {rect:?}");
+        }
+        check_controls(&h, &format!("{size:?} with the overlay settings"));
+        tap(&mut h, PLAIN_ROCK);
+        assert!(h.state().globe.preview.rock_look.plain, "{size:?}");
+        let track = control(&h, OVERLAY_OPACITY).unwrap();
+        drag(&mut h, track.center(), track.right_center(), None);
+        h.run_steps(2);
+        assert_eq!(h.state().globe.preview.rock_look.opacity, 1.0, "{size:?}");
+        screenshot::save(&mut h, &format!("pad-overlay-settings-{}", size.0));
+        // The card closes with the overlay.
+        h.state_mut().globe.preview.rock = false;
+        h.run_steps(2);
+        assert_eq!(h.state().pad.view_list, None, "{size:?}");
     }
 }

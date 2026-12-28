@@ -11,7 +11,7 @@ use super::AppState;
 use super::pad::geometry::{GAP, Rects, TOUCH, WidthClass};
 use crate::furniture::nice;
 use crate::globe::math::{V3, dir_to_lonlat, lonlat_to_dir};
-use crate::globe::rock_tiles::solid_color;
+use crate::globe::rock_tiles::{self, solid_color};
 use crate::globe::section::{self, Column, Grab, Profile};
 use crate::globe::vertex::VertexEvent;
 use crate::globe::{Globe, Tool};
@@ -43,7 +43,10 @@ const LEAST_HEIGHT: f32 = 124.0;
 const SCALE: f32 = 52.0;
 /// The smallest height that the picture shows, in meters.
 const LEAST_SPAN: f64 = 200.0;
-const PLAIN_ROCK: Color32 = Color32::from_rgb(150, 150, 145);
+const PLAIN_ROCK: Color32 = {
+    let [r, g, b] = rock_tiles::PLAIN_ROCK;
+    Color32::from_rgb(r, g, b)
+};
 const SEA: Color32 = Color32::from_rgb(110, 160, 205);
 
 /// The line of the section on the screen.

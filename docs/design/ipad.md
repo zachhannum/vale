@@ -23,7 +23,7 @@ The chrome floats over the canvas as round cards at the sides. The layout has th
 - The right side holds the dock and the Panels menu.
 - The lower left holds the readout, below the tool column. In the Atlas workspace, the page card is there.
 
-The readout holds the View button and a scale bar. The View popover has Globe or Flat, the Graticule switch, the Rock overlay switch if the active layer has rock layers, and in the flat view "Projection", "Recenter", and "Reset view". The page card of the Atlas workspace holds the previous page, "Page N of M", the next page, and the Measure result.
+The readout holds the View button and a scale bar. The View popover has Globe or Flat, the Graticule switch, the Rock overlay switch if the active layer has rock layers, the legend and "Overlay settings" while the overlay shows, and in the flat view "Projection", "Recenter", and "Reset view". The page card of the Atlas workspace holds the previous page, "Page N of M", the next page, and the Measure result.
 
 Each card, menu, popover, form, bubble, and banner is glass, after Liquid Glass. The glass has no fill. It shows all content below it with a light blur and a refracting rim, darkened into a band of gray so that light text reads over any canvas. The glass uses a patched copy of `egui-wgpu`: at a marker of each card, a Vale hook copies the frame drawn so far, and the card draws the copy through its shader.
 

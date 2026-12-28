@@ -44,7 +44,7 @@ fn the_view_popover_opens_the_list_of_the_projections_of_the_flat_view() {
 
     tap(&mut h, PROJECTION);
     // On a wide screen, the list is at the right of the popover.
-    let list = h.state().pad.projections_rect.unwrap();
+    let list = h.state().pad.view_list_rect.unwrap();
     assert!(list.left() > menu.right());
     assert_eq!(list.bottom(), menu.bottom());
     for kind in ProjectionKind::ALL {
@@ -54,7 +54,7 @@ fn the_view_popover_opens_the_list_of_the_projections_of_the_flat_view() {
     tap(&mut h, "Equal Earth");
     let s = h.state();
     assert_eq!(s.globe.flat.spec().kind, ProjectionKind::EqualEarth);
-    assert!(!s.pad.projections && s.pad.projections_rect.is_none());
+    assert!(s.pad.view_list.is_none() && s.pad.view_list_rect.is_none());
     assert!(s.pad.view_menu);
     assert_eq!(
         (s.globe.tool, s.globe.brush.mode),
@@ -65,10 +65,10 @@ fn the_view_popover_opens_the_list_of_the_projections_of_the_flat_view() {
     // has no list.
     tap(&mut h, PROJECTION);
     tap(&mut h, GRATICULE);
-    assert!(!h.state().pad.projections && h.state().pad.view_menu);
+    assert!(h.state().pad.view_list.is_none() && h.state().pad.view_menu);
     tap(&mut h, PROJECTION);
     tap(&mut h, "Globe");
-    assert!(!h.state().pad.projections && control(&h, PROJECTION).is_none());
+    assert!(h.state().pad.view_list.is_none() && control(&h, PROJECTION).is_none());
 }
 
 #[test]

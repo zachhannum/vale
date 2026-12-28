@@ -13,9 +13,6 @@ use vale_terrain::{RockMap, TILE_SIZE};
 
 use super::vtiles::{MAX_LEVEL, Resident, TILE, TILE_PX, TileKey};
 
-/// The opacity of the overlay.
-const OPACITY: f64 = 0.72;
-
 /// The color of a hardness: soft rock is light and warm, and hard rock is
 /// dark and cold.
 const RAMP: [(f64, [f64; 3]); 9] = [
@@ -58,16 +55,12 @@ fn rgb(hardness: f64) -> [f64; 3] {
     [0, 1, 2].map(|k| low[k] + (high[k] - low[k]) * part)
 }
 
-/// The opaque color of a hardness, for a picture of the rock with no ground
-/// below the color.
+/// The color of plain rock in the pictures where it has one.
+pub const PLAIN_ROCK: [u8; 3] = [150, 150, 145];
+
+/// The color of a hardness in 8 bits.
 pub fn solid_color(hardness: f64) -> [u8; 3] {
     rgb(hardness).map(|c| c.round() as u8)
-}
-
-/// The color of a hardness, multiplied by the opacity.
-fn color(hardness: f64) -> [u8; 4] {
-    let [r, g, b] = rgb(hardness);
-    [r, g, b, 255.0].map(|c| (c * OPACITY).round() as u8)
 }
 
 /// The rock overlay of the view.
@@ -94,7 +87,8 @@ pub(super) struct RockTiles {
 fn colors(rock: &RockMap) -> Arc<[[u8; 4]; 256]> {
     let mut out = [[0; 4]; 256];
     for (&number, &hardness) in rock.types() {
-        out[usize::from(number)] = color(hardness);
+        let [r, g, b] = solid_color(hardness);
+        out[usize::from(number)] = [r, g, b, 255];
     }
     Arc::new(out)
 }
@@ -480,7 +474,7 @@ mod tests {
     #[test]
     fn softer_rock_is_lighter() {
         let light = |hardness: f64| {
-            let [r, g, b, _] = color(hardness).map(f64::from);
+            let [r, g, b] = rgb(hardness);
             0.2126 * r + 0.7152 * g + 0.0722 * b
         };
         let steps: Vec<f64> = [0.0, 0.1, 0.2, 0.75, 0.88, 1.0].map(light).to_vec();

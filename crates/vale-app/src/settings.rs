@@ -13,10 +13,14 @@ use std::path::{Path, PathBuf};
 use eframe::egui_wgpu::wgpu::Backends;
 use vale_shell::resume::Lines;
 
+use crate::globe::preview::RockLook;
+
 const SETTINGS_FILE: &str = "settings.txt";
 /// The marker file. It holds the key of the backend.
 const MARKER_FILE: &str = "gpu-start.txt";
 const BACKEND_KEY: &str = "graphics-backend";
+const ROCK_OPACITY_KEY: &str = "rock-overlay-opacity";
+const ROCK_PLAIN_KEY: &str = "rock-overlay-plain";
 /// The value of a feature that is on.
 const ON: &str = "on";
 
@@ -108,6 +112,10 @@ pub struct Settings {
     backend: GraphicsBackend,
     /// The features that the user turned on.
     features: Vec<Feature>,
+    /// The look of the rock overlay. `save_rock_look` saves it.
+    pub rock_look: RockLook,
+    /// The look of the rock overlay in the file.
+    saved_look: RockLook,
     /// The features of `--feature`. They are on in this run only.
     pub forced: Vec<Feature>,
     /// The backend of this run.
@@ -133,8 +141,16 @@ impl Settings {
         let backend = value(BACKEND_KEY).and_then(|key| GraphicsBackend::from_key(&key));
         let backend = backend.unwrap_or_default();
         let on = |f: &Feature| value(f.key()).is_some_and(|v| v.trim() == ON);
+        let mut look = RockLook::default();
+        let opacity = value(ROCK_OPACITY_KEY).and_then(|v| v.trim().parse::<f32>().ok());
+        if let Some(opacity) = opacity.filter(|v| v.is_finite()) {
+            look.opacity = opacity.clamp(RockLook::LEAST, 1.0);
+        }
+        look.plain = value(ROCK_PLAIN_KEY).is_some_and(|v| v.trim() == ON);
         Settings {
             dir,
+            rock_look: look,
+            saved_look: look,
             backend,
             features: Feature::ALL.into_iter().filter(on).collect(),
             started: backend,
@@ -222,6 +238,14 @@ impl Settings {
         self.save()
     }
 
+    /// Saves the settings if the look of the rock overlay changed.
+    pub fn save_rock_look(&mut self) {
+        if self.rock_look != self.saved_look {
+            self.saved_look = self.rock_look;
+            note_error(self.save());
+        }
+    }
+
     /// Call this in each frame, with the number of the frame. The second
     /// frame removes the marker, because the first frame is then complete.
     /// Returns true if the marker waits for one more frame.
@@ -248,6 +272,12 @@ impl Settings {
         let mut text = format!("{BACKEND_KEY} {}\n", self.backend.key());
         for feature in &self.features {
             text += &format!("{} {ON}\n", feature.key());
+        }
+        if self.saved_look != RockLook::default() {
+            text += &format!("{ROCK_OPACITY_KEY} {}\n", self.saved_look.opacity);
+            if self.saved_look.plain {
+                text += &format!("{ROCK_PLAIN_KEY} {ON}\n");
+            }
         }
         std::fs::write(&partial, text)?;
         std::fs::rename(partial, dir.join(SETTINGS_FILE))
@@ -317,6 +347,30 @@ mod tests {
         assert_eq!(again.backend(), GraphicsBackend::OpenGl);
         again.set_feature(rock, false).unwrap();
         assert!(!start(dir.path()).feature(rock));
+    }
+
+    #[test]
+    fn the_look_of_the_rock_overlay_stays_in_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = start(dir.path());
+        assert_eq!(settings.rock_look, RockLook::default());
+        let look = RockLook {
+            opacity: 1.0,
+            plain: true,
+        };
+        settings.rock_look = look;
+        settings.save_rock_look();
+        settings.set_backend(GraphicsBackend::OpenGl).unwrap();
+        assert_eq!(start(dir.path()).rock_look, look);
+        for (text, opacity) in [
+            ("9", 1.0),
+            ("-1", RockLook::LEAST),
+            ("NaN", RockLook::OPACITY),
+        ] {
+            let text = format!("{ROCK_OPACITY_KEY} {text}\n");
+            std::fs::write(dir.path().join(SETTINGS_FILE), text).unwrap();
+            assert_eq!(start(dir.path()).rock_look.opacity, opacity);
+        }
     }
 
     #[test]

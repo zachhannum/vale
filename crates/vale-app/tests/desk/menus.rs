@@ -11,7 +11,10 @@ use vale_app::ui::desk::command::{Command, Item, Menu};
 use vale_app::ui::desk::menu::{ITEM, MENU_PAD};
 use vale_app::ui::desk::{Platform, Theme, frame, sheets, view_control};
 use vale_app::ui::pad::readout::SAVE_FAILED;
-use vale_app::ui::pad::{GRATICULE, PROJECTION, RECENTER, RESET, ROCK_OVERLAY};
+use vale_app::ui::pad::{
+    GRATICULE, OVERLAY_OPACITY, OVERLAY_SETTINGS, PLAIN_ROCK, PROJECTION, RECENTER, RESET,
+    ROCK_OVERLAY,
+};
 use vale_app::ui::world_form::{self, FormMode};
 use vale_app::ui::{Action, Workspace};
 use vale_app::ui::{about, export_form};
@@ -249,6 +252,15 @@ fn the_view_popover_shows_and_hides_the_rock_overlay() {
     assert!(!h.state().globe.rock_overlay());
     click(&mut h, ROCK_OVERLAY);
     assert!(h.state().globe.rock_overlay());
+    assert!(h.query_by_label(PLAIN_ROCK).is_none());
+    click(&mut h, OVERLAY_SETTINGS);
+    let card = h.state().desk.view.list.unwrap();
+    for name in [OVERLAY_OPACITY, PLAIN_ROCK] {
+        assert!(card.contains_rect(h.get_by_label(name).rect()), "{name}");
+    }
+    click(&mut h, PLAIN_ROCK);
+    assert!(h.state().globe.preview.rock_look.plain);
+    crate::screenshot::save(&mut h, "desk-overlay-settings");
     click(&mut h, ROCK_OVERLAY);
     assert!(!h.state().globe.rock_overlay());
 }
@@ -275,11 +287,11 @@ fn the_view_control_opens_the_view_popover() {
     let control = h.state().desk.view.button.unwrap();
     assert!(popover.bottom() < control.top());
     click(&mut h, PROJECTION);
-    assert!(h.state().pad.projections);
-    assert!(h.state().desk.view.projections.is_some());
+    assert!(h.state().pad.view_list.is_some());
+    assert!(h.state().desk.view.list.is_some());
 
     // A click on the canvas closes the popover.
-    h.state_mut().pad.projections = false;
+    h.state_mut().pad.view_list = None;
     h.run_steps(1);
     let free = h.state().desk.rects.unwrap().free;
     let button = |pressed| egui::Event::PointerButton {

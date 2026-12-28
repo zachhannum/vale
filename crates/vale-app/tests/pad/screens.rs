@@ -300,7 +300,7 @@ fn the_top_row_and_the_panels_match_the_split_view_boards() {
         tap_in_view(&mut h, "Flat");
         assert_eq!(h.state().globe.world_view, WorldView::Flat);
         tap(&mut h, PROJECTION);
-        let list = h.state().pad.projections_rect.unwrap();
+        let list = h.state().pad.view_list_rect.unwrap();
         assert!(Rect::from_min_size(Pos2::ZERO, size.into()).contains_rect(list));
         assert!(list.left() >= 16.0);
         assert!(h.state().pad.view_menu_rect.is_none());

@@ -607,10 +607,10 @@ pub struct PadState {
     pub field_list: list::ListState<(LayerId, usize)>,
     /// The text of the name field of the panel of a vector layer.
     name: Option<(LayerRef, String)>,
-    /// The list of the projections of the flat view is open.
-    pub projections: bool,
-    /// The list of the projections in the last frame.
-    pub projections_rect: Option<Rect>,
+    /// The card that a row of the View popover opened.
+    pub view_list: Option<ViewList>,
+    /// The place of that card in the last frame.
+    pub view_list_rect: Option<Rect>,
     /// The card of the View button and the scale bar of the readout in the
     /// last frame.
     pub view_rect: Option<Rect>,
@@ -775,6 +775,21 @@ pub const PROJECTION: &str = "Projection";
 pub const GRATICULE: &str = "Graticule";
 /// The switch of the colors of the rock at the surface.
 pub const ROCK_OVERLAY: &str = "Rock overlay";
+/// The row that opens the settings of the rock overlay.
+pub const OVERLAY_SETTINGS: &str = "Overlay settings";
+/// The slider of the opacity of the rock overlay.
+pub const OVERLAY_OPACITY: &str = "Overlay opacity";
+/// The switch of the color of plain rock in the rock overlay.
+pub const PLAIN_ROCK: &str = "Plain rock";
+
+/// A card that a row of the View popover opens beside the popover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewList {
+    /// The projections of the flat view.
+    Projections,
+    /// The settings of the rock overlay.
+    Overlay,
+}
 /// The width of the space of a divider in a row of buttons.
 pub(super) const DIVIDER: f32 = 9.0;
 
@@ -5741,7 +5756,7 @@ pub fn back(ctx: &egui::Context, state: &mut AppState) -> bool {
         || pad.section.take().is_some()
         || pad.flyouts.open.take().is_some()
         || std::mem::take(&mut pad.selectable)
-        || std::mem::take(&mut pad.projections)
+        || pad.view_list.take().is_some()
         || std::mem::take(&mut pad.view_menu)
         || std::mem::take(&mut pad.add_picking)
         || std::mem::take(&mut pad.add)

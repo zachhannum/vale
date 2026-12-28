@@ -194,6 +194,7 @@ impl Globe {
                     cover_offset: 0.0,
                     holes: None,
                     pixel_grid,
+                    opacity: 1.0,
                     cache: false,
                 })
             });
@@ -244,6 +245,7 @@ impl Globe {
                 cover_offset: 0.0,
                 holes: None,
                 pixel_grid: [0.0; 3],
+                opacity: 1.0,
                 cache: false,
             };
             let callback = GlobeCallback {
@@ -346,6 +348,7 @@ impl Globe {
             cover_offset: mask.offset * point_scale(canvas.pixels_per_point, Some(&frame.place)),
             holes: None,
             pixel_grid: [0.0; 3],
+            opacity: 1.0,
             cache: false,
         };
         let gpu = self.gpu_frame(format, smooth_full, &river_layers, None);

@@ -82,6 +82,7 @@ impl Renderer {
             cover_offset: 0.0,
             holes: None,
             pixel_grid: [0.0; 3],
+            opacity: 1.0,
             cache: true,
         };
         let frame = Frame {

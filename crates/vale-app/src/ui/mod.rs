@@ -6245,6 +6245,11 @@ fn draw_layout(ui: &mut egui::Ui, state: &mut AppState) {
     }
     state.sync_measure();
     section::sync(state);
+    state.globe.preview.rock_look = state.settings.rock_look;
+    // A drag of the opacity saves one time, at its end.
+    if !ui.input(|i| i.pointer.any_down()) {
+        state.settings.save_rock_look();
+    }
     state.check_new_feature();
     state.poll_frame_break_pick();
     state.atlas.every_tab = state.layout == Layout::Pad;

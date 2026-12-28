@@ -500,7 +500,7 @@ fn check_controls(h: &Pad, what: &str) {
     let in_add = h.state().pad.add_rect.is_some();
     let in_collections = h.state().pad.collections_rect.is_some();
     let in_panels = h.state().pad.panels_menu_rect.is_some();
-    let in_list = h.state().pad.projections_rect.is_some();
+    let in_list = h.state().pad.view_list_rect.is_some();
     let in_view = h.state().pad.view_menu_rect.is_some();
     let in_pane_menu = h.state().pad.dock_ui.menu.is_some();
     let in_stop = h.state().pad.style.card.is_some() || h.state().pad.style.reset_card.is_some();
@@ -599,7 +599,8 @@ fn check_controls(h: &Pad, what: &str) {
                         || name == vale_app::ui::pad::dock_ui::COLLAPSE_PANE
                         || name == vale_app::ui::pad::dock_ui::EXPAND_PANE);
                 let add = add || pane_menu;
-                let rock = name == vale_app::ui::pad::ROCK_OVERLAY;
+                use vale_app::ui::pad::{OVERLAY_SETTINGS, ROCK_OVERLAY};
+                let rock = name == ROCK_OVERLAY || name == OVERLAY_SETTINGS;
                 let view = in_view && (rock || view_rows().contains(&name));
                 let add = add || view;
                 let add = add || in_collections && in_collection_menu(h, name);

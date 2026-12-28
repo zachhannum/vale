@@ -51,10 +51,10 @@ fn fs_vtiles(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if at.cover <= 0.0 {
         discard;
     }
-    return vtile_color(at.d);
+    return vtile_color(at.d) * u.layer.x;
 }
 
 @fragment
 fn fs_flat_vtiles(in: FlatVertex) -> @location(0) vec4<f32> {
-    return vtile_color(normalize(in.dir));
+    return vtile_color(normalize(in.dir)) * u.layer.x;
 }

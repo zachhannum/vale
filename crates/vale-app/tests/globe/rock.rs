@@ -261,6 +261,68 @@ fn the_overlay_follows_a_stroke_an_undo_and_a_redo() {
     }
 }
 
+/// One half of the island has new rock, and plain rock covers the other.
+#[test]
+#[ignore = "gpu"]
+fn the_overlay_shows_plain_rock_with_the_opacity_of_the_settings() {
+    use vale_app::globe::WorldView;
+    use vale_app::globe::rock_tiles::PLAIN_ROCK;
+    let _gpu = one_gpu_test();
+    let near =
+        |a: &image::Rgba<u8>, b: [f32; 3]| (0..3).all(|k| (f32::from(a[k]) - b[k]).abs() < 3.0);
+    let gray = PLAIN_ROCK.map(f32::from);
+    for world_view in [WorldView::Globe, WorldView::Flat] {
+        let mut h = rock_harness(Mode::Uplift);
+        let state = h.state_mut();
+        let map = &mut state.globe.map;
+        let (n, e) = (map.face_size(), map.elevation());
+        map.begin_stroke_with(RockRule::Surface, 1);
+        for (y, x) in (0..n).flat_map(|y| (0..n / 2).map(move |x| (y, x))) {
+            let meters = e.meters(map.get(0, x as i64, y as i64));
+            if meters > 0.0 {
+                map.set(0, x, y, e.level(meters + 100.0));
+            }
+        }
+        assert!(map.end_stroke());
+        state.globe.world_view = world_view;
+        state.globe.preview.graticule = false;
+        h.run_steps(2);
+        let off = overlay_image(&mut h);
+        let mut look = |opacity, plain| {
+            let state = h.state_mut();
+            state.globe.preview.rock = true;
+            state.settings.rock_look.opacity = opacity;
+            state.settings.rock_look.plain = plain;
+            let name = format!("rock_look_{world_view:?}_{opacity}_{plain}");
+            let image = overlay_image(&mut h);
+            save(&image, &name);
+            image
+        };
+        let (bare, full, half) = (look(1.0, false), look(1.0, true), look(0.5, true));
+        let (mut plain, mut rock, mut sea) = (0, 0, 0);
+        for (((off, bare), full), half) in (off.pixels().zip(bare.pixels()))
+            .zip(full.pixels())
+            .zip(half.pixels())
+        {
+            let mean = [0, 1, 2].map(|k| (f32::from(off[k]) + f32::from(full[k])) / 2.0);
+            assert!(
+                near(half, mean),
+                "{world_view:?}: {off:?} {full:?} {half:?}"
+            );
+            if near(full, gray) && off == bare {
+                plain += 1;
+            } else if off != bare && bare == full {
+                rock += 1;
+            } else if off == full {
+                sea += 1;
+            }
+        }
+        for (name, count) in [("plain", plain), ("rock", rock), ("sea", sea)] {
+            assert!(count > 200, "{world_view:?}: {count} pixels of {name}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "gpu"]
 fn the_overlay_uses_memory_on_the_gpu_only_while_it_shows() {
