@@ -2,7 +2,7 @@
 
 use vale_app::globe::math::V3;
 use vale_app::ui::pad::{CLEAR_LINE, SECTION};
-use vale_app::ui::section::CLOSE;
+use vale_app::ui::section::{CLOSE, HARD, PLAIN, SOFT};
 use vale_terrain::RockRule;
 
 use crate::*;
@@ -183,7 +183,7 @@ fn two_fingers_zoom_with_and_without_a_line() {
 }
 
 #[test]
-fn the_card_shows_the_vertical_scale_and_hides_with_the_overlay() {
+fn the_card_has_the_legend_and_hides_with_the_overlay() {
     for (size, safe) in measure_screens() {
         let what = format!("{size:?}");
         let mut h = section_pad(size, safe);
@@ -194,10 +194,51 @@ fn the_card_shows_the_vertical_scale_and_hides_with_the_overlay() {
         let card = h.state().section_card.unwrap_or_else(|| panic!("{what}"));
         check_safe(&h, size, safe, &what);
         check_controls(&h, &what);
-        let scale = painted_texts(&h);
-        let scale = scale.iter().find(|(t, _)| t.contains("Vertical scale ×"));
-        let (_, rect) = scale.unwrap_or_else(|| panic!("{what}: no scale"));
-        assert!(card.contains_rect(*rect), "{what}: {rect:?} in {card:?}");
+        let rects = h.state().pad.rects.unwrap();
+        assert!(
+            !card.intersects(rects.workspace) && !card.intersects(rects.actions),
+            "{what}"
+        );
+        if size == BOARDS[0] {
+            assert_eq!(card.top(), rects.workspace.top(), "{what}");
+        }
+        for name in [SOFT, HARD, PLAIN] {
+            let texts = painted_texts(&h);
+            let (_, rect) = texts
+                .iter()
+                .find(|(t, _)| t == name)
+                .unwrap_or_else(|| panic!("{what}: {name}"));
+            assert!(card.contains_rect(*rect), "{what}: {name} is {rect:?}");
+        }
+        // A touch on the canvas and the Measure tool show no capsule over the
+        // card.
+        let ([_, mid, _], off) = places(&h);
+        touch(&mut h, egui::TouchPhase::Start, off, None);
+        h.run_steps(2);
+        let clear = |h: &Pad| {
+            let card = h.state().section_card.unwrap();
+            let pad = &h.state().pad;
+            let capsules = [pad.scale_rect, pad.place_rect, pad.view_rect];
+            assert!(
+                !capsules.into_iter().flatten().any(|c| c.intersects(card)),
+                "{what}"
+            );
+        };
+        clear(&h);
+        touch(&mut h, egui::TouchPhase::End, off, None);
+        h.state_mut().globe.tool = Tool::Measure;
+        h.run_steps(2);
+        for at in [off, mid] {
+            let dir = h.state().globe.unproject(at).unwrap();
+            let (lon, lat) = vale_app::globe::math::dir_to_lonlat(dir);
+            h.state_mut().measure.add([lon, lat], true);
+        }
+        h.run_steps(3);
+        assert!(h.state().measure_readout().is_some(), "{what}");
+        clear(&h);
+        h.state_mut().measure.reset();
+        h.state_mut().globe.tool = Tool::Section;
+        h.run_steps(3);
         screenshot::save(&mut h, &format!("pad-section-{}", size.0));
 
         // The line comes back with the overlay.

@@ -63,7 +63,7 @@ If the heights and the rock of a layer do not fit in the memory of the device, t
 
 The rock overlay colors the ground by the rock at the surface: the top layer of each rock cell. It shows the layer that the brush paints, on the globe and in the flat view, above the raster layers and the image layers. A map frame, an export, and the picture of a project do not show it.
 
-The color of a type of rock comes from its hardness. Soft rock is light and warm, from yellow to orange. Hard rock is dark and cold, from cyan to blue and purple. Plain rock and the sea have no color, so the ground shows through.
+The color of a type of rock comes from its hardness. Soft rock is light and warm, from yellow to orange. Hard rock is dark and cold, from cyan to blue and purple. Plain rock and the sea have no color, so the ground shows through. While the overlay shows, a row below its switch has the colors, from "Soft" to "Hard".
 
 The switch "Rock overlay" is in the View popover, if the active layer has rock layers. It is off at the start of the app. While the brush changes only the rock, the overlay is on and the switch is dim. After that, the overlay goes back to the choice of the user.
 
@@ -77,7 +77,7 @@ The Cross section tool shows the rock below the surface. Its cell is in the cont
 
 With no line, a drag draws the line, and two taps do the same. A drag on an end moves the end, and a drag on the line turns the whole line on the sphere, so its length stays. A drag beside the line moves the view, and two fingers always move the view. "Clear line", the Close button of the card, and Esc remove the line. The line is temporary: the project does not store it, and it has no undo step. It follows a great circle.
 
-The card at the top of the canvas shows the ground and the layers below the line, from A to B. The layers have the colors of the overlay, and plain rock is gray. The card shows the length of the line and the vertical scale, which is how many times the picture stretches the heights. The line and the card stay while another tool is active, so the card follows each stroke, undo, and redo.
+The card at the top of the canvas shows the ground and the layers below the line, from A to B. The layers have the colors of the overlay, and plain rock is gray. The heights are at the left. The title row has the length of the line and the legend: the colors from "Soft" to "Hard", and "Plain". In the iPad layout, the card is between the two cards of the top row. If the space there is too narrow, the card is below the top row and the scale bar. The line and the card stay while another tool is active, so the card follows each stroke, undo, and redo.
 
 The picture has one column for each rock cell on the line, and not more than one for each pixel of the card. The section decompresses only the rock tiles below the line, and it keeps them until they change or the line leaves them. With no line, or with the overlay off, it keeps no tile and does no work.
 

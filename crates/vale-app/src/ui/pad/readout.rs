@@ -196,7 +196,9 @@ fn scale_overlay(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
     }
     let last = state.pad.last_down.filter(|_| !state.headless);
     let measure = state.measure_readout().is_some();
-    if !shows_place(down, measure, last, now) {
+    // The card of the cross section takes the place of the capsule.
+    let covered = state.section_card.is_some() && !measure;
+    if covered || !shows_place(down, measure, last, now) {
         return;
     }
     if let Some(at) = last.filter(|_| !down && !measure) {
@@ -480,15 +482,26 @@ fn view_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, f
     view_options(ui, state, controls, flat);
 }
 
+/// The row with the colors of the rock overlay, from soft to hard rock.
+fn rock_legend(ui: &mut egui::Ui) {
+    let size = vec2(ui.available_width(), panel_row());
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let names = crate::ui::section::legend(ui, egui::Pos2::ZERO, 0.0, false, false);
+    let bar = (rect.width() - names).max(0.0);
+    let at = pos2(rect.left(), rect.center().y);
+    crate::ui::section::legend(ui, at, bar, false, true);
+}
+
 /// The number of the rows of `view_options`.
 pub(crate) fn view_option_rows(state: &AppState, flat: bool) -> f32 {
-    let rock = if state.globe.has_rock() { 1.0 } else { 0.0 };
+    let legend = state.globe.rock_overlay();
+    let rock = f32::from(u8::from(state.globe.has_rock()) + u8::from(legend));
     rock + if flat { 4.0 } else { 1.0 }
 }
 
 /// The rows of the View popover below the views: the Graticule switch, the
-/// Rock overlay switch if the active layer has rock layers, and in the flat
-/// view, Projection, Recenter, and Reset view.
+/// Rock overlay switch if the active layer has rock layers, the legend of the
+/// overlay while it shows, and in the flat view, Projection, Recenter, and Reset view.
 pub(crate) fn view_options(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -497,6 +510,8 @@ pub(crate) fn view_options(
 ) {
     let graticule = &mut state.globe.preview.graticule;
     widgets::switch_row(ui, controls, GRATICULE, GRATICULE, graticule);
+    // The rows of a frame are the rows of `view_option_rows`.
+    let legend = state.globe.rock_overlay();
     if state.globe.has_rock() {
         rule(ui);
         // The switch is on and does not change while the brush shows the rock.
@@ -506,6 +521,9 @@ pub(crate) fn view_options(
         if widgets::switch_row_enabled(ui, controls, name, name, &mut on, free) {
             state.globe.preview.rock = on;
         }
+    }
+    if legend {
+        rock_legend(ui);
     }
     if !flat {
         return;

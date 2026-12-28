@@ -909,12 +909,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     readout::readout(&ctx, state, &mut controls, &rects);
     let free = compile_card::free_part(state, &rects);
     compile_card::globe(&ctx, state, free);
-    super::section::card(
-        &ctx,
-        state,
-        &mut controls,
-        super::section::pad_room(free, &rects),
-    );
+    let room = super::section::pad_room(state, free, &rects);
+    super::section::card(&ctx, state, &mut controls, room);
     held_card(&ctx, state, &mut controls, &rects);
     readout::view_menu(&ctx, state, &mut controls, &rects);
     if state.pad.menu && class == WidthClass::Compact {

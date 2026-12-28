@@ -4,6 +4,7 @@ use eframe::egui::{self, Key, Pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use vale_app::globe::Tool;
 use vale_app::ui::pad::{CLEAR_LINE, SECTION};
+use vale_app::ui::section::{HARD, PLAIN, SOFT};
 
 use crate::{Desk, desk, painted_texts, screenshot};
 
@@ -51,10 +52,11 @@ fn the_rail_has_the_tool_and_the_mouse_draws_and_moves_the_line() {
     let card = h.state().section_card.unwrap();
     let free = h.state().desk.rects.unwrap().free;
     assert!(free.contains_rect(card) && !card.intersects(rail));
+    let texts = painted_texts(&h);
     assert!(
-        painted_texts(&h)
+        [SOFT, HARD, PLAIN]
             .iter()
-            .any(|t| t.contains("Vertical scale ×"))
+            .all(|name| texts.iter().any(|t| t == name))
     );
     screenshot::save(&mut h, "desk-section");
 

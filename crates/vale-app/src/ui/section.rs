@@ -8,7 +8,7 @@ use vale_shell::pad::widgets::{self, Controls};
 use vale_sphere::measure::densify_great_circle;
 
 use super::AppState;
-use super::pad::geometry::{GAP, ROW, Rects, TOUCH, WidthClass};
+use super::pad::geometry::{GAP, Rects, TOUCH, WidthClass};
 use crate::furniture::nice;
 use crate::globe::math::{V3, dir_to_lonlat, lonlat_to_dir};
 use crate::globe::rock_tiles::solid_color;
@@ -23,6 +23,15 @@ pub const CLOSE: &str = "Close cross section";
 /// The names of the two ends, on the canvas and on the card.
 pub const ENDS: [&str; 2] = ["A", "B"];
 
+/// The names of the colors of the legend.
+pub const SOFT: &str = "Soft";
+pub const HARD: &str = "Hard";
+pub const PLAIN: &str = "Plain";
+
+/// The height of the colors of the legend.
+const SWATCH: f32 = 10.0;
+/// The least width of the card between the two cards of the top row.
+const ROW_WIDTH: f32 = 320.0;
 /// The largest width of the card.
 const WIDTH: f32 = 640.0;
 /// The height of the card, and its height on a compact screen.
@@ -34,7 +43,7 @@ const LEAST_HEIGHT: f32 = 124.0;
 const SCALE: f32 = 52.0;
 /// The smallest height that the picture shows, in meters.
 const LEAST_SPAN: f64 = 200.0;
-const PLAIN: Color32 = Color32::from_rgb(150, 150, 145);
+const PLAIN_ROCK: Color32 = Color32::from_rgb(150, 150, 145);
 const SEA: Color32 = Color32::from_rgb(110, 160, 205);
 
 /// The line of the section on the screen.
@@ -164,19 +173,85 @@ fn end_mark(painter: &egui::Painter, globe: &Globe, end: V3, name: &str) {
     painter.text(pos, middle, name, theme::font(12.0), Color32::BLACK);
 }
 
-/// The room of the card in the iPad layout: the free part of the canvas,
-/// below the scale of a compact screen.
-pub fn pad_room(free: Rect, rects: &Rects) -> Rect {
+/// The room of the card in the iPad layout. The card is between the two cards
+/// of the top row if it fits there. Else it is below the top row, and below
+/// the capsules of a compact screen.
+pub fn pad_room(state: &AppState, free: Rect, rects: &Rects) -> Rect {
     let mut room = free;
-    if rects.top_overlay() {
-        room.min.y += ROW + GAP;
-    }
     if rects.class == WidthClass::Compact {
         room = room.shrink2(vec2(GAP, 0.0));
     }
     room.min.x = room.min.x.max(rects.screen.left() + rects.bands.left);
     room.max.x = room.max.x.min(rects.screen.right() - rects.bands.right);
+    if let Some(card) = state.pad.map_card {
+        room.min.y = room.min.y.max(card.bottom() + GAP);
+        return room;
+    }
+    let mut row = room;
+    row.min.x = row.min.x.max(rects.workspace.right() + GAP);
+    row.max.x = row.max.x.min(rects.actions.left() - GAP);
+    row.min.y = rects.workspace.top();
+    if row.width() >= ROW_WIDTH {
+        return row;
+    }
+    if rects.top_overlay() {
+        for capsule in [state.pad.scale_rect, state.pad.place_rect] {
+            let bottom = capsule.map_or(room.min.y, |c| c.bottom() + GAP);
+            room.min.y = room.min.y.max(bottom);
+        }
+    }
     room
+}
+
+/// The colors of the rock from soft to hard, with a name at each end, from
+/// `at` to the right, and the color of plain rock if `plain`. Returns the
+/// right end. With `paint` false, it only measures.
+pub(super) fn legend(ui: &egui::Ui, at: Pos2, bar: f32, plain: bool, paint: bool) -> f32 {
+    let painter = ui.painter();
+    let mut x = at.x;
+    let text = |x: &mut f32, name: &str| {
+        let (font, color) = (theme::small(), theme::mute());
+        let galley = painter.layout_no_wrap(name.to_owned(), font, color);
+        let (width, height) = (galley.size().x, galley.size().y);
+        if paint {
+            painter.galley(pos2(*x, at.y - height / 2.0), galley, color);
+        }
+        *x += width;
+    };
+    text(&mut x, SOFT);
+    x += 6.0;
+    let ramp = Rect::from_min_size(pos2(x, at.y - SWATCH / 2.0), vec2(bar, SWATCH));
+    if paint {
+        let mut mesh = egui::Mesh::default();
+        let steps = 32;
+        for i in 0..=steps {
+            let part = f64::from(i) / f64::from(steps);
+            let [r, g, b] = solid_color(part);
+            let x = ramp.left() + ramp.width() * part as f32;
+            for y in [ramp.top(), ramp.bottom()] {
+                mesh.colored_vertex(pos2(x, y), Color32::from_rgb(r, g, b));
+            }
+            if i > 0 {
+                let k = 2 * i;
+                mesh.add_triangle(k - 2, k - 1, k);
+                mesh.add_triangle(k, k - 1, k + 1);
+            }
+        }
+        painter.add(mesh);
+    }
+    x = ramp.right() + 6.0;
+    text(&mut x, HARD);
+    if plain {
+        x += 12.0;
+        let swatch = pos2(x, at.y - SWATCH / 2.0);
+        if paint {
+            let swatch = Rect::from_min_size(swatch, vec2(SWATCH, SWATCH));
+            painter.rect_filled(swatch, 0.0, PLAIN_ROCK);
+        }
+        x += SWATCH + 6.0;
+        text(&mut x, PLAIN);
+    }
+    x
 }
 
 /// Draws the card of the section at the top of `room`, while the rock
@@ -212,8 +287,6 @@ pub fn card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, 
     state.section_card = Some(rect);
     let length_km = profile.angle * radius_km;
     let span = Span::of(&profile);
-    let ratio = f64::from(picture.height() / picture.width());
-    let times = ratio * length_km * 1000.0 / (span.top - span.bottom);
     let mut close = false;
     widgets::card(
         ctx,
@@ -224,12 +297,8 @@ pub fn card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, 
         theme::CARD_RADIUS.into(),
         |ui| {
             let middle = rect.top() + TOUCH / 2.0;
-            let title = format!(
-                "{} · {}",
-                world::length(length_km, units),
-                vertical_scale(times)
-            );
-            ui.painter().text(
+            let title = world::length(length_km, units);
+            let title = ui.painter().text(
                 pos2(picture.left(), middle),
                 egui::Align2::LEFT_CENTER,
                 title,
@@ -243,6 +312,10 @@ pub fn card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, 
             let button =
                 widgets::icon_button_at(ui, controls, button, CLOSE, Icon::Close, false, true);
             close = button.clicked();
+            let right = rect.right() - TOUCH - GAP;
+            let names = legend(ui, Pos2::ZERO, 0.0, true, false);
+            let bar = (right - title.right() - 16.0 - names).clamp(24.0, 120.0);
+            legend(ui, pos2(right - names - bar, middle), bar, true, true);
             draw_profile(ui.painter(), picture, &profile, span, &colors);
         },
     );
@@ -251,19 +324,9 @@ pub fn card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, 
     }
 }
 
-/// The text of the vertical scale: how much higher the picture shows the
-/// ground than it is.
-fn vertical_scale(times: f64) -> String {
-    if times >= 9.95 {
-        format!("Vertical scale ×{times:.0}")
-    } else {
-        format!("Vertical scale ×{times:.1}")
-    }
-}
-
 /// The color of each type of the rock.
 fn colors(globe: &Globe) -> [Color32; 256] {
-    let mut out = [PLAIN; 256];
+    let mut out = [PLAIN_ROCK; 256];
     for (&kind, &hardness) in globe.map.rock().into_iter().flat_map(|rock| rock.types()) {
         let [r, g, b] = solid_color(hardness);
         out[usize::from(kind)] = Color32::from_rgb(r, g, b);
@@ -344,7 +407,7 @@ fn draw_profile(
         };
         let ground = [a.ground, b.ground];
         part(i, i + 1.0, ground.map(|g| g.max(0.0)), ground, SEA);
-        part(i, i + 1.0, ground, [span.bottom; 2], PLAIN);
+        part(i, i + 1.0, ground, [span.bottom; 2], PLAIN_ROCK);
         let color = |kind: u8| colors[usize::from(kind)];
         if same_layers(a, b) {
             for (k, (left, right)) in a.layers.iter().zip(&b.layers).enumerate() {
@@ -416,7 +479,5 @@ mod tests {
         assert!(span.top > 2600.0 && span.bottom < -500.0);
         let marks = span.marks();
         assert!(marks.contains(&0.0) && (2..=6).contains(&marks.len()));
-        assert_eq!(vertical_scale(14.2), "Vertical scale ×14");
-        assert_eq!(vertical_scale(1.25), "Vertical scale ×1.2");
     }
 }

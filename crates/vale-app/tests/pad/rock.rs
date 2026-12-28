@@ -6,6 +6,7 @@ use vale_app::ui::NO_ROCK_MEMORY;
 use vale_app::ui::pad::ROCK_OVERLAY;
 use vale_app::ui::pad::height_range::TOO_LARGE;
 use vale_app::ui::pad::rock::{APPLY, DETAILS, REMOVES, REMOVES_FOR_GOOD, ROCK_LAYERS};
+use vale_app::ui::section::{HARD, SOFT};
 use vale_terrain::RockRule;
 
 use crate::*;
@@ -164,8 +165,12 @@ fn the_view_popover_shows_and_hides_the_rock_overlay() {
         tap(&mut h, ROCK_OVERLAY);
         assert_eq!(toggled(&h, ROCK_OVERLAY), Some(true), "{size:?}");
         assert!(h.state().globe.rock_overlay(), "{size:?}");
+        for name in [SOFT, HARD] {
+            assert!(shows(&h, name), "{size:?}: {name}");
+        }
         screenshot::save(&mut h, &format!("pad-rock-overlay-{}", size.0));
         tap(&mut h, ROCK_OVERLAY);
         assert!(!h.state().globe.rock_overlay(), "{size:?}");
+        assert!(!shows(&h, SOFT), "{size:?}");
     }
 }
