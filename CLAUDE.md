@@ -206,6 +206,7 @@ The documentation rules and the `simple-english` skill do not apply to text in t
 - Do not add a hint that explains a control, a mode, or a choice. The label is the explanation. If the label is not clear, change the label.
 - Text below a control is only an error, a warning before a change that you cannot undo, or a result. Each is one short sentence, and so is an empty state.
 - One term names one thing in both layouts.
+- Do not use a dot (·) or a similar character as a delimiter. Use space, a second line, a muted color, or the punctuation of a phrase.
 
 ## Documentation rules
 
