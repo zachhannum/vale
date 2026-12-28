@@ -10,6 +10,8 @@ mod collection;
 mod fill;
 mod gpkg;
 mod image_tile;
+mod rock;
+mod rock_tile;
 mod scale_bar;
 mod tile;
 mod undo;
@@ -25,10 +27,12 @@ pub use atlas::{
 pub use collection::{Collection, CollectionId, WORLD_COLLECTION};
 pub use fill::{FillKind, FillPattern};
 pub use gpkg::{
-    FORMAT_VERSION, ProjectFile, Restored, SaveStats, StoreError, Summary, Thumbnail, TileChanges,
-    TileKey, TileReader, TileTimes, backup_path, decode_blobs, read_project, settle, summary,
+    FORMAT_VERSION, ProjectFile, Restored, RockChanges, SaveStats, StoreError, Summary, Thumbnail,
+    TileChanges, TileKey, TileReader, TileTimes, backup_path, decode_blobs, read_project, settle,
+    summary,
 };
 pub use image_tile::{IMAGE_TILE_SIZE, decode_tile, encode_tile, image_levels, level_size};
+pub use rock::{RasterRock, RockType};
 pub use scale_bar::{
     DivisionSpacing, ScaleBarItem, ScaleBarKind, ScaleFit, ScalePosition, ScaleUnit, TickFrequency,
     UnitLabelStyle, UnitPosition,
@@ -476,6 +480,9 @@ pub struct Raster {
     pub rivers: bool,
     /// The globe draws the lines of the stops.
     pub lines: bool,
+    /// The rock layers. `None`: the rock layers are off, and the next save
+    /// removes the rock tiles.
+    pub rock: Option<RasterRock>,
 }
 
 impl Raster {
@@ -938,7 +945,7 @@ impl Project {
     /// bottom of a project with no raster layer. `value_min` is the value of
     /// pixel 0, and `value_max` is the value of pixel 65,535. The layer is
     /// visible, and the raster is opaque and shows bands. Its base is zero,
-    /// and it has no stops and no colors.
+    /// it has no stops and no colors, and its rock layers are off.
     pub fn add_raster(
         &mut self,
         name: String,
@@ -966,6 +973,7 @@ impl Project {
             rivers: false,
             lines: true,
             blend: BlendMode::Normal,
+            rock: None,
         });
         let top = self.layers.iter().rposition(|l| l.raster().is_some());
         let layer = Layer {
