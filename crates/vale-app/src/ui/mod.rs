@@ -17,11 +17,12 @@ use vale_store::{
 use vale_style::LabelClass;
 use vale_terrain::{Bands, Elevation, FACES, Heightmap, Mode, RangeMode, RockMap, range_levels};
 
-use crate::atlas_export::{ExportOptions, ExportStep, PdfExport};
+use crate::atlas_export::{CaptureJob, ExportOptions, ExportStep, PdfExport};
+use crate::color_export::{ColorExport, ColorStep};
 use crate::document::{Document, Target, Tracked};
 use crate::files::{Availability, ExportEvent, Files, PlainFiles, SystemEvents};
 use crate::globe::combine::{PolygonMode, StrokeArea};
-use crate::globe::export::{ExportError, RasterExport, RasterFormat};
+use crate::globe::export::{Content, ExportError, RasterExport, RasterFormat};
 use crate::globe::fit;
 use crate::globe::import::{ImportResult, ProbeJob, Source, file_name};
 use crate::globe::line::{self, LineEdit};
@@ -53,6 +54,7 @@ pub mod desk;
 pub mod dock;
 pub mod elevation;
 pub mod export_form;
+pub mod export_preview;
 pub mod export_thumbs;
 pub mod expr_field;
 pub mod expr_help;
@@ -777,6 +779,11 @@ pub struct AppState {
     pub export_note: Option<Note>,
     /// The PDF export that composes one page in each UI frame.
     pub atlas_export: Option<PdfExport>,
+    /// The tiles of the export in colors that runs. The globe has the worker
+    /// that writes the file.
+    pub color_export: Option<ColorExport>,
+    /// The picture of the form of a raster export in colors.
+    pub export_preview: export_preview::ExportPreview,
     /// The open export form.
     pub export_form: Option<export_form::ExportForm>,
     /// The options of the last export form of the session.
@@ -1071,6 +1078,8 @@ impl AppState {
             desk: desk::DeskState::default(),
             map_renderer: None,
             export_max_side: None,
+            color_export: None,
+            export_preview: Default::default(),
             globe: Globe::default(),
             doc,
             pipeline: Pipeline::new(),
@@ -5516,8 +5525,8 @@ impl AppState {
         pages: Vec<vale_store::PageRecord>,
         options: ExportOptions,
     ) {
-        if self.atlas_export.is_some() {
-            self.status = "A PDF is already exporting".to_string();
+        if self.atlas_export.is_some() || self.color_export.is_some() {
+            self.status = "An export is still in progress".to_string();
             return;
         }
         // The color keys show the bands of their frames as on the screen.
@@ -5597,7 +5606,7 @@ impl AppState {
     /// for. The globe draws one export frame at a time.
     fn serve_capture(
         &mut self,
-        job: &mut PdfExport,
+        job: &mut dyn CaptureJob,
         draw: crate::globe::FrameDraw,
         ui: Option<&egui::Ui>,
     ) -> CaptureResult {
@@ -5673,6 +5682,77 @@ impl AppState {
                 ));
         }
         CaptureResult::Sent
+    }
+
+    /// Starts the export of a raster layer in its colors. The worker of the
+    /// globe writes the tiles that `poll_color_export` draws.
+    fn start_color_export(&mut self, id: RasterId, options: RasterExport, path: PathBuf) {
+        let name = file_name(&path);
+        let fail = |state: &mut Self, why: &str| {
+            let text = format!("Cannot export {name}: {why}");
+            state.globe.fail_export(text);
+        };
+        if self.globe.format.is_none() {
+            return fail(self, "the colors need a GPU");
+        }
+        if self.atlas_export.is_some() || self.color_export.is_some() {
+            return fail(self, "an export is still in progress");
+        }
+        let Some(raster) = self.doc.project.raster(id) else {
+            return;
+        };
+        let size = options.size_for(raster.face_size as usize);
+        let side = self.globe.max_face_size().min(u32::MAX as usize) as u32;
+        let side = self.export_max_side.unwrap_or(side);
+        let side = side.min(crate::atlas_export::MAX_SIDE);
+        match ColorExport::to_file(&self.doc, id, &options, size, side) {
+            Ok((mut job, bands)) => {
+                job.edits = self.globe.raster_edits(id);
+                let world = self.doc.project.world.clone();
+                let started = self
+                    .globe
+                    .start_color_export(path, world, options, size, bands);
+                self.color_export = started.then_some(job);
+            }
+            Err(why) => fail(self, &why),
+        }
+    }
+
+    /// Draws the next tile of an export in colors. The worker ends the
+    /// export, also after a cancel.
+    pub fn poll_color_export(&mut self, ui: &egui::Ui) {
+        let Some(mut job) = self.color_export.take() else {
+            return;
+        };
+        ui.ctx().request_repaint();
+        if !self.globe.exporting() {
+            return self.end_export_frame();
+        }
+        let result = match self.globe.raster_edits(job.id()) == job.edits {
+            true => match job.step() {
+                ColorStep::More => Ok(true),
+                ColorStep::Capture(draw) => match self.serve_capture(&mut job, draw, Some(ui)) {
+                    CaptureResult::NoGpu => Err("the colors need a GPU".to_string()),
+                    CaptureResult::Failed(error) => Err(error),
+                    CaptureResult::Sent => {
+                        self.export_strips += 1;
+                        Ok(true)
+                    }
+                    CaptureResult::Split | CaptureResult::Waiting => Ok(true),
+                },
+                ColorStep::Done(_) => Ok(false),
+                ColorStep::Failed(error) => Err(error),
+            },
+            false => Err("the layer changed".to_string()),
+        };
+        match result {
+            Ok(true) => self.color_export = Some(job),
+            Ok(false) => self.end_export_frame(),
+            Err(why) => {
+                job.fail(why);
+                self.end_export_frame();
+            }
+        }
     }
 
     /// Ends an export that failed. The export form shows the error.
@@ -5756,6 +5836,10 @@ impl AppState {
         path: PathBuf,
     ) {
         self.export_layer = Some(id);
+        if let Some(options) = options.filter(|o| o.content == Content::Colors) {
+            self.start_color_export(id, options, path);
+            return self.poll_export();
+        }
         let project = &self.doc.project;
         let Some(raster) = project.raster(id) else {
             return;
@@ -6180,7 +6264,9 @@ fn draw_layout(ui: &mut egui::Ui, state: &mut AppState) {
         ui.ctx().request_repaint();
     }
     state.poll_atlas_export(Some(ui));
+    state.poll_color_export(ui);
     export_thumbs::poll(ui, state);
+    export_preview::poll(ui, state);
     if state.atlas_export.is_some() {
         ui.ctx().request_repaint();
     }

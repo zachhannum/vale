@@ -9,6 +9,7 @@ pub mod build_info;
 pub mod classify;
 pub mod cli;
 pub mod clipboard;
+pub mod color_export;
 pub mod color_key;
 pub mod distortion;
 pub mod document;

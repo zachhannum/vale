@@ -26,7 +26,8 @@ fn run() -> anyhow::Result<u8> {
         println!("wrote {path} ({} x {})", done.width, done.height);
         return Ok(0);
     }
-    if (args.export_atlas.is_some() || !args.export_page.is_empty())
+    let export = args.export_atlas.is_some() || args.export_heightmap.is_some();
+    if (export || !args.export_page.is_empty())
         && let Some(path) = &args.project
         && !path.is_file()
     {
@@ -47,6 +48,7 @@ fn run() -> anyhow::Result<u8> {
 
     let headless_run = args.export.is_some()
         || args.export_atlas.is_some()
+        || args.export_heightmap.is_some()
         || page_export.is_some()
         || args.screenshot.is_some()
         || !args.probe.is_empty()
@@ -202,6 +204,33 @@ fn run() -> anyhow::Result<u8> {
             .as_ref()
             .or_else(|| page_export.as_ref().map(|(_, path)| path))
             .unwrap();
+        println!("wrote {}", path.display());
+        return Ok(0);
+    }
+    if let Some((id, options)) = vale_app::cli::color_export(&args, &doc)? {
+        let path = args.export_heightmap.clone().context("no file")?;
+        let mut state = new_state(doc.clone(), FACE_SIZE)?;
+        state.headless = false;
+        // The full detail of the layer comes from the project file.
+        state.session = session;
+        let setup = egui_kittest::wgpu::default_wgpu_setup();
+        let mut harness = headless::ui_harness(state, (128.0, 128.0), 1.0, setup);
+        harness.set_render_every_step(true);
+        harness.run_steps(3);
+        let state = harness.state_mut();
+        state.export_raster_with(id, Some(options), path.clone());
+        let start = std::time::Instant::now();
+        while harness.state().export_note.is_none() {
+            if start.elapsed() > std::time::Duration::from_secs(600) {
+                anyhow::bail!("the export did not end");
+            }
+            harness.run_steps(1);
+        }
+        let status = &harness.state().status;
+        if !status.starts_with("Exported ") {
+            anyhow::bail!("{status}");
+        }
+        println!("{status}");
         println!("wrote {}", path.display());
         return Ok(0);
     }

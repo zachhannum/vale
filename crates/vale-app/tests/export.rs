@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use clap::Parser;
 use tiff::decoder::{Decoder, DecodingResult};
 use tiff::tags::Tag;
-use vale_app::atlas_export::{ExportStep, PdfExport};
+use vale_app::atlas_export::{CaptureJob, ExportStep, PdfExport};
 use vale_app::cli::{Args, export_heightmap};
 use vale_app::document::Document;
 use vale_app::files::ExportEvent;

@@ -4210,6 +4210,11 @@ pub fn set_projection_kind(state: &mut AppState, id: FrameId, kind: ProjectionKi
     edit_projection(state, id, |s| *s = s.with_kind(kind));
 }
 
+/// Sets the center, the parallels, and the azimuth of the projection.
+pub fn set_projection(state: &mut AppState, id: FrameId, spec: vale_sphere::ProjectionSpec) {
+    edit_projection(state, id, |s| *s = spec);
+}
+
 /// Sets the central meridian, or the longitude of the center.
 pub fn set_projection_longitude(state: &mut AppState, id: FrameId, lon: f64) {
     edit_projection(state, id, |s| s.lon0 = lon);

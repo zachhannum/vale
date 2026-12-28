@@ -1,21 +1,32 @@
 //! The form that exports a raster layer to a GeoTIFF, PNG, or RAW file: the
-//! format, the region, the size, the values, and the name of the file, with
-//! a preview of the image.
+//! content, the format, the region, the projection, the size, the values, and
+//! the name of the file, with a preview of the image.
 
 use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Rect, Sense, pos2, vec2};
+use vale_import::geotiff;
+use vale_sphere::{ProjectionKind, ProjectionSpec};
 use vale_store::{RasterId, World};
-use vale_terrain::{EquirectGrid, LonLatBounds};
+use vale_terrain::math::dir_to_lonlat;
+use vale_terrain::{Bands, LonLatBounds};
 
 use super::export_form::SHARE;
+use super::pad::atlas::{
+    AZIMUTH, CENTER_LATITUDE, CENTER_LONGITUDE, FIRST_PARALLEL, OBLIQUE, PROJECTION, RESOLUTION,
+    SECOND_PARALLEL, spec_rows,
+};
 use super::pad::geometry::{ROW, Rects, TOUCH, WidthClass};
 use super::pad::height_range::range_text;
 use super::pad::theme;
 use super::pad::widgets::{self, BODY_PAD, Controls};
-use super::{Action, AppState, NOT_A_NUMBER, export_form};
+use super::{Action, AppState, NOT_A_NUMBER, atlas, dock, export_form};
+use crate::atlas::{lat_text as center_lat, lon_text as center_lon, parse_degrees};
 use crate::export_stats::LevelStats;
-use crate::globe::export::{MAX_SIDE, RasterExport, RasterFormat, ValueRange, data_values};
+use crate::globe::export::{
+    Content, DEFAULT_DPI, DPI, MAX_SIDE, RasterExport, RasterFormat, ValueRange, data_values,
+};
+use crate::globe::export_plane::{Plane, Warp, equirectangular};
 use crate::world;
 
 /// The colors of the preview pixels below and above the value range.
@@ -28,6 +39,10 @@ pub const TITLE: &str = "Export layer";
 pub const CANCEL: &str = "Cancel";
 pub const EXPORT: &str = "Export…";
 pub const CANCEL_EXPORT: &str = "Cancel export";
+pub const IMAGE: &str = "Image";
+/// The choices of the image, in the order of `CONTENT_MODES`.
+pub const CONTENTS: [&str; 2] = ["Grayscale", "Colors"];
+const CONTENT_MODES: [Content; 2] = [Content::Levels, Content::Colors];
 pub const FORMAT: &str = "Format";
 pub const REGION: &str = "Region";
 pub const SIZE: &str = "Size";
@@ -35,7 +50,7 @@ pub const VALUES: &str = "Values";
 pub const NAME: &str = "Name";
 pub const DETAILS: &str = "Details";
 pub const PREVIEW: &str = "Preview";
-/// The families of the formats.
+/// The families of the formats. An image in colors has the first two.
 pub const FORMATS: [&str; 3] = ["GeoTIFF", "PNG", "RAW"];
 pub const DEPTH: &str = "Depth";
 pub const GEOTIFF_DEPTHS: [&str; 2] = ["16-bit", "32-bit float"];
@@ -73,10 +88,14 @@ pub const NONE: &str = "None";
 /// The value of a detail that waits for the levels of the region.
 pub const NO_VALUE: &str = "–";
 pub const PIXELS: &str = "px";
+pub const DOTS_PER_INCH: &str = "dpi";
 pub const DEGREES: &str = "°";
 pub const PERCENT: &str = "%";
 pub const SIZE_ERROR: &str = "The width and the height must be from 1 to 65,536.";
 pub const RANGE_ERROR: &str = "The lowest value must be below the highest value.";
+pub const RESOLUTION_ERROR: &str = "The resolution must be from 36 to 1,200.";
+/// The warning before an export of a GeoTIFF that has no place.
+pub const NO_PLACE: &str = "A GeoTIFF cannot store the location of an oblique projection.";
 pub const NAME_ERROR: &str = "Enter a name.";
 /// The width of the form in the iPad layout.
 pub const WIDTH: f32 = 540.0;
@@ -84,6 +103,8 @@ pub const WIDTH: f32 = 540.0;
 pub const CARD: &str = "raster-export-form";
 /// The least and the most height of the preview.
 const PREVIEW_HEIGHT: (f32, f32) = (96.0, 180.0);
+/// The most pixels of a preview in a projection.
+const PROJECTED_PREVIEW: (f64, f64) = (768.0, 384.0);
 /// The space below the last row.
 const BOTTOM: f32 = 20.0;
 
@@ -115,6 +136,10 @@ pub enum RegionMode {
 /// The export settings of a raster layer that the session keeps.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerExportSettings {
+    pub content: Content,
+    pub projection: ProjectionSpec,
+    /// The dots per inch of an image in colors.
+    pub dpi: u32,
     pub format: RasterFormat,
     pub size: SizeMode,
     pub keep_proportions: bool,
@@ -130,6 +155,9 @@ pub struct LayerExportSettings {
 impl Default for LayerExportSettings {
     fn default() -> Self {
         LayerExportSettings {
+            content: Content::default(),
+            projection: equirectangular(),
+            dpi: DEFAULT_DPI,
             format: RasterFormat::default(),
             size: SizeMode::Native,
             keep_proportions: true,
@@ -147,6 +175,9 @@ impl LayerExportSettings {
     pub fn of(options: RasterExport) -> Self {
         let world = options.bounds.is_world();
         LayerExportSettings {
+            content: options.content,
+            projection: options.projection,
+            dpi: options.dpi,
             format: options.format,
             size: options
                 .size
@@ -170,19 +201,29 @@ impl LayerExportSettings {
         }
     }
 
+    /// The place of the image in its projection.
+    pub fn plane(&self) -> Result<Plane, &'static str> {
+        Plane::new(self.projection, self.bounds())
+    }
+
+    /// The native size of the image, or one pixel with no image.
+    fn native(&self, face_size: usize) -> (usize, usize) {
+        self.plane().map_or((1, 1), |p| p.native_size(face_size))
+    }
+
     /// The options of an export of a layer with `face_size` texels along
     /// one side of a face.
     pub fn resolve(&self, face_size: usize) -> RasterExport {
         let bounds = self.bounds();
         let size = match self.size {
             SizeMode::Native => None,
-            SizeMode::Scale(percent) => {
-                let native = EquirectGrid::native_size(face_size, bounds);
-                Some(scaled(native, percent))
-            }
+            SizeMode::Scale(percent) => Some(scaled(self.native(face_size), percent)),
             SizeMode::Fixed(w, h) => Some((w, h)),
         };
         RasterExport {
+            content: self.content,
+            projection: self.projection,
+            dpi: self.dpi,
             format: self.format,
             size,
             range: self.range,
@@ -210,6 +251,12 @@ pub struct RasterExportSpec {
 fn number(text: &str) -> Option<f64> {
     let value = text.trim().replace([',', '°', '%'], "").parse::<f64>().ok();
     value.filter(|value| value.is_finite())
+}
+
+/// The dots per inch of a field, or `None`.
+fn dpi(text: &str) -> Option<u32> {
+    let value = text.trim().replace(',', "").parse::<u32>().ok();
+    value.filter(|dpi| (DPI.0..=DPI.1).contains(dpi))
 }
 
 /// The width or the height of a field, or `None`.
@@ -292,8 +339,14 @@ pub fn file_size_text(bytes: u64, compressed: bool) -> String {
 /// in `bounds`, for example "about 4.9 km", or "4.9 × 2.4 km" if the sides
 /// differ by more than 1%.
 pub fn pixel_size_text(bounds: &LonLatBounds, (w, h): (usize, usize), world: &World) -> String {
-    let across = bounds.lon_span().to_radians() * world.radius_km / w.max(1) as f64;
-    let along = bounds.lat_span().to_radians() * world.radius_km / h.max(1) as f64;
+    let across = bounds.lon_span().to_radians() / w.max(1) as f64;
+    let along = bounds.lat_span().to_radians() / h.max(1) as f64;
+    pixel_text(across, along, world)
+}
+
+/// The size of a pixel of `across` by `along` on a sphere of radius 1.
+fn pixel_text(across: f64, along: f64, world: &World) -> String {
+    let (across, along) = (across * world.radius_km, along * world.radius_km);
     let a = world::short_distance(across, world.units);
     if (across - along).abs() <= 0.01 * across.max(along) {
         return format!("about {a}");
@@ -315,9 +368,9 @@ pub struct Details {
     pub image_size: String,
     pub pixel_size: String,
     pub file_size: String,
-    /// `None` for a float format.
+    /// `None` for a float format and for colors.
     pub level_step: Option<String>,
-    /// `None` for a float format.
+    /// `None` for a float format and for colors.
     pub clipped: Option<String>,
     /// The values of the lowest and the highest level, as a text.
     pub range: String,
@@ -351,6 +404,8 @@ struct Preview {
 
 #[derive(Clone, Copy, PartialEq)]
 struct PreviewKey {
+    content: Content,
+    plane: Plane,
     /// The address of the level stats.
     stats: usize,
     format: RasterFormat,
@@ -379,6 +434,12 @@ pub struct RasterExportForm {
     pub name: String,
     /// The default file name with no extension.
     pub default_name: String,
+    /// The dots per inch.
+    pub dpi: String,
+    /// The colors of the layer, for the preview.
+    pub bands: Bands,
+    /// The list of the projections is open.
+    kinds: bool,
     /// The error of the last export of the form.
     pub error: Option<String>,
     /// True after the form has the bounds of the view.
@@ -445,6 +506,7 @@ impl RasterExportForm {
             &raster.unit,
             default_name(state, id),
         );
+        form.bands = crate::session::bands_of(raster);
         if let Some(view) = view_bounds(state) {
             form.set_view(view);
         }
@@ -465,6 +527,9 @@ impl RasterExportForm {
             .unwrap_or_else(|| default_name.clone());
         let mut form = RasterExportForm {
             id,
+            dpi: settings.dpi.to_string(),
+            bands: Bands::default(),
+            kinds: false,
             settings,
             face_size,
             layer,
@@ -492,15 +557,89 @@ impl RasterExportForm {
         form
     }
 
-    /// The native size of the bounds of the form.
+    /// The native size of the image.
     pub fn native(&self) -> (usize, usize) {
-        EquirectGrid::native_size(self.face_size, self.settings.bounds())
+        self.settings.native(self.face_size)
     }
 
-    /// The width of the bounds over their height.
+    /// The width of the image over its height.
     fn aspect(&self) -> f64 {
-        let bounds = self.settings.bounds();
-        bounds.lon_span() / bounds.lat_span()
+        self.settings.plane().map_or(2.0, |p| p.aspect())
+    }
+
+    /// Bounds that hold each place in the image.
+    fn cover(&self) -> LonLatBounds {
+        let plane = self.settings.plane();
+        plane.map_or(self.settings.bounds(), |p| p.cover)
+    }
+
+    fn colors(&self) -> bool {
+        self.settings.content == Content::Colors
+    }
+
+    /// True if the image has levels with a lowest and a highest value.
+    fn has_levels(&self) -> bool {
+        !self.colors() && !self.settings.format.is_float()
+    }
+
+    /// Sets the content. An image in colors has square pixels, and it is not
+    /// a RAW file.
+    pub fn set_content(&mut self, content: Content) {
+        self.settings.content = content;
+        if self.colors() {
+            if self.settings.format == RasterFormat::Raw16 {
+                self.settings.format = RasterFormat::Png16;
+            }
+            self.set_keep_proportions(true);
+            self.sync_size();
+        }
+    }
+
+    /// Sets the projection. A size with fixed proportions follows it.
+    pub fn set_projection(&mut self, spec: ProjectionSpec) {
+        self.settings.projection = spec.normalized();
+        self.refit();
+    }
+
+    /// Sets the kind of the projection, with its center on the region.
+    pub fn set_projection_kind(&mut self, kind: ProjectionKind) {
+        let spec = match kind {
+            ProjectionKind::Equirectangular => equirectangular(),
+            kind => self.settings.projection.with_kind(kind),
+        };
+        self.set_projection(self.centered(spec));
+    }
+
+    /// The projection with its center and its parallels in the region. The
+    /// whole world and an equirectangular image keep their center.
+    fn centered(&self, spec: ProjectionSpec) -> ProjectionSpec {
+        let kind = spec.kind;
+        if self.settings.region == RegionMode::World || kind == ProjectionKind::Equirectangular {
+            return spec;
+        }
+        let b = self.settings.bounds();
+        let sixth = b.lat_span() / 6.0;
+        ProjectionSpec {
+            lon0: (b.west + b.east) / 2.0,
+            lat0: (b.south + b.north) / 2.0,
+            lat1: b.south + sixth,
+            lat2: b.north - sixth,
+            ..spec
+        }
+    }
+
+    /// The bounds of an equirectangular region set its longitudes.
+    fn has_longitude(&self) -> bool {
+        self.settings.projection.kind != ProjectionKind::Equirectangular
+            || self.settings.bounds().lon_span() >= 360.0
+    }
+
+    /// Sets the dots per inch as the user types them.
+    pub fn set_dpi(&mut self, text: &str) {
+        self.dpi = text.to_string();
+        if let Some(dpi) = dpi(text) {
+            self.settings.dpi = dpi;
+        }
     }
 
     /// The size of the image of the settings.
@@ -640,7 +779,7 @@ impl RasterExportForm {
             self.sync_sides();
         }
         self.settings.region = mode;
-        self.refit();
+        self.set_projection(self.centered(self.settings.projection));
     }
 
     /// Sets a side of the custom bounds as the user types it: 0 west, 1
@@ -722,7 +861,13 @@ impl RasterExportForm {
         if number(&self.scale).is_none_or(|p| p <= 0.0) {
             return Some(NOT_A_NUMBER.to_string());
         }
-        if !self.settings.format.is_float()
+        if let Err(why) = self.settings.plane() {
+            return Some(why.to_string());
+        }
+        if self.colors() && dpi(&self.dpi).is_none() {
+            return Some(RESOLUTION_ERROR.to_string());
+        }
+        if self.has_levels()
             && let ValueRange::Custom(..) = self.settings.range
         {
             match (number(&self.lowest), number(&self.highest)) {
@@ -735,6 +880,13 @@ impl RasterExportForm {
             return Some(NAME_ERROR.to_string());
         }
         None
+    }
+
+    /// The warning before the export, one sentence.
+    pub fn warning(&self) -> Option<&'static str> {
+        let s = &self.settings;
+        let oblique = s.format.georeferenced() && !geotiff::describes(&s.projection);
+        oblique.then_some(NO_PLACE)
     }
 
     pub fn can_export(&self) -> bool {
@@ -790,7 +942,11 @@ impl RasterExportForm {
         let format = self.settings.format;
         let (w, h) = self.size();
         let grouped = |n: usize| world::grouped(n as u64);
-        let bytes = (w * h * format.bytes_per_pixel()) as u64;
+        let bytes = match self.colors() {
+            true => 4,
+            false => format.bytes_per_pixel(),
+        };
+        let bytes = (w * h * bytes) as u64;
         let compressed = format != RasterFormat::Raw16;
         let values = self.values(stats);
         let unit = self.unit.as_str();
@@ -807,13 +963,17 @@ impl RasterExportForm {
             }
             _ => NO_VALUE.to_string(),
         };
-        let float = format.is_float();
+        let pixel = self.settings.plane().map_or(NO_VALUE.to_string(), |p| {
+            let e = p.extent;
+            pixel_text(e.width() / w as f64, e.height() / h as f64, world)
+        });
+        let levels = self.has_levels();
         Details {
             image_size: format!("{} × {} px", grouped(w), grouped(h)),
-            pixel_size: pixel_size_text(&self.settings.bounds(), (w, h), world),
+            pixel_size: pixel,
             file_size: file_size_text(bytes, compressed),
-            level_step: (!float).then_some(level_step),
-            clipped: (!float).then_some(clipped),
+            level_step: levels.then_some(level_step),
+            clipped: levels.then_some(clipped),
             range: values.map_or(NO_VALUE.to_string(), |(lo, hi)| range_text(lo, hi, unit)),
         }
     }
@@ -821,8 +981,15 @@ impl RasterExportForm {
     /// The texture of the preview of `stats`: the levels of the image in
     /// gray, with the pixels below the values in the accent color and the
     /// pixels above them in the warning color. A float format shows the
-    /// range of the layer.
-    fn preview_texture(&mut self, ctx: &egui::Context, stats: &Arc<LevelStats>) -> egui::TextureId {
+    /// range of the layer. An image in colors shows the color of each level,
+    /// with no lines and no hillshade.
+    fn preview_texture(
+        &mut self,
+        ctx: &egui::Context,
+        stats: &Arc<LevelStats>,
+        plane: Plane,
+    ) -> egui::TextureId {
+        let content = self.settings.content;
         let format = self.settings.format;
         let (lo, hi) = match format.is_float() {
             true => self.layer,
@@ -830,6 +997,8 @@ impl RasterExportForm {
         };
         let (low, high) = (self.map_level(lo), self.map_level(hi));
         let key = PreviewKey {
+            content,
+            plane,
             stats: Arc::as_ptr(stats) as usize,
             format,
             low: low.to_bits(),
@@ -842,20 +1011,43 @@ impl RasterExportForm {
         }
         let max = format.max_level();
         let level = crate::globe::export::to_levels(self.layer, (lo, hi), max);
-        let pixels: Vec<egui::Color32> = (stats.levels.iter())
-            .map(|&l| {
-                let l = f64::from(l);
-                let gray = (f64::from(level(l)) / f64::from(max) * 255.0).round() as u8;
-                if l < low.ceil() - 0.5 && !format.is_float() {
-                    CLIPPED_BELOW
-                } else if l > high.floor() + 0.5 && !format.is_float() {
-                    CLIPPED_ABOVE
-                } else {
-                    egui::Color32::from_gray(gray)
-                }
-            })
-            .collect();
-        let image = egui::ColorImage::new([stats.width, stats.height], pixels);
+        let color = |l: f64| {
+            if content == Content::Colors {
+                let value = self.layer.0 + l / 65535.0 * (self.layer.1 - self.layer.0);
+                let [r, g, b] = self.bands.color_at(value);
+                return egui::Color32::from_rgb(r, g, b);
+            }
+            let gray = (f64::from(level(l)) / f64::from(max) * 255.0).round() as u8;
+            if l < low.ceil() - 0.5 && !format.is_float() {
+                CLIPPED_BELOW
+            } else if l > high.floor() + 0.5 && !format.is_float() {
+                CLIPPED_ABOVE
+            } else {
+                egui::Color32::from_gray(gray)
+            }
+        };
+        let (size, pixels): ([usize; 2], Vec<egui::Color32>) = if plane.plain {
+            let levels = stats.levels.iter();
+            let pixels = levels.map(|&l| color(f64::from(l))).collect();
+            ([stats.width, stats.height], pixels)
+        } else {
+            let aspect = plane.aspect();
+            let width = PROJECTED_PREVIEW.0.min(PROJECTED_PREVIEW.1 * aspect);
+            let side = |v: f64| (v.round() as usize).max(1);
+            let (w, h) = (side(width), side(width / aspect));
+            // One sample for each pixel of the preview.
+            let warp = Warp::new(plane, (w, h), f64::INFINITY);
+            let levels = warp.means(0..h, |dir| {
+                let (lon, lat) = dir_to_lonlat(dir);
+                stats.level_at(lon, lat)
+            });
+            let pixel = |l: f64| match l.is_nan() {
+                true => egui::Color32::TRANSPARENT,
+                false => color(l),
+            };
+            ([w, h], levels.into_iter().map(pixel).collect())
+        };
+        let image = egui::ColorImage::new(size, pixels);
         let texture = ctx.load_texture(CARD, image, egui::TextureOptions::LINEAR);
         let id = texture.id();
         self.preview = Some(Preview { key, texture });
@@ -865,9 +1057,16 @@ impl RasterExportForm {
 
 /// The level stats of the bounds of the form, or `None` while they load.
 fn stats_of(state: &mut AppState, form: &RasterExportForm) -> Option<Arc<LevelStats>> {
-    let bounds = form.settings.bounds();
+    let bounds = form.cover();
     let stats = state.export_stats.get(form.id, bounds, &state.globe);
     stats.filter(|s| s.bounds == bounds)
+}
+
+/// The picture that the GPU drew of an image in colors.
+fn picture_of(state: &AppState, form: &RasterExportForm) -> Option<egui::TextureId> {
+    let id = form.id;
+    let picture = || state.export_preview.texture(id, &form.export());
+    form.colors().then(picture).flatten()
 }
 
 /// The preview of the image: a box as wide as the form, with the picture
@@ -876,6 +1075,7 @@ fn preview(
     ui: &mut egui::Ui,
     form: &mut RasterExportForm,
     stats: Option<&Arc<LevelStats>>,
+    picture: Option<egui::TextureId>,
     rounding: f32,
 ) {
     let width = ui.available_width();
@@ -884,12 +1084,17 @@ fn preview(
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, PREVIEW));
     ui.painter().rect_filled(rect, rounding, theme::track());
-    let Some(stats) = stats else {
+    let Ok(plane) = form.settings.plane() else {
+        return;
+    };
+    let flat = |form: &mut RasterExportForm| {
+        stats.map(|stats| form.preview_texture(ui.ctx(), stats, plane))
+    };
+    let Some(texture) = picture.or_else(|| flat(form)) else {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));
         return;
     };
-    let texture = form.preview_texture(ui.ctx(), stats);
     let fit = (rect.width() / aspect).min(rect.height());
     let size = vec2(fit * aspect, fit).min(rect.size());
     let place = Rect::from_center_size(rect.center(), size);
@@ -981,6 +1186,7 @@ pub fn sheet(
     take_view(state, &mut form);
     let busy = state.globe.exporting();
     let stats = stats_of(state, &form);
+    let picture = picture_of(state, &form);
     // Each frame has the height of the rows of the frame before it.
     let body_id = egui::Id::new(CARD).with("body");
     let body = ctx.data(|d| d.get_temp::<f32>(body_id)).unwrap_or(720.0);
@@ -1011,12 +1217,14 @@ pub fn sheet(
                 egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(12.0);
-                    preview(ui, &mut form, stats.as_ref(), 12.0);
+                    preview(ui, &mut form, stats.as_ref(), picture, 12.0);
                     rows(ui, &mut form, controls, !busy);
                     if busy {
                         stop = progress(ui, state, controls);
                     } else if let Some(error) = form.problem().or(form.error.clone()) {
                         error_line(ui, &error);
+                    } else if let Some(warning) = form.warning() {
+                        error_line(ui, warning);
                     }
                     details_rows(ui, state, &form, stats.as_deref());
                     ui.add_space(BOTTOM);
@@ -1109,13 +1317,28 @@ fn field(
 
 /// The rows of the form below the preview.
 fn rows(ui: &mut egui::Ui, form: &mut RasterExportForm, controls: &mut Controls, enabled: bool) {
+    widgets::form_label(ui, IMAGE);
+    let active = CONTENT_MODES
+        .iter()
+        .position(|c| *c == form.settings.content);
+    if let Some(index) = segmented(ui, controls, IMAGE, CONTENTS, active, enabled) {
+        form.set_content(CONTENT_MODES[index]);
+    }
+
     widgets::form_label(ui, FORMAT);
     let format = form.settings.format;
     let active = Some(family(format));
-    if let Some(index) = segmented(ui, controls, FORMAT, FORMATS, active, enabled) {
+    let [geotiff, png, _] = FORMATS;
+    let chosen = match form.colors() {
+        true => segmented(ui, controls, FORMAT, [geotiff, png], active, enabled),
+        false => segmented(ui, controls, FORMAT, FORMATS, active, enabled),
+    };
+    if let Some(index) = chosen {
         form.set_format(FAMILIES[index]);
     }
-    if let Some((choices, formats)) = depth_choices(form.settings.format) {
+    if let Some((choices, formats)) = depth_choices(form.settings.format)
+        && !form.colors()
+    {
         let names = names(DEPTH, choices);
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let active = formats.iter().position(|f| *f == form.settings.format);
@@ -1144,6 +1367,9 @@ fn rows(ui: &mut egui::Ui, form: &mut RasterExportForm, controls: &mut Controls,
         widgets::detail_row(ui, BOUNDS, &bounds_text(&form.settings.bounds()));
     }
 
+    ui.add_space(12.0);
+    ui.add_enabled_ui(enabled, |ui| projection_rows(ui, form, controls));
+
     widgets::form_label(ui, SIZE);
     let size_ok = side(&form.width).is_some() && side(&form.height).is_some();
     let mut text = form.width.clone();
@@ -1170,10 +1396,12 @@ fn rows(ui: &mut egui::Ui, form: &mut RasterExportForm, controls: &mut Controls,
     ) {
         form.set_height(&text);
     }
-    let mut keep = form.settings.keep_proportions;
-    let name = KEEP_PROPORTIONS;
-    if widgets::switch_row_enabled(ui, controls, name, name, &mut keep, enabled) {
-        form.set_keep_proportions(keep);
+    if !form.colors() {
+        let mut keep = form.settings.keep_proportions;
+        let name = KEEP_PROPORTIONS;
+        if widgets::switch_row_enabled(ui, controls, name, name, &mut keep, enabled) {
+            form.set_keep_proportions(keep);
+        }
     }
     let mut text = form.scale.clone();
     let valid = number(&text).is_some_and(|p| p > 0.0);
@@ -1187,8 +1415,16 @@ fn rows(ui: &mut egui::Ui, form: &mut RasterExportForm, controls: &mut Controls,
             form.set_preset(index);
         }
     });
+    if form.colors() {
+        let mut text = form.dpi.clone();
+        let valid = dpi(&text).is_some();
+        let name = RESOLUTION;
+        if field(ui, controls, name, DOTS_PER_INCH, &mut text, valid, enabled) {
+            form.set_dpi(&text);
+        }
+    }
 
-    if !form.settings.format.is_float() {
+    if form.has_levels() {
         widgets::form_label(ui, VALUES);
         let active = match form.settings.range {
             ValueRange::Layer => 0,
@@ -1220,6 +1456,28 @@ fn rows(ui: &mut egui::Ui, form: &mut RasterExportForm, controls: &mut Controls,
     widgets::file_name_field(ui, controls, NAME, &mut form.name, ext, enabled);
 }
 
+/// The projection, the list of the projections, and the center of the
+/// projection.
+fn projection_rows(ui: &mut egui::Ui, form: &mut RasterExportForm, controls: &mut Controls) {
+    let spec = form.settings.projection;
+    if widgets::open_row(ui, controls, PROJECTION, spec.kind.name()).clicked() {
+        form.kinds = !form.kinds;
+    }
+    if form.kinds {
+        for kind in ProjectionKind::ALL {
+            let (name, on) = (kind.name(), kind == spec.kind);
+            if widgets::option_row(ui, controls, name, name, &[], on).clicked() {
+                form.set_projection_kind(kind);
+                form.kinds = false;
+            }
+        }
+        return;
+    }
+    if let Some(spec) = spec_rows(ui, controls, spec, form.has_longitude()) {
+        form.set_projection(spec);
+    }
+}
+
 /// The Details section.
 fn details_rows(
     ui: &mut egui::Ui,
@@ -1230,7 +1488,7 @@ fn details_rows(
     let details = form.details(&state.doc.project.world, stats);
     widgets::form_label(ui, DETAILS);
     let custom = matches!(form.settings.range, ValueRange::Custom(..));
-    if !custom && !form.settings.format.is_float() {
+    if !custom && form.has_levels() {
         widgets::detail_row(ui, RANGE, &details.range);
     }
     widgets::detail_row(ui, IMAGE_SIZE, &details.image_size);
@@ -1313,13 +1571,14 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
     take_view(state, &mut form);
     let busy = state.globe.exporting();
     let stats = stats_of(state, &form);
+    let picture = picture_of(state, &form);
     let mut did = Did::Nothing;
     let mut stop = false;
     let modal = egui::Modal::new(egui::Id::new(CARD)).show(ctx, |ui| {
         ui.set_width(WIDTH);
         ui.heading(TITLE);
         ui.add_space(6.0);
-        preview(ui, &mut form, stats.as_ref(), 6.0);
+        preview(ui, &mut form, stats.as_ref(), picture, 6.0);
         ui.add_space(8.0);
         ui.add_enabled_ui(!busy, |ui| {
             egui::Grid::new((CARD, "grid"))
@@ -1335,6 +1594,8 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
             stop = ui.button(CANCEL_EXPORT).clicked();
         } else if let Some(error) = form.problem().or(form.error.clone()) {
             ui.colored_label(ui.visuals().warn_fg_color, error);
+        } else if let Some(warning) = form.warning() {
+            ui.colored_label(ui.visuals().warn_fg_color, warning);
         }
         ui.add_space(8.0);
         ui.label(egui::RichText::new(DETAILS).strong());
@@ -1344,9 +1605,8 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
             .spacing([10.0, 4.0])
             .show(ui, |ui| {
                 let custom = matches!(form.settings.range, ValueRange::Custom(..));
-                let float = form.settings.format.is_float();
                 let mut rows = Vec::new();
-                if !custom && !float {
+                if !custom && form.has_levels() {
                     rows.push((RANGE, details.range.clone()));
                 }
                 rows.push((IMAGE_SIZE, details.image_size.clone()));
@@ -1386,16 +1646,29 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
 
 /// The rows of the form in the desktop layout, in a grid of two columns.
 fn desktop_rows(ui: &mut egui::Ui, form: &mut RasterExportForm) {
+    ui.label(IMAGE);
+    ui.horizontal(|ui| {
+        let content = form.settings.content;
+        let active = CONTENT_MODES.iter().position(|c| *c == content);
+        if let Some(index) = desktop_choices(ui, IMAGE, &CONTENTS, active) {
+            form.set_content(CONTENT_MODES[index]);
+        }
+    });
+    ui.end_row();
+
     ui.label(FORMAT);
     ui.horizontal(|ui| {
         let active = Some(family(form.settings.format));
-        if let Some(index) = desktop_choices(ui, FORMAT, &FORMATS, active) {
+        let formats = &FORMATS[..if form.colors() { 2 } else { 3 }];
+        if let Some(index) = desktop_choices(ui, FORMAT, formats, active) {
             form.set_format(FAMILIES[index]);
         }
     });
     ui.end_row();
 
-    if let Some((choices, formats)) = depth_choices(form.settings.format) {
+    if let Some((choices, formats)) = depth_choices(form.settings.format)
+        && !form.colors()
+    {
         ui.label(DEPTH);
         ui.horizontal(|ui| {
             let active = formats.iter().position(|f| *f == form.settings.format);
@@ -1432,6 +1705,8 @@ fn desktop_rows(ui: &mut egui::Ui, form: &mut RasterExportForm) {
     }
     ui.end_row();
 
+    desktop_projection(ui, form);
+
     ui.label(SIZE);
     ui.horizontal(|ui| {
         let mut text = form.width.clone();
@@ -1444,6 +1719,9 @@ fn desktop_rows(ui: &mut egui::Ui, form: &mut RasterExportForm) {
             form.set_height(&text);
         }
         ui.label(PIXELS);
+        if form.colors() {
+            return;
+        }
         let mut keep = form.settings.keep_proportions;
         if ui.checkbox(&mut keep, KEEP_PROPORTIONS).changed() {
             form.set_keep_proportions(keep);
@@ -1472,7 +1750,19 @@ fn desktop_rows(ui: &mut egui::Ui, form: &mut RasterExportForm) {
     });
     ui.end_row();
 
-    if !form.settings.format.is_float() {
+    if form.colors() {
+        ui.label(RESOLUTION);
+        ui.horizontal(|ui| {
+            let mut text = form.dpi.clone();
+            if desktop_field(ui, RESOLUTION, &mut text, 48.0) {
+                form.set_dpi(&text);
+            }
+            ui.label(DOTS_PER_INCH);
+        });
+        ui.end_row();
+    }
+
+    if form.has_levels() {
         ui.label(VALUES);
         ui.horizontal(|ui| {
             let active = match form.settings.range {
@@ -1513,6 +1803,59 @@ fn desktop_rows(ui: &mut egui::Ui, form: &mut RasterExportForm) {
         ui.weak(format!(".{}", form.settings.format.ext()));
     });
     ui.end_row();
+}
+
+/// The projection and its center in the desktop layout.
+fn desktop_projection(ui: &mut egui::Ui, form: &mut RasterExportForm) {
+    let old = form.settings.projection;
+    ui.label(PROJECTION);
+    let combo = egui::ComboBox::from_id_salt((CARD, PROJECTION))
+        .selected_text(old.kind.name())
+        .show_ui(ui, |ui| {
+            for kind in ProjectionKind::ALL {
+                if ui.selectable_label(kind == old.kind, kind.name()).clicked() {
+                    form.set_projection_kind(kind);
+                }
+            }
+        });
+    let name = || egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, PROJECTION);
+    combo.response.widget_info(name);
+    ui.end_row();
+    let old = form.settings.projection;
+    let mut spec = old;
+    let oblique = old.azimuth.is_some();
+    let mut degrees = |name: &str, shown: String, value: &mut f64| {
+        ui.label(name);
+        let typed = dock::field(ui, name, &shown);
+        if let Some(v) = typed.as_deref().and_then(parse_degrees) {
+            *value = v;
+        }
+        ui.end_row();
+    };
+    if form.has_longitude() || oblique {
+        degrees(CENTER_LONGITUDE, center_lon(old.lon0), &mut spec.lon0);
+    }
+    if old.kind.has_origin_latitude() || oblique {
+        degrees(CENTER_LATITUDE, center_lat(old.lat0), &mut spec.lat0);
+    }
+    if old.kind.is_conic() {
+        degrees(FIRST_PARALLEL, center_lat(old.lat1), &mut spec.lat1);
+        degrees(SECOND_PARALLEL, center_lat(old.lat2), &mut spec.lat2);
+    }
+    if let Some(azimuth) = &mut spec.azimuth {
+        degrees(AZIMUTH, format!("{}°", short_number(*azimuth, 1)), azimuth);
+    }
+    if old.kind.can_tilt() {
+        ui.label("");
+        let mut on = oblique;
+        if ui.checkbox(&mut on, OBLIQUE).changed() {
+            spec.azimuth = on.then_some(atlas::OBLIQUE_AZIMUTH);
+        }
+        ui.end_row();
+    }
+    if spec != old {
+        form.set_projection(spec);
+    }
 }
 
 #[cfg(test)]

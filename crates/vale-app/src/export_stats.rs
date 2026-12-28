@@ -51,6 +51,16 @@ impl LevelStats {
         )
     }
 
+    /// The map level of the preview pixel at a place in the bounds.
+    pub fn level_at(&self, lon: f64, lat: f64) -> f64 {
+        let b = &self.bounds;
+        let x = (lon - b.west).rem_euclid(360.0) / b.lon_span() * self.width as f64;
+        let y = (b.north - lat) / b.lat_span() * self.height as f64;
+        let x = (x as usize).min(self.width - 1);
+        let y = (y.max(0.0) as usize).min(self.height - 1);
+        f64::from(self.levels[y * self.width + x])
+    }
+
     /// The stats of the levels of `value` in `bounds`. `full` is the whole
     /// heightmap, if it is held, for the exact range.
     pub fn compute(value: &Heightmap, full: Option<&Heightmap>, bounds: LonLatBounds) -> Self {
