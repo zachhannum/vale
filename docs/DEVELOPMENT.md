@@ -45,10 +45,12 @@ cargo run --release -p vale-app -- --project path/to/world.gpkg --export-heightm
 | `--export-range <PAGES>` | With `--export-form`, the pages of the range of the form, for example `1-4,7`. An atlas with fewer pages gets new pages. |
 | `--stops-page` | With `--panel layers`, open the page of the color stops of the active raster layer |
 | `--range-page` | With `--panel layers`, open the page of the elevation range of the active height layer |
-| `--layer-export-form` | Open the export form of the active raster layer |
+| `--layer-export-form` | Open the export form of the selected raster layer, or of the first height layer |
 | `--layer-export-region <REGION>` | With `--layer-export-form`, the region of the form: `world`, `view`, or `custom` |
 | `--layer-export-format <FORMAT>` | With `--layer-export-form`, the format of the form: `geotiff16`, `geotiff32`, `png16`, `png8`, or `r16` |
 | `--layer-export-values <VALUES>` | With `--layer-export-form`, the values of the form: `layer`, `data`, or `MIN,MAX` |
+| `--layer-export-content <CONTENT>` | With `--layer-export-form`, the image of the form: `levels` or `colors` |
+| `--layer-export-projection <PROJECTION>` | With `--layer-export-form`, the projection of the form, for example `equal-earth` |
 | `--layer-export-bounds <W,E,S,N>` | With `--layer-export-form`, a custom region of the form, in degrees |
 | `--about` | Open the About card |
 | `--ramp-editor` | Open the editor of a new ramp. With `--layout pad`, it opens on the page of the color ramps of the active raster layer |
@@ -62,6 +64,12 @@ cargo run --release -p vale-app -- --project path/to/world.gpkg --export-heightm
 | `--export-size <WxH>` | With `--export-heightmap`, the width and the height of the image, for example `2000x1000` |
 | `--export-values <MIN,MAX\|layer\|data>` | With `--export-heightmap`, the values of the lowest and the highest level, for example `-10,8000`, or `layer` for the range of the layer, or `data` for the range of the texels in the bounds |
 | `--export-bounds <W,E,S,N>` | With `--export-heightmap`, the region of the image in degrees, for example `-20,40,-10,30`. An east below the west is across longitude 180 |
+| `--export-content <CONTENT>` | With `--export-heightmap`, the image: `levels`, which is the default, or `colors`, which needs a GPU |
+| `--export-projection <PROJECTION>` | With `--export-heightmap`, the projection of the image, for example `equal-earth`. The default is `equirectangular` |
+| `--export-center <LON,LAT>` | With `--export-heightmap`, the center of the projection in degrees |
+| `--export-parallels <LAT,LAT>` | With `--export-projection`, the standard parallels of a conic projection |
+| `--export-azimuth <DEGREES>` | With `--export-projection`, the azimuth of an oblique projection |
+| `--export-resolution <DPI>` | With `--export-content colors`, the dots per inch, which set the width of the lines |
 | `--export-atlas <FILE>` | Export all pages of the project file to one PDF file, and exit |
 | `--export-page <N> <FILE>` | Export page N of the project file to a PNG or PDF file, and exit |
 | `--size <WxH>` | Size in points. The default is 1280x800. |
