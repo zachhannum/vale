@@ -40,10 +40,20 @@ use crate::math::{V3, add, cross, dot, normalize, scale};
 use crate::ridge::{Faulting, RidgePlan};
 use crate::seamount::{GRAVITY, MANTLE, POISSON, WATER, YOUNG, elastic_km, gdh1_depth};
 
-/// The largest radius of a trench stroke, in radians. On a world of the
-/// size of the Earth, the brush changes the ground up to 760 km from the
-/// axis.
-pub const MAX_TRENCH_RADIUS: f64 = 0.08;
+/// The largest radius of a trench stroke, in radians.
+pub const MAX_TRENCH_RADIUS: f64 = crate::heightmap::MAX_BRUSH_RADIUS;
+
+/// The largest radius that sets the bend of the axis and the dents of the
+/// inner wall, in radians. A wider brush only reaches
+/// farther from the axis. It is also the radius of a trench with no arc.
+pub const TRENCH_LINE_RADIUS: f64 = 0.08;
+
+/// The trench gets its full depth at this number of kilometers from an end
+/// of the line, or at `TAPER` radii if that is nearer.
+const TRENCH_TAPER_KM: f64 = 150.0;
+
+/// The radius of the Earth, in kilometers.
+const EARTH_KM: f64 = 6371.0;
 
 /// The highest level of the sea after a stroke, in meters.
 const TOP_M: f64 = -0.5;
@@ -571,6 +581,25 @@ const REMNANT_RATIO: (f64, f64) = (0.09, 0.14);
 /// volcanoes stop deeper than that.
 const REMNANT_CAP_M: (f64, f64) = (100.0, 900.0);
 
+/// The remnant arc sank. On a shallow floor, its ridge sinks as one piece:
+/// its mean level above the first level gets lower and does not reach the
+/// second level, in meters. The relief of the ridge keeps its height.
+const REMNANT_SINK_M: (f64, f64) = (-2000.0, -1000.0);
+
+/// The relief of the ridge above the first level gets lower, so only an
+/// island rises above the second level, in meters.
+const REMNANT_TOP_M: (f64, f64) = (-400.0, -60.0);
+
+/// This part of the old volcanoes higher than `ISLE_LEAST_M` can be islands,
+/// as the Lau Islands are. The top of an island is near `ISLE_CAP_M.0` where
+/// the ridge does not sink, and near `ISLE_CAP_M.1` where it sinks by
+/// `ISLE_SINK_M.1` or more. The top is round over `ISLE_ROUND_M`.
+const ISLE_PART: f64 = 0.35;
+const ISLE_LEAST_M: f64 = 1500.0;
+const ISLE_CAP_M: (f64, f64) = (-300.0, 700.0);
+const ISLE_SINK_M: (f64, f64) = (200.0, 900.0);
+const ISLE_ROUND_M: f64 = 500.0;
+
 /// The edge of a flat top is round over about this number of meters.
 const CAP_ROUND_M: f64 = 120.0;
 
@@ -811,6 +840,34 @@ pub struct Trench {
     pub limits: Limits,
 }
 
+impl Trench {
+    /// The brush radius that holds the trench, the arc, and the back-arc
+    /// basin, in radians.
+    pub fn fit_radius(&self) -> f64 {
+        let trench_km = TRENCH_LINE_RADIUS * self.world_km.min(EARTH_KM);
+        (trench_km.max(self.extent_km()) / self.world_km).min(MAX_TRENCH_RADIUS)
+    }
+
+    /// The mean distance from the axis to the far end of the arc, or of the
+    /// back-arc basin and its far side, in kilometers. It is 0 with no arc.
+    /// A brush with this radius holds them at their full height.
+    fn extent_km(&self) -> f64 {
+        if !self.arc {
+            return 0.0;
+        }
+        let front = arc_front_km(self.dip_deg);
+        if !self.back_arc {
+            return front + PLATFORM_BEHIND_KM + MASSIF_PAST_KM;
+        }
+        let basin = front + self.gap_km + 2.0 * BACK_HALF_KM;
+        basin
+            + match self.far_side {
+                FarSide::RemnantArc => REMNANT_FACE_KM + REMNANT_BACK_KM,
+                FarSide::Continent => TERRACE_KM + SLOPE_KM + SHOULDER_IN_KM + SHOULDER_OUT_KM,
+            }
+    }
+}
+
 /// The line of one trench stroke.
 #[derive(Clone, Debug)]
 pub struct TrenchLine {
@@ -933,6 +990,13 @@ pub(crate) struct BackArc {
     /// highest level of its top in meters.
     pub cone_m: f64,
     pub cap_m: f64,
+    /// The height of the highest volcano that can be an island, in meters.
+    pub isle_m: f64,
+    /// The part of the rise that the ridge of a remnant arc makes with no
+    /// relief, in meters.
+    pub ridge_m: f64,
+    /// The texel is on the side of a remnant arc.
+    pub remnant: bool,
 }
 
 /// The moves of the line fields at a texel.
@@ -995,6 +1059,11 @@ impl TrenchPlan {
     /// the elastic thickness at its age.
     pub(crate) fn alpha_km(&self) -> f64 {
         alpha_km(self.trench.age_myr)
+    }
+
+    /// The radius that sets the bend of the axis and the dents, in radians.
+    fn line_radius(&self) -> f64 {
+        self.trench.radius.min(TRENCH_LINE_RADIUS)
     }
 
     /// The width of a texel at the center of a face, in kilometers.
@@ -1073,7 +1142,7 @@ impl TrenchPlan {
 
     /// The field that bends the axis.
     pub(crate) fn line_field(&self) -> LineField {
-        let r = self.trench.radius;
+        let r = self.line_radius();
         LineField {
             seed: self.seed(SALT_LINE),
             coarse: LINE_COARSE * r,
@@ -1116,7 +1185,7 @@ impl TrenchPlan {
         }
         let side = scale(at.n, dot(p, at.n));
         let flat = normalize([p[0] - side[0], p[1] - side[1], p[2] - side[2]]);
-        let r_km = self.trench.radius * km;
+        let r_km = self.line_radius() * km;
         let mut parts = DENT_NEAR.into_iter().chain(DENT_FAR);
         Some(std::array::from_fn(|_| {
             let d = (parts.next().unwrap_or(0.0) * s.bend).min(r_km);
@@ -1390,7 +1459,7 @@ impl TrenchPlan {
         let r = self.trench.radius;
         let km = self.trench.world_km;
         let window = 1.0 - smoothstep(r, REACH * r, at.across.hypot(at.past));
-        let taper = smoothstep(0.0, TAPER * r, at.end);
+        let taper = smoothstep(0.0, (TAPER * r).min(TRENCH_TAPER_KM / km), at.end);
         let amp = at.flow * taper * window;
         (amp > 0.0).then(|| (at.u * km, self.toward() * at.across * km, amp))
     }
@@ -1521,12 +1590,12 @@ impl TrenchPlan {
     }
 
     /// The roughness of the platform of the arc, from -1 to 1.
-    /// The rise of the shared high of the overriding plate in meters, at `y`
-    /// kilometers behind the axis. `wall` is the width of the inner wall in
+    /// The rise of the shared high of the overriding plate and the height of
+    /// its blocks and lumps in meters, at `y` kilometers behind the axis. `wall` is the width of the inner wall in
     /// kilometers.
-    pub(crate) fn massif_m(&self, u_km: f64, y: f64, amp: f64, wall: f64) -> f64 {
+    pub(crate) fn massif_m(&self, u_km: f64, y: f64, amp: f64, wall: f64) -> (f64, f64) {
         if !self.trench.arc {
-            return 0.0;
+            return (0.0, 0.0);
         }
         let start = MASSIF_FROM * wall;
         let end = if self.trench.back_arc {
@@ -1541,11 +1610,14 @@ impl TrenchPlan {
         let shape = smoothstep(start, start + MASSIF_RISE_KM, y)
             * (1.0 - smoothstep(end, end + MASSIF_FALL_KM, y));
         if shape <= 0.0 {
-            return 0.0;
+            return (0.0, 0.0);
         }
         let seed = self.seed(SALT_MASSIF);
         let vary = noise1(u_km / MASSIF_VARY_KM, 0, 0, seed).0;
-        amp * shape * (MASSIF_M * (1.0 + MASSIF_VARY * vary) + CRUST_M * self.crust(u_km, y))
+        (
+            amp * shape * MASSIF_M * (1.0 + MASSIF_VARY * vary),
+            amp * shape * CRUST_M * self.crust(u_km, y),
+        )
     }
 
     /// The blocks and the lumps of the shared high, from about -1 to 1.
@@ -1837,6 +1909,13 @@ impl TrenchPlan {
         (cones, count)
     }
 
+    /// Whether old volcano `i` of cell `j` of the remnant arc can be an
+    /// island.
+    fn is_isle(&self, j: i32, i: u32, v: &ArcVolcano) -> bool {
+        let part = unit(hash(j as u32, GAP, i, self.seed(SALT_FAR)));
+        part < ISLE_PART && v.height > ISLE_LEAST_M
+    }
+
     /// The young volcano of cell `j` of a basin against a continent, if
     /// the cell has one.
     pub(crate) fn island(&self, j: i32) -> Option<ArcVolcano> {
@@ -1914,6 +1993,9 @@ impl TrenchPlan {
             rise_m: 0.0,
             cone_m: 0.0,
             cap_m: f64::INFINITY,
+            isle_m: 0.0,
+            ridge_m: 0.0,
+            remnant: off > 0.0 && !continent,
         };
         let seed = self.seed(SALT_FAR);
         let past = d - half;
@@ -1940,8 +2022,8 @@ impl TrenchPlan {
             let shape = smoothstep(0.0, face, past)
                 * (1.0 - smoothstep(face, face + REMNANT_BACK_KM, past));
             let rough = self.platform_roughness(u_km, y);
-            out.rise_m =
-                amp * shape * (REMNANT_M * (1.0 + REMNANT_VARY * vary) + REMNANT_ROUGH_M * rough);
+            out.ridge_m = amp * shape * REMNANT_M * (1.0 + REMNANT_VARY * vary);
+            out.rise_m = out.ridge_m + amp * shape * REMNANT_ROUGH_M * rough;
         }
         if out.weight > 0.0 {
             out.floor_m = self.basin_floor_m(u_km, off, bend);
@@ -1966,12 +2048,17 @@ impl TrenchPlan {
         }
         // The volcanoes of the far side.
         let (mut apron, mut top, mut cap): (f64, f64, f64) = (0.0, 0.0, f64::INFINITY);
-        let mut add = |v: &ArcVolcano, depth: f64| {
+        let mut isle: f64 = 0.0;
+        let mut add = |v: &ArcVolcano, depth: f64, island: bool| {
             let (du, dy) = (u_km - v.u, y - v.y);
             let cone = Self::cone(v, du, dy);
-            top = top.max(cone);
+            if island {
+                isle = isle.max(cone);
+            } else {
+                top = top.max(cone);
+            }
             let r = du.hypot(dy) / v.radius;
-            if depth.is_finite() && r < APRON_RADII {
+            if depth.is_finite() && !island && r < APRON_RADII {
                 cap = cap.min(-depth + CAP_RELAX_M * smoothstep(1.0, APRON_RADII, r));
             }
             let out = du.hypot(dy) / (APRON_RADII * v.radius);
@@ -1981,29 +2068,31 @@ impl TrenchPlan {
             let k = (u_km / ISLAND_CELL_KM).floor() as i32;
             for j in k - 1..=k + 1 {
                 if let Some(v) = self.island(j) {
-                    add(&v, f64::NEG_INFINITY);
+                    add(&v, f64::NEG_INFINITY, false);
                 }
             }
             let k = (u_km / KNOLL_CELL_KM).floor() as i32;
             for j in k - 1..=k + 1 {
                 let (cones, count) = self.knolls(j);
                 for v in &cones[..count] {
-                    add(v, f64::NEG_INFINITY);
+                    add(v, f64::NEG_INFINITY, false);
                 }
             }
         } else {
             let k = (u_km / REMNANT_CELL_KM).floor() as i32;
             for j in k - 2..=k + 2 {
                 let (cones, count) = self.remnant_cones(j);
-                for (v, depth) in &cones[..count] {
-                    add(v, *depth);
+                for (i, (v, depth)) in cones[..count].iter().enumerate() {
+                    add(v, *depth, self.is_isle(j, i as u32, v));
                 }
             }
         }
         out.rise_m += amp * apron.powf(1.0 / f64::from(APRON_BLEND));
-        out.cone_m = amp * top * (1.0 + GULLY * self.gullies(u_km, y));
+        let gullies = 1.0 + GULLY * self.gullies(u_km, y);
+        out.cone_m = amp * top * gullies;
+        out.isle_m = amp * isle * gullies;
         out.cap_m = cap;
-        (out.weight > 0.0 || out.rise_m > 0.0 || out.cone_m > 0.0).then_some(out)
+        (out.remnant || out.weight > 0.0 || out.rise_m > 0.0 || out.cone_m > 0.0).then_some(out)
     }
 
     /// The lowest level of land, and the highest level of the sea after a
@@ -2018,9 +2107,10 @@ impl TrenchPlan {
     /// The new level of a texel with the level `start` from before the
     /// stroke, at a place on the line. The trench does not change land, and
     /// the sea does not rise above `TOP_M` with it or with the back-arc
-    /// basin. The basin opens land too. The arc and the far side of the
-    /// basin rise on land and above the sea, but the old volcanoes of a
-    /// remnant arc stop at their flat tops. `bend` is the move of the axis
+    /// basin. The basin opens land too. The arc and the shoulder of
+    /// a continent rise on land and above the sea. The ridge of a
+    /// remnant arc stays below the sea, and a few of its old volcanoes can be
+    /// islands on a shallow floor. `bend` is the move of the axis
     /// across the line in radians, and `relief_m` is the relief of the
     /// incoming plate that dents the inner wall.
     pub(crate) fn level(&self, start: u16, at: LinePoint, bends: Bends, relief_m: f64) -> u16 {
@@ -2031,12 +2121,14 @@ impl TrenchPlan {
         let (sea, top) = self.sea_levels();
         let per_m = 1.0 / self.elevation.meters_per_level();
         let land = old >= sea;
-        let mut level = old;
+        // `base` is the level with no relief of the arc or of the basin.
+        let (mut level, mut base) = (old, old);
         if !land {
             let bent = x + self.toward() * bends.axis * self.trench.world_km;
             let s = self.section(u_km, amp);
-            let massif = self.massif_m(u_km, -x, amp, self.wall_km(u_km, s));
-            level += (self.profile(u_km, bent, s, relief_m) + massif) * per_m;
+            let (massif, crust) = self.massif_m(u_km, -x, amp, self.wall_km(u_km, s));
+            level += (self.profile(u_km, bent, s, relief_m) + massif + crust) * per_m;
+            base += massif * per_m;
         }
         let back = self.back_arc(u_km, -x, amp, bends.back);
         let mut rise = self.arc_m(u_km, -x, amp);
@@ -2044,24 +2136,49 @@ impl TrenchPlan {
             if b.weight > 0.0 {
                 let floor = (b.floor_m - self.elevation.min) * per_m;
                 level += b.weight * (floor - level);
+                base += b.weight * (floor - base);
             }
             rise += b.rise_m;
+            base += b.ridge_m * per_m;
         }
         let ceiling = if land { old } else { top.max(old) };
         let mut new = (level + 0.5).floor().clamp(0.0, ceiling);
         new = (new + (rise * per_m + 0.5).floor()).clamp(0.0, 65535.0);
+        let mut isle = 0.0;
+        if let Some(b) = back.filter(|b| b.remnant) {
+            let at = |m: f64| (m - self.elevation.min) * per_m;
+            // Ground that is higher before the stroke keeps its level.
+            let below = |v: f64, (from, most): (f64, f64)| {
+                let from = at(from).max(old);
+                let room = (at(most) - from).max(0.0);
+                if v <= from {
+                    return v;
+                }
+                from + room * (1.0 - ((from - v) / room.max(1.0)).exp())
+            };
+            let sink = base - below(base, REMNANT_SINK_M);
+            let ground = below(new - sink, REMNANT_TOP_M).max(new.min(old));
+            new = (ground + 0.5).floor();
+            if b.isle_m > 0.0 {
+                let (low, high) = (ISLE_SINK_M.0 * per_m, ISLE_SINK_M.1 * per_m);
+                let up = smoothstep(low, high, sink);
+                let cap = at(ISLE_CAP_M.0 + (ISLE_CAP_M.1 - ISLE_CAP_M.0) * up);
+                isle = smooth_min(new + b.isle_m * per_m, cap, ISLE_ROUND_M * per_m);
+            }
+        }
         if let Some(b) = back.filter(|b| b.cone_m > 0.0 || b.cap_m.is_finite()) {
             let cap = ((b.cap_m - self.elevation.min) * per_m).floor();
             let cone = new + (b.cone_m * per_m + 0.5).floor();
-            // Only the old volcanoes of a remnant arc have flat tops, and
-            // the cut also flattens the ground under them.
+            // Only the old volcanoes of a remnant arc have flat tops. The
+            // cut does not lower the ridge under them.
             let flat = if b.cap_m.is_finite() {
-                smooth_min(cone, cap, CAP_ROUND_M * per_m)
+                smooth_min(cone, cap, CAP_ROUND_M * per_m).max(new)
             } else {
                 cone
             };
             new = (flat + 0.5).floor().clamp(0.0, 65535.0);
         }
+        new = new.max((isle + 0.5).floor());
         self.trench.limits.apply(old, new) as u16
     }
 }
@@ -2450,10 +2567,11 @@ mod tests {
                     assert!(elevation.meters(*a) <= -0.5 || a == b);
                 }
             }
+            // The default range ends above the deepest places.
             depths.push(
                 after
                     .iter()
-                    .map(|&l| elevation.meters(l))
+                    .map(|&l| elevation.meters(l).max(DEFAULT_ELEV_MIN))
                     .collect::<Vec<_>>(),
             );
         }
@@ -2696,7 +2814,8 @@ mod tests {
         let r = line.spec().radius;
         let axis = |lon: f64| floor - map.sample(lonlat_to_dir(lon, 0.0));
         let middle = axis(0.0);
-        let near_end = axis(10.0 - 0.3 * r.to_degrees());
+        let taper = TRENCH_TAPER_KM / line.spec().world_km;
+        let near_end = axis(10.0 - 0.25 * taper.to_degrees());
         assert!(near_end < middle / 3, "{near_end} near the end, {middle}");
         assert_eq!(axis(10.0 + 0.2 * r.to_degrees()), 0);
         let reach = REACH * r;
@@ -2720,6 +2839,21 @@ mod tests {
             }
         }
         assert!(changed > 10_000, "{changed} texels changed");
+    }
+
+    #[test]
+    fn a_short_trench_has_its_full_depth_in_the_middle() {
+        let trench = Trench {
+            radius: TRENCH_LINE_RADIUS,
+            ..spec(TrenchMargin::Eroding)
+        };
+        let half = 0.5 * 400.0 / trench.world_km;
+        let line = straight(trench, 1024, -half.to_degrees(), half.to_degrees());
+        let plan = line.plan_all();
+        let LinePlace::On(at) = plan.line.place(lonlat_to_dir(0.0, 0.0)) else {
+            panic!("no place on the line");
+        };
+        assert_eq!(plan.place_km(at).unwrap().2, 1.0);
     }
 
     #[test]
@@ -3236,13 +3370,13 @@ mod tests {
     }
 
     /// The plan of a long straight line with an arc and a back-arc basin
-    /// with `far_side`, with the largest radius, so the far side is inside
+    /// with `far_side`, with a radius that holds the far side inside
     /// the brush.
     fn far_plan(far_side: FarSide) -> TrenchPlan {
         let plan = plan(TrenchMargin::Eroding);
         TrenchPlan {
             trench: Trench {
-                radius: MAX_TRENCH_RADIUS,
+                radius: TRENCH_LINE_RADIUS,
                 far_side,
                 ..arc_spec(true)
             },
@@ -3270,40 +3404,27 @@ mod tests {
     }
 
     #[test]
-    fn a_remnant_arc_has_a_steep_face_toward_the_basin_and_old_sunken_volcanoes() {
+    fn only_islands_of_a_remnant_arc_reach_the_sea_and_no_flat_top_cuts_the_ground() {
         let plan = far_plan(FarSide::RemnantArc);
-        let ground = -3500.0;
-        let rise = |y: f64| mean_past(&plan, y, |u, y| after(&plan, u, y, ground) - ground);
-        let (crest, at_crest) = (0..120)
-            .map(|i| (rise(f64::from(i)), f64::from(i)))
-            .fold((f64::MIN, 0.0), |a, b| if b.0 > a.0 { b } else { a });
-        assert!(crest > 900.0, "a ridge {crest} m high");
-        assert!(
-            (20.0..60.0).contains(&at_crest),
-            "the crest {at_crest} km past the basin"
-        );
-        // The face toward the basin is steeper than the back slope.
-        let face = (crest - rise(0.0)) / at_crest;
-        let back = (crest - rise(at_crest + 60.0)) / 60.0;
-        assert!(
-            face > 1.3 * back,
-            "a face of {face} m/km, a back of {back} m/km"
-        );
-        // Many old volcanoes stand on the ridge, and none reaches the sea:
-        // the tall ones have flat tops.
-        let mut cones = 0;
-        let mut flat = 0;
-        for j in 0..40 {
-            let (list, count) = plan.remnant_cones(j);
-            for (v, depth) in &list[..count] {
-                let top = after(&plan, v.u, v.y, ground);
-                assert!(top < -depth + 60.0, "a top at {top} m, cut at {} m", -depth);
-                cones += 1;
-                flat += usize::from(top > -depth - 60.0);
+        let mut islands = 0;
+        for ground in [-5000.0, -4000.0, -3000.0, -1500.0, -300.0] {
+            for j in 0..40 {
+                let (list, count) = plan.remnant_cones(j);
+                for (v, _) in &list[..count] {
+                    let top = after(&plan, v.u, v.y, ground);
+                    let back = plan.back_arc(v.u, v.y, 1.0, [0.0; 2]).unwrap();
+                    islands += usize::from(top > 0.0);
+                    if top > 0.0 {
+                        assert!(ground > -5000.0, "an island on ground at {ground} m");
+                        assert!(back.isle_m > 0.0, "land that is not an island");
+                    }
+                    if v.y > plan.back_axis_km(v.u) + plan.back_half_km(v.u) + 40.0 {
+                        assert!(top >= ground - 1.0, "{top} m is a cut in {ground} m");
+                    }
+                }
             }
         }
-        assert!(cones > 150, "{cones} volcanoes in 1,600 km");
-        assert!(flat > 5, "{flat} flat tops");
+        assert!(islands > 0);
     }
 
     #[test]

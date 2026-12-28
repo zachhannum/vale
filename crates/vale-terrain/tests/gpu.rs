@@ -5298,17 +5298,33 @@ fn arc_run(meters: f64, arc: bool) -> RidgeRun {
 }
 
 /// The spec of a trench with an arc, a back-arc basin with `far_side`,
-/// and the largest radius, so the brush holds the far side.
+/// and a radius that holds the far side.
 fn far_spec(far_side: vale_terrain::FarSide) -> Trench {
     Trench {
         arc: true,
         back_arc: true,
         far_side,
         ..trench_spec(
-            vale_terrain::MAX_TRENCH_RADIUS,
+            vale_terrain::TRENCH_LINE_RADIUS,
             TrenchSide::Left,
             TrenchMargin::Eroding,
         )
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_trench_wider_than_its_line_radius_matches_cpu() {
+    let mut spec = Trench {
+        dip_deg: 15.0,
+        gap_km: 150.0,
+        ..far_spec(vale_terrain::FarSide::RemnantArc)
+    };
+    spec.radius = spec.fit_radius();
+    assert!(spec.radius > vale_terrain::TRENCH_LINE_RADIUS);
+    for ground in [-3500.0, -2000.0] {
+        let run = arc_run_with(ground, spec);
+        assert_ridge("trench at the reach of a wide back-arc basin", &run, &[0]);
     }
 }
 

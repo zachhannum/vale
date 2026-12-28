@@ -102,7 +102,10 @@ fn has_strength(mode: Mode) -> bool {
 pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     use Slider::*;
     let mut out = Vec::new();
-    out.push(Size);
+    // The settings of a trench set its size.
+    if mode != Mode::Trench {
+        out.push(Size);
+    }
     if !matches!(
         mode,
         Mode::OceanRidge
@@ -180,6 +183,9 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
 /// The strip sliders of a mode that has no pins, in the order of the pins.
 pub fn default_pins(mode: Mode) -> [Slider; 2] {
     use Slider::*;
+    if mode == Mode::Trench {
+        return [Strength, Age];
+    }
     let second = match mode {
         Mode::Smooth | Mode::Push | Mode::Deposit | Mode::Weather | Mode::Margin => Flow,
         Mode::Flatten => Rate,
@@ -312,7 +318,7 @@ mod tests {
             (Mode::Hotspot, [Size, Strength]),
             (Mode::IslandChain, [Size, Strength]),
             (Mode::Plateau, [Size, Strength]),
-            (Mode::Trench, [Size, Strength]),
+            (Mode::Trench, [Strength, Age]),
             (Mode::Scarp, [Size, Strength]),
             (Mode::Mountains, [Size, Strength]),
             (Mode::Island, [Size, Strength]),

@@ -4,7 +4,7 @@
 use vale_globe::math::{V3, add, cross, normalize, scale};
 use vale_terrain::{ISLANDS_REACH, InletKind, Mode, SWELL_REACH};
 
-use crate::globe::brush::BrushSettings;
+use crate::globe::brush::{BrushSettings, max_radius};
 
 /// The ground under a stroke.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +52,7 @@ pub struct Case {
     /// The places of the pen, in kilometers to the east and to the north of
     /// the middle of the ground.
     pub stroke: &'static [[f64; 2]],
+    /// The brush stops at the largest radius of the mode.
     pub radius_km: f64,
     /// The mode can change the ground up to this distance from the stroke,
     /// in brush radii.
@@ -65,6 +66,11 @@ pub struct Case {
 const PARTS: usize = 6;
 
 impl Case {
+    /// The brush radius on a world with this radius, in radians.
+    pub fn radius(&self, world_km: f64) -> f64 {
+        (self.radius_km / world_km).min(max_radius(self.mode, world_km))
+    }
+
     /// The places of the pen on a world with this radius. `middle` is the
     /// middle of the ground.
     pub fn places(&self, middle: V3, world_km: f64) -> Vec<V3> {
@@ -168,7 +174,7 @@ table! {
     },
     IslandChain => Case { reach: ISLANDS_REACH, ..plain(Pass::Upload, Ground::Sea) },
     Plateau => Case { tolerance: 2, ..plain(Pass::Plateau, Ground::Sea) },
-    Trench => Case { radius_km: 75.0, tolerance: 5, reach: LINE_REACH, ..plain(Pass::Trench, Ground::Sea) },
+    Trench => Case { radius_km: f64::INFINITY, tolerance: 5, reach: LINE_REACH, ..plain(Pass::Trench, Ground::Sea) },
     Scarp => Case { tolerance: 2, reach: 2.0, ..plain(Pass::Scarp, Ground::Sea) },
     Coastline => Case {
         settings: |brush| {

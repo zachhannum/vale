@@ -2507,7 +2507,7 @@ fn the_brush_panel_has_the_trench_mode_and_its_settings() {
     h.run_steps(2);
     let brush = &h.state().globe.brush;
     assert_eq!(brush.mode, Mode::Trench);
-    // The size is the width of the trench, so the zoom does not change it.
+    // The settings set the size, so the zoom does not change it.
     assert!(brush.size_is_fixed());
     assert_eq!(brush.trench_depth_m, 2000.0);
     assert_eq!(brush.trench_age_myr, 100.0);
@@ -2518,7 +2518,6 @@ fn the_brush_panel_has_the_trench_mode_and_its_settings() {
         "Age",
         "Bend",
         &rise,
-        "Radius",
         "Flow",
         "Depth",
         "Flip side",
@@ -2531,6 +2530,7 @@ fn the_brush_panel_has_the_trench_mode_and_its_settings() {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
     for name in [
+        "Radius",
         "Hardness",
         "Strength",
         "Erosion",
@@ -2592,7 +2592,7 @@ fn a_trench_stroke_gives_the_levels_of_the_cpu_trench() {
     }
     stroke.finish(&brush, n, &mut stamps);
     let mut cpu = Heightmap::new(n, globe.map.base());
-    let spec = brush.trench_spec(0.1, globe.world_km, globe.world_seed);
+    let spec = brush.trench_spec(globe.world_km, globe.world_seed);
     assert_eq!(spec.age_myr, 100.0);
     let mut line = TrenchLine::new(spec, n, brush.elevation);
     for stamp in &stamps {
