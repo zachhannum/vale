@@ -24,7 +24,7 @@ fn section_pad(size: (f32, f32), safe: [f32; 4]) -> Pad {
 fn raise(state: &mut AppState) {
     let map = &mut state.globe.map;
     let size = map.face_size();
-    map.begin_stroke_with(RockRule::New, 1);
+    map.begin_stroke_with(RockRule::New, 1, 0.003);
     for face in 0..6 {
         for i in 0..size * size {
             map.set(face, i % size, i / size, Elevation::default().level(1500.0));

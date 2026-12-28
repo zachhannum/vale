@@ -28,11 +28,17 @@ A type is a number, and the Raster record holds the hardness of each number, fro
 
 New layers come from painting. At the end of a stroke, the rock changes by the group of the brush mode:
 
-- The modes of the Land group and the Sea floor group, except Coastline, bring new layers. If the ground rises, the new layers come in at the bottom. If it falls, rock goes from the top.
+- The modes of the Land group and the Sea floor group, except Coastline, bring new layers. If the ground rises, the rock goes up by a smooth lift, and the new layers come in at the bottom. Then the rock above the ground goes away. If the ground falls, rock goes from the top.
 - Raise, Lower, Push, and Warp move the rock up and down. If the ground rises, plain rock comes in at the bottom. If it falls, rock goes from the bottom. Push and Warp do not move the rock to the side.
 - The other modes change only the surface. If the ground falls, rock goes from the top, and the layers below stay at their elevations. If it rises, plain rock comes in on top.
 
-The new layers of a stroke have hard and soft types in turn. They come from a random seed, and each stroke has a new one. A noise changes their depth and their thickness slowly over the globe. A held stroke is one stroke.
+The new layers of a stroke have hard and soft types in turn. They come from a random seed, and each stroke has a new one. A noise changes their thickness slowly over the globe. A held stroke is one stroke.
+
+Three rules keep the layers smooth and clear after many strokes:
+
+- The lift is a smooth form of the rise of the ground, and it is never below that rise. It starts from the largest rise in 20 km and spreads over 20 km more, so it can change the rock a short distance outside the stroke. Thus the ridges and the valleys of a stroke cut into the older layers and do not bend them.
+- The first new layer is hard if most of the rock above it is soft, and soft if most of that rock is hard. If all the rock above is plain, the seed decides.
+- After a stroke, a layer below 80 m of thickness merges with the layers next to it, in each cell that the stroke changes. Thus a small rise makes the layer at the bottom or at the top thicker, and it adds no layer.
 
 The steps are whole meters between two rounded elevations, so many small strokes that lower the ground remove the same rock as one large stroke. Land that goes below 0 m loses its rock. If it comes back, it gets rock by the group of the brush mode.
 

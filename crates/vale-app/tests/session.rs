@@ -3107,7 +3107,7 @@ fn a_raster_layer_that_the_device_cannot_show_turns_the_brush_off() {
 fn raise_land(map: &mut Heightmap, lon: f64, lat: f64, meters: f64) {
     let (center, level) = (lonlat_to_dir(lon, lat), map.elevation().level(meters));
     let n = map.face_size();
-    map.begin_stroke_with(RockRule::New, 5);
+    map.begin_stroke_with(RockRule::New, 5, 0.003);
     for (face, i) in (0..FACES).flat_map(|f| (0..n * n).map(move |i| (f, i))) {
         let (x, y) = (i % n, i / n);
         let dir = map.texel_dir(face, x, y);
@@ -3321,7 +3321,7 @@ fn paint_mountain(state: &mut AppState, id: RasterId) {
     state.select(Some(LayerRef::Raster(id)));
     assert_eq!(state.globe.raster(), Some(id));
     let map = &mut state.globe.map;
-    map.begin_stroke_with(RockRule::New, 5);
+    map.begin_stroke_with(RockRule::New, 5, 0.003);
     for (x, y) in (0..160).flat_map(|x| (0..160).map(move |y| (x, y))) {
         let edge = x.min(y).min(159 - x).min(159 - y);
         let level = Elevation::default().level(60.0 * edge as f64);

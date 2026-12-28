@@ -9,6 +9,9 @@ use vale_terrain::{Heightmap, RockMap, RockRule};
 /// The layers at a place, from the top down: the type and the thickness.
 type Layers = Vec<(u8, u16)>;
 
+/// A layer below this thickness in meters merges with the one next to it.
+const THIN_M: usize = 80;
+
 /// A harness with an island of new rock in the middle of the view, and with
 /// rock cells of one texel.
 fn rock_harness(mode: Mode) -> Harness<'static, AppState> {
@@ -17,7 +20,7 @@ fn rock_harness(mode: Mode) -> Harness<'static, AppState> {
     let id = state.selected_raster().unwrap();
     assert_eq!(state.set_rock_detail(id, Some(1)), Ok(true));
     let map = &mut state.globe.map;
-    map.begin_stroke_with(RockRule::New, 1);
+    map.begin_stroke_with(RockRule::New, 1, 0.003);
     set_island(map);
     assert!(map.end_stroke());
     let globe = &mut state.globe;
@@ -72,15 +75,32 @@ fn check_rule(before: &Heightmap, after: &Heightmap, rule: RockRule) -> (usize, 
                 RockRule::Move => &old[..now],
                 RockRule::New | RockRule::Surface => &old[was - now..],
             };
-            assert!(new == left, "{was} m to {now} m");
+            // The thin rest of a layer at the cut merges with the next layer.
+            let thin = now.min(THIN_M - 1);
+            let same = match rule {
+                RockRule::Move => new[..now - thin] == left[..now - thin],
+                RockRule::New | RockRule::Surface => new[thin..] == left[thin..],
+            };
+            assert!(same, "{was} m to {now} m");
         } else if now > was {
             up += 1;
             let added = match rule {
                 RockRule::New | RockRule::Move => &new[was..],
                 RockRule::Surface => &new[..now - was],
             };
+            let next = match rule {
+                RockRule::New | RockRule::Move => old.last(),
+                RockRule::Surface => old.first(),
+            };
+            // Thin plain rock merges with the layer next to it.
+            let kind = match next {
+                Some(&next) if now - was < THIN_M => next,
+                _ => 0,
+            };
+            let same = added.iter().all(|&added| added == kind);
+            assert!(same || rule == RockRule::New, "{was} m to {now} m");
             let plain = added.iter().all(|&kind| kind == 0);
-            assert_eq!(plain, rule != RockRule::New, "{was} m to {now} m");
+            assert!(!plain || rule != RockRule::New, "{was} m to {now} m");
         }
     }
     (down, up)
@@ -276,7 +296,7 @@ fn the_overlay_shows_plain_rock_with_the_opacity_of_the_settings() {
         let state = h.state_mut();
         let map = &mut state.globe.map;
         let (n, e) = (map.face_size(), map.elevation());
-        map.begin_stroke_with(RockRule::Surface, 1);
+        map.begin_stroke_with(RockRule::Surface, 1, 0.003);
         for (y, x) in (0..n).flat_map(|y| (0..n / 2).map(move |x| (y, x))) {
             let meters = e.meters(map.get(0, x as i64, y as i64));
             if meters > 0.0 {

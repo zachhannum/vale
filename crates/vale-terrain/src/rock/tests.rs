@@ -10,6 +10,7 @@ use crate::particles::ParticleSettings;
 
 mod detail;
 mod erode;
+mod lift;
 mod map;
 mod stroke;
 mod tile;
@@ -17,6 +18,9 @@ mod times;
 
 /// Four tiles on each face.
 const N: usize = 512;
+
+/// The reach of the lift, in radians: 16 texels.
+const REACH: f64 = 16.0 * FRAC_PI_2 / N as f64;
 
 /// A place in the first tile of face 0.
 const PLACE: (usize, usize) = (100, 200);
@@ -39,7 +43,7 @@ fn stroke(
     (face, rect): (usize, TexelRect),
     f: impl Fn(usize, usize, f64) -> f64,
 ) {
-    map.begin_stroke_with(rule, seed);
+    map.begin_stroke_with(rule, seed, REACH);
     let mut levels = Vec::new();
     map.read_rect(face, rect, &mut levels);
     let (elevation, width) = (map.elevation(), rect.x1 - rect.x0);

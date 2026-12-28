@@ -1000,7 +1000,7 @@ mod tests {
         let n = map.face_size();
         let mut new = Heightmap::new(n, map.base());
         new.set_rock_detail(Some(4));
-        new.begin_stroke_with(vale_terrain::RockRule::New, 1);
+        new.begin_stroke_with(vale_terrain::RockRule::New, 1, 0.003);
         for i in 0..n * n {
             let (x, y) = (i % n, i / n);
             new.set(0, x, y, map.get(0, x as i64, y as i64));

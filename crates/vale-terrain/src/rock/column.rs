@@ -6,6 +6,10 @@ use super::source::Source;
 /// The most pieces of a cell after a change.
 pub(super) const MAX_PIECES: usize = 12;
 
+/// The least thickness of a piece after a stroke, in meters. A cell with one
+/// piece can have less.
+pub(super) const LEAST_M: u16 = 80;
+
 /// The pieces of one cell. During a change, the thicknesses add up to the
 /// ground of the cell.
 #[derive(Default)]
@@ -91,8 +95,7 @@ impl Column {
     /// Adds the layers of a stroke at the bottom. `x` and `y` give the place
     /// in the tile, in texels.
     pub fn lift(&mut self, up: u16, source: &mut Source, x: f64, y: f64) {
-        let mut depth = source.start();
-        let end = depth + u32::from(up);
+        let (mut depth, end) = (0, u32::from(up));
         let mut bottom = 0.0;
         let mut k = 0;
         while depth < end {
@@ -107,15 +110,36 @@ impl Column {
         }
     }
 
-    /// Merges the thinnest pieces into their neighbors, down to `MAX_PIECES`.
-    /// A cell with only plain rock then has no pieces.
-    pub fn settle(&mut self) {
-        while self.pieces.len() > MAX_PIECES {
+    /// Merges the thinnest pieces into their neighbors, down to `MAX_PIECES`,
+    /// and until no piece is thinner than `least` meters. A piece between two
+    /// others gives a half to each. A cell with only plain rock then has no
+    /// pieces.
+    pub fn settle(&mut self, least: u16) {
+        self.join_equal();
+        while self.pieces.len() > 1 {
             let thinnest = (0..self.pieces.len()).min_by_key(|&k| self.pieces[k].1);
             let k = thinnest.expect("the cell has pieces");
+            if self.pieces.len() <= MAX_PIECES && self.pieces[k].1 >= least {
+                break;
+            }
             let (_, thickness) = self.pieces.remove(k);
-            self.pieces[k.saturating_sub(1)].1 += thickness;
+            let last = self.pieces.len() - 1;
+            let up = match k {
+                0 => 0,
+                _ if k > last => thickness,
+                _ => thickness / 2,
+            };
+            self.pieces[k.saturating_sub(1)].1 += up;
+            self.pieces[k.min(last)].1 += thickness - up;
+            self.join_equal();
         }
+        if self.pieces.iter().all(|p| p.0 == PLAIN) {
+            self.pieces.clear();
+        }
+    }
+
+    /// Makes one piece of the pieces of one type that touch.
+    fn join_equal(&mut self) {
         self.pieces.dedup_by(|below, above| {
             let same = below.0 == above.0;
             if same {
@@ -123,8 +147,5 @@ impl Column {
             }
             same
         });
-        if self.pieces.iter().all(|p| p.0 == PLAIN) {
-            self.pieces.clear();
-        }
     }
 }

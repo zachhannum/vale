@@ -15,6 +15,7 @@ use crate::par;
 mod column;
 mod detail;
 mod erode;
+mod lift;
 mod reader;
 mod source;
 mod stroke;
@@ -24,8 +25,8 @@ use column::Column;
 pub(crate) use erode::ErodeRock;
 pub use reader::RockReader;
 use source::NEW_HARDNESS;
-pub use stroke::RockRule;
 pub(crate) use stroke::cell_ground;
+pub use stroke::{ROCK_LIFT_KM, RockRule};
 use tile::{RockTile, TileWriter};
 
 /// The sizes that a rock cell can have, in texels.

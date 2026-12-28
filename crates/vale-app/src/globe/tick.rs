@@ -6,7 +6,7 @@ use vale_globe::compile;
 use vale_globe::gpu::{Changes, Event, Op};
 use vale_globe::math::V3;
 use vale_store::Uuid;
-use vale_terrain::{FACES, Mode};
+use vale_terrain::{FACES, Mode, ROCK_LIFT_KM};
 
 use super::brush::{Sample, Stroke, set_world};
 use super::{
@@ -334,7 +334,8 @@ impl Globe {
                     );
                     // The mode can change before a held stroke ends.
                     let rule = self.brush.mode.rock_rule();
-                    self.map.begin_stroke_with(rule, rock_seed());
+                    self.map
+                        .begin_stroke_with(rule, rock_seed(), ROCK_LIFT_KM / self.world_km);
                     if matches!(
                         self.brush.mode,
                         Mode::Paint

@@ -124,7 +124,7 @@ fn plain_rock_and_the_sea(drops: fn(&mut Erosion) -> u64) {
 fn corner(cell: usize) -> Heightmap {
     let mut map = flat_world(cell, 300.0);
     for seed in [1, 2] {
-        map.begin_stroke_with(RockRule::New, seed);
+        map.begin_stroke_with(RockRule::New, seed, REACH);
         for face in 0..FACES {
             let levels: Vec<u16> = (0..N * N)
                 .map(|i| map.texel(face, i % N, i / N) + (i * 7 % 3000) as u16)
