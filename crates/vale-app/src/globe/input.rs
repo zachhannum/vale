@@ -87,6 +87,22 @@ impl Globe {
         self.tool == Tool::Measure
     }
 
+    /// The place of the pointer that hovers over the canvas.
+    pub fn input_pos(&self) -> Option<Pos2> {
+        self.input.pos
+    }
+
+    /// True if a drag moves the view, and no other tool can work now.
+    pub fn panning(&self) -> bool {
+        let other = self.brushing() || self.editing() || self.measuring();
+        !(other || self.sectioning() || self.selecting())
+    }
+
+    /// True if Cross section is the tool.
+    pub fn sectioning(&self) -> bool {
+        self.tool == Tool::Section
+    }
+
     /// True if the Select tool is the tool.
     pub fn selecting(&self) -> bool {
         self.tool == Tool::Select

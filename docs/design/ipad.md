@@ -63,6 +63,7 @@ Each control shows only while the tool can use it:
 - Vertex: Snap, "Move shared vertices", "Delete vertex", and "Smooth vertices".
 - Select: Selectable, Add, "Delete selection", "Merge…", and "Subtract".
 - Measure: Snap and "Clear path". The Measure cell is always enabled. Pan has no controls.
+- Cross section: while the rock overlay shows, each tool of the World workspace has the "Cross section" cell. While Cross section is the tool, "Clear line" follows it.
 
 A pin on a slider of the Brush panel puts the slider in the strip. The strip holds two sliders, and a new pin replaces the last pin. "Reset pins" gives back the default pair. The Brush panel stays open when you change tools.
 

@@ -49,13 +49,24 @@ fn next_change() -> u64 {
     CHANGES.fetch_add(1, Ordering::Relaxed)
 }
 
-/// The color of a hardness, multiplied by the opacity.
-fn color(hardness: f64) -> [u8; 4] {
+/// The color of a hardness.
+fn rgb(hardness: f64) -> [f64; 3] {
     let next = RAMP.iter().position(|stop| stop.0 >= hardness);
     let next = next.unwrap_or(RAMP.len() - 1).max(1);
     let ((from, low), (to, high)) = (RAMP[next - 1], RAMP[next]);
     let part = ((hardness - from) / (to - from)).clamp(0.0, 1.0);
-    let [r, g, b] = [0, 1, 2].map(|k| low[k] + (high[k] - low[k]) * part);
+    [0, 1, 2].map(|k| low[k] + (high[k] - low[k]) * part)
+}
+
+/// The opaque color of a hardness, for a picture of the rock with no ground
+/// below the color.
+pub fn solid_color(hardness: f64) -> [u8; 3] {
+    rgb(hardness).map(|c| c.round() as u8)
+}
+
+/// The color of a hardness, multiplied by the opacity.
+fn color(hardness: f64) -> [u8; 4] {
+    let [r, g, b] = rgb(hardness);
     [r, g, b, 255.0].map(|c| (c * OPACITY).round() as u8)
 }
 

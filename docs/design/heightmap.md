@@ -71,6 +71,16 @@ The overlay follows each change of the rock: the end of a stroke, an undo, and a
 
 The overlay draws from tiles, in the same atlas as the vector layers. Worker threads make the tiles from the compressed rock, and a change makes only the tiles over the changed rock again. A coarse tile has the mean color of its cells, and a tile finer than the cells has smooth edges between the layers. The atlas takes 96 MB on the GPU, and the page table of the overlay takes 2 MB. When the overlay is off, the app frees the page table, and it frees the atlas if no vector layer draws from tiles.
 
+### Cross section
+
+The Cross section tool shows the rock below the surface. Its cell is in the context strip, or in the rail of the desktop layout, while the rock overlay shows. If the overlay goes off, the tool is Pan. When the overlay comes back, the line shows again.
+
+With no line, a drag draws the line, and two taps do the same. A drag on an end moves the end, and a drag on the line turns the whole line on the sphere, so its length stays. A drag beside the line moves the view, and two fingers always move the view. "Clear line", the Close button of the card, and Esc remove the line. The line is temporary: the project does not store it, and it has no undo step. It follows a great circle.
+
+The card at the top of the canvas shows the ground and the layers below the line, from A to B. The layers have the colors of the overlay, and plain rock is gray. The card shows the length of the line and the vertical scale, which is how many times the picture stretches the heights. The line and the card stay while another tool is active, so the card follows each stroke, undo, and redo.
+
+The picture has one column for each rock cell on the line, and not more than one for each pixel of the card. The section decompresses only the rock tiles below the line, and it keeps them until they change or the line leaves them. With no line, or with the overlay off, it keeps no tile and does no work.
+
 ### New raster layer
 
 The form has the presets "Height", "Precipitation", "Temperature", "Pressure", and "Custom", and it opens on "Height". A preset fills the name, the unit, the value range, and the face size. Only a height layer changes what the app does. A height layer has the unit `m`: the preset "Height", or another preset with the unit `m`. A new layer that is not a height layer starts at the lowest value of its range. If the form rejects a value, an error is below the field. After you add the layer, the app selects it, and the brush is the tool.

@@ -305,6 +305,11 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
                 {
                     globe.tool = Tool::Measure;
                 }
+                if globe.rock_overlay()
+                    && (ui.selectable_label(globe.sectioning(), pad::SECTION)).clicked()
+                {
+                    globe.tool = Tool::Section;
+                }
                 area_buttons(ui, globe);
                 if globe.editing() || globe.measuring() {
                     // Smooth vertices smooths as the line tool does.

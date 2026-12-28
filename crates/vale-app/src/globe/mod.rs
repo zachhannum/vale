@@ -47,7 +47,8 @@ mod rasters;
 pub mod region;
 pub mod reshape;
 pub mod rivers;
-mod rock_tiles;
+pub mod rock_tiles;
+pub mod section;
 pub mod select;
 mod shaders;
 pub mod shapes;
@@ -327,6 +328,8 @@ pub enum Tool {
     Point,
     /// Measures a path on the world. It works with any layer selected.
     Measure,
+    /// Draws and moves the line of the cross section of the rock layers.
+    Section,
     /// Selects, moves, and deletes features of any visible vector layer.
     Select,
     /// Splits lines and polygons of the selected layer along a stroke.
@@ -1763,6 +1766,7 @@ pub struct Globe {
     pub select_press: select::SelectPress,
     /// The state of the Vertex tool.
     pub vertex: vertex::VertexTool,
+    pub section: section::Section,
     /// A box drag makes a map from a region. The press of the Select tool
     /// reads the drag.
     pub region: bool,
@@ -1944,6 +1948,7 @@ impl Globe {
             measure_press: Default::default(),
             select_press: Default::default(),
             vertex: Default::default(),
+            section: Default::default(),
             region: false,
             measure_tap: None,
             channels_sent: false,

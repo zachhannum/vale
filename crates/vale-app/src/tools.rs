@@ -87,7 +87,7 @@ const TRENCH_FAR_SIDES: [(FarSide, &str); 2] = [
 ];
 
 /// The tools, with their names in the file.
-const TOOLS: [(Tool, &str); 10] = [
+const TOOLS: [(Tool, &str); 11] = [
     (Tool::Pan, "navigate"),
     (Tool::Brush, "brush"),
     (Tool::Line, "line"),
@@ -95,6 +95,7 @@ const TOOLS: [(Tool, &str); 10] = [
     (Tool::PolygonBrush, "polygon_brush"),
     (Tool::Point, "point"),
     (Tool::Measure, "measure"),
+    (Tool::Section, "section"),
     (Tool::Select, "select"),
     (Tool::Split, "split"),
     (Tool::Vertex, "vertex"),
@@ -804,6 +805,7 @@ mod tests {
             Tool::PolygonBrush,
             Tool::Point,
             Tool::Measure,
+            Tool::Section,
             Tool::Select,
             Tool::Split,
             Tool::Vertex,
