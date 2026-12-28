@@ -166,6 +166,8 @@ The project file is in format 2. `FORMAT_VERSION` and the migration steps are in
   cargo test -p <crate>
   ```
 
+- If these commands passed and you then rebase the branch on the latest `main`, do not run them again. Push the branch, and let CI do the checks of the rebased code.
+
 - CI gives the app a level from the changed files. If a crate changes, CI runs all the jobs of the app. If only a file of the workspace changes, for example `Cargo.lock`, CI runs a smoke job: it builds the app, and it builds the app for the iPad simulator. If only documents change, CI runs only the format check. `scripts/ci/levels.py` has the rules.
 
 - If a crate has more than one test file, you can run only the test files that cover the change, for example `cargo test -p vale-app --test pad`. Do not run `cargo test --workspace` before a push. The full run is the work of CI.
