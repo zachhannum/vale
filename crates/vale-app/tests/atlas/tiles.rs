@@ -250,3 +250,18 @@ fn freeing_the_caches_of_the_atlas_takes_the_tiles_and_the_next_pass_makes_them_
     settle(&mut h);
     assert!(h.state().atlas.tile_count() > 0);
 }
+
+#[test]
+fn a_report_of_low_memory_frees_the_caches_one_time() {
+    let mut h = inset_pad(BOARDS[0]);
+    settle(&mut h);
+    assert!(h.state().atlas.tile_count() > 0);
+    h.state().system.warn_memory();
+    h.state_mut().poll_system();
+    assert_eq!(h.state().atlas.tile_count(), 0);
+    assert_eq!(h.state().atlas.mask_count(), 0);
+    settle(&mut h);
+    assert!(h.state().atlas.tile_count() > 0);
+    h.state_mut().poll_system();
+    assert!(h.state().atlas.tile_count() > 0);
+}

@@ -148,3 +148,12 @@ fn the_search_of_the_font_dialog_ignores_case() {
     assert_eq!(matches(&families, "").len(), 3);
     assert!(matches(&families, "zzz").is_empty());
 }
+
+#[test]
+fn the_fonts_of_the_project_are_the_fonts_that_its_labels_name() {
+    let mut doc = Document::sample();
+    assert_eq!(doc.used_fonts(), Vec::<String>::new());
+    let id = places(&doc);
+    doc.entry_mut(id).unwrap().style.label.font = Some("Silkscreen".into());
+    assert_eq!(doc.used_fonts(), ["Silkscreen"]);
+}

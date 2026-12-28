@@ -229,6 +229,8 @@ pub enum FontTarget {
     Grid(vale_store::FrameId),
 }
 
+pub use crate::files::FileNote;
+
 /// The time between two reads of the projects folders while a download runs.
 pub const DOWNLOAD_POLL: Duration = Duration::from_secs(1);
 
@@ -830,7 +832,13 @@ pub struct AppState {
     pub export_stats: crate::export_stats::ExportStats,
     /// True: a complete export goes to `share`.
     pub share_exports: bool,
-    /// The files of a complete export that the host gives to the Files app.
+    /// True: the export forms have the button "Share…", because the host can
+    /// open a share sheet with the export.
+    pub share_button: bool,
+    /// True: the user started the last export with "Share…".
+    pub to_share_sheet: bool,
+    /// The files of a complete export that the host gives to the Files app,
+    /// to the save dialog of Android, or to the share sheet.
     pub share: Vec<PathBuf>,
     /// The open form of a new world or of the world of the project.
     pub world_form: Option<world_form::WorldForm>,
@@ -936,6 +944,9 @@ pub struct AppState {
     /// The raster layer whose whole heightmap did not fit in the memory, and
     /// the text that says so. It clears when the brush gets another layer.
     pub memory_note: Option<(RasterId, String)>,
+    /// The state of a file that the system gives or takes, and the time of
+    /// the note. The iPad layout shows it as a banner.
+    pub file_note: Option<(FileNote, Instant)>,
     /// The Atlas workspace was open after the last load of a whole
     /// heightmap, so its caches can hold memory.
     atlas_caches: bool,
@@ -1096,6 +1107,8 @@ impl AppState {
             raster_export_form: None,
             export_stats: Default::default(),
             share_exports: false,
+            share_button: false,
+            to_share_sheet: false,
             share: Vec::new(),
             world_form: None,
             settings: Default::default(),
@@ -1141,6 +1154,7 @@ impl AppState {
             system: SystemEvents::default(),
             loader: None,
             memory_note: None,
+            file_note: None,
             atlas_caches: false,
             detail_reader: None,
             screen_frames: (0, Vec::new()),
@@ -1598,6 +1612,15 @@ impl AppState {
             "free the caches of the Atlas; {}",
             crate::log_file::memory()
         ));
+    }
+
+    /// Frees the memory that the app can make again. Call this before a
+    /// frame draws, when the system has little free memory.
+    pub fn free_caches(&mut self) {
+        self.free_atlas_caches();
+        if self.workspace == Workspace::Globe && self.atlas_export.is_none() {
+            self.pipeline.clear_page_masks();
+        }
     }
 
     /// True while the whole heightmap of a raster layer comes from the
@@ -3823,6 +3846,12 @@ impl AppState {
                 self.reload_projects();
             }
         }
+        if self.system.take_low_memory() {
+            self.free_caches();
+        }
+        if let Some(note) = self.system.take_file_note() {
+            self.file_note = note.map(|note| (note, Instant::now()));
+        }
         for path in self.system.take_opened() {
             self.open_external(&path);
         }
@@ -5637,14 +5666,19 @@ impl AppState {
         self.status = format!("Canceled export of {}", file_name(job.path()));
     }
 
-    /// Ends the hand-off of the export files `paths` to the Files app. A
-    /// cancelled hand-off removes the files and the text of the export.
+    /// Ends the hand-off of the export files `paths` to the Files app or to
+    /// the save dialog of Android. A cancelled hand-off removes the files and the text of the export.
     pub fn end_share(&mut self, event: ExportEvent, paths: &[PathBuf]) {
         match event {
             ExportEvent::Saved => {
+                let place = if cfg!(target_os = "android") {
+                    ""
+                } else {
+                    " to Files"
+                };
                 let text = match paths {
-                    [path] => format!("Saved {} to Files", file_name(path)),
-                    _ => format!("Saved {} files to Files", paths.len()),
+                    [path] => format!("Saved {}{place}", file_name(path)),
+                    _ => format!("Saved {} files{place}", paths.len()),
                 };
                 self.status = text.clone();
                 self.export_note = Some(Note::new(text, false, self.export_layer));
@@ -6201,7 +6235,7 @@ fn draw_layout(ui: &mut egui::Ui, state: &mut AppState) {
         }
         pad::eyedropper::draw(ui.ctx(), &mut state.pad.controls);
         pad::browser::editor_dialog(ui.ctx(), state);
-        font_dialog::show(ui.ctx(), state);
+        pad::font_picker::show(ui.ctx(), state);
         pad::motion::paint_exits(ui.ctx());
         state.frames += 1;
         return;

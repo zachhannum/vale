@@ -59,4 +59,4 @@ The caller gives the graticule as lines of latitude in page space, each from wes
 
 ## Fonts
 
-The labels use the fonts of the system, and the app ships Noto Sans as the default font. A label style names a font family, and the project file holds only that name. On iPad, the font picker is the font picker of the system. If the device has no font of that family, the labels use Noto Sans, and the layer panel shows a warning that names both fonts. PDF export embeds a subset of each font.
+The labels use the fonts of the system, and the app ships Noto Sans as the default font. A label style names a font family, and the project file holds only that name. On iPad, the font picker is the font picker of the system. On Android, a card with a search field lists the fonts that the project names, and then the fonts of the system. If the device has no font of that family, the labels use Noto Sans, and the layer panel shows a warning that names both fonts. PDF export embeds a subset of each font.
