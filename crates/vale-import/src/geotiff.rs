@@ -589,6 +589,7 @@ mod tests {
             value_min: -40.0,
             value_max: 25.535,
             base: 0,
+            rock: None,
             stops: Vec::new(),
             colors: Vec::new(),
             names: Vec::new(),

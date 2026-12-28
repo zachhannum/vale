@@ -4303,6 +4303,7 @@ name = "vale-terrain"
 version = "0.2.0"
 dependencies = [
  "bytemuck",
+ "flate2",
  "image",
  "pollster 0.4.0",
  "tracing",

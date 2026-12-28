@@ -5,6 +5,7 @@ use std::time::Instant;
 use vale_globe::compile;
 use vale_globe::gpu::{Changes, Event, Op};
 use vale_globe::math::V3;
+use vale_store::Uuid;
 use vale_terrain::{FACES, Mode};
 
 use super::brush::{Sample, Stroke, set_world};
@@ -12,6 +13,11 @@ use super::{
     Active, Basining, BrushLine, Eroding, FRACTURE_REACH, Globe, Held, HeldSpec, Input, Islanding,
     Mountaining, Ridging, SeaStroke, Tool, Uplifting, brush, builds_area, line_of,
 };
+
+/// A random seed for the new rock layers of a stroke.
+fn rock_seed() -> u64 {
+    Uuid::new_v4().as_u128() as u64
+}
 
 impl Globe {
     /// Runs the brush for one frame. `now` is the start of the frame. Returns
@@ -326,7 +332,9 @@ impl Globe {
                         ceiling = ?self.brush.ceiling_on.then_some(self.brush.ceiling_m),
                         "stroke.begin"
                     );
-                    self.map.begin_stroke();
+                    // The mode can change before a held stroke ends.
+                    let rule = self.brush.mode.rock_rule();
+                    self.map.begin_stroke_with(rule, rock_seed());
                     if matches!(
                         self.brush.mode,
                         Mode::Paint

@@ -38,6 +38,7 @@ cargo run --release -p vale-app -- --project path/to/world.gpkg --export-heightm
 | `--zoom <F>` | Zoom factor on the fitted view, on the globe and on the map |
 | `--face-size <N>` | Pixels on one edge of a face of a raster layer that the app makes with no choice from you, for example at an import. The form of a new raster layer also offers this size and starts on it. With no flag, the window uses 8192 and a run without a window uses 1024. A raster layer of a project file keeps its own face size. |
 | `--settings` | Open the Settings page at the start. With `--platform win`, a screenshot shows the choice of the graphics backend. |
+| `--feature <FEATURE>` | Turn on a feature that is not complete, for this run: `rock-layers`. You can give the flag more than once. |
 | `--raster-form` | Open the form of a new raster layer at the start |
 | `--export-form` | With `--workspace atlas`, open the export form at the start |
 | `--export-format <FORMAT>` | With `--export-form`, the format of the form: `pdf` or `png` |
@@ -171,6 +172,8 @@ To time a first start, delete `pipelines.bin` in the folder of `settings.txt`. T
 The log holds no name of the user. The home folder shows as `~`, and the name of a user in a path shows as `<user>`. When the app opens a log, it also removes the names from the old lines.
 
 On Windows, the window uses DX12, or GL if no DX12 adapter is found. The Windows build links DXC, the shader compiler of DX12, into the exe. To use another backend, change "Graphics backend" on the Settings page, or set `WGPU_BACKEND`, for example to `vulkan`. `WGPU_BACKEND` has priority over the setting.
+
+A feature that is not complete is off until you turn it on. Open the Settings page, and use the switch below "Experiments". On the desktop, you can also use the flag `--feature`. The switch hides and shows only the controls. A project keeps its data while the feature is off.
 
 The settings are in `settings.txt`. On the desktop, the file is in the folder of the log. On the iPad and the iPhone, it is in the Application Support folder, and on Android, it is in the private folder of the app. To go back to the default settings, delete the file. While the app starts with a backend that the user chose, the file `gpu-start.txt` is in the same folder.
 

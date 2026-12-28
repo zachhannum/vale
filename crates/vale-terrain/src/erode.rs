@@ -28,6 +28,7 @@ use crate::margin::{reach_window, window_reach};
 use crate::math::{V3, add, dot, normalize};
 use crate::par;
 use crate::rain::{Rain, TRACE_SPACING};
+use crate::rock::{ErodeRock, RockMap, same_rock};
 
 /// The number of cells at each side of a window where the effect of the
 /// brush goes down to 0.
@@ -1143,6 +1144,8 @@ pub struct Erosion {
     elevation: Elevation,
     /// The water of the steps with particles.
     water: Option<Box<particle_step::Water>>,
+    /// The rock layers. `None`: all the ground erodes at one rate.
+    rock: Option<ErodeRock>,
 }
 
 /// The effect of the brushes of one step.
@@ -1266,6 +1269,7 @@ impl Erosion {
             let moved = |water: &particle_step::Water| Box::new(water.moved(window.cells, from));
             erosion.water = self.water.as_deref().map(moved);
         }
+        erosion.rock = self.rock.as_ref().map(ErodeRock::moved);
         erosion
     }
 
@@ -1308,6 +1312,7 @@ impl Erosion {
             dry: None,
             elevation,
             water: None,
+            rock: None,
         }
     }
 
@@ -1365,6 +1370,46 @@ impl Erosion {
     /// grid.
     pub fn set_channel(&mut self, channel: ChannelShape) {
         self.channel = channel;
+    }
+
+    /// Sets the rock layers of each later step, as they are at the start of
+    /// the stroke. Hard rock erodes slower than plain rock, and soft rock
+    /// erodes faster. With `None`, and at 0 m and below, the ground has no
+    /// layers.
+    pub fn set_rock(&mut self, rock: Option<RockMap>) {
+        if !same_rock(self.rock.as_ref().map(ErodeRock::map), rock.as_ref()) {
+            self.rock = rock.map(ErodeRock::new);
+        }
+    }
+
+    /// Reads the rock of each cell with a weight.
+    fn fill_rock(&mut self, weights: &[f32]) {
+        if let Some(mut rock) = self.rock.take() {
+            rock.fill(weights, |i| self.cell_dir(i));
+            self.rock = Some(rock);
+        }
+    }
+
+    /// How fast the rock of each cell of `order` erodes at the height of the
+    /// cell. A step lowers a cell one time, from this height.
+    fn rock_factors(
+        &self,
+        order: &[u32],
+        cell: &(impl Fn(u32) -> usize + Sync),
+        weights: &[f32],
+    ) -> Option<Vec<f64>> {
+        let rock = self.rock.as_ref().filter(|rock| !rock.map().is_empty())?;
+        Some(par::cells(order.len(), |k| {
+            let i = cell(order[k]);
+            if weights[i] <= 0.0 {
+                return 1.0;
+            }
+            let level = f64::from(self.heights[i]);
+            rock.factor(
+                i,
+                self.elevation.min + level * self.elevation.meters_per_level(),
+            )
+        }))
     }
 
     /// Sets the rain of each later step.
@@ -2042,14 +2087,15 @@ impl Erosion {
     fn lower(
         &mut self,
         flow: &Routing,
-        cell: &impl Fn(u32) -> usize,
+        cell: &(impl Fn(u32) -> usize + Sync),
         weights: &[f32],
         rate: f64,
         count: usize,
     ) {
         let limits = self.limits;
         let mut lower = Vec::new();
-        for &at in &flow.order {
+        let rock = self.rock_factors(&flow.order, cell, weights);
+        for (k, &at) in flow.order.iter().enumerate() {
             let i = cell(at);
             let links = flow.links(at as usize);
             if weights[i] <= 0.0 || links.iter().any(|link| link.to == OUT) {
@@ -2084,6 +2130,9 @@ impl Erosion {
             }
             let area = flow.water[at as usize] / self.min_area;
             let mut power = rate * f64::from(weights[i]) * area.sqrt();
+            if let Some(rock) = &rock {
+                power *= rock[k];
+            }
             if count > 1 {
                 let total: f64 = lower.iter().map(|&(_, weight, _)| weight).sum();
                 let factor = lower.iter().map(|&(_, w, run)| w / total / run).sum();
@@ -2148,6 +2197,7 @@ impl Erosion {
         if spans.iter().all(Option::is_none) {
             return step;
         }
+        self.fill_rock(weights);
         let window = matches!(self.cells, Cells::Window { .. });
         let near = window
             && match reach {
@@ -2357,6 +2407,7 @@ impl Erosion {
         if spans.iter().all(Option::is_none) {
             return;
         }
+        self.fill_rock(&weights);
         let side = self.side;
         let near = self.near(&spans);
         let Some((x0, y0, width, height)) = open_rect(near, fixed, side) else {

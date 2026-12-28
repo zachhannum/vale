@@ -162,6 +162,9 @@ pub struct Particles {
     inflow: Vec<(u32, f32)>,
     /// Levels that only turn the water, in meters. Empty: none.
     noise: Vec<f32>,
+    /// How fast the rock of each cell erodes. 1 is plain rock. Empty: all the
+    /// rock is plain.
+    rock: Vec<f32>,
     settings: ParticleSettings,
     seed: u32,
     steps: usize,
@@ -245,6 +248,7 @@ impl Particles {
             weight: vec![1.0; count],
             inflow: Vec::new(),
             noise: Vec::new(),
+            rock: Vec::new(),
             settings: ParticleSettings::default(),
             seed,
             steps: 0,
@@ -317,6 +321,12 @@ impl Particles {
     /// Sets levels that turn the water and do not change the ground, in meters.
     pub fn set_noise(&mut self, noise: Vec<f32>) {
         self.noise = noise;
+    }
+
+    /// Sets how fast the rock of each cell erodes. 1 is plain rock, and an
+    /// empty `rock` is plain rock everywhere.
+    pub(crate) fn set_rock(&mut self, rock: Vec<f32>) {
+        self.rock = rock;
     }
 
     /// The levels of the ground, in meters above the sea.
@@ -749,7 +759,10 @@ impl Particles {
                 continue;
             }
             let to = to as usize;
-            let part = set.cut * set.time * root(i) * self.weight[i] / self.far(i, to);
+            let mut part = set.cut * set.time * root(i) * self.weight[i] / self.far(i, to);
+            if let Some(rock) = self.rock.get(i) {
+                part *= rock;
+            }
             let least_slope = set.grade.min(set.ease * self.around[i]) / Self::steeper(flow[i]);
             let rest = least_slope * self.far(i, to);
             let goal = (level[to] + rest).max(self.fill[to].min(level[i]));

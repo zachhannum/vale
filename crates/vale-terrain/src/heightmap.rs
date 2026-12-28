@@ -22,6 +22,7 @@ use crate::margin::MarginPlan;
 use crate::math::{V3, add, angle, cross, dot, length, normalize, scale};
 use crate::range::RangePlan;
 use crate::ridge::RidgePlan;
+use crate::rock::{RockMap, RockRule, cell_ground, same_rock, step_bytes};
 use crate::scarp::ScarpPlan;
 use crate::seamount::SeamountPlan;
 use crate::trench::TrenchPlan;
@@ -562,19 +563,46 @@ fn stretch(old: Elevation, new: Elevation, m: f64) -> f64 {
     crate::bands::stretched((old.min, old.max), (new.min, new.max), m)
 }
 
-/// One undo or redo step: the base level and the tiles that one stroke
-/// changed. An undo step holds them from before the stroke, and a redo step
+/// The level that each level gets when the range `old` becomes the range `new`.
+/// If the new range has sea and land, each level stays on its side of the
+/// coast.
+pub fn range_levels(old: Elevation, new: Elevation, mode: RangeMode) -> Vec<u16> {
+    let (old_sea, new_sea) = (old.sea_level(), new.sea_level());
+    let sides = new.has_sea() && new.has_land();
+    (0..=u16::MAX)
+        .map(|level| {
+            let m = old.meters(level);
+            let next = new.level(match mode {
+                RangeMode::Keep => m,
+                RangeMode::Stretch => stretch(old, new, m),
+            });
+            match (sides, u32::from(level) < old_sea) {
+                (false, _) => next,
+                (true, true) => next.min((new_sea - 1) as u16),
+                (true, false) => next.max(new_sea as u16),
+            }
+        })
+        .collect()
+}
+
+/// One undo or redo step: the base level, the tiles, and the rock that one
+/// stroke changed. An undo step holds them from before the stroke, and a redo step
 /// holds them from after it. A tile that had no memory is `None`.
 struct Saved {
     base: u16,
     tiles: HashMap<usize, Option<Tile>>,
+    /// `None`: the stroke did not change the rock. `Some(None)`: the rock
+    /// layers are off.
+    rock: Option<Option<RockMap>>,
+    /// The memory of the rock that the stroke changed, in bytes.
+    rock_bytes: usize,
 }
 
 impl Saved {
-    /// The memory of the tiles, in bytes.
+    /// The memory of the tiles and of the rock, in bytes.
     fn bytes(&self) -> usize {
         let texels: usize = self.tiles.values().flatten().map(|tile| tile.len()).sum();
-        texels * size_of::<u16>()
+        texels * size_of::<u16>() + self.rock_bytes
     }
 }
 
@@ -596,6 +624,10 @@ pub struct Heightmap {
     /// The base level or the full set of tiles is new.
     reset: bool,
     stroke: Option<Saved>,
+    /// How the open stroke changes the rock.
+    rock_rule: RockRule,
+    /// The seed of the new rock of the open stroke.
+    rock_seed: u64,
     /// The undo steps, from the oldest to the newest.
     undo: VecDeque<Saved>,
     /// The redo steps. The last one is the next redo.
@@ -618,6 +650,10 @@ pub struct Heightmap {
     /// The `inlet_curves` of the bins of the stroke, for the inlets and the
     /// reference area of the channels of its coastline stamps.
     inlet_near: InletNear,
+    /// The rock layers under the ground. `None`: they are off.
+    rock: Option<RockMap>,
+    /// The rock at the last `clear_changes`.
+    saved_rock: Option<RockMap>,
     /// The color stops of the preview.
     pub bands: Bands,
 }

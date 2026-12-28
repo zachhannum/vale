@@ -446,11 +446,13 @@ pub fn run_window(
         .with_inner_size([size.0 as f32, size.1 as f32])
         .with_title("Vale");
     let mut state = state;
+    let forced = std::mem::take(&mut state.settings.forced);
     state.settings = Settings::start(
         crate::projects::default_state_dir(),
         cfg!(target_os = "windows"),
         eframe::egui_wgpu::wgpu::Backends::from_env().is_some(),
     );
+    state.settings.forced = forced;
     if state.settings.failed().is_some() {
         state.settings_page = Some(Default::default());
     }

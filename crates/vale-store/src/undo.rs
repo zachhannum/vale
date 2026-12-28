@@ -1,9 +1,9 @@
 //! The undo log of the project file.
 //!
-//! A step is one edit. It holds an image of each record and each raster tile
-//! that the edit changed, from before the edit. An undo swaps each image with
-//! the record or the tile in the file, so the step then holds the images from
-//! after the edit, and a redo swaps them back. A record is the world, one
+//! A step is one edit. It holds an image of each record, each raster tile, and
+//! each rock tile that the edit changed, from before the edit. An undo swaps
+//! each image with the record or the tile in the file, so the step then holds
+//! the images from after the edit, and a redo swaps them back. A record is the world, one
 //! raster, one image, one layer with its features, the atlas, or the
 //! collections. The step of a new raster layer or of a removed one holds
 //! the image of the layer and the image of the raster. The same is true of
@@ -26,14 +26,16 @@ use crate::atlas::{
     read_rings,
 };
 use crate::gpkg::{
-    Reader, StoreError, TileKey, corrupt, decode_geometry, encode_geometry, remove_image_tiles,
+    DELETE_ROCK_TILE, PUT_ROCK_TILE, Reader, StoreError, TileKey, corrupt, decode_geometry,
+    encode_geometry, remove_image_tiles,
 };
 use crate::image_tile::image_levels;
 use crate::tile;
 use crate::{
     BlendMode, Collection, CollectionId, Feature, Field, FieldType, GeometryKind, Hillshade, Image,
-    ImageId, Layer, LayerId, LayerKind, Project, Raster, RasterDisplay, RasterId, Smoothing, Stop,
-    StopLine, Units, Uuid, Value, World, clamp_blend_depth, clamp_feature_size, clamp_opacity,
+    ImageId, Layer, LayerId, LayerKind, Project, Raster, RasterDisplay, RasterId, RasterRock,
+    Smoothing, Stop, StopLine, Units, Uuid, Value, World, clamp_blend_depth, clamp_feature_size,
+    clamp_opacity,
 };
 
 /// The default limit of the size of the log, in bytes of compressed images.
@@ -61,6 +63,12 @@ pub(crate) const KEEP_OLD_TILE: &str = "INSERT OR IGNORE INTO vale_undo_tile
        (step_id, raster_id, level, face, tile_column, tile_row, data)
      SELECT ?1, raster_id, level, face, tile_column, tile_row, data FROM vale_raster_tile
      WHERE raster_id = ?2 AND level = ?3 AND face = ?4 AND tile_column = ?5 AND tile_row = ?6";
+
+/// The SQL that keeps the image `?6` of one rock tile for a step, as
+/// `KEEP_TILE` does for a raster tile.
+pub(crate) const KEEP_ROCK_TILE: &str = "INSERT OR IGNORE INTO vale_undo_rock_tile
+       (step_id, raster_id, face, tile_column, tile_row, data)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
 /// The selection of the app from before or from after a step. It is not a
 /// record, so an undo does not swap it.
@@ -233,12 +241,25 @@ pub(crate) fn keep_raster_tiles(
     Ok(())
 }
 
+/// Keeps the image of each rock tile of a raster.
+pub(crate) fn keep_rock_tiles(tx: &Transaction, step: i64, raster: u32) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT OR IGNORE INTO vale_undo_rock_tile
+           (step_id, raster_id, face, tile_column, tile_row, data)
+         SELECT ?1, raster_id, face, tile_column, tile_row, data
+         FROM vale_rock_tile WHERE raster_id = ?2",
+        params![step, raster],
+    )?;
+    Ok(())
+}
+
 /// Ends the step of an edit. A step with no image goes, and the redo steps
 /// stay. Any other step makes the redo steps invalid.
 pub(crate) fn end(tx: &Transaction, step: i64, limit: u64) -> Result<(), StoreError> {
     let empty: bool = tx.query_row(
         "SELECT NOT EXISTS (SELECT 1 FROM vale_undo_record WHERE step_id = ?1)
-           AND NOT EXISTS (SELECT 1 FROM vale_undo_tile WHERE step_id = ?1)",
+           AND NOT EXISTS (SELECT 1 FROM vale_undo_tile WHERE step_id = ?1)
+           AND NOT EXISTS (SELECT 1 FROM vale_undo_rock_tile WHERE step_id = ?1)",
         [step],
         |r| r.get(0),
     )?;
@@ -419,6 +440,46 @@ pub(crate) fn swap_tiles(tx: &Transaction, step: i64) -> Result<Vec<SwappedTile>
 /// pixels. `None`: the file has no such tile.
 pub(crate) type SwappedTile = (RasterId, TileKey, Option<Vec<u16>>);
 
+/// The blob of one rock tile. `None`: the file has no such tile.
+pub(crate) type RockBlob = (RasterId, TileKey, Option<Vec<u8>>);
+
+/// Swaps the rock tile images of a step with the rock tiles of the file.
+/// Returns each rock tile after the swap.
+pub(crate) fn swap_rock_tiles(tx: &Transaction, step: i64) -> Result<Vec<RockBlob>, StoreError> {
+    let rows: Vec<RockBlob> = tx
+        .prepare(
+            "SELECT raster_id, face, tile_column, tile_row, data FROM vale_undo_rock_tile
+             WHERE step_id = ?1 ORDER BY raster_id, face, tile_row, tile_column",
+        )?
+        .query_map([step], |r| {
+            let key = TileKey {
+                level: 0,
+                face: r.get(1)?,
+                column: r.get(2)?,
+                row: r.get(3)?,
+            };
+            Ok((RasterId(r.get(0)?), key, r.get(4)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut keep = tx.prepare(
+        "UPDATE vale_undo_rock_tile SET data =
+           (SELECT data FROM vale_rock_tile WHERE raster_id = ?2 AND face = ?3
+              AND tile_column = ?4 AND tile_row = ?5)
+         WHERE step_id = ?1 AND raster_id = ?2 AND face = ?3
+           AND tile_column = ?4 AND tile_row = ?5",
+    )?;
+    let mut put = tx.prepare(PUT_ROCK_TILE)?;
+    let mut delete = tx.prepare(DELETE_ROCK_TILE)?;
+    for (raster, key, image) in &rows {
+        keep.execute(params![step, raster.0, key.face, key.column, key.row])?;
+        match image {
+            Some(blob) => put.execute(params![raster.0, key.face, key.column, key.row, blob])?,
+            None => delete.execute(params![raster.0, key.face, key.column, key.row])?,
+        };
+    }
+    Ok(rows)
+}
+
 /// Ends an undo or a redo. The step is a redo step after an undo.
 pub(crate) fn moved(tx: &Transaction, step: i64, redo: bool, limit: u64) -> Result<(), StoreError> {
     tx.execute(
@@ -448,6 +509,7 @@ fn measure(tx: &Transaction, step: i64) -> rusqlite::Result<()> {
         "UPDATE vale_undo_step SET bytes =
            (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM vale_undo_record WHERE step_id = ?1)
            + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM vale_undo_tile WHERE step_id = ?1)
+           + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM vale_undo_rock_tile WHERE step_id = ?1)
          WHERE id = ?1",
         [step],
     )?;
@@ -489,7 +551,8 @@ fn trim(tx: &Transaction, limit: u64) -> Result<(), StoreError> {
 /// Removes each step.
 pub(crate) fn clear(tx: &Transaction) -> Result<(), StoreError> {
     tx.execute_batch(
-        "DELETE FROM vale_undo_record; DELETE FROM vale_undo_tile; DELETE FROM vale_undo_step;",
+        "DELETE FROM vale_undo_record; DELETE FROM vale_undo_tile;
+         DELETE FROM vale_undo_rock_tile; DELETE FROM vale_undo_step;",
     )?;
     remove_image_tiles(tx)?;
     Ok(())
@@ -498,6 +561,7 @@ pub(crate) fn clear(tx: &Transaction) -> Result<(), StoreError> {
 fn remove(tx: &Transaction, step: i64) -> Result<(), StoreError> {
     tx.execute("DELETE FROM vale_undo_record WHERE step_id = ?1", [step])?;
     tx.execute("DELETE FROM vale_undo_tile WHERE step_id = ?1", [step])?;
+    tx.execute("DELETE FROM vale_undo_rock_tile WHERE step_id = ?1", [step])?;
     tx.execute("DELETE FROM vale_undo_step WHERE id = ?1", [step])?;
     Ok(())
 }
@@ -955,7 +1019,16 @@ fn f32(r: &mut Reader) -> Option<f32> {
     r.take().map(f32::from_le_bytes)
 }
 
+/// The first number of a raster image with a version byte. An image of format
+/// 1 starts with the raster ID, and no raster has this ID.
+pub(crate) const RASTER_MARKER: u32 = u32::MAX;
+
+/// The version byte of a raster image.
+const RASTER_VERSION: u8 = 2;
+
 fn put_raster(out: &mut Vec<u8>, raster: &Raster) {
+    put_u32(out, RASTER_MARKER as usize);
+    out.push(RASTER_VERSION);
     put_u32(out, raster.id.0 as usize);
     put_u32(out, raster.face_size as usize);
     put_bytes(out, raster.unit.as_bytes());
@@ -997,6 +1070,11 @@ fn put_raster(out: &mut Vec<u8>, raster: &Raster) {
     out.extend_from_slice(&shade.color);
     put_flag(out, raster.rivers);
     put_flag(out, raster.lines);
+    put_flag(out, raster.rock.is_some());
+    if let Some(rock) = &raster.rock {
+        put_u32(out, rock.cell as usize);
+        put_bytes(out, rock.types_text().as_bytes());
+    }
 }
 
 fn line(r: &mut Reader) -> Option<StopLine> {
@@ -1010,9 +1088,19 @@ fn line(r: &mut Reader) -> Option<StopLine> {
 }
 
 /// An unknown display gives bands, and an unknown blend mode blends as
-/// normal. Names that are not one for each band give no names.
+/// normal. Names that are not one for each band give no names. An image of
+/// format 1 has no version, and the rock layers are then off.
 fn raster(r: &mut Reader) -> Option<Raster> {
-    let id = RasterId(r.u32()?);
+    let first = r.u32()?;
+    let versioned = first == RASTER_MARKER;
+    let id = match versioned {
+        true => {
+            (r.take::<1>()? == [RASTER_VERSION]).then_some(())?;
+            r.u32()?
+        }
+        false => first,
+    };
+    let id = RasterId(id);
     let face_size = r.u32()?;
     let unit = string(r)?;
     let (value_min, value_max) = (r.f64()?, r.f64()?);
@@ -1055,6 +1143,10 @@ fn raster(r: &mut Reader) -> Option<Raster> {
     .clamped();
     let rivers = flag(r)?;
     let lines = flag(r)?;
+    let rock = match versioned && flag(r)? {
+        true => Some(RasterRock::parse(r.u32()?, &string(r)?)?),
+        false => None,
+    };
     r.0.is_empty().then_some(Raster {
         id,
         opacity,
@@ -1072,6 +1164,7 @@ fn raster(r: &mut Reader) -> Option<Raster> {
         hillshade,
         rivers,
         lines,
+        rock,
     })
 }
 
@@ -1229,6 +1322,7 @@ fn layer(r: &mut Reader) -> Option<(usize, Layer)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RockType;
     use crate::atlas::{
         EdgeOrientation, LegendEntry, LegendItem, NorthArrowItem, ScaleBarItem, TextItem,
     };
@@ -1599,5 +1693,50 @@ mod tests {
         // An image that ends early is not valid.
         out.pop();
         assert_eq!(raster(&mut Reader(&out)), None);
+    }
+
+    #[test]
+    fn an_undo_image_keeps_the_rock() {
+        let mut rain = rain();
+        let kind = |number, hardness| RockType { number, hardness };
+        rain.rock = Some(RasterRock {
+            cell: 4,
+            types: vec![kind(1, 0.05), kind(255, 1.0 / 3.0)],
+        });
+        let mut out = Vec::new();
+        put_raster(&mut out, &rain);
+        assert_eq!(out[..5], [255, 255, 255, 255, 2]);
+        assert_eq!(raster(&mut Reader(&out)), Some(rain.clone()));
+        for end in 0..out.len() {
+            assert_eq!(raster(&mut Reader(&out[..end])), None, "{end} bytes");
+        }
+        // A version that this code does not know.
+        out[4] = 3;
+        assert_eq!(raster(&mut Reader(&out)), None);
+    }
+
+    /// The image that an app of format 1 wrote for `rain` with other names, a
+    /// blend mode, and rivers.
+    const FORMAT_1_IMAGE: &str = "\
+00000000e8030000020000006d6d0000000000000000000000000088b34000000000040000006772\
+6579030000000000000000000000000000803f282828000000003f0000000000506f400100002040\
+0a0b0c010000803e000000000088b340000000803f282828000000003f0200000001020304050602\
+00000003000000447279030000005765740000c03e0a000000736f66742d6c696768740100005040\
+0000b04000803b44000000003f0100809d43000034420000803f0000000100";
+
+    #[test]
+    fn a_raster_image_of_format_1_has_the_rock_off() {
+        let image: Vec<u8> = (0..FORMAT_1_IMAGE.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&FORMAT_1_IMAGE[i..i + 2], 16).unwrap())
+            .collect();
+        let mut want = rain();
+        want.names = vec!["Dry".into(), "Wet".into()];
+        want.blend = BlendMode::SoftLight;
+        want.rivers = true;
+        assert_eq!(raster(&mut Reader(&image)), Some(want));
+        for end in 0..image.len() {
+            assert_eq!(raster(&mut Reader(&image[..end])), None, "{end} bytes");
+        }
     }
 }

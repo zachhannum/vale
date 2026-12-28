@@ -900,6 +900,7 @@ fn tiles_harness(dir: &std::path::Path) -> Harness<'static, AppState> {
         min: -6000.0,
         max: 6000.0,
         face_size: 2048,
+        rock_cell: None,
     };
     let id = state.add_raster(spec).unwrap();
     state.select(Some(LayerRef::Raster(id)));

@@ -76,6 +76,7 @@ mod pad {
     mod points;
     mod ramps;
     mod raster_form;
+    mod rock;
     mod rules;
     mod screens;
     mod select;
@@ -757,6 +758,7 @@ fn rain() -> vale_app::ui::RasterSpec {
         min: 0.0,
         max: 4000.0,
         face_size: 256,
+        rock_cell: None,
     }
 }
 
