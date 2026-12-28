@@ -833,7 +833,7 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
                         let name = world::grouped(size as u64);
                         ui.radio_value(&mut form.face_size, size, name);
                         let [ground, detail] = face_size_lines(size, &world);
-                        ui.weak(format!("{ground} · {detail}"));
+                        ui.weak(format!("{ground} ({detail})"));
                     }
                 });
                 ui.end_row();

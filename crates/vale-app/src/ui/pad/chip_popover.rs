@@ -15,6 +15,7 @@ use super::theme;
 use super::widgets::{self, Controls, panel_row};
 use crate::ui::expr_help::{ExprHelp, page_label};
 use crate::ui::token_field::paint::{BAD, FUNCTION_TEXT};
+use crate::world::VALUE_GAP;
 
 /// The row of the unit of a measure.
 pub const UNIT_ROW: &str = "Unit";
@@ -148,7 +149,7 @@ fn header(ui: &mut egui::Ui, chip: &Chip, help: &ExprHelp) {
         }
     };
     let note = match sample {
-        Some(s) if !kind.is_empty() => format!("{kind} · {s}"),
+        Some(s) if !kind.is_empty() => format!("{kind}{VALUE_GAP}{s}"),
         Some(s) => s,
         None => kind.to_owned(),
     };

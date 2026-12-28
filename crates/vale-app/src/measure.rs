@@ -192,7 +192,10 @@ impl Measure {
         let length = world::length(summary.length_km, units);
         Some(match (self.closed, summary.area_km2) {
             (false, _) => format!("Length {length}"),
-            (true, Some(area)) => format!("Perimeter {length} · Area {}", world::area(area, units)),
+            (true, Some(area)) => {
+                let area = world::area(area, units);
+                format!("Perimeter {length}{}Area {area}", world::VALUE_GAP)
+            }
             (true, None) => format!("Perimeter {length}"),
         })
     }
@@ -372,7 +375,7 @@ mod tests {
         assert_eq!(m.summary(EARTH).area_km2, None);
         let text = m.readout(EARTH, Units::Metric).unwrap();
         assert!(
-            text.starts_with("Perimeter ") && !text.contains('·'),
+            text.starts_with("Perimeter ") && !text.contains("Area"),
             "{text}"
         );
     }
@@ -389,7 +392,7 @@ mod tests {
         let text = m.readout(EARTH, Units::Imperial).unwrap();
         assert!(text.starts_with("Perimeter "), "{text}");
         assert!(
-            text.contains(" mi · Area ") && text.ends_with(" mi²"),
+            text.contains(" mi   Area ") && text.ends_with(" mi²"),
             "{text}"
         );
     }

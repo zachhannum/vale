@@ -45,6 +45,8 @@ const CARD_GAP: f32 = 16.0;
 const CARD_PAD: f32 = 10.0;
 /// The height of the part of a card below its picture, in points.
 const INFO: f32 = 60.0;
+/// The height of a line below the name on a card, in points.
+const INFO_LINE: f32 = 15.0;
 /// The space below a button of the dialog with the versions.
 const VERSION_GAP: f32 = 6.0;
 const MENU_WIDTH: f32 = 220.0;
@@ -266,13 +268,17 @@ fn card(
         theme::text_color(),
     );
     let (line, warning) = info_line(entry, true, true);
-    let color = if warning {
-        theme::warn()
-    } else {
-        theme::mute()
-    };
-    let line = one_line(ui, &line, date_font(), color, text_width);
-    painter.galley(pos2(info.left(), info.top() + 33.0), line, color);
+    let mut top = info.top() + 32.0;
+    let mut lines = line.lines().peekable();
+    while let Some(text) = lines.next() {
+        let color = match warning && lines.peek().is_none() {
+            true => theme::warn(),
+            false => theme::mute(),
+        };
+        let line = one_line(ui, text, date_font(), color, text_width);
+        painter.galley(pos2(info.left(), top), line, color);
+        top += INFO_LINE;
+    }
 
     let menu_open = state.browser.menu.as_ref();
     let active = menu_open.is_some_and(|menu| menu.path == entry.path);

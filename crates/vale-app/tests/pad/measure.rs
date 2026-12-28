@@ -178,6 +178,6 @@ fn a_crossing_path_shows_the_perimeter_and_no_area_or_hint() {
     assert!(h.state().measure.closed);
     let text = readout_line(h.state());
     assert!(text.starts_with("Perimeter "), "{text}");
-    assert!(!text.contains("Area") && !text.contains('·'), "{text}");
+    assert!(!text.contains("Area"), "{text}");
     assert!(h.query_by_label_contains("crosses").is_none());
 }

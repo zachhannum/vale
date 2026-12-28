@@ -178,7 +178,7 @@ fn the_start_screen_lists_the_projects_of_both_folders() {
         assert_eq!(location(&cloud), Location::Cloud);
         let pad = layout == Layout::Pad;
         let lines: Vec<String> = entries.iter().map(|e| info_line(e, pad, true).0).collect();
-        assert!(lines.iter().any(|l| l.starts_with("iCloud Drive · ")));
+        assert!(lines.iter().any(|l| l.starts_with("iCloud Drive\n")));
         let here = if pad {
             "On this iPad"
         } else {

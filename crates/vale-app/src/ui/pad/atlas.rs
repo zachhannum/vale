@@ -25,6 +25,7 @@ use crate::distortion::{self, ScaleError};
 use crate::ui::atlas::{self, AtlasSelection, AtlasTool, ClassColor, FrameFeature, clip};
 use crate::ui::{AppState, Workspace};
 use crate::ui::{region, select};
+use crate::world::VALUE_GAP;
 
 /// The name of the cell of the Frame tool. Its label is "Frame", as the
 /// label of the Frame tab.
@@ -175,7 +176,7 @@ fn text_width(ctx: &egui::Context, text: &str) -> f32 {
 pub fn page_title(index: usize, name: &str) -> String {
     match name.trim() {
         "" => format!("Page {}", index + 1),
-        name => format!("Page {} · {name}", index + 1),
+        name => format!("Page {}: {name}", index + 1),
     }
 }
 
@@ -196,13 +197,13 @@ pub fn unit_name(units: PageUnits) -> &'static str {
 }
 
 /// The text of the readout: the size of the open page and its place in the
-/// atlas, for example "297 × 210 mm · 1 / 2".
+/// atlas, for example "297 × 210 mm   1 / 2".
 pub fn readout_text(state: &AppState) -> String {
     let page = atlas::open_page(state);
     let (index, count) = atlas::page_index(state);
     let units = page.units;
     format!(
-        "{} × {} {} · {} / {count}",
+        "{} × {} {}{VALUE_GAP}{} / {count}",
         length_text(page.width_mm, units),
         length_text(page.height_mm, units),
         unit_name(units),

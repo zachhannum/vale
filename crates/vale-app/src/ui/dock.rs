@@ -1398,12 +1398,21 @@ fn labels_tab(ui: &mut egui::Ui, state: &mut AppState, frame: &FrameRecord) {
     let list = state.label_class_list(map);
     for (layer, i, class) in &list {
         let note = class_note(state, map, *layer, *i, &class.name);
-        let text = if note.is_empty() {
-            class.name.clone()
-        } else {
-            format!("{} · {note}", class.name)
-        };
         let on = open == Some((*layer, *i));
+        // The placeholder is the color of the text of the row.
+        let plain = egui::Color32::PLACEHOLDER;
+        let weak = match on {
+            true => plain,
+            false => ui.visuals().weak_text_color(),
+        };
+        let mut text = egui::text::LayoutJob::default();
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let part = |color| egui::TextFormat::simple(font.clone(), color);
+        text.append(&class.name, 0.0, part(plain));
+        if !note.is_empty() {
+            let note = format!("{}{note}", crate::world::VALUE_GAP);
+            text.append(&note, 0.0, part(weak));
+        }
         if ui.selectable_label(on, text).clicked() {
             state.atlas.label = (!on).then_some((frame.id, *layer, *i));
             state.atlas.label_segment = Default::default();

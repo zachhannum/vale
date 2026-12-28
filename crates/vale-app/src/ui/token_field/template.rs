@@ -5,6 +5,7 @@ use vale_style::expr::editor::{Case, Empty, FieldFormat, Piece, Subject, Templat
 
 use super::{BoxKind, Boxed, Caret, ChipKind, Field, Glyph, Look, Node, Selection, Token};
 use crate::ui::expr_help::{ExprHelp, page_label};
+use crate::world::VALUE_GAP;
 
 /// The badges of the formats of the page values.
 pub const FRACTION_BADGE: &str = "Fraction";
@@ -43,7 +44,7 @@ pub fn badge(format: &FieldFormat) -> Option<String> {
         Empty::Text(t) => parts.push(format!("or “{t}”")),
         Empty::Field(f) => parts.push(format!("or {f}")),
     }
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    (!parts.is_empty()).then(|| parts.join(VALUE_GAP))
 }
 
 /// The noun of a subject. A measure adds its unit, for example "Area km²".
@@ -89,7 +90,7 @@ pub fn page_badge(name: &str, options: &[String]) -> Option<String> {
             } else {
                 option(1)
             };
-            Some(format!("{RELATIVE_BADGE} · {unit}"))
+            Some(format!("{RELATIVE_BADGE} ({unit})"))
         }
         ("scale", _) => Some(FRACTION_BADGE.to_owned()),
         ("date", "iso") => Some(ISO_BADGE.to_owned()),
@@ -392,7 +393,7 @@ mod tests {
         let thousands = badge(&format("format_number(pop, 0)"));
         assert_eq!(thousands.as_deref(), Some("1,234"));
         let text = badge(&format("coalesce(upper(name), alt)"));
-        assert_eq!(text.as_deref(), Some("ABC · or alt"));
+        assert_eq!(text.as_deref(), Some("ABC   or alt"));
     }
 
     #[test]
@@ -432,7 +433,7 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("Scale", Some("Relative · in")),
+                ("Scale", Some("Relative (in)")),
                 ("Date", Some("ISO")),
                 ("Page number", None)
             ]

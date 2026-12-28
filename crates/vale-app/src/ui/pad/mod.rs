@@ -782,7 +782,7 @@ pub fn readout_text(lonlat: Option<LonLat>, value: Option<&str>) -> String {
     let north = if lat < 0.0 { 'S' } else { 'N' };
     let place = format!("{:.1}°{east} {:.1}°{north}", lon.abs(), lat.abs());
     match value {
-        Some(value) => format!("{place} · {value}"),
+        Some(value) => format!("{place}{}{value}", crate::world::VALUE_GAP),
         None => place,
     }
 }

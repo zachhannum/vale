@@ -334,11 +334,11 @@ fn a_tap_outside_the_view_popover_closes_it() {
 fn the_readout_shows_the_place_and_the_elevation() {
     assert_eq!(
         readout_text(Some([24.6, 31.2]), Some("640 m")),
-        "24.6°E 31.2°N · 640 m"
+        "24.6°E 31.2°N   640 m"
     );
     assert_eq!(
         readout_text(Some([-70.04, -8.0]), Some("-120 m")),
-        "70.0°W 8.0°S · -120 m"
+        "70.0°W 8.0°S   -120 m"
     );
     assert_eq!(readout_text(None, None), "–");
 }

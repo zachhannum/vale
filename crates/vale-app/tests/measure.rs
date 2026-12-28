@@ -151,7 +151,7 @@ fn a_tap_on_the_first_point_closes_the_path_and_shows_the_area() {
         assert!(close_to(summary.length_km, perimeter, 1e-4));
         let text = state.measure_readout().unwrap();
         assert!(
-            text.contains(" · Area ") && text.ends_with(" km²"),
+            text.contains("   Area ") && text.ends_with(" km²"),
             "{text}"
         );
     }

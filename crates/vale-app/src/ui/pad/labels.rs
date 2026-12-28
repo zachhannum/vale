@@ -24,6 +24,7 @@ use crate::fonts;
 use crate::ui::atlas::{ClassColor, ClassPage, ClassSegment};
 use crate::ui::expr_help::{self, ExprHelp};
 use crate::ui::{Action, AppState, FontTarget};
+use crate::world::VALUE_GAP;
 
 pub const ADD_CLASS: &str = "Add class";
 pub const DELETE_CLASS: &str = "Delete class";
@@ -369,7 +370,10 @@ pub fn class_note(state: &AppState, map: MapId, layer: LayerId, i: usize, name: 
     let of = if of == name { None } else { Some(of) };
     let edited = state.doc.label_class_edited(map, layer, i);
     let edited = edited.then(|| super::atlas::EDITED.to_owned());
-    of.into_iter().chain(edited).collect::<Vec<_>>().join(" · ")
+    of.into_iter()
+        .chain(edited)
+        .collect::<Vec<_>>()
+        .join(VALUE_GAP)
 }
 
 /// The rows of the class list: the layer, the place in the classes of the

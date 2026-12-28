@@ -735,7 +735,7 @@ fn details_form(ids: Vec<PageId>, format: ExportFormat) -> ExportForm {
 fn the_details_of_an_a4_landscape_page_match_the_png() {
     let (doc, ids) = details_doc(297.0, 210.0, &[300]);
     let details = details_form(ids, ExportFormat::Pdf).details(&doc);
-    assert_eq!(details.page_size, "A4 landscape · 297 × 210 mm");
+    assert_eq!(details.page_size, "A4 landscape (297 × 210 mm)");
     assert_eq!(details.resolution, "300 dpi");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a4.png");
@@ -754,7 +754,7 @@ fn the_details_of_an_a4_landscape_page_match_the_png() {
 fn pages_with_different_resolutions_give_mixed_details() {
     let (doc, ids) = details_doc(297.0, 210.0, &[150, 300]);
     let details = details_form(ids, ExportFormat::Pdf).details(&doc);
-    assert_eq!(details.page_size, "A4 landscape · 297 × 210 mm");
+    assert_eq!(details.page_size, "A4 landscape (297 × 210 mm)");
     assert_eq!(details.resolution, export_form::MIXED);
     assert_eq!(details.image_size, export_form::MIXED);
 }
@@ -777,7 +777,7 @@ fn a_page_in_inches_shows_its_size_in_inches() {
     let (mut doc, ids) = details_doc(279.4, 215.9, &[300]);
     doc.project.atlas.pages[0].units = vale_store::PageUnits::In;
     let details = details_form(ids, ExportFormat::Png).details(&doc);
-    assert_eq!(details.page_size, "Letter landscape · 11 × 8.5 in");
+    assert_eq!(details.page_size, "Letter landscape (11 × 8.5 in)");
     assert_eq!(details.resolution, "300 dpi");
 }
 

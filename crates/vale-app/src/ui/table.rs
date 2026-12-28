@@ -780,7 +780,7 @@ pub fn count_text(rows: usize, features: usize, selected: usize) -> String {
         format!("{rows} of {features}")
     };
     if selected > 0 {
-        format!("{shown} · {selected} selected")
+        format!("{shown} ({selected} selected)")
     } else {
         shown
     }
