@@ -93,7 +93,7 @@ impl Renderer {
             smooth_full: false,
             rivers: Vec::new(),
             images: Vec::new(),
-            vector_tiles: Vec::new(),
+            tile_layers: Vec::new(),
             extent: None,
             flat: None,
             epoch: 0,

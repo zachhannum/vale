@@ -16,6 +16,8 @@ pub struct Preview {
     /// the list has its own display.
     pub display: RasterDisplay,
     pub graticule: bool,
+    /// Shows the rock at the surface of the layer that the brush paints.
+    pub rock: bool,
     /// Draws the rivers over the colors of a globe with no list of layers.
     /// A raster layer of the list has its own switch.
     pub rivers: bool,
@@ -37,6 +39,7 @@ impl Default for Preview {
         Preview {
             display: RasterDisplay::Bands,
             graticule: true,
+            rock: false,
             rivers: true,
             river_width: 1.0,
             river_opacity: 0.9,

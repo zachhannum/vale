@@ -17,7 +17,7 @@ use vale_app::globe::math::{V3, lonlat_to_dir};
 use vale_app::globe::view::GlobeView;
 use vale_app::headless;
 use vale_app::ui::AppState;
-use vale_terrain::{Elevation, Mode, Stop, StopLine};
+use vale_terrain::{Elevation, Mode, RockRule, Stop, StopLine};
 
 /// The face size of the layer.
 const FACE: usize = 8192;
@@ -594,4 +594,59 @@ fn pan_in_bands(
         end.cut,
         end.failed,
     );
+}
+
+/// Prints the GPU memory of the rock overlay, and the times of the frames of a
+/// pan and of a stroke with the overlay off and on, at the pixels of an iPad.
+/// The land near the equator of face 0 has rock layers.
+#[test]
+#[ignore = "manual"]
+fn manual_times_of_the_rock_overlay() {
+    let (mut h, gpu) = harness_and_gpu(2.0, timed_setup());
+    vale_app::trace::install();
+    let id = h.state().globe.raster().unwrap();
+    h.state_mut().set_raster_rivers(id, false);
+    run_until(&mut h, |s| !s.globe.busy());
+    let state = h.state_mut();
+    assert_eq!(state.set_rock_detail(id, Some(2)), Ok(true));
+    // The rock is new where the stroke lifts the sea floor.
+    let map = &mut state.globe.map;
+    let elevation = Elevation::default();
+    let texels = (3072..5120).flat_map(|y| (0..FACE).map(move |x| (y, x)));
+    let land: Vec<(i64, i64, u16)> = texels
+        .map(|(y, x)| (y, x, map.get(0, x as i64, y as i64)))
+        .filter(|&(.., level)| elevation.meters(level) > 0.0)
+        .map(|(y, x, level)| (y as i64, x as i64, level))
+        .collect();
+    for &(y, x, _) in &land {
+        map.set(0, x as usize, y as usize, elevation.level(-100.0));
+    }
+    map.begin_stroke_with(RockRule::New, 1);
+    for &(y, x, level) in &land {
+        map.set(0, x as usize, y as usize, level);
+    }
+    assert!(map.end_stroke());
+    state.globe.brush.mode = Mode::Erode;
+    h.run_steps(40);
+    for on in [false, true] {
+        h.state_mut().globe.preview.rock = on;
+        run_until(&mut h, |s| !s.pipeline.vtiles().loading());
+        let bytes = vale_globe::gpu::tile_bytes(&gpu);
+        eprintln!("overlay {on}: {:.1} MB on the GPU", bytes as f64 / 1e6);
+        for zoom in [1.0, 4.0, 16.0, 48.0] {
+            pan_in_bands(&mut h, &gpu, zoom, &format!("overlay {on}, zoom {zoom}"));
+        }
+        let globe = &mut h.state_mut().globe;
+        globe.view = GlobeView::centered(-10.0, 0.0);
+        globe.view.zoom = 8.0;
+        let place = |t: f64| lonlat_to_dir(-14.0 + 8.0 * t, 0.0);
+        let pen = paint(&mut h, 0.02, 3.0, place);
+        let end = run_until(&mut h, |s| {
+            !s.globe.busy() && !s.pipeline.vtiles().loading()
+        });
+        eprintln!("overlay {on}: stroke {}", pen.text());
+        eprintln!("overlay {on}: after the stroke {}", end.text());
+        h.state_mut().globe.undo();
+        run_until(&mut h, |s| !s.globe.busy());
+    }
 }
