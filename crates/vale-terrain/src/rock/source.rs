@@ -13,8 +13,8 @@ const KINDS: usize = 5;
 /// The size of the noise of the thickness, in radians.
 const NOISE_SIZE: f64 = 0.08;
 
-/// The layers of a stroke start at a depth from 0 to this number of meters.
-const START_M: f64 = 1000.0;
+/// The least thickness of a layer, as a part of its mean.
+const LEAST_PART: f64 = 0.35;
 
 /// The most layers of a stroke. The last one has no bottom.
 const MAX_LAYERS: usize = 200;
@@ -69,12 +69,16 @@ pub(super) struct Source {
     step: usize,
     side: usize,
     dirs: Vec<V3>,
+    /// 0 if the first layer is hard, and 1 if it is soft.
+    first: u64,
     layers: Vec<(u8, Vec<f32>)>,
 }
 
 impl Source {
+    /// `first_hard` is whether the first layer is hard. With `None`, the seed
+    /// gives it.
     pub fn new(
-        seed: u64,
+        (seed, first_hard): (u64, Option<bool>),
         numbers: [u8; NEW_HARDNESS.len()],
         n: usize,
         (face, column, row): Key,
@@ -85,7 +89,9 @@ impl Source {
         let dirs = (0..side * side)
             .map(|k| face_dir(face, place(column, k % side), place(row, k / side)))
             .collect();
+        let hard = first_hard.unwrap_or_else(|| random([1, 1, 1], seed) <= 0.5);
         Source {
+            first: u64::from(!hard),
             seed,
             numbers,
             step,
@@ -95,27 +101,21 @@ impl Source {
         }
     }
 
-    /// The depth in the layers where the rock of the stroke starts, in meters.
-    pub fn start(&self) -> u32 {
-        (START_M * random([2, 2, 2], self.seed)) as u32
-    }
-
     /// Makes one more layer below the others.
     fn grow(&mut self) {
         let k = self.layers.len() as u64;
         let r = |part: i64| random([k as i64, part, 0], self.seed.wrapping_add(13));
-        let first = u64::from(random([1, 1, 1], self.seed) > 0.5);
-        let (mean, group) = if (k + first).is_multiple_of(2) {
-            (200.0 + 350.0 * r(1), 0)
+        let (mean, group) = if (k + self.first).is_multiple_of(2) {
+            (300.0 + 525.0 * r(1), 0)
         } else {
-            (250.0 + 600.0 * r(1), KINDS)
+            (375.0 + 900.0 * r(1), KINDS)
         };
         let number = self.numbers[group + (r(2) * KINDS as f64) as usize];
-        // Each layer has its own noise, so a layer can end at a place.
+        // Each layer has its own noise.
         let seed = mix(self.seed.wrapping_add(100 + k));
         let thickness = |dir: &V3| {
             let vary = 1.0 + 1.5 * noise(dir.map(|c| c / NOISE_SIZE), seed);
-            (mean * vary.max(0.0)) as f32
+            (mean * vary.max(LEAST_PART)) as f32
         };
         let grid = self.dirs.iter().map(thickness).collect();
         self.layers.push((number, grid));

@@ -627,7 +627,7 @@ pub struct Heightmap {
     /// How the open stroke changes the rock.
     rock_rule: RockRule,
     /// The seed of the new rock of the open stroke.
-    rock_seed: u64,
+    rock_seed: (u64, f64),
     /// The undo steps, from the oldest to the newest.
     undo: VecDeque<Saved>,
     /// The redo steps. The last one is the next redo.

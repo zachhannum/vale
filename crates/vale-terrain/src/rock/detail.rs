@@ -60,7 +60,7 @@ impl RockMap {
                 if let Some(from) = from {
                     column.pieces.extend(old.pieces(from));
                     column.fit(ground[at]);
-                    column.settle();
+                    column.settle(0);
                 }
             }))
         });

@@ -71,7 +71,7 @@ fn land(strokes: u32, height_m: f64, rock_seed: Option<u64>, particles: bool) ->
             line.push(place(-330.0 + 660.0 * t + off(3), y), 1.0);
         }
         let all = 0.0..line.length();
-        map.begin_stroke_with(Mode::Range.rock_rule(), seed * 1000 + u64::from(k));
+        map.begin_stroke_with(Mode::Range.rock_rule(), seed * 1000 + u64::from(k), 0.003);
         let mut erosion = erosion(&map, 2);
         map.range(&line.plan_between(all.clone()));
         let step = erode_range(&mut erosion, &line, all, 0.5);
@@ -79,7 +79,7 @@ fn land(strokes: u32, height_m: f64, rock_seed: Option<u64>, particles: bool) ->
         map.end_stroke();
     }
     for k in 0..3 {
-        map.begin_stroke_with(Mode::Erode.rock_rule(), k);
+        map.begin_stroke_with(Mode::Erode.rock_rule(), k, 0.003);
         let mut erosion = erosion(&map, if particles { 1 } else { 2 });
         erosion.set_branching(1, 0.5);
         erosion.set_rock(map.rock().cloned());

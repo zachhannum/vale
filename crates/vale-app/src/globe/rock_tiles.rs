@@ -370,7 +370,7 @@ mod tests {
         let mut fill = |rule, meters: &dyn Fn(usize) -> f64| {
             let level = |i: usize| elevation.level(meters(i % 600));
             let levels: Vec<u16> = (0..600 * 400).map(level).collect();
-            map.begin_stroke_with(rule, 3);
+            map.begin_stroke_with(rule, 3, 0.003);
             map.store_rect(0, rect, &levels);
             assert!(map.end_stroke());
         };
@@ -461,7 +461,7 @@ mod tests {
         assert_eq!(show(&mut tiles), 0);
         // One tile of the heightmap is under 4 tiles of this level. The tiles
         // next to them read its cells at their edges.
-        map.begin_stroke_with(RockRule::Surface, 1);
+        map.begin_stroke_with(RockRule::Surface, 1, 0.003);
         map.set(0, 300, 300, 0);
         map.end_stroke();
         tiles.follow(map.rock().unwrap().clone());

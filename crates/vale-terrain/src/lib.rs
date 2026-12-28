@@ -134,7 +134,7 @@ pub use ridge::{
     HILL_LENGTH_RANGE, HILL_WARP_RANGE, MAX_RIDGE_GUIDES, MAX_RIDGE_RADIUS, Ridge, RidgeLine,
     RidgePlan,
 };
-pub use rock::{ROCK_CELLS, RockMap, RockReader, RockRule};
+pub use rock::{ROCK_CELLS, ROCK_LIFT_KM, RockMap, RockReader, RockRule};
 pub use route::{MAX_GRADE, RouteSpec, fit_route, is_water};
 pub use scarp::{
     SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, Scarp,

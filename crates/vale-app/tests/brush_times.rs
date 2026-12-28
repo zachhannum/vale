@@ -621,7 +621,7 @@ fn manual_times_of_the_rock_overlay() {
     for &(y, x, _) in &land {
         map.set(0, x as usize, y as usize, elevation.level(-100.0));
     }
-    map.begin_stroke_with(RockRule::New, 1);
+    map.begin_stroke_with(RockRule::New, 1, 0.003);
     for &(y, x, level) in &land {
         map.set(0, x as usize, y as usize, level);
     }

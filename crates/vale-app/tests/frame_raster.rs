@@ -2179,7 +2179,7 @@ fn a_frame_and_an_export_do_not_show_the_rock_overlay() {
     let state = h.state_mut();
     assert_eq!(state.set_rock_detail(height, Some(1)), Ok(true));
     let map = state.globe.raster_map_mut(height).unwrap();
-    map.begin_stroke_with(vale_terrain::RockRule::New, 1);
+    map.begin_stroke_with(vale_terrain::RockRule::New, 1, 0.003);
     for (face, y, x) in (0..6).flat_map(|f| (0..128 * 128).map(move |k| (f, k / 128, k % 128))) {
         map.set(face, x, y, 50000);
     }

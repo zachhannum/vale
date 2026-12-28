@@ -313,7 +313,7 @@ mod tests {
         let elevation = vale_terrain::Elevation::default();
         let mut map = Heightmap::new(256, elevation.level(-100.0));
         assert!(map.set_rock_detail(Some(1)));
-        map.begin_stroke_with(RockRule::New, 1);
+        map.begin_stroke_with(RockRule::New, 1, 0.003);
         for y in 0..256 {
             for x in 0..128 {
                 map.set(0, x, y, elevation.level(1500.0));

@@ -113,7 +113,7 @@ fn the_page_of_the_rock_layers_warns_of_a_change_with_no_undo_step() {
     let state = h.state_mut();
     assert_eq!(state.set_rock_detail(id, Some(2)), Ok(true));
     let map = &mut state.globe.map;
-    map.begin_stroke_with(RockRule::New, 1);
+    map.begin_stroke_with(RockRule::New, 1, 0.003);
     for i in 0..64 * 64 {
         map.set(1, i % 64, i / 64, Elevation::default().level(900.0));
     }

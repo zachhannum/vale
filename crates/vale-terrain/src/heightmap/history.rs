@@ -5,15 +5,16 @@ use super::*;
 impl Heightmap {
     /// Starts a stroke that moves the rock layers with the ground.
     pub fn begin_stroke(&mut self) {
-        self.begin_stroke_with(RockRule::Move, 0);
+        self.begin_stroke_with(RockRule::Move, 0, 0.0);
     }
 
     /// Starts a stroke. At its end, the rock changes by the rule. If the
     /// stroke sets the rock, the rule has no effect. `seed` gives the layers
-    /// of `RockRule::New`, and an equal seed gives equal layers.
-    pub fn begin_stroke_with(&mut self, rule: RockRule, seed: u64) {
+    /// of `RockRule::New`, and an equal seed gives equal layers. `reach` is
+    /// `ROCK_LIFT_KM` as an angle on the world, in radians.
+    pub fn begin_stroke_with(&mut self, rule: RockRule, seed: u64, reach: f64) {
         self.rock_rule = rule;
-        self.rock_seed = seed;
+        self.rock_seed = (seed, reach);
         self.stroke = Some(Saved {
             base: self.base,
             tiles: HashMap::new(),

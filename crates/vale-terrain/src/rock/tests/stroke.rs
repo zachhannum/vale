@@ -1,3 +1,4 @@
+use super::super::column::LEAST_M;
 use super::*;
 
 const NEW: [Mode; 15] = [
@@ -90,7 +91,7 @@ fn the_rock_is_as_thick_as_the_ground_after_each_change() {
             assert_fits(&map);
         }
     }
-    assert_eq!(map.rock().unwrap().tiles().len(), 4);
+    assert!(map.rock().unwrap().tiles().len() >= 4);
 }
 
 /// A number from 0 to 1.
@@ -120,7 +121,7 @@ fn differ(a: &[(u8, u16)], b: &[(u8, u16)]) -> usize {
 /// Flat land with new layers around a corner of tiles and a face edge.
 fn lifted(cell: usize) -> Heightmap {
     let mut map = flat_world(cell, 0.0);
-    map.begin_stroke_with(RockRule::New, 4);
+    map.begin_stroke_with(RockRule::New, 4, REACH);
     for face in 0..FACES {
         map.store_face(face, &vec![level(2000.0); N * N]);
     }
@@ -170,7 +171,9 @@ fn a_stroke_over_many_tiles_adds_layers_below_the_old_ones() {
     stroke(&mut map, (RockRule::New, 9), MIDDLE, |_, _, m| m + 300.0);
     let after = pieces(&map, PLACE);
     let top = before.len() - 1;
-    assert_eq!(after[..top], before[..top]);
+    assert_eq!(after[1..top], before[1..top]);
+    // The lift is as high as the largest rise near the cell, in whole meters.
+    assert!(after[0].0 == before[0].0 && after[0].1.abs_diff(before[0].1) <= 1);
     assert!(meters(&after).len() >= meters(&before).len() + 299);
 }
 
@@ -213,9 +216,11 @@ fn many_small_falls_remove_the_rock_of_one_large_fall() {
         assert_fits(&large);
         let after = meters(&pieces(&large, (PLACE.0 + 1, PLACE.1)));
         assert!(!after.is_empty() && after.len() < before.len());
-        // The lower pieces keep their elevations.
+        // The lower pieces keep their elevations. A thin piece at the top
+        // merges with the one below it.
         let same = meters(&pieces(&start, (PLACE.0 + 1, PLACE.1)));
-        assert_eq!(after, same[..after.len()]);
+        let low = after.len() - usize::from(LEAST_M);
+        assert_eq!(after[..low], same[..low]);
     }
 }
 
@@ -236,7 +241,7 @@ fn land_below_the_sea_loses_its_rock() {
     for rule in [RockRule::Move, RockRule::Surface, RockRule::New] {
         let mut map = land(2);
         stroke(&mut map, (rule, 7), MIDDLE, |_, _, _| -50.0);
-        assert!(map.rock().unwrap().is_empty());
+        assert!(pieces(&map, PLACE).is_empty());
         stroke(&mut map, (rule, 8), MIDDLE, |_, _, _| 900.0);
         assert_fits(&map);
         // Only the brush rule gives rock to the new land.
@@ -277,15 +282,15 @@ fn undo_and_redo_put_back_the_same_tiles() {
 fn a_canceled_stroke_and_a_stroke_with_no_change_keep_the_rock() {
     let mut map = land(2);
     let rock = map.rock().cloned().unwrap();
-    map.begin_stroke_with(RockRule::New, 3);
+    map.begin_stroke_with(RockRule::New, 3, REACH);
     map.set(0, PLACE.0, PLACE.1, level(5000.0));
     map.cancel_stroke();
     assert!(map.rock().unwrap().same(&rock));
-    map.begin_stroke_with(RockRule::New, 3);
+    map.begin_stroke_with(RockRule::New, 3, REACH);
     assert!(!map.end_stroke());
     // A change of less than one meter in the ground of a cell.
     let m = map.elevation().meters(map.texel(0, PLACE.0, PLACE.1));
-    map.begin_stroke_with(RockRule::Surface, 3);
+    map.begin_stroke_with(RockRule::Surface, 3, REACH);
     map.set(0, PLACE.0, PLACE.1, level(m.floor() + 0.5));
     map.end_stroke();
     assert!(map.rock().unwrap().same(&rock));
@@ -295,7 +300,7 @@ fn a_canceled_stroke_and_a_stroke_with_no_change_keep_the_rock() {
 fn a_new_base_level_changes_the_rock_of_all_tiles() {
     let mut map = flat_world(4, 300.0);
     let table: Vec<u16> = (0..=u16::MAX).map(|l| l.saturating_add(3000)).collect();
-    map.begin_stroke_with(RockRule::New, 1);
+    map.begin_stroke_with(RockRule::New, 1, REACH);
     map.map_levels(&table);
     map.end_stroke();
     assert_eq!(map.rock().unwrap().tiles().len(), FACES * 4);
@@ -309,7 +314,7 @@ fn the_cells_at_the_face_edge_have_the_rock_of_their_texels() {
     for cell in ROCK_CELLS {
         let mut map = Heightmap::new(n, level(200.0));
         map.set_rock(Some(RockMap::new(n, cell)));
-        map.begin_stroke_with(RockRule::New, 1);
+        map.begin_stroke_with(RockRule::New, 1, REACH);
         for face in 0..FACES {
             map.store_face(face, &vec![level(1500.0); n * n]);
         }
@@ -358,7 +363,7 @@ fn a_cell_keeps_at_most_12_pieces() {
     }
     column.add_top(PLAIN, 3);
     let sum: u16 = column.pieces.iter().map(|p| p.1).sum();
-    column.settle();
+    column.settle(0);
     assert!(column.pieces.len() <= MAX_PIECES);
     assert_eq!(column.pieces.iter().map(|p| p.1).sum::<u16>(), sum);
 }
