@@ -18,6 +18,47 @@ Only the active layer in the globe workspace holds all its tiles at full size. O
 
 A world opens in the editor before its raster layers have their tiles. A thread reads the tiles from the file, and each layer fills in on the globe while the thread reads it. The faces in the middle of the last view come first. A card at the bottom of the canvas shows "Loading layers…" with the part that is loaded. Until a layer is loaded, the brush, the elevation range, Polygonize, and the values of the layer wait. Its rivers start when its last tile is in. Undo and redo wait for each layer. A save writes no tile of a layer that loads.
 
+### Rock
+
+A height layer can have rock layers under all its land, from the ground down to 0 m, and Erode cuts soft rock faster than hard rock. The sea has no rock. With the rock layers off, all the ground erodes at one rate.
+
+The ground is divided into square rock cells, and each cell has its own stack of layers. A layer has a type of rock and a thickness in whole meters. The ground of a cell is the mean elevation of its pixels, rounded down, and it is 0 m for a cell below sea level. The thicknesses of a stack add up to the ground of its cell.
+
+A type is a number, and the Raster record holds the hardness of each number, from 0 (soft) to 1 (hard). A number keeps its hardness, and a new hardness gets a new number. Thus a new way to make layers does not change a saved world. Type 0 is plain rock. It is not in the record, and it erodes at the rate of ground with no rock layers. A cell with only plain rock has an empty stack.
+
+New layers come from painting. At the end of a stroke, the rock changes by the group of the brush mode:
+
+- The modes of the Land group and the Sea floor group, except Coastline, bring new layers. If the ground rises, the new layers come in at the bottom. If it falls, rock goes from the top.
+- Raise, Lower, Push, and Warp move the rock up and down. If the ground rises, plain rock comes in at the bottom. If it falls, rock goes from the bottom. Push and Warp do not move the rock to the side.
+- The other modes change only the surface. If the ground falls, rock goes from the top, and the layers below stay at their elevations. If it rises, plain rock comes in on top.
+
+The new layers of a stroke have hard and soft types in turn. They come from a random seed, and each stroke has a new one. A noise changes their depth and their thickness slowly over the globe. A held stroke is one stroke.
+
+The steps are whole meters between two rounded elevations, so many small strokes that lower the ground remove the same rock as one large stroke. Land that goes below 0 m loses its rock. If it comes back, it gets rock by the group of the brush mode.
+
+The setting "Rock layers" has the values Off, Coarse, Medium, and Fine. The sides of their cells are 4, 2, and 1 pixels. It is in the form of a new layer and in the panel of a layer. It shows while the feature `rock-layers` is on, and for each layer that has rock layers. A new layer starts at Off. Each change is one undo step:
+
+- Land that is there when the rock layers go on has plain rock. An import into a layer gives all its land plain rock, in the undo step of the import.
+- For a new detail, each new cell takes the stack of the old cell at its center. If that cell has plain rock, it takes the first stack with layers inside it. The stack then changes at the top to fit the ground, and the layers below keep their elevations.
+- Off removes the rock, after a warning.
+
+The rock is in the same tiles as the heights. In memory, each tile is a compressed blob, and it is the same blob as in the project file. A stroke, Erode, and a change of the detail decompress only the tiles that they use. A tile with only plain rock has no blob. The table gives the memory of a face of 8,192 pixels, for painted land with a mean elevation of 480 m. Land that is three times as high needs about 60 percent more.
+
+| Detail | Land on 30 percent of the world | Land everywhere |
+| --- | --- | --- |
+| Fine | 560 MB | 1.8 GB |
+| Medium | 160 MB | 530 MB |
+| Coarse | 50 MB | 150 MB |
+
+The format has these limits:
+
+- A height layer has at most 255 types of rock, and plain rock.
+- The app writes at most 12 layers for each cell. If a stack gets more, the thinnest layer joins the layer next to it. The format can hold 255.
+- A layer is at most 65,535 m thick.
+- A cell has one stack from the top down. A stack can hold the same layers two times, as at a thrust fault, but it does not hold the shape of a fold that leans over itself.
+
+If the heights and the rock of a layer do not fit in the memory of the device, the brush does not paint the layer, and the file keeps its data. A smaller copy of a layer has no rock.
+
 ### New raster layer
 
 The form has the presets "Height", "Precipitation", "Temperature", "Pressure", and "Custom", and it opens on "Height". A preset fills the name, the unit, the value range, and the face size. Only a height layer changes what the app does. A height layer has the unit `m`: the preset "Height", or another preset with the unit `m`. A new layer that is not a height layer starts at the lowest value of its range. If the form rejects a value, an error is below the field. After you add the layer, the app selects it, and the brush is the tool.
@@ -49,9 +90,9 @@ The preset "Height" has the fields Lowest and Highest. A new height layer starts
 The row "Elevation range" opens a page with Lowest, Highest, and two modes:
 
 - Keep elevations, the default. Each pixel keeps its elevation, or gets the nearest end of the new range. The stops outside the new range go.
-- Stretch terrain. The depths and the heights scale to the new ends, and the coast stays at 0 m. In both modes, a place on a range with sea and land stays on its side of the coast. If one of the two ranges has no sea or no land, the levels keep their place between the ends. The stops move with the terrain, so each place keeps its color.
+- Stretch terrain. The depths and the heights scale to the new ends, and the coast stays at 0 m. In both modes, a place on a range with sea and land stays on its side of the coast. If one of the two ranges has no sea or no land, the levels keep their place between the ends. The stops move with the terrain, so each place keeps its color. The thicknesses of the rock layers scale with the land. With "Keep elevations", the stacks change only at the top to fit the ground.
 
-"Apply range" applies the change in one undo step, with the tiles and the stops. If the tiles are larger than the undo limit, the change has no undo step, and the page warns first. After a change, the rivers start again, and a running erosion or basin job stops.
+"Apply range" applies the change in one undo step, with the tiles and the stops. If the tiles or the rock tiles that change are larger than the undo limit, the change has no undo step, and the page warns first. After a change, the rivers start again, and a running erosion or basin job stops.
 
 ## Stepped preview
 
