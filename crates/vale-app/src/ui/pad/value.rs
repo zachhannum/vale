@@ -480,7 +480,7 @@ fn preview(ui: &mut egui::Ui, help: &ExprHelp, text: &str, range: Option<&ValueR
     };
     let feature = help.sample("name").and_then(Value::label);
     let note = match feature {
-        Some(name) => format!("{name} · {}", source.to_lowercase()),
+        Some(name) => format!("{name} ({})", source.to_lowercase()),
         None => source.to_owned(),
     };
     let at = pos2(left, rect.bottom() - 18.0);

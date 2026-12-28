@@ -25,7 +25,7 @@ fn the_values_of_a_raster_layer_have_the_unit_and_the_range_of_the_layer() {
     let value = state.value_text(1234.4);
     assert_eq!(
         readout_text(Some([24.6, 31.2]), Some(&value)),
-        "24.6°E 31.2°N · 1234 mm"
+        "24.6°E 31.2°N   1234 mm"
     );
     let bands = state.globe.map.bands.clone();
     let brush = &mut state.globe.brush;
@@ -60,7 +60,7 @@ fn the_values_of_a_raster_layer_have_the_unit_and_the_range_of_the_layer() {
     let value = state.value_text(-120.4);
     assert_eq!(
         readout_text(Some([-70.04, -8.0]), Some(&value)),
-        "70.0°W 8.0°S · -120 m"
+        "70.0°W 8.0°S   -120 m"
     );
     let brush = &mut state.globe.brush;
     assert_eq!(brush.value_range, (-6000.0, 6000.0));

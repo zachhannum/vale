@@ -129,8 +129,9 @@ pub fn version_buttons(
     buttons
 }
 
-/// The line below the name of a project, and `true` if the line is a
-/// warning. `pad`: the device is an iPad.
+/// The text below the name of a project, and `true` if its last line is a
+/// warning. With `locations`, the location is on its own first line. `pad`:
+/// the device is an iPad.
 pub fn info_line(entry: &Entry, pad: bool, locations: bool) -> (String, bool) {
     let (text, warning) = match (&entry.error, entry.availability) {
         (Some(_), _) => {
@@ -150,7 +151,7 @@ pub fn info_line(entry: &Entry, pad: bool, locations: bool) -> (String, bool) {
     let text = match (locations, text.is_empty()) {
         (false, _) => text,
         (true, true) => entry.location.label(pad).to_string(),
-        (true, false) => format!("{} · {text}", entry.location.label(pad)),
+        (true, false) => format!("{}\n{text}", entry.location.label(pad)),
     };
     (text, warning)
 }

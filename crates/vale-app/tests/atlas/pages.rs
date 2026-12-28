@@ -8,7 +8,7 @@ fn the_panel_of_the_page_sets_the_page_size() {
     let page = h.state().atlas.place.unwrap().rect;
     tap_with(&mut h, page.center(), Input::Finger);
     assert_eq!(h.state().atlas.selection, AtlasSelection::Page);
-    assert_eq!(readout_text(h.state()), "297 × 210 mm · 1 / 1");
+    assert_eq!(readout_text(h.state()), "297 × 210 mm   1 / 1");
 
     // A preset keeps the orientation.
     tap(&mut h, SIZE);
@@ -32,7 +32,7 @@ fn the_panel_of_the_page_sets_the_page_size() {
     // The units of the page.
     tap(&mut h, "in");
     assert_eq!(open_page(&h).units, PageUnits::In);
-    assert_eq!(readout_text(h.state()), "12.01 × 16.54 in · 1 / 1");
+    assert_eq!(readout_text(h.state()), "12.01 × 16.54 in   1 / 1");
     tap(&mut h, HEIGHT);
     for key in ["1", "1"] {
         tap(&mut h, &format!("{HEIGHT} {key}"));
@@ -285,7 +285,7 @@ fn the_panel_of_the_page_adds_a_page_and_deletes_the_open_page() {
     assert_eq!(h.state().atlas.page, atlas.pages[1].id);
     assert!(atlas.pages[1].frames.is_empty());
     assert_eq!(h.state().atlas.selection, AtlasSelection::Page);
-    assert_eq!(readout_text(h.state()), "297 × 210 mm · 2 / 2");
+    assert_eq!(readout_text(h.state()), "297 × 210 mm   2 / 2");
     scroll_to(&mut h, DELETE_PAGE);
     tap(&mut h, DELETE_PAGE);
     let atlas = &h.state().doc.project.atlas;
@@ -364,8 +364,8 @@ fn the_page_controls_go_to_the_previous_page_and_the_next_page() {
     tap(&mut h, NEXT_PAGE);
     assert_eq!(h.state().atlas.page, third);
     assert!(control(&h, NEXT_PAGE).is_none());
-    assert_eq!(page_title(2, "Vesperan"), "Page 3 · Vesperan");
-    assert_eq!(readout_text(h.state()), "11 × 8.5 in · 3 / 3");
+    assert_eq!(page_title(2, "Vesperan"), "Page 3: Vesperan");
+    assert_eq!(readout_text(h.state()), "11 × 8.5 in   3 / 3");
     tap(&mut h, PREVIOUS_PAGE);
     assert_eq!(h.state().atlas.page, second);
     for size in BOARDS {

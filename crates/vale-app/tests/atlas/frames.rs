@@ -698,7 +698,7 @@ fn a_path_crosses_two_frames_and_closes_on_its_first_point_in_either_frame() {
             "{summary:?}"
         );
         let text = readout_line(h.state());
-        assert!(text.contains(" · Area "), "{text}");
+        assert!(text.contains("   Area "), "{text}");
     }
 }
 

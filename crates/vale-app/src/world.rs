@@ -10,6 +10,9 @@ pub const RADIUS_KM: RangeInclusive<f64> = 100.0..=100_000.0;
 /// The radius presets, each with its name and its radius in kilometers.
 pub const PRESETS: [(&str, f64); 3] = [("Earth", 6371.0), ("Mars", 3389.5), ("Moon", 1737.4)];
 
+/// The space between two separate values in one line of text.
+pub const VALUE_GAP: &str = "   ";
+
 const KM_PER_MILE: f64 = 1.609_344;
 const KM_PER_FOOT: f64 = 0.000_304_8;
 

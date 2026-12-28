@@ -547,7 +547,7 @@ pub fn summary(rules: usize, labeled: usize) -> String {
         n => format!("{n} rules"),
     };
     if labeled > 0 {
-        text.push_str(&format!(" · {labeled} labeled"));
+        text.push_str(&format!(" ({labeled} labeled)"));
     }
     text
 }

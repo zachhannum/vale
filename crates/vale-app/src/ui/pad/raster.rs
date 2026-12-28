@@ -1726,7 +1726,7 @@ pub fn ramp_card(
         None
     };
     let name = &ramp.name;
-    let text = format!("{name} · {colors} colors");
+    let text = format!("{name} ({colors} colors)");
     let row_height = panel_row() + 8.0;
     let choices = u8::from(split)
         + u8::from(scoped)

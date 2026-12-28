@@ -310,7 +310,7 @@ pub fn range_runs(text: &str) -> impl Iterator<Item = Option<(usize, usize)>> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Details {
     /// The paper size and the orientation of a named size, and the size in
-    /// the units of the page, for example "A4 landscape · 297 × 210 mm".
+    /// the units of the page, for example "A4 landscape (297 × 210 mm)".
     pub page_size: String,
     /// The resolution, for example "300 dpi".
     pub resolution: String,
@@ -327,7 +327,7 @@ pub fn image_label(format: ExportFormat) -> &'static str {
     }
 }
 
-/// The size of a page as text, for example "A4 landscape · 297 × 210 mm",
+/// The size of a page as text, for example "A4 landscape (297 × 210 mm)",
 /// or "11 × 9 in" for a size with no name.
 pub fn page_size_text(page: &PageRecord) -> String {
     let (w, h, units) = (page.width_mm, page.height_mm, page.units);
@@ -341,7 +341,7 @@ pub fn page_size_text(page: &PageRecord) -> String {
         "Custom" => size,
         name => {
             let orientation = super::pad::atlas::ORIENTATIONS[usize::from(w > h)];
-            format!("{name} {} · {size}", orientation.to_lowercase())
+            format!("{name} {} ({size})", orientation.to_lowercase())
         }
     }
 }
