@@ -44,6 +44,7 @@ mod rain;
 mod range;
 mod reduce;
 mod ridge;
+mod rock;
 mod route;
 mod scarp;
 mod seamount;
@@ -93,7 +94,8 @@ pub use heightmap::{
     FJORD_HEAD, FJORD_ISLANDS, FJORD_REACH_M, FJORD_WALL, FJORD_WALL_OCTAVES, FJORD_WALL_SCALE,
     FJORD_WIDTH_KM, Heightmap, INLET_LEAST_WIDTH, INLET_REFERENCE_KM2, Inlet, InletKind, Limits,
     MAX_BRUSH_RADIUS, Mode, NOISE_OCTAVES, NOISE_RELIEF_M, RIA_DEPTH_M, RIA_REACH_M, RIA_WIDTH_KM,
-    RangeMode, Stamp, StampPlan, TILE_SIZE, TexelRect, UNDO_MEMORY_LIMIT, talus_levels,
+    RangeMode, Stamp, StampPlan, TILE_SIZE, TexelRect, UNDO_MEMORY_LIMIT, range_levels,
+    talus_levels,
 };
 pub use hotspot::{
     HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_CHAIN_AGE_RANGE, HOTSPOT_ERODE_RATE, HOTSPOT_ERODE_STEPS,
@@ -132,6 +134,7 @@ pub use ridge::{
     HILL_LENGTH_RANGE, HILL_WARP_RANGE, MAX_RIDGE_GUIDES, MAX_RIDGE_RADIUS, Ridge, RidgeLine,
     RidgePlan,
 };
+pub use rock::{ROCK_CELLS, RockMap, RockRule};
 pub use route::{MAX_GRADE, RouteSpec, fit_route, is_water};
 pub use scarp::{
     SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, Scarp,

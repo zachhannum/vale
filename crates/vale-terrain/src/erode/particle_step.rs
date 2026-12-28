@@ -51,9 +51,15 @@ impl Water {
 impl Erosion {
     /// One step with particles, on the cells of a window. The other settings
     /// of the erosion have no effect, except the branching, which gives the
-    /// noise that turns the water, and the limits.
+    /// noise that turns the water, the limits, and the rock.
     pub fn particle_step(&mut self, brushes: &[ErodeBrush], brush: &ParticleBrush) -> ErodeStep {
         let mut step = self.empty_step();
+        let Weights { cells, spans, hits } = self.weights(brushes);
+        if brush.settings.time <= 0.0 || spans.iter().all(Option::is_none) {
+            return step;
+        }
+        // Only the cells with a weight change.
+        self.fill_rock(&cells);
         let Cells::Window {
             window,
             inflow,
@@ -62,10 +68,6 @@ impl Erosion {
         else {
             return step;
         };
-        let Weights { cells, spans, hits } = self.weights(brushes);
-        if brush.settings.time <= 0.0 || spans.iter().all(Option::is_none) {
-            return step;
-        }
         let km2 = brush.world_km * brush.world_km;
         let (side, elevation) = (self.side, self.elevation);
         let per_level = elevation.meters_per_level();
@@ -114,7 +116,13 @@ impl Erosion {
             particles.settle(runs);
             water.settled = true;
         }
+        let rock = self.rock.as_ref().filter(|rock| !rock.map().is_empty());
         for _ in 0..brush.runs {
+            let level = water.particles.level();
+            let factors = rock.map(|rock| {
+                par::cells(side * side, |i| rock.factor(i, f64::from(level[i])) as f32)
+            });
+            water.particles.set_rock(factors.unwrap_or_default());
             water.particles.step();
         }
         let level = water.particles.level();

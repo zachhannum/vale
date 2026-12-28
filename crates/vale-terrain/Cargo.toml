@@ -10,6 +10,7 @@ license.workspace = true
 gpu = ["dep:wgpu", "dep:bytemuck", "dep:vale-gpu-time"]
 
 [dependencies]
+flate2.workspace = true
 tracing = "0.1.44"
 wgpu = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }

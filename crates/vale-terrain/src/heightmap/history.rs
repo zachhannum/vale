@@ -3,13 +3,29 @@
 use super::*;
 
 impl Heightmap {
+    /// Starts a stroke that moves the rock layers with the ground.
     pub fn begin_stroke(&mut self) {
+        self.begin_stroke_with(RockRule::Move, 0);
+    }
+
+    /// Starts a stroke. At its end, the rock changes by the rule. If the
+    /// stroke sets the rock, the rule has no effect. `seed` gives the layers
+    /// of `RockRule::New`, and an equal seed gives equal layers.
+    pub fn begin_stroke_with(&mut self, rule: RockRule, seed: u64) {
+        self.rock_rule = rule;
+        self.rock_seed = seed;
         self.stroke = Some(Saved {
             base: self.base,
             tiles: HashMap::new(),
+            rock: Some(self.rock.clone()),
+            rock_bytes: 0,
         });
         self.stroke_rivers = Some((self.channels.clone(), self.window.clone()));
         self.inlet_near = InletNear::default();
+    }
+
+    pub(crate) fn in_stroke(&self) -> bool {
+        self.stroke.is_some()
     }
 
     /// The face and the texel next to a texel, where `x` and `y` can be one
@@ -158,17 +174,65 @@ impl Heightmap {
         rects
     }
 
-    /// Ends the stroke. Returns `true` if the stroke changed the heightmap.
+    /// Ends the stroke. Returns `true` if the stroke changed the heightmap or
+    /// its rock.
     pub fn end_stroke(&mut self) -> bool {
         self.stroke_rivers = None;
         self.inlet_near = InletNear::default();
-        match self.stroke.take() {
-            Some(saved) if !saved.tiles.is_empty() => {
-                self.push_undo(saved);
-                true
-            }
-            _ => false,
+        let Some(mut saved) = self.stroke.take() else {
+            return false;
+        };
+        self.change_rock(&saved);
+        let rock = self.rock.as_ref();
+        saved.rock = (saved.rock).filter(|old| !same_rock(old.as_ref(), rock));
+        if let Some(old) = &saved.rock {
+            saved.rock_bytes = step_bytes(old.as_ref(), rock);
         }
+        let changed = !saved.tiles.is_empty() || saved.rock.is_some();
+        if changed {
+            self.push_undo(saved);
+        }
+        changed
+    }
+
+    /// Changes the rock by the rule of the stroke where the stroke changed
+    /// the ground.
+    fn change_rock(&mut self, saved: &Saved) {
+        let before = saved.rock.as_ref().and_then(Option::as_ref);
+        let Some(mut rock) = self.rock.clone() else {
+            return;
+        };
+        if !same_rock(before, Some(&rock)) {
+            return;
+        }
+        let header = rock.untouched();
+        let mut keys: Vec<_> = if saved.base == self.base {
+            saved
+                .tiles
+                .keys()
+                .map(|&index| self.tile_key(index))
+                .collect()
+        } else {
+            (0..self.tiles.len())
+                .map(|index| self.tile_key(index))
+                .collect()
+        };
+        keys.sort_unstable();
+        rock.end_stroke(&keys, self.rock_rule, self.rock_seed, |key| {
+            let index = self.key_index(key);
+            let old = saved.tiles.get(&index).unwrap_or(&self.tiles[index]);
+            [
+                cell_ground(&header, key, old.as_deref(), saved.base, self.elevation()),
+                self.rock_ground(&header, key),
+            ]
+        });
+        self.rock = Some(rock);
+    }
+
+    /// The `cell_ground` of a tile with the cells of `rock`.
+    pub(crate) fn rock_ground(&self, rock: &RockMap, key: (usize, usize, usize)) -> Vec<u16> {
+        let levels = self.tiles[self.key_index(key)].as_deref();
+        cell_ground(rock, key, levels, self.base, self.elevation())
     }
 
     /// Ends the stroke and puts back the tiles from before it. The undo and
@@ -262,8 +326,12 @@ impl Heightmap {
         true
     }
 
-    /// Exchanges the base level and the tiles of a step with the heightmap.
+    /// Exchanges the base level, the tiles, and the rock of a step with the
+    /// heightmap.
     fn swap(&mut self, step: &mut Saved) {
+        if let Some(rock) = &mut step.rock {
+            std::mem::swap(&mut self.rock, rock);
+        }
         if step.base != self.base {
             std::mem::swap(&mut self.base, &mut step.base);
             self.mark_all_dirty();

@@ -26,6 +26,8 @@ impl Heightmap {
             dirty_parts: no_parts(),
             reset: true,
             stroke: None,
+            rock_rule: RockRule::default(),
+            rock_seed: 0,
             undo: VecDeque::new(),
             redo: VecDeque::new(),
             undo_limit: UNDO_MEMORY_LIMIT,
@@ -36,6 +38,8 @@ impl Heightmap {
             window: None,
             stroke_rivers: None,
             inlet_near: InletNear::default(),
+            rock: None,
+            saved_rock: None,
             bands: Bands::default(),
         };
         map.mark_all_dirty();
@@ -57,6 +61,8 @@ impl Heightmap {
             dirty_parts: no_parts(),
             reset: false,
             stroke: None,
+            rock_rule: RockRule::default(),
+            rock_seed: 0,
             undo: VecDeque::new(),
             redo: VecDeque::new(),
             undo_limit: self.undo_limit,
@@ -67,6 +73,8 @@ impl Heightmap {
             window: self.window.clone(),
             stroke_rivers: None,
             inlet_near: InletNear::default(),
+            rock: self.rock.clone(),
+            saved_rock: self.rock.clone(),
             bands: self.bands.clone(),
         }
     }
@@ -124,6 +132,72 @@ impl Heightmap {
         self.window.as_ref()
     }
 
+    /// The rock layers under the ground. `None`: they are off.
+    pub fn rock(&self) -> Option<&RockMap> {
+        self.rock.as_ref()
+    }
+
+    /// Sets the rock layers. In a stroke, the undo step of the stroke holds
+    /// the change.
+    pub fn set_rock(&mut self, rock: Option<RockMap>) {
+        if let Some(rock) = &rock {
+            assert_eq!(rock.face_size(), self.n, "the face size of the rock");
+            assert_eq!(self.tile, TILE_SIZE, "the tile size of the rock");
+        }
+        self.rock = rock;
+    }
+
+    /// Sets the rock from a saved copy. The call makes no undo step, and it
+    /// does not mark the rock for a save.
+    pub fn load_rock(&mut self, rock: Option<RockMap>) {
+        self.set_rock(rock);
+        self.saved_rock = self.rock.clone();
+    }
+
+    /// Turns the rock on or off, and sets its types and the size of its
+    /// cells, from a saved copy, as `load_rock` does. `header` gives them,
+    /// and its tiles have no effect. The rock of the heightmap stays. If the
+    /// size of a cell changes, all the rock is plain.
+    pub fn load_rock_header(&mut self, header: Option<&RockMap>) {
+        for rock in [&mut self.rock, &mut self.saved_rock] {
+            let old = rock.take();
+            *rock = header.map(|header| match old {
+                Some(old) => old.with_header(header),
+                None => header.untouched(),
+            });
+        }
+    }
+
+    /// Sets the compressed rock of a tile from a saved copy, as `load_rock`
+    /// does. Returns false, and changes nothing, if the rock is off or if the
+    /// key or the header is wrong.
+    pub fn load_rock_tile(&mut self, key: (usize, usize, usize), blob: Option<Arc<[u8]>>) -> bool {
+        let same = same_rock(self.rock.as_ref(), self.saved_rock.as_ref());
+        let Some(rock) = &mut self.rock else {
+            return false;
+        };
+        if same {
+            // With one owner, the load does not copy the list of tiles.
+            self.saved_rock = None;
+            let loaded = rock.load_tile(key, blob);
+            self.saved_rock = self.rock.clone();
+            return loaded;
+        }
+        let saved = self.saved_rock.as_mut();
+        rock.load_tile(key, blob.clone()) && saved.is_none_or(|rock| rock.load_tile(key, blob))
+    }
+
+    /// The tiles whose rock changed after the last `clear_changes`: the face,
+    /// the column, and the row. If the size of the cells changed or the rock
+    /// is off, they include each tile of the saved copy with rock.
+    pub fn changed_rock(&self) -> Vec<(usize, usize, usize)> {
+        match (&self.rock, &self.saved_rock) {
+            (Some(new), Some(old)) => new.changed_tiles(old),
+            (Some(rock), None) | (None, Some(rock)) => rock.tiles(),
+            (None, None) => Vec::new(),
+        }
+    }
+
     /// The face and the texels of each tile that holds memory.
     pub fn allocated_rects(&self) -> impl Iterator<Item = (usize, TexelRect)> + '_ {
         self.tiles
@@ -149,6 +223,11 @@ impl Heightmap {
         (index / (side * side), index % side, index / side % side)
     }
 
+    /// The index of the tile with a key of `tile_key`.
+    pub(super) fn key_index(&self, (face, column, row): (usize, usize, usize)) -> usize {
+        (face * self.per_side + row) * self.per_side + column
+    }
+
     /// The texels of a tile, row by row. A tile at the far side of a face
     /// can go past the face, and those texels have the base level. `None`: the
     /// tile holds no memory.
@@ -170,7 +249,7 @@ impl Heightmap {
             "the tile key"
         );
         assert_eq!(data.len(), self.tile * self.tile, "the data size");
-        let index = (face * self.per_side + row) * self.per_side + column;
+        let index = self.key_index((face, column, row));
         self.tiles[index] = Some(data.into());
         let (face, rect) = self.tile_rect(index);
         self.mark_dirty(face, rect);
@@ -183,7 +262,7 @@ impl Heightmap {
             face < FACES && column < self.per_side && row < self.per_side,
             "the tile key"
         );
-        let index = (face * self.per_side + row) * self.per_side + column;
+        let index = self.key_index((face, column, row));
         if self.tiles[index].take().is_some() {
             let (face, rect) = self.tile_rect(index);
             self.mark_dirty(face, rect);
@@ -200,9 +279,11 @@ impl Heightmap {
         }
     }
 
-    /// True if the texels changed after the last `clear_changes`.
+    /// True if the texels or the rock changed after the last `clear_changes`.
     pub fn has_changes(&self) -> bool {
-        self.changed_all || !self.changed.is_empty()
+        self.changed_all
+            || !self.changed.is_empty()
+            || !same_rock(self.rock.as_ref(), self.saved_rock.as_ref())
     }
 
     /// True if the base level changed after the last `clear_changes`. A saved
@@ -221,6 +302,7 @@ impl Heightmap {
     pub fn clear_changes(&mut self) {
         self.changed.clear();
         self.changed_all = false;
+        self.saved_rock = self.rock.clone();
     }
 
     /// The number of tiles that hold memory.
@@ -324,12 +406,20 @@ impl Heightmap {
         std::mem::take(&mut self.reset)
     }
 
-    /// Sets all texels to `level` and frees all tiles.
+    /// Sets all texels to `level`, frees all tiles, and makes all the rock
+    /// plain.
     pub fn fill(&mut self, level: u16) {
         let mut saved = Saved {
             base: self.base,
             tiles: HashMap::new(),
+            rock: None,
+            rock_bytes: 0,
         };
+        if let Some(rock) = self.rock.take_if(|rock| !rock.is_empty()) {
+            saved.rock_bytes = rock.memory_bytes();
+            self.rock = Some(rock.untouched());
+            saved.rock = Some(Some(rock));
+        }
         for (index, tile) in self.tiles.iter_mut().enumerate() {
             if tile.is_some() {
                 saved.tiles.insert(index, tile.take());
@@ -337,7 +427,7 @@ impl Heightmap {
             }
         }
         self.stroke = None;
-        if saved.base != level || !saved.tiles.is_empty() {
+        if saved.base != level || !saved.tiles.is_empty() || saved.rock.is_some() {
             self.changed_all |= saved.base != level;
             self.base = level;
             self.push_undo(saved);
@@ -349,7 +439,9 @@ impl Heightmap {
     /// Sets the elevation range, and the color stops follow it. Each tile
     /// with memory and the base level take their new levels from the mode,
     /// and the changed tiles are marked as changed and dirty. A tile with no
-    /// memory stays so.
+    /// memory stays so. The rock gets the thickness of the new land: with
+    /// `RangeMode::Keep` its top changes, and with `RangeMode::Stretch` all
+    /// its layers scale.
     ///
     /// Call it on the full heightmap and not during a stroke. The undo and
     /// redo steps go, because their levels are in the old range. A snapshot
@@ -375,24 +467,21 @@ impl Heightmap {
         if old == elevation {
             return Some(false);
         }
-        // If the new range has sea and land, each texel stays on its side of
-        // the coast.
-        let (old_sea, new_sea) = (old.sea_level(), elevation.sea_level());
-        let sides = elevation.has_sea() && elevation.has_land();
-        let table: Vec<u16> = (0..=u16::MAX)
-            .map(|level| {
-                let m = old.meters(level);
-                let new = elevation.level(match mode {
-                    RangeMode::Keep => m,
-                    RangeMode::Stretch => stretch(old, elevation, m),
-                });
-                match (sides, u32::from(level) < old_sea) {
-                    (false, _) => new,
-                    (true, true) => new.min((new_sea - 1) as u16),
-                    (true, false) => new.max(new_sea as u16),
-                }
-            })
-            .collect();
+        let table = range_levels(old, elevation, mode);
+        if let Some(mut rock) = self.rock.take() {
+            let header = rock.untouched();
+            rock.set_range(mode, |key| {
+                let levels = self.tiles[self.key_index(key)].as_deref();
+                let new = |&l: &u16| table[usize::from(l)];
+                let changed: Option<Vec<u16>> = levels.map(|l| l.iter().map(new).collect());
+                let base = new(&self.base);
+                [
+                    cell_ground(&header, key, levels, self.base, old),
+                    cell_ground(&header, key, changed.as_deref(), base, elevation),
+                ]
+            });
+            self.rock = Some(rock);
+        }
         let mut changed = false;
         let base = table[usize::from(self.base)];
         if base != self.base {
