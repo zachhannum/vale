@@ -10,6 +10,8 @@ use std::time::Instant;
 
 use eframe::egui_wgpu::wgpu;
 
+mod exit;
+
 /// The count of the compiles that run.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
@@ -139,6 +141,22 @@ pub fn pipelines_on_this_thread() -> u64 {
     CREATED.with(Cell::get)
 }
 
+/// Runs `work`, which compiles pipelines on a thread that is not the main
+/// thread. The exit of the process waits for the pipeline that compiles then,
+/// and `work` does not start one more.
+pub fn on_worker<T>(work: impl FnOnce() -> T) -> T {
+    exit::wait_at_exit();
+    exit::GATE.run(work)
+}
+
+/// Compiles one pipeline.
+fn one<T>(label: Option<&str>, compile: impl FnOnce() -> T) -> T {
+    exit::GATE.step();
+    let pipeline = timed(label.unwrap_or("pipeline"), compile);
+    exit::GATE.step();
+    pipeline
+}
+
 /// Creates a render pipeline with the pipeline cache of the device. It
 /// writes the time to the log, and counts the pipeline for the calling
 /// thread.
@@ -150,8 +168,21 @@ pub fn render_pipeline(
     let cache = cache_of(device);
     let mut descriptor = descriptor.clone();
     descriptor.cache = descriptor.cache.or(cache.as_ref());
-    timed(descriptor.label.unwrap_or("pipeline"), || {
+    one(descriptor.label, || {
         device.create_render_pipeline(&descriptor)
+    })
+}
+
+/// `render_pipeline` for a compute pipeline.
+pub fn compute_pipeline(
+    device: &wgpu::Device,
+    descriptor: &wgpu::ComputePipelineDescriptor<'_>,
+) -> wgpu::ComputePipeline {
+    let cache = cache_of(device);
+    let mut descriptor = descriptor.clone();
+    descriptor.cache = descriptor.cache.or(cache.as_ref());
+    one(descriptor.label, || {
+        device.create_compute_pipeline(&descriptor)
     })
 }
 
@@ -249,7 +280,7 @@ impl<T: Send + Sync + 'static> Compiled<T> {
         };
         std::thread::Builder::new()
             .name("vale-compile".to_string())
-            .spawn(run)
+            .spawn(|| on_worker(run))
             .expect("the system can start a thread");
     }
 

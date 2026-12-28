@@ -69,6 +69,16 @@ pub const BAND_SLOTS: usize = MAX_BANDS + 1;
 /// than there are bands.
 pub const LINE_SLOTS: usize = BAND_SLOTS + 1;
 
+/// The number of vectors that hold the values of the stops in `globe.wgsl`,
+/// 4 in each.
+pub const STOP_VECTORS: usize = LINE_SLOTS.div_ceil(4);
+
+/// The values of the stops with an edge for the shader.
+pub fn stop_uniforms(stops: &[f64]) -> [[f32; 4]; STOP_VECTORS] {
+    let at = |i: usize| stops.get(i).map_or(0.0, |&s| s as f32);
+    std::array::from_fn(|v| std::array::from_fn(|k| at(4 * v + k)))
+}
+
 /// The bands for the shader, and their count. If the range starts at 0 m,
 /// level 0 is a band of flat sea in front of the bands of the layer.
 pub fn band_uniforms(bands: &Bands) -> ([BandUniform; BAND_SLOTS], usize) {

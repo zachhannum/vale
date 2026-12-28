@@ -80,6 +80,12 @@ jobs:
     with:
       level: ${{ needs.changes.outputs.vale }}
 
+  metal:
+    name: Metal
+    needs: changes
+    if: needs.changes.outputs.vale == 'full'
+    uses: ./.github/workflows/metal-gpu.yml
+
   build:
     name: Build
     if: github.event_name != 'push'

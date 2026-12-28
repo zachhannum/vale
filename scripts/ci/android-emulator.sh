@@ -1,8 +1,8 @@
 #!/bin/sh
 # Installs the APK on the running emulator, starts the app, makes a new
 # world, and keeps the logcat and a screenshot of each step in the output
-# folder. The script fails if the app stops, or if the screen does not show
-# the globe.
+# folder. The script fails if the app stops, if the emulator stops, or if the
+# screen does not show the globe.
 #
 # The taps are for the emulator of a Pixel Tablet in landscape, 2560 x 1600
 # pixels at a scale of 2.
@@ -15,8 +15,29 @@ package=dev.vale.app
 here="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$out"
 
+# Each command has a time limit, because `adb` can wait without end for an
+# emulator that stopped.
+limit=60
+adb() {
+    timeout -k 5 "$limit" adb "$@"
+}
+
+# Fails if the emulator does not answer. A driver crash of the emulator takes
+# the whole emulator with it, and leaves no crash in the logcat.
+# Usage: answers <step>
+answers() {
+    for try in 1 2 3; do
+        [ "$(limit=20 && adb shell echo here | tr -d '\r')" = here ] && return 0
+        sleep 5
+    done
+    echo "::error::The emulator stopped or does not answer at the step: $1. A shader can crash its Vulkan driver, SwiftShader."
+    tail -n 20 "$out/emulator.log" 2> /dev/null
+    exit 1
+}
+
 # Keeps the logs, and fails if the app is not running.
 check() {
+    answers "$1"
     adb logcat -d -v threadtime > "$out/logcat.txt"
     adb logcat -d -b crash > "$out/crash.txt"
     if [ -z "$(adb shell pidof "$package" | tr -d '\r')" ]; then
@@ -32,12 +53,13 @@ shot() {
 }
 
 adb wait-for-device
+answers "device"
 adb shell getprop ro.product.cpu.abilist > "$out/device.txt"
 adb shell getprop ro.build.version.release >> "$out/device.txt"
 adb shell wm size >> "$out/device.txt"
 adb shell wm density >> "$out/device.txt"
 
-adb install -r "$apk" || exit 1
+(limit=300 && adb install -r "$apk") || exit 1
 adb logcat -c
 adb shell am start -W -n "$package/.MainActivity"
 
