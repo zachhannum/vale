@@ -124,7 +124,11 @@ fn header(ui: &mut egui::Ui, controls: &mut Controls) -> bool {
 /// The button of the log: the share sheet where the host shares files,
 /// and the file manager on the desktop.
 fn log_button(state: &AppState) -> &'static str {
-    if state.share_exports { SHARE_LOG } else { SHOW_LOG }
+    if state.share_exports {
+        SHARE_LOG
+    } else {
+        SHOW_LOG
+    }
 }
 
 /// The card in the middle of the window, with its top at `top`. The desktop
