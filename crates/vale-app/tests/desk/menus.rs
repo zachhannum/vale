@@ -290,9 +290,14 @@ fn the_view_control_opens_the_view_popover() {
     assert!(h.state().pad.view_list.is_some());
     assert!(h.state().desk.view.list.is_some());
 
-    // A click on the canvas closes the popover.
-    h.state_mut().pad.view_list = None;
-    h.run_steps(1);
+    // The row closes its list again.
+    click(&mut h, PROJECTION);
+    assert!(h.state().pad.view_list.is_none() && h.state().pad.view_menu);
+    click(&mut h, PROJECTION);
+    assert!(h.state().pad.view_list.is_some());
+
+    // A click on the canvas closes the list, and the next one closes the
+    // popover.
     let free = h.state().desk.rects.unwrap().free;
     let button = |pressed| egui::Event::PointerButton {
         pos: free.center(),
@@ -300,12 +305,15 @@ fn the_view_control_opens_the_view_popover() {
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
-    h.event(egui::Event::PointerMoved(free.center()));
-    h.event(button(true));
-    h.step();
-    h.event(button(false));
-    h.run_steps(2);
-    assert!(!h.state().pad.view_menu);
+    for open in [true, false] {
+        h.event(egui::Event::PointerMoved(free.center()));
+        h.event(button(true));
+        h.step();
+        h.event(button(false));
+        h.run_steps(2);
+        assert!(h.state().pad.view_list.is_none());
+        assert_eq!(h.state().pad.view_menu, open);
+    }
 }
 
 #[test]

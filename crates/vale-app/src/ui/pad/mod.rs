@@ -611,6 +611,8 @@ pub struct PadState {
     pub view_list: Option<ViewList>,
     /// The place of that card in the last frame.
     pub view_list_rect: Option<Rect>,
+    /// The row that opened that card, if the last frame drew it.
+    pub view_list_row: Option<Rect>,
     /// The card of the View button and the scale bar of the readout in the
     /// last frame.
     pub view_rect: Option<Rect>,
@@ -775,6 +777,8 @@ pub const PROJECTION: &str = "Projection";
 pub const GRATICULE: &str = "Graticule";
 /// The switch of the colors of the rock at the surface.
 pub const ROCK_OVERLAY: &str = "Rock overlay";
+/// The row that goes back from a card to the View popover.
+pub const BACK_TO_VIEW: &str = "Back to View";
 /// The row that opens the settings of the rock overlay.
 pub const OVERLAY_SETTINGS: &str = "Overlay settings";
 /// The slider of the opacity of the rock overlay.

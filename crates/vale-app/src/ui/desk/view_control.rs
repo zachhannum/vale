@@ -139,7 +139,8 @@ fn glass(ui: &egui::Ui, rect: Rect) {
 }
 
 /// The View popover above the view control, at its right edge, and the
-/// card that one of its rows opens, at the left of the popover. A press outside them and outside the View cell closes them.
+/// card that one of its rows opens, at the left of the popover. A press outside closes the card, and with no card the
+/// popover.
 pub fn popover(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
     let view = &mut state.desk.view;
     view.popover = None;
@@ -183,15 +184,13 @@ pub fn popover(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
             .pad
             .view_list
             .is_some_and(|open| list(open).contains(pos));
-        if !in_list && !rect.contains(pos) && !button.contains(pos) {
-            state.pad.view_menu = false;
-            state.pad.view_list = None;
+        let in_view = rect.contains(pos) || button.contains(pos);
+        readout::press_view(state, pos, in_list, in_view);
+        if !state.pad.view_menu {
             return;
         }
-        if !in_list {
-            state.pad.view_list = None;
-        }
     }
+    state.pad.view_list_row = None;
     let mut controls = Controls::new();
     let origin = button.center().clamp(rect.min, rect.max);
     menu::card(ctx, "desk-view-popover", rect, origin, |ui| {
@@ -209,7 +208,7 @@ pub fn popover(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
             .clamp(list.min, list.max);
         match open {
             ViewList::Projections => {
-                readout::projections(ctx, state, &mut controls, list, origin);
+                readout::projections(ctx, state, &mut controls, list, origin, false);
             }
             ViewList::Overlay => menu::card(ctx, "desk-overlay", list, origin, |ui| {
                 readout::overlay_rows(&mut pad_rows(ui), state, &mut controls);
