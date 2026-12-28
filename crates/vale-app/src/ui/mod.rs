@@ -156,6 +156,8 @@ pub enum Action {
     /// Opens the share sheet of the system with the log and the newest
     /// trace. The sheet points at the rect on the iPad.
     ShareLog(egui::Rect),
+    /// Opens the projects folder in the file browser of the system.
+    ShowFiles,
     /// Shows the log file in the file manager of the system.
     ShowLog,
     /// Asks for the font of these labels: the font picker of the system on
@@ -711,6 +713,10 @@ fn open_project(
     let started = Instant::now();
     let session = match work_dir {
         Some(dir) => Session::open_copy(path, dir, files, &mut doc)?,
+        // Another app can remove the file. An open must not make it again.
+        None if !path.exists() => {
+            return Err(StoreError::Io(std::io::ErrorKind::NotFound.into()));
+        }
         None => Session::open(path, &mut doc)?,
     };
     times.file = started.elapsed();
@@ -837,6 +843,8 @@ pub struct AppState {
     pub share_button: bool,
     /// True: the user started the last export with "Share…".
     pub to_share_sheet: bool,
+    /// True: the host can show the projects folder in its file browser.
+    pub show_files: bool,
     /// The files of a complete export that the host gives to the Files app,
     /// to the save dialog of Android, or to the share sheet.
     pub share: Vec<PathBuf>,
@@ -1109,6 +1117,7 @@ impl AppState {
             share_exports: false,
             share_button: false,
             to_share_sheet: false,
+            show_files: false,
             share: Vec::new(),
             world_form: None,
             settings: Default::default(),
@@ -3772,6 +3781,15 @@ impl AppState {
         Some((stem, self.files.availability(path) == Availability::Stale))
     }
 
+    /// Sets what the UI shows on Android: the system has a share sheet for the
+    /// exports and the log, and a browser for the projects folder.
+    pub fn set_android_host(&mut self) {
+        self.file_buttons = false;
+        self.share_exports = true;
+        self.share_button = true;
+        self.show_files = true;
+    }
+
     /// Reads the projects folders again.
     pub fn reload_projects(&mut self) {
         self.browser.reload(&self.projects, self.files.as_ref());
@@ -3851,6 +3869,9 @@ impl AppState {
         }
         if let Some(note) = self.system.take_file_note() {
             self.file_note = note.map(|note| (note, Instant::now()));
+        }
+        if self.system.take_projects_changed() && self.screen == Screen::Browser {
+            self.reload_projects();
         }
         for path in self.system.take_opened() {
             self.open_external(&path);
@@ -6011,6 +6032,7 @@ impl AppState {
             | Action::AddSymbolDialog
             | Action::PickFont(_)
             | Action::ShareLog(_)
+            | Action::ShowFiles
             | Action::ExportRasterDialog(_)
             | Action::OpenProjectDialog => {}
         }

@@ -29,7 +29,7 @@ pub use fill::{FillKind, FillPattern};
 pub use gpkg::{
     FORMAT_VERSION, ProjectFile, Restored, RockChanges, SaveStats, StoreError, Summary, Thumbnail,
     TileChanges, TileKey, TileReader, TileTimes, backup_path, decode_blobs, read_project, settle,
-    summary,
+    snapshot, summary,
 };
 pub use image_tile::{IMAGE_TILE_SIZE, decode_tile, encode_tile, image_levels, level_size};
 pub use rock::{RasterRock, RockType};

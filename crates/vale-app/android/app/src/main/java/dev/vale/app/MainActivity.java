@@ -13,8 +13,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.Process;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.view.View;
+import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -27,6 +30,7 @@ import com.google.androidgamesdk.GameActivity;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.util.ArrayList;
 
 /**
  * Sends the window insets, the height of the soft keyboard, the back gesture,
@@ -87,6 +91,23 @@ public class MainActivity extends GameActivity {
     protected void onPause() {
         handler.removeCallbacks(memoryCheck);
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // The user can go to the Files app now.
+        FilesProvider.notifyChange(this);
+    }
+
+    // The library does not end its event loop, and `super.onDestroy` waits for
+    // that end. The app saved when it went to the background. Without this
+    // call, the process stays with a blocked main thread while the Files app
+    // uses the provider, and Vale cannot start again.
+    @Override
+    protected void onDestroy() {
+        Process.killProcess(Process.myPid());
+        super.onDestroy();
     }
 
     // Android 14 and later send no trim level to an app that shows, so the
@@ -156,6 +177,16 @@ public class MainActivity extends GameActivity {
         runOnUiThread(() -> Exports.share(this, paths, type));
     }
 
+    /** Opens the share sheet with files of the projects folder. The library calls it. */
+    void shareFiles(String[] names) {
+        ArrayList<Uri> uris = new ArrayList<>();
+        for (String name : names) {
+            uris.add(FilesProvider.uri(name));
+        }
+        String type = names.length == 1 ? FilesProvider.type(names[0]) : "*/*";
+        runOnUiThread(() -> Exports.share(this, uris, type));
+    }
+
     /** The library calls the three methods of the clipboard. */
     void setClipboardText(String text) {
         clipboard().setPrimaryClip(ClipData.newPlainText("Vale", text));
@@ -178,6 +209,22 @@ public class MainActivity extends GameActivity {
 
     private ClipboardManager clipboard() {
         return getSystemService(ClipboardManager.class);
+    }
+
+    /**
+     * Opens the projects folder in the file browser of Android. The file apps of
+     * some makers do not show the location "Vale". The library calls it.
+     */
+    void showFiles() {
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(FilesProvider.rootUri(), DocumentsContract.Root.MIME_TYPE_ITEM);
+        runOnUiThread(() -> {
+            try {
+                startActivity(intent);
+            } catch (ActivityNotFoundException e) {
+                Toast.makeText(this, "Could not open files.", Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     @Override

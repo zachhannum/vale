@@ -274,6 +274,13 @@ impl eframe::App for ValeApp {
                         sheet.share(&files, from);
                     }
                 }
+                #[cfg(target_os = "android")]
+                Action::ShareLog(_) => {
+                    crate::log_file::write("share log");
+                    crate::android::share_files(&crate::log_file::files_to_share());
+                }
+                #[cfg(target_os = "android")]
+                Action::ShowFiles => crate::android::show_files(),
                 #[cfg(not(target_os = "ios"))]
                 Action::PickFont(id) => {
                     state.font_dialog = Some(crate::ui::font_dialog::FontDialog::new(id));

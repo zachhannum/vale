@@ -12,6 +12,7 @@ pub mod clipboard;
 pub mod color_key;
 pub mod distortion;
 pub mod document;
+pub mod documents;
 pub mod edge_labels;
 pub mod export_stats;
 pub mod extent;
