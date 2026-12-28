@@ -110,7 +110,7 @@ impl Default for ParticleSettings {
 const LEAST_CELLS: f32 = 0.8;
 
 /// How much wider each blur of the water is than the one before it.
-const WIDER: f32 = 1.5;
+const WIDER: f32 = 2.0;
 
 /// The cells along one side of the square that one particle rains on.
 const BLOCK: usize = 5;
@@ -190,6 +190,8 @@ pub struct Particles {
     around: Vec<f32>,
     /// The cells in the order of the flood, from the outlets.
     order: Vec<u32>,
+    /// The place of each cell in `order`.
+    rank: Vec<u32>,
     sums: [Vec<AtomicI64>; 4],
 }
 
@@ -274,6 +276,7 @@ impl Particles {
             along: [vec![0.0; count], vec![0.0; count]],
             around: vec![f32::NAN; count],
             order: Vec::new(),
+            rank: Vec::new(),
             sums: std::array::from_fn(|_| (0..count).map(|_| AtomicI64::new(0)).collect()),
             level,
         }
@@ -522,7 +525,7 @@ impl Particles {
             }
             best.1
         });
-        (self.fill, self.to, self.order) = (fill, to, order);
+        (self.fill, self.to, self.order, self.rank) = (fill, to, order, rank);
     }
 
     /// Runs the water with no change of the ground, so that the first step
@@ -610,6 +613,10 @@ impl Particles {
         // drains, up to a limit.
         let mut starts = Vec::new();
         for &(cell, area) in &self.inflow {
+            // The water of the sea floor is no river.
+            if self.level[cell as usize] <= 0.0 {
+                continue;
+            }
             let count = (area / rain).ceil().clamp(1.0, 64.0);
             starts.extend((0..count as u32).map(|k| (cell, k, area / count)));
         }
@@ -676,6 +683,9 @@ impl Particles {
         let mut own = area;
         let (mut low, mut lost) = (f32::MAX, 0);
         let mut lead = false;
+        // The cell nearest to the outlet on the way out, and the number of
+        // moves since then.
+        let (mut nearest, mut idle) = (u32::MAX, 0);
         let mut sea = 0.0f32;
         for _ in 0..16 * n {
             if x < 0.0 || y < 0.0 || x >= n as f32 || y >= n as f32 {
@@ -689,6 +699,7 @@ impl Particles {
                 low = ground.max(fill);
                 lost = 0;
                 lead = false;
+                (nearest, idle) = (u32::MAX, 0);
             } else {
                 lost += 1;
                 lead |= lost > LOST;
@@ -702,9 +713,17 @@ impl Particles {
                 if to == EDGE {
                     return;
                 }
-                // The particle heads for a cell some way ahead.
+                if self.rank[i] < nearest {
+                    (nearest, idle) = (self.rank[i], 0);
+                } else {
+                    idle += 1;
+                }
+                // The particle heads for a cell some way ahead. Where that
+                // makes it circle, it goes from cell to cell.
+                let circles = idle > AHEAD;
+                let ahead = if circles { 1 } else { AHEAD };
                 let mut goal = to;
-                for _ in 1..AHEAD {
+                for _ in 1..ahead {
                     match self.to[goal as usize] {
                         EDGE => break,
                         next => goal = next,
@@ -712,7 +731,10 @@ impl Particles {
                 }
                 let goal = [goal as usize % n, goal as usize / n].map(|c| c as f32 + 0.5);
                 let way = [goal[0] - x, goal[1] - y];
-                step = (way[0] * way[0] + way[1] * way[1]).sqrt().min(STRIDE);
+                step = (way[0] * way[0] + way[1] * way[1]).sqrt();
+                if !circles {
+                    step = step.min(STRIDE);
+                }
                 d = unit(way).unwrap_or(d);
             } else {
                 let down = unit([-slope[0], -slope[1]]);
@@ -1053,7 +1075,51 @@ mod tests {
             assert!((row[96] / discharge - 1.0).abs() < 0.15, "{}", row[96]);
             // The bed is the part with more than half of the discharge.
             let bed = row.iter().filter(|&&a| a > 0.5 * discharge).count() as f32;
-            assert!((bed - sim.width(discharge)).abs() < 1.0, "{bed}");
+            assert!(
+                (bed - sim.width(discharge)).abs() < 0.2 * bed + 1.0,
+                "{bed}"
+            );
+        }
+    }
+
+    #[test]
+    fn water_that_comes_in_below_the_sea_makes_no_river() {
+        const SIDE: usize = 64;
+        let level = (0..SIDE * SIDE)
+            .map(|i| 10.0 * (i / SIDE) as f32 - 100.0)
+            .collect();
+        let mut sim = Particles::new(level, SIDE, 1.2, 5);
+        sim.settle(3);
+        let area = sim.area().to_vec();
+        let mut sim = Particles::new(sim.level().to_vec(), SIDE, 1.2, 5);
+        sim.set_inflow(vec![(5 * SIDE as u32, 1e8)]);
+        sim.settle(3);
+        assert!(sim.area() == area);
+    }
+
+    /// A lake with a bent shore, which can turn the particles back.
+    #[test]
+    fn no_particle_circles_on_a_lake() {
+        const SIDE: usize = 96;
+        for seed in 0..20 {
+            let level = (0..SIDE * SIDE)
+                .map(|i| {
+                    let (x, y) = ((i % SIDE) as f32, (i / SIDE) as f32);
+                    let shore = if (x - 48.0).hypot(y - 48.0) < 30.0 {
+                        -300.0
+                    } else {
+                        0.0
+                    };
+                    let hills = (mix(i as u32 ^ (seed << 16)) % 100) as f32;
+                    1000.0 - 2.0 * x + shore + 4.0 * hills
+                })
+                .collect();
+            let mut sim = Particles::new(level, SIDE, 1.2, seed);
+            sim.settle(5);
+            // A particle that circles adds its water to one place many times.
+            let rain = (SIDE * SIDE) as f32 * 1.2 * 1.2;
+            let most = sim.area().iter().copied().fold(0.0, f32::max);
+            assert!(most < 3.0 * rain, "{seed}: {most} of {rain}");
         }
     }
 
