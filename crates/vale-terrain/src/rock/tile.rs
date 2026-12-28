@@ -86,6 +86,11 @@ impl RockTile {
         })
     }
 
+    /// The number of cells.
+    pub fn cells(&self) -> usize {
+        self.ends.len()
+    }
+
     /// The pieces of a cell, from the top down.
     pub fn pieces(&self, at: usize) -> impl ExactSizeIterator<Item = (u8, u16)> + '_ {
         let start = if at == 0 { 0 } else { self.ends[at - 1] };

@@ -15,12 +15,14 @@ use crate::par;
 mod column;
 mod detail;
 mod erode;
+mod reader;
 mod source;
 mod stroke;
 mod tile;
 
 use column::Column;
 pub(crate) use erode::ErodeRock;
+pub use reader::RockReader;
 use source::NEW_HARDNESS;
 pub use stroke::RockRule;
 pub(crate) use stroke::cell_ground;
