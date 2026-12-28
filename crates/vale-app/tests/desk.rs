@@ -12,6 +12,7 @@ mod desk {
     mod menus;
     mod panels;
     mod rail;
+    mod section;
     mod settings;
     mod start;
     mod tools;

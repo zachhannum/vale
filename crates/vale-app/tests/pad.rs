@@ -79,6 +79,7 @@ mod pad {
     mod rock;
     mod rules;
     mod screens;
+    mod section;
     mod select;
     mod settings;
     mod snap;

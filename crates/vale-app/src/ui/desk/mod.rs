@@ -170,6 +170,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     let mut controls = vale_shell::pad::widgets::Controls::new();
     if state.workspace == Workspace::Globe {
         compile_card::globe(&ctx, state, rects.free);
+        let room = rects.free.shrink(geometry::MARGIN);
+        crate::ui::section::card(&ctx, state, &mut controls, room);
     }
     rail::overlays(&ctx, state, &mut controls);
     part(&ctx, "desk_view", rects.view_control, |ui| {

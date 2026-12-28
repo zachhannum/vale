@@ -78,6 +78,7 @@ pub mod raster_form;
 pub use raster_export_form::RasterExportSpec;
 pub mod about;
 pub mod region;
+pub mod section;
 pub mod select;
 pub mod settings_page;
 pub mod style_editor;
@@ -900,6 +901,8 @@ pub struct AppState {
     pub table: Option<table::TableState>,
     /// The path of the Measure tool, in both workspaces.
     pub measure: Measure,
+    /// The place of the card of the cross section in the last frame.
+    pub section_card: Option<egui::Rect>,
     /// The workspace and the open page of the last frame, which clear the
     /// path when they change.
     measure_of: (Workspace, vale_store::PageId),
@@ -1136,6 +1139,7 @@ impl AppState {
             inspector_shown: false,
             table: None,
             measure: Measure::default(),
+            section_card: None,
             measure_of: (Workspace::default(), vale_store::PageId(0)),
             raster_form: None,
             raster_probe: None,
@@ -3642,6 +3646,7 @@ impl AppState {
     /// Takes away the state of the UI that belongs to the last world.
     fn start_world(&mut self) {
         self.measure.reset();
+        self.globe.section.clear();
         self.doc.frame.view = None;
         self.saved_edits = self.edits();
         self.history += 1;
@@ -6217,6 +6222,7 @@ fn draw_layout(ui: &mut egui::Ui, state: &mut AppState) {
         ui.ctx().request_repaint();
     }
     state.sync_measure();
+    section::sync(state);
     state.check_new_feature();
     state.poll_frame_break_pick();
     state.atlas.every_tab = state.layout == Layout::Pad;

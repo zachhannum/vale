@@ -579,6 +579,16 @@ impl VertexPress {
             .is_some_and(|p| p.pointer == Pointer::Mouse)
     }
 
+    /// True while a pen makes a press.
+    pub fn pen(&self) -> bool {
+        (self.press.as_ref()).is_some_and(|p| p.pointer == Pointer::Pen)
+    }
+
+    /// True while a press is down.
+    pub fn held(&self) -> bool {
+        self.press.is_some()
+    }
+
     /// The finger that drags a handle. The view does not get it.
     pub fn claimed_finger(&self) -> Option<u64> {
         self.press
