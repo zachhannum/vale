@@ -96,7 +96,7 @@ fn the_tool_panel_has_the_rivers_of_the_erode_brush_with_particles() {
         h.state_mut().globe.brush.erode_particles = on;
         h.run_steps(3);
         assert!(control(&h, "Brush particles").is_some());
-        assert_eq!(control(&h, "Brush river width value").is_some(), on);
+        assert_eq!(control(&h, "Brush river size value").is_some(), on);
         assert_eq!(control(&h, "Brush bends value").is_some(), on);
         assert_eq!(control(&h, "Brush deposition").is_some(), !on);
     }

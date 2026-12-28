@@ -27,9 +27,9 @@ use crate::globe::brush::{
     FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
     HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN,
     OPACITY as BRUSH_OPACITY, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
-    RIDGE_SPREAD_MM, RIVER_BENDS, RIVER_WIDTH_KM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT,
-    SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND,
-    TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, range_spacing_limits, shape_text,
+    RIDGE_SPREAD_MM, RIVER_BENDS, RIVER_SIZE, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
+    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
+    TRENCH_GAP_KM, WARP_KM, range_spacing_limits, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::preview::RockLook;
@@ -2281,10 +2281,12 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         ui.checkbox(&mut globe.brush.erode_particles, "Particles");
     }
     if particles {
-        number::stepper("River width", &mut globe.brush.river_width_km)
-            .range(RIVER_WIDTH_KM)
-            .step(1.0)
-            .suffix(" km")
+        number::stepper("River size", &mut globe.brush.river_size)
+            .range(RIVER_SIZE)
+            .factor(100.0)
+            .step(20.0)
+            .suffix(" %")
+            .decimals(0)
             .show(ui);
         number::slider("Bends", &mut globe.brush.river_bends, RIVER_BENDS)
             .percent()

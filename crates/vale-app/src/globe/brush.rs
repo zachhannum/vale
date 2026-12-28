@@ -199,10 +199,12 @@ pub const BASIN_DEPOSITION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The limits of the deposition of the erode mode.
 pub const DEPOSITION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The limits of the rivers of the erode mode with particles.
-pub const RIVER_WIDTH_KM: std::ops::RangeInclusive<f64> = 1.0..=16.0;
+pub const RIVER_SIZE: std::ops::RangeInclusive<f64> = 0.4..=6.4;
 pub const RIVER_BENDS: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The distance in which a large river turns, for bends of 1, in kilometers.
 const RIVER_TURN_KM: f64 = 120.0;
+/// The width of the bed of a large river for a river size of 1, in kilometers.
+const RIVER_WIDTH_KM: f64 = 2.5;
 pub const SIZE_POINTS: std::ops::RangeInclusive<f32> = 4.0..=160.0;
 /// The most passes that the stamps of one frame cost. A smooth stamp costs
 /// one pass. A stamp of another mode costs one part in `GROUP_STAMPS` of a
@@ -271,8 +273,8 @@ pub struct BrushSettings {
     pub deposition: f64,
     /// The erode mode erodes with particles of water.
     pub erode_particles: bool,
-    /// The width of the rivers of the particles, in kilometers.
-    pub river_width_km: f64,
+    /// The factor on the width of the rivers of the particles.
+    pub river_size: f64,
     /// How far the rivers of the particles swing, from 0 to 1. At 0, the water
     /// has no momentum.
     pub river_bends: f64,
@@ -510,7 +512,7 @@ impl Default for BrushSettings {
             branching: 0.5,
             deposition: 0.0,
             erode_particles: false,
-            river_width_km: 2.5,
+            river_size: 1.0,
             river_bends: 0.5,
             warp_km: 50.0,
             scale_km: 200.0,
@@ -1077,7 +1079,7 @@ impl BrushSettings {
             } else {
                 Momentum::None
             },
-            width_km: self.river_width_km as f32,
+            width_km: (RIVER_WIDTH_KM * self.river_size) as f32,
             turn_km: (RIVER_TURN_KM * bends) as f32,
             time: time as f32,
             ..ParticleSettings::default()

@@ -22,7 +22,7 @@ use crate::globe::brush::{
     DEPOSITION, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND,
     HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
     INLET_WIDTH_KM, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
-    RIDGE_SPREAD_MM, RIVER_WIDTH_KM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
+    RIDGE_SPREAD_MM, RIVER_SIZE, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
     SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
     TRENCH_GAP_KM, WARP_KM, needs_height, range_spacing_limits, shape_text,
 };
@@ -3718,11 +3718,11 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         widgets::switch_row(ui, controls, "Brush particles", "Particles", on);
     }
     if particles {
-        let width = Number::new("Brush river width", brush.river_width_km, RIVER_WIDTH_KM)
-            .label("River width")
-            .unit("km")
-            .step(1.0);
-        apply(width.stepper(ui, controls), &mut brush.river_width_km);
+        let size = Number::new("Brush river size", brush.river_size, RIVER_SIZE)
+            .label("River size")
+            .percent()
+            .step(0.2);
+        apply(size.stepper(ui, controls), &mut brush.river_size);
         let bends = Number::new("Brush bends", brush.river_bends * 100.0, 0.0..=100.0)
             .label("Bends")
             .unit("%")
