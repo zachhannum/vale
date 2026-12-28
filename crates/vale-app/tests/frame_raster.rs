@@ -2322,12 +2322,7 @@ fn an_export_in_colors_is_transparent_off_the_map_and_has_no_seam() {
     let dir = tempfile::tempdir().unwrap();
     let (mut h, height, _) = masked_atlas();
     let options = color_options(ProjectionKind::EqualEarth, 1000);
-    let whole = export_colors(
-        &mut h,
-        height,
-        options.clone(),
-        &dir.path().join("whole.png"),
-    );
+    let whole = export_colors(&mut h, height, options, &dir.path().join("whole.png"));
     let (width, rows) = whole.dimensions();
     assert_eq!((width, rows), {
         let (w, h) = options.size.unwrap();

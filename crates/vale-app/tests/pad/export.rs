@@ -123,7 +123,7 @@ fn the_layer_export_form_has_the_colors_and_the_projection() {
 
         tap_form(&mut h, EXPORT);
         let export = match h.state().actions.as_slice() {
-            [Action::ExportRasterDialog(spec)] => spec.export.clone(),
+            [Action::ExportRasterDialog(spec)] => spec.export,
             actions => panic!("{what}: {actions:?}"),
         };
         assert_eq!((export.content, export.dpi), (Content::Colors, 300));
