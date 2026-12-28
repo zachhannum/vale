@@ -28,11 +28,13 @@ A type is a number, and the Raster record holds the hardness of each number, fro
 
 New layers come from painting. At the end of a stroke, the rock changes by the group of the brush mode:
 
-- The modes of the Land group and the Sea floor group, except Coastline, bring new layers. If the ground rises, the rock goes up by a smooth lift, and the new layers come in at the bottom. Then the rock above the ground goes away. If the ground falls, rock goes from the top.
+- The modes of the Land group and the Sea floor group, except Coastline and Folds, bring new layers. If the ground rises, the rock goes up by a smooth lift, and the new layers come in at the bottom. Then the rock above the ground goes away. If the ground falls, rock goes from the top.
 - Raise, Lower, Push, and Warp move the rock up and down. If the ground rises, plain rock comes in at the bottom. If it falls, rock goes from the bottom. Push and Warp do not move the rock to the side.
 - The other modes change only the surface. If the ground falls, rock goes from the top, and the layers below stay at their elevations. If it rises, plain rock comes in on top.
 
-The new layers of a stroke have hard and soft types in turn. They come from a random seed, and each stroke has a new one. A noise changes their thickness slowly over the globe. A held stroke is one stroke.
+- Folds bends the layers that are there, and they go up with the folds and with the uplift of the belt. Below them, its own layers come in at the bottom. In plain rock, it lays its own layers on the mean of the ground and bends them. They are weaker near the edge of the belt. Cracks cross the belt, and hard rock is weaker there, so rivers cut gaps through the ridges. The erosion of the stroke then takes rock from the top.
+
+Except for Folds, the new layers of a stroke have hard and soft types in turn. They come from a random seed, and each stroke has a new one. A noise changes their thickness slowly over the globe. A held stroke is one stroke.
 
 Three rules keep the layers smooth and clear after many strokes:
 
