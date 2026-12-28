@@ -9,7 +9,7 @@ use std::f64::consts::FRAC_PI_2;
 use vale_terrain::{
     ChannelShape, CoarseHeights, ErodeBrush, ErodeGrid, ErodeStep, Erosion, FineErosion, FlowMap,
     Heightmap, HotspotLine, HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow,
-    ParticleBrush, Rain, RangeLine, RangeSpec, Stamp, TrenchLine, WINDOW_CELLS, Window,
+    ParticleBrush, Rain, RangeLine, RangeSpec, RockMap, Stamp, TrenchLine, WINDOW_CELLS, Window,
     WindowHeights, erode_hotspot, erode_islands, erode_margin, erode_range, erode_trench,
 };
 
@@ -371,7 +371,7 @@ enum Job {
 }
 
 /// The settings of one step that do not change in a stroke.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct StepSettings {
     limits: Limits,
     rain: Rain,
@@ -382,6 +382,8 @@ struct StepSettings {
     deposition: f64,
     /// `Some`: a request with no lift erodes with particles.
     particles: Option<ParticleBrush>,
+    /// The rock layers of a request with no lift. `None`: they are off.
+    rock: Option<RockMap>,
 }
 
 /// What a request does to the cells before its steps.
@@ -445,6 +447,8 @@ pub struct Eroder {
     deposition: f64,
     /// The particles of each later request with no lift.
     particles: Option<ParticleBrush>,
+    /// The rock layers of each later request with no lift.
+    rock: Option<RockMap>,
 }
 
 /// The number of steps that lower the cells after an uplift.
@@ -452,6 +456,7 @@ const UPLIFT_STEPS: usize = 4;
 
 /// Without a lift, lowers the cells under the brushes one time. With an
 /// uplift, raises those cells and then lowers them `UPLIFT_STEPS` times.
+/// Only a step with no lift reads the rock layers.
 /// The cells and the step keep `limits`, and the step has `rain`, `channel`,
 /// and the flow noise of `branching`. Only a step with no lift and with a
 /// rate has the deposition of `settings`. A range keeps the limits of its
@@ -495,6 +500,7 @@ fn step(
         _ => 0.0,
     };
     erosion.set_deposition(deposition);
+    erosion.set_rock(settings.rock.filter(|_| matches!(lift, Lift::None)));
     match lift {
         Lift::None if let Some(particles) = &settings.particles => {
             erosion.particle_step(brushes, particles)
@@ -545,6 +551,10 @@ impl Work {
         let Some(mut fine) = self.fine.take() else {
             return;
         };
+        // The cells take no more steps, so the rock that they read can go.
+        if let Cells::One(erosion) = &mut self.erosion {
+            erosion.set_rock(None);
+        }
         // The cells of a stroke with particles are already small.
         if settings.particles.is_some() {
             return;
@@ -570,6 +580,7 @@ impl Work {
             erosion.set_channel(settings.channel);
             erosion.set_branching(settings.branching.0, settings.branching.1);
             erosion.set_deposition(settings.deposition);
+            erosion.set_rock(settings.rock.clone());
             let step = erosion.fine(part);
             fine.map.erode(&step);
             if !send(step) {
@@ -638,6 +649,7 @@ impl Eroder {
             branching: (0, 0.0),
             deposition: 0.0,
             particles: None,
+            rock: None,
         }
     }
 
@@ -666,6 +678,12 @@ impl Eroder {
     /// request erodes with the stream power.
     pub fn set_particles(&mut self, particles: Option<ParticleBrush>) {
         self.particles = particles;
+    }
+
+    /// Sets the rock layers of each later request with no lift. The other
+    /// requests do not read them.
+    pub fn set_rock(&mut self, rock: Option<RockMap>) {
+        self.rock = rock;
     }
 
     /// Sets the channels of each later request.
@@ -761,6 +779,7 @@ impl Eroder {
     pub fn request_fine(&mut self, limits: Limits) {
         self.waiting += 1;
         let (stroke, settings) = (self.stroke, self.settings(limits));
+        self.rock = None;
         match &mut self.work {
             Some(work) => {
                 let done = &self.done;
@@ -781,6 +800,7 @@ impl Eroder {
             branching: self.branching,
             deposition: self.deposition,
             particles: self.particles,
+            rock: self.rock.clone(),
         }
     }
 
@@ -975,6 +995,51 @@ mod tests {
         assert!(!eroder.poll().unwrap().is_empty());
     }
 
+    /// Rock layers under face 0 of the map, as from one stroke.
+    fn layers(map: &Heightmap) -> Option<RockMap> {
+        let n = map.face_size();
+        let mut new = Heightmap::new(n, map.base());
+        new.set_rock_detail(Some(4));
+        new.begin_stroke_with(vale_terrain::RockRule::New, 1);
+        for i in 0..n * n {
+            let (x, y) = (i % n, i / n);
+            new.set(0, x, y, map.get(0, x as i64, y as i64));
+        }
+        new.end_stroke();
+        new.rock().cloned()
+    }
+
+    #[test]
+    fn a_step_reads_the_rock_only_with_no_lift() {
+        let map = hill();
+        let rock = layers(&map);
+        let window = particle_window(brush(true)[0].center, 0.1, N, 6371.0);
+        let step = |rock: Option<RockMap>, lift: fn() -> Lift, particles: bool| {
+            let mut eroder = Eroder::new(true);
+            eroder.set_rock(rock);
+            eroder.set_particles(particles.then(|| ParticleBrush {
+                settings: vale_terrain::ParticleSettings::default(),
+                world_km: 6371.0,
+                runs: 2,
+            }));
+            // The particles need the cells of a window.
+            eroder.begin(if particles {
+                Ground::Alone(WindowHeights::new(&map, window))
+            } else {
+                global(&map)
+            });
+            eroder.request(brush(true), 1.0, lift(), Limits::default());
+            eroder.poll().unwrap().drops().to_vec()
+        };
+        let [none, raise]: [fn() -> Lift; 2] = [|| Lift::None, || uplift(2000.0)];
+        assert!(rock.is_some());
+        for particles in [false, true] {
+            let step = |rock: &Option<RockMap>, lift| step(rock.clone(), lift, particles);
+            assert!(step(&rock, none) != step(&None, none));
+            assert!(step(&rock, raise) == step(&None, raise));
+        }
+    }
+
     #[test]
     fn the_window_of_an_uplift_has_finer_cells_and_the_same_room() {
         let center = lonlat_to_dir(10.0, 5.0);
@@ -1097,7 +1162,7 @@ mod tests {
             }
         }
         let center = lonlat_to_dir(0.0, 0.0);
-        let run = |radius_texels: f64, sync: bool| {
+        let run = |radius_texels: f64, sync: bool, rock: Option<RockMap>| {
             let radius = radius_texels * FRAC_PI_2 / n as f64;
             let window = erode_window(None, center, radius, n).unwrap();
             let mut eroder = Eroder::new(sync);
@@ -1106,6 +1171,7 @@ mod tests {
                 view: None,
                 global: CoarseHeights::new(&map),
             };
+            eroder.set_rock(rock);
             eroder.begin_fine(ground, map.snapshot());
             let brush = ErodeBrush {
                 center,
@@ -1116,6 +1182,8 @@ mod tests {
             eroder.request(vec![brush], 4.0, Lift::None, Limits::default());
             assert_eq!(wait(&mut eroder).grid(), ErodeGrid::Window(window));
             eroder.request_fine(Limits::default());
+            // No later request of the stroke reads the rock.
+            assert!(eroder.rock.is_none());
             let mut steps = Vec::new();
             while eroder.pending() {
                 steps.extend(eroder.poll());
@@ -1123,8 +1191,8 @@ mod tests {
             }
             (window.cell, steps)
         };
-        let (cell, now) = run(200.0, true);
-        let (_, later) = run(200.0, false);
+        let (cell, now) = run(200.0, true, None);
+        let (_, later) = run(200.0, false, None);
         assert_eq!((cell, now.len(), later.len()), (2, 1, 1));
         let ErodeGrid::Window(fine) = now[0].grid() else {
             panic!("the fine pass has no window");
@@ -1132,8 +1200,10 @@ mod tests {
         assert_eq!(fine.cell, 1);
         assert!(!now[0].is_empty());
         assert_eq!(now[0].drops(), later[0].drops());
+        let (_, on_rock) = run(200.0, true, layers(&map));
+        assert!(on_rock[0].drops() != now[0].drops());
         // The cells of a small brush are texels, so it has no fine pass.
-        let (cell, steps) = run(60.0, true);
+        let (cell, steps) = run(60.0, true, None);
         assert_eq!((cell, steps.len()), (1, 0));
     }
 

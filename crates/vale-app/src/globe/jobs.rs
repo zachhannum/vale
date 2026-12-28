@@ -94,6 +94,7 @@ impl Globe {
         let new_range = (old.min(), old.max()) != (range.min, range.max);
         self.map.map_levels(table);
         self.map.bands = bands;
+        self.map.clear_rock();
         self.map.end_stroke();
         if new_range && self.memory_undo {
             // The undo steps in memory hold levels of the old range.
@@ -210,7 +211,10 @@ impl Globe {
                 let fit = std::mem::take(&mut self.import_fit);
                 match self.import_target.or(self.raster).filter(|_| fit) {
                     Some(id) => self.fitting = Some((id, self.map.bands.clone())),
-                    None => self.edits += u64::from(self.map.end_stroke()),
+                    None => {
+                        self.map.clear_rock();
+                        self.edits += u64::from(self.map.end_stroke());
+                    }
                 }
                 self.import_result = self.import.take().and_then(|job| job.info).map(Ok);
             }

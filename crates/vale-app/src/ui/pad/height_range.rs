@@ -34,9 +34,9 @@ pub struct RangeEdit {
     /// The range of the layer when the edit started. After an undo or a
     /// change of the range, the fields start again from the layer.
     from: (f64, f64),
-    /// The count of the saves of the project file and the result of
-    /// `AppState::range_change_too_large` after it.
-    too_large: Option<(u64, bool)>,
+    /// The count of the saves of the project file, the change, and the result
+    /// of `AppState::range_change_too_large` for them.
+    too_large: Option<(u64, Elevation, RangeMode, bool)>,
 }
 
 impl RangeEdit {
@@ -96,18 +96,18 @@ fn view(state: &AppState, edit: &mut RangeEdit) -> View {
         _ => false,
     };
     let saves = state.session.as_ref().map_or(0, |s| s.saves());
-    let large = match edit.too_large {
-        Some((at, large)) if at == saves => large,
+    let too_large = range.is_some_and(|range| match edit.too_large {
+        Some((at, to, mode, large)) if (at, to, mode) == (saves, range, edit.mode) => large,
         _ => {
-            let large = state.range_change_too_large(edit.id);
-            edit.too_large = Some((saves, large));
+            let large = state.range_change_too_large(edit.id, range, edit.mode);
+            edit.too_large = Some((saves, range, edit.mode, large));
             large
         }
-    };
+    });
     View {
         range,
         same,
-        too_large: large && edit.mode == RangeMode::Keep,
+        too_large,
     }
 }
 
@@ -143,7 +143,7 @@ pub fn open_row(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls
 }
 
 /// A small text across the panel in the warning color.
-fn warning(ui: &mut egui::Ui, text: &str) {
+pub(super) fn warning(ui: &mut egui::Ui, text: &str) {
     ui.add_space(6.0);
     let text = egui::RichText::new(text)
         .font(theme::small())

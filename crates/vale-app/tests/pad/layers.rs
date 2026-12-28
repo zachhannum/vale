@@ -757,6 +757,7 @@ fn the_panel_of_a_layer_that_is_not_a_height_layer_changes_its_unit() {
             min: 0.0,
             max: 4000.0,
             face_size: 128,
+            rock_cell: None,
         };
         let rain = h.state_mut().add_raster(spec).unwrap();
         h.run_steps(2);

@@ -443,6 +443,7 @@ fn the_map_workspace_does_not_list_a_raster_layer() {
         min: 0.0,
         max: 4000.0,
         face_size: 64,
+        rock_cell: None,
     };
     let rain = h.state_mut().add_raster(rain).unwrap();
     let layer = h.state().doc.project.raster_layer(rain).unwrap().id;
@@ -543,6 +544,34 @@ fn the_desktop_panel_of_a_height_layer_changes_its_range() {
     assert_eq!((raster.value_min, raster.value_max), (-11000.0, 9000.0));
     let range = h.state().globe.raster_map(id).unwrap().elevation();
     assert_eq!((range.min, range.max), (-11000.0, 9000.0));
+}
+
+#[test]
+fn the_desktop_panel_of_a_height_layer_changes_the_rock_layers() {
+    use vale_app::settings::Feature;
+    use vale_app::ui::pad::rock::{APPLY, DETAILS, REMOVES, ROCK_LAYERS};
+    let mut h = globe_harness();
+    let spec = RasterSpec::height("Height", 64);
+    let id = h.state_mut().add_raster(spec).unwrap();
+    h.state_mut().globe.preview.panel = true;
+    h.run_steps(3);
+    assert!(h.query_by_label(ROCK_LAYERS).is_none());
+    let settings = &mut h.state_mut().settings;
+    settings.set_feature(Feature::RockLayers, true).unwrap();
+    h.run_steps(3);
+    let click = |h: &mut Harness<'static, AppState>, name: &str| {
+        h.get_by_label(name).click();
+        h.run_steps(3);
+    };
+    click(&mut h, ROCK_LAYERS);
+    click(&mut h, DETAILS[2]);
+    click(&mut h, APPLY);
+    assert_eq!(h.state().rock_detail(id), Some(2));
+    click(&mut h, DETAILS[0]);
+    assert!(h.query_by_label(REMOVES).is_some());
+    screenshot::save(&mut h, "plain-rock");
+    click(&mut h, APPLY);
+    assert_eq!(h.state().rock_detail(id), None);
 }
 
 #[test]
@@ -1325,6 +1354,7 @@ fn a_stroke_on_the_second_raster_layer_leaves_the_first() {
         min: 0.0,
         max: 4000.0,
         face_size: BRUSH_FACE_SIZE,
+        rock_cell: None,
     };
     let rain = h.state_mut().add_raster(rain).unwrap();
     let empty = [layer_texels(&h, height), layer_texels(&h, rain)];
@@ -3383,6 +3413,7 @@ fn a_new_layer_snaps_only_to_itself() {
         min: 0.0,
         max: 4000.0,
         face_size: 64,
+        rock_cell: None,
     };
     let rain = h.state_mut().add_raster(rain).unwrap();
     h.state_mut().select(Some(LayerRef::Raster(rain)));
@@ -3645,6 +3676,7 @@ fn the_desktop_style_section_has_the_land_and_the_sea_floor_sizes() {
         min: 0.0,
         max: 4000.0,
         face_size: 64,
+        rock_cell: None,
     };
     let rain = h.state_mut().add_raster(rain).unwrap();
     h.state_mut().select(Some(LayerRef::Raster(rain)));

@@ -10,12 +10,14 @@ use vale_terrain::{Bands, Elevation, face_size_values};
 use super::collection_choice::CollectionChoice;
 use super::pad::collection_choice;
 use super::pad::geometry::{GAP, MARGIN, ROW, Rects, TOUCH};
+use super::pad::rock;
 use super::pad::theme;
 use super::pad::widgets::{self, BODY_PAD, Controls, panel_row};
 use super::{Action, AppState, HEIGHT_UNIT, LayerRef, NOT_A_NUMBER, RasterSpec, range_error};
 use crate::globe::import::{Mapping, Preview, Probe, Source, file_name};
 use crate::globe::level_fit::{LevelFit, preview_bands};
 use crate::keyboard;
+use crate::settings::Feature;
 use crate::world;
 
 /// The title of the form.
@@ -221,6 +223,9 @@ pub struct RasterForm {
     /// The face sizes that the form offers.
     pub sizes: Vec<usize>,
     pub face_size: usize,
+    /// Texels on one edge of a rock cell of a height layer. `None`: the rock
+    /// layers are off.
+    pub rock_cell: Option<usize>,
     /// The face size of `--face-size`. With it, the face size does not
     /// follow the preset.
     flag: Option<usize>,
@@ -314,6 +319,7 @@ impl RasterForm {
             max: String::new(),
             sizes: face_sizes(flag, limit),
             face_size: 0,
+            rock_cell: None,
             flag,
             from_file: false,
             image: None,
@@ -524,7 +530,10 @@ impl RasterForm {
         let (min, max) = self.range()?;
         if self.height() {
             let range = Elevation::new(min, max)?;
-            return Some(RasterSpec::height_in(name, self.face_size, range));
+            return Some(RasterSpec {
+                rock_cell: self.rock_cell,
+                ..RasterSpec::height_in(name, self.face_size, range)
+            });
         }
         Some(RasterSpec {
             name: name.to_string(),
@@ -532,6 +541,7 @@ impl RasterForm {
             min,
             max,
             face_size: self.face_size,
+            rock_cell: None,
         })
     }
 }
@@ -827,6 +837,15 @@ pub fn desktop(ctx: &egui::Context, state: &mut AppState) {
                     }
                 });
                 ui.end_row();
+                if form.height() && state.settings.feature(Feature::RockLayers) {
+                    ui.label(rock::ROCK_LAYERS);
+                    ui.horizontal(|ui| {
+                        for (cell, name) in rock::CELLS.into_iter().zip(rock::DETAILS) {
+                            ui.radio_value(&mut form.rock_cell, cell, name);
+                        }
+                    });
+                    ui.end_row();
+                }
             });
         collection_choice::desktop(ui, state, "raster-form", &mut form.collection);
         let note = form_note(&form, state);
@@ -1089,6 +1108,26 @@ pub fn sheet(
                     if widgets::option_row(ui, controls, &name, &title, &lines, on).clicked() {
                         form.face_size = size;
                     }
+                }
+                if form.height() && state.settings.feature(Feature::RockLayers) {
+                    ui.add_space(GROUP_GAP);
+                    let (label, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), LABEL),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().text(
+                        label.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        rock::ROCK_LAYERS,
+                        theme::body(),
+                        theme::mute(),
+                    );
+                    let active = rock::choice(form.rock_cell);
+                    if let Some(at) = widgets::segmented(ui, controls, &rock::DETAILS, active, true)
+                    {
+                        form.rock_cell = rock::CELLS[at];
+                    }
+                    ui.add_space(GROUP_GAP);
                 }
                 let choice = form.collection.clone();
                 form.picking = collection_choice::row(ui, state, controls, choice.as_ref());

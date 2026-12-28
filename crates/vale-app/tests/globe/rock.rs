@@ -1,0 +1,212 @@
+//! How the strokes of the brush change the rock layers.
+
+use crate::*;
+
+use vale_app::session::Session;
+use vale_app::ui::Action;
+use vale_terrain::{Heightmap, RockMap, RockRule};
+
+/// The layers at a place, from the top down: the type and the thickness.
+type Layers = Vec<(u8, u16)>;
+
+/// A harness with an island of new rock in the middle of the view, and with
+/// rock cells of one texel.
+fn rock_harness(mode: Mode) -> Harness<'static, AppState> {
+    let mut h = gpu_harness();
+    let state = h.state_mut();
+    let id = state.selected_raster().unwrap();
+    assert_eq!(state.set_rock_detail(id, Some(1)), Ok(true));
+    let map = &mut state.globe.map;
+    map.begin_stroke_with(RockRule::New, 1);
+    set_island(map);
+    assert!(map.end_stroke());
+    let globe = &mut state.globe;
+    globe.view = GlobeView::centered(0.0, 0.0);
+    globe.tool = Tool::Brush;
+    globe.brush.mode = mode;
+    h.run_steps(2);
+    h
+}
+
+fn rock(h: &Harness<'static, AppState>) -> RockMap {
+    h.state().globe.map.rock().unwrap().clone()
+}
+
+/// The layers and the ground in whole meters at each second degree along the
+/// equator of the island.
+fn columns(map: &Heightmap) -> Vec<(Layers, u32)> {
+    let n = map.face_size();
+    let column = |x: usize| {
+        let meters = map.elevation().meters(map.get(0, x as i64, n as i64 / 2));
+        let layers = map.rock().unwrap().pieces_at(map.texel_dir(0, x, n / 2));
+        (layers, meters.max(0.0) as u32)
+    };
+    (0..n).step_by(4).map(column).collect()
+}
+
+/// The type of each meter of the ground, from the top down. A place with no
+/// layers is plain rock or sea.
+fn types((layers, ground): (Layers, u32)) -> Vec<u8> {
+    if layers.is_empty() {
+        return vec![0; ground as usize];
+    }
+    let meters = layers
+        .into_iter()
+        .flat_map(|(kind, thickness)| vec![kind; thickness.into()])
+        .collect::<Vec<u8>>();
+    assert_eq!(meters.len(), ground as usize, "the thickness of the layers");
+    meters
+}
+
+/// Makes sure that the layers of each place are as thick as its ground, and
+/// that the stroke changed them by its rule. Returns the count of the places
+/// that went down and of those that went up.
+fn check_rule(before: &Heightmap, after: &Heightmap, rule: RockRule) -> (usize, usize) {
+    let (mut down, mut up) = (0, 0);
+    for (old, new) in columns(before).into_iter().zip(columns(after)) {
+        let (old, new) = (types(old), types(new));
+        let (was, now) = (old.len(), new.len());
+        if now < was {
+            down += 1;
+            let left = match rule {
+                RockRule::Move => &old[..now],
+                RockRule::New | RockRule::Surface => &old[was - now..],
+            };
+            assert!(new == left, "{was} m to {now} m");
+        } else if now > was {
+            up += 1;
+            let added = match rule {
+                RockRule::New | RockRule::Move => &new[was..],
+                RockRule::Surface => &new[..now - was],
+            };
+            let plain = added.iter().all(|&kind| kind == 0);
+            assert_eq!(plain, rule != RockRule::New, "{was} m to {now} m");
+        }
+    }
+    (down, up)
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_stroke_changes_the_rock_by_the_rule_of_its_mode() {
+    let _gpu = one_gpu_test();
+    for mode in [Mode::Raise, Mode::Paint, Mode::Uplift] {
+        let mut h = rock_harness(mode);
+        h.state_mut().globe.brush.erosion = 0.0;
+        let before = h.state().globe.map.snapshot();
+        pen_stroke_on_the_equator(&mut h);
+        let map = &h.state().globe.map;
+        let (down, up) = check_rule(&before, map, mode.rock_rule());
+        assert!(down + up > 5, "{mode:?}: {down} down, {up} up");
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn erode_cuts_the_rock_and_an_undo_puts_it_back() {
+    let _gpu = one_gpu_test();
+    let mut h = rock_harness(Mode::Erode);
+    let (map, before) = (h.state().globe.map.snapshot(), rock(&h));
+    pen_stroke_on_the_equator(&mut h);
+    let (down, _) = check_rule(&map, &h.state().globe.map, RockRule::Surface);
+    assert!(down > 5, "{down}");
+    let after = rock(&h);
+    assert!(after != before);
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(rock(&h) == before);
+    assert!(h.state().globe.map.same_tiles(&map));
+    assert!(h.state_mut().globe.redo());
+    h.run_steps(2);
+    assert!(rock(&h) == after);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn erode_reads_the_rock() {
+    let _gpu = one_gpu_test();
+    for particles in [false, true] {
+        let mut h = rock_harness(Mode::Erode);
+        h.state_mut().globe.brush.erode_particles = particles;
+        let on_rock = pen_stroke_on_the_equator(&mut h);
+        drop(h);
+        let mut h = rock_harness(Mode::Erode);
+        let state = h.state_mut();
+        state.globe.brush.erode_particles = particles;
+        let id = state.selected_raster().unwrap();
+        assert_eq!(state.set_rock_detail(id, None), Ok(true));
+        assert!(pen_stroke_on_the_equator(&mut h) != on_rock);
+    }
+}
+
+/// Two equal strokes on the same ground, and the world closes and opens between
+/// them. The second mode holds its stroke until the user applies it.
+#[test]
+#[ignore = "gpu"]
+fn an_equal_stroke_after_a_reopen_brings_other_rock() {
+    let _gpu = one_gpu_test();
+    for mode in [Mode::Uplift, Mode::Mountains] {
+        let mut h = rock_harness(mode);
+        h.state_mut().globe.brush.erosion = 0.0;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("world.gpkg");
+        let state = h.state_mut();
+        state.session = Some(Session::open(&path, &mut state.doc).unwrap());
+        state.save_waiting().unwrap();
+        let start = (all_levels(&h), rock(&h));
+        let stroke = |h: &mut Harness<'static, AppState>| {
+            let brush = &mut h.state_mut().globe.brush;
+            (brush.mode, brush.erosion) = (mode, 0.0);
+            let levels = pen_stroke_on_the_equator(h);
+            h.state_mut().save_waiting().unwrap();
+            (levels, rock(h))
+        };
+        let first = stroke(&mut h);
+        assert!(first.1 != start.1);
+
+        h.state_mut().run_action(Action::OpenWorld(path));
+        for _ in 0..4000 {
+            h.step();
+            if h.state().opening().is_none() && !h.state().globe.loading() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let id = h.state().doc.project.rasters()[0].id;
+        h.state_mut().select(Some(LayerRef::Raster(id)));
+        h.state_mut().globe.tool = Tool::Brush;
+        h.run_steps(3);
+        assert!(rock(&h) == first.1, "{mode:?}");
+        h.state_mut().undo();
+        h.run_steps(3);
+        assert!((all_levels(&h), rock(&h)) == start, "{mode:?}");
+        let second = stroke(&mut h);
+        assert!(second.0 == first.0, "{mode:?} is not the same stroke");
+        assert!(second.1 != first.1, "{mode:?}");
+    }
+}
+
+/// A held area goes into the heightmap after the user chose another mode. It
+/// still brings the new rock of its own mode.
+#[test]
+#[ignore = "gpu"]
+fn a_held_stroke_changes_the_rock_by_its_own_mode() {
+    let _gpu = one_gpu_test();
+    let mut h = rock_harness(Mode::Mountains);
+    let before = h.state().globe.map.snapshot();
+    let samples = (0..=24).map(|k| vale_app::globe::brush::Sample {
+        dir: Some(lonlat_to_dir(f64::from(k) - 12.0, 0.0)),
+        flow: 0.5,
+        radius: 0.06,
+    });
+    pen_line_of(&mut h, samples.collect(), |_| {});
+    wait_held(&mut h);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Mountains));
+    // A held stroke does not change the rock.
+    assert!(rock(&h) == *before.rock().unwrap());
+    h.state_mut().globe.brush.mode = Mode::Erode;
+    run_until_idle(&mut h);
+    assert!(h.state().globe.holding().is_none());
+    let (_, up) = check_rule(&before, &h.state().globe.map, RockRule::New);
+    assert!(up > 5, "{up}");
+}

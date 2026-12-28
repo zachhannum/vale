@@ -119,6 +119,7 @@ impl Globe {
             };
             let ground = self.erode_ground(next);
             self.eroder.begin_fine(ground, self.map.snapshot());
+            self.eroder.set_rock(self.map.rock().cloned());
         } else if let Some(window) = window
             && (if particles { leaves_window } else { near_side })(
                 &window,
