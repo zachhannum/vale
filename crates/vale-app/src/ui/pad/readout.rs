@@ -9,9 +9,14 @@ use vale_sphere::{ProjectionKind, ProjectionSpec};
 use super::geometry::{self, PAD, ROW, Rects, TOUCH};
 use super::icons::{self, Icon};
 use super::list;
+use super::number::Number;
 use super::widgets::{self, BODY_PAD, Controls, panel_row};
-use super::{DIVIDER, GRATICULE, PROJECTION, RECENTER, RESET, VIEW, VIEWS, theme};
+use super::{
+    BACK_TO_VIEW, DIVIDER, GRATICULE, OVERLAY_OPACITY, OVERLAY_SETTINGS, PLAIN_ROCK, PROJECTION,
+    RECENTER, RESET, ROCK_OVERLAY, VIEW, VIEWS, ViewList, theme,
+};
 use crate::globe::WorldView;
+use crate::globe::preview::RockLook;
 use crate::ui::{AppState, FileNote, SaveMark, Workspace};
 
 /// The time that the place stays after the last touch on the canvas.
@@ -196,7 +201,9 @@ fn scale_overlay(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
     }
     let last = state.pad.last_down.filter(|_| !state.headless);
     let measure = state.measure_readout().is_some();
-    if !shows_place(down, measure, last, now) {
+    // The card of the cross section takes the place of the capsule.
+    let covered = state.section_card.is_some() && !measure;
+    if covered || !shows_place(down, measure, last, now) {
         return;
     }
     if let Some(at) = last.filter(|_| !down && !measure) {
@@ -303,7 +310,7 @@ pub(super) fn view_button(
     icons::paint(painter, rect, icon, widgets::ICON, color);
     if resp.clicked() {
         state.pad.view_menu = !open;
-        state.pad.projections = false;
+        state.pad.view_list = None;
     }
 }
 
@@ -372,10 +379,10 @@ fn pressed_at(ctx: &egui::Context) -> Option<egui::Pos2> {
 }
 
 /// The View popover above the card of the readout, at its left edge, and
-/// the list of the projections that its Projection row opens. The list is
-/// at the right of the popover. Where it has no room there, it takes the
-/// place of the popover. A touch outside them and outside the View button
-/// closes them.
+/// the card that one of its rows opens. That card is at the right of the
+/// popover. Where it has no room there, it takes the place of the popover,
+/// and its first row goes back. A touch outside closes the card, and with no
+/// card the popover.
 pub(super) fn view_menu(
     ctx: &egui::Context,
     state: &mut AppState,
@@ -383,20 +390,19 @@ pub(super) fn view_menu(
     rects: &Rects,
 ) {
     state.pad.view_menu_rect = None;
-    state.pad.projections_rect = None;
+    state.pad.view_list_rect = None;
     let flat = state.globe.world_view == WorldView::Flat;
     let (Some(card), Some(button)) = (state.pad.view_rect, state.pad.view_button) else {
         state.pad.view_menu = false;
-        state.pad.projections = false;
+        state.pad.view_list = None;
         return;
     };
-    if !state.pad.view_menu || !flat {
-        state.pad.projections = false;
-    }
     if !state.pad.view_menu {
+        state.pad.view_list = None;
         return;
     }
-    let rows = if flat { 4.0 } else { 1.0 };
+    close_view_list(state);
+    let rows = view_option_rows(state, flat);
     let height = 2.0 * widgets::menu_inset().y + TABS + rows * panel_row();
     let screen = rects.screen.shrink(geometry::PANEL_GAP);
     // On a compact screen, the popover is below the top row, at the right
@@ -416,20 +422,23 @@ pub(super) fn view_menu(
     };
     let room = Rect::from_x_y_ranges(screen.x_range(), rects.column_top..=rects.panel_bottom);
     let menu = geometry::off_fold(menu, button, rects.fold, room);
-    let list = |open: bool| {
-        open.then(|| {
-            let kinds = ProjectionKind::ALL.len() as f32;
-            let size = vec2(
-                geometry::MENU_WIDTH,
-                2.0 * widgets::menu_inset().y + kinds * panel_row(),
-            );
-            let side = menu.right() + geometry::PANEL_GAP;
-            let left = if side + size.x <= screen.right() {
-                side
-            } else {
-                menu.left()
+    let list = |open: Option<ViewList>| {
+        open.map(|open| {
+            let width = match open {
+                ViewList::Projections => geometry::MENU_WIDTH,
+                ViewList::Overlay => menu.width(),
             };
-            let top = (menu.bottom() - size.y).max(rects.column_top);
+            let side = menu.right() + geometry::PANEL_GAP;
+            let beside = side + width <= screen.right();
+            let left = if beside { side } else { menu.left() };
+            let back = if beside { 0.0 } else { panel_row() };
+            let height = 2.0 * widgets::menu_inset().y + back + view_list_height(open);
+            let size = vec2(width, height);
+            let top = if rects.top_overlay() {
+                menu.top()
+            } else {
+                (menu.bottom() - size.y).max(rects.column_top)
+            };
             geometry::off_fold(
                 Rect::from_min_size(pos2(left, top), size),
                 menu,
@@ -438,22 +447,21 @@ pub(super) fn view_menu(
             )
         })
     };
-    let open = list(state.pad.projections);
+    let open = list(state.pad.view_list);
     if let Some(pos) = pressed_at(ctx) {
         let in_list = open.is_some_and(|l| l.contains(pos));
         let covered = open.is_some_and(|l| l.left() == menu.left());
         let in_menu = !covered && menu.contains(pos);
-        if !in_list && !in_menu && !button.contains(pos) {
-            state.pad.view_menu = false;
-            state.pad.projections = false;
+        press_view(state, pos, in_list, in_menu || button.contains(pos));
+        if !state.pad.view_menu {
             return;
         }
-        if !in_list {
-            state.pad.projections = false;
-        }
     }
-    let list = list(state.pad.projections);
-    if !list.is_some_and(|l| l.left() == menu.left()) {
+    let open = state.pad.view_list;
+    let list = list(open);
+    let covered = list.is_some_and(|l| l.left() == menu.left());
+    state.pad.view_list_row = None;
+    if !covered {
         state.pad.view_menu_rect = Some(menu);
         let backdrop = state.globe.backdrop();
         let origin = button.center().clamp(menu.min, menu.max);
@@ -461,14 +469,119 @@ pub(super) fn view_menu(
             view_rows(ui, state, controls, flat);
         });
     }
-    if let Some(list) = list {
-        state.pad.projections_rect = Some(list);
-        // The list grows from the Projection row, or from the menu that it
-        // covers.
-        let row = controls.iter().find(|c| c.name == PROJECTION);
+    if let Some((open, list)) = open.zip(list) {
+        state.pad.view_list_rect = Some(list);
+        // The card grows from its row, or from the menu that it covers.
+        let row = controls.iter().find(|c| c.name == view_list_row(open));
         let opener = row.map_or(menu, |c| c.rect);
         let origin = opener.center().clamp(list.min, list.max);
-        projections(ctx, state, controls, list, origin);
+        match open {
+            ViewList::Projections => projections(ctx, state, controls, list, origin, covered),
+            ViewList::Overlay => {
+                let backdrop = state.globe.backdrop();
+                widgets::menu_card(ctx, backdrop, "pad-overlay", list, origin, |ui| {
+                    if covered {
+                        back_row(ui, state, controls, OVERLAY_SETTINGS);
+                    }
+                    overlay_rows(ui, state, controls);
+                });
+            }
+        }
+    }
+}
+
+/// A press at `pos` while the View popover is open. A press outside the card
+/// of a row closes only that card. The row of the card closes it by its
+/// click. With no card, a press outside the popover closes the popover.
+/// `in_view`: the press is on the popover or on the View button.
+pub(crate) fn press_view(state: &mut AppState, pos: egui::Pos2, in_list: bool, in_view: bool) {
+    let pad = &mut state.pad;
+    if pad.view_list.is_none() {
+        pad.view_menu &= in_view;
+    } else if !in_list && !pad.view_list_row.is_some_and(|row| row.contains(pos)) {
+        pad.view_list = None;
+    }
+}
+
+/// The first row of a card that covers the View popover, with the name of
+/// the card. A tap goes back to the popover.
+fn back_row(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, title: &str) {
+    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    let resp = widgets::text_row_as(ui, controls, BACK_TO_VIEW, title, 26.0, false, true);
+    let at = resp.rect.left_center() + vec2(8.0, 0.0);
+    let icon = Rect::from_center_size(at, vec2(18.0, 18.0));
+    icons::paint(ui.painter(), icon, Icon::Back, 18.0, theme::mute());
+    rule(ui);
+    if resp.clicked() {
+        state.pad.view_list = None;
+    }
+}
+
+/// A row of the View popover that opens a card, and closes it if it is open.
+fn view_list_open_row(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    list: ViewList,
+    value: &str,
+) {
+    let resp = widgets::open_row(ui, controls, view_list_row(list), value);
+    if resp.clicked() {
+        state.pad.view_list = (state.pad.view_list != Some(list)).then_some(list);
+    }
+    if state.pad.view_list == Some(list) {
+        state.pad.view_list_row = Some(resp.rect);
+    }
+}
+
+/// Closes the card of a row that the View popover does not have now.
+pub(crate) fn close_view_list(state: &mut AppState) {
+    let shows = match state.pad.view_list {
+        Some(ViewList::Projections) => state.globe.world_view == WorldView::Flat,
+        Some(ViewList::Overlay) => state.globe.rock_overlay(),
+        None => return,
+    };
+    if !shows {
+        state.pad.view_list = None;
+    }
+}
+
+/// The name of the row that opens a card.
+pub(crate) fn view_list_row(list: ViewList) -> &'static str {
+    match list {
+        ViewList::Projections => PROJECTION,
+        ViewList::Overlay => OVERLAY_SETTINGS,
+    }
+}
+
+/// The height of the rows of a card.
+pub(crate) fn view_list_height(list: ViewList) -> f32 {
+    match list {
+        ViewList::Projections => ProjectionKind::ALL.len() as f32 * panel_row(),
+        ViewList::Overlay => widgets::slider_height() + panel_row(),
+    }
+}
+
+/// The settings of the rock overlay: its opacity, and the switch of the
+/// color of plain rock.
+pub(crate) fn overlay_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    let before = state.settings.rock_look;
+    let look = &mut state.settings.rock_look;
+    let least = f64::from(RockLook::LEAST);
+    let opacity = Number::new(OVERLAY_OPACITY, f64::from(look.opacity), least..=1.0)
+        .label("Opacity")
+        .percent()
+        .default(f64::from(RockLook::OPACITY))
+        .slider(ui, controls);
+    if let Some(opacity) = opacity {
+        look.opacity = opacity as f32;
+    }
+    rule(ui);
+    widgets::switch_row(ui, controls, PLAIN_ROCK, PLAIN_ROCK, &mut look.plain);
+    // The next frame draws and saves the new look.
+    if *look != before {
+        ui.ctx().request_repaint();
     }
 }
 
@@ -480,8 +593,27 @@ fn view_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, f
     view_options(ui, state, controls, flat);
 }
 
-/// The rows of the View popover below the views: the Graticule switch,
-/// and in the flat view, Projection, Recenter, and Reset view.
+/// The row with the colors of the rock overlay, from soft to hard rock.
+fn rock_legend(ui: &mut egui::Ui, plain: bool) {
+    let size = vec2(ui.available_width(), panel_row());
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let names = crate::ui::section::legend(ui, egui::Pos2::ZERO, 0.0, plain, false);
+    let bar = (rect.width() - names).max(0.0);
+    let at = pos2(rect.left(), rect.center().y);
+    crate::ui::section::legend(ui, at, bar, plain, true);
+}
+
+/// The number of the rows of `view_options`.
+pub(crate) fn view_option_rows(state: &AppState, flat: bool) -> f32 {
+    let overlay = state.globe.rock_overlay();
+    let rock = f32::from(u8::from(state.globe.has_rock()) + 2 * u8::from(overlay));
+    rock + if flat { 4.0 } else { 1.0 }
+}
+
+/// The rows of the View popover below the views: the Graticule switch, the
+/// Rock overlay switch if the active layer has rock layers, the legend and the
+/// settings of the overlay while it shows, and in the flat view, Projection,
+/// Recenter, and Reset view.
 pub(crate) fn view_options(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -490,14 +622,24 @@ pub(crate) fn view_options(
 ) {
     let graticule = &mut state.globe.preview.graticule;
     widgets::switch_row(ui, controls, GRATICULE, GRATICULE, graticule);
+    // The rows of a frame are the rows of `view_option_rows`.
+    let overlay = state.globe.rock_overlay();
+    if state.globe.has_rock() {
+        rule(ui);
+        let on = &mut state.globe.preview.rock;
+        widgets::switch_row(ui, controls, ROCK_OVERLAY, ROCK_OVERLAY, on);
+    }
+    if overlay {
+        rock_legend(ui, state.settings.rock_look.plain);
+        rule(ui);
+        view_list_open_row(ui, state, controls, ViewList::Overlay, "");
+    }
     if !flat {
         return;
     }
     rule(ui);
     let name = state.globe.flat.spec().kind.name();
-    if widgets::open_row(ui, controls, PROJECTION, name).clicked() {
-        state.pad.projections = true;
-    }
+    view_list_open_row(ui, state, controls, ViewList::Projections, name);
     rule(ui);
     let flat = &mut state.globe.flat;
     let can = flat.can_center_here();
@@ -565,16 +707,21 @@ fn view_tabs(ui: &mut egui::Ui, controls: &mut Controls, view: WorldView) -> Opt
 }
 
 /// The list of the projections of the flat view in `rect`. A tap on a row
-/// picks the projection and closes the list.
+/// picks the projection and closes the list. `back`: the list has the row
+/// that goes back.
 pub(crate) fn projections(
     ctx: &egui::Context,
     state: &mut AppState,
     controls: &mut Controls,
     rect: Rect,
     origin: egui::Pos2,
+    back: bool,
 ) {
     let backdrop = state.globe.backdrop();
     widgets::menu_card(ctx, backdrop, "pad-projections", rect, origin, |ui| {
+        if back {
+            back_row(ui, state, controls, PROJECTION);
+        }
         let spec = state.globe.flat.spec();
         let kinds = ProjectionKind::ALL;
         let rows: Vec<list::Row<usize>> = (kinds.iter().enumerate())
@@ -606,7 +753,7 @@ pub(crate) fn projections(
             if let list::Event::Tap(i) = event {
                 let kind = kinds[i];
                 state.globe.flat.set_spec(ProjectionSpec { kind, ..spec });
-                state.pad.projections = false;
+                state.pad.view_list = None;
             }
         }
     });

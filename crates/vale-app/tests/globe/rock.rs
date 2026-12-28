@@ -210,3 +210,142 @@ fn a_held_stroke_changes_the_rock_by_its_own_mode() {
     let (_, up) = check_rule(&before, &h.state().globe.map, RockRule::New);
     assert!(up > 5, "{up}");
 }
+
+/// Runs frames until the tiles of the overlay are there, and gives the canvas.
+fn overlay_image(h: &mut Harness<'static, AppState>) -> image::RgbaImage {
+    for _ in 0..400 {
+        h.step();
+        if !h.state().pipeline.vtiles().loading() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(!h.state().pipeline.vtiles().loading());
+    h.run_steps(2);
+    canvas_image(h)
+}
+
+/// The count of the pixels that differ.
+fn differing(a: &image::RgbaImage, b: &image::RgbaImage) -> usize {
+    a.pixels().zip(b.pixels()).filter(|(a, b)| a != b).count()
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_overlay_follows_a_stroke_an_undo_and_a_redo() {
+    use vale_app::globe::WorldView;
+    let _gpu = one_gpu_test();
+    for world_view in [WorldView::Globe, WorldView::Flat] {
+        let mut h = rock_harness(Mode::Erode);
+        h.state_mut().globe.world_view = world_view;
+        h.run_steps(2);
+        let off = overlay_image(&mut h);
+        h.state_mut().globe.preview.rock = true;
+        let before = overlay_image(&mut h);
+        assert!(differing(&off, &before) > 500, "{world_view:?}");
+        h.state_mut().globe.world_view = WorldView::Globe;
+        h.run_steps(2);
+        pen_stroke_on_the_equator(&mut h);
+        h.state_mut().globe.world_view = world_view;
+        let after = overlay_image(&mut h);
+        save(&before, &format!("rock_overlay_{world_view:?}_before"));
+        save(&after, &format!("rock_overlay_{world_view:?}_after"));
+        assert!(differing(&before, &after) > 50, "{world_view:?}");
+        assert!(h.state_mut().globe.undo());
+        assert!(differing(&overlay_image(&mut h), &before) < 5);
+        assert!(h.state_mut().globe.redo());
+        assert!(differing(&overlay_image(&mut h), &after) < 5);
+        h.state_mut().globe.preview.rock = false;
+        assert!(h.state_mut().globe.undo());
+        assert!(differing(&overlay_image(&mut h), &off) < 5);
+    }
+}
+
+/// One half of the island has new rock, and plain rock covers the other.
+#[test]
+#[ignore = "gpu"]
+fn the_overlay_shows_plain_rock_with_the_opacity_of_the_settings() {
+    use vale_app::globe::WorldView;
+    use vale_app::globe::rock_tiles::PLAIN_ROCK;
+    let _gpu = one_gpu_test();
+    let near =
+        |a: &image::Rgba<u8>, b: [f32; 3]| (0..3).all(|k| (f32::from(a[k]) - b[k]).abs() < 3.0);
+    let gray = PLAIN_ROCK.map(f32::from);
+    for world_view in [WorldView::Globe, WorldView::Flat] {
+        let mut h = rock_harness(Mode::Uplift);
+        let state = h.state_mut();
+        let map = &mut state.globe.map;
+        let (n, e) = (map.face_size(), map.elevation());
+        map.begin_stroke_with(RockRule::Surface, 1);
+        for (y, x) in (0..n).flat_map(|y| (0..n / 2).map(move |x| (y, x))) {
+            let meters = e.meters(map.get(0, x as i64, y as i64));
+            if meters > 0.0 {
+                map.set(0, x, y, e.level(meters + 100.0));
+            }
+        }
+        assert!(map.end_stroke());
+        state.globe.world_view = world_view;
+        state.globe.preview.graticule = false;
+        h.run_steps(2);
+        let off = overlay_image(&mut h);
+        let mut look = |opacity, plain| {
+            let state = h.state_mut();
+            state.globe.preview.rock = true;
+            state.settings.rock_look.opacity = opacity;
+            state.settings.rock_look.plain = plain;
+            let name = format!("rock_look_{world_view:?}_{opacity}_{plain}");
+            let image = overlay_image(&mut h);
+            save(&image, &name);
+            image
+        };
+        let (bare, full, half) = (look(1.0, false), look(1.0, true), look(0.5, true));
+        let (mut plain, mut rock, mut sea) = (0, 0, 0);
+        for (((off, bare), full), half) in (off.pixels().zip(bare.pixels()))
+            .zip(full.pixels())
+            .zip(half.pixels())
+        {
+            let mean = [0, 1, 2].map(|k| (f32::from(off[k]) + f32::from(full[k])) / 2.0);
+            assert!(
+                near(half, mean),
+                "{world_view:?}: {off:?} {full:?} {half:?}"
+            );
+            if near(full, gray) && off == bare {
+                plain += 1;
+            } else if off != bare && bare == full {
+                rock += 1;
+            } else if off == full {
+                sea += 1;
+            }
+        }
+        for (name, count) in [("plain", plain), ("rock", rock), ("sea", sea)] {
+            assert!(count > 200, "{world_view:?}: {count} pixels of {name}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_overlay_uses_memory_on_the_gpu_only_while_it_shows() {
+    use vale_globe::gpu::tile_bytes;
+    let _gpu = one_gpu_test();
+    let render_state = render_state();
+    let mut h = gpu_harness_on(render_state.clone());
+    let id = h.state().selected_raster().unwrap();
+    let state = h.state_mut();
+    assert_eq!(state.set_rock_detail(id, Some(1)), Ok(true));
+    overlay_image(&mut h);
+    assert_eq!(tile_bytes(&render_state), 0);
+    h.state_mut().globe.preview.rock = true;
+    overlay_image(&mut h);
+    assert!(tile_bytes(&render_state) > 0);
+    // A hidden layer shows no rock.
+    h.state_mut().set_raster_visible(id, false);
+    overlay_image(&mut h);
+    assert_eq!(tile_bytes(&render_state), 0);
+    h.state_mut().set_raster_visible(id, true);
+    overlay_image(&mut h);
+    assert!(tile_bytes(&render_state) > 0);
+    h.state_mut().globe.preview.rock = false;
+    overlay_image(&mut h);
+    assert_eq!(tile_bytes(&render_state), 0);
+}

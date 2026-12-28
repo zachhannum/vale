@@ -597,9 +597,21 @@ impl Globe {
         }
     }
 
-    /// Plans the tiles of the vector layers under the view, as
-    /// `VectorTiles::plan` does, and sends them to the GPU with a wgpu
-    /// renderer.
+    /// True if the brush paints a visible layer with rock layers.
+    pub fn has_rock(&self) -> bool {
+        let shown = |item: &StackItem| matches!(item, StackItem::Raster { id, .. } if Some(*id) == self.raster);
+        let visible = (self.stack.as_ref()).is_none_or(|stack| stack.iter().any(shown));
+        visible && self.map.rock().is_some()
+    }
+
+    /// True if the view shows the rock overlay.
+    pub fn rock_overlay(&self) -> bool {
+        self.has_rock() && self.preview.rock
+    }
+
+    /// Plans the tiles of the vector layers and of the rock overlay under the
+    /// view, as `VectorTiles::plan` does, and sends them to the GPU with a
+    /// wgpu renderer.
     pub fn plan_vector_tiles(
         &mut self,
         tiles: &mut vtiles::VectorTiles,
@@ -608,6 +620,9 @@ impl Globe {
     ) {
         let grid = self.view_grid(pixels_per_point);
         let link = self.format.map(|_| &self.link);
+        let rock = self.map.rock().filter(|_| self.rock_overlay());
+        self.rock_tiles = rock.is_some();
+        tiles.show_rock(rock);
         tiles.plan(&grid, link, block);
     }
 

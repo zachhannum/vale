@@ -15,12 +15,14 @@ use crate::par;
 mod column;
 mod detail;
 mod erode;
+mod reader;
 mod source;
 mod stroke;
 mod tile;
 
 use column::Column;
 pub(crate) use erode::ErodeRock;
+pub use reader::RockReader;
 use source::NEW_HARDNESS;
 pub use stroke::RockRule;
 pub(crate) use stroke::cell_ground;
@@ -254,6 +256,14 @@ impl RockMap {
         let (key, at) = self.cell_of(face, x, y);
         self.read(key)
             .map_or(Vec::new(), |tile| tile.pieces(at).collect())
+    }
+
+    /// The type of the top piece of each cell of a tile, row by row, or 0 for
+    /// plain rock and for the sea. `None`: the rock of the tile is plain.
+    pub fn top_types(&self, key: (usize, usize, usize)) -> Option<Vec<u8>> {
+        let tile = self.read(key)?;
+        let top = |at| tile.pieces(at).next().map_or(PLAIN, |piece| piece.0);
+        Some((0..tile::cell_count(self.cell)).map(top).collect())
     }
 
     /// The tile that holds a texel, and the number of its cell there.

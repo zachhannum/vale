@@ -8,12 +8,11 @@ use super::geometry::{MARGIN, Rects, SURFACE_RADIUS, VIEW_CONTROL};
 use super::menu;
 use crate::globe::WorldView;
 use crate::ui::pad::icons::{self, Icon};
-use crate::ui::pad::readout;
+use crate::ui::pad::{ViewList, readout};
 use crate::ui::{AppState, Workspace};
 use vale_shell::pad::metrics::DESK_TOUCH;
 use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, Controls, panel_row};
-use vale_sphere::ProjectionKind;
 
 pub const GLOBE: &str = "Globe";
 pub const FLAT: &str = "Flat";
@@ -32,14 +31,16 @@ pub struct ViewState {
     pub button: Option<Rect>,
     /// The View popover in the last frame.
     pub popover: Option<Rect>,
-    /// The list of the projections in the last frame.
-    pub projections: Option<Rect>,
+    /// The card that a row of the popover opened, in the last frame.
+    pub list: Option<Rect>,
 }
 
 /// The width of the View popover.
 const POPOVER_WIDTH: f32 = 260.0;
 /// The width of the list of the projections.
 const PROJECTIONS_WIDTH: f32 = 220.0;
+/// The width of the settings of the rock overlay.
+const OVERLAY_WIDTH: f32 = 300.0;
 
 /// The space between the edge of the control and its cells.
 const INSET: f32 = (VIEW_CONTROL - DESK_TOUCH) / 2.0;
@@ -108,7 +109,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState, room: Rect) -> Rect {
                 state.desk.view.button = Some(place);
                 if button(ui, place, VIEW, Some(Icon::Grid), open).clicked() {
                     state.pad.view_menu = !open;
-                    state.pad.projections = false;
+                    state.pad.view_list = None;
                 }
             }
             Cell::Zoom(closer) => {
@@ -138,25 +139,21 @@ fn glass(ui: &egui::Ui, rect: Rect) {
 }
 
 /// The View popover above the view control, at its right edge, and the
-/// list of the projections that its Projection row opens, at the left of
-/// the popover. A press outside them and outside the View cell closes them.
+/// card that one of its rows opens, at the left of the popover. A press outside closes the card, and with no card the
+/// popover.
 pub fn popover(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
     let view = &mut state.desk.view;
     view.popover = None;
-    view.projections = None;
+    view.list = None;
     let flat = state.globe.world_view == WorldView::Flat;
     let button = view.button.filter(|_| state.workspace == Workspace::Globe);
     let Some(button) = button.filter(|_| state.pad.view_menu) else {
         state.pad.view_menu = false;
-        state.pad.projections = false;
+        state.pad.view_list = None;
         return;
     };
-    if !flat {
-        state.pad.projections = false;
-    }
-    // The Graticule switch, and in the flat view three more rows with
-    // dividers.
-    let rows = if flat { 4.0 } else { 1.0 };
+    readout::close_view_list(state);
+    let rows = readout::view_option_rows(state, flat);
     let height = 2.0 * menu::MENU_PAD + rows * panel_row();
     let control = rects.view_control;
     let rect = Rect::from_min_size(
@@ -166,15 +163,16 @@ pub fn popover(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
         ),
         vec2(POPOVER_WIDTH, height),
     );
-    let kinds = ProjectionKind::ALL.len() as f32;
-    let list_height = 2.0 * menu::MENU_PAD + kinds * panel_row();
-    let list = Rect::from_min_size(
-        pos2(
-            rect.left() - MARGIN - PROJECTIONS_WIDTH,
-            (rect.bottom() - list_height).max(rects.title_bar.bottom() + MARGIN),
-        ),
-        vec2(PROJECTIONS_WIDTH, list_height),
-    );
+    let list = |open: ViewList| {
+        let width = match open {
+            ViewList::Projections => PROJECTIONS_WIDTH,
+            ViewList::Overlay => OVERLAY_WIDTH,
+        };
+        let height = 2.0 * menu::MENU_PAD + readout::view_list_height(open);
+        let top = (rect.bottom() - height).max(rects.title_bar.bottom() + MARGIN);
+        let left = rect.left() - MARGIN - width;
+        Rect::from_min_size(pos2(left, top), vec2(width, height))
+    };
     let pressed = ctx.input(|i| {
         i.pointer
             .any_pressed()
@@ -182,39 +180,52 @@ pub fn popover(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
             .flatten()
     });
     if let Some(pos) = pressed {
-        let in_list = state.pad.projections && list.contains(pos);
-        if !in_list && !rect.contains(pos) && !button.contains(pos) {
-            state.pad.view_menu = false;
-            state.pad.projections = false;
+        let in_list = state
+            .pad
+            .view_list
+            .is_some_and(|open| list(open).contains(pos));
+        let in_view = rect.contains(pos) || button.contains(pos);
+        readout::press_view(state, pos, in_list, in_view);
+        if !state.pad.view_menu {
             return;
         }
-        if !in_list {
-            state.pad.projections = false;
-        }
     }
+    state.pad.view_list_row = None;
     let mut controls = Controls::new();
     let origin = button.center().clamp(rect.min, rect.max);
     menu::card(ctx, "desk-view-popover", rect, origin, |ui| {
-        // The rows of the iPad reach past their sides with their highlights.
-        let side = widgets::menu_inset().x - menu::MENU_PAD;
-        let inner = ui.max_rect().shrink2(vec2(side, 0.0));
-        let layout = egui::Layout::top_down(egui::Align::Min);
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        readout::view_options(&mut ui, state, &mut controls, flat);
+        readout::view_options(&mut pad_rows(ui), state, &mut controls, flat);
     });
     state.desk.view.popover = Some(rect);
-    if state.pad.projections {
-        state.desk.view.projections = Some(list);
-        let opener = controls
-            .iter()
-            .find(|c| c.name == crate::ui::pad::PROJECTION);
+    if let Some(open) = state.pad.view_list {
+        let list = list(open);
+        state.desk.view.list = Some(list);
+        let row = readout::view_list_row(open);
+        let opener = controls.iter().find(|c| c.name == row);
         let origin = opener
             .map_or(rect, |c| c.rect)
             .center()
             .clamp(list.min, list.max);
-        readout::projections(ctx, state, &mut controls, list, origin);
+        match open {
+            ViewList::Projections => {
+                readout::projections(ctx, state, &mut controls, list, origin, false);
+            }
+            ViewList::Overlay => menu::card(ctx, "desk-overlay", list, origin, |ui| {
+                readout::overlay_rows(&mut pad_rows(ui), state, &mut controls);
+            }),
+        }
     }
+}
+
+/// The part of a menu card for rows of the iPad, which reach past their
+/// sides with their highlights.
+fn pad_rows(ui: &mut egui::Ui) -> egui::Ui {
+    let side = widgets::menu_inset().x - menu::MENU_PAD;
+    let inner = ui.max_rect().shrink2(vec2(side, 0.0));
+    let layout = egui::Layout::top_down(egui::Align::Min);
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
+    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    ui
 }
 
 /// Zooms the view of the workspace one step, in or out.

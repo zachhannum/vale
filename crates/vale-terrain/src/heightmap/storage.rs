@@ -570,6 +570,21 @@ impl Heightmap {
         self.texel(face, x, y)
     }
 
+    /// The height at a direction in meters, between the four nearest texels.
+    pub fn meters_between(&self, d: V3) -> f64 {
+        let (face, a, b) = face_of(d);
+        let place = |a: f64| (warp(a) + 1.0) * 0.5 * self.n as f64 - 0.5;
+        let (x, y) = (place(a), place(b));
+        let (left, top) = (x.floor(), y.floor());
+        let (u, v) = (x - left, y - top);
+        let at = |i: i64, j: i64| {
+            let level = self.get(face, left as i64 + i, top as i64 + j);
+            self.elevation().meters(level)
+        };
+        let row = |j: i64| at(0, j) * (1.0 - u) + at(1, j) * u;
+        row(0) * (1.0 - v) + row(1) * v
+    }
+
     /// The level of a texel. `x` and `y` can be outside the face by less than
     /// half the face size. The texel grid then continues past the face edge,
     /// and the read gets the nearest texel of the face that is there.

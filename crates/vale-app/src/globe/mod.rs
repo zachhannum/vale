@@ -47,6 +47,8 @@ mod rasters;
 pub mod region;
 pub mod reshape;
 pub mod rivers;
+pub mod rock_tiles;
+pub mod section;
 pub mod select;
 mod shaders;
 pub mod shapes;
@@ -326,6 +328,8 @@ pub enum Tool {
     Point,
     /// Measures a path on the world. It works with any layer selected.
     Measure,
+    /// Draws and moves the line of the cross section of the rock layers.
+    Section,
     /// Selects, moves, and deletes features of any visible vector layer.
     Select,
     /// Splits lines and polygons of the selected layer along a stroke.
@@ -1670,6 +1674,8 @@ pub struct Globe {
     marker_masks: Vec<LayerId>,
     /// The vector layers that draw from tiles.
     vector_tiles: Vec<LayerId>,
+    /// The GPU has the tiles of the rock overlay.
+    rock_tiles: bool,
     /// The extent of a map. The globe shades the ground outside it.
     pub extent: Option<GpuExtent>,
     /// The raster layers of the masks of the map frames.
@@ -1760,6 +1766,7 @@ pub struct Globe {
     pub select_press: select::SelectPress,
     /// The state of the Vertex tool.
     pub vertex: vertex::VertexTool,
+    pub section: section::Section,
     /// A box drag makes a map from a region. The press of the Select tool
     /// reads the drag.
     pub region: bool,
@@ -1911,6 +1918,7 @@ impl Globe {
             raster_masks: Vec::new(),
             marker_masks: Vec::new(),
             vector_tiles: Vec::new(),
+            rock_tiles: false,
             extent: None,
             frame_mask_rasters: Vec::new(),
             map_rasters: (Vec::new(), Vec::new()),
@@ -1940,6 +1948,7 @@ impl Globe {
             measure_press: Default::default(),
             select_press: Default::default(),
             vertex: Default::default(),
+            section: Default::default(),
             region: false,
             measure_tap: None,
             channels_sent: false,

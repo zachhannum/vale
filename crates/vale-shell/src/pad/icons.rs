@@ -113,6 +113,8 @@ pub enum Icon {
     /// A meandering line from a small dot, its source.
     River,
     Measure,
+    /// Bent layers below the ground.
+    Section,
     /// A square with a line across it.
     Split,
     Subtract,
@@ -385,6 +387,7 @@ impl Icon {
             Icon::Merge => "M3 3h11v7h7v11H10v-7H3z",
             Icon::Vertex => "M4 18L10 8l10 4M2 16h4v4H2zM8 6h4v4H8zM18 10h4v4h-4z",
             Icon::Shared => "M3 5h9v14H3zM12 5h9v14h-9zM10.5 10.5h3v3h-3z",
+            Icon::Section => "M3 8c3-5 6-5 9 0s6 5 9 0M3 13c3-5 6-5 9 0s6 5 9 0M3 20h18",
             Icon::Measure => "M3 17L17 3l4 4L7 21zM7 13l2 2M10 10l3 3M13 7l2 2",
             Icon::Eyedropper => {
                 "M2 22l1-1h3l9-9M3 21v-3l9-9M11 7l6 6M15 6l3.4-3.4c.8-.8 2.2-.8 3 0s.8 2.2 0 3L18 9"
@@ -797,6 +800,7 @@ mod tests {
             Icon::PolygonSubtract,
             Icon::River,
             Icon::Measure,
+            Icon::Section,
             Icon::Split,
             Icon::Subtract,
             Icon::Merge,

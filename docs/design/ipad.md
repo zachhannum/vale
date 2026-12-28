@@ -23,7 +23,7 @@ The chrome floats over the canvas as round cards at the sides. The layout has th
 - The right side holds the dock and the Panels menu.
 - The lower left holds the readout, below the tool column. In the Atlas workspace, the page card is there.
 
-The readout holds the View button and a scale bar. The View popover has Globe or Flat, the Graticule switch, and in the flat view "Projection", "Recenter", and "Reset view". The page card of the Atlas workspace holds the previous page, "Page N of M", the next page, and the Measure result.
+The readout holds the View button and a scale bar. The View popover has Globe or Flat, the Graticule switch, the Rock overlay switch if the active layer has rock layers, the legend and "Overlay settings" while the overlay shows, and in the flat view "Projection", "Recenter", and "Reset view". "Overlay settings" and "Projection" open a card beside the popover, and a second tap on the row closes it. On a narrow screen, the card takes the place of the popover, and its first row goes back. A touch outside closes only the card, and the next one closes the popover. The page card of the Atlas workspace holds the previous page, "Page N of M", the next page, and the Measure result.
 
 Each card, menu, popover, form, bubble, and banner is glass, after Liquid Glass. The glass has no fill. It shows all content below it with a light blur and a refracting rim, darkened into a band of gray so that light text reads over any canvas. The glass uses a patched copy of `egui-wgpu`: at a marker of each card, a Vale hook copies the frame drawn so far, and the card draws the copy through its shader.
 
@@ -63,6 +63,7 @@ Each control shows only while the tool can use it:
 - Vertex: Snap, "Move shared vertices", "Delete vertex", and "Smooth vertices".
 - Select: Selectable, Add, "Delete selection", "Merge…", and "Subtract".
 - Measure: Snap and "Clear path". The Measure cell is always enabled. Pan has no controls.
+- Cross section: while the rock overlay shows, each tool of the World workspace has the "Cross section" cell. While Cross section is the tool, "Clear line" follows it.
 
 A pin on a slider of the Brush panel puts the slider in the strip. The strip holds two sliders, and a new pin replaces the last pin. "Reset pins" gives back the default pair. The Brush panel stays open when you change tools.
 

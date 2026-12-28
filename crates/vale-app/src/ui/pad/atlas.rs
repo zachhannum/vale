@@ -342,8 +342,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     // The View popover of the readout is a part of the World workspace.
     state.pad.view_menu = false;
     state.pad.view_menu_rect = None;
-    state.pad.projections = false;
-    state.pad.projections_rect = None;
+    state.pad.view_list = None;
+    state.pad.view_list_rect = None;
     super::flyout::tooltip(&ctx, state.globe.backdrop(), &mut state.pad.flyouts, &rects);
     state.pad.panels_menu_rect = None;
     if state.pad.panels_menu {

@@ -52,7 +52,8 @@ struct Uniforms {
     // the lakes, from 0 to 1.
     rivers: vec4<f32>,
     // The opacity of the layer, from 0 to 1, then 1 when the layer shows
-    // only the lines of its stops, then 1 when `fit` maps the levels.
+    // only the lines of its stops, then 1 when `fit` maps the levels, then 1
+    // when the layer shows its land in the color of the ground and no sea.
     layer: vec4<f32>,
     // The opacity of the hillshade, from 0 to 1, 1 for the highlights, the
     // height of the range of the values over the radius of the world, and
@@ -462,6 +463,12 @@ fn land_part(h: f32, width: f32) -> f32 {
     return clamp((h - u.flat.x) / max(width, 1e-6) + 1.0, 0.0, 1.0);
 }
 
+// The land of the layer in the color of the ground.
+fn land_only(h: vec2<f32>) -> vec4<f32> {
+    let alpha = land_part(h.x, h.y) * u.layer.x;
+    return vec4<f32>(u.ground.rgb * alpha, alpha);
+}
+
 // The part of a pixel that a lake covers. The ground below the lake level
 // is water, with a soft shore of one pixel. A layer with no channel map has
 // no lakes.
@@ -653,6 +660,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if h.x < 0.0 {
         h = disk_height(at);
     }
+    if u.layer.w > 0.5 {
+        return land_only(h);
+    }
     let color = ground(h.x, h.y, at.d, at.px, frag.xy) * at.shade;
     let alpha = u.layer.x;
     return vec4<f32>(color * alpha, alpha);
@@ -751,6 +761,9 @@ fn fs_flat(in: FlatVertex) -> @location(0) vec4<f32> {
     var h = edge_shown(in.position.xy);
     if h.x < 0.0 {
         h = flat_height(d, dx, dy);
+    }
+    if u.layer.w > 0.5 {
+        return land_only(h);
     }
     let angle = max(length(dx), length(dy));
     let alpha = u.layer.x;

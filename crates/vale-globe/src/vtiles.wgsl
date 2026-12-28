@@ -1,4 +1,4 @@
-// Draws a vector layer from its tiles: premultiplied RGBA pictures of parts
+// Draws a tile layer: premultiplied RGBA pictures of parts
 // of the cube faces, in one atlas that `image` and `image_sampler` bind. The
 // page table of the layer gives the slot of each tile in the atlas, plus 1,
 // or 0 for a tile that is not there. Its last entry holds the level of the
@@ -51,10 +51,10 @@ fn fs_vtiles(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if at.cover <= 0.0 {
         discard;
     }
-    return vtile_color(at.d);
+    return vtile_color(at.d) * u.layer.x;
 }
 
 @fragment
 fn fs_flat_vtiles(in: FlatVertex) -> @location(0) vec4<f32> {
-    return vtile_color(normalize(in.dir));
+    return vtile_color(normalize(in.dir)) * u.layer.x;
 }

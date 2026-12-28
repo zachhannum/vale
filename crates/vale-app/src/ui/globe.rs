@@ -27,6 +27,7 @@ use crate::globe::stroke_group;
 use crate::globe::sweep;
 use crate::globe::symbol::{GlobeScatter, SymbolMesh, append_missing, view_places};
 use crate::globe::vector;
+use crate::globe::vertex::VertexPress;
 use crate::globe::view::GlobeView;
 use crate::globe::{CompileCard, FingerPress, Finish, Globe, Paint, RasterMask, WorldView};
 use crate::lod;
@@ -267,6 +268,9 @@ fn brush_input(
         globe.input.finger = None;
         if globe.measuring() && !globe.importing() {
             measure_input(ui, rect, resp, globe, &queue, from_queue);
+        }
+        if globe.sectioning() && !globe.importing() {
+            return section_input(ui, rect, resp, globe, &queue, from_queue);
         }
         if (globe.selecting() || globe.region) && !globe.importing() {
             return select_input(ui, rect, resp, globe, &queue, from_queue);
@@ -589,18 +593,78 @@ fn vertex_input(
     queue: &[(egui::Pos2, PenEvent)],
     from_queue: bool,
 ) -> Painting {
-    let on = |pos| on_canvas(ui, rect, pos);
     let handles = std::mem::take(&mut globe.vertex.handles);
     let on_handle = |pos: egui::Pos2| {
         let reach = super::vertex::HANDLE_REACH;
-        handles.iter().any(|h| h.distance(pos) <= reach)
+        Some(handles.iter().any(|h| h.distance(pos) <= reach))
     };
-    let press = &mut globe.vertex.press;
+    let mut press = std::mem::take(&mut globe.vertex.press);
+    let painting = handle_input(
+        ui, rect, resp, globe, queue, from_queue, &mut press, on_handle,
+    );
+    globe.vertex.press = press;
+    globe.vertex.handles = handles;
+    painting
+}
+
+/// Reads the pen, the touches, and the mouse for the Cross section tool. A
+/// press on the line belongs to the tool, and so does each press while there
+/// is no line. The other presses move the view.
+fn section_input(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    resp: &egui::Response,
+    globe: &mut Globe,
+    queue: &[(egui::Pos2, PenEvent)],
+    from_queue: bool,
+) -> Painting {
+    let line = super::section::ScreenLine::new(globe, ui.ctx().pixels_per_point());
+    let on_line = |pos| {
+        let ours = (line.as_ref()).is_none_or(|line| line.grab(pos).is_some());
+        ours.then_some(true)
+    };
+    let mut press = std::mem::take(&mut globe.section.press);
+    let painting = handle_input(
+        ui, rect, resp, globe, queue, from_queue, &mut press, on_line,
+    );
+    let pen = press.pen();
+    globe.section.press = press;
+    // One finger draws the line and moves it. Two fingers move the view.
+    Painting {
+        pen,
+        finger: None,
+        fingers: line.is_none() || painting.finger.is_some(),
+        ..painting
+    }
+}
+
+/// Reads the pen, the touches, and the mouse for a tool with handles.
+/// `on_handle` tells if a press starts on a handle. `None`: the press does
+/// not belong to the tool.
+#[allow(clippy::too_many_arguments)]
+fn handle_input(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    resp: &egui::Response,
+    globe: &mut Globe,
+    queue: &[(egui::Pos2, PenEvent)],
+    from_queue: bool,
+    press: &mut VertexPress,
+    on_handle: impl Fn(egui::Pos2) -> Option<bool>,
+) -> Painting {
+    let on = |pos| on_canvas(ui, rect, pos);
+    let down = |press: &mut VertexPress, id, pos, pointer| {
+        if let Some(on_handle) = on_handle(pos) {
+            press.down(id, pos, pointer, on_handle);
+        } else if press.held() {
+            // A second finger ends the drag, and the two fingers move the
+            // view.
+            press.down(id, pos, pointer, false);
+        }
+    };
     for (pos, event) in queue {
         match event.phase {
-            PenPhase::Down if on(*pos) => {
-                press.down(QUEUE_PEN, *pos, Pointer::Pen, on_handle(*pos))
-            }
+            PenPhase::Down if on(*pos) => down(press, QUEUE_PEN, *pos, Pointer::Pen),
             PenPhase::Move => press.moved(QUEUE_PEN, *pos),
             PenPhase::Up => press.up(QUEUE_PEN, *pos),
             PenPhase::Cancel => press.cancel(QUEUE_PEN),
@@ -627,7 +691,7 @@ fn vertex_input(
         }
         let pointer = if pen { Pointer::Pen } else { Pointer::Finger };
         match phase {
-            egui::TouchPhase::Start if on(*pos) => press.down(id.0, *pos, pointer, on_handle(*pos)),
+            egui::TouchPhase::Start if on(*pos) => down(press, id.0, *pos, pointer),
             egui::TouchPhase::Move => press.moved(id.0, *pos),
             egui::TouchPhase::End => press.up(id.0, *pos),
             egui::TouchPhase::Cancel => press.cancel(id.0),
@@ -645,7 +709,7 @@ fn vertex_input(
         match pos {
             Some(pos) => {
                 if pressed && !shift && resp.contains_pointer() {
-                    press.down(MOUSE, pos, Pointer::Mouse, on_handle(pos));
+                    down(press, MOUSE, pos, Pointer::Mouse);
                 }
                 press.moved(MOUSE, pos);
                 if released {
@@ -656,13 +720,12 @@ fn vertex_input(
             None => {}
         }
     }
-    globe.vertex.handles = handles;
     let hover = globe.pen.hover.filter(|pos| on(*pos));
     globe.input.pos = resp.hover_pos().or(hover);
     Painting {
         pen: true,
-        mouse: globe.vertex.press.mouse(),
-        finger: globe.vertex.press.claimed_finger(),
+        mouse: press.mouse(),
+        finger: press.claimed_finger(),
         fingers: false,
     }
 }
@@ -1962,6 +2025,7 @@ pub(super) fn canvas(ui: &mut egui::Ui, state: &mut AppState, background: egui::
         paint_canvas(ui, state, rect, background);
         held_buttons(ui, state, rect);
         map_card(ui, state, rect);
+        super::section::card(ui.ctx(), state, &mut Vec::new(), rect.shrink(8.0));
     }
 }
 
@@ -2145,7 +2209,9 @@ pub(super) fn canvas_input(
         state.refresh_targets();
     }
     state.globe.nav.finger_paints = state.finger_paints();
-    state.globe.nav.double_tap_zooms = !state.globe.measuring();
+    let taps =
+        state.globe.measuring() || state.globe.sectioning() && state.globe.section.line().is_none();
+    state.globe.nav.double_tap_zooms = !taps;
     let globe = &mut state.globe;
     globe.world_km = state.doc.project.world.radius_km;
     globe.brush.world_km = globe.world_km;
@@ -2192,7 +2258,9 @@ pub(super) fn canvas_input(
     state.poll_region();
     state.poll_select();
     state.poll_vertex();
+    super::section::poll(state, ui.ctx().pixels_per_point());
     measure_keys(ui, state);
+    super::section::keys(ui, state);
     held_keys(ui, state);
     super::select::keys(ui, state);
     super::vertex::keys(ui, state);
@@ -2649,6 +2717,7 @@ pub(super) fn paint_canvas(
         &state.measure,
         &state.doc.project.world,
     );
+    super::section::overlay(&painter, globe);
     if let Some(band) = globe.sweep_preview() {
         sweep_preview(&painter, &band, stroke.color);
     } else if let Some(line) = globe

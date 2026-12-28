@@ -32,6 +32,7 @@ use crate::globe::brush::{
     TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, range_spacing_limits, shape_text,
 };
 use crate::globe::combine::PolygonMode;
+use crate::globe::preview::RockLook;
 use crate::globe::sweep;
 use crate::globe::{Globe, Tool, WorldView, rivers, snap, stats, stroke_test, zoom_test};
 use crate::projects;
@@ -305,6 +306,11 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
                 {
                     globe.tool = Tool::Measure;
                 }
+                if globe.rock_overlay()
+                    && (ui.selectable_label(globe.sectioning(), pad::SECTION)).clicked()
+                {
+                    globe.tool = Tool::Section;
+                }
                 area_buttons(ui, globe);
                 if globe.editing() || globe.measuring() {
                     // Smooth vertices smooths as the line tool does.
@@ -419,6 +425,16 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
                     flat_projection(ui, state);
                 }
                 ui.toggle_value(&mut state.globe.preview.graticule, "Graticule");
+                if state.globe.has_rock() {
+                    let name = super::pad::ROCK_OVERLAY;
+                    ui.toggle_value(&mut state.globe.preview.rock, name);
+                    ui.menu_button(super::pad::OVERLAY_SETTINGS, |ui| {
+                        let look = &mut state.settings.rock_look;
+                        let range = RockLook::LEAST..=1.0;
+                        ui.add(egui::Slider::new(&mut look.opacity, range).text("Opacity"));
+                        ui.toggle_value(&mut look.plain, super::pad::PLAIN_ROCK);
+                    });
+                }
                 ui.toggle_value(&mut state.globe.preview.panel, elevation::PANEL);
                 ui.toggle_value(&mut state.globe.debug, "Debug");
                 ui.separator();

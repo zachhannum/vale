@@ -3,13 +3,14 @@
 use vale_globe::frame::{FramePlace, MAX_RUNS};
 use vale_globe::gpu::{
     Draw, GlobeCallback, Group, ImageKey, Job as GpuJob, LayerKey, MapKey, MapKind, Pass, TargetId,
-    VectorShapes,
+    TileLayer, VectorShapes,
 };
 use vale_store::{BlendMode, Hillshade, LayerId, RasterDisplay, RasterId, Smoothing};
 use vale_terrain::{Bands, Heightmap};
 
 use super::draw::{MaskedPass, Paint, RasterMask, StackItem};
 use super::layer::Layer;
+use super::rock_tiles::PLAIN_ROCK;
 use super::{Canvas, Globe, WorldView, level_fit};
 
 impl Globe {
@@ -19,8 +20,8 @@ impl Globe {
     /// The list has one pass for each visible raster layer, between the
     /// vector layers, in the draw order. It starts at the top raster layer
     /// that hides each layer below it. With no such layer, it starts with
-    /// the plain ground. The graticule and the soft edge of the globe are
-    /// above the top raster layer.
+    /// the plain ground. The rock overlay, the graticule, and the soft edge of
+    /// the globe are above the top raster layer.
     pub fn paint(&mut self, canvas: Canvas) -> Option<Vec<Paint>> {
         self.want_view(canvas.pixels_per_point);
         let format = self.format?;
@@ -165,7 +166,7 @@ impl Globe {
             }),
             Item::Image(image) => Some(self.image_pass(canvas, image, clip, None)),
             Item::Tiles(id) => Some(Draw {
-                pass: Pass::VectorTiles(*id),
+                pass: Pass::Tiles(TileLayer::Vector(*id)),
                 ..plain(Pass::Ground, false)
             }),
             Item::Vector(_) | Item::Masked(..) | Item::Markers(_) => None,
@@ -173,11 +174,53 @@ impl Globe {
 
         let mut out = Vec::new();
         let graticule = self.preview.graticule;
-        // The graticule, and then the soft edge of the globe.
+        let rock = self.rock_tiles;
+        // The rock overlay, the graticule, and then the soft edge of the
+        // globe.
+        let look = self.preview.rock_look;
+        let brushed = items.iter().find_map(|item| match item {
+            Item::Raster(draw) | Item::Masked(_, Some((draw, _))) => {
+                let id = self.raster.map(LayerKey::Raster);
+                (Some(draw.key.layer) == id).then_some(draw)
+            }
+            _ => None,
+        });
         let over = || {
+            let rock = rock.then(|| {
+                let mut tiles = plain(Pass::Tiles(TileLayer::Rock), false);
+                let land = brushed.filter(|_| look.plain);
+                let Some(mut land) = land.and_then(|draw| layer(&Item::Raster(*draw))) else {
+                    tiles.uniforms.layer[0] = look.opacity;
+                    return callback(draw_job(tiles));
+                };
+                // The plain rock is below the other rock, so the two have a
+                // target of their own, which has the opacity.
+                land.rivers = false;
+                land.lines = false;
+                land.uniforms.layer[0] = 1.0;
+                land.uniforms.layer[3] = 1.0;
+                land.uniforms.turn[2] = 0.0;
+                let [r, g, b] = PLAIN_ROCK.map(|c| f32::from(c) / 255.0);
+                land.uniforms.ground = [r, g, b, 1.0];
+                callback(GpuJob::Group(Box::new(Group {
+                    target: ROCK_TARGET,
+                    place: None,
+                    mesh: flat_mesh.clone(),
+                    mask: None,
+                    draws: vec![land, tiles],
+                    capture: None,
+                    vector: None,
+                    cover: None,
+                    cover_offset: 0.0,
+                    holes: None,
+                    pixel_grid: [0.0; 3],
+                    opacity: look.opacity,
+                    cache: true,
+                })))
+            });
             let graticule = graticule.then(|| plain(Pass::Graticule, true));
             let passes = graticule.into_iter().chain([plain(Pass::Rim, false)]);
-            passes.map(|draw| callback(draw_job(draw)))
+            (rock.into_iter()).chain(passes.map(|draw| callback(draw_job(draw))))
         };
         // The passes of the raster layers between two vector layers. A run
         // draws into a target of its own, which keeps the picture between
@@ -203,6 +246,7 @@ impl Globe {
                 cover_offset: 0.0,
                 holes: None,
                 pixel_grid: [0.0; 3],
+                opacity: 1.0,
                 cache: true,
             };
             out.push(callback(GpuJob::Group(Box::new(group))));
@@ -241,6 +285,7 @@ impl Globe {
                         cover_offset: mask.offset * canvas.pixels_per_point,
                         holes: None,
                         pixel_grid: [0.0; 3],
+                        opacity: 1.0,
                         cache: true,
                     };
                     let frame = frame.clone();
@@ -270,6 +315,7 @@ impl Globe {
                             meshes: Vec::new(),
                         }),
                         pixel_grid: [0.0; 3],
+                        opacity: 1.0,
                         cache: false,
                     };
                     let frame = frame.clone();
@@ -405,6 +451,8 @@ pub(super) fn point_scale(pixels_per_point: f32, frame: Option<&FramePlace>) -> 
 /// The first number of a target of a map frame. The numbers below it are for
 /// the groups of the canvas.
 pub const FRAME_TARGET: TargetId = 1 << 32;
+/// The target of the rock overlay with a color for plain rock.
+const ROCK_TARGET: TargetId = FRAME_TARGET - 1;
 pub(super) const CAPTURE_TARGET: TargetId = 1 << 48;
 /// The target of run `run` of the frame `frame`, from the first number
 /// `base`. The run is in the bits from 33, below `MASK_TARGET`.

@@ -226,7 +226,7 @@ fn contents(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, ho
 /// draw, the tools that edit, and Measure.
 fn world_tools(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, horizontal: bool) {
     let globe = &mut state.globe;
-    let pan = !globe.brushing() && !globe.editing() && !globe.measuring() && !globe.selecting();
+    let pan = globe.panning();
     if widgets::tool_cell(ui, controls, pad::PAN, pad::PAN, Icon::Hand, pan, true).clicked() {
         globe.tool = Tool::Pan;
     }
@@ -323,9 +323,9 @@ fn world_controls(
             Slide::Column(TRACK)
         };
         pad::strip_controls(ui, state, controls, slide);
-        pad::deselect_cell(ui, state, controls);
+        pad::common_cells(ui, state, controls);
     } else {
-        pad::deselect_cell(ui, state, controls);
+        pad::common_cells(ui, state, controls);
     }
 }
 

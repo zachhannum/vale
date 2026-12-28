@@ -2168,3 +2168,46 @@ fn a_straight_band_edge_has_no_stairs_in_a_frame_and_in_an_export() {
         lines::assert_side(page.get_pixel(x, y), high, "export");
     }
 }
+
+#[test]
+#[ignore = "gpu"]
+fn a_frame_and_an_export_do_not_show_the_rock_overlay() {
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    // The stroke lifts the sea floor, so all the land is new rock.
+    let (mut h, height) = atlas(20000);
+    let state = h.state_mut();
+    assert_eq!(state.set_rock_detail(height, Some(1)), Ok(true));
+    let map = state.globe.raster_map_mut(height).unwrap();
+    map.begin_stroke_with(vale_terrain::RockRule::New, 1);
+    for (face, y, x) in (0..6).flat_map(|f| (0..128 * 128).map(move |k| (f, k / 128, k % 128))) {
+        map.set(face, x, y, 50000);
+    }
+    assert!(map.end_stroke());
+    assert!(!map.rock().unwrap().is_empty());
+    let pictures = [false, true].map(|on| {
+        h.state_mut().globe.preview.rock = on;
+        h.state_mut().touch();
+        h.run_steps(4);
+        let screen = h.render().unwrap();
+        (screen, export_png(&mut h, &dir.path().join("page.png")))
+    });
+    assert!(pictures[0] == pictures[1]);
+    // The overlay shows in the globe workspace.
+    let [on, off] = [true, false].map(|on| {
+        h.state_mut().workspace = Workspace::Globe;
+        h.state_mut().globe.preview.rock = on;
+        h.run_steps(4);
+        for _ in 0..400 {
+            h.step();
+            if !h.state().pipeline.vtiles().loading() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        h.run_steps(2);
+        h.render().unwrap()
+    });
+    let differ = on.pixels().zip(off.pixels()).filter(|(a, b)| a != b);
+    assert!(differ.count() > 10_000);
+}

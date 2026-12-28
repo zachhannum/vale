@@ -367,6 +367,7 @@ pub fn ui_png_safe(
         let globe = &harness.state().globe;
         if !globe.busy()
             && !globe.loading()
+            && !harness.state().pipeline.vtiles().loading()
             && !areas
             && !crate::ui::export_thumbs::pending(harness.state())
         {

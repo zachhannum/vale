@@ -10,7 +10,8 @@ struct Place {
     // is on.
     screen: vec4<f32>,
     // The left and the top of the squares of the pixels of a page, and their
-    // side, in pixels of the screen. A side of 0 turns the squares off.
+    // side, in pixels of the screen. A side of 0 turns the squares off. Then
+    // the opacity of the target.
     grid: vec4<f32>,
 }
 
@@ -39,5 +40,5 @@ fn fs_group(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if place.screen.z > 0.5 {
         color = color * textureLoad(mask, p, 0).r;
     }
-    return color;
+    return color * place.grid.w;
 }

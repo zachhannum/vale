@@ -1,6 +1,6 @@
-//! The tiles of the vector layers that draw from tiles: the tiles that the
-//! view needs, their render on worker threads, and their slots in the atlas
-//! on the GPU.
+//! The tiles of the vector layers that draw from tiles, and of the rock at
+//! the surface: the tiles that the view needs, their render on worker threads,
+//! and their slots in the atlas on the GPU.
 //!
 //! A tile is a picture of a part of a cube face at a level. Level `l` cuts
 //! each face into `2^l` by `2^l` tiles of `TILE` texels, in the coordinates
@@ -18,11 +18,12 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::time::Instant;
 
 use vale_store::{Geometry, Layer, LayerId};
-use vale_terrain::{face_dir, face_of, unwarp, warp};
+use vale_terrain::{RockMap, face_dir, face_of, unwarp, warp};
 
 use super::detail::Grid;
-use super::gpu::{Link, VTilePage, VTileUpload};
+use super::gpu::{Link, TileLayer, VTilePage, VTileUpload};
 use super::math::{V3, angle};
+use super::rock_tiles::{RockTiles, RockWork};
 use crate::vector_tiles::{Snapshot, TilePaints, render_tile};
 pub use crate::vector_tiles::{TILE, TILE_PX, TileKey};
 pub use vale_globe::tiles::{ATLAS, PAGE_SIZE, SLOT_COLS, SLOT_ROWS, SLOTS};
@@ -95,6 +96,7 @@ enum Job {
         snapshot: Arc<Snapshot>,
         paints: Arc<TilePaints>,
     },
+    Rock(RockWork),
 }
 
 enum Done {
@@ -111,6 +113,12 @@ enum Done {
         id: LayerId,
         generation: u64,
         key: TileKey,
+        rgba: Vec<u8>,
+    },
+    Rock {
+        key: TileKey,
+        /// The number of the change of the rock that the tile shows.
+        change: u64,
         rgba: Vec<u8>,
     },
 }
@@ -178,6 +186,11 @@ impl Pool {
                             key,
                             rgba: render_tile(&snapshot, &paints, key),
                         },
+                        Job::Rock(work) => Done::Rock {
+                            key: work.key,
+                            change: work.change,
+                            rgba: work.render(),
+                        },
                     };
                     if tx.send(done).is_err() {
                         return;
@@ -212,9 +225,11 @@ impl Drop for Pool {
 }
 
 /// A tile in a slot of the atlas.
-struct Resident {
-    slot: u32,
-    generation: u64,
+pub(super) struct Resident {
+    pub slot: u32,
+    /// The generation of a tile of a vector layer, or the number of the
+    /// change of the rock that the tile shows.
+    pub generation: u64,
 }
 
 /// What the paints of a layer come from.
@@ -252,13 +267,16 @@ struct Tiled {
     level: Option<u8>,
 }
 
-/// The tiles of the vector layers that draw from tiles.
+/// The tiles of the vector layers that draw from tiles, and of the rock.
 pub struct VectorTiles {
     layers: HashMap<LayerId, Tiled>,
+    /// The tiles of the rock at the surface. `None`: the view does not show
+    /// it.
+    rock: Option<RockTiles>,
     /// The layers that draw from tiles in this frame.
     shown: Vec<LayerId>,
     /// The tile in each slot, and the frame of its last use.
-    slots: Vec<Option<(LayerId, TileKey, u64)>>,
+    slots: Vec<Option<(TileLayer, TileKey, u64)>>,
     /// The tiles that wait for a worker or that a worker renders.
     pending: HashSet<(LayerId, TileKey, u64)>,
     frame: u64,
@@ -276,6 +294,7 @@ impl Default for VectorTiles {
     fn default() -> Self {
         VectorTiles {
             layers: HashMap::new(),
+            rock: None,
             shown: Vec::new(),
             slots: (0..SLOTS).map(|_| None).collect(),
             pending: HashSet::new(),
@@ -399,6 +418,23 @@ impl VectorTiles {
         true
     }
 
+    /// Shows the rock at the surface in the next `plan`, or hides it.
+    pub fn show_rock(&mut self, rock: Option<&RockMap>) {
+        match (rock, &mut self.rock) {
+            (None, tiles) => *tiles = None,
+            (Some(rock), Some(tiles)) => tiles.follow(rock.clone()),
+            (Some(rock), tiles) => *tiles = Some(RockTiles::new(rock.clone())),
+        }
+    }
+
+    /// The tiles of the rock in the atlas.
+    pub fn rock_tiles(&self) -> Vec<TileKey> {
+        let tiles = self.rock.iter().flat_map(|rock| rock.tiles.keys());
+        let mut out: Vec<TileKey> = tiles.copied().collect();
+        out.sort_unstable();
+        out
+    }
+
     /// The layers that draw from tiles in this frame.
     pub fn shown(&self) -> &[LayerId] {
         &self.shown
@@ -423,7 +459,13 @@ impl VectorTiles {
     /// True while a tile or a snapshot waits.
     pub fn loading(&self) -> bool {
         !self.pending.is_empty()
+            || self.rock_pending()
             || (self.shown.iter()).any(|id| self.layers.get(id).is_some_and(|t| t.building))
+    }
+
+    /// True while a tile of the rock waits.
+    fn rock_pending(&self) -> bool {
+        (self.rock.as_ref()).is_some_and(|rock| !rock.pending.is_empty())
     }
 
     /// The count of the tiles that the workers finished.
@@ -453,28 +495,56 @@ impl VectorTiles {
     pub(super) fn plan(&mut self, grid: &Grid, link: Option<&Link>, block: bool) {
         // The layers that no longer draw from tiles free their slots.
         let shown = &self.shown;
+        let rock = self.rock.is_some();
         self.layers.retain(|id, _| shown.contains(id));
         for slot in &mut self.slots {
-            if slot.is_some_and(|(id, _, _)| !shown.contains(&id)) {
+            let gone = slot.is_some_and(|(layer, _, _)| match layer {
+                TileLayer::Vector(id) => !shown.contains(&id),
+                TileLayer::Rock => !rock,
+            });
+            if gone {
                 *slot = None;
             }
         }
         self.pending.retain(|(id, _, _)| shown.contains(id));
-        if self.shown.is_empty() {
+        if self.shown.is_empty() && !rock {
             self.pool = None;
             self.pending.clear();
             return;
         }
         // The layers share the atlas, and a quarter of it stays free for
         // the tiles of the last views.
-        let budget = SLOTS as usize * 3 / 4 / self.shown.len();
-        let (level, wanted) = wanted_tiles(grid, budget);
+        let budget = SLOTS as usize * 3 / 4 / (self.shown.len() + usize::from(rock));
+        // The search takes time, so the rock takes the tiles of the vector
+        // layers if it has their level.
+        let rock_max = self.rock.as_ref().map(RockTiles::max_level);
+        let max = rock_max.filter(|_| self.shown.is_empty());
+        let (level, wanted) = wanted_tiles(grid, budget, max.unwrap_or(MAX_LEVEL));
+        if let Some(rock) = &mut self.rock {
+            let max = rock.max_level();
+            let (level, wanted) = if level <= max {
+                (level, wanted.clone())
+            } else {
+                wanted_tiles(grid, budget, max)
+            };
+            rock.wanted = wanted;
+            if rock.level != Some(level) {
+                rock.level = Some(level);
+                if let Some(link) = link {
+                    link.push_vpage(VTilePage {
+                        layer: TileLayer::Rock,
+                        index: LEVEL_INDEX,
+                        value: u32::from(level),
+                    });
+                }
+            }
+        }
         if let Some(link) = link {
             for (&id, tiled) in &mut self.layers {
                 if tiled.level != Some(level) {
                     tiled.level = Some(level);
                     link.push_vpage(VTilePage {
-                        layer: id,
+                        layer: TileLayer::Vector(id),
                         index: LEVEL_INDEX,
                         value: u32::from(level),
                     });
@@ -490,11 +560,18 @@ impl VectorTiles {
                 }
             }
         }
+        if let Some(rock) = &self.rock {
+            for key in &rock.wanted {
+                let slot = rock.tiles.get(key).map(|r| r.slot as usize);
+                if let Some(slot) = slot.and_then(|slot| self.slots[slot].as_mut()) {
+                    slot.2 = frame;
+                }
+            }
+        }
         // The tiles that the workers have not started go back, and the
         // queue gets the missing tiles of this frame, coarse levels first.
-        let Some(pool) = &self.pool else {
-            return;
-        };
+        let pool = self.pool.get_or_insert_with(Pool::new);
+        let mut rock = self.rock.as_mut();
         let dropped: Vec<(LayerId, TileKey, u64)> = pool.jobs(|jobs| {
             let mut dropped = Vec::new();
             jobs.retain(|job| match job {
@@ -506,6 +583,12 @@ impl VectorTiles {
                     ..
                 } => {
                     dropped.push((*id, *key, *generation));
+                    false
+                }
+                Job::Rock(work) => {
+                    if let Some(rock) = &mut rock {
+                        rock.pending.remove(&work.key);
+                    }
                     false
                 }
             });
@@ -541,6 +624,9 @@ impl VectorTiles {
                 });
             }
         }
+        if let Some(rock) = &mut self.rock {
+            jobs.extend(rock.missing().into_iter().map(Job::Rock));
+        }
         pool.jobs(|queue| queue.extend(jobs));
         self.receive(link, block, &wanted);
     }
@@ -551,7 +637,9 @@ impl VectorTiles {
             let Some(pool) = &self.pool else {
                 return;
             };
-            let waiting = !self.pending.is_empty() || self.layers.values().any(|t| t.building);
+            let waiting = !self.pending.is_empty()
+                || self.rock_pending()
+                || self.layers.values().any(|t| t.building);
             let done = if block && waiting {
                 match pool.done.recv() {
                     Ok(done) => done,
@@ -611,6 +699,23 @@ impl VectorTiles {
                     self.arrived += 1;
                     self.store(id, generation, key, rgba, link);
                 }
+                Done::Rock { key, change, rgba } => {
+                    // A tile of a rock that the view no longer shows has no
+                    // place in `pending`.
+                    let rock = self.rock.as_mut();
+                    if rock.is_none_or(|rock| !rock.pending.remove(&key)) {
+                        continue;
+                    }
+                    self.arrived += 1;
+                    let old = self.rock.as_ref().and_then(|rock| rock.tiles.get(&key));
+                    let slot = old.map(|r| r.slot);
+                    let slot = slot.or_else(|| self.take_slot(TileLayer::Rock, key, link));
+                    if let (Some(slot), Some(rock)) = (slot, &mut self.rock) {
+                        let generation = change;
+                        rock.tiles.insert(key, Resident { slot, generation });
+                        self.fill_slot(slot, TileLayer::Rock, key, rgba, link);
+                    }
+                }
             }
         }
     }
@@ -659,54 +764,70 @@ impl VectorTiles {
         rgba: Vec<u8>,
         link: Option<&Link>,
     ) {
-        let frame = self.frame;
-        let Some(tiled) = self.layers.get_mut(&id) else {
+        let Some(tiled) = self.layers.get(&id) else {
             return;
         };
         if generation != tiled.generation {
             return;
         }
-        let slot = match tiled.tiles.get(&key) {
-            Some(r) => r.slot,
-            None => {
-                let free = self.slots.iter().position(Option::is_none);
-                let oldest = || {
-                    (self.slots.iter().enumerate())
-                        .filter(|(_, s)| s.is_some_and(|(_, k, used)| used < frame && k.level > 0))
-                        .min_by_key(|(_, s)| s.map(|(_, _, used)| used))
-                        .map(|(i, _)| i)
-                };
-                let Some(slot) = free.or_else(oldest) else {
-                    return;
-                };
-                if let Some((old_id, old_key, _)) = self.slots[slot].take() {
-                    if let Some(old) = self.layers.get_mut(&old_id) {
-                        old.tiles.remove(&old_key);
-                    }
-                    if let Some(link) = link {
-                        link.push_vpage(VTilePage {
-                            layer: old_id,
-                            index: page_index(old_key),
-                            value: 0,
-                        });
-                    }
-                }
-                let slot = slot as u32;
-                if let Some(link) = link {
-                    link.push_vpage(VTilePage {
-                        layer: id,
-                        index: page_index(key),
-                        value: slot + 1,
-                    });
-                }
-                slot
-            }
+        let layer = TileLayer::Vector(id);
+        let slot = tiled.tiles.get(&key).map(|r| r.slot);
+        let Some(slot) = slot.or_else(|| self.take_slot(layer, key, link)) else {
+            return;
         };
         let Some(tiled) = self.layers.get_mut(&id) else {
             return;
         };
         tiled.tiles.insert(key, Resident { slot, generation });
-        self.slots[slot as usize] = Some((id, key, frame));
+        self.fill_slot(slot, layer, key, rgba, link);
+    }
+
+    /// Gives a tile a free slot, or the slot that the views used longest ago.
+    /// `None`: this frame uses all the slots.
+    fn take_slot(&mut self, layer: TileLayer, key: TileKey, link: Option<&Link>) -> Option<u32> {
+        let frame = self.frame;
+        let free = self.slots.iter().position(Option::is_none);
+        let oldest = || {
+            (self.slots.iter().enumerate())
+                .filter(|(_, s)| s.is_some_and(|(_, k, used)| used < frame && k.level > 0))
+                .min_by_key(|(_, s)| s.map(|(_, _, used)| used))
+                .map(|(i, _)| i)
+        };
+        let slot = free.or_else(oldest)?;
+        let push = |layer, key, value| {
+            if let Some(link) = link {
+                link.push_vpage(VTilePage {
+                    layer,
+                    index: page_index(key),
+                    value,
+                });
+            }
+        };
+        if let Some((old_layer, old_key, _)) = self.slots[slot].take() {
+            let tiles = match old_layer {
+                TileLayer::Vector(id) => self.layers.get_mut(&id).map(|old| &mut old.tiles),
+                TileLayer::Rock => self.rock.as_mut().map(|rock| &mut rock.tiles),
+            };
+            if let Some(tiles) = tiles {
+                tiles.remove(&old_key);
+            }
+            push(old_layer, old_key, 0);
+        }
+        let slot = slot as u32;
+        push(layer, key, slot + 1);
+        Some(slot)
+    }
+
+    /// Puts the picture of a tile in its slot.
+    fn fill_slot(
+        &mut self,
+        slot: u32,
+        layer: TileLayer,
+        key: TileKey,
+        rgba: Vec<u8>,
+        link: Option<&Link>,
+    ) {
+        self.slots[slot as usize] = Some((layer, key, self.frame));
         if let Some(link) = link {
             link.push_vtile(VTileUpload { slot, rgba });
         }
@@ -725,15 +846,15 @@ fn touches(key: TileKey, caps: &[(V3, f64)]) -> bool {
 /// The level of the view of `grid`, and the tiles under the view at that
 /// level and the 6 tiles of level 0, coarse levels first and then by the
 /// distance to the middle of the view. The level has one texel or more in
-/// each pixel of the view. If the tiles at that level do not fit in
-/// `budget`, the view takes a coarser level.
-fn wanted_tiles(grid: &Grid, budget: usize) -> (u8, Vec<TileKey>) {
+/// each pixel of the view, or it is `max`. If the tiles at that level do
+/// not fit in `budget`, the view takes a coarser level.
+fn wanted_tiles(grid: &Grid, budget: usize, max: u8) -> (u8, Vec<TileKey>) {
     let mut finest: Option<f64> = None;
     grid.sample(
         |_, px| finest = Some(finest.map_or(px, |f| f.min(px))),
         |_| f64::INFINITY,
     );
-    let mut level = finest.map_or(0, level_for);
+    let mut level = finest.map_or(0, level_for).min(max);
     let span = std::f64::consts::FRAC_PI_2 / f64::from(1u32 << level);
     let mut out: Vec<TileKey> = Vec::new();
     grid.sample(|d, _| out.push(tile_at(d, level)), |_| span);
@@ -954,7 +1075,7 @@ mod tests {
     #[test]
     fn the_whole_view_draws_at_one_level() {
         let grid = slanted();
-        let (level, got) = wanted_tiles(&grid, usize::MAX);
+        let (level, got) = wanted_tiles(&grid, usize::MAX, MAX_LEVEL);
         assert!(level >= 3, "{level}");
         assert!(got.iter().all(|k| k.level == level || k.level == 0));
         // Each place of the view has its tile at the level.
@@ -967,9 +1088,9 @@ mod tests {
     #[test]
     fn a_view_with_more_tiles_than_the_budget_takes_a_coarser_level() {
         let grid = slanted();
-        let (fine, all) = wanted_tiles(&grid, usize::MAX);
+        let (fine, all) = wanted_tiles(&grid, usize::MAX, MAX_LEVEL);
         let budget = all.len() / 2;
-        let (level, got) = wanted_tiles(&grid, budget);
+        let (level, got) = wanted_tiles(&grid, budget, MAX_LEVEL);
         assert!(level < fine, "{level} of {fine}");
         assert!(got.len() <= budget, "{} of {budget}", got.len());
         assert!(got.iter().all(|k| k.level == level || k.level == 0));

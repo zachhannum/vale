@@ -44,7 +44,7 @@ fn the_view_popover_opens_the_list_of_the_projections_of_the_flat_view() {
 
     tap(&mut h, PROJECTION);
     // On a wide screen, the list is at the right of the popover.
-    let list = h.state().pad.projections_rect.unwrap();
+    let list = h.state().pad.view_list_rect.unwrap();
     assert!(list.left() > menu.right());
     assert_eq!(list.bottom(), menu.bottom());
     for kind in ProjectionKind::ALL {
@@ -54,7 +54,7 @@ fn the_view_popover_opens_the_list_of_the_projections_of_the_flat_view() {
     tap(&mut h, "Equal Earth");
     let s = h.state();
     assert_eq!(s.globe.flat.spec().kind, ProjectionKind::EqualEarth);
-    assert!(!s.pad.projections && s.pad.projections_rect.is_none());
+    assert!(s.pad.view_list.is_none() && s.pad.view_list_rect.is_none());
     assert!(s.pad.view_menu);
     assert_eq!(
         (s.globe.tool, s.globe.brush.mode),
@@ -65,10 +65,48 @@ fn the_view_popover_opens_the_list_of_the_projections_of_the_flat_view() {
     // has no list.
     tap(&mut h, PROJECTION);
     tap(&mut h, GRATICULE);
-    assert!(!h.state().pad.projections && h.state().pad.view_menu);
+    assert!(h.state().pad.view_list.is_none() && h.state().pad.view_menu);
     tap(&mut h, PROJECTION);
     tap(&mut h, "Globe");
-    assert!(!h.state().pad.projections && control(&h, PROJECTION).is_none());
+    assert!(h.state().pad.view_list.is_none() && control(&h, PROJECTION).is_none());
+}
+
+/// Each card of the View popover closes to the popover: by its row on a wide
+/// screen, by its first row on a narrow one, and by a touch outside.
+#[test]
+fn a_card_of_the_view_popover_closes_before_the_popover() {
+    use vale_app::ui::pad::{BACK_TO_VIEW, OVERLAY_SETTINGS};
+    for (size, back) in [(BOARDS[0], None), (BOARDS[3], Some(BACK_TO_VIEW))] {
+        let mut h = pad(size);
+        let state = h.state_mut();
+        let id = state.add_height();
+        assert_eq!(state.set_rock_detail(id, Some(2)), Ok(true));
+        state.globe.preview.rock = true;
+        state.globe.world_view = WorldView::Flat;
+        h.run_steps(2);
+        tap(&mut h, VIEW);
+        for row in [PROJECTION, OVERLAY_SETTINGS] {
+            let what = format!("{size:?} {row}");
+            tap(&mut h, row);
+            let card = h.state().pad.view_list_rect.expect(&what);
+            if let Some(back) = back {
+                assert!(card.contains_rect(control(&h, back).unwrap()), "{what}");
+            }
+            check_controls(&h, &what);
+            screenshot::save(&mut h, &format!("pad-view-card-{row}-{}", size.0));
+            tap(&mut h, back.unwrap_or(row));
+            assert!(h.state().pad.view_list.is_none(), "{what}");
+            assert!(h.state().pad.view_menu_rect.is_some(), "{what}");
+
+            tap(&mut h, row);
+            let card = h.state().pad.view_list_rect.expect(&what);
+            let outside = pos2(card.center().x, card.bottom() + 6.0);
+            drag(&mut h, outside, outside, None);
+            h.run_steps(2);
+            assert!(h.state().pad.view_list.is_none(), "{what}");
+            assert!(h.state().pad.view_menu_rect.is_some(), "{what}");
+        }
+    }
 }
 
 #[test]

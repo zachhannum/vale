@@ -231,6 +231,10 @@ pub const TERRAIN_BALANCE: &str = "Terrain fit balance";
 pub const MEASURE: &str = "Measure";
 /// The cell of the card of the Measure tool that clears the path.
 pub const CLEAR_PATH: &str = "Clear path";
+/// The cell of the context strip that chooses the Cross section tool.
+pub const SECTION: &str = "Cross section";
+/// The cell of the Cross section tool that clears its line.
+pub const CLEAR_LINE: &str = "Clear line";
 /// The switch of the sheet that turns all snapping on and off.
 pub const SNAPPING: &str = "Snapping";
 /// The slider of the snap distance, in points.
@@ -603,10 +607,12 @@ pub struct PadState {
     pub field_list: list::ListState<(LayerId, usize)>,
     /// The text of the name field of the panel of a vector layer.
     name: Option<(LayerRef, String)>,
-    /// The list of the projections of the flat view is open.
-    pub projections: bool,
-    /// The list of the projections in the last frame.
-    pub projections_rect: Option<Rect>,
+    /// The card that a row of the View popover opened.
+    pub view_list: Option<ViewList>,
+    /// The place of that card in the last frame.
+    pub view_list_rect: Option<Rect>,
+    /// The row that opened that card, if the last frame drew it.
+    pub view_list_row: Option<Rect>,
     /// The card of the View button and the scale bar of the readout in the
     /// last frame.
     pub view_rect: Option<Rect>,
@@ -769,6 +775,25 @@ pub const RESET: &str = "Reset view";
 pub const PROJECTION: &str = "Projection";
 /// The switch of the View popover that shows the graticule.
 pub const GRATICULE: &str = "Graticule";
+/// The switch of the colors of the rock at the surface.
+pub const ROCK_OVERLAY: &str = "Rock overlay";
+/// The row that goes back from a card to the View popover.
+pub const BACK_TO_VIEW: &str = "Back to View";
+/// The row that opens the settings of the rock overlay.
+pub const OVERLAY_SETTINGS: &str = "Overlay settings";
+/// The slider of the opacity of the rock overlay.
+pub const OVERLAY_OPACITY: &str = "Overlay opacity";
+/// The switch of the color of plain rock in the rock overlay.
+pub const PLAIN_ROCK: &str = "Plain rock";
+
+/// A card that a row of the View popover opens beside the popover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewList {
+    /// The projections of the flat view.
+    Projections,
+    /// The settings of the rock overlay.
+    Overlay,
+}
 /// The width of the space of a divider in a row of buttons.
 pub(super) const DIVIDER: f32 = 9.0;
 
@@ -903,6 +928,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     readout::readout(&ctx, state, &mut controls, &rects);
     let free = compile_card::free_part(state, &rects);
     compile_card::globe(&ctx, state, free);
+    let room = super::section::pad_room(state, free, &rects);
+    super::section::card(&ctx, state, &mut controls, room);
     held_card(&ctx, state, &mut controls, &rects);
     readout::view_menu(&ctx, state, &mut controls, &rects);
     if state.pad.menu && class == WidthClass::Compact {
@@ -1238,14 +1265,41 @@ fn card_cells(globe: &crate::globe::Globe) -> usize {
     }
 }
 
-/// The cells that the context strip has in each tool: Deselect while
-/// features are selected.
+/// The number of cells that `common_cells` adds.
 fn extra_cells(state: &AppState) -> usize {
-    usize::from(!state.feature_selection.is_empty())
+    usize::from(shows_section_cell(state))
+        + usize::from(shows_section_cell(state) && state.globe.sectioning())
+        + usize::from(!state.feature_selection.is_empty())
+}
+
+/// The Cross section cell is there in each tool while the rock overlay shows.
+fn shows_section_cell(state: &AppState) -> bool {
+    state.workspace == Workspace::Globe && state.globe.rock_overlay()
+}
+
+/// The cells that each tool can have: Cross section, Clear line, and Deselect.
+pub(crate) fn common_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+    if shows_section_cell(state) {
+        let on = state.globe.sectioning();
+        let cell = widgets::tool_cell(ui, controls, SECTION, "Section", Icon::Section, on, true);
+        if cell.clicked() {
+            state.globe.tool = if on { Tool::Pan } else { Tool::Section };
+            state.pad.flyouts.open = None;
+        }
+        if on {
+            let line = !state.globe.section.is_empty();
+            let name = CLEAR_LINE;
+            let cell = widgets::tool_cell(ui, controls, name, "Clear", Icon::Close, false, line);
+            if cell.clicked() {
+                state.globe.section.clear();
+            }
+        }
+    }
+    deselect_cell(ui, state, controls);
 }
 
 /// The cell that clears the selection.
-pub(crate) fn deselect_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+fn deselect_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     if state.feature_selection.is_empty() {
         return;
     }
@@ -1384,7 +1438,7 @@ fn tool_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) 
     }
     vector_cell(ui, state, controls);
     let globe = &state.globe;
-    let pan = !globe.brushing() && !globe.editing() && !globe.measuring() && !globe.selecting();
+    let pan = globe.panning();
     for (name, label, icon, tool, active) in [
         (
             select::TOOL,
@@ -1542,10 +1596,10 @@ fn tool_column(ctx: &egui::Context, state: &mut AppState, controls: &mut Control
                 _ => Slide::Column(0.0),
             };
             strip_controls(ui, state, controls, slide);
-            deselect_cell(ui, state, controls);
+            common_cells(ui, state, controls);
             brush_button(ui, state, controls);
         } else {
-            deselect_cell(ui, state, controls);
+            common_cells(ui, state, controls);
         }
         if rects.rail {
             column_divider(ui);
@@ -1729,14 +1783,14 @@ fn percent(name: &str, value: f64) -> Number<'_> {
 fn brush_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
     let mut ui = row_in(ui, rects.row_grid, 0);
     if !has_strip(&state.globe) {
-        deselect_cell(&mut ui, state, controls);
+        common_cells(&mut ui, state, controls);
         return;
     }
     if let BrushCard::Full(pitch) = rects.brush_card {
         let spans = rects.slider_spans;
         strip_controls(&mut ui, state, controls, Slide::Row { pitch, spans });
     }
-    deselect_cell(&mut ui, state, controls);
+    common_cells(&mut ui, state, controls);
     brush_button(&mut ui, state, controls);
 }
 
@@ -2201,7 +2255,7 @@ pub(crate) fn vertex_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &m
     {
         state.smooth_vertices();
     }
-    deselect_cell(ui, state, controls);
+    common_cells(ui, state, controls);
     brush_button(ui, state, controls);
 }
 
@@ -2235,7 +2289,7 @@ pub(crate) fn select_cells(
     if widgets::tool_cell(ui, controls, name, name, Icon::Subtract, false, can).clicked() {
         state.subtract_selection();
     }
-    deselect_cell(ui, state, controls);
+    common_cells(ui, state, controls);
     Some(merge.rect)
 }
 
@@ -2258,7 +2312,7 @@ pub(crate) fn measure_cells(ui: &mut egui::Ui, state: &mut AppState, controls: &
     {
         path.clear();
     }
-    deselect_cell(ui, state, controls);
+    common_cells(ui, state, controls);
     brush_button(ui, state, controls);
 }
 
@@ -5706,7 +5760,7 @@ pub fn back(ctx: &egui::Context, state: &mut AppState) -> bool {
         || pad.section.take().is_some()
         || pad.flyouts.open.take().is_some()
         || std::mem::take(&mut pad.selectable)
-        || std::mem::take(&mut pad.projections)
+        || pad.view_list.take().is_some()
         || std::mem::take(&mut pad.view_menu)
         || std::mem::take(&mut pad.add_picking)
         || std::mem::take(&mut pad.add)
