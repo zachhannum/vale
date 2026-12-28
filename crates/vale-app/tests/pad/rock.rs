@@ -3,6 +3,7 @@
 use vale_app::memory;
 use vale_app::settings::Feature;
 use vale_app::ui::NO_ROCK_MEMORY;
+use vale_app::ui::pad::ROCK_OVERLAY;
 use vale_app::ui::pad::height_range::TOO_LARGE;
 use vale_app::ui::pad::rock::{APPLY, DETAILS, REMOVES, REMOVES_FOR_GOOD, ROCK_LAYERS};
 use vale_terrain::RockRule;
@@ -144,4 +145,27 @@ fn the_page_of_the_rock_layers_shows_why_they_do_not_fit() {
     screenshot::save(&mut h, "pad-rock-memory");
     tap(&mut h, DETAILS[1]);
     assert!(!shows(&h, NO_ROCK_MEMORY));
+}
+
+#[test]
+fn the_view_popover_shows_and_hides_the_rock_overlay() {
+    for size in [BOARDS[0], BOARDS[3]] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, id) = rock_pad(size, dir.path());
+        tap(&mut h, VIEW);
+        assert!(control(&h, ROCK_OVERLAY).is_none(), "{size:?}");
+        let state = h.state_mut();
+        assert_eq!(state.set_rock_detail(id, Some(2)), Ok(true));
+        h.run_steps(2);
+        assert_eq!(toggled(&h, ROCK_OVERLAY), Some(false), "{size:?}");
+        let menu = h.state().pad.view_menu_rect.unwrap();
+        assert!(menu.contains_rect(control(&h, ROCK_OVERLAY).unwrap()));
+        check_controls(&h, &format!("{size:?} with the rock overlay"));
+        tap(&mut h, ROCK_OVERLAY);
+        assert_eq!(toggled(&h, ROCK_OVERLAY), Some(true), "{size:?}");
+        assert!(h.state().globe.rock_overlay(), "{size:?}");
+        screenshot::save(&mut h, &format!("pad-rock-overlay-{}", size.0));
+        tap(&mut h, ROCK_OVERLAY);
+        assert!(!h.state().globe.rock_overlay(), "{size:?}");
+    }
 }

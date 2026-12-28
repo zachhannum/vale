@@ -10,7 +10,7 @@ use super::geometry::{self, PAD, ROW, Rects, TOUCH};
 use super::icons::{self, Icon};
 use super::list;
 use super::widgets::{self, BODY_PAD, Controls, panel_row};
-use super::{DIVIDER, GRATICULE, PROJECTION, RECENTER, RESET, VIEW, VIEWS, theme};
+use super::{DIVIDER, GRATICULE, PROJECTION, RECENTER, RESET, ROCK_OVERLAY, VIEW, VIEWS, theme};
 use crate::globe::WorldView;
 use crate::ui::{AppState, FileNote, SaveMark, Workspace};
 
@@ -396,7 +396,7 @@ pub(super) fn view_menu(
     if !state.pad.view_menu {
         return;
     }
-    let rows = if flat { 4.0 } else { 1.0 };
+    let rows = view_option_rows(state, flat);
     let height = 2.0 * widgets::menu_inset().y + TABS + rows * panel_row();
     let screen = rects.screen.shrink(geometry::PANEL_GAP);
     // On a compact screen, the popover is below the top row, at the right
@@ -480,8 +480,15 @@ fn view_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, f
     view_options(ui, state, controls, flat);
 }
 
-/// The rows of the View popover below the views: the Graticule switch,
-/// and in the flat view, Projection, Recenter, and Reset view.
+/// The number of the rows of `view_options`.
+pub(crate) fn view_option_rows(state: &AppState, flat: bool) -> f32 {
+    let rock = if state.globe.has_rock() { 1.0 } else { 0.0 };
+    rock + if flat { 4.0 } else { 1.0 }
+}
+
+/// The rows of the View popover below the views: the Graticule switch, the
+/// Rock overlay switch if the active layer has rock layers, and in the flat
+/// view, Projection, Recenter, and Reset view.
 pub(crate) fn view_options(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -490,6 +497,16 @@ pub(crate) fn view_options(
 ) {
     let graticule = &mut state.globe.preview.graticule;
     widgets::switch_row(ui, controls, GRATICULE, GRATICULE, graticule);
+    if state.globe.has_rock() {
+        rule(ui);
+        // The switch is on and does not change while the brush shows the rock.
+        let by_brush = state.globe.rock_overlay_by_brush();
+        let mut on = state.globe.rock_overlay();
+        let (name, free) = (ROCK_OVERLAY, !by_brush);
+        if widgets::switch_row_enabled(ui, controls, name, name, &mut on, free) {
+            state.globe.preview.rock = on;
+        }
+    }
     if !flat {
         return;
     }

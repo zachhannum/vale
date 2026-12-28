@@ -419,6 +419,10 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
                     flat_projection(ui, state);
                 }
                 ui.toggle_value(&mut state.globe.preview.graticule, "Graticule");
+                if state.globe.has_rock() {
+                    let name = super::pad::ROCK_OVERLAY;
+                    ui.toggle_value(&mut state.globe.preview.rock, name);
+                }
                 ui.toggle_value(&mut state.globe.preview.panel, elevation::PANEL);
                 ui.toggle_value(&mut state.globe.debug, "Debug");
                 ui.separator();

@@ -598,7 +598,8 @@ fn check_controls(h: &Pad, what: &str) {
                         || name == vale_app::ui::pad::dock_ui::COLLAPSE_PANE
                         || name == vale_app::ui::pad::dock_ui::EXPAND_PANE);
                 let add = add || pane_menu;
-                let view = in_view && view_rows().contains(&name);
+                let rock = name == vale_app::ui::pad::ROCK_OVERLAY;
+                let view = in_view && (rock || view_rows().contains(&name));
                 let add = add || view;
                 let add = add || in_collections && in_collection_menu(h, name);
                 use vale_app::ui::pad::raster::{FILL_COLOR, LINE_COLOR};
