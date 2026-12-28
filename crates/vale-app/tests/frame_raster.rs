@@ -11,9 +11,14 @@ use egui_kittest::Harness;
 use kurbo::Point;
 use vale_app::atlas::anchor;
 use vale_app::document::Document;
+use vale_app::globe::export::{Content, RasterExport, RasterFormat};
+use vale_app::globe::export_plane::{Plane, equirectangular};
 use vale_app::headless;
+use vale_app::ui::raster_export_form::RasterExportSpec;
 use vale_app::ui::{Action, AppState, ExportFormat, ExportSpec, Layout, Workspace};
+use vale_sphere::{ProjectionKind, ProjectionSpec};
 use vale_store::{BlendMode, RasterDisplay, RasterId};
+use vale_terrain::LonLatBounds;
 
 type App = Harness<'static, AppState>;
 
@@ -2210,4 +2215,152 @@ fn a_frame_and_an_export_do_not_show_the_rock_overlay() {
     });
     let differ = on.pixels().zip(off.pixels()).filter(|(a, b)| a != b);
     assert!(differ.count() > 10_000);
+}
+
+/// The options of an export in colors, `width` pixels wide.
+fn color_options(kind: ProjectionKind, width: usize) -> RasterExport {
+    let projection = ProjectionSpec {
+        kind,
+        ..equirectangular()
+    };
+    let bounds = LonLatBounds::WORLD;
+    let plane = Plane::new(projection, bounds).unwrap();
+    RasterExport {
+        content: Content::Colors,
+        format: RasterFormat::Png8,
+        size: Some((width, plane.height_for(width))),
+        projection,
+        bounds,
+        ..RasterExport::default()
+    }
+}
+
+/// Starts an export of the layer `id` through the app.
+fn start_colors(h: &mut App, id: RasterId, options: RasterExport, path: &std::path::Path) {
+    let spec = RasterExportSpec {
+        id,
+        export: options,
+        name: "colors.png".to_string(),
+    };
+    h.state_mut()
+        .run_action(Action::ExportRaster(spec, path.to_path_buf()));
+    assert!(h.state().color_export.is_some(), "{}", h.state().status);
+}
+
+/// Waits for the end of the export.
+fn end_colors(h: &mut App) {
+    let start = std::time::Instant::now();
+    while h.state().globe.exporting() || h.state().color_export.is_some() {
+        assert!(start.elapsed().as_secs() < 600, "the export did not end");
+        h.run_steps(1);
+    }
+    h.run_steps(1);
+}
+
+fn export_colors(
+    h: &mut App,
+    id: RasterId,
+    options: RasterExport,
+    path: &std::path::Path,
+) -> image::RgbaImage {
+    start_colors(h, id, options, path);
+    end_colors(h);
+    image::open(path).unwrap().to_rgba8()
+}
+
+#[test]
+#[ignore = "gpu"]
+fn an_export_in_colors_has_the_colors_of_the_layer_in_a_frame() {
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, height, polygons) = masked_atlas();
+    hide_in_frame(&mut h, polygons);
+    let state = h.state_mut();
+    state.set_raster_hillshade(height, true);
+    let map = vale_app::ui::atlas::open_page(state).frames[0].map;
+    let layer = state.doc.project.raster_layer(height).unwrap().id;
+    state.copy_globe_style(map, layer);
+    state.touch();
+    h.run_steps(4);
+    let page = export_png(&mut h, &dir.path().join("page.png"));
+
+    let kind = ProjectionKind::EqualEarth;
+    let options = color_options(kind, 4096);
+    let plane = options.plane().unwrap();
+    let image = export_colors(&mut h, height, options, &dir.path().join("colors.png"));
+    let projection = vale_sphere::Projection::new(plane.spec, 1.0).unwrap();
+    let scale = f64::from(image.width()) / plane.extent.width();
+    let (mut same, mut count, mut seen) = (0, 0, std::collections::BTreeSet::new());
+    for i in -10..=10 {
+        for j in -10..=10 {
+            let (lon, lat) = (f64::from(i) * 1.3 + 0.4, f64::from(j) * 1.3 + 0.4);
+            let p = page_point(&mut h, lon, lat);
+            let a = page.get_pixel(
+                (p.x * EXPORT_PIXELS_PER_MM) as u32,
+                (p.y * EXPORT_PIXELS_PER_MM) as u32,
+            );
+            let q = projection.forward([lon, lat]).unwrap();
+            let b = image.get_pixel(
+                ((q.x - plane.extent.x0) * scale) as u32,
+                ((plane.extent.y1 - q.y) * scale) as u32,
+            );
+            assert_eq!(b[3], 255);
+            count += 1;
+            same += u32::from((0..3).all(|c| a[c].abs_diff(b[c]) <= 12));
+            seen.insert(b.0.map(|c| c / 32));
+        }
+    }
+    assert!(seen.len() >= 2, "the image has one color: {seen:?}");
+    // A place next to a coast or a steep slope can differ.
+    assert!(same * 100 >= count * 90, "{same} of {count} places");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn an_export_in_colors_is_transparent_off_the_map_and_has_no_seam() {
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, height, _) = masked_atlas();
+    let options = color_options(ProjectionKind::EqualEarth, 1000);
+    let whole = export_colors(
+        &mut h,
+        height,
+        options.clone(),
+        &dir.path().join("whole.png"),
+    );
+    let (width, rows) = whole.dimensions();
+    assert_eq!((width, rows), {
+        let (w, h) = options.size.unwrap();
+        (w as u32, h as u32)
+    });
+    for corner in [(0, 0), (width - 1, 0), (0, rows - 1), (width - 1, rows - 1)] {
+        assert_eq!(whole.get_pixel(corner.0, corner.1).0, [0; 4]);
+    }
+    assert_eq!(whole.get_pixel(width / 2, rows / 2)[3], 255);
+
+    let before = h.state().export_strips;
+    h.state_mut().export_max_side = Some(300);
+    let tiles = export_colors(&mut h, height, options, &dir.path().join("tiles.png"));
+    assert_eq!(h.state().export_strips - before, 8);
+    let off = (tiles.pixels().zip(whole.pixels()))
+        .filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 8))
+        .count();
+    assert!(off <= 100, "{off} pixels differ");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_cancel_of_an_export_in_colors_removes_the_file() {
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, height, _) = masked_atlas();
+    h.state_mut().export_max_side = Some(300);
+    let path = dir.path().join("colors.png");
+    let options = color_options(ProjectionKind::Equirectangular, 4000);
+    start_colors(&mut h, height, options, &path);
+    h.run_steps(3);
+    assert!(h.state().globe.export_progress().is_some());
+    h.state_mut().globe.cancel_export();
+    end_colors(&mut h);
+    assert!(!path.exists());
 }

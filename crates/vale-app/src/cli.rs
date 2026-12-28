@@ -171,7 +171,8 @@ pub struct Args {
     /// range of the selected height layer.
     #[arg(long)]
     pub range_page: bool,
-    /// Open the export form of the selected raster layer.
+    /// Open the export form of the selected raster layer, or of the first
+    /// height layer.
     #[arg(long)]
     pub layer_export_form: bool,
     /// With --layer-export-form: the region of the form.
@@ -1069,16 +1070,23 @@ pub enum LayerExportFormat {
 }
 
 /// Opens the export form of `--layer-export-form` for the selected raster
-/// layer, with the region, the format, and the values of the flags.
+/// layer or the first height layer, with the region, the format, and the values of the flags.
 fn apply_layer_export_form(args: &Args, state: &mut AppState) -> anyhow::Result<()> {
     use crate::ui::raster_export_form::RegionMode;
     if !args.layer_export_form {
         return Ok(());
     }
-    let Some(id) = state.selected_raster() else {
+    let height = |state: &AppState| {
+        let mut rasters = state.doc.project.rasters().iter();
+        rasters.find(|raster| is_height(raster)).map(|r| r.id)
+    };
+    let Some(id) = state.selected_raster().or_else(|| height(state)) else {
         return Ok(());
     };
-    state.pad.layer = Some(crate::ui::LayerRef::Raster(id));
+    // The panel of the layer selects it, and that loads the full layer.
+    if state.selected_raster().is_some() {
+        state.pad.layer = Some(crate::ui::LayerRef::Raster(id));
+    }
     state.open_raster_export(id);
     let Some(form) = &mut state.raster_export_form else {
         return Ok(());

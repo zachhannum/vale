@@ -590,7 +590,9 @@ impl RasterExportForm {
             if self.settings.format == RasterFormat::Raw16 {
                 self.settings.format = RasterFormat::Png16;
             }
-            self.set_keep_proportions(true);
+            if !self.settings.keep_proportions {
+                self.set_keep_proportions(true);
+            }
             self.sync_size();
         }
     }
@@ -1950,6 +1952,77 @@ mod tests {
         assert!(form.can_export());
         form.set_format(RasterFormat::Png16);
         assert_eq!(form.problem().as_deref(), Some(RANGE_ERROR));
+    }
+
+    #[test]
+    fn colors_have_square_pixels_and_no_levels() {
+        let mut form = form();
+        let world = World::default();
+        form.set_format(RasterFormat::Raw16);
+        form.set_keep_proportions(false);
+        form.set_width("1000");
+        form.set_content(Content::Colors);
+        assert_eq!(form.settings.format, RasterFormat::Png16);
+        assert_eq!((form.width.as_str(), form.height.as_str()), ("1000", "500"));
+        let details = form.details(&world, None);
+        assert_eq!((details.level_step, details.clipped), (None, None));
+        // The resolution has a field in colors only.
+        form.set_dpi("5");
+        assert_eq!(form.problem().as_deref(), Some(RESOLUTION_ERROR));
+        form.set_content(Content::Levels);
+        assert!(form.can_export());
+        form.set_content(Content::Colors);
+        form.set_dpi("300");
+        assert!(form.can_export());
+        assert_eq!(form.export().dpi, 300);
+    }
+
+    #[test]
+    fn the_size_follows_the_projection() {
+        let mut form = form();
+        // The full size stays the full size.
+        form.set_content(Content::Colors);
+        form.set_projection_kind(ProjectionKind::EqualEarth);
+        assert_eq!((form.scale.as_str(), form.preset()), ("100", Some(0)));
+        form.set_content(Content::Levels);
+        form.set_projection_kind(ProjectionKind::Orthographic);
+        assert_eq!(form.width, form.height);
+        form.set_width("1000");
+        form.set_projection_kind(ProjectionKind::EqualEarth);
+        assert_eq!((form.width.as_str(), form.height.as_str()), ("1000", "487"));
+        form.set_projection_kind(ProjectionKind::Equirectangular);
+        assert_eq!((form.width.as_str(), form.height.as_str()), ("1000", "500"));
+    }
+
+    #[test]
+    fn a_projection_of_a_region_has_its_center_in_the_region() {
+        let mut form = form();
+        form.set_projection_kind(ProjectionKind::AlbersEqualArea);
+        form.set_region(RegionMode::Custom);
+        for (index, text) in ["20", "60", "10", "40"].into_iter().enumerate() {
+            form.set_side(index, text);
+        }
+        form.set_projection_kind(ProjectionKind::AlbersEqualArea);
+        let spec = form.export().projection;
+        assert_eq!((spec.lon0, spec.lat0), (40.0, 25.0));
+        assert_eq!((spec.lat1, spec.lat2), (15.0, 35.0));
+        assert!(form.can_export());
+    }
+
+    #[test]
+    fn a_geotiff_in_an_oblique_projection_has_a_warning() {
+        let mut form = form();
+        form.set_projection_kind(ProjectionKind::EqualEarth);
+        assert_eq!(form.warning(), None);
+        let spec = ProjectionSpec {
+            azimuth: Some(30.0),
+            ..form.settings.projection
+        };
+        form.set_projection(spec);
+        assert_eq!(form.warning(), Some(NO_PLACE));
+        assert!(form.can_export());
+        form.set_format(RasterFormat::Png16);
+        assert_eq!(form.warning(), None);
     }
 
     #[test]
