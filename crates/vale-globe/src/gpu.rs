@@ -221,17 +221,25 @@ pub struct ImageUpload {
     pub rgba: Vec<u8>,
 }
 
-/// The pixels of one tile of a vector layer for a slot of the atlas.
+/// A picture that draws from the tiles of the atlas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TileLayer {
+    Vector(LayerId),
+    /// The colors of the rock at the surface.
+    Rock,
+}
+
+/// The pixels of one tile of a tile layer for a slot of the atlas.
 pub struct VTileUpload {
     pub slot: u32,
     /// `tiles::TILE_PX` squared premultiplied RGBA8 pixels.
     pub rgba: Vec<u8>,
 }
 
-/// A change of an entry of the page table of a vector layer: the slot of
+/// A change of an entry of the page table of a tile layer: the slot of
 /// a tile plus 1, or 0 for no tile.
 pub struct VTilePage {
-    pub layer: LayerId,
+    pub layer: TileLayer,
     pub index: u32,
     pub value: u32,
 }
@@ -245,8 +253,8 @@ pub enum Pass {
     Layer(LayerKey),
     /// One image layer.
     Image(ImageId),
-    /// One vector layer from its tiles.
-    VectorTiles(LayerId),
+    /// One tile layer.
+    Tiles(TileLayer),
     /// The graticule above the raster layers.
     Graticule,
     /// The soft edge of the globe. The other passes have a hard edge, so
@@ -1036,12 +1044,10 @@ struct Resources {
     vtile_pipelines: Compiled<[wgpu::RenderPipeline; 2]>,
     vtile_layout: wgpu::BindGroupLayout,
     vtile_sampler: wgpu::Sampler,
-    /// The atlas of the tiles of the vector layers, while a layer draws
-    /// from tiles.
+    /// The atlas of the tiles, while the frame has a tile layer.
     vtile_atlas: Option<(wgpu::Texture, wgpu::TextureView)>,
-    /// The page table of each vector layer that draws from tiles, with its
-    /// bind group.
-    vtile_pages: HashMap<LayerId, (wgpu::Texture, wgpu::BindGroup)>,
+    /// The page table of each tile layer, with its bind group.
+    vtile_pages: HashMap<TileLayer, (wgpu::Texture, wgpu::BindGroup)>,
     extent_pipelines: Compiled<[wgpu::RenderPipeline; 2]>,
     extent_layout: wgpu::BindGroupLayout,
     /// The extent that the globe shows.
@@ -1102,6 +1108,8 @@ struct Resources {
 enum Damage {
     /// A change that can touch each picture.
     All,
+    /// A change of the atlas or of a page table.
+    Tiles,
     /// A change of each texel of a heightmap.
     Map(MapKey),
     /// A change of texels of level 0 of one face of a heightmap.
@@ -1575,7 +1583,7 @@ impl Resources {
                 full || copy || lines || frame.details.iter().any(|key| key.layer == *layer)
             }
             Pass::Image(id) => frame.images.iter().any(|key| key.image == *id),
-            Pass::VectorTiles(id) => frame.vector_tiles.contains(id),
+            Pass::Tiles(id) => frame.tile_layers.contains(id),
             Pass::Ground | Pass::Graticule | Pass::Rim => true,
             Pass::Extent => frame.extent.is_some(),
         };
@@ -1591,8 +1599,8 @@ impl Resources {
     fn sync_vtiles(&mut self, device: &wgpu::Device, frame: &Frame) {
         use crate::tiles::{ATLAS, PAGE_SIZE};
         self.vtile_pages
-            .retain(|id, _| frame.vector_tiles.contains(id));
-        if frame.vector_tiles.is_empty() {
+            .retain(|id, _| frame.tile_layers.contains(id));
+        if frame.tile_layers.is_empty() {
             self.vtile_atlas = None;
             return;
         }
@@ -1617,7 +1625,7 @@ impl Resources {
             let view = atlas.create_view(&wgpu::TextureViewDescriptor::default());
             (atlas, view)
         });
-        for id in &frame.vector_tiles {
+        for id in &frame.tile_layers {
             if self.vtile_pages.contains_key(id) {
                 continue;
             }
@@ -2180,7 +2188,7 @@ impl Resources {
             Pass::Ground => Some(GROUND),
             Pass::Graticule => Some(GRATICULE),
             Pass::Rim => Some(RIM),
-            Pass::Layer(_) | Pass::Image(_) | Pass::VectorTiles(_) | Pass::Extent => None,
+            Pass::Layer(_) | Pass::Image(_) | Pass::Tiles(_) | Pass::Extent => None,
         };
         // The flat view has no edge of a globe.
         if flat && kind == Some(RIM) {
@@ -2231,7 +2239,7 @@ impl Resources {
             pass.set_bind_group(1, &extent.bind_group, &[]);
             pipeline = &pipelines[usize::from(flat)];
         }
-        if let Pass::VectorTiles(id) = draw.pass {
+        if let Pass::Tiles(id) = draw.pass {
             let Some((_, group)) = self.vtile_pages.get(&id) else {
                 return false;
             };
@@ -3792,6 +3800,12 @@ impl Resources {
         for (_, damage) in news {
             let map = match damage {
                 Damage::All => return Redraw::Whole,
+                Damage::Tiles => {
+                    if draws.iter().any(|draw| matches!(draw.pass, Pass::Tiles(_))) {
+                        return Redraw::Whole;
+                    }
+                    continue;
+                }
                 Damage::Map(map) | Damage::Texels(map, ..) => *map,
             };
             for draw in draws.iter().filter(|draw| draw.source == Some(map)) {
@@ -4638,8 +4652,8 @@ pub struct Frame {
     pub rivers: Vec<LayerKey>,
     /// The copies of the images that the globe draws.
     pub images: Vec<ImageKey>,
-    /// The vector layers that draw from tiles.
-    pub vector_tiles: Vec<LayerId>,
+    /// The layers that draw from tiles.
+    pub tile_layers: Vec<TileLayer>,
     /// The extent of a map that the globe shows.
     pub extent: Option<GpuExtent>,
     /// `Some`: the canvas shows the flat view with this mesh.
@@ -5165,7 +5179,7 @@ fn run_ops(device: &wgpu::Device, queue: &wgpu::Queue, res: &mut Resources, fram
     res.upload_images(queue, images);
     let (tiles, pages) = std::mem::take(&mut *link.vtiles.lock().expect("no panic holds the lock"));
     if !tiles.is_empty() || !pages.is_empty() {
-        res.damage(Damage::All);
+        res.damage(Damage::Tiles);
     }
     res.upload_vtiles(queue, tiles, pages);
     let mut ops = std::mem::take(&mut *link.ops.lock().expect("no panic holds the lock"));
@@ -5317,7 +5331,8 @@ fn draw_name(draw: &Draw) -> String {
             name
         }
         Pass::Image(image) => format!("image i{}", image.0),
-        Pass::VectorTiles(layer) => format!("vector tiles l{}", layer.0),
+        Pass::Tiles(TileLayer::Vector(layer)) => format!("vector tiles l{}", layer.0),
+        Pass::Tiles(TileLayer::Rock) => "rock".to_owned(),
         Pass::Graticule => "graticule".into(),
         Pass::Rim => "rim".into(),
         Pass::Extent => "extent".into(),
@@ -5482,6 +5497,21 @@ pub fn kept_stats(render_state: &egui_wgpu::RenderState) -> KeptStats {
     let renderer = render_state.renderer.read();
     let res = renderer.callback_resources.get::<Resources>();
     res.map_or_else(KeptStats::default, |res| res.kept_stats)
+}
+
+/// The memory of the tile layers on the GPU, in bytes: the atlas and the page
+/// tables.
+pub fn tile_bytes(render_state: &egui_wgpu::RenderState) -> u64 {
+    let renderer = render_state.renderer.read();
+    let Some(res) = renderer.callback_resources.get::<Resources>() else {
+        return 0;
+    };
+    let size = |[width, height]: [u32; 2]| u64::from(width) * u64::from(height) * 4;
+    let atlas = res
+        .vtile_atlas
+        .as_ref()
+        .map_or(0, |_| size(crate::tiles::ATLAS));
+    atlas + res.vtile_pages.len() as u64 * size(crate::tiles::PAGE_SIZE)
 }
 
 /// The state of the cache of the band edges.

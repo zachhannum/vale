@@ -3,7 +3,7 @@
 use vale_globe::frame::{FramePlace, MAX_RUNS};
 use vale_globe::gpu::{
     Draw, GlobeCallback, Group, ImageKey, Job as GpuJob, LayerKey, MapKey, MapKind, Pass, TargetId,
-    VectorShapes,
+    TileLayer, VectorShapes,
 };
 use vale_store::{BlendMode, Hillshade, LayerId, RasterDisplay, RasterId, Smoothing};
 use vale_terrain::{Bands, Heightmap};
@@ -19,8 +19,8 @@ impl Globe {
     /// The list has one pass for each visible raster layer, between the
     /// vector layers, in the draw order. It starts at the top raster layer
     /// that hides each layer below it. With no such layer, it starts with
-    /// the plain ground. The graticule and the soft edge of the globe are
-    /// above the top raster layer.
+    /// the plain ground. The rock overlay, the graticule, and the soft edge of
+    /// the globe are above the top raster layer.
     pub fn paint(&mut self, canvas: Canvas) -> Option<Vec<Paint>> {
         self.want_view(canvas.pixels_per_point);
         let format = self.format?;
@@ -165,7 +165,7 @@ impl Globe {
             }),
             Item::Image(image) => Some(self.image_pass(canvas, image, clip, None)),
             Item::Tiles(id) => Some(Draw {
-                pass: Pass::VectorTiles(*id),
+                pass: Pass::Tiles(TileLayer::Vector(*id)),
                 ..plain(Pass::Ground, false)
             }),
             Item::Vector(_) | Item::Masked(..) | Item::Markers(_) => None,
@@ -173,10 +173,15 @@ impl Globe {
 
         let mut out = Vec::new();
         let graticule = self.preview.graticule;
-        // The graticule, and then the soft edge of the globe.
+        let rock = self.rock_tiles;
+        // The rock overlay, the graticule, and then the soft edge of the
+        // globe.
         let over = || {
+            let rock = rock.then(|| plain(Pass::Tiles(TileLayer::Rock), false));
             let graticule = graticule.then(|| plain(Pass::Graticule, true));
-            let passes = graticule.into_iter().chain([plain(Pass::Rim, false)]);
+            let passes = (rock.into_iter())
+                .chain(graticule)
+                .chain([plain(Pass::Rim, false)]);
             passes.map(|draw| callback(draw_job(draw)))
         };
         // The passes of the raster layers between two vector layers. A run

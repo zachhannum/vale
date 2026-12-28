@@ -47,6 +47,7 @@ mod rasters;
 pub mod region;
 pub mod reshape;
 pub mod rivers;
+mod rock_tiles;
 pub mod select;
 mod shaders;
 pub mod shapes;
@@ -1670,6 +1671,8 @@ pub struct Globe {
     marker_masks: Vec<LayerId>,
     /// The vector layers that draw from tiles.
     vector_tiles: Vec<LayerId>,
+    /// The GPU has the tiles of the rock overlay.
+    rock_tiles: bool,
     /// The extent of a map. The globe shades the ground outside it.
     pub extent: Option<GpuExtent>,
     /// The raster layers of the masks of the map frames.
@@ -1911,6 +1914,7 @@ impl Globe {
             raster_masks: Vec::new(),
             marker_masks: Vec::new(),
             vector_tiles: Vec::new(),
+            rock_tiles: false,
             extent: None,
             frame_mask_rasters: Vec::new(),
             map_rasters: (Vec::new(), Vec::new()),

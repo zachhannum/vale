@@ -9,7 +9,7 @@ use vale_globe::detail::DetailRequest;
 use vale_globe::frame::{FrameDraw, FrameItem, FramePlace};
 use vale_globe::gpu::{
     Capture, Captured, Draw, Frame, GlobeCallback, Group, Job as GpuJob, LayerKey, MapKey, MapKind,
-    Pass,
+    Pass, TileLayer,
 };
 use vale_globe::{detail, flat};
 use vale_store::{BlendMode, Hillshade, RasterDisplay, RasterId};
@@ -46,7 +46,11 @@ impl Globe {
             details: self.details.keys(),
             rivers: river_layers.iter().map(|(layer, _)| *layer).collect(),
             images: self.image_keys(),
-            vector_tiles: self.vector_tiles.clone(),
+            tile_layers: {
+                let vector = self.vector_tiles.iter().copied().map(TileLayer::Vector);
+                let rock = self.rock_tiles.then_some(TileLayer::Rock);
+                vector.chain(rock).collect()
+            },
             extent: self.extent.clone(),
             flat,
             epoch: self.epoch,

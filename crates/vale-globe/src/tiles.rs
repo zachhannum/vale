@@ -1,4 +1,4 @@
-//! The sizes of the tiles of the vector layers and of their atlas.
+//! The sizes of the tiles of the tile layers and of their atlas.
 
 /// The texels along one side of a tile, with no gutter.
 pub const TILE: usize = 256;
