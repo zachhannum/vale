@@ -71,7 +71,7 @@ fn the_values_of_a_raster_layer_have_the_unit_and_the_range_of_the_layer() {
 }
 
 #[test]
-fn scarp_is_a_sea_floor_mode_and_each_section_has_at_most_9_modes() {
+fn scarp_is_a_sea_floor_mode_and_each_section_has_at_most_10_modes() {
     let sections = ModeGroup::Terrain.sections();
     let modes = ModeGroup::Terrain.modes();
     let section = |mode: Mode| {
@@ -80,7 +80,7 @@ fn scarp_is_a_sea_floor_mode_and_each_section_has_at_most_9_modes() {
     };
     assert_eq!(section(Mode::Scarp), "Sea floor");
     for (name, _, _, range) in sections {
-        assert!(range.len() <= 9, "{name}: {}", range.len());
+        assert!(range.len() <= 10, "{name}: {}", range.len());
     }
 }
 

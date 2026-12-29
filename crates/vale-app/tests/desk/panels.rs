@@ -116,6 +116,30 @@ fn the_tool_panel_has_the_branching_of_the_basin_brush() {
 }
 
 #[test]
+fn the_tool_panel_has_the_settings_of_the_tilt_brush() {
+    use vale_app::ui::pad::TILT_DIRECTION;
+    let mut h = desk();
+    h.state_mut().add_height();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(3);
+    assert!(control(&h, TILT_DIRECTION).is_none());
+    h.state_mut().globe.brush.mode = Mode::Tilt;
+    h.run_steps(3);
+    for row in [
+        "Brush size",
+        "Brush strength",
+        "Brush angle",
+        TILT_DIRECTION,
+        "Brush erosion",
+    ] {
+        assert!(control(&h, row).is_some(), "{row}");
+    }
+    for row in ["Brush hardness", "Brush flow"] {
+        assert!(control(&h, row).is_none(), "{row}");
+    }
+}
+
+#[test]
 fn attributes_is_open_for_a_tool_that_is_not_a_brush() {
     let mut h = desk();
     h.state_mut().globe.tool = Tool::Select;
