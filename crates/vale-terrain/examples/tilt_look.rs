@@ -2,24 +2,27 @@
 //! it, the rock at the surface, and a cross section.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example tilt_look -- [seed=1] [angle=0.25] [direction=270] [change=0.5] [bend=1] [thickness=1] [size=260] [ground=300] [erosion=1] [steps=12] [rise=0] [layers=0] [detail=1] [zoom=1] [name=look] [real=<png>]
+//! cargo run --release -p vale-terrain --example tilt_look -- [seed=1] [angle=0.25] [direction=270] [size=260] [ground=120] [height=150] [erosion=0.5] [layers=0] [detail=1] [zoom=1] [draft] [then-erode] [name=look] [real=<png>]
 //! ```
 //!
 //! `angle` is in degrees. The layers go down toward `direction`, in degrees
-//! clockwise from north. `size` is the radius of the area
-//! in texels, and `ground` is the mean height of the plain in meters. With
-//! `layers`, the land has older layers of this thickness in meters. `zoom`
-//! makes a near view of the middle. With `real`, the command draws the heights
-//! of a 16-bit picture (meters plus 1000) in the same colors, and it does
-//! nothing else. The pictures go to `target/tilt-look`.
+//! clockwise from north. `size` is the radius of the area in texels, and
+//! `ground` is the mean height of the plain in meters. With `layers`, the land
+//! has older layers of this thickness in meters. `zoom` makes a near view of
+//! the middle. With `draft`, the erosion is that of a build while the pen
+//! paints. With `then-erode`, the Erode mode goes over the area. With `real`,
+//! the command draws the heights of a 16-bit picture (meters plus 1000) in the
+//! same colors, and it does nothing else. The pictures go to
+//! `target/tilt-look`.
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::path::PathBuf;
 
 use image::{Rgb, RgbImage};
 use vale_terrain::{
-    Elevation, ErodeBrush, Erosion, Heightmap, Mode, RockReader, TexelRect, Tilt, TiltSpec, Window,
-    WindowHeights, face_dir, unwarp,
+    Elevation, ErodeBrush, Erosion, Heightmap, Mode, RockReader, TILT_ANGLE, TILT_DIRECTION,
+    TILT_EROSION, TILT_HEIGHT_M, TexelRect, Tilt, TiltArea, Window, WindowHeights, face_dir,
+    unwarp,
 };
 
 const N: usize = 8192;
@@ -162,7 +165,7 @@ fn main() {
     };
 
     let e = Elevation::default();
-    let mean = value("ground", 300.0);
+    let mean = value("ground", 120.0);
     let mut map = Heightmap::new(N, e.level(mean));
     const PAD: usize = 200;
     let rect = TexelRect {
@@ -209,72 +212,26 @@ fn main() {
             dir(cx + 1.12 * r * c, cy + 0.92 * r * s)
         })
         .collect();
-    let radius_at = |dx: f64, dy: f64| {
-        let (s, c) = (dy / 0.92).atan2(dx / 1.12).sin_cos();
-        let r = size * (1.0 + 0.35 * noise(1.2 * c + 9.0, 1.2 * s + 9.0, seed * 31 + 4));
-        (dx / 1.12).hypot(dy / 0.92) / r
-    };
-    let down = value("direction", 270.0).to_radians();
-    let tilt = Tilt::new(TiltSpec {
+    let down = value("direction", TILT_DIRECTION).to_radians();
+    let begin = std::time::Instant::now();
+    let area = TiltArea {
         rings: vec![ring],
-        angle: value("angle", 0.25),
-        direction: down,
-        change: value("change", 0.5),
-        bend: value("bend", 1.0),
-        thickness: value("thickness", 1.0),
+        anchor: dir(cx, cy),
+        angle: value("angle", TILT_ANGLE),
+        direction: down.to_degrees(),
+        height_m: value("height", TILT_HEIGHT_M),
+        erosion: value("erosion", TILT_EROSION),
         world_km: WORLD_KM,
         seed: seed as u32,
-    });
-    let rise = value("rise", 0.0);
-    if rise > 0.0 {
-        let raised: Vec<u16> = (rect.y0..rect.y1)
-            .flat_map(|y| (rect.x0..rect.x1).map(move |x| (x, y)))
-            .map(|(x, y)| {
-                let level = map.get(0, x as i64, y as i64);
-                let place = |p: usize, first: usize, c: f64| p as f64 - first as f64 - c;
-                let r = radius_at(place(x, first[0], cx), place(y, first[1], cy));
-                let t = ((1.05 - r) / 0.45).clamp(0.0, 1.0);
-                e.level(e.meters(level) + rise * t * t * (3.0 - 2.0 * t))
-            })
-            .collect();
-        map.store_rect(0, rect, &raised);
-    }
-    let begin = std::time::Instant::now();
-    let rock = tilt.rock(&map);
-    println!("the rock: {:.2} s", begin.elapsed().as_secs_f64());
-    map.set_rock(rock);
-
-    let steps = value("steps", 12.0) as usize;
-    let rate = value("erosion", 1.0);
-    if rate > 0.0 {
-        let begin = std::time::Instant::now();
-        let window = Window::centered(dir(cx, cy), N, 1, 1024);
-        let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
-        erosion.set_branching(seed as u32, 0.5);
-        erosion.set_deposition(value("deposition", 0.0));
-        erosion.set_rock(map.rock().cloned());
-        // The brushes fill the area.
-        let wide = 0.32 * size;
-        let step = 0.3 * wide;
-        let count = (1.6 * size / step) as i32;
-        let brush: Vec<ErodeBrush> = (-count..=count)
-            .flat_map(|j| (-count..=count).map(move |i| (f64::from(i), f64::from(j))))
-            .map(|(i, j)| (i * step, j * step))
-            .filter(|&(x, y)| radius_at(x, y) < 0.88)
-            .map(|(x, y)| ErodeBrush {
-                center: dir(cx + x, cy + y),
-                radius: wide * FRAC_PI_2 / N as f64,
-                hardness: 0.0,
-                flow: 1.0,
-            })
-            .collect();
-        map.begin_stroke_with(Mode::Erode.rock_rule(), 0, 0.0);
-        for _ in 0..steps {
-            let step = erosion.steps(&brush, 4.0 * rate, 1);
-            map.erode(&step);
-        }
-        map.end_stroke();
-        println!("the erosion: {:.2} s", begin.elapsed().as_secs_f64());
+        limits: Default::default(),
+        draft: args.iter().any(|a| a == "draft"),
+    };
+    let tilt = Tilt::new(area, &map);
+    println!("the build: {:.2} s", begin.elapsed().as_secs_f64());
+    map.tilt(&tilt);
+    map.set_rock(tilt.rock().cloned());
+    if args.iter().any(|a| a == "then-erode") {
+        erode(&mut map, dir(cx, cy), 1.4 * size * FRAC_PI_2 / N as f64);
     }
 
     let after: Vec<f64> = (0..WIDE * HIGH)
@@ -337,4 +294,23 @@ fn main() {
     });
     picture.save(path("section")).unwrap();
     println!("{}", path("section").display());
+}
+
+/// Goes over the area with the Erode mode.
+fn erode(map: &mut Heightmap, center: [f64; 3], radius: f64) {
+    let window = Window::centered(center, N, 1, 1024);
+    let mut erosion = Erosion::window_alone(&WindowHeights::new(map, window));
+    erosion.set_rock(map.rock().cloned());
+    let brush = ErodeBrush {
+        center,
+        radius,
+        hardness: 0.6,
+        flow: 1.0,
+    };
+    map.begin_stroke_with(Mode::Erode.rock_rule(), 0, 0.0);
+    for _ in 0..8 {
+        let step = erosion.steps(&[brush], 4.0, 1);
+        map.erode(&step);
+    }
+    map.end_stroke();
 }

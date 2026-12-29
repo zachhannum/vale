@@ -30,14 +30,16 @@ pub(crate) struct TiltPlace {
 
 impl RockMap {
     /// This map with the tilt of a stroke in the tiles of `keys`. `ground`
-    /// gives the `cell_ground` of a tile. The layers from before the stroke
-    /// lie between 0 m and `high`, and the set is above and below them.
+    /// gives the `cell_ground` of a tile before the stroke and after it. The
+    /// layers from before the stroke lie between 0 m and `high`, and the new
+    /// layers are above and below them. Where `place` is `None`, the stroke
+    /// only eroded the ground.
     pub(crate) fn tilted(
         &self,
         keys: &[Key],
         beds: &[Bed],
         high: u16,
-        ground: impl Fn(Key) -> Vec<u16> + Sync,
+        ground: impl Fn(Key) -> [Vec<u16>; 2] + Sync,
         place: impl Fn(usize, usize, usize, u16) -> Option<TiltPlace> + Sync,
     ) -> RockMap {
         let mut types = (*self.types).clone();
@@ -55,18 +57,26 @@ impl RockMap {
             ..self.clone()
         };
         new.edit(keys, |map, key| {
-            let ground = ground(key);
+            let [before, after] = ground(key);
             let side = TILE_SIZE / map.cell;
             Some(map.rewritten(key, |at, column| {
                 let [x, y] = [at % side, at / side].map(|k| k * map.cell + map.cell / 2);
                 let (x, y) = (key.1 * TILE_SIZE + x, key.2 * TILE_SIZE + y);
-                if ground[at] == 0 {
+                let (old, new) = (before[at], after[at]);
+                if new == 0 {
+                    column.pieces.clear();
+                } else if let Some(place) = place(key.0, x, y, new) {
+                    column.tilt(old, new, high, &kinds, &place);
+                } else if new < old {
+                    column.fit(old);
+                    column.take_top(u32::from(old - new));
+                } else if new > old {
+                    column.fit(old);
+                    column.add_top(PLAIN, new - old);
+                } else {
                     return;
                 }
-                if let Some(place) = place(key.0, x, y, ground[at]) {
-                    column.tilt(ground[at], high, &kinds, &place);
-                    column.settle(LEAST_M);
-                }
+                column.settle(LEAST_M);
             }))
         });
         new
@@ -74,14 +84,15 @@ impl RockMap {
 }
 
 impl Column {
-    fn tilt(&mut self, ground: u16, high: u16, kinds: &[[u8; 3]], place: &TiltPlace) {
+    /// Sets the rock of a cell whose ground goes from `before` to `ground`.
+    fn tilt(&mut self, before: u16, ground: u16, high: u16, kinds: &[[u8; 3]], place: &TiltPlace) {
         let mut old: Vec<(f64, u8)> = Vec::new();
         if self.pieces.iter().any(|p| p.0 != PLAIN) {
-            self.fit(ground);
+            self.fit(before);
             // The top layer goes up to the highest ground, so the layers do
             // not follow the valleys.
-            self.fit(high.max(ground));
-            let mut bottom = place.up + f64::from(high.max(ground));
+            self.fit(high.max(before));
+            let mut bottom = place.up + f64::from(high.max(before));
             old.push((bottom, PLAIN));
             for &(kind, thickness) in &self.pieces {
                 bottom -= f64::from(thickness);

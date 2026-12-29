@@ -61,8 +61,10 @@ impl Mode {
             | Mode::Weather
             | Mode::Noise
             | Mode::Coastline
-            // A folds stroke sets its rock, so the rule has no effect.
-            | Mode::Folds => RockRule::Surface,
+            // A folds stroke and a tilt set their rock, so the rule has no
+            // effect.
+            | Mode::Folds
+            | Mode::Tilt => RockRule::Surface,
         }
     }
 }

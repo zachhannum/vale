@@ -1230,6 +1230,11 @@ pub(crate) fn circle_window(circles: &[(V3, f64)], face_size: usize) -> Window {
     sized_window(circles, face_size, MARGIN_CELLS, None)
 }
 
+/// The window of `circle_window` with at most `most` cells along one side.
+pub(crate) fn circle_window_of(circles: &[(V3, f64)], face_size: usize, most: usize) -> Window {
+    sized_window(circles, face_size, most, None)
+}
+
 /// The largest number of cells across the half-width of an island ridge in
 /// the erosion window of islands.
 pub(crate) const RIDGE_CELLS: usize = 128;
