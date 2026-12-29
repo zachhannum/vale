@@ -60,7 +60,9 @@ impl Mode {
             | Mode::Erode
             | Mode::Weather
             | Mode::Noise
-            | Mode::Coastline => RockRule::Surface,
+            | Mode::Coastline
+            // A folds stroke sets its rock, so the rule has no effect.
+            | Mode::Folds => RockRule::Surface,
         }
     }
 }
@@ -139,7 +141,7 @@ impl RockMap {
         keys.sort_unstable();
         keys.dedup();
         let mut types = (*self.types).clone();
-        let numbers = add_types(&mut types);
+        let numbers = add_types(&mut types, NEW_HARDNESS);
         let before = self.tiles.clone();
         self.edit(&keys, |map, key| {
             let [old, now] = ground(key);

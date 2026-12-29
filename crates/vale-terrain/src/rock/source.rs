@@ -142,11 +142,14 @@ impl Source {
     }
 }
 
-/// The number of each type of `NEW_HARDNESS` in a table. A type that is not
+/// The number of the type of each hardness in a table. A type that is not
 /// there gets the lowest free number. In a full table, it gets the number of
 /// the nearest hardness.
-pub(super) fn add_types(types: &mut BTreeMap<u8, f64>) -> [u8; NEW_HARDNESS.len()] {
-    NEW_HARDNESS.map(|hardness| {
+pub(super) fn add_types<const N: usize>(
+    types: &mut BTreeMap<u8, f64>,
+    hardness: [f64; N],
+) -> [u8; N] {
+    hardness.map(|hardness| {
         let far = |h: &f64| (h - hardness).abs();
         let nearest = (types.iter())
             .min_by(|a, b| far(a.1).total_cmp(&far(b.1)))

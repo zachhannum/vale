@@ -38,10 +38,13 @@ pub enum Slider {
     Length,
     Bend,
     Detail,
+    Intensity,
+    Skew,
+    Asymmetry,
 }
 
 /// The sliders, with their names in the file of the tools.
-pub const NAMES: [(Slider, &str); 29] = [
+pub const NAMES: [(Slider, &str); 32] = [
     (Slider::Size, "size"),
     (Slider::Hardness, "hardness"),
     (Slider::Flow, "flow"),
@@ -71,6 +74,9 @@ pub const NAMES: [(Slider, &str); 29] = [
     (Slider::Length, "length"),
     (Slider::Bend, "bend"),
     (Slider::Detail, "detail"),
+    (Slider::Intensity, "intensity"),
+    (Slider::Skew, "skew"),
+    (Slider::Asymmetry, "asymmetry"),
 ];
 
 /// The most sliders that the strip shows.
@@ -110,6 +116,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
         mode,
         Mode::OceanRidge
             | Mode::Range
+            | Mode::Folds
             | Mode::Basin
             | Mode::Hotspot
             | Mode::IslandChain
@@ -120,10 +127,11 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     ) {
         out.push(Hardness);
     }
-    // The pressure sets the radius of the band of an area.
+    // The pressure sets the radius of the band of an area, and the folds
+    // have one strength.
     if !matches!(
         mode,
-        Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress
+        Mode::Folds | Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress
     ) {
         out.push(Flow);
     }
@@ -147,6 +155,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     match mode {
         Mode::Noise if height => out.push(Relief),
         Mode::Range | Mode::Hotspot => out.push(Spacing),
+        Mode::Folds => out.extend([Intensity, Length, Skew, Asymmetry, Erosion]),
         Mode::Basin => out.extend([Density, Age, Lakes, RiverCut, Deposition]),
         Mode::Seamounts => out.extend([Density, Age]),
         Mode::Plateau => out.push(Age),
@@ -174,7 +183,10 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     if mode == Mode::Erode {
         out.push(Deposition);
     }
-    if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Range | Mode::Basin) {
+    if matches!(
+        mode,
+        Mode::Erode | Mode::Uplift | Mode::Range | Mode::Folds | Mode::Basin
+    ) {
         out.push(RainShadow);
     }
     out
@@ -196,6 +208,7 @@ pub fn default_pins(mode: Mode) -> [Slider; 2] {
         Mode::OceanRidge => Magma,
         Mode::Seamounts => Density,
         Mode::AbyssalHills => Hills,
+        Mode::Folds => Intensity,
         _ => Strength,
     };
     [Size, second]
@@ -311,6 +324,7 @@ mod tests {
             (Mode::Uplift, [Size, Strength]),
             (Mode::OceanRidge, [Size, Magma]),
             (Mode::Range, [Size, Strength]),
+            (Mode::Folds, [Size, Intensity]),
             (Mode::Basin, [Size, Strength]),
             (Mode::Seamounts, [Size, Density]),
             (Mode::AbyssalHills, [Size, Hills]),

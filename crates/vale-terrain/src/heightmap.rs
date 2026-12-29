@@ -124,6 +124,9 @@ pub enum Mode {
     /// The mode of the range brush. A stamp of this mode changes nothing.
     /// `Heightmap::range` makes the change.
     Range,
+    /// The mode of the folds brush. A stamp of this mode changes nothing.
+    /// A `FoldsStroke` makes the change.
+    Folds,
     /// The mode of the mountains brush. A stamp of this mode changes
     /// nothing. `Heightmap::mountain_changes_over` makes the change.
     Mountains,

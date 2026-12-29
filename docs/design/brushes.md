@@ -16,7 +16,7 @@ Each mode has a largest radius, its cap. The cap is a distance on a world of the
 | Raise, Lower, Smooth, Flatten, Paint, Noise, Warp, Push, Ocean ridge | 1,911 km | 0.3 rad |
 | Erode, Compress | 1,000 km | 0.3 rad |
 | Uplift, Terrace, Shape, Island, Abyssal hills, Weather | 500 km | 0.3 rad |
-| Carve, Ridge, Deposit, Coastline, Range, Mountains, Seamounts, Margin | 300 km | 0.3 rad |
+| Carve, Ridge, Deposit, Coastline, Range, Folds, Mountains, Seamounts, Margin | 300 km | 0.3 rad |
 | Basin | 400 km | 0.3 rad |
 | Plateau | 750 km | 0.3 rad |
 | Scarp | 150 km | 0.3 rad |
@@ -95,7 +95,7 @@ Branching adds a noise to the levels that the routing reads. The noise does not 
 
 #### Rain
 
-Erode, Uplift, Range, Basin, and Hotspot track use rain. A wind brings the rain from one side. The air loses its water where the ground rises, so the lee side of a range is dry.
+Erode, Uplift, Range, Folds, Basin, and Hotspot track use rain. A wind brings the rain from one side. The air loses its water where the ground rises, so the lee side of a range is dry.
 
 The world has a Wind setting, the compass direction that the wind comes from, and a Rain shadow setting from 0 to 100 percent. A new world has a wind from the west and a rain shadow of 0 percent, which gives even rain. The two settings are in the project file, and a change of them is an edit of the world with an undo step. All strokes use the one wind of the world. In the iPad layout, the wind is a compass dial.
 
@@ -162,6 +162,24 @@ While you paint, the worker of Uplift erodes the belt, so the rivers run along t
 - Spacing is the mean distance between two bands of ridges. The lowest spacing is three pixels of the layer, so each ridge is a few pixels wide. The highest spacing is 300 km.
 - Erosion, Wind, and Rain shadow work as for Uplift.
 - Seed.
+
+#### Folds
+
+Folds makes a belt of folded mountains from one stroke. It is a line brush. The folds show up to the pen while you paint, and the erosion follows about one radius behind them. The brush radius sets the size of the folds, and the belt has a half-width of 1.2 radii. A small brush makes fewer folds, because a fold is at least 8 pixels wide.
+
+The brush bends the rock layers that are there, and the ground bends with them. Where the rock is plain, the stroke first lays its own hard and soft layers. It also lays them in plain rock of 160 m or more above, between, or below older layers, and it keeps the older layers. Each fold is a long arch in the ground. A separate uplift raises the whole belt. Then Erode steps wear the folds down. Hard layers erode slowly and stay as long ridges, and soft layers become valleys between them. The two ends of the belt are round. A worker thread does the work, and the card shows "Eroding" after the pen goes up until the stroke is done.
+
+- Uplift takes the place of Strength and sets the rise at the high side of the belt.
+- Fold height sets the height of a full fold in the ground. If Uplift and Fold height are both 0 m, only the rock changes.
+- Intensity goes from a few wide, gentle folds to many tight, steep folds.
+- Length goes from short folds to long folds.
+- Skew turns the folds away from the line of the stroke. The sign sets the side. At 0 percent, the folds follow the line.
+- Asymmetry makes one side of the belt higher than the other. Above 0 percent, the high side is on the right of the stroke, and below 0 percent, it is on the left. At 0 percent, the high ground is in the middle. The default is 60 percent.
+- Erosion sets the strength of the erosion. At 0 percent, the folds stay whole. This setting is separate from the Erosion of Uplift.
+- Wind and Rain shadow work as for Erode.
+- Seed.
+
+If the layer has rock layers, the stroke saves the bent rock. `heightmap.md` describes how it changes the rock. If the rock layers are off, the stroke makes the same ground from plain rock, and it saves no rock.
 
 #### Push
 

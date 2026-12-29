@@ -15,6 +15,7 @@ use crate::par;
 mod column;
 mod detail;
 mod erode;
+mod fold;
 mod lift;
 mod reader;
 mod source;
@@ -23,6 +24,7 @@ mod tile;
 
 use column::Column;
 pub(crate) use erode::ErodeRock;
+pub(crate) use fold::FoldPlace;
 pub use reader::RockReader;
 use source::NEW_HARDNESS;
 pub(crate) use stroke::cell_ground;
@@ -318,7 +320,7 @@ pub(crate) fn step_bytes(a: Option<&RockMap>, b: Option<&RockMap>) -> usize {
 
 /// The face and the texel at a place on the grid of a face, which can be past
 /// the face edge.
-fn texel_past(n: usize, face: usize, x: i64, y: i64) -> (usize, usize, usize) {
+pub(crate) fn texel_past(n: usize, face: usize, x: i64, y: i64) -> (usize, usize, usize) {
     let side = n as i64;
     if (0..side).contains(&x) && (0..side).contains(&y) {
         return (face, x as usize, y as usize);
@@ -333,7 +335,7 @@ fn flat(n: usize, texels: f64) -> f64 {
 }
 
 /// The face and the texel of a direction.
-fn texel_at(n: usize, dir: V3) -> (usize, usize, usize) {
+pub(crate) fn texel_at(n: usize, dir: V3) -> (usize, usize, usize) {
     let (face, a, b) = face_of(dir);
     let index = |a: f64| (((warp(a) + 1.0) * 0.5 * n as f64) as usize).min(n - 1);
     (face, index(a), index(b))
