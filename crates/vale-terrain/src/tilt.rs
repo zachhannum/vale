@@ -19,13 +19,13 @@ use crate::rock::{Bed, RockMap, TiltPlace, texel_dir};
 
 /// The range of the angle of the layers in degrees, and its default.
 pub const TILT_ANGLE_RANGE: (f64, f64) = (0.05, 5.0);
-pub const TILT_ANGLE: f64 = 0.25;
+pub const TILT_ANGLE: f64 = 0.18;
 /// The default direction in which the layers go down, in degrees clockwise
 /// from north.
 pub const TILT_DIRECTION: f64 = 270.0;
 /// The range of the rise of the ground in meters, and its default.
 pub const TILT_HEIGHT_RANGE: (f64, f64) = (0.0, 1000.0);
-pub const TILT_HEIGHT_M: f64 = 150.0;
+pub const TILT_HEIGHT_M: f64 = 350.0;
 /// The default strength of the erosion.
 pub const TILT_EROSION: f64 = 0.5;
 
@@ -43,6 +43,15 @@ const RAMP: f64 = 0.3;
 const NARROW: f64 = 0.8;
 /// Ground above sea level gets the full rise from this height, in meters.
 const COAST_M: f64 = 40.0;
+
+/// The rise gets smaller by this part of the height along the area, in the
+/// direction in which the layers go down.
+const SLOPE: f64 = 0.8;
+
+/// The ground that rises gets hollows of this mean depth, as a part of the
+/// height, and of this size in kilometers. They give the rivers their paths.
+const ROUGH: f64 = 0.23;
+const ROUGH_KM: f64 = 60.0;
 
 /// The largest brush of the erosion, as a part of the size. Smaller brushes
 /// fill the narrow parts of the area.
@@ -71,11 +80,6 @@ const PARTICLE_STEPS: [usize; 2] = [40, 16];
 /// The lowest slope of the valleys, as a part of the slope before the
 /// erosion.
 const PARTICLE_EASE: f32 = 0.2;
-/// Before the erosion with particles, the ground gets hollows of this mean
-/// depth in meters and this size in kilometers. Even ground gives straight
-/// valleys and straight divides.
-const ROUGH_M: f64 = 15.0;
-const ROUGH_KM: f64 = 60.0;
 /// The most and the fewest cells along one side of the erosion with
 /// particles, and the size of a cell in kilometers. A larger area has larger
 /// cells.
@@ -86,16 +90,29 @@ const MOST_NODES: f64 = 1_000_000.0;
 
 /// The least and the largest thickness of a layer in meters, and its softest
 /// and hardest rock.
-const HARD: [(f64, f64); 2] = [(80.0, 230.0), (0.6, 1.0)];
+const HARD: [(f64, f64); 2] = [(60.0, 380.0), (0.75, 1.0)];
 const SOFT: [(f64, f64); 2] = [(110.0, 480.0), (0.05, 0.3)];
+/// A soft layer is a stack of thinner ones with about this thickness in meters.
+/// Their hardness differs from that of the layer by at most `PART_HARDNESS`.
+const PART_M: f64 = 70.0;
+const PART_HARDNESS: f64 = 0.1;
 
-/// The bottom of a layer goes up and down by about this height in meters, with
-/// features of `SWELL_SIZE` times the size of the shapes. Two layers with this
-/// distance between them in meters have different shapes, so the ridges are not
-/// parallel.
-const SWELL_M: f64 = 260.0;
-const SWELL_SIZE: f64 = 0.45;
-const SWELL_DEPTH_M: f64 = 1000.0;
+/// The waves in the bottom of a layer: their size as a part of the size of the
+/// shapes, and their height in meters. Two layers with the third number between
+/// them in meters have different waves, so the ridges are not parallel. The
+/// small waves make the edge of a hard layer ragged. The last number is a salt.
+const WAVES: [(f64, f64, f64, u32); 3] = [
+    (0.45, 150.0, 1000.0, 53),
+    (0.11, 80.0, 150.0, 61),
+    (0.045, 35.0, 150.0, 67),
+];
+/// The waves move a bottom by less than this, in meters.
+const WAVES_M: f64 = 312.0;
+/// A hard layer has its full thickness where a noise is above the second
+/// number, and it ends where the noise is below the first one. The noise has
+/// features of `THIN_SIZE` times the size of the shapes.
+const THIN: (f64, f64) = (-0.7, -0.1);
+const THIN_SIZE: f64 = 0.35;
 
 /// The settings of the tilt brush.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,7 +127,8 @@ pub struct TiltArea {
     /// The direction in which the layers go down, in degrees clockwise from
     /// north.
     pub direction: f64,
-    /// The rise of the ground before the erosion, in meters.
+    /// The rise of the ground before the erosion, in meters. The side where
+    /// the layers come up gets all of it.
     pub height_m: f64,
     /// The strength of the erosion, from 0 to 1. With no erosion and no rise,
     /// only the rock changes.
@@ -134,6 +152,8 @@ pub struct Tilt {
     size: f64,
     /// The distance from the edge to the full rise, in radians.
     ramp: f64,
+    /// The first and the last place of the area down the tilt, in radians.
+    along: (f64, f64),
     beds: Vec<Bed>,
     /// The levels of the ground after the change.
     levels: Vec<(usize, TexelRect, Vec<u16>)>,
@@ -188,10 +208,15 @@ impl Tilt {
             size,
             area,
             grid,
+            along: (0.0, 0.0),
             beds: Vec::new(),
             levels: Vec::new(),
             rock: None,
         };
+        let places = (tilt.area.rings.iter().flatten()).map(|&p| tilt.down(p));
+        tilt.along = places.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), d| {
+            (a.min(d), b.max(d))
+        });
         tilt.beds = tilt.lay_beds();
         tilt.build(map, stop)?;
         Some(tilt)
@@ -220,7 +245,7 @@ impl Tilt {
         let n = map.face_size();
         let mut work = map.snapshot();
         let mut rects = self.grid.rects(map);
-        if self.area.height_m > 0.0 || self.rough() {
+        if self.area.height_m > 0.0 {
             for (face, rect) in rects.iter().enumerate() {
                 let Some(rect) = *rect else { continue };
                 let levels = self.raised(map, face, rect);
@@ -350,17 +375,14 @@ impl Tilt {
         smoothstep(0.0, self.ramp, self.inside(p))
     }
 
-    /// Whether the ground gets hollows before the erosion.
-    fn rough(&self) -> bool {
-        self.area.particles.is_some() && self.area.erosion > 0.0
-    }
-
     /// The levels of a rectangle after the rise.
     fn raised(&self, map: &Heightmap, face: usize, rect: TexelRect) -> Vec<u16> {
         let (e, limits) = (map.elevation(), self.area.limits);
         let mut levels = Vec::new();
         map.read_rect(face, rect, &mut levels);
-        let rough = self.rough();
+        let deep = ROUGH * self.area.height_m;
+        let size = ROUGH_KM / self.area.world_km;
+        let seed = self.area.seed ^ 77;
         let width = rect.x1 - rect.x0;
         par::rows(&mut levels, width, |y, row| {
             for (x, level) in row.iter_mut().enumerate() {
@@ -371,12 +393,8 @@ impl Tilt {
                 let p = map.texel_dir(face, rect.x0 + x, rect.y0 + y);
                 let part = self.rise_at(p);
                 if part > 0.0 {
-                    let mut up = self.area.height_m;
-                    if rough {
-                        let noise = fractal(p, ROUGH_KM / self.area.world_km, self.area.seed);
-                        up += ROUGH_M * (noise - 1.0).min(0.0);
-                    }
-                    let up = up * part * smoothstep(0.0, COAST_M, old);
+                    let hollow = part * deep * (1.0 - fractal(p, size, seed));
+                    let up = (self.lift(p) - hollow) * smoothstep(0.0, COAST_M, old);
                     let new = limits.apply(f64::from(*level), f64::from(e.level(old + up)));
                     *level = new.clamp(0.0, 65535.0) as u16;
                 }
@@ -424,25 +442,56 @@ impl Tilt {
         let reach = 1.5 * far * self.meters_per_radian() + 9e3;
         // The layers grow from the middle, so a larger area has the same ones.
         let side = |sign: f64| {
+            let salt = if sign > 0.0 { 17 } else { 19 };
+            let seed = self.area.seed.wrapping_add(salt);
             let mut beds = Vec::new();
-            let mut bottom = 0.0;
+            let mut top = 0.0;
             let mut k = 0;
-            while bottom < reach {
-                let salt = if sign > 0.0 { 17 } else { 19 };
-                let r = |part: u32| random(self.area.seed.wrapping_add(salt), 4 * k + part);
+            while top < reach {
                 let hard = (k % 2 == 0) == (sign > 0.0);
                 let [thickness, hardness] = if hard { HARD } else { SOFT };
                 let between = |(low, high): (f64, f64), t: f64| low + (high - low) * t;
                 // Most layers are thin, and a few are thick.
-                let thickness = between(thickness, r(0).powf(1.6));
-                let hardness = between(hardness, r(1));
-                let end = bottom + thickness;
-                let bottom_of = if sign > 0.0 { end } else { -bottom };
-                beds.push(Bed {
-                    bottom: bottom_of,
-                    hardness,
-                });
-                bottom = end;
+                let thickness = between(thickness, random(seed, 4 * k).powf(1.6));
+                let hardness = between(hardness, random(seed, 4 * k + 1));
+                let parts = if hard {
+                    1
+                } else {
+                    (thickness / PART_M).ceil() as u32
+                };
+                let salt = 9000 + 16 * k;
+                let edge = |j: u32| {
+                    let shift = if j == 0 || j == parts {
+                        0.0
+                    } else {
+                        0.6 * (random(seed, salt + 1 + j) - 0.5)
+                    };
+                    top + thickness * (f64::from(j) + shift) / f64::from(parts)
+                };
+                for part in 0..parts {
+                    // Harder and softer parts alternate.
+                    let sign_of_part = if (part % 2 == 0) == (random(seed, salt) < 0.5) {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    let change = 0.5 + 0.5 * random(seed.wrapping_add(100), salt + 1 + part);
+                    let change = sign_of_part * change * PART_HARDNESS;
+                    beds.push(Bed {
+                        bottom: if sign > 0.0 {
+                            edge(part + 1)
+                        } else {
+                            -edge(part)
+                        },
+                        hardness: if parts == 1 {
+                            hardness
+                        } else {
+                            (hardness + change).max(0.0)
+                        },
+                        hard,
+                    });
+                }
+                top += thickness;
                 k += 1;
             }
             beds
@@ -461,38 +510,79 @@ impl Tilt {
     /// The bottoms of the layers that can be in the ground, from the top down:
     /// the elevation in meters and the number of the layer.
     fn bottoms(&self, p: V3, up: f64, ground: f64) -> Vec<(f64, usize)> {
-        let first = (self.beds).partition_point(|bed| up - bed.bottom > ground + 1.2 * SWELL_M);
-        let mut bottoms = Vec::new();
-        for (k, bed) in self.beds.iter().enumerate().skip(first) {
-            let mut place = scale(p, 1.0 / (SWELL_SIZE * self.size));
-            for (c, step) in place.iter_mut().zip([0.61, 0.53, 0.59]) {
-                *c += step * bed.bottom / SWELL_DEPTH_M;
+        let first = (self.beds).partition_point(|bed| up - bed.bottom > ground + WAVES_M);
+        // The noise at a direction. Another `shift` gives another noise.
+        let noise = |size: f64, shift: [f64; 3], salt: u32| {
+            let mut place = scale(p, 1.0 / (size * self.size));
+            for (c, shift) in place.iter_mut().zip(shift) {
+                *c += shift;
             }
-            let wave = noise3(place, self.area.seed.wrapping_add(53))[0];
-            let z = up - bed.bottom + SWELL_M * wave;
+            noise3(place, self.area.seed.wrapping_add(salt))[0]
+        };
+        let mut bottoms: Vec<(f64, usize)> = Vec::new();
+        for (k, bed) in self.beds.iter().enumerate().skip(first) {
+            let waves = WAVES.map(|(size, high, apart, salt)| {
+                let shift = [0.61, 0.53, 0.59].map(|step| step * bed.bottom / apart);
+                high * noise(size, shift, salt)
+            });
+            let z = up - bed.bottom + waves.iter().sum::<f64>();
+            if let (true, Some(top)) = (bed.hard, bottoms.last_mut()) {
+                let shift = [7.3, 5.9, 8.7].map(|step| step * k as f64);
+                let part = smoothstep(THIN.0, THIN.1, noise(THIN_SIZE, shift, 71));
+                top.0 = z + (top.0 - z).max(0.0) * part;
+            }
             bottoms.push((z, k));
-            if up - bed.bottom < -1.2 * SWELL_M {
+            if up - bed.bottom < -WAVES_M {
                 break;
             }
         }
         bottoms
     }
 
-    /// How far the layers go up at a direction, in meters.
-    fn rise(&self, p: V3) -> f64 {
+    /// The distances of a direction down the tilt and across it, in radians.
+    fn place(&self, p: V3) -> (f64, f64) {
         let (x, y) = self.grid.plane.to_plane(p);
         let (s, c) = (self.area.direction.to_radians() + self.north()).sin_cos();
-        let down = x * s + y * c;
+        (x * s + y * c, x * c - y * s)
+    }
+
+    /// The distance down the tilt, in radians. The layers go down toward a
+    /// point, so the sides of the area are higher than its middle.
+    fn down(&self, p: V3) -> f64 {
+        let (down, across) = self.place(p);
+        let far = 1.3 * self.size;
+        far - (far - down).hypot(across)
+    }
+
+    /// The bends that all the layers have, as a part of the size. The layers
+    /// are lower where it is positive.
+    fn bend(&self, p: V3) -> f64 {
         let wave = |size: f64, salt: u32| {
             let seed = self.area.seed.wrapping_add(salt);
             noise3(scale(p, 1.0 / (size * self.size)), seed)[0]
         };
-        // The layers go down toward a point, so the ridges are arcs.
-        let far = 1.3 * self.size;
-        let across = x * c - y * s;
-        let down = far - (far - down).hypot(across);
+        0.3 * wave(0.8, 3) + 0.09 * wave(0.3, 5) + 0.03 * wave(0.1, 7)
+    }
+
+    /// The rise of the ground before the erosion, in meters. The ground goes
+    /// down with the layers, and it is higher where the layers bend up.
+    fn lift(&self, p: V3) -> f64 {
+        let part = self.rise_at(p);
+        if part <= 0.0 {
+            return 0.0;
+        }
+        let (from, to) = self.along;
+        let t = ((self.down(p) - from) / (to - from).max(1e-9)).clamp(0.0, 1.0);
+        let slope = 1.0 - SLOPE * t;
+        let swell = -self.bend(p);
+        part * self.area.height_m * (slope + swell).max(0.0)
+    }
+
+    /// How far the layers go up at a direction, in meters.
+    fn rise(&self, p: V3) -> f64 {
+        let down = self.down(p);
         // In a few places, the noise makes a low dome or a shallow basin.
-        let ragged = self.size * (0.3 * wave(0.8, 3) + 0.09 * wave(0.3, 5) + 0.03 * wave(0.1, 7));
+        let ragged = self.size * self.bend(p);
         // The angle goes from small to large and back.
         let turn = 5.0 / self.size;
         let phase = std::f64::consts::TAU * random(self.area.seed.wrapping_add(29), 1);
@@ -506,25 +596,6 @@ impl Tilt {
         let plane = self.grid.plane;
         let (x, y) = (plane.east[2], plane.north[2]);
         if x.hypot(y) < 1e-9 { 0.0 } else { x.atan2(y) }
-    }
-
-    /// The strength of the hard layers at a direction. Narrow cracks cross the
-    /// layers, so rivers cut gaps, and each ridge is lower in some parts.
-    fn weak(&self, p: V3) -> usize {
-        let at = |size: f64, salt: u32| {
-            noise3(
-                scale(p, 1.0 / (size * self.size)),
-                self.area.seed.wrapping_add(salt),
-            )
-        };
-        let wide = 0.5 * (1.0 + at(0.5, 41)[0]);
-        if at(0.35, 43)[1].abs() < 0.05 * wide {
-            2
-        } else if at(0.4, 47)[0] > 0.12 {
-            1
-        } else {
-            0
-        }
     }
 
     /// The rock `old` with the tilted layers, for the ground `after`. `before`
@@ -556,8 +627,7 @@ impl Tilt {
                     let up = self.rise(p);
                     TiltPlace {
                         bottoms: self.bottoms(p, up, ground.into()),
-                        up: up + self.area.height_m * self.rise_at(p),
-                        weak: self.weak(p),
+                        up: up + self.lift(p),
                     }
                 })
             },

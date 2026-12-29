@@ -1,6 +1,5 @@
 //! How a stroke of the tilt brush lays and tilts the rock layers.
 
-use super::column::LEAST_M;
 use super::source::add_types;
 use super::*;
 
@@ -10,12 +9,9 @@ pub(crate) struct Bed {
     /// The depth of the bottom below the middle of the set, in meters.
     pub bottom: f64,
     pub hardness: f64,
+    /// Whether the layer is one of the hard ones. They end in places.
+    pub hard: bool,
 }
-
-/// The hardness of a hard layer at its strongest, in its weak parts, and in a
-/// crack, as parts of the way from `BASE` to its own hardness.
-const STRENGTH: [f64; 3] = [1.0, 0.6, 0.15];
-const BASE: f64 = 0.35;
 
 /// The tilt at one place.
 pub(crate) struct TiltPlace {
@@ -24,8 +20,6 @@ pub(crate) struct TiltPlace {
     pub bottoms: Vec<(f64, usize)>,
     /// How far the layers from before the stroke go up, in meters.
     pub up: f64,
-    /// The strength of the hard layers: a number of `STRENGTH`.
-    pub weak: usize,
 }
 
 impl RockMap {
@@ -43,14 +37,8 @@ impl RockMap {
         place: impl Fn(usize, usize, usize, u16) -> Option<TiltPlace> + Sync,
     ) -> RockMap {
         let mut types = (*self.types).clone();
-        let kinds: Vec<[u8; 3]> = (beds.iter())
-            .map(|bed| {
-                let hardness = STRENGTH.map(|part| {
-                    let weak = BASE + part * (bed.hardness - BASE);
-                    (bed.hardness.min(weak) * 20.0).round() / 20.0
-                });
-                add_types(&mut types, hardness)
-            })
+        let kinds: Vec<u8> = (beds.iter())
+            .map(|bed| add_types(&mut types, [(bed.hardness * 20.0).round() / 20.0])[0])
             .collect();
         let mut new = RockMap {
             types: Arc::new(types),
@@ -76,7 +64,9 @@ impl RockMap {
                 } else {
                     return;
                 }
-                column.settle(LEAST_M);
+                // A tilted layer ends in a thin wedge at the ground, so no
+                // layer is too thin.
+                column.settle(0);
             }))
         });
         new
@@ -85,7 +75,7 @@ impl RockMap {
 
 impl Column {
     /// Sets the rock of a cell whose ground goes from `before` to `ground`.
-    fn tilt(&mut self, before: u16, ground: u16, high: u16, kinds: &[[u8; 3]], place: &TiltPlace) {
+    fn tilt(&mut self, before: u16, ground: u16, high: u16, kinds: &[u8], place: &TiltPlace) {
         let mut old: Vec<(f64, u8)> = Vec::new();
         if self.pieces.iter().any(|p| p.0 != PLAIN) {
             self.fit(before);
@@ -101,7 +91,7 @@ impl Column {
         }
         let bed = |z: f64| {
             let bottom = place.bottoms.iter().find(|bottom| bottom.0 < z);
-            bottom.map_or(PLAIN, |bottom| kinds[bottom.1][place.weak])
+            bottom.map_or(PLAIN, |bottom| kinds[bottom.1])
         };
         let mut edges: Vec<f64> = (place.bottoms.iter().map(|bottom| bottom.0))
             .chain(old.iter().map(|o| o.0))
