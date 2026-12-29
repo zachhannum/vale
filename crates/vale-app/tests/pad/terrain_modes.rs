@@ -1529,7 +1529,7 @@ fn the_brush_panel_has_the_rivers_of_the_erode_mode_with_particles() {
     assert!(row_of(&h, "Brush bends").is_none());
     h.state_mut().globe.brush.erode_particles = true;
     h.run_steps(3);
-    for name in ["Brush particles", "Brush river width", "Brush bends"] {
+    for name in ["Brush particles", "Brush river size", "Brush bends"] {
         assert!(row_of(&h, name).is_some(), "{name}");
     }
     for name in ["Brush deposition", "Brush rain shadow"] {

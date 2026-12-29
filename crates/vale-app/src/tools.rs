@@ -118,7 +118,7 @@ const FLOATS: [Field<f64>; 78] = [
     ("erosion", |b| &mut b.erosion),
     ("branching", |b| &mut b.branching),
     ("deposition", |b| &mut b.deposition),
-    ("river_width_km", |b| &mut b.river_width_km),
+    ("river_size", |b| &mut b.river_size),
     ("river_bends", |b| &mut b.river_bends),
     ("warp_km", |b| &mut b.warp_km),
     ("scale_km", |b| &mut b.scale_km),

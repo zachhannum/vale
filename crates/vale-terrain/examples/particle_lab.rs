@@ -18,6 +18,9 @@
 //! `rate` is its strength. `coarse` is the size of a cell of the particles in
 //! texels, and `near` is the size of the part in the picture, in km.
 //!
+//! `look=gradient` colors only the elevation, with a gradient of high contrast.
+//! It has no hillshade, no rivers, and no lakes.
+//!
 //! `real` is the path of an Esri ASCII grid of real ground in degrees. The lab
 //! then draws the square around its middle, and no erosion changes it.
 
@@ -69,6 +72,36 @@ fn ground(x: f32, y: f32, size: f32, seed: u32, rough: bool) -> f32 {
     z
 }
 
+/// The elevations and the colors of `look=gradient`, in meters. The low land
+/// has the most colors, because the rivers cut it the least.
+const GRADIENT: [(f32, [f32; 3]); 10] = [
+    (0.0, [48.0, 18.0, 59.0]),
+    (40.0, [65.0, 69.0, 171.0]),
+    (90.0, [57.0, 135.0, 245.0]),
+    (160.0, [27.0, 207.0, 212.0]),
+    (250.0, [73.0, 240.0, 126.0]),
+    (400.0, [195.0, 241.0, 52.0]),
+    (700.0, [253.0, 179.0, 47.0]),
+    (1200.0, [238.0, 91.0, 18.0]),
+    (2000.0, [165.0, 12.0, 1.0]),
+    (3000.0, [255.0, 255.0, 255.0]),
+];
+
+fn gradient(z: f32) -> image::Rgb<u8> {
+    if z <= 0.0 {
+        return image::Rgb([0, 0, 0]);
+    }
+    let mut c = GRADIENT[GRADIENT.len() - 1].1;
+    for pair in GRADIENT.windows(2) {
+        if z < pair[1].0 {
+            let t = (z - pair[0].0) / (pair[1].0 - pair[0].0);
+            c = std::array::from_fn(|k| pair[0].1[k] + t * (pair[1].1[k] - pair[0].1[k]));
+            break;
+        }
+    }
+    image::Rgb(c.map(|c| c as u8))
+}
+
 fn picture(path: &str, sim: &Particles, side: usize, cell: f32, scale: f32, crop: [f32; 4]) {
     let [x0, y0, x1, y1] = crop;
     let (w, h) = (((x1 - x0) * scale) as u32, ((y1 - y0) * scale) as u32);
@@ -89,6 +122,9 @@ fn picture(path: &str, sim: &Particles, side: usize, cell: f32, scale: f32, crop
     let image = image::RgbImage::from_fn(w, h, |i, j| {
         let (x, y) = (x0 + i as f32 / scale, y0 + j as f32 / scale);
         let z = smooth(level, x, y);
+        if std::env::args().any(|a| a == "look=gradient") {
+            return gradient(z);
+        }
         let dx = (smooth(level, x + step, y) - smooth(level, x - step, y)) / (2.0 * step);
         let dy = (smooth(level, x, y + step) - smooth(level, x, y - step)) / (2.0 * step);
         // The heights show 12 times too high.

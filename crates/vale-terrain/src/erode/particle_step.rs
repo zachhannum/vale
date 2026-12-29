@@ -13,9 +13,6 @@ const NOISE_KM: f64 = 60.0;
 /// The height of the noise for a branching of 1, in meters.
 const NOISE_M: f64 = 40.0;
 
-/// The smallest width of a river, in cells.
-const LEAST_CELLS: f32 = 0.8;
-
 /// The number of runs of the water before the first step, and after the cells
 /// of the stroke move.
 const SETTLE: usize = 5;
@@ -86,14 +83,7 @@ impl Erosion {
             (low + f64::from(self.heights[i]) * per_level) as f32
         });
         particles.set_level(level);
-        let width_km = brush
-            .settings
-            .width_km
-            .max(LEAST_CELLS * particles.cell_km());
-        particles.set_settings(ParticleSettings {
-            width_km,
-            ..brush.settings
-        });
+        particles.set_settings(brush.settings);
         particles.set_weight(cells);
         if !water.settled {
             let area = |&(cell, solid): &(usize, f64)| (cell as u32, (solid * km2) as f32);

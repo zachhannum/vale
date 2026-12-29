@@ -9,7 +9,8 @@
 //! the distance in which the water turns, and the distance in which it takes
 //! up or leaves its sediment. Thus the rivers do not follow the size of the
 //! cells. The discharge at a place is the sum over the width of the river, so
-//! it is also equal for all sizes of the cells.
+//! it is also equal for all sizes of the cells. A river gets wider with the
+//! square root of its discharge (Leopold and Maddock 1953).
 
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
@@ -42,7 +43,7 @@ pub enum Water {
 pub struct ParticleSettings {
     pub momentum: Momentum,
     pub water: Water,
-    /// The width of the bed of a river.
+    /// The width of the bed of the reference river.
     pub width_km: f32,
     /// The distance in which the water of the reference river turns into the
     /// slope.
@@ -104,6 +105,12 @@ impl Default for ParticleSettings {
         }
     }
 }
+
+/// The smallest width of a river, in cells.
+const LEAST_CELLS: f32 = 0.8;
+
+/// How much wider each blur of the water is than the one before it.
+const WIDER: f32 = 2.0;
 
 /// The cells along one side of the square that one particle rains on.
 const BLOCK: usize = 5;
@@ -183,18 +190,28 @@ pub struct Particles {
     around: Vec<f32>,
     /// The cells in the order of the flood, from the outlets.
     order: Vec<u32>,
+    /// The place of each cell in `order`.
+    rank: Vec<u32>,
     sums: [Vec<AtomicI64>; 4],
 }
 
 /// Blurs `data` with a bell of the standard deviation `sigma`, in cells.
 fn blur(data: &[f32], side: usize, sigma: f32) -> Vec<f32> {
-    let reach = (3.0 * sigma).ceil() as i64;
-    if reach < 1 {
+    if sigma <= 0.0 {
         return data.to_vec();
     }
-    let bell: Vec<f32> = (-reach..=reach)
-        .map(|d| (-(d * d) as f32 / (2.0 * sigma * sigma)).exp())
-        .collect();
+    let square = sigma * sigma;
+    let bell: Vec<f32> = if square < 0.5 {
+        // The samples of a bell this narrow spread less than the bell. These
+        // three have its deviation.
+        vec![square / 2.0, 1.0 - square, square / 2.0]
+    } else {
+        let reach = (3.0 * sigma).ceil() as i64;
+        (-reach..=reach)
+            .map(|d| (-(d * d) as f32 / (2.0 * square)).exp())
+            .collect()
+    };
+    let reach = bell.len() as i64 / 2;
     let sum: f32 = bell.iter().sum();
     let bell: Vec<f32> = bell.iter().map(|b| b / sum).collect();
     let last = side as i64 - 1;
@@ -259,6 +276,7 @@ impl Particles {
             along: [vec![0.0; count], vec![0.0; count]],
             around: vec![f32::NAN; count],
             order: Vec::new(),
+            rank: Vec::new(),
             sums: std::array::from_fn(|_| (0..count).map(|_| AtomicI64::new(0)).collect()),
             level,
         }
@@ -285,10 +303,6 @@ impl Particles {
         new.settings = self.settings;
         new.steps = self.steps;
         new
-    }
-
-    pub(crate) fn cell_km(&self) -> f32 {
-        self.cell_km
     }
 
     /// Whether the maps have the water of a run.
@@ -344,11 +358,108 @@ impl Particles {
         &self.fill
     }
 
-    /// The width of the bell that spreads the maps, in cells.
-    fn sigma(&self) -> f32 {
-        // A bell with this deviation has the height of a box with the width
-        // of the river.
-        self.settings.width_km / (2.0 * std::f32::consts::PI).sqrt() / self.cell_km
+    /// The deviation of the bell for a river of this width, in cells. The
+    /// bell has the height of a box with the width of the river.
+    fn sigma(&self, width_km: f32) -> f32 {
+        width_km / (2.0 * std::f32::consts::PI).sqrt() / self.cell_km
+    }
+
+    /// The smallest width of a river, in kilometers.
+    fn least_km(&self) -> f32 {
+        LEAST_CELLS * self.cell_km
+    }
+
+    /// The width of the bed of a river that drains `area` square kilometers,
+    /// in kilometers.
+    fn width(&self, area: f32) -> f32 {
+        let width = self.settings.width_km * (area.max(0.0) / REFERENCE_KM2).sqrt();
+        width.max(self.least_km())
+    }
+
+    /// The deviation of the bell that smooths the ground under the water, in
+    /// cells.
+    fn smooth(&self) -> f32 {
+        self.sigma(self.settings.width_km.max(self.least_km()))
+    }
+
+    /// The width of the river at each cell, from the flow across a length of
+    /// the front.
+    ///
+    /// The flow times the width of a river is the discharge of the river. A
+    /// narrow bell sees only a part of a wide river, so the width of a cell is
+    /// the one that agrees with the discharge that its bell sees. That width
+    /// is the only one, because the discharge of a bell grows at most as fast
+    /// as its width, and the width of a river grows only with the square root
+    /// of the discharge.
+    fn widths(&self, flow: &[f32]) -> Vec<f32> {
+        let count = flow.len();
+        let mut width = self.least_km();
+        let mut sigma = self.sigma(width);
+        let mut flow = blur(flow, self.side, sigma);
+        // How much wider the river of each cell is than the bell.
+        let more = |flow: &[f32], width: f32| {
+            par::cells(count, |i| self.width(flow[i] * self.across(width)) - width)
+        };
+        let mut old = more(&flow, width);
+        let mut out = vec![width; count];
+        while old.iter().any(|&old| old > 0.0) {
+            let wider = width * WIDER;
+            let next = self.sigma(wider);
+            // Two bells in turn are one wider bell.
+            flow = blur(&flow, self.side, (next * next - sigma * sigma).sqrt());
+            let mut now = more(&flow, wider);
+            for i in 0..count {
+                if old[i] <= 0.0 {
+                    // The width of this cell is known.
+                    now[i] = 0.0;
+                } else if now[i] > 0.0 {
+                    out[i] = wider;
+                } else {
+                    out[i] = width + (wider - width) * old[i] / (old[i] - now[i]);
+                }
+            }
+            (old, width, sigma) = (now, wider, next);
+        }
+        out
+    }
+
+    /// The cells across a river, as a width in kilometers. The water of a
+    /// narrow river is still in one whole cell.
+    fn across(&self, width: f32) -> f32 {
+        width.max(self.cell_km)
+    }
+
+    /// Spreads what each cell has over the width of its river. The sum stays.
+    fn lay(&self, data: &[f32], widths: &[f32]) -> Vec<f32> {
+        let n = self.side;
+        let least = self.least_km();
+        // Each cell shares what it has between the two nearest bells.
+        let place = par::cells(n * n, |i| (widths[i] / least).ln() / WIDER.ln());
+        let last = place.iter().fold(0.0f32, |a, &b| a.max(b)).ceil() as usize;
+        let mut out = vec![0.0f32; n * n];
+        for k in (0..=last).rev() {
+            let all = par::cells(n * n, |i| {
+                out[i] + data[i] * (1.0 - (place[i] - k as f32).abs()).max(0.0)
+            });
+            let square = |k: usize| self.sigma(least * WIDER.powi(k as i32)).powi(2);
+            let rest = if k > 0 {
+                square(k) - square(k - 1)
+            } else {
+                square(0)
+            };
+            out = blur(&all, n, rest.sqrt());
+        }
+        out
+    }
+
+    /// The discharge at each cell, and the direction of the water times the
+    /// discharge, from the sums of a step.
+    fn spread(&self, sums: [Vec<f32>; 3]) -> [Vec<f32>; 3] {
+        let widths = self.widths(&sums[0]);
+        sums.map(|sum| {
+            let sum = par::cells(sum.len(), |i| sum[i] * self.across(widths[i]));
+            self.lay(&sum, &widths)
+        })
     }
 
     /// Fills the pits and finds the way out of each cell. `surface` then
@@ -414,7 +525,7 @@ impl Particles {
             }
             best.1
         });
-        (self.fill, self.to, self.order) = (fill, to, order);
+        (self.fill, self.to, self.order, self.rank) = (fill, to, order, rank);
     }
 
     /// Runs the water with no change of the ground, so that the first step
@@ -488,12 +599,11 @@ impl Particles {
 
     /// Runs the water after a flood of the ground.
     fn run(&mut self, erode: bool, blend: f32) {
-        let sigma = self.sigma();
         let (level, fill) = (&self.level, &self.fill);
         let surface = par::cells(level.len(), |i| {
             level[i].max(fill[i]) + self.noise.get(i).copied().unwrap_or(0.0)
         });
-        self.steer = blur(&surface, self.side, sigma);
+        self.steer = blur(&surface, self.side, self.smooth());
 
         let n = self.side;
         let blocks = n.div_ceil(BLOCK);
@@ -503,6 +613,10 @@ impl Particles {
         // drains, up to a limit.
         let mut starts = Vec::new();
         for &(cell, area) in &self.inflow {
+            // The water of the sea floor is no river.
+            if self.level[cell as usize] <= 0.0 {
+                continue;
+            }
             let count = (area / rain).ceil().clamp(1.0, 64.0);
             starts.extend((0..count as u32).map(|k| (cell, k, area / count)));
         }
@@ -569,6 +683,9 @@ impl Particles {
         let mut own = area;
         let (mut low, mut lost) = (f32::MAX, 0);
         let mut lead = false;
+        // The cell nearest to the outlet on the way out, and the number of
+        // moves since then.
+        let (mut nearest, mut idle) = (u32::MAX, 0);
         let mut sea = 0.0f32;
         for _ in 0..16 * n {
             if x < 0.0 || y < 0.0 || x >= n as f32 || y >= n as f32 {
@@ -582,6 +699,7 @@ impl Particles {
                 low = ground.max(fill);
                 lost = 0;
                 lead = false;
+                (nearest, idle) = (u32::MAX, 0);
             } else {
                 lost += 1;
                 lead |= lost > LOST;
@@ -595,9 +713,17 @@ impl Particles {
                 if to == EDGE {
                     return;
                 }
-                // The particle heads for a cell some way ahead.
+                if self.rank[i] < nearest {
+                    (nearest, idle) = (self.rank[i], 0);
+                } else {
+                    idle += 1;
+                }
+                // The particle heads for a cell some way ahead. Where that
+                // makes it circle, it goes from cell to cell.
+                let circles = idle > AHEAD;
+                let ahead = if circles { 1 } else { AHEAD };
                 let mut goal = to;
-                for _ in 1..AHEAD {
+                for _ in 1..ahead {
                     match self.to[goal as usize] {
                         EDGE => break,
                         next => goal = next,
@@ -605,7 +731,10 @@ impl Particles {
                 }
                 let goal = [goal as usize % n, goal as usize / n].map(|c| c as f32 + 0.5);
                 let way = [goal[0] - x, goal[1] - y];
-                step = (way[0] * way[0] + way[1] * way[1]).sqrt().min(STRIDE);
+                step = (way[0] * way[0] + way[1] * way[1]).sqrt();
+                if !circles {
+                    step = step.min(STRIDE);
+                }
                 d = unit(way).unwrap_or(d);
             } else {
                 let down = unit([-slope[0], -slope[1]]);
@@ -666,27 +795,23 @@ impl Particles {
 
     /// Puts the sums of a step into the maps and the ground.
     fn finish(&mut self, erode: bool, blend: f32) {
-        let (n, set) = (self.side, self.settings);
-        let sigma = self.sigma();
-        let map = |sum: &[AtomicI64], scale: f32| {
-            let raw = par::cells(sum.len(), |i| sum[i].swap(0, Relaxed) as f32 / scale);
-            blur(&raw, n, sigma)
+        let set = self.settings;
+        let n = self.side;
+        let map = |sum: &[AtomicI64]| {
+            par::cells(sum.len(), |i| sum[i].swap(0, Relaxed) as f32 / WATER_SCALE)
         };
-        // The flow across a length of the front, times the width of a river,
-        // is the discharge of the river.
-        let water = map(&self.sums[0], WATER_SCALE);
-        let east = map(&self.sums[1], WATER_SCALE);
-        let south = map(&self.sums[2], WATER_SCALE);
-        let own = map(&self.sums[3], WATER_SCALE);
-        let width = set.width_km;
+        let [water, east, south, own] = std::array::from_fn(|k| map(&self.sums[k]));
+        let raw = (set.water == Water::Own).then(|| water.clone());
+        let [mut now, east, south] = self.spread([water, east, south]);
+        let water = now.clone();
+        if let Some(raw) = raw {
+            let sigma = self.smooth();
+            let (own, water) = (blur(&own, n, sigma), blur(&raw, n, sigma));
+            now = par::cells(n * n, |i| own[i] / water[i].max(1e-6) * REFERENCE_KM2);
+        }
         par::rows(&mut self.area, n, |y, row| {
             for (x, area) in row.iter_mut().enumerate() {
-                let i = y * n + x;
-                let now = match set.water {
-                    Water::River => water[i] * width,
-                    Water::Own => own[i] / water[i].max(1e-6) * REFERENCE_KM2,
-                };
-                *area += blend * (now - *area);
+                *area += blend * (now[y * n + x] - *area);
             }
         });
         for (along, sum) in self.along.iter_mut().zip([&east, &south]) {
@@ -721,12 +846,12 @@ impl Particles {
             }
         }
         let n = self.side;
-        let reach = (1.5 * self.sigma()).ceil() as usize;
         let core = self.settings.core;
         par::cells(tree.len(), |i| {
             let mut river = self.area[i];
             if core > 0.0 && river > 0.5 * most {
                 let (x, y) = (i % n, i / n);
+                let reach = (1.5 * self.sigma(self.width(river))).ceil() as usize;
                 let mut top = river;
                 for b in y.saturating_sub(reach)..(y + reach + 1).min(n) {
                     for a in x.saturating_sub(reach)..(x + reach + 1).min(n) {
@@ -796,7 +921,6 @@ impl Particles {
         let mut load = vec![0.0f32; n * n];
         let mut above = vec![f32::MAX; n * n];
         let mut rise = vec![0.0f32; n * n];
-        let share = (cell / set.width_km).min(1.0);
         // The water of a step, as a height on one square kilometer: 1 m each
         // year.
         let water = set.time * 1e6 / (cell * cell);
@@ -824,6 +948,7 @@ impl Particles {
                 fall =
                     (level[i] - level[to as usize]).max(0.0) / (self.far(i, to as usize) * 1000.0);
             }
+            let share = (cell / self.width(self.area[i])).min(1.0);
             let can = set.capacity * root(i) * fall * flow[i].max(least) * water * share;
             let excess = (have - can).max(0.0);
             let put = if level[i] <= 0.0 {
@@ -845,7 +970,8 @@ impl Particles {
                 above[to] = above[to].min(level[i]);
             }
         }
-        let rise = blur(&rise, n, self.sigma());
+        let widths = par::cells(n * n, |i| self.width(self.area[i]));
+        let rise = self.lay(&rise, &widths);
         let creep = (set.creep * set.time / (cell * cell)).min(0.2);
         let weight = &self.weight;
         self.level = par::cells(n * n, |i| {
@@ -917,6 +1043,98 @@ mod tests {
         };
         assert!((steepness(0) - 8.0).abs() < 1.0, "{}", steepness(0));
         assert!((steepness(44) - steepness(0)).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_river_with_four_times_the_water_is_two_times_wider() {
+        let mut sim = Particles::new(vec![1.0; 64], 8, 1.0, 5);
+        let near = |a: f32, b: f32| (a / b - 1.0).abs() < 1e-3;
+        assert!(near(sim.width(REFERENCE_KM2), sim.settings.width_km));
+        assert!(near(sim.width(4e5), 2.0 * sim.width(1e5)));
+        // The size changes the width of all the rivers by one factor.
+        let old = [sim.width(1e5), sim.width(4e5)];
+        sim.settings.width_km *= 3.0;
+        assert!(near(sim.width(1e5), 3.0 * old[0]));
+        assert!(near(sim.width(4e5), 3.0 * old[1]));
+        // The cells cannot show a narrower river.
+        assert_eq!(sim.width(1.0), LEAST_CELLS);
+    }
+
+    /// Straight rivers of one cell, each with its own discharge.
+    #[test]
+    fn the_map_of_the_water_gives_the_discharge_of_a_narrow_and_a_wide_river() {
+        const SIDE: usize = 192;
+        let sim = Particles::new(vec![1.0; SIDE * SIDE], SIDE, 1.0, 5);
+        for discharge in [2e3f32, 5e4, 1e6, 5e6] {
+            let water = (0..SIDE * SIDE)
+                .map(|i| if i % SIDE == 96 { discharge } else { 0.0 })
+                .collect();
+            let none = vec![0.0; SIDE * SIDE];
+            let [area, ..] = sim.spread([water, none.clone(), none]);
+            let row = &area[96 * SIDE..97 * SIDE];
+            assert!((row[96] / discharge - 1.0).abs() < 0.15, "{}", row[96]);
+            // The bed is the part with more than half of the discharge.
+            let bed = row.iter().filter(|&&a| a > 0.5 * discharge).count() as f32;
+            assert!(
+                (bed - sim.width(discharge)).abs() < 0.2 * bed + 1.0,
+                "{bed}"
+            );
+        }
+    }
+
+    #[test]
+    fn water_that_comes_in_below_the_sea_makes_no_river() {
+        const SIDE: usize = 64;
+        let level = (0..SIDE * SIDE)
+            .map(|i| 10.0 * (i / SIDE) as f32 - 100.0)
+            .collect();
+        let mut sim = Particles::new(level, SIDE, 1.2, 5);
+        sim.settle(3);
+        let area = sim.area().to_vec();
+        let mut sim = Particles::new(sim.level().to_vec(), SIDE, 1.2, 5);
+        sim.set_inflow(vec![(5 * SIDE as u32, 1e8)]);
+        sim.settle(3);
+        assert!(sim.area() == area);
+    }
+
+    /// A lake with a bent shore, which can turn the particles back.
+    #[test]
+    fn no_particle_circles_on_a_lake() {
+        const SIDE: usize = 96;
+        for seed in 0..20 {
+            let level = (0..SIDE * SIDE)
+                .map(|i| {
+                    let (x, y) = ((i % SIDE) as f32, (i / SIDE) as f32);
+                    let shore = if (x - 48.0).hypot(y - 48.0) < 30.0 {
+                        -300.0
+                    } else {
+                        0.0
+                    };
+                    let hills = (mix(i as u32 ^ (seed << 16)) % 100) as f32;
+                    1000.0 - 2.0 * x + shore + 4.0 * hills
+                })
+                .collect();
+            let mut sim = Particles::new(level, SIDE, 1.2, seed);
+            sim.settle(5);
+            // A particle that circles adds its water to one place many times.
+            let rain = (SIDE * SIDE) as f32 * 1.2 * 1.2;
+            let most = sim.area().iter().copied().fold(0.0, f32::max);
+            assert!(most < 3.0 * rain, "{seed}: {most} of {rain}");
+        }
+    }
+
+    #[test]
+    fn the_sediment_that_a_river_puts_down_keeps_its_sum() {
+        const SIDE: usize = 128;
+        let sim = Particles::new(vec![1.0; SIDE * SIDE], SIDE, 1.0, 5);
+        let mut rise = vec![0.0; SIDE * SIDE];
+        let mut widths = vec![sim.least_km(); SIDE * SIDE];
+        for (y, width) in [(40, 1.0), (64, 3.5), (88, 11.0)] {
+            widths[y * SIDE + 64] = width;
+            rise[y * SIDE + 64] = 1.0;
+        }
+        let sum: f32 = sim.lay(&rise, &widths).iter().sum();
+        assert!((sum - 3.0).abs() < 1e-3, "{sum}");
     }
 
     /// Low land beside a deep sea.
