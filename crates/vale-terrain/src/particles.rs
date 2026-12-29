@@ -157,6 +157,31 @@ const EDGE: u32 = u32::MAX;
 /// order of the threads.
 const WATER_SCALE: f32 = 65536.0;
 
+/// What a move of a particle reads at a cell. The values are equal for all
+/// the particles of a run.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(align(32))]
+struct Place {
+    /// The gradient of the steering surface at the middle of the cell, in
+    /// meters for each cell.
+    slope: [f32; 2],
+    /// The level of the ground and the surface of the water.
+    level: f32,
+    fill: f32,
+    /// The drained area and the direction of the water.
+    area: f32,
+    along: [f32; 2],
+    /// The part of its direction that a particle with the rain of one block
+    /// keeps, before the walls of the valley hold it.
+    keep: f32,
+}
+
+/// The sums of a run at a cell: the water, its direction to the east and to
+/// the south, and the rain on the paths of the particles.
+#[derive(Default)]
+#[repr(align(32))]
+struct Sums([AtomicI64; 4]);
+
 /// A square of ground with its rivers.
 pub struct Particles {
     side: usize,
@@ -179,8 +204,6 @@ pub struct Particles {
     fill: Vec<f32>,
     /// The next cell on the way out of the grid.
     to: Vec<u32>,
-    /// The surface that steers the water.
-    steer: Vec<f32>,
     /// The drained area and the direction of the water at each cell.
     area: Vec<f32>,
     along: [Vec<f32>; 2],
@@ -192,7 +215,7 @@ pub struct Particles {
     order: Vec<u32>,
     /// The place of each cell in `order`.
     rank: Vec<u32>,
-    sums: [Vec<AtomicI64>; 4],
+    sums: Vec<Sums>,
 }
 
 /// Blurs `data` with a bell of the standard deviation `sigma`, in cells.
@@ -271,13 +294,12 @@ impl Particles {
             steps: 0,
             fill: Vec::new(),
             to: Vec::new(),
-            steer: Vec::new(),
             area: vec![0.0; count],
             along: [vec![0.0; count], vec![0.0; count]],
             around: vec![f32::NAN; count],
             order: Vec::new(),
             rank: Vec::new(),
-            sums: std::array::from_fn(|_| (0..count).map(|_| AtomicI64::new(0)).collect()),
+            sums: std::iter::repeat_with(Sums::default).take(count).collect(),
             level,
         }
     }
@@ -597,18 +619,56 @@ impl Particles {
         });
     }
 
+    /// The rain on the block of one particle, in square kilometers.
+    fn rain(&self) -> f32 {
+        (BLOCK * BLOCK) as f32 * self.cell_km * self.cell_km
+    }
+
+    /// The part of its direction that a particle keeps in one move, in a
+    /// river that drains `river` square kilometers.
+    fn keep(&self, river: f32) -> f32 {
+        let turn = self.settings.turn_km * (river / REFERENCE_KM2).powf(0.4);
+        match self.settings.momentum {
+            Momentum::None => 0.0,
+            _ => (-STRIDE * self.cell_km / turn.max(1e-3)).exp(),
+        }
+    }
+
+    /// What the particles read at each cell. `steer` is the surface that
+    /// steers the water.
+    fn places(&self, steer: &[f32]) -> Vec<Place> {
+        let (n, rain) = (self.side, self.rain());
+        par::cells(n * n, |i| {
+            let (x, y) = (i % n, i / n);
+            let z = |x: usize, y: usize| steer[y * n + x];
+            let (x0, x1) = (x.saturating_sub(1), (x + 1).min(n - 1));
+            let (y0, y1) = (y.saturating_sub(1), (y + 1).min(n - 1));
+            Place {
+                slope: [
+                    (z(x1, y) - z(x0, y)) / (x1 - x0) as f32,
+                    (z(x, y1) - z(x, y0)) / (y1 - y0) as f32,
+                ],
+                level: self.level[i],
+                fill: self.fill[i],
+                area: self.area[i],
+                along: [self.along[0][i], self.along[1][i]],
+                keep: self.keep(self.area[i].max(rain)),
+            }
+        })
+    }
+
     /// Runs the water after a flood of the ground.
     fn run(&mut self, erode: bool, blend: f32) {
         let (level, fill) = (&self.level, &self.fill);
         let surface = par::cells(level.len(), |i| {
             level[i].max(fill[i]) + self.noise.get(i).copied().unwrap_or(0.0)
         });
-        self.steer = blur(&surface, self.side, self.smooth());
+        let places = self.places(&blur(&surface, self.side, self.smooth()));
 
         let n = self.side;
         let blocks = n.div_ceil(BLOCK);
         let key = mix(self.seed ^ mix(self.steps as u32));
-        let rain = (BLOCK * BLOCK) as f32 * self.cell_km * self.cell_km;
+        let rain = self.rain();
         // A river that comes in has one particle for each block that it
         // drains, up to a limit.
         let mut starts = Vec::new();
@@ -638,7 +698,7 @@ impl Particles {
                     let (x, y) = (cell as usize % n, cell as usize / n);
                     ([x as f32 + draw(&mut key), y as f32 + draw(&mut key)], area)
                 };
-                this.trace(at, area);
+                this.trace(&places, at, area);
             }
         });
         self.finish(erode, blend);
@@ -647,7 +707,7 @@ impl Particles {
 
     /// The gradient of the steering surface at a place, in meters for each
     /// cell.
-    fn gradient(&self, x: f32, y: f32) -> [f32; 2] {
+    fn gradient(&self, places: &[Place], x: f32, y: f32) -> [f32; 2] {
         let n = self.side;
         let (u, v) = (
             (x - 0.5).clamp(0.0, (n - 1) as f32 - 0.001),
@@ -655,15 +715,7 @@ impl Particles {
         );
         let (a, b) = (u as usize, v as usize);
         let (fu, fv) = (u - a as f32, v - b as f32);
-        let at = |x: usize, y: usize| {
-            let z = |x: usize, y: usize| self.steer[y * n + x];
-            let (x0, x1) = (x.saturating_sub(1), (x + 1).min(n - 1));
-            let (y0, y1) = (y.saturating_sub(1), (y + 1).min(n - 1));
-            [
-                (z(x1, y) - z(x0, y)) / (x1 - x0) as f32,
-                (z(x, y1) - z(x, y0)) / (y1 - y0) as f32,
-            ]
-        };
+        let at = |x: usize, y: usize| places[y * n + x].slope;
         let (p, q, r, s) = (at(a, b), at(a + 1, b), at(a, b + 1), at(a + 1, b + 1));
         std::array::from_fn(|k| {
             (p[k] * (1.0 - fu) + q[k] * fu) * (1.0 - fv) + (r[k] * (1.0 - fu) + s[k] * fu) * fv
@@ -672,12 +724,10 @@ impl Particles {
 
     /// Follows one particle that carries the water of `area` square
     /// kilometers.
-    fn trace(&self, at: [f32; 2], area: f32) {
+    fn trace(&self, places: &[Place], at: [f32; 2], area: f32) {
         let (n, set) = (self.side, &self.settings);
-        let own_rain = area * STRIDE;
-        let add = |sum: usize, i: usize, value: f32, scale: f32| {
-            self.sums[sum][i].fetch_add((value * scale) as i64, Relaxed);
-        };
+        let (rain, own_rain) = (self.rain(), area * STRIDE);
+        let sums_own = set.water == Water::Own;
         let [mut x, mut y] = at;
         let mut d = [0.0f32; 2];
         let mut own = area;
@@ -692,7 +742,8 @@ impl Particles {
                 return;
             }
             let i = y as usize * n + x as usize;
-            let (ground, fill) = (self.level[i], self.fill[i]);
+            let place = &places[i];
+            let (ground, fill) = (place.level, place.fill);
             let pool = fill > ground + 0.01;
             // A lake, a pit, or a dam that has grown after the flood.
             if ground.max(fill) < low - 1e-4 {
@@ -704,8 +755,7 @@ impl Particles {
                 lost += 1;
                 lead |= lost > LOST;
             }
-            let slope = self.gradient(x, y);
-            let river = self.area[i].max(area);
+            let slope = self.gradient(places, x, y);
             let in_sea = ground <= 0.0;
             let mut step = STRIDE;
             if (pool || lead) && !in_sea {
@@ -741,10 +791,13 @@ impl Particles {
                 let Some(down) = down.or(unit(d)) else {
                     return;
                 };
-                let turn = set.turn_km * (river / REFERENCE_KM2).powf(0.4);
-                let keep = match set.momentum {
-                    Momentum::None => 0.0,
-                    _ => (-STRIDE * self.cell_km / turn.max(1e-3)).exp(),
+                // A particle that comes in from outside can have more or less
+                // water than the rain of one block.
+                let river = place.area.max(area);
+                let keep = if river == place.area.max(rain) {
+                    place.keep
+                } else {
+                    self.keep(river)
                 };
                 // The walls of a valley hold the river.
                 let hold = if set.confine > 0.0 {
@@ -756,7 +809,7 @@ impl Particles {
                 let keep = keep * hold;
                 let mut goal = down;
                 if set.momentum == Momentum::Shared {
-                    let m = [self.along[0][i], self.along[1][i]];
+                    let m = place.along;
                     let same = (m[0] * d[0] + m[1] * d[1]).max(0.0) * hold;
                     goal = [
                         goal[0] + set.push * same * m[0],
@@ -771,17 +824,18 @@ impl Particles {
             }
 
             let way_km = step * self.cell_km;
-            add(0, i, area / self.cell_km * step, WATER_SCALE);
-            add(1, i, area / self.cell_km * step * d[0], WATER_SCALE);
-            add(2, i, area / self.cell_km * step * d[1], WATER_SCALE);
-
-            own += own_rain;
-            add(
-                3,
-                i,
-                area / self.cell_km * step * own / REFERENCE_KM2,
-                WATER_SCALE,
-            );
+            let sums = &self.sums[i].0;
+            let add = |sum: usize, value: f32| {
+                sums[sum].fetch_add((value * WATER_SCALE) as i64, Relaxed);
+            };
+            let water = area / self.cell_km * step;
+            add(0, water);
+            add(1, water * d[0]);
+            add(2, water * d[1]);
+            if sums_own {
+                own += own_rain;
+                add(3, water * own / REFERENCE_KM2);
+            }
             if in_sea {
                 sea += way_km;
                 if sea > 8.0 * set.width_km {
@@ -797,14 +851,17 @@ impl Particles {
     fn finish(&mut self, erode: bool, blend: f32) {
         let set = self.settings;
         let n = self.side;
-        let map = |sum: &[AtomicI64]| {
-            par::cells(sum.len(), |i| sum[i].swap(0, Relaxed) as f32 / WATER_SCALE)
+        let map = |k: usize| {
+            let sums = &self.sums;
+            par::cells(n * n, |i| {
+                sums[i].0[k].swap(0, Relaxed) as f32 / WATER_SCALE
+            })
         };
-        let [water, east, south, own] = std::array::from_fn(|k| map(&self.sums[k]));
-        let raw = (set.water == Water::Own).then(|| water.clone());
+        let [water, east, south] = std::array::from_fn(map);
+        let raw = (set.water == Water::Own).then(|| (water.clone(), map(3)));
         let [mut now, east, south] = self.spread([water, east, south]);
         let water = now.clone();
-        if let Some(raw) = raw {
+        if let Some((raw, own)) = raw {
             let sigma = self.smooth();
             let (own, water) = (blur(&own, n, sigma), blur(&raw, n, sigma));
             now = par::cells(n * n, |i| own[i] / water[i].max(1e-6) * REFERENCE_KM2);
@@ -1043,6 +1100,54 @@ mod tests {
         };
         assert!((steepness(0) - 8.0).abs() < 1.0, "{}", steepness(0));
         assert!((steepness(44) - steepness(0)).abs() < 0.5);
+    }
+
+    /// Rough ground that goes down to the right.
+    fn rough(side: usize) -> Particles {
+        let level = (0..side * side)
+            .map(|i| 500.0 - 3.0 * (i % side) as f32 + (mix(i as u32) % 100) as f32)
+            .collect();
+        Particles::new(level, side, 1.2, 5)
+    }
+
+    #[test]
+    fn each_cell_has_the_slope_and_the_kept_part_of_its_particles() {
+        const SIDE: usize = 48;
+        for momentum in [Momentum::None, Momentum::Local, Momentum::Shared] {
+            let mut sim = rough(SIDE);
+            sim.settings.momentum = momentum;
+            sim.settle(3);
+            let steer = sim.level.clone();
+            let places = sim.places(&steer);
+            for y in 1..SIDE - 1 {
+                for x in 1..SIDE - 1 {
+                    let i = y * SIDE + x;
+                    let slope = [
+                        (steer[i + 1] - steer[i - 1]) / 2.0,
+                        (steer[i + SIDE] - steer[i - SIDE]) / 2.0,
+                    ];
+                    assert_eq!(places[i].slope, slope);
+                    let middle = sim.gradient(&places, x as f32 + 0.5, y as f32 + 0.5);
+                    assert_eq!(middle, slope);
+                    assert_eq!(places[i].keep, sim.keep(sim.area[i].max(sim.rain())));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_water_of_the_paths_needs_the_sum_of_the_rain() {
+        const SIDE: usize = 48;
+        for water in [Water::River, Water::Own] {
+            let mut sim = rough(SIDE);
+            sim.settings.water = water;
+            sim.flood();
+            let places = sim.places(&sim.level);
+            sim.trace(&places, [24.5, 24.5], sim.rain());
+            let sum = |k: usize| -> i64 { sim.sums.iter().map(|s| s.0[k].load(Relaxed)).sum() };
+            assert!(sum(0) > 0);
+            assert_eq!(sum(3) > 0, water == Water::Own);
+        }
     }
 
     #[test]
