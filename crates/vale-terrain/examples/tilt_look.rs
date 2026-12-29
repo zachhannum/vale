@@ -2,11 +2,11 @@
 //! it, the rock at the surface, and a cross section.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example tilt_look -- [seed=1] [angle=0.3] [direction=270] [set=repeat] [change=0.5] [bend=1] [thickness=0.4] [size=260] [ground=300] [erosion=1] [steps=12] [rise=0] [layers=0] [detail=1] [zoom=1] [name=look] [real=<png>]
+//! cargo run --release -p vale-terrain --example tilt_look -- [seed=1] [angle=0.25] [direction=270] [change=0.5] [bend=1] [thickness=1] [size=260] [ground=300] [erosion=1] [steps=12] [rise=0] [layers=0] [detail=1] [zoom=1] [name=look] [real=<png>]
 //! ```
 //!
 //! `angle` is in degrees. The layers go down toward `direction`, in degrees
-//! clockwise from north. `set` is `once` or `repeat`. `size` is the radius of the area
+//! clockwise from north. `size` is the radius of the area
 //! in texels, and `ground` is the mean height of the plain in meters. With
 //! `layers`, the land has older layers of this thickness in meters. `zoom`
 //! makes a near view of the middle. With `real`, the command draws the heights
@@ -18,8 +18,8 @@ use std::path::PathBuf;
 
 use image::{Rgb, RgbImage};
 use vale_terrain::{
-    Elevation, ErodeBrush, Erosion, Heightmap, Mode, RockReader, TexelRect, Tilt, TiltSet,
-    TiltSpec, Window, WindowHeights, face_dir, unwarp,
+    Elevation, ErodeBrush, Erosion, Heightmap, Mode, RockReader, TexelRect, Tilt, TiltSpec, Window,
+    WindowHeights, face_dir, unwarp,
 };
 
 const N: usize = 8192;
@@ -217,16 +217,11 @@ fn main() {
     let down = value("direction", 270.0).to_radians();
     let tilt = Tilt::new(TiltSpec {
         rings: vec![ring],
-        angle: value("angle", 0.3),
+        angle: value("angle", 0.25),
         direction: down,
-        set: match text("set").unwrap_or("repeat") {
-            "once" => TiltSet::Once,
-            "repeat" => TiltSet::Repeat,
-            _ => panic!("the set is once or repeat"),
-        },
         change: value("change", 0.5),
         bend: value("bend", 1.0),
-        thickness: value("thickness", 0.4),
+        thickness: value("thickness", 1.0),
         world_km: WORLD_KM,
         seed: seed as u32,
     });

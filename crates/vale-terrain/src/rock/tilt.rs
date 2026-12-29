@@ -7,11 +7,9 @@ use super::*;
 /// One layer of a tilted set.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bed {
-    /// The depth of the bottom below the top of the set, in meters. The first
-    /// layer goes up with no end.
+    /// The depth of the bottom below the middle of the set, in meters.
     pub bottom: f64,
-    /// `None`: plain rock.
-    pub hardness: Option<f64>,
+    pub hardness: f64,
 }
 
 /// The hardness of a hard layer at its strongest, in its weak parts, and in a
@@ -20,10 +18,10 @@ const STRENGTH: [f64; 3] = [1.0, 0.6, 0.15];
 const BASE: f64 = 0.35;
 
 /// The tilt at one place.
-#[derive(Clone, Copy)]
 pub(crate) struct TiltPlace {
-    /// The elevation of the top of the set, in meters.
-    pub top: f64,
+    /// The bottoms of the layers from the top down: the elevation in meters
+    /// and the number of the layer.
+    pub bottoms: Vec<(f64, usize)>,
     /// How far the layers from before the stroke go up, in meters.
     pub up: f64,
     /// The strength of the hard layers: a number of `STRENGTH`.
@@ -40,19 +38,16 @@ impl RockMap {
         beds: &[Bed],
         high: u16,
         ground: impl Fn(Key) -> Vec<u16> + Sync,
-        place: impl Fn(usize, usize, usize) -> Option<TiltPlace> + Sync,
+        place: impl Fn(usize, usize, usize, u16) -> Option<TiltPlace> + Sync,
     ) -> RockMap {
         let mut types = (*self.types).clone();
-        let kinds: Vec<(f64, [u8; 3])> = (beds.iter())
+        let kinds: Vec<[u8; 3]> = (beds.iter())
             .map(|bed| {
-                let kinds = bed.hardness.map(|h| {
-                    let hardness = STRENGTH.map(|part| {
-                        let weak = BASE + part * (h - BASE);
-                        (h.min(weak) * 20.0).round() / 20.0
-                    });
-                    add_types(&mut types, hardness)
+                let hardness = STRENGTH.map(|part| {
+                    let weak = BASE + part * (bed.hardness - BASE);
+                    (bed.hardness.min(weak) * 20.0).round() / 20.0
                 });
-                (bed.bottom, kinds.unwrap_or([PLAIN; 3]))
+                add_types(&mut types, hardness)
             })
             .collect();
         let mut new = RockMap {
@@ -68,8 +63,8 @@ impl RockMap {
                 if ground[at] == 0 {
                     return;
                 }
-                if let Some(place) = place(key.0, x, y) {
-                    column.tilt(ground[at], high, &kinds, place);
+                if let Some(place) = place(key.0, x, y, ground[at]) {
+                    column.tilt(ground[at], high, &kinds, &place);
                     column.settle(LEAST_M);
                 }
             }))
@@ -79,7 +74,7 @@ impl RockMap {
 }
 
 impl Column {
-    fn tilt(&mut self, ground: u16, high: u16, beds: &[(f64, [u8; 3])], place: TiltPlace) {
+    fn tilt(&mut self, ground: u16, high: u16, kinds: &[[u8; 3]], place: &TiltPlace) {
         let mut old: Vec<(f64, u8)> = Vec::new();
         if self.pieces.iter().any(|p| p.0 != PLAIN) {
             self.fit(ground);
@@ -94,10 +89,10 @@ impl Column {
             }
         }
         let bed = |z: f64| {
-            let k = beds.partition_point(|bed| bed.0 < place.top - z);
-            beds.get(k).map_or(PLAIN, |bed| bed.1[place.weak])
+            let bottom = place.bottoms.iter().find(|bottom| bottom.0 < z);
+            bottom.map_or(PLAIN, |bottom| kinds[bottom.1][place.weak])
         };
-        let mut edges: Vec<f64> = (beds.iter().map(|bed| place.top - bed.0))
+        let mut edges: Vec<f64> = (place.bottoms.iter().map(|bottom| bottom.0))
             .chain(old.iter().map(|o| o.0))
             .map(f64::round)
             .filter(|&z| z > 0.0 && z < f64::from(ground))

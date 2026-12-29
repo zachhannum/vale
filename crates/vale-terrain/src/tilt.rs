@@ -6,27 +6,18 @@ use crate::heightmap::{Heightmap, TILE_SIZE, noise3};
 use crate::math::{V3, add, normalize, scale};
 use crate::rock::{Bed, RockMap, TiltPlace, texel_dir};
 
-/// The layers of one set, from the top down: the thickness in meters and the
-/// hardness.
-const LAYERS: [(f64, f64); 8] = [
-    (260.0, 0.2),
-    (340.0, 0.8),
-    (550.0, 0.25),
-    (330.0, 0.95),
-    (670.0, 0.1),
-    (350.0, 0.7),
-    (800.0, 0.2),
-    (300.0, 0.9),
-];
+/// The least and the largest thickness of a layer in meters, and its softest
+/// and hardest rock.
+const HARD: [(f64, f64); 2] = [(80.0, 230.0), (0.6, 1.0)];
+const SOFT: [(f64, f64); 2] = [(110.0, 480.0), (0.05, 0.3)];
 
-/// How the layers fill a wide area.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TiltSet {
-    /// The set one time, with plain rock on both sides.
-    Once,
-    /// The set again and again. Each layer has its own thickness.
-    Repeat,
-}
+/// The bottom of a layer goes up and down by about this height in meters, with
+/// features of `SWELL_SIZE` half sizes of the area. Two layers with this
+/// distance between them in meters have different shapes, so the ridges are not
+/// parallel.
+const SWELL_M: f64 = 260.0;
+const SWELL_SIZE: f64 = 0.45;
+const SWELL_DEPTH_M: f64 = 1000.0;
 
 /// The settings of the tilt brush.
 #[derive(Clone, Debug)]
@@ -38,7 +29,6 @@ pub struct TiltSpec {
     /// The direction in which the layers go down, in radians clockwise from
     /// north.
     pub direction: f64,
-    pub set: TiltSet,
     /// How much the angle changes along the area, from 0 to 1. The mean stays.
     pub change: f64,
     /// How much the ridges bend, from 0 to 1.
@@ -59,9 +49,12 @@ pub struct Tilt {
     beds: Vec<Bed>,
 }
 
-fn random(seed: u32, k: i64) -> f64 {
-    let p = [k as f64 * 0.731 + 0.37, 0.61, 0.43];
-    0.5 + 0.5 * noise3(scale(p, 7.3), seed)[0].clamp(-1.0, 1.0)
+/// A number from 0 to 1.
+fn random(seed: u32, k: u32) -> f64 {
+    let mut h = (u64::from(seed) << 32 | u64::from(k)).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((h ^ (h >> 31)) >> 11) as f64 / (1u64 << 53) as f64
 }
 
 impl Tilt {
@@ -86,38 +79,49 @@ impl Tilt {
         tilt
     }
 
-    /// The layers, from the top down.
+    /// The random layers, from the top down. Hard and soft layers alternate.
     fn lay(&self) -> Vec<Bed> {
         let spec = &self.spec;
-        let total: f64 = LAYERS.iter().map(|l| l.0).sum::<f64>() * spec.thickness;
         // The largest depth and the largest height of the layers.
-        let reach = 2.2 * self.half * spec.world_km * 1000.0 * spec.angle.to_radians().tan() + 9e3;
-        let mut beds = vec![Bed {
-            bottom: match spec.set {
-                TiltSet::Once => -0.5 * total,
-                TiltSet::Repeat => -reach,
-            },
-            hardness: None,
-        }];
-        let mut bottom = beds[0].bottom;
-        for k in 0.. {
-            let once = spec.set == TiltSet::Once;
-            if (once && k >= LAYERS.len()) || bottom > reach || beds.len() > 4000 {
+        let reach = 2.5 * self.half * spec.world_km * 1000.0 * spec.angle.to_radians().tan() + 9e3;
+        let mut bottom = -reach;
+        let mut beds = Vec::new();
+        for k in 0..4000 {
+            if bottom > reach {
                 break;
             }
-            let (thickness, hardness) = LAYERS[k % LAYERS.len()];
-            let vary = if once {
-                1.0
-            } else {
-                0.5 + 1.1 * random(spec.seed.wrapping_add(17), k as i64)
-            };
-            bottom += thickness * spec.thickness * vary;
+            let r = |part: u32| random(spec.seed.wrapping_add(17), 4 * k + part);
+            let [thickness, hardness] = if k % 2 == 0 { HARD } else { SOFT };
+            let between = |(low, high): (f64, f64), t: f64| low + (high - low) * t;
+            // Most layers are thin, and a few are thick.
+            bottom += spec.thickness * between(thickness, r(0).powf(1.6));
             beds.push(Bed {
                 bottom,
-                hardness: Some(hardness),
+                hardness: between(hardness, r(1)),
             });
         }
         beds
+    }
+
+    /// The bottoms of the layers that can be in the ground, from the top down:
+    /// the elevation in meters and the number of the layer.
+    fn bottoms(&self, p: V3, up: f64, ground: f64) -> Vec<(f64, usize)> {
+        let swell = self.spec.bend * SWELL_M;
+        let first = (self.beds).partition_point(|bed| up - bed.bottom > ground + 1.2 * swell);
+        let mut bottoms = Vec::new();
+        for (k, bed) in self.beds.iter().enumerate().skip(first) {
+            let mut place = scale(p, 1.0 / (SWELL_SIZE * self.half));
+            for (c, step) in place.iter_mut().zip([0.61, 0.53, 0.59]) {
+                *c += step * bed.bottom / SWELL_DEPTH_M;
+            }
+            let wave = noise3(place, self.spec.seed.wrapping_add(53))[0];
+            let z = up - bed.bottom + swell * wave;
+            bottoms.push((z, k));
+            if up - bed.bottom < -1.2 * swell {
+                break;
+            }
+        }
+        bottoms
     }
 
     /// How far the layers go up at a direction, in meters. It is 0 in the
@@ -139,10 +143,10 @@ impl Tilt {
         let far = 1.3 * self.half / spec.bend.max(0.02);
         let across = x * c - y * s;
         let down = far - (far - down).hypot(across);
-        // The slope of each noise is small against 1, so the layers keep their
-        // direction.
-        let ragged =
-            self.half * (0.22 * wave(0.8, 3) + 0.05 * wave(0.3, 5) + 0.018 * wave(0.09, 7));
+        // In a few places, the noise makes a low dome or a shallow basin.
+        let ragged = spec.bend
+            * self.half
+            * (0.3 * wave(0.8, 3) + 0.09 * wave(0.3, 5) + 0.03 * wave(0.1, 7));
         // The angle goes from small to large and back.
         let turn = 5.0 / self.half;
         let phase = std::f64::consts::TAU * random(spec.seed.wrapping_add(29), 1);
@@ -192,7 +196,7 @@ impl Tilt {
             &self.beds,
             high,
             |key| map.rock_ground(old, key),
-            |face, x, y| {
+            |face, x, y, ground| {
                 let p = texel_dir(n, face, x, y);
                 // The edge is ragged.
                 let ragged = 0.03 * self.half;
@@ -200,7 +204,7 @@ impl Tilt {
                 (self.grid.sample_at(&self.grid.signed, p) + edge > 0.0).then(|| {
                     let up = self.rise(p);
                     TiltPlace {
-                        top: up + 200.0,
+                        bottoms: self.bottoms(p, up, ground.into()),
                         up,
                         weak: self.weak(p),
                     }
