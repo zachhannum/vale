@@ -22,6 +22,7 @@ use vale_terrain::{
     TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, TiltArea, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
+use super::PARTICLE_STEP_MYR;
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
 
 /// The distance between stamps, as a part of the brush radius.
@@ -472,6 +473,8 @@ pub struct BrushSettings {
     /// its erosion, from 0 to 1. With both at 0, only the rock changes.
     pub tilt_height_m: f64,
     pub tilt_erosion: f64,
+    /// The tilt mode erodes with particles of water.
+    pub tilt_particles: bool,
     /// The height of the top of the plateau mode above the floor when the
     /// plateau forms, in meters.
     pub plateau_height_m: f64,
@@ -631,6 +634,7 @@ impl Default for BrushSettings {
             tilt_direction: TILT_DIRECTION,
             tilt_height_m: TILT_HEIGHT_M,
             tilt_erosion: TILT_EROSION,
+            tilt_particles: false,
             plateau_height_m: PLATEAU_HEIGHT_M,
             plateau_age_myr: PLATEAU_AGE_MYR,
             trench_depth_m: 2000.0,
@@ -1147,6 +1151,24 @@ impl BrushSettings {
         ChannelShape::new(self.channel_km, self.floodplain_km, world_km)
     }
 
+    /// Whether the mode erodes with particles of water.
+    pub fn has_particles(&self) -> bool {
+        match self.mode {
+            Mode::Erode => self.erode_particles,
+            Mode::Tilt => self.tilt_particles,
+            _ => false,
+        }
+    }
+
+    /// The switch of the particles of the mode, in a mode that has it.
+    pub fn particles_mut(&mut self) -> Option<&mut bool> {
+        match self.mode {
+            Mode::Erode => Some(&mut self.erode_particles),
+            Mode::Tilt => Some(&mut self.tilt_particles),
+            _ => None,
+        }
+    }
+
     /// The particles of an erode step that stands for `time` million years.
     pub fn particle_settings(&self, time: f64) -> ParticleSettings {
         let bends = self.river_bends;
@@ -1262,6 +1284,7 @@ impl BrushSettings {
             direction: self.tilt_direction,
             height_m: clamped(self.tilt_height_m, self.tilt_height_limits()),
             erosion: self.tilt_erosion.clamp(0.0, 1.0),
+            particles: (self.tilt_particles).then(|| self.particle_settings(PARTICLE_STEP_MYR)),
             world_km,
             seed,
             limits: self.limits(),

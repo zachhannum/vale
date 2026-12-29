@@ -1536,6 +1536,27 @@ fn the_terrain_cell_has_the_tilt_mode_and_its_settings() {
 }
 
 #[test]
+fn the_particles_switch_of_the_tilt_mode_shows_the_rivers() {
+    for board in [(1133.0, 744.0), BOARDS[0]] {
+        let mut h = pad(board);
+        choose_mode(&mut h, panels::TILT);
+        tap(&mut h, "Brush settings");
+        assert!(row_of(&h, "Brush river size").is_none());
+        scroll_brush_to(&mut h, "Brush particles");
+        tap(&mut h, "Brush particles");
+        h.run_steps(3);
+        let brush = h.state().globe.brush;
+        assert!(brush.tilt_particles && !brush.erode_particles);
+        for name in ["Brush river size value", "Brush bends value"] {
+            scroll_brush_to(&mut h, name);
+            assert!(control(&h, name).is_some(), "{name}");
+        }
+        check_controls(&h, "the Tilt mode with particles");
+        screenshot::save(&mut h, &format!("pad-tilt-particles-{}", board.1));
+    }
+}
+
+#[test]
 fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
     for board in [(1133.0, 744.0), BOARDS[0]] {
         let mut h = pad(board);

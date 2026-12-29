@@ -107,7 +107,7 @@ impl AreaBrush for Tilt {
 
     fn same_settings(a: &TiltArea, b: &TiltArea) -> bool {
         let values = |t: &TiltArea| [t.angle, t.direction, t.height_m, t.erosion, t.world_km];
-        values(a) == values(b) && (a.seed, a.limits) == (b.seed, b.limits)
+        values(a) == values(b) && (a.seed, a.limits, a.particles) == (b.seed, b.limits, b.particles)
     }
 
     fn with_rings(settings: &TiltArea, rings: &TiltArea) -> TiltArea {

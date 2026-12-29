@@ -3749,9 +3749,8 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
     let brush = &mut state.globe.brush;
-    let particles = mode == Mode::Erode && brush.erode_particles;
-    if mode == Mode::Erode {
-        let on = &mut brush.erode_particles;
+    let particles = brush.has_particles();
+    if let Some(on) = brush.particles_mut() {
         widgets::switch_row(ui, controls, "Brush particles", "Particles", on);
     }
     if particles {

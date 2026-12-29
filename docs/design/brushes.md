@@ -412,7 +412,10 @@ The sizes of the bends and the thicknesses of the layers do not follow the brush
 - Angle is the angle between the layers and the horizontal. A small angle gives wide ridges that are far apart.
 - Direction is the compass direction in which the layers go down.
 - Erosion sets the strength of the erosion. It can cut valleys a short distance past the edge of the area.
+- Particles adds rivers that bend and get wider. It is off by default. River size and Bends work as in Erode, and the two modes share their values.
 - Seed.
+
+With Particles, the ground first gets low hollows, so the valleys do not follow straight lines. Then the normal erosion runs with 60 percent of its strength, and it cuts the first streams. The particles of Erode run last, for up to 8 million years at an Erosion of 100 percent. In this mode, the lowest slope of a valley is 0.2 times the slope that Erode uses, because the slopes of a plain are small. The particles do not make the ground higher than it was before the erosion.
 
 If Height is 0 m and Erosion is 0 percent, only the rock changes, and the rock overlay turns on. A later Erode stroke then cuts the ridges out. If the rock layers are off, the stroke makes the same kind of ground, and it saves no rock.
 

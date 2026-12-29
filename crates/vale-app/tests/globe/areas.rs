@@ -431,6 +431,13 @@ fn a_change_of_the_settings_builds_the_held_tilt_again() {
         (brush.tilt_angle, brush.tilt_direction) = (1.0, 45.0);
         (brush.tilt_height_m, brush.tilt_erosion) = (250.0, 0.3);
     };
+    same_as_one_tilt(change);
+    same_as_one_tilt(|h| h.state_mut().globe.brush.tilt_particles = true);
+}
+
+/// Makes sure that a change of the settings of a held tilt gives the same
+/// result as one stroke with the new settings.
+fn same_as_one_tilt(change: impl Fn(&mut Harness<'static, AppState>)) {
     let mut h = tilt_harness();
     tilt_stroke(&mut h, 0.0, 10.0);
     change(&mut h);

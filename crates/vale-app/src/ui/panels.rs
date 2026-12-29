@@ -2346,9 +2346,9 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         seed(ui, state);
     }
     let globe = &mut state.globe;
-    let particles = globe.brush.mode == Mode::Erode && globe.brush.erode_particles;
-    if globe.brush.mode == Mode::Erode {
-        ui.checkbox(&mut globe.brush.erode_particles, "Particles");
+    let particles = globe.brush.has_particles();
+    if let Some(on) = globe.brush.particles_mut() {
+        ui.checkbox(on, "Particles");
     }
     if particles {
         number::stepper("River size", &mut globe.brush.river_size)

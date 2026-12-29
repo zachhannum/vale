@@ -205,8 +205,9 @@ const FLOATS: [Field<f64>; 89] = [
     ("paint_opacity", |b| &mut b.opacity),
 ];
 
-const BOOLS: [Field<bool>; 13] = [
+const BOOLS: [Field<bool>; 14] = [
     ("erode_particles", |b| &mut b.erode_particles),
+    ("tilt_particles", |b| &mut b.tilt_particles),
     ("noise_ridged", |b| &mut b.noise_ridged),
     ("noise_inverted", |b| &mut b.noise_inverted),
     ("floor_on", |b| &mut b.floor_on),
@@ -979,6 +980,7 @@ mod tests {
         globe.brush.tilt_direction = 45.0;
         globe.brush.tilt_height_m = 300.0;
         globe.brush.tilt_erosion = 0.8;
+        globe.brush.tilt_particles = true;
         globe.brush.mountains_height_m = 4500.0;
         globe.brush.mountains_plateau = 0.4;
         globe.brush.mountains_basins = 0.6;
@@ -1070,6 +1072,7 @@ mod tests {
         assert_eq!(next.brush.tilt_direction, 45.0);
         assert_eq!(next.brush.tilt_height_m, 300.0);
         assert_eq!(next.brush.tilt_erosion, 0.8);
+        assert!(next.brush.tilt_particles);
         assert_eq!(next.brush.mountains_height_m, 4500.0);
         assert_eq!(next.brush.mountains_plateau, 0.4);
         assert_eq!(next.brush.mountains_basins, 0.6);

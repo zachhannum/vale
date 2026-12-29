@@ -11,8 +11,8 @@ use vale_store::{ImageId, LayerId, LonLat, RasterId, Smoothing, Uuid};
 use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
     ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, LinePlan, MarginPlan, MarginStroke, Mode,
-    PenPlace, PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, RockMap, ScarpStroke,
-    SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, Window,
+    ParticleSettings, PenPlace, PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, RockMap,
+    ScarpStroke, SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, Window,
 };
 
 pub mod area;
@@ -1600,7 +1600,7 @@ enum HeldSpec {
     Compress([f64; 3]),
     /// The angle, the direction, the height, and the erosion of the Tilt
     /// mode, and the seed.
-    Tilt([f64; 4], u32),
+    Tilt([f64; 4], Option<ParticleSettings>, u32),
 }
 
 impl HeldSpec {
@@ -1631,7 +1631,11 @@ impl HeldSpec {
             }
             Mode::Tilt => {
                 let a = brush.tilt_area(Vec::new(), [0.0, 0.0, 1.0], km, seed);
-                HeldSpec::Tilt([a.angle, a.direction, a.height_m, a.erosion], seed)
+                HeldSpec::Tilt(
+                    [a.angle, a.direction, a.height_m, a.erosion],
+                    a.particles,
+                    seed,
+                )
             }
             _ => HeldSpec::mountains(brush, km, seed),
         }

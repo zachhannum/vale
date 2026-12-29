@@ -457,9 +457,14 @@ fn manual_pictures_of_a_held_tilt() {
     globe.view = GlobeView::centered(0.0, 0.0);
     globe.view.zoom = 5.0;
     h.run_steps(4);
-    for (height, erosion, name) in [(150.0, 0.5, "desk-tilt"), (0.0, 0.0, "desk-tilt-rock")] {
+    for (height, erosion, particles, name) in [
+        (150.0, 0.5, false, "desk-tilt"),
+        (150.0, 0.5, true, "desk-tilt-particles"),
+        (0.0, 0.0, false, "desk-tilt-rock"),
+    ] {
         let brush = &mut h.state_mut().globe.brush;
         (brush.tilt_height_m, brush.tilt_erosion) = (height, erosion);
+        brush.tilt_particles = particles;
         h.run_steps(4);
         pen_places(&mut h, (0..=12).map(|i| (-3.0 + 0.5 * f64::from(i), 0.0)));
         for _ in 0..200 {
