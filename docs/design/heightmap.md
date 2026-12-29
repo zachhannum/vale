@@ -41,7 +41,7 @@ Three rules keep the layers smooth and clear after many strokes:
 
 - The lift is a smooth form of the rise of the ground, and it is never below that rise. It starts from the largest rise in 20 km and spreads over 20 km more, so it can change the rock a short distance outside the stroke. Thus the ridges and the valleys of a stroke cut into the older layers and do not bend them.
 - The first new layer is hard if most of the rock above it is soft, and soft if most of that rock is hard. If all the rock above is plain, the seed decides.
-- After a stroke, a layer below 80 m of thickness merges with the layers next to it, in each cell that the stroke changes. Thus a small rise makes the layer at the bottom or at the top thicker, and it adds no layer.
+- After a stroke, a layer below 80 m of thickness merges with the layers next to it, in each cell that the stroke changes. Thus a small rise makes the layer at the bottom or at the top thicker, and it adds no layer. A stroke of Tilt keeps thin layers, because a tilted layer ends in a wedge at the ground.
 
 The steps are whole meters between two rounded elevations, so many small strokes that lower the ground remove the same rock as one large stroke. Land that goes below 0 m loses its rock. If it comes back, it gets rock by the group of the brush mode.
 
