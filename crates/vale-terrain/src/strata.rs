@@ -8,14 +8,15 @@
 //! younger layers that tilt toward the core, with one hard edge along each
 //! ridge. Layers from before the stroke only go up with the ground.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::ops::Range;
 
 use crate::folds::MeanGround;
-use crate::heightmap::{Heightmap, TILE_SIZE, hash, noise3, noise3x};
+use crate::heightmap::{Heightmap, Stamp, TILE_SIZE, hash, noise3, noise3x};
 use crate::line::{LinePlace, smoothstep, unit};
 use crate::math::{V3, scale};
-use crate::range::RangePlan;
+use crate::range::{RangeLine, RangePlan};
 use crate::rock::{FoldPlace, LayerSet, RockMap, texel_past};
 
 type Key = (usize, usize, usize);
@@ -66,6 +67,17 @@ const WAVE_M: f64 = 260.0;
 /// The sheets fade out if the ridges have less than this distance, in texels.
 const SHEET_TEXELS: [f64; 2] = [4.0, 9.0];
 
+/// A range that lays layers erodes with the erosion setting times this number,
+/// so the valleys cut through the layers.
+pub const BELT_ERODE_GAIN: f64 = 6.0;
+/// The branching of the flow noise of that erosion.
+pub const BELT_BRANCHING: f64 = 0.5;
+
+/// While the pen draws, a range bends the rock again from this distance before
+/// its new part on, in brush radii. The erosion of the new part reads no rock
+/// before it.
+const BELT_BACK: f64 = 4.0;
+
 const SALT: u32 = 0x5d21_90e3;
 
 /// The shape that a stroke gives its layers.
@@ -81,6 +93,12 @@ pub enum StrataShape {
 /// The rock of an open stroke.
 pub struct Strata {
     before: Heightmap,
+    /// The ground with all the uplift so far and with no erosion.
+    raised: Heightmap,
+    /// The tiles that the uplift changed.
+    tiles: BTreeSet<Key>,
+    /// The line of a range.
+    line: Option<RangeLine>,
     old: RockMap,
     set: LayerSet,
     /// The rock with the uplift so far and with no erosion.
@@ -159,7 +177,13 @@ impl Strata {
                 *hard = (*hard * 20.0).round() / 20.0;
             }
         }
+        let mut raised = before.snapshot();
+        raised.clear_changes();
+        raised.begin_stroke();
         Some(Strata {
+            raised,
+            tiles: BTreeSet::new(),
+            line: None,
             rock: old.for_layers(old.cell_size(), &set),
             radius: radius / FRAC_PI_2 * before.face_size() as f64,
             before,
@@ -176,9 +200,32 @@ impl Strata {
         &self.rock
     }
 
+    /// Whether the stroke lays layers.
+    pub fn lays(&self) -> bool {
+        !self.set.layers.is_empty()
+    }
+
+    /// Raises the rock by the next stamps of an uplift.
+    pub fn uplift(&mut self, stamps: &[Stamp]) {
+        for stamp in stamps {
+            self.raised.stamp(stamp);
+        }
+        self.raise(None);
+    }
+
+    /// Raises the rock by the range at the distances `u` along the line. Call
+    /// it for each part of the line, in order. New points must not change the
+    /// levels of the part.
+    pub fn range(&mut self, line: &RangeLine, u: Range<f64>) {
+        self.raised.range(&line.plan_between(u.clone()));
+        let from = (u.start - BELT_BACK * line.spec().radius).max(0.0);
+        self.raise(Some(&line.plan_between(from..u.end)));
+        self.line = Some(line.clone());
+    }
+
     /// Makes the mean ground of some tiles.
     fn add_means(&mut self, keys: &[Key]) {
-        if self.set.layers.is_empty() {
+        if !self.lays() {
             return;
         }
         for &key in keys {
@@ -193,47 +240,45 @@ impl Strata {
         }
     }
 
-    /// Bends the rock of some tiles by the uplift so far. `raised` is the
-    /// ground with all the uplift and with no erosion. A range needs its plan.
-    pub fn raise(&mut self, raised: &Heightmap, plan: Option<&RangePlan>, keys: &[Key]) {
-        self.add_means(keys);
+    /// Bends the rock of the tiles that the uplift changed after the last
+    /// call. A range needs its plan.
+    fn raise(&mut self, plan: Option<&RangePlan>) {
+        let raised = &self.raised;
+        let keys: Vec<Key> = raised.changed().map(|k| raised.tile_key(k)).collect();
+        self.raised.clear_changes();
+        self.tiles.extend(&keys);
+        self.add_means(&keys);
         let mut rock = self.rock.clone();
         let header = rock.untouched();
         rock.set_folds(
             &self.old,
             &self.set,
-            keys,
+            &keys,
             |key| (self.before.rock_ground(&header, key), None),
-            |face, x, y| self.place(raised, plan, face, x, y),
+            |face, x, y| self.place(plan, face, x, y),
         );
         self.rock = rock;
     }
 
     /// The rock after the stroke, for the ground `after`.
-    pub fn finish(
-        mut self,
-        raised: &Heightmap,
-        plan: Option<&RangePlan>,
-        after: &Heightmap,
-    ) -> RockMap {
+    pub fn finish(mut self, after: &Heightmap) -> RockMap {
         let n = after.face_size();
         // The erosion can reach a short distance past the uplift.
-        let mut keys: Vec<Key> = (raised.changed())
-            .map(|index| raised.tile_key(index))
-            .flat_map(|(face, column, row)| {
-                let place = |k: usize, step: i64| {
-                    (k * TILE_SIZE) as i64 + step * TILE_SIZE as i64 + TILE_SIZE as i64 / 2
-                };
-                (0..9i64).map(move |k| {
-                    let (x, y) = (place(column, k % 3 - 1), place(row, k / 3 - 1));
-                    let (face, x, y) = texel_past(n, face, x, y);
-                    (face, x / TILE_SIZE, y / TILE_SIZE)
-                })
-            })
-            .collect();
-        keys.sort_unstable();
-        keys.dedup();
+        let mut keys = BTreeSet::new();
+        for &(face, column, row) in &self.tiles {
+            let place = |k: usize, step: i64| {
+                (k * TILE_SIZE) as i64 + step * TILE_SIZE as i64 + TILE_SIZE as i64 / 2
+            };
+            keys.extend((0..9i64).map(|k| {
+                let (x, y) = (place(column, k % 3 - 1), place(row, k / 3 - 1));
+                let (face, x, y) = texel_past(n, face, x, y);
+                (face, x / TILE_SIZE, y / TILE_SIZE)
+            }));
+        }
+        let keys = Vec::from_iter(keys);
         self.add_means(&keys);
+        let line = self.line.as_ref();
+        let plan = line.map(|line| line.plan_between(0.0..line.length()));
         let mut rock = self.old.for_layers(self.old.cell_size(), &self.set);
         let header = rock.untouched();
         rock.set_folds(
@@ -244,7 +289,7 @@ impl Strata {
                 let ground = |map: &Heightmap| map.rock_ground(&header, key);
                 (ground(&self.before), Some(ground(after)))
             },
-            |face, x, y| self.place(raised, plan, face, x, y),
+            |face, x, y| self.place(plan.as_ref(), face, x, y),
         );
         rock
     }
@@ -252,13 +297,12 @@ impl Strata {
     /// The bend of the layers at a texel. `None`: the ground did not rise.
     fn place(
         &self,
-        raised: &Heightmap,
         plan: Option<&RangePlan>,
         face: usize,
         x: usize,
         y: usize,
     ) -> Option<FoldPlace> {
-        let [old, new] = [&self.before, raised].map(|map| map.get(face, x as i64, y as i64));
+        let [old, new] = [&self.before, &self.raised].map(|map| map.get(face, x as i64, y as i64));
         if new <= old {
             return None;
         }
@@ -269,7 +313,7 @@ impl Strata {
             part: 0.0,
             crack: 0.0,
         };
-        if self.set.layers.is_empty() {
+        if !self.lays() {
             return Some(place);
         }
         let dir = self.before.texel_dir(face, x, y);
@@ -328,8 +372,14 @@ impl Strata {
         let spacing = plan.range.spacing;
         let d = plan.distance(at);
         let ends = plan.taper(at) * at.flow;
-        let part = smoothstep(0.0, 0.12, RangePlan::envelope(d) * ends);
         let noise = |size: f64, salt: u32| noise3(scale(dir, 1.0 / size), self.seed ^ salt);
+        // The edge of the layers is not smooth, also at the ends of the belt.
+        let edge = 0.5 + 0.5 * self.fractal(dir, 0.35 * plan.range.radius, 0x4d);
+        let part = smoothstep(
+            0.0,
+            0.12,
+            RangePlan::envelope(d) * ends - 0.1 * edge.max(0.0),
+        );
         let [a, b, _] = noise(0.6 * plan.range.radius, 0x71);
         let shift = CORE_SHIFT * a;
         let core = 1.0 - smoothstep(CORE[0] + shift, CORE[1] + shift, d);

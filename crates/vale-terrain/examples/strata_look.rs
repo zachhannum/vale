@@ -22,10 +22,11 @@ use std::path::PathBuf;
 
 use image::{Rgb, RgbImage};
 use vale_terrain::{
-    CoarseHeights, Elevation, ErodeBrush, Erosion, FOLDS_ASYMMETRY, FOLDS_EROSION, FOLDS_FOLD_M,
-    FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FoldsSpec, FoldsStroke, Heightmap, Mode,
-    ROCK_LIFT_KM, RangeLine, RangeSpec, RockReader, RockRule, Stamp, Strata, StrataShape,
-    TexelRect, Window, WindowHeights, erode_range, face_dir, talus_levels, unwarp,
+    BELT_BRANCHING, BELT_ERODE_GAIN, CoarseHeights, Elevation, ErodeBrush, Erosion,
+    FOLDS_ASYMMETRY, FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH,
+    FoldsSpec, FoldsStroke, Heightmap, Mode, ROCK_LIFT_KM, RangeLine, RangeSpec, RockReader,
+    RockRule, Stamp, Strata, StrataShape, TexelRect, Window, WindowHeights, erode_range, face_dir,
+    talus_levels, unwarp,
 };
 
 const N: usize = 8192;
@@ -336,14 +337,6 @@ fn window(map: &Heightmap, center: [f64; 3], cell: usize) -> Erosion {
     Erosion::window_alone(&WindowHeights::new(map, window))
 }
 
-/// The tiles that changed after the start of the stroke.
-fn changed(raised: &Heightmap) -> Vec<(usize, usize, usize)> {
-    raised
-        .changed()
-        .map(|index| raised.tile_key(index))
-        .collect()
-}
-
 /// Lays a range in parts of one radius, as the app does.
 fn paint_range(
     map: &mut Heightmap,
@@ -352,19 +345,16 @@ fn paint_range(
     line: &RangeLine,
     amount: f64,
 ) -> Option<vale_terrain::RockMap> {
-    let mut raised = before.snapshot();
-    raised.clear_changes();
-    let whole = line.plan_between(0.0..line.length());
-    raised.begin_stroke();
-    raised.range(&whole);
-    map.range(&whole);
-    if let Some(strata) = &mut strata {
-        strata.raise(&raised, Some(&whole), &changed(&raised));
-    }
+    map.range(&line.plan_between(0.0..line.length()));
     let radius = line.spec().radius;
-    let middle = whole_center(line);
-    let mut erosion = window(before, middle, 2);
-    erosion.set_rock(strata.as_ref().map(|strata| strata.rock().clone()));
+    // The erosion that cuts the new layers has finer cells.
+    let (cell, gain, branching) = if strata.as_ref().is_some_and(Strata::lays) {
+        (1, BELT_ERODE_GAIN, BELT_BRANCHING)
+    } else {
+        (2, 1.0, 0.0)
+    };
+    let mut erosion = window(before, whole_center(line), cell);
+    erosion.set_branching(line.spec().seed, branching);
     let mut from = 0.0;
     while from < line.length() {
         let to = if line.length() - from < 2.0 * radius {
@@ -372,10 +362,17 @@ fn paint_range(
         } else {
             from + radius
         };
-        map.erode(&erode_range(&mut erosion, line, from..to, amount));
+        if let Some(strata) = &mut strata {
+            strata.range(line, from..to);
+            erosion.set_rock(Some(strata.rock().clone()));
+        }
+        map.erode(&erode_range(&mut erosion, line, from..to, gain * amount));
         from = to;
     }
-    strata.map(|strata| strata.finish(&raised, Some(&whole), map))
+    let begin = std::time::Instant::now();
+    let rock = strata.map(|strata| strata.finish(map));
+    println!("the last rock: {:.3} s", begin.elapsed().as_secs_f64());
+    rock
 }
 
 /// The middle of the line.
@@ -394,9 +391,6 @@ fn paint_uplift(
     seed: u32,
 ) -> Option<vale_terrain::RockMap> {
     let e = before.elevation();
-    let mut raised = before.snapshot();
-    raised.clear_changes();
-    raised.begin_stroke();
     let mut erosion = window(before, middle, 1);
     erosion.set_branching(seed, 0.5);
     let stamp = |center: [f64; 3]| Stamp {
@@ -424,10 +418,9 @@ fn paint_uplift(
         let stamps: Vec<Stamp> = group.iter().map(|&center| stamp(center)).collect();
         for stamp in &stamps {
             map.stamp(stamp);
-            raised.stamp(stamp);
         }
         if let Some(strata) = &mut strata {
-            strata.raise(&raised, None, &changed(&raised));
+            strata.uplift(&stamps);
             erosion.set_rock(Some(strata.rock().clone()));
         }
         let brushes: Vec<ErodeBrush> = (stamps.iter())
@@ -447,7 +440,10 @@ fn paint_uplift(
             ..stamps[0]
         });
     }
-    strata.map(|strata| strata.finish(&raised, None, map))
+    let begin = std::time::Instant::now();
+    let rock = strata.map(|strata| strata.finish(map));
+    println!("the last rock: {:.3} s", begin.elapsed().as_secs_f64());
+    rock
 }
 
 /// Lays a belt of the folds brush along a path.
