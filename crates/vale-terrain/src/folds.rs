@@ -126,9 +126,6 @@ pub struct FoldsSpec {
     pub limits: Limits,
     pub rain: Rain,
     pub channel: ChannelShape,
-    /// The stroke replaces the rock layers that are there, and does not bend
-    /// them.
-    pub replace: bool,
 }
 
 type OuterJob = Box<dyn FnOnce() -> OuterFlow + Send>;
@@ -703,7 +700,6 @@ impl FoldsStroke {
         new.set_folds(
             old,
             &keys,
-            self.spec.replace,
             |key| {
                 let ground = |map: &Heightmap| map.rock_ground(&header, key);
                 (ground(&self.before), Some(ground(&self.ground)))
@@ -1077,7 +1073,6 @@ impl FoldsStroke {
         rock.set_folds(
             &self.old_rock,
             &keys,
-            self.spec.replace,
             |key| (self.before.rock_ground(&header, key), None),
             |face, x, y| self.fold_place(face, x, y),
         );

@@ -19,7 +19,6 @@ fn spec() -> FoldsSpec {
         limits: Limits::default(),
         rain: Rain::default(),
         channel: ChannelShape::default(),
-        replace: false,
     }
 }
 

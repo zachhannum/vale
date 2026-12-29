@@ -2,17 +2,16 @@
 //! after it, and the rock at the surface.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example folds_look -- [seed=1] [radius=130] [intensity=0.6] [length=0.7] [skew=0] [height=900] [fold=600] [erosion=0.5] [detail=1] [name=look] [second=cross] [replace] [worn] [then-erode] [edge] [live]
+//! cargo run --release -p vale-terrain --example folds_look -- [seed=1] [radius=130] [intensity=0.6] [length=0.7] [skew=0] [height=900] [fold=600] [erosion=0.5] [detail=1] [name=look] [second=cross] [worn] [then-erode] [edge] [live]
 //! ```
 //!
 //! The radius is in texels, and `height` and `fold` are in meters. `detail` is
 //! the side of a rock cell in texels, and 0 is a layer with no rock layers.
-//! With `second=cross` or `second=beside`, another stroke follows, and with
-//! `replace`, it replaces the rock of the first one. With `worn`, Erode goes
-//! over the first belt before the second stroke. With `then-erode`, Erode goes
-//! over all the land at the end. With `edge`, the stroke crosses the edge of a
-//! face. With `live`, the times are those of the canvas. The pictures go to
-//! `target/folds-look`.
+//! With `second=cross` or `second=beside`, another stroke follows. With `worn`,
+//! Erode goes over the first belt before the second stroke. With `then-erode`,
+//! Erode goes over all the land at the end. With `edge`, the stroke crosses the
+//! edge of a face. With `live`, the times are those of the canvas. The pictures
+//! go to `target/folds-look`.
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::path::PathBuf;
@@ -259,7 +258,6 @@ fn main() {
             limits: Default::default(),
             rain: Default::default(),
             channel: Default::default(),
-            replace: flag("replace"),
         };
         let mut stroke = FoldsStroke::new(spec, map.snapshot(), CoarseHeights::new(&map));
         let live = flag("live");

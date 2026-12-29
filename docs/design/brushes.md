@@ -167,7 +167,7 @@ While you paint, the worker of Uplift erodes the belt, so the rivers run along t
 
 Folds makes a belt of folded mountains from one stroke. It is a line brush. The folds show up to the pen while you paint, and the erosion follows about one radius behind them. The brush radius sets the size of the folds, and the belt has a half-width of 1.2 radii. A small brush makes fewer folds, because a fold is at least 8 pixels wide.
 
-The brush bends the rock layers, and the ground bends with them. Each fold is a long arch in the ground. A separate uplift raises the whole belt. Then Erode steps wear the folds down. Hard layers erode slowly and stay as long ridges, and soft layers become valleys between them. The two ends of the belt are round. A worker thread does the work, and the card shows "Eroding" after the pen goes up until the stroke is done.
+The brush bends the rock layers that are there, and the ground bends with them. Where the rock is plain, the stroke first lays its own hard and soft layers. Each fold is a long arch in the ground. A separate uplift raises the whole belt. Then Erode steps wear the folds down. Hard layers erode slowly and stay as long ridges, and soft layers become valleys between them. The two ends of the belt are round. A worker thread does the work, and the card shows "Eroding" after the pen goes up until the stroke is done.
 
 - Uplift takes the place of Strength and sets the rise at the high side of the belt.
 - Fold height sets the height of a full fold in the ground. If Uplift and Fold height are both 0 m, only the rock changes.

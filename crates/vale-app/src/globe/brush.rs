@@ -1157,7 +1157,6 @@ impl BrushSettings {
             limits: self.limits(),
             rain,
             channel: self.channel_shape(world_km),
-            replace: false,
         }
     }
 

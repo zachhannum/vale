@@ -84,13 +84,11 @@ impl RockMap {
     /// comes from `for_folds`, and its cells can have another size than those
     /// of `old`. `ground` gives the `cell_ground` of a tile before the stroke
     /// and after it, or `None` while the stroke is at work. `place` gives the fold
-    /// at a texel, or `None` where the stroke has no fold. With `replace`, the
-    /// stroke lays its own layers everywhere.
+    /// at a texel, or `None` where the stroke has no fold.
     pub(crate) fn set_folds(
         &mut self,
         old: &RockMap,
         keys: &[Key],
-        replace: bool,
         ground: impl Fn(Key) -> (Vec<u16>, Option<Vec<u16>>) + Sync,
         place: impl Fn(usize, usize, usize) -> Option<FoldPlace> + Sync,
     ) {
@@ -112,7 +110,7 @@ impl RockMap {
                 let [x, y] = [key.1, key.2].map(|k| k * TILE_SIZE);
                 let place = place(key.0, x + texel[0], y + texel[1]);
                 if let Some(place) = place {
-                    map.fold(&mut column, before[at], place, &kinds, replace);
+                    map.fold(&mut column, before[at], place, &kinds);
                 }
                 if let Some(after) = &after {
                     column.end_fold(before[at], after[at], place.is_some());
@@ -125,16 +123,9 @@ impl RockMap {
 
     /// Folds the rock of a cell with the ground `ground`. The rock can then be
     /// higher or lower than the ground.
-    fn fold(
-        &self,
-        column: &mut Column,
-        ground: u16,
-        place: FoldPlace,
-        kinds: &Kinds,
-        replace: bool,
-    ) {
+    fn fold(&self, column: &mut Column, ground: u16, place: FoldPlace, kinds: &Kinds) {
         let plain = column.pieces.iter().all(|p| p.0 == PLAIN);
-        let own = (plain && place.part >= LEAST_PART) || (replace && place.part >= FULL_PART);
+        let own = plain && place.part >= LEAST_PART;
         if own {
             column.pieces.clear();
             let layers = if place.part < FULL_PART {

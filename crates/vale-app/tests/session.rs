@@ -3193,7 +3193,6 @@ fn fold_belt(map: &mut Heightmap) {
         limits: Default::default(),
         rain: Default::default(),
         channel: Default::default(),
-        replace: false,
     };
     map.begin_stroke_with(Mode::Folds.rock_rule(), 1, 0.003);
     let mut stroke = FoldsStroke::new(spec, map.snapshot(), CoarseHeights::new(map));
