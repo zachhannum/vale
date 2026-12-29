@@ -39,7 +39,7 @@ fn noise(x: f64, y: f64, seed: u64) -> f64 {
 
 /// Fractal noise with features of `size` units. The octaves have other
 /// directions, so the lattice does not show.
-fn fractal(x: f64, y: f64, size: f64, octaves: u32, seed: u64) -> f64 {
+pub(super) fn fractal(x: f64, y: f64, size: f64, octaves: u32, seed: u64) -> f64 {
     (0..octaves)
         .map(|o| {
             let (s, c) = (0.6 + 1.3 * f64::from(o)).sin_cos();
@@ -55,7 +55,7 @@ pub(super) fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn mix(a: f64, b: f64, t: f64) -> f64 {
+pub(super) fn mix(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
@@ -120,6 +120,28 @@ impl Folds {
         (u * self.cos + e * self.sin, e * self.cos - u * self.sin)
     }
 
+    /// The distance across the belt of the row `k` at a place along it.
+    fn row(&self, u: f64, k: i64) -> f64 {
+        let e = (k as f64 * self.gap + u * self.sin) / self.cos;
+        let grow = 0.0035 * self.uneven;
+        let e = if grow > 1e-9 {
+            (grow * e).exp_m1() / grow
+        } else {
+            e
+        };
+        e - 60.0
+    }
+
+    /// A random number of the row `k` at one end of the belt, from 0 to 1.
+    pub fn row_end(&self, k: i64, end: i64) -> f64 {
+        hash(k, 11 + end, self.s)
+    }
+
+    /// The distance between two rows.
+    pub fn gap(&self) -> f64 {
+        self.gap
+    }
+
     /// The part of a crack across the belt at a place, from 0 to 1. The hard
     /// rock is weak there, so the rivers cut gaps through the ridges.
     pub fn crack(&self, u: f64, d: f64) -> f64 {
@@ -140,7 +162,9 @@ impl Folds {
     }
 
     /// The sum of the folds at a place, in meters.
-    fn humps(&self, u: f64, d: f64) -> f64 {
+    /// `rows` gives the part of the full height of a row, from its number and
+    /// its distance across the belt.
+    fn humps(&self, u: f64, d: f64, rows: &dyn Fn(i64, f64) -> f64) -> f64 {
         let inside = smoothstep(-150.0, -100.0, d) * (1.0 - smoothstep(118.0, 145.0, d));
         if inside <= 0.0 {
             return 0.0;
@@ -150,6 +174,10 @@ impl Folds {
         let near = (y / self.gap).round() as i64;
         let mut sum = 0.0;
         for k in near - 2..=near + 2 {
+            let row = rows(k, self.row(u, k));
+            if row <= 0.0 {
+                continue;
+            }
             let first = (x / self.long - hash(k, 2, self.s)).floor() as i64;
             for j in first - 1..=first + 1 {
                 let rnd = |c: i64| hash(k * 7919 + j, c, self.s + 9);
@@ -169,7 +197,7 @@ impl Folds {
                 let v = v / (wide * if v > 0.0 { 1.0 - lean } else { 1.0 + lean });
                 if v.abs() < 3.5 {
                     let high = self.high() * (0.6 + 0.6 * rnd(8));
-                    sum += high * (1.0 - a * a).powi(2) * (-0.5 * v * v).exp();
+                    sum += row * high * (1.0 - a * a).powi(2) * (-0.5 * v * v).exp();
                 }
             }
         }
@@ -191,11 +219,11 @@ impl Folds {
 
     /// The bend of the layers in meters at a place, and the part of it that
     /// comes from the folds.
-    pub fn bend(&self, u: f64, d: f64) -> (f64, f64) {
+    pub fn bend(&self, u: f64, d: f64, rows: &dyn Fn(i64, f64) -> f64) -> (f64, f64) {
         // The rows bend together, so they are not parallel to the pen.
         let d = d + 14.0 * noise(u / 170.0, d / 300.0, self.s + 41);
         let i = self.intensity;
-        let humps = self.humps(u, d);
+        let humps = self.humps(u, d, rows);
         // The core is a wide arch under the folds. Its high parts lie along
         // the folds, so it turns with them.
         let (x, y) = self.turned(u, d);

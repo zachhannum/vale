@@ -2,10 +2,12 @@
 //! after it, and the rock at the surface.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example folds_look -- [seed=1] [radius=130] [intensity=0.6] [length=0.7] [skew=0] [asymmetry=0.6] [height=900] [fold=600] [erosion=0.5] [detail=1] [name=look] [second=cross] [layers=0] [worn] [then-erode] [edge] [live]
+//! cargo run --release -p vale-terrain --example folds_look -- [seed=1] [radius=130] [intensity=0.6] [length=0.7] [skew=0] [asymmetry=0.6] [height=900] [fold=600] [erosion=0.5] [taper=0] [width=0:0] [height=0:0] [long=1] [detail=1] [name=look] [second=cross] [layers=0] [worn] [then-erode] [edge] [live]
 //! ```
 //!
-//! The radius is in texels, and `height` and `fold` are in meters. `detail` is
+//! The radius is in texels, and `height` and `fold` are in meters. `long`
+//! is the length of the stroke and of the picture, as a part of the usual
+//! length. `detail` is
 //! the side of a rock cell in texels, and 0 is a layer with no rock layers.
 //! With `layers`, the left half of the land has older layers of this thickness
 //! in meters below the plain rock. With `second=cross` or `second=beside`, another stroke follows. With `worn`,
@@ -22,7 +24,7 @@ use image::{Rgb, RgbImage};
 use vale_terrain::{
     CoarseHeights, Elevation, ErodeBrush, Erosion, FACES, FOLDS_ASYMMETRY, FOLDS_EROSION,
     FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FoldsSpec, FoldsStroke, Heightmap,
-    Mode, RockReader, Window, WindowHeights, face_dir, unwarp,
+    Mode, RockReader, Taper, TaperCurve, Window, WindowHeights, face_dir, unwarp,
 };
 
 const N: usize = 8192;
@@ -73,13 +75,15 @@ fn ground_m(x: f64, y: f64, seed: u64) -> f64 {
 }
 
 /// The path of the pen, with the small shakes of a hand.
-fn pen(seed: u64) -> Vec<(f64, f64)> {
+fn pen(seed: u64, wide: f64) -> Vec<(f64, f64)> {
     let s = seed * 77 + 5;
-    (0..=800)
+    let long = wide / WIDE;
+    let count = (800.0 * long).round() as u32;
+    (0..=count)
         .map(|k| {
-            let t = f64::from(k) / 800.0;
-            let x = PAD + (0.07 + 0.86 * t) * WIDE;
-            let y = PAD + (0.5 + 0.42 * noise(t * 2.2 + 3.0, 0.5, s)) * HIGH;
+            let t = f64::from(k) / f64::from(count);
+            let x = PAD + (0.07 + 0.86 * t) * wide;
+            let y = PAD + (0.5 + 0.42 * noise(t * 2.2 * long + 3.0, 0.5, s)) * HIGH;
             let shake = |c: f64| 7.0 * noise(x / 45.0, c, s + 3);
             (x + shake(0.3), y + shake(9.3))
         })
@@ -170,7 +174,18 @@ fn main() {
             .find_map(|a| a.strip_prefix(key)?.strip_prefix('='))
     };
     let value = |key: &str, other: f64| text(key).and_then(|v| v.parse().ok()).unwrap_or(other);
+    // The points of a curve, for example `width=0:0,0.5:0.8`.
+    let curve = |key: &str| {
+        let points: Vec<[f64; 2]> = (text(key).unwrap_or("0:0").split(','))
+            .map(|point| {
+                let (x, y) = point.split_once(':').expect("a point is x:y");
+                [x.parse().unwrap(), y.parse().unwrap()]
+            })
+            .collect();
+        TaperCurve::new(&points)
+    };
     let seed = value("seed", 1.0) as u64;
+    let wide = WIDE * value("long", 1.0);
     let radius = value("radius", BASE_RADIUS);
     let scale = radius / BASE_RADIUS;
     let side = |base: f64| {
@@ -179,7 +194,7 @@ fn main() {
             ((base + 2.0 * PAD) * scale) as usize,
         )
     };
-    let ((w, all_w), (h, all_h)) = (side(WIDE), side(HIGH));
+    let ((w, all_w), (h, all_h)) = (side(wide), side(HIGH));
     let edge = args.iter().any(|a| a == "edge");
     let middle = if edge { N } else { N / 2 };
     let frame = Frame {
@@ -199,7 +214,7 @@ fn main() {
                 .place(map.texel_dir(face, tx + TILE / 2, ty + TILE / 2))
                 .is_some_and(|(x, y)| {
                     let inside = |p: f64, side: f64| p > -room && p < side + 2.0 * PAD + room;
-                    inside(x, WIDE) && inside(y, HIGH)
+                    inside(x, wide) && inside(y, HIGH)
                 });
             if !near {
                 continue;
@@ -234,9 +249,9 @@ fn main() {
     if layers > 0.0 {
         lay(&mut map, first, [w / 2, h], layers);
     }
-    let first_line = pen(seed);
+    let first_line = pen(seed, wide);
     // The middle of the picture, and the lines of the second stroke.
-    let (cx, cy) = (PAD + WIDE / 2.0, PAD + HIGH / 2.0);
+    let (cx, cy) = (PAD + wide / 2.0, PAD + HIGH / 2.0);
     let second_line: Option<Vec<(f64, f64)>> = text("second").map(|second| {
         let turned = |&(x, y): &(f64, f64)| match second {
             "cross" => (cx + (y - cy) * 0.4 + 0.25 * (x - cx), cy + 0.8 * (x - cx)),
@@ -249,7 +264,7 @@ fn main() {
     let mut ends = Vec::new();
     for (k, line) in std::iter::once(&first_line).chain(&second_line).enumerate() {
         if k == 1 && flag("worn") {
-            erode(&mut map, &frame, radius);
+            erode(&mut map, &frame, radius, wide);
         }
         let spec = FoldsSpec {
             radius: radius * FRAC_PI_2 / N as f64,
@@ -260,6 +275,11 @@ fn main() {
             height_m: value("height", FOLDS_HEIGHT_M),
             fold_m: value("fold", FOLDS_FOLD_M),
             erosion: value("erosion", FOLDS_EROSION),
+            taper: Taper {
+                length: value("taper", 0.0),
+                width: curve("width"),
+                height: curve("height"),
+            },
             seed: seed as u32 + 100 * k as u32,
             limits: Default::default(),
             rain: Default::default(),
@@ -296,7 +316,7 @@ fn main() {
         map.set_rock(rock);
     }
     if flag("then-erode") {
-        erode(&mut map, &frame, radius);
+        erode(&mut map, &frame, radius, wide);
     }
     let first_step = times[0];
     times.sort_by(f64::total_cmp);
@@ -376,8 +396,8 @@ fn lay(map: &mut Heightmap, first: [i64; 2], size: [usize; 2], meters: f64) {
     map.end_stroke();
 }
 
-fn erode(map: &mut Heightmap, frame: &Frame, radius: f64) {
-    let middle = frame.dir(PAD + WIDE / 2.0, PAD + HIGH / 2.0);
+fn erode(map: &mut Heightmap, frame: &Frame, radius: f64, wide: f64) {
+    let middle = frame.dir(PAD + wide / 2.0, PAD + HIGH / 2.0);
     let cell = if radius > 60.0 { 2 } else { 1 };
     let window = Window::centered(middle, N, cell, 1024);
     let mut erosion = Erosion::window_alone(&WindowHeights::new(map, window));
@@ -386,7 +406,7 @@ fn erode(map: &mut Heightmap, frame: &Frame, radius: f64) {
     let brushes: Vec<ErodeBrush> = (0..12)
         .map(|k| ErodeBrush {
             center: frame.dir(
-                PAD + WIDE * (f64::from(k % 4) + 0.5) / 4.0,
+                PAD + wide * (f64::from(k % 4) + 0.5) / 4.0,
                 PAD + HIGH * (f64::from(k / 4) + 0.5) / 3.0,
             ),
             radius: 1.6 * radius * FRAC_PI_2 / N as f64,
