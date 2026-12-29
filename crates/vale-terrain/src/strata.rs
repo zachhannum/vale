@@ -2,13 +2,14 @@
 //!
 //! The stroke lays a set of layers on the mean of the ground, and the uplift
 //! bends it. The erosion of the stroke reads the bent layers and cuts them.
-//! An uplift makes a dome: rings of hard ridges and soft valleys around an
-//! older core. A range makes a core of old hard rock, and beside it sheets of
+//! A low uplift makes a dome: rings of hard ridges and soft valleys around an
+//! older core. A high one makes mountains: the layers are folded, and their
+//! hardnesses differ less. A range makes a core of old hard rock, and beside it sheets of
 //! younger layers that tilt toward the core, with one hard edge along each
 //! ridge. Layers from before the stroke only go up with the ground.
 
 use std::collections::HashMap;
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 use crate::folds::MeanGround;
 use crate::heightmap::{Heightmap, TILE_SIZE, hash, noise3, noise3x};
@@ -29,6 +30,22 @@ const DOME_M: f64 = 3500.0;
 /// Noise changes the lift of a dome by about this part, so its rings are not
 /// even. The features have a size of 0.45 brush radii and smaller.
 const DOME_NOISE: f64 = 0.3;
+
+/// From the first height of an uplift to the second one, in meters, the open
+/// dome becomes high mountains: tight folds with several hard cores.
+const ALPINE_M: [f64; 2] = [300.0, 1500.0];
+/// The height of the folds of high mountains in the rock, in meters.
+const FOLD_M: f64 = 2300.0;
+/// The lift of the middle of high mountains above the ground, in meters. The
+/// folds bring the core up in some places and leave the younger rock in others.
+const ALPINE_LIFT_M: f64 = 1500.0;
+/// The mean hardness of the rock of high mountains. Pressure and heat made all
+/// of it hard, so the contrast is lower by the part `ALPINE_EVEN`.
+const ALPINE_HARD: f64 = 0.4;
+const ALPINE_EVEN: f64 = 0.45;
+/// The distance between two folds and the length of a fold, in brush radii.
+const FOLD_GAP: f64 = 0.24;
+const FOLD_LONG: f64 = 0.9;
 
 /// A stroke lays no layers where the ground rises less than the first number
 /// of meters, and it lays full layers from the second one on.
@@ -93,6 +110,12 @@ fn set(layers: &[(f64, f64)], seed: u32) -> LayerSet {
     }
 }
 
+/// How much an uplift of a height in meters makes high mountains and not a
+/// dome, from 0 to 1.
+fn alpine(height: f64) -> f64 {
+    smoothstep(ALPINE_M[0], ALPINE_M[1], height)
+}
+
 impl Strata {
     /// Starts a stroke on the ground `before`. With `lay` false, the stroke
     /// lays no layers. `None`: the ground has no rock layers.
@@ -104,7 +127,7 @@ impl Strata {
         lay: bool,
     ) -> Option<Strata> {
         let old = before.rock()?.clone();
-        let set = match shape {
+        let mut set = match shape {
             _ if !lay => LayerSet::none(),
             StrataShape::Dome(_) => set(
                 &[
@@ -129,6 +152,13 @@ impl Strata {
                 seed,
             ),
         };
+        if let StrataShape::Dome(full) = shape {
+            let even = ALPINE_EVEN * alpine(full);
+            for (_, hard) in &mut set.layers {
+                *hard += even * (ALPINE_HARD - *hard);
+                *hard = (*hard * 20.0).round() / 20.0;
+            }
+        }
         Some(Strata {
             rock: old.for_layers(old.cell_size(), &set),
             radius: radius / FRAC_PI_2 * before.face_size() as f64,
@@ -249,7 +279,25 @@ impl Strata {
                 let gain = (DOME_M / full.max(1.0)).max(1.0);
                 let size = 0.45 * self.radius * FRAC_PI_2 / self.before.face_size() as f64;
                 let rough = self.fractal(dir, size, 0x2f);
-                let lift = gain * up * (1.0 + DOME_NOISE * rough);
+                let mut lift = gain * up * (1.0 + DOME_NOISE * rough);
+                let alpine = alpine(full);
+                if alpine > 0.0 {
+                    // About the distance from the edge of the brush, in radii.
+                    let part = (up / (1.2 * full.max(1.0))).min(1.0);
+                    let inside = (1.0 - 2.0 * part).acos() / PI;
+                    // The noise changes fast away from the edge and slowly
+                    // along it, so the folds are long and follow the edge of
+                    // the mountains.
+                    let step = (inside + 0.3 * rough) / FOLD_GAP;
+                    let long = 1.0 / (FOLD_LONG / 0.45 * size);
+                    let turn = [1.0, 0.6, -0.8];
+                    let place = [0, 1, 2].map(|k| dir[k] * long + turn[k] * 0.7 * step);
+                    let fold = noise3x(place, self.seed ^ 0x3c);
+                    let high = up
+                        + inside * ALPINE_LIFT_M * (1.0 + DOME_NOISE * rough)
+                        + smoothstep(0.1, 0.45, inside) * FOLD_M * fold;
+                    lift += alpine * (high.max(0.0) - lift);
+                }
                 (lift, smoothstep(DOME_EDGE_M[0], DOME_EDGE_M[1], up))
             }
             StrataShape::Belt => {
