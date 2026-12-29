@@ -29,6 +29,10 @@ const WEAK_SOFT: f64 = 0.2;
 /// The hardness between the soft types and the hard types.
 const HARD: f64 = 0.5;
 
+/// In a cell with older layers, plain rock at least this thick gets the new
+/// layers, in meters. Thinner plain rock stays as a layer of its own.
+const THICK_PLAIN_M: u16 = 2 * LEAST_M;
+
 /// With less than this part of the layers, plain rock stays plain, and with
 /// less than `FULL_PART`, the new layers are weak.
 const LEAST_PART: f32 = 0.15;
@@ -126,18 +130,22 @@ impl RockMap {
     fn fold(&self, column: &mut Column, ground: u16, place: FoldPlace, kinds: &Kinds) {
         let plain = column.pieces.iter().all(|p| p.0 == PLAIN);
         let own = plain && place.part >= LEAST_PART;
+        let layers = if place.part < FULL_PART {
+            &kinds.weak
+        } else {
+            &kinds.layers
+        };
         if own {
             column.pieces.clear();
-            let layers = if place.part < FULL_PART {
-                &kinds.weak
-            } else {
-                &kinds.layers
-            };
             add_layers(column, layers, 0, f64::from(place.top));
         } else if !plain {
             column.fit(ground);
             let up = place.up.round();
-            if up >= 0.0 {
+            let deep = (column.pieces.last()).is_some_and(|p| p.0 == PLAIN && p.1 >= THICK_PLAIN_M);
+            if up >= 0.0 && deep && place.part >= LEAST_PART {
+                // The new layers fill this rock below.
+                column.add_bottom(PLAIN, up as u16);
+            } else if up >= 0.0 {
                 add_layers(column, &kinds.layers, BELOW, f64::from(up));
             } else {
                 let top = column.pieces[0].0;
@@ -145,6 +153,9 @@ impl RockMap {
                 if column.pieces.is_empty() {
                     column.add_top(top, 1);
                 }
+            }
+            if place.part >= LEAST_PART {
+                fill_plain(column, layers, f64::from(place.top));
             }
         }
         if place.crack >= 0.5 && (own || !plain) {
@@ -155,6 +166,30 @@ impl RockMap {
             }
         }
         column.settle(LEAST_M);
+    }
+}
+
+/// Puts the layers of a stroke in the thick plain rock of a column that has
+/// older layers. The top of the first new layer is at the elevation `top`, as
+/// in a cell with only plain rock, so the new layers go on around the older
+/// ones.
+fn fill_plain(column: &mut Column, kinds: &[u8], top: f64) {
+    let old = std::mem::take(&mut column.pieces);
+    let mut above: u32 = old.iter().map(|p| u32::from(p.1)).sum();
+    for (kind, thickness) in old {
+        let end = above - u32::from(thickness);
+        if kind == PLAIN && thickness >= THICK_PLAIN_M {
+            for (&kind, layer) in kinds.iter().zip(&LAYERS) {
+                let bottom = (top - layer.0)
+                    .round()
+                    .clamp(f64::from(end), f64::from(above)) as u32;
+                column.add_bottom(kind, (above - bottom) as u16);
+                above = bottom;
+            }
+        } else {
+            column.add_bottom(kind, thickness);
+        }
+        above = end;
     }
 }
 
@@ -194,5 +229,58 @@ impl Column {
             self.add_top(PLAIN, after - before);
         }
         self.settle(LEAST_M);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OLD: u8 = 200;
+
+    /// The column of a cell after a fold that lifts it by 1000 m. The ground
+    /// is the sum of the pieces.
+    fn folded(pieces: &[(u8, u16)]) -> (Vec<(u8, u16)>, Kinds) {
+        let mut map = RockMap::new(512, 1).for_folds(1);
+        let kinds = Kinds::add(&mut (*map.types).clone());
+        Arc::make_mut(&mut map.types).insert(OLD, 0.5);
+        let ground = pieces.iter().map(|p| p.1).sum();
+        let mut column = Column {
+            pieces: pieces.to_vec(),
+        };
+        let place = FoldPlace {
+            top: f32::from(ground) + 1000.0,
+            up: 1000.0,
+            part: 1.0,
+            crack: 0.0,
+        };
+        map.fold(&mut column, ground, place, &kinds);
+        let sum: u16 = column.pieces.iter().map(|p| p.1).sum();
+        assert_eq!(sum, ground + 1000);
+        (column.pieces, kinds)
+    }
+
+    #[test]
+    fn thick_plain_rock_gets_new_layers_around_the_older_ones() {
+        let (pieces, kinds) = folded(&[(PLAIN, 700), (OLD, 200), (PLAIN, 600)]);
+        let [a, b, c, d, e, ..] = kinds.layers;
+        // The new layers have the elevations of a cell with plain rock.
+        let expected = [
+            (a, 260),
+            (b, 340),
+            (c, 100),
+            (OLD, 200),
+            (c, 250),
+            (d, 330),
+            (e, 670),
+            (kinds.layers[5], 350),
+        ];
+        assert_eq!(pieces, expected);
+    }
+
+    #[test]
+    fn thin_plain_rock_and_older_layers_stay() {
+        let (pieces, _) = folded(&[(PLAIN, THICK_PLAIN_M - 1), (OLD, 900)]);
+        assert_eq!(pieces[..2], [(PLAIN, THICK_PLAIN_M - 1), (OLD, 900)]);
     }
 }
