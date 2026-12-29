@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use crate::exact::{exp2, flush, log2};
 use crate::flow::mix;
 use crate::par;
-use crate::queue::FloodQueue;
+use crate::queue::BandQueue;
 
 /// How a particle keeps its direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +186,35 @@ struct Place {
 #[repr(align(32))]
 struct Sums([AtomicI64; 4]);
 
+/// How the water cuts a cell in one step.
+#[derive(Clone, Copy, Default)]
+struct Bed {
+    cell: u32,
+    /// The next cell, or `EDGE` for a cell that the water does not cut.
+    to: u32,
+    /// The part of the way to the goal, before the division by `1 + part`.
+    part: f32,
+    /// The least height above the next cell.
+    rest: f32,
+    /// The surface of the next cell.
+    floor: f32,
+}
+
+/// What a cell does with the sediment that comes in.
+#[derive(Clone, Copy, Default)]
+struct Way {
+    cell: u32,
+    to: u32,
+    /// The number of the lake, or 0.
+    lake: u32,
+    /// The levels before and after the cut.
+    before: f32,
+    level: f32,
+    weight: f32,
+    /// The sediment that the water can carry.
+    can: f32,
+}
+
 /// The maps of the water after a run.
 pub struct WaterMaps {
     area: Vec<f32>,
@@ -275,6 +304,26 @@ pub(crate) fn bell(sigma: f32) -> Vec<f32> {
     bell.iter().map(|b| b / sum).collect()
 }
 
+/// Adds a row for each weight of `bell` to `out`, in the order of the weights.
+fn add_rows<'a>(out: &mut [f32], bell: &[f32], row: impl Fn(usize) -> &'a [f32]) {
+    let count = out.len();
+    let (fours, rest) = bell.as_chunks::<4>();
+    let mut k = 0;
+    for part in fours {
+        let [a, b, c, d]: [&[f32]; 4] = std::array::from_fn(|j| &row(k + j)[..count]);
+        for x in 0..count {
+            out[x] = out[x] + a[x] * part[0] + b[x] * part[1] + c[x] * part[2] + d[x] * part[3];
+        }
+        k += 4;
+    }
+    for weight in rest {
+        for (out, v) in out.iter_mut().zip(row(k)) {
+            *out += v * weight;
+        }
+        k += 1;
+    }
+}
+
 /// Blurs `data` with a bell of the standard deviation `sigma`, in cells.
 fn blur(data: &[f32], side: usize, sigma: f32) -> Vec<f32> {
     if sigma <= 0.0 {
@@ -286,26 +335,19 @@ fn blur(data: &[f32], side: usize, sigma: f32) -> Vec<f32> {
     let r = reach as usize;
     let mut across = vec![0.0; data.len()];
     par::rows(&mut across, side, |y, out| {
+        // The row with the cells of its ends repeated.
         let row = &data[y * side..(y + 1) * side];
-        for (x, out) in out.iter_mut().enumerate() {
-            *out = if x >= r && x + r < side {
-                let part = &row[x - r..=x + r];
-                part.iter().zip(&bell).map(|(v, b)| v * b).sum()
-            } else {
-                let at = |k: usize| row[(x as i64 + k as i64 - reach).clamp(0, last) as usize];
-                bell.iter().enumerate().map(|(k, b)| at(k) * b).sum()
-            };
-        }
+        let mut wide = vec![row[0]; side + 2 * r];
+        wide[r..r + side].copy_from_slice(row);
+        wide[r + side..].fill(row[side - 1]);
+        add_rows(out, &bell, |k| &wide[k..k + side]);
     });
     let mut out = vec![0.0; data.len()];
     par::rows(&mut out, side, |y, out| {
-        for (k, b) in bell.iter().enumerate() {
+        add_rows(out, &bell, |k| {
             let from = (y as i64 + k as i64 - reach).clamp(0, last) as usize;
-            let row = &across[from * side..(from + 1) * side];
-            for (out, v) in out.iter_mut().zip(row) {
-                *out += v * b;
-            }
-        }
+            &across[from * side..(from + 1) * side]
+        });
         out.iter_mut().for_each(|out| *out = flush(*out));
     });
     out
@@ -567,7 +609,8 @@ impl Particles {
         let mut to = vec![EDGE; count];
         let mut rank = vec![u32::MAX; count];
         let mut order: Vec<u32> = Vec::with_capacity(count);
-        let mut queue = FloodQueue::new();
+        let top = level.iter().fold(0.0f32, |a, &b| a.max(b));
+        let mut queue = BandQueue::new(count, f64::from(top));
         for i in 0..count {
             let (x, y) = (i % n, i / n);
             if level[i] <= 0.0 || x == 0 || y == 0 || x == n - 1 || y == n - 1 {
@@ -578,21 +621,39 @@ impl Particles {
         // On flat water, a small random cost of each cell gives the way out
         // bends. Without it, the way follows the 8 directions of the cells.
         let cost = |i: usize| FLAT_COST * f64::from(1 + (mix(i as u32 ^ self.seed) & 7));
+        // 1 for each cell that the flood did not reach, with a border of 0.
+        let wide = n + 2;
+        let mut dry = vec![0u8; wide * wide + 1];
+        for y in 0..n {
+            let row = &mut dry[(y + 1) * wide + 1..][..n];
+            for (dry, fill) in row.iter_mut().zip(&fill[y * n..]) {
+                *dry = u8::from(fill.is_nan());
+            }
+        }
         while let Some((at, i)) = queue.pop() {
-            rank[i as usize] = order.len() as u32;
-            order.push(i);
-            let (x, y) = (i as usize % n, i as usize / n);
-            for b in y.saturating_sub(1)..(y + 2).min(n) {
-                for a in x.saturating_sub(1)..(x + 2).min(n) {
-                    let next = b * n + a;
-                    if fill[next].is_nan() {
-                        fill[next] = level[next].max(fill[i as usize]);
-                        to[next] = i;
-                        let far = if a != x && b != y { 1.414 } else { 1.0 };
-                        let at = at + cost(next) * far;
-                        queue.push(at.max(f64::from(level[next])), next as u32);
-                    }
-                }
+            let i = i as usize;
+            rank[i] = order.len() as u32;
+            order.push(i as u32);
+            // The dry cells around the cell, one bit for each. Most cells have
+            // none, and a branch for each neighbor takes longer.
+            let corner = i / n * wide + i % n;
+            let bits = |row: usize| {
+                let at = corner + row * wide;
+                let cells: [u8; 4] = std::array::from_fn(|k| dry[at..at + 4][k]);
+                let cells = u32::from_le_bytes(cells);
+                (cells | cells >> 7 | cells >> 14) & 7
+            };
+            let mut around = bits(0) | bits(1) << 3 | bits(2) << 6;
+            while around != 0 {
+                let k = around.trailing_zeros() as usize;
+                around &= around - 1;
+                dry[corner + k / 3 * wide + k % 3] = 0;
+                let next = i + k / 3 * n + k % 3 - n - 1;
+                fill[next] = level[next].max(fill[i]);
+                to[next] = i as u32;
+                let far = if k.is_multiple_of(2) { 1.414 } else { 1.0 };
+                let at = at + cost(next) * far;
+                queue.push(at.max(f64::from(level[next])), next as u32);
             }
         }
         // Outside of the pits, the water goes to the lowest neighbor.
@@ -1063,25 +1124,40 @@ impl Particles {
         let flow = self.discharge();
         self.find_steepness(&flow);
         let root = |i: usize| (flow[i].max(least) / REFERENCE_KM2).sqrt();
-        let before = self.level.clone();
-        let mut level = std::mem::take(&mut self.level);
-        // The bed of a lake does not go down, and its outlet does.
-        for &i in &self.order {
-            let i = i as usize;
-            let to = self.to[i];
-            if to == EDGE || self.weight[i] <= 0.0 || self.fill[i] > before[i] + 0.01 {
-                continue;
+        // The cells are in the order of the flood, so the loop reads the memory
+        // from one end to the other.
+        let beds = par::cells(self.order.len(), |k| {
+            let i = self.order[k] as usize;
+            let mut bed = Bed {
+                cell: i as u32,
+                to: self.to[i],
+                ..Bed::default()
+            };
+            // The bed of a lake does not go down, and its outlet does.
+            if bed.to == EDGE || self.weight[i] <= 0.0 || self.fill[i] > self.level[i] + 0.01 {
+                bed.to = EDGE;
+                return bed;
             }
-            let to = to as usize;
-            let mut part = set.cut * set.time * root(i) * self.weight[i] / self.far(i, to);
+            let to = bed.to as usize;
+            bed.part = set.cut * set.time * root(i) * self.weight[i] / self.far(i, to);
             if let Some(rock) = self.rock.get(i) {
-                part *= rock;
+                bed.part *= rock;
             }
             let least_slope = set.grade.min(set.ease * self.around[i]) / Self::steeper(flow[i]);
-            let rest = least_slope * self.far(i, to);
-            let goal = (level[to] + rest).max(self.fill[to].min(level[i]));
-            if goal < level[i] {
-                level[i] = (level[i] + part * goal) / (1.0 + part);
+            bed.rest = least_slope * self.far(i, to);
+            bed.floor = self.fill[to];
+            bed
+        });
+        let before = self.level.clone();
+        let mut level = std::mem::take(&mut self.level);
+        for bed in &beds {
+            if bed.to == EDGE {
+                continue;
+            }
+            let z = level[bed.cell as usize];
+            let goal = (level[bed.to as usize] + bed.rest).max(bed.floor.min(z));
+            if goal < z {
+                level[bed.cell as usize] = (z + bed.part * goal) / (1.0 + bed.part);
             }
         }
 
@@ -1106,60 +1182,71 @@ impl Particles {
             lakes[lake[i] as usize].0 += (self.fill[i] - before[i]) * self.weight[i];
         }
 
-        // The load of a cell is a height of ground on one cell.
-        let mut load = vec![0.0f32; n * n];
-        let mut above = vec![f32::MAX; n * n];
-        let mut rise = vec![0.0f32; n * n];
         // The water of a step, as a height on one square kilometer: 1 m each
         // year.
         let water = set.time * 1e6 / (cell * cell);
         let settle = 1.0 - (-cell / set.settle_km).exp();
-        for &i in self.order.iter().rev() {
-            let i = i as usize;
-            let mut have = load[i] + before[i] - level[i];
+        let widths = par::cells(n * n, |i| self.width(self.area[i]));
+        let ways = par::cells(self.order.len(), |k| {
+            let i = self.order[self.order.len() - 1 - k] as usize;
             let to = self.to[i];
-            if lake[i] > 0 {
-                let lake_of = lake[i];
-                if to == EDGE || lake[to as usize] != lake_of {
-                    // All the water of the lake is here, at its outlet.
-                    let (room, part) = &mut lakes[lake_of as usize];
-                    let put = have.min(*room);
-                    *part = put / room.max(1e-6);
-                    have -= put;
-                }
-                if to != EDGE {
-                    load[to as usize] += have;
-                }
-                continue;
-            }
             let mut fall = 0.0;
             if to != EDGE {
                 fall =
                     (level[i] - level[to as usize]).max(0.0) / (self.far(i, to as usize) * 1000.0);
             }
-            let share = (cell / self.width(self.area[i])).min(1.0);
-            let can = set.capacity * root(i) * fall * flow[i].max(least) * water * share;
-            let excess = (have - can).max(0.0);
-            let put = if level[i] <= 0.0 {
-                excess.min(-level[i])
+            let share = (cell / widths[i]).min(1.0);
+            Way {
+                cell: i as u32,
+                to,
+                lake: lake[i],
+                before: before[i],
+                level: level[i],
+                weight: self.weight[i],
+                can: set.capacity * root(i) * fall * flow[i].max(least) * water * share,
+            }
+        });
+        // The load of a cell is a height of ground on one cell. With it is the
+        // lowest cell that flows to the cell.
+        let mut loads = vec![(0.0f32, f32::MAX); n * n];
+        let mut rise = vec![0.0f32; n * n];
+        for way in &ways {
+            let (load, above) = loads[way.cell as usize];
+            let (to, level) = (way.to, way.level);
+            let mut have = load + way.before - level;
+            if way.lake > 0 {
+                if to == EDGE || lake[to as usize] != way.lake {
+                    // All the water of the lake is here, at its outlet.
+                    let (room, part) = &mut lakes[way.lake as usize];
+                    let put = have.min(*room);
+                    *part = put / room.max(1e-6);
+                    have -= put;
+                }
+                if to != EDGE {
+                    loads[to as usize].0 += have;
+                }
+                continue;
+            }
+            let excess = (have - way.can).max(0.0);
+            let put = if level <= 0.0 {
+                excess.min(-level)
             } else {
-                let room = if above[i] == f32::MAX {
+                let room = if above == f32::MAX {
                     0.0
                 } else {
-                    above[i] - level[i]
+                    above - level
                 };
                 (excess * settle).min(MOST * room.max(0.0))
             };
-            let put = put * self.weight[i];
-            rise[i] = put;
+            let put = put * way.weight;
+            rise[way.cell as usize] = put;
             have -= put;
             if to != EDGE {
-                let to = to as usize;
-                load[to] += have;
-                above[to] = above[to].min(level[i]);
+                let (load, above) = &mut loads[to as usize];
+                *load += have;
+                *above = above.min(level);
             }
         }
-        let widths = par::cells(n * n, |i| self.width(self.area[i]));
         let rise = self.lay(&rise, &widths);
         let creep = (set.creep * set.time / (cell * cell)).min(0.2);
         let weight = &self.weight;
