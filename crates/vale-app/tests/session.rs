@@ -3186,6 +3186,7 @@ fn fold_belt(map: &mut Heightmap) {
         intensity: 0.6,
         length: 0.7,
         skew: 0.0,
+        asymmetry: 0.6,
         height_m: 900.0,
         fold_m: 600.0,
         erosion: 0.3,

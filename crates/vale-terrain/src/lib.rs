@@ -89,8 +89,8 @@ pub use flow::{
     WINDOW_MARGIN, Window, WindowHeights, channel_map, window_channels,
 };
 pub use folds::{
-    FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FoldsSpec,
-    FoldsStroke,
+    FOLDS_ASYMMETRY, FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH,
+    FoldsSpec, FoldsStroke,
 };
 #[cfg(feature = "gpu")]
 pub use gpu::{GROUP_STAMPS, GpuHeightmap, RIDGE_SLOTS, Readback, SEAMOUNT_SLOTS, STAMP_SLOTS};

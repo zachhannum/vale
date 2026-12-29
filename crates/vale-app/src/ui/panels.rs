@@ -24,12 +24,12 @@ use crate::globe::brush::{
     ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_DEPOSITION, BASIN_LAKES,
     BASIN_RIVER_CUT, BRANCHING, CHANNEL_HELP, CHANNEL_KM, COMPRESS_CURVE_LIMITS,
     COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, DEPOSITION, EROSION, FLATTEN_RATE,
-    FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
-    HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN,
-    OPACITY as BRUSH_OPACITY, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
-    RIDGE_SPREAD_MM, RIVER_BENDS, RIVER_SIZE, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
-    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
-    TRENCH_GAP_KM, WARP_KM, range_spacing_limits, shape_text,
+    FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW, FOLDS_UNEVEN, HILL_BEND, HILL_LENGTH,
+    HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM,
+    NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
+    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_BENDS, RIVER_SIZE, SCALE_KM, SCARP_DROP,
+    SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M,
+    TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, range_spacing_limits, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::preview::RockLook;
@@ -2001,11 +2001,16 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         ] {
             number::slider(label, value, 0.0..=1.0).percent().show(ui);
         }
-        number::slider("Skew", &mut brush.folds_skew, FOLDS_SKEW)
-            .factor(100.0)
-            .step(1.0)
-            .format(|percent| signed_percent(percent / 100.0))
-            .show(ui);
+        for (label, value, limits) in [
+            ("Skew", &mut brush.folds_skew, FOLDS_SKEW),
+            ("Asymmetry", &mut brush.folds_asymmetry, FOLDS_UNEVEN),
+        ] {
+            number::slider(label, value, limits)
+                .factor(100.0)
+                .step(1.0)
+                .format(|percent| signed_percent(percent / 100.0))
+                .show(ui);
+        }
         number::slider("Erosion", &mut brush.folds_erosion, 0.0..=1.0)
             .percent()
             .show(ui);

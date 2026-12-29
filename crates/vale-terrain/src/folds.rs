@@ -39,6 +39,8 @@ use shape::{Folds, R, smoothstep};
 pub const FOLDS_INTENSITY: f64 = 0.6;
 /// The default length, from 0 to 1.
 pub const FOLDS_LENGTH: f64 = 0.7;
+/// The default asymmetry.
+pub const FOLDS_ASYMMETRY: f64 = 0.6;
 /// The default height, in meters.
 pub const FOLDS_HEIGHT_M: f64 = 900.0;
 /// The default height of the folds in the ground, in meters.
@@ -115,6 +117,9 @@ pub struct FoldsSpec {
     /// The angle of the folds to the line, from -1 to 1. The sign is the
     /// side.
     pub skew: f64,
+    /// How much higher one side of the belt is, from -1 to 1. Above 0, the high
+    /// side is on the right of the stroke.
+    pub asymmetry: f64,
     /// The rise of the ground at the high side of the belt, in meters.
     pub height_m: f64,
     /// The height of the folds in the ground, in meters. With no rise and no
@@ -395,6 +400,7 @@ impl FoldsStroke {
             intensity: in_range(spec.intensity, 0.0, 1.0),
             length: in_range(spec.length, 0.0, 1.0),
             skew: in_range(spec.skew, -1.0, 1.0),
+            asymmetry: in_range(spec.asymmetry, -1.0, 1.0),
             height_m: in_range(spec.height_m, 0.0, f64::MAX),
             fold_m: in_range(spec.fold_m, 0.0, f64::MAX),
             erosion: in_range(spec.erosion, 0.0, 1.0),
@@ -403,7 +409,14 @@ impl FoldsStroke {
         let unit = spec.radius / R;
         let unit_texels = unit / texel;
         let least_gap = GAP_TEXELS / unit_texels;
-        let folds = Folds::new(spec.seed, spec.intensity, spec.length, spec.skew, least_gap);
+        let folds = Folds::new(
+            spec.seed,
+            spec.intensity,
+            spec.length,
+            spec.skew,
+            spec.asymmetry,
+            least_gap,
+        );
         let job: OuterJob = Box::new(move || OuterFlow::global(&coarse, n));
         let outer = Arc::new(LazyLock::new(job));
         if spec.erosion > 0.0 && (spec.height_m > 0.0 || spec.fold_m > 0.0) {

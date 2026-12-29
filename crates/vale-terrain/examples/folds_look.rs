@@ -2,12 +2,13 @@
 //! after it, and the rock at the surface.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example folds_look -- [seed=1] [radius=130] [intensity=0.6] [length=0.7] [skew=0] [height=900] [fold=600] [erosion=0.5] [detail=1] [name=look] [second=cross] [worn] [then-erode] [edge] [live]
+//! cargo run --release -p vale-terrain --example folds_look -- [seed=1] [radius=130] [intensity=0.6] [length=0.7] [skew=0] [asymmetry=0.6] [height=900] [fold=600] [erosion=0.5] [detail=1] [name=look] [second=cross] [layers=0] [worn] [then-erode] [edge] [live]
 //! ```
 //!
 //! The radius is in texels, and `height` and `fold` are in meters. `detail` is
 //! the side of a rock cell in texels, and 0 is a layer with no rock layers.
-//! With `second=cross` or `second=beside`, another stroke follows. With `worn`,
+//! With `layers`, the left half of the land has older layers of this thickness
+//! in meters below the plain rock. With `second=cross` or `second=beside`, another stroke follows. With `worn`,
 //! Erode goes over the first belt before the second stroke. With `then-erode`,
 //! Erode goes over all the land at the end. With `edge`, the stroke crosses the
 //! edge of a face. With `live`, the times are those of the canvas. The pictures
@@ -19,9 +20,9 @@ use std::time::Instant;
 
 use image::{Rgb, RgbImage};
 use vale_terrain::{
-    CoarseHeights, Elevation, ErodeBrush, Erosion, FACES, FOLDS_EROSION, FOLDS_FOLD_M,
-    FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FoldsSpec, FoldsStroke, Heightmap, Mode,
-    RockReader, Window, WindowHeights, face_dir, unwarp,
+    CoarseHeights, Elevation, ErodeBrush, Erosion, FACES, FOLDS_ASYMMETRY, FOLDS_EROSION,
+    FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FoldsSpec, FoldsStroke, Heightmap,
+    Mode, RockReader, Window, WindowHeights, face_dir, unwarp,
 };
 
 const N: usize = 8192;
@@ -229,6 +230,10 @@ fn main() {
     let detail = value("detail", 1.0) as usize;
     map.set_rock_detail((detail > 0).then_some(detail));
     let flag = |name: &str| args.iter().any(|a| a == name);
+    let layers = value("layers", 0.0);
+    if layers > 0.0 {
+        lay(&mut map, first, [w / 2, h], layers);
+    }
     let first_line = pen(seed);
     // The middle of the picture, and the lines of the second stroke.
     let (cx, cy) = (PAD + WIDE / 2.0, PAD + HIGH / 2.0);
@@ -251,6 +256,7 @@ fn main() {
             intensity: value("intensity", FOLDS_INTENSITY),
             length: value("length", FOLDS_LENGTH),
             skew: value("skew", 0.0),
+            asymmetry: value("asymmetry", FOLDS_ASYMMETRY),
             height_m: value("height", FOLDS_HEIGHT_M),
             fold_m: value("fold", FOLDS_FOLD_M),
             erosion: value("erosion", FOLDS_EROSION),
@@ -350,6 +356,26 @@ fn flat_of(texel: i64) -> f64 {
 }
 
 /// Goes over the picture with the Erode mode.
+/// Raises the left half of the picture, with new layers below the plain rock.
+fn lay(map: &mut Heightmap, first: [i64; 2], size: [usize; 2], meters: f64) {
+    let e = map.elevation();
+    let [x0, y0] = first.map(|p| p as usize);
+    let rect = vale_terrain::TexelRect {
+        x0,
+        y0,
+        x1: x0 + size[0],
+        y1: y0 + size[1],
+    };
+    let mut levels = Vec::new();
+    map.read_rect(0, rect, &mut levels);
+    let up: Vec<u16> = (levels.iter())
+        .map(|&level| e.level(e.meters(level) + meters))
+        .collect();
+    map.begin_stroke_with(Mode::Range.rock_rule(), 7, 0.0);
+    map.store_rect(0, rect, &up);
+    map.end_stroke();
+}
+
 fn erode(map: &mut Heightmap, frame: &Frame, radius: f64) {
     let middle = frame.dir(PAD + WIDE / 2.0, PAD + HIGH / 2.0);
     let cell = if radius > 60.0 { 2 } else { 1 };

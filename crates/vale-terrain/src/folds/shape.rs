@@ -67,6 +67,8 @@ pub(super) struct Folds {
     s: u64,
     /// The side of the core, 1 or -1.
     pub side: f64,
+    /// How much higher the side of the core is, from 0 to 1.
+    uneven: f64,
     gap: f64,
     long: f64,
     sin: f64,
@@ -74,16 +76,24 @@ pub(super) struct Folds {
 }
 
 impl Folds {
-    /// The settings are from 0 to 1, and the skew is from -1 to 1. Two rows
-    /// have at least the distance `least` between them.
-    pub fn new(seed: u32, intensity: f64, length: f64, skew: f64, least: f64) -> Folds {
+    /// The settings are from 0 to 1, and the skew and the asymmetry are from
+    /// -1 to 1. Two rows have at least the distance `least` between them.
+    pub fn new(
+        seed: u32,
+        intensity: f64,
+        length: f64,
+        skew: f64,
+        asymmetry: f64,
+        least: f64,
+    ) -> Folds {
         let s = u64::from(seed) * 1000 + 700;
         let gap = mix(GAPS.0, GAPS.1, intensity.powf(0.7)).max(least);
         let (sin, cos) = (skew * MAX_ANGLE).to_radians().sin_cos();
         Folds {
             intensity,
             s,
-            side: if hash(1, 1, s) < 0.5 { 1.0 } else { -1.0 },
+            side: if asymmetry < 0.0 { -1.0 } else { 1.0 },
+            uneven: asymmetry.abs(),
             gap,
             long: gap * LONG.0 * (LONG.1 / LONG.0).powf(length),
             sin,
@@ -100,8 +110,13 @@ impl Folds {
     /// The place on the grid of the folds: along the folds and across them.
     fn turned(&self, u: f64, d: f64) -> (f64, f64) {
         // The rows are closer together near the core.
-        let grow = 0.0035;
-        let e = (1.0 + grow * (d.max(-150.0) + 60.0)).ln() / grow;
+        let grow = 0.0035 * self.uneven;
+        let e = d.max(-150.0) + 60.0;
+        let e = if grow > 1e-9 {
+            (grow * e).ln_1p() / grow
+        } else {
+            e
+        };
         (u * self.cos + e * self.sin, e * self.cos - u * self.sin)
     }
 
@@ -149,7 +164,7 @@ impl Folds {
                     + self.gap * ((rnd(5) - 0.5) * 0.35 * a + (rnd(6) - 0.5) * 0.3 * a * a);
                 let v = y - crest;
                 // The steep side is away from the core.
-                let lean = mix(0.0, 0.42, i);
+                let lean = mix(0.0, 0.42, i) * self.uneven;
                 let wide = self.gap * (mix(0.27, 0.2, i) + 0.06 * rnd(7));
                 let v = v / (wide * if v > 0.0 { 1.0 - lean } else { 1.0 + lean });
                 if v.abs() < 3.5 {
@@ -158,7 +173,9 @@ impl Folds {
                 }
             }
         }
-        let far = ((d + 58.0) / 183.0).clamp(0.0, 1.0);
+        let from_core = ((d + 58.0) / 183.0).clamp(0.0, 1.0);
+        let from_middle = ((d.abs() - 20.0) / 125.0).clamp(0.0, 1.0);
+        let far = mix(from_middle, from_core, self.uneven);
         sum * (1.0 - 0.45 * far) * inside
     }
 
@@ -182,26 +199,37 @@ impl Folds {
         // The core is a wide arch under the folds. Its high parts lie along
         // the folds, so it turns with them.
         let (x, y) = self.turned(u, d);
+        let at = d - self.core_shift();
         let core = mix(450.0, 1500.0, i)
-            * smoothstep(-150.0, -105.0, d)
-            * (1.0 - smoothstep(-95.0, -30.0, d))
+            * smoothstep(-150.0, -105.0, at)
+            * (1.0 - smoothstep(-95.0, -30.0, at))
             * (0.75 + 0.9 * noise(x / 120.0, y / 50.0, self.s + 31));
         (core + humps - self.sink(d), humps)
     }
 
-    /// How far the whole belt sinks, so that the top layer fills the troughs,
-    /// in meters.
-    pub fn sink(&self, d: f64) -> f64 {
-        mix(150.0, 850.0, self.intensity)
-            * smoothstep(-85.0, -55.0, d)
-            * (1.0 - smoothstep(110.0, 150.0, d))
+    /// How far the core is from its place at the most asymmetry. In an even
+    /// belt, the core is in the middle.
+    fn core_shift(&self) -> f64 {
+        90.0 * (1.0 - self.uneven)
     }
 
-    /// The part of the height that the ground rises. The side of the core is
-    /// high, and the ground goes down slowly to the other side.
+    /// How far the belt beside the core sinks, so that the top layer fills
+    /// the troughs, in meters.
+    pub fn sink(&self, d: f64) -> f64 {
+        let belt = smoothstep(-150.0, -110.0, d) * (1.0 - smoothstep(110.0, 150.0, d));
+        let from = mix(-35.0, -180.0, self.uneven);
+        let at = d - self.core_shift();
+        let core = smoothstep(from, from + 30.0, d) * (1.0 - smoothstep(-85.0, -55.0, at));
+        mix(150.0, 850.0, self.intensity) * belt * (1.0 - core)
+    }
+
+    /// The part of the height that the ground rises. With asymmetry, the side
+    /// of the core is high, and the ground goes down slowly to the other side.
     pub fn rise(&self, u: f64, d: f64) -> f64 {
         let a = d / R;
-        let dome = smoothstep(-1.15, -0.6, a) * (1.0 - smoothstep(-0.5, 1.15, a));
+        let uneven = smoothstep(-1.15, -0.6, a) * (1.0 - smoothstep(-0.5, 1.15, a));
+        let even = 1.0 - smoothstep(0.1, 1.15, a.abs());
+        let dome = mix(even, uneven, self.uneven);
         // The high ground is longer along the folds than across them.
         let (x, y) = self.turned(u, d);
         let rough = 0.8 + 0.6 * fractal(x / 1.8, y, 0.55 * R, 6, self.s + 51);

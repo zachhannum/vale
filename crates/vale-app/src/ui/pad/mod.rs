@@ -20,11 +20,11 @@ use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_DEPOSITION, BASIN_LAKES, BASIN_RIVER_CUT,
     BRANCHING, CHANNEL_KM, COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS,
     DEPOSITION, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW,
-    HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
-    INLET_WIDTH_KM, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
-    RIDGE_SPREAD_MM, RIVER_SIZE, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
-    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
-    TRENCH_GAP_KM, WARP_KM, needs_height, range_spacing_limits, shape_text,
+    FOLDS_UNEVEN, HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS,
+    HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
+    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_SIZE, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT,
+    SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND,
+    TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, range_spacing_limits, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -3632,6 +3632,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             Slider::Intensity,
             Slider::Length,
             Slider::Skew,
+            Slider::Asymmetry,
             Slider::Erosion,
         ] {
             row(ui, controls, state, slider);
@@ -3933,6 +3934,7 @@ pub fn slider_name(slider: Slider) -> &'static str {
         Slider::Detail => "Brush detail",
         Slider::Intensity => "Brush intensity",
         Slider::Skew => "Brush skew",
+        Slider::Asymmetry => "Brush asymmetry",
     }
 }
 
@@ -3972,6 +3974,7 @@ pub fn slider_label(mode: Mode, slider: Slider) -> &'static str {
         Slider::Detail => "Detail",
         Slider::Intensity => "Intensity",
         Slider::Skew => "Skew",
+        Slider::Asymmetry => "Asymmetry",
     }
 }
 
@@ -4074,6 +4077,12 @@ pub(super) fn brush_slider(
                     .text(panels::signed_percent)
                     .default(defaults.folds_skew);
                 set(number, &mut brush.folds_skew);
+            }
+            Slider::Asymmetry => {
+                let number = fraction(brush.folds_asymmetry, FOLDS_UNEVEN)
+                    .text(panels::signed_percent)
+                    .default(defaults.folds_asymmetry);
+                set(number, &mut brush.folds_asymmetry);
             }
             Slider::Length if mode == Mode::Folds => {
                 let number = fraction(brush.folds_length, 0.0..=1.0).default(defaults.folds_length);

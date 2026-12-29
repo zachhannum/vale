@@ -1515,6 +1515,7 @@ fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
             "Brush intensity",
             "Brush length",
             "Brush skew",
+            "Brush asymmetry",
             "Brush erosion",
         ] {
             assert!(row_of(&h, row).is_some(), "{row}");
@@ -1535,6 +1536,8 @@ fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
             ("Brush length", "40", 0.4),
             ("Brush skew", "-50", -0.5),
             ("Brush skew", "300", 1.0),
+            ("Brush asymmetry", "-30", -0.3),
+            ("Brush asymmetry", "-300", -1.0),
         ] {
             type_value(&mut h, row, text);
             let brush = h.state().globe.brush;
@@ -1544,6 +1547,7 @@ fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
                 "Brush erosion" => brush.folds_erosion,
                 "Brush intensity" => brush.folds_intensity,
                 "Brush length" => brush.folds_length,
+                "Brush asymmetry" => brush.folds_asymmetry,
                 _ => brush.folds_skew,
             };
             assert!((got - value).abs() < 1e-6, "{row} {text}: {got}");

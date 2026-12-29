@@ -40,10 +40,11 @@ pub enum Slider {
     Detail,
     Intensity,
     Skew,
+    Asymmetry,
 }
 
 /// The sliders, with their names in the file of the tools.
-pub const NAMES: [(Slider, &str); 31] = [
+pub const NAMES: [(Slider, &str); 32] = [
     (Slider::Size, "size"),
     (Slider::Hardness, "hardness"),
     (Slider::Flow, "flow"),
@@ -75,6 +76,7 @@ pub const NAMES: [(Slider, &str); 31] = [
     (Slider::Detail, "detail"),
     (Slider::Intensity, "intensity"),
     (Slider::Skew, "skew"),
+    (Slider::Asymmetry, "asymmetry"),
 ];
 
 /// The most sliders that the strip shows.
@@ -153,7 +155,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     match mode {
         Mode::Noise if height => out.push(Relief),
         Mode::Range | Mode::Hotspot => out.push(Spacing),
-        Mode::Folds => out.extend([Intensity, Length, Skew, Erosion]),
+        Mode::Folds => out.extend([Intensity, Length, Skew, Asymmetry, Erosion]),
         Mode::Basin => out.extend([Density, Age, Lakes, RiverCut, Deposition]),
         Mode::Seamounts => out.extend([Density, Age]),
         Mode::Plateau => out.push(Age),

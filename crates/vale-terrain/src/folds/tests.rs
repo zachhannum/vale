@@ -1,5 +1,5 @@
 use super::*;
-use crate::cube::face_of;
+use crate::cube::{Elevation, face_of};
 use crate::math::{cross, dot};
 
 const N: usize = 1024;
@@ -12,6 +12,7 @@ fn spec() -> FoldsSpec {
         intensity: FOLDS_INTENSITY,
         length: FOLDS_LENGTH,
         skew: 0.3,
+        asymmetry: FOLDS_ASYMMETRY,
         height_m: FOLDS_HEIGHT_M,
         fold_m: FOLDS_FOLD_M,
         erosion: FOLDS_EROSION,
@@ -27,6 +28,10 @@ fn plain() -> Heightmap {
     map.fill(map.elevation().level(400.0));
     map.set_rock_detail(Some(1));
     map
+}
+
+fn plain_level() -> u16 {
+    Elevation::default().level(400.0)
 }
 
 fn rock_of(map: &Heightmap) -> &RockMap {
@@ -166,6 +171,33 @@ fn a_height_of_zero_changes_only_the_rock() {
     paint(&mut map, flat, &line(MIDDLE, 3.0), 3);
     assert!(levels(&map) == levels(&plain()));
     assert!(!rock_of(&map).is_empty());
+}
+
+#[test]
+fn the_sign_of_the_asymmetry_sets_the_high_side() {
+    let line = line(MIDDLE, 3.0);
+    let left = normalize(cross(line[0], line[line.len() - 1]));
+    // The sum of the ground on the left less the sum on the right.
+    let lean = |asymmetry: f64| {
+        let mut map = plain();
+        let spec = FoldsSpec {
+            asymmetry,
+            erosion: 0.0,
+            ..spec()
+        };
+        paint(&mut map, spec, &line, 3);
+        let mut lean = 0;
+        for y in 300..700 {
+            for x in 300..700 {
+                let up = i64::from(map.get(0, x, y)) - i64::from(plain_level());
+                let dir = map.texel_dir(0, x as usize, y as usize);
+                lean += up * if dot(dir, left) > 0.0 { 1 } else { -1 };
+            }
+        }
+        lean
+    };
+    assert!(lean(1.0) < 0);
+    assert!(lean(-1.0) > 0);
 }
 
 #[test]
