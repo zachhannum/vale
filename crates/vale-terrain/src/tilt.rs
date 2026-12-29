@@ -20,7 +20,7 @@ use crate::particles::{ParticleSettings, RunWater};
 use crate::rock::{Bed, RockMap, TiltPlace, texel_dir};
 
 /// The range of the angle of the layers in degrees, and its default.
-pub const TILT_ANGLE_RANGE: (f64, f64) = (0.05, 5.0);
+pub const TILT_ANGLE_RANGE: (f64, f64) = (0.05, 1.0);
 pub const TILT_ANGLE: f64 = 0.18;
 /// The default direction in which the layers go down, in degrees clockwise
 /// from north.
@@ -558,12 +558,12 @@ impl Tilt {
         (x * s + y * c, x * c - y * s)
     }
 
-    /// The distance down the tilt, in radians. The layers go down toward a
-    /// point, so the sides of the area are higher than its middle.
+    /// The distance down the tilt, in radians. It is smaller at the sides of
+    /// the area than in the middle, so the ridges are wide open arcs.
     fn down(&self, p: V3) -> f64 {
         let (down, across) = self.place(p);
         let far = 1.3 * self.size;
-        far - (far - down).hypot(across)
+        down - (far.hypot(across) - far)
     }
 
     /// The bends that all the layers have, as a part of the size. The layers
@@ -832,6 +832,17 @@ mod tests {
                 .zip(&before)
                 .all(|(new, old)| new <= old)
         );
+    }
+
+    #[test]
+    fn the_layers_go_down_in_one_direction_across_a_wide_area() {
+        let tilt = Tilt::new(rock_only(), &plain());
+        for lat in [-8.0, 0.0, 8.0] {
+            let down: Vec<f64> = (-20..=20)
+                .map(|k| tilt.down(lonlat_to_dir(-f64::from(k), lat)))
+                .collect();
+            assert!(down.is_sorted_by(|a, b| a < b), "{down:?}");
+        }
     }
 
     #[test]

@@ -2,11 +2,12 @@
 //! it, the rock at the surface, and a cross section.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example tilt_look -- [seed=1] [angle=0.25] [direction=270] [size=260] [ground=120] [height=150] [erosion=0.5] [layers=0] [detail=1] [zoom=1] [particles] [river=1] [bends=0.5] [draft] [then-erode] [name=look] [real=<png>]
+//! cargo run --release -p vale-terrain --example tilt_look -- [seed=1] [angle=0.25] [direction=270] [size=260] [shift=0] [ground=120] [height=150] [erosion=0.5] [layers=0] [detail=1] [zoom=1] [particles] [river=1] [bends=0.5] [draft] [then-erode] [name=look] [real=<png>]
 //! ```
 //!
 //! `angle` is in degrees. The layers go down toward `direction`, in degrees
-//! clockwise from north. `size` is the radius of the area in texels, and
+//! clockwise from north. `size` is the radius of the area in texels, `shift` is
+//! the distance from its middle east to the first point of the paint, and
 //! `ground` is the mean height of the plain in meters. With `layers`, the land
 //! has older layers of this thickness in meters. `zoom` makes a near view of
 //! the middle. With `draft`, the erosion is that of a build while the pen
@@ -216,7 +217,7 @@ fn main() {
     let begin = std::time::Instant::now();
     let area = TiltArea {
         rings: vec![ring],
-        anchor: dir(cx, cy),
+        anchor: dir(cx + value("shift", 0.0), cy),
         angle: value("angle", TILT_ANGLE),
         direction: down.to_degrees(),
         height_m: value("height", TILT_HEIGHT_M),

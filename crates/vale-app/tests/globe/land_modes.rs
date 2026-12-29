@@ -500,11 +500,11 @@ fn the_brush_panel_has_the_tilt_mode_and_its_settings() {
     for name in ["Hardness", "Flow", "Strength", "Wind", "Apply"] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
-    set_slider(&mut h, "Angle", 2.0);
+    set_slider(&mut h, "Angle", 0.5);
     set_slider(&mut h, TILT_DIRECTION, 45.0);
     set_slider(&mut h, "Height", 300.0);
     let brush = h.state().globe.brush;
-    assert_eq!((brush.tilt_angle, brush.tilt_direction), (2.0, 45.0));
+    assert_eq!((brush.tilt_angle, brush.tilt_direction), (0.5, 45.0));
     assert!((brush.tilt_height_m - 300.0).abs() < 1.0);
 }
 

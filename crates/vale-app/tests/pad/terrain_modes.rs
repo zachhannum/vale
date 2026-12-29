@@ -1509,7 +1509,7 @@ fn the_terrain_cell_has_the_tilt_mode_and_its_settings() {
             ("Brush strength", "0", 0.0),
             ("Brush strength", "9000", 1000.0),
             ("Brush angle", "0.5", 0.5),
-            ("Brush angle", "90", 5.0),
+            ("Brush angle", "90", 1.0),
             ("Brush erosion", "80", 0.8),
         ] {
             scroll_brush_to(&mut h, &format!("{row} value"));
